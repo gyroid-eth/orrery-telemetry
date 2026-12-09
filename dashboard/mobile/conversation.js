@@ -1562,7 +1562,11 @@ function paintQueueAction(p,row,anchor){
  const label='Send queued message to the current turn';
  const button=make('button','conversation-queue-promote');
  button.type='button';button.title=label;button.setAttribute('aria-label',label);button.hidden=true;
- button.innerHTML='<svg class="mobile-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 3-8 11h6l-2 7 8-11h-6z"/></svg>';
+ const ns='http://www.w3.org/2000/svg';
+ const svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+ svg.setAttribute('class','mobile-icon');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+ path.setAttribute('d','m14 3-8 11h6l-2 7 8-11h-6z');
+ svg.append(path);button.append(svg);
  let inspection=null;
  button.onclick=async()=>{
   button.disabled=true;
