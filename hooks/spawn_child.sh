@@ -1729,6 +1729,20 @@ codex_session_alive() {
     return 2
 }
 
+# has-session's status: 0 running, 1 not running, anything else unknown. An
+# unknown answer is asked again twice before it is believed; a live child must
+# not be removed on it (2026-12-09: a C-locale caller got it for every session).
+child_session_state() {
+    local attempt status
+    for attempt in 1 2 3; do
+        status=0
+        tmux has-session -t "=$1" >/dev/null 2>&1 || status=$?
+        [[ "$status" -gt 1 ]] || return "$status"
+        [[ "$attempt" == 3 ]] || sleep 1
+    done
+    return 2
+}
+
 # Last N non-blank lines of a pane capture. `capture-pane` pads the output to
 # the window height, so a plain `tail` on a tall window sees only blank lines
 # and every footer-based readiness check fails (2026-09-03: Codex 0.153 timed
@@ -2215,7 +2229,11 @@ wait_for_claude_ready() {
                 return 0
             fi
         fi
-        if ! tmux has-session -t "=$session_name" 2>/dev/null; then
+        # Only status 1 says the session is gone. An unknown answer is not a
+        # death: keep polling.
+        local session_status=0
+        tmux has-session -t "=$session_name" 2>/dev/null || session_status=$?
+        if [[ "$session_status" == 1 ]]; then
             claude_record_failure "$session_name" "Claude terminated before readiness" "$last_seen"
             report_child_early_exit Claude "$waited"
             echo "[$log_prefix] Claude session '$session_name' died after ${waited}s (last screen above and in $SPAWN_INCIDENT_LOG)." >&2
@@ -3643,6 +3661,15 @@ if [[ -n "$PRE_REGISTERED" ]]; then
             spawn_note "Codex target observation unavailable; cleanup withheld, child identity and recovery state retained"
             return 1
         fi
+        # Harness cleanup below makes its own check.
+        if [[ -z "${HARNESS:-}" && "$PRE_REGISTERED_SESSION_STARTED" == true ]]; then
+            local session_status=0
+            child_session_state "$CHILD_NAME" || session_status=$?
+            if [[ "$session_status" -gt 1 ]]; then
+                spawn_note "unknown: whether session $CHILD_NAME is running could not be observed; cleanup withheld, the session, child identity, recovery state and worktree are retained. Check it before spawning a replacement."
+                return 1
+            fi
+        fi
         if [[ -n "${HARNESS:-}" && ( -n "${HARNESS_STATE:-}" || "${PRE_REGISTERED_ADOPTION_PENDING:-false}" == true ) ]]; then
             cleanup_harness_failure || echo "Harness cleanup unconfirmed; recovery state retained" >&2
             return
@@ -4101,9 +4128,13 @@ ${TASK}"
             sleep 1
         fi
 
-        if ! tmux has-session -t "=$CHILD_NAME" 2>/dev/null; then
+        CHILD_SESSION_STATUS=0
+        child_session_state "$CHILD_NAME" || CHILD_SESSION_STATUS=$?
+        if [[ "$CHILD_SESSION_STATUS" == 1 ]]; then
             echo "[spawn_child/pre-reg] Claude session '$CHILD_NAME' is not alive" >&2
             exit 1
+        elif [[ "$CHILD_SESSION_STATUS" != 0 ]]; then
+            spawn_note "unknown: whether session $CHILD_NAME is running could not be observed; it is left as it is and its registration is retained. Check it and its ORRERY Mail report before spawning a replacement."
         fi
         if [[ "$WARM_CLAIMED" == true ]]; then
             WARM_IDENTITY="$(AGENT_NAME= TMUX_PANE="$(tmux display-message -t "=$CHILD_NAME:" -p '#{pane_id}')" bash -c '. "$1"; printf "%s" "$RESOLVED_AGENT"' _ "$HOOKS_DIR/resolve-agent-name.sh")"

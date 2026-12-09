@@ -111,7 +111,7 @@ def _executable(path: pathlib.Path, text: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
-def _launch(tmp_path, screens, *, die_after=0):
+def _launch(tmp_path, screens, *, die_after=0, unknown=False):
     """Run a pre-registered Claude launch against a fake tmux.
 
     ``screens`` are shown on successive polls (capture-pane without -S); the
@@ -181,6 +181,10 @@ def _launch(tmp_path, screens, *, die_after=0):
     env.pop("AGENTSTACK_SPAWN_INCIDENT_LOG", None)
     from _fake_tmux_transport import add_transport_evidence
     add_transport_evidence(bindir, env)
+    if unknown:
+        # A session list the consumer cannot read: has-session answers 2.
+        stub = bindir / "tmux"
+        stub.write_text(stub.read_text().replace(r"'$1\t%s\n'", r"'$1_%s\n'"))
     pathlib.Path(env["HOME"]).mkdir()
     result = subprocess.run(
         ["/bin/bash", str(SPAWN), "--pre-registered", "Probe-Curie",
@@ -445,6 +449,16 @@ def test_timeout_records_the_screen_and_reports_progress(tmp_path):
     assert "Starting Claude Code" in result.stderr
     assert "Claude readiness timeout (60s) (Probe-Curie)" in incidents
     assert "|   loading plugins" in incidents
+
+
+@pytest.mark.parametrize(("screen", "succeeds"), [(READY, True), (ONBOARDING_THEME, False)],
+                         ids=["ready", "failed-launch"])
+def test_an_unknown_session_state_never_kills_the_child(tmp_path, screen, succeeds):
+    result, calls, _polls, incidents = _launch(tmp_path, [screen], unknown=True)
+    assert (result.returncode == 0) is succeeds, result.stderr
+    assert not any(c.startswith("kill-session") for c in calls)
+    assert (tmp_path / "alive").exists()
+    assert "unknown: whether session Probe-Curie is running could not be observed" in incidents
 
 
 def test_dead_session_records_its_last_screen(tmp_path):
