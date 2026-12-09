@@ -103,6 +103,10 @@ class ClaudeAccountQuotaProvider:
         self._identity_unconfirmed = False
         # Only an ordinary (budgeted) auth rejection can grant one early probe.
         self._auth_recovery_pending = False
+        # The API rejected the current credential and no authenticated answer
+        # has followed. Until one does, a 429 or a timeout of a retry must keep
+        # saying so, or the route would show the previous account's observer.
+        self._auth_rejected = False
         # How the change was noticed. A changed account record is a real switch;
         # a changed token with no record may only be a refresh, and the route
         # treats the two differently (review of #157).
@@ -171,6 +175,7 @@ class ClaudeAccountQuotaProvider:
                 preserve_fingerprint=True,
             )
             self._last_reason = "account_auth_rejected"
+            self._auth_rejected = True
             self._auth_recovery_pending = (
                 not early_recovery and bool(identity) and not self._rate_limit_failures
             )
@@ -184,7 +189,8 @@ class ClaudeAccountQuotaProvider:
             )
             self._rate_limit_failures += 1
             self._last_reason = (
-                self._unconfirmed_reason if self._identity_unconfirmed else "rate_limited"
+                self._unconfirmed_reason if self._identity_unconfirmed
+                else "account_auth_rejected" if self._auth_rejected else "rate_limited"
             )
             self._schedule(max(exc.retry_after, exponential))
             self._log_failure("_RateLimited")
@@ -193,13 +199,13 @@ class ClaudeAccountQuotaProvider:
             self._last_reason = (
                 self._unconfirmed_reason
                 if self._identity_unconfirmed
-                else "account_usage_failed"
+                else "account_auth_rejected" if self._auth_rejected else "account_usage_failed"
             )
             self._schedule(self.fetch_interval_seconds)
             self._log_failure(type(exc).__name__)
             if self._last_authenticated is not None:
                 return self._retained_or_unavailable(now, self._last_reason)
-            if self._identity_unconfirmed:
+            if self._identity_unconfirmed or self._auth_rejected:
                 # A failed first request for a changed credential cannot prove
                 # which account the local observer belongs to. Preserve that
                 # identity signal so the route clears its old registry.
@@ -208,6 +214,7 @@ class ClaudeAccountQuotaProvider:
             raise RuntimeError(f"claude usage probe failed: {type(exc).__name__}") from None
         snapshot = parse_account_usage(payload, observed_at=now)
         self._identity_unconfirmed = False
+        self._auth_rejected = False
         self._rate_limit_failures = 0
         self._last_reason = "account_refresh_scheduled"
         self._schedule(self.fetch_interval_seconds)
@@ -258,6 +265,8 @@ class ClaudeAccountQuotaProvider:
         self._last_authenticated = None
         self._last_reason = ""
         self._auth_recovery_pending = False
+        if not preserve_fingerprint:
+            self._auth_rejected = False
         # Identity changes invalidate values, not the machine-wide outbound
         # budget or its 429 streak. Only an authenticated success resets the
         # exponent. An ordinary auth rejection can grant one same-account
