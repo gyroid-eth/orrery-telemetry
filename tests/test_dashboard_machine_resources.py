@@ -1,6 +1,7 @@
 import http.client
 import json
 import os
+import plistlib
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -34,6 +35,7 @@ def test_pressure_values(platform, memory, monkeypatch):
     monkeypatch.setattr(resources.shutil, "disk_usage", lambda _: SimpleNamespace(free=1, total=100))
     monkeypatch.setattr(resources.Path, "read_text", lambda _: "MemTotal: 8 kB\nMemAvailable: 4 kB\n")
     monkeypatch.setattr(resources, "_mac_memory_total", lambda: 8192)
+    monkeypatch.setattr(resources, "_gpu_utilization", lambda: None)
     monkeypatch.setattr(resources, "_command", lambda _: (
         "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
         "Pages free: 1.\nPages inactive: 2.\nPages speculative: 3.\n"
@@ -42,9 +44,62 @@ def test_pressure_values(platform, memory, monkeypatch):
     assert result["load_per_core"] == 1.5
     assert (result["memory_available_bytes"], result["memory_total_bytes"]) == memory
     assert result["tmp_free_bytes"] == 1
+    assert "gpu_utilization_percent" not in result
     assert resources.pressure_reasons(result) == ["load", "tmp"]
+    monkeypatch.setattr(resources, "_gpu_utilization", lambda: 100)
+    with_gpu = resources.pressure()
+    assert with_gpu["gpu_utilization_percent"] == 100
+    assert resources.pressure_reasons(with_gpu) == ["load", "tmp"]
     assert resources._linux_memory("MemFree: 3 kB\n") == (None, None)
     assert resources._mac_memory("unreadable") is None
+
+
+@pytest.mark.parametrize("readings,expected", [([27, 81, 101], 81), ([0], 0), ([True, -1], None)])
+def test_mac_gpu_reads_performance_statistics(monkeypatch, readings, expected):
+    monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="darwin"))
+    devices = [{"PerformanceStatistics": {"Device Utilization %": value,
+                                           "Renderer Utilization %": 100}} for value in readings]
+    devices.append({"Device Utilization %": 100})
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs["timeout"]))
+        return SimpleNamespace(stdout=plistlib.dumps(devices).decode())
+
+    monkeypatch.setattr(resources.subprocess, "run", run)
+    assert resources._gpu_utilization() == expected
+    assert calls == [(["/usr/sbin/ioreg", "-a", "-r", "-d", "1", "-c", "IOAccelerator"], 1)]
+
+
+@pytest.mark.parametrize("executable", ["/usr/bin/nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi", None])
+def test_linux_gpu_reads_peak_and_supports_wsl_path(monkeypatch, executable):
+    monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="linux"))
+    wsl_path = "/usr/lib/wsl/lib/nvidia-smi"
+    if executable == wsl_path:
+        resolved = {wsl_path: executable}
+    else:
+        resolved = {"nvidia-smi": executable}
+    monkeypatch.setattr(resources, "shutil", SimpleNamespace(which=resolved.get))
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs["timeout"]))
+        return SimpleNamespace(stdout=" 18\nN/A\n 76\r\n101\n")
+
+    monkeypatch.setattr(resources.subprocess, "run", run)
+    assert resources._gpu_utilization() == (76 if executable else None)
+    expected = [([executable, "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"], 1)] if executable else []
+    assert calls == expected
+
+
+def test_gpu_timeout_omits_reading(monkeypatch):
+    monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="darwin"))
+
+    def timed_out(args, **kwargs):
+        raise resources.subprocess.TimeoutExpired(args, kwargs["timeout"], output=b"unfinished")
+
+    monkeypatch.setattr(resources.subprocess, "run", timed_out)
+    assert resources._gpu_utilization() is None
 
 
 def test_ps_parser_handles_executable_spaces(monkeypatch):

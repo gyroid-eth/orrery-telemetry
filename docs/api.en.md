@@ -78,6 +78,8 @@ The standard Dashboard advertises `machine_resources: true` on macOS and Linux/W
 
 `GET /api/machine-resources` shares each sample for about 4.5 seconds. During a refresh, it returns the last sample immediately when one is available. The `ts` field is the sample time in Unix seconds. The `pressure` object contains `cores`, the one-minute `load1`, `load_per_core`, `memory_available_bytes`, `memory_total_bytes`, `tmp_free_bytes`, and `tmp_total_bytes`. Unavailable values are `null`. macOS estimates available memory from free, inactive and speculative pages. Linux uses `MemAvailable`.
 
+API 79 returns `pressure.gpu_utilization_percent` when a GPU reading is available. The value is an integer from 0 to 100. With multiple GPUs, it is the highest available reading. macOS uses `IOAccelerator`, and Linux/WSL uses `nvidia-smi`. Peer relay includes the same field. Saturation thresholds depend on load, memory, and `/tmp` space.
+
 Each `browsers` row contains `id`, `pid`, `kind` (`headless` or `automation`), `agent`, `owner_active`, `age_seconds`, `cpu_percent`, `rss_bytes`, and `can_close`. The list includes headless Chromium browsers and browsers with `--remote-debugging-port`, `--remote-debugging-pipe`, or `--enable-automation`. Observed process ancestry takes precedence when identifying the owner. If ancestry is unavailable, the browser's working directory can identify the agent's worktree. Age, CPU and RSS are the main browser process's `ps` values. Unknown ownership, owner liveness or age is `null`. A failed process scan returns `browsers: null`.
 
 Send the displayed `{"id":"…"}` to `POST /api/machine-resources/browsers/close` over a loopback connection. The browser must have been adopted by PID 1. A browser qualifies if its owner is unknown or the known owner has exited. The endpoint checks these conditions and the current process identity, then sends one SIGTERM to the automation browser. HTTP 200 with `{"ok":true,"state":"signal_sent"}` acknowledges the signal. A non-loopback connection returns 403, a vanished process returns 404, a browser that fails the cleanup conditions returns 409, and unavailable process or signal facilities return 503.
@@ -112,7 +114,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","machine_resources":true,"api":78}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","machine_resources":true,"api":79}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.

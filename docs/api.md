@@ -79,6 +79,8 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 
 `GET /api/machine-resources` は約 4.5 秒間サンプルを共有します。更新中に最後のサンプルがあれば、その結果をすぐ返します。`ts` は観測時刻の Unix 秒です。`pressure` は `cores`、1 分平均の `load1`、`load_per_core`、`memory_available_bytes`、`memory_total_bytes`、`tmp_free_bytes`、`tmp_total_bytes` を返します。取得できない値は `null` です。macOS の利用可能メモリは free、inactive、speculative ページからの推定値です。Linux は `MemAvailable` を使います。
 
+API 79 は GPU 使用率を取得できた場合に `pressure.gpu_utilization_percent` を返します。0〜100 の整数で、複数の GPU では取得できた値の最大を返します。macOS は `IOAccelerator`、Linux／WSL は `nvidia-smi` を使います。この値は中継の応答にも含まれ、飽和の判定には使いません。
+
 `browsers` の各行は `id`、`pid`、`kind`（`headless`／`automation`）、`agent`、`owner_active`、`age_seconds`、`cpu_percent`、`rss_bytes`、`can_close` を持ちます。対象はヘッドレスの Chromium 系ブラウザと、`--remote-debugging-port`、`--remote-debugging-pipe`、`--enable-automation` のいずれかが付いたブラウザです。持ち主は観測したプロセスの親子関係を優先し、そこから判定できない場合はブラウザの作業ディレクトリが属するエージェントの worktree を使います。稼働時間、CPU、RSS はブラウザ本体の `ps` 値です。持ち主、稼働時間、または所有者の生存状態が不明なら該当する値は `null`、プロセス一覧の取得に失敗すると `browsers` が `null` です。
 
 `POST /api/machine-resources/browsers/close` はループバック接続から一覧の `{"id":"…"}` を受け付けます。PID 1 に引き取られ、持ち主が不明か、判明した持ち主の終了を確認できた自動化ブラウザが対象です。終了要求の直前に持ち主とプロセスの実体を再確認し、対象に SIGTERM を一度送ります。HTTP 200 の `{"ok":true,"state":"signal_sent"}` はシグナルの送信結果です。ループバック以外の接続は 403、対象が消えた場合は 404、停止条件を満たさない場合は 409、プロセス一覧やシグナル送信を利用できない場合は 503 を返します。
@@ -113,7 +115,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","machine_resources":true,"api":78}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","machine_resources":true,"api":79}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。

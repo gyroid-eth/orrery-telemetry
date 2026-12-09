@@ -9,6 +9,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import signal
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from xml.parsers.expat import ExpatError
 
 try:
     from dashboard import agent_process
@@ -38,10 +40,10 @@ _BROWSER_NAMES = frozenset({
 _AUTOMATION_SWITCHES = {"--remote-debugging-port", "--remote-debugging-pipe", "--enable-automation"}
 
 
-def _command(args):
+def _command(args, *, timeout=3):
     try:
         return subprocess.run(args, capture_output=True, text=True, check=True,
-                              errors="replace", timeout=3,
+                              errors="replace", timeout=timeout,
                               env=dict(os.environ, LC_ALL="C")).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -77,6 +79,32 @@ def _memory():
         return None, None
 
 
+def _mac_gpu_readings():
+    text = _command(["/usr/sbin/ioreg", "-a", "-r", "-d", "1", "-c", "IOAccelerator"], timeout=1)
+    try:
+        devices = plistlib.loads(text.encode("utf-8"))
+    except (ValueError, ExpatError):
+        return []
+    if not isinstance(devices, list):
+        return []
+    statistics = (device.get("PerformanceStatistics") for device in devices if isinstance(device, dict))
+    return [stats.get("Device Utilization %") for stats in statistics if isinstance(stats, dict)]
+
+
+def _gpu_utilization():
+    if sys.platform == "darwin":
+        readings = _mac_gpu_readings()
+    elif sys.platform == "linux":
+        executable = shutil.which("nvidia-smi") or shutil.which("/usr/lib/wsl/lib/nvidia-smi")
+        if not executable:
+            return None
+        text = _command([executable, "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"], timeout=1)
+        readings = [int(value) for value in re.findall(r"^[ \t]*([0-9]{1,3})[ \t]*\r?$", text, re.M)]
+    else:
+        return None
+    return max((value for value in readings if type(value) is int and 0 <= value <= 100), default=None)
+
+
 def pressure():
     cores = os.cpu_count()
     try:
@@ -89,9 +117,13 @@ def pressure():
         tmp_free, tmp_total = disk.free, disk.total
     except OSError:
         tmp_free, tmp_total = None, None
-    return dict(cores=cores, load1=load, load_per_core=load / cores if cores and load is not None else None,
-                memory_available_bytes=available, memory_total_bytes=total,
-                tmp_free_bytes=tmp_free, tmp_total_bytes=tmp_total)
+    values = dict(cores=cores, load1=load, load_per_core=load / cores if cores and load is not None else None,
+                  memory_available_bytes=available, memory_total_bytes=total,
+                  tmp_free_bytes=tmp_free, tmp_total_bytes=tmp_total)
+    gpu = _gpu_utilization()
+    if gpu is not None:
+        values["gpu_utilization_percent"] = gpu
+    return values
 
 
 def pressure_reasons(values):

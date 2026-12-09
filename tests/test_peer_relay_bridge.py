@@ -26,7 +26,7 @@ from agentstack_mail.peer_mail_https import (
     generate_self_signed_ip_cert,
 )
 from dashboard import server
-from test_dashboard_machine_resources import inventory  # noqa: F401
+from test_dashboard_machine_resources import inventory, metrics  # noqa: F401
 
 SAMPLE_PNG = (
     b"\x89PNG\r\n\x1a\n"
@@ -514,6 +514,7 @@ def test_peer_machine_resources_uses_destination_inventory(tmp_path, monkeypatch
     monkeypatch.setattr(destination_dashboard, "_MACHINE_RESOURCES", monitor)
     monkeypatch.setattr(server, "_MACHINE_RESOURCES", None)
     monkeypatch.setattr(server.machine_resources, "SUPPORTED", True)
+    monkeypatch.setattr(server.machine_resources, "pressure", lambda: dict(metrics(), gpu_utilization_percent=74))
     stack = _make_bridge_stack(tmp_path, monkeypatch)
     destination = ThreadingHTTPServer(("127.0.0.1", 0), destination_dashboard.Handler)
     threading.Thread(target=destination.serve_forever, daemon=True).start()
@@ -533,6 +534,7 @@ def test_peer_machine_resources_uses_destination_inventory(tmp_path, monkeypatch
         assert status == 200
         snapshot = json.loads(raw)
         assert snapshot == monitor.snapshot()
+        assert snapshot["pressure"]["gpu_utilization_percent"] == 74
         active, orphan = (next(row for row in snapshot["browsers"] if row["pid"] == pid) for pid in (42, 44))
         assert not active["can_close"] and orphan["can_close"]
         with monkeypatch.context() as off_host:
