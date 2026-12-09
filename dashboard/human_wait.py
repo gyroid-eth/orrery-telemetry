@@ -11,13 +11,15 @@ try:
     from .provider_stalls import locked_events, save_events
     from .question_screen import parse_question
     from .terminal_state import (
-        AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE, agy_url_approval, current_modal_activity, normalize,
+        AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE, agy_command_approval,
+        agy_mcp_approval, agy_url_approval, current_modal_activity, normalize,
     )
 except ImportError:  # executable dashboard/server.py
     from provider_stalls import locked_events, save_events
     from question_screen import parse_question
     from terminal_state import (
-        AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE, agy_url_approval, current_modal_activity, normalize,
+        AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE, agy_command_approval,
+        agy_mcp_approval, agy_url_approval, current_modal_activity, normalize,
     )
 
 
@@ -237,9 +239,9 @@ def observe(text, program, activity):
         if program == "agy" and len(rows) >= 3:
             if agy_url_approval(rows):
                 return Screen("approval", (AGY_URL_APPROVAL_TITLE, AGY_MCP_APPROVAL_CONTROLS))
-            if rows[-2] == AGY_MCP_APPROVAL_CONTROLS:
+            if agy_mcp_approval(rows):
                 return Screen("approval", ("Allow calling this tool?", AGY_MCP_APPROVAL_CONTROLS))
-            if rows[-2].startswith("↑/↓ Navigate · tab Amend"):
+            if agy_command_approval(rows):
                 return Screen("approval", ("Run this command?",))
     if program == "agy" and len(rows) >= 4 and rows[-1].startswith("? for shortcuts"):
         if (rows[-4] == rows[-2] and re.fullmatch(r"[─━]{8,}", rows[-2])

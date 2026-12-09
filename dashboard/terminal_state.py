@@ -93,8 +93,12 @@ _CLAUDE_CHROME_CHOICE_RE = re.compile(
 _AGY_COMMAND_APPROVAL_CONTROLS = "↑/↓ Navigate · tab Amend · ctrl+g edit/expand command"
 AGY_MCP_APPROVAL_CONTROLS = "↑/↓ Navigate · tab Amend"
 AGY_URL_APPROVAL_TITLE = "Allow access to this URL?"
-_AGY_APPROVAL_FOOTER_RE = re.compile(r"esc to cancel(?:\s{2,}[a-z-]+ · [^·]+ · [a-z]+)?")
-_AGY_MCP_STATUS = re.compile(r"(?:auto|plan|accept-edits) · [^·]+ · (?:low|medium|high|xhigh|max)")
+# A narrow pane clips the trailing effort, e.g. "accept-edits · Gemini 4 Neon (Medium".
+_AGY_MCP_STATUS_KEY = re.compile(
+    r"(?:auto|plan|accept-edits)·[^·]+·(?:low|medium|high|xhigh|max)")
+_AGY_MCP_STATUS_CLIPPED = re.compile(r"(?:auto|plan|accept-edits) · \S.*")
+_AGY_COMMAND_STATUS_CLIPPED = re.compile(
+    r"(?:esc to cancel(?: {2,}\S.*)?|(?:auto|plan|accept-edits) · \S.*)")
 _AGY_APPROVAL_OPTION_BREAK_RE = re.compile(r"\n(?=>? ?[1-9]\d*\. )")
 _AGY_COMMAND_ALWAYS_RE = re.compile(
     r"[1-9]\d*\. Yes, and always allow(?: in this conversation)? "
@@ -250,29 +254,129 @@ def claude_chrome_question(current):
     return bool(match and bool(match["no"]) != bool(match["yes"]))
 
 
+def _agy_choice_key(text):
+    """Compare product choices after removing every wrap, including mid-word ones."""
+    return "".join(text.split())
+
+
+def _agy_status_current(status, *, command=False):
+    """Recognize a complete or narrow-pane-clipped Antigravity status footer."""
+    if not status:
+        return False
+    key = _agy_choice_key("".join(status))
+    if command and key.startswith("esctocancel"):
+        key = key[len("esctocancel"):]
+    if key and _AGY_MCP_STATUS_KEY.fullmatch(key):
+        return True
+    if len(status) == 1:
+        if _AGY_MCP_STATUS_CLIPPED.fullmatch(status[0]):
+            return True
+        if command and _AGY_COMMAND_STATUS_CLIPPED.fullmatch(status[0]):
+            return True
+    return False
+
+
+def _agy_controls_index(rows, controls, *, clipped=False, command=False):
+    """Return where a current, possibly wrapped or clipped, controls footer starts.
+
+    Only status rows may follow it, so an old menu with newer output below is
+    not treated as the current screen. ``clipped`` accepts a pane that cuts the
+    controls line instead of wrapping it.
+    """
+    control_key = _agy_choice_key(controls)
+    for start in range(max(0, len(rows) - 8), len(rows)):
+        for end in range(start + 1, min(len(rows), start + 3) + 1):
+            joined = _agy_choice_key("".join(rows[start:end]))
+            if (joined != control_key
+                    and not (clipped and len(joined) >= 20 and control_key.startswith(joined))):
+                continue
+            if _agy_status_current(rows[end:], command=command):
+                return start
+    return None
+
+
 def agy_url_approval(rows):
     """Match Antigravity's current browser consent menu, including wrapped choices."""
-    if (len(rows) < 12 or rows[-2] != AGY_MCP_APPROVAL_CONTROLS
-            or not _AGY_MCP_STATUS.fullmatch(rows[-1])):
+    controls = _agy_controls_index(rows, AGY_MCP_APPROVAL_CONTROLS)
+    if controls is None:
         return False
-    for index in range(len(rows) - 9, 2, -1):
-        if rows[index] != AGY_URL_APPROVAL_TITLE:
-            continue
-        title, border, host = rows[index - 3:index]
-        if (title != "Browser action" or not re.fullmatch(r"─{8,}", border)
-                or not re.fullmatch(r"[^\s']+", host)):
-            return False
-        options = _AGY_APPROVAL_OPTION_BREAK_RE.split("\n".join(rows[index + 1:-2]))
-        return (sum(option.startswith("> ") for option in options) == 1
-                and [" ".join(option.removeprefix("> ").split()) for option in options] == [
-                    "1. Yes, allow access",
-                    f"2. Yes, and always allow access to '{host}' in this conversation",
-                    f"3. Yes, and always allow access to '{host}' (Persist to settings.json)",
-                    "4. No, deny access",
-                    f"5. No, and always deny access to '{host}' in this conversation",
-                    f"6. No, and always deny access to '{host}' (Persist to settings.json)",
-                ])
-    return False
+    menu = rows[:controls]
+    index = next((i for i in range(len(menu) - 1, 1, -1)
+                  if menu[i] == AGY_URL_APPROVAL_TITLE), None)
+    if index is None:
+        return False
+    border = index - 1
+    while border >= 0 and not re.fullmatch(r"─{8,}", menu[border]):
+        border -= 1
+    if border < 1 or menu[border - 1] != "Browser action":
+        return False
+    host = _agy_choice_key("".join(menu[border + 1:index]))
+    if not re.fullmatch(r"[^\s']+", host):
+        return False
+    options = _AGY_APPROVAL_OPTION_BREAK_RE.split("\n".join(menu[index + 1:]))
+    choices = [_agy_choice_key(option.removeprefix("> ")) for option in options]
+    expected = [
+        "1. Yes, allow access",
+        f"2. Yes, and always allow access to '{host}' in this conversation",
+        f"3. Yes, and always allow access to '{host}' (Persist to settings.json)",
+        "4. No, deny access",
+        f"5. No, and always deny access to '{host}' in this conversation",
+        f"6. No, and always deny access to '{host}' (Persist to settings.json)",
+    ]
+    return (sum(option.startswith("> ") for option in options) == 1
+            and choices == [_agy_choice_key(choice) for choice in expected])
+
+
+def agy_mcp_approval(rows):
+    """Match Antigravity's current MCP consent menu, including wrapped choices."""
+    controls = _agy_controls_index(rows, AGY_MCP_APPROVAL_CONTROLS)
+    if controls is None:
+        return False
+    menu = rows[:controls]
+    index = next((i for i in range(len(menu) - 1, 0, -1)
+                  if menu[i] == "Allow calling this tool?"), None)
+    if index is None:
+        return False
+    border = index - 1
+    while border >= 0 and not re.fullmatch(r"─{8,}", menu[border]):
+        border -= 1
+    if border < 0:
+        return False
+    tool = _agy_choice_key("".join(menu[border + 1:index]))
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", tool):
+        return False
+    options = _AGY_APPROVAL_OPTION_BREAK_RE.split("\n".join(menu[index + 1:]))
+    choices = [_agy_choice_key(option.removeprefix("> ")) for option in options]
+    expected = [
+        "1. Yes, allow tool call",
+        f"2. Yes, and always allow tool '{tool}' in this conversation",
+        f"3. Yes, and always allow tool '{tool}' (Persist to settings.json)",
+        "4. No, deny tool call",
+        f"5. No, and always deny tool '{tool}' in this conversation",
+        f"6. No, and always deny tool '{tool}' (Persist to settings.json)",
+    ]
+    return (sum(option.startswith("> ") for option in options) == 1
+            and choices == [_agy_choice_key(choice) for choice in expected])
+
+
+def agy_command_approval(rows):
+    """Match Antigravity's current command consent menu, including clipped footers."""
+    controls = _agy_controls_index(
+        rows, _AGY_COMMAND_APPROVAL_CONTROLS, clipped=True, command=True)
+    if controls is None:
+        return False
+    menu = rows[:controls]
+    index = next((i for i in range(len(menu) - 1, -1, -1)
+                  if menu[i] == "Run this command?"), None)
+    if index is None:
+        return False
+    options = _AGY_APPROVAL_OPTION_BREAK_RE.split("\n".join(menu[index + 1:]))
+    # The persistent allowances wrap at narrower terminal widths.
+    choices = [" ".join(option.removeprefix(">").split()) for option in options]
+    return (len(choices) >= 2 and choices[0] == "1. Yes, run command"
+            and re.fullmatch(r"[1-9]\d*\. No, cancel", choices[-1])
+            and any(option.startswith("> ") for option in options)
+            and all(_AGY_COMMAND_ALWAYS_RE.fullmatch(choice) for choice in choices[1:-1]))
 
 
 def current_modal_activity(current):
@@ -296,44 +400,11 @@ def current_modal_activity(current):
     # rather than reversing work/ask priority also preserves new work after an
     # answered modal that remains in the scrollback.
     rows = [row.strip() for row in current[-40:] if row.strip()]
-    if agy_url_approval(rows):
+    if agy_url_approval(rows) or agy_mcp_approval(rows) or agy_command_approval(rows):
         return "ask"
     rows = [row.strip() for row in current[-16:] if row.strip()]
     if not rows:
         return None
-    # MCP has six choices and a model status row without "esc to cancel".
-    # Require the same tool name in the heading and each persistent choice.
-    if (len(rows) >= 10 and rows[-2] == AGY_MCP_APPROVAL_CONTROLS
-            and _AGY_MCP_STATUS.fullmatch(rows[-1])):
-        tool, heading = rows[-10:-8]
-        options = rows[-8:-2]
-        if (heading == "Allow calling this tool?" and re.fullmatch(r"[\w.-]+/[\w.-]+", tool)
-                and sum(option.startswith("> ") for option in options) == 1
-                and [option.removeprefix("> ") for option in options] == [
-                    "1. Yes, allow tool call",
-                    f"2. Yes, and always allow tool '{tool}' in this conversation",
-                    f"3. Yes, and always allow tool '{tool}' (Persist to settings.json)",
-                    "4. No, deny tool call",
-                    f"5. No, and always deny tool '{tool}' in this conversation",
-                    f"6. No, and always deny tool '{tool}' (Persist to settings.json)"]):
-            return "ask"
-    # Antigravity puts the approval controls above its model status bar.
-    # The footer is either "esc to cancel" with the status bar, or the status
-    # bar alone (seen 2026-11-30 in an 87-column pane).
-    if (len(rows) >= 5 and rows[-2] == _AGY_COMMAND_APPROVAL_CONTROLS
-            and (_AGY_APPROVAL_FOOTER_RE.fullmatch(rows[-1])
-                 or _AGY_MCP_STATUS.fullmatch(rows[-1]))):
-        for index, row in enumerate(rows[:-4]):
-            if row != "Run this command?":
-                continue
-            options = _AGY_APPROVAL_OPTION_BREAK_RE.split("\n".join(rows[index + 1:-2]))
-            # The persistent allowances wrap at narrower terminal widths.
-            choices = [" ".join(option.removeprefix(">").split()) for option in options]
-            if (len(choices) >= 2 and choices[0] == "1. Yes, run command"
-                    and re.fullmatch(r"[1-9]\d*\. No, cancel", choices[-1])
-                    and any(option.startswith("> ") for option in options)
-                    and all(_AGY_COMMAND_ALWAYS_RE.fullmatch(choice) for choice in choices[1:-1])):
-                return "ask"
     # Codex hook trust has its own footer, not the normal command-approval one.
     # Require the complete current menu transcribed from the reviewed screen;
     # the title or a prose explanation of hook trust is not an approval UI.
