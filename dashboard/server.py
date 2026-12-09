@@ -3503,7 +3503,8 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
             launch = None
             if sid:
                 try:
-                    launch = _claude_chrome_policy_module().session_record(str(children), name, sid)
+                    launch = _claude_chrome_policy_module().session_record(
+                        str(children), name, _claude_launch_sid(name, sid))
                 except (OSError, ValueError, RuntimeError):
                     pass
             if launch is None and row.get("running"):
@@ -6642,7 +6643,7 @@ def _indexed_transcript(name: str, *, cache_files=False) -> str | None:
         return None
     tp = o.get("transcript_path")
     if isinstance(tp, str) and tp.endswith(".jsonl") and os.path.isfile(tp):
-        return tp
+        return claude_history.continuation_chain(tp, os.path.basename(tp)[:-6])[-1][1]
     return None
 
 
@@ -6810,6 +6811,17 @@ def _claude_chrome_policy_module():
     raise RuntimeError("claude_chrome_policy.py is unavailable")
 
 
+def _claude_launch_sid(session: str, sid: str) -> str:
+    """The id this conversation's launch record is filed under.
+
+    A conversation Claude Code moved to a new id keeps the record of an earlier
+    one; without this a resume would drop the recorded tool restrictions.
+    """
+    directory = os.path.join(RUNTIME_DIR, "child-agents")
+    return next((step for step in claude_history.conversation_ids(sid) if os.path.lexists(
+        os.path.join(directory, f"{session}.claude-launch.{step}.json"))), sid)
+
+
 def _claude_child_chrome(session: str, sid: str) -> tuple[bool, str, str]:
     """Return (``--chrome`` requested, launch id, error) for one Claude resume.
 
@@ -6824,6 +6836,7 @@ def _claude_child_chrome(session: str, sid: str) -> tuple[bool, str, str]:
     be validated stops the resume."""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", session or ""):
         return False, "", ""
+    sid = _claude_launch_sid(session, sid)
     directory = os.path.join(RUNTIME_DIR, "child-agents")
     path = os.path.join(directory, f"{session}.claude-launch.{sid}.json")
     if not os.path.lexists(path):
@@ -6845,6 +6858,7 @@ def _claude_child_tools(session: str, sid: str) -> tuple[dict | None, str]:
     the resume then rebuilds the same strict config and flags or stops."""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", session or ""):
         return None, ""
+    sid = _claude_launch_sid(session, sid)
     directory = os.path.join(RUNTIME_DIR, "child-agents")
     if not os.path.lexists(os.path.join(directory, f"{session}.claude-launch.{sid}.json")):
         return None, ""
@@ -6887,7 +6901,8 @@ def _claude_resume_tools_capability(session: str, sid: str, transcript: str) -> 
 
     Conversations without a launch record (almost every row) cost one lstat."""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", session or "") or not os.path.lexists(
-            os.path.join(RUNTIME_DIR, "child-agents", f"{session}.claude-launch.{sid}.json")):
+            os.path.join(RUNTIME_DIR, "child-agents",
+                         f"{session}.claude-launch.{_claude_launch_sid(session, sid)}.json")):
         return None
     chrome, _launch_id, chrome_error = _claude_child_chrome(session, sid)
     if chrome_error:
@@ -12253,7 +12268,7 @@ def _permission_resume_material(session, sid, *, live=None):
         cwd = _transcript_cwd(binding["transcript_path"])
         policy = _claude_chrome_policy_module()
         record = pathlib.Path(policy.session_path(str(directory), session, sid))
-        saved = policy.session_record(str(directory), session, sid)
+        saved = policy.session_record(str(directory), session, _claude_launch_sid(session, sid))
         provider = "claude"
         if ((saved is None or saved.get("standalone") is True)
                 and not os.path.lexists(directory / f"{session}.json")):
@@ -12742,7 +12757,7 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
                 return {"ok": False, "error": "Tools changes require a retained child conversation"}
             policy = _claude_chrome_policy_module()
             record = pathlib.Path(policy.session_path(str(runtime / "child-agents"), session, sid))
-            saved = policy.session_record(str(record.parent), session, sid)
+            saved = policy.session_record(str(record.parent), session, _claude_launch_sid(session, sid))
             old = {"base": saved["base"], "tools": saved["tools"]} if saved else {"base": "default", "tools": {}}
     if (provider == "claude" and saved and saved["claude_chrome"]
             and not {"browser", "browser_mode"}.intersection(old["tools"])):
