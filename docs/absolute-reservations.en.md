@@ -2,7 +2,9 @@
 
 [日本語](absolute-reservations.md)
 
-Instance-scope Mail uses the same reservation key at storage and lookup for Unicode spellings that are equivalent on a local APFS or HFS+ volume. Byte-distinguishing filesystems such as ext4 retain the literal path.
+Instance-scope Mail uses the same reservation key at storage and lookup for Unicode spellings that are equivalent on a local APFS or HFS+ volume. HFS+ leaves supplementary Unicode characters undecomposed. Byte-distinguishing filesystems such as ext4 retain the literal path.
+
+Delayed release after an edit uses the reservation IDs checked before the edit, so a parent directory move cannot prevent the release. The hook records a mismatch between the released count and the number of IDs in `release-failures.log`.
 
 ## Scope
 

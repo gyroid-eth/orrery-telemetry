@@ -276,15 +276,15 @@ def _unicode_key(value: str, rule: str | None) -> str:
                 raise ReservationError("UNICODE_RULES_UNKNOWN")
         return unicodedata.normalize("NFC", value)
     if rule == "hfs":
-        # Apple HFS+ excludes these ranges from canonical decomposition. Keep
-        # them as segment boundaries so NFC cannot accidentally alias them.
+        # HFS+ excludes these ranges and decomposes individual UTF-16 code
+        # units. Keep exclusions and supplementary characters as boundaries.
         result, pending = [], []
         for character in value:
             code = ord(character)
             if (
                 0x2000 <= code <= 0x2FFF
                 or 0xF900 <= code <= 0xFAFF
-                or 0x2F800 <= code <= 0x2FAFF
+                or code > 0xFFFF
             ):
                 result.append(unicodedata.ucd_3_2_0.normalize("NFC", "".join(pending)))
                 pending = []

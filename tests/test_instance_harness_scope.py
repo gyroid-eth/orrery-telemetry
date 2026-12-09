@@ -5,6 +5,7 @@ import json
 import sqlite3
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 import unicodedata
 
@@ -165,6 +166,66 @@ def test_instance_comparison_keeps_unicode_distinct_on_byte_distinguishing_files
     nfd = unicodedata.normalize("NFD", nfc)
     assert reservation_paths.instance_path_key(nfd) == nfd
     assert not app._reservation_paths_overlap(nfc, nfd, instance=True)
+
+
+def test_instance_hfs_keeps_supplementary_spellings_distinct(tmp_path, monkeypatch):
+    from agentstack_mail import app, reservation_paths
+
+    monkeypatch.setattr(reservation_paths, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(reservation_paths, "unicode_rule_at", lambda _: "hfs")
+    original = str(tmp_path / "\U0001D15E.txt")
+    decomposed = str(tmp_path / "\U0001D157\U0001D165.txt")
+    assert unicodedata.normalize("NFC", original) == decomposed
+    assert not app._reservation_paths_overlap(original, decomposed, instance=True)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS Unicode-equivalent filenames")
+def test_instance_delayed_release_survives_moved_unicode_parent(protection):
+    mail, project, ledger, _, env = protection
+    write_state(ledger, {"schema_version": 1, "state": "active",
+                         "roots": [{"path": str(project), "shared_id": None}]})
+    parent = project / unicodedata.normalize("NFD", "ガイド")
+    parent.mkdir()
+    target = parent / "note.txt"
+    target.write_text("fixture")
+    owner = {"agent_name": "EditorAlpha"}
+    lease, = call(mail, "file_reservation_paths", **owner, paths=[str(target)])["granted"]
+    assert lease["path_pattern"] == unicodedata.normalize("NFC", str(target))
+    assert lease["path_pattern"] != str(target)
+    with closing(sqlite3.connect(mail["db"])) as conn, conn:
+        conn.execute("UPDATE file_reservations SET path_pattern=? WHERE id=?", (str(target), lease["id"]))
+
+    pre, post, event = edit_case("claude", project)
+    event.update(tool_name="Edit", tool_input={"file_path": str(target)})
+    allowed = run_hook(pre, event, env, project)
+    assert allowed.returncode == 0, allowed.stderr
+    env["AGENTSTACK_RELEASE_GRACE_SECONDS"] = "2"
+    assert run_hook(post, {**event, "error": ""}, env, project).returncode == 0
+    state_dir = ledger.parent / "runtime/file_release_debounce"
+    state_file, = state_dir.iterdir()
+    parent.rename(project / "moved")
+    deadline = time.monotonic() + 10
+    while state_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not state_file.exists(), "delayed release worker did not finish"
+    with closing(sqlite3.connect(mail["db"])) as conn:
+        released, = conn.execute("SELECT released_ts FROM file_reservations WHERE id=?", (lease["id"],)).fetchone()
+    assert released is not None
+
+
+def test_instance_zero_release_is_recorded(protection):
+    mail, project, ledger, _, env = protection
+    write_state(ledger, {"schema_version": 1, "state": "active",
+                         "roots": [{"path": str(project), "shared_id": None}]})
+    owner = {"agent_name": "EditorAlpha"}
+    lease, = call(mail, "file_reservation_paths", **owner, paths=[str(project / "note.txt")])["granted"]
+    pre, post, event = edit_case("claude", project)
+    allowed = run_hook(pre, event, env, project)
+    assert allowed.returncode == 0, allowed.stderr
+    assert call(mail, "release_file_reservations", **owner, file_reservation_ids=[lease["id"]])["released"] == 1
+    assert run_hook(post, {**event, "error": ""}, env, project).returncode == 0
+    log = ledger.parent / "runtime/release-failures.log"
+    assert log.exists() and "expected 1, got 0" in log.read_text()
 
 
 @pytest.mark.parametrize("protection", [False], indirect=True)
