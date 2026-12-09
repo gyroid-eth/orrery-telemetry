@@ -74,7 +74,7 @@ agentstack-peer-mail init-tls \
 - **返信**:
   - `reply_message(message_id=...)` は元送信者 `Alpha@machine-a` を自動でリモート配送します。
   - `reply_message` を持たないバインドプロキシ経由のエージェント（子 Claude / Codex / Antigravity）は、通常の `send_message(to=["Alpha@machine-a"], thread_id=..., ...)` でそのまま返信できます。
-- **別マシンへの配送結果**。手元への配送を先に済ませ、別マシン宛てはマシンごとにまとめて並行送信します。リモート配送全体の待ち時間は最大 5 秒です。POST 前の一時的な接続エラーは、残り時間があれば同じ `delivery_id` で 1 回再試行します。接続できなければ `PEER_UNREACHABLE` を返します。POST を開始した後に受領を確認できなければ `PEER_DELIVERY_UNCONFIRMED` を返します。相手に届いている可能性があるため、この状態では再送案内を出しません。存在しない宛先は `RECIPIENT_NOT_FOUND`、引退済み宛先は `AGENT_RETIRED` を返します。
+- **別マシンへの配送結果**。手元への配送を先に済ませ、別マシンへは並行して送信します。同じマシンの宛先へは順に 1 件ずつ送り、リモート配送全体の待ち時間は最大 5 秒です。POST 前の一時的な接続エラーは、残り時間があれば同じ `delivery_id` で 1 回再試行します。接続できなければ、そのマシンの残りの宛先にも `PEER_UNREACHABLE` を返します。期限までに POST を開始できなかった宛先は `PEER_DELIVERY_NOT_SENT` になります。POST 後に受領を確認できなければ `PEER_DELIVERY_UNCONFIRMED` を返します。相手に届いている可能性があるため、この状態では再送案内を出しません。存在しない宛先は `RECIPIENT_NOT_FOUND`、引退済み宛先は `AGENT_RETIRED` を返します。
 
 ---
 

@@ -1197,7 +1197,7 @@ def test_e2e_remote_rejects_attachments_and_bcc_and_preserves_cc(
     assert node_a.call("fetch_inbox", {"project_key": node_a.project_key, "agent_name": "PolicyLocalGuard"}) == []
     assert node_b.call("fetch_inbox", {"project_key": node_b.project_key, "agent_name": "PolicyRemoteB"}) == []
 
-    # 3. A peer batch preserves cc and reports an unknown recipient separately.
+    # 3. A failed recipient on the same peer does not prevent the CC delivery.
     cc_res = node_a.call(
         "send_message",
         {
@@ -1356,19 +1356,22 @@ def test_peer_label_colliding_with_existing_project_slug_fails_closed(tmp_path: 
                 os.environ[k] = v
 
 
-def test_mixed_local_and_unreachable_peer_preserves_local_delivery(tmp_path: Path) -> None:
+@pytest.fixture
+def partial_peer_network(tmp_path: Path):
     # Keep TCP open without answering TLS, as when a tunnel to a sleeping peer stalls.
     mcp_port, https_port = _free_ports(2)
     cert_a = generate_self_signed_ip_cert(tmp_path / "a.pem", tmp_path / "a.key", bind_ip="127.0.0.1")
     cert_b = generate_self_signed_ip_cert(tmp_path / "b.pem", tmp_path / "b.key", bind_ip="127.0.0.1")
     cert_down = generate_self_signed_ip_cert(tmp_path / "down.pem", tmp_path / "down.key", bind_ip="127.0.0.1")
-    received = []
+    received: list[str] = []
+    release_receipt = threading.Event()
 
     def on_deliver(peer_label: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        if "delivery_id" not in payload:
-            # A server predating batch delivery.
-            return 400, {"error": "INVALID_ARGUMENT", "message": "delivery_id must be a non-empty string (<=128 chars)."}
-        received.append(payload["recipient_name"])
+        assert payload["delivery_id"]
+        recipient = payload["recipient_name"]
+        received.append(recipient)
+        if recipient == "AwaitingReceipt":
+            release_receipt.wait(timeout=8)
         return 200, {"status": "Delivered", "id": len(received)}
 
     healthy_peer = PeerMailHttpsServer(
@@ -1427,79 +1430,9 @@ def test_mixed_local_and_unreachable_peer_preserves_local_delivery(tmp_path: Pat
         )
         try:
             _wait_liveness(mcp_port, node.proc, log_path=node.log_path)
-            sender = node.register("PartialSender")
-            recipient = node.register("PartialLocalRcpt")
-            # Use the Codex proxy's default 10-second HTTP transport timeout.
-            client = AgentMailClient(HttpJsonRpcTransport(node.mcp_url))
-            with ThreadPoolExecutor(max_workers=1) as executor:
-                pending = executor.submit(
-                    client.send_message,
-                    project_key=node.project_key,
-                    agent_name=sender["name"],
-                    registration_token=sender["registration_token"],
-                    to=[
-                        recipient["name"], "Ghost@peer-down", "Other@peer-down",
-                        "Third@peer-down", "Available@peer-up",
-                    ],
-                    subject="Mixed partial",
-                    body_md="Keep local receipt",
-                )
-                connection, _ = sleeping_peer.accept()
-                with connection:
-                    inbox = client.fetch_inbox(
-                        project_key=node.project_key,
-                        agent_name=recipient["name"],
-                        registration_token=recipient["registration_token"],
-                        include_bodies=True,
-                    )
-                    assert len(inbox) == 1
-                    assert inbox[0]["subject"] == "Mixed partial"
-                    assert inbox[0]["body_md"] == "Keep local receipt"
-                    result = pending.result()
-
-            assert result["count"] == 2
-            assert result["deliveries"][0]["project"] == node.project_key
-            assert result["deliveries"][0]["payload"]["to"] == [recipient["name"]]
-            assert result["deliveries"][1]["payload"]["to"] == ["Available@peer-up"]
-            assert received == ["Available"]
-            assert [(error["recipient"], error["error"]) for error in result["errors"]] == [
-                ("Ghost@peer-down", "PEER_UNREACHABLE"),
-                ("Other@peer-down", "PEER_UNREACHABLE"),
-                ("Third@peer-down", "PEER_UNREACHABLE"),
-            ]
-            # Three recipients take one connection and one retry in total.
-            sleeping_peer.setblocking(False)
-            retry, _ = sleeping_peer.accept()
-            retry.close()
-            with pytest.raises(BlockingIOError):
-                sleeping_peer.accept()
-
-            fallback = node.call(
-                "send_message",
-                {
-                    "project_key": node.project_key,
-                    "sender_name": sender["name"],
-                    "to": ["First@peer-up", "Second@peer-up"],
-                    "subject": "Legacy peer",
-                    "body_md": "Deliver both recipients",
-                },
-            )
-            assert fallback["count"] == 2
-            assert received == ["Available", "First", "Second"]
-
-            ok, error = node.call_raw(
-                "send_message",
-                {
-                    "project_key": node.project_key,
-                    "sender_name": sender["name"],
-                    "to": ["Ghost@peer-down"],
-                    "subject": "Peer only",
-                    "body_md": "Report the peer failure",
-                },
-            )
-            assert not ok
-            assert "PEER_UNREACHABLE" in json.dumps(error)
+            yield node, sleeping_peer, received
         finally:
+            release_receipt.set()
             if node.proc.poll() is None:
                 node.proc.terminate()
                 try:
@@ -1507,6 +1440,104 @@ def test_mixed_local_and_unreachable_peer_preserves_local_delivery(tmp_path: Pat
                 except subprocess.TimeoutExpired:
                     node.proc.kill()
                     node.proc.wait(timeout=5)
+
+
+def test_mixed_local_and_unreachable_peer_preserves_local_delivery(partial_peer_network) -> None:
+    node, sleeping_peer, received = partial_peer_network
+    sender = node.register("PartialSender")
+    recipient = node.register("PartialLocalRcpt")
+    # Use the Codex proxy's default 10-second HTTP transport timeout.
+    client = AgentMailClient(HttpJsonRpcTransport(node.mcp_url))
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(
+            client.send_message,
+            project_key=node.project_key,
+            agent_name=sender["name"],
+            registration_token=sender["registration_token"],
+            to=[
+                recipient["name"], "Ghost@peer-down", "Other@peer-down",
+                "Third@peer-down", "Available@peer-up",
+            ],
+            subject="Mixed partial",
+            body_md="Keep local receipt",
+        )
+        connection, _ = sleeping_peer.accept()
+        with connection:
+            inbox = client.fetch_inbox(
+                project_key=node.project_key,
+                agent_name=recipient["name"],
+                registration_token=recipient["registration_token"],
+                include_bodies=True,
+            )
+            assert len(inbox) == 1
+            assert inbox[0]["subject"] == "Mixed partial"
+            assert inbox[0]["body_md"] == "Keep local receipt"
+            result = pending.result()
+
+    assert result["count"] == 2
+    assert result["deliveries"][0]["project"] == node.project_key
+    assert result["deliveries"][0]["payload"]["to"] == [recipient["name"]]
+    assert result["deliveries"][1]["payload"]["to"] == ["Available@peer-up"]
+    assert received == ["Available"]
+    assert [(error["recipient"], error["error"]) for error in result["errors"]] == [
+        ("Ghost@peer-down", "PEER_UNREACHABLE"),
+        ("Other@peer-down", "PEER_UNREACHABLE"),
+        ("Third@peer-down", "PEER_UNREACHABLE"),
+    ]
+    # The worker stops sending to this peer after the first recipient fails to connect.
+    sleeping_peer.setblocking(False)
+    retry, _ = sleeping_peer.accept()
+    retry.close()
+    with pytest.raises(BlockingIOError):
+        sleeping_peer.accept()
+
+
+@pytest.mark.parametrize("local_conflict", [False, True], ids=["keep-receipt", "zero-confirmed"])
+def test_peer_deadline_reports_confirmed_unconfirmed_and_unsent(partial_peer_network, local_conflict: bool) -> None:
+    node, _, received = partial_peer_network
+    sender = node.register("DeadlineSender")
+    recipients = ["Available@peer-up", "AwaitingReceipt@peer-up", "NeverSent@peer-up"]
+    if local_conflict:
+        local = node.register("BlockedLocal")
+        paths = node.call(
+            "file_reservation_paths",
+            {
+                "project_key": node.project_key,
+                "agent_name": local["name"],
+                "paths": [f"agents/{local['name']}/inbox/**"],
+            },
+        )
+        assert len(paths["granted"]) == 1
+        recipients[0] = local["name"]
+
+    result = node.call(
+        "send_message",
+        {
+            "project_key": node.project_key,
+            "sender_name": sender["name"],
+            "to": recipients,
+            "subject": "Peer deadline",
+            "body_md": "Keep confirmed receipts",
+        },
+    )
+    if local_conflict:
+        assert result["count"] == 0
+        assert result["deliveries"] == []
+        assert received == ["AwaitingReceipt"]
+        assert {error["error"] for error in result["errors"]} == {
+            "FILE_RESERVATION_CONFLICT", "PEER_DELIVERY_UNCONFIRMED", "PEER_DELIVERY_NOT_SENT",
+        }
+    else:
+        assert result["count"] == 1
+        assert result["deliveries"][0]["payload"]["to"] == ["Available@peer-up"]
+        assert received == ["Available", "AwaitingReceipt"]
+
+    remote_errors = [(error["recipient"], error["error"], error["recoverable"])
+                     for error in result["errors"] if error["project"] == "peer:peer-up"]
+    assert remote_errors == [
+        ("AwaitingReceipt@peer-up", "PEER_DELIVERY_UNCONFIRMED", False),
+        ("NeverSent@peer-up", "PEER_DELIVERY_NOT_SENT", True),
+    ]
 
 
 # ---------------------------------------------------------------------------

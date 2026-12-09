@@ -32,6 +32,7 @@ MAX_DELIVER_BODY_BYTES = 256 * 1024  # 256 KiB
 # The Codex proxy waits 10 seconds for the whole Mail HTTP request.
 PEER_DELIVERY_BUDGET_SECONDS = 5.0
 PEER_DELIVERY_UNCONFIRMED = "PEER_DELIVERY_UNCONFIRMED"
+PEER_DELIVERY_NOT_SENT = "PEER_DELIVERY_NOT_SENT"
 _DELIVERY_CONNECT_TIMEOUT_SECONDS = 1.5
 
 
@@ -47,6 +48,18 @@ class PeerMailDeliveryError(RuntimeError):
     def message_with_code(self) -> str:
         message = str(self)
         return message if message.startswith(f"{self.code}:") else f"{self.code}: {message}"
+
+    @property
+    def recoverable(self) -> bool:
+        return self.code in {"PEER_UNREACHABLE", PEER_DELIVERY_NOT_SENT}
+
+    @classmethod
+    def not_sent(cls, peer_label: str) -> PeerMailDeliveryError:
+        return cls(
+            PEER_DELIVERY_NOT_SENT,
+            f"Delivery to peer machine '{peer_label}' did not start before the deadline.",
+            status=503,
+        )
 
     @classmethod
     def unconfirmed(cls, peer_label: str) -> PeerMailDeliveryError:
@@ -537,18 +550,16 @@ class PeerMailHttpsClient:
         req_timeout = self.timeout if timeout is None else max(0.1, float(timeout))
 
         def time_left(limit: float) -> float:
-            if deadline is None:
-                return limit
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("Peer delivery deadline elapsed")
-            return min(limit, remaining)
+            return limit if deadline is None else min(limit, deadline - time.monotonic())
 
-        connect_timeout = req_timeout if body_bytes is None else min(req_timeout, _DELIVERY_CONNECT_TIMEOUT_SECONDS)
+        connect_limit = req_timeout if body_bytes is None else min(req_timeout, _DELIVERY_CONNECT_TIMEOUT_SECONDS)
+        connect_timeout = time_left(connect_limit)
+        if connect_timeout <= 0:
+            raise PeerMailDeliveryError.not_sent(endpoint.label)
         conn = http.client.HTTPSConnection(
             host=parsed.hostname,
             port=parsed.port,
-            timeout=time_left(connect_timeout),
+            timeout=connect_timeout,
             context=ssl_ctx,
         )
         try:
@@ -567,11 +578,10 @@ class PeerMailHttpsClient:
                     status=403,
                 )
 
-            if on_post is not None:
-                # Publish before the final deadline check so a timed-out caller
-                # can never report a safe retry while this worker starts a POST.
-                on_post()
-            sock.settimeout(time_left(req_timeout))
+            send_timeout = time_left(req_timeout)
+            if send_timeout <= 0:
+                raise PeerMailDeliveryError.not_sent(endpoint.label)
+            sock.settimeout(send_timeout)
             try:
                 if body_bytes is not None:
                     headers = {
@@ -579,8 +589,13 @@ class PeerMailHttpsClient:
                         "Content-Length": str(len(body_bytes)),
                         "Connection": "close",
                     }
+                    if on_post is not None:
+                        on_post()
                     conn.request(method, path, body=body_bytes, headers=headers)
-                    sock.settimeout(time_left(req_timeout))
+                    response_timeout = time_left(req_timeout)
+                    if response_timeout <= 0:
+                        raise PeerMailDeliveryError.unconfirmed(endpoint.label)
+                    sock.settimeout(response_timeout)
                 else:
                     conn.request(method, path, headers={"Accept": "application/json", "Connection": "close"})
                 resp = conn.getresponse()
@@ -670,7 +685,9 @@ class PeerMailHttpsClient:
                 code = str(resp_body.get("error") or f"HTTP_{status}")
                 message = str(resp_body.get("message") or f"Peer '{endpoint.label}' returned HTTP {status}.")
                 raise PeerMailDeliveryError(code, message, status=status)
-            except PeerMailDeliveryError:
+            except PeerMailDeliveryError as exc:
+                if exc.code == PEER_DELIVERY_NOT_SENT and last_exc is not None:
+                    break
                 raise
             except ssl.SSLError as exc:
                 raise PeerMailDeliveryError(

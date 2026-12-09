@@ -74,7 +74,7 @@ No extra tools or special arguments are required:
 - **Reply**:
   - Agents with `reply_message(message_id=...)` reply directly to `Alpha@machine-a` and the server routes it back to `machine-a`.
   - Bound-proxy agents without `reply_message` (child Claude, Codex, Antigravity) reply with normal `send_message(to=["Alpha@machine-a"], thread_id=..., ...)`.
-- **Remote delivery results**. Mail delivers to local recipients first and sends remote recipients in parallel batches by peer, with a shared five-second budget. Transient connection errors before the POST are retried once with the same `delivery_id` if time remains. Connection failures return `PEER_UNREACHABLE`. If the POST starts and the sender cannot confirm receipt, it returns `PEER_DELIVERY_UNCONFIRMED` without retry advice because the message may have arrived. Missing or retired remote recipients return `RECIPIENT_NOT_FOUND` or `AGENT_RETIRED`.
+- **Remote delivery results**. Mail delivers to local recipients first and sends to remote machines in parallel. Each machine receives one recipient at a time, with a shared five-second budget for remote delivery. Transient connection errors before the POST are retried once with the same `delivery_id` if time remains. If the connection fails, Mail also returns `PEER_UNREACHABLE` for the remaining recipients on that machine. Recipients whose POST cannot start before the deadline get `PEER_DELIVERY_NOT_SENT`. If the POST starts and the sender cannot confirm receipt, it returns `PEER_DELIVERY_UNCONFIRMED` without retry advice because the message may have arrived. Missing or retired remote recipients return `RECIPIENT_NOT_FOUND` or `AGENT_RETIRED`.
 
 ---
 
