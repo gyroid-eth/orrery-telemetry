@@ -68,17 +68,21 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | save or clear a peer agent's role (API 73) |
+| GET | `/api/peer-relay/<machine>/api/machine-resources` | none | read peer pressure and automation browsers (API 78) |
+| POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | request peer automation browser termination (API 78) |
 | POST | `/api/spawn` | spawn payload | child launch result |
 
 ## Machine resources
 
-The standard Dashboard advertises `machine_resources: true` in API 77 on macOS and Linux/WSL. Each request applies to the host that serves it.
+The standard Dashboard advertises `machine_resources: true` on macOS and Linux/WSL. Direct requests apply to the host running that Dashboard.
 
 `GET /api/machine-resources` shares each sample for about 4.5 seconds. During a refresh, it returns the last sample immediately when one is available. The `ts` field is the sample time in Unix seconds. The `pressure` object contains `cores`, the one-minute `load1`, `load_per_core`, `memory_available_bytes`, `memory_total_bytes`, `tmp_free_bytes`, and `tmp_total_bytes`. Unavailable values are `null`. macOS estimates available memory from free, inactive and speculative pages. Linux uses `MemAvailable`.
 
 Each `browsers` row contains `id`, `pid`, `kind` (`headless` or `automation`), `agent`, `owner_active`, `age_seconds`, `cpu_percent`, `rss_bytes`, and `can_close`. The list includes headless Chromium browsers and browsers with `--remote-debugging-port`, `--remote-debugging-pipe`, or `--enable-automation`. Observed process ancestry establishes ownership. Age, CPU and RSS are the main browser process's `ps` values. Unknown ownership, owner liveness or age is `null`. A failed process scan returns `browsers: null`.
 
 Send the displayed `{"id":"…"}` to `POST /api/machine-resources/browsers/close` over a loopback connection. The browser must have been adopted by PID 1. A browser qualifies if its owner is unknown or the known owner has exited. The endpoint checks these conditions and the current process identity, then sends one SIGTERM to the automation browser. HTTP 200 with `{"ok":true,"state":"signal_sent"}` acknowledges the signal. A non-loopback connection returns 403, a vanished process returns 404, a browser that fails the cleanup conditions returns 409, and unavailable process or signal facilities return 503.
+
+In API 78, prefix either endpoint path with `/api/peer-relay/<machine>` on the local Dashboard over loopback. Use the peer's `peer_id` from `/api/peer-snapshot` as `<machine>`. Peer Mail authenticates the connection with mTLS, and the destination Dashboard supplies the measurements and checks whether the browser can be closed. Use an `id` from the same peer's GET. An unsupported peer relay or machine-resources endpoint returns 404 `machine_resources_unsupported`. Unreachable Peer Mail returns 503 `peer_relay_unavailable`, and an unavailable destination Dashboard returns 503 `dashboard_unavailable`. A vanished browser returns 404 `browser_not_found`.
 
 `saturation_reasons` lists active thresholds. `load` requires a per-core load of at least 1.5, `memory` requires less than 5% available memory, and `tmp` requires less free space than the smaller of 1 GiB or 5% of capacity. After 60 seconds of sustained pressure, the host sends one Mail alert to a parentless local agent with a running child. A definite Mail rejection lets the host try the next candidate. The host can send a new alert after five continuous minutes of healthy measurements for every threshold. The Mail lists processes with the highest CPU or RSS and their agent owners where known.
 
@@ -106,7 +110,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","machine_resources":true,"api":77}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","machine_resources":true,"api":78}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.

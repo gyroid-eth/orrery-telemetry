@@ -39,6 +39,9 @@ from .peer_mail_https import (
 LABEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 AGENT_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,127}$")
 AGENT_ROLE_PATH = "/api/agent-role"
+MACHINE_RESOURCES_PATH = "/api/machine-resources"
+MACHINE_BROWSER_CLOSE_PATH = MACHINE_RESOURCES_PATH + "/browsers/close"
+_MACHINE_RESOURCE_PATHS = {MACHINE_RESOURCES_PATH, MACHINE_BROWSER_CLOSE_PATH}
 RECIPIENT_PATH = "/v1/recipient"
 VALID_IMPORTANCE = frozenset({"low", "normal", "high", "urgent"})
 MACHINE_STYLE_PALETTE: tuple[tuple[str, str, str, str, str], ...] = (
@@ -66,6 +69,7 @@ RELAY_SPAWN_PATHS = frozenset(
 )
 RELAY_ALLOWED_GET_PATHS = frozenset(
     {
+        MACHINE_RESOURCES_PATH,
         "/api/edge-messages",
         "/view/history",
         "/view/mail",
@@ -87,6 +91,7 @@ RELAY_ALLOWED_GET_PATHS = frozenset(
 RELAY_ALLOWED_POST_PATHS = frozenset(
     {
         AGENT_ROLE_PATH,
+        MACHINE_BROWSER_CLOSE_PATH,
         "/view/conversation/document",
     "/view/conversation/path",
         "/view/terminal/targets",
@@ -126,7 +131,7 @@ def _sanitize_header_value(raw: str | None, *, max_len: int = 256) -> str | None
 
 
 def validate_relay_target(method: str, raw_target: str) -> tuple[str, str] | None:
-    """Validate an allowlisted mobile-relay path/query; return (path, target) or None."""
+    """Validate an allowlisted relay path/query; return (path, target) or None."""
     method_upper = method.upper() if isinstance(method, str) else ""
     if method_upper not in {"GET", "HEAD", "POST"}:
         return None
@@ -143,6 +148,8 @@ def validate_relay_target(method: str, raw_target: str) -> tuple[str, str] | Non
     if "%" in path:
         return None
     if method_upper in {"GET", "HEAD"}:
+        if path == MACHINE_RESOURCES_PATH and (sep or method_upper != "GET"):
+            return None
         if path not in RELAY_ALLOWED_GET_PATHS:
             return None
         return path, (f"{path}?{query}" if sep else path)
@@ -875,7 +882,10 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
                     if content_length < 0:
                         self._send_json(400, {"ok": False, "error": "invalid_content_length"})
                         return
-                    if content_length > owner.max_relay_body_bytes:
+                    max_body = owner.max_relay_body_bytes
+                    if raw_tail == MACHINE_BROWSER_CLOSE_PATH:
+                        max_body = min(max_body, 512)
+                    if content_length > max_body:
                         self._send_json(413, {"ok": False, "error": "payload_too_large"})
                         return
                     body_bytes = self.rfile.read(content_length) if content_length > 0 else b""
@@ -1353,29 +1363,34 @@ class PeerMailRuntime:
     def _handle_agents(self, _peer_label: str) -> tuple[int, dict[str, Any]]:
         return 200, self.collect_local_roster()
 
-    def _relay_agent_role(self, body: bytes) -> tuple[int, str, bytes, list[tuple[str, str]]]:
+    def _relay_dashboard(self, method: str, path: str, body: bytes | None) -> tuple[int, str, bytes, list[tuple[str, str]]]:
+        """Forward an admitted peer request to the destination's loopback dashboard."""
         unavailable = (503, "application/json", b'{"ok":false,"error":"dashboard_unavailable"}', [])
         try:
             dashboard = urlparse(self._dashboard_agents_url())
             if dashboard.scheme != "http" or dashboard.hostname not in {"127.0.0.1", "localhost", "::1"}:
                 return unavailable
+            headers = {"Connection": "close"}
+            if method == "POST":
+                headers["Content-Type"] = "application/json"
             with closing(http.client.HTTPConnection(dashboard.hostname, dashboard.port or 80,
                                                     timeout=_RELAY_UPSTREAM_TIMEOUT)) as conn:
-                conn.request("POST", AGENT_ROLE_PATH, body=body,
-                             headers={"Content-Type": "application/json", "Connection": "close"})
+                conn.request(method, path, body=body, headers=headers)
                 response = conn.getresponse()
-                if response.headers.get_content_type() != "application/json":
-                    return unavailable
                 status = response.status
+                content_type = response.headers.get_content_type()
+                # Older dashboards may send a plain-text 404 for an absent route.
+                if content_type != "application/json" and not (status == 404 and path in _MACHINE_RESOURCE_PATHS):
+                    return unavailable
                 raw = response.read(MAX_RELAY_RESPONSE_BYTES + 1)
         except (OSError, ValueError, http.client.HTTPException):
             return unavailable
         if len(raw) > MAX_RELAY_RESPONSE_BYTES:
             return unavailable
-        if status == 200:
+        if status == 200 and path == AGENT_ROLE_PATH:
             with self._roster_cache_lock:
                 self._roster_cache = None
-        return status, "application/json", raw, []
+        return status, content_type, raw, []
 
     def _handle_relay(
         self,
@@ -1394,8 +1409,8 @@ class PeerMailRuntime:
                 [],
             )
         relay_path, target = validated
-        if relay_path == AGENT_ROLE_PATH:
-            return self._relay_agent_role(body_bytes or b"")
+        if relay_path == AGENT_ROLE_PATH or relay_path in _MACHINE_RESOURCE_PATHS:
+            return self._relay_dashboard(method, relay_path, body_bytes)
         mobile_cfg = _load_local_mobile_relay_config()
         if mobile_cfg is None:
             return (

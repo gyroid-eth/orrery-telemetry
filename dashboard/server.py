@@ -57,7 +57,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs, urlencode
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 77
+API_GENERATION = 78
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -16478,7 +16478,9 @@ _PEER_RELAY_PREFIX = "/api/peer-relay/"
 _PEER_RELAY_MAX_POST_BYTES = 12 * 1024 * 1024
 _PEER_RELAY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 _PEER_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_PEER_MACHINE_RESOURCE_PATHS = {machine_resources.GET_PATH, machine_resources.CLOSE_PATH}
 _PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
+    machine_resources.GET_PATH,
     "/api/edge-messages",
     "/view/history",
     "/view/mail",
@@ -16497,6 +16499,7 @@ _PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
     "/view/spawn/status",
 })
 _PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
+    machine_resources.CLOSE_PATH,
     "/api/agent-role",
     "/view/conversation/document",
     "/view/conversation/path",
@@ -16683,6 +16686,8 @@ def _validate_peer_relay_target(method: str, raw_target: str) -> tuple[str, str]
     if "%" in path:
         return None
     if method_upper in {"GET", "HEAD"}:
+        if path == machine_resources.GET_PATH and (sep or method_upper != "GET"):
+            return None
         if path not in _PEER_RELAY_ALLOWED_GET_PATHS:
             return None
         return path, (f"{path}?{query}" if sep else path)
@@ -17764,8 +17769,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b'{"ok":false,"error":"not_found"}', "application/json; charset=utf-8")
             return
         peer_label, relay_path, target = parsed
-        if relay_path == "/api/agent-role" and not _is_loopback_client(self.client_address[0]):
+        machine_request = relay_path in _PEER_MACHINE_RESOURCE_PATHS
+        if (machine_request or relay_path == "/api/agent-role") and not _is_loopback_client(self.client_address[0]):
+            self.close_connection = True
             self._send(403, b'{"ok":false,"error":"loopback_only"}', "application/json; charset=utf-8")
+            return
+        if machine_request and FRESH_MODE:
+            self.close_connection = True
+            self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}',
+                       "application/json; charset=utf-8")
             return
         cfg = _load_peer_snapshot_config()
         if cfg is None:
@@ -17806,7 +17818,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, b'{"ok":false,"error":"invalid_content_length"}', "application/json; charset=utf-8")
                 return
             content_length = int(lengths[0])
-            if content_length > _PEER_RELAY_MAX_POST_BYTES:
+            max_body = 512 if relay_path == machine_resources.CLOSE_PATH else _PEER_RELAY_MAX_POST_BYTES
+            if content_length > max_body:
                 self._send(413, b'{"ok":false,"error":"payload_too_large"}', "application/json; charset=utf-8")
                 return
             body_bytes = self.rfile.read(content_length) if content_length > 0 else b""
@@ -17832,6 +17845,17 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ssl.SSLError, http.client.HTTPException, TimeoutError, _PeerSnapshotError):
             self._send(503, b'{"ok":false,"error":"peer_relay_unavailable"}', "application/json; charset=utf-8")
             return
+
+        if machine_request and status == 404:
+            try:
+                failure = json.loads(raw_resp)
+            except ValueError:
+                failure = None
+            if not (relay_path == machine_resources.CLOSE_PATH and isinstance(failure, dict)
+                    and failure.get("error") == "browser_not_found"):
+                self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}',
+                           "application/json; charset=utf-8")
+                return
 
         if status == 200 and relay_path == "/api/agent-role":
             key = (peer["base_url"], peer["cert_sha256"], peer["label"].lower())

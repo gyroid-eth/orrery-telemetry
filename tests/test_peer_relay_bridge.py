@@ -25,6 +25,7 @@ from agentstack_mail.peer_mail_https import (
     generate_self_signed_ip_cert,
 )
 from dashboard import server
+from test_dashboard_machine_resources import inventory  # noqa: F401
 
 SAMPLE_PNG = (
     b"\x89PNG\r\n\x1a\n"
@@ -247,6 +248,7 @@ def _make_bridge_stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         encoding="utf-8",
     )
     monkeypatch.setenv("AGENTSTACK_MOBILE_CONFIG", str(mobile_cfg_path))
+    monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{mock_relay.server_port}")
 
     db_b = tmp_path / "node_b.sqlite3"
     _seed_empty_db(db_b)
@@ -502,6 +504,126 @@ def test_peer_role_edit_updates_destination_annotation_and_roster(tmp_path, monk
         _teardown_bridge_stack(stack)
 
 
+def test_peer_machine_resources_uses_destination_inventory(tmp_path, monkeypatch, inventory):
+    from dashboard import provider_server as destination_dashboard
+
+    monitor, _ = inventory
+    signals = []
+    monkeypatch.setattr(monitor, "_terminate", lambda row, browser_id: signals.append((row.pid, browser_id)))
+    monkeypatch.setattr(destination_dashboard, "_MACHINE_RESOURCES", monitor)
+    monkeypatch.setattr(server, "_MACHINE_RESOURCES", None)
+    monkeypatch.setattr(server.machine_resources, "SUPPORTED", True)
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    destination = ThreadingHTTPServer(("127.0.0.1", 0), destination_dashboard.Handler)
+    threading.Thread(target=destination.serve_forever, daemon=True).start()
+    monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{destination.server_port}")
+    monkeypatch.setenv("AGENTSTACK_MOBILE_CONFIG", str(tmp_path / "no-mobile.json"))
+    source = stack["dash_httpd"].server_port
+    prefix = "/api/peer-relay/node-b"
+    read_path = prefix + server.machine_resources.GET_PATH
+    close_path = prefix + server.machine_resources.CLOSE_PATH
+
+    def close(browser_id):
+        status, _, raw = _http_req(source, "POST", close_path, body=json.dumps({"id": browser_id}).encode())
+        return status, json.loads(raw)
+
+    try:
+        status, _, raw = _http_req(source, "GET", read_path)
+        assert status == 200
+        snapshot = json.loads(raw)
+        assert snapshot == monitor.snapshot()
+        active, orphan = (next(row for row in snapshot["browsers"] if row["pid"] == pid) for pid in (42, 44))
+        assert not active["can_close"] and orphan["can_close"]
+        with monkeypatch.context() as off_host:
+            off_host.setattr(server, "_is_loopback_client", lambda address: False)
+            status, _, raw = _http_req(source, "GET", read_path)
+            assert (status, json.loads(raw)) == (403, {"ok": False, "error": "loopback_only"})
+            status, _, raw = _http_req(source, "POST", close_path, headers={
+                "Content-Type": "application/json", "Content-Length": "80",
+            })
+            assert (status, json.loads(raw)) == (403, {"ok": False, "error": "loopback_only"})
+        with monkeypatch.context() as fresh:
+            fresh.setattr(server, "FRESH_MODE", True)
+            assert close(orphan["id"]) == (404, {"ok": False, "error": "machine_resources_unsupported"})
+        status, _, _ = _http_req(source, "POST", close_path, headers={
+            "Content-Type": "application/json", "Content-Length": "513",
+        })
+        assert status == 413
+        assert close(active["id"]) == (409, {"ok": False, "error": "browser_not_closable"})
+        assert close("0" * 64) == (404, {"ok": False, "error": "browser_not_found"})
+        ca, cb, cu = stack["ca"], stack["cb"], stack["cu"]
+        peer_close = "/v1/relay" + server.machine_resources.CLOSE_PATH
+        status, _, _ = _mtls_req(
+            stack["rt_b"].bound_port, "POST", peer_close,
+            ca_cert=cb["cert_path"], client_cert=ca["cert_path"], client_key=ca["key_path"],
+            headers={"Content-Type": "application/json", "Content-Length": "513"},
+        )
+        assert status == 413
+        with pytest.raises((OSError, http.client.HTTPException)):
+            _mtls_req(
+                stack["rt_b"].bound_port, "POST", peer_close,
+                ca_cert=cb["cert_path"], client_cert=cu["cert_path"], client_key=cu["key_path"],
+                body=json.dumps({"id": orphan["id"]}).encode(),
+            )
+        assert signals == []
+        assert close(orphan["id"]) == (200, {"ok": True, "state": "signal_sent"})
+        assert signals == [(orphan["pid"], orphan["id"])]
+        assert stack["recorded"] == []
+    finally:
+        destination.shutdown()
+        destination.server_close()
+        _teardown_bridge_stack(stack)
+
+
+def test_peer_machine_resources_reports_old_and_unreachable_peers(tmp_path, monkeypatch):
+    from agentstack_mail import peer_mail
+
+    class OldDashboard(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_error(404)
+
+        do_POST = do_GET
+
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    old_dashboard = ThreadingHTTPServer(("127.0.0.1", 0), OldDashboard)
+    thread = threading.Thread(target=old_dashboard.serve_forever, daemon=True)
+    thread.start()
+    try:
+        source = stack["dash_httpd"].server_port
+
+        def expect(code, error):
+            for method, path, body in (
+                ("GET", server.machine_resources.GET_PATH, None),
+                ("POST", server.machine_resources.CLOSE_PATH, b'{}'),
+            ):
+                status, _, raw = _http_req(source, method, "/api/peer-relay/node-b" + path, body=body)
+                assert (status, json.loads(raw)) == (code, {"ok": False, "error": error})
+
+        with monkeypatch.context() as old_mail:
+            old_mail.setattr(peer_mail, "RELAY_ALLOWED_GET_PATHS",
+                             peer_mail.RELAY_ALLOWED_GET_PATHS - {server.machine_resources.GET_PATH})
+            old_mail.setattr(peer_mail, "RELAY_ALLOWED_POST_PATHS",
+                             peer_mail.RELAY_ALLOWED_POST_PATHS - {server.machine_resources.CLOSE_PATH})
+            expect(404, "machine_resources_unsupported")
+        monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{old_dashboard.server_port}")
+        expect(404, "machine_resources_unsupported")
+        with socket.socket() as offline:
+            offline.bind(("127.0.0.1", 0))
+            monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{offline.getsockname()[1]}")
+            expect(503, "dashboard_unavailable")
+        stack["rt_b"].stop()
+        expect(503, "peer_relay_unavailable")
+        assert stack["recorded"] == []
+    finally:
+        old_dashboard.shutdown()
+        thread.join()
+        old_dashboard.server_close()
+        _teardown_bridge_stack(stack)
+
+
 def test_peer_relay_disallowed_paths_fail_closed_both_layers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     stack = _make_bridge_stack(tmp_path, monkeypatch)
     try:
@@ -517,6 +639,11 @@ def test_peer_relay_disallowed_paths_fail_closed_both_layers(tmp_path: Path, mon
             ("POST", "/api/annotate", b"{}"),
             ("GET", "/api/agent-role", None),
             ("POST", "/api/agent-role?extra=1", b"{}"),
+            ("HEAD", "/api/machine-resources", None),
+            ("GET", "/api/machine-resources?extra=1", None),
+            ("GET", "/api/machine-resources/browsers/close", None),
+            ("POST", "/api/machine-resources", b"{}"),
+            ("POST", "/api/machine-resources/browsers/close?extra=1", b"{}"),
             ("GET", "/telemetry/demo", None),
             ("GET", "/../secret", None),
             ("POST", "/../secret", b"{}"),

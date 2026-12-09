@@ -37,6 +37,8 @@ Dashboard API 74 では、稼働中の dsh と Hermes の effort を変更でき
 
 API 77 は macOS と Linux／WSL の負荷、メモリ、`/tmp` の空きを表示し、孤立した自動化ブラウザをローカル接続から閉じる操作に対応します。[マシンの状態とブラウザ](docs/api.md#machine-resources)
 
+API 78 では、Peer Mail で接続した別の機械の計測結果を読み、その機械の孤立した自動化ブラウザを閉じられます。[マシンの状態とブラウザ](docs/api.md#machine-resources)
+
 新規に install した ORRERY Mail は、空のデータベースを初期化する時点で単一の
 canonical project と `namespace_metadata.scope_mode=instance` を書き込み、最初から
 **instance scope**（新しい方式）で始まります。切り替え作業は不要です。既存の
