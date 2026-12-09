@@ -168,6 +168,23 @@ a healthy endpoint without the owned PID
 file, or an endpoint reporting another database is refused rather than stopped
 or reused.
 
+When the health check of a managed runner fails, `start` and `status` add the
+result of the last probe, as in `(last probe: timeout)`. Results include
+`timeout`, an HTTP status such as `HTTP 503`, `MCP error`, and
+`database mismatch`.
+
+### Fetching the inbox and removing old messages
+
+- With `since_id`, `fetch_inbox` returns only messages with a greater ID.
+  When `include_bodies` is `false` (the default), bodies are not read from the
+  database.
+- By default no message is removed from the database. Pass
+  `AGENTSTACK_MAIL_RETENTION_READ_DAYS` (days) to the Mail process to remove,
+  a little at a time every hour, messages older than that which everyone has
+  read and whose required acknowledgements (acks) are all in. Messages with
+  replies are kept. The Git archive keeps the history.
+- A newly created SQLite database reclaims free pages a little at a time.
+
 ### Daemon logs
 
 Managed service renders default `AGENTSTACK_MAIL_LOG_RICH_ENABLED` and
