@@ -33209,6 +33209,10 @@ function buildEls(){
     events:netNodeEvents()
   });
   window.OrreryNetworkCore.paint(gmap,gEls,NSIZE);
+  // Rebuilds that immediately start physics use its settled paint instead.
+  queueMicrotask(()=>{
+    if(!simRAF&&!netSuspended)window.OrreryNetworkCore.rasterizeClouds?.(gEls,gView.k);
+  });
   fitAnnotPills();
   netRefreshNodeKeys();
   reattachMurmurs();
@@ -33546,6 +33550,7 @@ function applyView(){
   gsvg.setAttribute('viewBox',
     `${gView.vx.toFixed(2)} ${gView.vy.toFixed(2)} `+
     `${(w/gView.k).toFixed(2)} ${(h/gView.k).toFixed(2)}`);
+  if(!simRAF&&!netSuspended)window.OrreryNetworkCore.rasterizeClouds?.(gEls,gView.k);
 }
 function screenToWorld(clientX,clientY){
   // viewBox は (vx,vy)..(vx+w/k,vy+h/k) を container 全面に対応させる
@@ -33807,7 +33812,9 @@ function runSim(){
         fitView();fitPending=false;
         if(fitTimer){clearTimeout(fitTimer);fitTimer=0;}
       }
-      simHot=0;simRAF=0;return;
+      simHot=0;simRAF=0;
+      window.OrreryNetworkCore.rasterizeClouds?.(gEls,gView.k);
+      return;
     }
     if(simHot>0||drag){simRAF=requestAnimationFrame(loop);}
     else{
@@ -33816,6 +33823,7 @@ function runSim(){
         if(fitTimer){clearTimeout(fitTimer);fitTimer=0;}
       }
       simRAF=0;
+      window.OrreryNetworkCore.rasterizeClouds?.(gEls,gView.k);
     }
   };
   simRAF=requestAnimationFrame(loop);

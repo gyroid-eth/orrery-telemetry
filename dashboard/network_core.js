@@ -457,6 +457,116 @@ function collectMachines(gmap){
     return a.id.localeCompare(b.id);
   });
 }
+const cloudRasters=new Map();
+const CLOUD_BLUR_REGION={x:'-40%',y:'-40%',width:'180%',height:'180%'};
+
+function cloudBlur(id){
+  const blur=svgEl('filter',{id,...CLOUD_BLUR_REGION,'data-peer-cloud-def':'1'});
+  blur.appendChild(svgEl('feGaussianBlur',{stdDeviation:'16'}));
+  return blur;
+}
+
+function cloudBox(shape){
+  const n=name=>Number(shape.getAttribute(name));
+  if(shape.localName==='ellipse'){
+    const rx=n('rx'),ry=n('ry');
+    return {x:n('cx')-rx,y:n('cy')-ry,w:2*rx,h:2*ry,r:0};
+  }
+  return {x:n('x'),y:n('y'),w:n('width'),h:n('height'),r:n('rx')};
+}
+
+function discardCloudRaster(shape){
+  const raster=shape.cloudRaster;
+  if(!raster)return;
+  delete shape.cloudRaster;
+  raster.image?.remove();
+  shape.removeAttribute('display');
+}
+
+function positionCloudRaster(shape){
+  const raster=shape.cloudRaster;
+  if(!raster)return;
+  const {x,y,w,h,r}=cloudBox(shape);
+  if(w!==raster.w||h!==raster.h||r!==raster.r){
+    discardCloudRaster(shape);
+  }else if(raster.image){
+    if(x!==raster.x){raster.x=x;raster.image.setAttribute('x',x-w*.4);}
+    if(y!==raster.y){raster.y=y;raster.image.setAttribute('y',y-h*.4);}
+  }
+}
+
+function cloudRasterSource(shape,gradient,{w,h,r},pixelW,pixelH){
+  const art=svgEl('svg',{xmlns:SVGNS,width:pixelW,height:pixelH,
+    viewBox:`${-w*.4} ${-h*.4} ${w*1.8} ${h*1.8}`,preserveAspectRatio:'none'});
+  const defs=svgEl('defs');
+  const fill=gradient.cloneNode(true);
+  fill.id='gradient';
+  defs.append(fill,cloudBlur('blur'));
+  const geometry=shape.localName==='ellipse'?{cx:w/2,cy:h/2,rx:w/2,ry:h/2}
+    :{x:0,y:0,width:w,height:h,rx:r,ry:r};
+  art.append(defs,svgEl(shape.localName,{...geometry,fill:'url(#gradient)',filter:'url(#blur)'}));
+
+  const vector=new root.Image();
+  vector.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(new XMLSerializer().serializeToString(art));
+  return vector.decode().then(()=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=pixelW;canvas.height=pixelH;
+    canvas.getContext('2d').drawImage(vector,0,0,pixelW,pixelH);
+    return canvas.toDataURL();
+  }).catch(()=>null);
+}
+
+// Use the exact two SVG paints as image sources, leaving opacity and stacking
+// to the live CSS. A cloud that is changing size keeps its vector paint.
+function rasterizeClouds(gEls,zoom){
+  if(!gEls?.clouds?.length||document.hidden)return;
+  const dpr=root.devicePixelRatio||1;
+  let scale=zoom*dpr;
+  // The clouds are already blurred. Keep denser textures as their projected
+  // size grows, while leaving the SVG display size and filter bounds alone.
+  if(dpr>=2){
+    if(scale<=1.2)scale*=.5;
+    else if(scale<=1.6)scale*=.625;
+    else if(scale<=2)scale*=.75;
+  }
+  for(const cloud of gEls.clouds){
+    if(cloud.grp.getAttribute('display')==='none')continue;
+    for(const [shape,gradient] of [[cloud.veil,cloud.veilGradient],[cloud.core,cloud.coreGradient]]){
+      if(!shape.isConnected)continue;
+      const box=cloudBox(shape);
+      const {w,h,r}=box;
+      const pixelW=Math.ceil(w*1.8*scale),pixelH=Math.ceil(h*1.8*scale);
+      // Cap each decoded RGBA image at about 8 MB, even at extreme zoom.
+      if(!(pixelW>0&&pixelH>0)||Math.max(pixelW,pixelH)>4096||pixelW*pixelH>2e6){
+        discardCloudRaster(shape);
+        continue;
+      }
+      const key=[shape.localName,cloud.color,w,h,r,pixelW,pixelH].join(',');
+      if(shape.cloudRaster?.key===key)continue;
+      discardCloudRaster(shape);
+      const raster=shape.cloudRaster={key,w,h,r};
+      if(!cloudRasters.has(key)){
+        if(cloudRasters.size>=24)cloudRasters.delete(cloudRasters.keys().next().value);
+        cloudRasters.set(key,cloudRasterSource(shape,gradient,box,pixelW,pixelH));
+      }
+      cloudRasters.get(key).then(source=>{
+        if(!source||shape.cloudRaster!==raster||!shape.isConnected)return;
+        const image=svgEl('image',{class:shape.getAttribute('class'),width:w*1.8,height:h*1.8,
+          preserveAspectRatio:'none',display:'none'});
+        raster.image=image;
+        positionCloudRaster(shape);
+        image.addEventListener('load',()=>{
+          if(shape.cloudRaster!==raster)return;
+          shape.setAttribute('display','none');
+          image.removeAttribute('display');
+        },{once:true});
+        shape.parentNode.insertBefore(image,shape.nextSibling);
+        image.setAttribute('href',source);
+      });
+    }
+  }
+}
+
 function buildElements(gsvg,gmap,gedges,gspawn,options){
   const LWMUL=options.widthMultiplier;
   [...gsvg.querySelectorAll('.edge,.edge-hit,.edge-count,.node,.node-labels-layer,.peer-clouds-layer,[data-peer-cloud-def="1"]')].forEach(n=>n.remove());
@@ -470,9 +580,7 @@ function buildElements(gsvg,gmap,gedges,gspawn,options){
       if(gsvg.firstChild&&gsvg.insertBefore)gsvg.insertBefore(defsEl,gsvg.firstChild);
       else gsvg.appendChild(defsEl);
     }
-    const blur=svgEl('filter',{id:'peer-cloud-blur',x:'-40%',y:'-40%',width:'180%',height:'180%','data-peer-cloud-def':'1'});
-    blur.appendChild(svgEl('feGaussianBlur',{stdDeviation:'16'}));
-    defsEl.appendChild(blur);
+    defsEl.appendChild(cloudBlur('peer-cloud-blur'));
     const layer=svgEl('g',{class:'peer-clouds-layer'});
     if(defsEl.nextSibling&&gsvg.insertBefore)gsvg.insertBefore(layer,defsEl.nextSibling);
     else gsvg.appendChild(layer);
@@ -520,7 +628,7 @@ function buildElements(gsvg,gmap,gedges,gspawn,options){
       gEls.clouds.push({
         machineId:m.id,name:m.name,glyph:m.glyph,glyph_id:m.glyph_id,emoji:m.emoji,
         color,tone,tone_token:tone,isEmoji:m.isEmoji,
-        grp,veil,core,labelGrp,pill,shape,emojiEl,text,labelText,isLocal:m.isLocal,
+        grp,veil,core,veilGradient:vg,coreGradient:cg,labelGrp,pill,shape,emojiEl,text,labelText,isLocal:m.isLocal,
       });
     });
   }
@@ -909,6 +1017,8 @@ function paint(gmap,gEls,NSIZE=13){
       cl.core.setAttribute('height',coreH.toFixed(1));
       cl.core.setAttribute('rx',coreR.toFixed(1));
       cl.core.setAttribute('ry',coreR.toFixed(1));
+      positionCloudRaster(cl.veil);
+      positionCloudRaster(cl.core);
       // getBBox forces layout. The label is fixed text in a fixed style, so
       // measure it once and again only when that text or the font changes.
       const labelText=cl.text.textContent||'';
@@ -1183,7 +1293,7 @@ function summarizeAgentCounts(localAgents,peerSnapshot){
   return {multiMachine:groups.length>1,totalWorking,totalWaiting,groups};
 }
 
-const api={defaults,parameters,tuning,svgEl,createDefs,PEER_TONE_COLOR,PEER_TONE_RGB,EMOJI_FONT_STACK,normalizeHexColor,hexToRgbString,resolveToneToken,resolveMachineColor,resolveMachineStyle,machineShapeEl,machineBadgeHtml,machineBadgeNode,mergePeerSnapshot,collectMachines,summarizeAgentCounts,buildElements,paintMailCounts,mailPairKey,mailTotals,mailStroke,detachNodeLabels,syncNodeLabel,raiseLabelLayer,step,paint,separateNodes,fit};
+const api={defaults,parameters,tuning,svgEl,createDefs,PEER_TONE_COLOR,PEER_TONE_RGB,EMOJI_FONT_STACK,normalizeHexColor,hexToRgbString,resolveToneToken,resolveMachineColor,resolveMachineStyle,machineShapeEl,machineBadgeHtml,machineBadgeNode,mergePeerSnapshot,collectMachines,summarizeAgentCounts,buildElements,paintMailCounts,mailPairKey,mailTotals,mailStroke,detachNodeLabels,syncNodeLabel,raiseLabelLayer,step,paint,rasterizeClouds,separateNodes,fit};
 root.OrreryNetworkCore=api;
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

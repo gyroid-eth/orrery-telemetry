@@ -11,6 +11,121 @@ def node(code):
     return json.loads(result.stdout)
 
 
+CLOUD_RASTER_FIXTURE = """
+const assert = require('node:assert/strict');
+class El {
+    constructor(name) {
+        this.localName = this.tagName = name;
+        this.attrs = {};
+        this.children = [];
+        this.style = {setProperty() {}};
+        this.events = {};
+    }
+    setAttribute(name, value) { this.attrs[name] = String(value); }
+    getAttribute(name) { return this.attrs[name] ?? null; }
+    removeAttribute(name) { delete this.attrs[name]; }
+    get firstChild() { return this.children[0] ?? null; }
+    get nextSibling() {
+        const siblings = this.parentNode?.children;
+        return siblings?.[siblings.indexOf(this) + 1] ?? null;
+    }
+    get isConnected() { return this.localName === 'svg' || Boolean(this.parentNode?.isConnected); }
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+    insertBefore(child, next) {
+        this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, child);
+        child.parentNode = this;
+    }
+    appendChild(child) { this.insertBefore(child, null); }
+    append(...children) { children.forEach(child => this.appendChild(child)); }
+    remove() {
+        this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1);
+        this.parentNode = null;
+    }
+    cloneNode() { return new El(this.localName); }
+    addEventListener(name, fn) { this.events[name] = fn; }
+}
+const decodes = [];
+global.devicePixelRatio = 2;
+global.document = {
+    createElementNS: (_, tag) => new El(tag),
+    createElement: () => ({getContext: () => ({drawImage() {}}), toDataURL: () => 'data:image/png;base64,'}),
+};
+global.XMLSerializer = class {serializeToString() { return '<svg/>'; }};
+global.Image = class {decode() { return new Promise(resolve => decodes.push(resolve)); }};
+const svg = new El('svg');
+const agents = new Map([
+    ['A', {machineId: 'fixture', x: 0, y: 0}],
+    ['B', {machineId: 'fixture', x: 260, y: 190}],
+]);
+const elements = c.buildElements(svg, agents, [], [], {widthMultiplier: 1, render: () => new El('g')});
+const {veil, core, grp} = elements.clouds[0];
+const shapes = [veil, core];
+const images = () => grp.children.filter(el => el.localName === 'image');
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const finishDecodes = async () => {
+    decodes.splice(0).forEach(resolve => resolve());
+    await flush();
+};
+c.paint(agents, elements, 13);
+"""
+
+
+def test_peer_cloud_exceeding_raster_limit_restores_vectors():
+    assert node(CLOUD_RASTER_FIXTURE + """
+(async () => {
+    c.rasterizeClouds(elements, 1);
+    await finishDecodes();
+    const old = images();
+    assert.equal(old.length, 2);
+    old.forEach(image => image.events.load());
+    assert.ok(shapes.every(shape => shape.getAttribute('display') === 'none'));
+    c.rasterizeClouds(elements, 2);
+    assert.deepEqual(images(), []);
+    assert.ok(shapes.every(shape => shape.getAttribute('display') === null));
+    assert.ok(old.every(image => !image.isConnected));
+    assert.equal(decodes.length, 0);
+
+    c.rasterizeClouds(elements, 1);
+    await flush();
+    const pending = images();
+    assert.equal(pending.length, 2);
+    c.rasterizeClouds(elements, 2);
+    pending.forEach(image => image.events.load());
+    assert.deepEqual(images(), []);
+    assert.ok(shapes.every(shape => shape.getAttribute('display') === null));
+    console.log(JSON.stringify(true));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
+def test_peer_cloud_size_change_rejects_pending_raster_results():
+    assert node(CLOUD_RASTER_FIXTURE + """
+(async () => {
+    c.rasterizeClouds(elements, 1);
+    assert.equal(decodes.length, 2);
+    decodes.shift()();
+    await flush();
+    const [pending] = images();
+    assert.equal(pending.getAttribute('display'), 'none');
+    agents.get('B').x += 40;
+    c.paint(agents, elements, 13);
+    pending.events.load();
+    await finishDecodes();
+    assert.deepEqual(images(), []);
+    assert.ok(shapes.every(shape => shape.getAttribute('display') === null));
+    c.rasterizeClouds(elements, 1);
+    await finishDecodes();
+    const fresh = images();
+    assert.equal(fresh.length, 2);
+    assert.notEqual(fresh[0].getAttribute('width'), pending.getAttribute('width'));
+    fresh.forEach(image => image.events.load());
+    assert.ok(shapes.every(shape => shape.getAttribute('display') === 'none'));
+    console.log(JSON.stringify(true));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
 def test_fixed_nodes_spring_damping_and_view_fit():
     got=node("""
 const map=new Map([['A',{x:100,y:100,vx:0,vy:0,fixed:true}],['B',{x:320,y:100,vx:0,vy:0,fixed:false}]]);
