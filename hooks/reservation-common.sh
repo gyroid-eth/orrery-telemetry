@@ -327,7 +327,7 @@ if instance:
         arguments["file_reservation_ids"] = helper["_lease_ids"](json.loads(os.environ["QUERY_RELEASE_IDS"]))
     except (OSError, ValueError, KeyError, ImportError) as exc:
         fail(f"invalid checked reservation: {exc}")
-if paths_json:
+elif paths_json:
     try:
         paths = json.loads(paths_json)
     except Exception as exc:
@@ -382,5 +382,11 @@ if not isinstance(result, dict):
     fail("MCP result is not an object")
 if result.get("isError") is True:
     fail("MCP tool result reports isError=true")
+if instance:
+    structured = result.get("structuredContent")
+    released = structured.get("released") if isinstance(structured, dict) else None
+    expected = len(set(arguments["file_reservation_ids"]))
+    if type(released) is not int or released != expected:
+        fail(f"checked reservation release count: expected {expected}, got {released!r}")
 PY
 }
