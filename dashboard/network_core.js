@@ -485,27 +485,35 @@ function discardCloudRaster(shape){
   shape.removeAttribute('display');
 }
 
+function cloudRasterDensity(raster,w,h){
+  return raster.density/Math.max(w/raster.w,h/raster.h);
+}
+
 function invalidateCloudRastersForZoom(gEls,zoom){
-  const minDensity=zoom*(root.devicePixelRatio||1)*CLOUD_MIN_RASTER_DENSITY;
-  for(const {veil,core} of gEls?.clouds||[]){
+  if(!gEls?.clouds?.length)return;
+  const minDensity=gEls.minCloudRasterDensity=zoom*(root.devicePixelRatio||1)*CLOUD_MIN_RASTER_DENSITY;
+  for(const {veil,core} of gEls.clouds){
     for(const shape of [veil,core]){
       const raster=shape.cloudRaster;
       if(!raster)continue;
-      const stretch=Math.max((raster.displayW??raster.w)/raster.w,(raster.displayH??raster.h)/raster.h);
-      if(raster.density/stretch<minDensity)discardCloudRaster(shape);
+      if(cloudRasterDensity(raster,raster.displayW??raster.w,raster.displayH??raster.h)<minDensity)discardCloudRaster(shape);
     }
   }
 }
 
-function positionCloudRaster(shape,stretch=false){
+function positionCloudRaster(shape,stretch=false,minDensity=0){
   const raster=shape.cloudRaster;
   if(!raster)return;
   const {x,y,w,h,r}=cloudBox(shape);
-  if(!(stretch&&raster.ready)&&(w!==raster.w||h!==raster.h||r!==raster.r)){
+  const displayW=raster.displayW??raster.w, displayH=raster.displayH??raster.h;
+  const canStretch=stretch&&raster.ready;
+  if(canStretch
+    ? (w>displayW||h>displayH)&&cloudRasterDensity(raster,w,h)<minDensity
+    : w!==raster.w||h!==raster.h||r!==raster.r){
     discardCloudRaster(shape);
   }else if(raster.image){
-    const widthChanged=w!==(raster.displayW??raster.w);
-    const heightChanged=h!==(raster.displayH??raster.h);
+    const widthChanged=w!==displayW;
+    const heightChanged=h!==displayH;
     if(widthChanged){raster.displayW=w;raster.image.setAttribute('width',w*1.8);}
     if(heightChanged){raster.displayH=h;raster.image.setAttribute('height',h*1.8);}
     if(widthChanged||x!==raster.x){raster.x=x;raster.image.setAttribute('x',x-w*.4);}
@@ -519,6 +527,7 @@ function carryCloudRasters(previous,next){
   if(!previous?.clouds?.length||previous.clouds.length!==next.clouds.length)return;
   const oldByMachine=new Map(previous.clouds.map(cloud=>[cloud.machineId,cloud]));
   if(next.clouds.some(cloud=>!oldByMachine.has(cloud.machineId)))return;
+  next.minCloudRasterDensity=previous.minCloudRasterDensity;
   for(const cloud of next.clouds){
     const old=oldByMachine.get(cloud.machineId);
     if(old.color!==cloud.color||old.members.size!==cloud.members.size||
@@ -572,6 +581,7 @@ function rasterizeClouds(gEls,zoom){
   if(!gEls?.clouds?.length||document.hidden)return;
   const dpr=root.devicePixelRatio||1;
   const displayScale=zoom*dpr;
+  const minDensity=gEls.minCloudRasterDensity=displayScale*CLOUD_MIN_RASTER_DENSITY;
   let scale=displayScale;
   // The clouds are already blurred. Keep denser textures as their projected
   // size grows, while leaving the SVG display size and filter bounds alone.
@@ -599,7 +609,7 @@ function rasterizeClouds(gEls,zoom){
         pixelH=Math.max(1,Math.floor(h*1.8*cappedScale));
       }
       const density=Math.min(pixelW/(w*1.8),pixelH/(h*1.8));
-      if(density<displayScale*CLOUD_MIN_RASTER_DENSITY){
+      if(density<minDensity){
         discardCloudRaster(shape);
         continue;
       }
@@ -1110,8 +1120,8 @@ function paint(gmap,gEls,NSIZE=13,stretchClouds=false){
       setCloudAttribute(cl.core,'height',coreH.toFixed(1));
       setCloudAttribute(cl.core,'rx',coreR.toFixed(1));
       setCloudAttribute(cl.core,'ry',coreR.toFixed(1));
-      positionCloudRaster(cl.veil,stretch);
-      positionCloudRaster(cl.core,stretch);
+      positionCloudRaster(cl.veil,stretch,gEls.minCloudRasterDensity);
+      positionCloudRaster(cl.core,stretch,gEls.minCloudRasterDensity);
       // getBBox forces layout. The label is fixed text in a fixed style, so
       // measure it once and again only when that text or the font changes.
       const labelText=cl.text.textContent||'';

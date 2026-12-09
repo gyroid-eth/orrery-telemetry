@@ -129,6 +129,37 @@ def test_peer_cloud_stretches_loaded_images_until_the_graph_settles():
 """)
 
 
+def test_peer_cloud_drops_coarse_images_when_bounds_grow_at_fixed_zoom():
+    assert node(CLOUD_RASTER_FIXTURE + """
+(async () => {
+    c.rasterizeClouds(elements, .50);
+    await finishDecodes();
+    const loaded = images();
+    loaded.forEach(image => image.events.load());
+    c.invalidateCloudRastersForZoom(elements, .55);
+    assert.deepEqual(images(), loaded);
+
+    agents.get('B').x = 320;
+    c.paint(agents, elements, 13, true);
+    assert.equal(veil.cloudRaster.image, loaded[0]);
+    assert.equal(core.getAttribute('display'), null);
+    assert.equal(loaded[1].isConnected, false);
+
+    agents.get('B').x = 900;
+    c.paint(agents, elements, 13, true);
+    assert.deepEqual(images(), []);
+    assert.ok(shapes.every(shape => shape.getAttribute('display') === null));
+    assert.equal(rasterCanvasesCreated, 2);
+    c.rasterizeClouds(elements, .55);
+    await finishDecodes();
+    images().forEach(image => image.events.load());
+    assert.equal(rasterCanvasesCreated, 4);
+    assert.ok(shapes.every(shape => shape.getAttribute('display') === 'none'));
+    console.log(JSON.stringify(true));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
 def test_peer_cloud_drops_old_images_when_machine_membership_changes():
     assert node(CLOUD_RASTER_FIXTURE + """
 (async () => {

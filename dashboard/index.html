@@ -33559,7 +33559,7 @@ function applyView(){
     `${(w/gView.k).toFixed(2)} ${(h/gView.k).toFixed(2)}`);
   const core=window.OrreryNetworkCore;
   if(!simRAF&&!netSuspended)core.rasterizeClouds?.(gEls,gView.k);
-  else if(gView.k>appliedViewZoom)core.invalidateCloudRastersForZoom?.(gEls,gView.k);
+  else if(gView.k!==appliedViewZoom)core.invalidateCloudRastersForZoom?.(gEls,gView.k);
   appliedViewZoom=gView.k;
 }
 function screenToWorld(clientX,clientY){
