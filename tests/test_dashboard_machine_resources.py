@@ -202,6 +202,66 @@ def test_browser_ownership_cache_and_orphan_cleanup(inventory, monkeypatch):
     assert calls == [(42, browser_id)]
 
 
+@pytest.fixture
+def linux_browser_adoption(inventory, monkeypatch):
+    monitor, state = inventory
+    monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(resources, "os", SimpleNamespace(**vars(resources.os)))
+    monkeypatch.setattr(resources, "signal", SimpleNamespace(**vars(resources.signal)))
+    state.rows[307] = process(307, 1, "systemd")
+    state.rows[308] = process(308, 1, "supervisor")
+    state.argv[307] = ["/usr/lib/systemd/systemd", "--user"]
+
+    read_text = resources.Path.read_text
+
+    def read_status(path, **kwargs):
+        if path.parent.parent == resources.Path("/proc") and path.name == "status":
+            row = state.rows.get(int(path.parent.name))
+            if row is None:
+                raise FileNotFoundError(path)
+            return f"Name:\t{row.executable}\nUid:\t" + "\t".join([str(row.uid)] * 4) + "\n"
+        return read_text(path, **kwargs)
+
+    monkeypatch.setattr(resources.Path, "read_text", read_status)
+    signals = []
+    monkeypatch.setattr(resources.os, "pidfd_open", lambda pid: pid + 100, raising=False)
+    monkeypatch.setattr(resources.os, "close", lambda fd: None)
+    monkeypatch.setattr(resources.signal, "pidfd_send_signal", lambda *args: signals.append(args), raising=False)
+    browser_id = monitor.snapshot()["browsers"][0]["id"]
+    return monitor, state, signals, browser_id
+
+
+def test_browser_adopted_by_linux_user_manager_can_close(linux_browser_adoption, monkeypatch):
+    monitor, state, signals, browser_id = linux_browser_adoption
+    state.rows[42] = replace(state.rows[42], parent=307)
+    state.agents["Cobalt"] = resources.Agent("Cobalt", 7, None)
+    state.sessions = {}
+    assert monitor.close(browser_id) == (409, "browser_not_closable")  # provider still alive
+    state.rows.pop(41)
+    assert next(row for row in monitor.snapshot()["browsers"] if row["id"] == browser_id)["can_close"]
+    with monkeypatch.context() as recheck:
+        recheck.setattr(monitor, "owner_absent", lambda _: False)
+        assert monitor.close(browser_id) == (409, "browser_not_closable")
+    with monkeypatch.context() as recheck:
+        unrelated = replace(state.rows[42], parent=308)
+        recheck.setattr(resources, "processes", lambda pid=None: {42: unrelated} if pid else state.rows)
+        assert monitor.close(browser_id) == (409, "browser_changed")
+    assert signals == []
+    assert monitor.close(browser_id) == (200, None)
+    assert signals == [(142, resources.signal.SIGTERM)]
+
+
+def test_browser_with_unrelated_linux_parent_cannot_close(linux_browser_adoption):
+    monitor, state, signals, browser_id = linux_browser_adoption
+    state.rows[42] = replace(state.rows[42], parent=308)
+    state.agents["Cobalt"] = resources.Agent("Cobalt", 7, None)
+    state.sessions = {}
+    state.rows.pop(41)
+    assert monitor.close(browser_id) == (409, "browser_not_closable")
+    assert not next(row for row in monitor.snapshot()["browsers"] if row["id"] == browser_id)["can_close"]
+    assert signals == []
+
+
 def test_pid_reuse_refuses_old_id_and_profile_does_not_override_observed_owner(inventory):
     monitor, state = inventory
     old_id = monitor.snapshot()["browsers"][0]["id"]
