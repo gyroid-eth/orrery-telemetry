@@ -25,11 +25,18 @@ except ImportError:
 CONVERSATION_RESUME_OPTION = "@agentstack_claude_conversation_resume"
 _ROSTER_RECEIPTS = _VersionedDisplayCache(2048)
 _ROSTER_TRANSCRIPT_HEADERS = _VersionedDisplayCache(2048)
+_CONTINUATIONS = _VersionedDisplayCache(2048)
+_DERIVATIONS = _VersionedDisplayCache(2048)
+_CONTINUATION_TAIL = 65536
+# A hook keeps reporting the first id, so every later move adds one step.
+_CONTINUATION_LIMIT = 64
 
 
 def invalidate_roster_cache():
     _ROSTER_RECEIPTS.invalidate()
     _ROSTER_TRANSCRIPT_HEADERS.invalidate()
+    _CONTINUATIONS.invalidate()
+    _DERIVATIONS.invalidate()
 
 
 def conversation_resume_receipt(registration: dict, sid: str, path: str, *,
@@ -151,35 +158,132 @@ _CLAUDE_BINDING_REASONS = {
 }
 
 
-def _claude_transcript_matches(path: str, session_id: str) -> bool:
+def _claude_transcript_identity(path: str, session_id: str) -> tuple[bool, list | None]:
     """Check only native top-level metadata in a finite JSONL prefix.
 
     Claude has no Codex-style session_meta header. Metadata records may precede
     its first user/assistant record; a missing ID or an oversized prefix fails
     closed. Neither message text nor tool arguments supply identity evidence.
+    A compact copies large file snapshots ahead of the first message, so its
+    `derived-from` record is evidence too. The second value is the ids that
+    record says the file was made from, or None without one.
     """
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                return False
+                return False, None
             remaining = 262144
             for _ in range(64):
                 line = handle.readline(remaining + 1)
                 remaining -= len(line)
                 if remaining < 0 or not line.endswith(b"\n"):
-                    return False
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    return False
+                    break
+                record = json.loads(line)
                 if not isinstance(record, dict):
-                    return False
-                if record.get("type") in ("user", "assistant") and "sessionId" in record:
-                    return record["sessionId"] == session_id
-        return False
+                    break
+                kind = record.get("type")
+                if kind in ("user", "assistant", "derived-from") and "sessionId" in record:
+                    sources = None
+                    if kind == "derived-from":
+                        listed = record.get("sessions")
+                        sources = [source.get("id") for source in listed if isinstance(source, dict)
+                                   ] if isinstance(listed, list) else []
+                    return record["sessionId"] == session_id, sources
+    except (OSError, ValueError, RecursionError):
+        pass
+    return False, None
+
+
+def _claude_transcript_matches(path: str, session_id: str) -> bool:
+    return _claude_transcript_identity(path, session_id)[0]
+
+
+def _continued_in(path: str) -> str | None:
+    """The id a transcript's tail hands over to, "" for none, None if unreadable.
+
+    Reading backwards, a conversation record before any `continued-in` means
+    this file is still the conversation (it was resumed after the hand-over).
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            start = max(0, info.st_size - _CONTINUATION_TAIL)
+            handle.seek(start)
+            lines = handle.read(_CONTINUATION_TAIL).split(b"\n")
     except OSError:
-        return False
+        return None
+    # A tail normally begins in the middle of a record.
+    for line in reversed(lines[1 if start else 0:]):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            return ""
+        kind = record.get("type") if isinstance(record, dict) else None
+        if kind in ("user", "assistant"):
+            return ""
+        if kind == "continued-in":
+            target = record.get("continuedInSessionId")
+            if isinstance(target, str) and re.fullmatch(r"[A-Za-z0-9-]{8,128}", target):
+                return target
+            return ""
+    return ""
+
+
+def continuation_chain(path: str, session_id: str, *, agent_id: int, index) -> list[tuple[str, str]]:
+    """[(id, transcript)] from this transcript to where Claude Code moved it.
+
+    A step is taken only to `<id>.jsonl` in the same folder that carries that
+    id, says it was derived from this one and is no other agent's; anything
+    else leaves the conversation where it was. `index()` returns the
+    ReceiptIndex and is called only when there is a step to check.
+    """
+    chain = [(session_id, path)]
+    seen = {session_id}
+    while len(chain) <= _CONTINUATION_LIMIT:
+        current_id, current = chain[-1]
+        target = _CONTINUATIONS.get(current, lambda: file_version(current),
+                                    lambda: _continued_in(current))
+        if not target or target in seen:
+            break
+        successor = os.path.join(os.path.dirname(current), target + ".jsonl")
+        matched, sources = _claude_transcript_identity(successor, target)
+        if not matched or current_id not in (sources or ()):
+            break
+        receipts = index()
+        if not (receipts.owners.get(("session", target), set()) <= {agent_id}
+                and receipts.owners.get(("path", receipts.transcript_realpath(successor)), set())
+                <= {agent_id}):
+            break
+        seen.add(target)
+        chain.append((target, successor))
+    return chain
+
+
+def conversation_ids(path: str, session_id: str) -> list[str]:
+    """This id, then the ids its transcript says it was made from, nearest first."""
+    ids = [session_id]
+    for current in ids:  # grows while it is walked
+        if len(ids) > _CONTINUATION_LIMIT:
+            break
+        transcript = os.path.join(os.path.dirname(path), current + ".jsonl")
+
+        def sources():
+            matched, listed = _claude_transcript_identity(transcript, current)
+            return tuple(listed or ()) if matched else None
+
+        # The prefix of a transcript does not change while it is appended to.
+        for source in _DERIVATIONS.get(transcript, lambda: (file_version(transcript) or ())[:2],
+                                       sources) or ():
+            if (isinstance(source, str) and re.fullmatch(r"[A-Za-z0-9-]{8,128}", source)
+                    and source not in ids):
+                ids.append(source)
+    return ids
 
 
 def history_binding(
@@ -244,6 +348,9 @@ def history_binding(
         matched = matches()
     if not matched:
         return unbound("id_mismatch")
+    # Claude Code can move a conversation to a new file while its hooks keep
+    # reporting the old id, so the receipt alone cannot name the live one.
+    chain = continuation_chain(real_path, sid, agent_id=aid, index=lambda: index)
     # Do not publish a snapshot whose own receipt changed while we validated
     # the transcript (resume, /clear, failed rewrite, or explicit removal).
     if index.read_record(f"{aid}.json") != record:
@@ -258,7 +365,8 @@ def history_binding(
         receipt_epoch = datetime.fromisoformat(receipt_ts).timestamp()
     except (ValueError, OverflowError, OSError):
         receipt_ts = None
-    metadata = {"history_session_id": sid, "history_receipt_ts": receipt_ts}
+    current_sid, current_path = chain[-1]
+    metadata = {"history_session_id": current_sid, "history_receipt_ts": receipt_ts}
     if (receipt_epoch is not None and type(session_created) in (int, float)
             and math.isfinite(session_created) and 0 < session_created
             and receipt_epoch < session_created):
@@ -267,13 +375,15 @@ def history_binding(
         # ownership of the same native conversation.
         tmux_id, tmux_pid, receipt = conversation_resume or ("", 0, "")
         proven_keys = {registration["project_key"], record["project_key"]}
+        # The launch may predate a move: any step of the chain proves it.
         if not (re.fullmatch(r"\$\d+", tmux_id) and tmux_pid > 0
                 and any(receipt == conversation_resume_receipt(
-                    {**registration, "project_key": key}, sid, real_path, tmux_id=tmux_id,
-                    created=int(session_created), tmux_pid=tmux_pid) for key in proven_keys)):
+                    {**registration, "project_key": key}, step_sid, step_path, tmux_id=tmux_id,
+                    created=int(session_created), tmux_pid=tmux_pid)
+                    for key in proven_keys for step_sid, step_path in chain)):
             result = unbound("receipt_predates_session")
             result.update(metadata, history_binding="stale")
             return result
     return {"history_binding": "bound", "history_binding_reason": "",
-            "history_binding_reason_code": "bound", "transcript_path": real_path,
+            "history_binding_reason_code": "bound", "transcript_path": current_path,
             **metadata}
