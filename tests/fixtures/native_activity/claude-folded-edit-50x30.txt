@@ -1,0 +1,30 @@
+ 51 +line 050: the replacement text of this long p
+    +aragraph, now longer than before
+ 52 +line 051: the replacement text of this long p
+    +aragraph, now longer than before
+ 53 +line 052: the replacement text of this long p
+    +aragraph, now longer than before
+ 54 +line 053: the replacement text of this long p
+    +aragraph, now longer than before
+ 55 +line 054: the replacement text of this long p
+    +aragraph, now longer than before
+ 56 +line 055: the replacement text of this long p
+    +aragraph, now longer than before
+ 57 +line 056: the replacement text of this long p
+    +aragraph, now longer than before
+ 58 +line 057: the replacement text of this long p
+    +aragraph, now longer than before
+ 59 +line 058: the replacement text of this long p
+    +aragraph, now longer than before
+ 60 +line 059: the replacement text of this long p
+    +aragraph, now longer than before
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to make this edit to notes.txt?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits
+      (auto-approve file edits and common file
+      commands) for this session (shift+tab)
+   3. No
+ ↑ 225 more lines
+ Tab to amend · Esc to cancel

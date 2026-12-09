@@ -1,0 +1,40 @@
+
+  Would you like to run the
+  following command?
+
+  Environment: local
+
+  Reason: print numbers
+
+  $ python3 - <<'X'
+  print(0)
+  print(1)
+  print(2)
+  print(3)
+  print(4)
+  print(5)
+  print(6)
+  print(7)
+  print(8)
+  print(9)
+  print(10)
+  print(11)
+  print(12)
+  print(13)
+  print(14)
+  print(15)
+  print(16)
+  print(17)
+  print(18)
+  print(19)
+  print(20)
+  print(21)
+  print(22)
+  print(23)
+  print(24)
+  [… 69 lines] ^a view all
+› 1. Yes, proceed (y)
+  2. No, and tell Codex what to do
+     differently (esc)
+  Press enter to confirm or esc to
+  cancel

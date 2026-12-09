@@ -1,0 +1,24 @@
+ 53 +line 052: the replacement text of this long paragraph, now longer than befo
+    +re
+ 54 +line 053: the replacement text of this long paragraph, now longer than befo
+    +re
+ 55 +line 054: the replacement text of this long paragraph, now longer than befo
+    +re
+ 56 +line 055: the replacement text of this long paragraph, now longer than befo
+    +re
+ 57 +line 056: the replacement text of this long paragraph, now longer than befo
+    +re
+ 58 +line 057: the replacement text of this long paragraph, now longer than befo
+    +re
+ 59 +line 058: the replacement text of this long paragraph, now longer than befo
+    +re
+ 60 +line 059: the replacement text of this long paragraph, now longer than befo
+    +re
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to make this edit to notes.txt?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file
+      commands) for this session (shift+tab)
+   3. No
+ ↑ 168 more lines
+ Tab to amend · Esc to cancel
