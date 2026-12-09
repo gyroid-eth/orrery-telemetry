@@ -162,6 +162,10 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 SHELL_CSP = CSP.replace("img-src 'self' data: blob:", "img-src 'self' data: blob: http: https:")
 SHELL_CSP += "; frame-src 'self'; media-src 'self'"
+HTML_PREVIEW_ROUTE = '/view/conversation/html'
+HTML_PREVIEW_CSP = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
+                    "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; "
+                    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 PANE_CSP = SHELL_CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
 
 
@@ -597,7 +601,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_headers(self, status, length, mime, *, page=None, extra=(), cache_control='no-store'):
         self.send_response(status)
-        policy={'shell':SHELL_CSP,'pane':PANE_CSP,'media':"default-src 'none'; frame-ancestors 'self'"}.get(page,CSP)
+        policy={'shell':SHELL_CSP,'pane':PANE_CSP,'html':HTML_PREVIEW_CSP,
+                'media':"default-src 'none'; frame-ancestors 'self'"}.get(page,CSP)
         for key,value in [('Content-Type',mime),('Content-Length',str(length)),
                           ('Cache-Control',cache_control),('Content-Security-Policy',policy),
                           ('X-Content-Type-Options','nosniff'),('Referrer-Policy','no-referrer'),
@@ -763,11 +768,11 @@ class Handler(BaseHTTPRequestHandler):
             self._document_media_get(parts)
             return
         if parts.path in {'/view/conversation/preview','/view/conversation/diff',
-                          '/view/conversation/detail'} and self.server.mobile_config.history_enabled:
+                          '/view/conversation/detail',HTML_PREVIEW_ROUTE} and self.server.mobile_config.history_enabled:
             # Only a roster name and an ID this relay issued on a history page.
             # The request never contains a cockpit reference or path.
             kind=parts.path.rsplit('/',1)[1]
-            if kind!='preview' and not self.server.mobile_config.input_enabled:
+            if kind in {'diff','detail'} and not self.server.mobile_config.input_enabled:
                 self._send(403,{'ok':False,'error':kind+'_unavailable'});return
             allowed={'name','ref','thumbnail'} if kind=='preview' else {'name','ref'}
             query=parse_qs(parts.query,keep_blank_values=True)
@@ -779,16 +784,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400,{'ok':False,'error':'invalid_'+kind+'_query'});return
             if not self.server.ensure_known_name(nm):
                 self._send(404,{'ok':False,'error':'agent_unavailable'});return
-            if self.command=='HEAD':self._send(200,b'');return
+            if self.command=='HEAD' and kind!='html':self._send(200,b'');return
             try:
                 options={'thumbnail':True} if 'thumbnail' in query else {}
                 client=self.server.mobile_history
+                if kind=='html':
+                    body=client.preview(nm,ref,html=True)
+                    self._send(200,body,'text/html; charset=utf-8',page='html')
+                    return
                 value=getattr(client,kind)(nm,ref,**options)
                 self._send(200,mobile_history.encode(value))
             except LookupError:self._send(410,{'ok':False,'error':kind+'_expired'})
             except mobile_history.HistoryUnavailable as exc:
-                self._send(503 if exc.code in {kind+'_unavailable','dashboard_unavailable','history_slow'} else 200,
-                           {'ok':False,'error':exc.code})
+                status = 503 if exc.code in {kind+'_unavailable','dashboard_unavailable','history_slow'} else 200
+                self._send(400 if kind=='html' else status,{'ok':False,'error':exc.code})
             except Exception:self._send(503,{'ok':False,'error':kind+'_unavailable'})
             return
         if parts.path=='/view/snapshot':
