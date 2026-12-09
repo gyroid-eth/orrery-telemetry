@@ -13441,7 +13441,9 @@ def _spawn_root_matches(path) -> bool:
     return resolved is not None and resolved[0] == path
 
 
-_SPAWN_ROOT_ERROR = "Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS"
+def _spawn_root_error() -> str:
+    roots = ", ".join(_spawn_roots()) or "none"
+    return f"Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS: {roots}"
 
 
 def spawn_directory_suggestions(raw_path: str, *, mode: str = '') -> dict:
@@ -14320,6 +14322,44 @@ def _runtime_agent_token(agent_name: str) -> str:
     return token if token and len(token) <= 4096 else ""
 
 
+def _spawn_parent_token_error(parent: str) -> str:
+    config = _load_peer_snapshot_config() or {}
+    labels = ", ".join(sorted(config.get("peers", {}))) or "none"
+    return (f"parent registration token unavailable for '{parent}'. "
+            f"For a parent on another machine, use name@peer (configured peer labels: {labels})")
+
+
+def _verify_local_spawn_parent(parent: str, project_key: str) -> tuple[str, str]:
+    token = _runtime_agent_token(parent)
+    if not token:
+        return "", _spawn_parent_token_error(parent)
+
+    lookup = _mcp_call("whois", {
+        "project_key": project_key, "agent_name": parent, "include_recent_commits": False,
+    })
+    profile = lookup.get("data")
+    if (not lookup.get("ok") or not isinstance(profile, dict)
+            or profile.get("name") != parent or type(profile.get("id")) is not int
+            or profile["id"] <= 0 or type(profile.get("project_id")) is not int
+            or not all(isinstance(profile.get(key), str) and profile[key].strip()
+                       for key in ("program", "model"))):
+        return "", f"parent registration could not be verified for '{parent}'"
+
+    # existing_agent_id makes this an ownership check without registration or refresh.
+    auth = _mcp_call("register_agent", {
+        "project_key": project_key, "existing_agent_id": profile["id"], "name": parent,
+        "program": profile["program"], "model": profile["model"],
+        "registration_token": token,
+    })
+    owner = auth.get("data")
+    if auth.get("error_code") == "existing_owner_authentication_unavailable":
+        return "", "ORRERY Mail needs existing-owner authentication support to verify the parent"
+    if (not auth.get("ok") or not isinstance(owner, dict) or owner.get("retired_at")
+            or any(owner.get(key) != profile[key] for key in ("id", "name", "project_id", "program"))):
+        return "", f"parent registration token could not be verified for '{parent}'"
+    return token, ""
+
+
 _SPAWN_LAUNCHES: dict[str, dict] = {}
 _SPAWN_LAUNCHES_LOCK = threading.Lock()
 _SPAWN_LAUNCH_RETENTION = 1800.0
@@ -14770,7 +14810,7 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
         return None, {"ok": False, "error": "require_spawn_root must be boolean"}
     work_dir = payload.get("dir")
     if require_spawn_root and (not isinstance(work_dir, str) or not os.path.isabs(work_dir)):
-        return None, {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
+        return None, {"ok": False, "error": _spawn_root_error(), "error_code": "launch_directory"}
     if work_dir is None or work_dir == "":
         work_dir = SOURCE_REPO
     if not _valid_spawn_path_text(work_dir):
@@ -14976,7 +15016,7 @@ def do_spawn(payload: dict) -> dict:
         hermes_permission = payload["hermes_permission"]
     if FRESH_MODE:
         if payload.get("require_spawn_root") is True and not _spawn_root_matches(payload.get("dir")):
-            return {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
+            return {"ok": False, "error": _spawn_root_error(), "error_code": "launch_directory"}
         try:
             _fresh_backend().validate(payload, _spawn_roots())
             if not payload.get('name'):
@@ -15329,7 +15369,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
     if _INSTANCE_SCOPE is not None and wsl and not require_spawn_root:
         resolved = _resolve_spawn_directory(work_dir)
         if resolved is None:
-            return {"ok": False, "error": _SPAWN_ROOT_ERROR}
+            return {"ok": False, "error": _spawn_root_error()}
         work_dir = resolved[0]
         request = {**request, "work_dir": work_dir}
     if wsl and {"screen:read:orrery-screen", "screen:operate:orrery-screen"}.intersection(spec.provider_args):
@@ -15351,7 +15391,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         return {"ok": False, "error": "AGENTSTACK_PROJECT_KEY or AGENTSTACK_VAULT is not configured"}
 
     if require_spawn_root and not _spawn_root_matches(work_dir):
-        return {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
+        return {"ok": False, "error": _spawn_root_error(), "error_code": "launch_directory"}
     peer_parent = agent_card.peer_parent_address(parent)
     if peer_parent:
         parent, error = _resolve_peer_spawn_parent(*peer_parent)
@@ -15370,6 +15410,11 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
                                 "<child-token-file>", "<child-task-file>" if embed_task else None),
             "launcher_env": _spawn_env_overrides(payload, spec),
         }
+
+    if not standalone and not peer_parent:
+        parent_token, error = _verify_local_spawn_parent(parent, project_key)
+        if error:
+            return {"ok": False, **launch_notices, "error": error}
 
     if not requested_name:
         requested_name = _suggest_any_spawn_name() or ""
@@ -15470,16 +15515,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         return retained_registration_error(
             f"set_contact_policy failed: {contact.get('error')}")
 
-    # 3) Normal children receive the task through agent-mail.  Standalone
-    # children have no parent/sender, so the launcher receives the full task
-    # directly and no synthetic self-mail is created.
-    if not standalone and not peer_parent:
-        parent_token = _runtime_agent_token(parent)
-        if not parent_token:
-            return retained_registration_error(
-                f"parent registration token unavailable for '{parent}'")
-    # A launcher that delivers the task itself owns the only task authority;
-    # a second copy by mail would carry conflicting completion instructions.
+    # 3) Send task Mail for local delegations that use inbox delivery.
     if not standalone and not peer_parent and spec.task_mail:
         task_preview = " ".join(task.split())[:50]
         subject = f"タスク依頼: {task_preview}"
@@ -15781,7 +15817,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             log_fh.write(f"note: {launch_notices['worktree_notice']}\n".encode())
         if require_spawn_root and not _spawn_root_matches(work_dir):
             remove_spawn_credentials(keep_owner_credential=True)
-            return retained_registration_error(_SPAWN_ROOT_ERROR, error_code="launch_directory")
+            return retained_registration_error(_spawn_root_error(), error_code="launch_directory")
         args = _spawn_argv(request, spec, child_name, token_file, task_file)
         proc = subprocess.Popen(args, stdout=log_fh, stderr=log_fh, env=env,
                                 start_new_session=True)
