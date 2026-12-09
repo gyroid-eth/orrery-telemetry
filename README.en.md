@@ -35,6 +35,12 @@ ORRERY spans two repositories. [`gyroid-eth/orrery`](https://github.com/gyroid-e
 
 Dashboard API 74 supports live effort changes for dsh and Hermes and reports effort availability in the agent roster. API 75 adds optional file-reading and reserved batch-editing guidance for standard launches. [Dashboard API reference](docs/api.en.md)
 
+API 77 reports load, memory and `/tmp` space on macOS and Linux/WSL. A local connection can request to close orphaned automation browsers. [Machine resources and browsers](docs/api.en.md#machine-resources)
+
+API 78 can read measurements and close orphaned automation browsers on machines connected through Peer Mail. [Machine resources and browsers](docs/api.en.md#machine-resources)
+
+API 79 adds GPU utilisation on machines that can report it. [Machine resources and browsers](docs/api.en.md#machine-resources)
+
 A new ORRERY Mail installation starts in **instance scope** (new): when the installer
 initializes an empty database it writes one canonical project and
 `namespace_metadata.scope_mode=instance`, so no cutover is needed. Existing

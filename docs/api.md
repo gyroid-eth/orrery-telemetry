@@ -47,6 +47,8 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/fs/dirs` | optional `path` | root-scoped child directories |
 | GET | `/api/fs/dir-search` | `q`, `under`（任意） | 作業フォルダ名の検索（API 41） |
 | GET | `/api/agents` | なし | `{ts, agents}` |
+| GET | `/api/machine-resources` | なし | [マシンの状態とブラウザ](#machine-resources) |
+| POST | `/api/machine-resources/browsers/close` | `{id}` | 自動化ブラウザへのローカル終了要求（API 77） |
 | GET | `/api/peer-snapshot` | なし | 接続コンピューター・エージェント・メッセージと `parent_party`（API 73） |
 | GET / POST | `/api/computer-use` | operator capability | [起動世代の権限](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | なし | `{ok, agent}`（1人分の会話の記録の binding、API 36） |
@@ -67,7 +69,29 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | 接続先の role を保存または解除（API 73） |
+| GET | `/api/peer-relay/<machine>/api/machine-resources` | なし | 接続先の負荷と自動化ブラウザ（API 78） |
+| POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | 接続先の自動化ブラウザへの終了要求（API 78） |
 | POST | `/api/spawn` | spawn payload | child launch result |
+
+## Machine resources
+
+標準 Dashboard は macOS と Linux／WSL で `machine_resources: true` を返します。直接呼ぶ場合はその Dashboard が動くホストが対象です。
+
+`GET /api/machine-resources` は約 4.5 秒間サンプルを共有します。更新中に最後のサンプルがあれば、その結果をすぐ返します。`ts` は観測時刻の Unix 秒です。`pressure` は `cores`、1 分平均の `load1`、`load_per_core`、`memory_available_bytes`、`memory_total_bytes`、`tmp_free_bytes`、`tmp_total_bytes` を返します。取得できない値は `null` です。macOS の利用可能メモリは free、inactive、speculative ページからの推定値です。Linux は `MemAvailable` を使います。
+
+API 79 は GPU 使用率を取得できた場合に `pressure.gpu_utilization_percent` を返します。0〜100 の整数で、複数の GPU では取得できた値の最大を返します。macOS は `IOAccelerator`、Linux／WSL は `nvidia-smi` を使います。この値は中継の応答にも含まれ、飽和の判定には使いません。
+
+Linux／WSL で `/tmp` が tmpfs としてマウントされている場合、`pressure.tmp_in_memory` は `true` です。その他の場合は `false` です。
+
+`browsers` の各行は `id`、`pid`、`kind`（`headless`／`automation`）、`agent`、`owner_active`、`age_seconds`、`cpu_percent`、`rss_bytes`、`can_close` を持ちます。対象はヘッドレスの Chromium 系ブラウザと、`--remote-debugging-port`、`--remote-debugging-pipe`、`--enable-automation` のいずれかが付いたブラウザです。持ち主は観測したプロセスの親子関係を優先し、そこから判定できない場合はブラウザの作業ディレクトリが属するエージェントの worktree を使います。稼働時間、CPU、RSS はブラウザ本体の `ps` 値です。持ち主、稼働時間、または所有者の生存状態が不明なら該当する値は `null`、プロセス一覧の取得に失敗すると `browsers` が `null` です。
+
+`POST /api/machine-resources/browsers/close` はループバック接続から一覧の `{"id":"…"}` を受け付けます。登録済みエージェントの子孫として観測され、PID 1 に引き取られた自動化ブラウザで、持ち主の終了を確認できた場合が対象です。終了要求の直前に持ち主とプロセスの実体を再確認し、対象に SIGTERM を一度送ります。HTTP 200 の `{"ok":true,"state":"signal_sent"}` はシグナルの送信結果です。ループバック以外の接続は 403、対象が消えた場合は 404、持ち主やその終了を確認できない場合など、停止条件を満たさない場合は 409 を返します。プロセス一覧やシグナル送信を利用できない場合は 503 を返します。
+
+API 78 では、手元の Dashboard のループバック接続から `/api/peer-relay/<machine>` を両方のパスの先頭に付けて呼べます。`<machine>` は `/api/peer-snapshot` の `peer_id` です。Peer Mail が mTLS で接続を認証し、接続先の Dashboard が自身の計測結果を返し、終了条件を再確認します。POST には同じ peer の GET で得た `id` を使います。接続先のマシンリソース API または中継が未対応なら 404 `machine_resources_unsupported`、接続先の Peer Mail に接続できなければ 503 `peer_relay_unavailable`、接続先の Dashboard に接続できなければ 503 `dashboard_unavailable` を返します。対象が消えた場合は 404 `browser_not_found` を返します。
+
+中継した終了要求が 503 を返した場合は、宛先で処理済みの可能性があるため、再試行する前にブラウザ一覧を取得し直してください。
+
+`saturation_reasons` は `load`（コアあたり 1.5 以上）、`memory`（利用可能量が総量の 5% 未満）、`tmp`（空き容量が 1 GiB と総量の 5% の小さい方を下回る）の該当項目です。飽和が 60 秒続くと、親がおらず稼働中の子を持つローカルエージェントに Mail を 1 通送ります。Mail が送信を明示的に拒否した場合は次の候補に送ります。すべての閾値を評価できる正常な状態が 5 分続くと、次の飽和で再び通知できます。本文に CPU または RSS の大きいプロセスと分かる範囲の持ち主を載せます。
 
 ## computer use API
 
@@ -93,7 +117,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","api":75}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","machine_resources":true,"api":79}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -103,7 +127,7 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 - `scope_mode` は API 62 から通常 Dashboard が返す Mail のスコープです。**`instance`（新しい方式・新規 install の既定）** は `mail_instance_id` で識別する単一の Mail 台帳、**`project`（古い方式・既存環境で維持）** は従来の project 単位の台帳です。`scope_mode` が無い旧応答は `project`（古い方式）として扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。
 
-ChatGPT の読み取りアダプターは、通常（standard）の API 37–50、52、53、55–75 と、fresh の API 34–50、52、53、55–75 に対応します。API 世代を検証してから次の範囲で読みます。
+ChatGPT の読み取りアダプターは、通常（standard）の API 37–50、52、53、55–76 と、fresh の API 34–50、52、53、55–76 に対応します。API 世代を検証してから次の範囲で読みます。
 
 | アダプターと Dashboard | 結果 |
 |---|---|
@@ -254,7 +278,7 @@ API33では `dynamic_models: true` / `model_source: server` の動的Localを追
 
 API 27ではnative接続の`id`と`kind`を分けます。`id`は設定した接続先そのもの（例：`strata`と`strata-epyc`）、`kind`は`deepseek`または`strata`です（OpenCode Go の接続 `opencode-go` は `deepseek`）。catalogが返した`id`を`POST /api/spawn`の`provider`へそのまま送り、選んだ`model`と`harness`も送ります。同じmodel IDでも接続IDが異なれば別の接続先です。`label`と`server`は表示用で、経路の判定には使いません。旧`deepseek`/`strata`はそのまま使えます。[複数接続の設定](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-configuration.md#native-connections)を参照してください。
 
-同梱 NEW AGENT も Model → Harness → Helper model → Effort の順で選択します。未操作・Use default では catalog が報告した有効な具体 effort を送り、既定が null・不明・候補外なら effort を省略します。候補先頭を既定と推測せず、effort 必須の provider は明示選択を要求します。Helper model は Same as main なら省略します。Terminal は未操作なら headless を省略して現行の起動方針を継承し、明示操作時だけ送ります。
+同梱 NEW AGENT も Model → Harness → Helper model → Effort の順で選択します。未操作・Use default では catalog が報告した有効な具体 effort を送り、既定が null・不明・候補外なら effort を省略します。候補先頭を既定と推測しません。effort 必須の provider でも catalog が既定を報告していれば画面はその値を選んだ状態で開き、既定が無ければ明示選択を要求します。Helper model は Same as main なら省略します。Terminal は未操作なら headless を省略して現行の起動方針を継承し、明示操作時だけ送ります。
 
 API 23 では、明示設定された DeepSeek (`provider=deepseek`) と Local (`provider=strata`, `locality=local`) も標準 spawn の候補です。モデルの `harnesses` にある `available` と `efforts` / `default_effort` / `effort_source` を使います。能力はローカルの検証済み cache 由来で、試運転の effort 設定を既定値へ転用しません。通常の catalog は managed task mode や attempt ID を要求しません。runtime 未準備や opt-in 無効の候補を起動可能とは表示しません。
 

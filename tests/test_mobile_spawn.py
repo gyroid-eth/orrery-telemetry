@@ -191,6 +191,7 @@ def test_antigravity_catalog_groups_effort_variants_and_keeps_the_native_launch_
     fixed = 'gemini-pro-orchestrator-low'
     provider = {
         'id':'gemini', 'efforts':['low','high'], 'model_efforts':{fixed:[]},
+        'effort_default':'high',
         'capabilities':{'standalone':True, 'effort_required':True},
         'models':[{'id':first}, {'id':'gemini-4-neon-low', 'default':True},
                   {'id':fixed}, {'id':'gemini-fixture-extra'}],
@@ -206,6 +207,7 @@ def test_antigravity_catalog_groups_effort_variants_and_keeps_the_native_launch_
     catalog = store.catalog('a'*32, configurable=False)
     neon, pinned, other = catalog['models']
     assert (neon['model'], neon['label'], neon['default']) == (first, 'gemini-4-neon', True)
+    assert neon['harnesses'][0]['default_effort'] == 'high'
     assert 'overflow' not in neon
     assert pinned['model'] == fixed and pinned['overflow'] is True and 'label' not in pinned
     assert pinned['harnesses'][0]['effort_required'] is False

@@ -254,14 +254,14 @@ console.log(JSON.stringify([hidden,payload]));
     assert 'hermes_permission' not in result[1]
 
 
-def test_required_effort_needs_explicit_selection_even_with_default():
+def test_required_effort_with_a_declared_default_launches_without_a_manual_choice():
     assert run('''
 spmProviders[0].capabilities={effort_required:true};
 const untouched=spawnProviderRequirementsMissing();const initial=buildSpawnPayload();
 spmSelectedEffort='none';spmEffortExplicit=true;
 console.log(JSON.stringify([untouched,initial,spawnProviderRequirementsMissing(),buildSpawnPayload()]));
-''') == ['select an effort for this provider',
-        dict(task='Fixture task',dir='/fixture',provider='deepseek',model='fixture',role='',group='',standalone=True,harness='hermes'),
+''') == ['',
+        dict(task='Fixture task',dir='/fixture',provider='deepseek',model='fixture',role='',group='',standalone=True,harness='hermes',effort='high'),
         '',dict(task='Fixture task',dir='/fixture',provider='deepseek',model='fixture',role='',group='',standalone=True,harness='hermes',effort='none')]
 
 

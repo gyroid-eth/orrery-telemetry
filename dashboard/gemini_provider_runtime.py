@@ -227,7 +227,9 @@ def _catalog_item(models: list[str]) -> dict:
         "default_model": models[0],
         "efforts": list(_EFFORTS),
         "model_efforts": model_efforts,
-        "effort_default": "" if CAPABILITIES["effort_required"] else "high",
+        # A required effort can still have a catalog default: the New agent
+        # controls preselect it, while validation keeps refusing an omitted one.
+        "effort_default": "high",
         "provider_key": "google",
         "capabilities": {**CAPABILITIES, "standalone": sys.platform in {"darwin", "linux"},
                          "worktree_required": sys.platform not in {"darwin", "linux"}},
