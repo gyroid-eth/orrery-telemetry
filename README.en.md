@@ -41,6 +41,8 @@ API 78 can read measurements and close orphaned automation browsers on machines 
 
 API 79 adds GPU utilisation on machines that can report it. [Machine resources and browsers](docs/api.en.md#machine-resources)
 
+API 80 reads one Mail topic's messages with every recipient's read and ack times. [Reading one Mail topic](docs/api.en.md#get-apimailtopic)
+
 A new ORRERY Mail installation starts in **instance scope** (new): when the installer
 initializes an empty database it writes one canonical project and
 `namespace_metadata.scope_mode=instance`, so no cutover is needed. Existing

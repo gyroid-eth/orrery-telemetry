@@ -609,8 +609,10 @@ def _bootstrap_resume_fixture(
         encoding="utf-8",
     )
     runtime = tmp_path / "runtime"
-    (runtime / "child-agents").mkdir(parents=True)
-    (runtime / "session_index").mkdir()
+    # A real runtime is private. Under a umask such as 0002 the default mode
+    # is group-writable, and child_resume rightly refuses its lock there.
+    for directory in (runtime, runtime / "child-agents", runtime / "session_index"):
+        directory.mkdir(mode=0o700)
     state = runtime / "child-agents" / "BoundCodex.json"
     state.write_text(
         json.dumps(

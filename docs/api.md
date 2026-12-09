@@ -48,7 +48,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/fs/dir-search` | `q`, `under`（任意） | 作業フォルダ名の検索（API 41） |
 | GET | `/api/agents` | なし | `{ts, agents}` |
 | GET | `/api/machine-resources` | なし | [マシンの状態とブラウザ](#machine-resources) |
-| POST | `/api/machine-resources/browsers/close` | `{id}` | 自動化ブラウザへのローカル終了要求（API 77） |
+| POST | `/api/machine-resources/browsers/close` | `{id}` | 自動化ブラウザへのローカル終了要求（API 79） |
 | GET | `/api/peer-snapshot` | なし | 接続コンピューター・エージェント・メッセージと `parent_party`（API 73） |
 | GET / POST | `/api/computer-use` | operator capability | [起動世代の権限](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | なし | `{ok, agent}`（1人分の会話の記録の binding、API 36） |
@@ -56,6 +56,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/history` | `session`, `limit` | transcript events |
 | GET | `/api/agent-history` | `name` または `names`, `hours`, `include_pane_states` | agent event timeline |
 | GET | `/api/edge-messages` | `a`, `b`, `limit` | 二者間 messages |
+| GET | `/api/mail/topic` | `topic`, `limit`, `before_id` または `after_id` | 1 つの topic の messages と全宛先（API 80） |
 | GET | `/api/messages-since` | `since`, `limit` | live mail events |
 | GET | `/api/annotations` | なし | role / group / task map |
 | GET | `/api/deliverables` | `agent` | vault deliverables |
@@ -69,8 +70,8 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | 接続先の role を保存または解除（API 73） |
-| GET | `/api/peer-relay/<machine>/api/machine-resources` | なし | 接続先の負荷と自動化ブラウザ（API 78） |
-| POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | 接続先の自動化ブラウザへの終了要求（API 78） |
+| GET | `/api/peer-relay/<machine>/api/machine-resources` | なし | 接続先の負荷と自動化ブラウザ（API 79） |
+| POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | 接続先の自動化ブラウザへの終了要求（API 79） |
 | POST | `/api/spawn` | spawn payload | child launch result |
 
 ## Machine resources
@@ -85,9 +86,9 @@ Linux／WSL で `/tmp` が tmpfs としてマウントされている場合、`p
 
 `browsers` の各行は `id`、`pid`、`kind`（`headless`／`automation`）、`agent`、`owner_active`、`age_seconds`、`cpu_percent`、`rss_bytes`、`can_close` を持ちます。対象はヘッドレスの Chromium 系ブラウザと、`--remote-debugging-port`、`--remote-debugging-pipe`、`--enable-automation` のいずれかが付いたブラウザです。持ち主は観測したプロセスの親子関係を優先し、そこから判定できない場合はブラウザの作業ディレクトリが属するエージェントの worktree を使います。稼働時間、CPU、RSS はブラウザ本体の `ps` 値です。持ち主、稼働時間、または所有者の生存状態が不明なら該当する値は `null`、プロセス一覧の取得に失敗すると `browsers` が `null` です。
 
-`POST /api/machine-resources/browsers/close` はループバック接続から一覧の `{"id":"…"}` を受け付けます。登録済みエージェントの子孫として観測され、PID 1 に引き取られた自動化ブラウザで、持ち主の終了を確認できた場合が対象です。終了要求の直前に持ち主とプロセスの実体を再確認し、対象に SIGTERM を一度送ります。HTTP 200 の `{"ok":true,"state":"signal_sent"}` はシグナルの送信結果です。ループバック以外の接続は 403、対象が消えた場合は 404、持ち主やその終了を確認できない場合など、停止条件を満たさない場合は 409 を返します。プロセス一覧やシグナル送信を利用できない場合は 503 を返します。
+`POST /api/machine-resources/browsers/close` はループバック接続から一覧の `{"id":"…"}` を受け付けます。登録済みエージェントの子孫として観測された自動化ブラウザが対象です。PID 1、または Linux／WSL で Dashboard と同じ UID の `systemd --user` に引き取られ、持ち主の終了を確認できた場合に閉じられます。終了要求の直前に持ち主とプロセスの実体を再確認し、対象に SIGTERM を一度送ります。HTTP 200 の `{"ok":true,"state":"signal_sent"}` はシグナルの送信結果です。ループバック以外の接続は 403、対象が消えた場合は 404、持ち主やその終了を確認できない場合など、停止条件を満たさない場合は 409 を返します。プロセス一覧やシグナル送信を利用できない場合は 503 を返します。
 
-API 78 では、手元の Dashboard のループバック接続から `/api/peer-relay/<machine>` を両方のパスの先頭に付けて呼べます。`<machine>` は `/api/peer-snapshot` の `peer_id` です。Peer Mail が mTLS で接続を認証し、接続先の Dashboard が自身の計測結果を返し、終了条件を再確認します。POST には同じ peer の GET で得た `id` を使います。接続先のマシンリソース API または中継が未対応なら 404 `machine_resources_unsupported`、接続先の Peer Mail に接続できなければ 503 `peer_relay_unavailable`、接続先の Dashboard に接続できなければ 503 `dashboard_unavailable` を返します。対象が消えた場合は 404 `browser_not_found` を返します。
+API 79 では、手元の Dashboard のループバック接続から `/api/peer-relay/<machine>` を両方のパスの先頭に付けて呼べます。`<machine>` は `/api/peer-snapshot` の `peer_id` です。Peer Mail が mTLS で接続を認証し、接続先の Dashboard が自身の計測結果を返し、終了条件を再確認します。POST には同じ peer の GET で得た `id` を使います。接続先のマシンリソース API または中継が未対応なら 404 `machine_resources_unsupported`、接続先の Peer Mail に接続できなければ 503 `peer_relay_unavailable`、接続先の Dashboard に接続できなければ 503 `dashboard_unavailable` を返します。対象が消えた場合は 404 `browser_not_found` を返します。
 
 中継した終了要求が 503 を返した場合は、宛先で処理済みの可能性があるため、再試行する前にブラウザ一覧を取得し直してください。
 
@@ -117,7 +118,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","machine_resources":true,"api":79}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","machine_resources":true,"api":80}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -127,7 +128,7 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 - `scope_mode` は API 62 から通常 Dashboard が返す Mail のスコープです。**`instance`（新しい方式・新規 install の既定）** は `mail_instance_id` で識別する単一の Mail 台帳、**`project`（古い方式・既存環境で維持）** は従来の project 単位の台帳です。`scope_mode` が無い旧応答は `project`（古い方式）として扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。
 
-ChatGPT の読み取りアダプターは、通常（standard）の API 37–50、52、53、55–76 と、fresh の API 34–50、52、53、55–76 に対応します。API 世代を検証してから次の範囲で読みます。
+ChatGPT の読み取りアダプターは、通常（standard）の API 37–50、52、53、55–80 と、fresh の API 34–50、52、53、55–80 に対応します。API 世代を検証してから次の範囲で読みます。
 
 | アダプターと Dashboard | 結果 |
 |---|---|
@@ -708,6 +709,29 @@ curl -s 'http://127.0.0.1:8770/api/edge-messages?a=Parent&b=WindyFermi&limit=60'
 - `limit`: 既定 `60`
 
 response は `{ok, messages}` です。message item は direction、subject、body、importance、timestamp を含み、NETWORK の edge drawer が使います。
+
+## GET `/api/mail/topic`
+
+```bash
+curl -s 'http://127.0.0.1:8770/api/mail/topic?topic=board-demo&limit=50'
+curl -s 'http://127.0.0.1:8770/api/mail/topic?topic=board-demo&limit=50&before_id=8410'
+curl -s 'http://127.0.0.1:8770/api/mail/topic?topic=board-demo&after_id=8452'
+```
+
+API 80 から、1 つの Mail トピックのメッセージを、宛先ごとの種類と既読・確認の時刻つきで読めます。トピックごとに掲示板を持つアドオンなどが、二者間の `/api/edge-messages` を組ごとに集めずに済みます。
+
+- `topic`: 必須。Mail の topic と同じく英数字・`-`・`_` の 1〜64 文字。大文字・小文字は区別しません（Mail の `fetch_topic` と同じ）
+- `limit`: 既定 `50`。`1`〜`200` の範囲に丸めます
+- `before_id`: この id より古いメッセージを新しい順に返す（省略時は最新から）
+- `after_id`: この id より新しいメッセージを古い順に返す。最後に読んだ id で問い合わせ直せば、`limit` を超える新着も取りこぼさない
+- `before_id` と `after_id` は同時に指定できない。数値は 0 以上の 10 進の整数だけで、知らない key・同じ key の重複・空の値・範囲外の数値は HTTP 400 `QUERY_INVALID`
+- Mail を読めないとき（instance の不一致など）は HTTP 503
+
+response は `{ok, topic, order, count, has_more, messages, next_before_id | next_after_id}` です。`order` は `newest_first` か `oldest_first` です。messages が 1 件以上あれば、末尾の id を `next_before_id`（`after_id` のときは `next_after_id`）として返し、さらに続きがあるときは `has_more` が `true` になります。message item は `id`、`ts`、`ts_unix`、`sender`、`subject`、`body_md`、`importance`、`ack_required`、`thread_id`、`reply_to`、`recipients` を含みます。`recipients` は `to`・`cc`・`bcc` の順に、各宛先の `name`、`kind`、`read_ts`、`ack_ts` を並べます。
+
+- 既読・確認の時刻は古いメッセージでも後から変わるので、`after_id` だけでは分かりません。表示中のページを読み直してください。
+- Mail は返信の直接の親を保存していないため、`reply_to` は `null` です。まとまりは `thread_id` で分かります。
+- この機械の Mail だけを読みます。bcc の宛先も返すので、接続先への中継（`/api/peer-relay/`）からは読めません。fresh と global の動作方式では、まだ使えません。
 
 ## GET `/api/messages-since`
 

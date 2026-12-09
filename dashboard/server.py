@@ -58,7 +58,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs, urlencode
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 79
+API_GENERATION = 80
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -10190,6 +10190,119 @@ def edge_messages_payload(a: str, b: str, limit: int = 60) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# Topic messages — one topic's messages with every recipient, for add-ons such
+#   as a team board that keeps one topic per board (API 80). Read only and local
+#   Mail only: it lists bcc recipients, which a peer relay must not, so the path
+#   stays out of _PEER_RELAY_ALLOWED_GET_PATHS.
+# --------------------------------------------------------------------------- #
+_TOPIC_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")  # the rule Mail applies to a message's topic
+_TOPIC_PAGE_DEFAULT = 50
+_TOPIC_PAGE_MAX = 200
+_TOPIC_QUERY_KEYS = frozenset({"topic", "limit", "before_id", "after_id"})
+_SQLITE_INT_MAX = 2**63 - 1
+_RECIPIENT_KIND_ORDER = "CASE mr.kind WHEN 'to' THEN 0 WHEN 'cc' THEN 1 WHEN 'bcc' THEN 2 ELSE 3 END"
+
+
+def topic_messages_payload(topic: str, limit: int = _TOPIC_PAGE_DEFAULT,
+                           before_id: int | None = None, after_id: int | None = None) -> dict:
+    """One page of a topic's messages, paged by message id.
+
+    Without a cursor, or with ``before_id``, the page is newest first and the
+    next older page starts before its last id. With ``after_id`` the page holds
+    the messages after that id, oldest first, so a reader that asks again with
+    the last id it has skips none beyond ``limit``. Each message carries every
+    recipient with its kind and read and ack times; those change on older
+    messages too, so a reader re-reads the page it shows. ``reply_to`` is null:
+    Mail keeps ``thread_id`` but not a reply's direct parent. The topic matches
+    without regard to case, as Mail's own fetch_topic does. A Mail that cannot
+    be read answers ``unavailable`` (the route's 503), a bad argument does not.
+    In instance scope the same connection checks the Mail instance first; a Mail
+    it cannot open or verify raises ``sqlite3.Error``, which the route answers
+    with the 503 of the other instance reads.
+    """
+    if not isinstance(topic, str) or not _TOPIC_NAME_RE.fullmatch(topic):
+        return {"ok": False, "error": "topic must be 1-64 letters, digits, hyphens or underscores"}
+    if before_id is not None and after_id is not None:
+        return {"ok": False, "error": "before_id and after_id do not go together"}
+    if any(cursor is not None and not 0 <= cursor <= _SQLITE_INT_MAX for cursor in (before_id, after_id)):
+        return {"ok": False, "error": "before_id and after_id are message ids"}
+    project_key = _project_key()
+    if not project_key:
+        return {"ok": False, "unavailable": True, "error": "AGENTSTACK_PROJECT_KEY or AGENTSTACK_VAULT is not configured"}
+    limit = max(1, min(_TOPIC_PAGE_MAX, limit))
+    oldest_first = after_id is not None
+    # lower(topic) is how Mail's fetch_topic matches. With the project id given as a value (not joined by its
+    # key), SQLite reads the topic through Mail's (project_id, lower(topic)) index and sorts only its messages.
+    where, params = ["lower(m.topic) = lower(?)"], [topic]
+    # "+m.id": the id range filters the topic's rows and never steers SQLite to a scan of the whole id range,
+    # whatever statistics an ANALYZE left behind.
+    if before_id is not None:
+        where.append("+m.id < ?")
+        params.append(before_id)
+    if after_id is not None:
+        where.append("+m.id > ?")
+        params.append(after_id)
+    try:
+        con = _db()  # in instance scope, it also checks that this is the configured Mail instance
+    except sqlite3.Error as e:
+        if _INSTANCE_SCOPE is not None:
+            raise  # not opened, or another instance: the route answers it like the other instance reads
+        return {"ok": False, "unavailable": True, "error": f"{type(e).__name__}: {e}"}
+    try:
+        with con:
+            con.row_factory = sqlite3.Row
+            project = con.execute("SELECT id FROM projects WHERE human_key = ?", (project_key,)).fetchone()
+            rows = [] if project is None else con.execute(
+                f"""
+                SELECT m.id, m.created_ts, m.subject, m.body_md, m.importance,
+                       m.thread_id, m.ack_required, sa.name AS sender
+                FROM messages m
+                JOIN agents sa ON sa.id = m.sender_id
+                WHERE m.project_id = ? AND {" AND ".join(where)}
+                ORDER BY m.id {"ASC" if oldest_first else "DESC"}
+                LIMIT ?
+                """,
+                (project["id"], *params, limit + 1),
+            ).fetchall()  # no such project: an empty page, without asking
+            has_more, rows = len(rows) > limit, rows[:limit]
+            recipients: dict[int, list] = {row["id"]: [] for row in rows}
+            if rows:
+                marks = ",".join("?" * len(rows))
+                for r in con.execute(
+                    f"""
+                    SELECT mr.message_id, ra.name, mr.kind, mr.read_ts, mr.ack_ts
+                    FROM message_recipients mr
+                    JOIN agents ra ON ra.id = mr.agent_id
+                    WHERE mr.message_id IN ({marks})
+                    ORDER BY mr.message_id, {_RECIPIENT_KIND_ORDER}, ra.name
+                    """,
+                    list(recipients),
+                ):
+                    recipients[r["message_id"]].append(
+                        {"name": r["name"], "kind": r["kind"], "read_ts": r["read_ts"], "ack_ts": r["ack_ts"]})
+    except sqlite3.Error as e:  # a locked or unreadable Mail: the server's problem, not the query's
+        return {"ok": False, "unavailable": True, "error": f"{type(e).__name__}: {e}"}
+    messages = [{
+        "id": row["id"],
+        "ts": row["created_ts"],
+        "ts_unix": _iso_to_epoch(row["created_ts"]),
+        "sender": row["sender"],
+        "subject": row["subject"] or "",
+        "body_md": row["body_md"] or "",
+        "importance": (row["importance"] or "").lower(),
+        "ack_required": bool(row["ack_required"]),
+        "thread_id": row["thread_id"],
+        "reply_to": None,
+        "recipients": recipients[row["id"]],
+    } for row in rows]
+    page = {"ok": True, "topic": topic, "order": "oldest_first" if oldest_first else "newest_first",
+            "count": len(messages), "has_more": has_more, "messages": messages}
+    if messages:
+        page["next_after_id" if oldest_first else "next_before_id"] = messages[-1]["id"]
+    return page
+
+
+# --------------------------------------------------------------------------- #
 # messages-since — network view の comet アニメ用に since 以降の新規 message
 #   を取得。複数 recipient は 1 行ずつ展開して返す（comet を分けて飛ばす）。
 #   リプレイ防止のため since は now-300s 未満には遡らない。
@@ -13441,7 +13554,9 @@ def _spawn_root_matches(path) -> bool:
     return resolved is not None and resolved[0] == path
 
 
-_SPAWN_ROOT_ERROR = "Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS"
+def _spawn_root_error() -> str:
+    roots = ", ".join(_spawn_roots()) or "none"
+    return f"Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS: {roots}"
 
 
 def spawn_directory_suggestions(raw_path: str, *, mode: str = '') -> dict:
@@ -14320,6 +14435,44 @@ def _runtime_agent_token(agent_name: str) -> str:
     return token if token and len(token) <= 4096 else ""
 
 
+def _spawn_parent_token_error(parent: str) -> str:
+    config = _load_peer_snapshot_config() or {}
+    labels = ", ".join(sorted(config.get("peers", {}))) or "none"
+    return (f"parent registration token unavailable for '{parent}'. "
+            f"For a parent on another machine, use name@peer (configured peer labels: {labels})")
+
+
+def _verify_local_spawn_parent(parent: str, project_key: str) -> tuple[str, str]:
+    token = _runtime_agent_token(parent)
+    if not token:
+        return "", _spawn_parent_token_error(parent)
+
+    lookup = _mcp_call("whois", {
+        "project_key": project_key, "agent_name": parent, "include_recent_commits": False,
+    })
+    profile = lookup.get("data")
+    if (not lookup.get("ok") or not isinstance(profile, dict)
+            or profile.get("name") != parent or type(profile.get("id")) is not int
+            or profile["id"] <= 0 or type(profile.get("project_id")) is not int
+            or not all(isinstance(profile.get(key), str) and profile[key].strip()
+                       for key in ("program", "model"))):
+        return "", f"parent registration could not be verified for '{parent}'"
+
+    # existing_agent_id makes this an ownership check without registration or refresh.
+    auth = _mcp_call("register_agent", {
+        "project_key": project_key, "existing_agent_id": profile["id"], "name": parent,
+        "program": profile["program"], "model": profile["model"],
+        "registration_token": token,
+    })
+    owner = auth.get("data")
+    if auth.get("error_code") == "existing_owner_authentication_unavailable":
+        return "", "ORRERY Mail needs existing-owner authentication support to verify the parent"
+    if (not auth.get("ok") or not isinstance(owner, dict) or owner.get("retired_at")
+            or any(owner.get(key) != profile[key] for key in ("id", "name", "project_id", "program"))):
+        return "", f"parent registration token could not be verified for '{parent}'"
+    return token, ""
+
+
 _SPAWN_LAUNCHES: dict[str, dict] = {}
 _SPAWN_LAUNCHES_LOCK = threading.Lock()
 _SPAWN_LAUNCH_RETENTION = 1800.0
@@ -14770,7 +14923,7 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
         return None, {"ok": False, "error": "require_spawn_root must be boolean"}
     work_dir = payload.get("dir")
     if require_spawn_root and (not isinstance(work_dir, str) or not os.path.isabs(work_dir)):
-        return None, {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
+        return None, {"ok": False, "error": _spawn_root_error(), "error_code": "launch_directory"}
     if work_dir is None or work_dir == "":
         work_dir = SOURCE_REPO
     if not _valid_spawn_path_text(work_dir):
@@ -14976,7 +15129,7 @@ def do_spawn(payload: dict) -> dict:
         hermes_permission = payload["hermes_permission"]
     if FRESH_MODE:
         if payload.get("require_spawn_root") is True and not _spawn_root_matches(payload.get("dir")):
-            return {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
+            return {"ok": False, "error": _spawn_root_error(), "error_code": "launch_directory"}
         try:
             _fresh_backend().validate(payload, _spawn_roots())
             if not payload.get('name'):
@@ -15329,7 +15482,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
     if _INSTANCE_SCOPE is not None and wsl and not require_spawn_root:
         resolved = _resolve_spawn_directory(work_dir)
         if resolved is None:
-            return {"ok": False, "error": _SPAWN_ROOT_ERROR}
+            return {"ok": False, "error": _spawn_root_error()}
         work_dir = resolved[0]
         request = {**request, "work_dir": work_dir}
     if wsl and {"screen:read:orrery-screen", "screen:operate:orrery-screen"}.intersection(spec.provider_args):
@@ -15351,7 +15504,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         return {"ok": False, "error": "AGENTSTACK_PROJECT_KEY or AGENTSTACK_VAULT is not configured"}
 
     if require_spawn_root and not _spawn_root_matches(work_dir):
-        return {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
+        return {"ok": False, "error": _spawn_root_error(), "error_code": "launch_directory"}
     peer_parent = agent_card.peer_parent_address(parent)
     if peer_parent:
         parent, error = _resolve_peer_spawn_parent(*peer_parent)
@@ -15370,6 +15523,11 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
                                 "<child-token-file>", "<child-task-file>" if embed_task else None),
             "launcher_env": _spawn_env_overrides(payload, spec),
         }
+
+    if not standalone and not peer_parent:
+        parent_token, error = _verify_local_spawn_parent(parent, project_key)
+        if error:
+            return {"ok": False, **launch_notices, "error": error}
 
     if not requested_name:
         requested_name = _suggest_any_spawn_name() or ""
@@ -15470,16 +15628,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         return retained_registration_error(
             f"set_contact_policy failed: {contact.get('error')}")
 
-    # 3) Normal children receive the task through agent-mail.  Standalone
-    # children have no parent/sender, so the launcher receives the full task
-    # directly and no synthetic self-mail is created.
-    if not standalone and not peer_parent:
-        parent_token = _runtime_agent_token(parent)
-        if not parent_token:
-            return retained_registration_error(
-                f"parent registration token unavailable for '{parent}'")
-    # A launcher that delivers the task itself owns the only task authority;
-    # a second copy by mail would carry conflicting completion instructions.
+    # 3) Send task Mail for local delegations that use inbox delivery.
     if not standalone and not peer_parent and spec.task_mail:
         task_preview = " ".join(task.split())[:50]
         subject = f"タスク依頼: {task_preview}"
@@ -15781,7 +15930,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             log_fh.write(f"note: {launch_notices['worktree_notice']}\n".encode())
         if require_spawn_root and not _spawn_root_matches(work_dir):
             remove_spawn_credentials(keep_owner_credential=True)
-            return retained_registration_error(_SPAWN_ROOT_ERROR, error_code="launch_directory")
+            return retained_registration_error(_spawn_root_error(), error_code="launch_directory")
         args = _spawn_argv(request, spec, child_name, token_file, task_file)
         proc = subprocess.Popen(args, stdout=log_fh, stderr=log_fh, env=env,
                                 start_new_session=True)
@@ -16516,6 +16665,7 @@ _PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
     "/view/terminal/keys",
     "/view/terminal/interrupt",
     "/view/terminal/steer",
+    "/view/terminal/queue",
     "/view/terminal/approve",
     "/view/terminal/answer",
     "/view/terminal/escape",
@@ -18534,6 +18684,33 @@ class Handler(BaseHTTPRequestHandler):
             payload = edge_messages_payload(a, b, lim)
             self._send(
                 200 if payload.get("ok") else 400,
+                json.dumps(payload, ensure_ascii=False).encode(),
+                "application/json; charset=utf-8",
+            )
+        elif path == "/api/mail/topic":
+            # Strict like the newer reads: known keys once each, plain decimal numbers. A mistyped key
+            # (before= for before_id) would otherwise page the newest messages forever.
+            query = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+            numbers = {}
+            try:
+                if not set(query) <= _TOPIC_QUERY_KEYS or any(len(values) != 1 or values[0] == "" for values in query.values()):
+                    raise ValueError("QUERY_INVALID")
+                for key in ("limit", "before_id", "after_id"):
+                    if key in query:
+                        raw = query[key][0]
+                        if re.fullmatch(r"[0-9]{1,19}", raw) is None or int(raw) > _SQLITE_INT_MAX:
+                            raise ValueError("QUERY_INVALID")
+                        numbers[key] = int(raw)
+            except ValueError:
+                self._send(400, b'{"ok":false,"error":"QUERY_INVALID"}', "application/json; charset=utf-8")
+                return
+            try:  # in instance scope, the read's one connection checks the instance first
+                payload = topic_messages_payload((query.get("topic") or [""])[0], **numbers)
+            except sqlite3.Error:
+                self._send(503, b'{"error":"mail_instance_scope_unavailable"}', "application/json; charset=utf-8")
+                return
+            self._send(
+                200 if payload.get("ok") else 503 if payload.get("unavailable") else 400,
                 json.dumps(payload, ensure_ascii=False).encode(),
                 "application/json; charset=utf-8",
             )
