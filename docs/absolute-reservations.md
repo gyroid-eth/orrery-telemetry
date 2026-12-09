@@ -2,6 +2,8 @@
 
 [English](absolute-reservations.en.md)
 
+instance scope の Mail は、ローカルの APFS／HFS+ で同一の名前と確認できる Unicode 表記を、絶対パスの予約の保存と照合で同じキーにそろえます。ext4 など、表記を区別するファイルシステムでは元のパスを使います。
+
 ## 適用範囲
 
 共通 normalizer と明示した proxy/hook/CLI adapter を提供します。候補予約の唯一の server は [S2c の SQLite runtime](global-reservations.md)です。PR2 の in-memory ReservationServer・PersistentReservations の copy/flush・reservation_activity の probe/collector は削除しました。既定の Mail・proxy・hook は旧 mode のままで、activation=false。明示した fixture transport でだけ候補 adapter を接続します。

@@ -2,6 +2,8 @@
 
 [日本語](absolute-reservations.md)
 
+Instance-scope Mail uses the same reservation key at storage and lookup for Unicode spellings that are equivalent on a local APFS or HFS+ volume. Byte-distinguishing filesystems such as ext4 retain the literal path.
+
 ## Scope
 
 Shared normalization and explicit proxy/hook/CLI adapters remain. The only candidate reservation server is the [S2c SQLite runtime](global-reservations.en.md). PR2's in-memory ReservationServer, PersistentReservations copy/flush and reservation_activity probe/collector are removed. Default Mail/proxy/hooks remain legacy with activation=false. Candidate adapters require explicit fixture transport injection.

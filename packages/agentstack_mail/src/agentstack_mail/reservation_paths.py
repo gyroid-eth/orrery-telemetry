@@ -296,6 +296,21 @@ def _unicode_key(value: str, rule: str | None) -> str:
     raise ReservationError("UNICODE_RULES_UNKNOWN")
 
 
+def instance_path_key(value: str) -> str:
+    """Canonicalize a physical lease key with the local Mac volume's Unicode rules."""
+    if sys.platform != "darwin" or not value.startswith("/") or unicodedata.is_normalized("NFC", value):
+        return value
+    parent = Path(value).parent
+    try:
+        key = _unicode_key(value, unicode_rule_at(parent))
+        key_parent = Path(key).parent
+        if parent == key_parent or same_filesystem_path(parent, key_parent):
+            return key
+    except (OSError, ValueError):
+        pass
+    return value
+
+
 def case_insensitive_at(directory: Path) -> bool:
     try:
         while not directory.exists():

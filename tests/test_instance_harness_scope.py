@@ -5,6 +5,8 @@ import json
 import sqlite3
 import subprocess
 import sys
+from types import SimpleNamespace
+import unicodedata
 
 import pytest
 
@@ -107,6 +109,62 @@ def test_file_scope_states_and_checked_post_lease(protection, kind):
     with closing(sqlite3.connect(mail["db"])) as conn:
         active = conn.execute("SELECT id FROM file_reservations WHERE released_ts IS NULL").fetchall()
     assert active == [(granted[1]["id"],)]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS Unicode-equivalent filenames")
+def test_instance_edit_keeps_reservation_when_filename_changes_from_nfc_to_nfd(protection):
+    mail, project, ledger, _, env = protection
+    write_state(ledger, {"schema_version": 1, "state": "active",
+                         "roots": [{"path": str(project), "shared_id": None}]})
+    nfc = project / "ガイド.md"
+    nfd = project / unicodedata.normalize("NFD", nfc.name)
+    assert nfc != nfd
+    owner = {"agent_name": "EditorAlpha"}
+    lease, = call(mail, "file_reservation_paths", **owner, paths=[str(nfc)])["granted"]
+    pre, post, event = edit_case("claude", project)
+    event.update(tool_name="Edit", tool_input={"file_path": str(nfc)})
+    nfc.write_text("fixture")
+    first = run_hook(pre, event, env, project)
+    assert first.returncode == 0, first.stderr
+
+    temporary = nfc.rename(project / "sync-stage")
+    temporary.rename(nfd)
+    assert nfd.name in {entry.name for entry in project.iterdir()}
+    assert nfc.samefile(nfd)
+    event["tool_input"]["file_path"] = str(nfd)
+    allowed = run_hook(pre, event, env, project)
+    assert allowed.returncode == 0, allowed.stderr
+
+    renewed = call(mail, "renew_file_reservations", **owner, paths=[str(nfd)])
+    assert renewed["renewed"] == 1
+    assert renewed["conflict_check"]["paths"] == [str(nfd)]
+    reused, = call(mail, "file_reservation_paths", **owner, paths=[str(nfd)])["granted"]
+    assert reused["id"] == lease["id"]
+    call(mail, "register_agent", name="EditorBeta", program="codex", model="fixture")
+    conflict = call(mail, "file_reservation_paths", agent_name="EditorBeta", paths=[str(nfd)])
+    assert not conflict["granted"] and conflict["conflicts"][0]["holders"][0]["agent"] == "EditorAlpha"
+    nfd.write_text("edited through the NFD spelling")
+    assert nfc.read_text() == "edited through the NFD spelling"
+    assert run_hook(post, {**event, "error": ""}, env, project).returncode == 0
+    assert call(mail, "renew_file_reservations", **owner, file_reservation_ids=[lease["id"]])["renewed"] == 0
+    acquired, = call(mail, "file_reservation_paths", **owner, paths=[str(nfd)])["granted"]
+    assert acquired["path_pattern"] == str(nfc)
+    with closing(sqlite3.connect(mail["db"])) as conn, conn:
+        conn.execute("UPDATE file_reservations SET path_pattern=? WHERE id=?", (str(nfd), acquired["id"]))
+    old = call(mail, "renew_file_reservations", **owner, paths=[str(nfc)])
+    assert [row["id"] for row in old["file_reservations"]] == [acquired["id"]]
+    assert run_hook(pre, event, env, project).returncode == 0
+
+
+def test_instance_comparison_keeps_unicode_distinct_on_byte_distinguishing_filesystem(tmp_path, monkeypatch):
+    from agentstack_mail import app, reservation_paths
+
+    monkeypatch.setattr(reservation_paths, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(reservation_paths, "unicode_rule_at", lambda _: "exact")
+    nfc = str(tmp_path / "ガイド.md")
+    nfd = unicodedata.normalize("NFD", nfc)
+    assert reservation_paths.instance_path_key(nfd) == nfd
+    assert not app._reservation_paths_overlap(nfc, nfd, instance=True)
 
 
 @pytest.mark.parametrize("protection", [False], indirect=True)
