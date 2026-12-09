@@ -3,6 +3,7 @@
 OS observations here are injected adapter fixtures, never host acceptance.
 """
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import json
 import os
@@ -10,6 +11,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -104,6 +106,62 @@ def test_original_normal_format_remains_distinct(closed_candidate,code):
     assert result.kind=='normal' and result.exit_code==code
     assert close(closed_candidate)['provider_exit_code']==code
     assert not (run/'resolved-ended.json').exists()
+
+
+def test_run_end_is_readable_at_first_publication(closed_candidate, monkeypatch):
+    client, run, *_ = closed_candidate
+    target = run / 'ended.json'
+    unlink = os.unlink
+    seen = []
+
+    def observe_before_cleanup(path, *args, **kwargs):
+        if Path(path).parent == run and Path(path).name.startswith('.ended.json.'):
+            assert target.exists()
+            seen.append(end.read_run_end(client, run))
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'unlink', observe_before_cleanup)
+    _write_private(target, dict(launch_id=run.name, exit_code=23))
+    assert len(seen) == 1 and seen[0].kind == 'normal' and seen[0].exit_code == 23
+
+
+def test_private_publication_does_not_replace_existing_record(tmp_path):
+    target = tmp_path / 'record.json'
+    barrier = threading.Barrier(2)
+
+    def publish(value):
+        barrier.wait(timeout=5)
+        try:
+            _write_private(target, {'value': value})
+        except FileExistsError:
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(publish, (1, 2)))
+    assert outcomes.count(True) == 1 and outcomes.count(False) == 1
+    assert _read_private(target) == {'value': outcomes.index(True) + 1}
+    assert target.stat().st_nlink == 1
+    assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize('alias', ['symlink', 'hardlink'])
+def test_private_publication_refuses_existing_alias(tmp_path, alias):
+    original = tmp_path / 'original.json'
+    target = tmp_path / 'record.json'
+    _write_private(original, {'keep': True})
+    before = original.read_bytes()
+    if alias == 'symlink':
+        target.symlink_to(original)
+    else:
+        os.link(original, target)
+    with pytest.raises(FileExistsError):
+        _write_private(target, {'keep': False})
+    assert original.read_bytes() == before and target.read_bytes() == before
+    with pytest.raises(B1Error):
+        _read_private(target)
+    assert set(tmp_path.iterdir()) == {original, target}
+
 
 
 @pytest.mark.parametrize('damage', ['runner','provider','pane','group-child','escaped-member','pid-reuse',

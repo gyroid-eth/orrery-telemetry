@@ -5,12 +5,15 @@ Local registration is a trusted same-user operation, never a model tool.
 """
 from __future__ import annotations
 
+import ctypes
+import errno
 import hmac
 import json
 import os
 from pathlib import Path
 import secrets
 import stat
+import sys
 import tempfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -57,6 +60,37 @@ def _read_private(path: Path, *, max_bytes: int = 65536) -> dict:
         raise B1Error('FRESH_PRIVATE_FILE_UNAVAILABLE') from None
 
 
+def _publish_private(temporary: str, path: Path) -> None:
+    """Publish once, atomically, without exposing a second hard link.
+
+    Readers reject multiple links, including during publication. Ordinary
+    rename/replace would overwrite a previous immutable receipt. Use the
+    native exclusive rename on the supported POSIX hosts; fail closed if the
+    filesystem or OS cannot provide that operation.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    source, destination = os.fsencode(temporary), os.fsencode(path)
+    try:
+        if sys.platform == 'darwin':
+            rename = libc.renamex_np
+            rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+            rename.restype = ctypes.c_int
+            result = rename(source, destination, 0x00000004)  # RENAME_EXCL
+        elif sys.platform.startswith('linux'):
+            rename = libc.renameat2
+            rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                               ctypes.c_char_p, ctypes.c_uint]
+            rename.restype = ctypes.c_int
+            result = rename(-100, source, -100, destination, 1)  # AT_FDCWD, RENAME_NOREPLACE
+        else:
+            raise OSError(errno.ENOTSUP, 'exclusive rename unavailable')
+    except AttributeError:
+        raise OSError(errno.ENOTSUP, 'exclusive rename unavailable') from None
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), path)
+
+
 def _write_private(path: Path, value: dict) -> None:
     fd, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
     try:
@@ -64,10 +98,9 @@ def _write_private(path: Path, value: dict) -> None:
             stream.write((canonical(value) + '\n').encode())
             stream.flush()
             os.fsync(stream.fileno())
-        # Same-directory link publishes complete bytes atomically, never clobbers.
-        os.link(temporary, path)
+        _publish_private(temporary, path)
     finally:
-        os.unlink(temporary)
+        Path(temporary).unlink(missing_ok=True)
     directory_fd = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(directory_fd)
