@@ -521,7 +521,8 @@ function cloudRasterSource(shape,gradient,{w,h,r},pixelW,pixelH){
 function rasterizeClouds(gEls,zoom){
   if(!gEls?.clouds?.length||document.hidden)return;
   const dpr=root.devicePixelRatio||1;
-  let scale=zoom*dpr;
+  const displayScale=zoom*dpr;
+  let scale=displayScale;
   // The clouds are already blurred. Keep denser textures as their projected
   // size grows, while leaving the SVG display size and filter bounds alone.
   if(dpr>=2){
@@ -535,11 +536,22 @@ function rasterizeClouds(gEls,zoom){
       if(!shape.isConnected)continue;
       const box=cloudBox(shape);
       const {w,h,r}=box;
-      const pixelW=Math.ceil(w*1.8*scale),pixelH=Math.ceil(h*1.8*scale);
-      // Cap each decoded RGBA image at about 8 MB, even at extreme zoom.
-      if(!(pixelW>0&&pixelH>0)||Math.max(pixelW,pixelH)>4096||pixelW*pixelH>2e6){
+      let pixelW=Math.ceil(w*1.8*scale),pixelH=Math.ceil(h*1.8*scale);
+      const area=pixelW*pixelH;
+      if(!(pixelW>0&&pixelH>0&&Number.isFinite(area))){
         discardCloudRaster(shape);
         continue;
+      }
+      // Fit large clouds inside the texture budget while keeping their SVG bounds.
+      if(Math.max(pixelW,pixelH)>4096||area>2e6){
+        const cappedScale=Math.min(scale,4096/(Math.max(w,h)*1.8),Math.sqrt(2e6/(w*h))/1.8);
+        // Keep at least 40% of the displayed pixel density in both dimensions.
+        if(cappedScale<displayScale*.4){
+          discardCloudRaster(shape);
+          continue;
+        }
+        pixelW=Math.max(1,Math.floor(w*1.8*cappedScale));
+        pixelH=Math.max(1,Math.floor(h*1.8*cappedScale));
       }
       const key=[shape.localName,cloud.color,w,h,r,pixelW,pixelH].join(',');
       if(shape.cloudRaster?.key===key)continue;

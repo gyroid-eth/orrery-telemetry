@@ -46,10 +46,17 @@ class El {
     addEventListener(name, fn) { this.events[name] = fn; }
 }
 const decodes = [];
+const rasterSizes = [];
 global.devicePixelRatio = 2;
 global.document = {
     createElementNS: (_, tag) => new El(tag),
-    createElement: () => ({getContext: () => ({drawImage() {}}), toDataURL: () => 'data:image/png;base64,'}),
+    createElement: () => ({
+        getContext: () => ({drawImage() {}}),
+        toDataURL() {
+            rasterSizes.push([this.width, this.height]);
+            return 'data:image/png;base64,';
+        },
+    }),
 };
 global.XMLSerializer = class {serializeToString() { return '<svg/>'; }};
 global.Image = class {decode() { return new Promise(resolve => decodes.push(resolve)); }};
@@ -71,7 +78,30 @@ c.paint(agents, elements, 13);
 """
 
 
-def test_peer_cloud_exceeding_raster_limit_restores_vectors():
+def test_peer_cloud_raster_limit_downscales_and_reuses_images():
+    assert node(CLOUD_RASTER_FIXTURE + """
+(async () => {
+    c.rasterizeClouds(elements, 1.5);
+    assert.ok(shapes.every(shape => shape.getAttribute('display') === null));
+    await finishDecodes();
+    const ready = images();
+    assert.equal(ready.length, 2);
+    for (const [w, h] of rasterSizes) {
+        assert.ok(w <= 4096 && h <= 4096 && w * h <= 2e6);
+        assert.ok(w * h > 1.99e6);
+    }
+    assert.equal(rasterSizes.length, 2);
+    ready.forEach(image => image.events.load());
+    assert.ok(shapes.every(shape => shape.getAttribute('display') === 'none'));
+    c.rasterizeClouds(elements, 2);
+    assert.equal(decodes.length, 0);
+    assert.deepEqual(images(), ready);
+    console.log(JSON.stringify(true));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
+def test_peer_cloud_below_minimum_raster_density_restores_vectors():
     assert node(CLOUD_RASTER_FIXTURE + """
 (async () => {
     c.rasterizeClouds(elements, 1);
@@ -80,7 +110,7 @@ def test_peer_cloud_exceeding_raster_limit_restores_vectors():
     assert.equal(old.length, 2);
     old.forEach(image => image.events.load());
     assert.ok(shapes.every(shape => shape.getAttribute('display') === 'none'));
-    c.rasterizeClouds(elements, 2);
+    c.rasterizeClouds(elements, 4);
     assert.deepEqual(images(), []);
     assert.ok(shapes.every(shape => shape.getAttribute('display') === null));
     assert.ok(old.every(image => !image.isConnected));
@@ -90,7 +120,7 @@ def test_peer_cloud_exceeding_raster_limit_restores_vectors():
     await flush();
     const pending = images();
     assert.equal(pending.length, 2);
-    c.rasterizeClouds(elements, 2);
+    c.rasterizeClouds(elements, 4);
     pending.forEach(image => image.events.load());
     assert.deepEqual(images(), []);
     assert.ok(shapes.every(shape => shape.getAttribute('display') === null));
