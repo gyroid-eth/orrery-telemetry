@@ -1078,7 +1078,8 @@ def run(runtime, name, task_file=None, conversation=None):
     cwd = validate_plan(plan, refresh_hooks=True)
     observation = subprocess.check_output(
         ["tmux", "display-message", "-p", "-t", os.environ["TMUX_PANE"], f"{TMUX_FORMAT}\t{TMUX_PANE_OWNER_FORMAT}"],
-        text=True, timeout=5).strip()
+        # A C-locale client gets the TAB back as "_".
+        text=True, timeout=5, env={**os.environ, "LC_ALL": "C.UTF-8"}).strip()
     identity, _, pane_owner = observation.partition("\t")
     if identity.split("|", 1)[0] != name:
         raise ValueError("Antigravity child is in a different tmux session")
