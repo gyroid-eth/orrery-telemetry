@@ -19,7 +19,6 @@ THIRD = "b7fcf11d-1111-4222-8333-123456789abc"
 @pytest.fixture(autouse=True)
 def fresh_cache():
     claude_history.invalidate_roster_cache()
-    claude_history._CONTINUED_FROM.clear()
 
 
 def line(**record):
@@ -32,10 +31,16 @@ def moved(binding, source, target):
                           sessionId=source, continuedInSessionId=target))
 
 
-def successor(binding, sid, *, header=None):
+def derived(sid, source):
+    return line(type="derived-from", v=1, sessionId=sid, sessions=[
+        {"type": "claude_code_session", "id": source, "via": "compact"}])
+
+
+def successor(binding, sid, *, source=SID, header=None):
     path = binding["directory"] / f"{sid}.jsonl"
-    path.write_text(line(type="ai-title", sessionId=header or sid)
-                    + line(type="user", sessionId=header or sid))
+    owner = header or sid
+    path.write_text(line(type="ai-title", sessionId=owner) + derived(owner, source)
+                    + line(type="user", sessionId=owner))
     return path
 
 
@@ -49,6 +54,12 @@ def original(binding):
     return SID, str(binding["transcript"])
 
 
+def only_this_project(binding):
+    """History and resume look names up without a project; drop the namesake."""
+    with sqlite3.connect(binding["db"]) as con:
+        con.execute("DELETE FROM agents WHERE id=99")
+
+
 def test_no_continuation_stays(binding):
     assert bound(binding) == original(binding)
 
@@ -60,10 +71,7 @@ def test_one_step(binding):
     with binding["transcript"].open("a") as handle:
         handle.write(line(type="ai-title", sessionId=SID))
     assert bound(binding) == (SECOND, str(target))
-    # History and resume use the same file. Their name lookup is not project
-    # scoped, so drop the fixture's same-named row first.
-    with sqlite3.connect(binding["db"]) as con:
-        con.execute("DELETE FROM agents WHERE id=99")
+    only_this_project(binding)
     assert binding["resolvers"]["_indexed_transcript"](AGENT) == str(target)
 
 
@@ -72,7 +80,7 @@ def test_two_steps_and_a_move_seen_after_the_first_poll(binding):
     assert bound(binding) == original(binding)
     moved(binding, SID, SECOND)
     assert bound(binding)[0] == SECOND
-    target = successor(binding, THIRD)
+    target = successor(binding, THIRD, source=SECOND)
     moved(binding, SECOND, THIRD)
     assert bound(binding) == (THIRD, str(target))
 
@@ -138,6 +146,12 @@ def test_conversation_or_broken_line_after_hand_over(binding, tail):
     assert bound(binding) == original(binding)
 
 
+def test_successor_that_does_not_say_where_it_came_from(binding):
+    (binding["directory"] / f"{SECOND}.jsonl").write_text(line(type="user", sessionId=SECOND))
+    moved(binding, SID, SECOND)
+    assert bound(binding) == original(binding)
+
+
 def test_cycle_stops(binding):
     target = successor(binding, SECOND)
     moved(binding, SID, SECOND)
@@ -152,6 +166,8 @@ def test_successor_claimed_by_another_agent(binding):
         {**binding["record"], "agent_id": 43, "agent_name": "Other", "registered_by": "Other",
          "session_id": SECOND, "transcript_path": str(binding["directory"] / f"{SECOND}.jsonl")}))
     assert bound(binding) == original(binding)
+    only_this_project(binding)
+    assert binding["resolvers"]["_indexed_transcript"](AGENT) == str(binding["transcript"])
 
 
 def test_large_transcript_reads_only_the_tail_once(binding, monkeypatch):
@@ -184,16 +200,24 @@ def test_large_transcript_reads_only_the_tail_once(binding, monkeypatch):
     assert sum(reads) == claude_history._CONTINUATION_TAIL  # cached by file version
 
 
-def test_launch_record_of_the_earlier_id_still_applies(binding, tmp_path, monkeypatch):
+@pytest.mark.parametrize("steps", [1, 2])
+def test_launch_record_of_an_earlier_id_after_a_restart(binding, tmp_path, monkeypatch, steps):
+    # The receipt already names the new file and nothing has walked the chain.
     monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path / "runtime"))
     children = tmp_path / "runtime" / "child-agents"
     claude_chrome_policy._write(claude_chrome_policy.session_path(str(children), AGENT, SID), {
         "version": 4, "agent_name": AGENT, "session_id": SID, "launch_id": "a" * 32,
         "standalone": False, "claude_chrome": False, "chrome_device": "",
         "base": "mail-only", "tools": {}})
-    successor(binding, SECOND)
-    moved(binding, SID, SECOND)
-    assert bound(binding)[0] == SECOND
-    assert server._claude_launch_sid(AGENT, SECOND) == SID
-    spec, error = server._claude_child_tools(AGENT, SECOND)
+    target, sid = successor(binding, SECOND), SECOND
+    if steps == 2:
+        target, sid = successor(binding, THIRD, source=SECOND), THIRD
+    rewrite(binding, session_id=sid, transcript_path=str(target))
+    assert bound(binding) == (sid, str(target))
+    record_sid = server._claude_launch_sid(AGENT, sid, str(target))
+    assert record_sid == SID
+    spec, error = server._claude_child_tools(AGENT, record_sid)
     assert not error and spec["base"] == "mail-only"
+    monkeypatch.setattr(server, "_claude_resume_tools",
+                        lambda session, step, cwd, chrome: (None, None, f"asked {step}"))
+    assert server._claude_resume_tools_capability(AGENT, sid, str(target)) == "config_unrestorable"

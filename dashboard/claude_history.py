@@ -26,8 +26,7 @@ CONVERSATION_RESUME_OPTION = "@agentstack_claude_conversation_resume"
 _ROSTER_RECEIPTS = _VersionedDisplayCache(2048)
 _ROSTER_TRANSCRIPT_HEADERS = _VersionedDisplayCache(2048)
 _CONTINUATIONS = _VersionedDisplayCache(2048)
-# New id -> the id it continued from, as seen by continuation_chain().
-_CONTINUED_FROM: dict[str, str] = {}
+_DERIVATIONS = _VersionedDisplayCache(2048)
 _CONTINUATION_TAIL = 65536
 # A hook keeps reporting the first id, so every later move adds one step.
 _CONTINUATION_LIMIT = 64
@@ -37,6 +36,7 @@ def invalidate_roster_cache():
     _ROSTER_RECEIPTS.invalidate()
     _ROSTER_TRANSCRIPT_HEADERS.invalidate()
     _CONTINUATIONS.invalidate()
+    _DERIVATIONS.invalidate()
 
 
 def conversation_resume_receipt(registration: dict, sid: str, path: str, *,
@@ -235,12 +235,13 @@ def _continued_in(path: str) -> str | None:
     return ""
 
 
-def continuation_chain(path: str, session_id: str, *, claimable=None) -> list[tuple[str, str]]:
+def continuation_chain(path: str, session_id: str, *, agent_id: int, index) -> list[tuple[str, str]]:
     """[(id, transcript)] from this transcript to where Claude Code moved it.
 
-    A step is taken only to `<id>.jsonl` in the same folder whose own records
-    carry that id and, when it says what it was derived from, name this one;
-    anything else leaves the conversation where it was.
+    A step is taken only to `<id>.jsonl` in the same folder that carries that
+    id, says it was derived from this one and is no other agent's; anything
+    else leaves the conversation where it was. `index()` returns the
+    ReceiptIndex and is called only when there is a step to check.
     """
     chain = [(session_id, path)]
     seen = {session_id}
@@ -252,21 +253,36 @@ def continuation_chain(path: str, session_id: str, *, claimable=None) -> list[tu
             break
         successor = os.path.join(os.path.dirname(current), target + ".jsonl")
         matched, sources = _claude_transcript_identity(successor, target)
-        if not matched or sources is not None and current_id not in sources:
+        if not matched or current_id not in (sources or ()):
             break
-        if claimable is not None and not claimable(target, successor):
+        receipts = index()
+        if not (receipts.owners.get(("session", target), set()) <= {agent_id}
+                and receipts.owners.get(("path", receipts.transcript_realpath(successor)), set())
+                <= {agent_id}):
             break
-        _CONTINUED_FROM[target] = current_id
         seen.add(target)
         chain.append((target, successor))
     return chain
 
 
-def conversation_ids(session_id: str) -> list[str]:
-    """This id and the ids it continued from, newest first."""
+def conversation_ids(path: str, session_id: str) -> list[str]:
+    """This id, then the ids its transcript says it was made from, nearest first."""
     ids = [session_id]
-    while (earlier := _CONTINUED_FROM.get(ids[-1])) and earlier not in ids:
-        ids.append(earlier)
+    for current in ids:  # grows while it is walked
+        if len(ids) > _CONTINUATION_LIMIT:
+            break
+        transcript = os.path.join(os.path.dirname(path), current + ".jsonl")
+
+        def sources():
+            matched, listed = _claude_transcript_identity(transcript, current)
+            return tuple(listed or ()) if matched else None
+
+        # The prefix of a transcript does not change while it is appended to.
+        for source in _DERIVATIONS.get(transcript, lambda: (file_version(transcript) or ())[:2],
+                                       sources) or ():
+            if (isinstance(source, str) and re.fullmatch(r"[A-Za-z0-9-]{8,128}", source)
+                    and source not in ids):
+                ids.append(source)
     return ids
 
 
@@ -334,10 +350,7 @@ def history_binding(
         return unbound("id_mismatch")
     # Claude Code can move a conversation to a new file while its hooks keep
     # reporting the old id, so the receipt alone cannot name the live one.
-    chain = continuation_chain(
-        real_path, sid, claimable=lambda target, successor:
-        index.owners.get(("session", target), set()) <= {aid}
-        and index.owners.get(("path", successor), set()) <= {aid})
+    chain = continuation_chain(real_path, sid, agent_id=aid, index=lambda: index)
     # Do not publish a snapshot whose own receipt changed while we validated
     # the transcript (resume, /clear, failed rewrite, or explicit removal).
     if index.read_record(f"{aid}.json") != record:
