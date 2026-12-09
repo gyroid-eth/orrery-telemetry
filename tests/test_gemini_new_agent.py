@@ -1793,7 +1793,10 @@ elif args[0] == "submit-input":
         opened.touch()
     else:
         assert not opened.exists()
-        capture.with_suffix(".trigger").write_text(content)
+        # Publish only after the complete trigger is written; agy polls for existence.
+        pending = capture.with_suffix(".trigger.tmp")
+        pending.write_text(content)
+        pending.replace(capture.with_suffix(".trigger"))
 elif args[0] == "send-keys":
     assert args[-1] == "Escape"
     opened.unlink()
