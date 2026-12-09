@@ -473,6 +473,10 @@ def test_mcp_call_shapes_credentials_to_the_live_server_schema(monkeypatch):
     }
 
 
+_PARENT_PROFILE = {"id": 17, "project_id": 3, "name": "Parent",
+                   "program": "claude-code", "model": "claude-opus-5-5"}
+
+
 @pytest.mark.parametrize("model", ["gpt-5.6-sol", "gpt-6-sol", "gpt-6-luna", "gpt-6-pro", "", "sol"])
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_codex_spawn_passes_model_effort_and_readback_name(monkeypatch, tmp_path, model, asynchronous):
@@ -503,6 +507,8 @@ def test_codex_spawn_passes_model_effort_and_readback_name(monkeypatch, tmp_path
 
     def mcp(method, args, timeout=15):
         calls.append((method, args))
+        if method == "whois" or "existing_agent_id" in args:
+            return {"ok": True, "data": _PARENT_PROFILE}
         return {
             "ok": True,
             "data": {
@@ -545,12 +551,13 @@ def test_codex_spawn_passes_model_effort_and_readback_name(monkeypatch, tmp_path
     assert result["name_substituted"] is False
     # The request stays in stock-safe hyphen spelling; only the registration
     # response's actual name is used by the launcher/token path below.
-    assert calls[0][1]["name"] == "Sunny-Curie"
     assert [method for method, _ in calls] == [
-        "register_agent", "set_contact_policy", "send_message",
+        "whois", "register_agent", "register_agent", "set_contact_policy", "send_message",
     ]
-    assert calls[1][1]["registration_token"] == "server-child-token"
-    assert calls[2][1]["sender_token"] == "parent-owner-token"
+    assert calls[1][1]["existing_agent_id"] == _PARENT_PROFILE["id"]
+    assert calls[2][1]["name"] == "Sunny-Curie"
+    assert calls[3][1]["registration_token"] == "server-child-token"
+    assert calls[4][1]["sender_token"] == "parent-owner-token"
     assert pathlib.Path(launched[0][4]).read_text() == "server-child-token"
     binding_path = pathlib.Path(launched[0][4] + ".binding.json")
     assert json.loads(binding_path.read_text(encoding="utf-8")) == {
@@ -571,6 +578,8 @@ def test_auto_spawn_registers_an_explicit_hyphenated_name(monkeypatch, tmp_path)
 
     def mcp(method, args, timeout=15):
         calls.append((method, args))
+        if method == "whois" or "existing_agent_id" in args:
+            return {"ok": True, "data": _PARENT_PROFILE}
         return {
             "ok": True,
             "data": {
@@ -599,21 +608,22 @@ def test_auto_spawn_registers_an_explicit_hyphenated_name(monkeypatch, tmp_path)
     assert result["ok"] is True
     assert result["requested_name"] == "Zesty-Curie"
     assert result["name_substituted"] is False
-    assert calls[0] == ("register_agent", {
+    _, _, register, contact, send = calls
+    assert register == ("register_agent", {
         "project_key": "/project", "program": "claude-code", "model": "claude-opus-5-5",
-        "task_description": task, "registration_token": calls[0][1]["registration_token"],
+        "task_description": task, "registration_token": register[1]["registration_token"],
         "name": "Zesty-Curie",
     })
-    assert calls[1] == ("set_contact_policy", {
+    assert contact == ("set_contact_policy", {
         "project_key": "/project", "agent_name": "Zesty-Curie",
         "policy": "open", "registration_token": "server-child-token",
     })
-    assert calls[2][0] == "send_message"
-    assert calls[2][1]["sender_token"] == "parent-owner-token"
-    assert calls[2][1]["subject"] == "タスク依頼: work ## Task summary with details"
+    assert send[0] == "send_message"
+    assert send[1]["sender_token"] == "parent-owner-token"
+    assert send[1]["subject"] == "タスク依頼: work ## Task summary with details"
     # The parent keeps an audit copy without a notification of its own task.
-    assert calls[2][1]["bcc"] == ["Parent"] and "cc" not in calls[2][1]
-    assert task in calls[2][1]["body_md"]
+    assert send[1]["bcc"] == ["Parent"] and "cc" not in send[1]
+    assert task in send[1]["body_md"]
     assert pathlib.Path(launched[0][4]).read_text() == "server-child-token"
     assert launched[0][2] == "Zesty-Curie"
 
@@ -710,6 +720,42 @@ def test_missing_local_parent_fails_before_child_registration(monkeypatch, tmp_p
     assert not result.get("registration_retained")
     assert "name@peer" in result["error"]
     assert "peer-a, peer-z" in result["error"]
+
+
+def test_stale_local_parent_token_fails_before_child_registration(monkeypatch, tmp_path):
+    launcher = tmp_path / "launcher"
+    launcher.touch()
+    profile = {**_PARENT_PROFILE, "name": "FixtureParent"}
+    calls = []
+
+    def mcp(method, args):
+        calls.append((method, args))
+        if method == "whois":
+            return {"ok": True, "data": profile}
+        assert method == "register_agent" and args.get("existing_agent_id") == profile["id"]
+        return {"ok": False, "error": "registration token mismatch"}
+
+    monkeypatch.setattr(server, "SPAWN_SCRIPT", str(launcher))
+    monkeypatch.setattr(server, "_project_key", lambda: "/fixture")
+    monkeypatch.setattr(server, "_spawn_name_status", lambda _: "available")
+    monkeypatch.setattr(server, "_runtime_agent_token", lambda _: "stale-owner-token")
+    monkeypatch.setattr(server, "_mcp_call", mcp)
+
+    result = server.do_spawn({
+        "provider": "claude", "harness": "claude-code", "model": "claude-opus-5-5",
+        "parent": "FixtureParent", "name": "FixtureChild", "task": "work",
+        "dir": str(tmp_path), "async": True,
+    })
+
+    assert result == {"ok": False,
+                      "error": "parent registration token could not be verified for 'FixtureParent'"}
+    assert calls == [
+        ("whois", {"project_key": "/fixture", "agent_name": "FixtureParent",
+                   "include_recent_commits": False}),
+        ("register_agent", {"project_key": "/fixture", "name": "FixtureParent",
+                            "existing_agent_id": profile["id"], "program": profile["program"],
+                            "model": profile["model"], "registration_token": "stale-owner-token"}),
+    ]
 
 
 @pytest.mark.parametrize("relative", [False, True])

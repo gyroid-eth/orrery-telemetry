@@ -126,6 +126,9 @@ class _Launches:
     def mcp(self, method, args, timeout=15):
         with self._lock:
             self.mcp_calls.append((method, dict(args)))
+            if method == "whois" or "existing_agent_id" in args:
+                return {"ok": True, "data": {"id": 17, "project_id": 3, "name": "Parent",
+                                             "program": "claude-code", "model": "claude-opus-5-5"}}
             if method == "register_agent":
                 self.registrations[args["name"]] = dict(args)
         data = {"id": 73, "name": args["name"], "registration_token": "server-child-token"} \
@@ -1048,8 +1051,9 @@ def test_gemini_spawn_dispatches_existing_preregistered_adapter(gemini_env, monk
     assert registration["model"] == "gemini-4-neon-medium"
     # One task authority: the launcher's full-task handoff, not a task mail
     # asking the child to reply while the launcher also reports.
+    parent_check = ["whois", "register_agent"] if parent == "Parent" else []
     assert [method for method, _ in gemini_env.launches.mcp_calls] == [
-        "register_agent", "set_contact_policy",
+        *parent_check, "register_agent", "set_contact_policy",
     ]
 
     [(args, kwargs)] = gemini_env.launches.launched
@@ -1126,7 +1130,7 @@ def test_native_spawn_still_sends_task_mail(gemini_env):
                               "dir": str(gemini_env.repo)})
     assert result["ok"] is True and result["provider"] == "claude"
     assert [method for method, _ in gemini_env.launches.mcp_calls] == [
-        "register_agent", "set_contact_policy", "send_message",
+        "whois", "register_agent", "register_agent", "set_contact_policy", "send_message",
     ]
 
 

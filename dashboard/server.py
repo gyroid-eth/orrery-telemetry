@@ -14329,6 +14329,37 @@ def _spawn_parent_token_error(parent: str) -> str:
             f"For a parent on another machine, use name@peer (configured peer labels: {labels})")
 
 
+def _verify_local_spawn_parent(parent: str, project_key: str) -> tuple[str, str]:
+    token = _runtime_agent_token(parent)
+    if not token:
+        return "", _spawn_parent_token_error(parent)
+
+    lookup = _mcp_call("whois", {
+        "project_key": project_key, "agent_name": parent, "include_recent_commits": False,
+    })
+    profile = lookup.get("data")
+    if (not lookup.get("ok") or not isinstance(profile, dict)
+            or profile.get("name") != parent or type(profile.get("id")) is not int
+            or profile["id"] <= 0 or type(profile.get("project_id")) is not int
+            or not all(isinstance(profile.get(key), str) and profile[key].strip()
+                       for key in ("program", "model"))):
+        return "", f"parent registration could not be verified for '{parent}'"
+
+    # existing_agent_id makes this an ownership check without registration or refresh.
+    auth = _mcp_call("register_agent", {
+        "project_key": project_key, "existing_agent_id": profile["id"], "name": parent,
+        "program": profile["program"], "model": profile["model"],
+        "registration_token": token,
+    })
+    owner = auth.get("data")
+    if auth.get("error_code") == "existing_owner_authentication_unavailable":
+        return "", "ORRERY Mail needs existing-owner authentication support to verify the parent"
+    if (not auth.get("ok") or not isinstance(owner, dict) or owner.get("retired_at")
+            or any(owner.get(key) != profile[key] for key in ("id", "name", "project_id", "program"))):
+        return "", f"parent registration token could not be verified for '{parent}'"
+    return token, ""
+
+
 _SPAWN_LAUNCHES: dict[str, dict] = {}
 _SPAWN_LAUNCHES_LOCK = threading.Lock()
 _SPAWN_LAUNCH_RETENTION = 1800.0
@@ -15381,9 +15412,9 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         }
 
     if not standalone and not peer_parent:
-        parent_token = _runtime_agent_token(parent)
-        if not parent_token:
-            return {"ok": False, **launch_notices, "error": _spawn_parent_token_error(parent)}
+        parent_token, error = _verify_local_spawn_parent(parent, project_key)
+        if error:
+            return {"ok": False, **launch_notices, "error": error}
 
     if not requested_name:
         requested_name = _suggest_any_spawn_name() or ""
