@@ -6,13 +6,15 @@ import functools
 import json
 from pathlib import Path
 import sqlite3
+import sys
+from types import SimpleNamespace
 import unicodedata
 
 from fastmcp import Client
 import pytest
 from sqlalchemy import event, select
 
-from agentstack_mail import app, config, db, enrollment
+from agentstack_mail import app, config, db, enrollment, reservation_paths
 from agentstack_mail.contract import OPTIONAL_SCOPE_ARGUMENTS
 from agentstack_mail.models import Agent, Project
 from agentstack_mail.single_scope import InstanceScope
@@ -93,10 +95,21 @@ def set_scope(store, keys, names):
         ])
 
 
-def test_instance_reservations_keep_distinct_physical_keys(store, tmp_path):
+@pytest.mark.parametrize("volume", ["native", "apfs", "exact"])
+def test_instance_reservations_follow_filesystem_unicode_rules(store, tmp_path, monkeypatch, volume):
     canonical = str(tmp_path / "canonical")
-    nfc = str(tmp_path / "café.txt")
-    nfd = unicodedata.normalize("NFD", nfc)
+    filename = "café.txt"
+    nfc = str(tmp_path / filename)
+    nfd = str(tmp_path / unicodedata.normalize("NFD", filename))
+    if volume == "native":
+        rule = reservation_paths.unicode_rule_at(tmp_path) if sys.platform == "darwin" else "exact"
+    else:
+        rule = volume
+        monkeypatch.setattr(reservation_paths, "sys", SimpleNamespace(platform="darwin"))
+        monkeypatch.setattr(reservation_paths, "unicode_rule_at", lambda _: rule)
+    normalizes = rule in {"apfs", "hfs"}
+    key = nfc if normalizes else nfd
+    assert reservation_paths.instance_path_key(nfd) == key
 
     async def run():
         async with Client(app.build_mcp_server()) as client:
@@ -106,14 +119,20 @@ def test_instance_reservations_keep_distinct_physical_keys(store, tmp_path):
                            program="codex", model="fixture")
             set_scope(store, [], {})
             first = await call(client, "file_reservation_paths", agent_name="EditorAlpha", paths=[nfd])
+            first_lease, = first["granted"]
+            assert first_lease["path_pattern"] == key
             second = await call(client, "file_reservation_paths", agent_name="EditorBeta", paths=[nfc])
-            assert [first["granted"][0]["path_pattern"], second["granted"][0]["path_pattern"]] == [nfd, nfc]
-            assert first["granted"][0]["id"] != second["granted"][0]["id"]
-            assert (await call(client, "file_reservation_paths", agent_name="EditorBeta", paths=[nfd]))["conflicts"]
-            renewed = await call(client, "renew_file_reservations", agent_name="EditorAlpha", paths=[nfd])
+            if normalizes:
+                assert not second["granted"] and second["conflicts"]
+            else:
+                second_lease, = second["granted"]
+                assert second_lease["path_pattern"] == nfc
+                assert second_lease["id"] != first_lease["id"]
+                assert (await call(client, "file_reservation_paths", agent_name="EditorBeta", paths=[nfd]))["conflicts"]
+            renewed = await call(client, "renew_file_reservations", agent_name="EditorAlpha", paths=[key])
             assert renewed["renewed"] == 1 and renewed["conflict_check"]["conflicts"] == []
-            assert (await call(client, "release_file_reservations", agent_name="EditorAlpha", paths=[nfc]))["released"] == 0
-            assert (await call(client, "release_file_reservations", agent_name="EditorAlpha", paths=[nfd]))["released"] == 1
+            assert (await call(client, "release_file_reservations", agent_name="EditorAlpha", paths=[nfc]))["released"] == int(normalizes)
+            assert (await call(client, "release_file_reservations", agent_name="EditorAlpha", paths=[nfd]))["released"] == int(not normalizes)
 
     asyncio.run(run())
 
