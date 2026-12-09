@@ -2472,8 +2472,7 @@ codex_initial_task_status() {
 # - Older Codex: "Do you trust the contents of this directory?", the pair
 #   "1. Yes, continue" / "2. No, quit" with the cursor, and "Press enter to
 #   continue" as the last line.
-# Model and sign-in screens get no keys: their current layouts have not been
-# seen on a real screen, and a guess could answer a quoted phrase instead.
+# Model and sign-in screens get no keys.
 codex_trust_screen_up() {
     local region last title trust_row exit_row first second selected
     region="$(printf '%s\n' "$1" | pane_normalize_nbsp | pane_nonblank_tail 12)"
@@ -2582,6 +2581,20 @@ codex_task_pinned_on_screen() {
     [[ "$head" == "$first"* ]]
 }
 
+# Match the selected pair and confirmation footer at the bottom of Codex's
+# migration picker. The footer can wrap in a narrow pane.
+codex_model_migration_screen_up() {
+    local region newline=$'\n'
+    local first='[[:blank:]]*1[.] Try new model[[:blank:]]*'
+    local second='[[:blank:]]*2[.] Use existing model[[:blank:]]*'
+    local cursor='[[:blank:]]*›'
+    local options="(${cursor}${first}${newline}${second}|${first}${newline}${cursor}${second})"
+    local footer='[[:space:]]+enter/esc confirm[[:space:]]+·[[:space:]]+⌃c[[:space:]]+quit[[:space:]]*$'
+    local layout="(^|${newline})${options}${footer}"
+    region="$(printf '%s\n' "$1" | pane_normalize_nbsp | pane_nonblank_tail 5)"
+    [[ "$region" =~ $layout ]]
+}
+
 # Watch a cold-started Codex child until its first task has started.
 # Success comes only from this launch's rollout (codex_initial_task_status),
 # never from the screen. Until this launch's session binding is verified, a
@@ -2596,8 +2609,8 @@ codex_task_pinned_on_screen() {
 # into the composer and nothing is resent.
 # Returns 0 when the task has started, 1 when the trust screen could not be
 # accepted, 2 for explicit session absence, 3 when observation or the start
-# could not be confirmed
-# in time (the child is left running; the caller only records a diagnostic).
+# could not be confirmed in time (the child is left running), 4 for a model
+# migration picker blocking startup.
 codex_watch_initial_task() {
     local session_name="$1" prompt_text="$2" log_prefix="$3" launch_path="$4" launch_id="$5"
     local waited=0 wait_max=90 trust_attempts=0 trust_max=10 pane_text
@@ -2652,6 +2665,12 @@ codex_watch_initial_task() {
             CODEX_TARGET_OBSERVATION_UNAVAILABLE=true
             spawn_note "WARNING: first-task confirmation unknown ($session_name): target observation unavailable; capture_rc=$capture_rc has_session_rc=${CODEX_SESSION_OBSERVATION_RC:-$session_rc} reason=${CODEX_SESSION_OBSERVATION_REASON:-unknown}. The child identity and recovery state are retained; no cleanup, task resend, replacement spawn or alternate transport. Only this launch's history receipt will be checked until the deadline; trust-screen handling and automatic attach are unavailable. Check the existing child's ORRERY Mail report."
             continue
+        fi
+        if [[ "$turn_seen" == false && "$pane_text" == *"enter/esc confirm"* ]] \
+            && codex_model_migration_screen_up "$pane_text"; then
+            launch_failure "code=codex_model_migration cli=Codex"
+            spawn_reason "Codex is waiting for a model migration choice. Choose another model and retry."
+            return 4
         fi
         [[ "$bound" == true ]] && continue
         # A trust screen on the current screen comes first, whatever was seen
@@ -4007,6 +4026,7 @@ ${TASK}"
                 echo "[spawn_child/pre-reg] Aborting: the child exited before starting its task (check the codex flags above)." >&2
                 exit 1
                 ;;
+            4) exit 1 ;;
         esac
     else
         # Claude Code startup (--pre-registered mode).
@@ -4905,6 +4925,7 @@ elif [[ "$USE_CODEX" == true ]]; then
             echo "[spawn_child] Aborting: the child exited before starting its task (check the codex flags above)." >&2
             exit 1
             ;;
+        4) exit 1 ;;
     esac
 else
     # Claude Code 起動（モデル指定付き）

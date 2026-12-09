@@ -149,10 +149,10 @@ def _extract(func: str) -> str:
 
 
 def _launcher_functions() -> str:
-    names = ("pane_nonblank_tail", "pane_normalize_nbsp", "codex_trust_without_selection",
+    names = ("launch_failure", "spawn_reason", "pane_nonblank_tail", "pane_normalize_nbsp", "codex_trust_without_selection",
              "codex_accept_trust_dialog", "codex_trust_screen_up", "codex_turn_running_on_screen",
              "injection_utf8_locale", "codex_task_pinned_on_screen", "codex_turn_finished_on_screen",
-             "codex_watch_initial_task")
+             "codex_model_migration_screen_up", "codex_watch_initial_task")
     return "\n".join(_extract(name) for name in names)
 
 
@@ -329,6 +329,36 @@ def test_a_legacy_trust_screen_in_its_full_form_is_answered(tmp_path):
 def test_unverified_model_and_signin_layouts_get_no_keys(tmp_path, screen):
     result, keys, _ = _watch(tmp_path, [screen])
     assert "STATUS=3" in result.stdout
+    assert keys == []
+
+
+# Menu labels and confirmation footer from Codex's model_migration snapshots.
+MODEL_MIGRATION = (
+    "  GPT-5.6 Terra retires on December 23\n\n"
+    "› 1. Try new model\n"
+    "  2. Use existing model\n\n"
+    "  enter/esc confirm · ⌃c quit\n"
+)
+NARROW_MODEL_MIGRATION = (MODEL_MIGRATION.replace("› 1.", "  1.")
+                          .replace("  2.", "› 2.").replace("⌃c quit", "⌃c\n  quit"))
+
+
+@pytest.mark.parametrize(("screen", "receipt"), [
+    (MODEL_MIGRATION, "unknown"),
+    (NARROW_MODEL_MIGRATION, "bound"),
+], ids=["first-choice", "second-choice-wrapped-bound"])
+def test_codex_model_migration_fails_before_the_deadline(tmp_path, screen, receipt):
+    result, keys, notes = _watch(tmp_path, [screen], [receipt])
+    assert "STATUS=4 VERIFIED=false" in result.stdout, result.stderr
+    assert "[launch-failure] code=codex_model_migration cli=Codex" in result.stderr
+    assert "reason: Codex is waiting for a model migration choice. Choose another model" in notes
+    assert keys == []
+    assert (tmp_path / "calls").read_text().splitlines() == ["capture-pane -t Child -p"]
+
+
+def test_a_model_migration_menu_above_the_composer_is_not_a_failure(tmp_path):
+    result, keys, _ = _watch(tmp_path, [MODEL_MIGRATION + PROVISIONAL])
+    assert "STATUS=3 VERIFIED=false" in result.stdout, result.stderr
     assert keys == []
 
 

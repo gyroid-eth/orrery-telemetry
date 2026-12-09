@@ -50,7 +50,7 @@ A Claude or Codex parent starting a Claude or Codex child continues with the exi
 Do the risk/task preparation in sections 1–2, then use this route instead of sections 3–5. Do not preregister separately or call `spawn_child.sh --harness` yourself: the API owns preregistration and its launcher handoff. Do not search private manifests, credentials, child state or `~/.agentstack` to reconstruct a request.
 
 1. Read the public catalog with `curl -sS "http://127.0.0.1:${AGENTSTACK_PORT:-8770}/api/spawn-names"`. Select the provider's exact `id` and formal model ID. Model lists can contain IDs directly or rows with an `id`. Use the matching `harnesses[]` entry with `available: true` from the model row or provider. For a dynamic Local row (`dynamic_models: true`), copy both `url_index` and `url_key` from the selected model. Without both fields the API refuses the spawn as `spawn_pair_unavailable`. Report the reason for an unavailable model or harness. If the user's choice is ambiguous, ask which provider and model they intend.
-2. Prepare the complete task in a file, including scope, expected result and a completion report to the parent over ORRERY Mail. Set `parent` to **your own `AGENT_NAME`** and stop if your identity is unresolved. Set `DELEGATE_PROVIDER`, `DELEGATE_MODEL`, `DELEGATE_DIR` (the child's existing absolute working directory), and `DELEGATE_TASK_FILE`. For a Gemini request use the resource and effort inputs above. For other requests set `DELEGATE_HARNESS` to the selected harness ID. Set `DELEGATE_URL_INDEX` and `DELEGATE_URL_KEY` only for a dynamic Local row.
+2. Prepare the complete task in a file, including scope, expected result and a completion report to the parent over ORRERY Mail. Set `parent` to **your own `AGENT_NAME`** and stop if your identity is unresolved. Run the request from the parent's working directory. Set `DELEGATE_DIR` to an existing absolute directory only when `--dir` is specified. The example uses the parent's physical working directory by default. Set `DELEGATE_PROVIDER`, `DELEGATE_MODEL`, and `DELEGATE_TASK_FILE`. For a Gemini request use the resource and effort inputs above. For other requests set `DELEGATE_HARNESS` to the selected harness ID. Set `DELEGATE_URL_INDEX` and `DELEGATE_URL_KEY` only for a dynamic Local row.
 3. Send a 0600 JSON file using curl. The quoted Python heredoc reads the task as data, preserving quotes, newlines, backticks and `$()` without shell evaluation. This uses only curl and the install prerequisite Python 3; no development fixture/helper is needed.
 
 ```bash
@@ -58,6 +58,7 @@ Do the risk/task preparation in sections 1–2, then use this route instead of s
   set -eu
   : "${AGENT_NAME:?resolved parent identity required}"
   : "${DELEGATE_PROVIDER:?}" "${DELEGATE_MODEL:?}"
+  DELEGATE_DIR="${DELEGATE_DIR:-$(pwd -P)}"
   : "${DELEGATE_DIR:?}" "${DELEGATE_TASK_FILE:?}"
   if [[ "$DELEGATE_PROVIDER" == gemini ]]; then
     : "${DELEGATE_RESOURCES:?}"
@@ -282,10 +283,10 @@ the ORRERY Mail database, start an ad hoc watcher/poll loop, inject the task int
 tmux, use a built-in child tool, or invoke the launcher's direct mode as a
 substitute.
 
-For a Codex child, resolve the requested model before step 3, in the same shell environment that will run the launcher:
+For a Codex child, resolve the model before step 3 in the same shell environment that will run the launcher. Use `resolve ""` by default. Replace the empty argument with the requested model only when the user specifies one.
 
 ```bash
-CODEX_LAUNCH_POLICY="$(python3 "$AGENTSTACK_HOME/dashboard/codex_models.py" resolve "<requested model or empty string>")" || exit 1
+CODEX_LAUNCH_POLICY="$(python3 "$AGENTSTACK_HOME/dashboard/codex_models.py" resolve "")" || exit 1
 CODEX_MODEL="$(printf '%s' "$CODEX_LAUNCH_POLICY" | python3 -c 'import json,sys; print(json.load(sys.stdin)["model"])')" || exit 1
 CODEX_BIN="$(printf '%s' "$CODEX_LAUNCH_POLICY" | python3 -c 'import json,sys; print(json.load(sys.stdin)["codex_bin"])')" || exit 1
 ```
