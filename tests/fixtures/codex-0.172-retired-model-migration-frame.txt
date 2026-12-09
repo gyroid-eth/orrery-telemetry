@@ -1,0 +1,6 @@
+
+  GPT-5.4 is no longer available
+
+  Codex now uses GPT-6 Sol in place of GPT-5.4. Switch to GPT-6 Sol to
+  continue.
+  enter/esc continue · ^c quit

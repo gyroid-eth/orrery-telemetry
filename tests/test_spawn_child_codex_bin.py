@@ -300,7 +300,8 @@ def test_the_budgets_fit_inside_the_dashboard_launcher_limit():
 def test_the_start_watch_ends_by_its_launcher_deadline_after_a_slow_start(tmp_path):
     # The launcher has already run 100s (slow registration, probes): the watch
     # may only use what is left before CODEX_WATCH_END_BY, not its full 90s.
-    names = ("pane_nonblank_tail", "pane_normalize_nbsp", "codex_trust_screen_up", "codex_watch_initial_task")
+    names = ("pane_nonblank_tail", "pane_normalize_nbsp", "codex_trust_screen_up",
+             "codex_model_migration_screen_up", "codex_watch_initial_task")
     functions = "".join(_extract(name) for name in names)
     script = (
         "CODEX_WATCH_END_BY=105\nINJECTION_VERIFIED=false\n"
