@@ -33,6 +33,7 @@ class El {
     querySelector() { return null; }
     querySelectorAll() { return []; }
     insertBefore(child, next) {
+        if (child.parentNode) child.remove();
         this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, child);
         child.parentNode = this;
     }
@@ -95,6 +96,63 @@ const finishDecodes = async () => {
 };
 c.paint(agents, elements, 13);
 """
+
+
+def test_peer_cloud_stretches_loaded_images_until_the_graph_settles():
+    assert node(CLOUD_RASTER_FIXTURE + """
+(async () => {
+    c.rasterizeClouds(elements, 1);
+    await finishDecodes();
+    const old = images();
+    old.forEach(image => image.events.load());
+    const rebuilt = c.buildElements(new El('svg'), agents, [], [],
+        {widthMultiplier: 1, render: () => new El('g')});
+    c.carryCloudRasters(elements, rebuilt);
+    const {veil: nextVeil, core: nextCore} = rebuilt.clouds[0];
+    const startWidth = old[0].getAttribute('width');
+    agents.get('B').x += 40;
+    c.paint(agents, rebuilt, 13, true);
+    assert.deepEqual([nextVeil.cloudRaster.image, nextCore.cloudRaster.image], old);
+    assert.notEqual(old[0].getAttribute('width'), startWidth);
+    assert.equal(rasterCanvasesCreated, 2);
+    assert.equal(decodes.length, 0);
+
+    c.rasterizeClouds(rebuilt, 1);
+    assert.equal(nextVeil.getAttribute('display'), null);
+    await finishDecodes();
+    assert.equal(rasterCanvasesCreated, 4);
+    assert.notEqual(nextVeil.cloudRaster.image, old[0]);
+    nextVeil.cloudRaster.image.events.load();
+    assert.equal(nextVeil.getAttribute('display'), 'none');
+    console.log(JSON.stringify(true));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
+def test_peer_cloud_drops_old_images_when_machine_membership_changes():
+    assert node(CLOUD_RASTER_FIXTURE + """
+(async () => {
+    c.rasterizeClouds(elements, 1);
+    await finishDecodes();
+    const loaded = images();
+    loaded.forEach(image => image.events.load());
+    const options = {widthMultiplier: 1, render: () => new El('g')};
+    const renamed = new Map([['A', agents.get('A')], ['C', agents.get('B')]]);
+    const rebuilt = c.buildElements(new El('svg'), renamed, [], [], options);
+    c.carryCloudRasters(elements, rebuilt);
+    assert.ok(!rebuilt.clouds[0].veil.cloudRaster);
+
+    agents.set('C', {machineId: 'other', x: 520, y: 0});
+    const added = c.buildElements(new El('svg'), agents, [], [], options);
+    c.carryCloudRasters(elements, added);
+    assert.ok(added.clouds.every(cloud => !cloud.veil.cloudRaster));
+    agents.get('B').machineId = 'other';
+    c.paint(agents, elements, 13, true);
+    assert.ok(loaded.every(image => !image.isConnected));
+    assert.ok(shapes.every(shape => shape.getAttribute('display') === null));
+    console.log(JSON.stringify(true));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
 
 
 def test_peer_cloud_retries_a_canceled_raster_key():

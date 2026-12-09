@@ -489,20 +489,49 @@ function invalidateCloudRastersForZoom(gEls,zoom){
   const minDensity=zoom*(root.devicePixelRatio||1)*CLOUD_MIN_RASTER_DENSITY;
   for(const {veil,core} of gEls?.clouds||[]){
     for(const shape of [veil,core]){
-      if(shape.cloudRaster?.density<minDensity)discardCloudRaster(shape);
+      const raster=shape.cloudRaster;
+      if(!raster)continue;
+      const stretch=Math.max((raster.displayW??raster.w)/raster.w,(raster.displayH??raster.h)/raster.h);
+      if(raster.density/stretch<minDensity)discardCloudRaster(shape);
     }
   }
 }
 
-function positionCloudRaster(shape){
+function positionCloudRaster(shape,stretch=false){
   const raster=shape.cloudRaster;
   if(!raster)return;
   const {x,y,w,h,r}=cloudBox(shape);
-  if(w!==raster.w||h!==raster.h||r!==raster.r){
+  if(!(stretch&&raster.ready)&&(w!==raster.w||h!==raster.h||r!==raster.r)){
     discardCloudRaster(shape);
   }else if(raster.image){
-    if(x!==raster.x){raster.x=x;raster.image.setAttribute('x',x-w*.4);}
-    if(y!==raster.y){raster.y=y;raster.image.setAttribute('y',y-h*.4);}
+    const widthChanged=w!==(raster.displayW??raster.w);
+    const heightChanged=h!==(raster.displayH??raster.h);
+    if(widthChanged){raster.displayW=w;raster.image.setAttribute('width',w*1.8);}
+    if(heightChanged){raster.displayH=h;raster.image.setAttribute('height',h*1.8);}
+    if(widthChanged||x!==raster.x){raster.x=x;raster.image.setAttribute('x',x-w*.4);}
+    if(heightChanged||y!==raster.y){raster.y=y;raster.image.setAttribute('y',y-h*.4);}
+  }
+}
+
+// Mail can rebuild the graph before starting physics. Carry only loaded
+// images whose machine, color and complete membership survived the rebuild.
+function carryCloudRasters(previous,next){
+  if(!previous?.clouds?.length||previous.clouds.length!==next.clouds.length)return;
+  const oldByMachine=new Map(previous.clouds.map(cloud=>[cloud.machineId,cloud]));
+  if(next.clouds.some(cloud=>!oldByMachine.has(cloud.machineId)))return;
+  for(const cloud of next.clouds){
+    const old=oldByMachine.get(cloud.machineId);
+    if(old.color!==cloud.color||old.members.size!==cloud.members.size||
+       [...old.members].some(name=>!cloud.members.has(name)))continue;
+    for(const name of ['veil','core']){
+      const raster=old[name].cloudRaster;
+      if(!raster?.ready)continue;
+      delete old[name].cloudRaster;
+      const shape=cloud[name];
+      shape.cloudRaster=raster;
+      shape.setAttribute('display','none');
+      shape.parentNode.insertBefore(raster.image,shape.nextSibling);
+    }
   }
 }
 
@@ -538,7 +567,7 @@ function cloudRasterSource(shape,gradient,{w,h,r},pixelW,pixelH,needed){
 }
 
 // Use the exact two SVG paints as image sources, leaving opacity and stacking
-// to the live CSS. A cloud that is changing size keeps its vector paint.
+// to the live CSS. A settled paint replaces any stretched image.
 function rasterizeClouds(gEls,zoom){
   if(!gEls?.clouds?.length||document.hidden)return;
   const dpr=root.devicePixelRatio||1;
@@ -600,6 +629,7 @@ function rasterizeClouds(gEls,zoom){
         positionCloudRaster(shape);
         image.addEventListener('load',()=>{
           if(shape.cloudRaster!==raster)return;
+          raster.ready=true;
           shape.setAttribute('display','none');
           image.removeAttribute('display');
         },{once:true});
@@ -616,6 +646,8 @@ function buildElements(gsvg,gmap,gedges,gspawn,options){
   const gEls={node:new Map(),edge:[],badge:[],clouds:[]};
   const machines=collectMachines(gmap);
   if(machines.length>0){
+    const membersByMachine=new Map(machines.map(m=>[m.id,new Set()]));
+    for(const [name,g] of gmap)membersByMachine.get(String(g?.machineId))?.add(name);
     let defsEl=(gsvg.querySelector&&gsvg.querySelector('defs'))||
       [...(gsvg.children||[])].find(c=>(c.tagName||c.tag||'').toLowerCase()==='defs')||null;
     if(!defsEl){
@@ -670,7 +702,7 @@ function buildElements(gsvg,gmap,gedges,gspawn,options){
       layer.appendChild(grp);
       gEls.clouds.push({
         machineId:m.id,name:m.name,glyph:m.glyph,glyph_id:m.glyph_id,emoji:m.emoji,
-        color,tone,tone_token:tone,isEmoji:m.isEmoji,
+        color,tone,tone_token:tone,isEmoji:m.isEmoji,members:membersByMachine.get(m.id),
         grp,veil,core,veilGradient:vg,coreGradient:cg,labelGrp,pill,shape,emojiEl,text,labelText,isLocal:m.isLocal,
       });
     });
@@ -731,7 +763,7 @@ function buildElements(gsvg,gmap,gedges,gspawn,options){
     for(const [event,callback] of Object.entries(options.events||{}))
       grp.addEventListener(event,ev=>callback(ev,name));
     gsvg.appendChild(grp);
-    gEls.node.set(name,{grp});
+    gEls.node.set(name,{grp,machineId:g.machineId});
   }
   // 稼働中ノードを最後に再append＝最前面（密グラフで埋もれない CK P2）
   runGrps.forEach(el=>gsvg.appendChild(el));
@@ -987,7 +1019,11 @@ function step(gmap,gedges,gspawn,dims,params,simCool=1){
   return maxMove;
 }
 
-function paint(gmap,gEls,NSIZE=13){
+function setCloudAttribute(node,name,value){
+  if(node.getAttribute(name)!==value)node.setAttribute(name,value);
+}
+
+function paint(gmap,gEls,NSIZE=13,stretchClouds=false){
   for(const o of gEls.edge){
     const a=gmap.get(o.s),b=gmap.get(o.t);if(!a||!b)continue;
     o.ln.setAttribute('x1',a.x);o.ln.setAttribute('y1',a.y);
@@ -1003,8 +1039,14 @@ function paint(gmap,gEls,NSIZE=13){
     o.tx.setAttribute('y',(a.y+b.y)/2);
   }
   const nsc=NSIZE/NR;   // ノード一括拡縮（リング/バッジ/ラベルごと <g> 全体に適用）
+  let changedMachines;
   for(const[nm,o]of gEls.node){
-    const g=gmap.get(nm);if(!g)continue;
+    const g=gmap.get(nm);
+    if(stretchClouds&&g?.machineId!==o.machineId){
+      changedMachines??=new Set();
+      changedMachines.add(String(o.machineId)).add(String(g?.machineId));
+    }
+    if(!g)continue;
     g._labelWidth=nodeLabelWidth(nm,g)*nsc;
     const transform=`translate(${g.x.toFixed(1)} ${g.y.toFixed(1)})`
       +(nsc!==1?` scale(${nsc.toFixed(3)})`:'');
@@ -1033,14 +1075,22 @@ function paint(gmap,gEls,NSIZE=13){
     }
     const padCoreX=Math.max(58,52*nsc), padCoreY=Math.max(54,48*nsc);
     const labelGap=Math.max(46,38*nsc)+14;
+    const sameMachineCount=byMachine.size===gEls.clouds.length;
     for(const cl of gEls.clouds){
       const list=byMachine.get(cl.machineId);
+      const stretch=stretchClouds&&sameMachineCount&&list?.length===cl.members.size&&!changedMachines?.has(cl.machineId);
+      if(stretchClouds&&!stretch){
+        discardCloudRaster(cl.veil);
+        discardCloudRaster(cl.core);
+      }
       if(!list||!list.length){
-        cl.grp.setAttribute('display','none');
+        setCloudAttribute(cl.grp,'display','none');
         continue;
       }
-      if(cl.grp.removeAttribute)cl.grp.removeAttribute('display');
-      else cl.grp.setAttribute('display','');
+      if(cl.grp.getAttribute('display')){
+        if(cl.grp.removeAttribute)cl.grp.removeAttribute('display');
+        else cl.grp.setAttribute('display','');
+      }
       let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
       for(const g of list){
         if(g.x<minX)minX=g.x; if(g.x>maxX)maxX=g.x;
@@ -1050,18 +1100,18 @@ function paint(gmap,gEls,NSIZE=13){
       const hw=(maxX-minX)/2, hh=(maxY-minY)/2;
       const coreW=(hw+padCoreX)*2, coreH=(hh+padCoreY)*2;
       const coreR=Math.min(coreW,coreH)*0.48;
-      cl.veil.setAttribute('cx',cx.toFixed(1));
-      cl.veil.setAttribute('cy',cy.toFixed(1));
-      cl.veil.setAttribute('rx',(hw+padCoreX+44).toFixed(1));
-      cl.veil.setAttribute('ry',(hh+padCoreY+38).toFixed(1));
-      cl.core.setAttribute('x',(cx-coreW/2).toFixed(1));
-      cl.core.setAttribute('y',(cy-coreH/2).toFixed(1));
-      cl.core.setAttribute('width',coreW.toFixed(1));
-      cl.core.setAttribute('height',coreH.toFixed(1));
-      cl.core.setAttribute('rx',coreR.toFixed(1));
-      cl.core.setAttribute('ry',coreR.toFixed(1));
-      positionCloudRaster(cl.veil);
-      positionCloudRaster(cl.core);
+      setCloudAttribute(cl.veil,'cx',cx.toFixed(1));
+      setCloudAttribute(cl.veil,'cy',cy.toFixed(1));
+      setCloudAttribute(cl.veil,'rx',(hw+padCoreX+44).toFixed(1));
+      setCloudAttribute(cl.veil,'ry',(hh+padCoreY+38).toFixed(1));
+      setCloudAttribute(cl.core,'x',(cx-coreW/2).toFixed(1));
+      setCloudAttribute(cl.core,'y',(cy-coreH/2).toFixed(1));
+      setCloudAttribute(cl.core,'width',coreW.toFixed(1));
+      setCloudAttribute(cl.core,'height',coreH.toFixed(1));
+      setCloudAttribute(cl.core,'rx',coreR.toFixed(1));
+      setCloudAttribute(cl.core,'ry',coreR.toFixed(1));
+      positionCloudRaster(cl.veil,stretch);
+      positionCloudRaster(cl.core,stretch);
       // getBBox forces layout. The label is fixed text in a fixed style, so
       // measure it once and again only when that text or the font changes.
       const labelText=cl.text.textContent||'';
@@ -1077,20 +1127,20 @@ function paint(gmap,gEls,NSIZE=13){
       const contentW=glyphW+gap+tw;
       const pw=Math.max(46,contentW+padX*2), ph=18;
       const leftX=-contentW/2,glyphX=leftX+glyphW/2,textX=leftX+glyphW+gap;
-      cl.pill.setAttribute('x',(-pw/2).toFixed(1));
-      cl.pill.setAttribute('y',(-ph/2).toFixed(1));
-      cl.pill.setAttribute('width',pw.toFixed(1));
-      cl.pill.setAttribute('height',ph);
+      setCloudAttribute(cl.pill,'x',(-pw/2).toFixed(1));
+      setCloudAttribute(cl.pill,'y',(-ph/2).toFixed(1));
+      setCloudAttribute(cl.pill,'width',pw.toFixed(1));
+      setCloudAttribute(cl.pill,'height',String(ph));
       if(cl.emojiEl){
-        cl.emojiEl.setAttribute('x',glyphX.toFixed(1));
-        cl.emojiEl.setAttribute('y','0');
+        setCloudAttribute(cl.emojiEl,'x',glyphX.toFixed(1));
+        setCloudAttribute(cl.emojiEl,'y','0');
       }
       if(cl.shape){
-        cl.shape.setAttribute('transform',`translate(${glyphX.toFixed(1)} 0)`);
+        setCloudAttribute(cl.shape,'transform',`translate(${glyphX.toFixed(1)} 0)`);
       }
-      cl.text.setAttribute('x',textX.toFixed(1));
-      cl.text.setAttribute('y','0');
-      cl.labelGrp.setAttribute('transform',`translate(${cx.toFixed(1)} ${(minY-labelGap).toFixed(1)})`);
+      setCloudAttribute(cl.text,'x',textX.toFixed(1));
+      setCloudAttribute(cl.text,'y','0');
+      setCloudAttribute(cl.labelGrp,'transform',`translate(${cx.toFixed(1)} ${(minY-labelGap).toFixed(1)})`);
     }
   }
 }
@@ -1336,7 +1386,7 @@ function summarizeAgentCounts(localAgents,peerSnapshot){
   return {multiMachine:groups.length>1,totalWorking,totalWaiting,groups};
 }
 
-const api={defaults,parameters,tuning,svgEl,createDefs,PEER_TONE_COLOR,PEER_TONE_RGB,EMOJI_FONT_STACK,normalizeHexColor,hexToRgbString,resolveToneToken,resolveMachineColor,resolveMachineStyle,machineShapeEl,machineBadgeHtml,machineBadgeNode,mergePeerSnapshot,collectMachines,summarizeAgentCounts,buildElements,paintMailCounts,mailPairKey,mailTotals,mailStroke,detachNodeLabels,syncNodeLabel,raiseLabelLayer,step,paint,rasterizeClouds,invalidateCloudRastersForZoom,separateNodes,fit};
+const api={defaults,parameters,tuning,svgEl,createDefs,PEER_TONE_COLOR,PEER_TONE_RGB,EMOJI_FONT_STACK,normalizeHexColor,hexToRgbString,resolveToneToken,resolveMachineColor,resolveMachineStyle,machineShapeEl,machineBadgeHtml,machineBadgeNode,mergePeerSnapshot,collectMachines,summarizeAgentCounts,buildElements,paintMailCounts,mailPairKey,mailTotals,mailStroke,detachNodeLabels,syncNodeLabel,raiseLabelLayer,step,paint,carryCloudRasters,rasterizeClouds,invalidateCloudRastersForZoom,separateNodes,fit};
 root.OrreryNetworkCore=api;
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);
