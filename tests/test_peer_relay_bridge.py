@@ -9,6 +9,7 @@ import sqlite3
 import ssl
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -621,6 +622,63 @@ def test_peer_machine_resources_reports_old_and_unreachable_peers(tmp_path, monk
         old_dashboard.shutdown()
         thread.join()
         old_dashboard.server_close()
+        _teardown_bridge_stack(stack)
+
+
+def test_peer_machine_resources_deadlines_bound_both_hops(tmp_path, monkeypatch):
+    from agentstack_mail import peer_mail
+
+    release = threading.Event()
+    trickling = threading.Event()
+    peer_waiting = threading.Event()
+
+    class SlowDashboard(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            trickling.set()
+            try:
+                while not release.wait(0.02):
+                    self.wfile.write(b" ")
+            except OSError:
+                pass
+
+    def unanswered_peer(*args):
+        peer_waiting.set()
+        release.wait(5)
+        return 200, "application/json", b"{}", []
+
+    monkeypatch.setattr(peer_mail, "_MACHINE_RESOURCE_UPSTREAM_TIMEOUT", 0.2)
+    monkeypatch.setattr(server, "_PEER_MACHINE_RESOURCE_TIMEOUT", 0.8)
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    destination = ThreadingHTTPServer(("127.0.0.1", 0), SlowDashboard)
+    thread = threading.Thread(target=destination.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{destination.server_port}")
+    source = stack["dash_httpd"].server_port
+    route = "/api/peer-relay/node-b" + server.machine_resources.GET_PATH
+
+    try:
+        status, _, raw = _http_req(source, "GET", route)
+        assert trickling.is_set()
+        assert (status, json.loads(raw)) == (503, {"ok": False, "error": "dashboard_unavailable"})
+
+        monkeypatch.setattr(stack["rt_b"].server, "_on_relay", unanswered_peer)
+        start = time.monotonic()
+        status, _, raw = _http_req(source, "GET", route)
+        assert peer_waiting.is_set()
+        assert time.monotonic() - start < 3
+        assert (status, json.loads(raw)) == (503, {"ok": False, "error": "peer_relay_unavailable"})
+    finally:
+        release.set()
+        destination.shutdown()
+        thread.join()
+        destination.server_close()
         _teardown_bridge_stack(stack)
 
 

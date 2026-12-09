@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,6 +24,25 @@ def _tree(processes):
     for pid, (ppid, _values) in processes.items():
         children.setdefault(ppid, []).append(pid)
     return (names, children), lambda pid: processes[pid][1] if pid in processes else None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS libproc")
+def test_darwin_cwd_reads_vnode_path():
+    assert agent_process.cwd(os.getpid()) == os.path.realpath(os.getcwd())
+
+
+def test_linux_cwd_reads_proc_symlink(monkeypatch):
+    monkeypatch.setattr(agent_process, "sys", SimpleNamespace(platform="linux"))
+
+    def readlink(path):
+        assert path in {"/proc/45/cwd", "/proc/46/cwd"}
+        if path == "/proc/46/cwd":
+            raise FileNotFoundError(path)
+        return "/fixture/trees/Worker"
+
+    monkeypatch.setattr(agent_process, "os", SimpleNamespace(readlink=readlink))
+    assert agent_process.cwd(45) == "/fixture/trees/Worker"
+    assert agent_process.cwd(46) is None
 
 
 def test_matchers_use_exact_arguments_only():

@@ -151,7 +151,7 @@ def processes(pid=None):
 @dataclass(frozen=True)
 class Agent:
     name: str
-    agent_id: int
+    agent_id: int | None
     pid: int | None
     started: str | None = None
 
@@ -167,6 +167,7 @@ class Browser:
 class ObservedBrowser:
     browser: Browser
     owner: Agent | None
+    ancestor: Agent | None
     signalled: bool = False
 
 
@@ -210,11 +211,26 @@ def _ancestor(pid, rows, roots):
     return None
 
 
+def _worktree_owner(pid, root, agents):
+    cwd = agent_process.cwd(pid)
+    if not cwd or not os.path.isabs(cwd):
+        return None
+    try:
+        parts = Path(cwd).resolve().relative_to(Path(root).resolve()).parts
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if not parts or not re.fullmatch(r"[A-Za-z0-9_.-]+", parts[0]):
+        return None
+    name = parts[0]
+    return agents.get(name) or Agent(name, None, None)
+
+
 class Monitor:
-    def __init__(self, agents, start_token, owner_absent):
+    def __init__(self, agents, start_token, owner_absent, worktree_root):
         self.agents = agents
         self.start_token = start_token
         self.owner_absent = owner_absent
+        self.worktree_root = worktree_root
         self.lock = threading.Lock()
         self.sampled_at = float("-inf")
         self.payload = None
@@ -246,12 +262,20 @@ class Monitor:
                 prior = self.observed.get(row.pid)
                 if prior and prior.browser.id != browser.id:
                     prior = None
-                owner = _ancestor(row.pid, rows, roots) or (prior.owner if prior else None)
+                ancestor = _ancestor(row.pid, rows, roots) or (prior.ancestor if prior else None)
+                owner = ancestor
+                if owner is None:
+                    owner = _worktree_owner(row.pid, self.worktree_root(), agents)
+                    previous = prior.owner if prior else None
+                    # Retain a known provider PID when the roster no longer supplies it.
+                    if previous and (owner is None or (owner.name == previous.name and owner.pid is None)):
+                        owner = previous
                 signalled = prior is not None and prior.signalled
-                self.observed[row.pid] = ObservedBrowser(browser, owner, signalled)
+                self.observed[row.pid] = ObservedBrowser(browser, owner, ancestor, signalled)
                 if owner:
                     self.roots[row.pid] = owner
-                same_owner = owner and owner.name in agents and agents[owner.name].agent_id == owner.agent_id
+                same_owner = owner and (owner.agent_id is None or (
+                    owner.name in agents and agents[owner.name].agent_id == owner.agent_id))
                 active = owner.name in sessions if same_owner and sessions is not None else None
                 original = rows.get(owner.pid) if owner else None
                 if original and original.started == owner.started:

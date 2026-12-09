@@ -81,16 +81,19 @@ def inventory(monkeypatch):
             48: ["chrome", "--user-data-dir=/fixture/trees/Cobalt/Personal"],
             49: ["chrome"],
         },
+        cwd={},
         sessions={"Cobalt": {}},
         agents={"Cobalt": worker},
         now=0,
     )
     monkeypatch.setattr(resources, "processes", lambda pid=None: state.rows)
     monkeypatch.setattr(resources.agent_process, "argv", lambda pid: state.argv.get(pid))
+    monkeypatch.setattr(resources.agent_process, "cwd", lambda pid: state.cwd.get(pid))
     monkeypatch.setattr(resources, "pressure", metrics)
     monkeypatch.setattr(resources, "time", SimpleNamespace(monotonic=lambda: state.now, time=resources.time.time))
     monitor = resources.Monitor(lambda _: (state.agents, state.sessions), lambda _: "fixture",
-                                lambda name: state.sessions is not None and name not in state.sessions)
+                                lambda name: state.sessions is not None and name not in state.sessions,
+                                lambda: "/fixture/trees")
     return monitor, state
 
 
@@ -140,8 +143,41 @@ def test_pid_reuse_refuses_old_id_and_profile_does_not_override_observed_owner(i
     state.agents["Copper"] = resources.Agent("Copper", 8, 50, "fixture")
     state.rows[50] = process(50, 1, "codex")
     state.rows[42] = replace(state.rows[42], parent=50)
+    state.cwd[42] = "/fixture/trees/Cobalt"
     row = next(row for row in monitor.snapshot()["browsers"] if row["pid"] == 42)
     assert row["agent"] == "Copper" and row["owner_active"] and not row["can_close"]
+
+
+def test_worktree_cwd_protects_browsers_of_running_agents(inventory, monkeypatch):
+    monitor, state = inventory
+    state.cwd.update({44: "/fixture/trees/Cobalt/tests", 45: "/fixture/trees-other/Cobalt"})
+    signals = []
+    monkeypatch.setattr(monitor, "_terminate", lambda row, _: signals.append(row.pid))
+
+    by_pid = {row["pid"]: row for row in monitor.snapshot()["browsers"]}
+    detached = by_pid[44]
+    assert (detached["agent"], detached["owner_active"], detached["can_close"]) == ("Cobalt", True, False)
+    assert monitor.close(detached["id"]) == (409, "browser_not_closable")
+    for pid in (45, 46):
+        assert by_pid[pid]["agent"] is None and by_pid[pid]["can_close"]
+    state.cwd[45] = "/fixture/trees/Cobalt"
+    assert monitor.close(by_pid[45]["id"]) == (409, "browser_not_closable")
+    assert monitor.close(by_pid[46]["id"]) == (200, None)
+    state.agents["Cobalt"] = resources.Agent("Cobalt", 7, None)
+    state.sessions = {}
+    assert monitor.close(detached["id"]) == (409, "browser_not_closable")  # provider PID is still alive
+    assert signals == [46]
+
+
+def test_worktree_cwd_keeps_owner_when_roster_is_unavailable(inventory):
+    monitor, state = inventory
+    state.agents = {}
+    state.sessions = None
+    state.cwd[44] = "/fixture/trees/Cobalt"
+
+    row = next(row for row in monitor.snapshot()["browsers"] if row["pid"] == 44)
+    assert (row["agent"], row["owner_active"], row["can_close"]) == ("Cobalt", None, False)
+    assert monitor.close(row["id"]) == (409, "browser_not_closable")
 
 
 def test_local_agent_mapping_requires_current_tmux_and_project(monkeypatch):

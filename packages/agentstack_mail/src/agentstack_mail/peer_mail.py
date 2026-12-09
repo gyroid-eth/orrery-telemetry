@@ -17,7 +17,8 @@ import time
 import urllib.request
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Set as AbstractSet
-from contextlib import closing
+from concurrent.futures import Future
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -57,6 +58,7 @@ RELAY_PATH_PREFIX = "/v1/relay/"
 MAX_RELAY_POST_BYTES = 12 * 1024 * 1024
 MAX_RELAY_RESPONSE_BYTES = 16 * 1024 * 1024
 _RELAY_UPSTREAM_TIMEOUT = 14.0
+_MACHINE_RESOURCE_UPSTREAM_TIMEOUT = 4.0
 # Preparing a launch is slower than a panel read; only /view/spawn waits longer.
 _RELAY_SPAWN_TIMEOUT = 100.0
 RELAY_SPAWN_PATHS = frozenset(
@@ -156,6 +158,34 @@ def validate_relay_target(method: str, raw_target: str) -> tuple[str, str] | Non
     if sep or path not in RELAY_ALLOWED_POST_PATHS:
         return None
     return path, path
+
+
+def _with_dashboard_relay_deadline(timeout, request):
+    """Bound the whole exchange, even if the dashboard trickles a response."""
+    deadline = time.monotonic() + timeout
+    result = Future()
+    stream = None
+
+    def connected(sock):
+        nonlocal stream
+        stream = sock
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Dashboard relay deadline elapsed before sending")
+
+    def run():
+        try:
+            result.set_result(request(connected))
+        except Exception as exc:
+            result.set_exception(exc)
+
+    threading.Thread(target=run, daemon=True).start()
+    try:
+        return result.result(timeout=max(0, deadline - time.monotonic()))
+    except TimeoutError:
+        if stream is not None:
+            with suppress(OSError):
+                stream.shutdown(socket.SHUT_RDWR)
+        raise
 
 
 def _load_local_mobile_relay_config() -> tuple[int, str, str, str] | None:
@@ -1373,16 +1403,28 @@ class PeerMailRuntime:
             headers = {"Connection": "close"}
             if method == "POST":
                 headers["Content-Type"] = "application/json"
-            with closing(http.client.HTTPConnection(dashboard.hostname, dashboard.port or 80,
-                                                    timeout=_RELAY_UPSTREAM_TIMEOUT)) as conn:
-                conn.request(method, path, body=body, headers=headers)
-                response = conn.getresponse()
-                status = response.status
-                content_type = response.headers.get_content_type()
-                # Older dashboards may send a plain-text 404 for an absent route.
-                if content_type != "application/json" and not (status == 404 and path in _MACHINE_RESOURCE_PATHS):
-                    return unavailable
-                raw = response.read(MAX_RELAY_RESPONSE_BYTES + 1)
+            machine_request = path in _MACHINE_RESOURCE_PATHS
+            timeout = _MACHINE_RESOURCE_UPSTREAM_TIMEOUT if machine_request else _RELAY_UPSTREAM_TIMEOUT
+
+            def exchange(connected=None):
+                with closing(http.client.HTTPConnection(dashboard.hostname, dashboard.port or 80,
+                                                        timeout=timeout)) as conn:
+                    if connected is not None:
+                        conn.connect()
+                        connected(conn.sock)
+                    conn.request(method, path, body=body, headers=headers)
+                    response = conn.getresponse()
+                    status = response.status
+                    content_type = response.headers.get_content_type()
+                    # Older dashboards may send a plain-text 404 for an absent route.
+                    if content_type != "application/json" and not (status == 404 and machine_request):
+                        return unavailable[:3]
+                    return status, content_type, response.read(MAX_RELAY_RESPONSE_BYTES + 1)
+
+            if machine_request:
+                status, content_type, raw = _with_dashboard_relay_deadline(timeout, exchange)
+            else:
+                status, content_type, raw = exchange()
         except (OSError, ValueError, http.client.HTTPException):
             return unavailable
         if len(raw) > MAX_RELAY_RESPONSE_BYTES:

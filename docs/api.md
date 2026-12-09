@@ -79,11 +79,13 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 
 `GET /api/machine-resources` は約 4.5 秒間サンプルを共有します。更新中に最後のサンプルがあれば、その結果をすぐ返します。`ts` は観測時刻の Unix 秒です。`pressure` は `cores`、1 分平均の `load1`、`load_per_core`、`memory_available_bytes`、`memory_total_bytes`、`tmp_free_bytes`、`tmp_total_bytes` を返します。取得できない値は `null` です。macOS の利用可能メモリは free、inactive、speculative ページからの推定値です。Linux は `MemAvailable` を使います。
 
-`browsers` の各行は `id`、`pid`、`kind`（`headless`／`automation`）、`agent`、`owner_active`、`age_seconds`、`cpu_percent`、`rss_bytes`、`can_close` を持ちます。対象はヘッドレスの Chromium 系ブラウザと、`--remote-debugging-port`、`--remote-debugging-pipe`、`--enable-automation` のいずれかが付いたブラウザです。持ち主は観測したプロセスの親子関係から判定します。稼働時間、CPU、RSS はブラウザ本体の `ps` 値です。持ち主、稼働時間、または所有者の生存状態が不明なら該当する値は `null`、プロセス一覧の取得に失敗すると `browsers` が `null` です。
+`browsers` の各行は `id`、`pid`、`kind`（`headless`／`automation`）、`agent`、`owner_active`、`age_seconds`、`cpu_percent`、`rss_bytes`、`can_close` を持ちます。対象はヘッドレスの Chromium 系ブラウザと、`--remote-debugging-port`、`--remote-debugging-pipe`、`--enable-automation` のいずれかが付いたブラウザです。持ち主は観測したプロセスの親子関係を優先し、そこから判定できない場合はブラウザの作業ディレクトリが属するエージェントの worktree を使います。稼働時間、CPU、RSS はブラウザ本体の `ps` 値です。持ち主、稼働時間、または所有者の生存状態が不明なら該当する値は `null`、プロセス一覧の取得に失敗すると `browsers` が `null` です。
 
 `POST /api/machine-resources/browsers/close` はループバック接続から一覧の `{"id":"…"}` を受け付けます。PID 1 に引き取られ、持ち主が不明か、判明した持ち主の終了を確認できた自動化ブラウザが対象です。終了要求の直前に持ち主とプロセスの実体を再確認し、対象に SIGTERM を一度送ります。HTTP 200 の `{"ok":true,"state":"signal_sent"}` はシグナルの送信結果です。ループバック以外の接続は 403、対象が消えた場合は 404、停止条件を満たさない場合は 409、プロセス一覧やシグナル送信を利用できない場合は 503 を返します。
 
 API 78 では、手元の Dashboard のループバック接続から `/api/peer-relay/<machine>` を両方のパスの先頭に付けて呼べます。`<machine>` は `/api/peer-snapshot` の `peer_id` です。Peer Mail が mTLS で接続を認証し、接続先の Dashboard が自身の計測結果を返し、終了条件を再確認します。POST には同じ peer の GET で得た `id` を使います。接続先のマシンリソース API または中継が未対応なら 404 `machine_resources_unsupported`、接続先の Peer Mail に接続できなければ 503 `peer_relay_unavailable`、接続先の Dashboard に接続できなければ 503 `dashboard_unavailable` を返します。対象が消えた場合は 404 `browser_not_found` を返します。
+
+中継した終了要求が 503 を返した場合は、宛先で処理済みの可能性があるため、再試行する前にブラウザ一覧を取得し直してください。
 
 `saturation_reasons` は `load`（コアあたり 1.5 以上）、`memory`（利用可能量が総量の 5% 未満）、`tmp`（空き容量が 1 GiB と総量の 5% の小さい方を下回る）の該当項目です。飽和が 60 秒続くと、親がおらず稼働中の子を持つローカルエージェントに Mail を 1 通送ります。Mail が送信を明示的に拒否した場合は次の候補に送ります。すべての閾値を評価できる正常な状態が 5 分続くと、次の飽和で再び通知できます。本文に CPU または RSS の大きいプロセスと分かる範囲の持ち主を載せます。
 

@@ -34,6 +34,7 @@ import secrets
 import signal
 import shlex
 import shutil
+import socket
 import sqlite3
 import ssl
 import asyncio
@@ -16465,6 +16466,7 @@ def _screen_http():
 _PEER_SNAPSHOT_TTL = 3.0
 _PEER_SNAPSHOT_TIMEOUT = 8.0
 _PEER_RELAY_TIMEOUT = 15.0
+_PEER_MACHINE_RESOURCE_TIMEOUT = 5.0
 # The launch itself runs the desktop readiness checks; only the spawn family
 # gets the longer wait. A dropped answer is recovered with the receipt.
 _PEER_RELAY_SPAWN_TIMEOUT = 100.0
@@ -16892,6 +16894,34 @@ def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[str | None, str |
     return f"{canonical_name}@{peer['label']}", None
 
 
+def _with_peer_relay_deadline(timeout, request):
+    """Bound the whole relay, including connect and incremental HTTP reads."""
+    deadline = time.monotonic() + timeout
+    result = Future()
+    stream = None
+
+    def connected(sock):
+        nonlocal stream
+        stream = sock
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Peer relay deadline elapsed before sending")
+
+    def run():
+        try:
+            result.set_result(request(connected))
+        except Exception as exc:  # Deliver the transport's exception to the handler.
+            result.set_exception(exc)
+
+    threading.Thread(target=run, daemon=True).start()
+    try:
+        return result.result(timeout=max(0, deadline - time.monotonic()))
+    except TimeoutError:
+        if stream is not None:
+            with contextlib.suppress(OSError):
+                stream.shutdown(socket.SHUT_RDWR)
+        raise
+
+
 def _mtls_peer_relay(
     cfg: dict,
     peer: dict,
@@ -16901,6 +16931,8 @@ def _mtls_peer_relay(
     req_headers: dict[str, str],
     body_bytes: bytes | None,
     timeout: float,
+    *,
+    connected=None,
 ) -> tuple[int, str, bytes, list[tuple[str, str]], str | None]:
     parsed = urlparse(peer["base_url"])
     ctx = ssl.create_default_context(cafile=peer["ca_cert_path"])
@@ -16912,6 +16944,8 @@ def _mtls_peer_relay(
         peer_der = conn.sock.getpeercert(binary_form=True) if conn.sock is not None else None
         if not peer_der or not hmac.compare_digest(hashlib.sha256(peer_der).hexdigest(), peer["cert_sha256"]):
             raise _PeerSnapshotError(403, "certificate fingerprint mismatch")
+        if connected is not None:
+            connected(conn.sock)
         headers: dict[str, str] = {"Connection": "close"}
         if method == "POST":
             payload = body_bytes if body_bytes is not None else b""
@@ -17837,11 +17871,19 @@ class Handler(BaseHTTPRequestHandler):
             if rng is not None:
                 req_headers["Range"] = rng
 
+        timeout = _PEER_RELAY_TIMEOUT
+        if machine_request:
+            timeout = _PEER_MACHINE_RESOURCE_TIMEOUT
+        elif relay_path in _PEER_RELAY_SPAWN_PATHS:
+            timeout = _PEER_RELAY_SPAWN_TIMEOUT
+        relay = functools.partial(_mtls_peer_relay, cfg, peer, method, target, relay_path,
+                                  req_headers, body_bytes, timeout)
         try:
-            status, ctype, raw_resp, extra_headers, head_len = _mtls_peer_relay(
-                cfg, peer, method, target, relay_path, req_headers, body_bytes,
-                _PEER_RELAY_SPAWN_TIMEOUT if relay_path in _PEER_RELAY_SPAWN_PATHS else _PEER_RELAY_TIMEOUT,
-            )
+            if machine_request:
+                response = _with_peer_relay_deadline(timeout, lambda connected: relay(connected=connected))
+            else:
+                response = relay()
+            status, ctype, raw_resp, extra_headers, head_len = response
         except (OSError, ssl.SSLError, http.client.HTTPException, TimeoutError, _PeerSnapshotError):
             self._send(503, b'{"ok":false,"error":"peer_relay_unavailable"}', "application/json; charset=utf-8")
             return
@@ -19163,7 +19205,7 @@ def _notify_machine_saturation(values, reasons, heavy, roster):
 
 
 _MACHINE_RESOURCES = machine_resources.Monitor(
-    _machine_agents, _MODE_API["process_start"], _machine_owner_absent,
+    _machine_agents, _MODE_API["process_start"], _machine_owner_absent, _worktree_root,
 )
 
 
