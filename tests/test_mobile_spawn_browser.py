@@ -487,6 +487,38 @@ def test_switching_to_antigravity_hides_tools_and_labels_effort_choices(phone, m
     assert 'browser' not in posted and 'browser_mode' not in posted
 
 
+@pytest.mark.parametrize('chosen', [None, 'low'])
+def test_antigravity_preselects_the_catalog_effort_and_launches(phone, chosen):
+    _, js, wait, state = phone
+    catalog = local_catalog()
+    base = 'gemini-4-neon'
+    catalog['providers'].append({
+        'id':'gemini', 'label':'Antigravity', 'efforts':['low','medium','high'],
+        'effort_default':'high',
+        'capabilities':{'standalone':True, 'effort_required':True},
+        'models':[{'id':base + '-high'}, {'id':base + '-medium'}, {'id':base + '-low'}],
+        'harnesses':[{'id':'antigravity', 'available':True, 'default':True}],
+    })
+    open_local_editor(phone, lambda: catalog)
+    js("""document.querySelector('#spawn-model-chip').click();
+        document.querySelector('#spawn-provider-tabs [aria-label=Antigravity]').click();""")
+    assert js("document.querySelector('#spawn-effort').value") == 'high'
+    assert not js("document.querySelector('#spawn-review-button').disabled")
+    if chosen:
+        js(f"""const effort=document.querySelector('#spawn-effort');
+            const slider=document.querySelector('#spawn-effort-range');
+            slider.value=[...effort.options].findIndex(option=>option.value==={json.dumps(chosen)});
+            slider.dispatchEvent(new Event('input'));""")
+    js("document.querySelector('#spawn-settings-close').click();"
+       "document.querySelector('#spawn-editor').requestSubmit();")
+    state['spawn_receipt'] = {'state':'ready','name':'FixtureCurie'}
+    js("document.querySelector('#spawn-confirm').click()")
+    wait("document.querySelector('#spawn-notice').textContent.includes('is ready')")
+    [posted] = [body for operation, body in state['calls'] if operation == 'spawn']
+    assert posted['harness'] == 'antigravity' and posted['effort'] == (chosen or 'high')
+    assert state['spawn_catalog']['models'][posted['model']]['model'] == base + '-high'
+
+
 @pytest.mark.parametrize('provider,harness', [
     ('claude','claude-code'), ('codex','codex-cli'), ('deepseek','dsh'),
     ('deepseek','hermes'), ('gemini','antigravity'),

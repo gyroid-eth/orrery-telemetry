@@ -265,7 +265,7 @@ def test_spawn_catalog_exposes_gemini_provider(monkeypatch, tmp_path, platform, 
         "efforts": ["low", "medium", "high", "xhigh"],
         "model_efforts": {model: ["low", "medium", "high"] for model in (
             "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low")},
-        "effort_default": "",
+        "effort_default": "high",
         "provider_key": "google",
         "capabilities": {
             "effort": True,
@@ -1529,13 +1529,18 @@ def test_provider_switching_does_not_leak_capability_state(monkeypatch):
     }
     assert out["geminiSelected"] | {"payload": None} == {
         "worktree": False, "locked": False, "resourcesShown": True, "resources": "",
-        "effort": "", "launchDisabled": True,
+        "effort": "high", "launchDisabled": True,
         "status": "resources are required for this provider", "statusError": False,
         "payload": None,
     }
-    assert out["geminiResourcesOnly"]["launchDisabled"] is True
-    assert out["geminiResourcesOnly"]["status"] == "select an effort for this provider"
+    assert out["geminiSelected"]["payload"]["effort"] == "high"
+    assert out["geminiResourcesOnly"]["launchDisabled"] is False
+    assert out["geminiResourcesOnly"]["status"] == "ready · review the launch manifest"
     assert out["geminiResourcesOnly"]["statusError"] is False
+    assert out["geminiResourcesOnly"]["payload"] == {
+        **base_payload, "provider": "gemini", "model": "gemini-4-neon-high",
+        "effort": "high", "resources": "src/**", "worktree": False,
+    }
     assert out["geminiReady"]["launchDisabled"] is False
     assert out["geminiReady"]["status"] == "ready · review the launch manifest"
     assert out["geminiReady"]["statusError"] is False

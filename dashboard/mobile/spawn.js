@@ -461,6 +461,7 @@
         tab.setAttribute('aria-pressed', 'true');
         modelIndex = defaultModelFor(group);
         modelSearch.value = '';
+        effort.value = '';
         renderModels();
         updateModel();
       };
@@ -661,6 +662,7 @@
     const first = next.effort_required ? 'Choose effort' : 'Default';
     fill(effort, [['', first], ...entries]);
     if (next.efforts.includes(previous)) effort.value = previous;
+    else if (next.efforts.includes(next.default_effort)) effort.value = next.default_effort;
     $('spawn-effort-field').hidden = !entries.length;
     syncEffort();
     canReview();
