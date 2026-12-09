@@ -10216,6 +10216,9 @@ def topic_messages_payload(topic: str, limit: int = _TOPIC_PAGE_DEFAULT,
     Mail keeps ``thread_id`` but not a reply's direct parent. The topic matches
     without regard to case, as Mail's own fetch_topic does. A Mail that cannot
     be read answers ``unavailable`` (the route's 503), a bad argument does not.
+    In instance scope the same connection checks the Mail instance first; a Mail
+    it cannot open or verify raises ``sqlite3.Error``, which the route answers
+    with the 503 of the other instance reads.
     """
     if not isinstance(topic, str) or not _TOPIC_NAME_RE.fullmatch(topic):
         return {"ok": False, "error": "topic must be 1-64 letters, digits, hyphens or underscores"}
@@ -10230,7 +10233,7 @@ def topic_messages_payload(topic: str, limit: int = _TOPIC_PAGE_DEFAULT,
     oldest_first = after_id is not None
     # lower(topic) is how Mail's fetch_topic matches. With the project id given as a value (not joined by its
     # key), SQLite reads the topic through Mail's (project_id, lower(topic)) index and sorts only its messages.
-    where, params = ["m.project_id = ?", "lower(m.topic) = lower(?)"], [0, topic]
+    where, params = ["lower(m.topic) = lower(?)"], [topic]
     # "+m.id": the id range filters the topic's rows and never steers SQLite to a scan of the whole id range,
     # whatever statistics an ANALYZE left behind.
     if before_id is not None:
@@ -10240,21 +10243,26 @@ def topic_messages_payload(topic: str, limit: int = _TOPIC_PAGE_DEFAULT,
         where.append("+m.id > ?")
         params.append(after_id)
     try:
-        with _db() as con:
+        con = _db()  # in instance scope, it also checks that this is the configured Mail instance
+    except sqlite3.Error as e:
+        if _INSTANCE_SCOPE is not None:
+            raise  # not opened, or another instance: the route answers it like the other instance reads
+        return {"ok": False, "unavailable": True, "error": f"{type(e).__name__}: {e}"}
+    try:
+        with con:
             con.row_factory = sqlite3.Row
             project = con.execute("SELECT id FROM projects WHERE human_key = ?", (project_key,)).fetchone()
-            params[0] = project["id"] if project is not None else None
             rows = [] if project is None else con.execute(
                 f"""
                 SELECT m.id, m.created_ts, m.subject, m.body_md, m.importance,
                        m.thread_id, m.ack_required, sa.name AS sender
                 FROM messages m
                 JOIN agents sa ON sa.id = m.sender_id
-                WHERE {" AND ".join(where)}
+                WHERE m.project_id = ? AND {" AND ".join(where)}
                 ORDER BY m.id {"ASC" if oldest_first else "DESC"}
                 LIMIT ?
                 """,
-                (*params, limit + 1),
+                (project["id"], *params, limit + 1),
             ).fetchall()  # no such project: an empty page, without asking
             has_more, rows = len(rows) > limit, rows[:limit]
             recipients: dict[int, list] = {row["id"]: [] for row in rows}
@@ -10272,7 +10280,7 @@ def topic_messages_payload(topic: str, limit: int = _TOPIC_PAGE_DEFAULT,
                 ):
                     recipients[r["message_id"]].append(
                         {"name": r["name"], "kind": r["kind"], "read_ts": r["read_ts"], "ack_ts": r["ack_ts"]})
-    except sqlite3.Error as e:  # a locked, missing or mismatched Mail: the server's problem, not the query's
+    except sqlite3.Error as e:  # a locked or unreadable Mail: the server's problem, not the query's
         return {"ok": False, "unavailable": True, "error": f"{type(e).__name__}: {e}"}
     messages = [{
         "id": row["id"],
@@ -18659,12 +18667,11 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 self._send(400, b'{"ok":false,"error":"QUERY_INVALID"}', "application/json; charset=utf-8")
                 return
-            try:
-                _roster_scope()
+            try:  # in instance scope, the read's one connection checks the instance first
+                payload = topic_messages_payload((query.get("topic") or [""])[0], **numbers)
             except sqlite3.Error:
                 self._send(503, b'{"error":"mail_instance_scope_unavailable"}', "application/json; charset=utf-8")
                 return
-            payload = topic_messages_payload((query.get("topic") or [""])[0], **numbers)
             self._send(
                 200 if payload.get("ok") else 503 if payload.get("unavailable") else 400,
                 json.dumps(payload, ensure_ascii=False).encode(),

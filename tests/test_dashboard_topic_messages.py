@@ -11,21 +11,15 @@ matched without regard to case as Mail's fetch_topic does, newest-first pages by
 from __future__ import annotations
 
 from http.server import ThreadingHTTPServer
-import importlib.util
 import json
-import os
 import pathlib
 import sqlite3
-import sys
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 
 import pytest
-
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-SERVER = ROOT / "dashboard" / "server.py"
 
 SCHEMA = """
 CREATE TABLE projects (id INTEGER PRIMARY KEY, human_key TEXT);
@@ -85,27 +79,21 @@ def _instance_db(directory: pathlib.Path) -> pathlib.Path:
 
 
 @pytest.fixture
-def server(tmp_path):
-    """A fresh copy of server.py bound to the test database (configuration is read at import time)."""
-    db = _make_db(tmp_path)
-    saved = {key: os.environ.get(key) for key in ("AGENTSTACK_MAIL_DB", "AGENTSTACK_PROJECT_KEY")}
-    os.environ["AGENTSTACK_MAIL_DB"] = str(db)
-    os.environ["AGENTSTACK_PROJECT_KEY"] = "/proj"
-    sys.path.insert(0, str(ROOT / "dashboard"))
-    spec = importlib.util.spec_from_file_location("srv_topic_%d" % id(db), SERVER)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    try:
-        spec.loader.exec_module(module)
-        yield module
-    finally:
-        sys.modules.pop(spec.name, None)
-        sys.path.remove(str(ROOT / "dashboard"))
-        for key, value in saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+def server(tmp_path, monkeypatch):
+    """The dashboard module the other tests import, set to the test database in project scope.
+
+    The module reads its configuration once, from the runner's HOME and environment, which may hold an installed
+    Mail instance or select another mode; so the mode, the database, the project and the scope are set here,
+    whoever runs the test.
+    """
+    from dashboard import server as module
+
+    monkeypatch.setattr(module, "GLOBAL_MODE", False)
+    monkeypatch.setattr(module, "FRESH_MODE", False)
+    monkeypatch.setattr(module, "DB_PATH", str(_make_db(tmp_path)))
+    monkeypatch.setattr(module, "PROJECT_KEY", "/proj")
+    monkeypatch.setattr(module, "_INSTANCE_SCOPE", None)
+    return module
 
 
 def _ids(page):
@@ -225,6 +213,14 @@ def test_the_route_refuses_a_malformed_query(server, query):
     assert status == 400 and page["error"] == "QUERY_INVALID"
 
 
+def test_a_mail_that_cannot_be_read_is_unavailable(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "DB_PATH", str(tmp_path / "missing.sqlite3"))
+    page = server.topic_messages_payload("board-demo")
+    assert page["ok"] is False and page["unavailable"] and page["error"].startswith("OperationalError")
+    status, body = _get(server, "/api/mail/topic?topic=board-demo")
+    assert status == 503 and body["unavailable"]
+
+
 def test_instance_scope_reads_its_one_project_and_refuses_another_instance(server, tmp_path, monkeypatch):
     """New installs keep one project per Mail instance: the read uses the canonical key and the dashboard's
     instance check, so it works there unchanged; a database of another instance gives no data, and the route
@@ -236,10 +232,18 @@ def test_instance_scope_reads_its_one_project_and_refuses_another_instance(serve
     page = server.topic_messages_payload("board-demo")
     assert page["ok"] and _ids(page) == [1]
     assert [r["kind"] for r in page["messages"][0]["recipients"]] == ["to", "bcc"]
+    opened, real_db = [], server._db
+
+    def counted_db():
+        opened.append(1)
+        return real_db()
+
+    monkeypatch.setattr(server, "_db", counted_db)
     assert _get(server, "/api/mail/topic?topic=board-demo")[0] == 200
+    assert len(opened) == 1  # one connection checks the instance and reads the page
     monkeypatch.setattr(server, "_INSTANCE_SCOPE", InstanceScope(INSTANCE_KEY, frozenset(), "inst-2"))
-    refused = server.topic_messages_payload("board-demo")
-    assert refused["ok"] is False and refused["unavailable"] and "scope mismatch" in refused["error"]
+    with pytest.raises(sqlite3.OperationalError, match="scope mismatch"):
+        server.topic_messages_payload("board-demo")  # raised for the route, which answers 503 below
     assert _get(server, "/api/mail/topic?topic=board-demo") == (503, {"error": "mail_instance_scope_unavailable"})
 
 
