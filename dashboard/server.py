@@ -34,6 +34,7 @@ import secrets
 import signal
 import shlex
 import shutil
+import socket
 import sqlite3
 import ssl
 import asyncio
@@ -57,7 +58,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs, urlencode
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 75
+API_GENERATION = 79
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -146,13 +147,14 @@ except ModuleNotFoundError:  # direct script execution
 
 
 try:
-    from dashboard import agent_card, agent_process, legacy_http_admission, claude_history, agy_history
+    from dashboard import agent_card, agent_process, legacy_http_admission, claude_history, agy_history, machine_resources
 except ModuleNotFoundError:  # direct script execution
     import agent_card
     import agent_process
     import legacy_http_admission
     import claude_history
     import agy_history
+    import machine_resources
 
 
 def _same_origin_request(handler) -> bool:
@@ -11025,13 +11027,20 @@ _parent_env_memo: dict[str, tuple[str, str]] = {}
 _parent_env_lock = threading.Lock()
 
 
-def _stall_parent(name: str, generation: str) -> str:
+def _stall_parent(name: str, generation: str) -> str | None:
     with _parent_env_lock:
         hit = _parent_env_memo.get(name)
         if hit and hit[0] == generation:
             return hit[1]
-    env = _tmux(["show-environment", "-t", "=" + name, "PARENT_AGENT"]).strip()
-    parent = env.removeprefix("PARENT_AGENT=") if env.startswith("PARENT_AGENT=") else ""
+    env = _tmux_observed(["show-environment", "-t", "=" + name, "PARENT_AGENT"])
+    if env is None:
+        return None
+    env = env.strip()
+    if env in ("", "-PARENT_AGENT"):
+        return ""
+    if not env.startswith("PARENT_AGENT="):
+        return None
+    parent = env.removeprefix("PARENT_AGENT=")
     if parent:
         with _parent_env_lock:
             _parent_env_memo[name] = (generation, parent)
@@ -11057,6 +11066,8 @@ def _provider_stall_samples(human_samples=None):
             if not _tmux_row_state(name, session, agent, tree)[2]:
                 continue
             parent = _stall_parent(name, _provider_generation(session))
+            if parent is None:
+                continue
             human = human_samples is not None and parent and session.get("mail_disabled") != "1"
             if not human and native != "codex":
                 continue
@@ -14229,6 +14240,8 @@ def _mcp_send_rejected(method: str, text: str) -> bool:
                     "Pass the shared project key from your managed instructions.")
         or text == "Recipient is not accepting messages."
         or text.startswith("Contact approval required for recipients: ")
+        or re.fullmatch(r"Agent '[A-Za-z0-9_.-]+' is retired and no longer accepts new messages\. "
+                       r"Use unretire_agent to restore it first\.", text)
         or re.fullmatch(r"Invalid argument value: sender_token does not match registered token for agent '[A-Za-z0-9]+'\. Check that all parameters have valid values\.", text)
     )
 
@@ -16453,6 +16466,7 @@ def _screen_http():
 _PEER_SNAPSHOT_TTL = 3.0
 _PEER_SNAPSHOT_TIMEOUT = 8.0
 _PEER_RELAY_TIMEOUT = 15.0
+_PEER_MACHINE_RESOURCE_TIMEOUT = 5.0
 # The launch itself runs the desktop readiness checks; only the spawn family
 # gets the longer wait. A dropped answer is recovered with the receipt.
 _PEER_RELAY_SPAWN_TIMEOUT = 100.0
@@ -16466,7 +16480,9 @@ _PEER_RELAY_PREFIX = "/api/peer-relay/"
 _PEER_RELAY_MAX_POST_BYTES = 12 * 1024 * 1024
 _PEER_RELAY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 _PEER_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_PEER_MACHINE_RESOURCE_PATHS = {machine_resources.GET_PATH, machine_resources.CLOSE_PATH}
 _PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
+    machine_resources.GET_PATH,
     "/api/edge-messages",
     "/view/history",
     "/view/mail",
@@ -16485,6 +16501,7 @@ _PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
     "/view/spawn/status",
 })
 _PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
+    machine_resources.CLOSE_PATH,
     "/api/agent-role",
     "/view/conversation/document",
     "/view/conversation/path",
@@ -16671,6 +16688,8 @@ def _validate_peer_relay_target(method: str, raw_target: str) -> tuple[str, str]
     if "%" in path:
         return None
     if method_upper in {"GET", "HEAD"}:
+        if path == machine_resources.GET_PATH and (sep or method_upper != "GET"):
+            return None
         if path not in _PEER_RELAY_ALLOWED_GET_PATHS:
             return None
         return path, (f"{path}?{query}" if sep else path)
@@ -16875,6 +16894,34 @@ def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[str | None, str |
     return f"{canonical_name}@{peer['label']}", None
 
 
+def _with_peer_relay_deadline(timeout, request):
+    """Bound the whole relay, including connect and incremental HTTP reads."""
+    deadline = time.monotonic() + timeout
+    result = Future()
+    stream = None
+
+    def connected(sock):
+        nonlocal stream
+        stream = sock
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Peer relay deadline elapsed before sending")
+
+    def run():
+        try:
+            result.set_result(request(connected))
+        except Exception as exc:  # Deliver the transport's exception to the handler.
+            result.set_exception(exc)
+
+    threading.Thread(target=run, daemon=True).start()
+    try:
+        return result.result(timeout=max(0, deadline - time.monotonic()))
+    except TimeoutError:
+        if stream is not None:
+            with contextlib.suppress(OSError):
+                stream.shutdown(socket.SHUT_RDWR)
+        raise
+
+
 def _mtls_peer_relay(
     cfg: dict,
     peer: dict,
@@ -16884,6 +16931,8 @@ def _mtls_peer_relay(
     req_headers: dict[str, str],
     body_bytes: bytes | None,
     timeout: float,
+    *,
+    connected=None,
 ) -> tuple[int, str, bytes, list[tuple[str, str]], str | None]:
     parsed = urlparse(peer["base_url"])
     ctx = ssl.create_default_context(cafile=peer["ca_cert_path"])
@@ -16895,6 +16944,8 @@ def _mtls_peer_relay(
         peer_der = conn.sock.getpeercert(binary_form=True) if conn.sock is not None else None
         if not peer_der or not hmac.compare_digest(hashlib.sha256(peer_der).hexdigest(), peer["cert_sha256"]):
             raise _PeerSnapshotError(403, "certificate fingerprint mismatch")
+        if connected is not None:
+            connected(conn.sock)
         headers: dict[str, str] = {"Connection": "close"}
         if method == "POST":
             payload = body_bytes if body_bytes is not None else b""
@@ -17752,8 +17803,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b'{"ok":false,"error":"not_found"}', "application/json; charset=utf-8")
             return
         peer_label, relay_path, target = parsed
-        if relay_path == "/api/agent-role" and not _is_loopback_client(self.client_address[0]):
+        machine_request = relay_path in _PEER_MACHINE_RESOURCE_PATHS
+        if (machine_request or relay_path == "/api/agent-role") and not _is_loopback_client(self.client_address[0]):
+            self.close_connection = True
             self._send(403, b'{"ok":false,"error":"loopback_only"}', "application/json; charset=utf-8")
+            return
+        if machine_request and FRESH_MODE:
+            self.close_connection = True
+            self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}',
+                       "application/json; charset=utf-8")
             return
         cfg = _load_peer_snapshot_config()
         if cfg is None:
@@ -17794,7 +17852,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, b'{"ok":false,"error":"invalid_content_length"}', "application/json; charset=utf-8")
                 return
             content_length = int(lengths[0])
-            if content_length > _PEER_RELAY_MAX_POST_BYTES:
+            max_body = 512 if relay_path == machine_resources.CLOSE_PATH else _PEER_RELAY_MAX_POST_BYTES
+            if content_length > max_body:
                 self._send(413, b'{"ok":false,"error":"payload_too_large"}', "application/json; charset=utf-8")
                 return
             body_bytes = self.rfile.read(content_length) if content_length > 0 else b""
@@ -17812,14 +17871,33 @@ class Handler(BaseHTTPRequestHandler):
             if rng is not None:
                 req_headers["Range"] = rng
 
+        timeout = _PEER_RELAY_TIMEOUT
+        if machine_request:
+            timeout = _PEER_MACHINE_RESOURCE_TIMEOUT
+        elif relay_path in _PEER_RELAY_SPAWN_PATHS:
+            timeout = _PEER_RELAY_SPAWN_TIMEOUT
+        relay = functools.partial(_mtls_peer_relay, cfg, peer, method, target, relay_path,
+                                  req_headers, body_bytes, timeout)
         try:
-            status, ctype, raw_resp, extra_headers, head_len = _mtls_peer_relay(
-                cfg, peer, method, target, relay_path, req_headers, body_bytes,
-                _PEER_RELAY_SPAWN_TIMEOUT if relay_path in _PEER_RELAY_SPAWN_PATHS else _PEER_RELAY_TIMEOUT,
-            )
+            if machine_request:
+                response = _with_peer_relay_deadline(timeout, lambda connected: relay(connected=connected))
+            else:
+                response = relay()
+            status, ctype, raw_resp, extra_headers, head_len = response
         except (OSError, ssl.SSLError, http.client.HTTPException, TimeoutError, _PeerSnapshotError):
             self._send(503, b'{"ok":false,"error":"peer_relay_unavailable"}', "application/json; charset=utf-8")
             return
+
+        if machine_request and status == 404:
+            try:
+                failure = json.loads(raw_resp)
+            except ValueError:
+                failure = None
+            if not (relay_path == machine_resources.CLOSE_PATH and isinstance(failure, dict)
+                    and failure.get("error") == "browser_not_found"):
+                self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}',
+                           "application/json; charset=utf-8")
+                return
 
         if status == 200 and relay_path == "/api/agent-role":
             key = (peer["base_url"], peer["cert_sha256"], peer["label"].lower())
@@ -18158,6 +18236,13 @@ class Handler(BaseHTTPRequestHandler):
         if (FRESH_MODE or GLOBAL_MODE) and path == "/api/wsl-anchor":
             self._send(404, b'{"ok":false,"state":"unsupported"}', "application/json; charset=utf-8")
             return
+        if path == machine_resources.GET_PATH:
+            if FRESH_MODE or GLOBAL_MODE or not machine_resources.SUPPORTED:
+                self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}', "application/json; charset=utf-8")
+            else:
+                payload = _MACHINE_RESOURCES.snapshot()
+                self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8")
+            return
         if FRESH_MODE and self._fresh_get(path):return
         if path in {"/api/mobile-mail","/api/mobile-portrait","/api/mobile-message","/api/mobile-mail-page","/api/mobile-cache-page"} and GLOBAL_MODE:
             self._send(501, b'{"status":"unavailable","error":"mobile_global_unsupported"}', "application/json; charset=utf-8")
@@ -18218,7 +18303,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 payload = {"name": "orrery-telemetry", "version": version, "api": API_GENERATION,
                            "session_action_revision": True, "resume_target_proof": True,
-                           "effort_change": True, "connection_efforts": True, **_roster_scope()}
+                           "effort_change": True, "connection_efforts": True,
+                           "machine_resources": machine_resources.SUPPORTED, **_roster_scope()}
             except sqlite3.Error:
                 self._send(503, b'{"error":"mail_instance_scope_unavailable"}', "application/json; charset=utf-8")
             else:
@@ -18556,6 +18642,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _do_post(self):
         path = urlparse(self.path).path
+        close_browser = path == machine_resources.CLOSE_PATH
+        if close_browser and (FRESH_MODE or GLOBAL_MODE or not machine_resources.SUPPORTED):
+            self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}', "application/json; charset=utf-8")
+            return
+        if close_browser and not _is_loopback_client(self.client_address[0]):
+            self.close_connection = True
+            self._send(403, b'{"ok":false,"error":"loopback_required"}', "application/json; charset=utf-8")
+            return
         if path == '/api/mobile-serve':
             self._phone_serve()
             return
@@ -18596,7 +18690,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/peer-style":
             self._handle_peer_style("POST")
             return
-        if not (path == "/api/browser-prefs" and not FRESH_MODE) and path not in (
+        if not close_browser and not (path == "/api/browser-prefs" and not FRESH_MODE) and path not in (
                         "/api/jump", "/api/kill", "/api/exit",
                         "/api/annotate", "/api/agent-role", "/api/spawn", "/api/reactivate",
                         "/api/jserr", "/api/wsl-anchor/lease", "/api/connection-efforts"):
@@ -18629,10 +18723,11 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
         try:
-            if FRESH_MODE or path == "/api/agent-role":
+            if FRESH_MODE or close_browser or path == "/api/agent-role":
                 lengths=self.headers.get_all('Content-Length',[])
                 if (len(lengths)!=1 or not lengths[0].isascii() or not lengths[0].isdigit()
-                        or not 0<int(lengths[0])<=131072 or self.headers.get('Transfer-Encoding')):
+                        or not 0<int(lengths[0])<=(512 if close_browser else 131072)
+                        or self.headers.get('Transfer-Encoding')):
                     self.close_connection=True
                     self._send(400,b'{"ok":false,"error":"invalid_body_length"}','application/json; charset=utf-8')
                     return
@@ -18662,6 +18757,15 @@ class Handler(BaseHTTPRequestHandler):
                             "error": "JSON body must be an object"}).encode(),
                 "application/json; charset=utf-8",
             )
+            return
+        if close_browser:
+            browser_id = body.get("id")
+            if set(body) != {"id"} or not isinstance(browser_id, str) or not re.fullmatch(r"[a-f0-9]{64}", browser_id):
+                status, error = 400, "invalid_browser_id"
+            else:
+                status, error = _MACHINE_RESOURCES.close(browser_id)
+            result = {"ok": False, "error": error} if error else {"ok": True, "state": "signal_sent"}
+            self._send(status, json.dumps(result).encode(), "application/json; charset=utf-8")
             return
         if path == "/api/connection-efforts":
             try:
@@ -18969,7 +19073,7 @@ _WSL_ANCHOR: dict = {"controller": None}
 
 
 def _tmux_observed(args: list[str]) -> str | None:
-    """tmux output, "" when no server runs (nothing to see), None on failure.
+    """tmux output, "" for observed absence, None on failure.
 
     `_tmux` returns "" for both, and a failed observation must not read as
     "every agent has exited".
@@ -18981,6 +19085,9 @@ def _tmux_observed(args: list[str]) -> str | None:
     if out.returncode == 0:
         return out.stdout
     err = (out.stderr or "").strip().lower()
+    if args[0] == "show-environment":
+        # A missing session or server cannot confirm a session's lineage.
+        return "" if err == "unknown variable: parent_agent" else None
     # Only "there is no server" is a measurement of nothing running. A socket
     # that exists but cannot be opened (permission denied, ...) is not.
     if err == "no sessions" or err.startswith("no server running on ") or (
@@ -18988,6 +19095,118 @@ def _tmux_observed(args: list[str]) -> str | None:
     ):
         return ""
     return None
+
+
+@_with_registration_batch
+def _machine_agents(rows):
+    """Join this host's tmux processes to its project or instance roster."""
+    complete = True
+    has_sessions = False
+
+    def read(args):
+        nonlocal complete, has_sessions
+        if args[0] == "list-clients" or (args[0] == "list-panes" and not has_sessions):
+            return ""
+        output = _tmux_observed(args)
+        complete &= output is not None
+        if args[0] == "list-sessions":
+            has_sessions = bool(output)
+        return output or ""
+
+    sessions, consistent = _read_tmux_state(read, verify_generation=True)
+    index = _batched_registrations()
+    if not index or not complete or not consistent:
+        return {}, None
+
+    uid = os.getuid()
+    names, children = {}, defaultdict(list)
+    for row in rows.values():
+        if row.uid == uid:
+            names[row.pid] = os.path.basename(row.executable).lower()
+            children[row.parent].append(row.pid)
+    project = _project_key()
+    agents = {}
+    for (key, name), registration in index.by_project.items():
+        if key != project or not _valid(name):
+            continue
+        session = sessions.get(name, {})
+        program = registration["program"] or ""
+        kind = "claude" if program.startswith("claude") else "codex"
+        match = None
+        if program.startswith(("claude", "codex")):
+            def match(pid, _name, _program):
+                return agent_process.matches_harness(agent_process.argv(pid), kind)
+        pid = _agent_process_pid(session.get("pane_pid"), (names, children), program, match=match)
+        agents[name] = machine_resources.Agent(name, int(registration["id"]), pid,
+                                               rows[pid].started if pid else None)
+    return agents, sessions
+
+
+def _machine_owner_absent(name):
+    sessions = _tmux_observed(["list-sessions", "-F", "#{session_name}"])
+    return sessions is not None and name not in sessions.splitlines()
+
+
+def _machine_saturation_claim():
+    return Path(RUNTIME_DIR) / "machine-saturation-notified"
+
+
+def _clear_machine_saturation():
+    claim = _machine_saturation_claim()
+    for rejected in claim.parent.glob(f"{claim.name}-rejected-*"):
+        rejected.unlink(missing_ok=True)
+    claim.unlink(missing_ok=True)
+
+
+def _notify_machine_saturation(values, reasons, heavy, roster):
+    claim = _machine_saturation_claim()
+    if os.path.lexists(claim):
+        return
+    agents, sessions = roster
+    if not sessions:
+        return
+    live = {name for name, agent in agents.items() if agent.pid and sessions[name]["mail_disabled"] != "1"}
+    parents = {name: sessions[name]["parent_agent"] or _stall_parent(name, _provider_generation(sessions[name]))
+               for name in live}
+    supervisors = sorted({parent for parent in parents.values() if parents.get(parent) == ""})
+    retired = _retired_names(_project_key()) if supervisors else set()
+    for name in supervisors:
+        rejected = claim.with_name(f"{claim.name}-rejected-{name}")
+        if name in retired or rejected.exists():
+            continue
+        token = _runtime_agent_token(name)
+        if not token:
+            continue
+        # Claim before sending. A lost reply can follow a committed Mail write.
+        try:
+            fd = os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return
+        os.close(fd)
+        if rejected.exists():
+            # Another notifier may have moved its claim just before our open.
+            claim.unlink()
+            continue
+        summary = ", ".join(reasons)
+        readings = json.dumps({key: values[key] for key in (
+            "load_per_core", "memory_available_bytes", "tmp_free_bytes")})
+        body = (f"Telemetry が機械の飽和を検知しました（{summary}）。\n\n"
+                f"観測値 `{readings}`\n\n停止を検討する process と持ち主\n\n{heavy}")
+        result = _mcp_call("send_message", dict(project_key=_project_key(), sender_name=name,
+            sender_token=token, to=[name], importance="high", subject="機械の負荷が高い状態が続いています",
+            body_md=body), timeout=3)
+        if result.get("rejected") is True:
+            claim.replace(rejected)
+            logging.warning("Machine saturation Mail was rejected for %s", name)
+            continue
+        if not result.get("ok"):
+            logging.warning("Machine saturation Mail failed or was unconfirmed")
+        return
+
+
+_MACHINE_RESOURCES = machine_resources.Monitor(
+    _machine_agents, _MODE_API["process_start"], _machine_owner_absent, _worktree_root,
+)
 
 
 def _wsl_agent_command_matches(pid: int, name: str, program: str) -> bool:
@@ -19247,12 +19466,17 @@ def main():
     # here, where starting a login shell is allowed (requests may not).
     threading.Thread(target=_bind_claude_child_cli_path, args=(HOOKS_DIR,), daemon=True).start()
     srv = DashboardHTTPServer((BIND_HOST, PORT), Handler)
+    machine_stop = threading.Event()
+    if machine_resources.SUPPORTED:
+        threading.Thread(target=_MACHINE_RESOURCES.run, name="machine-resources", daemon=True,
+                         args=(machine_stop, _notify_machine_saturation, _clear_machine_saturation)).start()
     print(f"agent-dashboard listening on http://{BIND_HOST}:{PORT}/")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        machine_stop.set()
         _stop_provider_stall_monitor()
         _stop_turn_stall_monitor()
 

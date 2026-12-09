@@ -251,7 +251,7 @@ def test_spawn_catalog_exposes_gemini_provider(monkeypatch, tmp_path, platform, 
         lambda _adjectives, scientists: {name: "unknown" for name in scientists},
     )
     data = server.spawn_names_payload()
-    assert data["api"] == 75
+    assert data["api"] == server.API_GENERATION
     assert data["supports_efficient_file_io"] is True
     gemini = next(provider for provider in data["providers"] if provider["id"] == "gemini")
     assert gemini == {

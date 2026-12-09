@@ -12,6 +12,7 @@ import json
 import threading
 import urllib.request
 from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,7 +28,7 @@ def clean(monkeypatch):
 
 def test_stall_sampler_reads_a_sessions_parent_once_per_generation(monkeypatch):
     asked = []
-    monkeypatch.setattr(server, "_tmux", lambda args: asked.append(args) or "PARENT_AGENT=Boss\n")
+    monkeypatch.setattr(server, "_tmux_observed", lambda args: asked.append(args) or "PARENT_AGENT=Boss\n")
     assert server._stall_parent("Kid", "g1") == "Boss"
     assert server._stall_parent("Kid", "g1") == "Boss"
     assert len(asked) == 1 and asked[0][-1] == "PARENT_AGENT"
@@ -38,15 +39,30 @@ def test_stall_sampler_reads_a_sessions_parent_once_per_generation(monkeypatch):
 def test_stall_sampler_never_keeps_an_empty_or_failed_answer(monkeypatch):
     """The monitor settles "no parent" on its second capture and never retries,
     so a parent that shows up late must be seen on the very next sample."""
-    answers = iter(["", "", "PARENT_AGENT=Boss\n", "PARENT_AGENT=Boss\n"])
+    answers = iter([None, "", "PARENT_AGENT=Boss\n"])
     asked = []
-    monkeypatch.setattr(server, "_tmux", lambda args: asked.append(args) or next(answers))
-    assert [server._stall_parent("Kid", "g1") for _ in range(4)] == ["", "", "Boss", "Boss"]
+    monkeypatch.setattr(server, "_tmux_observed", lambda args: asked.append(args) or next(answers))
+    assert [server._stall_parent("Kid", "g1") for _ in range(4)] == [None, "", "Boss", "Boss"]
     assert len(asked) == 3  # the parent, once found, is kept
 
 
+@pytest.mark.parametrize("returncode,stdout,stderr,parent", [
+    (1, "", "unknown variable: PARENT_AGENT\n", ""),
+    (0, "-PARENT_AGENT\n", "", ""),
+    (1, "", "no server running on /tmp/fixture\n", None),
+    (1, "", "no such session: =Kid\n", None),
+    (1, "", "permission denied\n", None),
+])
+def test_stall_parent_distinguishes_unset_lineage_from_failed_observation(
+    monkeypatch, returncode, stdout, stderr, parent,
+):
+    monkeypatch.setattr(server, "_tmux_run", lambda *_args, **_kwargs: SimpleNamespace(
+        returncode=returncode, stdout=stdout, stderr=stderr))
+    assert server._stall_parent("Kid", "g1") == parent
+
+
 def test_a_post_drops_the_remembered_parents(monkeypatch):
-    monkeypatch.setattr(server, "_tmux", lambda args: "PARENT_AGENT=Boss\n")
+    monkeypatch.setattr(server, "_tmux_observed", lambda args: "PARENT_AGENT=Boss\n")
     server._stall_parent("Kid", "g1")
     graph_data._PARENT_BY_SESSION["Kid"] = (("$1", "1"), "Boss", 0.0)
     server.invalidate_display_reuse()
@@ -55,7 +71,6 @@ def test_a_post_drops_the_remembered_parents(monkeypatch):
 
 def test_an_inflight_lineage_observation_cannot_restore_invalidated_parents(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
-    from types import SimpleNamespace
 
     entered, release = threading.Event(), threading.Event()
     parent = ["Before"]
