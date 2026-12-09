@@ -149,6 +149,8 @@ def _live_parents() -> dict[str, str]:
             [tmux, "list-sessions", "-F",
              "#{session_name}\t#{session_id}\t#{session_created}\t#{pid}"],
             capture_output=True, text=True, timeout=5,
+            # A C-locale client gets the TABs back as "_".
+            env={**os.environ, "LC_ALL": "C.UTF-8"},
         )
     except (OSError, subprocess.SubprocessError):
         return {}

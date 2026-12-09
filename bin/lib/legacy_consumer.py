@@ -283,6 +283,12 @@ class LegacyConsumer:
         if not creating and self.tmux['validate_socket'](self.transport.path)!=self.transport.identity:raise self.tmux['TargetError']('TMUX_SOCKET_CHANGED')
         env=kwargs.pop('env',None) or os.environ
         env={k:v for k,v in env.items() if k not in ('TMUX','TMUX_PANE')}
+        if not args or args[0]!='new-session':
+            # As in Transport.command: a C-locale client gets TAB (and every
+            # non-ASCII screen character) back as "_". Creation keeps the
+            # caller's locale, which a newly started server would inherit.
+            env.pop('LC_ALL',None)
+            env['LC_CTYPE']='C.UTF-8'
         kwargs.setdefault('capture_output',True);kwargs.setdefault('text',True);kwargs.setdefault('timeout',5)
         result=self.transport.run(argv,env=env,**kwargs)
         if inventory and server_absent(result):
