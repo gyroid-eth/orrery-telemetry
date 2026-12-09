@@ -69,7 +69,7 @@ session, including children, so the workspace does not carry a second copy.
 Explicit CLI defaults in `AGENTSTACK_GEMINI_MODEL` / `AGENTSTACK_GEMINI_EFFORT` are persisted in env.sh by the core installer and retained on reinstall.
 The shared effort default can be `low`, `medium`, or `high`. If you already saved `xhigh`, rerun the installer with a supported value or with `AGENTSTACK_GEMINI_EFFORT=` to clear just this setting. An empty value lets the ordinary CLI use its default of `high`. `--reset-settings` clears saved defaults together.
 A supported value set on the launch command takes precedence over the saved value. The preregistered adapter still accepts an explicit `xhigh` for a compatible model.
-Without a model, `gemini-4-neon-high` is used. The Dashboard offers the list from `agy models` when it can be read, and otherwise `gemini-4-neon-high`, `gemini-4-neon-medium` and `gemini-4-neon-low`. When the list can be read, a launch with a model that is not on it is refused, so that Antigravity does not quietly run another model.
+On the CLI, without `AGENTSTACK_GEMINI_MODEL`, `gemini-4-neon-high` is used. The Dashboard offers the list in `AGENTSTACK_GEMINI_MODELS` when it is set, otherwise the list from `agy models` when it can be read, and otherwise `gemini-4-neon-high`, `gemini-4-neon-medium` and `gemini-4-neon-low`. When `agy` fails for a moment, the last list it returned stays in use. A Dashboard launch without a model uses the first model offered. When there is a list, a launch with a model that is not on it is refused, so that Antigravity does not quietly run another model.
 
 ## Current-turn input proof
 

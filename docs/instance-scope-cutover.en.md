@@ -42,7 +42,7 @@ The command returns `status: "CUTOVER_COMPLETE"`, `backup: "<path>"`, and `resta
    - A child started after the cutover can use Mail even when it calls with an old `project_key`. It receives its task and can send its report.
    - Names on the cutover roster cannot be taken by a new agent. Spellings that differ only in punctuation (`Green-Pond` and `GreenPond`) count as the same name.
 
-   If resume stops with `Claude Mail could not be unretired; refusing resume`, or a child is refused with `The agent does not match the original Mail project.`, Mail and the Dashboard are an older version. Update Mail with `./scripts/install.sh --update-mail` and restart the Dashboard.
+   If resume stops with `Claude Mail could not be unretired; refusing resume`, or a child is refused with `The agent does not match the original Mail project.`, Mail and the Dashboard may be an older version. If so, update Mail with `./scripts/install.sh --update-mail` and restart the Dashboard. The current version returns the same text when unretire fails or when the agent's old project does not match.
 5. Keep `$HOME_DIR/scope-migration-backups/run-*` private (`0700` / `0600`).
 
 ## After a failure

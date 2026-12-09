@@ -187,9 +187,10 @@ command の異なる live な PID、owned PID file のない健全な endpoint�
 別の database を報告する endpoint は、止められたり再利用されたりせず、
 拒否されます。
 
-管理下の runner の health の確認に失敗したとき、`start` と `status` は最後の確認の
-結果を `(last probe: timeout)` のように添えます。結果は `timeout`、`HTTP 503` などの
-HTTP status、`MCP error`、`database mismatch` などです。
+動いている管理下の runner が port を開いているのに health の確認に失敗したとき、
+`start` と `status` は最後の確認の結果を `(last probe: timeout)` のように添えます。
+結果は `timeout`、`HTTP 503` などの HTTP status、`MCP error`、`database mismatch`
+などです。port がまだ閉じているときは添えません。
 
 ### 受信箱の取得と古い message の削除
 
@@ -197,8 +198,9 @@ HTTP status、`MCP error`、`database mismatch` などです。
   `include_bodies` が `false`（既定）のときは、本文を DB から読みません。
 - 既定では message を DB から消しません。Mail の process に
   `AGENTSTACK_MAIL_RETENTION_READ_DAYS`（日数）を渡すと、それより古く、全員が既読にし、
-  要る確認応答（ack）もそろった message を 1 時間ごとに少しずつ消します。返信が付いた
-  message は残します。Git の archive には履歴が残ります。
+  要る確認応答（ack）もそろった message を 1 時間ごとに少しずつ消します。`messages` に
+  `reply_to` 列がある DB では、返信が付いた message は残します。標準の Mail の
+  `messages` にはこの列がありません。Git の archive には履歴が残ります。
 - 新しく作った SQLite DB は、空いたページを少しずつ回収します。
 
 ### 常駐サービスのログ

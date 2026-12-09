@@ -169,10 +169,11 @@ a healthy endpoint without the owned PID
 file, or an endpoint reporting another database is refused rather than stopped
 or reused.
 
-When the health check of a managed runner fails, `start` and `status` add the
-result of the last probe, as in `(last probe: timeout)`. Results include
-`timeout`, an HTTP status such as `HTTP 503`, `MCP error`, and
-`database mismatch`.
+When a running managed runner has its port open but fails the health check,
+`start` and `status` add the result of the last probe, as in
+`(last probe: timeout)`. Results include `timeout`, an HTTP status such as
+`HTTP 503`, `MCP error`, and `database mismatch`. While the port is still
+closed, no probe result is added.
 
 ### Fetching the inbox and removing old messages
 
@@ -182,8 +183,10 @@ result of the last probe, as in `(last probe: timeout)`. Results include
 - By default no message is removed from the database. Pass
   `AGENTSTACK_MAIL_RETENTION_READ_DAYS` (days) to the Mail process to remove,
   a little at a time every hour, messages older than that which everyone has
-  read and whose required acknowledgements (acks) are all in. Messages with
-  replies are kept. The Git archive keeps the history.
+  read and whose required acknowledgements (acks) are all in. In a database
+  whose `messages` table has a `reply_to` column, messages with replies are
+  kept. The standard Mail `messages` table has no such column. The Git archive
+  keeps the history.
 - A newly created SQLite database reclaims free pages a little at a time.
 
 ### Daemon logs

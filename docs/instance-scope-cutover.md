@@ -42,7 +42,7 @@
    - 切り替え後に起動した子は、旧 `project_key` を付けて呼んでも Mail を使えます。task を受け取り、報告を送れます。
    - 切り替え時の名簿にある名前は、新しい agent に使えません。記号だけが違う綴り（`Green-Pond` と `GreenPond`）も同じ名前です。
 
-   resume が `Claude Mail could not be unretired; refusing resume` で止まる、または子が `The agent does not match the original Mail project.` で断られるときは、Mail と Dashboard が古い版です。`./scripts/install.sh --update-mail` で Mail を更新し、Dashboard を再起動します。
+   resume が `Claude Mail could not be unretired; refusing resume` で止まる、または子が `The agent does not match the original Mail project.` で断られるときは、Mail と Dashboard が古い版かもしれません。その場合は `./scripts/install.sh --update-mail` で Mail を更新し、Dashboard を再起動します。今の版でも、unretire に失敗したときや、旧 project の由来が合わないときは同じ文を返します。
 5. `$HOME_DIR/scope-migration-backups/run-*` は非公開（`0700` / `0600`）のまま保管します。
 
 ## 失敗したとき
