@@ -18,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _LIB = _ROOT / "bin" / "lib" / "agentstack-register.sh"
@@ -53,20 +54,39 @@ _LEGACY_AUTH_WALL = _whois_error(
 )
 
 
+# A fixed system PATH, never the caller's: a tester's own bash or python
+# earlier on PATH must not decide these results.
+_SYSTEM_PATH = os.pathsep.join(("/usr/bin", "/bin"))
+
+
 def _run_bash(script: str, env: dict[str, str] | None = None,
               check: bool = True) -> subprocess.CompletedProcess[str]:
-    run_env = os.environ.copy()
-    if env:
-        run_env.update(env)
-    return subprocess.run(
-        ["bash", "-c", script],
-        cwd=_ROOT,
-        env=run_env,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=check,
-    )
+    # Nothing is inherited from the caller. conftest.py drops AGENTSTACK_*
+    # only under pytest; run directly, an installed tester's
+    # AGENTSTACK_RUNTIME_MODE=global or client config turned every
+    # classification into 'unknown', and HOME, AGENT_NAME, PATH and BASH_ENV
+    # leak either way. An unstubbed call goes to a closed port, never to the
+    # tester's live Mail. Only the test's overrides go in.
+    with tempfile.TemporaryDirectory(prefix="orrery-name-availability-") as home:
+        run_env = {
+            "PATH": _SYSTEM_PATH,
+            "HOME": home,
+            "TMPDIR": home,
+            "AGENTSTACK_PYTHON": sys.executable,
+            "AGENTSTACK_MCP_URL": "http://127.0.0.1:1/mcp",
+        }
+        if env:
+            run_env.update(env)
+        return subprocess.run(
+            ["/bin/bash", "--noprofile", "--norc", "-c", script],
+            cwd=_ROOT,
+            env=run_env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=check,
+            timeout=60,
+        )
 
 
 # The stubbed response travels through the environment: embedding a JSON blob
@@ -138,6 +158,23 @@ def test_status_keeps_the_legacy_wording_rules_for_older_mail():
         'in project \'/p\'."}]}}'
     )
     assert _status(text_only) == "available"
+
+
+def test_caller_environment_does_not_reach_the_shell():
+    # Run from inside an installed global-mode session, the same stubbed
+    # reply must still classify the same way.
+    caller = {
+        "HOME": "/nonexistent/caller-home",
+        "AGENT_NAME": "Caller-Bohr",
+        "AGENTSTACK_RUNTIME_MODE": "global",
+        "AGENTSTACK_CLIENT_CONFIG": "/nonexistent/client.json",
+        "AGENTSTACK_GLOBAL_SERVER_CONFIG": "/nonexistent/server.json",
+    }
+    with mock.patch.dict(os.environ, caller):
+        assert _status(_NOT_FOUND) == "available"
+        seen = _run_bash('printf "%s|%s" "$HOME" "${AGENT_NAME-unset}"').stdout
+    home, _, agent_name = seen.partition("|")
+    assert home != caller["HOME"] and agent_name == "unset", seen
 
 
 def test_typed_error_wins_over_the_legacy_text():
@@ -289,7 +326,7 @@ def test_tmux_name_collision_never_kills_the_existing_session():
         result = _run_bash(
             f'"{hook}" Live-Bohr',
             {
-                "PATH": f"{tmpdir}:{os.environ['PATH']}",
+                "PATH": f"{tmpdir}{os.pathsep}{_SYSTEM_PATH}",
                 "TMUX": "/tmp/fake-tmux,1,0",
                 "TMUX_PANE": "%9",
                 "AGENTSTACK_RUNTIME_DIR": str(runtime),
@@ -318,7 +355,7 @@ def test_successful_rename_still_records_identity():
         result = _run_bash(
             f'"{hook}" Fresh-Bohr',
             {
-                "PATH": f"{tmpdir}:{os.environ['PATH']}",
+                "PATH": f"{tmpdir}{os.pathsep}{_SYSTEM_PATH}",
                 "TMUX": "/tmp/fake-tmux,1,0",
                 "TMUX_PANE": "%9",
                 "AGENTSTACK_RUNTIME_DIR": str(runtime),
