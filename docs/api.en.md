@@ -55,6 +55,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/history` | `session`, `limit` | transcript events |
 | GET | `/api/agent-history` | `name` or `names`, `hours`, `include_pane_states` | agent event timeline |
 | GET | `/api/edge-messages` | `a`, `b`, `limit` | messages between two agents |
+| GET | `/api/mail/topic` | `topic`, `limit`, `before_id` or `after_id` | one topic's messages with every recipient (API 80) |
 | GET | `/api/messages-since` | `since`, `limit` | live mail events |
 | GET | `/api/annotations` | none | role / group / task map |
 | GET | `/api/deliverables` | `agent` | vault deliverables |
@@ -116,7 +117,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","machine_resources":true,"api":79}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","machine_resources":true,"api":80}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -126,7 +127,7 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 - `scope_mode` (since API 62) reports the Mail scope of the standard Dashboard. **`instance`** (new, default for fresh installs) identifies a single Mail roster with `mail_instance_id`; **`project`** (legacy, preserved on existing installs) uses per-project namespaces. Clients can treat a missing `scope_mode` field on older responses as `project` (legacy). Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`.
 
-The ChatGPT read-only adapter supports standard API generations 37–50, 52, 53 and 55–76, and fresh generations 34–50, 52, 53 and 55–76. It checks the generation before reading the selected scope.
+The ChatGPT read-only adapter supports standard API generations 37–50, 52, 53 and 55–80, and fresh generations 34–50, 52, 53 and 55–80. It checks the generation before reading the selected scope.
 
 | Adapter and Dashboard | Result |
 |---|---|
@@ -695,6 +696,29 @@ curl -s 'http://127.0.0.1:8770/api/edge-messages?a=Parent&b=WindyFermi&limit=60'
 - `limit`: default `60`
 
 The response is `{ok, messages}`. Each message includes direction, subject, body, importance, and timestamp and is used by the NETWORK edge drawer.
+
+## GET `/api/mail/topic`
+
+```bash
+curl -s 'http://127.0.0.1:8770/api/mail/topic?topic=board-demo&limit=50'
+curl -s 'http://127.0.0.1:8770/api/mail/topic?topic=board-demo&limit=50&before_id=8410'
+curl -s 'http://127.0.0.1:8770/api/mail/topic?topic=board-demo&after_id=8452'
+```
+
+Since API 80, one Mail topic's messages can be read with every recipient's kind and read and ack times. An add-on that keeps a board per topic no longer has to gather `/api/edge-messages` pair by pair.
+
+- `topic`: required; 1-64 letters, digits, `-` or `_`, as Mail allows for a topic; matched without regard to case, as Mail's `fetch_topic` does
+- `limit`: default `50`, clamped to `1`-`200`
+- `before_id`: messages older than this id, newest first (without it, from the newest)
+- `after_id`: messages newer than this id, oldest first; asking again with the last id read skips none beyond `limit`
+- `before_id` and `after_id` do not go together. Numbers are non-negative decimal integers; an unknown key, a repeated key, an empty value or a number out of range is HTTP 400 `QUERY_INVALID`
+- When Mail cannot be read (an instance mismatch, for example) the answer is HTTP 503
+
+The response is `{ok, topic, order, count, has_more, messages, next_before_id | next_after_id}`. `order` is `newest_first` or `oldest_first`. When the page has messages, the last id is returned as `next_before_id` (`next_after_id` with `after_id`), and `has_more` is `true` when there are more. Each message has `id`, `ts`, `ts_unix`, `sender`, `subject`, `body_md`, `importance`, `ack_required`, `thread_id`, `reply_to` and `recipients`, which lists each recipient's `name`, `kind`, `read_ts` and `ack_ts`, `to` first, then `cc` and `bcc`.
+
+- Read and ack times change on older messages too, so `after_id` alone does not show them: re-read the page being shown.
+- Mail does not store a reply's direct parent, so `reply_to` is `null`; `thread_id` groups a conversation.
+- It reads this machine's Mail only. Because it lists bcc recipients, it is not available through the peer relay (`/api/peer-relay/`). The fresh and global runtimes do not serve it yet.
 
 ## GET `/api/messages-since`
 
