@@ -69,14 +69,17 @@ RESULT = {"type": "user", "message": {"role": "user", "content": [
     {"type": "tool_result", "tool_use_id": "x", "content": "ok"}]}}
 
 
-def _result(tool_use_id: str, *, error: bool = False) -> dict:
-    block = {"type": "tool_result", "tool_use_id": tool_use_id, "content": "refused" if error else "ok"}
+def _result(tool_use_id: str, *, error: bool = False, content: str = "ok") -> dict:
+    block = {"type": "tool_result", "tool_use_id": tool_use_id, "content": "refused" if error else content}
     if error:
         block["is_error"] = True
     return {"type": "user", "message": {"role": "user", "content": [block]}}
 
 
-REPORT_OK = _result("report1")
+REPORT_OK = _result("report1", content=json.dumps({
+    "deliveries": [{"project": "/fixture", "payload": {"id": 1, "to": ["ParentAgent"]}}],
+    "count": 1,
+}))
 
 
 def _background_tool(tool_use_id: str) -> dict:
@@ -162,6 +165,39 @@ def test_a_failed_background_tool_does_not_delay_the_no_report_status(tmp_path):
     _transcript(tmp_path / "p" / "a.jsonl", _assistant(_background_tool("bg1"), stop="tool_use"),
                 _result("bg1", error=True), _assistant(QUESTION, stop="end_turn"))
     assert _status(tmp_path)["status"] == "ended_without_report"
+
+
+@pytest.mark.parametrize("parent_received", [False, True], ids=["parent-failed", "parent-received"])
+def test_partial_delivery_counts_only_when_the_parent_received_it(tmp_path, parent_received):
+    parent, other = "ParentAgent@peer-a", "OtherAgent@peer-b"
+    delivered, failed = (parent, other) if parent_received else (other, parent)
+    report = dict(REPORT, input={**REPORT["input"], "to": [f"@{parent}", f"@{other}"]})
+    result = _result("report1", content=json.dumps({
+        "count": 1,
+        "deliveries": [{"project": f"peer:{delivered.split('@')[1]}",
+                        "payload": {"id": 2, "to": [delivered]}}],
+        "errors": [{"recipient": failed, "error": "PEER_UNREACHABLE"}],
+    }))
+    _transcript(tmp_path / "p" / "a.jsonl", _assistant(_background_tool("bg1"), stop="tool_use"),
+                _result("bg1"), _assistant(report, stop="tool_use"),
+                result, _assistant(DONE, stop="end_turn"))
+    module = runpy.run_path(str(HELPER))
+    status = module["check"](tmp_path, 0, HEAD, parent)["status"]
+    assert status == ("reported" if parent_received else "working")
+
+
+def test_refused_report_keeps_waiting_for_background_work(tmp_path):
+    path = tmp_path / "p" / "a.jsonl"
+    rows = (
+        _assistant(_background_tool("bg1"), stop="tool_use"), _result("bg1"),
+        _assistant(REPORT, stop="tool_use"), _result("report1", error=True),
+        _assistant(QUESTION, stop="end_turn"),
+    )
+    _transcript(path, *rows)
+    assert _status(tmp_path)["status"] == "working"
+
+    _transcript(path, *rows, _task_notification("bg1"), _assistant(DONE, stop="end_turn"))
+    assert _status(tmp_path)["status"] == "report_failed"
 
 
 def test_a_report_that_mail_refused_is_not_a_report(tmp_path):

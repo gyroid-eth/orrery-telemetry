@@ -11,8 +11,8 @@ never from what the model says about itself. A launched child is asked to
 report to its parent with ORRERY Mail's send_message. Its initial work can span
 several turns while background tasks finish. The initial work is classified as:
 
-  reported              it ended after a send_message to the parent that
-                        ORRERY Mail accepted (its tool result is not an error)
+  reported              it ended after ORRERY Mail confirmed delivery to
+                        the parent
   report_failed         it ended after a send_message to the parent that
                         failed, or whose result never came back
   declined              it ended in text alone (refused, or asked to confirm)
@@ -143,6 +143,42 @@ class FirstTurn:
         if text:
             self.texts.append(text)
 
+    def _report_delivered(self, content: object) -> bool:
+        try:
+            value = json.loads(_content_text(content))
+        except ValueError:
+            return False
+        if not isinstance(value, dict):
+            return False
+        if self.parent_agent_id is not None:
+            try:
+                path = Path(__file__).resolve().parents[1] / "bin/lib/runtime_client.py"
+                wire = runpy.run_path(str(path))["wire_contract"]()
+                schema = wire["fixture"]["tool_contracts"]["send_message"]["output_schema"]
+                wire["validate_schema"](value, schema)
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                return False
+            recipients = value["recipient_agent_ids"]
+            return (all(type(recipient) is int and recipient > 0 for recipient in recipients)
+                    and self.parent_agent_id in recipients)
+
+        deliveries = value.get("deliveries")
+        if not isinstance(deliveries, list):
+            return False
+        parent = self.parent.removeprefix("@").casefold()
+        for delivery in deliveries:
+            payload = delivery.get("payload") if isinstance(delivery, dict) else None
+            if not isinstance(payload, dict) or payload.get("error"):
+                continue
+            recipients = payload.get("to")
+            if isinstance(recipients, list) and any(
+                isinstance(recipient, str) and recipient
+                and (not parent or recipient.removeprefix("@").casefold() == parent)
+                for recipient in recipients
+            ):
+                return True
+        return False
+
     def feed(self, row: dict) -> None:
         if self.matched is False:
             return
@@ -172,31 +208,15 @@ class FirstTurn:
                     if completion:
                         self.background_ids.discard(completion[1])
                 return
-            # A tool result: the report counts once ORRERY Mail accepted it.
+            # A send can succeed for other recipients while the parent fails.
             for block in content if isinstance(content, list) else []:
                 if not isinstance(block, dict) or block.get("type") != "tool_result":
                     continue
                 tool_use_id = str(block.get("tool_use_id", ""))
                 if block.get("is_error"):
                     self.background_ids.discard(tool_use_id)
-                elif tool_use_id in self.report_ids:
-                    if self.parent_agent_id is None:
-                        self.reported=True
-                    else:
-                        try:
-                            import json
-                            value=json.loads(_content_text(block.get('content','')))
-                            # Reuse the same canonical response validator as the client.
-                            from pathlib import Path
-                            import runpy
-                            path=Path(__file__).resolve().parents[1]/'bin/lib/runtime_client.py'
-                            client=runpy.run_path(str(path))
-                            schema=client['wire_contract']()['fixture']['tool_contracts']['send_message']['output_schema']
-                            client['wire_contract']()['validate_schema'](value,schema)
-                            recipients=value['recipient_agent_ids']
-                            self.reported=(all(type(x) is int and x>0 for x in recipients)
-                                and self.parent_agent_id in recipients)
-                        except (OSError,ValueError,TypeError,KeyError,RuntimeError):pass
+                elif tool_use_id in self.report_ids and not self.reported:
+                    self.reported = self._report_delivered(block.get("content"))
             return
         if row.get("type") != "assistant" or not isinstance(message, dict):
             return
@@ -204,9 +224,8 @@ class FirstTurn:
         self._collect(message)
         # Every row of a message carries the message's stop_reason; only the
         # turn's last message stops with anything but tool_use.
-        # Claude can end a turn to wait for background tasks. A report attempt
-        # still ends the initial work with its existing success/failure status.
-        if message.get("stop_reason") in _TURN_ENDS and (not self.background_ids or self.report_ids):
+        # Claude can end a turn to wait for background tasks.
+        if message.get("stop_reason") in _TURN_ENDS and (not self.background_ids or self.reported):
             self.ended = True
             self.end_id = message.get("id")
 
