@@ -1,6 +1,7 @@
 """Human-wait notification: native screen evidence and the legacy Mail route."""
 
 import json
+import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -124,6 +125,187 @@ def test_agy_mcp_approval_keeps_tool_name_out_of_the_notice():
                    text.replace("  4. No, deny tool call\n", "")):
         assert observed(broken, "agy") is None
     assert all("orrery-mail/whois" not in part for part in approval.message("ChildCurie"))
+
+
+# Sanitized real captures: only the MCP panel, with the pane width changed.
+AGY_MCP_NARROW = {
+    "80": """MCP
+────────────────────────────────────────────────────────────────────────────────
+
+orrery-mail/summarize_thread
+
+Allow calling this tool?
+> 1. Yes, allow tool call
+  2. Yes, and always allow tool 'orrery-mail/summarize_thread' in this
+conversation
+  3. Yes, and always allow tool 'orrery-mail/summarize_thread' (Persist to
+settings.json)
+  4. No, deny tool call
+  5. No, and always deny tool 'orrery-mail/summarize_thread' in this
+conversation
+  6. No, and always deny tool 'orrery-mail/summarize_thread' (Persist to
+settings.json)
+
+  ↑/↓ Navigate · tab Amend
+accept-edits · Gemini 4 Neon (Medium) · medium""",
+    "50": """MCP
+──────────────────────────────────────────────────
+
+orrery-mail/summarize_thread
+
+Allow calling this tool?
+> 1. Yes, allow tool call
+  2. Yes, and always allow tool 'orrery-
+mail/summarize_thread' in this conversation
+  3. Yes, and always allow tool 'orrery-
+mail/summarize_thread' (Persist to
+settings.json)
+  4. No, deny tool call
+  5. No, and always deny tool 'orrery-
+mail/summarize_thread' in this conversation
+  6. No, and always deny tool 'orrery-
+mail/summarize_thread' (Persist to
+settings.json)
+
+  ↑/↓ Navigate · tab Amend
+accept-edits · Gemini 4 Neon (Medium) · medium""",
+    "36": """MCP
+────────────────────────────────────
+
+orrery-mail/summarize_thread
+
+Allow calling this tool?
+> 1. Yes, allow tool call
+  2. Yes, and always allow tool
+'orrery-mail/summarize_thread' in
+this conversation
+  3. Yes, and always allow tool
+'orrery-mail/summarize_thread'
+(Persist to settings.json)
+  4. No, deny tool call
+  5. No, and always deny tool
+'orrery-mail/summarize_thread' in
+this conversation
+  6. No, and always deny tool
+'orrery-mail/summarize_thread'
+(Persist to settings.json)
+
+  ↑/↓ Navigate · tab Amend
+accept-edits · Gemini 4 Neon (Medium""",
+}
+
+
+def test_agy_mcp_approval_detects_wrapped_real_screens():
+    expected = human_wait.Screen(
+        "approval", ("Allow calling this tool?", human_wait.AGY_MCP_APPROVAL_CONTROLS))
+    for width, text in AGY_MCP_NARROW.items():
+        assert server._parse_runtime(text)["act_state"] == "ask", width
+        assert observed(text, "agy") == expected, width
+        assert "orrery-mail/summarize_thread" not in expected.message("ChildCurie")[1]
+        for broken in (
+            text.replace("1. Yes, allow tool call", "1. Yes, allow this tool call"),
+            text.replace("\norrery-mail/summarize_thread\n", "\norrery-mail/other\n"),
+            text + "\n● later output after the current prompt",
+        ):
+            assert not isinstance(observed(broken, "agy"), human_wait.Screen), width
+
+
+# Sanitized real question cards. The 36-column pane clips controls and status.
+AGY_QUESTION_NARROW = {
+    "80": """? Which option? A / B
+
+Question
+────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: Which option? A / B
+
+> 1. A
+  2. B
+  3. Write-in...
+
+  ↑/↓ Navigate · enter Select · esc Skip
+accept-edits · Gemini 4 Neon (Low) · low""",
+    "36": """? Which option? A / B
+
+Question
+────────────────────────────────────
+
+Question 1/1: Which option? A
+/ B
+
+> 1. A
+  2. B
+  3. Write-in...
+
+  ↑/↓ Navigate · enter Select · esc
+accept-edits · Gemini 4 Neon (Low) ·""",
+}
+
+
+def test_agy_question_card_detects_wrapped_real_screens():
+    for width, text in AGY_QUESTION_NARROW.items():
+        assert server._parse_runtime(text)["act_state"] == "question", width
+        screen = observed(text, "agy")
+        assert screen.kind == "question", width
+        assert screen.lines == ("↑/↓ Navigate · enter Select · esc Skip",)
+        assert not isinstance(observed(text + "\nnew output after the card", "agy"),
+                              human_wait.Screen), width
+
+
+def test_agy_question_with_a_wrapped_option_label_stays_a_question():
+    for indent in ("", "     "):
+        text = AGY_QUESTION_NARROW["36"].replace(
+            "> 1. A\n  2. B\n", f"> 1. Keep the current layout and\n{indent}add a note\n  2. B\n")
+        assert server._parse_runtime(text)["act_state"] == "question"
+        assert observed(text, "agy").kind == "question"
+        for broken in (text.replace("  2. B", "  3. B"),
+                       text.replace(f"{indent}add a note", "> add a note")):
+            assert not isinstance(observed(broken, "agy"), human_wait.Screen)
+
+
+def _wrap_pane(text, width, *, clip_footer=False):
+    lines = []
+    for line in text.splitlines():
+        if not line.strip():
+            lines.append("")
+            continue
+        if set(line.strip()) <= {"─"}:
+            lines.append("─" * min(len(line), width))
+            continue
+        if clip_footer and line.startswith(
+                ("  ↑/↓", "esc to cancel", "auto ·", "plan ·", "accept-edits ·")):
+            lines.append(line[:width])
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        chunks = textwrap.wrap(line[indent:], width=max(1, width - indent),
+                               break_long_words=True, break_on_hyphens=True) or [""]
+        lines.append(line[:indent] + chunks[0])
+        lines.extend(chunks[1:])
+    return "\n".join(lines)
+
+
+def test_agy_url_approval_survives_50_and_36_column_wraps():
+    capture = next(case["active"] for case in NATIVE_WAITS["cases"] if case["id"] == "agy-url-approval")
+    expected = human_wait.Screen(
+        "approval", (human_wait.AGY_URL_APPROVAL_TITLE, human_wait.AGY_MCP_APPROVAL_CONTROLS))
+    for width in (50, 36):
+        wrapped = _wrap_pane(capture, width)
+        assert observed(wrapped, "agy") == expected, width
+        assert not isinstance(observed(wrapped + "\nlater output", "agy"),
+                              human_wait.Screen), width
+
+
+def test_agy_command_approval_survives_clipped_50_and_36_column_footers():
+    capture = next(case["active"] for case in APPROVALS if case["id"] == "agy-command")
+    expected = human_wait.Screen("approval", ("Run this command?",))
+    for width in (50, 36):
+        clipped = _wrap_pane(capture, width, clip_footer=True)
+        assert server._parse_runtime(clipped)["act_state"] == "ask", width
+        assert observed(clipped, "agy") == expected, width
+        assert not isinstance(observed(clipped + "\n● later output", "agy"),
+                              human_wait.Screen), width
+        assert not isinstance(observed(clipped.replace("4. No, cancel", "4. No, cancel now"), "agy"),
+                              human_wait.Screen), width
 
 
 def test_codex_folder_trust_requires_the_complete_current_choice():
