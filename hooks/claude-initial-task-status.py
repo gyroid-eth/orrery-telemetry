@@ -8,17 +8,18 @@ a question to the user instead of the task, and nothing told the parent.
 
 The answer is read from Claude Code's own transcript, never from the screen and
 never from what the model says about itself. A launched child is asked to
-report to its parent with ORRERY Mail's send_message, so its first turn should
-end with that report. The first turn is classified as:
+report to its parent with ORRERY Mail's send_message. Its initial work can span
+several turns while background tasks finish. The initial work is classified as:
 
-  reported              it ended after a send_message to the parent that
-                        ORRERY Mail accepted (its tool result is not an error)
+  reported              it ended after ORRERY Mail confirmed delivery to
+                        the parent
   report_failed         it ended after a send_message to the parent that
                         failed, or whose result never came back
   declined              it ended in text alone (refused, or asked to confirm)
   ended_without_report  it called tools but ended without reporting (checked
                         and then declined, or forgot to report)
-  working               it is calling tools and has not ended yet
+  working               it has called tools and is still working or waiting
+                        for background tasks
   thinking              it has started answering, no tool yet, not ended
   pending               nothing from the child yet
 
@@ -27,7 +28,7 @@ Two commands:
   claude-initial-task-status.py PROJECTS_DIR SINCE_EPOCH PROMPT_HEAD [PARENT]
       one check; prints {"status", "transcript", "text", "tools"} (the canary)
   claude-initial-task-status.py watch CHILD PARENT PROMPT_HEAD [LAUNCHED_EPOCH]
-      watch until the first turn ends and tell the parent by Mail when it did
+      watch until the initial work ends and tell the parent by Mail when it did
       not start or did not report (the launcher runs this in the background)
 
 An empty PROJECTS_DIR means Claude Code's own: $CLAUDE_CONFIG_DIR/projects,
@@ -39,6 +40,7 @@ import http.client
 import json
 import runpy
 import os
+import re
 import subprocess
 import sys
 import time
@@ -54,6 +56,10 @@ _TEXT_LIMIT = 2000
 # child's name) without depending on the rest of the wording.
 _HEAD_CHARS = 80
 _MAIL_TOOL_SUFFIX = "orrery-mail__send_message"
+_TASK_TOOL_USE_ID = re.compile(
+    r"\A\s*<task-notification>\s*<task-id>[^<]+</task-id>"
+    r"\s*<tool-use-id>([^<]+)</tool-use-id>"
+)
 
 
 def _projects_dir(raw: str) -> Path:
@@ -92,7 +98,7 @@ def parent_mail_recipient(parent: str) -> str:
 
 
 class FirstTurn:
-    """The first turn after the launch prompt, fed one transcript row at a time."""
+    """The initial work after the launch prompt, fed one transcript row at a time."""
 
     def __init__(self, prompt_head: str, parent: str = "") -> None:
         self.head = prompt_head.strip()[:_HEAD_CHARS]
@@ -101,6 +107,7 @@ class FirstTurn:
         self.matched: bool | None = None  # None until the first human row is seen
         self.ended = False
         self.tools: list[str] = []
+        self.background_ids: set[str] = set()  # tool calls awaiting completion
         self.report_ids: set[str] = set()  # send_message calls to the parent
         self.reported = False  # one of them succeeded
         self.texts: list[str] = []
@@ -113,9 +120,14 @@ class FirstTurn:
             if isinstance(block, dict) and block.get("type") == "tool_use":
                 name = str(block.get("name", ""))
                 self.tools.append(name)
+                data = block.get("input")
+                tool_use_id = block.get("id")
+                if (isinstance(data, dict) and data.get("run_in_background") is True
+                        and isinstance(tool_use_id, str) and tool_use_id):
+                    self.background_ids.add(tool_use_id)
                 if name.endswith(_MAIL_TOOL_SUFFIX):
                     # Only a message addressed to the parent is the report.
-                    data=block.get("input") or {}
+                    data = data or {}
                     if self.parent_agent_id is not None:
                         recipients=data.get("to_agent_ids")
                         addressed=(type(self.parent_agent_id) is int and self.parent_agent_id>0
@@ -130,6 +142,42 @@ class FirstTurn:
         text = _content_text(content)
         if text:
             self.texts.append(text)
+
+    def _report_delivered(self, content: object) -> bool:
+        try:
+            value = json.loads(_content_text(content))
+        except ValueError:
+            return False
+        if not isinstance(value, dict):
+            return False
+        if self.parent_agent_id is not None:
+            try:
+                path = Path(__file__).resolve().parents[1] / "bin/lib/runtime_client.py"
+                wire = runpy.run_path(str(path))["wire_contract"]()
+                schema = wire["fixture"]["tool_contracts"]["send_message"]["output_schema"]
+                wire["validate_schema"](value, schema)
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                return False
+            recipients = value["recipient_agent_ids"]
+            return (all(type(recipient) is int and recipient > 0 for recipient in recipients)
+                    and self.parent_agent_id in recipients)
+
+        deliveries = value.get("deliveries")
+        if not isinstance(deliveries, list):
+            return False
+        parent = self.parent.removeprefix("@").casefold()
+        for delivery in deliveries:
+            payload = delivery.get("payload") if isinstance(delivery, dict) else None
+            if not isinstance(payload, dict) or payload.get("error"):
+                continue
+            recipients = payload.get("to")
+            if isinstance(recipients, list) and any(
+                isinstance(recipient, str) and recipient
+                and (not parent or recipient.removeprefix("@").casefold() == parent)
+                for recipient in recipients
+            ):
+                return True
+        return False
 
     def feed(self, row: dict) -> None:
         if self.matched is False:
@@ -152,28 +200,23 @@ class FirstTurn:
             return
         message = row.get("message")
         if row.get("type") == "user" and isinstance(message, dict):
-            # A tool result: the report counts once ORRERY Mail accepted it.
-            for block in message.get("content") if isinstance(message.get("content"), list) else []:
-                if (isinstance(block, dict) and block.get("type") == "tool_result"
-                        and str(block.get("tool_use_id", "")) in self.report_ids
-                        and not block.get("is_error")):
-                    if self.parent_agent_id is None:
-                        self.reported=True
-                    else:
-                        try:
-                            import json
-                            value=json.loads(_content_text(block.get('content','')))
-                            # Reuse the same canonical response validator as the client.
-                            from pathlib import Path
-                            import runpy
-                            path=Path(__file__).resolve().parents[1]/'bin/lib/runtime_client.py'
-                            client=runpy.run_path(str(path))
-                            schema=client['wire_contract']()['fixture']['tool_contracts']['send_message']['output_schema']
-                            client['wire_contract']()['validate_schema'](value,schema)
-                            recipients=value['recipient_agent_ids']
-                            self.reported=(all(type(x) is int and x>0 for x in recipients)
-                                and self.parent_agent_id in recipients)
-                        except (OSError,ValueError,TypeError,KeyError,RuntimeError):pass
+            content = message.get("content")
+            origin = row.get("origin")
+            if isinstance(origin, dict) and origin.get("kind") == "task-notification":
+                if self.background_ids:
+                    completion = _TASK_TOOL_USE_ID.match(_content_text(content))
+                    if completion:
+                        self.background_ids.discard(completion[1])
+                return
+            # A send can succeed for other recipients while the parent fails.
+            for block in content if isinstance(content, list) else []:
+                if not isinstance(block, dict) or block.get("type") != "tool_result":
+                    continue
+                tool_use_id = str(block.get("tool_use_id", ""))
+                if block.get("is_error"):
+                    self.background_ids.discard(tool_use_id)
+                elif tool_use_id in self.report_ids and not self.reported:
+                    self.reported = self._report_delivered(block.get("content"))
             return
         if row.get("type") != "assistant" or not isinstance(message, dict):
             return
@@ -181,7 +224,8 @@ class FirstTurn:
         self._collect(message)
         # Every row of a message carries the message's stop_reason; only the
         # turn's last message stops with anything but tool_use.
-        if message.get("stop_reason") in _TURN_ENDS:
+        # Claude can end a turn to wait for background tasks.
+        if message.get("stop_reason") in _TURN_ENDS and (not self.background_ids or self.reported):
             self.ended = True
             self.end_id = message.get("id")
 
