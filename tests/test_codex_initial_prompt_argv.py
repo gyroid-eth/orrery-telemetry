@@ -332,15 +332,13 @@ def test_unverified_model_and_signin_layouts_get_no_keys(tmp_path, screen):
     assert keys == []
 
 
-# Menu labels and confirmation footer from Codex's model_migration snapshots.
-MODEL_MIGRATION = (
-    "  GPT-5.6 Terra retires on December 23\n\n"
-    "› 1. Try new model\n"
-    "  2. Use existing model\n\n"
-    "  enter/esc confirm · ⌃c quit\n"
-)
+# Native tmux captures from Codex 0.172 on Linux. The Terra frame matched at
+# both 80 and 200 columns. The Sol frame has its local working path redacted.
+MODEL_MIGRATION = (ROOT / "tests/fixtures/codex-0.172-terra-migration-frame.txt").read_text(encoding="utf-8")
+SOL_STARTUP = (ROOT / "tests/fixtures/codex-0.172-sol-startup-frame.txt").read_text(encoding="utf-8")
+# Also cover the Unicode key hint wrapping and second choice in Codex's upstream snapshot.
 NARROW_MODEL_MIGRATION = (MODEL_MIGRATION.replace("› 1.", "  1.")
-                          .replace("  2.", "› 2.").replace("⌃c quit", "⌃c\n  quit"))
+                          .replace("  2.", "› 2.").replace("^c quit", "⌃c\n  quit"))
 
 
 @pytest.mark.parametrize(("screen", "receipt"), [
@@ -356,8 +354,10 @@ def test_codex_model_migration_fails_before_the_deadline(tmp_path, screen, recei
     assert (tmp_path / "calls").read_text().splitlines() == ["capture-pane -t Child -p"]
 
 
-def test_a_model_migration_menu_above_the_composer_is_not_a_failure(tmp_path):
-    result, keys, _ = _watch(tmp_path, [MODEL_MIGRATION + PROVISIONAL])
+@pytest.mark.parametrize("screen", [SOL_STARTUP, MODEL_MIGRATION + SOL_STARTUP],
+                         ids=["native-sol", "menu-above-composer"])
+def test_a_composer_at_the_bottom_is_not_a_migration_failure(tmp_path, screen):
+    result, keys, _ = _watch(tmp_path, [screen])
     assert "STATUS=3 VERIFIED=false" in result.stdout, result.stderr
     assert keys == []
 

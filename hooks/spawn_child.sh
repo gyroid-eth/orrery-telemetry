@@ -2582,14 +2582,15 @@ codex_task_pinned_on_screen() {
 }
 
 # Match the selected pair and confirmation footer at the bottom of Codex's
-# migration picker. The footer can wrap in a narrow pane.
+# migration picker. The key hint may use an ASCII caret or a Unicode symbol,
+# and the footer can wrap in a narrow pane.
 codex_model_migration_screen_up() {
     local region newline=$'\n'
     local first='[[:blank:]]*1[.] Try new model[[:blank:]]*'
     local second='[[:blank:]]*2[.] Use existing model[[:blank:]]*'
     local cursor='[[:blank:]]*›'
     local options="(${cursor}${first}${newline}${second}|${first}${newline}${cursor}${second})"
-    local footer='[[:space:]]+enter/esc confirm[[:space:]]+·[[:space:]]+⌃c[[:space:]]+quit[[:space:]]*$'
+    local footer='[[:space:]]+enter/esc confirm[[:space:]]+·[[:space:]]+(\^c|⌃c)[[:space:]]+quit[[:space:]]*$'
     local layout="(^|${newline})${options}${footer}"
     region="$(printf '%s\n' "$1" | pane_normalize_nbsp | pane_nonblank_tail 5)"
     [[ "$region" =~ $layout ]]
