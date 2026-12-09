@@ -5,6 +5,8 @@ folders, answered by a local stand-in model.
 """
 from pathlib import Path
 
+import json
+
 import pytest
 
 from dashboard import human_wait, server
@@ -74,6 +76,35 @@ def test_codex_wrapped_allow_for_session_can_have_focus():
 def test_codex_other_approval_still_appears_in_the_roster():
     text = CODEX_UNWRAPPED.replace(CODEX_HEADING, "  Would you like to make the following edits?")
     assert state(text) == "ask"
+    assert human_wait.observe(text, "codex", "ask") is None
+
+
+def test_claude_detailed_decline_notifies_parent(tmp_path):
+    # The bridge's test_reader_approval.py CHOICE3 dialog.
+    text = """Do you want to proceed?
+❯ 1. Yes
+  2. Yes, and don't ask again for npm commands in ./project
+  3. No, and tell Claude what to do differently (esc)
+Esc to cancel · Tab to amend"""
+    assert approval_notifies_parent(text, "claude", tmp_path).lines == ("Esc to cancel · Tab to amend",)
+
+
+def test_legacy_codex_yes_no_still_appears_in_the_roster():
+    text = "Would you like to run this command?\n› 1. Yes\n  2. No\nPress enter to confirm or esc to cancel"
+    assert state(text) == "ask"
+    assert human_wait.observe(text, "codex", "ask") is None
+
+
+def test_antigravity_command_approval_still_notifies_parent(tmp_path):
+    captures = json.loads((FIXTURES / "approval-captures.json").read_text())["cases"]
+    text = next(case["active"] for case in captures if case["id"] == "agy-command")
+    assert approval_notifies_parent(text, "agy", tmp_path).lines == ("Run this command?",)
+
+
+@pytest.mark.parametrize("fence", ["```text", "```"])
+def test_open_fenced_codex_example_is_not_an_approval(fence):
+    text = f"{fence}\n{CODEX}"
+    assert state(text) == "wait"
     assert human_wait.observe(text, "codex", "ask") is None
 
 
