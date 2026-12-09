@@ -776,6 +776,8 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
         #     （親は必ず子より先に存在する）
         #   - 子の状態ファイル → 単独起動のエージェントに親を誤認しない
         message_epoch = _sql_epoch("m.created_ts")
+        # The raw NULL filter lets SQLite use the project/created_ts index.
+        # The normalized filter below still rejects malformed timestamps.
         child_epoch = _sql_epoch("ra.inception_ts")
         parent_epoch = _sql_epoch("sa.inception_ts")
         local_spawn_filter = f"{_local_agent_filter(con, 'sa')} AND {_local_agent_filter(con, 'ra')}"
@@ -791,6 +793,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
             JOIN agents ra ON ra.id = mr.agent_id
             JOIN agents sa ON sa.id = m.sender_id
             WHERE m.project_id = ?
+              AND m.created_ts IS NOT NULL
               AND sa.id <> mr.agent_id
               AND {local_spawn_filter}
             )

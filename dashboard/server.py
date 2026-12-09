@@ -1269,12 +1269,18 @@ def _agent_process_pid(
     return None
 
 
-def _action_process_births(pids, *, require_running=False):
+def _action_process_births(pids, *, require_running=False, display=False):
     if not pids:
         return {}
     columns = "pid=,stat=,lstart=" if require_running else "pid=,lstart="
+    if display and sys.platform == "darwin" and len(pids) > 1:
+        # Darwin ps pays more for a multi-PID selector than for these
+        # inexpensive columns across the process table.
+        args = ["-axo", columns]
+    else:
+        args = ["-p", ",".join(map(str, sorted(pids))), "-o", columns]
     try:
-        out = subprocess.run(["ps", "-p", ",".join(map(str, sorted(pids))), "-o", columns],
+        out = subprocess.run(["ps", *args],
                              env={**os.environ, "LC_ALL": "C"}, capture_output=True, text=True, timeout=3)
     except (OSError, subprocess.SubprocessError):
         return {}
@@ -1284,7 +1290,9 @@ def _action_process_births(pids, *, require_running=False):
         if require_running and (len(parts) != 3 or parts[1].startswith(("T", "t", "Z", "X"))):
             continue
         if len(parts) >= 2 and parts[0].isascii() and parts[0].isdigit():
-            births[int(parts[0])] = parts[-1].strip()
+            pid = int(parts[0])
+            if pid in pids:
+                births[pid] = parts[-1].strip()
     return births
 
 
@@ -4368,7 +4376,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         and row["name"] not in unbound_panes
         if (fields := _action_launch_fields(sessions[row["name"]], row["program"], process_tree)) is not None
     }
-    births = _action_process_births({pid for fields in action_launches.values() for pid in fields[3:5]})
+    births = _action_process_births(
+        {pid for fields in action_launches.values() for pid in fields[3:5]}, display=True,
+    )
     for row in rows:
         fields = action_launches.get(row["name"])
         revision = _action_launch_revision(fields, births)
