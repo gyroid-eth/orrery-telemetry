@@ -49,7 +49,8 @@ OPERATIONS={'targets':{'epoch','name'},'preview':{'epoch','choice'},'prepare':{'
             'image':{'epoch','choice','revision','image'},'file':{'epoch','choice','revision','file'},
             'keys':{'epoch','choice','revision','key'},'interrupt':{'epoch','choice','revision'},
             'session':{'epoch','action'}}
-KEYS={'up','down','left','right','enter','esc','tab','backspace','ctrl-c'}
+KEYS={'up','down','left','right','enter','esc','tab','backspace','ctrl-c',
+      'pageup','pagedown','wheelup','wheeldown'}
 KEY_ERRORS=frozenset({'input_key_invalid','input_key_rate_limited','input_busy','input_disabled',
     'input_choice_unavailable','input_target_changed','input_epoch_changed'})
 RECEIPT_ERROR=re.compile(r'[a-z][a-z0-9_-]{0,63}\Z')
@@ -74,6 +75,7 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
     fields=set(fields)
     if operation=='preview':
         fields|={key for key in ('lines','bytes','offset','snapshot') if key in payload}
+        if 'cols' in payload or 'rows' in payload:fields|={'cols','rows'}
     if operation=='session':
         action=payload.get('action')
         if not isinstance(action,str) or action not in SESSION_ACTIONS or not _matches(EPOCH,payload.get('epoch')):
@@ -125,6 +127,11 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
             if key in payload and (type(payload[key]) is not int or not low<=payload[key]<=high):
                 return False
         if 'snapshot' in payload and ('offset' not in payload or not _matches(SNAPSHOT,payload['snapshot'])):
+            return False
+        # The viewer's terminal size; not combined with a history page.
+        if 'cols' in payload and ('offset' in payload
+                or type(payload['cols']) is not int or not 20<=payload['cols']<=500
+                or type(payload['rows']) is not int or not 5<=payload['rows']<=200):
             return False
     if operation=='file' and payload['file'] is not None:
         file=payload['file']
@@ -328,13 +335,14 @@ class InputClient:
             raise InputUnavailable('input_capability_incompatible')
         if operation=='capability':
             required={'contract','api','epoch','enabled','supported','ack'}
-            optional={'session_controls','session_resume'}|({'steer'} if steer else set())
+            optional={'session_controls','session_resume','viewport'}|({'steer'} if steer else set())
             if (not required<=set(value)<=required|optional or type(value['api']) is not int
                     or (value['api'],value['supported']) not in {(31,'legacy-managed-pane'),(34,'fresh-managed-pane')}
                     or type(value['enabled']) is not bool or value['ack']!='tmux-command-accepted'
                     or 'session_controls' in value and value['session_controls'] is not True
                     or 'session_resume' in value and (value['session_resume'] is not True or value.get('session_controls') is not True)
-                    or 'steer' in value and value['steer'] is not True):
+                    or 'steer' in value and value['steer'] is not True
+                    or 'viewport' in value and value['viewport'] is not True):
                 raise InputUnavailable('input_capability_incompatible')
             self.fresh=value['api']==34
             return value
@@ -354,6 +362,9 @@ class InputClient:
             paging='offset' in payload
             if paging:expected|={'snapshot','offset','at_top','clipped'}
             if 'history' in value:expected.add('history')
+            if 'cols' in payload:
+                expected.add('alternate')
+                if type(value.get('alternate')) is not bool:raise InputUnavailable('input_response_invalid')
             if 'question' in value:
                 _checked_question(value['question'])
                 expected.add('question')
@@ -447,7 +458,8 @@ class InputClient:
             if steer:headers[STEER_HEADER]='1'
             if operation in RECEIPT_OPERATIONS:headers[RECEIPT_HEADER]='1'
             if operation=='capability':
-                headers.update({'X-ORRERY-Mobile-Session-Controls':'1','X-ORRERY-Mobile-Session-Resume':'1'})
+                headers.update({'X-ORRERY-Mobile-Session-Controls':'1','X-ORRERY-Mobile-Session-Resume':'1',
+                                'X-ORRERY-Mobile-Viewport':'1'})
             if operation=='session':headers['X-ORRERY-Mobile-Permission-Batch']='1'
             if operation=='session' and self.managed_send:headers['X-ORRERY-Mobile-Managed-Send']='1'
             if attachment_label:headers['X-ORRERY-Attachment-Label']=attachment_label
