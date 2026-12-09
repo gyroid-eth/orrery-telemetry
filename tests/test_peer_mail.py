@@ -1540,6 +1540,52 @@ def test_peer_deadline_reports_confirmed_unconfirmed_and_unsent(partial_peer_net
     ]
 
 
+def test_mixed_reply_counts_only_confirmed_deliveries(partial_peer_network) -> None:
+    node, _, received = partial_peer_network
+    author = node.register("OriginalAuthor")
+    replier = node.register("ReplyAuthor")
+    original = node.call(
+        "send_message",
+        {
+            "project_key": node.project_key,
+            "sender_name": author["name"],
+            "to": [replier["name"]],
+            "subject": "Original message",
+            "body_md": "Please reply",
+            "thread_id": "reply-check",
+        },
+    )["deliveries"][0]["payload"]
+    reservation = node.call(
+        "file_reservation_paths",
+        {
+            "project_key": node.project_key,
+            "agent_name": author["name"],
+            "paths": [f"agents/{author['name']}/inbox/**"],
+        },
+    )
+    assert len(reservation["granted"]) == 1
+
+    reply = node.call(
+        "reply_message",
+        {
+            "project_key": node.project_key,
+            "message_id": original["id"],
+            "sender_name": replier["name"],
+            "to": [author["name"], "AwaitingReceipt@peer-up"],
+            "body_md": "Mixed reply",
+        },
+    )
+    assert received == ["AwaitingReceipt"]
+    assert reply["reply_to"] == original["id"]
+    assert reply["thread_id"] == original["thread_id"]
+    assert reply["count"] == 0
+    assert reply["deliveries"] == []
+    assert {(error["project"], error["error"]) for error in reply["errors"]} == {
+        (node.project_key, "FILE_RESERVATION_CONFLICT"),
+        ("peer:peer-up", "PEER_DELIVERY_UNCONFIRMED"),
+    }
+
+
 # ---------------------------------------------------------------------------
 # 5. Auto-Load, Default-OFF, Broadcast & Dashboard Isolation
 # ---------------------------------------------------------------------------
