@@ -308,7 +308,7 @@ class Monitor:
                 prior = self.observed.get(row.pid)
                 if prior and prior.browser.id != browser.id:
                     prior = None
-                ancestor = _ancestor(row.pid, rows, roots) or (prior.ancestor if prior else None)
+                ancestor = _ancestor(row.parent, rows, roots) or (prior.ancestor if prior else None)
                 owner = ancestor
                 if owner is None:
                     owner = _worktree_owner(row.pid, self.worktree_root(), agents)
@@ -326,11 +326,13 @@ class Monitor:
                 original = rows.get(owner.pid) if owner else None
                 if original and original.started == owner.started:
                     active = True
+                # Closing requires an observed launch under a registered agent.
+                can_close = (row.parent == 1 and not signalled and ancestor is not None
+                             and ancestor.agent_id is not None and active is False)
                 browsers.append(dict(id=browser.id, pid=row.pid, kind=browser.kind,
                                      agent=owner.name if owner else None, owner_active=active,
                                      age_seconds=row.age_seconds, cpu_percent=row.cpu_percent, rss_bytes=row.rss_bytes,
-                                     can_close=(row.parent == 1 and not signalled
-                                                and (owner is None or active is False))))
+                                     can_close=can_close))
             browsers.sort(key=lambda row: (-row["cpu_percent"], row["pid"]))
         return dict(ok=True, ts=time.time(), pressure=values, saturation_reasons=reasons, browsers=browsers)
 
@@ -360,7 +362,8 @@ class Monitor:
                 return 404, "browser_not_found"
             pid = browser["pid"]
             observed = self.observed[pid]
-            if not browser["can_close"] or (observed.owner and not self.owner_absent(observed.owner.name)):
+            ancestor = observed.ancestor
+            if not browser["can_close"] or ancestor is None or not self.owner_absent(ancestor.name):
                 return 409, "browser_not_closable"
             try:
                 self._terminate(self.rows[pid], browser_id)

@@ -170,7 +170,8 @@ def test_browser_ownership_cache_and_orphan_cleanup(inventory, monkeypatch):
     assert set(by_pid) == {42, 44, 45, 46, 47}
     assert (by_pid[42]["agent"], by_pid[42]["owner_active"]) == ("Cobalt", True)
     for pid in (44, 45, 46, 47):
-        assert by_pid[pid]["agent"] is None and by_pid[pid]["can_close"]
+        assert by_pid[pid]["agent"] is None and not by_pid[pid]["can_close"]
+        assert monitor.close(by_pid[pid]["id"]) == (409, "browser_not_closable")
     assert "/fixture" not in json.dumps(first)
     browser_id = by_pid[42]["id"]
     assert monitor.close(browser_id) == (409, "browser_not_closable")
@@ -184,15 +185,21 @@ def test_browser_ownership_cache_and_orphan_cleanup(inventory, monkeypatch):
     state.sessions = {}
     assert monitor.close(browser_id) == (409, "browser_not_closable")  # original provider still alive
     state.rows.pop(41)
+    assert next(row for row in monitor.snapshot()["browsers"] if row["id"] == browser_id)["can_close"]
+    registrations = state.agents
+    state.agents = {}
     state.sessions = None
     assert monitor.close(browser_id) == (409, "browser_not_closable")
     state.sessions = {}
-    for pid in (44, 45, 46, 47):
-        assert monitor.close(by_pid[pid]["id"]) == (200, None)
-        assert monitor.close(by_pid[pid]["id"]) == (409, "browser_not_closable")
+    assert monitor.close(browser_id) == (409, "browser_not_closable")  # registration missing
+    state.agents = registrations
+    with monkeypatch.context() as recheck:
+        recheck.setattr(monitor, "owner_absent", lambda _: False)
+        assert monitor.close(browser_id) == (409, "browser_not_closable")
+    assert calls == []
     assert monitor.close(browser_id) == (200, None)
     assert monitor.close(browser_id) == (409, "browser_not_closable")
-    assert calls == [(pid, by_pid[pid]["id"]) for pid in (44, 45, 46, 47, 42)]
+    assert calls == [(42, browser_id)]
 
 
 def test_pid_reuse_refuses_old_id_and_profile_does_not_override_observed_owner(inventory):
@@ -222,14 +229,16 @@ def test_worktree_cwd_protects_browsers_of_running_agents(inventory, monkeypatch
     assert (detached["agent"], detached["owner_active"], detached["can_close"]) == ("Cobalt", True, False)
     assert monitor.close(detached["id"]) == (409, "browser_not_closable")
     for pid in (45, 46):
-        assert by_pid[pid]["agent"] is None and by_pid[pid]["can_close"]
+        assert by_pid[pid]["agent"] is None and not by_pid[pid]["can_close"]
     state.cwd[45] = "/fixture/trees/Cobalt"
     assert monitor.close(by_pid[45]["id"]) == (409, "browser_not_closable")
-    assert monitor.close(by_pid[46]["id"]) == (200, None)
+    assert monitor.close(by_pid[46]["id"]) == (409, "browser_not_closable")
     state.agents["Cobalt"] = resources.Agent("Cobalt", 7, None)
     state.sessions = {}
     assert monitor.close(detached["id"]) == (409, "browser_not_closable")  # provider PID is still alive
-    assert signals == [46]
+    state.rows.pop(41)
+    assert monitor.close(detached["id"]) == (409, "browser_not_closable")  # only cwd evidence remains
+    assert signals == []
 
 
 def test_worktree_cwd_keeps_owner_when_roster_is_unavailable(inventory):

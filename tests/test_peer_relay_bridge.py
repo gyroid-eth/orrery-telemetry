@@ -10,6 +10,7 @@ import ssl
 import sys
 import threading
 import time
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -508,7 +509,7 @@ def test_peer_role_edit_updates_destination_annotation_and_roster(tmp_path, monk
 def test_peer_machine_resources_uses_destination_inventory(tmp_path, monkeypatch, inventory):
     from dashboard import provider_server as destination_dashboard
 
-    monitor, _ = inventory
+    monitor, state = inventory
     signals = []
     monkeypatch.setattr(monitor, "_terminate", lambda row, browser_id: signals.append((row.pid, browser_id)))
     monkeypatch.setattr(destination_dashboard, "_MACHINE_RESOURCES", monitor)
@@ -535,8 +536,8 @@ def test_peer_machine_resources_uses_destination_inventory(tmp_path, monkeypatch
         snapshot = json.loads(raw)
         assert snapshot == monitor.snapshot()
         assert snapshot["pressure"]["gpu_utilization_percent"] == 74
-        active, orphan = (next(row for row in snapshot["browsers"] if row["pid"] == pid) for pid in (42, 44))
-        assert not active["can_close"] and orphan["can_close"]
+        active, unowned = (next(row for row in snapshot["browsers"] if row["pid"] == pid) for pid in (42, 44))
+        assert not active["can_close"] and not unowned["can_close"]
         with monkeypatch.context() as off_host:
             off_host.setattr(server, "_is_loopback_client", lambda address: False)
             status, _, raw = _http_req(source, "GET", read_path)
@@ -547,13 +548,22 @@ def test_peer_machine_resources_uses_destination_inventory(tmp_path, monkeypatch
             assert (status, json.loads(raw)) == (403, {"ok": False, "error": "loopback_only"})
         with monkeypatch.context() as fresh:
             fresh.setattr(server, "FRESH_MODE", True)
-            assert close(orphan["id"]) == (404, {"ok": False, "error": "machine_resources_unsupported"})
+            assert close(active["id"]) == (404, {"ok": False, "error": "machine_resources_unsupported"})
         status, _, _ = _http_req(source, "POST", close_path, headers={
             "Content-Type": "application/json", "Content-Length": "513",
         })
         assert status == 413
         assert close(active["id"]) == (409, {"ok": False, "error": "browser_not_closable"})
+        assert close(unowned["id"]) == (409, {"ok": False, "error": "browser_not_closable"})
         assert close("0" * 64) == (404, {"ok": False, "error": "browser_not_found"})
+        state.rows[42] = replace(state.rows[42], parent=1)
+        state.rows.pop(41)
+        state.agents["Cobalt"] = replace(state.agents["Cobalt"], pid=None)
+        state.sessions.clear()
+        state.now = 10
+        status, _, raw = _http_req(source, "GET", read_path)
+        assert status == 200
+        assert next(row for row in json.loads(raw)["browsers"] if row["id"] == active["id"])["can_close"]
         ca, cb, cu = stack["ca"], stack["cb"], stack["cu"]
         peer_close = "/v1/relay" + server.machine_resources.CLOSE_PATH
         status, _, _ = _mtls_req(
@@ -566,11 +576,11 @@ def test_peer_machine_resources_uses_destination_inventory(tmp_path, monkeypatch
             _mtls_req(
                 stack["rt_b"].bound_port, "POST", peer_close,
                 ca_cert=cb["cert_path"], client_cert=cu["cert_path"], client_key=cu["key_path"],
-                body=json.dumps({"id": orphan["id"]}).encode(),
+                body=json.dumps({"id": active["id"]}).encode(),
             )
         assert signals == []
-        assert close(orphan["id"]) == (200, {"ok": True, "state": "signal_sent"})
-        assert signals == [(orphan["pid"], orphan["id"])]
+        assert close(active["id"]) == (200, {"ok": True, "state": "signal_sent"})
+        assert signals == [(active["pid"], active["id"])]
         assert stack["recorded"] == []
     finally:
         destination.shutdown()
