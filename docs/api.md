@@ -56,6 +56,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/history` | `session`, `limit` | transcript events |
 | GET | `/api/agent-history` | `name` または `names`, `hours`, `include_pane_states` | agent event timeline |
 | GET | `/api/edge-messages` | `a`, `b`, `limit` | 二者間 messages |
+| GET | `/api/mail/topic` | `topic`, `limit`, `before_id` または `after_id` | 1 つの topic の messages と全宛先（API 80） |
 | GET | `/api/messages-since` | `since`, `limit` | live mail events |
 | GET | `/api/annotations` | なし | role / group / task map |
 | GET | `/api/deliverables` | `agent` | vault deliverables |
@@ -117,7 +118,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","machine_resources":true,"api":79}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","machine_resources":true,"api":80}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -127,7 +128,7 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 - `scope_mode` は API 62 から通常 Dashboard が返す Mail のスコープです。**`instance`（新しい方式・新規 install の既定）** は `mail_instance_id` で識別する単一の Mail 台帳、**`project`（古い方式・既存環境で維持）** は従来の project 単位の台帳です。`scope_mode` が無い旧応答は `project`（古い方式）として扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。
 
-ChatGPT の読み取りアダプターは、通常（standard）の API 37–50、52、53、55–76 と、fresh の API 34–50、52、53、55–76 に対応します。API 世代を検証してから次の範囲で読みます。
+ChatGPT の読み取りアダプターは、通常（standard）の API 37–50、52、53、55–80 と、fresh の API 34–50、52、53、55–80 に対応します。API 世代を検証してから次の範囲で読みます。
 
 | アダプターと Dashboard | 結果 |
 |---|---|
@@ -708,6 +709,29 @@ curl -s 'http://127.0.0.1:8770/api/edge-messages?a=Parent&b=WindyFermi&limit=60'
 - `limit`: 既定 `60`
 
 response は `{ok, messages}` です。message item は direction、subject、body、importance、timestamp を含み、NETWORK の edge drawer が使います。
+
+## GET `/api/mail/topic`
+
+```bash
+curl -s 'http://127.0.0.1:8770/api/mail/topic?topic=board-demo&limit=50'
+curl -s 'http://127.0.0.1:8770/api/mail/topic?topic=board-demo&limit=50&before_id=8410'
+curl -s 'http://127.0.0.1:8770/api/mail/topic?topic=board-demo&after_id=8452'
+```
+
+API 80 から、1 つの Mail トピックのメッセージを、宛先ごとの種類と既読・確認の時刻つきで読めます。トピックごとに掲示板を持つアドオンなどが、二者間の `/api/edge-messages` を組ごとに集めずに済みます。
+
+- `topic`: 必須。Mail の topic と同じく英数字・`-`・`_` の 1〜64 文字。大文字・小文字は区別しません（Mail の `fetch_topic` と同じ）
+- `limit`: 既定 `50`。`1`〜`200` の範囲に丸めます
+- `before_id`: この id より古いメッセージを新しい順に返す（省略時は最新から）
+- `after_id`: この id より新しいメッセージを古い順に返す。最後に読んだ id で問い合わせ直せば、`limit` を超える新着も取りこぼさない
+- `before_id` と `after_id` は同時に指定できない。数値は 0 以上の 10 進の整数だけで、知らない key・同じ key の重複・空の値・範囲外の数値は HTTP 400 `QUERY_INVALID`
+- Mail を読めないとき（instance の不一致など）は HTTP 503
+
+response は `{ok, topic, order, count, has_more, messages, next_before_id | next_after_id}` です。`order` は `newest_first` か `oldest_first` です。messages が 1 件以上あれば、末尾の id を `next_before_id`（`after_id` のときは `next_after_id`）として返し、さらに続きがあるときは `has_more` が `true` になります。message item は `id`、`ts`、`ts_unix`、`sender`、`subject`、`body_md`、`importance`、`ack_required`、`thread_id`、`reply_to`、`recipients` を含みます。`recipients` は `to`・`cc`・`bcc` の順に、各宛先の `name`、`kind`、`read_ts`、`ack_ts` を並べます。
+
+- 既読・確認の時刻は古いメッセージでも後から変わるので、`after_id` だけでは分かりません。表示中のページを読み直してください。
+- Mail は返信の直接の親を保存していないため、`reply_to` は `null` です。まとまりは `thread_id` で分かります。
+- この機械の Mail だけを読みます。bcc の宛先も返すので、接続先への中継（`/api/peer-relay/`）からは読めません。fresh と global の動作方式では、まだ使えません。
 
 ## GET `/api/messages-since`
 
