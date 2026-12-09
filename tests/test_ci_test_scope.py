@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from scripts import ci_test_scope
+from _git_fixture import isolate_git_environment
 
 
 ADAPTER = b"dashboard/quotas/codex.py"
@@ -162,6 +163,7 @@ def test_selected_runner_uses_resolved_paths_and_report(monkeypatch):
 
 @pytest.fixture
 def git_repository(tmp_path, monkeypatch):
+    isolate_git_environment(monkeypatch, tmp_path.parent / (tmp_path.name + "-git-home"))
     monkeypatch.chdir(tmp_path)
 
     def git(*args):

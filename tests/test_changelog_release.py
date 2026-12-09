@@ -9,6 +9,8 @@ import sys
 
 import pytest
 
+from _git_fixture import isolate_git_environment
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/changelog-release.py"
@@ -231,7 +233,8 @@ def test_other_md_names_are_rejected_not_consumed(tmp_path, name):
     assert (root / "changelog.d" / name).exists()
 
 
-def test_released_checkout_keeps_fragment_directory_and_links(tmp_path):
+def test_released_checkout_keeps_fragment_directory_and_links(tmp_path, monkeypatch):
+    isolate_git_environment(monkeypatch, tmp_path.parent / (tmp_path.name + "-git-home"))
     root = repository(tmp_path)
     (root / "CHANGELOG.md").write_text(OLD.replace("Introduction.", "[changelog.d/](changelog.d/)"))
     (root / "changelog.d/README.txt").write_bytes((ROOT / "changelog.d/README.txt").read_bytes())
