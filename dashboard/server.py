@@ -57,7 +57,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs, urlencode
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 75
+API_GENERATION = 76
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -146,13 +146,14 @@ except ModuleNotFoundError:  # direct script execution
 
 
 try:
-    from dashboard import agent_card, agent_process, legacy_http_admission, claude_history, agy_history
+    from dashboard import agent_card, agent_process, legacy_http_admission, claude_history, agy_history, machine_resources
 except ModuleNotFoundError:  # direct script execution
     import agent_card
     import agent_process
     import legacy_http_admission
     import claude_history
     import agy_history
+    import machine_resources
 
 
 def _same_origin_request(handler) -> bool:
@@ -18158,6 +18159,13 @@ class Handler(BaseHTTPRequestHandler):
         if (FRESH_MODE or GLOBAL_MODE) and path == "/api/wsl-anchor":
             self._send(404, b'{"ok":false,"state":"unsupported"}', "application/json; charset=utf-8")
             return
+        if path == machine_resources.GET_PATH:
+            if FRESH_MODE or GLOBAL_MODE or not machine_resources.SUPPORTED:
+                self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}', "application/json; charset=utf-8")
+            else:
+                payload = _MACHINE_RESOURCES.snapshot()
+                self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8")
+            return
         if FRESH_MODE and self._fresh_get(path):return
         if path in {"/api/mobile-mail","/api/mobile-portrait","/api/mobile-message","/api/mobile-mail-page","/api/mobile-cache-page"} and GLOBAL_MODE:
             self._send(501, b'{"status":"unavailable","error":"mobile_global_unsupported"}', "application/json; charset=utf-8")
@@ -18218,7 +18226,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 payload = {"name": "orrery-telemetry", "version": version, "api": API_GENERATION,
                            "session_action_revision": True, "resume_target_proof": True,
-                           "effort_change": True, "connection_efforts": True, **_roster_scope()}
+                           "effort_change": True, "connection_efforts": True,
+                           "machine_resources": machine_resources.SUPPORTED, **_roster_scope()}
             except sqlite3.Error:
                 self._send(503, b'{"error":"mail_instance_scope_unavailable"}', "application/json; charset=utf-8")
             else:
@@ -18556,6 +18565,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _do_post(self):
         path = urlparse(self.path).path
+        close_browser = path == machine_resources.CLOSE_PATH
+        if close_browser and (FRESH_MODE or GLOBAL_MODE or not machine_resources.SUPPORTED):
+            self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}', "application/json; charset=utf-8")
+            return
         if path == '/api/mobile-serve':
             self._phone_serve()
             return
@@ -18596,7 +18609,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/peer-style":
             self._handle_peer_style("POST")
             return
-        if not (path == "/api/browser-prefs" and not FRESH_MODE) and path not in (
+        if not close_browser and not (path == "/api/browser-prefs" and not FRESH_MODE) and path not in (
                         "/api/jump", "/api/kill", "/api/exit",
                         "/api/annotate", "/api/agent-role", "/api/spawn", "/api/reactivate",
                         "/api/jserr", "/api/wsl-anchor/lease", "/api/connection-efforts"):
@@ -18629,10 +18642,11 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
         try:
-            if FRESH_MODE or path == "/api/agent-role":
+            if FRESH_MODE or close_browser or path == "/api/agent-role":
                 lengths=self.headers.get_all('Content-Length',[])
                 if (len(lengths)!=1 or not lengths[0].isascii() or not lengths[0].isdigit()
-                        or not 0<int(lengths[0])<=131072 or self.headers.get('Transfer-Encoding')):
+                        or not 0<int(lengths[0])<=(512 if close_browser else 131072)
+                        or self.headers.get('Transfer-Encoding')):
                     self.close_connection=True
                     self._send(400,b'{"ok":false,"error":"invalid_body_length"}','application/json; charset=utf-8')
                     return
@@ -18662,6 +18676,15 @@ class Handler(BaseHTTPRequestHandler):
                             "error": "JSON body must be an object"}).encode(),
                 "application/json; charset=utf-8",
             )
+            return
+        if close_browser:
+            browser_id = body.get("id")
+            if set(body) != {"id"} or not isinstance(browser_id, str) or not re.fullmatch(r"[a-f0-9]{64}", browser_id):
+                status, error = 400, "invalid_browser_id"
+            else:
+                status, error = _MACHINE_RESOURCES.close(browser_id)
+            result = {"ok": False, "error": error} if error else {"ok": True, "state": "signal_sent"}
+            self._send(status, json.dumps(result).encode(), "application/json; charset=utf-8")
             return
         if path == "/api/connection-efforts":
             try:
@@ -18990,6 +19013,104 @@ def _tmux_observed(args: list[str]) -> str | None:
     return None
 
 
+@_with_registration_batch
+def _machine_agents(rows):
+    """Join this host's tmux processes to its project or instance roster."""
+    complete = True
+    has_sessions = False
+
+    def read(args):
+        nonlocal complete, has_sessions
+        if args[0] == "list-clients" or (args[0] == "list-panes" and not has_sessions):
+            return ""
+        output = _tmux_observed(args)
+        complete &= output is not None
+        if args[0] == "list-sessions":
+            has_sessions = bool(output)
+        return output or ""
+
+    sessions, consistent = _read_tmux_state(read, verify_generation=True)
+    index = _batched_registrations()
+    if not index or not complete or not consistent:
+        return {}, None
+
+    uid = os.getuid()
+    names, children = {}, defaultdict(list)
+    for row in rows.values():
+        if row.uid == uid:
+            names[row.pid] = os.path.basename(row.executable).lower()
+            children[row.parent].append(row.pid)
+    project = _project_key()
+    agents = {}
+    for (key, name), registration in index.by_project.items():
+        if key != project or not _valid(name):
+            continue
+        session = sessions.get(name, {})
+        program = registration["program"] or ""
+        kind = "claude" if program.startswith("claude") else "codex"
+        match = None
+        if program.startswith(("claude", "codex")):
+            def match(pid, _name, _program):
+                return agent_process.matches_harness(agent_process.argv(pid), kind)
+        pid = _agent_process_pid(session.get("pane_pid"), (names, children), program, match=match)
+        agents[name] = machine_resources.Agent(name, int(registration["id"]), pid,
+                                               rows[pid].started if pid else None)
+    return agents, sessions
+
+
+def _machine_owner_absent(name):
+    sessions = _tmux_observed(["list-sessions", "-F", "#{session_name}"])
+    return sessions is not None and name not in sessions.splitlines()
+
+
+def _machine_saturation_claim():
+    return Path(RUNTIME_DIR) / "machine-saturation-notified"
+
+
+def _clear_machine_saturation():
+    _machine_saturation_claim().unlink(missing_ok=True)
+
+
+def _notify_machine_saturation(values, reasons, heavy):
+    claim = _machine_saturation_claim()
+    if os.path.lexists(claim):
+        return
+    agents, sessions = _machine_agents(machine_resources.processes() or {})
+    if not sessions:
+        return
+    live = {name for name, agent in agents.items() if agent.pid and sessions[name]["mail_disabled"] != "1"}
+    parents = {name: sessions[name]["parent_agent"] or _stall_parent(name, _provider_generation(sessions[name]))
+               for name in live}
+    supervisors = sorted({parent for parent in parents.values() if parents.get(parent) == ""})
+    retired = _retired_names(_project_key()) if supervisors else set()
+    for name in supervisors:
+        token = _runtime_agent_token(name) if name not in retired else ""
+        if not token:
+            continue
+        # Claim before sending. A lost reply can follow a committed Mail write.
+        try:
+            fd = os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return
+        os.close(fd)
+        summary = ", ".join(reasons)
+        readings = json.dumps({key: values[key] for key in (
+            "load_per_core", "memory_available_bytes", "tmp_free_bytes")})
+        body = (f"Telemetry が機械の飽和を検知しました（{summary}）。\n\n"
+                f"観測値 `{readings}`\n\n停止を検討する process と持ち主\n\n{heavy}")
+        result = _mcp_call("send_message", dict(project_key=_project_key(), sender_name=name,
+            sender_token=token, to=[name], importance="high", subject="機械の負荷が高い状態が続いています",
+            body_md=body), timeout=3)
+        if not result.get("ok"):
+            logging.warning("Machine saturation Mail failed or was unconfirmed")
+        return
+
+
+_MACHINE_RESOURCES = machine_resources.Monitor(
+    _machine_agents, _worktree_root, _MODE_API["process_start"], _machine_owner_absent,
+)
+
+
 def _wsl_agent_command_matches(pid: int, name: str, program: str) -> bool:
     if program != "claude" or os.path.basename(name).lower() != "node":
         return True
@@ -19247,12 +19368,17 @@ def main():
     # here, where starting a login shell is allowed (requests may not).
     threading.Thread(target=_bind_claude_child_cli_path, args=(HOOKS_DIR,), daemon=True).start()
     srv = DashboardHTTPServer((BIND_HOST, PORT), Handler)
+    machine_stop = threading.Event()
+    if machine_resources.SUPPORTED:
+        threading.Thread(target=_MACHINE_RESOURCES.run, name="machine-resources", daemon=True,
+                         args=(machine_stop, _notify_machine_saturation, _clear_machine_saturation)).start()
     print(f"agent-dashboard listening on http://{BIND_HOST}:{PORT}/")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        machine_stop.set()
         _stop_provider_stall_monitor()
         _stop_turn_stall_monitor()
 

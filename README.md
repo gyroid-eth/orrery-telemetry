@@ -35,6 +35,8 @@ ORRERY は 2 つの repository で構成されています。[`gyroid-eth/orrery
 
 Dashboard API 74 では、稼働中の dsh と Hermes の effort を変更でき、モデルの選択可否をエージェント一覧で確認できます。API 75 では、標準起動時にファイルのまとめ読みと予約を伴う一括編集の指示を追加できます。[Dashboard API リファレンス](docs/api.md)
 
+API 76 は macOS と Linux／WSL の負荷、メモリ、`/tmp` の空きを表示し、終了したエージェントが残した自動化ブラウザの整理に対応します。[マシンの状態とブラウザ](docs/api.md#machine-resources)
+
 新規に install した ORRERY Mail は、空のデータベースを初期化する時点で単一の
 canonical project と `namespace_metadata.scope_mode=instance` を書き込み、最初から
 **instance scope**（新しい方式）で始まります。切り替え作業は不要です。既存の
