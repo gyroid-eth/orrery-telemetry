@@ -67,6 +67,7 @@ def isolated_roster(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "SESSION_INDEX_DIR", str(tmp_path / "session-index"))
     monkeypatch.setattr(server, "PROJECT_KEY", PROJECT)
     monkeypatch.setattr(server, "tmux_state", lambda: sessions)
+    monkeypatch.setattr(server, "_display_tmux_state", lambda: server.tmux_state())
     for attr in ("_codex_app_runtimes", "_deliverables_index", "_name_substitutions", "_persistent_profiles"):
         monkeypatch.setattr(server, attr, lambda: {})
     monkeypatch.setattr(server, "_process_tree_snapshot", lambda: None)
