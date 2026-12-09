@@ -24,16 +24,23 @@ def process(pid, parent, name, *, started="fixture", cpu=0):
     return resources.Process(pid, parent, os.getuid(), cpu, 2048, started, name)
 
 
-@pytest.mark.parametrize("platform,memory", [
-    ("linux", (4096, 8192)),
-    ("darwin", (16384 * 6, 8192)),
+@pytest.mark.parametrize("platform,memory,tmp_in_memory", [
+    ("linux", (4096, 8192), True),
+    ("darwin", (16384 * 6, 8192), False),
 ])
-def test_pressure_values(platform, memory, monkeypatch):
+def test_pressure_values(platform, memory, tmp_in_memory, monkeypatch):
     monkeypatch.setattr(resources.sys, "platform", platform)
     monkeypatch.setattr(resources.os, "getloadavg", lambda: (12.0, 10.0, 9.0))
     monkeypatch.setattr(resources.os, "cpu_count", lambda: 8)
     monkeypatch.setattr(resources.shutil, "disk_usage", lambda _: SimpleNamespace(free=1, total=100))
-    monkeypatch.setattr(resources.Path, "read_text", lambda _: "MemTotal: 8 kB\nMemAvailable: 4 kB\n")
+    def read_text(path, **kwargs):
+        if str(path) == "/proc/mounts":
+            assert platform == "linux"
+            return "/dev/sda1 / ext4 rw 0 0\ntmpfs /tmp tmpfs rw,size=33554432k 0 0\n"
+        assert str(path) == "/proc/meminfo"
+        return "MemTotal: 8 kB\nMemAvailable: 4 kB\n"
+
+    monkeypatch.setattr(resources.Path, "read_text", read_text)
     monkeypatch.setattr(resources, "_mac_memory_total", lambda: 8192)
     monkeypatch.setattr(resources, "_gpu_utilization", lambda: None)
     monkeypatch.setattr(resources, "_command", lambda _: (
@@ -44,6 +51,7 @@ def test_pressure_values(platform, memory, monkeypatch):
     assert result["load_per_core"] == 1.5
     assert (result["memory_available_bytes"], result["memory_total_bytes"]) == memory
     assert result["tmp_free_bytes"] == 1
+    assert result["tmp_in_memory"] is tmp_in_memory
     assert "gpu_utilization_percent" not in result
     assert resources.pressure_reasons(result) == ["load", "tmp"]
     monkeypatch.setattr(resources, "_gpu_utilization", lambda: 100)

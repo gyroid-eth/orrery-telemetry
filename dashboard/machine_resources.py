@@ -105,6 +105,20 @@ def _gpu_utilization():
     return max((value for value in readings if type(value) is int and 0 <= value <= 100), default=None)
 
 
+def _tmp_in_memory():
+    if sys.platform != "linux":
+        return False
+    try:
+        mounts = Path("/proc/mounts").read_text(errors="replace").splitlines()
+    except OSError:
+        return False
+    for line in reversed(mounts):
+        fields = line.split(maxsplit=3)
+        if len(fields) >= 3 and fields[1] == "/tmp":
+            return fields[2] == "tmpfs"
+    return False
+
+
 def pressure():
     cores = os.cpu_count()
     try:
@@ -119,7 +133,7 @@ def pressure():
         tmp_free, tmp_total = None, None
     values = dict(cores=cores, load1=load, load_per_core=load / cores if cores and load is not None else None,
                   memory_available_bytes=available, memory_total_bytes=total,
-                  tmp_free_bytes=tmp_free, tmp_total_bytes=tmp_total)
+                  tmp_free_bytes=tmp_free, tmp_total_bytes=tmp_total, tmp_in_memory=_tmp_in_memory())
     gpu = _gpu_utilization()
     if gpu is not None:
         values["gpu_utilization_percent"] = gpu
