@@ -85,7 +85,7 @@ Linux／WSL で `/tmp` が tmpfs としてマウントされている場合、`p
 
 `browsers` の各行は `id`、`pid`、`kind`（`headless`／`automation`）、`agent`、`owner_active`、`age_seconds`、`cpu_percent`、`rss_bytes`、`can_close` を持ちます。対象はヘッドレスの Chromium 系ブラウザと、`--remote-debugging-port`、`--remote-debugging-pipe`、`--enable-automation` のいずれかが付いたブラウザです。持ち主は観測したプロセスの親子関係を優先し、そこから判定できない場合はブラウザの作業ディレクトリが属するエージェントの worktree を使います。稼働時間、CPU、RSS はブラウザ本体の `ps` 値です。持ち主、稼働時間、または所有者の生存状態が不明なら該当する値は `null`、プロセス一覧の取得に失敗すると `browsers` が `null` です。
 
-`POST /api/machine-resources/browsers/close` はループバック接続から一覧の `{"id":"…"}` を受け付けます。登録済みエージェントの子孫として観測され、PID 1 に引き取られた自動化ブラウザで、持ち主の終了を確認できた場合が対象です。終了要求の直前に持ち主とプロセスの実体を再確認し、対象に SIGTERM を一度送ります。HTTP 200 の `{"ok":true,"state":"signal_sent"}` はシグナルの送信結果です。ループバック以外の接続は 403、対象が消えた場合は 404、持ち主やその終了を確認できない場合など、停止条件を満たさない場合は 409 を返します。プロセス一覧やシグナル送信を利用できない場合は 503 を返します。
+`POST /api/machine-resources/browsers/close` はループバック接続から一覧の `{"id":"…"}` を受け付けます。登録済みエージェントの子孫として観測された自動化ブラウザが対象です。PID 1、または Linux／WSL で Dashboard と同じ UID の `systemd --user` に引き取られ、持ち主の終了を確認できた場合に閉じられます。終了要求の直前に持ち主とプロセスの実体を再確認し、対象に SIGTERM を一度送ります。HTTP 200 の `{"ok":true,"state":"signal_sent"}` はシグナルの送信結果です。ループバック以外の接続は 403、対象が消えた場合は 404、持ち主やその終了を確認できない場合など、停止条件を満たさない場合は 409 を返します。プロセス一覧やシグナル送信を利用できない場合は 503 を返します。
 
 API 79 では、手元の Dashboard のループバック接続から `/api/peer-relay/<machine>` を両方のパスの先頭に付けて呼べます。`<machine>` は `/api/peer-snapshot` の `peer_id` です。Peer Mail が mTLS で接続を認証し、接続先の Dashboard が自身の計測結果を返し、終了条件を再確認します。POST には同じ peer の GET で得た `id` を使います。接続先のマシンリソース API または中継が未対応なら 404 `machine_resources_unsupported`、接続先の Peer Mail に接続できなければ 503 `peer_relay_unavailable`、接続先の Dashboard に接続できなければ 503 `dashboard_unavailable` を返します。対象が消えた場合は 404 `browser_not_found` を返します。
 

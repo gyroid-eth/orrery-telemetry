@@ -271,6 +271,25 @@ def _worktree_owner(pid, root, agents):
     return agents.get(name) or Agent(name, None, None)
 
 
+def _is_browser_reaper(pid):
+    if pid == 1:
+        return True
+    if sys.platform != "linux" or pid < 1:
+        return False
+    # PR_GET_CHILD_SUBREAPER only queries the caller. systemd's user
+    # manager sets the flag at startup.
+    try:
+        status = Path(f"/proc/{pid}/status").read_text(errors="replace")
+    except OSError:
+        return False
+    fields = dict(line.split(":", 1) for line in status.splitlines() if ":" in line)
+    uid = str(os.getuid())
+    if fields.get("Name", "").strip() != "systemd" or fields.get("Uid", "").split()[:2] != [uid, uid]:
+        return False
+    args = agent_process.argv(pid)
+    return bool(args and os.path.basename(args[0]) == "systemd" and "--user" in args[1:])
+
+
 class Monitor:
     def __init__(self, agents, start_token, owner_absent, worktree_root):
         self.agents = agents
@@ -327,8 +346,8 @@ class Monitor:
                 if original and original.started == owner.started:
                     active = True
                 # Closing requires an observed launch under a registered agent.
-                can_close = (row.parent == 1 and not signalled and ancestor is not None
-                             and ancestor.agent_id is not None and active is False)
+                can_close = (not signalled and ancestor is not None and ancestor.agent_id is not None
+                             and active is False and _is_browser_reaper(row.parent))
                 browsers.append(dict(id=browser.id, pid=row.pid, kind=browser.kind,
                                      agent=owner.name if owner else None, owner_active=active,
                                      age_seconds=row.age_seconds, cpu_percent=row.cpu_percent, rss_bytes=row.rss_bytes,
@@ -384,7 +403,7 @@ class Monitor:
         fd = os.pidfd_open(pid) if linux else None
         try:
             current = (processes(pid) or {}).get(pid)
-            if current is None or current.parent != 1 or current.uid != os.getuid():
+            if current is None or current.uid != os.getuid() or not _is_browser_reaper(current.parent):
                 raise ValueError("Browser adoption changed")
             browser = _browser(current)
             birth = " ".join((self.start_token(pid) or "").split())
