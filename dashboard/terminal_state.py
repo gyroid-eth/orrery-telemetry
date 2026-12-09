@@ -402,6 +402,8 @@ def current_modal_activity(current):
     rows = [row.strip() for row in current[-40:] if row.strip()]
     if agy_url_approval(rows) or agy_mcp_approval(rows) or agy_command_approval(rows):
         return "ask"
+    if claude_approval(current) or _codex_wrapped_approval(rows):
+        return "ask"
     rows = [row.strip() for row in current[-16:] if row.strip()]
     if not rows:
         return None
@@ -447,13 +449,45 @@ _CLAUDE_APPROVAL_FOOTER_EXTRAS = {"Tab to amend", "ctrl+x r to report unwanted p
 
 
 def _is_claude_approval_footer(line: str) -> bool:
+    # Claude Code has shipped "Esc to cancel · Tab to amend" and the reverse.
     parts = line.strip().split(" · ")
-    extras = parts[1:]
     return (
-        parts[0] == "Esc to cancel"
-        and len(extras) == len(set(extras))
-        and set(extras) <= _CLAUDE_APPROVAL_FOOTER_EXTRAS
+        "Esc to cancel" in parts
+        and len(parts) == len(set(parts))
+        and set(parts) <= _CLAUDE_APPROVAL_FOOTER_EXTRAS | {"Esc to cancel"}
     )
+
+
+_CLAUDE_APPROVAL_OPTION_RE = re.compile(r" {0,6}(❯ )? ?([1-9])\. \S.*")
+
+
+def claude_approval(current):
+    """Claude's permission menu at the end of the screen, wrapped rows included."""
+    rows = [row.rstrip() for row in current[-40:] if row.strip()]
+    if not rows or not _is_claude_approval_footer(rows.pop()):
+        return False
+    if rows and _CLAUDE_APPROVAL_SCROLL_RE.fullmatch(rows[-1].strip()):
+        rows.pop()
+    numbers, focused = [], 0
+    while rows and (not numbers or numbers[0] != 1):
+        row = rows.pop()
+        if option := _CLAUDE_APPROVAL_OPTION_RE.fullmatch(row):
+            numbers.insert(0, int(option[2]))
+            focused += bool(option[1])
+        elif not row.startswith("     "):  # a wrapped label is indented further
+            return False
+    if len(numbers) < 2 or numbers != list(range(1, len(numbers) + 1)) or focused != 1:
+        return False
+    # The question itself wraps in a narrow pane.
+    return any(_ASK_Q_RE.match(" ".join(row.strip() for row in rows[-height:]))
+               for height in range(1, min(4, len(rows)) + 1))
+
+
+def _codex_wrapped_approval(rows):
+    """A narrow Codex approval wraps its footer under the focused menu."""
+    return (len(rows) >= 3 and not _ASK_CODEX_RE.fullmatch(rows[-1])
+            and bool(_ASK_CODEX_RE.fullmatch(f"{rows[-2]} {rows[-1]}"))
+            and any(re.match(r"› [1-9]\. \S", row) for row in rows[-12:-2]))
 
 
 def activity(text):

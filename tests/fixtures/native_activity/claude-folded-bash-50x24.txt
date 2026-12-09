@@ -1,0 +1,24 @@
+ │ print(46)
+ │ print(47)
+ │ print(48)
+ │ print(49)
+ │ print(50)
+ │ print(51)
+ │ print(52)
+ │ print(53)
+ │ print(54)
+ │ print(55)
+ │ print(56)
+ │ print(57)
+ │ print(58)
+ │ print(59)
+ │ X
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don’t ask again for: python3 *
+   3. Yes, and switch to auto mode · auto mode
+      handles these prompts for you
+   4. No
+ ↑ 51 more lines
+ Tab to amend · Esc to cancel
