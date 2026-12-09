@@ -29,6 +29,9 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 DELIVER_PATH = "/v1/deliver"
 AGENTS_PATH = "/v1/agents"
 MAX_DELIVER_BODY_BYTES = 256 * 1024  # 256 KiB
+# The Codex proxy waits 10 seconds for the whole Mail HTTP request.
+PEER_DELIVERY_BUDGET_SECONDS = 5.0
+_DELIVERY_SOCKET_TIMEOUT_SECONDS = 1.5
 
 
 class PeerMailDeliveryError(RuntimeError):
@@ -495,6 +498,7 @@ class PeerMailHttpsClient:
         *,
         body_bytes: bytes | None = None,
         timeout: float | None = None,
+        deadline: float | None = None,
     ) -> tuple[int, dict[str, Any]]:
         parsed = urlparse(endpoint.base_url)
         assert parsed.hostname is not None and parsed.port is not None
@@ -507,10 +511,19 @@ class PeerMailHttpsClient:
         ssl_ctx.load_cert_chain(certfile=str(self.cert_path), keyfile=str(self.key_path))
 
         req_timeout = self.timeout if timeout is None else max(0.1, float(timeout))
+
+        def time_left() -> float:
+            if deadline is None:
+                return req_timeout
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Peer delivery deadline elapsed")
+            return min(req_timeout, remaining)
+
         conn = http.client.HTTPSConnection(
             host=parsed.hostname,
             port=parsed.port,
-            timeout=req_timeout,
+            timeout=time_left(),
             context=ssl_ctx,
         )
         try:
@@ -529,6 +542,8 @@ class PeerMailHttpsClient:
                     status=403,
                 )
 
+            if deadline is not None:
+                sock.settimeout(time_left())
             if body_bytes is not None:
                 headers = {
                     "Content-Type": "application/json",
@@ -538,6 +553,8 @@ class PeerMailHttpsClient:
                 conn.request(method, path, body=body_bytes, headers=headers)
             else:
                 conn.request(method, path, headers={"Accept": "application/json", "Connection": "close"})
+            if deadline is not None:
+                sock.settimeout(time_left())
             resp = conn.getresponse()
             status = int(resp.status)
             raw = resp.read()
@@ -551,9 +568,6 @@ class PeerMailHttpsClient:
         except Exception:
             parsed_body = {}
         return status, parsed_body
-
-    def _deliver_once(self, endpoint: PeerEndpoint, body_bytes: bytes) -> tuple[int, dict[str, Any]]:
-        return self._request_once(endpoint, "POST", DELIVER_PATH, body_bytes=body_bytes)
 
     def get_agents(self, peer_label: str, *, timeout: float | None = None) -> dict[str, Any]:
         endpoint = self._peers.get(peer_label.lower())
@@ -585,7 +599,13 @@ class PeerMailHttpsClient:
                 status=503,
             ) from exc
 
-    def deliver(self, peer_label: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    def deliver(
+        self,
+        peer_label: str,
+        payload: Mapping[str, Any],
+        *,
+        deadline: float | None = None,
+    ) -> dict[str, Any]:
         endpoint = self._peers.get(peer_label.lower())
         if endpoint is None:
             raise PeerMailDeliveryError(
@@ -595,10 +615,16 @@ class PeerMailHttpsClient:
             )
 
         body_bytes = json.dumps(dict(payload), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if deadline is None:
+            deadline = time.monotonic() + PEER_DELIVERY_BUDGET_SECONDS
         last_exc: Exception | None = None
         for attempt in range(2):
             try:
-                status, resp_body = self._deliver_once(endpoint, body_bytes)
+                status, resp_body = self._request_once(
+                    endpoint, "POST", DELIVER_PATH, body_bytes=body_bytes,
+                    timeout=min(self.timeout, _DELIVERY_SOCKET_TIMEOUT_SECONDS),
+                    deadline=deadline,
+                )
                 if 200 <= status < 300:
                     return resp_body
                 code = str(resp_body.get("error") or f"HTTP_{status}")
@@ -614,10 +640,11 @@ class PeerMailHttpsClient:
                 ) from exc
             except (TimeoutError, OSError, http.client.HTTPException) as exc:
                 last_exc = exc
-                if attempt == 0 and self.retry_delay > 0:
-                    time.sleep(self.retry_delay)
-                elif attempt == 0:
-                    continue
+                if attempt == 0:
+                    if self.retry_delay >= deadline - time.monotonic():
+                        break
+                    if self.retry_delay > 0:
+                        time.sleep(self.retry_delay)
         detail = str(last_exc) if last_exc is not None else "connection failed"
         raise PeerMailDeliveryError(
             "PEER_UNREACHABLE",

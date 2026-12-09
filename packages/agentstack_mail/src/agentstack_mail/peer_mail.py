@@ -1554,6 +1554,7 @@ class PeerMailRuntime:
         topic: str | None = None,
         delivery_id: str | None = None,
         wake: str | None = None,
+        deadline: float | None = None,
     ) -> dict[str, Any]:
         if recipient_kind not in {"to", "cc"}:
             raise ValueError(f"recipient_kind must be 'to' or 'cc', got {recipient_kind!r}")
@@ -1576,7 +1577,7 @@ class PeerMailRuntime:
             payload["topic"] = topic
         if wake is not None:
             payload["wake"] = wake
-        response = self.client.deliver(peer_label, payload)
+        response = self.client.deliver(peer_label, payload, deadline=deadline)
         return {"delivery_id": req_id, **response}
 
     def __enter__(self) -> "PeerMailRuntime":

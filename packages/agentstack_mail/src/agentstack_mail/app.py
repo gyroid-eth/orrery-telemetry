@@ -120,6 +120,7 @@ from .peer_mail import (
     PeerMailDeliveryError,
     PeerMailRuntime,
 )
+from .peer_mail_https import PEER_DELIVERY_BUDGET_SECONDS
 
 
 class _PeerNullContext:
@@ -5791,26 +5792,43 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         topic_val: str | None,
         wake_val: str | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], PeerMailDeliveryError | None]:
+        deadline = time.monotonic() + PEER_DELIVERY_BUDGET_SECONDS
+
+        async def deliver_target(rcpt_name: str, peer_label: str, rcpt_kind: str) -> dict[str, Any] | PeerMailDeliveryError:
+            try:
+                async with asyncio.timeout(deadline - time.monotonic()):
+                    return await asyncio.to_thread(
+                        runtime.send_to_peer,
+                        peer_label=peer_label,
+                        sender_name=sender_name_val,
+                        recipient_name=rcpt_name,
+                        recipient_kind=rcpt_kind,
+                        subject=subject_val,
+                        body_md=body_val,
+                        importance=importance_val,
+                        ack_required=ack_required_val,
+                        thread_id=thread_id_val,
+                        topic=topic_val,
+                        wake=wake_val,
+                        deadline=deadline,
+                    )
+            except PeerMailDeliveryError as exc:
+                return exc
+            except TimeoutError:
+                return PeerMailDeliveryError(
+                    "PEER_UNREACHABLE",
+                    f"Peer machine '{peer_label}' did not respond before the delivery deadline; retry sending later.",
+                    status=503,
+                )
+
+        # One slow peer must not consume the wait budget of the other recipients.
+        outcomes = await asyncio.gather(*(deliver_target(*target) for target in targets))
         delivered: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
         first_exc: PeerMailDeliveryError | None = None
-        for rcpt_name, peer_label, rcpt_kind in targets:
-            try:
-                remote_resp = await asyncio.to_thread(
-                    runtime.send_to_peer,
-                    peer_label=peer_label,
-                    sender_name=sender_name_val,
-                    recipient_name=rcpt_name,
-                    recipient_kind=rcpt_kind,
-                    subject=subject_val,
-                    body_md=body_val,
-                    importance=importance_val,
-                    ack_required=ack_required_val,
-                    thread_id=thread_id_val,
-                    topic=topic_val,
-                    wake=wake_val,
-                )
-            except PeerMailDeliveryError as exc:
+        for (rcpt_name, peer_label, rcpt_kind), outcome in zip(targets, outcomes):
+            if isinstance(outcome, PeerMailDeliveryError):
+                exc = outcome
                 if first_exc is None:
                     first_exc = exc
                 err_msg = str(exc)
@@ -5828,7 +5846,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                 )
                 continue
             payload_entry: dict[str, Any] = {
-                **remote_resp,
+                **outcome,
                 "peer_label": peer_label,
                 "from": sender_name_val,
                 "to": [f"{rcpt_name}@{peer_label}"] if rcpt_kind == "to" else [],
