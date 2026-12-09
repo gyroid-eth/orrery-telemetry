@@ -23,7 +23,8 @@ try:
     from dashboard import legacy_http_admission as admission
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
     from dashboard.mobile_diagnostics import log_cockpit_read
-    from dashboard.mobile_projection import SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY, png_image, endpoint
+    from dashboard.mobile_projection import (SnapshotStore, MobileMailStore, MailMessageMismatch, WINDOWS, NAME,
+                                             EVENT_KEY, MAIL_MESSAGE_ID, png_image, endpoint)
     from dashboard import mobile_input
     from dashboard import mobile_history
     from dashboard import mobile_push
@@ -33,7 +34,8 @@ except ModuleNotFoundError:
     import legacy_http_admission as admission
     from local_model_makers import LOCAL_MAKER_ASSETS
     from mobile_diagnostics import log_cockpit_read
-    from mobile_projection import SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY, png_image, endpoint
+    from mobile_projection import (SnapshotStore, MobileMailStore, MailMessageMismatch, WINDOWS, NAME,
+                                   EVENT_KEY, MAIL_MESSAGE_ID, png_image, endpoint)
     import mobile_input
     import mobile_history
     import mobile_push
@@ -813,15 +815,19 @@ class Handler(BaseHTTPRequestHandler):
         if parts.path in {'/view/message','/view/mail'}:
             query=parse_qs(parts.query,keep_blank_values=True)
             window=query.get('window',['day'])[0]
-            allowed={'window','event','mode'} if parts.path=='/view/message' else {'window','cursor','a','b','direction','shadow'}
+            allowed={'window','event','mode','message'} if parts.path=='/view/message' else {'window','cursor','a','b','direction','shadow'}
             if set(query)-allowed or any(len(v)!=1 for v in query.values()) or window not in WINDOWS:
                 self._send(400,{'error':'invalid_mail_query'});return
             key=query.get('event',[''])[0];cursor=query.get('cursor',[None])[0]
             pair=None;direction=query.get('direction',['both'])[0]
             shadow=query.get('shadow',[None])[0];mode=query.get('mode',['content'])[0]
+            # The Mail id from the card's notification (#949): the body is
+            # returned only when the event is that Mail.
+            message_id=query.get('message',[None])[0]
             if shadow not in {None,'1'}:self._send(400,{'error':'invalid_mail_query'});return
             if parts.path=='/view/message':
-                valid=bool(EVENT_KEY.fullmatch(key)) and mode in {'content','subject'}
+                valid=bool(EVENT_KEY.fullmatch(key)) and mode in {'content','subject'} and (
+                    message_id is None or mode=='content' and bool(MAIL_MESSAGE_ID.fullmatch(message_id)))
             else:
                 pair_fields=set(query)&{'a','b','direction'}
                 if pair_fields:
@@ -850,7 +856,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.command=='HEAD':self._send(200,b'');return
             try:
                 if mode=='subject':payload=self.server.mobile_mail.subject(window,key,**instance_check)
-                elif parts.path=='/view/message':payload=self.server.mobile_mail.message(window,key,**instance_check)
+                elif parts.path=='/view/message':
+                    claimed={} if message_id is None else {'message_id':int(message_id)}
+                    payload=self.server.mobile_mail.message(window,key,**instance_check,**claimed)
                 elif pair is None:payload=self.server.mobile_mail.page(window,cursor,include_shadow=shadow=='1',**instance_check,**page_meta)
                 else:payload=self.server.mobile_mail.page(window,cursor,pair=pair,direction=direction,**instance_check,**page_meta)
                 if 'expected_instance' in instance_check:
@@ -864,6 +872,7 @@ class Handler(BaseHTTPRequestHandler):
                     except (OSError,ValueError,TypeError):
                         pass
                 self._send(200,payload)
+            except MailMessageMismatch:self._send(404,{'error':'mail_message_mismatch'})
             except LookupError:self._send(410,{'error':'mail_event_or_cursor_expired'})
             except (OSError,ValueError,TypeError):self._send(503,{'error':'mail_unavailable'})
             return
