@@ -1,5 +1,8 @@
 """Shared lightweight process evidence; no global client/config initialization."""
+import errno
+import shutil
 import subprocess
+import sys
 import time
 import signal
 import os
@@ -57,11 +60,52 @@ def process_start(pid, *, deadline=None):
         return None
 
 
-def process_snapshot(*, deadline=None, include_groups=False):
+def run_display_read(args, *, run=None, **options):
+    """Permit CPython's macOS posix_spawn path for a display observation."""
+    run = subprocess.run if run is None else run
+    if sys.platform == 'darwin' and getattr(subprocess, '_USE_POSIX_SPAWN', False):
+        executable = args[0]
+        if not os.path.isabs(executable):
+            executable = shutil.which(executable, path=os.pathsep.join(os.get_exec_path(options.get('env'))))
+        if executable and os.path.isabs(executable) and _display_descriptors_close_on_exec():
+            try:
+                return run(args, executable=executable, close_fds=False, **options)
+            except OSError as exc:
+                # PATH can change during an update. Let the ordinary exec
+                # search handle an executable that disappeared or is invalid.
+                if os.path.isabs(args[0]) or exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.ENOEXEC):
+                    raise
+    return run(args, **options)
+
+
+def _display_descriptors_close_on_exec():
+    # Python-created descriptors are non-inheritable. A launcher or extension
+    # can supply others. Keep close_fds in that case, or if inspection fails.
+    # Inspection and spawn are separate. Dashboard jobs use non-inheritable
+    # descriptors, and these read-only ps and tmux clients exit promptly.
+    try:
+        for entry in os.listdir('/dev/fd'):
+            fd = int(entry)
+            if fd <= 2:
+                continue
+            try:
+                if os.get_inheritable(fd):
+                    return False
+            except OSError as exc:
+                # Includes the descriptor used by listdir itself.
+                if exc.errno != errno.EBADF:
+                    return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def process_snapshot(*, deadline=None, include_groups=False, display=False):
     """One ephemeral PID/parent/UID/birth observation; never cache it."""
     try:
         fields = 'pid=,ppid=,uid=,pgid=,lstart=' if include_groups else 'pid=,ppid=,uid=,lstart='
-        result = subprocess.run(['ps', '-axo', fields],
+        run = run_display_read if display else subprocess.run
+        result = run(['ps', '-axo', fields],
                                 capture_output=True, text=True, env=dict(os.environ, LC_ALL='C'),
                                 timeout=remaining(deadline))
         if result.returncode:

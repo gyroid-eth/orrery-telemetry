@@ -68,6 +68,9 @@ _SCOPE_API = _runtime_runpy.run_path(
 _MAIL_READ_STATE = _runtime_runpy.run_path(
     str(Path(__file__).resolve().parents[1] / "bin/lib/mail_read_state.py")
 )
+_DISPLAY_PROCESS_READ = _runtime_runpy.run_path(
+    str(Path(__file__).resolve().parents[1] / "bin/lib/process_observation.py")
+)["run_display_read"]
 _read_instance_scope = _SCOPE_API["read_scope"]
 FRESH_MODE = os.environ.get('AGENTSTACK_RUNTIME_MODE') == 'fresh'
 if os.environ.get('AGENTSTACK_FRESH_CLIENT_CONTEXT') is not None and not FRESH_MODE:
@@ -1125,7 +1128,8 @@ def _parse_process_tree(
 def _read_process_tree():
     if sys.platform != "win32":
         try:
-            result = subprocess.run(
+            run = _DISPLAY_PROCESS_READ if _fresh_roster_observation() else subprocess.run
+            result = run(
                 ["ps", "-axo", "pid=,ppid=,comm="],
                 capture_output=True,
                 text=True,
@@ -1200,7 +1204,8 @@ def _native_harness_pid(root, process_tree, program):
         if not cached or now - cached[0] >= _PROCESS_TREE_TTL:
             command = None
             try:
-                result = subprocess.run(['ps', '-p', str(pid), '-o', 'args='],
+                run = _DISPLAY_PROCESS_READ if _fresh_roster_observation() else subprocess.run
+                result = run(['ps', '-p', str(pid), '-o', 'args='],
                                         capture_output=True, text=True, timeout=3)
                 if result.returncode == 0:
                     command = result.stdout.strip()
@@ -1280,7 +1285,8 @@ def _action_process_births(pids, *, require_running=False, display=False):
     else:
         args = ["-p", ",".join(map(str, sorted(pids))), "-o", columns]
     try:
-        out = subprocess.run(["ps", *args],
+        run = _DISPLAY_PROCESS_READ if display else subprocess.run
+        out = run(["ps", *args],
                              env={**os.environ, "LC_ALL": "C"}, capture_output=True, text=True, timeout=3)
     except (OSError, subprocess.SubprocessError):
         return {}
@@ -19183,6 +19189,9 @@ def _start_supervisor_watchdog():
         return
     if supervisor_fd < 0:
         return
+    # This dashboard's watchdog owns the read end after the supervised exec.
+    with contextlib.suppress(OSError):
+        os.set_inheritable(supervisor_fd, False)
 
     def _watch_supervisor():
         try:
