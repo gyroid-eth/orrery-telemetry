@@ -2581,19 +2581,22 @@ codex_task_pinned_on_screen() {
     [[ "$head" == "$first"* ]]
 }
 
-# Match the selected pair and confirmation footer at the bottom of Codex's
-# migration picker. The key hint may use an ASCII caret or a Unicode symbol,
-# and the footer can wrap in a narrow pane.
+# Match Codex's migration text at the bottom of the visible pane. An available
+# model has two choices, while a removed model shows migration copy and only
+# a continue hint. Either footer can wrap and use an ASCII or Unicode key hint.
 codex_model_migration_screen_up() {
+    [[ "$1" == *"enter/esc confirm"* || "$1" == *"enter/esc continue"* ]] || return 1
     local region newline=$'\n'
     local first='[[:blank:]]*1[.] Try new model[[:blank:]]*'
     local second='[[:blank:]]*2[.] Use existing model[[:blank:]]*'
     local cursor='[[:blank:]]*›'
     local options="(${cursor}${first}${newline}${second}|${first}${newline}${cursor}${second})"
-    local footer='[[:space:]]+enter/esc confirm[[:space:]]+·[[:space:]]+(\^c|⌃c)[[:space:]]+quit[[:space:]]*$'
-    local layout="(^|${newline})${options}${footer}"
-    region="$(printf '%s\n' "$1" | pane_normalize_nbsp | pane_nonblank_tail 5)"
-    [[ "$region" =~ $layout ]]
+    local quit_hint='[[:space:]]+·[[:space:]]+(\^c|⌃c)[[:space:]]+quit[[:space:]]*$'
+    local confirm_layout="(^|${newline})${options}[[:space:]]+enter/esc confirm${quit_hint}"
+    local continue_footer="(^|${newline})[[:blank:]]*enter/esc continue${quit_hint}"
+    local migration_copy="(^|${newline})[[:blank:]]*Codex[[:space:]]+(now[[:space:]]+uses[[:space:]]+|just[[:space:]]+got[[:space:]]+an[[:space:]]+upgrade[.])"
+    region="$(printf '%s\n' "$1" | pane_normalize_nbsp | pane_nonblank_tail 12)"
+    [[ "$region" =~ $confirm_layout ]] || [[ "$region" =~ $continue_footer && "$region" =~ $migration_copy ]]
 }
 
 # Watch a cold-started Codex child until its first task has started.
@@ -2611,7 +2614,7 @@ codex_model_migration_screen_up() {
 # Returns 0 when the task has started, 1 when the trust screen could not be
 # accepted, 2 for explicit session absence, 3 when observation or the start
 # could not be confirmed in time (the child is left running), 4 for a model
-# migration picker blocking startup.
+# migration screen blocking startup.
 codex_watch_initial_task() {
     local session_name="$1" prompt_text="$2" log_prefix="$3" launch_path="$4" launch_id="$5"
     local waited=0 wait_max=90 trust_attempts=0 trust_max=10 pane_text
@@ -2667,10 +2670,9 @@ codex_watch_initial_task() {
             spawn_note "WARNING: first-task confirmation unknown ($session_name): target observation unavailable; capture_rc=$capture_rc has_session_rc=${CODEX_SESSION_OBSERVATION_RC:-$session_rc} reason=${CODEX_SESSION_OBSERVATION_REASON:-unknown}. The child identity and recovery state are retained; no cleanup, task resend, replacement spawn or alternate transport. Only this launch's history receipt will be checked until the deadline; trust-screen handling and automatic attach are unavailable. Check the existing child's ORRERY Mail report."
             continue
         fi
-        if [[ "$turn_seen" == false && "$pane_text" == *"enter/esc confirm"* ]] \
-            && codex_model_migration_screen_up "$pane_text"; then
+        if [[ "$turn_seen" == false ]] && codex_model_migration_screen_up "$pane_text"; then
             launch_failure "code=codex_model_migration cli=Codex"
-            spawn_reason "Codex is waiting for a model migration choice. Choose another model and retry."
+            spawn_reason "Codex is waiting at a model migration screen. Choose another model and retry."
             return 4
         fi
         [[ "$bound" == true ]] && continue

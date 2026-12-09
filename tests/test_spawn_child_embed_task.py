@@ -795,6 +795,7 @@ tmux() {
   [[ "$ALIVE" == 1 ]]
 }
 codex_initial_task_status() { echo unknown; }
+codex_model_migration_screen_up() { return 1; }
 codex_trust_screen_up() { return 1; }
 codex_turn_running_on_screen() { return 0; }
 codex_turn_finished_on_screen() { return 1; }
