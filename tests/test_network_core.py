@@ -48,17 +48,22 @@ class El {
 const decodes = [];
 const rasterSizes = [];
 const rasterFrames = [];
+const blobResults = [];
+let rasterCanvasesCreated = 0;
 global.devicePixelRatio = 2;
 global.requestAnimationFrame = callback => rasterFrames.push(callback);
 global.document = {
     createElementNS: (_, tag) => new El(tag),
-    createElement: () => ({
-        getContext: () => ({drawImage() {}}),
-        toBlob(callback) {
-            rasterSizes.push([this.width, this.height]);
-            queueMicrotask(() => callback({}));
-        },
-    }),
+    createElement: () => {
+        rasterCanvasesCreated++;
+        return {
+            getContext: () => ({drawImage() {}}),
+            toBlob(callback) {
+                rasterSizes.push([this.width, this.height]);
+                queueMicrotask(() => callback(blobResults.length ? blobResults.shift() : {}));
+            },
+        };
+    },
 };
 global.XMLSerializer = class {serializeToString() { return '<svg/>'; }};
 global.Image = class {decode() { return new Promise(resolve => decodes.push(resolve)); }};
@@ -90,6 +95,81 @@ const finishDecodes = async () => {
 };
 c.paint(agents, elements, 13);
 """
+
+
+def test_peer_cloud_retries_a_canceled_raster_key():
+    assert node(CLOUD_RASTER_FIXTURE + """
+(async () => {
+    c.rasterizeClouds(elements, 1);
+    const key = veil.cloudRaster.key;
+    decodes.splice(0).forEach(resolve => resolve());
+    await flush();
+    assert.equal(rasterFrames.length, 1);
+    c.invalidateCloudRastersForZoom(elements, 4);
+    await flushRasterFrames();
+    assert.equal(rasterCanvasesCreated, 0);
+
+    c.rasterizeClouds(elements, 1);
+    assert.equal(veil.cloudRaster.key, key);
+    assert.equal(decodes.length, 2);
+    await finishDecodes();
+    assert.equal(rasterCanvasesCreated, 2);
+    assert.equal(images().length, 2);
+    images().forEach(image => image.events.load());
+    assert.ok(shapes.every(shape => shape.getAttribute('display') === 'none'));
+    console.log(JSON.stringify(true));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
+def test_peer_cloud_keeps_a_failed_raster_key():
+    assert node(CLOUD_RASTER_FIXTURE + """
+(async () => {
+    blobResults.push(null);
+    c.rasterizeClouds(elements, 1);
+    await finishDecodes();
+    assert.equal(images().length, 1);
+    assert.equal(veil.getAttribute('display'), null);
+
+    c.rasterizeClouds(elements, 1);
+    assert.equal(decodes.length, 0);
+    c.invalidateCloudRastersForZoom(elements, 4);
+    c.rasterizeClouds(elements, 1);
+    assert.equal(decodes.length, 0);
+    await finishDecodes();
+    assert.equal(rasterCanvasesCreated, 2);
+    assert.equal(images().length, 1);
+    assert.equal(veil.getAttribute('display'), null);
+    console.log(JSON.stringify(true));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
+def test_peer_cloud_resumes_without_drawing_stale_rasters():
+    assert node(CLOUD_RASTER_FIXTURE + """
+(async () => {
+    c.rasterizeClouds(elements, 1);
+    decodes.splice(0).forEach(resolve => resolve());
+    await flush();
+    assert.equal(rasterFrames.length, 1);
+
+    document.hidden = true;
+    agents.get('B').x += 40;
+    c.paint(agents, elements, 13);
+    c.rasterizeClouds(elements, 1.1);
+    assert.equal(decodes.length, 0);
+    assert.equal(rasterCanvasesCreated, 0);
+
+    document.hidden = false;
+    c.rasterizeClouds(elements, 1.1);
+    await finishDecodes();
+    assert.equal(rasterCanvasesCreated, 2);
+    assert.equal(images().length, 2);
+    images().forEach(image => image.events.load());
+    assert.ok(shapes.every(shape => shape.getAttribute('display') === 'none'));
+    console.log(JSON.stringify(true));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
 
 
 def test_peer_cloud_raster_limit_downscales_and_reuses_images():

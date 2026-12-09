@@ -506,7 +506,7 @@ function positionCloudRaster(shape){
   }
 }
 
-function cloudRasterSource(shape,gradient,{w,h,r},pixelW,pixelH){
+function cloudRasterSource(shape,gradient,{w,h,r},pixelW,pixelH,needed){
   const art=svgEl('svg',{xmlns:SVGNS,width:pixelW,height:pixelH,
     viewBox:`${-w*.4} ${-h*.4} ${w*1.8} ${h*1.8}`,preserveAspectRatio:'none'});
   const defs=svgEl('defs');
@@ -521,9 +521,9 @@ function cloudRasterSource(shape,gradient,{w,h,r},pixelW,pixelH){
   vector.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(new XMLSerializer().serializeToString(art));
   return vector.decode().then(async()=>{
     // Canvas readback can block the main thread even with asynchronous encoding.
-    const frame=cloudRasterFrame.then(()=>new Promise(resolve=>root.requestAnimationFrame(resolve)));
-    cloudRasterFrame=frame;
-    await frame;
+    const frame=cloudRasterFrame=cloudRasterFrame.then(()=>
+      needed()?new Promise(resolve=>root.requestAnimationFrame(resolve)):null);
+    if(await frame===null||!needed())return undefined;
     const canvas=document.createElement('canvas');
     canvas.width=pixelW;canvas.height=pixelH;
     canvas.getContext('2d').drawImage(vector,0,0,pixelW,pixelH);
@@ -578,12 +578,22 @@ function rasterizeClouds(gEls,zoom){
       if(shape.cloudRaster?.key===key)continue;
       discardCloudRaster(shape);
       const raster=shape.cloudRaster={key,w,h,r,density};
+      const current=()=>shape.cloudRaster===raster&&shape.isConnected;
       if(!cloudRasters.has(key)){
         if(cloudRasters.size>=24)cloudRasters.delete(cloudRasters.keys().next().value);
-        cloudRasters.set(key,cloudRasterSource(shape,gradient,box,pixelW,pixelH));
+        const waiters=new Set();
+        const promise=cloudRasterSource(shape,gradient,box,pixelW,pixelH,()=>[...waiters].some(active=>active()));
+        cloudRasters.set(key,{promise,waiters});
       }
-      cloudRasters.get(key).then(source=>{
-        if(!source||shape.cloudRaster!==raster||!shape.isConnected)return;
+      const {promise,waiters}=cloudRasters.get(key);
+      waiters.add(current);
+      promise.then(source=>{
+        waiters.delete(current);
+        if(source===undefined){
+          if(cloudRasters.get(key)?.promise===promise)cloudRasters.delete(key);
+          if(shape.cloudRaster===raster)delete shape.cloudRaster;
+        }
+        if(!source||!current())return;
         const image=svgEl('image',{class:shape.getAttribute('class'),width:w*1.8,height:h*1.8,
           preserveAspectRatio:'none',display:'none'});
         raster.image=image;
