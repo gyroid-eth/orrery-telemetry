@@ -91,6 +91,7 @@ PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
     '/view/terminal/keys',
     '/view/terminal/interrupt',
     '/view/terminal/steer',
+    '/view/terminal/queue',
     '/view/terminal/approve',
     '/view/terminal/answer',
     '/view/terminal/escape',
@@ -955,7 +956,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(error,mobile_input.InputUnavailable) and mobile_input.key_error(operation,str(error)):
                 self._send(403,{'error':str(error),'state':'refused'});return
             reason=str(error) if isinstance(error,mobile_input.InputUnavailable) and mobile_input.attachment_error(operation,str(error)) else 'input_unavailable'
-            self._send(503,{'error':reason,'state':'unknown' if operation=='commit' else 'unavailable'})
+            self._send(503,{'error':reason,'state':'unknown' if operation in {'commit','queue'} else 'unavailable'})
 
     def _document_media_get(self, parts):
         query = parse_qs(parts.query, keep_blank_values=True)
