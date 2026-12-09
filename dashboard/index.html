@@ -33496,6 +33496,7 @@ function tipHide(){gtip.classList.remove('on');}
 // viewBox を動かしてズーム・パン。シミュレーションは world 座標で不変、
 // 画面はそれを切り出して拡縮するだけなので物理に副作用なし。
 const gView={vx:0,vy:0,k:1};
+let appliedViewZoom=gView.k;
 const K_MIN=0.3, K_MAX=4, K_STEP=1.15;
 let pan=null;
 /* Fit-to-view: 力学の到達範囲はノード数と斥力に依存するので、広い画面ほど
@@ -33550,7 +33551,10 @@ function applyView(){
   gsvg.setAttribute('viewBox',
     `${gView.vx.toFixed(2)} ${gView.vy.toFixed(2)} `+
     `${(w/gView.k).toFixed(2)} ${(h/gView.k).toFixed(2)}`);
-  if(!simRAF&&!netSuspended)window.OrreryNetworkCore.rasterizeClouds?.(gEls,gView.k);
+  const core=window.OrreryNetworkCore;
+  if(!simRAF&&!netSuspended)core.rasterizeClouds?.(gEls,gView.k);
+  else if(gView.k>appliedViewZoom)core.invalidateCloudRastersForZoom?.(gEls,gView.k);
+  appliedViewZoom=gView.k;
 }
 function screenToWorld(clientX,clientY){
   // viewBox は (vx,vy)..(vx+w/k,vy+h/k) を container 全面に対応させる

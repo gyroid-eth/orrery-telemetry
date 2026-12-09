@@ -129,6 +129,45 @@ def test_peer_cloud_below_minimum_raster_density_restores_vectors():
 """)
 
 
+def test_peer_cloud_zoom_during_sim_discards_coarse_images():
+    dashboard=(ROOT/'dashboard/index.html').read_text()
+    start=dashboard.index('function applyView(){')
+    apply_view=dashboard[start:dashboard.index('function screenToWorld(',start)]
+    assert node(CLOUD_RASTER_FIXTURE + apply_view + """
+(async () => {
+    global.window = {OrreryNetworkCore: c};
+    global.gsvg = svg;
+    global.gEls = elements;
+    global.netDims = () => ({w: 800, h: 600});
+    global.gView = {vx: 0, vy: 0, k: 1.5};
+    global.appliedViewZoom = 1;
+    global.netSuspended = false;
+    global.simRAF = 0;
+    applyView();
+    await finishDecodes();
+    const old = images();
+    assert.equal(old.length, 2);
+    old[0].events.load();
+    assert.equal(shapes[0].getAttribute('display'), 'none');
+    assert.equal(old[1].getAttribute('display'), 'none');
+
+    global.simRAF = 1;
+    gView.k = 4;
+    applyView();
+    assert.equal(svg.getAttribute('viewBox'), '0.00 0.00 200.00 150.00');
+    assert.deepEqual(images(), []);
+    assert.ok(shapes.every(shape => shape.getAttribute('display') === null));
+    old[1].events.load();
+    await flush();
+    assert.ok(old.every(image => !image.isConnected));
+    assert.ok(shapes.every(shape => shape.getAttribute('display') === null));
+    assert.equal(decodes.length, 0);
+    assert.equal(rasterSizes.length, 2);
+    console.log(JSON.stringify(true));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
 def test_peer_cloud_size_change_rejects_pending_raster_results():
     assert node(CLOUD_RASTER_FIXTURE + """
 (async () => {

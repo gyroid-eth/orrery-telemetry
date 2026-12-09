@@ -459,6 +459,7 @@ function collectMachines(gmap){
 }
 const cloudRasters=new Map();
 const CLOUD_BLUR_REGION={x:'-40%',y:'-40%',width:'180%',height:'180%'};
+const CLOUD_MIN_RASTER_DENSITY=.4;
 
 function cloudBlur(id){
   const blur=svgEl('filter',{id,...CLOUD_BLUR_REGION,'data-peer-cloud-def':'1'});
@@ -481,6 +482,15 @@ function discardCloudRaster(shape){
   delete shape.cloudRaster;
   raster.image?.remove();
   shape.removeAttribute('display');
+}
+
+function invalidateCloudRastersForZoom(gEls,zoom){
+  const minDensity=zoom*(root.devicePixelRatio||1)*CLOUD_MIN_RASTER_DENSITY;
+  for(const {veil,core} of gEls?.clouds||[]){
+    for(const shape of [veil,core]){
+      if(shape.cloudRaster?.density<minDensity)discardCloudRaster(shape);
+    }
+  }
 }
 
 function positionCloudRaster(shape){
@@ -545,18 +555,18 @@ function rasterizeClouds(gEls,zoom){
       // Fit large clouds inside the texture budget while keeping their SVG bounds.
       if(Math.max(pixelW,pixelH)>4096||area>2e6){
         const cappedScale=Math.min(scale,4096/(Math.max(w,h)*1.8),Math.sqrt(2e6/(w*h))/1.8);
-        // Keep at least 40% of the displayed pixel density in both dimensions.
-        if(cappedScale<displayScale*.4){
-          discardCloudRaster(shape);
-          continue;
-        }
         pixelW=Math.max(1,Math.floor(w*1.8*cappedScale));
         pixelH=Math.max(1,Math.floor(h*1.8*cappedScale));
+      }
+      const density=Math.min(pixelW/(w*1.8),pixelH/(h*1.8));
+      if(density<displayScale*CLOUD_MIN_RASTER_DENSITY){
+        discardCloudRaster(shape);
+        continue;
       }
       const key=[shape.localName,cloud.color,w,h,r,pixelW,pixelH].join(',');
       if(shape.cloudRaster?.key===key)continue;
       discardCloudRaster(shape);
-      const raster=shape.cloudRaster={key,w,h,r};
+      const raster=shape.cloudRaster={key,w,h,r,density};
       if(!cloudRasters.has(key)){
         if(cloudRasters.size>=24)cloudRasters.delete(cloudRasters.keys().next().value);
         cloudRasters.set(key,cloudRasterSource(shape,gradient,box,pixelW,pixelH));
@@ -1305,7 +1315,7 @@ function summarizeAgentCounts(localAgents,peerSnapshot){
   return {multiMachine:groups.length>1,totalWorking,totalWaiting,groups};
 }
 
-const api={defaults,parameters,tuning,svgEl,createDefs,PEER_TONE_COLOR,PEER_TONE_RGB,EMOJI_FONT_STACK,normalizeHexColor,hexToRgbString,resolveToneToken,resolveMachineColor,resolveMachineStyle,machineShapeEl,machineBadgeHtml,machineBadgeNode,mergePeerSnapshot,collectMachines,summarizeAgentCounts,buildElements,paintMailCounts,mailPairKey,mailTotals,mailStroke,detachNodeLabels,syncNodeLabel,raiseLabelLayer,step,paint,rasterizeClouds,separateNodes,fit};
+const api={defaults,parameters,tuning,svgEl,createDefs,PEER_TONE_COLOR,PEER_TONE_RGB,EMOJI_FONT_STACK,normalizeHexColor,hexToRgbString,resolveToneToken,resolveMachineColor,resolveMachineStyle,machineShapeEl,machineBadgeHtml,machineBadgeNode,mergePeerSnapshot,collectMachines,summarizeAgentCounts,buildElements,paintMailCounts,mailPairKey,mailTotals,mailStroke,detachNodeLabels,syncNodeLabel,raiseLabelLayer,step,paint,rasterizeClouds,invalidateCloudRastersForZoom,separateNodes,fit};
 root.OrreryNetworkCore=api;
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);
