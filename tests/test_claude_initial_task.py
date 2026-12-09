@@ -79,6 +79,20 @@ def _result(tool_use_id: str, *, error: bool = False) -> dict:
 REPORT_OK = _result("report1")
 
 
+def _background_tool(tool_use_id: str) -> dict:
+    return {"type": "tool_use", "id": tool_use_id, "name": "Bash",
+            "input": {"command": "true", "run_in_background": True}}
+
+
+def _task_notification(tool_use_id: str) -> dict:
+    return {"type": "user", "origin": {"kind": "task-notification"}, "message": {
+        "role": "user",
+        "content": (f"<task-notification>\n<task-id>task-{tool_use_id}</task-id>\n"
+                    f"<tool-use-id>{tool_use_id}</tool-use-id>\n"
+                    "<status>completed</status>\n</task-notification>"),
+    }}
+
+
 def _status(projects: pathlib.Path, head: str = HEAD, since: float = 0) -> dict:
     result = subprocess.run(
         [sys.executable, str(HELPER), str(projects), str(since), head, "ParentAgent"],
@@ -100,6 +114,54 @@ def test_a_first_turn_that_ends_with_the_report_is_reported(tmp_path):
     _transcript(tmp_path / "p" / "a.jsonl", _assistant(TOOL, stop="tool_use"), RESULT,
                 _assistant(REPORT, stop="tool_use"), REPORT_OK, _assistant(DONE, stop="end_turn"))
     assert _status(tmp_path)["status"] == "reported"
+
+
+@pytest.mark.parametrize(("tool", "expected"), [
+    (_background_tool("bg1"), "working"),
+    (dict(TOOL, id="bg1"), "ended_without_report"),
+])
+def test_a_turn_ending_without_a_report_waits_for_background_work(tmp_path, tool, expected):
+    _transcript(tmp_path / "p" / "a.jsonl", _assistant(tool, stop="tool_use"),
+                _result("bg1"), _assistant(QUESTION, stop="end_turn"))
+    assert _status(tmp_path)["status"] == expected
+
+
+def test_a_report_after_a_background_completion_is_seen_on_append(tmp_path):
+    module = runpy.run_path(str(HELPER))
+    turn = module["FirstTurn"](HEAD, "ParentAgent")
+    path = tmp_path / "p" / "a.jsonl"
+    _transcript(path, _assistant(_background_tool("bg1"), stop="tool_use"), _result("bg1"),
+                _assistant(QUESTION, stop="end_turn"))
+    stream = module["Transcript"](path, turn)
+    stream.update()
+    with path.open("a", encoding="utf-8") as handle:
+        for row in (_task_notification("bg1"), _assistant(REPORT, stop="tool_use"),
+                    REPORT_OK, _assistant(DONE, stop="end_turn")):
+            handle.write(json.dumps(row) + "\n")
+    stream.update()
+    assert turn.status() == "reported"
+
+
+def test_a_turn_without_a_report_ends_only_after_all_background_completions(tmp_path):
+    path = tmp_path / "p" / "a.jsonl"
+    rows = (
+        _assistant(_background_tool("bg1"), _background_tool("bg2"), stop="tool_use"),
+        _result("bg1"), _result("bg2"), _assistant(QUESTION, stop="end_turn"),
+        _task_notification("bg2"), _task_notification("bg2"),
+        _assistant(QUESTION, stop="end_turn"),
+    )
+    _transcript(path, *rows)
+    assert _status(tmp_path)["status"] == "working"
+    _transcript(path, *rows, _task_notification("bg1"))
+    assert _status(tmp_path)["status"] == "working"
+    _transcript(path, *rows, _task_notification("bg1"), _assistant(QUESTION, stop="end_turn"))
+    assert _status(tmp_path)["status"] == "ended_without_report"
+
+
+def test_a_failed_background_tool_does_not_delay_the_no_report_status(tmp_path):
+    _transcript(tmp_path / "p" / "a.jsonl", _assistant(_background_tool("bg1"), stop="tool_use"),
+                _result("bg1", error=True), _assistant(QUESTION, stop="end_turn"))
+    assert _status(tmp_path)["status"] == "ended_without_report"
 
 
 def test_a_report_that_mail_refused_is_not_a_report(tmp_path):
