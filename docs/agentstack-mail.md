@@ -151,6 +151,7 @@ ORRERY Mail は **instance scope**（新しい方式）を本線とします。�
 - **project scope（古い方式・既存環境で維持）**:
   - 既存の **project scope** 環境（`install-state.json` がある、`--update-mail`、`connections/local.json` が `project`）は通常の installer / updater では変更せず、`scope_mode: "project"` のまま維持します。
   - project scope で `project_key` / `human_key` を省略または空にすると `MIGRATION_REQUIRED` を返します。従来の明示指定と従来の保護フォルダ設定が引き続き適用されます。
+  - 承認済みの相手には、`名前@/project のパス` で project を明示して送れます。パスにピリオドがあってもかまいません（`BlueLake@/work/project.v2`）。Mail は symlink を解決して登録済みの project と照合し、宛先・CC・BCC のどれかを確かめられなければ配送しません。
   - 既存の project scope 環境を instance scope へ切り替えるには `agentstack-cutover` を使います。
 
 ### 保護フォルダ台帳（`agentstack-protected-roots`）

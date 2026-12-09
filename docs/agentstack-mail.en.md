@@ -144,6 +144,7 @@ Direct loopback connections (such as top-level Claude Code connected directly to
   - Reservation hooks read `$AGENTSTACK_HOME/protected-roots.json` (managed via `agentstack-protected-roots`) immediately before edits and match physical absolute paths.
 - **project scope (legacy, preserved on existing installs)**:
   - Existing **project scope** installations (`scope_mode: "project"`) are left unchanged by normal installs and updates. Omitting `project_key` returns `MIGRATION_REQUIRED`, and legacy protection settings continue to apply until cutover.
+  - You can name the project explicitly for an approved contact as `Name@/project/path`. The path may contain periods (`BlueLake@/work/project.v2`). Mail resolves symlinks, matches the path against a registered project, and delivers nothing if any To, CC or BCC recipient cannot be confirmed.
   - To switch an existing `project scope` installation to `instance scope`, use `agentstack-cutover` (`preflight` / `run --dry-run` / `run` / `rollback`) — see [Switch from project scope to instance scope](instance-scope-cutover.en.md). For read-only low-level inspection you can also run `agentstack-scope-migrate plan [--json]`, which writes nothing and returns `ready` / `blocked` / `unknown` (exit code 0 / 2 / 3); see [Preflight and low-level scope migration reference](scope-migration-preflight.en.md).
 
 ## Installation and lifecycle
