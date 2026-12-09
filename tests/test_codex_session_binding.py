@@ -2175,18 +2175,28 @@ def test_deck_new_agent_handoff_reaches_recorder_and_reader(
     binding_env, monkeypatch, tmp_path: Path
 ) -> None:
     runtime = binding_env["runtime"]
-    runtime.mkdir()
-    (runtime / "agent_token_Parent").write_text(
-        "parent-owner-token", encoding="utf-8"
-    )
+    runtime.mkdir(mode=0o700)
+    parent_token = "parent-owner-token"
+    (runtime / "agent_token_Parent").write_text(parent_token, encoding="utf-8")
+    parent_profile = {
+        "id": AGENT_ID + 1, "name": "Parent", "project_id": 1,
+        "program": "claude-code", "model": "test-model",
+    }
     launcher = tmp_path / "spawn_child.sh"
     launcher.write_text("#!/bin/bash\n", encoding="utf-8")
     launcher.chmod(0o755)
     launched: list[list[str]] = []
 
-    def mcp(method: str, _args: dict, timeout: int = 15) -> dict:
+    def mcp(method: str, args: dict, timeout: int = 15) -> dict:
         del timeout
+        if method == "whois":
+            assert args["agent_name"] == parent_profile["name"]
+            return {"ok": True, "data": parent_profile}
         if method == "register_agent":
+            if "existing_agent_id" in args:
+                assert args["existing_agent_id"] == parent_profile["id"]
+                assert args["registration_token"] == parent_token
+                return {"ok": True, "data": parent_profile}
             return {
                 "ok": True,
                 "data": {
@@ -2202,7 +2212,7 @@ def test_deck_new_agent_handoff_reaches_recorder_and_reader(
     monkeypatch.setattr(server, "RUNTIME_DIR", str(runtime))
     monkeypatch.setattr(server, "_spawn_name_status", lambda _name: "available")
     monkeypatch.setattr(server, "_mcp_call", mcp)
-    monkeypatch.setattr(server, "_runtime_agent_token", lambda _name: "parent-owner-token")
+    monkeypatch.setattr(server, "_runtime_agent_token", lambda _name: parent_token)
     # This handoff/recorder test isolates launch policy, which has real-process
     # integration coverage in test_spawn_child_codex_bin.py.
     monkeypatch.setattr(server.codex_models, "resolve_launcher", lambda: server.codex_models.LauncherPolicy())

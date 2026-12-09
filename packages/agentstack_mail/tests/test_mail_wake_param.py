@@ -421,9 +421,21 @@ def test_dashboard_spawn_task_mail_passes_wake_to(
     launcher.write_text("#!/bin/bash\n")
     launcher.chmod(0o755)
     calls: list[tuple[str, dict[str, Any]]] = []
+    parent_token = "parent-token"
+    parent_profile = {
+        "id": 71, "name": "GreenCastle", "project_id": 1,
+        "program": "claude-code", "model": "test-model",
+    }
 
     def fake_mcp(method: str, args: dict[str, Any], timeout: int = 15) -> dict[str, Any]:
         calls.append((method, args))
+        if method == "whois":
+            assert args["agent_name"] == parent_profile["name"]
+            return {"ok": True, "data": parent_profile}
+        if method == "register_agent" and "existing_agent_id" in args:
+            assert args["existing_agent_id"] == parent_profile["id"]
+            assert args["registration_token"] == parent_token
+            return {"ok": True, "data": parent_profile}
         return {
             "ok": True,
             "data": (
@@ -440,7 +452,7 @@ def test_dashboard_spawn_task_mail_passes_wake_to(
     monkeypatch.setattr(server, "SPAWN_SCRIPT", str(launcher))
     runtime = tmp_path / "runtime"
     runtime.mkdir()
-    (runtime / "agent_token_GreenCastle").write_text("parent-token")
+    (runtime / "agent_token_GreenCastle").write_text(parent_token)
     monkeypatch.setattr(server, "RUNTIME_DIR", str(runtime))
     monkeypatch.setattr(server, "HERE", str(tmp_path))
     monkeypatch.setattr(server, "_project_key", lambda: "/project")
@@ -460,7 +472,7 @@ def test_dashboard_spawn_task_mail_passes_wake_to(
     )
 
     result = server.do_spawn({"parent": "GreenCastle", "task": "Run checks", "dir": str(tmp_path)})
-    assert result["ok"] is True
+    assert result["ok"] is True, result
     send_calls = [args for method, args in calls if method == "send_message"]
     assert len(send_calls) == 1
     assert send_calls[0]["to"] == ["BlueLake"]
