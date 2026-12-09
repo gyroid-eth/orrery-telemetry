@@ -101,7 +101,7 @@ def test_antigravity_command_approval_still_notifies_parent(tmp_path):
     assert approval_notifies_parent(text, "agy", tmp_path).lines == ("Run this command?",)
 
 
-@pytest.mark.parametrize("fence", ["```text", "```"])
+@pytest.mark.parametrize("fence", ["```text"])
 def test_open_fenced_codex_example_is_not_an_approval(fence):
     text = f"{fence}\n{CODEX}"
     assert state(text) == "wait"
@@ -120,3 +120,10 @@ def test_open_fenced_codex_example_is_not_an_approval(fence):
 def test_codex_incomplete_or_stale_approval_is_not_current(text):
     assert state(text) == "wait"
     assert human_wait.observe(text, "codex", "ask") is None
+
+
+def test_a_leftover_closing_fence_does_not_hide_a_real_approval():
+    # History can cut an earlier opener off, leaving a lone fence above the card.
+    text = f"done\n```\n\n{CODEX}"
+    assert state(text) == "ask"
+    assert human_wait.observe(text, "codex", "ask") is not None

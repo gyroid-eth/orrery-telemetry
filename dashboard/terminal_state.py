@@ -122,7 +122,7 @@ def normalize(text):
     return _ANSI.sub('', text).replace('\r','').replace('\xa0',' ')
 
 
-def pane_fenced_rows(lines, *, include_bare_open=False):
+def pane_fenced_rows(lines):
     fenced_rows = set()
     fence = ""
     opening = 0
@@ -138,7 +138,7 @@ def pane_fenced_rows(lines, *, include_bare_open=False):
         elif not fence or (info and not explicit_opening):
             opening, fence, explicit_opening = index, delimiter, bool(info)
     # In a clipped pane an untagged delimiter may close an unseen opener.
-    if fence and (explicit_opening or include_bare_open):
+    if fence and explicit_opening:
         fenced_rows.update(range(opening, len(lines)))
     return fenced_rows
 
@@ -437,7 +437,10 @@ def current_modal_activity(current):
                 and all(re.fullmatch(r"[❯>›]?\s*\d+\.\s+.+", option)
                         for option in rows[index + 1:])):
             return "question"
-    if _ASK_YN_RE.search(rows[-1]):
+    # A bare footer keeps its old meaning for the display, unless it closes a
+    # command approval whose menu is incomplete (approval_menu said no above).
+    if _ASK_YN_RE.search(rows[-1]) or (
+            _ASK_CODEX_RE.fullmatch(rows[-1]) and "Yes, proceed (y)" not in "\n".join(rows[:-1])):
         return "ask"
     for index, row in enumerate(rows[:-1]):
         options = rows[index + 1:]
@@ -478,8 +481,7 @@ def approval_menu(current):
         footer = f"{next(tail, '').strip()} {footer}"
     hints = footer.split(" · ") if "Esc to cancel" in footer else ()
     claude = "Esc to cancel" in hints and len(hints) == len(set(hints)) and _CLAUDE_APPROVAL_HINTS.issuperset(hints)
-    if not (claude or _ASK_CODEX_RE.fullmatch(footer)) or len(current) - 1 in pane_fenced_rows(
-            current, include_bare_open=True):
+    if not (claude or _ASK_CODEX_RE.fullmatch(footer)) or len(current) - 1 in pane_fenced_rows(current):
         return None
     rows = list(islice(tail, 95))[::-1]
     if not claude and (not rows or _CODEX_LEGACY_MENU_RE.fullmatch("\n".join(map(str.strip, rows[-3:])))):
