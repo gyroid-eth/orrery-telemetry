@@ -81,8 +81,14 @@ _WORK_CODEX_RE = re.compile(
 _ASK_Q_RE = re.compile(r"Do you want to .+\?|Would you like to proceed")
 _ASK_OPT_RE = re.compile(r"(?m)^\s*[❯>›]?\s*1\.\s")
 _ASK_YN_RE = re.compile(r"\?\s*[\[(]y/n[\])]", re.IGNORECASE)
-_ASK_CODEX_RE = re.compile(
-    r"Press\s+enter\s+to\s+confirm\s+or\s+esc\s+to\s+cancel", re.IGNORECASE)
+_CODEX_APPROVAL_TITLE = "Would you like to run the following command?"
+_CODEX_APPROVAL_FOOTER = "Press enter to confirm or esc to cancel"
+_ASK_CODEX_RE = re.compile(_CODEX_APPROVAL_FOOTER.replace(" ", r"\s+"), re.IGNORECASE)
+_CODEX_LEGACY_MENU_RE = re.compile(
+    r"Would you like to run (?:the following|this) command\?\n(?:› )?(?:1\. )?Yes\n(?:› )?(?:2\. )?No")
+_CODEX_OTHER_APPROVAL_RE = re.compile(
+    r"Would you like to (?:make the following edits|grant these permissions|send input to .+)\?"
+    r"|Do you want to approve network access to .+\?|.+ needs your approval\.")
 _QUESTION_RE = re.compile(r"Enter to select.{0,80}Esc to cancel")
 _CLAUDE_APPROVAL_SCROLL_RE = re.compile(r"[↑↓] [1-9]\d* more lines?")
 _CLAUDE_CHROME_CHOICE_RE = re.compile(
@@ -402,7 +408,7 @@ def current_modal_activity(current):
     rows = [row.strip() for row in current[-40:] if row.strip()]
     if agy_url_approval(rows) or agy_mcp_approval(rows) or agy_command_approval(rows):
         return "ask"
-    if claude_approval(current) or _codex_wrapped_approval(rows):
+    if approval_menu(current):
         return "ask"
     rows = [row.strip() for row in current[-16:] if row.strip()]
     if not rows:
@@ -427,67 +433,74 @@ def current_modal_activity(current):
                 and all(re.fullmatch(r"[❯>›]?\s*\d+\.\s+.+", option)
                         for option in rows[index + 1:])):
             return "question"
-    if _ASK_CODEX_RE.fullmatch(rows[-1]) or _ASK_YN_RE.search(rows[-1]):
+    # Preserve the legacy minimal display controls. A native command menu
+    # with a footer uses the same evidence as the parent notification.
+    if (_ASK_YN_RE.search(rows[-1]) or _ASK_CODEX_RE.fullmatch(rows[-1])
+            and (len(rows) == 1 or _CODEX_LEGACY_MENU_RE.fullmatch("\n".join(rows[-4:-1])))):
         return "ask"
-    for index, row in enumerate(rows):
-        if _ASK_Q_RE.match(row) and rows[index + 1:]:
-            options = rows[index + 1:]
-            # Claude's edit approval places this control hint after the menu.
-            # Keep the question and numbered choices mandatory; arbitrary later
-            # output must still invalidate an old approval screen.
-            if _is_claude_approval_footer(options[-1]):
-                options = options[:-1]
-                if options and _CLAUDE_APPROVAL_SCROLL_RE.fullmatch(options[-1]):
-                    options = options[:-1]
-            if (any(_ASK_OPT_RE.match(option) for option in options)
-                    and all(re.fullmatch(r"[❯>›]?\s*\d+\.\s+.+", option) for option in options)):
-                return "ask"
+    for index, row in enumerate(rows[:-1]):
+        options = rows[index + 1:]
+        if (_ASK_Q_RE.match(row) and any(_ASK_OPT_RE.match(option) for option in options)
+                and all(re.fullmatch(r"[❯>›]?\s*\d+\.\s+.+", option) for option in options)):
+            return "ask"
     return None
 
 
-_CLAUDE_APPROVAL_FOOTER_EXTRAS = {"Tab to amend", "ctrl+x r to report unwanted prompt"}
+_APPROVAL_OPTION_RE = re.compile(r" {0,4}([❯›] )?([1-9])\. (\S.*)")
+_CLAUDE_APPROVAL_HINTS = {"Esc to cancel", "Tab to amend", "ctrl+x r to report unwanted prompt"}
 
 
-def _is_claude_approval_footer(line: str) -> bool:
-    # Claude Code has shipped "Esc to cancel · Tab to amend" and the reverse.
-    parts = line.strip().split(" · ")
-    return (
-        "Esc to cancel" in parts
-        and len(parts) == len(set(parts))
-        and set(parts) <= _CLAUDE_APPROVAL_FOOTER_EXTRAS | {"Esc to cancel"}
-    )
-
-
-_CLAUDE_APPROVAL_OPTION_RE = re.compile(r" {0,6}(❯ )? ?([1-9])\. \S.*")
-
-
-def claude_approval(current):
-    """Claude's permission menu at the end of the screen, wrapped rows included."""
-    rows = [row.rstrip() for row in current[-40:] if row.strip()]
-    if not rows or not _is_claude_approval_footer(rows.pop()):
-        return False
-    if rows and _CLAUDE_APPROVAL_SCROLL_RE.fullmatch(rows[-1].strip()):
-        rows.pop()
-    numbers, focused = [], 0
-    while rows and (not numbers or numbers[0] != 1):
+def _approval_options(rows, cursor):
+    """Consume consecutive choices at the end of the screen, including wraps."""
+    options = []
+    while rows:
         row = rows.pop()
-        if option := _CLAUDE_APPROVAL_OPTION_RE.fullmatch(row):
-            numbers.insert(0, int(option[2]))
-            focused += bool(option[1])
-        elif not row.startswith("     "):  # a wrapped label is indented further
-            return False
-    if len(numbers) < 2 or numbers != list(range(1, len(numbers) + 1)) or focused != 1:
-        return False
-    # The question itself wraps in a narrow pane.
-    return any(_ASK_Q_RE.match(" ".join(row.strip() for row in rows[-height:]))
-               for height in range(1, min(4, len(rows)) + 1))
+        if option := _APPROVAL_OPTION_RE.fullmatch(row):
+            options.append(option)
+            if option[2] == "1":
+                break
+        elif rows and row.startswith("     "):
+            rows[-1] += " " + row.strip()
+        else:
+            return []
+    if (len(options) >= 2 and [int(option[2]) for option in options] == list(range(len(options), 0, -1))
+            and [option[1] for option in options if option[1]] == [cursor]):
+        return [option[3] for option in reversed(options)]
+    return []
 
 
-def _codex_wrapped_approval(rows):
-    """A narrow Codex approval wraps its footer under the focused menu."""
-    return (len(rows) >= 3 and not _ASK_CODEX_RE.fullmatch(rows[-1])
-            and bool(_ASK_CODEX_RE.fullmatch(f"{rows[-2]} {rows[-1]}"))
-            and any(re.match(r"› [1-9]\. \S", row) for row in rows[-12:-2]))
+def approval_menu(current):
+    """Return the harness and any fixed lines safe to quote in a notification."""
+    rows = [row.rstrip() for row in current[-96:] if row.strip()]
+    if not rows:
+        return None
+    footer = rows.pop().strip()
+    hints = footer.split(" · ")
+    if "Esc to cancel" in hints and len(hints) == len(set(hints)) and _CLAUDE_APPROVAL_HINTS.issuperset(hints):
+        if rows and _CLAUDE_APPROVAL_SCROLL_RE.fullmatch(rows[-1].strip()):
+            rows.pop()
+        choices = _approval_options(rows, "❯ ")
+        if (choices and choices[0] == "Yes" and choices[-1] == "No"
+                and any(_ASK_Q_RE.match(" ".join(row.strip() for row in rows[-height:]))
+                        for height in range(1, min(4, len(rows)) + 1))):
+            return "claude", (footer,)
+    elif footer == _CODEX_APPROVAL_FOOTER or (rows and f"{rows[-1].strip()} {footer}" == _CODEX_APPROVAL_FOOTER):
+        if footer != _CODEX_APPROVAL_FOOTER:
+            rows.pop()
+        choices = _approval_options(rows, "› ")
+        if not choices:
+            return None
+        headings = [row.strip() for row in rows]
+        headings += [f"{first} {second}" for first, second in zip(headings, headings[1:])]
+        if _CODEX_APPROVAL_TITLE not in headings:
+            if any(_CODEX_OTHER_APPROVAL_RE.fullmatch(row) for row in headings):
+                return "codex", ()
+        elif (choices[0] == "Yes, proceed (y)"
+              and choices[-1] == "No, and tell Codex what to do differently (esc)"
+              and all(choice.startswith(("Yes, and don't ask again for ", "Yes, and allow these permissions ",
+                                         "No, continue without running it")) for choice in choices[1:-1])):
+            return "codex", (_CODEX_APPROVAL_TITLE, _CODEX_APPROVAL_FOOTER)
+    return None
 
 
 def activity(text):
