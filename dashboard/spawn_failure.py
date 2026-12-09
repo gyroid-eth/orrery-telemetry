@@ -53,6 +53,8 @@ TEXTS = {
     "cli_setup": ("startup", "{cli} needs its first-run setup on the computer. Open it once in a terminal."),
     "cli_question": ("startup", "{cli} is asking a one-time question on the computer. "
                                 "Open it once in a terminal and answer it."),
+    "codex_model_migration": ("startup", "Codex is waiting at a model migration screen. "
+                                         "Choose another model and retry."),
     "cli_screen": ("startup", "{cli} showed a screen ORRERY does not recognise."),
     "login_exit": ("startup", "{cli} did not start. Its login shell stopped before the working folder check was recorded."),
     "pane_identity": ("startup", "The launcher could not identify the {cli} pane."),

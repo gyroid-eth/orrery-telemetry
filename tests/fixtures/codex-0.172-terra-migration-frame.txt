@@ -1,0 +1,9 @@
+
+  GPT-5.6 Terra retires on December 23, 2026.
+
+  Switch to GPT-6.1 Terra to continue working in Codex.
+
+› 1. Try new model
+  2. Use existing model
+
+  enter/esc confirm · ^c quit

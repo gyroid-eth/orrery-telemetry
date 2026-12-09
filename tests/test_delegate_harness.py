@@ -25,7 +25,7 @@ def test_claude_codex_procedure_matches_reviewed_text():
     before, remainder = SKILL.read_bytes().split(START.encode(), 1)
     _, after = remainder.split(END.encode(), 1)
     assert hashlib.sha256(before + after).hexdigest() == (
-        '71a814f929cd4d8d3de0c6880ca5e9454248f97567f26b75e3d4df02795dc0b6')
+        '1f512532f1842fc0908dba45170697d45795d31f9324e7b237f9e191de29490c')
 
 
 def test_child_completion_instructions_agree_across_harnesses():
@@ -63,7 +63,8 @@ def test_documented_request_uses_current_public_api_contract():
         assert f'DELEGATE_{field.upper()}' in body and f'`{field}`' in api
 
 
-@pytest.mark.parametrize('outcome', ['pending', 'dynamic', 'antigravity', 'fixed-effort', 'refused', 'transport'])
+@pytest.mark.parametrize('outcome', ['pending', 'default-directory', 'dynamic', 'antigravity', 'fixed-effort',
+                                     'refused', 'transport'])
 def test_documented_curl_request_and_cleanup(tmp_path, outcome):
     tools = tmp_path / 'bin'
     tools.mkdir()
@@ -99,14 +100,18 @@ else:
     task.write_text(content)
     requests = tmp_path / 'requests'
     requests.mkdir()
+    explicit_dir = tmp_path / 'chosen workspace'
+    explicit_dir.mkdir()
     record = tmp_path / 'events.jsonl'
     env = {**os.environ, 'PATH': f'{tools}:/usr/bin:/bin', 'AGENT_NAME': 'ParentTesla',
            'PARENT_AGENT': 'GrandparentTesla', 'DELEGATE_PROVIDER': 'strata',
            'DELEGATE_HARNESS': 'hermes', 'DELEGATE_MODEL': 'formal-model-id',
-           'DELEGATE_DIR': str(tmp_path), 'DELEGATE_TASK_FILE': str(task),
+           'DELEGATE_DIR': str(explicit_dir), 'DELEGATE_TASK_FILE': str(task),
            'AGENTSTACK_PORT': '12345', 'TMPDIR': str(requests),
            'RECORD': str(record), 'OUTCOME': outcome}
     route = {'harness': 'hermes'}
+    if outcome == 'default-directory':
+        env.pop('DELEGATE_DIR')
     if outcome == 'dynamic':
         env.update(DELEGATE_PROVIDER='strata-epyc', DELEGATE_URL_INDEX='0',
                    DELEGATE_URL_KEY='opaque-key')
@@ -121,17 +126,18 @@ else:
     script = re.search(r'```bash\n(.*?)\n```', native_section(), re.S)[1]
     result = subprocess.run(['/bin/bash', '-c', script], env=env, cwd=tmp_path,
                             capture_output=True, text=True, timeout=10)
+    assert record.exists(), result.stderr
     events = [json.loads(line) for line in record.read_text().splitlines()]
     post = events[0]
     assert post['mode'] == 0o600
     assert post['payload'] == {'provider': env['DELEGATE_PROVIDER'],
                                'model': env['DELEGATE_MODEL'], 'parent': env['AGENT_NAME'],
-                               'dir': str(tmp_path), 'task': content, 'async': True,
+                               'dir': env.get('DELEGATE_DIR', str(tmp_path.resolve())), 'task': content, 'async': True,
                                **route}
     assert 'http://127.0.0.1:12345/api/spawn' in post['args']
     assert not list(requests.iterdir())
     assert not (tmp_path / 'forbidden').exists()
-    if outcome in ('pending', 'dynamic', 'antigravity', 'fixed-effort'):
+    if outcome in ('pending', 'default-directory', 'dynamic', 'antigravity', 'fixed-effort'):
         assert result.returncode == 0, result.stderr
         assert [event['kind'] for event in events] == ['post', 'status']
         assert 'name=BrightCurie' in events[1]['args']
