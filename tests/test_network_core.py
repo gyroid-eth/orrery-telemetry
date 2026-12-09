@@ -47,19 +47,25 @@ class El {
 }
 const decodes = [];
 const rasterSizes = [];
+const rasterFrames = [];
 global.devicePixelRatio = 2;
+global.requestAnimationFrame = callback => rasterFrames.push(callback);
 global.document = {
     createElementNS: (_, tag) => new El(tag),
     createElement: () => ({
         getContext: () => ({drawImage() {}}),
-        toDataURL() {
+        toBlob(callback) {
             rasterSizes.push([this.width, this.height]);
-            return 'data:image/png;base64,';
+            queueMicrotask(() => callback({}));
         },
     }),
 };
 global.XMLSerializer = class {serializeToString() { return '<svg/>'; }};
 global.Image = class {decode() { return new Promise(resolve => decodes.push(resolve)); }};
+global.FileReader = class {readAsDataURL() {
+    this.result = 'data:image/png;base64,';
+    queueMicrotask(() => this.onloadend());
+}};
 const svg = new El('svg');
 const agents = new Map([
     ['A', {machineId: 'fixture', x: 0, y: 0}],
@@ -70,9 +76,17 @@ const {veil, core, grp} = elements.clouds[0];
 const shapes = [veil, core];
 const images = () => grp.children.filter(el => el.localName === 'image');
 const flush = () => new Promise(resolve => setImmediate(resolve));
+const flushRasterFrames = async () => {
+    await flush();
+    while (rasterFrames.length) {
+        assert.equal(rasterFrames.length, 1);
+        rasterFrames.shift()();
+        await flush();
+    }
+};
 const finishDecodes = async () => {
     decodes.splice(0).forEach(resolve => resolve());
-    await flush();
+    await flushRasterFrames();
 };
 c.paint(agents, elements, 13);
 """
@@ -174,7 +188,7 @@ def test_peer_cloud_size_change_rejects_pending_raster_results():
     c.rasterizeClouds(elements, 1);
     assert.equal(decodes.length, 2);
     decodes.shift()();
-    await flush();
+    await flushRasterFrames();
     const [pending] = images();
     assert.equal(pending.getAttribute('display'), 'none');
     agents.get('B').x += 40;

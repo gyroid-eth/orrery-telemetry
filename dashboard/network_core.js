@@ -458,6 +458,7 @@ function collectMachines(gmap){
   });
 }
 const cloudRasters=new Map();
+let cloudRasterFrame=Promise.resolve();
 const CLOUD_BLUR_REGION={x:'-40%',y:'-40%',width:'180%',height:'180%'};
 const CLOUD_MIN_RASTER_DENSITY=.4;
 
@@ -518,11 +519,21 @@ function cloudRasterSource(shape,gradient,{w,h,r},pixelW,pixelH){
 
   const vector=new root.Image();
   vector.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(new XMLSerializer().serializeToString(art));
-  return vector.decode().then(()=>{
+  return vector.decode().then(async()=>{
+    // Canvas readback can block the main thread even with asynchronous encoding.
+    const frame=cloudRasterFrame.then(()=>new Promise(resolve=>root.requestAnimationFrame(resolve)));
+    cloudRasterFrame=frame;
+    await frame;
     const canvas=document.createElement('canvas');
     canvas.width=pixelW;canvas.height=pixelH;
     canvas.getContext('2d').drawImage(vector,0,0,pixelW,pixelH);
-    return canvas.toDataURL();
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve));
+    if(!blob)return null;
+    return new Promise(resolve=>{
+      const reader=new root.FileReader();
+      reader.onloadend=()=>resolve(reader.result);
+      reader.readAsDataURL(blob);
+    });
   }).catch(()=>null);
 }
 
