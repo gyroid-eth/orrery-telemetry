@@ -11815,7 +11815,8 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
 
     # Only complete native queue chrome may expose the work block above it.
     queue_removed = False
-    if codex_composer and current and current[-1].rstrip() == '    ⇧← edit last queued message':
+    if (codex_composer and current and current[-1].rstrip() in (
+            '    ⇧← edit last queued message', '    shift+← edit last queued message')):
         start = len(current) - 2
         while start >= 0 and current[start].startswith('  '):
             start -= 1
