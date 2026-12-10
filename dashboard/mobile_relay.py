@@ -1151,7 +1151,8 @@ class Handler(BaseHTTPRequestHandler):
             capability=self.server.mobile_spawn.capability()
             self._send(200,self.server.mobile_spawn.launch(capability['epoch'],payload))
         except mobile_spawn.SpawnError as error:
-            self._send(error.status,{'error':str(error)})
+            # A refused choice names this machine's reason; the code stays for older clients.
+            self._send(error.status,{'error':str(error),**({'reason':error.reason} if error.reason else {})})
 
     def _push_post(self):
         self.close_connection=True

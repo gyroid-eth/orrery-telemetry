@@ -1256,6 +1256,12 @@ metadata pageのloopback経路は`/api/mobile-mail-page`、固定24hの内部cac
 
 `POST /view/spawn` の `directory` は従来どおり整数です。利用可能な既定候補は元の順番で並び、番号は発行元のカタログでのみ使用できます。relay は選択先の正規化パスを再検証し、その後でセッション世代を照合してから起動を転送します。ローカルの `POST /api/spawn` には `require_spawn_root: true` を付けます。この指定では dry-run を含め、Dashboard の現在の許可ルート内にある正規化済みの絶対パスが必要です。`remember_directory: true` を指定した起動が受理されると、relay はフォルダ1件をメモリに保持します。Demo モードでも、同じセッション世代の次のカタログは再確認済みの `last_directory` を返します。世代の変更や失効で記録を消します。ブラウザーのストレージには実パスを保存しません。利用可能な先頭の既定候補が初期選択です。
 
+### 別の機械からの起動の選択（`launch_choices`）
+
+API 31 のセッション（`configurable: true`）では、`GET /view/spawn` が `launch_choices: 1` と `naming`（`scientists` と `adjectives`。使用中の scientist は除きます）を返します。別の機械の ORRERY の New agent は、この印があるときだけ harness・Computer use・Browser・名前・role の欄を出し、印のない古い relay には従来どおり `computer: false`・`browser: false`・`role: ""` を送ります。各 harness の候補には、従来の `browser_modes`・`computer_modes`・`personal_browser`・`browser_ego_reason`・`computer_use_reason` に加え、Temporary Chrome を出せない機械では `browser_temporary_reason` が付きます。`computer_use_reason` は、Computer use を出せない機械（`computer_use: false`）でも付きます。
+
+`POST /view/spawn` は省略可能な `name` を受け付け、Dashboard の `POST /api/spawn` に渡します。`name` の形は `POST /api/spawn` と同じで、大文字で始まる英字2〜64文字です（`BoldCurie` のように）。同じ形の部分をハイフン1つでつなぐこともできます（`Bold-Curie`）。名前の衝突はその起動で決まります。relay は受付票を作る前に、選択を自分のカタログと照合します。出せない harness・effort・Computer use・Browser の種類、使えない My Browser、profile のない ego lite の sign-in、Temporary Chrome も My Browser も出さない harness への古い形の `browser: true`、`configurable: false` での名前・role・道具の指定は、400 の `{"error": "invalid_launch", "reason": "<理由>"}` で断ります。`reason` はその機械のカタログの文で、起動はしません。古いクライアントは `error` だけを読みます。relay 経由の model が Computer use `off` を選んだときは、Dashboard に `tools.screen_off: true` を渡します。
+
 ## スマホのTerminal（API 31）
 
 通常の閲覧契約は維持し、別opt-inのpane adapterを追加します。previewとwriteは既定オフで、readerの有効化と`--phone-policy-reviewed`による運用者の申告が必要です（端末限定は複数可の推奨で、製品によるpolicy検証ではありません）。`GET /view/terminal`はcapability、POSTは固定`/view/terminal/{targets,preview,prepare,commit,cancel,status,image,file,keys,interrupt,steer,queue,approve,answer,escape,session}`の16本です。targets/previewを含む全POSTに本人・固定外側Host・単一の一致Origin・有限JSONを要求し、queryや任意proxyは受けません。本文へowner/reader identityを渡せません。readerが固定loopback `/_mobile/terminal/<operation>`へcontract `orrery-mobile-pane-v1`、owner、reader epochを付与し、両側capability/API31を照合します。起動epochが変われば旧handle/intentは失効します。
