@@ -36,10 +36,17 @@ def test_ego_requires_mode_and_accepts_profile_id():
         child_tools.normalize(None, {"browser_mode": "ego", "browser_profile": "two, ids"})
 
 
-def test_ego_prompt_carries_the_id_and_no_dont_use_line():
+def test_ego_prompt_passes_profile_only_when_creating_the_task_space():
     spec = child_tools.normalize(None, {"browser_mode": "ego", "browser_profile": "Profile 5"})
     text = child_tools.prompt_text(spec, "claude")
-    assert 'profile id Profile 5' in text and 'profileId: "Profile 5"' in text
+    assert "profile id Profile 5" in text
+    space = '"orrery/<child>/<slug>"'
+    create = f'await taskSpace({space}, {{profileId: "Profile 5"}});'
+    finish = f'await taskSpace({space}); await task.finish({{ keep: [] }});'
+    assert create in text
+    assert finish in text
+    assert text.index(create) < text.index(finish)
+    assert "Always pass profileId" not in text
     assert "do not use" not in text.lower()
     assert "ego-browser nodejs" in text
     other = child_tools.prompt_text(child_tools.normalize(None, {"browser_mode": "off"}), "claude")
