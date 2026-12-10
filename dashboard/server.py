@@ -16896,6 +16896,21 @@ def _validate_machine_style_color(raw) -> tuple[str | None, str | None]:
     return val.lower(), None
 
 
+def _parse_peer_colors(raw, peer_labels: set[str]) -> dict[str, str]:
+    """Keep only valid local color overrides for configured peers."""
+    if not isinstance(raw, dict):
+        return {}
+    colors: dict[str, str] = {}
+    for raw_label, raw_color in raw.items():
+        label = str(raw_label or "").strip()
+        if label not in peer_labels:
+            continue
+        color, color_err = _validate_machine_style_color(raw_color)
+        if color_err is None and color is not None:
+            colors[label] = color
+    return colors
+
+
 def _resolve_machine_style(label: str, raw_style=None, *, auto_style=None, order_index: int | None = None) -> dict:
     auto = dict(auto_style) if isinstance(auto_style, dict) else _default_machine_style(label, order_index=order_index)
     emoji = None
@@ -17073,6 +17088,7 @@ def _load_peer_snapshot_config() -> dict | None:
         "machine_style": _resolve_machine_style(self_label, raw_machine_style),
         "created_at": created_at,
         "peers": peers,
+        "peer_colors": _parse_peer_colors(data.get("peer_colors"), set(peers)),
     }
 
 
@@ -17871,6 +17887,14 @@ def _peer_snapshot_payload() -> dict:
                 else:
                     peer_styles[lbl] = dict(results[lbl]["machine_style"])
 
+    # Local, display-only overrides. They never enter what this machine
+    # advertises to peers; the shared style stays untouched.
+    peer_color_overrides = cfg.get("peer_colors") or {}
+    for lbl in peer_labels:
+        override = peer_color_overrides.get(lbl)
+        if override:
+            peer_styles[lbl] = {**peer_styles[lbl], "color": override}
+
     local_inst = f"peer-{self_label}"
     local_machine = {
         "id": local_inst, "mail_instance_id": local_inst, "peer_id": self_label,
@@ -17925,6 +17949,8 @@ def _peer_snapshot_payload() -> dict:
             "connection": {"state": state, "label": conn_label, "last_contact_at": synced_at,
                            "next_retry_at": retry_at, "auth_state": auth, "directory_synced_at": synced_at, "directory_stale": stale},
         }
+        if peer_color_overrides.get(lbl):
+            peer_machine["color_override"] = True
         machines.append(peer_machine)
         seen_remote: set[str] = set()
         for row in raw_remote:
@@ -17989,7 +18015,71 @@ def _peer_snapshot_payload() -> dict:
     return {"configured": True, "version": 1, "synthetic": False, "machines": machines, "agents": agents, "messages": messages}
 
 
+def _write_peer_config_file(cfg_path: Path, data: dict) -> bool:
+    raw_out = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    try:
+        fd, tmp_name = tempfile.mkstemp(dir=str(cfg_path.parent), prefix=".peer-mail.", suffix=".tmp")
+        try:
+            try:
+                os.fchmod(fd, 0o600)
+            except AttributeError:
+                os.chmod(tmp_name, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(raw_out)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_name, cfg_path)
+        except Exception:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+            raise
+    except OSError:
+        return False
+    return True
+
+
+def _update_peer_color_override(payload: dict) -> tuple[int, dict]:
+    """Save or clear this machine's display-only color for one configured peer."""
+    if "emoji" in payload:
+        return 400, {"ok": False, "error": "peer overrides support color only"}
+    if "color" not in payload:
+        return 400, {"ok": False, "error": "color is required for a peer override"}
+    color, color_err = _validate_machine_style_color(payload.get("color"))
+    if color_err is not None:
+        return 400, {"ok": False, "error": color_err}
+    with _PEER_STYLE_WRITE_LOCK:
+        cfg = _load_peer_snapshot_config()
+        if cfg is None:
+            return 404, {"ok": False, "error": "peer_mail_unconfigured"}
+        label = str(payload.get("peer") or "").strip()
+        if label not in cfg["peers"]:
+            return 400, {"ok": False, "error": "unknown_peer"}
+        cfg_path = Path(cfg["config_path"])
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            return 500, {"ok": False, "error": "peer_config_read_failed"}
+        if not isinstance(data, dict):
+            return 500, {"ok": False, "error": "peer_config_invalid"}
+        colors = _parse_peer_colors(data.get("peer_colors"), set(cfg["peers"]))
+        if color is None:
+            colors.pop(label, None)
+        else:
+            colors[label] = color
+        if colors:
+            data["peer_colors"] = colors
+        else:
+            data.pop("peer_colors", None)
+        if not _write_peer_config_file(cfg_path, data):
+            return 500, {"ok": False, "error": "peer_config_write_failed"}
+        with _PEER_SNAPSHOT_LOCK:
+            _PEER_SNAPSHOT_CACHE.clear()
+        return 200, {"ok": True, "peer": label, "color": color, "peer_colors": dict(colors)}
+
+
 def _update_peer_machine_style(payload: dict) -> tuple[int, dict]:
+    if "peer" in payload:
+        return _update_peer_color_override(payload)
     has_emoji = "emoji" in payload
     has_color = "color" in payload
     next_emoji = None
@@ -18033,24 +18123,7 @@ def _update_peer_machine_style(payload: dict) -> tuple[int, dict]:
             data["machine_style"] = style_obj
         else:
             data.pop("machine_style", None)
-        raw_out = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-        try:
-            fd, tmp_name = tempfile.mkstemp(dir=str(cfg_path.parent), prefix=".peer-mail.", suffix=".tmp")
-            try:
-                try:
-                    os.fchmod(fd, 0o600)
-                except AttributeError:
-                    os.chmod(tmp_name, 0o600)
-                with os.fdopen(fd, "wb") as f:
-                    f.write(raw_out)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp_name, cfg_path)
-            except Exception:
-                with contextlib.suppress(OSError):
-                    os.unlink(tmp_name)
-                raise
-        except OSError:
+        if not _write_peer_config_file(cfg_path, data):
             return 500, {"ok": False, "error": "peer_config_write_failed"}
         with _PEER_SNAPSHOT_LOCK:
             _PEER_SNAPSHOT_CACHE.clear()
@@ -18067,7 +18140,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET":
             cfg = _load_peer_snapshot_config()
             if cfg is None:
-                payload = {"configured": False, "machine": None, "style": None, "auto_style": None}
+                payload = {"configured": False, "machine": None, "style": None, "auto_style": None, "peer_colors": {}}
             else:
                 self_label = cfg["self_label"]
                 style, auto_style = _resolve_local_peer_style_state(cfg)
@@ -18076,6 +18149,7 @@ class Handler(BaseHTTPRequestHandler):
                     "machine": self_label,
                     "style": style,
                     "auto_style": auto_style,
+                    "peer_colors": dict(cfg.get("peer_colors") or {}),
                 }
             self._send(
                 200,

@@ -480,7 +480,7 @@ def test_peer_style_endpoints_atomic_write_guards_and_live_reload(
         # Unconfigured state
         st, data = _http_json(httpd.server_port, "GET", "/api/peer-style")
         assert st == 200
-        assert data == {"configured": False, "machine": None, "style": None, "auto_style": None}
+        assert data == {"configured": False, "machine": None, "style": None, "auto_style": None, "peer_colors": {}}
         st, err = _http_json(httpd.server_port, "POST", "/api/peer-style", {"emoji": "🍎"})
         assert st == 404 and err["ok"] is False
 
@@ -607,6 +607,102 @@ def test_peer_style_endpoints_atomic_write_guards_and_live_reload(
         assert st == 403 and err["error"] == "loopback_only"
         st, err = _http_json(httpd.server_port, "POST", "/api/peer-style", {"emoji": "🍎"})
         assert st == 403 and err["error"] == "loopback_only"
+    finally:
+        httpd.shutdown(); httpd.server_close()
+
+
+def test_peer_color_override_is_local_and_survives_clear(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loc_cert = generate_self_signed_ip_cert(tmp_path / "loc.crt", tmp_path / "loc.key", bind_ip="127.0.0.1")
+    peer_cert = generate_self_signed_ip_cert(tmp_path / "peer.crt", tmp_path / "peer.key", bind_ip="127.0.0.1")
+    db_path = tmp_path / "local.sqlite3"
+    _seed_db(db_path, [(1, "LocalLead", "codex", "gpt-5", "2026-12-07T00:00:00Z", None)])
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "DB_PATH", str(db_path))
+    monkeypatch.setattr(server, "build_agents", lambda *a, **kw: [
+        {"mail_agent_id": 1, "name": "LocalLead", "category": "agent", "program": "codex", "running": True, "act_state": "work"}
+    ])
+    server.invalidate_display_reuse()
+    server._PEER_SNAPSHOT_CACHE.clear()
+    server._PEER_LAST_LIVE_ROSTER.clear()
+
+    cfg_path = tmp_path / "peer-mail.json"
+    own_style = {"emoji": "🚀", "color": "#445566"}
+    cfg_path.write_text(json.dumps({
+        "enabled": True, "self_label": "host-a", "created_at": 1700000100,
+        "bind_ip": "127.0.0.1", "https_port": _unused_port(),
+        "tls_cert_path": loc_cert["cert_path"], "tls_key_path": loc_cert["key_path"],
+        "machine_style": own_style,
+        "peers": {"host-b": {"base_url": "https://127.0.0.1:9", "ca_cert_path": peer_cert["cert_path"]}},
+    }), encoding="utf-8")
+    os.chmod(cfg_path, 0o600)
+    monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(cfg_path))
+    monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{_unused_port()}")
+
+    peer_auto = server._default_machine_style("host-b", order_index=1)
+
+    def fake_peer_roster(_cfg, _peer, _now):
+        return {
+            "state": "connected", "conn_label": "Connected", "directory_stale": False,
+            "synced_at": 1700000400, "auth": "verified", "retry_at": None,
+            "agents": [], "peer_edges": [], "local_edges": [],
+            "raw_style": None, "machine_style": peer_auto, "machine_created_at": 1700000200,
+        }
+
+    monkeypatch.setattr(server, "_fetch_peer_roster", fake_peer_roster)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        st, data = _http_json(httpd.server_port, "GET", "/api/peer-style")
+        assert st == 200 and data["peer_colors"] == {}
+
+        for bad_payload in (
+            {"peer": "host-b", "color": "#fff"},
+            {"peer": "host-b", "color": "blue"},
+            {"peer": "unknown-peer", "color": "#aabbcc"},
+            {"peer": "host-b"},
+            {"peer": "host-b", "emoji": "🍎"},
+        ):
+            st, err = _http_json(httpd.server_port, "POST", "/api/peer-style", bad_payload)
+            assert st == 400 and err["ok"] is False and err.get("error"), bad_payload
+
+        st, res = _http_json(httpd.server_port, "POST", "/api/peer-style", {"peer": "host-b", "color": "#AABBCC"})
+        assert st == 200 and res["peer"] == "host-b" and res["color"] == "#aabbcc"
+        saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+        assert stat.S_IMODE(cfg_path.stat().st_mode) == 0o600
+        assert saved["peer_colors"] == {"host-b": "#aabbcc"}
+        assert saved["machine_style"] == own_style
+
+        st, data = _http_json(httpd.server_port, "GET", "/api/peer-style")
+        assert st == 200 and data["peer_colors"] == {"host-b": "#aabbcc"}
+
+        by_machine = {m["peer_id"]: m for m in server._peer_snapshot_payload()["machines"]}
+        assert by_machine["host-b"]["color"] == "#aabbcc"
+        assert by_machine["host-b"]["color_override"] is True
+        assert by_machine["host-b"]["glyph"] == peer_auto["glyph"]
+        assert "color_override" not in by_machine["host-a"]
+
+        # What this machine advertises to peers never carries the override.
+        rt = PeerMailRuntime(load_peer_mail_config(cfg_path), db_path=db_path)
+        roster = rt.collect_local_roster()
+        assert "peer_colors" not in roster
+        assert "#aabbcc" not in json.dumps(roster)
+        assert roster["machine_style"]["color"] == "#445566"
+
+        st, res = _http_json(httpd.server_port, "POST", "/api/peer-style", {"peer": "host-b", "color": None})
+        assert st == 200 and res["color"] is None
+        cleared = json.loads(cfg_path.read_text(encoding="utf-8"))
+        assert "peer_colors" not in cleared
+        assert cleared["machine_style"] == own_style
+
+        st, data = _http_json(httpd.server_port, "GET", "/api/peer-style")
+        assert st == 200 and data["peer_colors"] == {}
+        by_machine = {m["peer_id"]: m for m in server._peer_snapshot_payload()["machines"]}
+        assert by_machine["host-b"]["color"] == peer_auto["color"]
+        assert "color_override" not in by_machine["host-b"]
     finally:
         httpd.shutdown(); httpd.server_close()
 
