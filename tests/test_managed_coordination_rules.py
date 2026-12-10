@@ -37,7 +37,7 @@ def test_delegation_is_an_example_of_the_general_rule_not_an_exception():
     assert "Do not substitute Claude" in claude
     assert "direct-mode launcher" in claude
     assert "For fallback direct mode when MCP tools are unavailable" not in skill
-    assert "invoke the launcher's direct mode as a" in skill
+    assert 'Use `POST /api/spawn` for every parent and child harness' in skill
     assert "report the exact failure and stop delegation" in skill
 
 
@@ -303,18 +303,10 @@ def test_codex_setup_renders_the_routes_once_in_an_isolated_home(
     assert "__AGENTSTACK_" not in generated
 
 
-def test_own_reregistration_and_child_preregistration_are_told_apart():
-    """2026-09-29 (WSL): a Codex parent on a bound proxy read "Do not run the
-    helper" and "if its ORRERY Mail tools are unavailable, stop" and refused to
-    delegate because its proxy had no register_agent / ensure_project / contact
-    tools. Another parent, reading the same skill, used the preregistration
-    helper and succeeded. The helper registers a separate identity; the rules
-    against re-registering are about the agent's own identity."""
+def test_child_registration_uses_spawn_api_with_a_bound_parent_proxy():
+    """A parent proxy can delegate without offering registration tools."""
     skill = _read("skills/delegate/SKILL.md")
-    assert "### Who does what" in skill
-    assert "not a re-registration of\nyourself" in skill
-    assert "is the normal case and is **not** a reason to\nstop" in skill
-    assert "does not use your proxy" in skill
+    assert "The API registers the child, delivers its task" in skill
     # The model is never asked to call the registration tools itself.
     frontmatter = skill.split("---", 2)[1]
     assert "mcp__orrery-mail__register_agent" not in frontmatter
@@ -326,8 +318,7 @@ def test_own_reregistration_and_child_preregistration_are_told_apart():
         assert "Do not run the helper, register again" not in text, path
         assert "Do not run `agentstack-reregister` for yourself" in text, path
         assert "Pre-registering a **child** with `agentstack-preregister-child`" in text, path
-        assert "that is not\n  re-registering yourself" in text or "that is not re-registering yourself" in text.replace("\n  ", " "), path
-        assert "A bound proxy without them is normal." in text.replace("\n  ", " "), path
+        assert "`POST /api/spawn`" in text, path
     codex = _read("codex/AGENTS.md")
     assert "If its ORRERY Mail tools are unavailable" not in codex
 
@@ -342,15 +333,15 @@ def test_standalone_prompt_says_registration_is_done_but_children_are_allowed():
 
 def test_delegate_skill_says_what_to_do_when_contact_policy_is_unknown():
     skill = _read("skills/delegate/SKILL.md")
-    assert "you usually **cannot confirm** either side's policy" in skill
+    assert "You usually **cannot confirm** either side's policy" in skill
     assert "**Unknown (the usual case), or both open:** proceed with the spawn." in skill
     assert "Do not change your own or the child's `contact_policy` on your own" in skill
 
 
-def test_delegate_naming_checklist_does_not_expect_a_startup_inbox_read():
+def test_delegate_task_defers_to_the_launchers_handoff():
     skill = _read("skills/delegate/SKILL.md")
-    assert "inbox-read startup" not in skill
-    assert "there is no startup fetch to check" in skill
+    assert "follow the startup instructions to read the canonical task" in skill
+    assert "The API delivers the initial task." in skill
 
 
 def test_children_report_approval_refusals_without_editing_configuration():

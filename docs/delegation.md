@@ -2,6 +2,8 @@
 
 このページは ORRERY の文書に移りました。[ORRERY でこのガイドを読む](https://github.com/gyroid-eth/orrery/blob/master/docs/delegation.md)。
 
+Telemetry の `delegate` スキルは、すべてのハーネスで [`POST /api/spawn`](api.md#post-apispawn) を使います。親は起動前に `GET /api/spawn-names` で使える選択肢を確認し、Browser（`off`、`temporary`、`personal`、`ego`）と Computer use（`off`、`view`、`control`）を理由とともに記録します。ego lite を選ぶときはカタログのサインイン方式かプロフィールを指定します。必要な道具が使えない場合は Off を選び、カタログの理由を利用者と子に伝えます。別の許可済みの手段で確認できる場合はその手段を使い、確認できなかった項目は子の報告に記載します。
+
 <a id="一言でいうと"></a><a id="違い"></a><a id="見分け方"></a><a id="なぜ黙って入れ替わるのか"></a>
 <a id="codex-child-と-mcp-承認"></a><a id="worktree-の-codex-child-と-hook-の信頼"></a><a id="codex-child-の-mcp-を最小化する"></a><a id="途中で必要な-mcp-が増えたとき"></a>
 <a id="claude-child-とブラウザ操作claude-in-chrome"></a><a id="claude-child-がタスクを受け取る仕組み"></a><a id="子に渡す道具を選ぶ--base----tools"></a><a id="dshhermes-の既定ブラウザ"></a>

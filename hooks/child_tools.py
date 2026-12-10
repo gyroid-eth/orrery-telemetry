@@ -1703,7 +1703,7 @@ def launch_browser_modes(codex_config, *, home=None, unavailable=None,
         _temporary_browser_runtime(home)
     except ToolsError as error:
         have_temporary = False
-        if unavailable is not None and sys.platform == "linux" and running_in_wsl():
+        if unavailable is not None:
             detail = {"reason": str(error)}
             if str(error) == WSL_TEMPORARY_BROWSER_MISSING:
                 detail.update(
@@ -1728,12 +1728,14 @@ def launch_browser_modes(codex_config, *, home=None, unavailable=None,
     choices["hermes"] = list(choices["dsh"])
     choices["antigravity"] = []
     inherited = None
+    agy_reason = "Browser modes are unavailable for Antigravity on this platform."
     if sys.platform in {"darwin", "linux"}:
         try:
             inherited = _agy_inherited_servers(
                 (home or Path.home()) / ".gemini" / "config" / "mcp_config.json", "global")
-        except ToolsError:
-            inherited = None
+            agy_reason = "Antigravity already has a global browser MCP configured."
+        except ToolsError as error:
+            agy_reason = str(error)
         if inherited is not None and not _agy_managed_browser_conflict(inherited):
             choices["antigravity"] = ["off"]
             if have_temporary:
@@ -1744,6 +1746,8 @@ def launch_browser_modes(codex_config, *, home=None, unavailable=None,
                 pass
             else:
                 choices["antigravity"].append("personal")
+    elif unavailable is not None:
+        unavailable["antigravity"] = agy_reason
     ego = ego_state(home)
     ego_unavailable = {}
     ego_sandboxes = ego_sandboxes or {}

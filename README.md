@@ -39,6 +39,8 @@ Dashboard API 74 では、稼働中の dsh と Hermes の effort を変更でき
 
 API 80 では、1 つの Mail トピックのメッセージを宛先ごとの既読・確認つきで読めます。[Mail トピックの読み取り](docs/api.md#get-apimailtopic)
 
+API 81 では、委任した子に ORRERY が渡した Browser と Computer use を起動応答で確認できます。[起動 API](docs/api.md#post-apispawn)
+
 新規に install した ORRERY Mail は、空のデータベースを初期化する時点で単一の
 canonical project と `namespace_metadata.scope_mode=instance` を書き込み、最初から
 **instance scope**（新しい方式）で始まります。切り替え作業は不要です。既存の

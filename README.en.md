@@ -39,6 +39,8 @@ When `GET /api/version` reports `machine_resources: true` (macOS and Linux/WSL),
 
 API 80 reads one Mail topic's messages with every recipient's read and ack times. [Reading one Mail topic](docs/api.en.md#get-apimailtopic)
 
+API 81 reports the Browser and Computer use that ORRERY assigned to a delegated child. [Spawn API](docs/api.en.md#post-apispawn)
+
 A new ORRERY Mail installation starts in **instance scope** (new): when the installer
 initializes an empty database it writes one canonical project and
 `namespace_metadata.scope_mode=instance`, so no cutover is needed. Existing

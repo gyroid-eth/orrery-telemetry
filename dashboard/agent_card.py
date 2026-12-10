@@ -155,6 +155,23 @@ def tool_permissions(spec, servers, *, chrome=False, isolated=False):
     return computer, browser
 
 
+def launch_tool_permissions(spec):
+    """Report the Browser and Computer use assigned by ORRERY at launch."""
+    if not isinstance(spec, dict) or not isinstance(spec.get("tools"), dict):
+        return dict(computer_use=None, browser_use=None, browser_mode=None)
+    tools = spec["tools"]
+    mcp_names = tools.get("mcp", ())
+    chrome = spec.get("claude_chrome") is True
+    computer, browser = tool_permissions(spec, {}, chrome=chrome)
+    if computer is None and "cua-driver" not in mcp_names:
+        computer = "off"
+    if browser is None:
+        browser = (spec.get("browser_forwarded") is True or bool(tools.get("chrome_extension"))
+                   or "chrome-devtools" in mcp_names)
+    mode = tools.get("browser_mode") or ("off" if not browser else "personal" if chrome else None)
+    return dict(computer_use=computer, browser_use=browser, browser_mode=mode)
+
+
 def antigravity_tool_permissions(spec, computer=None, *, screen_live=False):
     if spec is None:
         return dict(permission_source="launch", computer_use=None, browser_use=None,
