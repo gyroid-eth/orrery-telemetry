@@ -108,7 +108,7 @@ def test_operator_cli_explains_a_permission_refusal_without_a_traceback(tmp_path
     home.chmod(0o755);runtime.chmod(0o755)
     isolated_home=tmp_path/'home';isolated_home.mkdir()
     result=subprocess.run([sys.executable,str(root/'bin/agentstack-http-operator'),'configure'],
-        env={**os.environ,'HOME':str(isolated_home),'AGENTSTACK_HOME':str(home)},capture_output=True,text=True,timeout=10)
+        env={**os.environ,'HOME':str(isolated_home),'AGENTSTACK_HOME':str(home),'AGENTSTACK_LABEL_PREFIX':'org.agentstack.test.http-operator'},capture_output=True,text=True,timeout=10)
     assert result.returncode==1
     assert 'Traceback' not in result.stderr
     lines=[line for line in result.stderr.splitlines() if line]
