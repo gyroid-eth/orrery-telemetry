@@ -300,6 +300,39 @@ def test_session_settings_allow_only_the_selected_screen_tools(managed, monkeypa
     assert json.loads(settings.read_text()) == original
 
 
+@pytest.mark.parametrize("screen_mode", ["off", "view", "control"])
+def test_combined_screen_and_browser_keep_mail_eager_and_browser_approvals(managed, monkeypatch, tmp_path, screen_mode):
+    _, cwd, state = managed
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    browser_name = "chrome-devtools"
+    browser = {"command": "npx", "args": ["-y", "chrome-devtools-mcp@latest", "--isolated"]}
+    monkeypatch.setattr(agy.child_tools, "_browser_mcp", lambda _: (browser_name, browser))
+    selection = agy.child_tools.normalize(tools={"browser_mode": "temporary"})
+    config = {"mcpServers": {"orrery-mail": agy._mail_server(), browser_name: browser}}
+    if screen_mode != "off":
+        config["mcpServers"]["orrery-screen"] = {"command": "fixture-screen", "args": []}
+    agy._eager_managed_servers(config, selection, screen_mode)
+
+    exposed = agy._browser_tool_names(selection, browser_name, browser)
+    configured = config["mcpServers"][browser_name]
+    assert {key: value for key, value in configured.items() if key != "tools"} == browser
+    expected = set(exposed) if screen_mode == "off" else {
+        "new_page", "list_pages", "select_page", "navigate_page", "take_snapshot", "evaluate_script",
+    }
+    assert configured["tools"] == {name: {"eager": True} for name in expected}
+    assert config["mcpServers"]["orrery-mail"]["tools"] == {
+        name: {"eager": True} for name in agy.MAIL_TOOLS
+    }
+
+    config_dir = tmp_path / "combined-mcp"
+    child_resume._atomic_json(config_dir / ".agents/mcp_config.json", config)
+    argv = agy.command(state["gemini_launch"], cwd, prompt="First task", config_dir=config_dir,
+                       selection=selection, screen_mode=screen_mode)
+    permissions = json.loads(argv[argv.index("--settings") + 1])["permissions"]["allow"]
+    assert all(f"mcp(chrome-devtools/{name})" in permissions for name in exposed)
+    assert "mcp(orrery-mail/send_message)" in permissions
+
+
 @pytest.mark.parametrize("mode", ["off", "temporary", "personal"])
 @pytest.mark.parametrize("resume", [False, True])
 def test_browser_approval_tracks_current_choice_and_preserves_explicit_rules(
@@ -974,6 +1007,76 @@ def test_first_task_waits_for_same_panes_mcp_tools(monkeypatch, tmp_path, browse
         with pytest.raises(ValueError, match="MCP tools did not become ready"):
             agy._deliver_first_task(*positional)
         assert actions == [("submit-input", str(menu))]
+
+
+def test_first_task_allows_slow_mcp_initialization(monkeypatch, tmp_path):
+    clock = [0.0]
+    actions = []
+    menu_open = False
+    process = SimpleNamespace(poll=lambda: None)
+
+    def tmux(argv, **kwargs):
+        nonlocal menu_open
+        args = argv[1:] if argv[0] == "tmux" else argv[2:]
+        match args[0]:
+            case "display-message":
+                return SimpleNamespace(returncode=0, stdout=IDENTITY)
+            case "capture-pane":
+                if not menu_open:
+                    return SimpleNamespace(returncode=0, stdout="restored editor")
+                chrome = ("✓ chrome-devtools  Tools: new_page" if clock[0] >= 30
+                          else "⣻ chrome-devtools  initializing...")
+                return SimpleNamespace(returncode=0, stdout="\n".join([
+                    "MCP Servers", chrome, "✓ orrery-mail  Tools: send_message",
+                    "✓ orrery-screen  Tools: list_windows",
+                    "Keyboard: ↑/↓ Navigate  enter Actions  esc Exit",
+                ]))
+            case "send-keys":
+                actions.append(args[-1])
+                menu_open = False
+            case "submit-input":
+                text = Path(args[2]).read_text()
+                actions.append(text)
+                if text == "/mcp":
+                    menu_open = True
+                else:
+                    assert clock[0] >= 30 and not menu_open
+                    Path(args[2]).with_name("acknowledged").touch()
+            case _:
+                pytest.fail(f"Unexpected tmux command {args[0]}")
+        return SimpleNamespace(returncode=0)
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    def popen(*args, **kwargs):
+        assert agy._startup_state(tmp_path, NAME, IDENTITY)["first_task"] is True
+        return process
+
+    monkeypatch.setattr(agy.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(agy.time, "sleep", sleep)
+    monkeypatch.setattr(agy.subprocess, "Popen", popen)
+    monkeypatch.setattr(agy.subprocess, "run", tmux)
+    monkeypatch.setattr(agy, "_wait_for_agy", lambda *args: 0)
+    assert agy._run_first_task(
+        ["agy", "-i", "first task"], env={"TMUX_PANE": "%4"}, runtime=tmp_path,
+        name=NAME, identity=IDENTITY, servers={"orrery-mail", "orrery-screen", "chrome-devtools"}) == 0
+    assert actions[:2] == ["/mcp", "Escape"]
+    assert len(actions) == 3 and actions[2].startswith("Begin the ORRERY task ")
+    assert not agy._startup_path(tmp_path, NAME).exists()
+
+
+@pytest.mark.parametrize(("probe", "identity", "expected"), [
+    ("ready", IDENTITY, 3),
+    ("ready", IDENTITY + "-old", 1),
+    ("wake-ready", IDENTITY, 1),
+])
+def test_ready_reports_first_task_phase_only_for_the_current_spawn(managed, monkeypatch, probe, identity, expected):
+    runtime, _, _ = managed
+    child_resume._atomic_json(agy._startup_path(runtime, NAME), {"tmux": IDENTITY, "first_task": True})
+    monkeypatch.setenv("AGENTSTACK_RUNTIME_DIR", str(runtime))
+    monkeypatch.setattr(sys, "argv", ["gemini_interactive.py", probe, NAME, identity])
+    assert agy.main() == expected
 
 
 def test_startup_marker_applies_only_to_current_launch(managed):
