@@ -35,7 +35,7 @@ ORRERY surface 層は `--void` `--bone` `--cyan` `--line` などの古い名前�
 
 header は Orbit ロゴを32pxで名前の左に配置します。`dashboard/assets/orbit.svg` と
 `dashboard/assets/orbit-light.svg` は同じ形の dark / light 版です。header は既存のページ
-theme、favicon はブラウザの明暗設定に合わせます。ロゴは操作ボタンではなく、
+theme、favicon はブラウザーの明暗設定に合わせます。ロゴは操作ボタンではなく、
 wordmark と既存の操作の役割・書体は変えません。
 
 | 役割 | 書体 | 例 |

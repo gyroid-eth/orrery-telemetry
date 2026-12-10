@@ -58,7 +58,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs, urlencode
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 80
+API_GENERATION = 81
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -3404,6 +3404,8 @@ def _card_antigravity_permissions(plan, screen_launch, project, identity, *, sel
         spec = None
     if spec is None:
         return agent_card.antigravity_tool_permissions(None)
+    if plan.get("standalone") is False and "browser_mode" not in spec["tools"]:
+        spec = {**spec, "tools": {**spec["tools"], "browser_mode": "off"}}
     browser_mode = spec["tools"].get("browser_mode")
     if (screen_launch and plan.get("screen_tmux") == identity
             and screen_launch["project"] == project
@@ -3503,7 +3505,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
         effort_extra["effort_unavailable"] = "unreported"
     decode = None
     provenance = {}
-    state = None
+    state = {}
     permission_reason = (_PERMISSION_SETTINGS_MISSING if kind in {"claude", "codex", "antigravity", *harness_runtime.HARNESSES}
                          else _PERMISSION_UNSUPPORTED)
     if kind == "codex":
@@ -3513,9 +3515,10 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
         effort = runtime.get("dsh_card_effort")
 
     transcript = row.get("transcript_path") if row.get("history_binding") == "bound" else None
-    if registration and transcript and _valid(name):
-        children = Path(RUNTIME_DIR) / "child-agents"
+    children = Path(RUNTIME_DIR) / "child-agents"
+    if registration and kind and _valid(name):
         state = _card_child_state(children, name, registration)
+    if registration and transcript and _valid(name):
         state_parent = agent_card.parent_name(state.get("parent_agent"), name)
         servers = {}
         chrome = isolated = False
@@ -3670,6 +3673,18 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
     if (permission_reason == _PERMISSION_SETTINGS_MISSING and computer is None and browser is None
             and row.get("running") is True and session.get("mail_disabled") != "1"):
         observed = _card_process_permissions(session, process_tree, program, kind)
+
+    if state.get("spawn_tools") and session.get("mail_disabled") != "1":
+        launch = agent_card.launch_tool_permissions(state["spawn_tools"])
+        current = {"computer_use": computer, "browser_use": browser, **observed}
+        for key in ("computer_use", "browser_use"):
+            if key == "computer_use" and managed_screen and row.get("running"):
+                continue
+            if current.get(key) is None and launch[key] is not None:
+                observed.pop(f"{key}_reason", None)
+                observed.update({key: launch[key], f"{key}_source": "launch"})
+                if key == "browser_use" and launch["browser_mode"] is not None:
+                    observed["browser_mode"] = launch["browser_mode"]
 
     if (kind in {"claude", "codex", "antigravity"} and registration and transcript and not parent
             and not os.path.lexists(Path(RUNTIME_DIR) / "child-agents" / f"{name}.json")
@@ -4012,8 +4027,10 @@ class _FinishedRosterRow:
 
     def card_version(self, *, read_permissions, fs=None):
         kind = self.kind
-        if kind is None or (kind != "antigravity" and not self.transcript):
+        if kind is None:
             return ()
+        if kind != "antigravity" and not self.transcript:
+            return read_permissions()
         fv = fs.file_version if fs is not None else file_version
         ftv = fs.target_version if fs is not None else _file_target_version
         di = fs.directory_identity if fs is not None else directory_identity
@@ -14129,6 +14146,9 @@ def _spawn_browser_catalog():
     browser = prefs.get("personal_browser", "chrome")
     catalog = {"browser_modes": modes,
                "browser": {"ego": ego_catalog,
+                           **({"temporary": unavailable["temporary"]} if "temporary" in unavailable else {}),
+                           **({"harness_reasons": {"antigravity": unavailable["antigravity"]}}
+                              if "antigravity" in unavailable else {}),
                            "public_profile": prefs["public_profile"],
                            "login_profiles": prefs["login_profiles"],
                            "login_profile_count": len(prefs["login_profiles"])}}
@@ -14211,8 +14231,10 @@ def _spawn_computer_catalog():
         return {"computer_use": not reason, "computer_use_transport": "orrery-screen",
                 "computer_modes": ["off"] if reason else ["off", "view", "control"],
                 **({"computer_use_reason": reason} if reason else {})}
+    if sys.platform == "darwin" and not FRESH_MODE:
+        return {"computer_use": True, "computer_modes": ["off", "view", "control"]}
     return {"computer_use": sys.platform == "darwin",
-            **({"computer_modes": ["off", "view", "control"]} if sys.platform == "darwin" and not FRESH_MODE else {})}
+            "computer_use_reason": "Computer use is unavailable in this launch mode."}
 
 
 def spawn_names_payload() -> dict:
@@ -15573,6 +15595,10 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
                                 "<child-token-file>", "<child-task-file>" if embed_task else None),
             "launcher_env": _spawn_env_overrides(payload, spec),
         }
+    tool_fields = {}
+    if parent:
+        tool_fields = {"tools_defaulted": "tools" not in payload,
+                       **agent_card.launch_tool_permissions(None)}
 
     if not standalone and not peer_parent:
         parent_token, error = _verify_local_spawn_parent(parent, project_key)
@@ -16068,9 +16094,20 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
                 return failed_spawn_result(
                     f"{reason} ({error})" if reason else error,
                     detail=tail, **_spawn_log_failure(log_path))
+            if tool_fields:
+                state = _card_child_state(Path(RUNTIME_DIR) / "child-agents", child_name,
+                                          {"agent_id": registered_agent_id, "project_key": project_key,
+                                           "program": program})
+                if isinstance(plan := state.get("gemini_launch"), dict):
+                    permissions = _card_antigravity_permissions(plan, None, project_key, "")
+                    tool_fields.update({key: permissions.get(key) for key in
+                                        ("computer_use", "browser_use", "browser_mode")})
+                else:
+                    tool_fields.update(agent_card.launch_tool_permissions(state.get("spawn_tools")))
             return {
                 "ok": True,
                 **launch_notices,
+                **tool_fields,
                 "child_name": child_name,
                 "requested_name": requested_name,
                 "name_substituted": name_substituted,
@@ -16091,6 +16128,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             pending = {
                 "ok": True,
                 **launch_notices,
+                **tool_fields,
                 "pending": True,
                 "child_name": child_name,
                 "requested_name": requested_name,
@@ -18207,6 +18245,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path=='/api/spawn-names':
                 payload=spawn_names_payload()
                 payload['capabilities']={'worktree':False,'browser':False,'tools':False,'terminal_open':False,'annotations':False}
+                payload['browser']={'temporary':{'reason':'ORRERY Browser is unavailable in Fresh mode.'}}
             elif path=='/api/browser-profiles':
                 payload={'profiles':_browser_profiles_cached(),'ego':_browser_ego_state(profile_status=True)}
             elif path=='/api/browser-prefs':

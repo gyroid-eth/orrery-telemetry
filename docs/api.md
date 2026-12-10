@@ -47,8 +47,8 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/fs/dirs` | optional `path` | root-scoped child directories |
 | GET | `/api/fs/dir-search` | `q`, `under`（任意） | 作業フォルダ名の検索（API 41） |
 | GET | `/api/agents` | なし | `{ts, agents}` |
-| GET | `/api/machine-resources` | なし | [マシンの状態とブラウザ](#machine-resources) |
-| POST | `/api/machine-resources/browsers/close` | `{id}` | 自動化ブラウザへのローカル終了要求（`machine_resources: true`） |
+| GET | `/api/machine-resources` | なし | [マシンの状態とブラウザー](#machine-resources) |
+| POST | `/api/machine-resources/browsers/close` | `{id}` | 自動化ブラウザーへのローカル終了要求（`machine_resources: true`） |
 | GET | `/api/peer-snapshot` | なし | 接続コンピューター・エージェント・メッセージと `parent_party`（API 73） |
 | GET / POST | `/api/computer-use` | operator capability | [起動世代の権限](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | なし | `{ok, agent}`（1人分の会話の記録の binding、API 36） |
@@ -70,8 +70,8 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | 接続先の role を保存または解除（API 73） |
-| GET | `/api/peer-relay/<machine>/api/machine-resources` | なし | 接続先の負荷と自動化ブラウザ（`machine_resources: true`） |
-| POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | 接続先の自動化ブラウザへの終了要求（`machine_resources: true`） |
+| GET | `/api/peer-relay/<machine>/api/machine-resources` | なし | 接続先の負荷と自動化ブラウザー（`machine_resources: true`） |
+| POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | 接続先の自動化ブラウザーへの終了要求（`machine_resources: true`） |
 | POST | `/api/spawn` | spawn payload | child launch result |
 
 ## Machine resources
@@ -84,13 +84,13 @@ GPU 使用率を取得できた場合は `pressure.gpu_utilization_percent` を�
 
 Linux／WSL で `/tmp` が tmpfs としてマウントされている場合、`pressure.tmp_in_memory` は `true` です。その他の場合は `false` です。
 
-`browsers` の各行は `id`、`pid`、`kind`（`headless`／`automation`）、`agent`、`owner_active`、`age_seconds`、`cpu_percent`、`rss_bytes`、`can_close` を持ちます。対象はヘッドレスの Chromium 系ブラウザと、`--remote-debugging-port`、`--remote-debugging-pipe`、`--enable-automation` のいずれかが付いたブラウザです。持ち主は観測したプロセスの親子関係を優先し、そこから判定できない場合はブラウザの作業ディレクトリが属するエージェントの worktree を使います。稼働時間、CPU、RSS はブラウザ本体の `ps` 値です。持ち主、稼働時間、または所有者の生存状態が不明なら該当する値は `null`、プロセス一覧の取得に失敗すると `browsers` が `null` です。
+`browsers` の各行は `id`、`pid`、`kind`（`headless`／`automation`）、`agent`、`owner_active`、`age_seconds`、`cpu_percent`、`rss_bytes`、`can_close` を持ちます。対象はヘッドレスの Chromium 系ブラウザーと、`--remote-debugging-port`、`--remote-debugging-pipe`、`--enable-automation` のいずれかが付いたブラウザーです。持ち主は観測したプロセスの親子関係を優先し、そこから判定できない場合はブラウザーの作業ディレクトリが属するエージェントの worktree を使います。稼働時間、CPU、RSS はブラウザー本体の `ps` 値です。持ち主、稼働時間、または所有者の生存状態が不明なら該当する値は `null`、プロセス一覧の取得に失敗すると `browsers` が `null` です。
 
-`POST /api/machine-resources/browsers/close` はループバック接続から一覧の `{"id":"…"}` を受け付けます。登録済みエージェントの子孫として観測された自動化ブラウザが対象です。PID 1、または Linux／WSL で Dashboard と同じ UID の `systemd --user` に引き取られ、持ち主の終了を確認できた場合に閉じられます。終了要求の直前に持ち主とプロセスの実体を再確認し、対象に SIGTERM を一度送ります。HTTP 200 の `{"ok":true,"state":"signal_sent"}` はシグナルの送信結果です。ループバック以外の接続は 403、対象が消えた場合は 404、持ち主やその終了を確認できない場合など、停止条件を満たさない場合は 409 を返します。プロセス一覧やシグナル送信を利用できない場合は 503 を返します。
+`POST /api/machine-resources/browsers/close` はループバック接続から一覧の `{"id":"…"}` を受け付けます。登録済みエージェントの子孫として観測された自動化ブラウザーが対象です。PID 1、または Linux／WSL で Dashboard と同じ UID の `systemd --user` に引き取られ、持ち主の終了を確認できた場合に閉じられます。終了要求の直前に持ち主とプロセスの実体を再確認し、対象に SIGTERM を一度送ります。HTTP 200 の `{"ok":true,"state":"signal_sent"}` はシグナルの送信結果です。ループバック以外の接続は 403、対象が消えた場合は 404、持ち主やその終了を確認できない場合など、停止条件を満たさない場合は 409 を返します。プロセス一覧やシグナル送信を利用できない場合は 503 を返します。
 
 手元の Dashboard のループバック接続から `/api/peer-relay/<machine>` を両方のパスの先頭に付けて呼べます。`<machine>` は `/api/peer-snapshot` の `peer_id` です。Peer Mail が mTLS で接続を認証し、接続先の Dashboard が自身の計測結果を返し、終了条件を再確認します。POST には同じ peer の GET で得た `id` を使います。接続先のマシンリソース API または中継が未対応なら 404 `machine_resources_unsupported`、接続先の Peer Mail に接続できなければ 503 `peer_relay_unavailable`、接続先の Dashboard に接続できなければ 503 `dashboard_unavailable` を返します。対象が消えた場合は 404 `browser_not_found` を返します。
 
-中継した終了要求が 503 を返した場合は、宛先で処理済みの可能性があるため、再試行する前にブラウザ一覧を取得し直してください。
+中継した終了要求が 503 を返した場合は、宛先で処理済みの可能性があるため、再試行する前にブラウザー一覧を取得し直してください。
 
 `saturation_reasons` は `load`（コアあたり 1.5 以上）、`memory`（利用可能量が総量の 5% 未満）、`tmp`（空き容量が 1 GiB と総量の 5% の小さい方を下回る）の該当項目です。飽和が 60 秒続くと、親がおらず稼働中の子を持つローカルエージェントに Mail を 1 通送ります。Mail が送信を明示的に拒否した場合は次の候補に送ります。すべての閾値を評価できる正常な状態が 5 分続くと、次の飽和で再び通知できます。本文に CPU または RSS の大きいプロセスと分かる範囲の持ち主を載せます。
 
@@ -118,7 +118,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":80}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":81}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -164,7 +164,7 @@ API2a は下記の Mail/graph 読取、API2b-1 は PC の現在対象に対す�
 
 #### PC の現在対象（API2b-1）
 
-下記は既存 URL／主要 JSON を維持し、`session` の S′ 解決、または同じ `mail_instance_id` と正の数値 `mail_agent_id` で対象を固定します。名前併記時は同じ本人であることも検査します。保護された dashboard client の現在 I/Auth と対象の資格世代を同じ owner transaction で検査し、一意の保護 target context、current launch、native receipt、固定 socket inode／session ID／pane ID／PID birth を使います。操作の直前／後にも照合し、古い project/name/token 探索や最後の pane へ戻りません。ブラウザは任意 path/socket/context/資格を指定できず、公開 JSON は I/A と表示名だけを本人の識別子として返します。host 専用 `agentstack-runtime-client target-json` は保護 context を使い、model tool には公開しません。
+下記は既存 URL／主要 JSON を維持し、`session` の S′ 解決、または同じ `mail_instance_id` と正の数値 `mail_agent_id` で対象を固定します。名前併記時は同じ本人であることも検査します。保護された dashboard client の現在 I/Auth と対象の資格世代を同じ owner transaction で検査し、一意の保護 target context、current launch、native receipt、固定 socket inode／session ID／pane ID／PID birth を使います。操作の直前／後にも照合し、古い project/name/token 探索や最後の pane へ戻りません。ブラウザーは任意 path/socket/context/資格を指定できず、公開 JSON は I/A と表示名だけを本人の識別子として返します。host 専用 `agentstack-runtime-client target-json` は保護 context を使い、model tool には公開しません。
 
 | URL | fresh の範囲と応答 |
 |---|---|
@@ -263,6 +263,10 @@ API 66 は、紐づけを確認済みの会話の最後の turn が出力上限�
 
 API 49 は `GET /api/spawn-names` にハーネス別の `browser_modes` を追加します。起動時に `tools.browser_mode` へ `off`、`temporary`、`personal` のいずれかを指定します。従来の Browser 指定との併用はできません。
 
+カタログで ego lite を使える場合は、`tools.browser_mode: "ego"` とし、`tools.browser_auth`（`public` または `login`）か、カタログにあるプロフィールの ID を `tools.browser_profile` に指定します。ログイン用プロフィールが複数あるときは、使用する ID も指定します。
+
+API 81 では、利用できない場合に `browser.temporary.reason`、`browser.harness_reasons`、`computer_use_reason` に理由を返します。Fresh の委任では Browser と Computer use の Off を明示できます。
+
 API 58 は、Mac と WSL で Chrome DevTools MCP の My Chrome を使うハーネスに応じて、`personal_browser_status` に `{reason, unavailable}` を返します。理由がある間、起動画面の自動選択は一時ブラウザー、利用できなければ Off になります。`unavailable: true` は接続先の Chrome が停止中か、リモートデバッグに接続できないことを示し、その場合だけ My Chrome を無効にします。Mac で Chrome が停止中の場合は `/Applications` と `~/Applications` を確認し、どちらにも Google Chrome が見つからなければインストール方法を案内します。確認の結果が更新されても、利用者が選んだ方式は保持します。
 
 API 72 は、macOS と WSL2 の通常運用で、project と Mail instance の両方の `GET /api/spawn-names` に `browser.personal` を追加します。`id` は保存済みの設定、`choices` は両ホストで選べるブラウザー ID と表示名、`status_by_harness` はハーネスごとの状態です。状態は `{state, reason, unavailable}` で、`absent`、`stopped`、`debugging`、`approval`、`ready`、`permission`、`interop`、`timeout`、`unknown` を返します。`approval` では起動でき、接続は利用者がブラウザー上で許可します。My Browser の表示にはこの項目を使います。従来のカタログと ID を省略した起動リクエストは従来どおりです。
@@ -271,7 +275,7 @@ API 72 は、macOS と WSL2 の通常運用で、project と Mail instance の�
 
 `POST /api/spawn` の `tools: {"browser_mode":"personal","personal_browser":"brave"}` で、画面で確認したブラウザーを指定します。保存済みの設定と異なる場合や接続できない場合は起動を拒否します。Claude Code、Codex、dsh、Hermes、Antigravity は共通の DevTools MCP を使います。権限変更では、`permission` の `browser_mode: "personal"` と併せて `personal_browser` を指定します。会話の再開では、その後設定が変わっても起動記録の ID を使います。 スマホの New agent は同じハーネス別の状態とブラウザーを表示し、発行済みのカタログに対応する ID で起動します。ブラウザーは PC の Settings で選びます。
 
-API 53 の macOS カタログは `computer_modes` に `off`、`view`、`control` を返します。View は `tools.screen.access: "read"`、Control は `tools.screen.access: "operate"` を使います。Off は明示した `tools` から画面の指定を外します。スマホの `/view/spawn` は選択を `computer` に渡し、旧クライアントの真偽値も受け付けます。Antigravity で利用できるブラウザのモードは `browser_modes.antigravity` を参照します。
+API 53 の macOS カタログは `computer_modes` に `off`、`view`、`control` を返します。View は `tools.screen.access: "read"`、Control は `tools.screen.access: "operate"` を使います。Off は明示した `tools` から画面の指定を外します。スマホの `/view/spawn` は選択を `computer` に渡し、旧クライアントの真偽値も受け付けます。Antigravity で利用できるブラウザーのモードは `browser_modes.antigravity` を参照します。
 
 API 49 は dsh・Hermes の子へ Chrome DevTools を渡せる起動フォルダを、`dirs` と同じ表記の `native_browser_dirs` で返します。スマホは選択したフォルダが含まれる場合に Browser を表示します。起動時にも設定を検証します。
 
@@ -438,7 +442,7 @@ legacy の各エージェント行に以下の表示用フィールドを追加�
 | `harness_kind` | `claude`、`codex`、`antigravity`、`dsh`、`hermes` または `null` | 登録 `program` の CLI 名を正規化します。 |
 | `ctx_window_tokens` | 正の整数または `null` | 会話に紐づく JSON にウィンドウサイズがあればその値を使います。ほかの場合は観測できた `ctx_window` を省略表示の精度で換算します。 |
 | `computer_use` | `off`、`view`、`control` または `null` | 稼働中の Claude が `orrery-screen` を使う場合は現在の世代の権限を確認します。ほかの画面操作は記録された選択と標準構成の Cua Driver を確認します。 |
-| `browser_use` | 真偽値または `null` | 記録されたブラウザ選択や有効な Chrome 用 MCP の設定を確認します。会話だけで再開した Claude は、その起動での指定を使います。 |
+| `browser_use` | 真偽値または `null` | 記録されたブラウザー選択や有効な Chrome 用 MCP の設定を確認します。会話だけで再開した Claude は、その起動での指定を使います。 |
 | `parent_state` | `child`、`top` または `null` | tmux の明示的な親名、現在の起動に対応した記録、永続プロファイルを使います。 |
 | `parent_agent` | 親の名前または `null` | 親名を確認できた子にだけ返します。 |
 
@@ -450,7 +454,7 @@ API 60 の `GET /api/agents` は、起動を照合できる行に `session_actio
 
 API 63 の legacy roster は、両方の権限を変更できる行に `permission_batch: true` を返します。legacy の `POST /api/jump` の `permission` に `history_session_id` とともに `computer_use` と `browser_mode` を渡すと、1回の検証と1回の再開で両方を適用します。片方の変更と旧形式の `browser_use` も引き続き使えます。
 
-API 53 の Antigravity は `permission_source: "launch"` とともに権限を返します。稼働中で現在の起動世代と照合できたときの画面権限は relay の実効値で、`computer_use_source: "relay"` が付きます。保存した選択を使う場合は `computer_use_source: "launch"`、ブラウザの選択には `browser_use_source: "launch"` が付きます。値を確定できない場合は `null` と理由を返します。
+API 53 の Antigravity は `permission_source: "launch"` とともに権限を返します。稼働中で現在の起動世代と照合できたときの画面権限は relay の実効値で、`computer_use_source: "relay"` が付きます。保存した選択を使う場合は `computer_use_source: "launch"`、ブラウザーの選択には `browser_use_source: "launch"` が付きます。値を確定できない場合は `null` と理由を返します。
 
 ### 生成速度（legacy、API 67）
 
@@ -734,7 +738,7 @@ response は `{ok, topic, order, count, has_more, messages, next_before_id | nex
 
 - 既読・確認の時刻は古いメッセージでも後から変わるので、`after_id` だけでは分かりません。表示中のページを読み直してください。
 - Mail は返信の直接の親を保存していないため、`reply_to` は `null` です。まとまりは `thread_id` で分かります。
-- この機械の Mail だけを読みます。bcc の宛先も返すので、接続先への中継（`/api/peer-relay/`）からは読めません。fresh と global の動作方式では、まだ使えません。
+- このコンピューターの Mail だけを読みます。bcc の宛先も返すので、接続先への中継（`/api/peer-relay/`）からは読めません。fresh と global の動作方式では、まだ使えません。
 
 ## GET `/api/messages-since`
 
@@ -1063,7 +1067,7 @@ request:
 | `worktree` | no | isolated worktree |
 | `worktree_base` | no | base revision。既定 `HEAD` |
 | `claude_chrome` | Claude only | boolean。`true` で child に `--chrome` を付ける。省略・`false` は inherit（利用者の Claude 設定に従う）。launcher の env 既定は使わない。[Claude in Chrome](https://github.com/gyroid-eth/orrery/blob/master/docs/delegation.md#claude-child-とブラウザ操作claude-in-chrome) |
-| `claude_chrome_device` | Claude only | 使うブラウザの deviceId（`[A-Za-z0-9._:-]{1,128}`）。指定すると `claude_chrome: true` と同じ。`claude_chrome: false` との併用は拒否 |
+| `claude_chrome_device` | Claude only | 使うブラウザーの deviceId（`[A-Za-z0-9._:-]{1,128}`）。指定すると `claude_chrome: true` と同じ。`claude_chrome: false` との併用は拒否 |
 | `base` | Claude / Codex / dsh / Hermes | `"default"`（明示すると installer の道具の既定を適用しない）または `"mail-only"`（ORRERY Mail と `tools` で選んだものだけ）。api 7 から |
 | `dsh_approval_mode` | dsh only | `"workspace-write"`（既定）、`"auto-review"`、または `"danger-full-access"`。他ハーネスや不正値は拒否 |
 | `hermes_permission` | Hermes only | `"workspace-write"` または `"danger-full-access"`。省略時は `AGENTSTACK_CHILD_SANDBOX` に従う。他ハーネスや不正値は `invalid_hermes_permission`、fresh モードでは `FRESH_SPAWN_FIELDS_INVALID` で拒否 |
@@ -1076,6 +1080,8 @@ DeepSeek / Local の通常 catalog は、plain 世代の識別と generator の�
 dsh / Hermes では、選択を native config で表せる場合だけ `base` / `tools` を受け付けます。stdio / HTTP の MCP server を写し、Chrome device・表せない tool 単位の承認やフィルターは理由つきで拒否します。起動できたことを、それらの承認が有効になった意味にはしません。
 
 API 41 から、標準の `/api/spawn` で `base` と `tools` を両方省略すると、Claude・Codex・dsh・Hermes に installer の `AGENTSTACK_CHILD_DEFAULT_TOOLS` を適用します。NEW AGENT もこの経路を使います。launcher は最終の作業フォルダと provider に合わせて使えない既定の項目を外し、通知します。明示した選択を優先し、追加の道具を指定しない `tools: {}` や `base: "default"` は API 8 と同じく `--base default` を渡して installer の既定を抑止します。明示した道具が使えなければ起動を止めます。
+
+API 81 から、親付きの起動の成功応答は `tools_defaulted`、`browser_use`、`browser_mode`、`computer_use` を返します。`tools_defaulted` は `tools` を省略したときに `true` となり、従来の起動設定を適用します。値は ORRERY が渡した道具を示します。`browser_use` は真偽値、`computer_use` は `off` / `view` / `control` です。判定できない値は `null` で、非同期起動では `GET /api/spawn-status` の `ready` 時の `result` で確認できます。記録した値は `GET /api/agents` にも反映します。親なしの起動応答と dry-run は従来どおりです。
 
 API 75 から、Claude Code・Codex・Antigravity・dsh・Hermes の標準起動で `tools.efficient_file_io`（真偽値）を指定できます。`true` でファイルの読み方と予約を伴う一括編集の指示を追加します。既定はオフです。`GET /api/spawn-names` の `api` が互換の世代を返し、`supports_efficient_file_io` が標準起動での対応を示します。
 
@@ -1219,7 +1225,7 @@ API 47 の旧運用では、稼働中の Claude Code・Codex CLI・dsh・Hermes 
 
 任意の[mobile relay](https://github.com/gyroid-eth/orrery/blob/master/docs/mobile.md)は、`/`、固定の同梱asset、`GET /view/snapshot?window=<period>`、後述の使用量、ピアのスナップショット、肖像を認証付きGET/HEADで返します。起動には`--enable`・正確な本人login・HTTPS .ts.net originが必要で、待受は127.0.0.1だけです。全asset/snapshot/肖像で外側Host・本人header・指定されたOriginを照合します。通常GETのOrigin欠損は許容します。他method、不明route/query、認証header重複、別Origin、upgrade、overrideは拒否。任意upstream URL・header転送・proxy環境・redirectは使わず、固定GETのJSONは4MiBを上限とし、通常の制限時間は2秒です。Androidホームショートカット向けに、単一の`Sec-Fetch-Site: cross-site`・`Sec-Fetch-Mode: navigate`・`Sec-Fetch-Dest: document`を伴う、queryなしのraw `/`へのGET/HEADだけは画面の殻を返しますが、本人・Host・存在時Originの一致は必須で、`/view/*`・asset・POSTや不一致Originの例外にはしません。
 
-snapshotは`schema:1`・観測時刻・window・`period`（秒幅、活動時刻不明件数）、componentごとの`sources`（available/stale/unavailableと最終観測/age）、明示投影した`agents`、graphのMail/親子線、Mail/観測Statusのtimeline、切詰めflag、互換用のquota欄を返します。agentには正規名・provider/model/locality・nullable running/context・retired/state/act_state・最終活動を含めます。graph/agentsのunionを、両sourceの有効な最終活動とMail時刻の最大値で現在からの期間へ絞ります。未来/不明時刻を現在に置き換えず、有限期間では不明を除外し件数を示します。最近活動した退役済みは含み、runningだけで期間外を含めません。親子/Mail線は期間内端点だけです。Statusは`observed_at`とnullの`event_at`を持ち、relay開始後の最新200変化のうち期間・agent集合に該当するものを返します（超過は`states_truncated`）。文脈sampling時刻はnull。失敗時は古い値をstaleとして保持し、未取得を正常0に変えません。metadataのperiod cacheは最大4期間でpart/publishedを同時に破棄します。ブラウザは15m〜30dの対数sliderを15分単位に丸め、200ms debounceし、全履歴は明示操作だけです。PCの期間契約は変更しません。
+snapshotは`schema:1`・観測時刻・window・`period`（秒幅、活動時刻不明件数）、componentごとの`sources`（available/stale/unavailableと最終観測/age）、明示投影した`agents`、graphのMail/親子線、Mail/観測Statusのtimeline、切詰めflag、互換用のquota欄を返します。agentには正規名・provider/model/locality・nullable running/context・retired/state/act_state・最終活動を含めます。graph/agentsのunionを、両sourceの有効な最終活動とMail時刻の最大値で現在からの期間へ絞ります。未来/不明時刻を現在に置き換えず、有限期間では不明を除外し件数を示します。最近活動した退役済みは含み、runningだけで期間外を含めません。親子/Mail線は期間内端点だけです。Statusは`observed_at`とnullの`event_at`を持ち、relay開始後の最新200変化のうち期間・agent集合に該当するものを返します（超過は`states_truncated`）。文脈sampling時刻はnull。失敗時は古い値をstaleとして保持し、未取得を正常0に変えません。metadataのperiod cacheは最大4期間でpart/publishedを同時に破棄します。ブラウザーは15m〜30dの対数sliderを15分単位に丸め、200ms debounceし、全履歴は明示操作だけです。PCの期間契約は変更しません。
 
 `GET /view/quotas` は macOS と WSL2 が共用する relay の、所有者認証済みの読み取り口です。引数は受け付けず、手元の dashboard の既存 `GET /api/quotas` を最大30秒で読みます。キャッシュ禁止の応答は `server_time`、`fresh_seconds`、`providers` を返します。各 provider は固定の識別子、状態、期間・残量・観測時刻・リセット時刻・状態だけを含みます。DeepSeek を dashboard で有効にしている場合は、米ドル残高と観測時刻を返せます。同じ期間では現在の値を優先し、通常のアカウント枠があればそちらを選びます。Demo を含め、provider が返すラベル、アカウント名、メール、トークン、診断情報は応答に含めません。取得に失敗した場合は503を返します。Reader は以前の値、リセット時刻を過ぎた値、観測から5分以上経った値を Stale と表示します。この読み取り口は Reader に同梱され、既存世代の dashboard API を使います。
 
@@ -1227,7 +1233,7 @@ snapshotは`schema:1`・観測時刻・window・`period`（秒幅、活動時刻
 
 `GET /view/portrait?name=<NAME>&window=<period>`は、同期間の公開済rosterに含まれる正規名と、直近のピアのスナップショットから保持した有効名を受け付けます。固定loopbackの`GET /api/mobile-portrait?name=<NAME>`で既存のcase-insensitive custom map/overlay解決を試し、無効/欠落なら最長一致する同梱科学者suffixへfallbackします。私有pathやmapは返しません。PNGは512KiB・幅高1〜1024・signature/IHDRを検査し、2秒を上限にします。任意SVG/HTMLは返さず、取得/decode失敗はイニシャルへ。画像もno-store。loopback肖像APIもlegacy限定で、不正名/queryは400、画像なし/無効は404、globalは明示拒否です。
 
-API30ではmetadataに不透明な`scope`と`next_cursor`を追加します。`GET /view/mail?window=<period>&cursor=<token>`は200宛先行の次ページで、内容を含みません。Graphのpair一覧は`a=<NAME>&b=<NAME>&direction=both|forward|reverse`を同経路へ追加し、最初だけcursorを省略できます。2名は同期間の公開済みrosterに必要です。方向/pairはSQLのLIMIT前に絞ります。keysetは時刻/message id/recipient idの降順。cursorはscope/period/pair/direction/boundaryと10分期限へ結び、最大256、relayの発行済eventは最大2000です。不正・重複queryは400、未知/失効event・cursorは410、取得不能は503です。ブラウザは現在200行・最大20位置を保持し、定期pollで古いページを上書きしません。
+API30ではmetadataに不透明な`scope`と`next_cursor`を追加します。`GET /view/mail?window=<period>&cursor=<token>`は200宛先行の次ページで、内容を含みません。Graphのpair一覧は`a=<NAME>&b=<NAME>&direction=both|forward|reverse`を同経路へ追加し、最初だけcursorを省略できます。2名は同期間の公開済みrosterに必要です。方向/pairはSQLのLIMIT前に絞ります。keysetは時刻/message id/recipient idの降順。cursorはscope/period/pair/direction/boundaryと10分期限へ結び、最大256、relayの発行済eventは最大2000です。不正・重複queryは400、未知/失効event・cursorは410、取得不能は503です。ブラウザーは現在200行・最大20位置を保持し、定期pollで古いページを上書きしません。
 
 `GET /view/message?window=<period>&event=<key>` は、認証後の1件タップに対応する件名と本文を返します。relayの発行済metadataと、現在project・to/cc宛先・期間・eventを照合します。新しいloopback限定`/api/mobile-message`は同queryに`mode=content|revision|subject`を受け、改訂確認でもcanonical照合を先に行います。512文字のsubject、64KiB UTF-8のbodyと切詰めflag、opaque fingerprint/revisionを内部で使い、スマホへはevent/subject/body/切詰めflagだけを返します。revisionは公開する範囲の文字列と元byte長に対するdigestで、切詰め範囲外の同じ長さの変更を識別する保証はありません。本文はliteral textのみ。read/ACK・添付・返信・操作はありません。no-store、本文のログ/永続保存なし。close/別tap/期間/画面/背景/pagehideでDOMとrequestを消し、世代番号で遅延応答を捨てます。
 
@@ -1248,7 +1254,7 @@ metadata pageのloopback経路は`/api/mobile-mail-page`、固定24hの内部cac
 
 既定候補、ルート、パンくず、一覧・検索結果、`last_directory` では、実際のホームディレクトリを指す項目だけが `home: true` を含みます。スマホはその項目を `~` と表示し、名前が `~` のフォルダでは通常どおりパスとツールチップを表示します。
 
-`POST /view/spawn` の `directory` は従来どおり整数です。利用可能な既定候補は元の順番で並び、番号は発行元のカタログでのみ使用できます。relay は選択先の正規化パスを再検証し、その後でセッション世代を照合してから起動を転送します。ローカルの `POST /api/spawn` には `require_spawn_root: true` を付けます。この指定では dry-run を含め、Dashboard の現在の許可ルート内にある正規化済みの絶対パスが必要です。`remember_directory: true` を指定した起動が受理されると、relay はフォルダ1件をメモリに保持します。Demo モードでも、同じセッション世代の次のカタログは再確認済みの `last_directory` を返します。世代の変更や失効で記録を消します。ブラウザのストレージには実パスを保存しません。利用可能な先頭の既定候補が初期選択です。
+`POST /view/spawn` の `directory` は従来どおり整数です。利用可能な既定候補は元の順番で並び、番号は発行元のカタログでのみ使用できます。relay は選択先の正規化パスを再検証し、その後でセッション世代を照合してから起動を転送します。ローカルの `POST /api/spawn` には `require_spawn_root: true` を付けます。この指定では dry-run を含め、Dashboard の現在の許可ルート内にある正規化済みの絶対パスが必要です。`remember_directory: true` を指定した起動が受理されると、relay はフォルダ1件をメモリに保持します。Demo モードでも、同じセッション世代の次のカタログは再確認済みの `last_directory` を返します。世代の変更や失効で記録を消します。ブラウザーのストレージには実パスを保存しません。利用可能な先頭の既定候補が初期選択です。
 
 ## スマホのTerminal（API 31）
 

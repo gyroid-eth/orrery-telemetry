@@ -69,7 +69,7 @@ file と tool argument の境界を変えません。旧 Keychain service は既
 
 ### macOS の同意ダイアログ
 
-macOS の tmux 内では、Claude Code、Codex、dsh、Hermes、Antigravity CLI がシェル実行前に共通の [macOS consent guard](../hooks/macos_consent_guard.py) を参照します。直接の `screencapture`、`osascript` と、一般的な Python・Swift の Quartz 撮影を止めます。画面操作は Cua Driver、ブラウザは chrome MCP または CDP service を使います。対象はシェルの実行位置と明示的に起動するスクリプトで、Linux と tmux 外では判定しません。
+macOS の tmux 内では、Claude Code、Codex、dsh、Hermes、Antigravity CLI がシェル実行前に共通の [macOS consent guard](../hooks/macos_consent_guard.py) を参照します。直接の `screencapture`、`osascript` と、一般的な Python・Swift の Quartz 撮影を止めます。画面操作は Cua Driver、ブラウザーは chrome MCP または CDP service を使います。対象はシェルの実行位置と明示的に起動するスクリプトで、Linux と tmux 外では判定しません。
 
 legacy の Claude 子はインストール済みの Bash hook を継承します。legacy の Antigravity は対話型と headless の両方で PreToolUse を設定します。headless の子 worktree に追跡済みの `.agents/hooks.json` がある場合は、プロジェクトの設定を保護するために起動を止めます。
 
