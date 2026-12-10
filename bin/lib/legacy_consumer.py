@@ -58,7 +58,7 @@ class LegacyConsumer:
                     # subcommand can fail without aborting the outer command list.
                     command = ('if-shell', '-F', '1', shlex.join(command))
                 args.extend((*command, ';', 'display-message', '-p', marker))
-            result = self.transport.command(*args, deadline=deadline)
+            result = self.transport.command(*args, deadline=deadline, display=True)
             parts = re.split(rf'(?m)^{marker}\n', result.stdout)
             if len(parts) == len(commands) + 1 and parts[-1] == '':
                 missing = result.stderr.splitlines()
@@ -71,9 +71,18 @@ class LegacyConsumer:
             # so it cannot hide the other targets' data.
         reads = {}
         for name, command in commands.items():
-            result = self.transport.command(*command, deadline=deadline)
+            result = self.transport.command(*command, deadline=deadline, display=True)
             reads[name] = result.stdout if result.returncode == 0 else None
         return reads
+
+    def dashboard_inventory(self, session_format, pane_format, client_format):
+        """Read the same pinned endpoint without spawning three tmux clients."""
+        commands = {
+            "list-sessions": ("list-sessions", "-F", session_format),
+            "list-panes": ("list-panes", "-a", "-F", pane_format),
+            "list-clients": ("list-clients", "-F", client_format),
+        }
+        return self._dashboard_reads(commands, time.monotonic() + 5)
 
     def dashboard_observations(self, sessions, captures, variables):
         """Read one refresh's singleton legacy panes against shared snapshots."""
@@ -89,7 +98,7 @@ class LegacyConsumer:
 
         def observe_panes():
             groups = defaultdict(list)
-            for row in self.tmux['panes'](self.transport, all_panes=True, deadline=deadline):
+            for row in self.tmux['panes'](self.transport, all_panes=True, deadline=deadline, display=True):
                 if row['session'] in names:
                     groups[row['session']].append(row)
             return groups
@@ -107,7 +116,7 @@ class LegacyConsumer:
         if not targets:
             return {}, {}
         snapshot = self.tmux['module_api']('process_observation')['process_snapshot']
-        births = snapshot(deadline=deadline) or {}
+        births = snapshot(deadline=deadline, display=True) or {}
         commands = {name: ('capture-pane', '-p', '-t', row['pane_id'], *captures[name])
                     for name, row in targets.items() if name in captures and row['pid'] in births}
         parent_commands = {name: ('show-environment', '-t', row['session_id'], 'PARENT_AGENT')
@@ -119,7 +128,7 @@ class LegacyConsumer:
                            parent_commands, deadline, parent_environment=True).items()}
 
         after = observe_panes()
-        current = snapshot(deadline=deadline) or {}
+        current = snapshot(deadline=deadline, display=True) or {}
         pure_legacy = not read_proofs(self.home, api=self.api, deadline=deadline)
         for name, row in targets.items():
             pid = row['pid']

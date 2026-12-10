@@ -68,6 +68,9 @@ _SCOPE_API = _runtime_runpy.run_path(
 _MAIL_READ_STATE = _runtime_runpy.run_path(
     str(Path(__file__).resolve().parents[1] / "bin/lib/mail_read_state.py")
 )
+_DISPLAY_PROCESS_READ = _runtime_runpy.run_path(
+    str(Path(__file__).resolve().parents[1] / "bin/lib/process_observation.py")
+)["run_display_read"]
 _read_instance_scope = _SCOPE_API["read_scope"]
 FRESH_MODE = os.environ.get('AGENTSTACK_RUNTIME_MODE') == 'fresh'
 if os.environ.get('AGENTSTACK_FRESH_CLIENT_CONTEXT') is not None and not FRESH_MODE:
@@ -916,6 +919,18 @@ def _display_tmux_identity():
 def _observe_display_tmux() -> tuple[dict, bool]:
     complete = True
 
+    def read_inventory(*formats):
+        nonlocal complete
+        try:
+            batch = getattr(_legacy_tmux_consumer(), "dashboard_inventory", None)
+            if batch is None:
+                return None
+            output = batch(*formats)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            return None
+        complete &= all(value is not None for value in output.values())
+        return output
+
     def read(args: list[str]) -> str:
         nonlocal complete
         output = _tmux_stdout(args)
@@ -925,12 +940,13 @@ def _observe_display_tmux() -> tuple[dict, bool]:
         return output
 
     # The socket can stay the same while a session or its active pane changes.
-    # Retry a mismatched inventory once. Individual command failures retain
+    # Retry a mismatch once with individual reads. Command failures retain
     # the existing partial-read behavior and never enter the shared cache.
-    for _ in range(2):
+    rows, consistent = _read_tmux_state(
+        read, verify_generation=True, read_inventory=read_inventory,
+    )
+    if complete and not consistent:
         rows, consistent = _read_tmux_state(read, verify_generation=True)
-        if consistent or not complete:
-            break
     _prune_runtime_cache(rows)
     return rows, complete and consistent
 
@@ -953,13 +969,14 @@ def tmux_state() -> dict:
 
 def _read_tmux_state(
     read: Callable[[list[str]], str], *, verify_generation: bool = False,
+    read_inventory: Callable[..., dict[str, str | None] | None] | None = None,
 ) -> tuple[dict, bool]:
     sessions: dict[str, dict] = {}
     expected_panes: dict[str, str] = {}
     matched_panes: set[str] = set()
     consistent = True
 
-    fields = [
+    session_fields = [
         "#{session_name}",
         "#{session_created}",
         "#{session_activity}",
@@ -972,13 +989,30 @@ def _read_tmux_state(
         "#{" + claude_history.CONVERSATION_RESUME_OPTION + "}",
         "#{" + _CLAUDE_CONVERSATION_TOOLS_ENV + "}",
     ]
+    pane_fields = [
+        "#{session_name}",
+        "#{window_active}#{pane_active}",
+        "#{pane_current_command}",
+        "#{pane_pid}",
+        "cwd=#{pane_current_path}",
+        "#{pane_title}",
+    ]
+    client_fields = ["#{client_session}", "#{client_tty}"]
     if verify_generation:
-        fields.append(_TMUX_ACTIVE_PANE_WITNESS)
-    fmt = SEP.join(fields)
-    for line in read(["list-sessions", "-F", fmt]).splitlines():
+        session_fields.append(_TMUX_ACTIVE_PANE_WITNESS)
+        pane_fields.insert(0, _TMUX_ACTIVE_PANE_WITNESS)
+        client_fields.append(_TMUX_CLIENT_SESSION_WITNESS)
+    session_format, pane_format, client_format = map(SEP.join, (session_fields, pane_fields, client_fields))
+    inventory = read_inventory(session_format, pane_format, client_format) if read_inventory else None
+
+    def lines(*args: str) -> list[str]:
+        output = read(list(args)) if inventory is None else inventory[args[0]]
+        return (output or "").splitlines()
+
+    for line in lines("list-sessions", "-F", session_format):
         parts = _split_tmux_fields(line)
         if verify_generation:
-            if len(parts) != len(fields) or not re.fullmatch(r"\$\d+/%\d+/\d+/\d+", parts[-1]):
+            if len(parts) != len(session_fields) or not re.fullmatch(r"\$\d+/%\d+/\d+/\d+", parts[-1]):
                 consistent = False
                 continue
             expected_panes[parts[0]] = parts[-1]
@@ -1007,21 +1041,10 @@ def _read_tmux_state(
         }
 
     # アクティブウィンドウのアクティブペインだけを採用 (title last + maxsplit)
-    fields = [
-        "#{session_name}",
-        "#{window_active}#{pane_active}",
-        "#{pane_current_command}",
-        "#{pane_pid}",
-        "cwd=#{pane_current_path}",
-        "#{pane_title}",
-    ]
-    if verify_generation:
-        fields.insert(0, _TMUX_ACTIVE_PANE_WITNESS)
-    fmt = SEP.join(fields)
-    for line in read(["list-panes", "-a", "-F", fmt]).splitlines():
-        parts = _split_tmux_fields(line, len(fields) - 1)
+    for line in lines("list-panes", "-a", "-F", pane_format):
+        parts = _split_tmux_fields(line, len(pane_fields) - 1)
         if verify_generation:
-            if len(parts) != len(fields):
+            if len(parts) != len(pane_fields):
                 consistent = False
                 continue
             witness, *parts = parts
@@ -1053,15 +1076,11 @@ def _read_tmux_state(
             sessions[name]["cwd"] = cwd
             sessions[name]["title"] = title
 
-    fields = ["#{client_session}", "#{client_tty}"]
-    if verify_generation:
-        fields.append(_TMUX_CLIENT_SESSION_WITNESS)
-    fmt = SEP.join(fields)
-    for line in read(["list-clients", "-F", fmt]).splitlines():
+    for line in lines("list-clients", "-F", client_format):
         parts = _split_tmux_fields(line)
         if verify_generation:
             row = sessions.get(parts[0])
-            if len(parts) != len(fields) or row is None or parts[-1] != f"{row['session_id']}/{row['server_pid']}":
+            if len(parts) != len(client_fields) or row is None or parts[-1] != f"{row['session_id']}/{row['server_pid']}":
                 consistent = False
                 continue
         if len(parts) < 2:
@@ -1109,7 +1128,8 @@ def _parse_process_tree(
 def _read_process_tree():
     if sys.platform != "win32":
         try:
-            result = subprocess.run(
+            run = _DISPLAY_PROCESS_READ if _fresh_roster_observation() else subprocess.run
+            result = run(
                 ["ps", "-axo", "pid=,ppid=,comm="],
                 capture_output=True,
                 text=True,
@@ -1184,7 +1204,8 @@ def _native_harness_pid(root, process_tree, program):
         if not cached or now - cached[0] >= _PROCESS_TREE_TTL:
             command = None
             try:
-                result = subprocess.run(['ps', '-p', str(pid), '-o', 'args='],
+                run = _DISPLAY_PROCESS_READ if _fresh_roster_observation() else subprocess.run
+                result = run(['ps', '-p', str(pid), '-o', 'args='],
                                         capture_output=True, text=True, timeout=3)
                 if result.returncode == 0:
                     command = result.stdout.strip()
@@ -1253,12 +1274,19 @@ def _agent_process_pid(
     return None
 
 
-def _action_process_births(pids, *, require_running=False):
+def _action_process_births(pids, *, require_running=False, display=False):
     if not pids:
         return {}
     columns = "pid=,stat=,lstart=" if require_running else "pid=,lstart="
+    if display and sys.platform == "darwin" and len(pids) > 1:
+        # Darwin ps pays more for a multi-PID selector than for these
+        # inexpensive columns across the process table.
+        args = ["-axo", columns]
+    else:
+        args = ["-p", ",".join(map(str, sorted(pids))), "-o", columns]
     try:
-        out = subprocess.run(["ps", "-p", ",".join(map(str, sorted(pids))), "-o", columns],
+        run = _DISPLAY_PROCESS_READ if display else subprocess.run
+        out = run(["ps", *args],
                              env={**os.environ, "LC_ALL": "C"}, capture_output=True, text=True, timeout=3)
     except (OSError, subprocess.SubprocessError):
         return {}
@@ -1268,7 +1296,9 @@ def _action_process_births(pids, *, require_running=False):
         if require_running and (len(parts) != 3 or parts[1].startswith(("T", "t", "Z", "X"))):
             continue
         if len(parts) >= 2 and parts[0].isascii() and parts[0].isdigit():
-            births[int(parts[0])] = parts[-1].strip()
+            pid = int(parts[0])
+            if pid in pids:
+                births[pid] = parts[-1].strip()
     return births
 
 
@@ -4352,7 +4382,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         and row["name"] not in unbound_panes
         if (fields := _action_launch_fields(sessions[row["name"]], row["program"], process_tree)) is not None
     }
-    births = _action_process_births({pid for fields in action_launches.values() for pid in fields[3:5]})
+    births = _action_process_births(
+        {pid for fields in action_launches.values() for pid in fields[3:5]}, display=True,
+    )
     for row in rows:
         fields = action_launches.get(row["name"])
         revision = _action_launch_revision(fields, births)
@@ -19157,6 +19189,9 @@ def _start_supervisor_watchdog():
         return
     if supervisor_fd < 0:
         return
+    # This dashboard's watchdog owns the read end after the supervised exec.
+    with contextlib.suppress(OSError):
+        os.set_inheritable(supervisor_fd, False)
 
     def _watch_supervisor():
         try:

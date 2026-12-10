@@ -226,7 +226,7 @@ class Transport:
     def argv(self):
         return [self.binary, '-S', str(self.path)]
 
-    def command(self, *args, deadline=None, input=None):
+    def command(self, *args, deadline=None, input=None, display=False):
         if self.identity is None:
             raise TargetError('TMUX_TARGET_UNAVAILABLE')
         if validate_socket(self.path) != self.identity:
@@ -239,8 +239,13 @@ class Transport:
         env.pop('LC_ALL', None)
         env['LC_CTYPE'] = 'C.UTF-8'
         try:
-            result = self.run([*self.argv, *args], capture_output=True, text=True,
-                              timeout=timeout, env=env, **({'input':input} if input is not None else {}))
+            options = dict(capture_output=True, text=True, timeout=timeout, env=env)
+            if display and input is None:
+                read = module_api('process_observation')['run_display_read']
+                result = read([*self.argv, *args], run=self.run, **options)
+            else:
+                result = self.run([*self.argv, *args], **options,
+                                  **({'input': input} if input is not None else {}))
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise TargetError('TMUX_TARGET_UNAVAILABLE') from exc
         if validate_socket(self.path) != self.identity:
@@ -307,7 +312,7 @@ def legacy_transport(*, run=None, binary=None, environ=None):
     return transport
 
 
-def panes(transport, *, session=None, pane=None, window=None, all_panes=False, deadline=None):
+def panes(transport, *, session=None, pane=None, window=None, all_panes=False, deadline=None, display=False):
     if sum(value is not None for value in (session,pane,window)) + bool(all_panes) != 1:
         raise TargetError('TMUX_TARGET_INPUT_INVALID')
     if all_panes:
@@ -325,7 +330,8 @@ def panes(transport, *, session=None, pane=None, window=None, all_panes=False, d
             raise TargetError('TMUX_TARGET_INPUT_INVALID')
         args = ['display-message', '-p', '-t', pane]
     fmt = '#{session_id}\t#{session_name}\t#{pane_id}\t#{pane_pid}'
-    result = transport.command(*args, '-F', fmt, deadline=deadline) if pane is None else transport.command(*args, fmt, deadline=deadline)
+    options = {'display': True} if display else {}
+    result = transport.command(*args, '-F', fmt, deadline=deadline, **options) if pane is None else transport.command(*args, fmt, deadline=deadline, **options)
     if result.returncode:
         raise TargetError('TMUX_TARGET_UNAVAILABLE')
     rows = []

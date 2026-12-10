@@ -104,9 +104,10 @@ def test_only_complete_display_observations_reuse_tmux_inventory(endpoint, monke
     commands = []
 
     def run(argv, **kwargs):
-        command = argv[3]
+        command = "inventory" if ";" in argv else argv[3]
         commands.append(command)
-        if fail_first_probe and commands == ["list-sessions", "list-panes", "list-clients"]:
+        if fail_first_probe and (commands == ["inventory"] or
+                                 commands == ["inventory", "list-sessions", "list-panes", "list-clients"]):
             return subprocess.CompletedProcess(argv, 1, "", "fixture failure")
         return original(argv, **kwargs)
 
@@ -116,10 +117,11 @@ def test_only_complete_display_observations_reuse_tmux_inventory(endpoint, monke
         first = server._display_tmux_state()
         second = server._display_tmux_state()
         assert first == second and set(first) == {"Alpha"}
-        assert commands == ["list-sessions", "list-panes", "list-clients"] * (2 if fail_first_probe else 1)
+        assert commands == (["inventory", "list-sessions", "list-panes", "list-clients", "inventory"]
+                            if fail_first_probe else ["inventory"])
     assert server.tmux_state() == second
     assert commands[-3:] == ["list-sessions", "list-panes", "list-clients"]
-    assert len(commands) == (9 if fail_first_probe else 6)
+    assert len(commands) == (8 if fail_first_probe else 4)
 
 
 @pytest.mark.parametrize("change", ["session", "active-pane", "respawn-pane", "empty-panes"])
@@ -129,6 +131,7 @@ def test_display_retries_inventory_changed_inside_the_same_socket(endpoint, monk
     tmux("set-environment", "-t", "=Alpha", "AGENTSTACK_CODEX_LAUNCH_ID", "first")
     before = server.tmux_state()["Alpha"]
     consumer = endpoint["built"][-1]
+    monkeypatch.setattr(consumer, "dashboard_inventory", None)
     original = consumer.transport.run
     commands = []
 
@@ -157,6 +160,51 @@ def test_display_retries_inventory_changed_inside_the_same_socket(endpoint, monk
     assert after["codex_launch_id"] == "second"
     assert (after["pane_pid"] != before["pane_pid"]) == (change != "empty-panes")
     assert (after["session_id"] != before["session_id"]) == (change == "session")
+
+
+def test_display_retries_a_mismatched_batched_inventory(endpoint, monkeypatch):
+    expected = server.tmux_state()
+    consumer = endpoint["built"][-1]
+    original = consumer.dashboard_inventory
+    calls = []
+
+    def mixed(*formats):
+        rows = original(*formats)
+        calls.append(1)
+        if len(calls) == 1:
+            rows["list-panes"] = ""
+        return rows
+
+    monkeypatch.setattr(consumer, "dashboard_inventory", mixed)
+    assert server._observe_display_tmux() == (expected, True)
+    assert len(calls) == 1
+
+
+def test_display_falls_back_when_batched_panes_are_missing(endpoint, monkeypatch):
+    expected = server.tmux_state()
+    consumer = endpoint["built"][-1]
+    original = consumer.transport.run
+    commands = []
+
+    def run(argv, **kwargs):
+        result = original(argv, **kwargs)
+        if ";" not in argv:
+            commands.append(argv[3])
+            return result
+        commands.append("inventory")
+        delimiter = argv[-1] + "\n"
+        sessions, panes, clients, tail = result.stdout.split(delimiter)
+        assert result.returncode == 0 and panes and not tail
+        return subprocess.CompletedProcess(
+            argv, result.returncode, delimiter.join((sessions, "", clients, tail)), result.stderr,
+        )
+
+    monkeypatch.setattr(consumer.transport, "run", run)
+    monkeypatch.setattr(server, "_DISPLAY_SESSION_OBSERVATION", server.SessionObservation(ttl=60))
+    with server._display_observation_scope():
+        assert server._display_tmux_state() == expected
+        assert server._display_tmux_state() == expected
+    assert commands == ["inventory", "list-sessions", "list-panes", "list-clients"]
 
 
 @pytest.mark.parametrize("failure", [None, "command-list", "missing-delimiter", "environment-error"])
