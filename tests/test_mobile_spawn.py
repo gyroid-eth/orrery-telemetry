@@ -650,3 +650,147 @@ def test_peer_relay_allows_only_the_spawn_family_and_keeps_its_timeout(monkeypat
         # Session control is relayed by POST only; a GET to it stays outside.
         assert request(port, 'GET', '/view/peer-relay/beta/view/terminal/session')[0] == 404
         assert len(seen) == 6
+
+
+def remote_choices_source():
+    """Three harnesses; Temporary is missing, and Codex cannot use My Browser or ego lite."""
+    return {
+        **local_catalog(),
+        'providers': [{
+            'id': 'strata-epyc', 'label': 'Fixture connection', 'locality': 'local',
+            'models': [{'id': 'inkling-2-mini', 'url_index': 0, 'url_key': 'a' * 64}],
+            'harnesses': [{'id': 'claude-code', 'label': 'Claude Code', 'available': True, 'default': True},
+                          {'id': 'codex-cli', 'label': 'Codex', 'available': True},
+                          {'id': 'hermes', 'label': 'Hermes', 'available': True}],
+        }],
+        'computer_use': True, 'computer_modes': ['off', 'view', 'control'],
+        'browser_modes': {'claude-code': ['off', 'personal', 'ego'], 'codex': ['off', 'personal'], 'hermes': ['off']},
+        'browser': {
+            'temporary': {'reason': 'Install Node.js and npx to use Temporary Chrome.'},
+            'ego': {'state': 'ready', 'reason': '', 'harness_reasons': {'codex': 'ego lite for Codex needs a sandbox.'}},
+            'public_profile': {'id': 'fixture-profile'}, 'login_profile_count': 2,
+            'personal': {'id': 'chrome', 'status_by_harness': {
+                'claude-code': {'state': 'ready', 'reason': '', 'unavailable': False},
+                'codex': {'state': 'stopped', 'reason': 'Start Google Chrome.', 'unavailable': True}}},
+        },
+        'naming': {'scientists': ['Curie', 'Tesla', 'bad name'], 'adjectives': ['Bold', 'Quiet', '1x'], 'taken': []},
+    }
+
+
+def choices_launch(catalog, **changes):
+    value = {'catalog': catalog['catalog'], 'receipt': RECEIPT, 'model': 0, 'directory': 0,
+             'harness': 'claude-code', 'task': 'Check the result.', 'role': '', 'effort': None, 'computer': 'off',
+             'browser_mode': 'off'}
+    value.update(changes)
+    return value
+
+
+def test_remote_catalog_offers_each_harness_its_tools_reasons_and_names():
+    store = MobileSpawn(remote_choices_source, None, None)
+    catalog = store.catalog('a' * 32, configurable=True)
+    assert catalog['launch_choices'] == relay.mobile_spawn.LAUNCH_CHOICES
+    assert catalog['naming'] == {'scientists': ['Curie', 'Tesla'], 'adjectives': ['Bold', 'Quiet']}
+    claude, codex, hermes = catalog['models'][0]['harnesses']
+    assert [route['key'] for route in (claude, codex, hermes)] == ['claude-code', 'codex', 'hermes']
+    assert claude['browser_modes'] == ['off', 'personal', 'ego'] and claude['computer_modes'] == ['off', 'view', 'control']
+    assert claude['browser_temporary_reason'] == 'Install Node.js and npx to use Temporary Chrome.'
+    assert codex['browser_ego_reason'] == 'ego lite for Codex needs a sandbox.'
+    assert codex['personal_browser'] == {'id': 'chrome', 'state': 'stopped', 'reason': 'Start Google Chrome.',
+                                         'unavailable': True}
+    assert hermes['browser_modes'] == ['off'] and 'computer_use_reason' not in hermes
+    # A machine without choices keeps the old catalog: no marker and no names.
+    legacy = MobileSpawn(remote_choices_source, None, None).catalog('a' * 32, configurable=False)
+    assert 'launch_choices' not in legacy and 'naming' not in legacy
+
+
+def test_remote_naming_falls_back_to_the_compact_name_list():
+    source = {**remote_choices_source(), 'names': [{'name': 'Curie', 'status': 'free'},
+                                                   {'name': 'Tesla', 'status': 'occupied'}],
+              'adjectives': ['Bold']}
+    del source['naming']
+    catalog = MobileSpawn(lambda: source, None, None).catalog('a' * 32, configurable=True)
+    assert catalog['naming'] == {'scientists': ['Curie'], 'adjectives': ['Bold']}
+
+
+def test_remote_launch_forwards_the_chosen_name_role_and_tools():
+    submitted = []
+
+    def launch(values):
+        submitted.append(values)
+        return {'ok': True, 'child_name': 'BoldCurie'}
+
+    store = MobileSpawn(remote_choices_source, launch, lambda _: {})
+    catalog = store.catalog('a' * 32, configurable=True)
+    value = choices_launch(catalog, role='Reviewer', name='BoldCurie', computer='view',
+                           browser_mode='ego', browser_auth='public')
+    assert store.launch('a' * 32, value) == {'state': 'ready', 'name': 'BoldCurie'}
+    assert submitted[0]['name'] == 'BoldCurie' and submitted[0]['role'] == 'Reviewer'
+    assert submitted[0]['tools'] == {'screen': {'access': 'read'}, 'browser_mode': 'ego', 'browser_auth': 'public'}
+
+
+def test_remote_launch_turns_the_screen_off_for_a_relayed_model_with_computer_off():
+    source = remote_choices_source()
+    source['providers'][0]['relayed'] = True
+    submitted = []
+    store = MobileSpawn(lambda: source, lambda values: submitted.append(values) or {'ok': True, 'child_name': 'X'},
+                        lambda _: {})
+    catalog = store.catalog('a' * 32, configurable=True)
+    store.launch('a' * 32, choices_launch(catalog))
+    assert submitted[0]['tools'] == {'screen_off': True, 'browser_mode': 'off'}
+
+
+@pytest.mark.parametrize(('changes', 'reason'), [
+    ({'harness': 'codex-cli', 'browser_mode': 'personal'}, 'My Browser: Start Google Chrome.'),
+    ({'harness': 'codex-cli', 'browser_mode': 'ego', 'browser_auth': 'public'},
+     'ego lite: ego lite for Codex needs a sandbox.'),
+    ({'browser_mode': 'temporary'}, 'Temporary Chrome: Install Node.js and npx to use Temporary Chrome.'),
+    ({'harness': 'hermes', 'browser_mode': 'personal'}, 'Browser My Browser is not offered for Hermes on this machine.'),
+    ({'browser_mode': 'ego'}, 'Choose No sign-in or Sign in for ego lite.'),
+    ({'browser_mode': 'ego', 'browser_auth': 'login'},
+     'Sign in for ego lite needs exactly one login profile in Settings on this machine.'),
+    ({'harness': 'dsh'}, 'That harness is not offered for this model on this machine.'),
+    ({'effort': 'high'}, 'That effort is not offered for this model on this machine.'),
+    ({'name': 'X'}, 'Use 3–64 letters or digits in the name.'),
+])
+def test_remote_launch_refuses_an_unavailable_choice_with_its_reason(changes, reason):
+    submitted = []
+    store = MobileSpawn(remote_choices_source, submitted.append, lambda _: {})
+    catalog = store.catalog('a' * 32, configurable=True)
+    with pytest.raises(relay.mobile_spawn.SpawnError, match='invalid_launch') as refused:
+        store.launch('a' * 32, choices_launch(catalog, **changes))
+    assert refused.value.status == 400 and refused.value.reason == reason
+    assert not submitted
+
+
+def test_remote_launch_refuses_computer_use_with_the_machines_reason():
+    source = {**remote_choices_source(), 'computer_use': False,
+              'computer_use_reason': 'Computer use is unavailable in this launch mode.'}
+    del source['computer_modes']
+    store = MobileSpawn(lambda: source, None, lambda _: {})
+    catalog = store.catalog('a' * 32, configurable=True)
+    route = catalog['models'][0]['harnesses'][0]
+    assert route['computer_use_reason'] == 'Computer use is unavailable in this launch mode.'
+    with pytest.raises(relay.mobile_spawn.SpawnError) as refused:
+        store.launch('a' * 32, choices_launch(catalog, computer=True))
+    assert refused.value.reason == 'Computer use: Computer use is unavailable in this launch mode.'
+
+
+@pytest.mark.parametrize('api', [31, 34])
+def test_relay_returns_the_refusal_reason_before_the_desktop_is_asked(api):
+    calls = []
+    with serving(fixture(calls)) as dashboard, \
+            serving(fixture(calls, catalog=remote_choices_source())) as desktop:
+        config = relay.Config(OWNER, ORIGIN, upstream_port=dashboard, cockpit_port=desktop,
+                              input_enabled=True, phone_policy_reviewed=True)
+        with serving(relay.make_server(config, store=Store(), input_client=Input(api), test_port=0)) as port:
+            status, catalog = request(port, 'GET', '/view/spawn')
+            assert status == 200
+            if api == 31:
+                value = choices_launch(catalog, harness='codex-cli', browser_mode='personal')
+                expected = 'My Browser: Start Google Chrome.'
+            else:
+                value = {**choices_launch(catalog, name='BoldCurie'), 'computer': False}
+                value.pop('browser_mode')
+                expected = 'This machine does not take a name, role or tools for a remote launch.'
+            assert request(port, 'POST', '/view/spawn', value) == (400, {'error': 'invalid_launch', 'reason': expected})
+            assert not any(isinstance(call, tuple) for call in calls)
