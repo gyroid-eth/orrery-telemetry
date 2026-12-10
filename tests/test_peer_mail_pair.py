@@ -197,6 +197,9 @@ def test_pair_first_run_prepares_without_enabling(nodes) -> None:
     assert out["new_certificate"] == "new" and out["restarted"] is None and a.restarts() == 0
     assert out["days_left"] == 90
     assert pm.decode_code(out["code"]).cert_sha256 == out["fingerprint"]
+    # Anyone can see the certificate before the handshake, so it names the address, not the label.
+    cert = x509.load_pem_x509_certificate((a.dir / "peer-tls" / "peer.pem").read_bytes())
+    assert cert.subject.rfc4514_string() == "CN=peer-mail-127.0.0.1"
     # The disabled file still loads, so an explicit AGENTSTACK_MAIL_PEER_CONFIG keeps Mail starting.
     assert load_peer_mail_config(a.config).enabled is False
 
@@ -356,15 +359,19 @@ def test_join_guards(nodes) -> None:
     with pytest.raises(pm.PairError, match="own code"):
         _join(a, use, out_a["code"])
 
+    # The Mail loader refuses a peer named like this computer; join passes that on unchanged.
     same_name = _pair(b, use, label="mac", restart=False)
-    with pytest.raises(pm.PairError, match="also named 'mac'"):
+    with pytest.raises(pm.PairError, match="would not load.*cannot equal self_label"):
         _join(a, use, same_name["code"])
+    assert a.data() == before and not (a.dir / "peer-tls" / "mac.pem").exists()
 
-    # Over an SSH tunnel both computers listen on 127.0.0.1, so they need different ports.
-    tunnel_cert, _ = _cert(a.dir.parent, "tunnel")
-    clash_code = pm.encode_code("tunnel", "127.0.0.1", port, tunnel_cert)
-    with pytest.raises(pm.PairError, match="own port"):
-        _join(a, use, clash_code)
+    # A computer named `peer` (any case) would land on this computer's own peer-tls/peer.pem.
+    own_cert = (a.dir / "peer-tls" / "peer.pem").read_bytes()
+    named_peer, _ = _cert(a.dir.parent, "named-peer")
+    for label in ("peer", "Peer"):
+        with pytest.raises(pm.PairError, match="overwrite this computer's own certificate"):
+            _join(a, use, pm.encode_code(label, "127.0.0.1", _free_port(), named_peer))
+    assert (a.dir / "peer-tls" / "peer.pem").read_bytes() == own_cert and a.data() == before
 
     # Without agentstack-mailctl, join stops before changing anything.
     (a.home / "bin" / "agentstack-mailctl").unlink()
@@ -398,6 +405,21 @@ def test_join_refuses_settings_mail_would_not_load(nodes) -> None:
     with pytest.raises(pm.PairError, match="would not load"):
         _join(a, use, out_b["code"])
     assert a.data() == data
+    assert a.restarts() == 0
+
+
+def test_join_checks_the_tls_files_mail_loads_at_start(nodes, tmp_path: Path) -> None:
+    a, b, use = nodes
+    _pair(a, use, label="mac", port=_free_port())
+    out_b = _pair(b, use, label="wsl", port=_free_port())
+    before = a.data()
+    # A private key that does not belong to this computer's certificate stops the Mail server.
+    _, stray_key = _cert(tmp_path, "stray")
+    (a.dir / "peer-tls" / "peer.key").write_bytes(stray_key.read_bytes())
+    with pytest.raises(pm.PairError, match="would not load"):
+        _join(a, use, out_b["code"])
+    assert a.data() == before
+    assert not (a.dir / "peer-tls" / "wsl.pem").exists()
     assert a.restarts() == 0
 
 
@@ -468,6 +490,17 @@ def test_probe_reports_each_reason(tmp_path: Path) -> None:
     assert closed.kind == "refused" and closed.waitable
 
 
+def test_text_from_the_other_computer_cannot_drive_the_terminal() -> None:
+    from agentstack_mail.peer_mail_https import PeerMailDeliveryError
+
+    sent = "boom\x1b]0;owned\x07\x1b[2J\r\nnext‮line" + "x" * 500
+    result = pm._classify(PeerMailDeliveryError("TEAPOT", sent, status=418), "wsl", "https://127.0.0.1:1")
+    assert result.kind == "error"
+    assert not any(ord(c) < 32 or 0x7F <= ord(c) < 0xA0 or c == "‮" for c in result.message)
+    assert result.message.startswith("wsl: boom ]0;owned [2J next line")
+    assert len(result.message) <= len("wsl: ") + 300
+
+
 def test_wait_for_peer_returns_once_the_other_side_answers(tmp_path: Path) -> None:
     me_cert, me_key = _cert(tmp_path, "me")
     srv_cert, srv_key = _cert(tmp_path, "srv")
@@ -534,16 +567,27 @@ def test_cli_pair_and_join_output_and_exit_codes(nodes, capsys: pytest.CaptureFi
     use(a)
     assert peer_mail_cli.main(["pair", "--config", a.config, "--label", "mac", "--ip", "127.0.0.1", "--port", str(_free_port())]) == 0
     shown = capsys.readouterr().out
-    line = next(ln for ln in shown.splitlines() if ln.startswith("~/.agentstack/bin/agentstack-peer-mail join '"))
-    code_a = line.split("'")[1]
-    assert "Fingerprint:" in shown and pm.short_fingerprint(pm.decode_code(code_a).cert_sha256) in shown
+    # The code is shown on its own line, to be pasted at join's prompt rather than run as a shell line.
+    code_a = next(ln for ln in shown.splitlines() if ln.startswith(pm.CODE_PREFIX))
+    fp_a = pm.short_fingerprint(pm.decode_code(code_a).cert_sha256)
+    assert f"Fingerprint:    {fp_a}" in shown
+    assert "\n  ~/.agentstack/bin/agentstack-peer-mail join\n" in shown and "join '" not in shown
 
     use(b)
     assert peer_mail_cli.main(["pair", "--config", b.config, "--label", "wsl", "--ip", "127.0.0.1", "--port", str(_free_port()), "--json"]) == 0
-    code_b = json.loads(capsys.readouterr().out)["code"]
+    pair_b = json.loads(capsys.readouterr().out)
+    code_b, fp_b = pair_b["code"], pair_b["fingerprint_short"]
 
+    # With no terminal to ask in, join trusts nothing until the fingerprint is given.
     use(a)
-    rc = peer_mail_cli.main(["join", code_b, "--config", a.config, "--wait", "0"])
+    before = a.data()
+    assert peer_mail_cli.main(["join", code_b, "--config", a.config, "--wait", "0"]) == 1
+    assert "--fingerprint" in capsys.readouterr().err
+    assert peer_mail_cli.main(["join", code_b, "--config", a.config, "--fingerprint", fp_a]) == 1
+    assert "does not match" in capsys.readouterr().err
+    assert a.data() == before and a.restarts() == 0
+
+    rc = peer_mail_cli.main(["join", code_b, "--config", a.config, "--wait", "0", "--fingerprint", fp_b.lower()])
     out = capsys.readouterr().out
     assert rc == peer_mail_cli.EXIT_NOT_REACHABLE
     assert "Other computer: wsl" in out and "does not answer yet" in out and "status" in out
@@ -553,6 +597,42 @@ def test_cli_pair_and_join_output_and_exit_codes(nodes, capsys: pytest.CaptureFi
 
     assert peer_mail_cli.main(["status", "--config", a.config, "--no-check"]) == 0
     assert "wsl  https://127.0.0.1:" in capsys.readouterr().out
+
+
+class _Tty:
+    def isatty(self) -> bool:
+        return True
+
+
+def test_cli_join_asks_before_trusting_a_new_certificate(
+    nodes, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b, use = nodes
+    _pair(a, use, label="mac", port=_free_port())
+    first_b = _pair(b, use, label="wsl", port=_free_port())
+    _join(a, use, first_b["code"])
+    use(b)
+    renewed = pm.pair(config=b.config, renew=True)
+
+    asked: list[str] = []
+    answers = ["n", "y"]
+    monkeypatch.setattr(sys, "stdin", _Tty())
+    monkeypatch.setattr("builtins.input", lambda prompt="": (asked.append(prompt), answers.pop(0))[1])
+    use(a)
+    before = a.data()
+    argv = ["join", renewed["code"], "--config", a.config, "--wait", "0"]
+    assert peer_mail_cli.main(argv) == 1
+    out, err = capsys.readouterr()
+    assert f"This replaces wsl's current certificate ({first_b['fingerprint_short']})." in out
+    assert f"Does {renewed['fingerprint_short']} match the Fingerprint on wsl's screen? [y/N]" in asked[0]
+    assert "Not joined" in err and a.data() == before
+
+    assert peer_mail_cli.main(argv) == peer_mail_cli.EXIT_NOT_REACHABLE
+    assert a.data()["peers"]["wsl"]["cert_sha256"] == renewed["fingerprint"]
+
+    # Already trusted: joining the same code again grants nothing new, so it does not ask.
+    assert peer_mail_cli.main(argv) == peer_mail_cli.EXIT_NOT_REACHABLE
+    assert len(asked) == 2
 
 
 # ---------------------------------------------------------------------------

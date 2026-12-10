@@ -29,6 +29,18 @@
 ~/.agentstack/bin/agentstack-peer-mail --help
 ```
 
+<a id="trust"></a>
+
+### つなぐ前に知っておくこと
+
+つないだ相手は、Mail を送れるだけではありません。中継（`/v1/relay`）を通して、このコンピューターに対して[スマホ](mobile.md)と同じ操作ができ、できる範囲はスマホの設定に従います。
+
+- 設定にかかわらず：エージェントの役割・作業の表示の書き換え、このコンピューターの負荷の確認、終わったエージェントが残した自動操作のブラウザーを閉じること。
+- 履歴を有効にしているとき：会話・preview・文書・Reader の読み取り。
+- 入力を有効にしているとき：端末への入力、許可の承認、中断、エージェントの起動と終了（Exit）。
+
+そのため、つなぐのは自分が信頼できるコンピューターどうしにしてください。相手ごとに範囲を絞る設定は、まだありません。外し方は[相手を外す](#remove)にあります。
+
 <a id="5-macos--wsl2nat-越しの常時-ssh-トンネル例"></a>
 
 ### 手順 1: 経路を決める
@@ -40,7 +52,7 @@
 | SSH トンネル（WSL2 の NAT など、直接は届かないとき） | `--ip 127.0.0.1 --port <2 台で別の番号>` |
 
 - IP は数字で指定します（ホスト名は使えません）。`pair` は、その IP がそのコンピューターのものか、port が空いているかを確かめてから進みます。
-- LAN と Tailscale では、相手からその TCP port（既定は `18766`）に届くようにします。firewall を使っている場合は開けてください。
+- LAN と Tailscale では、相手からその TCP port（既定は `18766`）に届くようにします。その port には、Tailscale の ACL か firewall で、つなぐ相手のコンピューターからだけ届くようにしてください。
 
 SSH トンネルを使う場合は、Mac から WSL2 へ `ssh` で入れる状態にしてから（その設定はこの文書の対象外です）、Mac で次を実行します。Mac の `18766` と WSL2 の `18767` が、お互いに届くようになります。このコマンドは、つないでいる間は動かし続けます。
 
@@ -115,21 +127,26 @@ WSL2：
 
 SSH トンネルの例では、Mac に `--ip 127.0.0.1 --port 18766`、WSL2 に `--ip 127.0.0.1 --port 18767` を付けます。
 
-確かめ方：`This computer:`、`Fingerprint:`（指紋の短い形）、`Valid until:`（証明書の期限、既定 90 日）と、次の形の 1 行が出ます。
+確かめ方：`This computer:`、`Fingerprint:`（指紋の短い形）、`Valid until:`（証明書の期限、既定 90 日）と、次の形のつなぐコード（1 行）が出ます。
 
 ```text
-~/.agentstack/bin/agentstack-peer-mail join 'orrery-peer1:eyJ…'
+orrery-peer1:eyJ…
 ```
 
-この行の `orrery-peer1:` から始まる部分が、つなぐコードです。ラベル・接続先・公開証明書だけが入っていて、秘密鍵は入っていません。チャットやメモなど、どんな方法で相手のコンピューターに渡しても構いません。
+つなぐコードには、ラベル・接続先・公開証明書だけが入っていて、秘密鍵は入っていません。チャットやメモなど、どんな方法で相手のコンピューターに渡しても構いません。手順 3 でこの画面の `Fingerprint:` を見比べるので、開いたままにしておきます。
 
 この時点では、ORRERY Mail の動きは変わりません（最初の `join` まで Peer Mail はオフのままです）。
 
-### 手順 3: 相手の行を `join` で実行する
+### 手順 3: 相手のコードを `join` に渡す
 
-Mac では WSL2 で出た行を、WSL2 では Mac で出た行を、そのまま貼り付けて実行します。どちらが先でも構いません。
+Mac では WSL2 で出たコードを、WSL2 では Mac で出たコードを使います。どちらが先でも構いません。次を実行し、コードを聞かれたら貼り付けて Enter を押します。
 
-- `join` は、相手の指紋を `Fingerprint:` に出します。相手の画面の `Fingerprint:` と同じことを見比べてください。コードが途中ですり替わっていないことの確かめです。
+```bash
+~/.agentstack/bin/agentstack-peer-mail join
+```
+
+- `join` は相手の指紋を出し、相手の画面の `Fingerprint:` と同じかを聞きます。同じときだけ `y` と答えます。違うときは、コードが途中ですり替わっています。答えるまで、設定は何も変わりません。すでにつないでいる相手の証明書を置き換えるときは、そのことも出ます。
+- 端末のない所（script など）から実行するときは、`--fingerprint <相手の画面の Fingerprint>` を付けます。
 - `join` は ORRERY Mail を再起動します。その数秒間、そのコンピューターのすべてのエージェントの Mail が止まります。再起動できなかったときは、前の設定に戻してもう一度起動し、理由を出します。
 - 相手が答えるまで、最大 120 秒待ちます（`--wait` で変えられます）。先に実行した側は、相手の `join` が終わったところで先へ進みます。
 
@@ -163,12 +180,18 @@ WSL2 にいるエージェントの名前を確かめ（例では `Beta`）、Ma
 ```
 
 - 証明書は、期限が切れているか残り 14 日を切っているとき、または IP を変えたときに作り直します。期限内でも作り直すときは `--renew` を付けます。`status` で各コンピューターの期限が分かります。
-- 作り直すと ORRERY Mail を再起動し、新しい行を出します。相手のコンピューターで、その行を `join` で実行し直してください。それまで、相手からは `certificate has changed` と出ます。
-- 作り直す必要がなければ、同じ行をもう一度出すだけです。
+- 作り直すと ORRERY Mail を再起動し、新しいコードを出します。相手のコンピューターで、そのコードを `join` し直してください。それまで、相手からは `certificate has changed` と出ます。
+- 作り直す必要がなければ、同じコードをもう一度出すだけです。
 
 ### 3 台以上をつなぐ
 
 つなぎたい組ごとに、手順 2 と 3 を行います。`join` は、すでにつないでいる相手を残したまま、新しい相手を足します。同じコンピューターの新しいコードを `join` すると、古い登録を置き換えます。
+
+<a id="remove"></a>
+
+### 相手を外す
+
+`peer-mail.json`（ORRERY Mail のデータベースと同じフォルダーにあります。場所は `status --json` の `config_path`）の `peers` から、その相手の項目を消し、`~/.agentstack/bin/agentstack-mailctl restart` を実行します。その再起動から、相手の Mail と中継は届かなくなります。
 
 ### つながらないとき
 
@@ -177,9 +200,9 @@ WSL2 にいるエージェントの名前を確かめ（例では `Beta`）、Ma
 | 出る理由 | 見直すところ |
 | --- | --- |
 | `Nothing is listening at …` | 相手がまだ `join` していないか、相手の ORRERY Mail が止まっています（相手で `agentstack-mailctl status`）。SSH トンネルなら、トンネルが動いているか |
-| `… does not accept this computer yet` | 相手で、このコンピューターの行を `join` で実行します |
-| `… certificate has changed …` | 相手が `pair` で証明書を作り直しました。相手の新しい行を、ここで `join` します |
-| `… certificate has expired` | 期限の切れた側で `pair` を実行し、新しい行を相手で `join` します |
+| `… does not accept this computer yet` | 相手で、このコンピューターのコードを `join` します |
+| `… certificate has changed …` | 相手が `pair` で証明書を作り直しました。相手の新しいコードを、ここで `join` します |
+| `… certificate has expired` | 期限の切れた側で `pair` を実行し、新しいコードを相手で `join` します |
 | `… cannot be reached` | 経路（Tailscale・LAN と firewall・SSH トンネル）を確かめます |
 | `send_message` の `PEER_UNREACHABLE` | 上の `status` で理由を確かめます |
 | `send_message` の `RECIPIENT_NOT_FOUND` | 相手にその名前の現役のエージェントがいるか |
@@ -338,7 +361,7 @@ ORRERY Mail は既定で Peer Mail が **オフ** であり、MCP ツール一�
 
 ### mTLS 証明書（`agentstack-peer-mail init-tls`）
 
-`pair` は、この証明書の生成と `peer-mail.json` の自分の欄を受け持ち、`join` は相手の公開証明書・指紋・`base_url` を `peers` に足します。つなぐコードは `orrery-peer1:` に続く base64url で、ラベル・IP・port・公開証明書（DER）だけを含みます。指紋の短い形は SHA-256 の先頭 64 bit です。
+`pair` は、この証明書の生成と `peer-mail.json` の自分の欄を受け持ち、`join` は相手の公開証明書・指紋・`base_url` を `peers` に足します。つなぐコードは `orrery-peer1:` に続く base64url で、ラベル・IP・port・公開証明書（DER）だけを含みます。指紋の短い形は SHA-256 の先頭 64 bit です。`join` は、人が指紋を確かめてから（端末で `y` と答えるか、`--fingerprint` を付ける）初めて設定を変えます。証明書の名前（CN）は `init-tls` と同じ `peer-mail-<IP>` で、ラベルは入れません（handshake の前に誰からでも見えるためです）。
 
 共有 HMAC 鍵やエージェントごとの承認テーブル、DB 事前準備（`prepare-db`）は不要です。各コンピューターで ECDSA P-256 証明書（`serverAuth` と `clientAuth` の両方の EKU を付与、秘密鍵は `0600`）を 1 組だけ生成し、公開証明書（`.pem`）と SHA-256 フィンガープリントを相互に交換します。出力 JSON の `cert_sha256` を相手のコンピューターの `peer-mail.json` に設定します（省略時は `ca_cert_path` から自動計算されます）。証明書の SAN は `--bind-ip` の IP で、送る側は `base_url` の IP がこれと一致することを確かめます。
 

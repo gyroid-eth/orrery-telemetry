@@ -609,10 +609,10 @@ cmd_self_test_pair_join() {
 
     # 2. join each other's code. machine-a goes first and waits for machine-b.
     local join_a_pid join_a join_b
-    run_peer_cli "${dir_a}" join "${code_b}" --wait 90 --json \
+    run_peer_cli "${dir_a}" join "${code_b}" --yes --wait 90 --json \
         >"${dir_a}/logs/join.json" 2>"${dir_a}/logs/join.err" &
     join_a_pid=$!
-    join_b="$(run_peer_cli "${dir_b}" join "${code_a}" --wait 90 --json 2>"${dir_b}/logs/join.err")" || {
+    join_b="$(run_peer_cli "${dir_b}" join "${code_a}" --yes --wait 90 --json 2>"${dir_b}/logs/join.err")" || {
         cat "${dir_b}/logs/join.err" >&2
         die "join on machine-b did not connect: ${join_b}"
     }
@@ -644,7 +644,7 @@ import json, sys
 peers = json.loads(sys.argv[1])["peers"]
 assert peers[0]["reachable"]["kind"] == "cert_changed", peers
 ' "${status_b}"
-    run_peer_cli "${dir_b}" join "${code_a2}" --wait 30 --json >/dev/null || die "machine-b could not join the renewed code"
+    run_peer_cli "${dir_b}" join "${code_a2}" --yes --wait 30 --json >/dev/null || die "machine-b could not join the renewed code"
     run_peer_cli "${dir_a}" status >/dev/null || die "machine-a does not reach machine-b after renewal"
     mcp_call "${mcp_a}" "send_message" '{"project_key":"/isolated-pair-a","sender_name":"Alpha","to":["Beta@machine-b"],"subject":"After renewal","body_md":"Still here"}' >/dev/null \
         || die "send after renewal failed"

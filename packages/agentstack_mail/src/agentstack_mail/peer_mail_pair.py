@@ -23,7 +23,9 @@ import ssl
 import subprocess
 import tempfile
 import time
+import unicodedata
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -204,17 +206,9 @@ def _write_atomic(path: Path, payload: bytes, mode: int = 0o600) -> None:
             os.fsync(handle.fileno())
         os.replace(tmp, path)
     except BaseException:
-        with _suppress_oserror():
+        with suppress(OSError):
             os.unlink(tmp)
         raise
-
-
-class _suppress_oserror:
-    def __enter__(self) -> None:
-        return None
-
-    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
-        return exc_type is not None and issubclass(exc_type, OSError)
 
 
 def _config_bytes(data: dict[str, Any]) -> bytes:
@@ -222,23 +216,24 @@ def _config_bytes(data: dict[str, Any]) -> bytes:
 
 
 def _validate(cfg_path: Path, data: dict[str, Any]) -> PeerMailConfig:
-    """Check the configuration exactly as ORRERY Mail will load it, without writing it."""
+    """Check that ORRERY Mail can start with this configuration, without writing it."""
     fd, tmp = tempfile.mkstemp(dir=str(cfg_path.parent), prefix=f".{cfg_path.name}.check.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(_config_bytes(data))
         cfg = load_peer_mail_config(tmp)
-        # The client and server constructors apply the remaining checks (numeric
-        # https base_url, distinct pins) that would otherwise stop Mail at start.
+        # The same TLS loads the Mail server does at start: a key that does not
+        # match the certificate, or a peer file that is not a certificate, fails here.
         PeerMailHttpsClient(cert_path=cfg.tls_cert_path, key_path=cfg.tls_key_path, peers=cfg.peers)
-        pins = [ep.cert_sha256 for ep in cfg.peers.values()]
-        if len(pins) != len(set(pins)):
-            raise ValueError("two peers use the same certificate")
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile=str(cfg.tls_cert_path), keyfile=str(cfg.tls_key_path))
+        for endpoint in cfg.peers.values():
+            ctx.load_verify_locations(cafile=endpoint.ca_cert_path)
         return cfg
     except (OSError, ValueError) as exc:
         raise PairError(f"The new Peer Mail settings would not load, so nothing was changed: {exc}") from exc
     finally:
-        with _suppress_oserror():
+        with suppress(OSError):
             os.unlink(tmp)
 
 
@@ -366,6 +361,14 @@ def mailctl_path() -> Path:
     return Path(home).expanduser() / "bin" / "agentstack-mailctl"
 
 
+def _require_mailctl() -> None:
+    if not os.access(mailctl_path(), os.X_OK):
+        raise PairError(
+            f"{mailctl_path()} was not found, so ORRERY Mail cannot be restarted. Nothing was changed. "
+            "Pass --no-restart and restart ORRERY Mail yourself."
+        )
+
+
 def restart_mail() -> tuple[bool, str]:
     ctl = mailctl_path()
     try:
@@ -401,7 +404,7 @@ def probe_peer(cfg: PeerMailConfig, label: str, *, timeout: float = PROBE_TIMEOU
     except PeerMailDeliveryError as exc:
         return _classify(exc, label, url)
     except (OSError, ValueError) as exc:
-        return ProbeResult(False, "error", f"Could not check {label}: {exc}")
+        return ProbeResult(False, "error", f"Could not check {label}: {_printable(str(exc))}")
     agents = roster.get("agents") if isinstance(roster, dict) else None
     count = len(agents) if isinstance(agents, list) else 0
     return ProbeResult(True, "ok", f"{label} answers at {url}", count)
@@ -455,7 +458,13 @@ def _classify(exc: PeerMailDeliveryError, label: str, url: str) -> ProbeResult:
             "unreachable",
             f"{url} cannot be reached. Check the route: Tailscale, the LAN and its firewall, or the SSH tunnel.",
         )
-    return ProbeResult(False, "error", f"{label}: {exc}")
+    return ProbeResult(False, "error", f"{label}: {_printable(str(exc))}")
+
+
+def _printable(text: str, limit: int = 300) -> str:
+    """Text a peer sent, without control or bidi characters that could rewrite the terminal."""
+    kept = "".join(c if unicodedata.category(c)[0] != "C" else " " for c in text)
+    return " ".join(kept.split())[:limit]
 
 
 def wait_for_peer(
@@ -530,8 +539,6 @@ def pair(
         raise PairError(
             "--label may use letters, digits, '_', '.' and '-' (up to 64, starting with a letter or digit)."
         ) from exc
-    if any(str(k).lower() == chosen_label.lower() for k in peers):
-        raise PairError(f"{chosen_label!r} is already the name of a connected computer. Choose another --label.")
 
     if ip is not None and ip != "auto":
         chosen_ip = _numeric_ip(ip)
@@ -567,11 +574,8 @@ def pair(
     # only a restart here, not a new join there.
     label_changed = existing is not None and data.get("self_label") != chosen_label
     needs_restart = was_enabled and (reason is not None or endpoint_changed or label_changed)
-    if needs_restart and restart and not os.access(mailctl_path(), os.X_OK):
-        raise PairError(
-            f"{mailctl_path()} was not found, so ORRERY Mail cannot be restarted. Nothing was changed. "
-            "Pass --no-restart and restart ORRERY Mail yourself."
-        )
+    if needs_restart and restart:
+        _require_mailctl()
 
     data["self_label"] = chosen_label
     data["bind_ip"] = chosen_ip
@@ -585,9 +589,8 @@ def pair(
     old_cert = cert_path.read_bytes() if cert_path.is_file() else None
     old_key = key_path.read_bytes() if key_path.is_file() else None
     if reason is not None:
-        generate_self_signed_ip_cert(
-            cert_path, key_path, bind_ip=chosen_ip, days=days, common_name=f"peer-mail-{chosen_label}"
-        )
+        # The default name (peer-mail-<ip>) keeps the label out of what any caller sees before the handshake.
+        generate_self_signed_ip_cert(cert_path, key_path, bind_ip=chosen_ip, days=days)
     try:
         _validate(cfg_path, data)
     except PairError:
@@ -623,7 +626,7 @@ def pair(
 
 def _restore(path: Path, content: bytes | None, mode: int) -> None:
     if content is None:
-        with _suppress_oserror():
+        with suppress(OSError):
             path.unlink()
     else:
         _write_atomic(path, content, mode)
@@ -638,7 +641,7 @@ def _restart_or_rollback(
     if ok:
         return True
     if previous_config is None:
-        with _suppress_oserror():
+        with suppress(OSError):
             cfg_path.unlink()
     else:
         _write_atomic(cfg_path, _config_bytes(previous_config))
@@ -678,15 +681,14 @@ def join(
     own_fp = cert_sha256_fingerprint(cert_path)
     if code.cert_sha256 == own_fp:
         raise PairError("That is this computer's own code. Paste the code shown on the other computer.")
-    if code.label.lower() == self_label.lower():
+    peer_cert_rel = f"./{CERT_DIR}/{code.label}.pem"
+    peer_cert_path = _resolve(peer_cert_rel, cfg_path.parent)
+    # A peer named like this computer's own files (`peer` writes peer-tls/peer.pem;
+    # macOS folds case) would overwrite them.
+    if str(peer_cert_path).lower() in {str(cert_path).lower(), str(key_path).lower()}:
         raise PairError(
-            f"The other computer is also named {code.label!r}. Rename one of them with "
-            "`agentstack-peer-mail pair --label <name>` and use its new code."
-        )
-    if code.ip == existing.get("bind_ip") and code.port == existing.get("https_port"):
-        raise PairError(
-            f"Both computers use {code.ip}:{code.port}. With an SSH tunnel each computer needs its own port: "
-            "run `agentstack-peer-mail pair --port <another port>` on one of them."
+            f"A computer named {code.label!r} would overwrite this computer's own certificate. "
+            f"On {code.label}, run `agentstack-peer-mail pair --label <another name>` and use its new code."
         )
 
     data = json.loads(json.dumps(existing))
@@ -703,8 +705,6 @@ def join(
             if name != code.label:
                 replaced.append(name)
             del peers[name]
-    peer_cert_rel = f"./{CERT_DIR}/{code.label}.pem"
-    peer_cert_path = _resolve(peer_cert_rel, cfg_path.parent)
     peers[code.label] = {
         "base_url": code.base_url,
         "ca_cert_path": peer_cert_rel,
@@ -717,11 +717,8 @@ def join(
     old_peer_cert = peer_cert_path.read_bytes() if peer_cert_path.is_file() else None
     unchanged = data == existing and old_peer_cert == code.cert_pem
     port_in_use_by_mail = existing.get("enabled") is True
-    if not unchanged and restart and not os.access(mailctl_path(), os.X_OK):
-        raise PairError(
-            f"{mailctl_path()} was not found, so ORRERY Mail cannot be restarted. Nothing was changed. "
-            "Pass --no-restart and restart ORRERY Mail yourself."
-        )
+    if not unchanged and restart:
+        _require_mailctl()
     if not unchanged:
         check_bind(str(data["bind_ip"]), int(data["https_port"]), port_in_use_by_mail=port_in_use_by_mail)
         _write_atomic(peer_cert_path, code.cert_pem, 0o644)
@@ -759,6 +756,26 @@ def join(
         "restart_needed": bool(not unchanged and not restart),
         "reachable": probe.as_dict() if probe is not None else None,
     }
+
+
+def current_pin(label: str, *, config: str | None = None) -> str | None:
+    """The fingerprint already pinned for this label, or None; refuses when not paired yet."""
+    existing = _read_config(resolve_config_path(config))
+    if not existing or not existing.get("self_label"):
+        raise PairError(
+            "This computer is not paired yet. Run `agentstack-peer-mail pair --label <name>` here first."
+        )
+    peers = existing.get("peers") if isinstance(existing.get("peers"), dict) else {}
+    for name, entry in peers.items():
+        if str(name).lower() == label.lower() and isinstance(entry, dict):
+            return str(entry.get("cert_sha256") or "").lower() or None
+    return None
+
+
+def fingerprint_matches(given: str, fp: str) -> bool:
+    """True when `given` (the short form or the full 64 hex digits) is this fingerprint."""
+    digits = "".join(c for c in given.lower() if c in "0123456789abcdef")
+    return len(digits) >= 16 and fp.lower().startswith(digits)
 
 
 def status(*, config: str | None = None, check: bool = True) -> dict[str, Any]:
@@ -809,8 +826,10 @@ __all__ = [
     "PeerEndpoint",
     "ProbeResult",
     "check_bind",
+    "current_pin",
     "decode_code",
     "encode_code",
+    "fingerprint_matches",
     "join",
     "pair",
     "probe_peer",

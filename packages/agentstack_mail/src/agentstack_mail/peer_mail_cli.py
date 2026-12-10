@@ -69,12 +69,14 @@ def _cmd_pair(args: argparse.Namespace) -> int:
     _say(args)
     if result["rejoin_needed"]:
         names = ", ".join(result["rejoin_needed"])
-        _say(args, f"The certificate or address changed. On {names}, run join again with the line below.")
-    _say(args, "On the other computer, run this line (it holds no secret):")
+        _say(args, f"The certificate or address changed. On {names}, join this code again.")
+    _say(args, "Send this code to the other computer (it holds no secret):")
     _say(args)
-    _say(args, f"~/.agentstack/bin/agentstack-peer-mail join '{result['code']}'")
+    _say(args, result["code"])
     _say(args)
-    _say(args, "When join shows the fingerprint there, check that it matches the one above.")
+    _say(args, "On the other computer, run this and paste the code when it asks:")
+    _say(args, "  ~/.agentstack/bin/agentstack-peer-mail join")
+    _say(args, "Answer yes there only if the fingerprint it shows matches the one above.")
     return 0
 
 
@@ -85,8 +87,45 @@ def _read_code(args: argparse.Namespace) -> str:
         print("Paste the code from the other computer, then press Enter:", flush=True)
     line = sys.stdin.readline()
     if not line.strip():
-        raise ValueError("No code was given. Paste the line that `agentstack-peer-mail pair` printed on the other computer.")
+        raise ValueError("No code was given. Paste the code that `agentstack-peer-mail pair` printed on the other computer.")
     return line
+
+
+def _confirm_trust(args: argparse.Namespace, code: Any) -> None:
+    """A person compares the fingerprint before this computer trusts the other one.
+
+    A joined computer can start agents here, type into their terminals and read
+    their conversations, so a swapped code must not slip through unseen.
+    """
+    from .peer_mail_pair import PairError, current_pin, fingerprint_matches, short_fingerprint
+
+    current = current_pin(code.label, config=args.config)
+    if current == code.cert_sha256:
+        return  # already trusted; this join grants nothing new
+    if current:
+        _say(args, f"This replaces {code.label}'s current certificate ({short_fingerprint(current)}).")
+    if args.fingerprint:
+        if not fingerprint_matches(args.fingerprint, code.cert_sha256):
+            raise PairError(
+                f"--fingerprint {args.fingerprint} does not match this code. Nothing was changed; "
+                f"get the code again from {code.label}."
+            )
+        return
+    if args.yes:
+        return
+    if args.json or not sys.stdin.isatty():
+        raise PairError(
+            f"Check the fingerprint first: add --fingerprint <the Fingerprint shown by pair on {code.label}>. "
+            "Nothing was changed."
+        )
+    try:
+        answer = input(
+            f"Does {short_fingerprint(code.cert_sha256)} match the Fingerprint on {code.label}'s screen? [y/N] "
+        )
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() not in {"y", "yes"}:
+        raise PairError("Not joined. Nothing was changed.")
 
 
 def _cmd_join(args: argparse.Namespace) -> int:
@@ -95,7 +134,8 @@ def _cmd_join(args: argparse.Namespace) -> int:
     code_text = _read_code(args)
     code = decode_code(code_text)
     _say(args, f"Other computer: {code.label}  ({code.base_url})")
-    _say(args, f"Fingerprint:    {short_fingerprint(code.cert_sha256)}  <- should match the other computer's screen")
+    _say(args, f"Fingerprint:    {short_fingerprint(code.cert_sha256)}")
+    _confirm_trust(args, code)
 
     def on_restart() -> None:
         _say(args, "Restarting ORRERY Mail (mail on this computer pauses for a few seconds)...")
@@ -209,6 +249,12 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_join.add_argument("code", nargs="?", default=None, help="The code printed by pair on the other computer (or paste it when asked)")
+    p_join.add_argument(
+        "--fingerprint",
+        default=None,
+        help="The Fingerprint that pair showed on the other computer; needed when there is no terminal to ask in",
+    )
+    p_join.add_argument("--yes", action="store_true", help="Trust the code without comparing fingerprints (tests and scripts)")
     p_join.add_argument("--wait", type=float, default=120.0, help="Seconds to wait for the other computer to answer (default 120)")
     p_join.add_argument("--no-restart", action="store_true", help="Save only; restart ORRERY Mail yourself")
     common(p_join)
