@@ -655,7 +655,12 @@ def test_wrapper_runs_the_mail_environment_copy(tmp_path: Path) -> None:
         f"export AGENTSTACK_PYTHON={sys.executable}\n",
         encoding="utf-8",
     )
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "AGENTSTACK_HOME": str(home)}
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "AGENTSTACK_HOME": str(home),
+        "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.peer-mail-pair",
+    }
     done = subprocess.run(["bash", str(WRAPPER), "pair", "--label", "mac"], env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == f"args=pair --label mac db={tmp_path / 'mail' / 'storage.sqlite3'} home={home}"
