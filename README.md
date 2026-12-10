@@ -17,6 +17,9 @@
 > 日常の操作と最初の導入は、ブラウザ画面を提供する本体 repository [**gyroid-eth/orrery**](https://github.com/gyroid-eth/orrery) から始めるのがおすすめです（1 行インストーラーで Cockpit と Telemetry がまとめて入ります）。
 > → [**クイックスタートと使い方（ORRERY README）**](https://github.com/gyroid-eth/orrery/blob/master/README.md#始める)
 
+> **既存の環境を更新する方へ: project scope から instance scope への切り替え**
+> 新しく install した ORRERY Mail は、最初から **instance scope**（新しい方式）で始まるので、切り替えは要りません。既存の **project scope**（古い方式）の環境は、通常の install と更新では変わりません。切り替えるときだけ [`agentstack-cutover`](docs/instance-scope-cutover.md) を使います（`agentstack-scope-migrate plan` は読むだけの事前検査です）。
+
 ---
 
 ## この repository の役割
@@ -32,12 +35,6 @@ ORRERY は 2 つの repository で構成されています。[`gyroid-eth/orrery
 | **Multi-harness Launcher & Hooks** | Claude Code・Codex・Gemini（Antigravity）・dsh・Hermes の起動・再起動・権限切替・会話引き継ぎを共通化 | ローカル `tmux` |
 | **Mobile Relay** | スマホ・タブレット向け画面の配信と、Tailscale 経由の安全な状態閲覧・割込指示（Steer）を中継 | `127.0.0.1:8781`（任意で Tailscale Serve） |
 | **Installer & Diagnostics** | macOS / Ubuntu / WSL2 向け導入（`scripts/install.sh`）・診断（`agentstack-doctor`）・自己検査（`agentstack-selftest`） | ローカル CLI |
-
-新規に install した ORRERY Mail は、空のデータベースを初期化する時点で単一の
-canonical project と `namespace_metadata.scope_mode=instance` を書き込み、最初から
-**instance scope**（新しい方式）で始まります。切り替え作業は不要です。既存の
-**project scope**（古い方式）環境は通常の installer / updater では変更しません。
-切り替える場合だけ [`agentstack-cutover`](docs/instance-scope-cutover.md) を使います（`agentstack-scope-migrate plan` は読むだけの事前検査です）。
 
 ---
 
