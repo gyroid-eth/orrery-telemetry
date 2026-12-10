@@ -127,7 +127,7 @@ Hermesを使う人は `--harness dsh` を `--harness hermes` に変更します�
 **自分の設定では、検査に通ったコピーを `enabled: true` のまま使ってください。** 画面末尾の `FINAL_COPY_ENABLED=false` は収録用コピーの後片付けです。API接続・キーの取得・installは行っていません。
 
 検査に成功したら、利用者が同じフォルダーで次を1回実行します。変更案が出た場合は
-内容を確認して本人がyes/noを選びます。`Install complete` の後にブラウザを再読み込みし、
+内容を確認して本人がyes/noを選びます。`Install complete` の後にブラウザーを再読み込みし、
 [最初の1体を試す](https://github.com/gyroid-eth/orrery/blob/master/docs/native-setup.md#6-new-agentから1体だけ試す)へ進みます。
 
 ```bash

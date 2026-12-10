@@ -14,7 +14,7 @@
 <br>
 
 > **はじめて ORRERY を使う方へ**
-> 日常の操作と最初の導入は、ブラウザ画面を提供する本体 repository [**gyroid-eth/orrery**](https://github.com/gyroid-eth/orrery) から始めるのがおすすめです（1 行インストーラーで Cockpit と Telemetry がまとめて入ります）。
+> 日常の操作と最初の導入は、ブラウザー画面を提供する本体 repository [**gyroid-eth/orrery**](https://github.com/gyroid-eth/orrery) から始めるのがおすすめです（1 行インストーラーで Cockpit と Telemetry がまとめて入ります）。
 > → [**クイックスタートと使い方（ORRERY README）**](https://github.com/gyroid-eth/orrery/blob/master/README.md#始める)
 
 > **既存の環境を更新する方へ: project scope から instance scope への切り替え**
