@@ -58,7 +58,7 @@ agentstack-peer-mail init-tls \
 }
 ```
 
-- 公開 HTTPS エンドポイントは **`POST /v1/deliver`** の 1 本のみです。
+- 公開 HTTPS エンドポイントは **`POST /v1/deliver`**（メール配送）、**`GET /v1/agents`**（エージェント一覧）、**`GET /v1/recipient`**（宛先確認）、**`GET/HEAD/POST /v1/relay/<tail>`**（Dashboard 中継）の 4 経路です。
 - 受信時はクライアント証明書の DER SHA-256 を設定済み `peers` と照合して送信元マシン（`peer_label`）を厳密に特定します（未登録証明書は拒否 / HTTP 403 `NOT_AUTHORIZED`）。
 - 再送重複排除は Mail DB 内に自動作成される単一テーブル `peer_deliveries(peer_label, delivery_id, local_message_id, created_at)` のみで行います。
 
@@ -72,8 +72,8 @@ agentstack-peer-mail init-tls \
   - `label` が設定済み `peers` に含まれる場合のみリモート配送され、それ以外の `Name@other-project` は既存のローカルプロジェクト修飾ルーティングにそのまま流れます。
 - **受信・起床**: 受信側では通常の `messages` / `message_recipients` に書き込まれ、送信者はシャドウ行 `Alpha@machine-a`（`program="peer-mail"`、`broadcast` とダッシュボードのローカルエージェント一覧からは除外）として記録されます。通知が有効なら通常の `.signal` ファイルが生成され、通常の `fetch_inbox` で読めます。
 - **返信**:
-  - `reply_message(message_id=...)` は元送信者 `Alpha@machine-a` を自動でリモート配送します。
-  - `reply_message` を持たないバインドプロキシ経由のエージェント（子 Claude / Codex / Antigravity）は、通常の `send_message(to=["Alpha@machine-a"], thread_id=..., ...)` でそのまま返信できます。
+  - `reply_message(message_id=...)` は元送信者 `Alpha@machine-a` を自動でリモート配送します（直接接続に加え、子 Claude / Codex / Antigravity のバインドプロキシにも `reply_message` が含まれます）。
+  - 通常の `send_message(to=["Alpha@machine-a"], thread_id=..., ...)` でも返信できます（`reply_message` を公開しない決定的 daemon を含む）。
 - **別マシンへの配送結果**。手元への配送を先に済ませ、別マシンへは並行して送信します。同じマシンの宛先へは順に 1 件ずつ送り、リモート配送全体の待ち時間は最大 5 秒です。POST 前の一時的な接続エラーは、残り時間があれば同じ `delivery_id` で 1 回再試行します。接続できなければ、そのマシンの残りの宛先にも `PEER_UNREACHABLE` を返します。期限までに POST を開始できなかった宛先は `PEER_DELIVERY_NOT_SENT` になります。POST 後に受領を確認できなければ `PEER_DELIVERY_UNCONFIRMED` を返します。相手に届いている可能性があるため、この状態では再送案内を出しません。存在しない宛先は `RECIPIENT_NOT_FOUND`、引退済み宛先は `AGENT_RETIRED` を返します。
 
 ---

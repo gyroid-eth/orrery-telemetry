@@ -58,7 +58,7 @@ Save as `<db_dir>/peer-mail.json` (for example `~/.agentstack/mail/peer-mail.jso
 }
 ```
 
-- Only one HTTPS endpoint is exposed: **`POST /v1/deliver`**.
+- Four HTTPS endpoints are exposed: **`POST /v1/deliver`** (mail delivery), **`GET /v1/agents`** (agent listing), **`GET /v1/recipient`** (recipient lookup), and **`GET/HEAD/POST /v1/relay/<tail>`** (Dashboard relay).
 - Inbound requests require a valid client certificate (`CERT_REQUIRED`) and identify `peer_label` strictly by matching the client cert DER SHA-256 against configured `peers` (unmatched certs are rejected / HTTP 403 `NOT_AUTHORIZED`).
 - Delivery deduplication uses a single auto-created table `peer_deliveries(peer_label, delivery_id, local_message_id, created_at)` in the Mail SQLite database.
 
@@ -72,8 +72,8 @@ No extra tools or special arguments are required:
   - Only labels present in configured `peers` route remotely; any `Name@other-project` with an unknown label falls straight through to existing local qualified-project routing untouched.
 - **Receive & Wake**: The receiving Mail server records the message in normal `messages` / `message_recipients` under a shadow sender row `Alpha@machine-a` (`program="peer-mail"`, excluded from `broadcast=true` and local dashboard agent lists). Normal `.signal` notifications fire automatically, and the recipient reads the message with normal `fetch_inbox`.
 - **Reply**:
-  - Agents with `reply_message(message_id=...)` reply directly to `Alpha@machine-a` and the server routes it back to `machine-a`.
-  - Bound-proxy agents without `reply_message` (child Claude, Codex, Antigravity) reply with normal `send_message(to=["Alpha@machine-a"], thread_id=..., ...)`.
+  - `reply_message(message_id=...)` replies directly to `Alpha@machine-a` and routes back to `machine-a` (available on both direct connections and bound proxies for child Claude, Codex, and Antigravity).
+  - Normal `send_message(to=["Alpha@machine-a"], thread_id=..., ...)` also replies (including for deterministic daemons that do not expose `reply_message`).
 - **Remote delivery results**. Mail delivers to local recipients first and sends to remote machines in parallel. Each machine receives one recipient at a time, with a shared five-second budget for remote delivery. Transient connection errors before the POST are retried once with the same `delivery_id` if time remains. If the connection fails, Mail also returns `PEER_UNREACHABLE` for the remaining recipients on that machine. Recipients whose POST cannot start before the deadline get `PEER_DELIVERY_NOT_SENT`. If the POST starts and the sender cannot confirm receipt, it returns `PEER_DELIVERY_UNCONFIRMED` without retry advice because the message may have arrived. Missing or retired remote recipients return `RECIPIENT_NOT_FOUND` or `AGENT_RETIRED`.
 
 ---

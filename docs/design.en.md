@@ -34,7 +34,7 @@ The ORRERY surface layer aliases the old names (`--void` `--bone` `--cyan` `--li
 ## 3. Typography
 
 The header places a 32px Orbit logo to the left of the name.
-`assets/orbit.svg` and `assets/orbit-light.svg` share the same geometry.
+`dashboard/assets/orbit.svg` and `dashboard/assets/orbit-light.svg` share the same geometry.
 The header follows the existing page theme; the favicon follows the browser's
 light/dark preference. The logo is not a control. The wordmark and existing
 controls keep their roles and typefaces.
@@ -50,7 +50,7 @@ Current state: a few old-layer rules (the initials shown when a portrait is miss
 
 Sizes (dark implementation values):
 
-- wordmark 20px / 600 / .12em tracking; the subtitle `TMUX · ORRERY MAIL` 9px / .2em
+- wordmark 20px / 600 / .12em tracking; the subtitle `tmux × ORRERY Mail` 9px / .2em
 - labels, chips: 9–9.5px, .12–.22em tracking, uppercase
 - body: the current line 12px, ORD / RX 11.5px (line-height 1.5), inputs 12px
 - agent name 17px / 500, header statistics 18px / 500, NEW AGENT title 24px / 500, detail name 19px

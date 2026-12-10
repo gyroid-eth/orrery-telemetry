@@ -33,7 +33,7 @@ Ubuntu WSL 向けに、明示した Secret Service 参照を持つ Linux の静�
 
 `dashboard.managed_catalog.standard_catalog(config_file, *, mode)` は標準 spawn の選択肢を返します。`hooks.harness_child.selection()` と同じ世代・設定の静的な検査を使い、model ごとに利用可能性と固定理由を返します。鍵・登録・provider API には接続しません。起動時にも共通 launcher が検査します。
 
-provider ID は deepseek/strata/opencode-go、harness ID は dsh/hermes。manifest の同じ backend の正式 model を主と補助の候補に使い、generator の対応能力に従って公開します。未 opt-in は空配列、通常の接続方式（`legacy`）以外は `unsupported_mode`、Mac/Linux 以外は `unsupported_platform` です。Linux では明示した Secret Service 参照と静的に準備された reader/runtime が必要です。私有 URL・account・実行 path を公開しません。
+provider ID は deepseek/strata/opencode-go、harness ID は dsh/hermes。manifest の同じ backend の正式 model を主と補助の候補に使い、generator の対応能力に従って公開します。未 opt-in は空配列、`legacy` / `fresh` 以外のモードは `unsupported_mode`、Mac/Linux 以外は `unsupported_platform` です。Linux では明示した Secret Service 参照と静的に準備された reader/runtime が必要です。私有 URL・account・実行 path を公開しません。
 
 設定が整って catalog に並んでも、起動や作業の成功は別に確かめます。Telemetry 同梱 NEW AGENT でも、catalog で available な DeepSeek / Local / OpenCode Go の model と Harness（dsh または Hermes）を選べます。cockpit を追加した環境の New Agent / Harness / Lineage と Mail の[通し確認](https://github.com/gyroid-eth/orrery/blob/master/docs/getting-started.md#5-しりとりで通しの確認をする)を参照してください。画面を使わない起動には [API reference](api.md) の provider・model・harness・親・認証の契約を使います。
 

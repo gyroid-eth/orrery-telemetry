@@ -21,7 +21,7 @@ installer が `settings.template.json` を `~/.claude/settings.json` へ merge �
 | `SessionStart` | [`session-start-reminder.sh`](../hooks/session-start-reminder.sh) | 同上。title helper の後 | ORRERY Mail health と既存 identity を確認し、embedded task・bound proxy・raw/direct の優先順位に沿う案内を session context へ出力 |
 | `PreToolUse` / `Edit|Write` | [`check-file-reservation.sh`](../hooks/check-file-reservation.sh) | Claude Code が file edit を実行する直前 | protected root 内の既存 exact path reservation を renew-only で確認。0件は1回だけ再確認し、なお0件なら exit 2 で block |
 | `PreToolUse` / `Edit|Write|Bash` | [`check-agent-registered.sh`](../hooks/check-agent-registered.sh) | edit、write、shell command の直前 | 現在の Claude session が `register_agent` 済みか session flag で検査。未登録なら exit 2 で block |
-| `PreToolUse` / `Bash` | [`deny-llm-key-read.sh`](../hooks/deny-llm-key-read.sh) | shell実行の直前 | model定義の鍵参照と一致する値の取出しと、socket を明示しない `tmux kill-server` を拒否 |
+| `PreToolUse` / `Bash` | [`deny-llm-key-read.sh`](../hooks/deny-llm-key-read.sh) | shell実行の直前 | model定義の鍵参照と一致する値の取出し、socket を明示しない `tmux kill-server`、および macOS tmux 内の `screencapture` / `osascript` / Quartz 撮影（`macos_consent_guard.py`）を拒否 |
 | `PreToolUse` / reservation tools | [`invalidate-release-debounce.sh`](../hooks/invalidate-release-debounce.sh) | file reservation の取得・renew 直前 | 同じ agent/path に対する古い release worker の token を無効化し、新しい reservation が直後に消される競合を防止 |
 | `PostToolUse` / `Edit|Write` | [`release-file-reservation.sh`](../hooks/release-file-reservation.sh) | 成功した file edit の直後 | 既定90秒の grace 後に、guard と同じ project・identity・相対/絶対 path で reservation を release |
 | `PostToolUse` / `register_agent` | [`mark-agent-registered.sh`](../hooks/mark-agent-registered.sh) | `mcp__orrery-mail__register_agent` または互換 tool の応答直後 | 応答を検証し、明示した要求名との完全一致後だけ session flag、session index、pane / tmux metadata を更新 |
@@ -150,7 +150,7 @@ service が応答しているなら登録は可能なので、既定は**要求�
 - **親子保護:** 親が child を preregister した PostToolUse でも、親 pane metadata を child identity に書き換えません。
 - **保証境界:** PostToolUse は server call 後なので、拒否した別名 row を transaction rollback はしません。また `check-agent-registered.sh` は既存 `AGENT_NAME` を持つ channel を flag なしでも許可します。この hook の保証は「不一致を黙って受理せず、成功 state を新規作成しない」であり、全 session の後続操作を強制停止することではありません。
 
-## 運用 helper（8件）
+## 運用 helper と内部 library
 
 以下は `settings.template.json` の event へ直接登録されません。caller と起動条件を明示して運用します。
 
@@ -161,9 +161,22 @@ service が応答しているなら登録は可能なので、既定は**要求�
 | [`record-codex-session-index.py`](../integrations/codex_app/plugin/scripts/record-codex-session-index.py) | 公式 Codex `SessionStart` payload を plugin runner が同期入力 | payload の `session_id` と rollout header ID を照合し、同じ `launch_id` の current launch だけを Codex session index として atomic write。検証済み `child` / `standalone` provenance も receipt へ引き継ぐ |
 | [`resolve-agent-name.sh`](../hooks/resolve-agent-name.sh) | identity が必要な reminder、reservation、cleanup helper が source | env → exact tmux session → session index（caller が `AGENTSTACK_SESSION_ID` を渡した場合）の順で identity を解決 |
 | [`spawn_child.sh`](../hooks/spawn_child.sh) | `/delegate` または dashboard の NEW AGENT が child 起動時に明示実行 | identity、token、task mail、reservation、tmux、Claude / Codex、worktree、readiness を一つの launch transaction にまとめる |
+| [`spawn_gemini_child.sh`](../hooks/spawn_gemini_child.sh) | 親 agent や CLI から Gemini（Antigravity）子を委任起動するときに実行 | 事前登録・worktree 作成・予約を行い、`spawn_gemini_preregistered.sh` へ引き渡す |
+| [`spawn_gemini_preregistered.sh`](../hooks/spawn_gemini_preregistered.sh) | Dashboard または `spawn_gemini_child.sh` が事前登録済み Gemini を起動するときに実行 | 親なし／委任 Antigravity セッションの専用設定・MCP・hook を用意し、`agy` の対話または stream-json 実行を管理 |
 | [`cleanup-child-agent.sh`](../hooks/cleanup-child-agent.sh) | `spawn_child.sh` が起動した child の REPL command が終了した直後 | reservation release と remote identity retire を確認後、managed list / state / credential / MCP config を整理。失敗時は state と資格を保持し非0 |
 | [`monitor_child_agent.sh`](../hooks/monitor_child_agent.sh) | `/delegate` の親が監視頻度ごとに一回ずつ実行 | tmux pane を採取し、完了、session 消失、permission prompt、stasis、任意の danger pattern を判定して exit code で返す |
-| [`watch_agent_mail_signals.sh`](../hooks/watch_agent_mail_signals.sh) | launcher の登録処理が dedicated `mail-watcher` tmux service として起動 | ORRERY Mail signal を監視し、対象と完全一致する agent tmux session へ通知文と `C-m` を注入 |
+| [`watch_agent_mail_signals.sh`](../hooks/watch_agent_mail_signals.sh) | 主経路は OS サービス（macOS の `org.agentstack.mail-watcher` launchd / Linux の systemd ユニット）。未稼働時のみ launcher 登録処理が `mail-watcher` tmux session へフォールバック | ORRERY Mail signal を監視し、対象と完全一致する agent tmux session へ通知文と `C-m` を注入 |
+| [`check-codex-file-reservation.py`](../hooks/check-codex-file-reservation.py) | Codex ORRERY plugin の `PreToolUse`（`apply_patch`・shell 書き込み）が実行 | patch 本文や shell 書き込み先を抽出し、共通の `check-file-reservation.sh` で予約を確認 |
+| [`codex_shell_targets.py`](../hooks/codex_shell_targets.py) | `check-codex-file-reservation.py` が import | シェルコマンドを実行せずにリダイレクト・`tee`・`sed -i` の書き込み先パスを抽出 |
+
+上記のほか、`hooks/` には event hook・launcher・dashboard が共有する内部 library / worker があります。
+
+| カテゴリ | 実行ファイル | 主な役割 |
+| --- | --- | --- |
+| 予約・境界 | [`reservation-common.sh`](../hooks/reservation-common.sh) · [`instance-reservation.py`](../hooks/instance-reservation.py) · [`check-reservation-conflicts.py`](../hooks/check-reservation-conflicts.py) · [`release-file-reservation-worker.py`](../hooks/release-file-reservation-worker.py) · [`project-context.sh`](../hooks/project-context.sh) · [`installed-env.py`](../hooks/installed-env.py) · [`session-identity-policy.sh`](../hooks/session-identity-policy.sh) | 予約の共通解決・instance scope 台帳参照・衝突証明書検証・遅延解放 worker・`env.sh` リテラル読取・未管理 session 方針 |
+| シェル guard | [`deny-llm-key-read.py`](../hooks/deny-llm-key-read.py) · [`macos_consent_guard.py`](../hooks/macos_consent_guard.py) · [`tmux_server_guard.py`](../hooks/tmux_server_guard.py) | モデル鍵参照の読取拒否・macOS 同意ダイアログ誘発コマンド拒否・`-L`/`-S` なし `tmux kill-server` 拒否 |
+| 起動・再開・道具 | [`child_resume.py`](../hooks/child_resume.py) · [`child_tools.py`](../hooks/child_tools.py) · [`claude_chrome_policy.py`](../hooks/claude_chrome_policy.py) · [`screen_state.py`](../hooks/screen_state.py) · [`ego_launch_environment.sh`](../hooks/ego_launch_environment.sh) · [`claude-child-bin.sh`](../hooks/claude-child-bin.sh) · [`codex-bin.sh`](../hooks/codex-bin.sh) · [`claude-initial-task-status.py`](../hooks/claude-initial-task-status.py) · [`codex-initial-task-status.py`](../hooks/codex-initial-task-status.py) · [`gemini_interactive.py`](../hooks/gemini_interactive.py) | 子の再開状態・道具選択・Chrome/画面/ego lite 起動設定・CLI バイナリ解決・初回タスク確認・対話 Antigravity 起動と Steer 証明 |
+| Native harness・観測 | [`harness_child.py`](../hooks/harness_child.py) · [`native_connections.py`](../hooks/native_connections.py) · [`native_server_models.py`](../hooks/native_server_models.py) · [`native_web_search.py`](../hooks/native_web_search.py) · [`opencode_go_models.py`](../hooks/opencode_go_models.py) · [`llm_secret_reader.py`](../hooks/llm_secret_reader.py) · [`notification_key.py`](../hooks/notification_key.py) · [`pane-name.py`](../hooks/pane-name.py) | dsh / Hermes 起動設定・接続定義・モデル一覧・検索設定・非秘密資格読取・通知キー導出・tmux pane 名管理 |
 
 ### `record-session-index.py`
 
@@ -289,7 +302,7 @@ Codex の子は、起動と再開のときに利用者の承認と無効化を�
 
 Codex plugin の対象 hook だけを承認する API と未確認時の `/hooks` 案内は [導入処理の再利用](codex-plugin-lifecycle.md#hook-の定義確認と信頼) に記載しています。
 
-絶対 path の[予約候補](absolute-reservations.md)は明示的な guard/release adapter と共通 normalizer を用意します。既存 hook は旧 mode のままで、候補 helper を自動で呼びません。参加 session の全フォルダへの適用と実 binding resolver の接続は後続の切替 PR です。
+`check-file-reservation.sh` は legacy 経路より前に明示的な `fresh` / `global` コンテキストへ分岐し、`reservation-common.sh` は `$AGENTSTACK_HOME/connections/local.json` が存在する場合に `instance-reservation.py`（`$AGENTSTACK_HOME/protected-roots.json`）を自動で呼び出します（project mode では従来の resolver を使います）。絶対 path の正規化と予約 adapter の設計は[絶対 path の予約](absolute-reservations.md)を参照してください。
 
 隔離 global client の準備は [global child client](global-child-client.md) を参照してください。既定の旧運用は維持します。
 

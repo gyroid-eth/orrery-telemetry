@@ -18,7 +18,7 @@ The private updater order, with all writers stopped, is source/credential-histor
 
 Send/reply decisions include I and directory revision to describe the resolution snapshot. These fields do not authorize a later transaction; the B4 writer must use the live OwnerContext.
 
-## Tests and deferred integration
+## Handlers and tests
 
 `storage_origin_candidate.build_candidate_server(core)` is an explicit in-process backend factory using a supplied session factory. It has no CLI/HTTP entry or activation flag. Its backend auth envelope is not a model-facing proxy schema. Raw arguments are checked before coercion/defaults; omitted auth differs from NULL and failed proof never falls back to anonymous reads. The contract fixture is `packages/agentstack_mail/fixtures/storage-origin-b1.json`.
 
@@ -29,6 +29,8 @@ PYTHONPATH=. .venv/bin/python -m pytest -q packages/agentstack_mail/tests/test_s
 ```
 
 Tests use isolated SQLite and actual ORM/handlers, not live databases, credentials or service ports. Race tests use healthy registration updates to agents, credential indexes and the source digest. The prelock-resolver mutant commits registration between resolution and the owner's write lock.
+
+## Deferred scope
 
 Send/reply return **decisions only** (`decision_only=true`), never a delivered/accepted message. Final writer, full contact policy, cross-origin queries/attachments, bound proxies and UI/window routing are B4. Absolute reservations and real Mac/WSL/Windows-side/Japanese-path acceptance are B3. The private updater's O/name/K projection preserves Mail ID; real v2 storage/publication/resume is B4/B5. Unrecoverable credentials retain their old ID in NEEDS_RESOLUTION until explicit user recovery; legacy census/audit interpretation and backfill are B2. Notification consumption validates ownership then reports NOT_READY; durable delivery D/owner consumption C and actual shell/App consumers are B5. Writer fences, cutover receipts and recovery are B2/B5.
 
