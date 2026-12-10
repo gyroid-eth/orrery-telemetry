@@ -31,6 +31,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Annotated, Any, AsyncContextManager, Callable, Literal, Optional, Protocol, cast
 from urllib.parse import parse_qsl
+import unicodedata
 import uuid
 
 import anyio
@@ -70,6 +71,7 @@ from .single_scope import (
     InstanceScope, ScopeError, SINGLE_SCOPE_KEY, read_instance_scope, read_legacy_attachment_paths,
 )
 from .model_normalize import display_model, normalize_model
+from .reservation_paths import instance_path_key
 from .db import (
     NEXT_MESSAGE_ID,
     dispose_database_for_shutdown,
@@ -4351,9 +4353,7 @@ async def _create_file_reservation(
 ) -> FileReservation:
     if project.id is None or agent.id is None:
         raise ValueError("Project and agent must have ids before creating file_reservations.")
-    import unicodedata
-    if not literal_absolute:
-        path = unicodedata.normalize("NFC", path)
+    path = instance_path_key(path) if literal_absolute else unicodedata.normalize("NFC", path)
     expires = _aware_utc() + timedelta(seconds=ttl_seconds)
     await ensure_schema()
     async with get_session() as session:
@@ -4386,7 +4386,7 @@ def _same_agent_exact_file_reservation(
     if existing.exclusive != candidate_exclusive:
         return False
     if instance and _uses_instance_path(existing.path_pattern, candidate_path):
-        return existing.path_pattern == candidate_path
+        return _reservation_paths_overlap(existing.path_pattern, candidate_path, instance=instance)
     return _normalize_pathspec_pattern(existing.path_pattern) == _normalize_pathspec_pattern(candidate_path)
 
 
@@ -4858,7 +4858,7 @@ def _file_reservations_conflict(existing: FileReservation, candidate_path: str, 
     if not existing.exclusive and not candidate_exclusive:
         return False
     if instance and _uses_instance_path(existing.path_pattern, candidate_path):
-        return existing.path_pattern == candidate_path
+        return _reservation_paths_overlap(existing.path_pattern, candidate_path, instance=instance)
     # Virtual namespace reservations use exact-match only (bd-14z)
     candidate_virtual = _is_virtual_namespace(candidate_path)
     existing_virtual = _is_virtual_namespace(existing.path_pattern)
@@ -4921,14 +4921,17 @@ def _patterns_overlap(a: str, b: str) -> bool:
 
 
 def _uses_instance_path(*paths: str) -> bool:
-    # Physical keys come from the protection ledger. Preserve the spelling
-    # proved by the client's filesystem, including distinct ext4 NFC/NFD names.
+    # Physical keys come from the protection ledger and use literal matching.
     return any(path.startswith("/") for path in paths)
 
 
 def _reservation_paths_overlap(a: str, b: str, *, instance: bool) -> bool:
     if instance and _uses_instance_path(a, b):
-        return a == b
+        # Only Unicode-equivalent spellings need a filesystem check.
+        return a == b or (
+            unicodedata.normalize("NFC", a) == unicodedata.normalize("NFC", b)
+            and instance_path_key(a) == instance_path_key(b)
+        )
     return _patterns_overlap(a, b)
 
 

@@ -47,7 +47,8 @@ def endpoint(monkeypatch):
         env = {**os.environ}
 
         def tmux(*args, check=True):
-            return subprocess.run([TMUX, *args], env=env, capture_output=True, text=True, check=check)
+            return subprocess.run([TMUX, "-L", "default", "-f", os.devnull, *args],
+                                  env=env, capture_output=True, text=True, check=check)
 
         tmux("new-session", "-d", "-s", "Alpha", "sleep 600")
         built, admitted, entries = [], [], []
@@ -158,36 +159,62 @@ def test_display_retries_inventory_changed_inside_the_same_socket(endpoint, monk
     assert (after["session_id"] != before["session_id"]) == (change == "session")
 
 
-def test_roster_reuses_target_checks_for_screens_and_local_parents(endpoint, monkeypatch):
+@pytest.mark.parametrize("failure", [None, "command-list", "missing-delimiter", "environment-error"])
+def test_roster_reuses_target_checks_for_screens_and_local_parents(endpoint, monkeypatch, failure):
     tmux = endpoint["tmux"]
     tmux("new-session", "-d", "-s", "Beta", "sleep 600")
     tmux("new-session", "-d", "-s", "Gamma", "sleep 600")
     tmux("set-environment", "-g", "PARENT_AGENT", "FixtureGlobal")
     tmux("set-environment", "-t", "=Beta", "PARENT_AGENT", "FixtureParent")
-    sessions = server.tmux_state()
+    server.tmux_state()
     consumer = endpoint["built"][-1]
     original = consumer.transport.run
-    calls = []
-    capture_options = set()
+    calls, capture_batches = [], []
 
     def run(argv, **kwargs):
         calls.append(argv[3])
         if argv[3] == "capture-pane":
-            capture_options.add(tuple(argv[argv.index("-t") + 2:]))
-        return original(argv, **kwargs)
+            def commands():
+                start = 3
+                for end in [i for i, arg in enumerate(argv) if arg == ";"] + [len(argv)]:
+                    yield argv[start:end]
+                    start = end + 1
+            batch = [cmd for cmd in commands() if cmd[0] == "capture-pane"]
+            capture_batches.append(batch)
+            if len(batch) > 1 and failure == "command-list":
+                return subprocess.CompletedProcess(argv, 1, "", "fixture failure")
+            if len(batch) > 1 and failure == "missing-delimiter":
+                return subprocess.CompletedProcess(argv, 0, "incomplete\n", "")
+        result = original(argv, **kwargs)
+        if argv[3] == "if-shell" and failure == "environment-error":
+            return subprocess.CompletedProcess(argv, 1, result.stdout, "no such session")
+        return result
 
     monkeypatch.setattr(consumer.transport, "run", run)
     monkeypatch.setattr(server, "_rt_cache", {})
     monkeypatch.setattr(server, "_NATIVE_CONTEXT_CACHE", {})
     programs = {"Alpha": "claude-code", "Beta": "dsh", "Gamma": "hermes"}
+    for name, program in {"Delta": "codex-cli", "Epsilon": "gemini",
+                          "Zeta": "antigravity"}.items():
+        tmux("new-session", "-d", "-s", name, "sleep 600")
+        programs[name] = program
+    tmux("send-keys", "-t", "=Beta:", "-l", "fixture 日本語")
+    sessions = server.tmux_state()
     classifications = {name: (program, "agent", True, None) for name, program in programs.items()}
+    expected = {name: tmux("capture-pane", "-p", "-t", f"={name}:",
+                           "-J", *server._runtime_capture_suffix(program)).stdout
+                for name, program in programs.items()}
+    calls.clear()
     screens, variables = server._roster_tmux_observations(sessions, classifications)
-    assert set(screens) == set(programs) and all(screen is not None for screen in screens.values())
-    assert variables == {"Alpha": {"PARENT_AGENT": ""}, "Beta": {"PARENT_AGENT": "PARENT_AGENT=FixtureParent"},
-                         "Gamma": {"PARENT_AGENT": ""}}
+    assert screens == expected
+    assert variables == {name: {"PARENT_AGENT": "PARENT_AGENT=FixtureParent" if name == "Beta" else ""}
+                         for name, program in programs.items() if server.agent_card.HARNESS_KIND.get(program)}
     assert calls.count("list-panes") == 2
-    assert calls.count("capture-pane") == calls.count("show-environment") == 3
-    assert capture_options == {("-J", "-S", "-45"), ("-J", "-e"), ("-J",)}
+    expected_captures = 1 + len(programs) if failure in {"command-list", "missing-delimiter"} else 1
+    assert calls.count("capture-pane") == expected_captures
+    assert calls.count("if-shell") == 1
+    assert calls.count("show-environment") == (len(variables) if failure == "environment-error" else 0)
+    assert {tuple(cmd[4:]) for cmd in capture_batches[0]} == {("-J", "-S", "-45"), ("-J", "-e"), ("-J",)}
     assert not endpoint["admitted"]
 
 

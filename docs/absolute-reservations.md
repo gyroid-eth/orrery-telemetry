@@ -2,6 +2,10 @@
 
 [English](absolute-reservations.en.md)
 
+instance scope の Mail は、ローカルの APFS／HFS+ で同一の名前と確認できる Unicode 表記を、絶対パスの予約の保存と照合で同じキーにそろえます。HFS+ では補助平面の文字を分解せず、ext4 など表記を区別するファイルシステムでは元のパスを使います。
+
+編集後の遅延解除は、編集前に確認した予約 ID を使います。親ディレクトリが移動しても解除でき、応答の解除件数が予約 ID の数と一致しない場合は `release-failures.log` に記録します。
+
 ## 適用範囲
 
 共通 normalizer と明示した proxy/hook/CLI adapter を提供します。候補予約の唯一の server は [S2c の SQLite runtime](global-reservations.md)です。PR2 の in-memory ReservationServer・PersistentReservations の copy/flush・reservation_activity の probe/collector は削除しました。既定の Mail・proxy・hook は旧 mode のままで、activation=false。明示した fixture transport でだけ候補 adapter を接続します。

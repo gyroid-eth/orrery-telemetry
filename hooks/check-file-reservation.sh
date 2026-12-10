@@ -311,7 +311,9 @@ if owners:
 if instance and renewed:
     try:
         records = structured["file_reservations"]
-        leases = [record["id"] for record in records if record["path_pattern"] == rel_path]
+        path_key = helper["instance_path_key"]
+        leases = [record["id"] for record in records if isinstance(record["path_pattern"], str)
+                  and path_key(record["path_pattern"]) == rel_path]
         helper["write_receipt"](os.environ["QUERY_RECEIPT"], agent=agent, key=rel_path,
                                 project=os.environ["QUERY_IDENTITY_PROJECT"], instance=instance, leases=leases)
     except (OSError, ValueError, TypeError, KeyError) as exc:
