@@ -10970,8 +10970,14 @@ _AGY_RULE = re.compile(r"[─━]{8,}")
 _AGY_PROMPT = re.compile(r">(?:[ \t]+(.*))?")
 _AGY_TIMER = re.compile(
     r" *● \[(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\] (?:\d+[hms](?: \d+[ms]){0,2}) timer running")
+# agy draws two spaces after the spinner glyph and names the current step: a
+# fixed label, the running tool, or the model's thought title cut at the pane
+# width. After the first second it appends the elapsed time. The cockpit bridge
+# reads the same row with AGY_SPINNER.
 _AGY_WORK = re.compile(
-    r"[⠁-⣿] (?:Working|Running command)(?:\.{3}|…)(?: (?:\d+h )?(?:\d+m )?\d+s)?")
+    r"[⠁-⣿]\s+\S.*(?:\.{3}|…)(?: (?:\d+h )?(?:\d+m )?\d+s)?")
+# During a turn with pending artifacts agy shows this row under the spinner.
+_AGY_TIP = re.compile(r"└ Tip: \S.*")
 _CLAUDE_WARNING_START = re.compile(r"( {2,})⚠️?[ \t]+(\S.*)")
 _CLAUDE_WRAPPED_PROGRESS = re.compile(
     r"\((?:running [^()·]{1,80} · )?(?:(\d+)h )?(?:(\d+)m )?(\d+)s"
@@ -11677,11 +11683,12 @@ def _agy_runtime_activity(lines, fenced_rows):
                 or _AGY_WORK.fullmatch(value) or _activity_boundary(value)):
             return None
     del rows[offset:]
-    # A top border and a native timer can sit between the spinner and prompt.
+    # A top border, a native timer, and agy's tip row can sit between the
+    # spinner and prompt.
     for index, row in reversed(rows[-5:]):
         if index in fenced_rows:
             break
-        if _AGY_RULE.fullmatch(row.strip()) or index in timers:
+        if _AGY_RULE.fullmatch(row.strip()) or index in timers or _AGY_TIP.fullmatch(row):
             continue
         if _AGY_WORK.fullmatch(row):
             return "work", row
