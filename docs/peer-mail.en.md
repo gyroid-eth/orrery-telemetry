@@ -272,7 +272,7 @@ No shared HMAC keys, per-agent approval tables, or database preparation steps (`
 See [step 4](#connect) for an example of every entry. Save the file as `<db_dir>/peer-mail.json` (for example `~/.agentstack/mail/peer-mail.json`). Wildcard bind addresses (`0.0.0.0`, `::`) are rejected. `base_url` has the form `https://<IP>:<port>`.
 
 - Four HTTPS endpoints are exposed: **`POST /v1/deliver`** (mail delivery), **`GET /v1/agents`** (agent listing), **`GET /v1/recipient`** (recipient lookup), and **`GET/HEAD/POST /v1/relay/<tail>`** (Dashboard relay).
-- Inbound requests require a valid client certificate (`CERT_REQUIRED`) and identify `peer_label` strictly by matching the client cert DER SHA-256 against configured `peers` (unmatched certs are rejected / HTTP 403 `NOT_AUTHORIZED`).
+- Inbound requests require a valid client certificate (`CERT_REQUIRED`) and identify `peer_label` strictly by matching the client cert DER SHA-256 against configured `peers`. A certificate that does not chain to a configured peer certificate (or no certificate) fails the TLS handshake, with no HTTP response. HTTP 403 `NOT_AUTHORIZED` is returned only for a certificate that chains to a configured peer certificate but whose SHA-256 does not match.
 - Delivery deduplication uses a single auto-created table `peer_deliveries(peer_label, delivery_id, local_message_id, created_at)` in the Mail SQLite database.
 
 <a id="4-using-peer-mail-from-any-agent"></a>

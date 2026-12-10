@@ -34,6 +34,9 @@ PEER_DELIVERY_BUDGET_SECONDS = 5.0
 PEER_DELIVERY_UNCONFIRMED = "PEER_DELIVERY_UNCONFIRMED"
 PEER_DELIVERY_NOT_SENT = "PEER_DELIVERY_NOT_SENT"
 _DELIVERY_CONNECT_TIMEOUT_SECONDS = 1.5
+# Connections that have not yet shown a pinned certificate. A handshake takes
+# milliseconds, so pinned peers do not fill this; anyone else is refused at once.
+MAX_PENDING_HANDSHAKES = 32
 
 
 class PeerMailDeliveryError(RuntimeError):
@@ -258,9 +261,56 @@ class _PeerHttpsThreadingServer(ThreadingHTTPServer):
     allow_reuse_address = True
     block_on_close = False
     request_queue_size = 64
+    max_pending_handshakes = MAX_PENDING_HANDSHAKES
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.handshake_slots = threading.BoundedSemaphore(self.max_pending_handshakes)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        # Each connection takes a slot before it gets a thread and keeps it
+        # until its certificate matches a pin, so unauthenticated clients
+        # cannot pile up threads. A full set closes the newcomer without waiting.
+        if not self.handshake_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.handshake_slots.release()
+            raise
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         return
+
+
+def _serve_peer_connection(
+    srv: _PeerHttpsThreadingServer,
+    request: socket.socket,
+    client_address: Any,
+    ssl_ctx: ssl.SSLContext,
+    owner: "PeerMailHttpsServer",
+) -> None:
+    """Complete the TLS handshake, free the pending slot once the peer is pinned, then serve."""
+    tls_sock: ssl.SSLSocket | None = None
+    pending = True
+    try:
+        tls_sock = ssl_ctx.wrap_socket(request, server_side=True, do_handshake_on_connect=False)
+        tls_sock.settimeout(owner.handshake_timeout)
+        tls_sock.do_handshake()
+        if owner._identify_peer_label(tls_sock) is not None:
+            srv.handshake_slots.release()
+            pending = False
+        tls_sock.settimeout(owner.request_timeout)
+        srv.finish_request(tls_sock, client_address)
+    except Exception:
+        srv.handle_error(tls_sock or request, client_address)
+    finally:
+        try:
+            srv.shutdown_request(tls_sock or request)
+        finally:
+            if pending:
+                srv.handshake_slots.release()
 
 
 class PeerMailHttpsServer:
@@ -279,6 +329,7 @@ class PeerMailHttpsServer:
         max_body_bytes: int = MAX_DELIVER_BODY_BYTES,
         handshake_timeout: float = 5.0,
         request_timeout: float = 10.0,
+        max_pending_handshakes: int = MAX_PENDING_HANDSHAKES,
     ) -> None:
         self._ip_obj = validate_explicit_bind_ip(bind_ip)
         if type(port) is not int or not 0 <= port <= 65535:
@@ -303,6 +354,7 @@ class PeerMailHttpsServer:
         self.max_body_bytes = int(max_body_bytes)
         self.handshake_timeout = max(0.1, float(handshake_timeout))
         self.request_timeout = max(0.1, float(request_timeout))
+        self.max_pending_handshakes = max(1, int(max_pending_handshakes))
         self._httpd: _PeerHttpsThreadingServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -448,21 +500,7 @@ class PeerMailHttpsServer:
             ssl_ctx.load_verify_locations(cafile=ep.ca_cert_path)
 
         def _process_request_thread(srv: _PeerHttpsThreadingServer, request: socket.socket, client_address: Any) -> None:
-            tls_sock: ssl.SSLSocket | None = None
-            try:
-                tls_sock = ssl_ctx.wrap_socket(
-                    request,
-                    server_side=True,
-                    do_handshake_on_connect=False,
-                )
-                tls_sock.settimeout(owner.handshake_timeout)
-                tls_sock.do_handshake()
-                tls_sock.settimeout(owner.request_timeout)
-                srv.finish_request(tls_sock, client_address)
-            except Exception:
-                srv.handle_error(tls_sock or request, client_address)
-            finally:
-                srv.shutdown_request(tls_sock or request)
+            _serve_peer_connection(srv, request, client_address, ssl_ctx, owner)
 
         server_cls = type(
             "_BoundPeerHttpsServer",
@@ -470,6 +508,7 @@ class PeerMailHttpsServer:
             {
                 "address_family": socket.AF_INET6 if self._ip_obj.version == 6 else socket.AF_INET,
                 "process_request_thread": _process_request_thread,
+                "max_pending_handshakes": self.max_pending_handshakes,
             },
         )
         httpd = server_cls((self.bind_ip, self.requested_port), _DeliverHandler)

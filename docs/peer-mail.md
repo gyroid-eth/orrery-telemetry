@@ -272,7 +272,7 @@ ORRERY Mail は既定で Peer Mail が **オフ** であり、MCP ツール一�
 項目の例は[手順 4](#connect) にあります。`<db_dir>/peer-mail.json`（例: `~/.agentstack/mail/peer-mail.json`）に配置します。ワイルドカード（`0.0.0.0` / `::`）へのバインドは拒否されます。`base_url` は `https://<IP>:<port>` の形です。
 
 - 公開 HTTPS エンドポイントは **`POST /v1/deliver`**（メール配送）、**`GET /v1/agents`**（エージェント一覧）、**`GET /v1/recipient`**（宛先確認）、**`GET/HEAD/POST /v1/relay/<tail>`**（Dashboard 中継）の 4 経路です。
-- 受信時はクライアント証明書の DER SHA-256 を設定済み `peers` と照合して送信元のコンピューター（`peer_label`）を厳密に特定します（未登録証明書は拒否 / HTTP 403 `NOT_AUTHORIZED`）。
+- 受信時はクライアント証明書の DER SHA-256 を設定済み `peers` と照合して送信元のコンピューター（`peer_label`）を厳密に特定します。`peers` の証明書でつながらない証明書（または証明書なし）は TLS の handshake で切れ、HTTP の応答はありません。HTTP 403 `NOT_AUTHORIZED` になるのは、`peers` の証明書でつながったが SHA-256 が一致しない証明書だけです。
 - 再送重複排除は Mail DB 内に自動作成される単一テーブル `peer_deliveries(peer_label, delivery_id, local_message_id, created_at)` のみで行います。
 
 <a id="4-エージェントからの利用方法"></a>
