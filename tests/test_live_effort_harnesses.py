@@ -196,9 +196,14 @@ def _private_json(path, payload):
     os.chmod(path, 0o600)
 
 
-def test_qwen4_declares_four_levels_and_high_default():
-    launch = {'backend_id': 'strata', 'model': 'yasakani-qwen4-35b-a3b'}
-    assert managed_catalog.known_model_efforts('yasakani-qwen4-35b-a3b') == (
+# Abyss 1.3.261 lists Qwen4 under the shorter name and still accepts the old one.
+QWEN4_MODELS = ['yasakani-qwen4-35b-a3b', 'qwen4-35b-a3b']
+
+
+@pytest.mark.parametrize('model', QWEN4_MODELS)
+def test_qwen4_declares_four_levels_and_high_default(model):
+    launch = {'backend_id': 'strata', 'model': model}
+    assert managed_catalog.known_model_efforts(model) == (
         ['off', 'low', 'high', 'xhigh'], 'high')
     assert managed_catalog.native_live_efforts(None, dict(launch, program='dsh')) == (
         ['off', 'low', 'high', 'xhigh'], 'high')
@@ -208,11 +213,19 @@ def test_qwen4_declares_four_levels_and_high_default():
         ['none', 'low', 'high', 'xhigh'], 'high')
 
 
-def test_qwen4_manifest_declaration_is_still_intersected_with_the_wire():
+@pytest.mark.parametrize('model', ['qwen4-35b', 'qwen4-35b-a3b-instruct', 'Qwen4-35B-A3B'])
+def test_names_near_qwen4_stay_unreported(model):
+    assert managed_catalog.known_model_efforts(model) == (None, None)
+    assert managed_catalog.native_live_efforts(
+        None, {'program': 'dsh', 'backend_id': 'strata', 'model': model}) == (None, None)
+
+
+@pytest.mark.parametrize('model', QWEN4_MODELS)
+def test_qwen4_manifest_declaration_is_still_intersected_with_the_wire(model):
     manifest = {'backends': {'strata': {
         'kind': 'strata', 'efforts': ['off', 'low', 'high', 'xhigh'],
         'default_effort': 'low'}}}
-    launch = {'backend_id': 'strata', 'model': 'yasakani-qwen4-35b-a3b'}
+    launch = {'backend_id': 'strata', 'model': model}
     assert managed_catalog.native_live_efforts(
         manifest, dict(launch, program='dsh')) == (['off', 'low', 'high', 'xhigh'], 'low')
     # A declared level outside the native wire is not offered.
