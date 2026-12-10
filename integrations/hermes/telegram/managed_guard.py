@@ -71,7 +71,8 @@ def write_credential_diagnostic(home, reason, returncode=None):
     # text, reference fields, helper output, or an environment dump.
     if reason not in {"configuration-invalid", "reference-invalid", "unsupported-store",
                       "security-nonzero", "security-timeout", "security-unavailable",
-                      "empty-or-invalid-value", "secret-service-timeout", "secret-service-unavailable"}:
+                      "empty-or-invalid-value", "secret-service-timeout", "secret-service-unavailable",
+                      "secret-service-item-missing"}:
         raise ValueError("invalid_telegram_diagnostic")
     data = dict(reason=reason, pid=os.getpid(), updated_at=time.time())
     if reason == "security-nonzero" and type(returncode) is int:

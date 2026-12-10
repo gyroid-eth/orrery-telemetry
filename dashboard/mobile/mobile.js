@@ -233,7 +233,7 @@ function paintPermissions(box){
  box.hidden=!marks.length;
 }
 // The words the desktop's agent card prints for Browser use.
-const BROWSER_LABELS={off:'Off',temporary:'Temporary Chrome',personal:'My Browser'};
+const BROWSER_LABELS={off:'Off',temporary:'Temporary Chrome',personal:'My Browser',ego:'ego lite'};
 // The same harness names the desktop card uses, so the phone adds no vocabulary.
 const HARNESS_LABELS={claude:'Claude Code',codex:'Codex CLI',antigravity:'Antigravity',dsh:'dsh',hermes:'Hermes'};
 // The bar's summary is one pressable line: model name, harness, effort steps.

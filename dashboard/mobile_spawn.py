@@ -11,9 +11,11 @@ import time
 
 try:
     from dashboard.mobile_input import NAME
+    from dashboard.agent_card import BROWSER_MODES
     from dashboard import spawn_failure
 except ModuleNotFoundError:
     from mobile_input import NAME
+    from agent_card import BROWSER_MODES
     import spawn_failure
 
 
@@ -120,7 +122,6 @@ def _harness_key(value):
 
 _NATIVE_HARNESSES = {'dsh', 'hermes'}
 _TOOLS_HARNESSES = {'claude-code', 'codex'} | _NATIVE_HARNESSES
-_BROWSER_MODES = ('off', 'temporary', 'personal', 'ego')
 _BROWSER_AUTHS = ('public', 'login')
 _COMPUTER_MODES = ('off', 'view', 'control')
 
@@ -227,7 +228,7 @@ def _catalog_choices(value):
                         if personal := _personal_browser_choice(personal_catalog, key):
                             routes[-1]['personal_browser'] = personal
                             modes.append('personal')
-                    routes[-1]['browser_modes'] = [mode for mode in _BROWSER_MODES if mode in modes]
+                    routes[-1]['browser_modes'] = [mode for mode in BROWSER_MODES if mode in modes]
                     reason = ego_reasons.get(key)
                     if reason and key == 'dsh' and ego.get('dsh_full_access_reason') == '':
                         reason = 'ego lite for dsh requires Full access in Desktop New agent.'
@@ -649,7 +650,7 @@ class MobileSpawn:
         browser = value.get('browser', False)
         mode = value.get('browser_mode')
         auth = value.get('browser_auth')
-        if 'browser_mode' in value and mode not in _BROWSER_MODES:
+        if 'browser_mode' in value and mode not in BROWSER_MODES:
             raise SpawnError('invalid_launch', 400)
         if auth is not None and (mode != 'ego' or auth not in _BROWSER_AUTHS):
             raise SpawnError('invalid_launch', 400)
