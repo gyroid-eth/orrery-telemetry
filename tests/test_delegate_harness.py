@@ -58,16 +58,16 @@ def test_documented_request_uses_current_public_api_contract():
                    and any(isinstance(target, ast.Name) and target.id == 'payload'
                            for target in node.targets))
     fields = {key.value for key in payload.keys}
-    assert fields == {'provider', 'model', 'parent', 'dir', 'task', 'async', 'tools'}
+    assert fields == {'provider', 'model', 'parent', 'dir', 'role', 'task', 'async', 'tools'}
     api = (ROOT / 'docs/api.md').read_text()
     for field in fields:
         assert f'`{field}`' in api
     # Route-specific fields come from the documented inputs.
-    for field in ('url_index', 'url_key', 'harness', 'effort', 'resources'):
+    for field in ('url_index', 'url_key', 'harness', 'effort', 'resources', 'group'):
         assert f'DELEGATE_{field.upper()}' in body and f'`{field}`' in api
 
 
-@pytest.mark.parametrize('outcome', ['pending', 'default-directory', 'dynamic', 'personal',
+@pytest.mark.parametrize('outcome', ['pending', 'role-missing', 'default-directory', 'dynamic', 'personal',
                                      'ego-public', 'ego-login', 'ego-profile', 'ego-missing',
                                      'antigravity', 'fixed-effort', 'refused', 'transport'])
 def test_documented_curl_request_and_cleanup(tmp_path, outcome):
@@ -111,11 +111,17 @@ else:
     env = {**os.environ, 'PATH': f'{tools}:/usr/bin:/bin', 'AGENT_NAME': 'ParentTesla',
            'PARENT_AGENT': 'GrandparentTesla', 'DELEGATE_PROVIDER': 'strata',
            'DELEGATE_HARNESS': 'hermes', 'DELEGATE_MODEL': 'formal-model-id',
+           'DELEGATE_ROLE': 'review-auth',
            'DELEGATE_BROWSER': 'off', 'DELEGATE_COMPUTER': 'off',
            'DELEGATE_DIR': str(explicit_dir), 'DELEGATE_TASK_FILE': str(task),
            'AGENTSTACK_PORT': '12345', 'TMPDIR': str(requests),
            'RECORD': str(record), 'OUTCOME': outcome}
     route = {'harness': 'hermes'}
+    env.pop('DELEGATE_GROUP', None)
+    if outcome == 'pending':
+        env['DELEGATE_GROUP'] = route['group'] = 'api review'
+    if outcome == 'role-missing':
+        env.pop('DELEGATE_ROLE')
     if outcome == 'default-directory':
         env.pop('DELEGATE_DIR')
     if outcome == 'dynamic':
@@ -144,9 +150,11 @@ else:
     script = re.search(r'```bash\n(.*?)\n```', native_section(), re.S)[1]
     result = subprocess.run(['/bin/bash', '-c', script], env=env, cwd=tmp_path,
                             capture_output=True, text=True, timeout=10)
-    if outcome == 'ego-missing':
+    missing_errors = {'role-missing': 'initial role required',
+                      'ego-missing': 'Choose an ego lite sign-in mode or profile'}
+    if outcome in missing_errors:
         assert result.returncode != 0
-        assert 'Choose an ego lite sign-in mode or profile' in result.stderr
+        assert missing_errors[outcome] in result.stderr
         assert not record.exists()
         assert not list(requests.iterdir())
         return
@@ -165,7 +173,7 @@ else:
     assert post['payload'] == {'provider': env['DELEGATE_PROVIDER'],
                                'model': env['DELEGATE_MODEL'], 'parent': env['AGENT_NAME'],
                                'dir': env.get('DELEGATE_DIR', str(tmp_path.resolve())), 'task': content, 'async': True,
-                               'tools': tools, **route}
+                               'role': 'review-auth', 'tools': tools, **route}
     assert 'http://127.0.0.1:12345/api/spawn' in post['args']
     assert not list(requests.iterdir())
     assert not (tmp_path / 'forbidden').exists()

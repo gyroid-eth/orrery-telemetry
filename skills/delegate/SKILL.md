@@ -155,6 +155,7 @@ Complete sections 1–2 before sending the request.
 
 1. Read the public catalog with `curl -sS "http://127.0.0.1:${AGENTSTACK_PORT:-8770}/api/spawn-names"`. Select the provider's exact `id` and formal model ID. Model lists can contain IDs directly or rows with an `id`. Use the matching `harnesses[]` entry with `available: true` from the model row or provider. For a dynamic Local row (`dynamic_models: true`), copy both `url_index` and `url_key` from the selected model. Without both fields the API refuses the spawn as `spawn_pair_unavailable`. Report the reason for an unavailable model or harness. If the user's choice is ambiguous, ask which provider and model they intend.
 2. Prepare the complete task in a file, including scope, expected result and a completion report to the parent over ORRERY Mail. Set `parent` to your own ORRERY name. If the shell has no `AGENT_NAME`, use the session's bound `runtime_status` when available and supply its verified name as `AGENT_NAME` to the example. Stop if your identity is unresolved. Run from the parent's working directory and set `DELEGATE_DIR` to an existing absolute directory if the task specifies one. Set `DELEGATE_PROVIDER`, `DELEGATE_MODEL`, and `DELEGATE_TASK_FILE`. For Gemini use the resource and effort inputs above. For other providers set `DELEGATE_HARNESS` to the selected harness ID. Set `DELEGATE_URL_INDEX` and `DELEGATE_URL_KEY` only for a dynamic Local row. Set `DELEGATE_BROWSER` and `DELEGATE_COMPUTER` to the choices recorded in section 2. For `personal`, set `DELEGATE_PERSONAL_BROWSER` to the catalog's `browser.personal.id` when present. For `ego`, set `DELEGATE_EGO_AUTH` to `public` or `login`, or set `DELEGATE_EGO_PROFILE` to an exact catalog profile ID. A `login` choice with more than one available login profile needs the exact ID as well.
+   Set `DELEGATE_ROLE` to the initial role from section 2. Set `DELEGATE_GROUP` if the child belongs to a group. If the catalog reports `capabilities.annotations: false`, keep the role in the task file and omit both annotation fields from the JSON.
 3. Send a 0600 JSON file using curl. The quoted Python heredoc reads the task as data, preserving quotes, newlines, backticks and `$()` without shell evaluation. This uses only curl and the install prerequisite Python 3; no development fixture/helper is needed.
 
 ```bash
@@ -162,6 +163,7 @@ Complete sections 1–2 before sending the request.
   set -eu
   : "${AGENT_NAME:?resolved parent identity required}"
   : "${DELEGATE_PROVIDER:?}" "${DELEGATE_MODEL:?}"
+  : "${DELEGATE_ROLE:?initial role required}"
   DELEGATE_DIR="${DELEGATE_DIR:-$(pwd -P)}"
   : "${DELEGATE_DIR:?}" "${DELEGATE_TASK_FILE:?}" "${DELEGATE_BROWSER:?}" "${DELEGATE_COMPUTER:?}"
   if [[ "$DELEGATE_PROVIDER" == gemini ]]; then
@@ -175,13 +177,13 @@ Complete sections 1–2 before sending the request.
   request_file="$(mktemp "${TMPDIR:-/tmp}/delegate-request.XXXXXX")"
   response_file="$(mktemp "${TMPDIR:-/tmp}/delegate-response.XXXXXX")"
   python3 - "$request_file" "$DELEGATE_PROVIDER" "${DELEGATE_HARNESS:-}" \
-    "$DELEGATE_MODEL" "$DELEGATE_DIR" "$DELEGATE_TASK_FILE" \
+    "$DELEGATE_MODEL" "$DELEGATE_ROLE" "${DELEGATE_GROUP:-}" "$DELEGATE_DIR" "$DELEGATE_TASK_FILE" \
     "${DELEGATE_URL_INDEX:-}" "${DELEGATE_URL_KEY:-}" \
     "${DELEGATE_EFFORT:-}" "${DELEGATE_RESOURCES:-}" \
     "$DELEGATE_BROWSER" "$DELEGATE_COMPUTER" "${DELEGATE_PERSONAL_BROWSER:-}" \
     "${DELEGATE_EGO_AUTH:-}" "${DELEGATE_EGO_PROFILE:-}" <<'PY'
 import json, os, pathlib, sys
-(output, provider, harness, model, directory, task_file, url_index, url_key,
+(output, provider, harness, model, role, group, directory, task_file, url_index, url_key,
  effort, resources, browser, computer, personal_browser, ego_auth, ego_profile) = sys.argv[1:]
 if browser not in ("off", "temporary", "personal", "ego") or computer not in ("off", "view", "control"):
     raise SystemExit("Choose a Browser and Computer use mode from the catalog")
@@ -203,8 +205,10 @@ else:
     tools["screen"] = {"access": {"view": "read", "control": "operate"}[computer],
                        "server": "orrery-screen"}
 payload = {"provider": provider, "model": model,
-           "parent": os.environ["AGENT_NAME"], "dir": directory,
+           "parent": os.environ["AGENT_NAME"], "dir": directory, "role": role,
            "task": pathlib.Path(task_file).read_text(), "async": True, "tools": tools}
+if group:
+    payload["group"] = group
 if provider == "gemini":
     payload.update(resources=resources, worktree=True)
 else:
@@ -231,7 +235,7 @@ PY
 )
 ```
 
-Add optional fields to `payload` only when selected: `name` (omit for Auto), `role`, `group`, `worktree` / `worktree_base`, `effort`, `helper_model`, `base`. `effort` must be supported by the selected model × harness; omission keeps the native setting. `helper_model` is `same` or a formal ID in that entry's `helper_models`. Preserve the user's tool selection; do not silently add MCP servers or reduce it to mail-only. Tool choices that native config cannot express fail with a reason. Do not send `attempt_id` or the old managed task/scope fields. Field definitions are in the installed `docs/api.md`, `POST /api/spawn` section.
+Add optional fields to `payload` only when selected: `name` (omit for Auto), `worktree` / `worktree_base`, `effort`, `helper_model`, `base`. `effort` must be supported by the selected model × harness; omission keeps the native setting. `helper_model` is `same` or a formal ID in that entry's `helper_models`. Preserve the user's tool selection; do not silently add MCP servers or reduce it to mail-only. Tool choices that native config cannot express fail with a reason. Do not send `attempt_id` or the old managed task/scope fields. Field definitions are in the installed `docs/api.md`, `POST /api/spawn` section.
 
 Antigravity's managed Browser defaults to Off when the request omits `browser_mode`. The example uses that form for an Antigravity Off choice to preserve any browser MCP already configured by the user.
 
