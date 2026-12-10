@@ -1620,12 +1620,42 @@ def _windows_browser_npx():
     raise ToolsError("My Browser requires Windows Node.js with npm when running in WSL")
 
 
+_MAC_APPLICATIONS = Path("/Applications")
+
+
+def _mac_browser_executable(browser, home=None):
+    # Same application layout the My Browser readiness check looks for.
+    app = _personal_browser_registry()["PERSONAL_BROWSERS"][browser][0]
+    for directory in (_MAC_APPLICATIONS, (home or Path.home()) / "Applications"):
+        path = directory / f"{app}.app" / "Contents/MacOS" / app
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
+def _mac_temporary_brave(home=None):
+    # Chrome keeps the existing behaviour. Only the isolated mode falls back,
+    # and only to an installed Brave; My Browser always needs an explicit choice.
+    if sys.platform == "darwin" and not _mac_browser_executable("chrome", home):
+        return _mac_browser_executable("brave", home)
+    return None
+
+
+def temporary_browser_name(home=None):
+    """Name of the browser Temporary mode uses when it is not Chrome."""
+    return "Brave" if _mac_temporary_brave(home) else None
+
+
 WSL_TEMPORARY_BROWSER_MISSING = "Temporary Chrome needs Chrome or Chromium installed inside WSL."
 WSL_TEMPORARY_BROWSER_INSTALL = "sudo apt install ./google-chrome-stable_current_amd64.deb"
 
 
 def _temporary_browser_runtime(home=None):
     runtime = _browser_npx(home)
+    if brave := _mac_temporary_brave(home):
+        # No --autoConnect, --userDataDir or --browserUrl: --isolated keeps a
+        # throwaway profile, so the personal Brave profile is never opened.
+        return runtime, ["--executablePath", brave]
     if sys.platform != "linux" or not running_in_wsl():
         return runtime, []
     # Node runs in WSL for this mode. Pin a Linux executable so Puppeteer
@@ -2379,7 +2409,11 @@ def prompt_text(spec: dict, provider: str, standalone: bool = False) -> str:
         head += (f" My Browser uses {label} through chrome-devtools MCP. If the browser "
                  "asks for debugging approval, wait for the operator to choose Allow.")
     elif mode:
-        head += " The Browser setting is " + ("Temporary Chrome." if mode == "temporary" else "My Browser.")
+        head += " The Browser setting is " + (("Temporary Brave (isolated)." if temporary_browser_name() else "Temporary Chrome.")
+                                                 if mode == "temporary" else "My Browser.")
+        if mode == "temporary":
+            head += (' Use only the registered chrome-devtools MCP for this temporary browser. '
+                     'Do not switch to a personal browser profile if the temporary browser is unavailable.')
         if mode == "personal" and provider != "claude":
             head += (' If Chrome shows “Allow remote debugging?”, wait for the operator to allow '
                      'the connection. If the browser tool times out connecting, report that to ' + report_to + '.')

@@ -177,6 +177,8 @@ def _catalog_choices(value):
     if not isinstance(personal_catalog, dict):
         personal_catalog = None
     personal_browser_status = value.get('personal_browser_status')
+    browser_catalog = value.get('browser')
+    temporary_name = browser_catalog.get('temporary_browser_name') if isinstance(browser_catalog, dict) else None
     computer_modes = value.get('computer_modes')
     managed_screen = value.get('computer_use_transport') == 'orrery-screen'
     for provider in value['providers']:
@@ -229,6 +231,8 @@ def _catalog_choices(value):
                             routes[-1]['personal_browser'] = personal
                             modes.append('personal')
                     routes[-1]['browser_modes'] = [mode for mode in BROWSER_MODES if mode in modes]
+                    if temporary_name == 'Brave' and 'temporary' in modes:
+                        routes[-1]['temporary_browser_name'] = temporary_name
                     reason = ego_reasons.get(key)
                     if reason and key == 'dsh' and ego.get('dsh_full_access_reason') == '':
                         reason = 'ego lite for dsh requires Full access in Desktop New agent.'

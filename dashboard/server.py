@@ -14132,6 +14132,8 @@ def _spawn_browser_catalog():
                            "public_profile": prefs["public_profile"],
                            "login_profiles": prefs["login_profiles"],
                            "login_profile_count": len(prefs["login_profiles"])}}
+    if "temporary" in modes.get("claude-code", ()) and (name := tools.temporary_browser_name()):
+        catalog["browser"]["temporary_browser_name"] = name
     # Share the probe result before either consumer applies its own MCP policy.
     chrome_probe = (_managed_personal_status(browser, allow_cached=False)
                     if browser == "chrome" and _is_wsl() and _managed_personal_browser_supported() else None)

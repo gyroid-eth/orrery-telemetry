@@ -36846,7 +36846,7 @@ function renderSpawnBrowser(){
   const previous=select.value;
   const choices=[['','Use default']];
   if(modes.includes('off'))choices.push(['off','Off']);
-  if(modes.includes('temporary'))choices.push(['temporary','Temporary Chrome']);
+  if(modes.includes('temporary'))choices.push(['temporary',prefs?.temporary_browser_name==='Brave'?'Temporary Brave':'Temporary Chrome']);
   if(status)choices.push(['personal','My Browser · '+label]);
   const publicProfile=prefs?.public_profile?.id,logins=prefs?.login_profiles||[];
   if(egoAvailable){

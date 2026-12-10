@@ -210,6 +210,8 @@ source 専用 helper で、`RESOLVED_AGENT` と解決 source を caller へ返�
 
 My Browser を明示するには `--tools browser-mode:personal,browser-personal:<id>` を使います。ID は Google Chrome の `chrome`、Brave Browser の `brave`、Microsoft Edge の `edge` です。従来の My Chrome は Chrome のデータフォルダーだけを探索していました。ブラウザーを明示すると、起動前の確認と MCP が同じブラウザーの安定版の `DevToolsActivePort` を参照します。macOS では macOS の Node.js、WSL2 では Windows の Node.js を使います。macOS と WSL2 のどちらでも 3 ブランドすべてを選べ、接続できない場合は readiness の理由を表示します。選んだブラウザーの Inspect ページでリモートデバッグを有効にし、接続許可を求められたらブラウザー上で応答します。従来の Claude 拡張機能は `--claude-chrome` または device 指定を使います。Temporary Chrome には専用の一時データフォルダーを使います。
 
+macOS の Temporary は、`/Applications` または `~/Applications` に Google Chrome の実行ファイルがある場合は従来どおり起動します。Chrome がなく同じ場所に実行可能な Brave Browser がある場合だけ `--isolated --executablePath` で Brave を起動します。個人用プロファイルへの接続や切り替えは行いません。WSL の Chrome / Chromium の起動経路は変わりません。
+
 Claude in Chrome の起動時の質問は、子の端末を開いたまま デスクトップクライアント の「need you」に表示します。端末で利用者が答えると、Claude は起動時に受け取った依頼を続けます。
 
 Claude が `AskUserQuestion` で選択肢つきの質問をした場合も、端末を開いたまま待ちます。回答するまで初回タスクの未開始通知は送らず、回答後に続きを確認します。transcript の行が改行される前に書き出された場合も、その行が完全な JSON ならすぐ読みます。
