@@ -6,7 +6,7 @@
 
 install の opt-in は従来どおり `--enable-dsh`。同じ固定版でも新しい `-plain-datadir1` 世代を作り、検証済み tarball/lock を使って TUI の source は DATA_DIR を `DSH_TUI_DATA_DIR` で替える1行だけ変更します。旧 managed patch は使いません。owner receipt は `variant: plain-datadir` と `thin_config_contract: 1`、template は `generation_receipt` を参照します。旧 managed 世代は移行中も残し、古い receipt を薄い起動へ自動昇格させません。operator の template/manifest の配置は別作業です。
 
-鍵は native credentials plugin が Keychain から一度だけ取得して memory に保持します。OS の入口は macOS の `/usr/bin/security`、他 OS は未対応です。取得失敗は固定 error、再取得 loop はありません。選択 ref は env/file に fallback せず、native の set/unset からも disk へ保存しません。標準 API-key adapter は credentials service を必須の依存として設定します。plugin の欠落を generator が静的に検出しますが、実登録を起動前に検査する preflight は作りません。
+鍵は native credentials plugin が一度だけ取得して memory に保持します。macOS の `/usr/bin/security` による Keychain 参照に加え、Linux／WSL（および macOS）で `hooks/llm_secret_reader.py` 経由の Secret Service 参照に対応します。取得失敗は固定 error、再取得 loop はありません。選択 ref は env/file に fallback せず、native の set/unset からも disk へ保存しません。標準 API-key adapter は credentials service を必須の依存として設定します。plugin の欠落を generator が静的に検出しますが、実登録を起動前に検査する preflight は作りません。
 
 生成patchはbundledのcredentials行を無効にし、別idでKeychain pluginを挿入します。native patchの`name`は既存行の一致条件であり、pluginの置換には使いません。
 

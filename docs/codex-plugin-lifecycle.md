@@ -52,7 +52,7 @@ python3 scripts/check-codex-plugin-isolated.py \
   --output /tmp/codex-plugin-check.json
 ```
 
-script は一時 HOME/CODEX_HOME、local marketplace、cache を作り、配置 digest と対象6 hook の信頼を確認します。`--version` の結果、配置確認、信頼、無関係な設定の保持、network 遮断の有無を JSON と stdout に出し、成功0・未確認/失敗1を返します。全体上限は120秒で、`--timeout-seconds` で変更できます。fixture とログは結果の fixture path に残します。
+script は一時 HOME/CODEX_HOME、local marketplace、cache を作り、配置 digest と対象9 hook（lifecycle 6 件＋PreToolUse 3 件）の信頼を確認します。`--version` の結果、配置確認、信頼、無関係な設定の保持、network 遮断の有無を JSON と stdout に出し、成功0・未確認/失敗1を返します。全体上限は120秒で、`--timeout-seconds` で変更できます。fixture とログは結果の fixture path に残します。
 
 network は Mac の sandbox-exec、Linux の unshare -Urn が使える場合に遮断します。使えない場合は network_blocked=false と制約を明記し、local plugin command と config/hook RPC だけを使う確認へ進みます。model/thread/login は呼ばず、実 HOME の環境や auth を引き継ぎません。script の approved はこの合成 fixture だけの試験用で、製品の人の承認を省くものではありません。
 

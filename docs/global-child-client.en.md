@@ -60,7 +60,9 @@ Expired retained cleanup requires no pending and confirmed retirement; it remove
 
 Gemini stdio uses the common proxy. Interactive Gemini roots remain unsupported until a trusted native receipt is available. Native Windows remains outside the Unix contract; WSL uses the Unix client. Managed blocks belong to PR5, UI to PR6 and cutover/released-format import to PR7.
 
-The authoritative fixture is `packages/agentstack_mail/fixtures/global-client-4b.json`:48 source/docs,9 supplemental hits,12 indirect entries and35 acceptance cases. Implementation feedback changes v2 with threshold renewal and next-hook replay. Real HTTP fixtures await matching health/profile/binding. Related validation covers legacy, bash3.2, installer extraction and deployed bytes. Clients never open/close/hash/copy Mail SQLite files.
+## Verification
+
+The authoritative fixture is `packages/agentstack_mail/fixtures/global-client-4b.json`: 48 source/docs, 9 supplemental hits, 12 indirect entries and 35 acceptance cases. Implementation feedback changes v2 with threshold renewal and next-hook replay. Real HTTP fixtures await matching health/profile/binding. Related validation covers legacy, bash3.2, installer extraction and deployed bytes. Clients never open/close/hash/copy Mail SQLite files.
 
 The [caller, interruption and acceptance tables](global-child-client-contract.md) are generated from the fixture. A failed debounce worker records `last_error` in its existing fixed release slot; an invalid fence forbids that local write. Resume and expiry purge share the end operation's liveness check. A live or unknown session prevents either action.
 
