@@ -1271,7 +1271,7 @@ SDIST_REQUIRED_SUFFIXES = {
 
 REQUIRED_METADATA = {
     "Name: agentstack-mail",
-    "License-Expression: LicenseRef-PolyForm-Perimeter-1.0.1 AND LicenseRef-MCP-Agent-Mail",
+    "License-Expression: LicenseRef-Apache-2.0-with-Commons-Clause-1.0 AND LicenseRef-MCP-Agent-Mail",
     "Requires-Dist: anyio<5,>=4.5",
     "Requires-Dist: fastmcp==2.13.0.2",
     "Requires-Dist: pydantic==2.12.5",

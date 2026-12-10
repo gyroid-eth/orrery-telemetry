@@ -73,3 +73,15 @@ updates; switch them with [`agentstack-cutover`](docs/instance-scope-cutover.en.
 | **Explore the HTTP API, hooks, and contracts** | [Developer documentation](docs/README.en.md) · [Dashboard API reference](docs/api.en.md) · [Hooks & helpers](docs/hooks.en.md) |
 | **Build, run tests, and contribute** | [Build, test, and contribute (CONTRIBUTING)](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) |
 | **Check licensing and bundled Mail provenance** | [License](LICENSE) · [Third-party components and bundled Mail provenance](docs/third-party.md) |
+
+---
+
+## License
+
+ORRERY Telemetry is released under the **Apache License 2.0 with the "Commons Clause" License Condition v1.0** ([LICENSE](LICENSE)). It is source-available, not open source in the OSI sense.
+
+- **Allowed without permission**: use it (including for work), change it, port it, fork it, distribute it free of charge, and build plug-ins or services.
+- **Permission required (selling)**: selling the software, or a product or service whose value derives entirely or substantially from the software (including paid hosting, paid support, or consulting).
+- **No warranty**: the software is provided as is, without any express or implied warranty.
+
+Earlier releases remain under the PolyForm Perimeter License 1.0.1. For permission to sell, contact the maintainer (gyroid) on GitHub.

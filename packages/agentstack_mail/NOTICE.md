@@ -61,7 +61,7 @@ the 24 compatibility tools require a later differential-test manifest.
 License boundaries are per component:
 
 - new files written for ORRERY Telemetry (formerly AgentStack) are governed by `AGENTSTACK_LICENSE`
-  (PolyForm Perimeter 1.0.1);
+  (Apache License 2.0 with the "Commons Clause" License Condition v1.0);
 - copied or semantically derived AgentMail portions retain their original
   copyright and are governed by `UPSTREAM_LICENSE`;
 - a file containing both kinds of work must retain both notices.

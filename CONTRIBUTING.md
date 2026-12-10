@@ -319,14 +319,17 @@ CSS change so the embedded theme keeps applying.
 ## License of contributions
 
 Work written for ORRERY Telemetry in this repository ("AgentStack" in file names is the former project name) is under the
-[PolyForm Perimeter License 1.0.1](LICENSE). It is source-available, not open
-source in the OSI sense: you may use, modify, and redistribute the software
-for any purpose except providing others with a product that competes with it.
-The OpenAI/Anthropic Rider belongs only to copied or derived AgentMail
+[Apache License 2.0 with the "Commons Clause" License Condition v1.0](LICENSE).
+It is source-available, not open source in the OSI sense: you may use, modify,
+port, and redistribute the software, including for work, and build plug-ins or
+services; selling the software, or a product or service whose value derives
+entirely or substantially from it, requires the maintainer's permission. The
+OpenAI/Anthropic Rider belongs only to copied or derived AgentMail
 components; see [the third-party boundary](docs/third-party.md).
 
-By submitting new work written for ORRERY Telemetry you agree that it is licensed under
-the PolyForm terms. Changes to derived AgentMail components must retain the
+By submitting new work written for ORRERY Telemetry you agree that it is
+licensed under the Apache License 2.0 with the "Commons Clause" License
+Condition v1.0. Changes to derived AgentMail components must retain the
 upstream copyright and full upstream license, including its rider.
 
 By submitting a contribution you keep your copyright, but you grant the
