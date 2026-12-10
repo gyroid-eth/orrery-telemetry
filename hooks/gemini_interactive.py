@@ -40,8 +40,9 @@ AGY_STEER_STATE = "@orrery-agy-steer-state"
 AGY_STEER_CHECK_INTERVAL = .25
 AGY_STEER_RENEW_NS = 2_500_000_000
 AGY_STEER_OBSERVATION_NS = 5_000_000_000
-# These versions use the documented pending-input and submit-key contracts.
-AGY_STEER_STATUS_VERSIONS = ("1.5.21", "1.5.22")
+# An empty queue omits pending_input_count. With an unverified version, an
+# omitted field alone cannot establish that it reports pending input at all.
+AGY_STEER_STATUS_VERSIONS = ("1.5.21", "1.5.22", "1.5.27")
 AGY_SETTINGS_MAX_BYTES = 256 * 1024
 STARTUP_TIMEOUT = 22
 GUARD_HOOK_TIMEOUT = 10

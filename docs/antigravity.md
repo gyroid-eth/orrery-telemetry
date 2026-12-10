@@ -67,7 +67,7 @@ CLI では、`AGENTSTACK_GEMINI_MODEL` がなければ `gemini-4-neon-high` を�
 
 ## 稼働中のターンへの入力証明
 
-管理ランチャーで `agy` 1.5.21 または 1.5.22 を起動・再開し、標準のプロンプトエディタとキー割り当てを使用している場合は、実行中のターンに追加入力できます。ランチャーは `~/.gemini/antigravity-cli/settings.json` の `queuedMessages` をセッション設定として渡します。省略時は `queue` を使います。ホストはフォアグラウンドのエディタと入力欄の表示を確認し、`queue` では `Alt+M`、`send-immediately` では `Enter` を送ります。[Antigravity CLI の設定とキー割り当て](https://antigravity.google/docs/settings)
+管理ランチャーで `agy` 1.5.21、1.5.22、1.5.27 のいずれかを起動・再開し、標準のプロンプトエディタとキー割り当てを使用している場合は、実行中のターンに追加入力できます。ランチャーは `~/.gemini/antigravity-cli/settings.json` の `queuedMessages` をセッション設定として渡します。省略時は `queue` を使います。ホストはフォアグラウンドのエディタと入力欄の表示を確認し、`queue` では `Alt+M`、`send-immediately` では `Enter` を送ります。[Antigravity CLI の設定とキー割り当て](https://antigravity.google/docs/settings)
 
 ステータスラインの直近 5 秒未満の観測で、ターンの実行中に未送信の入力やツール承認待ちがないことを確認できる間、ランチャーはペイン固有の `@orrery-agy-steer-state` を更新します。形式は `v1:<editor-pid>:<queue|send-immediately>:defaults:0:<expiry-unix-ms>` で、観測の有効期限までに失効します。ステータスラインの更新が途切れた場合、条件を満たす次の観測が届くまで追加入力は利用できません。`keybindings.json` がある場合、Vim 編集モードの場合、設定が読み取れない場合や曖昧な場合は発行を控えます。同じ実効設定の書き戻し後も利用できます。実効配送モードやプロンプトエディタが変わると次回の確認時に証明を取り消し、再度利用するには管理ランチャーでの起動または再開が必要です。終了時にも証明を削除します。[Antigravity CLI のステータスライン](https://antigravity.google/docs/cli/statusline)
 

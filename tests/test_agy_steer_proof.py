@@ -119,7 +119,8 @@ def prepared_steer(tmp_path, proof_pane):
 
 @pytest.mark.parametrize('raw', [None, '{}', '{"queuedMessages":"queue"}',
                                  '{"queuedMessages":"send-immediately"}'])
-def test_live_proof_renews_and_is_removed_on_exit(prepared_steer, monkeypatch, raw):
+@pytest.mark.parametrize('version', ['1.5.22', '1.5.27'])
+def test_live_proof_renews_and_is_removed_on_exit(prepared_steer, monkeypatch, raw, version):
     command, env, settings = prepared_steer
     if raw is not None:
         settings.write_text(raw)
@@ -133,7 +134,7 @@ def test_live_proof_renews_and_is_removed_on_exit(prepared_steer, monkeypatch, r
     pane = env['TMUX_PANE']
     pid = int(command('display-message', '-p', '-t', pane, '#{pane_pid}'))
     monkeypatch.setattr(agy.os, 'tcgetpgrp', lambda _: os.getpgid(pid))
-    live = {'product': 'antigravity', 'version': '1.5.22', 'agent_state': 'working'}
+    live = {'product': 'antigravity', 'version': version, 'agent_state': 'working'}
     elapsed = 0
     start = 1_796_280_000_000
     monkeypatch.setattr(agy, 'time', SimpleNamespace(monotonic_ns=lambda: elapsed * 1_000_000_000,
