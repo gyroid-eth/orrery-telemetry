@@ -11,11 +11,11 @@ import time
 
 try:
     from dashboard.mobile_input import NAME
-    from dashboard.agent_card import BROWSER_MODES
+    from dashboard.agent_card import BROWSER_MODES, SPAWN_NAME
     from dashboard import spawn_failure
 except ModuleNotFoundError:
     from mobile_input import NAME
-    from agent_card import BROWSER_MODES
+    from agent_card import BROWSER_MODES, SPAWN_NAME
     import spawn_failure
 
 
@@ -36,7 +36,7 @@ LAUNCH_CHOICES = 1
 NAMING_LIMIT = 512
 SCIENTIST = re.compile(r'[A-Za-z][A-Za-z0-9]{0,63}\Z')
 ADJECTIVE = re.compile(r'[A-Za-z]{1,32}\Z')
-AGENT_NAME = re.compile(r'[A-Za-z][A-Za-z0-9]{2,63}\Z')
+NAME_REASON = 'Use letters only, starting with a capital, like BoldCurie or Bold-Curie.'
 _BROWSER_LABELS = {'off': 'Off', 'temporary': 'Temporary Chrome', 'personal': 'My Browser', 'ego': 'ego lite'}
 _COMPUTER_LABELS = {'off': 'Off', 'view': 'View', 'control': 'Control'}
 
@@ -338,6 +338,9 @@ def _refusal(model, route, computer, browser, mode, auth, profiles):
         return 'Antigravity needs a parent agent and declared resources on this machine.'
     if route['key'] == 'antigravity' and (computer is True or browser):
         return 'Antigravity takes Computer use and Browser only as modes on this machine.'
+    # The older browser=true starts a real Chrome; take it only where this harness offers one.
+    if browser is True and isinstance(modes := route.get('browser_modes'), list) and not {'temporary', 'personal'} & set(modes):
+        return f'Browser is not offered for {harness} on this machine.'
     if computer is True or computer in ('view', 'control'):
         if reason := route.get('computer_use_reason'):
             return 'Computer use: ' + reason
@@ -720,8 +723,9 @@ class MobileSpawn:
         mode = value.get('browser_mode')
         auth = value.get('browser_auth')
         name = value.get('name')
-        if name is not None and (not isinstance(name, str) or not AGENT_NAME.fullmatch(name)):
-            raise SpawnError('invalid_launch', 400, 'Use 3–64 letters or digits in the name.')
+        # The same pattern as this machine's launch, so a name it would refuse never gets a receipt.
+        if name is not None and (not isinstance(name, str) or not SPAWN_NAME.fullmatch(name)):
+            raise SpawnError('invalid_launch', 400, NAME_REASON)
         if 'browser_mode' in value and mode not in BROWSER_MODES:
             raise SpawnError('invalid_launch', 400)
         if auth is not None and (mode != 'ego' or auth not in _BROWSER_AUTHS):

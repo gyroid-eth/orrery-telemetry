@@ -1260,7 +1260,7 @@ metadata pageのloopback経路は`/api/mobile-mail-page`、固定24hの内部cac
 
 API 31 のセッション（`configurable: true`）では、`GET /view/spawn` が `launch_choices: 1` と `naming`（`scientists` と `adjectives`。使用中の scientist は除きます）を返します。別の機械の ORRERY の New agent は、この印があるときだけ harness・Computer use・Browser・名前・role の欄を出し、印のない古い relay には従来どおり `computer: false`・`browser: false`・`role: ""` を送ります。各 harness の候補には、従来の `browser_modes`・`computer_modes`・`personal_browser`・`browser_ego_reason`・`computer_use_reason` に加え、Temporary Chrome を出せない機械では `browser_temporary_reason` が付きます。`computer_use_reason` は、Computer use を出せない機械（`computer_use: false`）でも付きます。
 
-`POST /view/spawn` は省略可能な `name`（英字で始まる英数字3〜64文字）を受け付け、Dashboard の `POST /api/spawn` に渡します。名前の衝突はその起動で決まります。relay は受付票を作る前に、選択を自分のカタログと照合します。出せない harness・effort・Computer use・Browser の種類、使えない My Browser、profile のない ego lite の sign-in、`configurable: false` での名前・role・道具の指定は、400 の `{"error": "invalid_launch", "reason": "<理由>"}` で断ります。`reason` はその機械のカタログの文で、起動はしません。古いクライアントは `error` だけを読みます。relay 経由の model が Computer use `off` を選んだときは、Dashboard に `tools.screen_off: true` を渡します。
+`POST /view/spawn` は省略可能な `name` を受け付け、Dashboard の `POST /api/spawn` に渡します。`name` の形は `POST /api/spawn` と同じで、大文字で始まる英字2〜64文字です（`BoldCurie` のように）。同じ形の部分をハイフン1つでつなぐこともできます（`Bold-Curie`）。名前の衝突はその起動で決まります。relay は受付票を作る前に、選択を自分のカタログと照合します。出せない harness・effort・Computer use・Browser の種類、使えない My Browser、profile のない ego lite の sign-in、Temporary Chrome も My Browser も出さない harness への古い形の `browser: true`、`configurable: false` での名前・role・道具の指定は、400 の `{"error": "invalid_launch", "reason": "<理由>"}` で断ります。`reason` はその機械のカタログの文で、起動はしません。古いクライアントは `error` だけを読みます。relay 経由の model が Computer use `off` を選んだときは、Dashboard に `tools.screen_off: true` を渡します。
 
 ## スマホのTerminal（API 31）
 

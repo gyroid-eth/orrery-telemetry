@@ -24,6 +24,8 @@ AGY_BROWSER_UNRECORDED = "Antigravity browser mode was not recorded"
 # The Browser use choices shared by the desktop card, the phone reader and the
 # permission endpoint. "ego" means the ego lite browser, never another mode.
 BROWSER_MODES = ("off", "temporary", "personal", "ego")
+# A chosen agent name, checked alike by the launch endpoint and the phone relay.
+SPAWN_NAME = re.compile(r"[A-Z][A-Za-z]{1,63}(?:-[A-Z][A-Za-z]{1,63})?")
 _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,255}")
 _PARENT = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,127}")
 _PEER_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")

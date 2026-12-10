@@ -750,7 +750,7 @@ def test_remote_launch_turns_the_screen_off_for_a_relayed_model_with_computer_of
      'Sign in for ego lite needs exactly one login profile in Settings on this machine.'),
     ({'harness': 'dsh'}, 'That harness is not offered for this model on this machine.'),
     ({'effort': 'high'}, 'That effort is not offered for this model on this machine.'),
-    ({'name': 'X'}, 'Use 3–64 letters or digits in the name.'),
+    ({'name': 'X'}, 'Use letters only, starting with a capital, like BoldCurie or Bold-Curie.'),
 ])
 def test_remote_launch_refuses_an_unavailable_choice_with_its_reason(changes, reason):
     submitted = []
@@ -773,6 +773,48 @@ def test_remote_launch_refuses_computer_use_with_the_machines_reason():
     with pytest.raises(relay.mobile_spawn.SpawnError) as refused:
         store.launch('a' * 32, choices_launch(catalog, computer=True))
     assert refused.value.reason == 'Computer use: Computer use is unavailable in this launch mode.'
+
+
+@pytest.mark.parametrize(('name', 'accepted'), [
+    ('Ab', True), ('Lively-Mendeleev', True), ('abc', False), ('Abc123', False), ('Bold-curie', False)])
+def test_remote_launch_checks_a_name_with_the_launch_endpoints_own_pattern(name, accepted):
+    from dashboard import agent_card
+    # /api/spawn checks the same pattern, so a name it would refuse never gets a receipt here.
+    assert relay.mobile_spawn.SPAWN_NAME is agent_card.SPAWN_NAME
+    submitted = []
+    store = MobileSpawn(remote_choices_source, lambda values: submitted.append(values) or {'ok': True, 'child_name': name},
+                        lambda _: {})
+    catalog = store.catalog('a' * 32, configurable=True)
+    if accepted:
+        store.launch('a' * 32, choices_launch(catalog, name=name))
+        assert submitted[0]['name'] == name
+        return
+    with pytest.raises(relay.mobile_spawn.SpawnError) as refused:
+        store.launch('a' * 32, choices_launch(catalog, name=name))
+    assert refused.value.reason == relay.mobile_spawn.NAME_REASON and not submitted
+    # The refusal kept no receipt: the same receipt still launches a valid name.
+    store.launch('a' * 32, choices_launch(catalog, name='BoldCurie'))
+    assert [values['name'] for values in submitted] == ['BoldCurie']
+
+
+def test_remote_launch_refuses_the_older_browser_flag_where_no_chrome_is_offered():
+    submitted = []
+    store = MobileSpawn(remote_choices_source, lambda values: submitted.append(values) or {'ok': True, 'child_name': 'X'},
+                        lambda _: {})
+    catalog = store.catalog('a' * 32, configurable=True)
+
+    def older(**changes):
+        value = choices_launch(catalog, browser=True, **changes)
+        del value['browser_mode']
+        return value
+
+    # Hermes offers only Off, so browser=true must not reach the launch as a real Chrome.
+    with pytest.raises(relay.mobile_spawn.SpawnError) as refused:
+        store.launch('a' * 32, older(harness='hermes'))
+    assert refused.value.reason == 'Browser is not offered for Hermes on this machine.' and not submitted
+    # Claude Code offers My Browser, so the older flag still launches there.
+    store.launch('a' * 32, older())
+    assert submitted[0]['tools']['browser'] == {}
 
 
 @pytest.mark.parametrize('api', [31, 34])

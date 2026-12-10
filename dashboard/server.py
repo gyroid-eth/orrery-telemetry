@@ -15561,9 +15561,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         reason = _spawn_computer_catalog().get("computer_use_reason")
         if reason:
             return {"ok": False, "error": reason}
-    if requested_name and re.fullmatch(
-            r"[A-Z][A-Za-z]{1,63}(?:-[A-Z][A-Za-z]{1,63})?",
-            requested_name) is None:
+    if requested_name and agent_card.SPAWN_NAME.fullmatch(requested_name) is None:
         return {"ok": False, "error": "name invalid"}
     if requested_name and _spawn_name_status(requested_name) != "available":
         return {"ok": False, "error": "name is occupied or cannot be verified"}
