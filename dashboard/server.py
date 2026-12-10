@@ -12292,7 +12292,7 @@ def _valid_permission_request(permission):
     sid = permission.get("history_session_id")
     return (isinstance(sid, str) and _PERMISSION_HISTORY_ID.fullmatch(sid) is not None
             and ("computer_use" not in fields or permission["computer_use"] in ("off", "view", "control"))
-            and ("browser_mode" not in fields or permission["browser_mode"] in ("off", "temporary", "personal"))
+            and ("browser_mode" not in fields or permission["browser_mode"] in agent_card.BROWSER_MODES)
             and ("personal_browser" not in permission or (
                 permission.get("browser_mode") == "personal" and _valid_personal_browser(permission["personal_browser"])))
             and ("browser_use" not in fields or type(permission["browser_use"]) is bool))

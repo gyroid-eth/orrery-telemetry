@@ -21,6 +21,11 @@ try:
 except ImportError:
     from question_screen import valid_choice
 
+try:
+    from .agent_card import BROWSER_MODES
+except ImportError:
+    from agent_card import BROWSER_MODES
+
 CONTRACT='orrery-mobile-pane-v1'
 STEER_HEADER='X-ORRERY-Mobile-Steer'
 RECEIPT_HEADER='X-ORRERY-Mobile-Receipt'
@@ -100,7 +105,7 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
                         or payload['mail_agent_id']<=0):return False
         elif not _matches(EPOCH,payload.get('ticket')):return False
         if action=='computer_use' and payload.get('value') not in ('off','view','control'):return False
-        if action=='browser_mode' and payload.get('value') not in ('off','temporary','personal'):return False
+        if action=='browser_mode' and payload.get('value') not in BROWSER_MODES:return False
         if action=='effort':
             value=payload.get('value')
             if value is not None and (not isinstance(value,str) or not _matches(EFFORT,value)):return False
@@ -108,7 +113,7 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
             value=payload.get('value')
             if (not isinstance(value,dict) or set(value)!={'computer_use','browser_mode'}
                     or value['computer_use'] not in ('off','view','control')
-                    or value['browser_mode'] not in ('off','temporary','personal')):return False
+                    or value['browser_mode'] not in BROWSER_MODES):return False
     if operation=='targets' and ('mail_instance_id' in payload or 'mail_agent_id' in payload):
         if fresh is False:return False
         fields|={'mail_instance_id','mail_agent_id'}
@@ -259,7 +264,7 @@ def _session_response(value, action):
                     and (value['ticket'] is None or _matches(EPOCH, value['ticket']))
                     and isinstance(controls, dict) and set(controls) == {'computer_use', 'browser_use'}):
                 for key, modes in (('computer_use', ('off', 'view', 'control')),
-                                   ('browser_use', ('off', 'temporary', 'personal'))):
+                                   ('browser_use', BROWSER_MODES)):
                     item = controls[key]
                     if (not isinstance(item, dict)
                             or set(item) != {'value', 'action', 'reason', 'observation', 'options', 'unavailable'}
