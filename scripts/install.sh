@@ -3148,6 +3148,37 @@ install_payload() {
   fi
 }
 
+# A new machine cannot query Computer use until this private capability exists.
+# create_layout leaves the install root at the ambient umask (often 0755), and
+# the reader admits only owner-only directories. Prepare both, create the file
+# once with the installed CLI, and never rewrite one the person already has.
+prepare_operator_capability() {
+  local capability="$RUNTIME_DIR/http-operator.json"
+  local operator_cli="$BIN_DIR/agentstack-http-operator"
+  local path detail
+  plan "prepare operator capability $capability"
+  if [[ "$DRY_RUN" == true ]]; then
+    plan "chmod 700 the owned install root and runtime, and create the capability once when absent"
+    return 0
+  fi
+  for path in "$INSTALL_DIR" "$RUNTIME_DIR"; do
+    if [[ -d "$path" && ! -L "$path" && -O "$path" ]]; then
+      chmod 700 "$path" 2>/dev/null || true
+    fi
+  done
+  if [[ -e "$capability" || -L "$capability" ]]; then
+    return 0
+  fi
+  if [[ ! -x "$operator_cli" ]]; then
+    warn "operator capability not created: $operator_cli is not executable; create it later with: AGENTSTACK_HOME=\"$INSTALL_DIR\" \"$operator_cli\" configure"
+    return 0
+  fi
+  if ! detail="$(AGENTSTACK_HOME="$INSTALL_DIR" "$operator_cli" configure 2>&1 >/dev/null)"; then
+    detail="${detail%%$'\n'*}"
+    warn "operator capability not created${detail:+: $detail}; create it later with: AGENTSTACK_HOME=\"$INSTALL_DIR\" \"$operator_cli\" configure"
+  fi
+}
+
 symlink_points_to() {
   "$PYTHON_BIN" - "$1" "$2" <<'PY'
 import os
@@ -6738,6 +6769,7 @@ PY
   migrate_legacy_annotations
   migrate_legacy_dashboard_log
   install_payload
+  prepare_operator_capability
   if [[ "$WITH_MOBILE_PUSH" == true ]]; then
     local mobile_push_args=(--install "$INSTALL_DIR" --python "$PYTHON_BIN"
       --requirements "$SCRIPT_DIR/mobile-push-requirements.txt")
