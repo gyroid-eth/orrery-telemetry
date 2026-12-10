@@ -488,9 +488,19 @@ def _dsh_slash_menu(lines, plain, start, cursor):
                            complete=not any(marker in header_suffix for marker in '▴▾'))
 
 
-def _hermes_framed_top(plain, start):
-    return (start >= 2 and BORDER.fullmatch(_box_edge(plain[start-1]))
-            and HERMES_STATUS.match(plain[start-2].strip()))
+def _hermes_status_before_rule(plain, start):
+    # tmux can wrap the old full-width rule when a Cockpit client resizes
+    # the pane. Its last fragment can be shorter than a complete rule.
+    status = start - 1
+    while status >= 0:
+        row = _box_edge(plain[status])
+        if not (BORDER.fullmatch(row) or row and not row.strip('─')):
+            break
+        status -= 1
+    if (0 <= status < start - 1 and BORDER.fullmatch(_box_edge(plain[status+1]))
+            and HERMES_STATUS.match(plain[status].strip())):
+        return status
+    return None
 
 
 def _hermes_top_menu(lines, plain, start, draft_start):
@@ -530,7 +540,7 @@ def _hermes_slash_menu(lines, plain, start, cursor):
     lower_rule = first < len(plain) and BORDER.fullmatch(plain[first].strip())
     if lower_rule:
         first += 1
-    elif not _hermes_framed_top(plain, start):
+    elif _hermes_status_before_rule(plain, start) is None:
         return SlashMenu(False)
     if first >= len(lines) or not HERMES_MENU_STYLING.search(lines[first]):
         return SlashMenu(False)
@@ -636,7 +646,9 @@ def _hermes_compact_hint(styled, draft):
 
 
 def _hermes_running(lines, plain, start):
-    index = start - 2
+    index = _hermes_status_before_rule(plain, start)
+    if index is None:
+        index = start - 2
     if index < 0:
         return False
     if HERMES_STATUS.match(plain[index].strip()):
@@ -659,7 +671,7 @@ def _hermes_scrolled_draft(lines, plain, cursor, column):
     # Hermes keeps eight composer rows after scrolling the prompt out. The
     # compact layout omits the lower rule, leaving the status and upper rule.
     top = cursor - HERMES_EDITOR_ROWS
-    if top < 1 or not HERMES_STATUS.match(plain[top-1].strip()) or not BORDER.fullmatch(plain[top].strip()):
+    if top < 1 or (status := _hermes_status_before_rule(plain, top+1)) is None:
         return None
     below = [row.strip() for row in plain[cursor+1:] if row.strip()]
     if (below and (len(below) != 1 or not BORDER.fullmatch(below[0]))
@@ -668,7 +680,7 @@ def _hermes_scrolled_draft(lines, plain, cursor, column):
     if not plain[cursor].strip():
         # Prompt Toolkit can leave the caret on a new visual row when the
         # draft ends exactly at the right edge of the preceding row.
-        if column or _row_width(plain[cursor-1]) != len(plain[top].strip()):
+        if column or _row_width(plain[cursor-1]) != len(_box_edge(plain[status+1])):
             return None
     draft = '\n'.join(row.strip() for row in plain[top+1:cursor+1]).strip()
     if draft:
@@ -838,14 +850,15 @@ def _frame(fields, lines, pane, *, size=None):
         if dsh_prompt:
             top = _box_edge(top)
             bottom = _box_edge(bottom)
-        upper=bool(BORDER.fullmatch(top) or
+        hermes_top = ((glyph == '❯' and left not in ('⌸', '│') or glyph == '☤' and not left)
+                      and _hermes_status_before_rule(plain, start) is not None)
+        upper=bool(hermes_top or BORDER.fullmatch(top) or
                    (glyph=='❯' and not left and CLAUDE_NAMED_BORDER.fullmatch(top)))
         lower=bool(BORDER.fullmatch(bottom))
         framed=upper and lower
         # Narrow Hermes hides the lower rule. Its status bar still sits
         # directly above the top rule, and its busy glyph stands alone.
-        compact_hermes = (not lower and _hermes_framed_top(plain, start)
-                          and (glyph == '❯' and left not in ('⌸', '│') or glyph == '☤' and not left)
+        compact_hermes = (not lower and hermes_top
                           and (not tail or _hermes_slash_menu(lines, plain, start, cursor).present))
         if glyph == '☤' and not compact_hermes:
             continue
@@ -895,7 +908,7 @@ def _frame(fields, lines, pane, *, size=None):
         above=plain[max(0,start-7):start]
         around=[*above,*plain[cursor+1:cursor+9]]
         hermes = flat_hermes or compact_hermes or (glyph=='❯' and framed and not boxed and (
-            left=='☤' or bool(left) or any('☤' in row for row in around)))
+            hermes_top or bool(left) or any('☤' in row for row in around)))
         hermes_busy = flat_busy or hermes and (left=='☤' or glyph=='☤')
         waiting=any(PASTING.match(row) for row in around)
         if glyph=='❯' and framed and not boxed and not hermes and cursor==start and draft.startswith('/'):
@@ -2040,6 +2053,11 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 if reason == 'draft_not_confirmed' and on_draft_failure is not None and draft_frame is not None:
                     on_draft_failure(*draft_frame)
                 return incomplete(reason, latest)
+            if (before.hermes and entered_from.editor is None
+                    and entered_from.foreground_command == before.foreground_command):
+                # Hermes can redraw the verified echo without its status
+                # or rules. Confirm the clear in the admitted Hermes editor.
+                entered_from = replace(entered_from, editor=before.editor)
             confirmation = SubmissionConfirmation(entered_from, text)
             if claim_handoff is not None and deadline is None:
                 end = max(end, time.monotonic() + WATCHER_CLEAR_GRACE)

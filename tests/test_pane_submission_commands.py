@@ -17,6 +17,60 @@ from test_pane_submission_pickers import FIXTURE_SOCKET, capture_reply, effect_k
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize("start, expected", [("idle", "accepted"), ("draft", "refused")])
+def test_watcher_replays_a_wrapped_hermes_rule(monkeypatch, tmp_path, start, expected):
+    # Cropped ANSI rows from an isolated Hermes 0.22.2 capture after tmux
+    # reflowed a 110-column rule into 64 and 46 columns.
+    fixtures = json.loads(
+        (Path(__file__).with_name("fixtures") / "hermes-wrapped-rule.json").read_text(encoding="utf-8")
+    )
+    submission = runpy.run_path(str(ROOT / "bin/lib/pane_submission.py"))
+    submit = submission["submit"]
+    scope = submit.__globals__
+    monkeypatch.setitem(scope, "try_lock",
+                        lambda _: os.open(tmp_path / "pane.lock", os.O_RDWR | os.O_CREAT, 0o600))
+    ticks = itertools.count()
+    monkeypatch.setitem(scope, "time", SimpleNamespace(
+        monotonic=lambda: next(ticks) * .05, sleep=lambda _: None))
+    text = "Fixture prompt 1A"
+    screen = fixtures[start]
+    effects = []
+    reasons = []
+
+    def metadata():
+        return "\t".join([str(FIXTURE_SOCKET), "100", "%1", "200", *screen["meta"]])
+
+    def command(*args, input=None):
+        nonlocal screen
+        operation = args[0]
+        if operation == "display-message":
+            capture = capture_reply(args, metadata(), screen["lines"], width=64)
+            return subprocess.CompletedProcess(args, 0, capture, "")
+        if operation == "load-buffer":
+            assert input == text
+        elif operation == "paste-buffer":
+            screen = fixtures["echo"]
+        elif operation == "send-keys":
+            assert args[-1] == "C-m"
+            screen = fixtures["idle"]
+        else:
+            assert operation == "delete-buffer"
+        effects.append(operation)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    view = submission["frame"](metadata(), screen["lines"], "%1")
+    assert view.editor == "hermes"
+    assert view.draft == ("" if start == "idle" else "Existing Hermes draft")
+    assert view.empty is (start == "idle")
+    assert submit(command, lambda: True, "%1", text, on_wait=reasons.append) == expected
+    if expected == "accepted":
+        assert effects == ["load-buffer", "paste-buffer", "send-keys", "delete-buffer"]
+        assert not reasons
+    else:
+        assert not effects
+        assert reasons == ["editor_not_empty"]
+
+
 @pytest.mark.parametrize(('row', 'scrollbar'), [
     pytest.param(None, '', id='no-scrollbar'),
     pytest.param(1, '━━', id='menu-top-thumb'),
