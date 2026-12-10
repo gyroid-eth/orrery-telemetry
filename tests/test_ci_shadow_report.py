@@ -142,7 +142,8 @@ def verify_selected_jobs(tmp_path):
     ("push", "all", "false", "skipped", "success", 1),
     ("pull_request", "all", "false", "success", "success", 0),
     ("pull_request", "docs", "false", "skipped", "skipped", 0),
-    ("pull_request", "docs", "true", "success", "success", 0),
+    # Documentation never uses shadow mode, so this combination is not a plan.
+    ("pull_request", "docs", "true", "success", "success", 1),
     ("pull_request", "docs", "true", "failure", "success", 1),
 ])
 def test_required_check_preserves_pr_and_push_scope(verify_selected_jobs, event, scope, shadow, macos, other, expected):

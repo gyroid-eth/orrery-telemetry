@@ -1,5 +1,6 @@
 """CI narrows only known regular-file modifications and documentation."""
 import os
+import shutil
 import subprocess
 import textwrap
 from pathlib import Path
@@ -44,8 +45,11 @@ def record(path, status=b"M", old=b"100644", new=b"100644"):
 @pytest.mark.parametrize(("diff", "scope"), [
     (record(b"changelog.d/000001-note.md", b"A", b"000000"), "docs"),
     (record(b"changelog.d/000001-note.md"), "docs"),
-    (record(b"changelog.d/000001-note.md", b"D", new=b"000000"), "all"),
-    (record(b"changelog.d/draft/000001-note.md"), "all"),
+    (record(b"changelog.d/000001-note.md", b"D", new=b"000000"), "docs"),
+    (record(b"changelog.d/draft/000001-note.md"), "docs"),
+    (record(b"README.md", b"A", b"000000"), "docs"),
+    (record(b"README.md", b"D", new=b"000000"), "docs"),
+    (record(b"docs/images/global-mail-dark.png", b"D", new=b"000000"), "docs"),
     (record(ADAPTER) + record(b"changelog.d/000001-note.md"), "quota"),
     (record(ADAPTER) + record(b"README.en.md"), "all"),
     pytest.param(record(ADAPTER) + record(b"docs/api.md"), "all", id="quota-and-api-contract"),
@@ -62,10 +66,12 @@ def record(path, status=b"M", old=b"100644", new=b"100644"):
     (record(b"tests/conftest.py"), "all"),
     (record(b"tests/test_chrome_readiness.py", b"A", b"000000"), "all"),
     (record(b".github/workflows/tests.yml"), "all"),
-    (record(b"skills/setup/SKILL.md"), "all"),
+    (record(b"skills/delegate/SKILL.md"), "all"),
     (record(ADAPTER, b"D", new=b"000000") + record(b"dashboard/other.py", b"A", b"000000"), "all"),
     (record(ADAPTER, b"T", new=b"120000"), "all"),
+    (record(b"README.md", b"T", new=b"120000"), "all"),
     (record(ADAPTER + b"\nother.py"), "all"),
+    (record(b"README.md\nother.py"), "all"),
     (record(ADAPTER)[:-1], "all"),
     (b"", "all"),
 ])
@@ -77,10 +83,48 @@ def test_classify(diff, scope):
     b"README.md", b"README.en.md", b"CONTRIBUTING.md", b"CHANGELOG.md", b"AGENTS.md",
     b"docs/en/getting-started.md", b"docs/install.en.md", b"docs/install.md", b"docs/api.en.md",
     b"docs/agentstack-mail.en.md", b"integrations/chatgpt_mcp/README.md",
-    b"scripts/windows/README.md", b"packages/agentstack_mail/README.md",
+    b"scripts/windows/README.md", b"integrations/codex_app/README.md",
 ])
-def test_docs_with_commands_or_contracts_run_the_full_suite(path):
+def test_documentation_only_changes_use_the_docs_scope(path):
+    assert ci_test_scope.classify(record(path))[0] == "docs"
+
+
+@pytest.mark.parametrize("path", [
+    b"docs/img/deck.jpg", b"docs/images/global-mail-dark.png", b"docs/images/deep/diagram.webp",
+    b"docs/mobile/screen.gif", b"docs/logo.svg", b"docs/picture.jpeg",
+])
+def test_documentation_images_use_the_docs_scope(path):
+    assert ci_test_scope.classify(record(path))[0] == "docs"
+
+
+@pytest.mark.parametrize("path", [
+    b"assets/logo.png", b"docs/diagram.pdf", b"docs/diagram.PNG", b"docs/notes.txt",
+])
+def test_non_documentation_files_keep_full_coverage(path):
     assert ci_test_scope.classify(record(path))[0] == "all"
+
+
+def test_documentation_and_code_mixed_needs_the_full_suite():
+    assert ci_test_scope.classify(record(ADAPTER) + record(b"docs/install.md"))[0] == "all"
+    assert ci_test_scope.classify(record(b"docs/install.md") + record(ADAPTER))[0] == "all"
+
+
+def test_release_note_and_docs_mixed_use_the_docs_scope():
+    diff = record(b"changelog.d/000001-note.md") + record(b"docs/install.md")
+    assert ci_test_scope.classify(diff)[0] == "docs"
+
+
+@pytest.mark.parametrize("path", [
+    b"claude/CLAUDE.md", b"codex/AGENTS.md",
+    b"templates/fresh/claude/CLAUDE.md", b"templates/fresh/codex/AGENTS.md",
+    b"bin/lib/harness_instructions.md", b"skills/delegate/SKILL.md", b"skills/log/SKILL.md",
+    b"integrations/codex_app/plugin/skills/coordinate/SKILL.md",
+    b"tests/fixtures/managed_blocks/codex-AGENTS-helper-first.md",
+    b"packages/agentstack_mail/README.md", b"packages/agentstack_mail/NOTICE.md",
+])
+def test_documentation_read_as_input_is_not_docs_only(path):
+    assert ci_test_scope.classify(record(path))[0] == "all"
+    assert ci_test_scope.classify(record(path, b"D", new=b"000000"))[0] == "all"
 
 
 @pytest.mark.parametrize("path", [
@@ -178,6 +222,66 @@ def git_repository(tmp_path, monkeypatch):
 
     git("init", "-q", "--object-format=sha1")
     return git, commit
+
+
+def classify_with_workflow_step(tmp_path, base, head):
+    root = Path(__file__).resolve().parents[1]
+    (tmp_path / "scripts").mkdir(exist_ok=True)
+    shutil.copy2(root / "scripts/ci_test_scope.py", tmp_path / "scripts/ci_test_scope.py")
+    workflow = (root / ".github/workflows/tests.yml").read_text()
+    step = workflow.split("- name: Classify pull request changes\n", 1)[1]
+    script = step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
+    output = tmp_path / "output"
+    subprocess.run(
+        ["bash", "-eu", "-c", textwrap.dedent(script)],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "CI_MODE": "shadow",
+            "GITHUB_EVENT_NAME": "pull_request",
+            "PR_BASE": base,
+            "PR_HEAD": head,
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        },
+        check=True,
+        capture_output=True,
+    )
+    return output.read_text().splitlines()
+
+
+def copy_selected_test_names(tmp_path, scope):
+    """Create empty names so the classifier's path validation succeeds."""
+    root = Path(__file__).resolve().parents[1]
+    for pattern in (*ci_test_scope.SMOKE_TESTS, *ci_test_scope.MACOS_TESTS[scope]):
+        for path in root.glob(pattern):
+            target = tmp_path / path.relative_to(root)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"")
+
+
+def test_docs_pull_request_skips_shadow_and_the_other_platforms(tmp_path, git_repository):
+    _, commit = git_repository
+    (tmp_path / "README.md").write_text("base\n")
+    base = commit("base")
+    (tmp_path / "README.md").write_text("documentation change\n")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "install.md").write_text("guide\n")
+    (tmp_path / "docs" / "picture.png").write_bytes(b"png")
+    head = commit("docs", base)
+    assert classify_with_workflow_step(tmp_path, base, head) == ["scope=docs", "shadow=false"]
+
+
+def test_scoped_code_pull_request_still_uses_shadow(tmp_path, git_repository):
+    _, commit = git_repository
+    copy_selected_test_names(tmp_path, "quota")
+    adapter = tmp_path / "dashboard/quotas/codex.py"
+    adapter.parent.mkdir(parents=True)
+    adapter.write_text("before\n")
+    base = commit("base")
+    adapter.write_text("after\n")
+    head = commit("code", base)
+    assert classify_with_workflow_step(tmp_path, base, head) == ["scope=quota", "shadow=true"]
 
 
 @pytest.mark.parametrize("operation", ["modify", "rename", "delete"])
