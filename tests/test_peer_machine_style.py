@@ -669,6 +669,120 @@ def test_order_palette_helpers_tie_breaking_and_config_created_at(
     assert rt.collect_local_roster()["machine_created_at"] == 1700000111
 
 
+def test_learned_peer_created_at_survives_restart_with_peer_offline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_CACHE", {})
+    monkeypatch.setattr(server, "_PEER_LAST_LIVE_ROSTER", {})
+
+    peers = {
+        "air": {"label": "air", "base_url": "https://air.example:8765", "cert_sha256": "a" * 64},
+        "win": {"label": "win", "base_url": "https://win.example:8765", "cert_sha256": "b" * 64},
+    }
+    cfg = {
+        "self_label": "mac",
+        "peers": peers,
+        "created_at": 1_700_000_100,
+        "config_path": str(tmp_path / "peer-mail.json"),
+        "raw_machine_style": None,
+    }
+    learned = {"air": 1_700_000_200, "win": 1_700_000_300}
+    state = {"offline": False}
+
+    def fake_peer_agents(_cfg, peer, _timeout):
+        if state["offline"]:
+            raise ConnectionError("peer unreachable")
+        return {"agents": [], "machine_created_at": learned[peer["label"]]}
+
+    monkeypatch.setattr(server, "_mtls_get_peer_agents", fake_peer_agents)
+
+    def snapshot_created_at() -> tuple[dict, dict]:
+        results = {lbl: server._fetch_peer_roster(cfg, peers[lbl], 1_700_000_400) for lbl in peers}
+        created = {cfg["self_label"]: cfg["created_at"]}
+        created.update({lbl: results[lbl]["machine_created_at"] for lbl in peers})
+        return created, results
+
+    def auto_styles(order: dict) -> dict:
+        return {lbl: server._default_machine_style(lbl, order_index=idx) for lbl, idx in order.items()}
+
+    created_before, first = snapshot_created_at()
+    order_before = server._compute_machine_order_indices(created_before)
+    assert order_before == {"mac": 0, "air": 1, "win": 2}
+    auto_before = auto_styles(order_before)
+    assert first["air"]["machine_created_at"] == 1_700_000_200
+
+    state_path = tmp_path / "runtime" / "peer-created-at.json"
+    stored = json.loads(state_path.read_text(encoding="utf-8"))
+    assert stored["peers"]["air"]["machine_created_at"] == 1_700_000_200
+    assert stored["peers"]["air"]["cert_sha256"] == "a" * 64
+
+    # Simulate a dashboard restart while every peer is unreachable.
+    server._PEER_SNAPSHOT_CACHE.clear()
+    server._PEER_LAST_LIVE_ROSTER.clear()
+    state["offline"] = True
+    created_after, after = snapshot_created_at()
+    assert after["air"]["state"] == "offline"
+    order_after = server._compute_machine_order_indices(created_after)
+    assert order_after == order_before
+    assert auto_styles(order_after) == auto_before
+    _local_style, local_auto = server._resolve_local_peer_style_state(cfg)
+    assert local_auto == auto_before["mac"]
+
+    # A changed certificate is a different peer: the old learned time must not be reused.
+    server._PEER_SNAPSHOT_CACHE.clear()
+    server._PEER_LAST_LIVE_ROSTER.clear()
+    peers["air"]["cert_sha256"] = "c" * 64
+    created_changed, changed = snapshot_created_at()
+    assert changed["air"]["machine_created_at"] is None
+    assert changed["win"]["machine_created_at"] == 1_700_000_300
+    assert server._compute_machine_order_indices(created_changed) == {}
+    kept = json.loads(state_path.read_text(encoding="utf-8"))
+    assert kept["peers"]["air"]["cert_sha256"] == "a" * 64
+
+
+def test_set_peer_meta_persists_only_when_created_at_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_CACHE", {})
+    monkeypatch.setattr(server, "_PEER_LAST_LIVE_ROSTER", {})
+
+    peer = {"label": "air", "base_url": "https://air.example:8765", "cert_sha256": "a" * 64}
+    calls = {"remember": 0, "write": 0}
+    real_remember = server._remember_peer_created_at
+    real_write = server._write_private_json
+
+    def counted_remember(p, created_at):
+        calls["remember"] += 1
+        return real_remember(p, created_at)
+
+    def counted_write(target, payload):
+        calls["write"] += 1
+        return real_write(target, payload)
+
+    monkeypatch.setattr(server, "_remember_peer_created_at", counted_remember)
+    monkeypatch.setattr(server, "_write_private_json", counted_write)
+
+    server._set_peer_meta(peer, created_at=1_700_000_200)
+    state_path = tmp_path / "runtime" / "peer-created-at.json"
+    first_bytes = state_path.read_bytes()
+    assert calls == {"remember": 1, "write": 1}
+
+    # A snapshot that learns the same value again must not touch the file.
+    server._set_peer_meta(peer, created_at=1_700_000_200)
+    assert calls == {"remember": 1, "write": 1}
+    assert state_path.read_bytes() == first_bytes
+
+    # A genuinely new value is still persisted.
+    server._set_peer_meta(peer, created_at=1_700_000_300)
+    assert calls == {"remember": 2, "write": 2}
+    stored = json.loads(state_path.read_text(encoding="utf-8"))
+    assert stored["peers"]["air"]["machine_created_at"] == 1_700_000_300
+
+
 @pytest.mark.parametrize("machine_count", [2, 3])
 def test_connection_order_symmetry_across_all_machine_perspectives(
     tmp_path: Path,

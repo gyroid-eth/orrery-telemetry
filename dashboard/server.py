@@ -16799,6 +16799,7 @@ _PEER_STYLE_MAX_EMOJI_LEN = 16
 _PEER_STYLE_MAX_BODY_BYTES = 4096
 _PEER_STYLE_WRITE_LOCK = threading.Lock()
 _PEER_SNAPSHOT_LOCK = threading.Lock()
+_PEER_CREATED_AT_LOCK = threading.Lock()
 _PEER_SNAPSHOT_CACHE: dict[tuple[str, str, str], dict] = {}
 _PEER_LAST_LIVE_ROSTER: dict[str, dict] = {}
 
@@ -17391,15 +17392,83 @@ def _local_meta_key(label: str) -> str:
     return f"\0local:{str(label or '').strip().lower()}"
 
 
-def _get_peer_meta(peer: dict) -> dict | None:
-    entry = _PEER_LAST_LIVE_ROSTER.get(_peer_meta_key(peer["label"]))
+def _peer_created_at_path() -> str:
+    return os.path.join(RUNTIME_DIR, "peer-created-at.json")
+
+
+def _persisted_peer_created_at(peer: dict) -> int | None:
+    """Last learned machine_created_at for this peer, if the pin still matches.
+
+    The in-memory roster is empty right after a dashboard restart, so a peer
+    that is offline then would otherwise lose its palette slot. A changed
+    base_url or cert_sha256 is a different machine and must not reuse it.
+    """
+    try:
+        with _PEER_CREATED_AT_LOCK:
+            with open(_peer_created_at_path(), "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    peers = data.get("peers") if isinstance(data, dict) else None
+    entry = peers.get(str(peer["label"]).strip().lower()) if isinstance(peers, dict) else None
     if not isinstance(entry, dict):
         return None
     if entry.get("base_url") not in (None, peer["base_url"]):
         return None
     if entry.get("cert_sha256") not in (None, peer["cert_sha256"]):
         return None
-    return entry
+    created_at = entry.get("machine_created_at")
+    if type(created_at) is not int or created_at < 0:
+        return None
+    return created_at
+
+
+def _remember_peer_created_at(peer: dict, created_at: int) -> None:
+    """Persist one learned machine_created_at, atomically and only on change."""
+    key = str(peer["label"]).strip().lower()
+    record = {
+        "base_url": peer["base_url"],
+        "cert_sha256": peer["cert_sha256"],
+        "machine_created_at": created_at,
+    }
+    try:
+        with _PEER_CREATED_AT_LOCK:
+            stored: dict = {}
+            try:
+                with open(_peer_created_at_path(), "r", encoding="utf-8") as handle:
+                    loaded = json.load(handle)
+                if isinstance(loaded, dict) and isinstance(loaded.get("peers"), dict):
+                    stored = dict(loaded["peers"])
+            except (OSError, ValueError):
+                stored = {}
+            if stored.get(key) == record:
+                return
+            stored[key] = record
+            os.makedirs(RUNTIME_DIR, mode=0o700, exist_ok=True)
+            _write_private_json(_peer_created_at_path(), {"version": 1, "peers": stored})
+    except OSError as exc:
+        logging.warning("could not persist peer created_at for %r: %s", peer.get("label"), exc)
+
+
+def _get_peer_meta(peer: dict) -> dict | None:
+    entry = _PEER_LAST_LIVE_ROSTER.get(_peer_meta_key(peer["label"]))
+    if entry is not None and not isinstance(entry, dict):
+        return None
+    if isinstance(entry, dict):
+        if entry.get("base_url") not in (None, peer["base_url"]):
+            return None
+        if entry.get("cert_sha256") not in (None, peer["cert_sha256"]):
+            return None
+        if entry.get("machine_created_at") is not None:
+            return entry
+    created_at = _persisted_peer_created_at(peer)
+    if created_at is None:
+        return entry
+    merged = dict(entry) if isinstance(entry, dict) else {}
+    merged.setdefault("base_url", peer["base_url"])
+    merged.setdefault("cert_sha256", peer["cert_sha256"])
+    merged["machine_created_at"] = created_at
+    return merged
 
 
 def _set_peer_meta(peer: dict, *, created_at: int | None = None, auto_style: dict | None = None) -> None:
@@ -17413,6 +17482,8 @@ def _set_peer_meta(peer: dict, *, created_at: int | None = None, auto_style: dic
     if auto_style is not None:
         entry["auto_style"] = dict(auto_style)
     _PEER_LAST_LIVE_ROSTER[key] = entry
+    if created_at is not None and (existing or {}).get("machine_created_at") != created_at:
+        _remember_peer_created_at(peer, created_at)
 
 
 def _validate_remote_local_edges(peer_label: str, raw_local_edges) -> list[dict]:
