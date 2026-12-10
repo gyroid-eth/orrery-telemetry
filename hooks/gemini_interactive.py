@@ -45,6 +45,7 @@ AGY_STEER_OBSERVATION_NS = 5_000_000_000
 AGY_STEER_STATUS_VERSIONS = ("1.5.21", "1.5.22", "1.5.27")
 AGY_SETTINGS_MAX_BYTES = 256 * 1024
 STARTUP_TIMEOUT = 22
+FIRST_TASK_TIMEOUT = 45
 GUARD_HOOK_TIMEOUT = 10
 # A write runs up to three checks serially. Leave time for the wrapper too.
 GUARD_PRE_TOOL_TIMEOUT = 35
@@ -649,13 +650,24 @@ def _browser_tool_names(selection, name, definition):
     return tools
 
 
+def _eager_browser_tools(names, screen_mode):
+    if screen_mode not in ("view", "control"):
+        return names
+    # Keep Chrome's basic navigation and inspection available as direct
+    # calls. Additional tools are still discoverable through Antigravity's
+    # lazy loading and keep the same approvals.
+    core = {"new_page", "list_pages", "select_page", "navigate_page",
+            "take_snapshot", "evaluate_script"}
+    return [name for name in names if name in core]
+
+
 def _eager_managed_servers(config, selection, screen_mode, *, standalone=False):
     """Register tools we own up front, keeping provider permission rules separate."""
     servers = config["mcpServers"]
     tools = PARENTLESS_MAIL_APPROVED_TOOLS if standalone else MAIL_TOOLS
     servers["orrery-mail"] = _eager_tools(servers["orrery-mail"], tools)
     if chrome := servers.get("chrome-devtools"):
-        names = _browser_tool_names(selection, "chrome-devtools", chrome)
+        names = _eager_browser_tools(_browser_tool_names(selection, "chrome-devtools", chrome), screen_mode)
         if names:
             servers["chrome-devtools"] = _eager_tools(chrome, names)
     if screen_mode in ("view", "control"):
@@ -688,13 +700,14 @@ def _matches_managed_mcp(home, cwd, config_dir, name, definition, eager_names):
     return found
 
 
-def _managed_browser_approval_rules(home, cwd, config_dir, selection):
+def _managed_browser_approval_rules(home, cwd, config_dir, selection, screen_mode):
     mode = selection["tools"].get("browser_mode")
     if mode not in ("temporary", "personal"):
         return []
     name, definition = child_tools.browser_mcp_for_tools(selection["tools"])
     tools = _browser_tool_names(selection, name, definition)
-    if not _matches_managed_mcp(home, cwd, config_dir, name, definition, tools):
+    eager = _eager_browser_tools(tools, screen_mode)
+    if not _matches_managed_mcp(home, cwd, config_dir, name, definition, eager):
         return []
     return [f"mcp({name}/{tool})" for tool in tools]
 
@@ -811,7 +824,7 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
     managed_rules = mail_rules + screen_permissions
     if standalone:
         managed_rules = [rule for rule in managed_rules if rule not in explicit]
-    managed_rules.extend(rule for rule in _managed_browser_approval_rules(home, cwd, config_dir, selection)
+    managed_rules.extend(rule for rule in _managed_browser_approval_rules(home, cwd, config_dir, selection, screen_mode)
                          if rule not in explicit)
     settings["permissions"] = {**permissions, "allow": list(dict.fromkeys(
         [*permissions.get("allow", ()), *managed_rules]
@@ -947,7 +960,8 @@ def _deliver_first_task(process, pane, identity, task_file, menu_file, receipt, 
 
 def _run_first_task(argv, *, env, runtime, name, identity, servers, steer_settings=None):
     startup = _startup_path(runtime, name)
-    child_resume._atomic_json(startup, {"tmux": identity})
+    state = {"tmux": identity, "first_task": True}
+    child_resume._atomic_json(startup, state)
     try:
         with tempfile.TemporaryDirectory(prefix="agy-first-task-", dir=runtime.resolve()) as directory:
             folder = Path(directory)
@@ -961,7 +975,7 @@ def _run_first_task(argv, *, env, runtime, name, identity, servers, steer_settin
             process = subprocess.Popen(argv[:-2], env=env)
             try:
                 _deliver_first_task(process, env["TMUX_PANE"], identity, task, menu, receipt, set(servers),
-                                    time.monotonic() + STARTUP_TIMEOUT)
+                                    time.monotonic() + FIRST_TASK_TIMEOUT)
             except BaseException:
                 if process.poll() is None:
                     process.terminate()
@@ -974,7 +988,7 @@ def _run_first_task(argv, *, env, runtime, name, identity, servers, steer_settin
         startup.unlink()
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         message = str(error) if isinstance(error, ValueError) else "Antigravity's MCP startup check could not run"
-        child_resume._atomic_json(startup, {"tmux": identity, "error": message})
+        child_resume._atomic_json(startup, {**state, "error": message})
         raise ValueError(message) from error
     return _wait_for_agy(process, env, steer_settings)
 
@@ -1712,6 +1726,8 @@ def main():
                 print(startup["error"])
                 return 2
             if not startup.get("ready"):
+                if args.action == "ready" and startup.get("first_task") is True:
+                    return 3
                 return 1
         activity = read_status(runtime, args.name, args.identity).get("activity")
         return 0 if activity == "wait" or (args.action == "ready" and activity) else 1

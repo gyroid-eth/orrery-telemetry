@@ -736,7 +736,15 @@ if [[ "$INTERACTIVE" == 1 ]]; then
     exit "$lookup_status"
   }
   deadline=$((SECONDS + 25))
+  first_task_pending=false
   until startup_status=$(AGENTSTACK_RUNTIME_DIR="$RUNTIME_DIR" "$PYTHON_BIN" "$INTERACTIVE_HELPER" ready "$CHILD_NAME" "$identity"); do
+    ready_status=$?
+    # The bound helper reports when its first-task attempt starts. Give
+    # it its 45-second window and time to report a specific failure.
+    if [[ "$ready_status" == 3 && "$first_task_pending" == false ]]; then
+      first_task_pending=true
+      deadline=$((SECONDS + 55))
+    fi
     if [[ -n "$startup_status" ]]; then
       echo "$PROG: $startup_status" >&2
       report_start_failure first_task
