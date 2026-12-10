@@ -48,7 +48,7 @@ class _FakeQuotaService:
                     "last_observed_at": None,
                     "checked_at": 1000,
                     "buckets": [],
-                    "reason": "telemetry_opt_in_required",
+                    "reason": "agy_too_old_for_safe_print_usage",
                 },
             ],
         }
