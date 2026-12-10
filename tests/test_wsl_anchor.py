@@ -624,6 +624,52 @@ def test_interop_rechecks_the_order_when_the_cache_expires(interop_sockets, monk
     assert sockets.calls == [sockets.newer, sockets.older, sockets.newer]
 
 
+SESSION_ID_ARGV = ["/fixture/powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive",
+                    "-Command", "[System.Diagnostics.Process]::GetCurrentProcess().SessionId"]
+
+
+def test_interactive_interop_prefers_a_non_session_zero_socket(monkeypatch, tmp_path):
+    newer = tmp_path / "2_interop"  # the user's desktop (Session 2)
+    older = tmp_path / "1_interop"  # a service/SSH login (Session 0)
+    for age, socket in enumerate((older, newer), start=1):
+        socket.touch()
+        os.utime(socket, (age, age))
+    monkeypatch.setattr(wsl_anchor, "_interop_selection", None)
+    monkeypatch.delenv("WSL_INTEROP", raising=False)
+    monkeypatch.setattr(wsl_anchor, "_powershell", lambda: "/fixture/powershell.exe")
+
+    def run(argv, *, env, timeout, **kwargs):
+        assert argv == SESSION_ID_ARGV
+        assert timeout == wsl_anchor.INTEROP_INTERACTIVE_PROBE_SECONDS
+        # The measured Session 0 socket leaves SESSIONNAME unexpanded.
+        session = "%SESSIONNAME%" if env["WSL_INTEROP"] == str(older) else "2"
+        return subprocess.CompletedProcess(argv, 0, session + "\r\n", "")
+
+    monkeypatch.setattr(wsl_anchor.subprocess, "run", run)
+    assert wsl_anchor.interop_env(str(tmp_path), interactive=True)["WSL_INTEROP"] == str(newer)
+
+
+def test_interactive_interop_reports_when_every_socket_is_session_zero(monkeypatch, tmp_path):
+    sockets = [tmp_path / name for name in ("2_interop", "1_interop")]
+    for age, socket in enumerate(sockets, start=1):
+        socket.touch()
+        os.utime(socket, (age, age))
+    monkeypatch.setattr(wsl_anchor, "_interop_selection", None)
+    monkeypatch.delenv("WSL_INTEROP", raising=False)
+    monkeypatch.setattr(wsl_anchor, "_powershell", lambda: "/fixture/powershell.exe")
+    calls = []
+
+    def run(argv, *, env, timeout, **kwargs):
+        calls.append(env["WSL_INTEROP"])
+        return subprocess.CompletedProcess(argv, 0, "0\r\n", "")
+
+    monkeypatch.setattr(wsl_anchor.subprocess, "run", run)
+    with pytest.raises(wsl_anchor.InteropUnavailable) as error:
+        wsl_anchor.interop_env(str(tmp_path), interactive=True)
+    assert "desktop" in str(error.value) and "Session 0" in str(error.value)
+    assert calls == [str(socket) for socket in reversed(sockets)]
+
+
 # --- what counts as work, in the dashboard --------------------------------------
 
 def _fake_tmux_run(outputs):
@@ -1157,3 +1203,19 @@ def test_doctor_explains_a_global_idle_setting_and_how_to_undo_it(tmp_path):
     assert "cannot tell how WSL reads instanceIdleTimeout" in out
     out = _doctor(tmp_path / "plain", status=status, wslconfig=b"[wsl2]\r\nmemory=8GB\r\n").stdout
     assert "note:" not in out
+
+
+@pytest.mark.parametrize("answer", ["\r\n", "%SESSIONNAME%\r\n", "Services\r\n"])
+def test_interactive_interop_rejects_an_unproven_session(monkeypatch, tmp_path, answer):
+    socket = tmp_path / "9_interop"
+    socket.touch()
+    monkeypatch.setattr(wsl_anchor, "_interop_selection", None)
+    monkeypatch.delenv("WSL_INTEROP", raising=False)
+    monkeypatch.setattr(wsl_anchor, "_powershell", lambda: "/fixture/powershell.exe")
+
+    def run(argv, *, env, timeout, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, answer, "")
+
+    monkeypatch.setattr(wsl_anchor.subprocess, "run", run)
+    with pytest.raises(wsl_anchor.InteropUnavailable, match="Session 0"):
+        wsl_anchor.interop_env(str(tmp_path), interactive=True)

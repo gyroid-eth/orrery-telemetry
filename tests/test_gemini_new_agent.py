@@ -323,7 +323,7 @@ def test_windows_chrome_probe_logs_one_failure_and_reports_unverified(
     if socket_state == 'present':
         socket_path.touch()
 
-    def interop_env():
+    def interop_env(*, interactive=False):
         if failure == 'socket_lookup':
             raise OSError('private lookup error')
         return {} if socket_state == 'unset' else {'WSL_INTEROP': str(socket_path)}
@@ -352,7 +352,7 @@ def test_windows_chrome_retries_after_the_selected_socket_fails(monkeypatch):
 
     choices = iter(("/fixture/broken_interop", "/fixture/working_interop"))
     monkeypatch.setattr(wsl_anchor, "_powershell", lambda: "powershell.exe")
-    monkeypatch.setattr(wsl_anchor, "interop_env", lambda: {"WSL_INTEROP": next(choices)})
+    monkeypatch.setattr(wsl_anchor, "interop_env", lambda *, interactive=False: {"WSL_INTEROP": next(choices)})
     invalidated = []
     monkeypatch.setattr(wsl_anchor, "invalidate_interop", invalidated.append)
     calls = []

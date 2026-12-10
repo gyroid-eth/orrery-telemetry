@@ -265,7 +265,7 @@ API 49 は `GET /api/spawn-names` にハーネス別の `browser_modes` を追�
 
 API 58 は、Mac と WSL で Chrome DevTools MCP の My Chrome を使うハーネスに応じて、`personal_browser_status` に `{reason, unavailable}` を返します。理由がある間、起動画面の自動選択は一時ブラウザー、利用できなければ Off になります。`unavailable: true` は接続先の Chrome が停止中か、リモートデバッグに接続できないことを示し、その場合だけ My Chrome を無効にします。Mac で Chrome が停止中の場合は `/Applications` と `~/Applications` を確認し、どちらにも Google Chrome が見つからなければインストール方法を案内します。確認の結果が更新されても、利用者が選んだ方式は保持します。
 
-API 72 は、macOS と WSL2 の通常運用で、project と Mail instance の両方の `GET /api/spawn-names` に `browser.personal` を追加します。`id` は保存済みの設定、`choices` はその OS で動作確認済みのブラウザーの ID と表示名、`status_by_harness` はハーネスごとの状態です。状態は `{state, reason, unavailable}` で、`absent`、`stopped`、`debugging`、`approval`、`ready`、`permission`、`interop`、`timeout`、`unknown` を返します。`approval` では起動でき、接続は利用者がブラウザー上で許可します。My Browser の表示にはこの項目を使います。従来のカタログと ID を省略した起動リクエストは従来どおりです。
+API 72 は、macOS と WSL2 の通常運用で、project と Mail instance の両方の `GET /api/spawn-names` に `browser.personal` を追加します。`id` は保存済みの設定、`choices` は両ホストで選べるブラウザー ID と表示名、`status_by_harness` はハーネスごとの状態です。状態は `{state, reason, unavailable}` で、`absent`、`stopped`、`debugging`、`approval`、`ready`、`permission`、`interop`、`timeout`、`unknown` を返します。`approval` では起動でき、接続は利用者がブラウザー上で許可します。My Browser の表示にはこの項目を使います。従来のカタログと ID を省略した起動リクエストは従来どおりです。
 
 `GET /api/browser-prefs` は `personal_browser`、`public_profile`、`login_profiles` と、読み取り専用の対応フラグ `managed_personal_browser` を返します。既存セッションの権限変更で新たに My Browser を選ぶ場合、このフラグが `true` のときだけブラウザー ID を送ります。ブラウザーの既定は `chrome` です。同一オリジンの `POST /api/browser-prefs` は JSON の部分更新を受け付け、保存した値を `ok: true`、`version: 3` とともに返します。ID は `chrome`、`brave`、`edge` です。ego lite が停止中でもブラウザーの設定は保存できます。ego lite のプロフィールを更新するときは、起動中の ego lite に照会します。
 

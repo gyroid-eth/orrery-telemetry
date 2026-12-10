@@ -12,10 +12,10 @@ from urllib.parse import parse_qs, urlsplit
 
 try:
     from dashboard.http_operator import Admission, AdmissionError, read_capability
-    from dashboard.wsl_anchor import interop_env, invalidate_interop
+    from dashboard.wsl_anchor import InteropUnavailable, interop_env, invalidate_interop
 except ModuleNotFoundError:
     from http_operator import Admission, AdmissionError, read_capability
-    from wsl_anchor import interop_env, invalidate_interop
+    from wsl_anchor import InteropUnavailable, interop_env, invalidate_interop
 
 
 OPERATOR = "/api/computer-use"
@@ -25,6 +25,16 @@ EVENTS = OPERATOR + "/events"
 PATHS = {OPERATOR, CHILD, CHILD_EVENTS, EVENTS}
 _probe_lock = threading.Lock()
 _WINDOWS_NO_ANSWER = "Windows Cua Driver did not answer. Check that its daemon is running."
+_WINDOWS_NOT_USABLE = ("Windows Cua Driver is not usable. Check its daemon and permissions "
+                       "on Windows, then try again.")
+_WINDOWS_STUCK = ("Windows Cua Driver is running but is not answering. On Windows, run "
+                  "`cua-driver stop`, then `cua-driver autostart kick`, and try again.")
+# Do not restart the driver automatically: the user's desktop may be using it
+# during an operation, and the restart is a one-line fix they can time.
+# Remember only a successful driver probe, briefly; a failure must be retried
+# on the next catalog request instead of being remembered by a cache.
+_WINDOWS_DRIVER_OK_TTL = 15.0
+_windows_driver_ok: dict[tuple, float] = {}
 
 
 @lru_cache(maxsize=4)
@@ -38,13 +48,17 @@ def state_module(hooks_dir):
     return module
 
 
-@lru_cache(maxsize=4)
-def _windows_driver_reason(hooks_dir, path, interop, distro, driver, interval):
+def _windows_driver_reason(hooks_dir, path, interop, distro, driver):
     state = state_module(hooks_dir)
     try:
-        binary = state._python(None, deadline=time.monotonic() + 4)
+        # The catalog is display-only; the interpreter probe may use its own
+        # cache instead of a cold import racing a short per-request deadline.
+        binary = state._python(None, deadline=time.monotonic() + 10, allow_cached=True)
     except state.ScreenStateError:
         return "The installed ORRERY Mail does not provide a working screen relay."
+    key = (path, interop, distro, driver)
+    if _windows_driver_ok.get(key, 0.0) > time.monotonic():
+        return ""
     keys = ("SYSTEMROOT", "TMP", "TEMP", "HOME", "USER", "LOGNAME")
     env = {key: os.environ[key] for key in keys if key in os.environ}
     env.update(PATH=path, WSL_INTEROP=interop, WSL_DISTRO_NAME=distro)
@@ -56,12 +70,25 @@ def _windows_driver_reason(hooks_dir, path, interop, distro, driver, interval):
                                 env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, timeout=10)
         if result.returncode == 0:
+            now = time.monotonic()
+            _windows_driver_ok[key] = now + _WINDOWS_DRIVER_OK_TTL
+            if len(_windows_driver_ok) > 16:
+                _windows_driver_ok.clear()
             return ""
         if result.returncode == 2:
             return "Windows Cua Driver executable was not found or is not executable."
         if result.returncode == 4:
             return "Install the Windows Cua Driver version supported by ORRERY."
-    except (OSError, subprocess.TimeoutExpired):
+        if result.returncode == 5:
+            invalidate_interop(interop)
+            return _WINDOWS_STUCK
+        if result.returncode == 3:
+            return _WINDOWS_NOT_USABLE
+    except subprocess.TimeoutExpired:
+        # The probe itself never returned, so the pipe is not answering.
+        invalidate_interop(interop)
+        return _WINDOWS_STUCK
+    except OSError:
         pass
     invalidate_interop(interop)
     return _WINDOWS_NO_ANSWER
@@ -69,7 +96,7 @@ def _windows_driver_reason(hooks_dir, path, interop, distro, driver, interval):
 
 def wsl_launch_interop():
     try:
-        return interop_env().get("WSL_INTEROP", "")
+        return interop_env(interactive=True).get("WSL_INTEROP", "")
     except OSError:
         return ""
 
@@ -80,18 +107,23 @@ def wsl_computer_use_reason(home, hooks_dir):
     except AdmissionError:
         return "Configure the ORRERY HTTP operator for Computer use."
     path = os.pathsep.join((os.path.expanduser("~/.local/bin"), os.environ.get("PATH", ""))).rstrip(os.pathsep)
-    interop = wsl_launch_interop()
+    try:
+        interop = interop_env(interactive=True).get("WSL_INTEROP", "")
+    except InteropUnavailable as exc:
+        return str(exc)
     if not interop:
         return _WINDOWS_NO_ANSWER
     distro = os.environ.get("WSL_DISTRO_NAME", "")
     driver = os.environ.get("AGENTSTACK_CUA_DRIVER", "")
     with _probe_lock:
-        reason = _windows_driver_reason(hooks_dir, path, interop, distro, driver, int(time.monotonic() // 15))
-        if reason == _WINDOWS_NO_ANSWER:
-            replacement = wsl_launch_interop()
+        reason = _windows_driver_reason(hooks_dir, path, interop, distro, driver)
+        if reason in {_WINDOWS_NO_ANSWER, _WINDOWS_STUCK}:
+            try:
+                replacement = interop_env(interactive=True).get("WSL_INTEROP", "")
+            except InteropUnavailable as exc:
+                return str(exc)
             if replacement and replacement != interop:
-                return _windows_driver_reason(hooks_dir, path, replacement, distro, driver,
-                                              int(time.monotonic() // 15))
+                return _windows_driver_reason(hooks_dir, path, replacement, distro, driver)
         return reason
 
 

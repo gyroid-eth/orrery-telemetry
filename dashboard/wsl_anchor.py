@@ -302,14 +302,24 @@ class InteropUnavailable(OSError):
 
 
 INTEROP_PROBE_SECONDS = 1.5
+# A cold PowerShell start is slower than cmd.exe.  The interactive probe is
+# cached with the socket for two minutes, so one slower call is acceptable.
+INTEROP_INTERACTIVE_PROBE_SECONDS = 5.0
 INTEROP_CACHE_SECONDS = 120.0
 INTEROP_RETRY_SECONDS = 5.0
+# Windows Session 0 (the services session) has no interactive desktop: a
+# process started there cannot reach the screen, so Cua Driver, ego lite and
+# Windows Chrome all fail.  ``SESSIONNAME`` is not reliable (it can stay
+# literal ``%SESSIONNAME%``), so the probe reads the process's SessionId.
+INTERACTIVE_ERROR = ("Open a WSL terminal from the Windows desktop and try again: "
+                     "Windows processes started through a service or SSH run in Session 0 "
+                     "and cannot reach the screen.")
 _interop_lock = threading.Lock()
 
 
 @dataclass(frozen=True)
 class _InteropSelection:
-    source: tuple[str, str]
+    source: tuple[str, str, bool]
     expires_at: float
     path: str = ""
     identity: tuple[int, int, int] | None = None
@@ -339,12 +349,23 @@ def invalidate_interop(path: str) -> None:
             _interop_selection = None
 
 
-def _probe_interop(run_dir: str, inherited: str, env: dict) -> _InteropSelection:
-    source = (run_dir, inherited)
-    cmd = _windows_system_program("cmd.exe")
-    if not cmd:
-        return _InteropSelection(source, time.monotonic() + INTEROP_RETRY_SECONDS,
-                                 error="cmd.exe is not reachable from WSL.")
+def _probe_interop(run_dir: str, inherited: str, env: dict, *, interactive: bool = False) -> _InteropSelection:
+    source = (run_dir, inherited, interactive)
+    if interactive:
+        program = _powershell()
+        if not program:
+            return _InteropSelection(source, time.monotonic() + INTEROP_RETRY_SECONDS,
+                                     error="powershell.exe is not reachable from WSL.")
+        argv = [program, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+                "[System.Diagnostics.Process]::GetCurrentProcess().SessionId"]
+        timeout = INTEROP_INTERACTIVE_PROBE_SECONDS
+    else:
+        program = _windows_system_program("cmd.exe")
+        if not program:
+            return _InteropSelection(source, time.monotonic() + INTEROP_RETRY_SECONDS,
+                                     error="cmd.exe is not reachable from WSL.")
+        argv = [program, "/d", "/c", "exit"]
+        timeout = INTEROP_PROBE_SECONDS
     try:
         candidates = {os.path.join(run_dir, name) for name in os.listdir(run_dir)
                       if name.endswith("_interop")}
@@ -355,31 +376,55 @@ def _probe_interop(run_dir: str, inherited: str, env: dict) -> _InteropSelection
     live = [(info.st_mtime_ns, path, _socket_identity(info))
             for path in candidates if (info := _socket_stat(path)) is not None]
     for _, path, identity in sorted(live, reverse=True):
+        # Interactive screen use must land in the user's desktop session, not
+        # Session 0: the same socket that can start a Windows process may be a
+        # service/SSH socket whose processes have no screen.
         try:
             result = subprocess.run(
-                [cmd, "/d", "/c", "exit"], cwd="/", env={**env, "WSL_INTEROP": path},
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=INTEROP_PROBE_SECONDS,
+                argv, cwd="/", env={**env, "WSL_INTEROP": path},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE if interactive else subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=timeout,
+                encoding="utf-8", errors="replace",
             )
         except (OSError, subprocess.TimeoutExpired):
             continue
-        if result.returncode == 0 and _socket_identity(_socket_stat(path)) == identity:
-            return _InteropSelection(source, time.monotonic() + INTEROP_CACHE_SECONDS, path, identity)
+        if result.returncode != 0 or _socket_identity(_socket_stat(path)) != identity:
+            continue
+        if interactive:
+            # Anything that is not a positive integer (including a literal
+            # "%SESSIONNAME%" or an empty answer) cannot prove a desktop.
+            try:
+                session_id = int((result.stdout or "").strip().lstrip("\ufeff"))
+            except ValueError:
+                continue
+            if session_id <= 0:
+                continue
+        return _InteropSelection(source, time.monotonic() + INTEROP_CACHE_SECONDS, path, identity)
+    if interactive:
+        return _InteropSelection(source, time.monotonic() + INTEROP_RETRY_SECONDS, error=INTERACTIVE_ERROR)
     return _InteropSelection(source, time.monotonic() + INTEROP_RETRY_SECONDS,
                              error="No usable Windows interop socket. Open a WSL terminal and try again.")
 
 
-def interop_env(run_dir: str = "/run/WSL") -> dict:
-    """Select the newest socket that can launch a Windows process."""
+def interop_env(run_dir: str = "/run/WSL", *, interactive: bool = False) -> dict:
+    """Select the newest socket that can launch a Windows process.
+
+    ``interactive=True`` additionally rejects Session 0 (a process
+    ``SessionId`` of 0, or an answer that is not a positive integer), which
+    cannot reach the screen, and reports a desktop-terminal reason when every
+    candidate is Session 0.
+    """
     global _interop_selection
     env = dict(os.environ)
     inherited = env.get("WSL_INTEROP", "")
+    source = (run_dir, inherited, interactive)
     with _interop_lock:
         selected = _interop_selection
-        if (selected is None or selected.source != (run_dir, inherited)
+        if (selected is None or selected.source != source
                 or time.monotonic() >= selected.expires_at
                 or (selected.path and _socket_identity(_socket_stat(selected.path)) != selected.identity)):
-            selected = _interop_selection = _probe_interop(run_dir, inherited, env)
+            selected = _interop_selection = _probe_interop(run_dir, inherited, env, interactive=interactive)
         if selected.error:
             raise InteropUnavailable(selected.error)
         env["WSL_INTEROP"] = selected.path

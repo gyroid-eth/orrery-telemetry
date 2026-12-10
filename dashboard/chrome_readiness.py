@@ -21,14 +21,10 @@ PERSONAL_BROWSERS = {
     "brave": ("Brave Browser", "BraveSoftware/Brave-Browser", "brave", r"BraveSoftware\Brave-Browser", "brave"),
     "edge": ("Microsoft Edge", "Microsoft Edge", "msedge", r"Microsoft\Edge", "edge"),
 }
-# Release advertisement follows real attach verification. Keep the Windows
-# transport for all entries so it can be exercised on an isolated WSL host.
-_VERIFIED_WINDOWS_BROWSERS = ("chrome",)
-
-
+# Release advertisement follows real attach verification. Both hosts offer
+# every stable brand; the readiness probe reports why one cannot connect.
 def verified_browser_choices(*, wsl):
-    ids = _VERIFIED_WINDOWS_BROWSERS if wsl else PERSONAL_BROWSERS
-    return [{"id": key, "label": PERSONAL_BROWSERS[key][0]} for key in ids]
+    return [{"id": key, "label": PERSONAL_BROWSERS[key][0]} for key in PERSONAL_BROWSERS]
 
 
 # A closed Windows loopback port can take ~2,075ms to report ConnectFailure.
@@ -153,7 +149,7 @@ def _windows_state(browser=None):
     previous = None
     for _ in range(2):
         try:
-            env = anchor["interop_env"]()
+            env = anchor["interop_env"](interactive=True)
         except anchor["InteropUnavailable"]:
             return _windows_failure("no_usable_interop_socket")
         except OSError:
@@ -197,7 +193,7 @@ def personal_browser_directory(browser, *, wsl):
     if not powershell:
         raise ValueError("Windows interop is unavailable for My Browser.")
     try:
-        env = anchor["interop_env"]()
+        env = anchor["interop_env"](interactive=True)
         result = subprocess.run(
             [powershell, "-NoProfile", "-NonInteractive", "-Command", "$env:LOCALAPPDATA"],
             env=env, capture_output=True, text=True, timeout=4, check=True,

@@ -1373,6 +1373,10 @@ def test_api_preserves_explicit_screen_off_in_launcher_arguments():
 def test_wsl_node_without_linux_chrome_does_not_offer_temporary_browser(tmp_path, monkeypatch):
     monkeypatch.setattr(child_tools.sys, "platform", "linux")
     monkeypatch.setattr(child_tools, "running_in_wsl", lambda: True)
+    # Do not probe the host's real WSL socket: macOS has no /run/WSL, and the
+    # production helper then raises ToolsError, hiding "personal" here.
+    monkeypatch.setattr(child_tools, "_windows_interop_environment", lambda: {
+        "WSL_INTEROP": "/run/WSL/fixture_interop"})
     monkeypatch.setattr(child_tools, "ego_state", lambda home=None: {"state": "not_installed"})
     monkeypatch.setattr(child_tools, "_browser_npx", lambda home=None: {"command": "/fixture/npx"})
     monkeypatch.setattr(child_tools, "_windows_browser_npx", lambda: {
@@ -1388,10 +1392,37 @@ def test_wsl_node_without_linux_chrome_does_not_offer_temporary_browser(tmp_path
     assert unavailable["temporary"]["command"] == child_tools.WSL_TEMPORARY_BROWSER_INSTALL
     with pytest.raises(child_tools.ToolsError, match="inside WSL"):
         child_tools._browser_mcp("temporary")
+    _, personal = child_tools._browser_mcp("personal")
+    assert personal["env"]["WSL_INTEROP"] == "/run/WSL/fixture_interop"
     monkeypatch.setattr(child_tools.shutil, "which", lambda name: "/fixture/chromium" if name == "chromium" else None)
     unavailable = {}
     choices = child_tools.launch_browser_modes({}, home=tmp_path, unavailable=unavailable)
     assert set(unavailable) <= {"ego"} and all("temporary" in modes for modes in choices.values())
+
+
+@pytest.mark.parametrize(("display", "wayland", "headless"), [
+    (None, None, True),
+    (":0", None, False),
+    (None, "wayland-0", False),
+])
+def test_wsl_temporary_browser_is_headless_only_without_a_display(monkeypatch, display, wayland, headless):
+    monkeypatch.setattr(child_tools.sys, "platform", "linux")
+    monkeypatch.setattr(child_tools, "running_in_wsl", lambda: True)
+    monkeypatch.setattr(child_tools, "_browser_npx", lambda home=None: {"command": "/fixture/npx"})
+    monkeypatch.setattr(child_tools.shutil, "which",
+                        lambda name: "/fixture/chromium" if name == "chromium" else None)
+    for name, value in (("DISPLAY", display), ("WAYLAND_DISPLAY", wayland)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+    name, definition = child_tools._browser_mcp("temporary")
+
+    assert name == "chrome-devtools"
+    assert "--executablePath" in definition["args"]
+    assert ("--headless" in definition["args"]) is headless
+    assert "--isolated" in definition["args"]
 
 
 @pytest.mark.parametrize(("mode", "option"), [("personal", "--autoConnect"), ("temporary", "--isolated")])
@@ -1410,6 +1441,9 @@ def test_wsl_personal_chrome_uses_windows_node_and_autoconnect(tmp_path, monkeyp
     monkeypatch.setattr(child_tools.sys, "platform", "linux")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("WSL_DISTRO_NAME", "FixtureWSL")
+    # Keep the test off the host's real interop socket (absent on macOS).
+    monkeypatch.setattr(child_tools, "_windows_interop_environment", lambda: {
+        "WSL_INTEROP": "/run/WSL/fixture_interop"})
     monkeypatch.setattr(child_tools, "ego_state", lambda home=None: {"state": "not_installed"})
     windows_node = tmp_path / "nodejs/node.exe"
     windows_node.parent.mkdir()
@@ -1431,6 +1465,7 @@ def test_wsl_personal_chrome_uses_windows_node_and_autoconnect(tmp_path, monkeyp
     name, definition = child_tools._browser_mcp("personal")
     assert name == "chrome-devtools"
     assert definition["command"] == str(windows_node)
+    assert definition["env"]["WSL_INTEROP"] == "/run/WSL/fixture_interop"
     assert definition["args"][1:] == ["-y", "chrome-devtools-mcp@1.10.1", "--autoConnect", "--no-usage-statistics"]
     assert child_tools.table_entry(definition)[:2] == ("chrome-devtools-mcp", "1.10.1")
     script.unlink()
@@ -1934,3 +1969,33 @@ def test_mac_agy_detects_active_global_desktop_mcp_before_launch(tmp_path, monke
     with pytest.raises(child_tools.ToolsError, match="Disable the global Antigravity MCP server 'old-desktop'"):
         child_tools.agy_config("/fixture/mail", spec, runtime=tmp_path, project="fixture",
                               child="FixtureAgent", mail_env="", home=tmp_path)
+
+
+def test_windows_browser_executable_gets_the_interactive_interop(monkeypatch):
+    monkeypatch.setattr(child_tools.sys, "platform", "linux")
+    monkeypatch.setattr(child_tools, "ego_on_wsl", lambda: True)
+    monkeypatch.setattr(child_tools, "_windows_interop_environment",
+                        lambda: {"WSL_INTEROP": "/run/WSL/1_interop"})
+    definition = {"command": "/mnt/c/Program Files/nodejs/node.exe", "args": ["C:\\npx-cli.js"]}
+    assert child_tools._with_windows_interop(definition) == {
+        **definition, "env": {"WSL_INTEROP": "/run/WSL/1_interop"}}
+    linux = {"command": "/usr/bin/npx", "args": ["chrome-devtools-mcp@1.10.1"]}
+    assert child_tools._with_windows_interop(linux) is linux
+    kept = {**definition, "env": {"KEEP": "1"}}
+    assert child_tools._with_windows_interop(kept)["env"] == {
+        "KEEP": "1", "WSL_INTEROP": "/run/WSL/1_interop"}
+
+
+def test_codex_inherited_windows_browser_gets_the_interop(monkeypatch):
+    monkeypatch.setattr(child_tools.sys, "platform", "linux")
+    monkeypatch.setattr(child_tools, "ego_on_wsl", lambda: True)
+    monkeypatch.setattr(child_tools, "_windows_interop_environment",
+                        lambda: {"WSL_INTEROP": "/run/WSL/1_interop"})
+    definition = {"command": "/mnt/c/Program Files/nodejs/node.exe",
+                  "args": ["C:\\node_modules\\npm\\bin\\npx-cli.js", "-y",
+                           "chrome-devtools-mcp@1.10.1", "--autoConnect"],
+                  "cwd": "/tmp"}
+    config = {"mcp_servers": {"chrome-devtools": definition}}
+    child_tools.codex_apply(config, _spec(None, {"browser": True}))
+    assert config["mcp_servers"]["chrome-devtools"]["env"] == {
+        "WSL_INTEROP": "/run/WSL/1_interop"}

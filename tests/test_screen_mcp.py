@@ -110,6 +110,16 @@ def test_windows_catalog_probe_uses_only_read_only_permission_check(tmp_path, sc
         assert status == 0 and calls == ["started", '["check_permissions", {"prompt": false}]']
 
 
+def test_windows_catalog_probe_reports_a_running_but_unanswering_daemon(tmp_path):
+    from dashboard.screen_driver_probe import DRIVER_NOT_ANSWERING, probe
+
+    driver, log = tmp_path / "driver.py", tmp_path / "calls"
+    driver.write_text(FIXTURE.replace('SCHEMAS["darwin"]', 'SCHEMAS["windows"]'))
+    params = StdioServerParameters(command=sys.executable, args=[str(driver), str(log), "hang"])
+    assert asyncio.run(probe(params)) == DRIVER_NOT_ANSWERING
+    assert log.read_text().splitlines() == ["started", '["check_permissions", {"prompt": false}]']
+
+
 def test_fixed_list_and_live_permissions(upstream):
     asyncio.run(_fixed_list_and_live_permissions(upstream))
 
