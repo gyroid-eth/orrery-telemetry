@@ -318,6 +318,24 @@ def test_codex_folder_trust_requires_the_complete_current_choice():
         assert not isinstance(observed(incomplete, "codex"), human_wait.Screen)
 
 
+@pytest.mark.parametrize("name,footer", [
+    ("codex-0.158-trust-frame.txt", "enter continue · esc quit"),
+    ("codex-0.167-trust-frame.txt", "enter continue · esc back"),
+    ("codex-0.172-trust-frame.txt", "enter continue · esc back"),
+    ("codex-0.174-trust-frame.txt", "enter continue · esc back"),
+    ("codex-0.174-trust-frame-wrapped.txt", "enter continue · esc back"),
+], ids=["0.158", "0.167", "0.172", "0.174", "0.174-wrapped"])
+def test_codex_trust_frames_are_a_trust_wait(name, footer):
+    text = (FIXTURES / name).read_text()
+    assert observed(text, "codex") == human_wait.Screen("trust", ("Trust this folder?", footer))
+
+
+def test_codex_restricted_trust_frame_is_unchanged():
+    text = (FIXTURES / "codex-0.172-restricted-frame.txt").read_text()
+    assert observed(text, "codex") == human_wait.Screen(
+        "trust", ("Folder access", "Open restricted"))
+
+
 def test_legacy_display_approval_heuristics_alone_do_not_send_mail():
     for program in ("claude", "codex", "agy"):
         for weak in ("Do you want to continue? (y/n)", "Press enter to confirm or esc to cancel"):
