@@ -33,6 +33,7 @@ from .peer_mail_https import (
     PeerMailHttpsClient,
     PeerMailHttpsServer,
     _PeerHttpsThreadingServer,
+    _serve_peer_connection,
     cert_sha256_fingerprint,
     validate_explicit_bind_ip,
 )
@@ -1067,21 +1068,7 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
             ssl_ctx.load_verify_locations(cafile=ep.ca_cert_path)
 
         def _process_request_thread(srv: _PeerHttpsThreadingServer, request: socket.socket, client_address: Any) -> None:
-            tls_sock: ssl.SSLSocket | None = None
-            try:
-                tls_sock = ssl_ctx.wrap_socket(
-                    request,
-                    server_side=True,
-                    do_handshake_on_connect=False,
-                )
-                tls_sock.settimeout(owner.handshake_timeout)
-                tls_sock.do_handshake()
-                tls_sock.settimeout(owner.request_timeout)
-                srv.finish_request(tls_sock, client_address)
-            except Exception:
-                srv.handle_error(tls_sock or request, client_address)
-            finally:
-                srv.shutdown_request(tls_sock or request)
+            _serve_peer_connection(srv, request, client_address, ssl_ctx, owner)
 
         server_cls = type(
             "_BoundPeerHttpsServer",
@@ -1089,6 +1076,7 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
             {
                 "address_family": socket.AF_INET6 if self._ip_obj.version == 6 else socket.AF_INET,
                 "process_request_thread": _process_request_thread,
+                "max_pending_handshakes": self.max_pending_handshakes,
             },
         )
         httpd = server_cls((self.bind_ip, self.requested_port), _RelayDeliverHandler)

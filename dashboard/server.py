@@ -16721,6 +16721,28 @@ _PEER_RELAY_SPAWN_PATHS = frozenset({
 _PEER_RELAY_PREFIX = "/api/peer-relay/"
 _PEER_RELAY_MAX_POST_BYTES = 12 * 1024 * 1024
 _PEER_RELAY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+# The other computer chooses the Content-Type of what it returns. Only types a
+# route really serves get through, so a peer cannot hand this origin a page or
+# a script. Every route may answer JSON (its results and errors).
+_PEER_RELAY_RASTER_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+_PEER_RELAY_ROUTE_TYPES = {
+    "/view/portrait": _PEER_RELAY_RASTER_TYPES,
+    # A 416 answer carries application/octet-stream with an empty body.
+    "/view/conversation/document-media": _PEER_RELAY_RASTER_TYPES | {
+        "application/pdf", "video/mp4", "video/quicktime", "video/webm", "application/octet-stream",
+    },
+    "/reader-pane": frozenset({"text/html"}),
+}
+# Applies to this origin only. The phone relay re-serves these bodies under
+# its own per-page policy (pane, media or default) and ignores this header.
+_PEER_RELAY_RESPONSE_CSP = "sandbox; default-src 'none'"
+
+
+def _peer_relay_content_type_allowed(relay_path: str, content_type: str) -> bool:
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    return media_type == "application/json" or media_type in _PEER_RELAY_ROUTE_TYPES.get(relay_path, ())
+
+
 _PEER_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _PEER_MACHINE_RESOURCE_PATHS = {machine_resources.GET_PATH, machine_resources.CLOSE_PATH}
 _PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
@@ -18148,11 +18170,17 @@ class Handler(BaseHTTPRequestHandler):
             with _PEER_SNAPSHOT_LOCK:
                 _PEER_SNAPSHOT_CACHE.pop(key, None)
 
+        if not _peer_relay_content_type_allowed(relay_path, ctype):
+            self._send(502, b'{"ok":false,"error":"peer_relay_content_type"}', "application/json; charset=utf-8")
+            return
+
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         length_val = head_len if (method == "HEAD" and head_len is not None) else str(len(raw_resp))
         self.send_header("Content-Length", length_val)
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", _PEER_RELAY_RESPONSE_CSP)
         for key, value in extra_headers:
             self.send_header(key, value)
         self.end_headers()
