@@ -142,7 +142,8 @@ def ego_reason(state) -> str:
         "ready": "",
         "not_installed": ("ego-browser.exe is not installed or could not be found on Windows."
                           if ego_on_wsl() else "ego lite is not installed on this Mac."),
-        "interop_unavailable": "Windows interop is unavailable. Open a WSL terminal and check interop.",
+        "interop_unavailable": ("Windows interop is unavailable. Open a WSL terminal "
+                                "from the Windows desktop and try again."),
         "not_running": "ego lite is installed but not answering. Open ego lite and try again.",
         "timeout": "ego lite timed out. Check that the app is running and try again.",
         "error": "ego lite did not answer its version check.",
@@ -167,9 +168,8 @@ def ego_harness_reason(provider, *, legacy_new_spawn=True, sandbox=None, standal
         return ""
     if provider == "claude" and not standalone and sandbox != "off":
         return "ego lite on WSL2 is unavailable with the Claude child sandbox enabled."
-    if provider in {"codex", "dsh"} and sandbox != "danger-full-access":
-        label = "Codex" if provider == "codex" else "dsh"
-        return f"ego lite on WSL2 cannot use Windows interop with the {label} {sandbox} policy."
+    # Codex and dsh only need the interop socket that the launcher already
+    # selected; their file/approval policy does not change the Windows shim.
     if provider == "hermes" and sandbox != "local":
         return "ego lite on WSL2 requires the managed local Hermes terminal backend."
     if provider == "antigravity" and sandbox != "off":
@@ -193,7 +193,9 @@ def _ego_wsl_anchor():
 
 def _ego_interop_env(anchor):
     try:
-        return anchor["interop_env"]()
+        # ego lite drives the browser in the interactive desktop, so reject
+        # Session 0 sockets (a service/SSH login) just like the screen relay.
+        return anchor["interop_env"](interactive=True)
     except OSError as exc:
         raise EgoError("interop_unavailable") from exc
 

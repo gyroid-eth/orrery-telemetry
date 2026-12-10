@@ -14099,6 +14099,13 @@ def _spawn_browser_catalog():
         }
         ego_catalog["dsh_full_access_reason"] = (
             tools.ego_harness_reason("dsh", legacy_new_spawn=legacy, sandbox="danger-full-access") or ego["reason"])
+        # The Hermes permission select changes the terminal backend, so the
+        # parented reason alone is not enough.  These two fields let the
+        # picker apply the same parented-and-local rule as harness_child.
+        ego_catalog["hermes_workspace_reason"] = (
+            tools.ego_harness_reason("hermes", legacy_new_spawn=legacy, sandbox="inherit") or ego["reason"])
+        ego_catalog["hermes_full_access_reason"] = (
+            tools.ego_harness_reason("hermes", legacy_new_spawn=legacy, sandbox="local") or ego["reason"])
     if wsl and ego["state"] == "ready":
         ego_catalog["reason"] = (unavailable.get("ego", {}).get("reason") or
                                  "On WSL2, ego lite uses a private Windows shim for supported legacy launches.")

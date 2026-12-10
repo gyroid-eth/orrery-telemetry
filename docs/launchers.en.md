@@ -13,16 +13,16 @@ This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https:
 
 Install and open ego lite on Windows with WSL interop enabled. Register the public or login profile in Dashboard Settings (`dashboard/index.html`). Select **ego lite** and the sign-in choice in **New agent** or **Mobile**. For `POST /api/spawn`, set `tools.browser_mode` to `"ego"` and provide `tools.browser_profile` or `tools.browser_auth`. The launcher checks the selected profile against the running app before starting the child.
 
-In Desktop **New agent**, select a parent to enable eligible Hermes launches, or select **Full access** under dsh approvals to enable eligible dsh launches. Mobile launches standalone with the default approval mode, so the Hermes and dsh ego lite choices on WSL2 are available from Desktop **New agent** or the API.
+In Desktop **New agent**, Codex and dsh can select ego lite under any sandbox or approval setting. Hermes can select it only when a parent is set and the effective terminal backend is local (`AGENTSTACK_CHILD_SANDBOX=off`, or a parented `hermes_permission: "danger-full-access"`). `workspace-write` cannot select it. Mobile launches standalone, so the WSL2 Hermes ego lite choice is available from Desktop **New agent** or the API.
 
 WSL2 supports the following managed launches in legacy mode. Unmanaged, fresh, and global paths reject the Windows shim. macOS uses the native ego lite CLI.
 
 | Harness | Required launch policy | Managed resume |
 | --- | --- | --- |
 | Claude Code | Standalone, or a parented child with `AGENTSTACK_CHILD_SANDBOX=off` | Start a new child to use ego lite |
-| Codex | `danger-full-access`. The `read-only` and `workspace-write` sandboxes block Windows interop | Reuses the saved profile with the same policy check |
-| dsh | Explicit `dsh_approval_mode: "danger-full-access"` | Reuses the saved profile with the same policy check |
-| Hermes | Parented with `AGENTSTACK_CHILD_SANDBOX=off` to select the managed local terminal backend | Reuses the saved profile with the same policy check |
+| Codex | Any `--sandbox`. The Windows shim uses the interop socket selected at launch | Reuses the saved profile with the same policy check |
+| dsh | Any `dsh_approval_mode` (`danger-full-access` is not required) | Reuses the saved profile with the same policy check |
+| Hermes | Parented with the effective terminal backend local (`AGENTSTACK_CHILD_SANDBOX=off`, or a parented `hermes_permission: "danger-full-access"`) | Reuses the saved profile with the same policy check |
 | Antigravity | Managed interactive launch with the effective terminal sandbox off. Standalone requires explicit `AGENTSTACK_GEMINI_STANDALONE_SANDBOX=off` and no enabled child sandbox | Reuses the saved profile with the same policy check |
 
 The selected child runs `ego-browser` from a private launch directory. When a script saves a file or screenshot, convert the Linux path with `wslpath -w` before passing it to ego lite. You can also omit `path` and convert the returned Windows path with `wslpath -u`. A raw `/tmp/...` or `/mnt/c/...` path can resolve to `C:\tmp\...` or `C:\mnt\c\...`. On Windows, CLI version and `nodejs` output can appear on stderr.

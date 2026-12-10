@@ -153,7 +153,7 @@ def _windows_state(browser=None):
     previous = None
     for _ in range(2):
         try:
-            env = anchor["interop_env"]()
+            env = anchor["interop_env"](interactive=True)
         except anchor["InteropUnavailable"]:
             return _windows_failure("no_usable_interop_socket")
         except OSError:
@@ -197,7 +197,7 @@ def personal_browser_directory(browser, *, wsl):
     if not powershell:
         raise ValueError("Windows interop is unavailable for My Browser.")
     try:
-        env = anchor["interop_env"]()
+        env = anchor["interop_env"](interactive=True)
         result = subprocess.run(
             [powershell, "-NoProfile", "-NonInteractive", "-Command", "$env:LOCALAPPDATA"],
             env=env, capture_output=True, text=True, timeout=4, check=True,

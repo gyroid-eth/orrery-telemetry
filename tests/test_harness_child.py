@@ -103,17 +103,23 @@ def test_hermes_permission_survives_a_resume_without_the_launcher_env(tmp_path, 
     assert resumed['child_sandbox'] is True and resumed['hermes_permission'] == 'workspace-write'
 
 
-@pytest.mark.parametrize(('permission', 'expected'), [
-    ('workspace-write', 'inherit'),
-    ('danger-full-access', 'local'),
+@pytest.mark.parametrize(('permission', 'parented', 'child_sandbox', 'expected'), [
+    ('workspace-write', False, 'off', 'inherit'),
+    ('danger-full-access', False, 'off', 'inherit'),
+    ('workspace-write', True, 'off', 'inherit'),
+    ('danger-full-access', True, 'on', 'local'),
+    ('danger-full-access', True, 'off', 'local'),
 ])
-def test_hermes_resume_keeps_the_saved_terminal_policy(monkeypatch, permission, expected):
+def test_hermes_resume_uses_the_same_local_backend_rule_as_the_picker(
+        monkeypatch, permission, parented, child_sandbox, expected):
     monkeypatch.delenv('AGENTSTACK_HERMES_PERMISSION', raising=False)
     document = {'program': 'hermes', 'child_sandbox': False,
                 'hermes_permission': permission}
+    if parented:
+        document['parent_agent'] = 'Parent'
     monkeypatch.setattr(child.child_tools, 'check_ego_launch',
                         lambda tools, provider, sandbox, managed_resume: sandbox)
-    assert child.check_ego_resume(document, {}, child_sandbox='on') == expected
+    assert child.check_ego_resume(document, {}, child_sandbox=child_sandbox) == expected
 
 
 @pytest.mark.parametrize('program', ['dsh', 'hermes'])

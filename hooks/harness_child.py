@@ -296,8 +296,16 @@ def personal_skill_home(program):
 
 
 def ego_sandbox(document):
+    """The effective terminal policy used for the ego lite launch check.
+
+    Hermes needs the managed local terminal backend, which the picker offers
+    only to a parented launch.  Requiring the parent here keeps the API from
+    accepting a parentless Hermes + ego lite combination.
+    """
     if document['program'] == 'dsh':
         return document.get('dsh_approval_mode') or native_connections.DSH_DEFAULT_APPROVAL_MODE
+    if document['program'] == 'hermes' and not document.get('parent_agent'):
+        return 'inherit'
     return 'local' if document.get('child_sandbox') is False else 'inherit'
 
 
@@ -306,6 +314,7 @@ def check_ego_resume(document, tools, *, child_sandbox):
     if policy['program'] == 'hermes':
         permission = os.environ.get('AGENTSTACK_HERMES_PERMISSION') or policy.get('hermes_permission')
         if permission in ('workspace-write', 'danger-full-access'):
+            policy['hermes_permission'] = permission
             policy['child_sandbox'] = permission == 'workspace-write'
         elif policy.get('parent_agent'):
             policy['child_sandbox'] = child_sandbox == 'on'

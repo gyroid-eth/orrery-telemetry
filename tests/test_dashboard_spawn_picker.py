@@ -321,3 +321,22 @@ console.log(JSON.stringify({initial,inherited,concrete,explicit,mapped,required,
     assert result['required']=='select an effort for this provider'
     assert result['chosen']=='' and result['chosenPayload']['effort']=='low'
     assert result['harness']['effort']=='high'
+
+
+def test_ego_picker_follows_the_hermes_terminal_backend():
+    result = run('''
+spmBrowserCatalog={browser_modes:{hermes:['off']},browser:{ego:{
+ harness_reasons:{hermes:'requires a parent'},
+ parented_harness_reasons:{hermes:'requires the local backend'},
+ hermes_workspace_reason:'workspace backend',hermes_full_access_reason:''}}};
+spmSelectedHarness='hermes';
+const state=()=>spawnEgoUnavailableReason(spmBrowserCatalog,'hermes',
+  Boolean(SPM('spm-parent').value.trim()),SPM('spm-dsh-approval-mode').value,
+  SPM('spm-hermes-permission').value);
+SPM('spm-parent').value='FixtureParent';const unset=state();
+SPM('spm-hermes-permission').value='workspace-write';const workspace=state();
+SPM('spm-hermes-permission').value='danger-full-access';const full=state();
+SPM('spm-parent').value='';const parentless=state();
+console.log(JSON.stringify([unset,workspace,full,parentless]));
+''')
+    assert result == ['requires the local backend', 'workspace backend', '', 'requires a parent']

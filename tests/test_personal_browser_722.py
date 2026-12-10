@@ -129,7 +129,7 @@ def test_windows_probe_and_mcp_use_same_selected_host_root(browser, process, roo
 
     env = {"WSL_INTEROP": "/fixture/interop"}
     windows_home = r"D:\Fixture User\AppData\Local"
-    anchor = {"_powershell": lambda: "/fixture/powershell.exe", "interop_env": lambda: env,
+    anchor = {"_powershell": lambda: "/fixture/powershell.exe", "interop_env": lambda *, interactive=False: env,
               "InteropUnavailable": InteropUnavailable}
     monkeypatch.setattr(chrome_readiness, "_windows_anchor", lambda: anchor)
     verdict = SimpleNamespace(state="ready")
