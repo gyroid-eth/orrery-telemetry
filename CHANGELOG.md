@@ -10,6 +10,1190 @@
 
 ---
 
+## 2026.12.10
+
+### 新規 install で operator capability を作成
+
+新しい機械で Computer use の子が「computer use の権限を照会できません。」で失敗する問題を修正しました。`scripts/install.sh` が install root と `runtime` を自分が所有していれば 0700 にそろえ、`runtime/http-operator.json` が無ければ `agentstack-http-operator configure` を 1 回だけ実行して 0600 で作成します。既存の capability は変更しません。作成できなかった場合も install は止めず、理由と手で打つコマンドを 1 行出します。
+
+`agentstack-http-operator configure` は install root の権限で断るとき、traceback ではなく `chmod 700 <path>` してから再実行する案内を 1 行出して非 0 で終了します。
+
+### Antigravity の使用量を既定で表示する
+
+これまでは目印の file か環境変数で opt-in しないと、Antigravity の使用量が何も言わずに出ませんでした。目印は不要になり、`agy` が入っていてログイン済みなら使用量が表示されます。トークンは読まず、手を加えていない `agy` を headless で呼ぶだけなのは変わりません。
+
+### WSL の ego lite の起動条件と Cua Driver の理由表示を修正
+
+Codex と dsh の sandbox・承認設定を ego lite の利用条件から外し、既定の `workspace-write` でも選択できるようにします。Hermes は親付きで管理されたローカル端末を使う場合だけ許可し、Desktop の catalog と `POST /api/spawn` の条件をそろえます。
+
+WSL の interop socket は、画面を使う起動では Windows の Session 0 を避けて利用者の desktop のセッションを選びます。選べないときは、desktop の terminal から WSL を開くよう理由を表示します。
+
+Windows の Cua Driver が「daemon は動いているが答えない」場合は、起動していない場合と区別し、`cua-driver stop` の後に `cua-driver autostart kick` を実行するよう案内します。driver の失敗は覚え続けず、次の catalog 表示で再確認します。WSL のトラブルシューティング（日英）にも同じ手順を追加します。
+
+WSL の Temporary Chrome は、子の環境に `DISPLAY` も `WAYLAND_DISPLAY` も無いとき `--headless` で起動し、画面の無い service 起動でも使えるようにします。
+
+Windows の Node.js で起動する My Browser の MCP には、画面の道具と同じ対話セッションの `WSL_INTEROP` を渡し、systemd 起動の子でも Windows のブラウザーに接続できるようにします。Codex の `required` MCP が起動時に落ちてセッションが終了する問題も、これで解消します。My Browser の選択肢は macOS と同じく WSL でも Chrome・Brave・Edge の 3 つを表示し、接続できない場合は readiness の理由で案内します。harness の準備に失敗したときは、実際の選択エラーを launcher のログに残します。
+
+### Codex の子で承認した hook を利用者の設定に引き継ぐ
+
+Codex の子は子専用の `CODEX_HOME` を使い、終了時に削除されるため、子で「Hooks need review」を承認しても次の子でまた確認が出ていました。人が子で承認した `hooks.state` だけを利用者の `config.toml` に写し、子の cleanup 直前と新しい子の起動時に引き継ぎます。利用者のコメントや他の表はそのまま残し、変わるのは末尾に足す表と、同じ id で hash が違う表の `trusted_hash` 行だけです。製品が自動で書いた承認は写しません。写せなくても子の起動と cleanup は止めません。
+
+### Codex 0.175 の作業中を「作業中」と表示する
+
+Codex 0.175 は入力欄の上下に罫線を引き、細い画面では状態の行が作業フォルダーの途中で折り返します。この 2 つがあると、`• Working (… esc to interrupt)` が出ていても作業中と判定できず、一覧で待機中に見えていました。入力欄の罫線を状態の行と区別し、作業フォルダーの途中での折り返しも読めるようにしました。待機中の画面は待機中のままです。
+
+### Antigravity CLI 1.5.27 の現在のターンに追加入力
+
+- 管理ランチャーで起動・再開した Antigravity CLI 1.5.27 でも、標準のキー割り当てで作業中のターンにメッセージを送れます。
+
+### Antigravity の初回依頼と ORRERY Mail の送信を改善
+
+- 起動準備の後に初回依頼の受理を待つ時間を確保し、画面操作と Chrome を同時に選んだ場合も ORRERY Mail を送れるようにしました。
+
+### ライセンスを Apache License 2.0 と Commons Clause に変更
+
+- ORRERY Telemetry のライセンスを Apache License 2.0 と "Commons Clause" License Condition v1.0 に変更しました。使う・変える・移植する・fork する・無償で配る・plug-in やサービスを作ることは許可なくでき、ソフトウェアまたはその価値の全部か大部分がソフトウェアから来る製品・サービスを売るには許可が必要です。
+- これまでの版は PolyForm Perimeter License 1.0.1 のままです。同梱の AgentMail 由来の部分は元のライセンス（MIT と OpenAI/Anthropic Rider）のままです。
+
+### スマホの Session controls と ego lite を直しました
+
+- スマホの Session controls で ego lite を選べるようになり、ego lite の agent も開けるようになりました。
+- 動いている agent の Browser を ego lite に変える操作も受け付けるようになりました。
+- Hermes の Telegram で Secret Service の項目が無いとき、起動が落ちなくなりました。
+
+### ego lite の作業スペースを別の実行で閉じる手順を修正
+
+子エージェントへの案内で、作業スペースを作るときに割り当てられたプロファイルを指定し、作業後は同じ名前で開き直して終了する例を示します。開き直すときはプロファイル ID を省くので、既存のスペースを閉じる操作が拒否されません。
+
+### Hermes への Mail が届かない不具合を直しました
+
+- 狭い pane の Hermes で、入力欄の案内文を下書きと見誤り、Mail の配送が拒否されていました。
+
+### 図が動く間の雲を軽くしました
+
+- 図の配置が動いている間は、雲を毎回ぼかし直さず、画像を伸び縮みさせて動かします。GPU の負荷が約半分になり、図が約 4 倍早く落ち着きます。
+
+### dashboard の名簿の取得を軽く
+
+- macOS で process の起動日時を 1 回の呼び出しでまとめて読み、系譜の検索が索引を使うようにしました。
+
+### Mini Graph の雲を画像にして使い回す
+
+- 機械ごとの雲を、形が変わらない間は画像にして使い回し、毎フレームのぼかしの処理を減らしました。
+
+### tmux の一覧を 1 回で読む
+
+- dashboard が表示に使う tmux の session・pane・client の一覧を、1 回の呼び出しで読むようにしました。
+
+### dashboard の定期の取得を軽く
+
+- 画面を更新するたびの tmux の呼び出しを 1 回にまとめ、別の機械との Mail の線を引く query を索引で引くようにしました。
+
+### instance scope での濁点付きファイルの予約
+
+macOS の APFS／HFS+ で同じファイル名の Unicode 表記が変わっても、絶対パスで取得したファイル予約を編集時に照合できます。[絶対パスの予約](docs/absolute-reservations.md)
+
+HFS+ で補助平面の文字を含む別名は個別に予約でき、編集後の遅延解除は親ディレクトリが移動しても予約 ID で処理します。解除件数が合わなければ失敗ログに記録します。
+
+### Codex の追加入力がキューにある間も作業中と表示する
+
+Codex 0.172 が Linux や Windows で表示するキューのキー案内に対応しました。進行中の作業があるときは、名簿と別の機械の Reader に作業中と表示されます。
+
+### スマホの History で HTML のファイルを browser の新しい tab で開く
+
+- History の `.html` のファイルを押すと、文字としてではなく、ページとして browser の新しい tab で開きます。中の script は動きますが、外への通信はできません。
+
+### 委任時の Codex モデル選択と作業フォルダを修正
+
+- Codex の子をモデル指定なしで委任すると、設定済みの既定モデルを解決します。Codex が起動時にモデル移行画面を表示した場合は、起動を失敗として返し、別のモデルを選ぶよう案内します。
+- 委任で API を使う場合は、親の作業フォルダを子の既定にします。`--dir` で子のフォルダを指定した場合はその指定を優先します。
+
+### スリープ中の別マシン宛てを含む Mail の送信結果を返す
+
+- 手元の宛先へ先に配送し、別マシンへの送信はマシンごとに並行して最大 5 秒待ちます。混在送信では確認済みの配送だけを `count` に含め、到達不能、未確認、期限内に送信できなかった宛先は `errors` に返します。
+
+### Claude 子エージェントの背景タスク待ちで launcher が誤通知する問題を修正
+
+Claude 子エージェントが背景タスクの完了を待つために応答を区切った場合は、launcher が監視を続けます。報告の送信が失敗した場合や、親以外の宛先にだけ届いた場合も、背景タスクがすべて完了した後の応答まで確認します。親への報告が届かないまま作業が終わったときに未報告を通知します。
+
+### 子の起動に使う親とフォルダーの案内を改善
+
+手元の親の登録トークンを ORRERY Mail で照合してから子を登録します。トークンが失効している場合は、子の名前を予約する前に起動を止めます。指定した名前の親のトークンが手元にない場合は、別のコンピューターの親を `名前@peer` で指定する方法と、設定済みの peer ラベルを案内します。作業フォルダーの指定が許可範囲外の場合は、有効なフォルダーの一覧を返します。
+
+### 待っている prompt を relay とスマホから今の turn に割り込ませる
+
+relay が端末の queue の表示を通すようになり、別の機械の agent の queue も見て割り込ませられます。スマホの Reader にも PC と同じ稲妻が付き、押すとその prompt を今の turn に入れます。古い backend では普通の送信に戻ります。
+
+### Linux／WSL で孤児になった自動化ブラウザを閉じる
+
+Linux／WSL では、持ち主の終了を確認できると、Dashboard と同じ UID の `systemd --user` に引き取られた自動化ブラウザも閉じられます。
+
+### 1 つの Mail トピックを、宛先ごとの既読・確認つきで読む API を追加
+
+Dashboard API 80 で `GET /api/mail/topic?topic=&limit=&before_id=|after_id=` を追加しました。トピックのメッセージを message id で前後に送り、各メッセージに宛先全員の種類（to・cc・bcc）、既読と確認の時刻、`thread_id` を付けて返します。`after_id` は古い順に返すので、`limit` を超える新着も取りこぼしません。この機械の Mail だけを読み、bcc の宛先を含むため接続先への中継からは読めません。トピックごとに掲示板を持つアドオンが、二者間の `/api/edge-messages` を組ごとに集めずに済みます。
+
+関連: #958
+
+### dashboard demo で新規エージェントの一覧が 503 になる問題を一部修正
+
+`scripts/dashboard-demo.py` が複製する payload に `hooks/child_tools.py` と `hooks/child_resume.py` を加えました。demo の `/api/spawn-names` が helper の欠落で 503 を返さなくなります。
+
+### 畳まれた承認の画面を人の操作待ちとして数える
+
+- Claude Code の長い Edit・Write・Bash の承認（footer が「Tab to amend · Esc to cancel」の順で、選択肢が折り返す画面）が「wait」ではなく承認待ちになり、親への通知も届きます。
+- 狭いペインで見出しや操作案内が折り返した Codex のコマンド承認も、承認待ちとして表示され、親に通知されます。
+
+### Claude の認証回復後に使用量を再取得する
+
+Claude Code の認証情報が存在していても使用量 API から認証を拒否されることがあるため、認証情報の欠落とは区別します。同じアカウントの認証情報が更新されたことを確認できた場合は、通常の取得間隔を待たずに一度だけ復旧確認を行います。HTTP 429 の待機時間とアカウント切り替え時の分離は維持します。
+
+アカウント切り替え後に拒否された認証が更新され、その再取得が 429 や時間切れで失敗した場合も、新しいアカウントから認証の通った応答を一度受け取るまでは前のアカウントの status line の値を表示しません。
+
+### マシンの負荷と自動化ブラウザ
+
+API 79 で、macOS と Linux／WSL の負荷、メモリ、`/tmp` の空き、自動化ブラウザを取得できます。エージェントの子孫として観測され、PID 1 に引き取られた自動化ブラウザは、持ち主の終了を確認できた場合にローカル接続から閉じられます。飽和が続くと、稼働中の子を持つ統括エージェントに負荷の高いプロセスを Mail で知らせます。送信が明示的に拒否された場合は次の候補に送ります。[API リファレンス](docs/api.md#machine-resources)
+
+### Peer Mail 経由のマシンリソース
+
+API 79 では、手元の Dashboard から Peer Mail で接続した機械の負荷、メモリ、`/tmp` の空き、自動化ブラウザを取得できます。孤立した自動化ブラウザの終了要求も中継し、接続先の機械が終了条件を再確認します。[API リファレンス](docs/api.md#machine-resources)
+
+### マシンの GPU 使用率
+
+API 79 は、取得できる macOS と Linux／WSL の GPU 使用率をマシンリソースに追加します。複数の GPU がある場合は最大の使用率を返します。Peer Mail で接続した機械でも取得できます。[API リファレンス](docs/api.md#machine-resources)
+
+### 自動化ブラウザの持ち主の判定
+
+親プロセスから持ち主を確認できない自動化ブラウザは、作業ディレクトリが属するエージェントの worktree から持ち主を確認します。稼働中のエージェントが起動したブラウザは、PID 1 に引き取られた後も終了対象から外れます。[API リファレンス](docs/api.md#machine-resources)
+
+別の機械へのマシンリソース中継では、宛先 Dashboard に 4 秒、中継全体に 5 秒の期限を設けます。
+
+### Fresh の終了記録を公開直後から安全に読み取る
+
+- 一時ファイルのハードリンクを公開した直後に読み取り側が複数リンクとして拒否する競合を修正します。macOS/Linux の上書き禁止の原子的 rename を使い、既存の記録の保護と所有者・権限・リンク数の検証は維持します。
+
+### 子の生死が分からないときは消さない
+
+`tmux has-session` が不明を返した場合は、生きていないと見なして片付けていた動作をやめました。確かめ直しても不明なら、session・登録・作業 folder を残して `runtime/spawn_incidents.log` に「unknown」と記録します。
+
+### 別の機械の cockpit から、端末の大きさ合わせと遡りを中継する
+
+端末の preview が見る側の桁と行（`cols` / `rows`）を運べるようにし、キー送信に PageUp / PageDown と wheel を足しました。同じ機械の cockpit が対応しているときだけ capability に `viewport` が付き、見る側はそのときだけ新しい項目を送ります。取得の回数は増えません。
+
+### `LC_ALL=C` の環境で起こした子が起動直後に消えないように
+
+tmux 3.8 は UTF-8 でない client に TAB を `_` で返すため、`LC_ALL=C` の shell から起こした子は生きているのに「session が無い」と判定され、launcher が片付けていました。tmux を呼ぶときの client の locale を UTF-8 にそろえました（子の session と tmux server の locale は変えません）。
+
+### Antigravity の New agent を effort high 選択済みで開く
+
+- New agent とスマホの Antigravity 起動フォームは、effort の既定値 `high` が選ばれた状態で開き、そのまま Launch できます。別の effort を選べばその値で起動します。スマホで effort が任意の経路では、未操作のまま起動すると選んだモデルの既定値を使います。
+- Antigravity の `effort_default` を `high` にしました。`effort_required` は `true` のままで、effort 無しの API 要求は従来どおり拒否し、`gemini-4-neon-high` / `medium` / `low` を 1 つのモデルとしてまとめる表示も維持します。
+
+### 狭い pane でも Antigravity の承認と質問を「need you」に
+
+- MCP の「Allow calling this tool?」は、見出しから controls までを選択肢番号で区切り、折り返しを含めて 6 択と照合します。50 桁で tool 名が途中で折れる場合も検出します。
+- 「Run this command?」も、50・36 桁で controls と status が切れる場合に検出します。
+- 36 桁で controls と status の行が切れる場合も、Antigravity の質問カードを question として検出します。
+
+### Claude Code が会話を別の session に移しても、Reader が続きを読む
+
+Claude Code は会話の途中で、続きを新しい session の記録へ移すことがあります。これまでは移る前の記録を読み続けたため、Reader がその時点で止まり、送った message も受け取りの確認が付きませんでした。移った先をたどり、Reader・履歴・再開が続きの会話を使います。起動時に選んだ tool の制限は、移った後の再開にも引き継ぎます。
+
+### スマホの Mail の「全文」が別の Mail を出すのを直しました
+
+- 同じ件名の別の Mail の本文を「全文」として出すことがありました。preview が空、時刻が無い、±600 秒の候補を全部確認できない（20 件超・page の境目）、600 秒より離れた候補しかない、読めない候補がある、一致が 1 つに決まらないときは「Full Mail unavailable.」と出します。
+- 一致は preview 全体（正規化後、末尾の省略記号を除く）が本文で始まる場合だけです。
+- 件名・本文・切り詰め状態が同じ再送は、同じ Mail として扱います。
+- 本文が記録に無い card は、「全文」ボタンを出しません。
+
+### 親のいない session の Mail 道具を Claude と同じにする
+
+親のいない direct binding だけ、session-bound proxy が Claude の直接接続と同じ
+ORRERY Mail の道具を出すようにしました。親のある子は今の 11 個のままです。
+
+- `AGENTSTACK_PROXY_STANDALONE=1` を明示した standalone 起動だけが広い面を得ます。
+  親の環境変数が無いだけでは広げず、判定できない Codex App bridge も 11 個のままです。
+- 固定する引数（自分の名前・project・token）は 1 つの表から dispatch と schema の
+  両方に適用し、上流 schema からはその引数を隠します。`reserve_files` などの
+  既存名は残し、同じ働きの上流名は二重に出しません。
+- `register_agent` / `macro_start_session` / `ensure_project` は、別の名前・project・
+  token を渡す呼び方を拒否します。`register_agent` などの返り値からは
+  `registration_token` 系を redact します。
+- `retire_agent` / `unretire_agent` は自分だけ、contact 系は自分の側だけを固定します。
+- standalone の Claude/Codex/Antigravity/永続 profile では 28 個を出したまま、
+  `macro_contact_handshake`・`search_messages`・`summarize_thread`・
+  `retire_agent`・`unretire_agent` の 5 つだけ自動承認から外します（Claude
+  トップレベルと同じく確認を出します）。承認一覧は
+  `hooks/child_resume.py` の `PARENTLESS_APPROVED_TOOLS` 1 つが正本です。
+  親のある子の承認一覧は変えません。
+
+固定引数の表の全行、別名の拒否、秘密の非表示、起動経路ごとの standalone 判定を
+試験で固定しました。Codex App bridge は bootstrap 前には root と child を区別
+できないため、狭い方（11 個）に倒しています。
+
+### Antigravity の Exit と既定のモデルを直す
+
+入力欄に `/exit` が残って候補一覧が開いたままの Antigravity は、画面の Exit をやり直しても終了できませんでした。選択中の候補がちょうど `/exit` のときは、貼り直さずに確定します。
+
+Gemini の既定と予備のモデルを `gemini-4-neon-{high,medium,low}` にしました。`agy models` が読めるときは、一覧にないモデルでの起動を拒否します（黙って別のモデルで動かさない）。
+
+### Antigravity の top-level を Claude と同じ統括の入り口に
+
+`agent-start-gemini` は、素の起動でも New agent の親なし起動と同じ `--settings`（管理対象の ORRERY Mail tool の許可と statusLine）を渡し、`AGENTSTACK_GEMINI_INTERACTIVE=1` で起動します。`--mode accept-edits` と `command(*)` は端末 sandbox の off を選んだときだけ、`on` は `--sandbox` のみです。`AGENTSTACK_CHILD_SANDBOX` は top-level では見ません。`~/.gemini/antigravity-cli/settings.json` は丸ごと渡さず、Antigravity 自身に読ませます。
+
+New agent の Hermes には権限の選択（Use setting / Workspace / Full access）を追加し、未指定なら従来どおり `AGENTSTACK_CHILD_SANDBOX` に従います。選んだ Workspace / Full access は保存し、resume でも維持します。fresh ではこの選択肢を拒否し、画面も Fresh では隠します。dsh と Hermes の子の PATH にはインストール先の `bin` を前置し、`agentstack-protected-roots` などを Claude / Codex と同じように使えるようにしました。tmux 外の起動で settings を含むコマンドが壊れないよう、生成する INNER の引用も直しています。`delegate` skill の待ち方と予約 tool 名も 5 harness 向けに直しています。
+
+### Gemini も Claude・Codex と同じ管理指示と Mail 設定を使う
+
+tier1 install は `agentstack-gemini-setup` で `~/.gemini/config/mcp_config.json` の
+`orrery-mail`、利用者 hook、共通の管理指示 `~/.gemini/config/AGENTS.md` を設定します。
+Claude と Gemini の両方が未設定なら Claude の MCP 登録の 1 回の承認で両方に適用し、
+Gemini だけ未設定なら Gemini の承認を求めます。設定済みの Gemini は承認なしで更新します。
+別の `--configure-mcp` は要りません。
+指示 block は project scope でも書き、cutover で instance scope に変わったときは
+既知の block を置き換えます。中身は Claude・Codex と同じ共通指示で、子の Gemini も
+この全体 file から読むため、workspace の rule には重ねません。
+
+install 後の案内、`agentstack-doctor`、子の起動は同じ block を確認します。空の
+`mcp_config.json` でも設定でき、他の server と top-level key は保ち、uninstall は
+管理分だけを消します。
+
+`codex/AGENTS.md` の `delegate` の説明は harness 共通にし、`$delegate` などの
+Codex だけの書き方は Codex の節へ移しました。更新前の template は
+`instruction_templates.json` に残すため、既存の管理 block は編集扱いにならず
+legacy として更新できます。
+
+### Mail を送るたびに、止まった agent の行を全部作り直していたのを直しました
+
+- 止まった agent の行は、Mail の DB の書き込み（`-wal`）が動くたびに全部作り直されていました。agent が 1 通送るだけで、600 体の fixture で 594 体が作り直しになっていました。
+- 行の作り直しは、その agent の登録と状態が変わったときだけにしました。Mail を書いた直後の一覧は 268 ms から 127 ms になりました。
+
+### NETWORK を差分更新にし、閉じている間は本当に止め、DECK を外す
+
+NETWORK は poll のたびに全部の node と edge を作り直し、力学も再点火していました。600 体・Mail 4,000 件の fixture では、1 回の更新が平均 224 ms でした。変わった node の属性だけを更新し、edge は組が同じなら数と幅だけを直すようにして、48 ms になりました。全体の作り直しは、node の増減や edge の組が変わったときだけです。
+
+`net-pause` は、これまで poll を止めるだけで、走っている力学・Mail の彗星・CSS の animation は動き続けていました。pause で rAF と彗星を止め、animation も止めます。resume で戻ります。
+
+カード表示（DECK）と、その切り替えを外しました。古い `?view=deck` のリンクは NETWORK を開きます。
+
+### 何もしていないときの dashboard の CPU を下げました
+
+- 終了した agent の履歴は、その会話記録と Mail の DB が変わったときだけ読み直します。
+- スマホへの通知の見張りと、止まった turn の見張りは、動いている agent だけを見ます。
+- 一覧を作り直す 1 回の中で、同じファイルを何度も確かめないようにしました。
+
+### 別の機械の ORRERY から、この機械の agent を Exit できるように
+
+スマホと同じく一回限りの許可を取ってから止めます。止めてよいかはこの機械が決めます。peer Mail も変わるため、入れるときは Mail の更新が必要です。
+
+### 子エージェントのファイル読み取りと一括編集の指示を選べるように
+
+Claude Code・Codex・Antigravity・dsh・Hermes の標準起動で、ファイルのまとめ読みと予約を取った一括編集の指示を追加できます。既定はオフです。起動 API の世代を 75 に更新しました。
+
+### スマホ Reader の Mail カードで宛先の名前を隠さない
+
+送信者と同じ行に収まらない宛先を、`data-mode=icons` で顔だけにせず、送信者の次の行へ折り返して顔と名前を並べるようにしました。折り返した行にも収まらない場合は宛先ごとに折り返し、1 つの名前が行より長いときだけ末尾を省略します。1 行に収まる場合は従来どおりで、宛先が 1 体のときの表示、時刻の位置、タップで相手の会話を開く動作、Mail の糸の位置は変わりません。`+N` の省略表示は廃止しました。
+
+### スマホのグラフで役割の札が文字に合うようにする
+
+- 拡大時に文字の実寸で枠を合わせ、エージェントの状態が変わっても文字を枠の手前に表示します。長い役割には末尾に「…」を付け、全文は Reader のエージェント詳細で確認できます。
+
+### Change effort for running dsh and Hermes agents
+
+The dashboard applies supported effort changes to the next request in the same conversation. Cards explain when the model offers no selectable effort or its capability data is unavailable. Dashboard API generation 74 adds `effort_unavailable` to the agent roster.
+
+### デスクトップから別の機械のターミナルへ入力
+
+- 別の機械の cockpit から届いたキー（名前付きのキー・文字・制御文字）を検証してから pane に渡し、送信の受領の詳細を返します。キーを断るときは理由を返します。
+
+### エージェント一覧の更新を軽く
+
+- インスタンススコープの Dashboard で、現役一覧の更新時は終了済みエージェントのカード情報を全体一覧が必要になるまで読み込みません。
+- Codex のロールアウトは、起動フックと同じバイト上限で先頭のメタデータを確認します。一覧のバインド確認とカード表示は、同じファイル版の読み取り結果を再利用します。
+- Claude の保存済みツール設定と dsh／Hermes の接続設定の検証では、同じファイル版の検証コードを再利用します。
+- 終了済み行のカードと再開判定でファイルの確認結果を共有し、変更のない補助ファイルの再読み込みを減らしました。
+- dsh の履歴照合は、1回の照合で確認済みのランタイムディレクトリを使い、応答前に現在の場所を確認します。
+
+### Codex App bridge と決定的daemonの health_check 連打を止める
+
+Codex App bridge の wake は、binding ごとに delivery DB へ接続するたび `active_instance_id()` で `health_check` を打っていました。旧既定の 0.25 秒 poll と6 session では5秒に240回になります。`AgentMailClient` が直前の成功を最大5秒（`INSTANCE_CACHE_SECONDS`）再利用し、失敗は覚えないようにしました。隔離したMailと6 bindingの実wake tickでは、5秒あたり240回から1回（0.2回/秒）になります。wake の既定 poll も 0.25 秒から1秒へ上げました（coalesce は2秒のまま）。
+
+決定的daemonも、呼ばれるたびに `health_check` と自分の `whois` をHTTPで打っていました。直前の成功から最大5秒（`VERIFY_TTL_SECONDS`）だけ再利用し、`runtime_status` は窓の間、profileとconnectionのlocal値だけを返します。隔離したMailで連続100回の通常呼び出しを数えると、`health_check` は100回から1回になります。
+
+安全のためmanagement socketのinspectは各callで続け、binding・credentialの世代・instanceの変化は待ち時間なしで拒否します。HTTP側だけのinstance不一致と自分のwhois rowの変化は最大5秒遅れます。どの照合失敗でも覚えを捨て、次のcallで必ず照合し直します。peerのwhoisとsend直前のrow確認は変えていません。
+
+### Changed
+
+- The phone can send a message with line breaks. Enter adds a line, and the message is sent as one turn after Review and Send once. Pasted CRLF, CR and Unicode line separators become plain line breaks, and only trailing line breaks are dropped. Answers to a question or an approval, and steering the current turn, stay one line.
+
+### 別の機械のエージェントを親に指定して子を起動
+
+起動 API の `parent` に `名前@機械` を指定すると、Peer Mail で接続した機械のエージェントを親にできます。子からの完了報告や入力待ちの通知は親の機械に届き、両方のダッシュボードのピア一覧から親子関係を参照できます。
+
+別の機械にいるエージェントの role も Peer Mail 経由で更新できます。変更は対象エージェントがいる機械のダッシュボードに保存されます。Telemetry API 73 で role 更新のエンドポイントと `parent_party` を追加しました。
+
+### スマホの Graph で、別の機械どうしの Mail も DEMO 中に光る
+
+別の機械の agent どうしが交わした Mail は、手元の graph の送り手・宛先に居ないため、彗星が飛びませんでした。peer snapshot の配信済み message を同じ彗星の列へ流し、件名はその message のものを使います。DEMO 表示の伏せ字は、件名・agent 名・機械名にもそのまま掛かります。
+
+peer snapshot の取得が返らないまま次を止めないよう、9 秒で打ち切って次の周期で取り直します。Activity を開いていない最初の画面でも、2 台目以降の雲・agent・Mail の光が出ます。
+
+### 他の機械の端末を開いている間もエージェント一覧とグラフを再利用
+
+スマホで他の機械の端末をプレビューしても、中継元のダッシュボードはエージェント一覧とグラフのキャッシュを保持します。プレビューのポーリングが表示の組み立てと重なっても、組み立て済みの結果を使えます。
+
+### 別の機械の Mail と installer の取りこぼしを直す
+
+- dashboard の相手機械設定で `cert_sha256` が書かれていて 64 桁の 16 進でない場合は、その相手機械を使わずに飛ばすようにしました。省略時はこれまでどおり証明書から fingerprint を作ります（`dashboard/server.py`）。
+- 別の機械の会話では、`@` の無い Mail の相手をまず `名前@その機械` で解決し、`名前@手元の機械` は手元の agent として開きます（`dashboard/mobile/conversation.js`、`dashboard/mobile/mobile.js`）。
+- network view の edge drawer は `名前@label` の形だけを追加で受け付け、手元の DB に残る別の機械の相手との Mail を双方向に返します。ほかの API の名前検査は変えていません（`dashboard/server.py`）。
+- 別の機械の Reader では 16 MiB を超える PDF・動画を開けない制限を `docs/peer-mail.md` と `.en.md` に書きました。
+- スマホの一覧で別の機械の Mail を押したときも relay を保ち、手元と別の機械のペアでは先頭がどちらの機械かで Forward/Reverse を切り替えます（`dashboard/mobile/mobile.js`）。
+- installer は `uv` が PATH に無いとき `$HOME/.local/bin/uv` と `$HOME/.cargo/bin/uv` も探し、見つけた path を preflight と provisioning の両方で使います（`scripts/install.sh`）。
+
+### PC の画面で別の機械どうしの Mail を開く
+
+- ネットワーク図で同じ別の機械の 2 人の線を押したときは、PC の drawer がその機械へ `/api/edge-messages` だけを中継し、`@機械` を外した名前で 1 本のスレッドを開きます。中継は GET だけ、2 つの名前と 80 件までの limit に限ります。
+
+### 機械を表す既定の形の印を消し、色だけで見分ける
+
+- ネットワークの雲・機械の見出し・端末やスマホの機械バッジから既定の ▲ ■ ◆ ● などの形を消し、機械名と色（利用者が自分で選んだ絵文字はそのまま）だけで表示します。
+
+### スマホの New agent で起動する機械を選べるようにする
+
+- 端末の New agent に機械の名前と色の列（選んだ絵文字があればその絵文字）を足し、既定の手元はそのままに、別の機械を選んだときは model・フォルダ・effort の候補をその機械の `/view/spawn` 系から取り直して起動し、結果と確認画面に名前と機械を出して、その機械の会話や terminal をそのまま開けるようにしました。中継で通すのは `/view/spawn` 系の 4 GET と 1 POST だけで、待ち時間を延ばすのもこの経路に限り、途中で切れても receipt の再照会で結果を確かめられます。
+
+### スマホの Reader で DEMO 中も inline code の絶対 path を開ける
+
+DEMO 表示が on のとき、返信本文の絶対 path を link にしていませんでした。3 条件（inline code・空白入り folder・DEMO on）を 1 つずつ変えると、DEMO on だけで link が消えていました。表示は伏せ字のまま、`path-probe` には元の path を送り、押すと元の path で既存の preview を開くようにしました。inline code の見た目と、実在しない `/compact` などの code はそのままです。
+
+### スマホで手元と別の機械のあいだの Mail を 1 本の一覧で開く
+
+- 片方が手元・片方が別の機械の線は、手元の Reader が受信した行と相手の機械の Reader が受信した行を、それぞれの受信の行から取り、時刻順に合わせて表示します。`@機械` の shadow 名は、その線を指定した読み出しだけに通し、ふだんの一覧には出しません。
+
+### スマホの Mail で Older を開いたまま最新に戻らない
+
+ほかの機械の Mail を Older で遡っている間、定期の最新取得が一覧を作り直して最新に戻していました。期間と対象の機械が同じ間は古いページを保ち、Newer で戻り切ってからは今までどおり更新します。
+
+### スマホのグラフに Mail の線とコメットが出ない不具合を修正
+
+- Mail の履歴が多い環境で、一覧の問い合わせが 2 秒の上限で打ち切られていました。表をつなぐ順番を固定します。
+
+### スマホの待機中に 50 ms を超える long task を出さない
+
+- Activity の一覧は行ごとに要素を使い回し、同じ snapshot や同じ Mail 応答では描き直しません。新しい Mail や状態変化があった行だけを足します。
+- Graph の作業中／待機中メニューは、文脈残量が変わったときに行を作り直さず meter だけを更新します。
+- node を作り直さない poll では、ring animation の位相を読み取りません。
+- 時刻表示は `Intl.DateTimeFormat` を 1 つだけ作り、行を組み立てるたびに作り直しません。
+
+### スマホのミニマップを snapshot のたびに作り直さない
+
+- 名前と状態が変わらない agent の node は、snapshot が届いても同じ SVG 要素のまま更新します。文脈残量の変化は arc の dash だけを描き直し、並びが変わっただけの spawn や同じ内容の peer snapshot では再構築しません。
+- 似顔絵のない agent は、画像の読み込みが失敗するまで `image.pimg` を表示しません。似顔絵のある agent の表示は変わりません。
+
+### スマホのグラフ描画中に毎フレーム layout を測らない
+
+- マシン名のクラウドラベルは、文字か font が変わったときだけ `getBBox` で測ります。同じ文字列を毎フレーム測ると、同期 layout が発生していました。
+- SVG の表示サイズは `ResizeObserver` が知らせるまで保持し、`getBoundingClientRect` を毎フレーム呼びません。
+- window の `resize` では、`applyView()` より先に cache を捨てます。回転直後に古い寸法を読んで再配置しない、という穴を塞ぎます。
+- 非表示中の 0×0 は覚えません。表示直後に同期で `fit()` しても 354×350 の fallback になりません。
+- 同じ `viewBox` と zoom 表示は書き直しません。
+- 28 node の DEMO 相当の測定では、グラフが落ち着いた後の long task は CPU を 4 倍に絞っても 0 でした。配置が動いている間は、まれに 50 ms 前後が残ります。実機では未確認です。
+
+### スマホの一覧に別の機械の Mail を混ぜる
+
+- ≡ の一覧は、手元とつながっている機械の `/view/mail` を機械ごとの cursor で読み、受信の行を時刻順に 1 本へ合わせます。行は名前だけを出し、名前ごとにその agent のいる機械の色（手元は手元の機械の色）にし、機械名は title／aria-label に置きます。不通の機械は一覧の上に小さく出します。相手の作業の履歴は混ぜません。
+
+### dashboard が同じ入力の読み直しと compile を繰り返さない
+
+- `~/.claude.json` の解析結果を file の版ごとに共有し、roster のたびの再読をなくしました（`dashboard/server.py`）。WSL の `wslpath -u` も同じ Windows path の成功結果を覚え、失敗は次の観測でやり直します（`hooks/child_tools.py`）。
+- `mail_signals.session_names()` は `runtime_tmux.py` を 1 回だけ `runpy` で読み、以後は同じ code を使います。session 一覧や設定判定は毎回取り直します（`dashboard/mail_signals.py`）。
+
+### スマホのグラフから別の機械どうしの Mail を開けるようにする
+
+- 別の機械の 2 人をつなぐ線を押したときは、その機械の Reader に `@機械` を外した名前で問い合わせ、一覧と本文の両方を同じ画面で開きます。中継で読める GET は `/view/mail` と `/view/message` だけを増やします。
+
+### スマホのグラフの右上の操作を goo menu にまとめる
+
+- 選択・検索・設定・全画面の 4 つを 1 つの丸に畳み、押すと液体のように分かれて開くようにしました。
+
+### スマホの Reader で返信の絶対 path と show_files の file を開ける
+
+- `/Users/…`・`/home/…`・`~/…` の絶対 path を PC の cockpit と同じ `path-probe` / `path-image` で link にし、Markdown は読める表示、画像はそのまま開けるようにしました。`show_files` で示した file の chip も既存の preview を開きます。
+
+### スマホの Reader で inline code の長い path を開く
+
+バッククォートで囲んだ path が `、` や `。` などの全角の句読点を含むと、そこで打ち切られて実在しない候補になり、link になっていませんでした。inline code の中身全体が `/` か `~/` で始まるときは中身全体を 1 つの候補にし、実在する一番長い先頭部分を link にします。後ろに引数が続く場合は今までどおりで、地の文と fenced code の扱いは変わりません。
+
+### macOS で旧ユーザー指示ファイルの移行が provenance 属性の付与で止まる問題を直す
+
+macOSで旧ユーザー指示ファイルを更新するとき、OSが新規一時ファイルに付与する `com.apple.provenance` 属性だけが増えても移行を続けられるようにしました。既存の拡張属性、ACL、権限、指示文本文の検査は維持します。
+
+### role の絵文字を廃止
+
+dashboard の role annotation から絵文字を外しました。role はテキストだけで保存・表示し、`/api/annotate` や spawn が受け取った `emoji` は保存も表示もしません。保存済みの `annotations.json` に残る絵文字は読み取り時に無視し、移行は行いません。role 本文に利用者が書いた文字は変更しません。マシンの目印としての絵文字は対象外です。delegate skill と同梱の demo も絵文字を生成しなくなりました。
+
+### 実行中の effort を Claude Code・Codex・Antigravity でも変更
+
+- 画面の effort slider から、実行中の Claude Code は `/effort`、Codex は `/model --reasoning=`、Antigravity は `/effort` を既存の pane 送信ガード経由で送り、次のリクエストから適用します。Hermes は起動時の値のままです。
+
+### スマホからも My Browser を使う
+
+- New agent のブラウザー欄に Settings で選んだブラウザーと接続状態を表示し、選択したブラウザーで起動します。Reader と Session controls の表記も My Browser に揃えます。
+
+### スマホでエージェントのアイコンを再利用
+
+- 取得できたエージェントのアイコンをブラウザーのキャッシュから再利用し、画面を開き直すときの再取得を減らします。
+
+### スマホの Reader から参照付きで送信
+
+- 「参照を付けて送信」で引用付きの入力が端末に届きます。送信を始める前のエラーでは下書きが戻り、端末から受領の応答が時間内に返らない場合は「Outcome unknown」が表示されます。
+
+### Dashboard の起動確認を軽量化
+
+インストールと systemd 起動時の Dashboard 確認に、エージェント一覧の代わりにバージョン API を使います。セッションや履歴が多い環境でも、一覧の生成を待たずにサービスの応答を確認できます。
+
+### Mail 通知の待ち時間を短縮
+
+- tmux の宛先、セッション設定、画面の事前確認をまとめ、通知前のプロセス起動を減らしました。
+- Linux では `inotifywait` があれば signal をイベントで検出します。無ければ2秒間隔で確認します。
+
+### Mail 通知の待ち時間を短縮
+
+- watcher は一時ファイルから signal への rename を検出し、pane を確認して通知を貼り付けます。Linux では受信者フォルダを配送後も残し、次の通知から既存の inotify watch を使います。
+
+### Dashboard 起動時のエージェント一覧生成を共有
+
+起動直後の通常の `/api/agents?scope=live` リクエストは、既定の履歴期間で停止監視と一覧の生成を共有します。リクエストが来ない場合も停止監視は自分で一覧を取得し、通常の確認間隔で停止を検出します。
+
+### ソケット指定のない `tmux kill-server` を拒否
+
+agent のシェルは `$TMUX` を持つため、`TMUX_TMPDIR` を変えただけの `tmux kill-server` は全 agent が入っている既定の server を止めます。`-L` か `-S` の指定がない `tmux kill-server` を、実行前の hook で拒否するようにしました。隔離した server は `tmux -L <名前>` で作って片付けてください。Codex では、plugin の hook を `/hooks` で承認した場合に効きます。
+
+### インスタンススコープ移行後の子エージェント登録
+
+`agentstack-preregister-child` は Mail の `whois` が返すエラー種別から名前の空きを判定します。新しい Mail では移行前の別プロジェクトに属する名前を候補から外し、Mail に接続できない場合や認証に失敗した場合は事前登録を中止します。エラー種別を返さない古い Mail では従来どおり文言で判定し、区別できない応答は空きとみなしません。
+
+### Tests
+
+- Reserve the isolated global HTTP fixture socket through child startup to avoid parallel-worker port reuse without weakening real HTTP assertions.
+
+### Tests
+
+- Wait for the asynchronous notification signal before exercising the real Claude PostToolUse hook; retain notification content and delivery-completion assertions.
+
+### オプトイン隔離 Peer Mail の HTTPS 配送・`.signal` 自動起床・最小 CLI と検証ランブックを追加
+
+既定オフのまま既存ローカル ORRERY Mail（ツール一覧・スキーマ・テーブル・`fetch_inbox`/`since_id`・稼働中サービス）を変更せず、明示的オプトイン（`--peer-mail-config`）で 2 台の `instance` スコープ ORRERY Mail 間を結ぶ最小構成の Peer Mail 基盤と公開ドキュメントを追加しました。
+
+- **双方向認証付き HTTPS 直接 push と DB/インスタンス拘束**: 明示的非ワイルドカード IP にバインドする TLS 1.2+ リスナー（ECDSA P-256 IP-SAN 証明書 SHA-256 ピン留め・ワーカー単位のハンドシェイクタイムアウト）上で単一現行 HMAC-SHA-256 鍵と 120 秒リプレイ防止を検証し、通常 Mail と同一の DB・`instance_id` に拘束したうえで `address-confirm`・`push`・`receipt` を処理します。
+- **既存 ORRERY Mail `.signal` 経路による自動起床**: 受信承認（`contact_policy=open`）と分離した自動起床承認（`approve-wake`）により、承認済みリモート受信時に件名・本文を含まないメタデータ専用 `.signal` ファイル（`peer_<id>.signal`）を原子的に出力し、失効（`revoke`）時に保留中シグナルを即時削除します。
+- **最小オペレーター CLI・隔離 1 ペア検証スクリプト・日英ドキュメント**: `agentstack-peer-mail`（`prepare-db`・`init-tls`・`pair-register`・`approve-receive`・`approve-wake`・`status`・`revoke`）、安全ガード付き 1 ペア検証スクリプト `scripts/peer-mail-isolated-pair.sh`（重複送信・未承認宛先・受信側再起動・失効を検証する `self-test-loopback` 含む）、および日英リファレンス（`docs/peer-mail.md`・`docs/peer-mail.en.md`）を追加しました。
+
+### managed catalog の接続方式と Ubuntu WSL の確認範囲の説明を更新
+
+[managed catalog リファレンス](docs/managed-catalog.md)（[English](docs/managed-catalog.en.md)）で、従来の「`legacy` mode に限る」という表現を通常の接続方式（`legacy` mode。`global` mode ではない方）と明示し、2回目以降は「通常の接続方式」で統一しました。機械向けの値（`legacy`、`unsupported_mode`、`unsupported_platform`）はそのまま残しています。
+
+あわせて実 Ubuntu WSL の確認範囲を現状に合わせ、`OpenCode Go` × `dsh` のみ Secret Service 参照・実キーを使った子の起動、作業実行、ORRERY Mail の往復、終了までを確認済みである旨を記載しました。残りの5組（`OpenCode Go` × `Hermes`、`DeepSeek` × `dsh` / `Hermes`、`Local` × `dsh` / `Hermes`）および標準設定例からの新規導入・resume の通し受け入れは引き続き未確認であり、Linux 全般の動作保証ではない旨も明記しています。
+
+### Peer-Mail v1 の加算的受領取込・ワイヤー契約・共通ツール契約を追加
+
+マルチマシンネイティブ Mail の第一段階として、既存のローカル Mail（`messages`・`message_recipients`・FTS・`since_id`・既定ツール一覧およびローカル応答形）を一切変更せず既定オフのまま維持しつつ、以下の機能を追加しました。
+
+- **v1 機体間ワイヤー契約（`peer_mail_wire.py`）**: 厳密な UTF-8 正規化 JSON、`PM1-REQ` / `PM1-RES` の HMAC-SHA-256 署名（`Peer-Mail-Meta` / `Peer-Mail-Signature`）、`envelope_digest` SHA-256、3 操作（`address-confirm`・`push`・`receipt`）の固定テストベクトル 7 値の検証、および型不正・深ネスト入力（`RecursionError` / `MemoryError` を含む）の安全拒否と認証済み不正本文での nonce 消費を実装しました。
+- **加算ストレージ・隔離 DB 準備・有効化前検査（`peer_mail_store.py`）**: 両端の `instance` scope（`health_check.scope_mode`）および加算テーブル・トリガ存在確認を必須化し、`CHECK`・外部キー・他テーブルトリガ・ビューおよびビューの `INSTEAD OF` トリガ・`sqlite_sequence` 採番上限を保った単一トランザクション内の原子的再構築・実動作プローブを実装しました。さらに認可版・現在鍵のコミット点検証、ロック取得後クロックによる厳密期限判定（`now < T` / `now < Q`）、発行記録照合型の不透明参照オブジェクト `{"v": 1, "ref": "<opaque>"}`、主体・ストリーム版束縛署名付き `peer_cursor`、必須 UUID `request_uuid` による参照失効後を含む冪等再試行、固定（遠隔送信者, ローカル宛先）組の wake 承認と取消時即時失効を実装しました。
+- **共通ツール契約と主体認証（`peer_mail_service.py`・`app.py`・`tool_descriptions.py`・`mcp_server.py`・`agent_mail_client.py`）**: 両端 `instance` scope かつ事前検査通過時のみ `mail_capability: "peer_mail_v1"` を公開し、呼出しごとの明示 `mail_capability` 指定を必須化（未指定・未対応値はローカルフォールバックせず `PEER_MAIL_UNSUPPORTED` で拒否）しました。直接サーバーは `caller_agent_name` + `sender_token`、bound proxy はセッション結合資格を用いて、`whois`（`@Name@machine` 対応・不透明オブジェクト `peer_recipient_ref` 返却・内部確認 ID 非露出）、単一宛先 Markdown 送信（UUID `request_uuid` 必須）、`fetch_inbox`（`limit` 1..100・ローカル条件混在禁止・単件読取時 `include_bodies=true` 必須・他主体/未知参照の非開示同一エラー）、`reply_message` を提供します。
+
+### ハイフン付き UUID の `mail_instance_id` と非 Mail 行を含む一覧でスマホ通知とスナップショットが失敗しないように
+
+- `dashboard/mobile_projection.py` と `dashboard/mobile_push.py` が、36 文字のハイフン付き小文字 UUID 形式の `mail_instance_id` も受理し、共通の正規化関数で 32 文字の小文字 hex に揃えて扱うようにした（大文字・長さ不正・壊れた形式は引き続き受け付けない）。
+- `mail_instance_id` がある一方で `mail_agent_id` が `None` や欠落している非 Mail セッション行、1 行だけ壊れた Mail ID を持つ行、あるいは同じ `(mail_instance_id, mail_agent_id)` が複数行に重複した衝突行が一覧に混在しても、例外で一覧全体を落とさず該当行のみ Mail ID 無し扱いとして安全に隔離するようにした。
+- instance scope モードの `/api/graph`・`/api/mobile-mail` 等に DB 検証済みの `mail_instance_id` を含め、`SnapshotStore` が取得順に依存せず一致するインスタンス同士のみを結合するようにした（不一致・未付与の応答は `unavailable` 扱いとし、別インスタンスの `last_active` や履歴が混入しないようにした）。
+- 切替前に保存された「Work finished」購読は不透明なダイジェスト鍵で保存されており他インスタンスや同名再利用と安全に区別できないため自動引き継ぎは行わず、端末の通知登録と「Reply needed」は維持したまま必要なエージェントのみ再選択する運用とした。また、対象エージェントの購読を ON/OFF した際に、そのエージェント名に一致し現在のアクティブ一覧に存在しない旧鍵だけを整理するようにし（他エージェントの購読は自動削除しない）、切替前から登録済みだったエージェントの再選択や OFF による枠解放が `agent_limit` で詰まらないようにした。
+- 高負荷時に `/api/agents` の応答に数秒かかる環境でスマホ通知の確認・保存がタイムアウトし `400` になる問題を修正した。未登録端末や未監視エージェントの `status` 確認は保存済み状態から即答して `/api/agents` 取得を省き、通知経路の `/api/agents` タイムアウトを 20 秒・クライアントの `status`/`save` 待機を 25 秒に引き上げ、取得タイムアウト・障害時は `503`（`roster_timeout` / `roster_unavailable`）とビジー案内メッセージを返すようにした。
+
+### 新規 install を最初から instance scope で開始
+
+新規に ORRERY Mail を install すると、空のデータベースを初期化する時点で単一の canonical project と `namespace_metadata.scope_mode=instance`、`connections/local.json`、`protected-roots.json` を書き込み、最初から `instance` scope で起動します。切替は不要です。明示的な `scope_mode=project` や業務テーブルに 1 件でもデータがある DB は初期化しません。初期化が途中で止まった場合は、次回の実行が不足しているファイルだけを補完します。既存の `project` scope 環境、`--update-mail`、既存の `install-state.json` は変更しません。データのある `instance` DB と設定が食い違う場合は、`project` profile を書かずに停止します。
+
+`instance` DB では、再 install の全経路で `scope_mode`、`expected_server_instance_id`、`canonical_project_key`、profile の alias を DB と照合します。`project` の `PROJECT_KEY` が symlink でも、`env.sh`・DB・`local.json`・Codex App Bridge は入力表記で一致し、`protected-roots.json` だけが解決済み物理パスを記録します。既存の有効な台帳は保持し、不正な台帳は上書きせず停止します。読み取り専用の検査は DB と WAL を複製してから開くため、`storage.sqlite3-shm` を変更しません。複製中に `wal_checkpoint(TRUNCATE)` が走った場合は stat の変化を検知して最大 3 回複製し直し、なお不整合なら読み取り専用 URI からの SQLite Backup API でスナップショットを取得します。
+
+新規環境の `agentstack-scope-migrate plan` は `ready` / `not-needed` を返します。既に `instance` の DB では、Cockpit など移行前提の capability が未記録でも plan を止めず、その旨を `notes` に出します。一方、旧 Mail の再起動ループや危険なディレクトリなど稼働中の異常は `blocked` のままです。
+
+`--dry-run` でも DB と `local.json` の不一致を検査して非 0 で停止し、停止中の空 DB では実際の初期化・再開メッセージを表示し、`plan --json` の入れ子 `preflight_checks.issues` もトップレベルの結果と一致します。
+
+初期化と中断再開は DB commit → `protected-roots.json` のマージ → `connections/local.json` → 自己検証の順で書き、完了後の通常再 install は既存台帳を書き換えません。台帳の読取・検証・マージ・書込は DB commit の前から writer lock 内で行います。空判定は `enrollment_requests` / `enrollment_audits` を含む全業務・履歴テーブルを対象にし、`sqlite_*`・既知のメタデータ・FTS を除きます。`mail_message_id_floor` の正の値や `sqlite_sequence` の正の seq を持つ DB は既使用として初期化しません。symlink と実体パスを切り替えた再 install では、`local.json` がまだ無い未完了 DB も含めて保存済みの `human_key` 表記へ `PROJECT_KEY` を揃えます。
+
+### ORRERY Mail の移行前点検と起動待ち・signal 権限・tmux 指定を直す
+
+`agentstack-scope-migrate plan` と `install.sh --dry-run` の読み取り点検を広げ、管理ソケットの一部破損や `LC_ALL=C` の影響を「対象なし」と誤認しないようにしました。あわせて、実行時の次の不具合を直しました。
+
+- launchd の `bootout` 後に同じ GUI ドメインを実測し、`UNLOADED` / `TIMEOUT` / `UNOBSERVABLE` の 3 値で待つようにしました。未解除・観測不能のまま `bootstrap` や `nohup` へ進まず、二重監督を防ぎます。
+- ORRERY Mail の起動境界に `umask 077` を固定し、`signals` は検証済みの親ディレクトリからの相対作成で `0700`、signal ファイルは `0600` にしました。
+- tmux 3.6 以降でペインを指定するときの `=セッション名:` 形式に修正しました。
+
+### ダッシュボードで headless ブリッジの稼働状態を表示
+
+起動記録と実行中プロセスの環境マーカーが一致する常駐 headless ブリッジを DECK と NETWORK に稼働中と表示し、Kill と退役を拒否します。Mail の project scope と instance scope の両方に対応します。
+
+### スマホの Terminal の表示行数を増やし、過去の行を読み込めるようにする
+
+Phone の Terminal の高さを画面に合わせ、preview を残りの高さいっぱいに広げました。表示の高さから最大 200 行・16 KiB を要求し、履歴がある pane では上端のボタンから押した時の写しを上へめくれます。履歴がない pane ではボタンを出しません。過去を読んでいる間も tail の取得は続け、表示だけを止めます。`Latest` で tail に戻り、写しが古い行を落としたときは上端にその旨を出します。
+
+### worktree の子の Git 共有ディレクトリと dsh の承認待ち表示を修正
+
+分離 worktree で起動した Codex の子に、その worktree の Git 共通ディレクトリだけを書き込み可能な場所として渡すようにしました。子が自分の branch に `git add` / `git commit` するときに、workspace の外への書き込みとして承認待ちで止まりません。worktree でない起動や、リポジトリ全体・ホームは広げません。
+
+dsh の承認パネルが短い pane で切れ、見出しの下に本文が 1 行以上あり、ほかが本文か status footer だけの場合も、dashboard が `ask` と判定するようにしました。選択肢や `Allow this operation?` が見えなくても、見出しの下に字下げの無い出力や composer が無ければ現在の承認待ちとして扱います。広い pane の既存の判定は変わりません。
+
+### 再開した standalone の Codex CLI でも Mail のツールを使えるように
+
+Dashboard から親の無い standalone の Codex CLI の会話を再開すると、`reserve_files` や `send_message` が `Bridge has not observed this runtime; identity is unavailable` で失敗していました。エージェント専用の `CODEX_HOME` を起動時だけ作っていたためです。
+
+再開時にも起動時と同じ home を作るようにしました。この home の `sessions` は共有の Codex home に繋がるので、`codex resume` は元の会話を見つけられます。再開した shell の `CODEX_HOME` が起動時と違っても、前の home の `sessions` が指す共有の home を引き継ぎます。
+
+`archived_sessions` も同じく共有の home に繋ぎます。再開前の home にある実体の `archived_sessions` は、1 ファイルずつ共有側へ移します。同名がある、別のボリュームで移せない、共有側が作り直す home の中を指す、のいずれかなら作り直しを止めて前の home を残します。共有側に `archived_sessions` を作れないだけの場合は、警告を出して繋がずに起動を続けます。子として起動した Codex の扱いは変わりません。
+
+### dashboard から再開した Codex の子が、名簿で gone のままになる不具合を直した
+
+Codex の子を dashboard から再開すると、名簿では gone のままで、cockpit の Exit の対象にもなりませんでした。dashboard は tmux の session に入っている launch id で pane を Mail の登録に結び付けます。起動のときはこれを session に入れていましたが、再開のときは新しい launch id を shell の中にしか置いていなかったためです。
+
+再開のときも、照合した pane の session に launch id を入れるようにしました。入れられなかったときは、再開だけを止めて理由を出します。そのほかの起動は、これまでどおり警告を出して続けます。再開の環境には、起動のときと同じく agent の名前と、子なら記録した親の名前も入れます。
+
+### Antigravity の子を dashboard から再開すると、1 回目だけすぐ終わる不具合を直した
+
+worktree を使わない Antigravity の子が途中で止まると、起動の設定を入れる `<agent>.agy-config` フォルダが残ることがありました。その後の 1 回目の再開は、このフォルダを作り直そうとして「すでにある」で失敗し、CLI を起動する前に終わっていました。失敗の後の片付けがフォルダを消すので、2 回目の再開だけが通っていました。
+
+再開のときは、残っているのが自分のフォルダ（symlink でない実のフォルダ）なら消して作り直すようにしました。symlink やフォルダ以外のものは追わずに拒否します。最初の起動は、これまでどおり同じ名前があれば止まります。片付けの処理も、拒否したものや起動の前からあったものは消しません。
+
+### 短い Claude の pane で Mail 通知の先頭が隠れないようにする
+
+Claude Code の入力欄は窓のおよそ 4 分の 1 の行しか使いません。短い窓では、20 行で 5 行、24 行で 6 行を上限として通知の行数を見積もり、入力欄の位置が高くてもその上限を超えた行数を使いません。20 行の窓で 6 行の通知は入力欄に収まらないと判定され、先頭が隠れたまま残る代わりに短い preview で届きます。
+
+### インスタンススコープへの切り替え後に残った 4 点を直す
+
+- インスタンススコープで、子の状態を持たないエージェントを dashboard から再開したとき、終了時の retire が旧 project の名簿で判定されて拒まれ、Mail の行が active のまま残っていました。起動と同じく project key を省いてインスタンス全体として retire します。retire の前には同じ Mail インスタンスと対象の行かを確かめ、確かめられないときは retire せず理由を残します。key を省くのに ID が渡らない場合も retire しません。読み取りの一時的な失敗は短く再試行します。project モードの動作は変わりません。
+- 切り替え時の名簿（ID と名前）を scope ごとに一度だけ作るようにしました。宛先の多い送信では、同じ project key の宛先をまとめて解決します。
+- broadcast の宛先判定で旧名簿の ID を SQL に展開しないようにしました。数万件の旧名簿でも SQLite の変数上限に当たりません。
+- 切り替え時の名前は、新しいエージェントの登録（key 省略・key 明示・自動生成）に使えなくしました。句読点や記号だけが異なる綴り（`Green-Pond` と `GreenPond` など）も同じ名前として扱います。既存エージェントの再登録はこれまでどおり通ります。すでに重複した名前の検出と復旧は含みません。
+- 登録済みの名前が `PLACEHOLDER` などを含んでいても、broadcast の宛先として使えます。テンプレート名の拒否は、呼び手が入力した名前にだけ掛かります。
+
+### 旧 tmux の Exit 拒否に理由を示す
+
+活動中の Claude Code・Codex・Hermes の pane に `/exit` を送る Exit は、送信前に pane の出力世代を確認できる tmux 3.8 以上を必要とします。これまでは出力世代を確認できない古い tmux でも「入力欄が空であることを確認できない」と案内していましたが、実際には tmux の対応不足でした。server の版が 3.8 未満と確かめられた場合だけ、tmux 3.8 以上へ更新して server を再起動するか、その端末から子を閉じるよう英語で案内します。版が分からない場合や、3.8 以上なのに出力世代を検証できない場合は、出力世代を検証できなかったためもう一度 Exit を試すよう案内します。終了済みの子の same-pane cleanup は `/exit` を送らないため対象外です。dsh と Antigravity は別の確認を通り、製品全体の tmux 要件は変わりません。送信の判定は変えていません。
+
+### インスタンススコープへの切替の後に起動したエージェントが Mail を使えるように
+
+インスタンススコープへの切替の後に登録したエージェントは、切替前からある project key を付けて Mail を呼ぶと `The agent does not match the original Mail project.` で拒否されていました。子エージェントの Mail 接続や登録の補助スクリプトは、この key を付けて呼び出します。そのため切替の後に起動した子は、タスクを受け取れず、報告も送れませんでした。旧 project の key は、切替時の名簿にあるエージェントだけを指していたためです。
+
+切替の後に登録したエージェントには、どの旧 project の key からも届くようにしました。名簿にない新しい名前の登録も、key を省いた場合と同じく受け付けます。`agentstack-enroll` の確認と復旧も同じ規則に揃えました。切替時の名簿にあるエージェントには、これまでどおりその project の key からしか届きません。別の project の同名のエージェントを取り違えることはありません。project モードの動作は変わりません。
+
+### インスタンススコープで終了したエージェントを再開できるように
+
+Mail がインスタンススコープの環境では、resume が `Claude Mail could not be unretired; refusing resume` で必ず止まっていました。Dashboard は正規の project key を省いて Mail を呼ぶため、応答の `project_key` は `null` になります。この場合に限り `null` を受け付けます。エージェント名と状態の確認は変わらず、別の project key が返れば拒否します。project モードの動作は変わりません。
+
+### エージェント識別情報の回帰試験を隔離
+
+起動時の識別情報を検証する試験を一時環境に隔離し、実際の名前生成を維持したまま外部通信を代替します。呼出元の認証情報や実行ファイル検索パスを継承せず、時間切れの子プロセスも終了させます。
+
+### 配送 DB が未作成の環境でも Mail のスコープを切替可能に
+
+Codex App 連携のサービスが無効で配送 DB がまだ作成されていない場合も、`agentstack-scope-migrate apply` でスコープを切り替えられます。未作成の DB は作成せず、復旧時は切替中や切替後に作成された配送 DB を削除して元の未作成状態へ戻します。既存の配送 DB は引き続き変換・復元します。無効なサービスでも、監視プロセスの記録や起動可能なジョブが残っている場合は切替を止めます。
+
+Mail のサービス設定ディレクトリは `umask` にかかわらず権限 `0700` で作成し、更新や再インストール時には既存のディレクトリも同じ権限へ揃えます。
+
+### native タスクルールを 1,000 語未満に短縮
+
+共通ハーネス指示文を簡潔にし、project・instance の両スコープで native タスクルールを 1,000 語未満に収めました。#848 で追加した編集成功後の約 90 秒での予約自動解放、再編集前の再予約、予約更新・解放、競合時の調整の案内を維持しています。
+
+### Codex の履歴 receipt とコンテキスト表示の検証を強化
+
+#827 の後続として、DECK、`history-binding`、起動由来（provenance）の判定で、履歴 receipt と親ディレクトリの所有者、権限、シンボリックリンクを共通の手順で検証します。macOS の信頼済み標準システム別名は入口でのみ解決します。NETWORK で project-scope の Codex 登録一覧を取得できない場合は、ペインから観測できたコンテキストだけを表示します。
+
+### 管理下 Mail のスコープ切替と復旧コマンドを追加
+
+`agentstack-scope-migrate apply` で停止中の管理下 Mail を project scope から instance scope へ切り替えます。事前検査を通過した場合だけ、SHA-256 付きの非公開の控えを作成して切り替えます。切替に失敗した場合は元の状態を復元し、中断後は `rollback` で復旧できます。移行済みの環境での再実行は変更を加えず終了します。日英の手順書に切替と復旧の流れを記載しました。
+
+関連: #213
+
+### SQLite ジャーナル削除時の誤検出と macOS CI の起動テストを修正
+
+- `journal_mode=delete` で、`lstat` が削除直後の `-journal` を取得してリンク数 0 を返した場合は、同じパスを再確認します。残っているファイルの所有者・権限・リンク数を引き続き検証しながら、`SQLITE_SIDECAR_UNSAFE` の誤検出を防ぎます。
+- `test_mailctl_launchd.py` では、初回の PID 台帳にランナーと子プロセスの記録が揃ってから、後続の起動が既存ランナーを再利用することを検証します。
+
+### 警告や下書きが表示されているときの稼働判定を修正
+
+- Claude Code 2.1.336 で、入力欄の下に複数行の警告が出たり、スピナーと入力欄の間に更新通知が出たりしても、作業中と表示します。
+- Codex で、未送信の下書きと折り返された使用量警告が同時に表示されていても、バックグラウンド端末の待機などの稼働状態を検出します。
+- Antigravity で、上下罫線のある入力欄の周辺にタイマーが表示されていても稼働状態を検出します。下書きに含まれる罫線やスピナー風の文字列は稼働判定から除外します。
+
+### dsh・Hermes の編集後の予約解放を明記
+
+最後に成功した編集から既定で約 90 秒後に予約が自動解放されるため、再編集の前に再予約することを子エージェント向けの指示に追記しました。
+従来の glob 予約では、一致するファイルを 1 つ編集すると同じ猶予時間で glob 予約全体が解放されます。
+
+### スマホでエージェント一覧の応答が遅いときも稼働状況を取得する
+
+スマホの中継サーバーがエージェント一覧の応答を最大 6 秒待つようにしました。一覧を待つ間もグラフと Mail の取得を進め、別のリクエストには前回の観測結果を返します。2 秒を超えても応答が間に合えば稼働状況を更新し、作業中のエージェントで停止ボタンや稼働中のターンへの送信オプションを表示できます。
+
+### WSL2 の ego lite を Codex・dsh・Hermes・Antigravity に拡張
+
+Windows interop を利用できる管理起動に、起動ごとに専用の ego lite shim が付きます。対応する管理再開では保存済みのプロファイルを再検証します。起動モードや sandbox が Windows interop を許可しない場合は、起動を止めて理由を表示します。
+
+### 管理下の ORRERY Mail が応答しなくなった場合の自動復旧
+
+`AGENTSTACK_MAIL_HEALTH_WATCHDOG=1` を設定してサービスを再起動すると、HTTP の疎通確認が連続で失敗したときに、管理下の Mail の子プロセスだけを再起動します。起動直後は監視を待機し、再起動の間隔と回数に上限を設けます。再起動の判断は認証情報を含めずにログへ記録します。
+
+関連: #748
+
+### My Browser で使用するブラウザーを選べる
+
+- Telemetry API 72 は、macOS と WSL2 の通常運用で、My Browser の選択と接続状況を返します。Google Chrome が既定で、Brave Browser と Microsoft Edge は動作確認済みの OS で選べます。
+- Claude Code、Codex、dsh、Hermes、Antigravity は、明示したブラウザーに同じ DevTools MCP で接続します。接続許可はブラウザー上で行い、会話を再開するときは起動時に選んだブラウザーを使います。
+
+### 単体テストの直接実行を pytest に統一
+
+対象の6ファイルは直接起動時も pytest の収集・fixture・終了コードを使用し、後半のテスト定義も実行対象に含めます。
+Mail watcher のテスト用プロセスをシェルの組み込み処理で待機させ、終了時に子プロセスが残らないようにします。
+
+### Mail 自動切替の回帰試験を安定化
+
+正常な切替を確認する隔離試験と既定の停止時間予算を検証する試験を分離しました。製品の既定予算や超過時の切替拒否は変更していません。
+
+### トークンなし起動の回帰試験を安定化
+
+長い作業パスでも短い専用 tmux ソケットを使い、起動失敗を明示的に検出するようにしました。Claude の実行確認は維持しています。
+
+### 同名 Codex エージェントのコンテキスト表示を修正
+
+別の Mail プロジェクトに同名の過去登録があっても、現在のプロジェクトの履歴 receipt と tmux の起動 ID が一致する Codex エージェントは DECK と NETWORK にコンテキスト使用率を表示します。所属を証明できない場合は引き続き未確認として扱い、別プロジェクトの値を表示しません。
+
+### macOS で Claude の子が起動待ちで削除される問題を修正
+
+子ランチャーと、そこから読み込む tmux・グローバル起動・登録・セッション識別の共通シェル処理は、設定済みの `AGENTSTACK_PYTHON` で Python を実行します。準備完了の判定は macOS 標準の Python 3.9 にも対応し、起動済みの Claude の子が誤ってタイムアウト扱いで削除される問題を解消します。
+
+### 退役済みエージェントが多いときの一覧表示を高速化
+
+退役済みのエージェント全種で、カードの表示情報や再開可否、権限コントロールの計算結果を再利用するようになりました。保存済みの起動設定、会話履歴や利用可能なツールの変更は次回の取得時に反映されます。
+
+### Codex の子にユーザーのフック承認を引き継ぐ
+
+Codex の子を起動・再開するとき、共有する `hooks.json` への承認と無効化の設定を、子の `CODEX_HOME` 内で Codex が照合する実パスにも適用します。再生成時は子で個別に行った承認や無効化を保持し、自動で引き継いだ設定は現在のリンク元から再判定します。リンク元の別名で承認状態が食い違うフックは Codex のレビューに委ねます。
+
+### pytest 終了時にテストの子プロセスを回収
+
+pytest の各ワーカーは、固有の環境マーカーまたは子孫系統と一時ディレクトリから所有を確認したプロセスを回収します。Linux（WSL を含む）では pidfd でシグナルを送信します。隔離 tmux サーバーは、専用ソケットの接続先が対象と一致する場合に終了します。macOS と pidfd 非対応の Linux では診断を記録します。Windows では回収処理をスキップします。
+
+### Dashboard の親なし Antigravity の端末サンドボックスをインストーラーで設定できます
+
+`--gemini-standalone-sandbox on|off|inherit` で起動と再開に使う端末サンドボックスを設定できます。設定は再インストール、更新、Dashboard の再起動で引き継がれます。`inherit` で Antigravity 自身の設定に戻せます。[設定方法](docs/antigravity.md#dashboard-new-agent)
+
+### Gemini 子エージェントの起動時に表示される誤った保護設定の移行警告を修正
+
+Gemini 子エージェントを専用の Git ワークツリーで起動するとき、起動元で計算された保護ルートに対する移行警告が表示されなくなりました。未移行の保護設定が検出された場合は、引き続き移行を案内します。
+
+### 従来の ORRERY Mail で不要なトークン読み取りを回避
+
+Claude Code と Codex の管理指示、および起動時の案内を修正しました。従来の ORRERY Mail の `fetch_inbox` と `whois` は、トークンファイルを読まずに呼び出すよう案内します。接続先のツールが `registration_token` を受け付ける場合に限り、最初の該当する呼び出しでトークンを渡します。
+
+### Codex CLI の二重登録と親子関係の誤表示を修正
+
+- `agent-start-codex` で単独起動した Codex CLI は、専用の Codex ホームから登録名にひもづく ORRERY Mail を使います。専用ホームを準備できない場合は、警告を表示して元の Codex ホームで起動します。
+- ランチャーから予約済みの識別情報を受け取った Codex CLI とそのサブエージェントは、Codex App Bridge への登録を省きます。
+- ダッシュボードは、子エージェントの状態ファイルがある場合に限り、受信メッセージから親を推定します。
+
+### 古いシステム Python でもスマホアクセス設定を操作
+
+macOS の `python3` が 3.11 未満でも、インストール時に選んだ Python など、対応する Python でスマホアクセス設定を読み込み、変更を適用できるようになりました。
+
+### HTTP Bearer トークンがなくても Codex App Bridge を起動
+
+ORRERY Mail のサービス設定に HTTP Bearer トークンがない場合や値が空の場合も、Codex App Bridge が起動するように修正しました。
+
+### Codex の週次残量が折り返されても作業中と表示する
+
+入力欄の週次残量 `weekly N% left` が複数行に折り返されても、作業中の表示と経過時間を維持します。
+週次上限の警告バナー自体が折り返された場合も、バックグラウンド端末の待機を含め、作業中の表示を維持します。
+
+### tmux の `NO_COLOR` 設定による通知の重複と滞留を修正
+
+色のない画面でも、Claude Code では通知を送った後のキュー案内を認識し、重複送信を防ぎます。貼り付け前に同じ文が入力欄にある場合は、下書きとして保護します。Antigravity では入力欄のスクロール表示を認識し、長文通知の滞留を防ぎます。起動時にエージェントへ `NO_COLOR` を引き継がず、tmux サーバーのグローバル環境に設定が残っている場合は `agentstack-doctor` が解除コマンドを案内します。
+
+関連: #795
+
+### Mail アーカイブへの Git 記録を集中時にまとめて処理
+
+メッセージ送信が集中したとき、Mail は重複しないアーカイブファイルを受け付け順に小さな組にまとめ、単一の処理タスクで Git に記録します。一時的な Git ロック競合は同じ組から再試行し、通常の終了時にはキューからあふれた記録も書き終えてから停止します。
+
+通常の送信で同じコミットにまとめたメッセージも、通信グラフとタイムラインにはプロジェクトごとに一通ずつ反映されます。
+
+関連: #713
+
+### Antigravity の実行中ターンに追加入力
+
+- 管理ランチャーで起動・再開した対応バージョンの `agy` で、標準のキー割り当てを使用している場合に、デスクトップとモバイルから実行中のターンにメッセージを送れるようにしました。
+- 配送設定と実行中の状態を確認できる間だけ送信を許可します。カスタムキーや設定の変更を検出した場合は送信を控えます。
+
+### スマホの生成速度リングを改善
+
+生成速度を測定できないときは、稼働中のリングが 2.8 秒で一周します。測定できるときは、
+デスクトップと同じく 4〜256 tok/s の範囲で、回転周期を 4.60〜0.50 秒の間で対数的に調整します。
+速度が更新されても、リングはその時点の角度から回転を続けます。
+
+### ダッシュボードで Codex CLI の作業中表示を修正
+
+週間利用上限の警告が入力欄の上に表示される場合や、Codex CLI がバックグラウンドの端末処理を待っている場合も、ダッシュボードに作業中と表示します。
+
+### ORRERY Mail の常駐ログの肥大化を防止
+
+管理下の Mail では Rich ログとツールログを既定で無効にし、明示的に有効にした場合も受信箱の応答内容は記録しません。監視付きバックグラウンドサービスの `agentstack-mail.log` は実行中にローテーションし、既定で各 5 MiB のログを使用中の 1 本とバックアップ 3 世代まで保持します。
+
+直接 launchd が管理するサービスはジョブの `EnvironmentVariables` または render 済み `service.env` でログ設定を指定します。`env.sh` や `mailctl restart` の呼び出し元環境変数は直接 launchd には渡りません。
+
+### 退役したエージェントが多い環境で一覧表示を高速化
+
+退役・終了したエージェントの履歴とカード情報は、参照ファイルが変わるまで再利用します。同じ一覧の取得中に届いたリクエストは、次の取得にまとめて稼働状況を観測し直します。コンテキスト交代用の一覧も、退役したエージェントの詳細を待たずに表示できます。
+
+### ORRERY Mail の受信箱取得と SQLite の保守を改善
+
+- `fetch_inbox` に指定した値より大きい ID のメッセージだけを取得する `since_id` を追加しました。本文を要求しない場合は SQLite から本文を読み込まず、受信箱の絞り込みに複合インデックスを使います。
+- 新規の SQLite データベースでは空きページを少しずつ回収します。古いメッセージをデータベースから削除するには保持日数の設定が必要です。削除の対象は、全員が既読にし、必要な確認応答がそろったメッセージに限られます。Git アーカイブには履歴が残ります。
+
+### スマホの「Current turn」が Antigravity に対応
+
+稼働中の Antigravity でも、送信オプションから現在のターンへの送信を選べます。対応するエージェントでは、入力前から送信オプションを開けます。添付、参照返信、複数行、コマンド、状態情報の遅れなどで「Current turn」を選べないときは、メニューに理由が表示されます。送信前の確認画面では、前後の空白を除いた内容を確認できます。
+
+### Fix guarded slash submission on older tmux and Antigravity resume cleanup
+
+On tmux versions without pane output generation, ORRERY can confirm a stable, fully visible single slash choice such as Antigravity's `/mcp` or `/exit`. Antigravity clears its MCP preparation flag when the resume check finishes, including after an error or timeout.
+
+### 動的に取得したモデルを effort 付きで起動できるように修正
+
+NEW AGENT でローカル接続や OpenCode Go のモデルを選ぶときに、接続設定で宣言され、ハーネスが受け付ける effort を指定して起動できるようにしました。effort を省略した場合はハーネスの既定値を使います。
+
+### zsh で起動した tmux セッションの Git 環境変数をクリア
+
+ログインシェルが zsh の環境でも、新しい tmux セッションで古い
+`GIT_DIR`、`GIT_WORK_TREE`、`GIT_COMMON_DIR` を引き継がず、選択した作業ディレクトリでエージェントを起動できます。
+
+### Antigravity CLI などへの Mail 通知の誤判定を修正
+
+Antigravity CLI、dsh、Hermes の出力に `%` や `$` で終わる行があっても、Mail watcher はエディターを判別して通知を送ります。シェルプロンプトが入力位置にある場合は通知を保留します。
+
+### dsh の子の承認モードを選択して再開
+
+New Agent と spawn API（API 71）から Workspace、Auto review、Full access を選択できます。managed resume は保存した選択を復元します。Auto review は dsh セッション内で `/permission auto` を実行して有効にします。Full access は明示選択時に dsh の sandbox と承認プロンプトを外し、画面に権限の警告を表示します。
+
+### WSL2 の Claude Code 起動時に ego lite を選べるように
+
+WSL2 の legacy モードで、standalone の Claude Code エージェントと、子のサンドボックスが無効な親付き Claude Code 子の新規起動に Windows の ego lite を選べます。Dashboard の設定でプロファイルを登録し、New agent、Mobile、または `POST /api/spawn` で選択します。起動前にプロファイルを確認し、そのエージェントの PATH に Windows CLI を呼び出すコマンドを追加します。保存先のパス変換と起動条件は [Launcher ガイド](docs/launchers.md#wsl2-の子で-ego-lite-を使う)を参照してください。
+
+### デスクトップブラウザーでスマホ閲覧ページが空白になる問題を修正
+
+Tailscale Serve 経由でデスクトップブラウザーからスマホ閲覧ページを開いた際に、JavaScript や CSS の同時読み込みで一部の接続が切れ、502 エラーで画面が空白になる問題を修正しました。
+
+### 圧縮済み Codex 会話の閲覧と再開
+
+- Codex CLI の `.jsonl.zst` を、既存の会話 receipt と session ID の照合を経て閲覧・再開できます。同じ会話の `.jsonl` が残っていればそちらを使います。
+- 旧形式の子状態を一覧に表示し、再開に必要な情報が足りない場合は理由を示します。圧縮履歴の展開手段がない場合や読めない場合も理由を表示します。
+- Dashboard API を 70 に更新しました。
+
+### Mail の送信・予約時に不要な失効走査を省略
+
+送信・予約時は、TTL による失効処理のあとに自動解放の候補を確認し、候補がない場合はファイルと Git の詳細調査を省略します。
+
+### 再インストール後も Claude 設定をアンインストールで回収
+
+再インストールで設定に変更がない場合も、以前のインストールで追加したフックと権限の記録を引き継ぎます。アンインストールでは記録された設定を削除し、利用者のフックと権限を保持します。利用者が追加した旧名の権限は、現行名に統合した後も保持します。
+
+設定ファイルを切り替えた場合も、ファイルごとに記録した設定をアンインストールで回収します。アンインストールで回収したフックは、次のインストールで追加されます。
+
+### Gemini 新規エージェント起動テストの WSL 互換性を改善
+
+WSL 環境でも前提環境の違いに左右されず Gemini 新規エージェント起動テストが安定して通過するよう修正しました。
+
+### 常駐プロファイルの起動テストの待機と診断を改善
+
+高負荷時の起動に余裕を持たせるため、準備完了の待機上限を 30 秒に延ばしました。子プロセスが先に終了した場合や待機が時間切れになった場合は、終了状態、標準出力と標準エラー、準備完了ファイルの親ディレクトリの一覧を表示します。
+
+### Dashboard の親なし Antigravity が端末の権限設定を引き継ぐようになりました
+
+起動と再開の両方で、Antigravity 自身のモードと端末サンドボックス設定が既定で使われます。Dashboard 側でサンドボックスを明示的に切り替えられます。[設定方法](docs/antigravity.md#dashboard-new-agent)
+
+### Hermes と Antigravity の生成速度を表示
+
+API 69 の legacy エージェント一覧とモバイルに、Hermes と対話型 Antigravity
+の生成速度を追加した。現在の起動と会話に一致する計測値を 300 秒間表示する。
+Claude Code、Codex CLI、dsh と同じ速度フィールドを使い、計測値がない場合は省略する。
+
+### Hermes の modern TUI で作業中と待機中を表示する
+
+`hermes --tui` の画面下端にあるステータス行と入力欄から、作業中または待機中を判定します。作業時間や待機中のコンテキスト使用率も、表示から読み取れるときにダッシュボードに反映します。
+
+### 管理ブロックのセッション状態表示を修正
+
+Claude Code と Codex の管理ブロックから、ORRERY に未参加または登録の紐づけが未解決だと示す固定文を削除しました。フックは実際のセッション状態に応じて該当する診断を表示します。
+直前の版の管理ブロックも、ブロック外の記述を保持したまま更新できます。
+
+### Fresh の Codex 起動で nvm の Node.js を解決
+
+WSL2 などで Fresh の Codex を起動・再開するとき、選択した `codex` やシンボリックリンク先の隣にある nvm の `node` を優先します。nvm 以外の隣接ディレクトリは、継承した `PATH` に実行可能な `node` がない場合に限り末尾に追加します。npm 版の Codex に必要な実行可能な `node` が見つからない場合は、設定確認の前に `FRESH_CODEX_NODE_UNAVAILABLE` で停止します。
+
+### 配置先を変えた同梱 skill もアンインストール
+
+Codex や Antigravity の `delegate` と `log` の配置先を変えて再インストールしても、元の配置先に残る同梱 skill へのリンクをアンインストールで外せるようになりました。配置先やリンク自体が置き換えられた場合は新しい内容を保持します。dsh と Hermes では、起動時に作成を記録したリンクを外し、子のプロファイルを保持します。
+
+旧形式の記録しかなくリンクの同一性を確認できない場合は、配置先を変更して再インストールした後も、そのパスにあるリンクやファイルを保持します。同梱リンクの作成と他の処理が重なった場合も、既存の項目を保持します。
+
+`delegate` の Antigravity 向け起動例に必要な引数を追加し、既存の子へ追加作業を渡す手順から dashboard のロール更新を参照できるようにしました。
+
+### スマホから稼働中のターンに送信
+
+対応する稼働中のエディタでは、送信ボタン横のメニューから Queue または Current turn を選び、内容を確認して一度だけ送信できます。拒否された下書きは保持します。Antigravity は実効配送モードと送信キーをライブで確認できない場合に安全に拒否します。
+
+### Mail のスコープ統合を隔離環境で検証
+
+project から instance への統合に先立ち、複数の名前衝突グループと supervisor の所有を検証する。隔離 runner は DB 2 本のバックアップ、候補の検証・起動、中断時の再開に対応する。updater は書き込み前に JSON の切替可否を確認できる。通常更新では導入済みのスコープを維持する。
+
+有効なパターン予約の保護範囲を維持できない場合は切替を保留する。バックアップ公開直後や候補 Mail の起動途中で中断しても、保存済みの証跡を確認して復旧する。既存 instance は Mail と同じ条件で検証し、通知ファイルを一時的に読めない場合は配信の再試行を維持する。
+
+### 管理された Codex CLI の shell 書き込みでファイル予約を確認
+
+出力リダイレクト、`tee`、`sed` のインプレース編集に既存のファイル予約チェックを適用します。更新した ORRERY plugin は Codex の `/hooks` で承認が必要です。
+
+### コンテキスト交代に使える観測と安全な区切りを返す
+
+legacy Dashboard のライブ一覧は、オプトインヘッダーを受け取ったとき、現在の管理下の子・ネイティブコンテキスト観測・所有者が記録した未完了の担当の区切りを照合して、version 1 の根拠データを返します。観測時刻や世代を確認できない行は候補の根拠を持ちません。既存の一覧と API 世代は維持します。
+
+### モデルを現在の端末ステータスと登録情報から表示
+
+Claude Code、Codex CLI、Antigravity、Hermes、dsh の会話に別のモデル名が登場しても、エージェント一覧やグラフに自分のモデルとして表示されなくなりました。端末で現在のモデルを確認できない場合は同じセッションで確認済みの情報や登録情報を使い、Hermes と dsh の提供元は接続記録から取得します。
+
+### 5 ハーネスのスキルとスラッシュコマンドの送信を修正
+
+Claude Code、Codex、Hermes、dsh、Antigravity の候補選択で、入力と完全に一致する候補だけを確定します。候補を移動・確定する前に tmux の出力世代を照合し、画面の変更や世代を確認できない場合はキーを送りません。Codex の Mail 通知では、貼り付けの反映が遅れた場合も既存の再試行処理で二重送信を防ぎます。
+
+### 画面操作を指定した子エージェントの起動確認を安定化
+
+負荷が高い環境でも、起動前に画面リレーを読み込めるか確認する時間に余裕を持たせました。確認できない場合は起動を中止し、実行ファイルの解決失敗、終了コード、期限切れなどを個人パスやエラー本文を出さずに診断できます。スマホのブラウザー選択テストは、ego lite を含む候補の組み合わせを確認します。
+
+### エージェントの生成速度を取得
+
+Telemetry の `GET /api/agents` が、dsh の出力 stream と Claude Code／Codex CLI の
+最近の要求から求めた生成速度を返します。測定に使った情報、平均、推定かどうかを
+確認でき、測定できない行では速度欄を省略します。スマホ画面では稼働中の
+生成速度をリングと詳細に表示します。Dashboard API は 67 です。
+
+### Codex の折り返しフッターでも作業中と表示する
+
+Codex 0.172 でタスク名の折り返しや `Waiting for startup` が入力欄の下に表示されても、作業中の表示と読み取れた経過時間を維持します。
+
+### Codex の Bash 実行前にモデル鍵の読み取りを検査
+
+Codex プラグインの shell matcher に `Bash` を追加し、既存のガードでモデル鍵の読み取りを検査します。プラグイン更新後は `/hooks` で変更された定義を確認・承認してください。
+
+### スマホで子フォルダを選んでエージェントを起動
+
+「New agent」の入力画面でルートを切り替え、子フォルダをたどったり名前で検索したりできます。Demo モードでも実際のフォルダ名と階層が表示され、既定のフォルダや利用可能な前回の起動フォルダをワンタップで選べます。起動前にフォルダが許可されたルート内にあることを再確認します。API 世代は 68 です。
+
+### Antigravity の操作前チェックが高負荷時にタイムアウトしにくくなりました
+
+端末の負荷が高いときも、登録やファイル予約の確認に必要な時間を確保します。確認がタイムアウトした場合は操作を止め、どのチェックで時間切れになったかを表示します。
+
+### Phone Reader で Markdown 表の直前の文字と左上の罫線が欠ける問題を修正
+
+表のコピー結果をスクリーンリーダーで通知しながら、全画面表示で直前の行と表の罫線が見えるようにしました。
+
+### Phone Reader で Claude Code の質問に回答できるように修正
+
+自由記述の項目がある質問でも、通常の選択肢を確認して送信でき、ターミナルの方向キー・Enter・Esc も使えます。自由記述の項目には、ターミナルで入力する案内が表示されます。
+
+### Antigravity のトップレベル会話切替で Reader の session_conflict を防ぐ
+
+Antigravity の管理起動でトップレベル TUI の `statusLine` 通知を正本として扱い、同一プロセス内の再ログイン・`/new`・`/resume` で会話 UUID が切り替わった際に新しい会話へ安全に再結合できるようにしました。サブエージェントや旧会話のフック発火では既存の `status` 結合を上書き・`session_conflict` 化せず、hook のみの起動では従来の複数 UUID 拒否を維持します。
+
+### AskUserQuestion 待ち中の Claude 初回起動 180 秒誤タイムアウトを防ぐ
+
+Claude の初回タスク監視で、末尾改行が到着する前でも完全な JSON 行であれば読み取れるようにし、さらに端末に `AskUserQuestion` の入力待ち画面が表示されている間は初回タイムアウトおよび thinking 通知を猶予するようにしました。質問が閉じた後に待機期限をリセットし、ドキュメントと回帰テストを更新しています。
+
+### Windows Chrome の接続判定タイムアウトとエージェントカードのブラウザ切替表示を修正する
+
+WSL から Windows 側 Chrome の DevTools ポートを確認する際の内側タイムアウトを 700ms から 4000ms（外側 8 秒）へ引き上げ、ポート未開放時の接続拒否がタイムアウトへ誤分類されないようにしました。あわせて `/api/agents` の `permission_controls.browser_use` にライブの個人 Chrome 利用可否を反映し、表示ポーリング向けに 15 秒の TTL キャッシュを追加しています。
+
+### 実行中の dsh セッションの effort 変更を修正
+
+一覧で確認した起動を Telemetry が送信時に照合し、同じセッションの次の要求から effort を変更できます。セッションの終了や入れ替わりを検出した場合は変更を拒否します。
+
+### スマホ Reader で承認状態が解消した後に古い承認カードが残らないようにする
+
+スマホ Reader の承認カード描画時に保持していた質問状態（`dataset.question`）を承認カードの更新時にクリアするようにし、後続のプレビュー更新で承認待ちが解消したときに古い承認カードが画面へ残り続けないようにしました。
+
+### 稼働中 Mail の health probe 失敗理由を記録
+
+legacy の管理下にある runner の health 確認が失敗したとき、`agentstack-mailctl start` と `status` が最後の probe の結果（タイムアウト、HTTP ステータス、MCP エラーなど）を報告します。`isError: true` は `status: ok` を伴っていても失敗として優先し、installer の既存 listener 採用判定も同じ順序で status・database を確認します。
+
+### Codex で描画待ちの Mail 通知を二重に貼り付けない
+
+先に貼り付けた通知が表示されるまで、Codex の短い再試行は入力欄を確認します。ORRERY が貼り付けた通知と照合できたら送信します。確認済みの通知が入力欄に残る間は、同じ宛先の後続通知を保留します。
+
+### Dashboard の会話バインディング用キャッシュを切り出す
+
+停止中のエージェントの会話バインディングを表示用に再利用するキャッシュを、独立したモジュールに移しました。キャッシュの有効期間と無効化の条件は引き続き同じです。
+
+### Mail の検索語処理を独立したモジュールに整理
+
+プロジェクト検索と製品横断検索で共通の FTS5 検索語整形と LIKE フォールバック用の語処理を切り出しました。検索結果と既存のインポート経路は引き続き互換です。
+
+### PR の関連テストを対象領域に広げる
+
+Mail、dashboard、MCP、hooks、provider、installer、Windows ヘルパーのレビュー済みパスから、変更先とその利用元の回帰テストを選びます。共有コード、共通のテスト設定やフィクスチャ、複数領域にまたがる変更、ファイルの移動・削除では全件実行を選びます。
+
+### 入力条件が同じテスト実行の待機をまとめる
+
+同じコミットと比較範囲などを持つテストの待機枠を共有します。始まったテストと各回の週次テストは完走させます。
+
+### ターン状態の JSONL 読み直しを短縮
+
+会話ログから端末状態を再判定するときに、標準 JSON デコーダーを再利用します。
+
+### PR の選択テストと全件テストの結果を比較
+
+絞り込みが可能な PR でも既定で全件テストを実行します。macOS では同じ runner の選択結果と全件結果から、選択対象外の失敗件数と所要時間を Actions のサマリーに記録します。スキップのみのケースは比較から除外します。
+
+### PR のダッシュボード利用枠アダプター変更に関連テストを実行
+
+利用枠アダプターだけを変更した PR では、関連テストと Windows の起動テストを選びます。コマンド例や仕様を含む README・ガイドの変更、比較元のコミットを一意に決められない PR、master への push、定期実行、手動実行では全件テストを実行します。
+
+### Codex hook の承認状態を更新後と子の起動前に確認
+
+プラグイン更新後に現在の承認状態を表示します。Codex 子の起動時にレビュー待ちや承認状態の確認不能を検出した場合は、子の tmux セッションを開く前に Codex の `/hooks` を案内します。
+
+### DECK と NETWORK で表示用の tmux 観測を共有
+
+同じ tmux 接続先への近接した表示更新で、セッション、ペイン、クライアントの一覧を再利用します。操作対象は操作時に照合します。
+
+### 成果物一覧の更新で変更箇所を再読込み
+
+- 成果物一覧は更新時に、変更のないディレクトリの一覧と `LOG_*.md` のメタデータを再利用します。変更されたログの先頭を再読込みし、前回の全体照合から 10 分が経過した後の更新で、ディレクトリ全体を再照合します。
+
+### Git コミットキューの飽和・終了時の処理を改善
+
+キュー容量を超えた要求も同じワーカーに渡し、Git コミットの競合を抑えます。非同期モードではキューへの投入後に応答を返します。終了時は保留中の待機を解消し、ネイティブ Git の実行中は排他ロックを保持します。
+
+### 稼働中の Claude Code と Codex CLI のコンテキスト使用率を表示
+
+Claude Code の同梱 statusLine helper が受け取る JSON と Codex CLI の rollout を、稼働中の会話との紐づけを確認してから使用率の表示に使います。カスタム statusLine の表示を保ったまま利用でき、観測値がない場合は従来どおりペインの表示から読み取ります。
+
+### NETWORK の親子関係ポーリングを軽量化
+
+- 親子関係だけを返す `/api/graph?spawn_only=1` では、通信件数、最終通信時刻、参加数の集計を省きます。親子関係の判定と時刻の診断は従来どおりです。
+
+### ライブ一覧取得時の履歴処理を削減
+
+- プロジェクトモードでは、ライブ一覧の取得時に、稼働していない履歴エージェントのカード詳細を省略し、最新の指示を稼働観測の対象に絞ります。履歴一覧が要求された時点で、同じ一覧観測からカード詳細を補います。
+
+### スコープ移行の事前診断で退役済みの同名エージェントを正しく判定
+
+複数の名前衝突があっても、退役済みエージェントに安全な接尾辞を付けられるグループには改名案を表示します。接尾辞を付けても名前が衝突する場合は、該当するグループの改名が引き続き必要です。
+
+### My Chrome に Google Chrome のインストール案内を表示
+
+Mac で Google Chrome が起動しておらず、システムとユーザーの Applications フォルダーのどちらにも見つからない場合は、インストールするか別の場所から開くよう案内します。
+
+### stall 監視のテスト終了時に両方のスレッドを停止
+
+provider と turn の監視スレッドをテストごとに隔離し、設定を元に戻す前に両方を停止します。
+
+### ピリオドを含むパスでも既存の Mail project を宛先に指定できる
+
+従来の Mail で、たとえば `BlueLake@/work/project.v2` のように、承認済みの相手とその project のパスを指定して送信できます。パスはシンボリックリンクを解決して登録済みの project と照合します。
+
+project を明示する送信は、宛先、CC、BCC のすべてを配送前に確認します。確認に失敗した場合は配送や自動承認を行いません。同じ宛先を通常表記と明示表記で指定した場合も、同一の受信者として扱います。通常のローカル宛先に必要な自動承認は、全宛先を確認した後に行います。
+
+### 再インストール時に Gemini CLI のモデルと effort を引き継ぐ
+
+core installer は、明示した `AGENTSTACK_GEMINI_MODEL` と `AGENTSTACK_GEMINI_EFFORT` を保存します。再インストール時は新たな指定を優先し、`--reset-settings` で保存値を初期化できます。
+
+インストール状態の見本にも、installer が作成する `bin/lib/scope_namespace` を追加しました。
+
+### scope移行前検査で対象のMailポートとpersistentディレクトリを正しく調べる
+
+新規導入の事前検査は指定したMailポートを使います。既存の導入先では保存済みの接続先を調べ、persistentディレクトリを読めないときは状態不明として知らせます。 既存環境のdry-runで、保護フォルダーの読み取りに必要な補助モジュールも同じ導入先から読み込みます。
+
+### 古いロックを削除できなかったときは所有者情報を残す
+
+古いロックを削除できなかった場合は、削除失敗を返して所有者情報を残し、次の処理で再試行できるようにしました。
+
+### スマホの停止応答の状態が不正なときも通常のエラーで扱う
+
+スマホの停止応答で状態を読み取れない場合も、Readerで処理できるエラーを返します。
+
+### スマホの graph で exit 済みの agent を暗くする
+
+`finished` / `retired` の node を `gone` と同じ濃さに落とし、動いている子・待機中の子は変えません。graph の `present` も exit 済みを「いる」と数えないようにします。
+
+### Linux で鍵束の項目が読めるとき子を起動できるように直す
+
+Linux で鍵束の credential を使う子を prepare するとき、鍵の状態を入れる変数が子の状態そのものを上書きしていました。項目が `unlocked` でも `TypeError` で起動が止まっていたのを、変数を分けて直しました。macOS では起きません。
+
+### スマホの Reader の入力欄を、作業中で空のときは停止ボタンにする
+
+- 選んでいる agent が作業中で入力欄が空のとき、送信の丸ボタンを四角の停止ボタンにし、押すと cockpit と同じ interrupt を 1 回だけ送る。文字や添付があるとき、質問・承認の確認中は送信のまま。キーの列の Esc はそのまま残す。
+- 停止は cockpit の入力欄の Esc と同じ interrupt の経路を通し、宛先の `choice` と画面の `revision` を確かめてから送る。対象が変わっていたら送らない。
+- 応答は受け付け・拒否・確かめられないの 3 つ。押した直後は二度押しを受け付けず、停止が通れば次の観測で送信に戻る。
+- 見た目は四角の icon だけで、名前は `title` と `aria-label` に置く。
+- 試験: 空の作業中は停止・文字があれば送信・止まれば送信、1 回だけ送る、revision が違えば拒否。
+
+### 子のブラウザに ego lite を選べるように
+
+- New agent の Browser に ego lite を追加。ego を選んだときだけ「ログインなし／あり」を出し、設定の public/login profile から明示の id を渡す。profile の省略は拒否する。
+- ego の子には ego の skill と使い方だけを渡し、選んでいない Claude の子には `skillOverrides`、dsh の子には個人 skill の farm から ego を外して見せない。
+- WSL は Linux 版が出るまで非表示。Go の既定は「ログインなし」。
+- spawn 時に live の `profiles()` で id を確かめ、消えた profile では起動しない。ego が使えない理由は catalog に載せる。
+- dsh は personal root が使えなくても空の farm を必ず作り、`~/.agents` への fallback を閉じる。`AGENTS.md` は farm に symlink する。
+- スマホの New agent にも ego が使えない理由を 1 行出し、選択中の sign-in に ✓ を付ける。
+- Claude の ego skill 隠しは、その skill が実際にインストールされている時だけ `--settings` を足す（CI の ego 無し環境を変えない）。
+- 古い child_tools stub（`ego_state` なし）でも spawn catalog が壊れないようにする。
+
+### ローカルと OpenCode Go の model の effort を選び、dsh では会話の途中でも変えられるように
+
+- 接続の manifest にある `efforts` / `default_effort` を catalog に出し、harness が effort を報告しない model でも選べるようにした。model ごとの上書きは `model_efforts` / `model_effort_defaults`。
+- spawn は、宣言されていない effort をサーバーへ送る前に断る。
+- dsh は再起動せずに次の要求から effort を変える。plugin が `agent/request` で次の要求の設定を作り直し、実際に使った値と revision を `effort-applied.json` に返す。返るまでは pending と出す。
+- reset は起動時の effort に戻す。Hermes・Claude・Codex・Antigravity は起動時の値を表示するだけ。
+- スマホの Phone Reader の scrubber も同じ経路で動かせる。Claude・Codex は effort の段の数から目盛りを出す。
+- 接続ごとの effort の宣言を Settings から保存する API を足した（該当のキーだけを書き、直前の manifest を直近 3 個まで残す）。
+
+### tmux の中の agent から子を起こせないのを直す
+
+macOS の許可の見張りが、子を起こす `spawn_child.sh` の中にある AppleScript を見つけて、起動の前に止めていました。iTerm と Terminal の窓は、AppleScript ではなく `open` で 1 回きりの `.command` を開く形にしたので、許可のダイアログは出ず、見張りにも止められません。Ghostty の窓の開き方は変わりません。
+
+### 実際に断られた pane の画面を、個人情報を伏せて CI で再生する
+
+- dashboard が残した exit の断り画面から、幅・高さ・カーソル・色・候補の箱の形・枠の外にはみ出した 1 文字・OSC 8 の形（終端は残し、リンク先は伏せる）だけを残した fixture を作り、production の `pane_submission.frame` に通して accept / refuse を確かめる。
+- 会話の文は同じ幅の中立な文か `x` に置き換える。元の画面は `~/.agentstack/runtime/child-agents/*.exit-refusals/` にだけ置き、repo には入れない。
+- dsh の `/exit` の右端の残り文字、スクロールバー、Codex の truecolor、Claude の候補、幅 46〜134・前出力 0〜50 行の変異を、Linux の PR CI で毎回回す。
+- 変換は `scripts/pane_frame_redact.py`（`--stats`・`--write`・`--check`）で行い、人が 1 件ずつ確認する。
+
+### Antigravity の利用枠と委任を戻す
+
+2026-12-01 の Antigravity 追加規約 6 条に合わせ、手を加えていない `agy` を headless で呼ぶ利用枠の読み取り（opt-in）と、委任・Mail 引き渡しの説明を戻しました。OAuth トークンは読まず、runtime は改変しません。読む手段の無い provider を利用量に出さない一般の決まりは残します。
+
+### dsh の `/exit` が、候補の箱の外に残った 1 文字で「確かめられない」になるのを直す
+
+- 原因: 候補の箱の枠の右端（`╮`）の外に前の画面の文字（`e`）が 1 つ残り、`DSH_COMMAND_MENU` の行全体の一致が崩れて、選択中の `❯ exit` を `selected_command` として読めず `completion-unverified` になっていた。
+- 枠を読むときだけ、右端の角より外側を無視する。箱の中の `❯ exit` は今までどおり厳密に読み、欠けや別の command は今までどおり拒否する。
+- 同じ読み方をする Claude と Hermes の枠にも同じ扱いを入れる（角のない横罫線だけの枠は、外側かどうかを幅なしでは決められないため変えない）。
+- 実際に断られた画面を fixture にして、直す前は `completion-unverified`、直した後は `/exit` を確かめて Enter を 1 回送る試験を足す。
+
+### スマホの承認カードとキーの絵を揃える
+
+Claude の Bash 承認を phone の preview で受け、理由・command・Yes/No を質問と同じ選択肢で出します。押せないときは理由と「Open terminal」だけを出します。「No, and tell Claude…」は選択後に通常の入力欄へ移ります。端末キーは ↑↓←→ と Enter を同じ太さの SVG にし、Esc は文字に、Tab は外しました。
+
+### Codex の Working が待機に見えるのを直す
+
+利用枠の警告行と `· Running hooks` が付いた Working 行を作業中として読みます。同じ警告行がある待機画面は従来どおり待機です。
+
+### 止まった子を親に Mail で知らせる
+
+最後の turn が出力の上限や API のエラーで終わって動かない子について、親へ 1 回だけ Mail を送ります。同じ止まり方では再送せず、動いて再び止まれば新しい 1 回として送ります。
+
+長い turn で記録の末尾 512 KiB に開始行が入らない場合も、終了行から止まったと判定します（dsh・Claude・Codex・Antigravity）。
+
+### dsh の 1 回の出力上限を 65,536 に上げる
+
+dsh の出力の上限を `min(65536, context/4)` にし、OpenCode Go は catalog の `limit.output` でも頭打ちにします。これまでは 8,192 で、考える分だけで上限に届き、講評や直しの途中で turn が止まっていました。local の動的 server も同じ式です。
+
+### スマホの端末にキーの列を足す
+
+ターミナルの入力欄の上に ↑ ↓ ← → Enter Esc Tab のキーを並べ、表示中の pane だけに固定の tmux key を送ります。送信の可否は既存の宛先確認・preview の revision・同じ loopback の口で確かめ、押した直後に端末を読み直します。キーはアイコンで示し、名前は title と aria-label に置きます。
+
+### Claude Code の statusLine helper が context 使用率も表示
+
+同梱の `claude_quota_observe.py` を statusLine に設定すると、`ctx: N% used` を表示し、cockpit とスマホの context バーが出るようになりました。`--exec` で自分の statusLine を包む場合の出力は変わりません。詳細は ORRERY の `docs/dashboard.md` を参照してください。
+
+### Computer use が Off でも Restart できる
+
+スマホと cockpit の Restart を、権限を変えずに押せるようにする。cua-driver の定義が無い環境では View と Control を無効にし、理由と入れ方を出す。
+
+### project → instance の移行を先に調べる CLI を足す
+
+`agentstack-scope-migrate plan [--json]` が、Mail の管理形態、複数 project の名前・window の衝突、引き継ぐ保護、止める writer を読むだけで調べ、`ready` / `blocked` / `unknown` と終了コードを返します。`install.sh --dry-run` は同じ計画を表示し、実際の update の動きは変えません。
+
+### 表示のための screen relay 確認を cache し、許可の確認は毎回行う
+
+dashboard の roster は、screen 付き Antigravity の行を 10 秒ごとの forecast で確かめるたびに、Mail の venv python を `-I -c "from agentstack_mail import screen_mcp"` で起動していました。1 回の import は隔離測定で CPU 約 1.49 秒で、Mac の実測では 51 回/分（約 8〜9 行と推定）に達していました。
+
+表示の forecast だけが明示的に cache を使えるようにし、既定は毎回確認のままにします。cache の key は候補 interpreter の列、選択に使う env、interpreter と `agentstack_mail` の stat、Mail env / deployment の stat です。成功は 300 秒、失敗は 30 秒だけ保持し、probe は lock で直列化します。
+
+実際に launch・binding を作る経路と権限変更は `allow_cached=False`（既定）で、cache が温まっていても毎回 probe します。したがって interpreter が壊れた場合や grant を撤回した場合は、表示が古くても実行は拒否されます。
+
+表示経路の probe は 51 回/分から 5 分に 1 回程度（推定）になり、隔離した 1.49 秒/回で計算すると約 76 秒 CPU/分が約 0.3 秒/分になります。Mac 実機で CPU が下がることと、行数 8〜9 はまだ確認していません。
+
+### 鍵が引けない理由を分けて出す
+
+Secret Service に一致する項目が無いことを確認できたときは `credential_item_missing`、鍵束が locked のときは従来の `credential_keyring_locked`、照会できないときは従来の `credential_unavailable` を出します。確認できない失敗を「項目なし」と断定しません。`ReadAlias` が `/` でも保存済みの項目は読めます。設定した項目が無いことを確認できたときだけ、保存する際に collection の object path を `--collection` で指定するよう、秘密を含まない警告を出します（起動は止めません）。起動に失敗した画面でも、確認できた項目なしをその理由として表示します。残高・利用量では「鍵が無い」と「認証失敗」を別の表示にしました。
+
+### 停止した子の復旧で、tmux の一覧を 1 pass 1 回にする
+
+dashboard の 30 秒ごとの復旧は、保持している子 state 1 件ごとに `tmux list-sessions` を起動して生存を確かめていました。資格情報が欠けているなどで毎回やり直しになる state が多いホストでは、この確認だけで pass ごとに state 数分の subprocess が発生します。
+
+復旧の最初のふるい分けは、pass につき 1 回の session 一覧で答えます。ただし、状態を書く直前に lock の中で行う再確認は、従来どおりその時点の tmux と process を読み直します。pass の途中で再開された子を、古い一覧で retired / resume_cleared にしないためです。毎時の retention 削除も同じく直前の確認を変えません。
+
+資格情報が欠けた 1,180 state を 3 pass 続けた隔離計測では、subprocess 3,540 回・8.24 秒（親 CPU 1.27 秒）から 3 回・0.44 秒（0.44 秒）になりました。
+
+ただし Mac の実測は state 873 件のうち candidate 19 件（live session 16、毎回やり直し 3、いずれも pending / journal あり）で、この変更が減らすのは 30 秒あたり十数回の subprocess です。Mac の `provider_server.py` が 37〜80% まで跳ねる件の主因ではありません。
+
+### Show a child whose last turn did not finish as stalled
+
+A bound conversation whose last turn ended at the output limit or with an API
+error is now shown as `stalled` instead of `wait`, with the reason in the
+card's title. Normal completion, approval and question states are unchanged.
+The check reuses the existing Mail activity timestamp, so a report after the
+turn suppresses the marker.
+
+### delegate が新しい仕事を渡したときに dashboard のロールを書き換える
+
+同梱の `delegate` skill が、子へ追加の依頼・直し・講評を渡した同じ turn で `role` を今の担当に書き換えるようになりました。終わって待つ子は「待ち」と分かる role にします。
+
+### Antigravity にも同梱 skill を入れる
+
+installer は同梱の `delegate` と `log` を `~/.gemini/config/skills` にも symlink し、manifest に記録します。既存の同名 skill はそのまま残し、uninstall は installer が作った link だけを外します。置き場所は `AGENTSTACK_GEMINI_SKILLS_DIR` で変更できます。
+
+### Mail 通知に message id を付け、古い形も読めるようにする
+
+通知の先頭を `ORRERY Mail notification: message #<id> from …` にし、Reader が本文を引けるようにします。id のない古い通知と 3 つの本文の形はそのまま読め、短い形でも id を残します。
+
+### Antigravity を利用量の表示から外す
+
+利用枠を読む手段がない provider は `/api/quotas` に出さず、Dashboard・スマホ・cockpit の利用量にも表示しないようにしました。Antigravity の provider は登録から外したため、`Antigravity Unavailable` の行は出ません。一時的に読めない provider は、これまでどおり「?」と理由を表示します。
+
+### Claude の狭い pane で Mail 通知を短くしすぎない
+
+Claude の入力欄の高さを、現在の caret より下の行だけでなく、入力欄が広がれる行まで見積もります。85×32 の 400 字の日本語 Mail は 24 字の preview ではなく 120 字以上の本文 preview（収まる場合は全文）で届きます。
+
+### Antigravity の承認待ちを見落とさない
+
+Antigravity のコマンド承認の画面で、最下行がモデルの状態の行だけになる形でも承認待ちと判定します。これまでは作業中と表示され、承認が要ることに気づけませんでした。
+
+### 試験用の Chrome をキーチェーンの問い合わせなしで起こす
+
+`scripts/test-browser.sh start` が空き port・一時 profile・`--use-mock-keychain --password-store=basic` 付きの headless Chrome を起こし、`ORRERY_TEST_CDP_URL` を出します。`stop` で停止して一時 profile を消し、利用者の Chrome profile には触れません。
+
+### スマホの Reader の見出しを、押すと開く 1 行に
+
+- 見出しの下の 1 行に model の表示名・harness・effort の 5 段の目盛りを出し、押すとその場に詳細を開く。詳細には生の model id、context の使用量、Computer use と Browser use の現在値、変更への入口を出す。見出しの長押しは model id のコピー。
+- 詳細の行はデスクトップの agent の詳細に合わせ、項目名はアイコンと `title` にだけ置く。説明の文は画面に出さず `title` にする。
+- Browser use はデスクトップと同じ語（Off・Temporary Chrome・My Chrome）で出し、投影が `browser_mode` として渡す。Computer use も Off・View・Control のまま。
+- effort の行は、SmoothUI の Scrubber（MIT）と同じ形・時間・ばねの目盛りにした（数字は出さず、値の名前だけ）。段は harness と model の一覧から作り（Claude は `claude_models.effort_policy`、Codex は catalog）、見出しの 5 本は同じ一覧を 1+round(index*4/(n-1)) で丸めたもの。口ができるまでは押せない見た目（`aria-disabled`）。
+- effort は表示だけ。変えられるのは Computer use と Browser use で、既存のセッション操作の確認と再起動をそのまま使う。承認待ちの間は変更の行をボタンにせず、開けなかったときに詳細を閉じない。
+- 表示名はデスクトップと同じ関数の結果を投影に `model_display` として渡し、スマホ側に同じ表を持たない。段も投影が `effort_step` で渡す（`minimal` は 1、`ultra` は 5、`none` と `default` は 0 で値だけ出す。Codex はモデルの段数に応じ、デスクトップと同じ 1+round(index*4/(n-1))）。
+- 外側タップで閉じる動きは、Reader が再描画されて行が作り直された後も効く。
+- 出す値が 1 つも無いエージェントでは行ごと出さず、見出しの高さも既定の 48px に戻す。
+
+### Mail アーカイブの Git メンテナンス重複を抑止
+
+新規・既存の Mail アーカイブに限り Git の通常操作に付随する自動メンテナンスを無効にし、既存の24時間間隔の GC チェックをプロセス間で排他します。利用者の global Git 設定、開発対象リポジトリ、GC のしきい値は変更しません。
+
 ## 2026.11.30
 
 ### Gemini（Antigravity）の利用規約への対応
