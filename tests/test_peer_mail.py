@@ -1991,8 +1991,8 @@ def test_harness_script_syntax_and_guardrails(tmp_path: Path) -> None:
     assert r_repo.returncode != 0
     assert "repository root" in r_repo.stderr
 
-    # Refuse live ports 8765 / 8770 / 8791 / 18765 / 8781
-    for live_port in ("8765", "8770", "8791", "18765", "8781"):
+    # Refuse live ports 8765 / 8770 / 8791 / 18765 / 18766 / 18767 / 8781 / 9443
+    for live_port in ("8765", "8770", "8791", "18765", "18766", "18767", "8781", "9443"):
         r_port = subprocess.run(
             [
                 "bash",

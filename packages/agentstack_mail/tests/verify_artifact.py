@@ -1180,6 +1180,7 @@ REQUIRED_RUNTIME_MODULES = {
     "peer_mail.py",
     "peer_mail_cli.py",
     "peer_mail_https.py",
+    "peer_mail_pair.py",
     "rich_logger.py",
     "restore_acceptance.py",
     "scale_acceptance.py",

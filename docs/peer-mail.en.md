@@ -6,7 +6,7 @@
 
 Peer Mail connects the ORRERY Mail servers on two or more computers over **mutual TLS (mTLS) with SHA-256 certificate pinning**. Once they are connected, agents on every harness ORRERY can start (Claude Code, Codex, Antigravity, dsh and Hermes) send mail to an agent on another computer by writing `name@label` as the recipient of a normal `send_message`. They read and answer it with the normal `fetch_inbox` and `reply_message`. A label is the name you give to a computer.
 
-- [Connect two computers](#connect): from what you need to checking that mail arrived, in order.
+- [Connect two computers](#connect): run `pair` and `join` once on each computer. From what you need to checking that mail arrived, in order.
 - [Reference](#spec): configuration resolution, endpoints, certificate matching, deduplication, the verification harness, which features need which updates, and limitations.
 
 ---
@@ -15,44 +15,44 @@ Peer Mail connects the ORRERY Mail servers on two or more computers over **mutua
 
 ## Connect two computers
 
-The steps use a Mac (label `mac`) and WSL2 (label `wsl`) joined by an SSH tunnel. On the same LAN or over Tailscale, substitute the IP addresses.
-
-Neither the installer nor the cockpit has an action for registering another computer. You create the certificates and write `peer-mail.json` by hand.
+Run `pair` on each computer to print its connection code (one line), then give each computer the other's code with `join`. You do not touch certificates or JSON. The steps use a Mac (label `mac`) and WSL2 (label `wsl`).
 
 ### What you need
 
-- ORRERY on both computers, with ORRERY Mail running. Bring both up to date ([Update a running ORRERY Mail service](agentstack-mail-update.en.md)).
+- ORRERY on both computers, with ORRERY Mail running. Bring both up to date ([Update a running ORRERY Mail service](agentstack-mail-update.en.md)); `pair` and `join` of `agentstack-peer-mail` arrive with that version.
 - A network path on which each computer can reach a TCP port of the other (you choose it in step 1).
 
-Check: run this on both and confirm that it prints `ORRERY Mail running`.
+Check: run this on both. The first line prints `ORRERY Mail running`, and the usage text from the second lists `pair` and `join`.
 
 ```bash
 ~/.agentstack/bin/agentstack-mailctl status
+~/.agentstack/bin/agentstack-peer-mail --help
 ```
 
-`agentstack-peer-mail`, which creates the certificates, is not on `PATH`; it is inside ORRERY Mail's Python environment. The steps below use it, so put its folder in a variable on both computers (run this again in a new terminal).
+<a id="trust"></a>
 
-```bash
-MAIL_BIN="$(. ~/.agentstack/env.sh && dirname "$AGENTSTACK_MAIL_ENROLL_BIN")"
-"$MAIL_BIN/agentstack-peer-mail" --help
-```
+### Before you connect
 
-Check: you can go on when the usage text lists `init-tls`.
+A connected computer can do more than send mail. Through the relay (`/v1/relay`) it can do on this computer what [your phone](mobile.en.md) can, within the phone settings.
+
+- Whatever the settings: change the role and task shown for an agent, check this computer's load, and close automated browsers left behind by agents that have ended.
+- With history turned on: read conversations, previews, documents and the Reader.
+- With input turned on: type into terminals, approve permission prompts, interrupt, and start or exit agents.
+
+So connect only computers you trust as your own. There is no setting yet that narrows this per computer. To disconnect one, see [Remove a computer](#remove).
 
 <a id="5-resilient-ssh-tunnel-on-macos-mac--wsl2-nat"></a>
 
 ### Step 1: Choose the network path
 
-Decide the IP address and port each computer listens on. Addresses must be numeric (host names are not accepted).
+| Path | What to add to `pair` in step 2 |
+| --- | --- |
+| Tailscale | Nothing. It uses the address from `tailscale ip -4` |
+| Same LAN | `--ip <that computer's LAN IP>` |
+| SSH tunnel (when there is no direct path, such as WSL2 behind NAT) | `--ip 127.0.0.1 --port <a different number on each computer>` |
 
-| Path | Listening IP of each computer (`bind_ip`) | Address the other computer connects to (`base_url`) |
-| --- | --- | --- |
-| Same LAN | That computer's LAN IP | `https://<other computer's LAN IP>:<port>` |
-| Tailscale | That computer's Tailscale IP (`tailscale ip -4`) | `https://<other computer's Tailscale IP>:<port>` |
-| SSH tunnel (when there is no direct path, such as WSL2 behind NAT) | `127.0.0.1` | `https://127.0.0.1:<other computer's port>` |
-
-- On a LAN or Tailscale, make the TCP port (`18766` in the examples) reachable from the other computer, and open it in your firewall if you use one. You cannot listen on `0.0.0.0` or `::`.
-- A certificate is tied to its IP address. If the address changes, start again from step 2.
+- Addresses must be numeric (host names are not accepted). `pair` checks that the address belongs to the computer and that the port is free before it goes on.
+- On a LAN or Tailscale, make the TCP port (`18766` by default) reachable from the other computer. Use a Tailscale ACL or your firewall so that only the computers you connect can reach it.
 
 For an SSH tunnel, first make sure you can `ssh` from the Mac into WSL2 (setting that up is outside this document), then run this on the Mac. The Mac's `18766` and WSL2's `18767` become reachable from each other. Keep the command running while you are connected.
 
@@ -109,9 +109,127 @@ Check: the `lsof` command above lists `ssh`.
 
 </details>
 
-### Step 2: Create a certificate on each computer
+### Step 2: Run `pair` on both computers
 
-Give `--bind-ip` the listening IP you chose in step 1 **for that computer**. In the SSH tunnel example it is `127.0.0.1` on both.
+Give `--label` the name you call the computer by (it starts with a letter or digit and has at most 64 letters, digits, `_`, `.` and `-`).
+
+Mac:
+
+```bash
+~/.agentstack/bin/agentstack-peer-mail pair --label mac
+```
+
+WSL2:
+
+```bash
+~/.agentstack/bin/agentstack-peer-mail pair --label wsl
+```
+
+In the SSH tunnel example, add `--ip 127.0.0.1 --port 18766` on the Mac and `--ip 127.0.0.1 --port 18767` on WSL2.
+
+Check: it prints `This computer:`, `Fingerprint:` (the short form of the fingerprint), `Valid until:` (the certificate's expiry, 90 days by default) and the connection code, one line of this form.
+
+```text
+orrery-peer1:eyJ…
+```
+
+The connection code holds only the label, the address and the public certificate, never the private key. Pass it to the other computer any way you like, such as a chat or a note. Keep this screen open: you compare its `Fingerprint:` in step 3.
+
+ORRERY Mail behaves exactly as before at this point (Peer Mail stays off until the first `join`).
+
+### Step 3: Give each computer the other's code with `join`
+
+On the Mac, use the code WSL2 printed; on WSL2, the code the Mac printed. Either computer can go first. Run this, paste the code when it asks, and press Enter.
+
+```bash
+~/.agentstack/bin/agentstack-peer-mail join
+```
+
+- `join` shows the other computer's fingerprint and asks whether it matches `Fingerprint:` on the other computer's screen. Answer `y` only if it does; if it does not, someone swapped the code on the way. Nothing changes until you answer. When the code replaces the certificate of a computer already joined, `join` says so.
+- Where there is no terminal to ask in (a script, say), add `--fingerprint <the Fingerprint on the other computer's screen>`.
+- `join` restarts ORRERY Mail. Mail pauses for every agent on that computer for a few seconds. If Mail does not start again, `join` puts the previous settings back, starts Mail again and says why.
+- It waits up to 120 seconds for the other computer to answer (change it with `--wait`). The computer that went first carries on as soon as the other one finishes its `join`.
+
+Check: both computers print `Connected: wsl answers (… agent(s) there)` (`mac` on WSL2). Later, check with the command below; it prints `OK` for each computer.
+
+```bash
+~/.agentstack/bin/agentstack-peer-mail status
+```
+
+### Step 4: Send mail and confirm that it arrived
+
+Find the name of an agent on WSL2 (`Beta` here), then ask an agent on the Mac:
+
+> Use send_message to send `Beta@wsl` "Please reply when this arrives."
+
+Check:
+
+- The sender's `send_message` result contains `"status": "Delivered"` and `"peer_label": "wsl"`.
+- `Beta` on WSL2 is woken by the usual notification and receives mail from `<Mac agent name>@mac`.
+- When `Beta` replies, the Mac agent receives it from `Beta@wsl`.
+- The cockpit's **Agents** list also shows the other computer's agents, grouped by computer (the other computer's cockpit server must be running too).
+
+<a id="renew"></a>
+
+### When a certificate expires or the address changes
+
+Run the same `pair` again. It reuses the previous label, address and port.
+
+```bash
+~/.agentstack/bin/agentstack-peer-mail pair
+```
+
+- It makes a new certificate when the current one has expired or has less than 14 days left, or when you change the address. Add `--renew` to make one anyway. `status` shows each computer's expiry.
+- After making a new certificate it restarts ORRERY Mail and prints a new code. Give that code to `join` on the other computer again; until then the other computer reports `certificate has changed`.
+- When nothing needs renewing, it prints the same code again.
+
+### Three or more computers
+
+Do steps 2 and 3 for every pair you want connected. `join` adds the new computer and keeps the ones already joined. Joining a new code from the same computer replaces its old entry.
+
+<a id="remove"></a>
+
+### Remove a computer
+
+Delete its entry from `peers` in `peer-mail.json` (in the same folder as the ORRERY Mail database; `status --json` shows the path as `config_path`), then run `~/.agentstack/bin/agentstack-mailctl restart`. From that restart on, its mail and relay requests no longer get through.
+
+### If it does not connect
+
+`join` and `status` say in one line why a computer does not answer.
+
+| Reason shown | What to check |
+| --- | --- |
+| `Nothing is listening at …` | The other computer has not run `join` yet, or its ORRERY Mail is stopped (`agentstack-mailctl status` there). With an SSH tunnel, whether the tunnel is running |
+| `… does not accept this computer yet` | Give this computer's code to `join` on the other computer |
+| `… certificate has changed …` | The other computer made a new certificate with `pair`. Give its new code to `join` here |
+| `… certificate has expired` | Run `pair` on the computer whose certificate expired, and give its new code to `join` on the other |
+| `… cannot be reached` | The path: Tailscale, the LAN and its firewall, or the SSH tunnel |
+| `PEER_UNREACHABLE` from `send_message` | Use `status` above to see the reason |
+| `RECIPIENT_NOT_FOUND` from `send_message` | An active agent with that name exists on the other computer |
+
+<a id="manual"></a>
+
+### Set it up by hand
+
+`pair` and `join` write `peer-mail.json` and `peer-tls/` in the Mail database's folder (`~/.agentstack/mail/` by default). With an older ORRERY Mail, or when you want to write the settings yourself, the steps below produce the same files.
+
+<details>
+<summary>Prepare the certificates and <code>peer-mail.json</code> by hand</summary>
+
+#### Where the certificate CLI is
+
+Without `pair`, use the CLI inside ORRERY Mail's Python environment directly. Put its folder in a variable on both computers (run this again in a new terminal).
+
+```bash
+MAIL_BIN="$(. ~/.agentstack/env.sh && dirname "$AGENTSTACK_MAIL_ENROLL_BIN")"
+"$MAIL_BIN/agentstack-peer-mail" --help
+```
+
+Check: you can go on when the usage text lists `init-tls`.
+
+#### Create a certificate on each computer
+
+Give `--bind-ip` the listening IP you chose in step 1 **for that computer**. In the SSH tunnel example it is `127.0.0.1` on both. A certificate is tied to its IP address.
 
 ```bash
 "$MAIL_BIN/agentstack-peer-mail" init-tls \
@@ -124,11 +242,11 @@ Give `--bind-ip` the listening IP you chose in step 1 **for that computer**. In 
 
 - On WSL2, use `--common-name peer-mail-wsl`.
 - `--days` sets the validity period (default 90, at most 3650). Mail stops arriving once the certificate expires.
-- Running it again overwrites the certificate and key. Repeat the exchange in step 3 afterwards.
+- Running it again overwrites the certificate and key. Repeat the exchange below afterwards.
 
-Check: it prints JSON containing `cert_sha256`, a 64-character fingerprint. You use it in steps 3 and 4.
+Check: it prints JSON containing `cert_sha256`, a 64-character fingerprint. You use it in the next two steps.
 
-### Step 3: Exchange public certificates and fingerprints
+#### Exchange public certificates and fingerprints
 
 Give the other computer only the public certificate `peer.pem`. Never copy the private key `peer.key`. On the receiving side, name the file after the sender's label. In the example, run this on the Mac.
 
@@ -137,13 +255,13 @@ scp ~/.agentstack/mail/peer-tls/peer.pem <wsl-ssh-host>:.agentstack/mail/peer-tl
 scp <wsl-ssh-host>:.agentstack/mail/peer-tls/peer.pem ~/.agentstack/mail/peer-tls/wsl.pem
 ```
 
-Check: on the receiving side, compute the fingerprint and confirm that it equals the `cert_sha256` the other computer printed in step 2 (use `mac.pem` on WSL2).
+Check: on the receiving side, compute the fingerprint and confirm that it equals the other computer's `cert_sha256` (use `mac.pem` on WSL2).
 
 ```bash
 openssl x509 -in ~/.agentstack/mail/peer-tls/wsl.pem -outform der | openssl dgst -sha256
 ```
 
-### Step 4: Write `peer-mail.json`
+#### Write `peer-mail.json`
 
 Create `~/.agentstack/mail/peer-mail.json` on both computers (if you moved the Mail database, put it in the database's folder).
 
@@ -161,7 +279,7 @@ Mac:
     "wsl": {
       "base_url": "https://127.0.0.1:18767",
       "ca_cert_path": "./peer-tls/wsl.pem",
-      "cert_sha256": "<64 characters printed by step 2 on WSL2>"
+      "cert_sha256": "<64 characters printed on WSL2>"
     }
   }
 }
@@ -181,13 +299,14 @@ WSL2:
     "mac": {
       "base_url": "https://127.0.0.1:18766",
       "ca_cert_path": "./peer-tls/mac.pem",
-      "cert_sha256": "<64 characters printed by step 2 on the Mac>"
+      "cert_sha256": "<64 characters printed on the Mac>"
     }
   }
 }
 ```
 
-- Use the same names for `self_label` and the `peers` labels on both computers. A label starts with a letter or digit and has at most 64 letters, digits, `_`, `.` and `-`.
+- Use the same names for `self_label` and the `peers` labels on both computers.
+- `base_url` is `https://<other computer's IP>:<its port>` (its LAN or Tailscale IP, or `127.0.0.1` through an SSH tunnel). You cannot listen on `0.0.0.0` or `::`.
 - Write `cert_sha256` as 64 characters without `:`. If you omit it, it is computed from the certificate at `ca_cert_path`.
 - For three or more computers, add each one to `peers` and exchange certificates for every pair.
 
@@ -197,7 +316,7 @@ Check: run this on each computer and confirm that it prints `ok mac ['wsl']` (`o
 "$MAIL_BIN/python" -c 'import sys; from agentstack_mail.peer_mail import load_peer_mail_config as load; c = load(sys.argv[1]); print("ok", c.self_label, sorted(c.peers))' ~/.agentstack/mail/peer-mail.json
 ```
 
-### Step 5: Restart ORRERY Mail on both computers
+#### Restart ORRERY Mail on both computers
 
 Mail is briefly unavailable to every agent on a computer while it restarts.
 
@@ -207,7 +326,7 @@ Mail is briefly unavailable to every agent on a computer while it restarts.
 
 ORRERY Mail cannot start if `bind_ip` does not belong to the computer, the port is already in use, or the configuration is wrong. In that case, set `enabled` to `false` in `peer-mail.json`, restart, and look for the cause in `~/.agentstack/mail-service/runtime/agentstack-mail.log`.
 
-Check: after restarting both, run this on the Mac. `200` means that the path, the certificates and the registration on the other side are all in place.
+Check: after restarting both, run this on the Mac. `200` means that the path, the certificates and the registration on the other side are all in place. Check WSL2 the same way with `mac.pem` and `https://127.0.0.1:18766/v1/agents`. With a current version, `agentstack-peer-mail status` checks it too.
 
 ```bash
 curl -sS -o /dev/null -w '%{http_code}\n' \
@@ -217,28 +336,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
   https://127.0.0.1:18767/v1/agents
 ```
 
-Check WSL2 the same way with `mac.pem` and `https://127.0.0.1:18766/v1/agents`.
-
-### Step 6: Send mail and confirm that it arrived
-
-Find the name of an agent on WSL2 (`Beta` here), then ask an agent on the Mac:
-
-> Use send_message to send `Beta@wsl` "Please reply when this arrives."
-
-Check:
-
-- The sender's `send_message` result contains `"status": "Delivered"` and `"peer_label": "wsl"`.
-- `Beta` on WSL2 is woken by the usual notification and receives mail from `<Mac agent name>@mac`.
-- When `Beta` replies, the Mac agent receives it from `Beta@wsl`.
-- The cockpit's **Agents** list also shows the other computer's agents, grouped by computer (the other computer's cockpit server must be running too).
-
-### If it does not connect
-
-| What you see | What to check |
-| --- | --- |
-| `PEER_UNREACHABLE` | The other computer is on, the path works (tunnel, firewall, port), and its ORRERY Mail is running |
-| `RECIPIENT_NOT_FOUND` | An active agent with that name exists on the other computer |
-| The `curl` in step 5 fails | The path, the `peer.pem` exchange, both `peer-mail.json` files, and the certificates' expiry and IP addresses |
+</details>
 
 ---
 
@@ -263,13 +361,15 @@ Configuration resolution order:
 
 ### mTLS Certificates (`agentstack-peer-mail init-tls`)
 
+`pair` generates this certificate and writes this computer's own fields in `peer-mail.json`; `join` adds the other computer's public certificate, fingerprint and `base_url` to `peers`. A connection code is `orrery-peer1:` followed by base64url, and holds only the label, IP, port and public certificate (DER). The short fingerprint is the first 64 bits of the SHA-256. `join` changes nothing until a person has checked the fingerprint (by answering `y` at the terminal, or with `--fingerprint`). The certificate's name (CN) is `peer-mail-<IP>`, as with `init-tls`, and never holds the label, because anyone can see it before the handshake.
+
 No shared HMAC keys, per-agent approval tables, or database preparation steps (`prepare-db`) are needed. Generate one ECDSA P-256 certificate per computer (carrying both `serverAuth` and `clientAuth` extended key usages, with a `0600` private key), then exchange the public `.pem` files and SHA-256 fingerprints. Place the printed `cert_sha256` into the other computer's `peer-mail.json` (if omitted, it is computed from `ca_cert_path`). The certificate's SAN is the `--bind-ip` address, and the sender checks that the IP in `base_url` matches it.
 
 <a id="3-minimal-peer-mailjson"></a>
 
 ### `peer-mail.json` and Endpoints
 
-See [step 4](#connect) for an example of every entry. Save the file as `<db_dir>/peer-mail.json` (for example `~/.agentstack/mail/peer-mail.json`). Wildcard bind addresses (`0.0.0.0`, `::`) are rejected. `base_url` has the form `https://<IP>:<port>`.
+`pair` and `join` write this file. See [Set it up by hand](#manual) for an example of every entry. After `pair` alone it has `"enabled": false`; the first `join` sets it to `true`. Save the file as `<db_dir>/peer-mail.json` (for example `~/.agentstack/mail/peer-mail.json`). Wildcard bind addresses (`0.0.0.0`, `::`) are rejected. `base_url` has the form `https://<IP>:<port>`.
 
 - Four HTTPS endpoints are exposed: **`POST /v1/deliver`** (mail delivery), **`GET /v1/agents`** (agent listing), **`GET /v1/recipient`** (recipient lookup), and **`GET/HEAD/POST /v1/relay/<tail>`** (Dashboard relay).
 - Inbound requests require a valid client certificate (`CERT_REQUIRED`) and identify `peer_label` strictly by matching the client cert DER SHA-256 against configured `peers`. A certificate that does not chain to a configured peer certificate (or no certificate) fails the TLS handshake, with no HTTP response. HTTP 403 `NOT_AUTHORIZED` is returned only for a certificate that chains to a configured peer certificate but whose SHA-256 does not match.
@@ -293,11 +393,14 @@ No extra tools or special arguments are required:
 
 ### Isolated Loopback Verification Harness
 
-Run a self-contained two-server mTLS loopback check (never touching `~/.agentstack`, repo root, or live ports `8765`/`8770`/`8791`). Run it from the ORRERY Telemetry source folder:
+Run a self-contained two-server mTLS loopback check (never touching `~/.agentstack`, repo root, or live ports `8765`/`8770`/`8791`/`18765`/`18766`/`18767`/`8781`/`9443`). Each isolated server reads its own dashboard URL (normally nothing listens there) and never queries the live dashboard on `8770`. Run it from the ORRERY Telemetry source folder:
 
 ```bash
 ./scripts/peer-mail-isolated-pair.sh self-test-loopback
+./scripts/peer-mail-isolated-pair.sh self-test-pair-join
 ```
+
+`self-test-pair-join` runs `pair` on both nodes, gives each node the other's code with `join` (restarting Mail is replaced by stopping and starting the isolated server), then checks mail and replies in both directions, `status`, and joining again after `pair --renew`.
 
 <a id="7-operating-agents-on-another-machine-and-what-needs-updating"></a>
 
