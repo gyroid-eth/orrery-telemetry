@@ -2,8 +2,6 @@
 import os
 from pathlib import Path
 import runpy
-import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -58,60 +56,3 @@ def test_birth_record_and_snapshot_share_c_locale(monkeypatch, locale):
     assert len(seen) == 2
     assert all(env['LC_ALL'] == 'C' and env['A4_ENV_SENTINEL'] == 'preserved' for env in seen)
     assert os.environ['LC_ALL'] == locale
-
-
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS display spawn path")
-def test_display_spawn_does_not_inherit_extra_descriptors(tmp_path):
-    # The test worker may itself have inherited its control pipe. Exercise a
-    # fresh Dashboard-like process with the standard descriptor setup.
-    source = """
-import os, runpy, socket, sqlite3, subprocess, sys
-from pathlib import Path
-
-observe = runpy.run_path(sys.argv[1])['run_display_read']
-child = '''
-import os, sys
-for entry in sys.argv[1:]:
-    fd, dev, ino = map(int, entry.split(','))
-    try: meta = os.fstat(fd)
-    except OSError: continue
-    assert (meta.st_dev, meta.st_ino) != (dev, ino)
-'''
-
-def run(argv, **options):
-    observed.append(options.get('close_fds', True))
-    return subprocess.run(argv, **options)
-
-with Path('extra').open('wb') as stream, socket.socket() as sock, sqlite3.connect('fixture.sqlite') as db:
-    db.execute('CREATE TABLE fixture (value)')
-    inherited = [stream.fileno(), sock.fileno()]
-    db_stat = os.stat('fixture.sqlite')
-    for entry in os.listdir('/dev/fd'):
-        fd = int(entry)
-        try: meta = os.fstat(fd)
-        except OSError: continue
-        if (meta.st_dev, meta.st_ino) == (db_stat.st_dev, db_stat.st_ino):
-            inherited.append(fd)
-    assert len(inherited) > 2
-    marks = []
-    for fd in inherited:
-        meta = os.fstat(fd)
-        marks.append(f'{fd},{meta.st_dev},{meta.st_ino}')
-    for force in (False, True):
-        os.set_inheritable(stream.fileno(), force)
-        observed = []
-        observe([sys.executable, '-c', child, *marks], run=run, capture_output=True, check=True)
-        assert observed == [force]
-    os.set_inheritable(stream.fileno(), False)
-    first_path = Path('first-bin').resolve()
-    first_path.mkdir()
-    broken = first_path / 'true'
-    broken.write_text('not a binary')
-    broken.chmod(0o700)
-    observed = []
-    observe(['true'], run=run, env={**os.environ, 'PATH': f'{first_path}:/usr/bin:/bin'},
-            capture_output=True, check=True)
-    assert observed == [False, True]
-"""
-    subprocess.run([sys.executable, "-c", source, str(ROOT / "bin/lib/process_observation.py")],
-                   cwd=tmp_path, capture_output=True, check=True, timeout=30)

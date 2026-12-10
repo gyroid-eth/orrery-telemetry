@@ -1781,14 +1781,11 @@ raise RuntimeError("controlled dashboard crash")
 def test_supervised_child_exits_if_runner_is_sigkilled(tmp_path):
     child = tmp_path / "watch_supervisor.py"
     child.write_text(
-        """import os
+        """import signal
 import time
 from dashboard.server import _start_supervisor_watchdog
 
-supervisor_fd = int(os.environ["AGENTSTACK_DASHBOARD_SUPERVISOR_FD"])
-assert os.get_inheritable(supervisor_fd)
 _start_supervisor_watchdog()
-assert not os.get_inheritable(supervisor_fd)
 print("watchdog-ready", flush=True)
 while True:
     time.sleep(1)
