@@ -5,6 +5,8 @@ import os
 import json
 from pathlib import Path
 import runpy
+import shlex
+import sys
 
 api=runpy.run_path(str(Path(__file__).resolve().parents[1]/'dashboard/http_operator.py'))
 p=argparse.ArgumentParser()
@@ -15,7 +17,18 @@ if not os.environ.get('AGENTSTACK_HOME'):
     p.exit(2,'HTTP_OPERATOR_HOME_REQUIRED: set AGENTSTACK_HOME explicitly\n')
 home=Path(os.environ['AGENTSTACK_HOME'])
 if a.action=='configure':
-    print(api['configure'](home))
+    try:
+        print(api['configure'](home))
+    except api['PermissionDenied'] as exc:
+        print('chmod 700 '+' '.join(shlex.quote(path) for path in exc.paths)
+              +' then rerun agentstack-http-operator configure',file=sys.stderr)
+        raise SystemExit(1)
+    except FileExistsError:
+        print('HTTP_OPERATOR_EXISTS: runtime/http-operator.json already exists; not overwritten',file=sys.stderr)
+        raise SystemExit(1)
+    except api['AdmissionError'] as exc:
+        print(str(exc),file=sys.stderr)
+        raise SystemExit(1)
 elif a.action=='show':
     print(api['read_capability'](home))
 else:

@@ -97,3 +97,23 @@ def test_operator_cli_requires_explicit_home(tmp_path,action):
         env=env,capture_output=True,text=True,timeout=10)
     assert result.returncode==2 and 'HTTP_OPERATOR_HOME_REQUIRED' in result.stderr
     assert not (home/'.agentstack').exists()
+
+
+def test_operator_cli_explains_a_permission_refusal_without_a_traceback(tmp_path):
+    import os,subprocess,sys
+    from pathlib import Path
+    root=Path(__file__).resolve().parents[1]
+    home=tmp_path/'agentstack';runtime=home/'runtime'
+    runtime.mkdir(parents=True)
+    home.chmod(0o755);runtime.chmod(0o755)
+    isolated_home=tmp_path/'home';isolated_home.mkdir()
+    result=subprocess.run([sys.executable,str(root/'bin/agentstack-http-operator'),'configure'],
+        env={**os.environ,'HOME':str(isolated_home),'AGENTSTACK_HOME':str(home)},capture_output=True,text=True,timeout=10)
+    assert result.returncode==1
+    assert 'Traceback' not in result.stderr
+    lines=[line for line in result.stderr.splitlines() if line]
+    assert len(lines)==1
+    assert lines[0].startswith('chmod 700 ')
+    assert str(home) in lines[0] and str(runtime) in lines[0]
+    assert 'then rerun agentstack-http-operator configure' in lines[0]
+    assert not (runtime/'http-operator.json').exists()

@@ -22,6 +22,13 @@ class AdmissionError(RuntimeError):
         self.status = status
 
 
+class PermissionDenied(AdmissionError):
+    """A local chmod can repair this; the CLI prints the exact command."""
+    def __init__(self, paths):
+        super().__init__('HTTP_OPERATOR_UNAVAILABLE', 503)
+        self.paths = tuple(str(path) for path in paths)
+
+
 def capability_path(home):
     home = Path(home)
     if not home.is_absolute() or home.resolve() != home:
@@ -55,11 +62,16 @@ def read_capability(home):
 def configure(home):
     """Explicit local operator action; O_EXCL refuses overwrite/rotation."""
     path = capability_path(home)
+    blocked = []
     for parent in (path.parent.parent, path.parent):
         parent.mkdir(mode=0o700, exist_ok=True)
         info = parent.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid():
             raise AdmissionError('HTTP_OPERATOR_UNAVAILABLE',503)
+        if info.st_mode&0o077:
+            blocked.append(parent)
+    if blocked:
+        raise PermissionDenied(blocked)
     fd = os.open(path, os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd,'w') as out:
         json.dump(dict(kind=KIND,capability=secrets.token_urlsafe(32)),out)
