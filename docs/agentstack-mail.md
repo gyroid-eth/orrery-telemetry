@@ -474,16 +474,16 @@ maintenance の失敗は log されますが、database や file を破棄する
 native commit でもコマンド単位で自動メンテナンスを無効化します。
 開発対象 repository と global config、
 `gc.auto` のしきい値は変更しません。
-Startup では `git gc --auto` もチェックしますが、`.git` 以下の marker に
-よって最大でも 24 時間に 1 回にレート制限されます。この日次の上限に
-より、毎回の restart で object-count のチェックすら払わずに済みます。
-`--auto` が第 2 の gate を担うため、repack が走るのは Git 自身の
-loose-object や pack のしきい値がそれを必要だと判断したときだけです。
-Git が実際に maintenance を始めたときは、`gc.autoDetach=false` により、
-完了と失敗が startup の heal pass から観測可能なままになります。
-同一 archive では GC の期限判定・実行・成功 marker の更新を
-プロセス間の排他で保護し、別の process が実行中なら重複起動せずに
-終了します。
+`git gc --auto` は server の起動後に background task で実行し、Mail の
+稼働中は 24 時間ごとに再確認します。`.git` 以下の marker により、restart
+のたびにしきい値を確認することはありません。`--auto` が第 2 の gate を
+担うため、repack が走るのは Git 自身の loose-object や pack のしきい値が
+それを必要だと判断したときだけです。Git が実際に maintenance を始めた
+ときは、`gc.autoDetach=false` により、完了と失敗がその task から観測可能
+なままになり、server に影響せず log されます。同一 archive では GC の
+期限判定・実行・成功 marker の更新をプロセス間の排他で保護し、別の
+process が実行中なら重複起動せずに終了します。そのため、長い repack が
+走っても port を開く時間や終了する時間が遅れることはありません。
 
 規模感として、2026-08-14 の Tier-1 計測は、開発用 MacBook Pro、Python
 3.12.2、ephemeral な loopback server、空の scratch archive、3 回の
