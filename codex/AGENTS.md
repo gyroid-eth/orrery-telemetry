@@ -148,11 +148,9 @@ that same identity; do not substitute a new name.
   injection; or a newly written watcher. Those paths bypass authentication,
   read/ack semantics, wake delivery, and the configured project identity.
 - Delegation is one instance of the rule. Use the `delegate` skill and its
-  documented pre-registration flow. The child is registered by the shell helper
-  `agentstack-preregister-child` as a separate identity; that is not
-  re-registering yourself, and it does not need `register_agent`,
-  `ensure_project` or contact tools on your connection. A bound proxy without
-  them is normal. If the helper, the launcher or your own send/fetch connection
+  documented `POST /api/spawn` flow. The API creates the child's separate
+  identity. A bound proxy without `register_agent`, `ensure_project` or contact
+  tools is normal. If the spawn API or your own send/fetch connection
   fails, report that exact failure and stop the delegation attempt. Do not
   substitute a built-in child, direct-mode launcher, or other improvised
   workflow.
@@ -288,7 +286,7 @@ file and follow it:
   (Claude, Codex, dsh, Hermes or Antigravity)
   (`__AGENTSTACK_HOME__/skills/delegate/SKILL.md`). Triggers: "delegate",
   "委任", "spawn a child agent", "run this in parallel". The canonical launcher
-  is `__AGENTSTACK_HOME__/hooks/spawn_child.sh`; do not invent a parallel flow.
+  is the dashboard's `POST /api/spawn` endpoint.
 - **log** — write a structured session log
   (`__AGENTSTACK_HOME__/skills/log/SKILL.md`). Triggers: "log this", "ログ残して".
 

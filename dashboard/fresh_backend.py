@@ -130,6 +130,8 @@ class Backend:
                     if str(UUID(launch_id))!=launch_id:raise B1Error('FRESH_LAUNCH_RECEIPT_MISMATCH')
                     run=launch/'runs'/launch_id
                     intent=_read_private(run/'intent.json');pinned(client,intent)
+                    if ready and not ready.get('standalone'):
+                        row.update(browser_use=False, browser_mode='off', computer_use='off')
                     outcome=read_run_end(client,run)
                     ended=outcome is not None
                     row.update(running=False if ended else None,state='retired' if row['retired'] else 'finished' if ended else 'unknown')
@@ -230,9 +232,14 @@ class Backend:
             if key in payload and type(payload[key]) is not bool:raise B1Error('FRESH_SPAWN_ARGUMENTS_INVALID')
         for key in ('task','name','dir','provider','model','parent','role','group','emoji','effort','harness','helper_model','web_search'):
             if key in payload and not isinstance(payload[key],str):raise B1Error('FRESH_SPAWN_ARGUMENTS_INVALID')
+        tools = payload.get('tools')
+        explicit_off = (bool(payload.get('parent') or payload.get('parent_ref')) and isinstance(tools, dict)
+                        and tools.keys() <= {'browser_mode', 'screen_off'}
+                        and tools.get('browser_mode', 'off') == 'off'
+                        and tools.get('screen_off', True) is True)
         if (payload.get('worktree') or payload.get('worktree_base') or payload.get('claude_chrome')
                 or payload.get('claude_chrome_device') or payload.get('base') not in (None,'default')
-                or payload.get('tools') or payload.get('headless') is False or payload.get('dry_run')):
+                or tools and not explicit_off or payload.get('headless') is False or payload.get('dry_run')):
             raise B1Error('FRESH_SPAWN_FEATURE_UNAVAILABLE')
         if any(payload.get(k) for k in ('role','group','emoji')):
             raise B1Error('FRESH_SPAWN_ANNOTATION_UNAVAILABLE')
@@ -296,6 +303,8 @@ class Backend:
         record=dict(job_id=job,slot=slot,name=name,parent_context=str(parent.path),
             parent_digest=parent.context_digest,child_context=str(child.path),child_digest=child.context_digest,
             logical_parent=None if payload.get('standalone') else identity(parent),created=time.time(),**identity(child))
+        if record['logical_parent']:
+            record.update(tools_defaulted='tools' not in payload)
         job_path = self.jobs / (job + '.json')
         _write_private(job_path, record)
         try:
@@ -323,7 +332,8 @@ class Backend:
             raise B1Error('FRESH_SPAWN_PREPARED_NOT_CONFIRMED',job_id=job,
                           mail_instance_id=record['mail_instance_id'],mail_agent_id=record['mail_agent_id']) from None
         return dict(ok=True,pending=True,child_name=name,job_id=job,
-                    mail_instance_id=record['mail_instance_id'],mail_agent_id=record['mail_agent_id'])
+                    mail_instance_id=record['mail_instance_id'],mail_agent_id=record['mail_agent_id'],
+                    **_spawn_tools(record))
 
     def _transport(self):
         path=os.environ.get('AGENTSTACK_FRESH_DASHBOARD_SOCKET')
@@ -348,10 +358,19 @@ class Backend:
         # This is the existing caller's launch verdict, not process liveness.
         # Ending before a native receipt must never turn an attempt into success.
         state='ready' if result['native_ready'] else 'failed' if result['execution'] in {'ended','resolved-ended'} else 'launching'
+        if state == 'ready':
+            result.update(_spawn_tools(saved))
         return dict(ok=True,name=row['name'],state=state,age=max(0,time.time()-saved['created']),
             error='FRESH_NATIVE_STARTUP_UNCONFIRMED' if state=='failed' else None,
             detail=result['execution'],result=result if state!='launching' else None,
             job_id=saved['job_id'],mail_instance_id=row['mail_instance_id'],mail_agent_id=row['mail_agent_id'])
+
+
+def _spawn_tools(record):
+    if 'tools_defaulted' not in record:
+        return {}
+    return dict(tools_defaulted=record['tools_defaulted'], browser_use=False,
+                browser_mode='off', computer_use='off')
 
 
 def failure(exc):

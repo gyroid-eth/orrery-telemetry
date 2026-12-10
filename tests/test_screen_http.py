@@ -17,9 +17,12 @@ def test_non_wsl_catalog_keeps_existing_computer_use_field(monkeypatch, platform
     monkeypatch.setattr(server, "_is_wsl", lambda: False)
     monkeypatch.setattr(server, "sys", SimpleNamespace(platform=platform))
     monkeypatch.setattr(server, "FRESH_MODE", False)
-    assert server._spawn_computer_catalog() == {
-        "computer_use": enabled, **({"computer_modes": ["off", "view", "control"]} if enabled else {}),
-    }
+    expected = {"computer_use": enabled}
+    if enabled:
+        expected["computer_modes"] = ["off", "view", "control"]
+    else:
+        expected["computer_use_reason"] = "Computer use is unavailable in this launch mode."
+    assert server._spawn_computer_catalog() == expected
 
 
 @pytest.mark.parametrize("returncode, message", [

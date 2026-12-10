@@ -1898,9 +1898,8 @@ def test_delegate_launcher_default_falls_back_and_prints_notice(tmp_path, age):
 
 def test_delegate_example_omits_effort_and_launcher_resolves_configured_default(tmp_path):
     skill = (_ROOT / 'skills/delegate/SKILL.md').read_text()
-    example = skill.split('AGENTSTACK_CODEX_BIN="$CODEX_BIN" PARENT_AGENT=', 1)[1].split('```', 1)[0]
-    assert '--model "$CODEX_MODEL"' in example
-    assert '--effort' not in example
+    assert 'omit `effort` to keep the native default' in skill
+    assert 'if effort:\n    payload["effort"] = effort' in skill
     stack = tmp_path / 'stack'
     stack.mkdir()
     (stack / 'env.sh').write_text('export AGENTSTACK_CODEX_DEFAULT_EFFORT=high\n')
