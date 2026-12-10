@@ -2316,25 +2316,71 @@ def _table_key(line: str) -> str | None:
 
 _HOOK_HASH_LINE = re.compile(
     r"""^(\s*)trusted_hash\s*=\s*("[^"]*"|'[^']*')(\s*(?:#.*)?)(\r?\n)?$""")
+_HOOK_CONTENT_HASH_LINE = re.compile(
+    r"""^(\s*)trusted_content_hash\s*=\s*("[^"]*"|'[^']*')(\s*(?:#.*)?)(\r?\n)?$""")
+
+
+def _replaced_hash_line(line: str, pattern: re.Pattern[str], name: str, value: str) -> str:
+    match = pattern.match(line)
+    assert match is not None
+    return (match.group(1) + name + " = " + _toml_string(value)
+            + match.group(3) + (match.group(4) or ""))
 
 
 def _apply_hook_updates(text: str, existing: dict, updates: dict[str, dict]) -> str:
-    """Append new tables and replace only trusted_hash lines in existing ones."""
+    """Append new tables and replace the hash lines in existing ones.
+
+    The definition and content hash are written together, so an approval with
+    a composite currentHash cannot leave a stale content hash behind."""
     lines = text.splitlines(keepends=True)
     headers = [(index, _table_key(line)) for index, line in enumerate(lines)]
     headers = [(index, key) for index, key in headers if key is not None]
+    replacements: dict[int, str] = {}
+    removals: set[int] = set()
+    insertions: dict[int, list[str]] = {}
     for position, (start, key) in enumerate(headers):
         if key not in updates:
             continue
         end = headers[position + 1][0] if position + 1 < len(headers) else len(lines)
+        entry = updates[key]
+        hash_index = None
+        content_index = None
         for index in range(start + 1, end):
-            match = _HOOK_HASH_LINE.match(lines[index])
-            if match:
-                lines[index] = (match.group(1) + "trusted_hash = "
-                                + _toml_string(updates[key]["trusted_hash"])
-                                + match.group(3) + (match.group(4) or ""))
-                break
-    result = "".join(lines)
+            if hash_index is None and _HOOK_HASH_LINE.match(lines[index]):
+                hash_index = index
+            elif content_index is None and _HOOK_CONTENT_HASH_LINE.match(lines[index]):
+                content_index = index
+        if hash_index is not None:
+            replacements[hash_index] = _replaced_hash_line(
+                lines[hash_index], _HOOK_HASH_LINE, "trusted_hash",
+                entry["trusted_hash"])
+        if "trusted_content_hash" not in entry:
+            if content_index is not None:
+                removals.add(content_index)
+            continue
+        content = _toml_string(entry["trusted_content_hash"])
+        if content_index is not None:
+            replacements[content_index] = _replaced_hash_line(
+                lines[content_index], _HOOK_CONTENT_HASH_LINE,
+                "trusted_content_hash", entry["trusted_content_hash"])
+            continue
+        anchor = hash_index if hash_index is not None else start
+        match = _HOOK_HASH_LINE.match(lines[anchor]) if hash_index is not None else None
+        indent = match.group(1) if match is not None else ""
+        ending = (match.group(4) if match is not None else None) or "\n"
+        inserted = indent + "trusted_content_hash = " + content + ending
+        if not lines[anchor].endswith(("\n", "\r")):
+            # Keep the anchor and the new line separate without adding a
+            # trailing newline the user's file did not have.
+            replacements[anchor] = replacements.get(anchor, lines[anchor]) + ending
+            inserted = inserted[:-len(ending)]
+        insertions.setdefault(anchor, []).append(inserted)
+    output = []
+    for index, line in enumerate(lines):
+        if index not in removals:
+            output.append(replacements.get(index, line))
+        output.extend(insertions.get(index, []))
+    result = "".join(output)
     additions = [key for key in updates if key not in existing]
     if additions:
         if result and not result.endswith(("\n", "\r")):
@@ -2372,11 +2418,44 @@ def _write_user_hook_config(config: Path, text: str) -> None:
     os.replace(temporary, config)
 
 
-def _carry_hook_approvals(user_home: Path, homes: list[Path]) -> int:
-    """Copy human approvals only. An old hash can only cause Codex to ask
-    again, because it checks the current contents; it cannot skip a review.
-    New tables are appended and an existing table loses only its trusted_hash
-    line, so comments and every other table stay unchanged."""
+def _current_hook_hashes(home: Path, cwd: Path) -> dict[str, tuple[str, str | None]]:
+    """The hash Codex reports now for every hook it can list.
+
+    One `hooks/list` snapshot answers every key. An empty result means the
+    current hashes could not be observed; callers must then write nothing.
+    """
+    try:
+        hooks = _observed_local_hook_trust(home, cwd)
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        return {}
+    current: dict[str, tuple[str, str | None]] = {}
+    for hook in hooks:
+        if not isinstance(hook, dict):
+            continue
+        key = hook.get("key")
+        current_hash = hook.get("currentHash")
+        if not isinstance(key, str) or not isinstance(current_hash, str):
+            continue
+        definition, separator, content = current_hash.partition("/")
+        if (re.fullmatch(r"sha256:[0-9a-f]{64}", definition) is None
+                or (separator and re.fullmatch(r"sha256:[0-9a-f]{64}", content) is None)):
+            continue
+        current[key] = (definition, content if separator else None)
+    return current
+
+
+def _carry_hook_approvals(
+    user_home: Path, homes: list[Path], *, cwd: Path | None = None
+) -> int:
+    """Copy human approvals only, and only while they are still current.
+
+    A stale approval (an old child's leftover home) must not replace the
+    user's newer `/hooks` approval: the launcher refuses to start on a stale
+    hash, so an old hash is not harmless here. A candidate is written only
+    when both its definition and content hash match Codex's currentHash, and
+    nothing is written when the current hash cannot be observed.
+    New tables are appended and an existing table changes only its hash
+    lines, so comments and every other table stay unchanged."""
     config_path = user_home / "config.toml"
     if not config_path.is_file():
         return 0
@@ -2387,6 +2466,9 @@ def _carry_hook_approvals(user_home: Path, homes: list[Path]) -> int:
                 (entry["trusted_hash"], entry.get("trusted_content_hash")))
     if not candidates:
         return 0
+    observed = _current_hook_hashes(user_home, cwd or user_home)
+    if not observed:
+        return 0
     with _hook_approval_lock(config_path):
         text = config_path.read_text(encoding="utf-8")
         existing = _parse_hook_state(text)
@@ -2395,8 +2477,21 @@ def _carry_hook_approvals(user_home: Path, homes: list[Path]) -> int:
             if len(options) != 1:
                 continue
             trusted_hash, content_hash = next(iter(options))
+            current_hashes = observed.get(key)
+            if current_hashes is None:
+                continue
+            definition, current_content = current_hashes
+            if trusted_hash != definition:
+                continue
+            # The content hash is part of the approval when Codex reports it;
+            # a candidate that omits or differs from it is not current.
+            if current_content is not None and content_hash != current_content:
+                continue
+            if current_content is None and content_hash is not None:
+                continue
             current = existing.get(key)
-            if isinstance(current, dict) and current.get("trusted_hash") == trusted_hash:
+            if (isinstance(current, dict) and current.get("trusted_hash") == trusted_hash
+                    and current.get("trusted_content_hash") == content_hash):
                 continue
             entry = {"trusted_hash": trusted_hash}
             if content_hash is not None:
@@ -2407,6 +2502,8 @@ def _carry_hook_approvals(user_home: Path, homes: list[Path]) -> int:
         updated = _apply_hook_updates(text, existing, updates)
         state = _parse_hook_state(updated)
         if any(state.get(key, {}).get("trusted_hash") != entry["trusted_hash"]
+               or state.get(key, {}).get("trusted_content_hash")
+               != entry.get("trusted_content_hash")
                for key, entry in updates.items()):
             raise ValueError("hook approval update did not apply")
         _write_user_hook_config(config_path, updated)
@@ -2423,7 +2520,8 @@ def carry_child_hook_approvals(
 
 
 def carry_sibling_hook_approvals(
-    runtime_dir: Path, user_home: Path, *, exclude: str | set[str] = ""
+    runtime_dir: Path, user_home: Path, *, exclude: str | set[str] = "",
+    cwd: Path | None = None,
 ) -> int:
     """Carry approvals from existing children before a new one is built."""
     excluded = {exclude} if isinstance(exclude, str) else set(exclude)
@@ -2435,7 +2533,7 @@ def carry_sibling_hook_approvals(
         ]
     except OSError:
         return 0
-    return _carry_hook_approvals(user_home, homes)
+    return _carry_hook_approvals(user_home, homes, cwd=cwd)
 
 
 def _checked_home_hook_state(
@@ -3018,7 +3116,8 @@ def _build_home_unlocked(
         try:
             carry_sibling_hook_approvals(
                 runtime_dir, source,
-                exclude={child, parent_agent} if parent_agent else {child})
+                exclude={child, parent_agent} if parent_agent else {child},
+                cwd=work_dir or source)
         except Exception as exc:  # A failed carry must never stop a child launch.
             print("child_resume: warning: could not carry sibling Codex hook approvals: "
                   + str(exc), file=os.sys.stderr)
