@@ -129,7 +129,7 @@ def test_windows_probe_and_mcp_use_same_selected_host_root(browser, process, roo
 
     env = {"WSL_INTEROP": "/fixture/interop"}
     windows_home = r"D:\Fixture User\AppData\Local"
-    anchor = {"_powershell": lambda: "/fixture/powershell.exe", "interop_env": lambda: env,
+    anchor = {"_powershell": lambda: "/fixture/powershell.exe", "interop_env": lambda *, interactive=False: env,
               "InteropUnavailable": InteropUnavailable}
     monkeypatch.setattr(chrome_readiness, "_windows_anchor", lambda: anchor)
     verdict = SimpleNamespace(state="ready")
@@ -172,6 +172,8 @@ def platform(request, monkeypatch, tmp_path):
     monkeypatch.setattr(child_tools, "_windows_browser_npx", lambda: {
         "command": "/fixture/node.exe",
         "args": [r"C:\Program Files\nodejs\node_modules\npm\bin\npx-cli.js"]})
+    monkeypatch.setattr(child_tools, "_windows_interop_environment",
+                        lambda: {"WSL_INTEROP": "/fixture/interop"})
     monkeypatch.setattr(child_tools, "_screen_state", lambda: {"launch_definition": lambda *_a, **_k: (None, None)})
     return wsl
 
@@ -210,6 +212,10 @@ def test_all_managed_planner_combinations(platform, harness, browser, tmp_path):
     expected = "D:\\Fixture User\\Data\\" if platform else "/tmp/Fixture User/"
     assert "--userDataDir=" + expected + browser in definition["args"]
     assert not any(arg.startswith(("--channel", "--isolated")) for arg in definition["args"])
+    if platform:
+        assert definition["env"] == {"WSL_INTEROP": "/fixture/interop"}
+    else:
+        assert "env" not in definition
 
 
 def test_legacy_claude_devices_and_temporary_isolation(platform, monkeypatch, tmp_path):
@@ -284,25 +290,31 @@ def test_spawn_rejects_preference_change_during_live_probe(prefs, monkeypatch):
     assert args == () and "changed in Settings" in error
 
 
-@pytest.mark.parametrize("browser", ["brave", "edge"])
-def test_wsl_release_gate_precedes_ready_probe_and_mcp(browser, monkeypatch):
+@pytest.mark.parametrize("browser", ["chrome", "brave", "edge"])
+def test_wsl_offers_every_browser_and_keeps_readiness(browser, monkeypatch):
     monkeypatch.setattr(child_tools.sys, "platform", "linux")
     monkeypatch.setattr(child_tools, "running_in_wsl", lambda: True)
+    monkeypatch.setattr(child_tools, "ego_on_wsl", lambda: True)
     probed = []
 
-    def ready(*args, **kwargs):
-        probed.append((args, kwargs))
+    def ready(browser_id, *, wsl):
+        probed.append((browser_id, wsl))
         return {"state": "ready", "reason": "", "unavailable": False}
 
     monkeypatch.setattr(child_tools, "_personal_browser_registry", lambda: {
         "verified_browser_choices": chrome_readiness.verified_browser_choices,
         "personal_browser_status": ready,
+        "personal_browser_directory": lambda browser, *, wsl: "D:\\Fixture Data",
     })
-    with pytest.raises(child_tools.ToolsError, match="not been verified"):
-        child_tools.check_personal_browser(browser)
-    with pytest.raises(child_tools.ToolsError, match="not been verified"):
-        child_tools._managed_browser_mcp(browser)
-    assert probed == []
+    monkeypatch.setattr(child_tools, "_windows_browser_npx", lambda: {
+        "command": "/fixture/node.exe", "args": ["C:\\npx-cli.js"]})
+    monkeypatch.setattr(child_tools, "_windows_interop_environment",
+                        lambda: {"WSL_INTEROP": "/fixture/interop"})
+    child_tools.check_personal_browser(browser)
+    name, definition = child_tools._managed_browser_mcp(browser)
+    assert name == "chrome-devtools"
+    assert definition["env"] == {"WSL_INTEROP": "/fixture/interop"}
+    assert probed == [(browser, True), (browser, True)]
 
 
 def test_claude_and_codex_records_keep_browser_selection(platform, tmp_path):
@@ -324,13 +336,17 @@ def test_claude_and_codex_records_keep_browser_selection(platform, tmp_path):
     assert "personal_browser" not in changed
 
 
-def test_browser_catalog_only_advertises_verified_os_choices(monkeypatch):
+def test_browser_catalog_offers_the_same_brands_on_wsl(monkeypatch):
     monkeypatch.setattr(server, "FRESH_MODE", False)
     monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(server, "_is_wsl", lambda: True)
-    result = server._managed_personal_catalog("brave", child_tools, {"antigravity": ["off"]})
-    assert [entry["id"] for entry in result["choices"]] == ["chrome"]
-    assert all(row["unavailable"] for row in result["status_by_harness"].values())
+    monkeypatch.setattr(child_tools, "_windows_browser_npx",
+                        lambda: {"command": "/fixture/node.exe", "args": []})
+    readiness = {"state": "ready", "reason": "", "unavailable": False}
+    result = server._managed_personal_catalog(
+        "brave", child_tools, {"antigravity": ["off"]}, readiness=readiness)
+    assert [entry["id"] for entry in result["choices"]] == ["chrome", "brave", "edge"]
+    assert all(row == readiness for row in result["status_by_harness"].values())
     assert result["id"] == "brave"
     monkeypatch.setattr(server, "FRESH_MODE", True)
     assert server._managed_personal_catalog("brave", child_tools, {}) is None

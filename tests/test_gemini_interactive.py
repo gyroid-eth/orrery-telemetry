@@ -1617,6 +1617,10 @@ def test_permission_restart_uses_bound_conversation_and_projects_only_selected_t
             wsl_launch_interop=lambda: "/run/WSL/fixture"))
         monkeypatch.setattr(agy.child_tools, "_windows_browser_npx", lambda: {
             "command": "/mnt/c/fixture/node.exe", "args": [r"C:\fixture\npx-cli.js"]})
+        # The browser server asks the host for the desktop interop socket.
+        # macOS has no /run/WSL, so pin the value the real WSL lookup returns.
+        monkeypatch.setattr(agy.child_tools, "_windows_interop_environment", lambda: {
+            "WSL_INTEROP": "/run/WSL/fixture_interop"})
         monkeypatch.setenv("WSL_DISTRO_NAME", "FixtureWSL")
         monkeypatch.setenv("WSL_INTEROP", "/run/WSL/fixture")
     else:
@@ -1697,6 +1701,7 @@ def test_permission_restart_uses_bound_conversation_and_projects_only_selected_t
             browser = servers["chrome-devtools"]
             if host == "wsl":
                 assert browser["command"] == "/mnt/c/fixture/node.exe" and "--autoConnect" in browser["args"]
+                assert browser["env"]["WSL_INTEROP"] == "/run/WSL/fixture_interop"
             else:
                 assert "--isolated" in browser["args"]
             assert grants == []

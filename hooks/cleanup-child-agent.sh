@@ -444,6 +444,15 @@ if [[ -f "$RESUME_HELPER" ]]; then
         exit 1
     fi
 fi
+# A human approval given in the child belongs to the user's Codex config, but
+# this home is about to disappear. This is best-effort: cleanup must still
+# remove its own state when the user's config cannot be updated.
+if [[ -f "$RESUME_HELPER" ]]; then
+    if ! "${AGENTSTACK_PYTHON:-python3}" "$RESUME_HELPER" carry-hook-approvals \
+        --runtime-dir "$RUNTIME_DIR" --agent-name "$AGENT_NAME" >/dev/null; then
+        echo "[cleanup-child-agent] warning: could not carry Codex hook approvals to the user's config" >&2
+    fi
+fi
 rm -rf "$CODEX_HOME_DIR"
 if [[ "$RETENTION_ACTION" != "retained" ]]; then
     rm -f "$STATE_FILE" "$TOKEN_FILE"

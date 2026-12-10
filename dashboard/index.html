@@ -36815,9 +36815,17 @@ function spawnBrowserStatus(){
   return spmBrowserCatalog?.browser?.personal?.status_by_harness?.[spawnBrowserHarness()];
 }
 
-function spawnEgoUnavailableReason(catalog,harness,parented,approval){
+function spawnEgoUnavailableReason(catalog,harness,parented,approval,hermesPermission){
   const ego=catalog?.browser?.ego,modes=catalog?.browser_modes?.[harness];
   if(!ego?.parented_harness_reasons||!Array.isArray(modes))return null;
+  if(harness==='hermes'){
+    if(!parented)return ego.harness_reasons?.hermes||ego.reason||'';
+    if(hermesPermission==='workspace-write')
+      return ego.hermes_workspace_reason??ego.parented_harness_reasons.hermes??'';
+    if(hermesPermission==='danger-full-access')
+      return ego.hermes_full_access_reason??ego.parented_harness_reasons.hermes??'';
+    return ego.parented_harness_reasons.hermes||'';
+  }
   if(harness==='dsh'&&approval==='danger-full-access'&&typeof ego.dsh_full_access_reason==='string')
     return ego.dsh_full_access_reason;
   if(parented)return ego.parented_harness_reasons[harness]||'';
@@ -36829,7 +36837,8 @@ function renderSpawnBrowser(){
   const catalog=spmBrowserCatalog,prefs=catalog?.browser,status=spawnBrowserStatus();
   const harness=spawnBrowserHarness(),modes=catalog?.browser_modes?.[harness]||[];
   const egoReason=spawnEgoUnavailableReason(catalog,harness,
-    Boolean(SPM('spm-parent').value.trim()),SPM('spm-dsh-approval-mode').value);
+    Boolean(SPM('spm-parent').value.trim()),SPM('spm-dsh-approval-mode').value,
+    SPM('spm-hermes-permission')?.value||'');
   const egoAvailable=egoReason===null?modes.includes('ego'):egoReason==='';
   row.hidden=!status&&!egoAvailable&&egoReason===null;
   if(row.hidden){select.value='';return;}

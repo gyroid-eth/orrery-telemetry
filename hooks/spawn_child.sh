@@ -1854,7 +1854,10 @@ claude_choice_block_kind() {
     printf '%s\n' "$1" | pane_normalize_nbsp | LC_ALL=C awk '
         function trim(t) { sub(/^[[:space:]]+/, "", t); sub(/[[:space:]]+$/, "", t); return t }
         function unnumber(t) { sub(/^[0-9]+\.[[:space:]]*/, "", t); return t }
-        function footer(t) { return t ~ /Enter to confirm/ || t ~ /Esc to / }
+        # Claude Code 2.1.341 on WSL stopped capitalizing this footer
+        # ("enter to confirm · esc to cancel"), so match it case-insensitively.
+        function confirm_footer(t) { return tolower(t) ~ /enter to confirm/ }
+        function footer(t) { return confirm_footer(t) || tolower(t) ~ /esc to / }
         function lead(t,   k) { k = match(t, /[^ ]/); return k ? k : 0 }
         { line[NR] = $0 }
         END {
@@ -1873,7 +1876,7 @@ claude_choice_block_kind() {
                 q = 0
                 for (i = n; i >= 1; i--) if (line[i] ~ /Do you trust/) { q = i; break }
                 if (q == 0) {
-                    for (i = 1; i <= n; i++) if (line[i] ~ /Enter to confirm/) { print "other"; exit }
+                    for (i = 1; i <= n; i++) if (confirm_footer(trim(line[i]))) { print "other"; exit }
                     print "none"; exit
                 }
                 opts = 0
@@ -1908,7 +1911,7 @@ claude_choice_block_kind() {
             if (count < 2) {
                 # A single row with text is an input line, not a choice,
                 # unless a confirm footer says otherwise.
-                for (i = sel; i <= n; i++) if (line[i] ~ /Enter to confirm/) { print "other"; exit }
+                for (i = sel; i <= n; i++) if (confirm_footer(trim(line[i]))) { print "other"; exit }
                 print "none"; exit
             }
             if (yes == 1 && no == 1 && unknown == 0 && trailing == 0) print "trust-" picked

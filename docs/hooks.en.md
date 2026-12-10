@@ -180,7 +180,7 @@ By default, a target declaration through `--resources` is required, and conflict
 
 Generated Chrome DevTools MCP configurations for My Browser and Temporary Chrome pin `1.10.1`. Update the pin at release time after checking `tools/list` against the classification table.
 
-Explicit My Browser selection uses `--tools browser-mode:personal,browser-personal:<id>` with `chrome` (Google Chrome), `brave` (Brave Browser), or `edge` (Microsoft Edge). The previous My Chrome discovery only looked in Chrome's data root. Selecting a brand makes both preflight and MCP use the same stable browser's `DevToolsActivePort`, with the host's Node runtime reading the marker on macOS or Windows Node reading it from WSL2. The catalog offers the brands verified for the active OS. Enable remote debugging in that browser's Inspect page and respond there when it requests approval. Keep using `--claude-chrome` or the device option for a legacy Claude extension launch. Temporary Chrome opens its own isolated data directory.
+Explicit My Browser selection uses `--tools browser-mode:personal,browser-personal:<id>` with `chrome` (Google Chrome), `brave` (Brave Browser), or `edge` (Microsoft Edge). The previous My Chrome discovery only looked in Chrome's data root. Selecting a brand makes both preflight and MCP use the same stable browser's `DevToolsActivePort`, with the host's Node runtime reading the marker on macOS or Windows Node reading it from WSL2. Both macOS and WSL2 offer all three brands; the readiness check reports why a selected browser cannot connect instead of hiding it. Enable remote debugging in that browser's Inspect page and respond there when it requests approval. Keep using `--claude-chrome` or the device option for a legacy Claude extension launch. Temporary Chrome opens its own isolated data directory.
 
 When a Claude child opens the one-time Chrome extension question, the terminal stays open and the desktop client shows it under **need you**. Answer in that terminal and Claude continues with the task supplied at launch.
 
@@ -256,7 +256,7 @@ The ORRERY plugin has the three `PreToolUse` hooks below. When a plugin update c
 | shell (`Bash`, `exec_command`, `shell_command`, `shell`) | Reservations for files written by output redirection, `tee`, and `sed` in-place edits |
 | shell (the same four) | Refuses model credential reads and `tmux kill-server` without `-L` / `-S` |
 
-Codex children take over the user's approvals and disables when they start or resume. Normally a child does not need approving again.
+Once you approve a hook in a Codex child's "Hooks need review" screen, later children do not ask again. If the hook's contents change, you are asked once more. A child's approval is carried to the user's config only while it matches the hook hash Codex currently reports. Nothing is written when the current hash cannot be observed, so an old approval left in a finished child's home cannot overwrite a newer approval made in `/hooks`.
 
 ## Related documentation
 

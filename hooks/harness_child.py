@@ -296,8 +296,16 @@ def personal_skill_home(program):
 
 
 def ego_sandbox(document):
+    """The effective terminal policy used for the ego lite launch check.
+
+    Hermes needs the managed local terminal backend, which the picker offers
+    only to a parented launch.  Requiring the parent here keeps the API from
+    accepting a parentless Hermes + ego lite combination.
+    """
     if document['program'] == 'dsh':
         return document.get('dsh_approval_mode') or native_connections.DSH_DEFAULT_APPROVAL_MODE
+    if document['program'] == 'hermes' and not document.get('parent_agent'):
+        return 'inherit'
     return 'local' if document.get('child_sandbox') is False else 'inherit'
 
 
@@ -306,6 +314,7 @@ def check_ego_resume(document, tools, *, child_sandbox):
     if policy['program'] == 'hermes':
         permission = os.environ.get('AGENTSTACK_HERMES_PERMISSION') or policy.get('hermes_permission')
         if permission in ('workspace-write', 'danger-full-access'):
+            policy['hermes_permission'] = permission
             policy['child_sandbox'] = permission == 'workspace-write'
         elif policy.get('parent_agent'):
             policy['child_sandbox'] = child_sandbox == 'on'
@@ -685,14 +694,23 @@ def main():
         if reason == 'credential_keyring_locked':
             print('Error: ' + llm_secret_reader.LOCKED_MESSAGE, file=sys.stderr)
             return 1
+        detail = ''
         if isinstance(error, child_tools.ToolsError):
-            reason = str(error) if str(error).startswith(('ego_', 'ego lite ')) else 'unsupported_mcp_selection'
+            if str(error).startswith(('ego_', 'ego lite ')):
+                reason = str(error)
+            else:
+                # Keep the stable code the dashboard maps to tools_unavailable,
+                # but leave the actual selection error in the launcher log.
+                reason = 'unsupported_mcp_selection'
+                detail = str(error)
         message = 'Harness ' + args.action + ' failed: ' + reason
         if (args.harness in HARNESSES and reason in {'runtime_not_prepared', 'plain_generation_required',
                 'runtime_version_mismatch', 'thin_config_unavailable', 'harness_not_enabled', 'FileNotFoundError'}):
             message += (f'. Install or repair {args.harness}. '
                         'See https://github.com/gyroid-eth/orrery/blob/master/docs/native-setup.md')
         print(message, file=sys.stderr)
+        if detail:
+            print('Detail: ' + detail, file=sys.stderr)
         return 1
     return 0
 

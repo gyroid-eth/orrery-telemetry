@@ -11778,6 +11778,15 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
 
     # Only a complete composer suffix can supersede old modal text. Numbered
     # choices use the same pointer, but are not an ordinary input prompt.
+    def codex_footer_rows(rows):
+        # Codex 0.175 frames the input with a rule on each side. The border
+        # under the prompt belongs to the input box, not to the status fields.
+        # The blank separator is kept: it distinguishes a composer from a draft.
+        start = next((i for i, row in enumerate(rows) if row.strip()), len(rows))
+        if start < len(rows) and rule(rows[start]):
+            return rows[:start] + rows[start + 1:]
+        return rows
+
     composer = None
     verified_codex = None
     codex_warning_suffix = claude_warning_suffix = False
@@ -11789,7 +11798,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
         suffix = lines[index + 1:]
         is_codex = lines[index].startswith("›")
         if is_codex:
-            verified_codex = codex_composer_footer(suffix, prompt[1])
+            verified_codex = codex_composer_footer(codex_footer_rows(suffix), prompt[1])
             if verified_codex is None:
                 start = index + 1
                 if not _codex_empty_prompt(prompt[1]):
@@ -11799,7 +11808,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
                 warning = _notice_rows(lines, fenced_rows, start, _CODEX_USAGE_WARNING_RE, limit=5)
                 if warning:
                     footer = [row for i, row in enumerate(suffix, index + 1) if i not in warning]
-                    verified_codex = codex_composer_footer(footer, prompt[1])
+                    verified_codex = codex_composer_footer(codex_footer_rows(footer), prompt[1])
                     codex_warning_suffix = verified_codex is not None
             if verified_codex:
                 composer = index
@@ -11830,6 +11839,13 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     current = lines[:composer] if composer is not None else lines[:]
     while current and (not current[-1].strip() or (not extended_codex_footer and rule(current[-1]))):
         current.pop()
+    if (codex_composer and composer > 0 and current
+            and composer - 1 not in fenced_rows and rule(current[-1])):
+        # The rule directly above a Codex prompt is the input box's top border,
+        # so the work block is read from the rows above the box.
+        current.pop()
+        while current and not current[-1].strip():
+            current.pop()
     claude_decorated = claude_warning_suffix
     if (composer is not None and composer > 0 and lines[composer].startswith("❯")
             and rule(lines[composer - 1]) and current
@@ -14099,6 +14115,13 @@ def _spawn_browser_catalog():
         }
         ego_catalog["dsh_full_access_reason"] = (
             tools.ego_harness_reason("dsh", legacy_new_spawn=legacy, sandbox="danger-full-access") or ego["reason"])
+        # The Hermes permission select changes the terminal backend, so the
+        # parented reason alone is not enough.  These two fields let the
+        # picker apply the same parented-and-local rule as harness_child.
+        ego_catalog["hermes_workspace_reason"] = (
+            tools.ego_harness_reason("hermes", legacy_new_spawn=legacy, sandbox="inherit") or ego["reason"])
+        ego_catalog["hermes_full_access_reason"] = (
+            tools.ego_harness_reason("hermes", legacy_new_spawn=legacy, sandbox="local") or ego["reason"])
     if wsl and ego["state"] == "ready":
         ego_catalog["reason"] = (unavailable.get("ego", {}).get("reason") or
                                  "On WSL2, ego lite uses a private Windows shim for supported legacy launches.")

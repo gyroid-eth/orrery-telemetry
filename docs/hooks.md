@@ -195,7 +195,7 @@ source 専用 helper で、`RESOLVED_AGENT` と解決 source を caller へ返�
 
 子の My Browser と一時ブラウザー用に自動生成する Chrome DevTools MCP は `1.10.1` に固定し、リリース時に `tools/list` と分類表を確認して固定版を更新します。
 
-My Browser を明示するには `--tools browser-mode:personal,browser-personal:<id>` を使います。ID は Google Chrome の `chrome`、Brave Browser の `brave`、Microsoft Edge の `edge` です。従来の My Chrome は Chrome のデータフォルダーだけを探索していました。ブラウザーを明示すると、起動前の確認と MCP が同じブラウザーの安定版の `DevToolsActivePort` を参照します。macOS では macOS の Node.js、WSL2 では Windows の Node.js を使います。カタログに並ぶのは、その OS で動作確認済みのブラウザーです。選んだブラウザーの Inspect ページでリモートデバッグを有効にし、接続許可を求められたらブラウザー上で応答します。従来の Claude 拡張機能は `--claude-chrome` または device 指定を使います。Temporary Chrome には専用の一時データフォルダーを使います。
+My Browser を明示するには `--tools browser-mode:personal,browser-personal:<id>` を使います。ID は Google Chrome の `chrome`、Brave Browser の `brave`、Microsoft Edge の `edge` です。従来の My Chrome は Chrome のデータフォルダーだけを探索していました。ブラウザーを明示すると、起動前の確認と MCP が同じブラウザーの安定版の `DevToolsActivePort` を参照します。macOS では macOS の Node.js、WSL2 では Windows の Node.js を使います。macOS と WSL2 のどちらでも 3 ブランドすべてを選べ、接続できない場合は readiness の理由を表示します。選んだブラウザーの Inspect ページでリモートデバッグを有効にし、接続許可を求められたらブラウザー上で応答します。従来の Claude 拡張機能は `--claude-chrome` または device 指定を使います。Temporary Chrome には専用の一時データフォルダーを使います。
 
 Claude in Chrome の起動時の質問は、子の端末を開いたまま デスクトップクライアント の「need you」に表示します。端末で利用者が答えると、Claude は起動時に受け取った依頼を続けます。
 
@@ -273,7 +273,7 @@ ORRERY plugin の `PreToolUse` は次の 3 つです。plugin を更新して ho
 | shell（`Bash`・`exec_command`・`shell_command`・`shell`） | 出力リダイレクト・`tee`・`sed` のインプレース編集で書く file の予約 |
 | shell（同じ 4 つ） | model の鍵の読み取りと、`-L` / `-S` のない `tmux kill-server` を拒否 |
 
-Codex の子は、起動と再開のときに利用者の承認と無効化を引き継ぎます。ふつうは子で承認し直す必要はありません。
+Codex の子で「Hooks need review」を一度承認すれば、以後の子では聞かれません。hook の中身が変わったときは、一度だけまた聞かれます。子の承認を利用者の config へ引き継ぐのは、Codex が返す現在の hook の hash と一致するときだけです。現在の hash を確認できないときは書きません。終わった子の home に残った古い承認が、`/hooks` で付けた新しい承認を上書きすることはありません。
 
 ## 関連文書
 
