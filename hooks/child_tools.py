@@ -1597,7 +1597,14 @@ def _temporary_browser_runtime(home=None):
     for name in ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser"):
         command = shutil.which(name)
         if command and Path(command).resolve().suffix.lower() != ".exe":
-            return runtime, ["--executablePath", command]
+            options = ["--executablePath", command]
+            # A dashboard started by a systemd user service has no DISPLAY, so
+            # a headful Temporary Chrome cannot start even though WSLg owns an
+            # X socket somewhere else. Temporary is agent-only; running it
+            # headless keeps it usable without showing a window to the user.
+            if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+                options.append("--headless")
+            return runtime, options
     raise ToolsError(WSL_TEMPORARY_BROWSER_MISSING)
 
 

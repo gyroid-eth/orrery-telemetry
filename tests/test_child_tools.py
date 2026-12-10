@@ -1394,6 +1394,31 @@ def test_wsl_node_without_linux_chrome_does_not_offer_temporary_browser(tmp_path
     assert set(unavailable) <= {"ego"} and all("temporary" in modes for modes in choices.values())
 
 
+@pytest.mark.parametrize(("display", "wayland", "headless"), [
+    (None, None, True),
+    (":0", None, False),
+    (None, "wayland-0", False),
+])
+def test_wsl_temporary_browser_is_headless_only_without_a_display(monkeypatch, display, wayland, headless):
+    monkeypatch.setattr(child_tools.sys, "platform", "linux")
+    monkeypatch.setattr(child_tools, "running_in_wsl", lambda: True)
+    monkeypatch.setattr(child_tools, "_browser_npx", lambda home=None: {"command": "/fixture/npx"})
+    monkeypatch.setattr(child_tools.shutil, "which",
+                        lambda name: "/fixture/chromium" if name == "chromium" else None)
+    for name, value in (("DISPLAY", display), ("WAYLAND_DISPLAY", wayland)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+    name, definition = child_tools._browser_mcp("temporary")
+
+    assert name == "chrome-devtools"
+    assert "--executablePath" in definition["args"]
+    assert ("--headless" in definition["args"]) is headless
+    assert "--isolated" in definition["args"]
+
+
 @pytest.mark.parametrize(("mode", "option"), [("personal", "--autoConnect"), ("temporary", "--isolated")])
 def test_generated_browser_uses_the_pinned_classified_version(monkeypatch, mode, option):
     monkeypatch.setattr(child_tools.sys, "platform", "darwin")
