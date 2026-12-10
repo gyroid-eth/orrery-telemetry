@@ -710,10 +710,20 @@ def test_live_revision_requires_an_active_pane_and_provider(fixture, monkeypatch
     assert server._rotation_launch_revisions([fixture.row]) == {}
 
 
-def test_rotation_process_births_exclude_stopped_and_defunct_processes(monkeypatch):
+@pytest.mark.parametrize("platform,display", [("darwin", True), ("darwin", False), ("linux", True)])
+def test_rotation_process_births_exclude_stopped_and_defunct_processes(monkeypatch, platform, display):
     def ps(args, **kwargs):
         assert args[-1] == "pid=,stat=,lstart="
-        return SimpleNamespace(stdout="82 Ss+ pane start\n83 T stopped\n84 Z zombie\n85 X dead\n")
+        rows = "82 Ss+ pane start\n83 T stopped\n84 Z zombie\n85 X dead\n"
+        if platform == "darwin" and display:
+            assert args[1:-1] == ["-axo"]
+            rows += "86 S unrelated\n"
+        else:
+            assert args[1:-1] == ["-p", "82,83,84,85", "-o"]
+        return SimpleNamespace(stdout=rows)
 
+    monkeypatch.setattr(server.sys, "platform", platform)
     monkeypatch.setattr(server.subprocess, "run", ps)
-    assert server._action_process_births({82, 83, 84, 85}, require_running=True) == {82: "pane start"}
+    assert server._action_process_births(
+        {82, 83, 84, 85}, require_running=True, display=display,
+    ) == {82: "pane start"}

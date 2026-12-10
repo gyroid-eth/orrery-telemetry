@@ -32989,8 +32989,12 @@ async function netTick(){
       previousSpawn.length!==gspawn.length;
     let nodeSetChanged=gEls.node.size!==gmap.size;
     if(!nodeSetChanged){
-      for(const name of gmap.keys()){
-        if(!gEls.node.has(name)){nodeSetChanged=true;break;}
+      for(const [name,g] of gmap){
+        const mounted=gEls.node.get(name);
+        if(!mounted||(netCore?.carryCloudRasters&&mounted.machineId!==g.machineId)){
+          nodeSetChanged=true;
+          break;
+        }
       }
     }
     const shapeChanged=new Set(),paintChanged=new Set();
@@ -33135,7 +33139,7 @@ function netRebuildNode(name){
   const grp=netRenderNode(name,g);
   netBindNodeEvents(name,grp);
   gsvg.appendChild(grp);
-  const o={grp};
+  const o={grp,machineId:g.machineId};
   gEls.node.set(name,o);
   if(gEls.labelLayer){
     const box=window.OrreryNetworkCore.detachNodeLabels(grp,gEls.labelLayer,name);
@@ -33202,13 +33206,19 @@ function netEdgeOrderStable(a,b){
 
 function buildEls(){
   document.getElementById('net').classList.toggle('dense',gmap.size>300);
+  const previous=gEls;
   gEls=window.OrreryNetworkCore.buildElements(gsvg,gmap,gedges,gspawn,{
     widthMultiplier:LWMUL,
     render:netRenderNode,
     onEdgeClick:edgeClick,
     events:netNodeEvents()
   });
-  window.OrreryNetworkCore.paint(gmap,gEls,NSIZE);
+  window.OrreryNetworkCore.carryCloudRasters?.(previous,gEls);
+  window.OrreryNetworkCore.paint(gmap,gEls,NSIZE,true);
+  // Rebuilds that immediately start physics use its settled paint instead.
+  queueMicrotask(()=>{
+    if(!simRAF&&!netSuspended)window.OrreryNetworkCore.rasterizeClouds?.(gEls,gView.k);
+  });
   fitAnnotPills();
   netRefreshNodeKeys();
   reattachMurmurs();
@@ -33492,6 +33502,7 @@ function tipHide(){gtip.classList.remove('on');}
 // viewBox を動かしてズーム・パン。シミュレーションは world 座標で不変、
 // 画面はそれを切り出して拡縮するだけなので物理に副作用なし。
 const gView={vx:0,vy:0,k:1};
+let appliedViewZoom=gView.k;
 const K_MIN=0.3, K_MAX=4, K_STEP=1.15;
 let pan=null;
 /* Fit-to-view: 力学の到達範囲はノード数と斥力に依存するので、広い画面ほど
@@ -33546,6 +33557,10 @@ function applyView(){
   gsvg.setAttribute('viewBox',
     `${gView.vx.toFixed(2)} ${gView.vy.toFixed(2)} `+
     `${(w/gView.k).toFixed(2)} ${(h/gView.k).toFixed(2)}`);
+  const core=window.OrreryNetworkCore;
+  if(!simRAF&&!netSuspended)core.rasterizeClouds?.(gEls,gView.k);
+  else if(gView.k!==appliedViewZoom)core.invalidateCloudRastersForZoom?.(gEls,gView.k);
+  appliedViewZoom=gView.k;
 }
 function screenToWorld(clientX,clientY){
   // viewBox は (vx,vy)..(vx+w/k,vy+h/k) を container 全面に対応させる
@@ -33772,7 +33787,7 @@ function step(){
 }
 
 function paint(){
-  window.OrreryNetworkCore.paint(gmap,gEls,NSIZE);
+  window.OrreryNetworkCore.paint(gmap,gEls,NSIZE,Boolean(simRAF));
   simPaintEls=gEls;
   // 増殖中は収束を待たず、現在の bbox に緩く追従する。これにより新しい
   // 世代が斥力で広がる途中も端で切れない。settle 後は fitPending が落ちる。
@@ -33807,7 +33822,9 @@ function runSim(){
         fitView();fitPending=false;
         if(fitTimer){clearTimeout(fitTimer);fitTimer=0;}
       }
-      simHot=0;simRAF=0;return;
+      simHot=0;simRAF=0;
+      window.OrreryNetworkCore.rasterizeClouds?.(gEls,gView.k);
+      return;
     }
     if(simHot>0||drag){simRAF=requestAnimationFrame(loop);}
     else{
@@ -33816,6 +33833,7 @@ function runSim(){
         if(fitTimer){clearTimeout(fitTimer);fitTimer=0;}
       }
       simRAF=0;
+      window.OrreryNetworkCore.rasterizeClouds?.(gEls,gView.k);
     }
   };
   simRAF=requestAnimationFrame(loop);

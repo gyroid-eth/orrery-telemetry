@@ -75,6 +75,15 @@ class LegacyConsumer:
             reads[name] = result.stdout if result.returncode == 0 else None
         return reads
 
+    def dashboard_inventory(self, session_format, pane_format, client_format):
+        """Read the same pinned endpoint without spawning three tmux clients."""
+        commands = {
+            "list-sessions": ("list-sessions", "-F", session_format),
+            "list-panes": ("list-panes", "-a", "-F", pane_format),
+            "list-clients": ("list-clients", "-F", client_format),
+        }
+        return self._dashboard_reads(commands, time.monotonic() + 5)
+
     def dashboard_observations(self, sessions, captures, variables):
         """Read one refresh's singleton legacy panes against shared snapshots."""
         if (any(options not in {('-J', '-S', '-45'), ('-J',), ('-J', '-e')} for options in captures.values())
