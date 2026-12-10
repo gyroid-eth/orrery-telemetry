@@ -238,7 +238,8 @@ def test_antigravity_approval_matches_the_managed_definition(platform, monkeypat
 
     monkeypatch.setattr(gemini_interactive, "_matches_managed_mcp", matches)
     monkeypatch.setattr(gemini_interactive, "child_tools", child_tools)
-    rules = gemini_interactive._managed_browser_approval_rules(tmp_path, tmp_path, tmp_path, spec)
+    rules = gemini_interactive._managed_browser_approval_rules(
+        tmp_path, tmp_path, tmp_path, spec, child_tools.screen_mode(spec))
     assert "mcp(chrome-devtools/list_pages)" in rules
 
 

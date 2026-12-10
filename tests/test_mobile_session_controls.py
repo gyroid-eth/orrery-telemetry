@@ -3,7 +3,7 @@ import threading
 
 import pytest
 
-from dashboard.mobile_input import InputUnavailable, _session_response, request_fields
+from dashboard.mobile_input import BROWSER_MODES, InputUnavailable, _session_response, request_fields
 from mobile_reader_browser import phone  # noqa: F401
 
 
@@ -99,6 +99,24 @@ def test_phone_stages_permissions_and_confirms_once(phone, both):
                 if both else dict(action='computer_use', value='control'))
     assert [payload for op, payload in state['calls'] if op == 'session' and payload['action'] != 'view'] == [
         dict(epoch='fixture-epoch', ticket='a'*32, **expected)
+    ]
+
+
+@pytest.mark.parametrize('phone', [{'session': True, 'permission_batch': True, 'browser_ego': True}], indirect=True)
+def test_phone_offers_and_sends_ego_lite(phone):
+    _, js, wait, state = phone
+    state['gate'] = threading.Event()
+    wait("!!document.querySelector('.reader-session-trigger')")
+    js("document.querySelector('.reader-session-trigger').click()")
+    wait("document.querySelector('.reader-session-options') !== null")
+    assert js("[...document.querySelectorAll('.reader-session-options button')].some(b=>b.textContent==='ego lite' && !b.disabled)")
+    js("[...document.querySelectorAll('.reader-session-options button')].find(b=>b.textContent==='ego lite').click()")
+    js("document.querySelector('.reader-session-apply-permissions').click()")
+    wait("document.querySelector('#reader-session-title').textContent==='Restarting…'")
+    state['gate'].set()
+    wait("document.querySelector('#reader-session-title').textContent==='Permissions updated'")
+    assert [payload for op, payload in state['calls'] if op == 'session' and payload['action'] != 'view'] == [
+        dict(epoch='fixture-epoch', action='browser_mode', ticket='a'*32, value='ego')
     ]
 
 
@@ -207,6 +225,39 @@ def test_stopped_reader_explains_unavailable_resume(phone):
 ])
 def test_session_request_has_only_finite_fields(action, extra, valid):
     assert request_fields('session', dict(epoch='a'*32, action=action, **extra)) is valid
+
+
+@pytest.mark.parametrize('mode', BROWSER_MODES)
+def test_every_browser_mode_round_trips_through_the_phone_contract(mode):
+    # The phone's request validator and the session view parser must accept the
+    # same values the Telemetry card offers, including ego lite.
+    assert request_fields('session', dict(
+        epoch='a'*32, action='browser_mode', ticket='b'*32, value=mode))
+    assert request_fields('session', dict(
+        epoch='a'*32, action='permissions', ticket='b'*32,
+        value={'computer_use': 'view', 'browser_mode': mode}))
+    computer = dict(value='view', action='restart', options=['off', 'view', 'control'],
+                    reason='', observation='', unavailable={})
+    browser = dict(value=mode, action='restart', options=list(BROWSER_MODES),
+                   reason='', observation='', unavailable={'personal': 'My Browser is unavailable'})
+    view = dict(contract='orrery-mobile-pane-v1', epoch='a'*32, ok=True,
+                controls=dict(computer_use=computer, browser_use=browser), ticket='b'*32,
+                can_exit=True, managed_launch=False)
+    assert _session_response(view, 'view') == view
+
+
+def test_unknown_browser_mode_stays_rejected():
+    assert not request_fields('session', dict(
+        epoch='a'*32, action='browser_mode', ticket='b'*32, value='unknown'))
+    computer = dict(value='view', action='restart', options=['off', 'view', 'control'],
+                    reason='', observation='', unavailable={})
+    browser = dict(value='unknown', action='restart', options=list(BROWSER_MODES),
+                   reason='', observation='', unavailable={})
+    view = dict(contract='orrery-mobile-pane-v1', epoch='a'*32, ok=True,
+                controls=dict(computer_use=computer, browser_use=browser), ticket='b'*32,
+                can_exit=True, managed_launch=False)
+    with pytest.raises(InputUnavailable, match='input_response_invalid'):
+        _session_response(view, 'view')
 
 
 def test_session_response_never_forwards_raw_roster_data():

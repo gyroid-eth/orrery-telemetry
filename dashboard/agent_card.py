@@ -21,6 +21,9 @@ HARNESS_KIND = {
 }
 AGY_LAUNCH_UNRECORDED = "Antigravity launch settings were not recorded"
 AGY_BROWSER_UNRECORDED = "Antigravity browser mode was not recorded"
+# The Browser use choices shared by the desktop card, the phone reader and the
+# permission endpoint. "ego" means the ego lite browser, never another mode.
+BROWSER_MODES = ("off", "temporary", "personal", "ego")
 _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,255}")
 _PARENT = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,127}")
 _PEER_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
@@ -140,7 +143,7 @@ def tool_permissions(spec, servers, *, chrome=False, isolated=False):
     browser = None
     if tools.get("browser_off") is True:
         browser = False
-    elif mode in ("off", "temporary", "personal"):
+    elif mode in BROWSER_MODES:
         browser = mode != "off"
     elif chrome or "browser" in tools or _browser_enabled(servers.get("chrome-devtools")):
         browser = True

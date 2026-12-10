@@ -240,7 +240,7 @@ def serve_reader(session=None, root=None):
                     controls = dict(
                         computer_use=dict(value='view' if stopped else ('off' if state.get('computer_off') else None), action=effect, options=['off', 'view', 'control'],
                                           reason='', observation='' if stopped else 'Screen relay mode could not be verified', unavailable=state.get('computer_unavailable', {})),
-                        browser_use=dict(value='off', action=effect, options=['off', 'temporary'],
+                        browser_use=dict(value='off', action=effect, options=['off', 'temporary'] + (['ego'] if state.get('browser_ego') else []),
                                          reason='', observation='', unavailable={'personal':'My Browser is unavailable'}),
                     )
                     features = {'permission_batch':True} if state.get('permission_batch') else {}

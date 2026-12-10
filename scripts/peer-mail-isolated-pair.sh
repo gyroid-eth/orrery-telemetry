@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Isolated 2-node mTLS Peer Mail verification harness (Bash 3.2+).
-# Never touches live ~/.agentstack, repo root, live ports (8765/8770/8791), or wildcard binds.
+# Never touches live ~/.agentstack, repo root, live ports (8765/8770/8791/18765/8781), or wildcard binds.
 
 set -euo pipefail
 
@@ -67,7 +67,7 @@ guard_port() {
         die "${label} must be in 1024..65535 (got: ${port})"
     fi
     case "${port}" in
-        8765|8770|8791) die "refusing live service port ${port} for ${label}" ;;
+        8765|8770|8791|18765|8781) die "refusing live service port ${port} for ${label}" ;;
     esac
 }
 
