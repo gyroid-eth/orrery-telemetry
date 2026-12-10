@@ -3137,6 +3137,9 @@ install_payload() {
     cp "$REPO_ROOT/bin/agentstack-codex-setup" "$BIN_DIR/agentstack-codex-setup"
     cp "$REPO_ROOT/bin/agentstack-claude-setup" "$BIN_DIR/agentstack-claude-setup"
     cp "$REPO_ROOT/bin/agentstack-mailctl" "$BIN_DIR/agentstack-mailctl"
+    # Connects this computer's Mail to another computer (pair / join / status);
+    # it runs the implementation inside the Mail environment.
+    cp "$REPO_ROOT/bin/agentstack-peer-mail" "$BIN_DIR/agentstack-peer-mail"
     chmod +x "$BIN_DIR/agentstack-uninstall" "$BIN_DIR/agentstack-doctor" \
       "$BIN_DIR/agentstack-selftest" "$BIN_DIR/agentstack-merge-settings" \
       "$BIN_DIR/agentstack-merge-claude-mcp" \
@@ -3144,7 +3147,7 @@ install_payload() {
       "$BIN_DIR/agentstack-persistent" "$BIN_DIR/agentstack-persistent-deliver" \
       "$BIN_DIR/agentstack-preregister-child" "$BIN_DIR/agentstack-await-reply" "$BIN_DIR/agentstack-mobile" \
       "$BIN_DIR/agentstack-codex-bootstrap" "$BIN_DIR/agentstack-resume" "$BIN_DIR/agentstack-purge-child-resume" "$BIN_DIR/agentstack-codex-setup" "$BIN_DIR/agentstack-claude-setup" \
-      "$BIN_DIR/agentstack-mailctl" "$BIN_DIR/agentstack-protected-roots"
+      "$BIN_DIR/agentstack-mailctl" "$BIN_DIR/agentstack-peer-mail" "$BIN_DIR/agentstack-protected-roots"
   fi
 }
 

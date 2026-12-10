@@ -6,7 +6,7 @@
 
 2 台以上のコンピューターで動く ORRERY Mail を **相互 TLS（mTLS）＋証明書 SHA-256 ピン留め** で結ぶ機能です。つなぐと、ORRERY で起こせるすべての harness（Claude Code・Codex・Antigravity・dsh・Hermes）のエージェントが、通常の `send_message` の宛先に `名前@ラベル` と書くだけで、別のコンピューターのエージェントへ Mail を送れます。受け取りも返信も通常の `fetch_inbox` / `reply_message` です。ラベルは、相手のコンピューターに自分で付ける名前です。
 
-- [2 台をつなぐ](#connect)：用意するものから、届いたことの確認まで、上から順に進みます。
+- [2 台をつなぐ](#connect)：各コンピューターで `pair` と `join` を 1 回ずつ実行します。用意するものから、届いたことの確認まで、上から順に進みます。
 - [仕様](#spec)：設定の解決順、endpoint、照合、重複排除、検証ハーネス、機能ごとに要る更新、制限です。
 
 ---
@@ -15,44 +15,32 @@
 
 ## 2 台をつなぐ
 
-この手順は、Mac（ラベル `mac`）と WSL2（ラベル `wsl`）を SSH トンネルでつなぐ例で書いています。同じ LAN や Tailscale でつなぐ場合は、IP を読み替えてください。
-
-installer にも cockpit にも、相手のコンピューターを登録する操作はありません。証明書を作り、`peer-mail.json` を手で置きます。
+各コンピューターで `pair` を実行して「つなぐコード」（1 行）を出し、相手のコードを `join` に渡します。証明書や JSON を手で触る必要はありません。この手順は、Mac（ラベル `mac`）と WSL2（ラベル `wsl`）をつなぐ例で書いています。
 
 ### 用意するもの
 
-- 両方のコンピューターに ORRERY が入り、ORRERY Mail が動いていること。両方とも新しい版にそろえてください（[稼働中の ORRERY Mail を更新する](agentstack-mail-update.md)）。
+- 両方のコンピューターに ORRERY が入り、ORRERY Mail が動いていること。両方とも新しい版にそろえてください（[稼働中の ORRERY Mail を更新する](agentstack-mail-update.md)）。`agentstack-peer-mail` の `pair` と `join` は、その版から入ります。
 - 2 台の間でお互いの TCP port に届く経路（次の手順 1 で選びます）。
 
-確かめ方：両方で次を実行し、`ORRERY Mail running` と出ることを確かめます。
+確かめ方：両方で次を実行し、1 行目に `ORRERY Mail running` と出て、2 行目の使い方に `pair` と `join` が含まれることを確かめます。
 
 ```bash
 ~/.agentstack/bin/agentstack-mailctl status
+~/.agentstack/bin/agentstack-peer-mail --help
 ```
-
-証明書を作る `agentstack-peer-mail` は、`PATH` ではなく ORRERY Mail の Python 環境の中にあります。以下の手順で使うので、両方のコンピューターで場所を変数に入れておきます（端末を開き直したら、もう一度実行します）。
-
-```bash
-MAIL_BIN="$(. ~/.agentstack/env.sh && dirname "$AGENTSTACK_MAIL_ENROLL_BIN")"
-"$MAIL_BIN/agentstack-peer-mail" --help
-```
-
-確かめ方：`init-tls` を含む使い方が出れば進めます。
 
 <a id="5-macos--wsl2nat-越しの常時-ssh-トンネル例"></a>
 
 ### 手順 1: 経路を決める
 
-各コンピューターが待ち受ける IP と port を決めます。IP は数字で指定します（ホスト名は使えません）。
+| 経路 | 手順 2 の `pair` に付けるもの |
+| --- | --- |
+| Tailscale | 何も付けません。`tailscale ip -4` の IP を使います |
+| 同じ LAN | `--ip <そのコンピューターの LAN の IP>` |
+| SSH トンネル（WSL2 の NAT など、直接は届かないとき） | `--ip 127.0.0.1 --port <2 台で別の番号>` |
 
-| 経路 | 各コンピューターの待ち受け IP（`bind_ip`） | 相手の接続先（`base_url`） |
-| --- | --- | --- |
-| 同じ LAN | そのコンピューターの LAN の IP | `https://<相手の LAN の IP>:<port>` |
-| Tailscale | そのコンピューターの Tailscale の IP（`tailscale ip -4`） | `https://<相手の Tailscale の IP>:<port>` |
-| SSH トンネル（WSL2 の NAT など、直接は届かないとき） | `127.0.0.1` | `https://127.0.0.1:<相手の port>` |
-
-- LAN と Tailscale では、相手からその TCP port（例では `18766`）に届くようにします。firewall を使っている場合は開けてください。`0.0.0.0` や `::` では待ち受けできません。
-- 証明書は IP に結び付きます。IP が変わったら、手順 2 から作り直します。
+- IP は数字で指定します（ホスト名は使えません）。`pair` は、その IP がそのコンピューターのものか、port が空いているかを確かめてから進みます。
+- LAN と Tailscale では、相手からその TCP port（既定は `18766`）に届くようにします。firewall を使っている場合は開けてください。
 
 SSH トンネルを使う場合は、Mac から WSL2 へ `ssh` で入れる状態にしてから（その設定はこの文書の対象外です）、Mac で次を実行します。Mac の `18766` と WSL2 の `18767` が、お互いに届くようになります。このコマンドは、つないでいる間は動かし続けます。
 
@@ -109,9 +97,116 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/org.orrery.peer-mail-t
 
 </details>
 
-### 手順 2: 各コンピューターで証明書を作る
+### 手順 2: 両方で `pair` を実行する
 
-`--bind-ip` には、手順 1 で決めた**そのコンピューターの**待ち受け IP を書きます。SSH トンネルの例では、両方とも `127.0.0.1` です。
+`--label` には、そのコンピューターの呼び名を付けます（英数字で始まる 64 文字以内の英数字・`_`・`.`・`-`）。
+
+Mac：
+
+```bash
+~/.agentstack/bin/agentstack-peer-mail pair --label mac
+```
+
+WSL2：
+
+```bash
+~/.agentstack/bin/agentstack-peer-mail pair --label wsl
+```
+
+SSH トンネルの例では、Mac に `--ip 127.0.0.1 --port 18766`、WSL2 に `--ip 127.0.0.1 --port 18767` を付けます。
+
+確かめ方：`This computer:`、`Fingerprint:`（指紋の短い形）、`Valid until:`（証明書の期限、既定 90 日）と、次の形の 1 行が出ます。
+
+```text
+~/.agentstack/bin/agentstack-peer-mail join 'orrery-peer1:eyJ…'
+```
+
+この行の `orrery-peer1:` から始まる部分が、つなぐコードです。ラベル・接続先・公開証明書だけが入っていて、秘密鍵は入っていません。チャットやメモなど、どんな方法で相手のコンピューターに渡しても構いません。
+
+この時点では、ORRERY Mail の動きは変わりません（最初の `join` まで Peer Mail はオフのままです）。
+
+### 手順 3: 相手の行を `join` で実行する
+
+Mac では WSL2 で出た行を、WSL2 では Mac で出た行を、そのまま貼り付けて実行します。どちらが先でも構いません。
+
+- `join` は、相手の指紋を `Fingerprint:` に出します。相手の画面の `Fingerprint:` と同じことを見比べてください。コードが途中ですり替わっていないことの確かめです。
+- `join` は ORRERY Mail を再起動します。その数秒間、そのコンピューターのすべてのエージェントの Mail が止まります。再起動できなかったときは、前の設定に戻してもう一度起動し、理由を出します。
+- 相手が答えるまで、最大 120 秒待ちます（`--wait` で変えられます）。先に実行した側は、相手の `join` が終わったところで先へ進みます。
+
+確かめ方：両方に `Connected: wsl answers (… agent(s) there)`（WSL2 では `mac`）と出れば、つながっています。後からは、次で確かめられます。相手ごとに `OK` と出ます。
+
+```bash
+~/.agentstack/bin/agentstack-peer-mail status
+```
+
+### 手順 4: Mail を送り、届いたことを確かめる
+
+WSL2 にいるエージェントの名前を確かめ（例では `Beta`）、Mac のエージェントにこう頼みます。
+
+> `Beta@wsl` に send_message で「届いたら返信して」と送って。
+
+確かめ方：
+
+- 送った側の `send_message` の結果に `"status": "Delivered"` と `"peer_label": "wsl"` が入ります。
+- WSL2 の `Beta` は通常どおり通知で起こされ、差出人が `<Mac のエージェント名>@mac` の Mail を受け取ります。
+- `Beta` が返信すると、Mac のエージェントに差出人 `Beta@wsl` で届きます。
+- cockpit の **Agents** 一覧には、相手のコンピューターのエージェントもコンピューターごとに分かれて出ます（相手の cockpit のサーバーも動いている必要があります）。
+
+<a id="renew"></a>
+
+### 証明書の期限が来たとき・IP が変わったとき
+
+同じ `pair` をもう一度実行します。ラベル・IP・port は前回のものを使います。
+
+```bash
+~/.agentstack/bin/agentstack-peer-mail pair
+```
+
+- 証明書は、期限が切れているか残り 14 日を切っているとき、または IP を変えたときに作り直します。期限内でも作り直すときは `--renew` を付けます。`status` で各コンピューターの期限が分かります。
+- 作り直すと ORRERY Mail を再起動し、新しい行を出します。相手のコンピューターで、その行を `join` で実行し直してください。それまで、相手からは `certificate has changed` と出ます。
+- 作り直す必要がなければ、同じ行をもう一度出すだけです。
+
+### 3 台以上をつなぐ
+
+つなぎたい組ごとに、手順 2 と 3 を行います。`join` は、すでにつないでいる相手を残したまま、新しい相手を足します。同じコンピューターの新しいコードを `join` すると、古い登録を置き換えます。
+
+### つながらないとき
+
+`join` と `status` は、届かない理由を 1 行で出します。
+
+| 出る理由 | 見直すところ |
+| --- | --- |
+| `Nothing is listening at …` | 相手がまだ `join` していないか、相手の ORRERY Mail が止まっています（相手で `agentstack-mailctl status`）。SSH トンネルなら、トンネルが動いているか |
+| `… does not accept this computer yet` | 相手で、このコンピューターの行を `join` で実行します |
+| `… certificate has changed …` | 相手が `pair` で証明書を作り直しました。相手の新しい行を、ここで `join` します |
+| `… certificate has expired` | 期限の切れた側で `pair` を実行し、新しい行を相手で `join` します |
+| `… cannot be reached` | 経路（Tailscale・LAN と firewall・SSH トンネル）を確かめます |
+| `send_message` の `PEER_UNREACHABLE` | 上の `status` で理由を確かめます |
+| `send_message` の `RECIPIENT_NOT_FOUND` | 相手にその名前の現役のエージェントがいるか |
+
+<a id="manual"></a>
+
+### 手で設定する
+
+`pair` と `join` が書くのは、Mail の database と同じフォルダー（既定は `~/.agentstack/mail/`）の `peer-mail.json` と `peer-tls/` です。古い版の ORRERY Mail を使っているときや、設定を自分で書きたいときは、次の手順で同じものを用意できます。
+
+<details>
+<summary>証明書と <code>peer-mail.json</code> を手で用意する</summary>
+
+#### 証明書を作る CLI の場所
+
+`pair` を使わないときは、ORRERY Mail の Python 環境の中の CLI を直接使います。両方のコンピューターで場所を変数に入れておきます（端末を開き直したら、もう一度実行します）。
+
+```bash
+MAIL_BIN="$(. ~/.agentstack/env.sh && dirname "$AGENTSTACK_MAIL_ENROLL_BIN")"
+"$MAIL_BIN/agentstack-peer-mail" --help
+```
+
+確かめ方：`init-tls` を含む使い方が出れば進めます。
+
+#### 各コンピューターで証明書を作る
+
+`--bind-ip` には、手順 1 で決めた**そのコンピューターの**待ち受け IP を書きます。SSH トンネルの例では、両方とも `127.0.0.1` です。証明書は IP に結び付きます。
 
 ```bash
 "$MAIL_BIN/agentstack-peer-mail" init-tls \
@@ -124,11 +219,11 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/org.orrery.peer-mail-t
 
 - WSL2 では、`--common-name` を `peer-mail-wsl` にします。
 - 有効期間は `--days`（省略時 90、最大 3650）です。期限が切れると届かなくなります。
-- もう一度実行すると、証明書と鍵を上書きします。そのときは手順 3 の交換もやり直します。
+- もう一度実行すると、証明書と鍵を上書きします。そのときは次の交換もやり直します。
 
-確かめ方：`cert_sha256`（64 桁の指紋）を含む JSON が出ます。この値は手順 3 と 4 で使います。
+確かめ方：`cert_sha256`（64 桁の指紋）を含む JSON が出ます。この値は次の 2 つで使います。
 
-### 手順 3: 公開証明書と指紋を交換する
+#### 公開証明書と指紋を交換する
 
 相手に渡すのは公開証明書の `peer.pem` だけです。秘密鍵の `peer.key` は渡しません。受け取った側では、相手のラベルを file 名にして置きます。例では Mac から次を実行します。
 
@@ -137,13 +232,13 @@ scp ~/.agentstack/mail/peer-tls/peer.pem <wsl-ssh-host>:.agentstack/mail/peer-tl
 scp <wsl-ssh-host>:.agentstack/mail/peer-tls/peer.pem ~/.agentstack/mail/peer-tls/wsl.pem
 ```
 
-確かめ方：受け取った側で指紋を計算し、相手の手順 2 で出た `cert_sha256` と同じことを確かめます（WSL2 では `mac.pem`）。
+確かめ方：受け取った側で指紋を計算し、相手の `cert_sha256` と同じことを確かめます（WSL2 では `mac.pem`）。
 
 ```bash
 openssl x509 -in ~/.agentstack/mail/peer-tls/wsl.pem -outform der | openssl dgst -sha256
 ```
 
-### 手順 4: `peer-mail.json` を置く
+#### `peer-mail.json` を置く
 
 両方のコンピューターで `~/.agentstack/mail/peer-mail.json` を作ります（Mail の database の場所を変えている場合は、database と同じフォルダー）。
 
@@ -161,7 +256,7 @@ Mac：
     "wsl": {
       "base_url": "https://127.0.0.1:18767",
       "ca_cert_path": "./peer-tls/wsl.pem",
-      "cert_sha256": "<WSL2 の手順 2 で出た 64 桁>"
+      "cert_sha256": "<WSL2 で出た 64 桁>"
     }
   }
 }
@@ -181,13 +276,14 @@ WSL2：
     "mac": {
       "base_url": "https://127.0.0.1:18766",
       "ca_cert_path": "./peer-tls/mac.pem",
-      "cert_sha256": "<Mac の手順 2 で出た 64 桁>"
+      "cert_sha256": "<Mac で出た 64 桁>"
     }
   }
 }
 ```
 
-- `self_label` と `peers` のラベルは、両方のコンピューターで同じ呼び名にそろえます。使えるのは英数字で始まる 64 文字以内の英数字・`_`・`.`・`-` です。
+- `self_label` と `peers` のラベルは、両方のコンピューターで同じ呼び名にそろえます。
+- `base_url` は `https://<相手の IP>:<相手の port>` です（LAN・Tailscale では相手の IP、SSH トンネルでは `127.0.0.1`）。`0.0.0.0` や `::` では待ち受けできません。
 - `cert_sha256` は `:` を入れず 64 桁で書きます。省くと `ca_cert_path` の証明書から計算します。
 - 3 台以上をつなぐときは、`peers` に相手を増やし、すべての組で証明書を交換します。
 
@@ -197,7 +293,7 @@ WSL2：
 "$MAIL_BIN/python" -c 'import sys; from agentstack_mail.peer_mail import load_peer_mail_config as load; c = load(sys.argv[1]); print("ok", c.self_label, sorted(c.peers))' ~/.agentstack/mail/peer-mail.json
 ```
 
-### 手順 5: 両方の ORRERY Mail を再起動する
+#### 両方の ORRERY Mail を再起動する
 
 再起動の間、そのコンピューターのすべてのエージェントの Mail が一時止まります。
 
@@ -207,7 +303,7 @@ WSL2：
 
 `bind_ip` がそのコンピューターに無い、port がほかで使われている、設定が誤っているといった場合は、ORRERY Mail が起動できません。そのときは `peer-mail.json` の `enabled` を `false` にして再起動し、`~/.agentstack/mail-service/runtime/agentstack-mail.log` で原因を確かめます。
 
-確かめ方：両方を再起動した後、Mac で次を実行して `200` が出れば、経路・証明書・相手側の登録がそろっています。
+確かめ方：両方を再起動した後、Mac で次を実行して `200` が出れば、経路・証明書・相手側の登録がそろっています。WSL2 でも、`mac.pem` と `https://127.0.0.1:18766/v1/agents` で同じように確かめます。新しい版なら、`agentstack-peer-mail status` でも確かめられます。
 
 ```bash
 curl -sS -o /dev/null -w '%{http_code}\n' \
@@ -217,28 +313,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
   https://127.0.0.1:18767/v1/agents
 ```
 
-WSL2 でも、`mac.pem` と `https://127.0.0.1:18766/v1/agents` で同じように確かめます。
-
-### 手順 6: Mail を送り、届いたことを確かめる
-
-WSL2 にいるエージェントの名前を確かめ（例では `Beta`）、Mac のエージェントにこう頼みます。
-
-> `Beta@wsl` に send_message で「届いたら返信して」と送って。
-
-確かめ方：
-
-- 送った側の `send_message` の結果に `"status": "Delivered"` と `"peer_label": "wsl"` が入ります。
-- WSL2 の `Beta` は通常どおり通知で起こされ、差出人が `<Mac のエージェント名>@mac` の Mail を受け取ります。
-- `Beta` が返信すると、Mac のエージェントに差出人 `Beta@wsl` で届きます。
-- cockpit の **Agents** 一覧には、相手のコンピューターのエージェントもコンピューターごとに分かれて出ます（相手の cockpit のサーバーも動いている必要があります）。
-
-### つながらないとき
-
-| 出るもの | 見直すところ |
-| --- | --- |
-| `PEER_UNREACHABLE` | 相手が起動しているか、経路（トンネル・firewall・port）、相手の ORRERY Mail が動いているか |
-| `RECIPIENT_NOT_FOUND` | 相手にその名前の現役のエージェントがいるか |
-| 手順 5 の `curl` がエラー | 経路、`peer.pem` の交換、両方の `peer-mail.json`、証明書の期限と IP |
+</details>
 
 ---
 
@@ -263,13 +338,15 @@ ORRERY Mail は既定で Peer Mail が **オフ** であり、MCP ツール一�
 
 ### mTLS 証明書（`agentstack-peer-mail init-tls`）
 
+`pair` は、この証明書の生成と `peer-mail.json` の自分の欄を受け持ち、`join` は相手の公開証明書・指紋・`base_url` を `peers` に足します。つなぐコードは `orrery-peer1:` に続く base64url で、ラベル・IP・port・公開証明書（DER）だけを含みます。指紋の短い形は SHA-256 の先頭 64 bit です。
+
 共有 HMAC 鍵やエージェントごとの承認テーブル、DB 事前準備（`prepare-db`）は不要です。各コンピューターで ECDSA P-256 証明書（`serverAuth` と `clientAuth` の両方の EKU を付与、秘密鍵は `0600`）を 1 組だけ生成し、公開証明書（`.pem`）と SHA-256 フィンガープリントを相互に交換します。出力 JSON の `cert_sha256` を相手のコンピューターの `peer-mail.json` に設定します（省略時は `ca_cert_path` から自動計算されます）。証明書の SAN は `--bind-ip` の IP で、送る側は `base_url` の IP がこれと一致することを確かめます。
 
 <a id="3-peer-mailjson-の最小構成"></a>
 
 ### `peer-mail.json` と endpoint
 
-項目の例は[手順 4](#connect) にあります。`<db_dir>/peer-mail.json`（例: `~/.agentstack/mail/peer-mail.json`）に配置します。ワイルドカード（`0.0.0.0` / `::`）へのバインドは拒否されます。`base_url` は `https://<IP>:<port>` の形です。
+`pair` と `join` がこの file を書きます。項目の例は[手で設定する](#manual)にあります。`pair` だけを実行した段階では `"enabled": false` で、最初の `join` で `true` になります。`<db_dir>/peer-mail.json`（例: `~/.agentstack/mail/peer-mail.json`）に配置します。ワイルドカード（`0.0.0.0` / `::`）へのバインドは拒否されます。`base_url` は `https://<IP>:<port>` の形です。
 
 - 公開 HTTPS エンドポイントは **`POST /v1/deliver`**（メール配送）、**`GET /v1/agents`**（エージェント一覧）、**`GET /v1/recipient`**（宛先確認）、**`GET/HEAD/POST /v1/relay/<tail>`**（Dashboard 中継）の 4 経路です。
 - 受信時はクライアント証明書の DER SHA-256 を設定済み `peers` と照合して送信元のコンピューター（`peer_label`）を厳密に特定します（未登録証明書は拒否 / HTTP 403 `NOT_AUTHORIZED`）。
@@ -293,11 +370,14 @@ ORRERY Mail は既定で Peer Mail が **オフ** であり、MCP ツール一�
 
 ### 隔離ループバック検証ハーネス
 
-稼働中の `~/.agentstack` やライブポート（`8765` / `8770` / `8791`）に一切触れず、一時ディレクトリ上で 2 台の隔離 Mail サーバーを起動して送受信・`.signal`・返信を一貫検証できます。ORRERY Telemetry のソースフォルダーで実行します。
+稼働中の `~/.agentstack` やライブポート（`8765` / `8770` / `8791` / `18765` / `18766` / `18767` / `8781` / `9443`）に一切触れず、一時ディレクトリ上で 2 台の隔離 Mail サーバーを起動して送受信・`.signal`・返信を一貫検証できます。隔離サーバーはそれぞれ自分専用の（通常は動いていない）dashboard の URL を読み、稼働中の dashboard（`8770`）には問い合わせません。ORRERY Telemetry のソースフォルダーで実行します。
 
 ```bash
 ./scripts/peer-mail-isolated-pair.sh self-test-loopback
+./scripts/peer-mail-isolated-pair.sh self-test-pair-join
 ```
+
+`self-test-pair-join` は、2 台それぞれで `pair` を実行し、互いのコードを `join` で渡し（Mail の再起動は隔離サーバーの停止と起動に置き換えます）、両方向の送信と返信、`status`、`pair --renew` の後の `join` し直しまでを確かめます。
 
 <a id="7-別の機械の-agent-を操作する機能と要る更新"></a>
 <a id="7-別のコンピューターの-agent-を操作する機能と要る更新"></a>
