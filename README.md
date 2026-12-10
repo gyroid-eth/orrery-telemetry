@@ -14,7 +14,7 @@
 <br>
 
 > **はじめて ORRERY を使う方へ**
-> 日常の操作と最初の導入は、ブラウザ画面を提供する本体 repository [**gyroid-eth/orrery**](https://github.com/gyroid-eth/orrery) から始めるのがおすすめです（1 行インストーラーで Cockpit と Telemetry がまとめて入ります）。
+> 日常の操作と最初の導入は、ブラウザー画面を提供する本体 repository [**gyroid-eth/orrery**](https://github.com/gyroid-eth/orrery) から始めるのがおすすめです（1 行インストーラーで Cockpit と Telemetry がまとめて入ります）。
 > → [**クイックスタートと使い方（ORRERY README）**](https://github.com/gyroid-eth/orrery/blob/master/README.md#始める)
 
 ---
@@ -35,7 +35,7 @@ ORRERY は 2 つの repository で構成されています。[`gyroid-eth/orrery
 
 Dashboard API 74 では、稼働中の dsh と Hermes の effort を変更でき、モデルの選択可否をエージェント一覧で確認できます。API 75 では、標準起動時にファイルのまとめ読みと予約を伴う一括編集の指示を追加できます。[Dashboard API リファレンス](docs/api.md)
 
-`GET /api/version` が `machine_resources: true` を返す環境（macOS・Linux／WSL）では、負荷、メモリ、`/tmp` の空き、取得できる機械の GPU 使用率を計測し、孤立した自動化ブラウザのローカル終了や Peer Mail 経由の別マシン計測・終了要求に対応します。[マシンの状態とブラウザ](docs/api.md#machine-resources)
+`GET /api/version` が `machine_resources: true` を返す環境（macOS・Linux／WSL）では、負荷、メモリ、`/tmp` の空き、取得できるコンピューターの GPU 使用率を計測し、孤立した自動化ブラウザーのローカル終了や Peer Mail 経由の別マシン計測・終了要求に対応します。[マシンの状態とブラウザー](docs/api.md#machine-resources)
 
 API 80 では、1 つの Mail トピックのメッセージを宛先ごとの既読・確認つきで読めます。[Mail トピックの読み取り](docs/api.md#get-apimailtopic)
 
