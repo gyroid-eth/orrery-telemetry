@@ -73,6 +73,8 @@ PARENTLESS_APPROVED_TOOLS = tuple(
     name for name in PARENTLESS_PROXY_TOOLS if name not in PROMPTED_PARENTLESS_TOOLS
 )
 CODEX_USER_HOOK_COPIES = ".orrery-user-hook-copies.json"
+CODEX_PRODUCT_HOOK_STATE = ".orrery-product-hook-state.json"
+CODEX_SOURCE_HOME_RECORD = ".orrery-source-home"
 # Allow launch setup to reach tmux before a child can be treated as stopped.
 CHILD_STARTUP_GRACE = timedelta(seconds=60)
 
@@ -2225,6 +2227,217 @@ def _hook_state(config: dict) -> dict | None:
     return state if isinstance(state, dict) else None
 
 
+def _parse_hook_state(text: str) -> dict:
+    state = _toml().loads(text).get("hooks", {}).get("state", {})
+    return state if isinstance(state, dict) else {}
+
+
+def _hook_state_at(path: Path) -> dict:
+    try:
+        return _parse_hook_state(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _approval(entry: object) -> dict | None:
+    if not isinstance(entry, dict) or entry.get("enabled") is False:
+        return None
+    if not isinstance(entry.get("trusted_hash"), str):
+        return None
+    return {key: entry[key] for key in ("trusted_hash", "trusted_content_hash", "enabled")
+            if key in entry}
+
+
+def _written_hooks(home: Path) -> dict:
+    """Decisions our launcher wrote into this child, by digest."""
+    written = {}
+    for name in (CODEX_PRODUCT_HOOK_STATE, CODEX_USER_HOOK_COPIES):
+        try:
+            entries = json.loads((home / name).read_text(encoding="utf-8")).get("entries", {})
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(entries, dict):
+            written.update(entries)
+    return written
+
+
+def _source_home(home: Path, explicit: Path | None = None) -> Path | None:
+    """The user home a child was built from, or the one it would use now."""
+    candidates = [explicit] if explicit is not None else []
+    try:
+        recorded = (home / CODEX_SOURCE_HOME_RECORD).read_text(encoding="utf-8").strip()
+    except OSError:
+        recorded = ""
+    candidates += [Path(recorded) if recorded else None, os.environ.get("CODEX_HOME"),
+                   Path.home() / ".codex"]
+    for candidate in candidates:
+        if candidate and Path(candidate) != home and (Path(candidate) / "config.toml").is_file():
+            return Path(candidate)
+    return None
+
+
+def _approved_hooks_from_home(home: Path) -> dict[str, dict]:
+    """Human approvals in a child's config, excluding decisions we wrote or
+    merely copied from the home it was built from."""
+    state = _hook_state_at(home / "config.toml")
+    if not state:
+        return {}
+    source = _source_home(home)
+    inherited = _hook_state_at(source / "config.toml") if source else {}
+    written = _written_hooks(home)
+    result = {}
+    for key, entry in state.items():
+        approval = _approval(entry)
+        if approval is None:
+            continue
+        if written.get(key) == _hook_decision_digest(approval):
+            continue
+        # A decision already in the home this child was built from is that
+        # home's approval, not a new decision made in this child.
+        if _approval(inherited.get(key)) == approval:
+            continue
+        result[key] = approval
+    return result
+
+
+_HOOK_TABLE = re.compile(
+    r"""^\s*\[hooks\.state\.("(?:[^"\\]|\\.)*"|'[^']*')\]\s*(?:#.*)?\r?\n?$""")
+
+
+def _table_key(line: str) -> str | None:
+    match = _HOOK_TABLE.match(line)
+    if match is None:
+        return None
+    try:
+        return next(iter(_toml().loads("[hooks.state." + match.group(1) + "]")["hooks"]["state"]))
+    except (ValueError, KeyError, StopIteration):
+        return None
+
+
+_HOOK_HASH_LINE = re.compile(
+    r"""^(\s*)trusted_hash\s*=\s*("[^"]*"|'[^']*')(\s*(?:#.*)?)(\r?\n)?$""")
+
+
+def _apply_hook_updates(text: str, existing: dict, updates: dict[str, dict]) -> str:
+    """Append new tables and replace only trusted_hash lines in existing ones."""
+    lines = text.splitlines(keepends=True)
+    headers = [(index, _table_key(line)) for index, line in enumerate(lines)]
+    headers = [(index, key) for index, key in headers if key is not None]
+    for position, (start, key) in enumerate(headers):
+        if key not in updates:
+            continue
+        end = headers[position + 1][0] if position + 1 < len(headers) else len(lines)
+        for index in range(start + 1, end):
+            match = _HOOK_HASH_LINE.match(lines[index])
+            if match:
+                lines[index] = (match.group(1) + "trusted_hash = "
+                                + _toml_string(updates[key]["trusted_hash"])
+                                + match.group(3) + (match.group(4) or ""))
+                break
+    result = "".join(lines)
+    additions = [key for key in updates if key not in existing]
+    if additions:
+        if result and not result.endswith(("\n", "\r")):
+            result += "\n"
+        if result and not result.endswith(("\n\n", "\r\n\r\n")):
+            result += "\n"
+        for key in additions:
+            entry = updates[key]
+            result += ("[hooks.state." + _toml_string(key) + "]\n"
+                       "trusted_hash = " + _toml_string(entry["trusted_hash"]) + "\n")
+            if "trusted_content_hash" in entry:
+                result += ("trusted_content_hash = "
+                           + _toml_string(entry["trusted_content_hash"]) + "\n")
+            if entry.get("enabled") is True:
+                result += "enabled = true\n"
+            result += "\n"
+    return result
+
+
+@contextmanager
+def _hook_approval_lock(config: Path):
+    lock = config.with_name("." + config.name + ".orrery-hook-approvals.lock")
+    with lock.open("a", encoding="utf-8") as stream:
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def _write_user_hook_config(config: Path, text: str) -> None:
+    mode = stat.S_IMODE(config.stat().st_mode)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=config.parent,
+                                     prefix="." + config.name + ".", delete=False) as stream:
+        stream.write(text)
+        temporary = stream.name
+    os.chmod(temporary, mode)
+    os.replace(temporary, config)
+
+
+def _carry_hook_approvals(user_home: Path, homes: list[Path]) -> int:
+    """Copy human approvals only. An old hash can only cause Codex to ask
+    again, because it checks the current contents; it cannot skip a review.
+    New tables are appended and an existing table loses only its trusted_hash
+    line, so comments and every other table stay unchanged."""
+    config_path = user_home / "config.toml"
+    if not config_path.is_file():
+        return 0
+    candidates: dict[str, set[tuple[str, str | None]]] = {}
+    for home in homes:
+        for key, entry in _approved_hooks_from_home(home).items():
+            candidates.setdefault(key, set()).add(
+                (entry["trusted_hash"], entry.get("trusted_content_hash")))
+    if not candidates:
+        return 0
+    with _hook_approval_lock(config_path):
+        text = config_path.read_text(encoding="utf-8")
+        existing = _parse_hook_state(text)
+        updates = {}
+        for key, options in candidates.items():
+            if len(options) != 1:
+                continue
+            trusted_hash, content_hash = next(iter(options))
+            current = existing.get(key)
+            if isinstance(current, dict) and current.get("trusted_hash") == trusted_hash:
+                continue
+            entry = {"trusted_hash": trusted_hash}
+            if content_hash is not None:
+                entry["trusted_content_hash"] = content_hash
+            updates[key] = entry
+        if not updates:
+            return 0
+        updated = _apply_hook_updates(text, existing, updates)
+        state = _parse_hook_state(updated)
+        if any(state.get(key, {}).get("trusted_hash") != entry["trusted_hash"]
+               for key, entry in updates.items()):
+            raise ValueError("hook approval update did not apply")
+        _write_user_hook_config(config_path, updated)
+    return len(updates)
+
+
+def carry_child_hook_approvals(
+    runtime_dir: Path, agent_name: str, *, user_home: Path | None = None
+) -> int:
+    """Carry one child's human approvals, for cleanup before its home is removed."""
+    home = _paths(runtime_dir, agent_name)[2]
+    target = _source_home(home, user_home)
+    return _carry_hook_approvals(target, [home]) if target is not None else 0
+
+
+def carry_sibling_hook_approvals(
+    runtime_dir: Path, user_home: Path, *, exclude: str | set[str] = ""
+) -> int:
+    """Carry approvals from existing children before a new one is built."""
+    excluded = {exclude} if isinstance(exclude, str) else set(exclude)
+    try:
+        homes = [
+            entry for entry in sorted((runtime_dir / "child-agents").iterdir())
+            if entry.name.endswith(".codex-home") and not entry.name.startswith(".")
+            and entry.name[:-len(".codex-home")] not in excluded and entry.is_dir()
+        ]
+    except OSError:
+        return 0
+    return _carry_hook_approvals(user_home, homes)
+
+
 def _checked_home_hook_state(
     runtime: Path, name: str, project_key: str, runner: Path, *, active: bool
 ) -> dict[str, dict] | None:
@@ -2798,6 +3011,17 @@ def _build_home_unlocked(
             raise ValueError("saved owner credential does not match the Codex registration")
     if home.resolve() == source.resolve():
         raise ValueError("generated and source Codex homes must differ")
+    # Before this child copies the user's config, keep approvals a human gave
+    # in a living sibling: child A's approval must reach child B without A
+    # having to end first. This only edits the user's config, never the child's.
+    if not _looks_like_generated_codex_home(source):
+        try:
+            carry_sibling_hook_approvals(
+                runtime_dir, source,
+                exclude={child, parent_agent} if parent_agent else {child})
+        except Exception as exc:  # A failed carry must never stop a child launch.
+            print("child_resume: warning: could not carry sibling Codex hook approvals: "
+                  + str(exc), file=os.sys.stderr)
 
     # A user who only runs Codex through children may have no history yet.
     # Create shared storage before listing the source, otherwise Codex writes
@@ -2837,7 +3061,8 @@ def _build_home_unlocked(
     temporary = Path(tempfile.mkdtemp(prefix=f".{child}.codex-home.", dir=home.parent))
     try:
         os.chmod(temporary, 0o700)
-        sandbox_metadata = {".git", ".agents", ".codex", CODEX_USER_HOOK_COPIES}
+        sandbox_metadata = {".git", ".agents", ".codex", CODEX_USER_HOOK_COPIES,
+                            CODEX_PRODUCT_HOOK_STATE, CODEX_SOURCE_HOME_RECORD}
         rules = None if standalone else codex_child_exec_rules()
         managed_source = (_looks_like_generated_codex_home(source)
                           or _looks_like_generated_codex_home(source.resolve(strict=True)))
@@ -2860,6 +3085,10 @@ def _build_home_unlocked(
         plugin_ids: list[str] = []
         config_source = source / "config.toml"
         text = config_source.read_text(encoding="utf-8") if config_source.exists() else ""
+        try:
+            initial_hook_state = _hook_state(_toml().loads(text)) or {}
+        except (_toml().TOMLDecodeError, ValueError):
+            initial_hook_state = {}
         for line in text.splitlines():
             stripped = line.strip()
             if stripped.startswith("["):
@@ -3032,6 +3261,15 @@ def _build_home_unlocked(
         if _toml().loads(config_text) != config:
             config_text = _emit_toml(config)
             _toml().loads(config_text)
+        product_hook_state = {}
+        for key, entry in (_hook_state(config) or {}).items():
+            if initial_hook_state.get(key) != entry and (approval := _approval(entry)):
+                product_hook_state[key] = _hook_decision_digest(approval)
+        if product_hook_state:
+            _atomic_json(temporary / CODEX_PRODUCT_HOOK_STATE,
+                         {"version": 1, "entries": product_hook_state})
+        _atomic_bytes(temporary / CODEX_SOURCE_HOME_RECORD,
+                      (os.fspath(source.resolve()) + "\n").encode())
         target = temporary / "config.toml"
         target.write_text(config_text, encoding="utf-8")
         os.chmod(target, 0o600)
@@ -3212,6 +3450,10 @@ def main() -> int:
     discard = sub.add_parser("discard-generated")
     discard.add_argument("--runtime-dir", required=True)
     discard.add_argument("--agent-name", required=True)
+    carry = sub.add_parser("carry-hook-approvals")
+    carry.add_argument("--runtime-dir", required=True)
+    carry.add_argument("--agent-name")
+    carry.add_argument("--user-home", type=Path)
     build = sub.add_parser("build-home")
     for name in (
         "runtime-dir",
@@ -3321,6 +3563,21 @@ def main() -> int:
                 print(args.agent_name)
         elif args.command == "discard-generated":
             discard_generated(runtime, args.agent_name)
+        elif args.command == "carry-hook-approvals":
+            try:
+                explicit = args.user_home.expanduser() if args.user_home else None
+                if args.agent_name:
+                    count = carry_child_hook_approvals(
+                        runtime, args.agent_name, user_home=explicit)
+                else:
+                    home = explicit or Path(os.environ.get(
+                        "CODEX_HOME", Path.home() / ".codex")).expanduser()
+                    count = carry_sibling_hook_approvals(runtime, home)
+                print(count)
+            except Exception as exc:  # cleanup and launch log one line and continue.
+                print("child_resume: warning: could not carry Codex hook approvals: "
+                      + str(exc), file=os.sys.stderr)
+                return 0
         elif args.command == "build-home":
             home = build_home(
                 home=Path(args.home).expanduser(),

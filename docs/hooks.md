@@ -273,7 +273,7 @@ ORRERY plugin の `PreToolUse` は次の 3 つです。plugin を更新して ho
 | shell（`Bash`・`exec_command`・`shell_command`・`shell`） | 出力リダイレクト・`tee`・`sed` のインプレース編集で書く file の予約 |
 | shell（同じ 4 つ） | model の鍵の読み取りと、`-L` / `-S` のない `tmux kill-server` を拒否 |
 
-Codex の子は、起動と再開のときに利用者の承認と無効化を引き継ぎます。ふつうは子で承認し直す必要はありません。
+Codex の子で「Hooks need review」を一度承認すれば、以後の子では聞かれません。hook の中身が変わったときは、一度だけまた聞かれます。
 
 ## 関連文書
 

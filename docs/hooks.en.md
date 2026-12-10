@@ -256,7 +256,7 @@ The ORRERY plugin has the three `PreToolUse` hooks below. When a plugin update c
 | shell (`Bash`, `exec_command`, `shell_command`, `shell`) | Reservations for files written by output redirection, `tee`, and `sed` in-place edits |
 | shell (the same four) | Refuses model credential reads and `tmux kill-server` without `-L` / `-S` |
 
-Codex children take over the user's approvals and disables when they start or resume. Normally a child does not need approving again.
+Once you approve a hook in a Codex child's "Hooks need review" screen, later children do not ask again. If the hook's contents change, you are asked once more.
 
 ## Related documentation
 
