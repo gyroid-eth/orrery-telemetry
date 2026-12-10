@@ -44,6 +44,9 @@ _CODEX_WEEKLY = r"weekly[ \t]+(?:100|[1-9]?[0-9])%[ \t]+left"
 _CODEX_WEEKLY_FIELD_RE = re.compile(_CODEX_WEEKLY)
 _CODEX_INLINE_WEEKLY_RE = re.compile(r"·\s*(weekly\b[^·]*)")
 _CODEX_WRAPPED_WEEKLY_RE = re.compile(rf"(?:(?:~?[/\\]|[A-Za-z]:[/\\])[^·]+ · )?{_CODEX_WEEKLY}")
+# A narrow pane can wrap inside the workspace field, so the row that finishes
+# the path also carries the weekly limit ("20261210/portrait · weekly 9% left").
+_CODEX_WRAPPED_PATH_WEEKLY_RE = re.compile(rf"[^\s·][^·]* · {_CODEX_WEEKLY}")
 _CODEX_WEEKLY_CONTINUATION_RE = re.compile(rf"·\s*{_CODEX_WEEKLY}")
 _CODEX_CONTEXT_FIELD = r"Context (?:100|[1-9]?\d)% (?:left|used)"
 _CODEX_CWD_FIELD = r"(?:~|(?:~?[/\\]|[A-Za-z]:[/\\])[^·]*)"
@@ -580,7 +583,26 @@ def _plausible_task_wrap(rows, control_width):
                for width, row in zip(widths[:-1], rows[1:]))
 
 
-def _codex_wrapped_weekly(rows, first):
+def _codex_wrapped_path_weekly(rows, first, control_width=0):
+    """Read a path that wraps mid-field and finishes with the weekly limit.
+
+    Only the two-row shape is accepted: the first row ends inside a path-shaped
+    workspace and the next row closes it before the complete weekly field. The
+    join must still satisfy the complete-field grammar and the same width
+    plausibility as a wrapped task label.
+    """
+    if len(rows) != 2:
+        return False
+    continuation = rows[1].strip()
+    if not _CODEX_WRAPPED_PATH_WEEKLY_RE.fullmatch(continuation):
+        return False
+    whole = first[1:] + " " + " ".join(row.strip() for row in rows[1:])
+    if _CODEX_COMPLETE_FIELDS_RE.fullmatch(whole) is None:
+        return False
+    return _plausible_task_wrap(rows, control_width)
+
+
+def _codex_wrapped_weekly(rows, first, control_width=0):
     # Keep the model row's separator and limit the join to the weekly field.
     # An arbitrary line before it must not become part of a workspace path.
     continued = " ".join(row.strip() for row in rows[1:])
@@ -597,14 +619,17 @@ def _codex_wrapped_weekly(rows, first):
     if not partial.strip() and len(rows) <= 3:
         # Existing captures can also start the continuation with the cwd.
         return _CODEX_WRAPPED_WEEKLY_RE.fullmatch(continued) is not None
-    return _CODEX_WEEKLY_FIELD_RE.fullmatch(f"{partial} {continued}".strip()) is not None
+    if _CODEX_WEEKLY_FIELD_RE.fullmatch(f"{partial} {continued}".strip()):
+        return True
+    # The workspace itself can wrap before the weekly field starts.
+    return _codex_wrapped_path_weekly(rows, first, control_width)
 
 
 def _extended_codex_footer(rows, model, separated, startup, shortcut, control_width):
     first = rows[0][model.end() - 1:].rstrip() if model else ""
     if (2 <= len(rows) <= 5 and (separated or not startup)
             and all(row.startswith("  ") for row in rows[1:])
-            and _codex_wrapped_weekly(rows, first)):
+            and _codex_wrapped_weekly(rows, first, control_width)):
         return True
     if not model or not codex_inline_weekly_valid(rows[0]):
         return False
