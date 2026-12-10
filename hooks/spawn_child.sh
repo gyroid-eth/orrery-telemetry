@@ -880,11 +880,13 @@ PY
 
 finish_child_registration() {
     local agent_name="$1" rollback="${2:-false}"
+    shift
+    [[ "$#" -eq 0 ]] || shift
     local helper="${AGENTSTACK_CHILD_RESUME_HELPER:-$HOOKS_DIR/child_resume.py}"
     local rollback_args=()
     [[ "$rollback" != true ]] || rollback_args=(--rollback)
     "${AGENTSTACK_PYTHON:-python3}" "$helper" finish-registration \
-        --runtime-dir "$RUNTIME_DIR" --agent-name "$agent_name" --generation "$CHILD_REGISTRATION_GENERATION" ${rollback_args[@]+"${rollback_args[@]}"}
+        --runtime-dir "$RUNTIME_DIR" --agent-name "$agent_name" --generation "$CHILD_REGISTRATION_GENERATION" ${rollback_args[@]+"${rollback_args[@]}"} "$@"
 }
 
 # Verify that a Codex token and its formal registration metadata belong to the
@@ -4190,7 +4192,14 @@ ${TASK}"
         echo "[spawn_child/pre-reg] cleanup: git -C $WORKTREE_SOURCE worktree remove $WORKTREE_DIR && git -C $WORKTREE_SOURCE branch -D exp/${CHILD_NAME}" >&2
     fi
 
-    if ! finish_child_registration "$CHILD_NAME"; then
+    spawn_tools_args=()
+    if [[ "$STANDALONE" != true && -n "$PARENT_NAME" && -z "$HARNESS" ]]; then
+        spawn_tools_spec="$CHILD_TOOLS_SPEC"
+        [[ -n "$spawn_tools_spec" ]] || spawn_tools_spec='{"base":"default","tools":{}}'
+        spawn_tools_args=(--spawn-tools "$spawn_tools_spec")
+        [[ "$CLAUDE_CHILD_CHROME" != true ]] || spawn_tools_args+=(--spawn-chrome)
+    fi
+    if ! finish_child_registration "$CHILD_NAME" false ${spawn_tools_args[@]+"${spawn_tools_args[@]}"}; then
         echo "Error: could not finalize child registration; handoff preserved" >&2
         exit 1
     fi

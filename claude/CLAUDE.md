@@ -303,11 +303,11 @@ The installed skill sources live under `__AGENTSTACK_HOME__/skills`.
   ORRERY Telemetry identity, inbox, reservation, dedicated tmux session, or
   dashboard telemetry. Talking to a child is part of the same rule: use
   `send_message`, not the built-in `SendMessage`.
-  The child is registered by the shell helper `agentstack-preregister-child`
-  as a separate identity; that is not re-registering yourself, and it does not
-  need `register_agent`, `ensure_project` or contact tools on your connection.
+  The skill uses the dashboard's `POST /api/spawn` to create the child's
+  separate identity. The API needs no `register_agent`, `ensure_project` or
+  contact tools on your Mail connection.
   A bound proxy without them is normal. If `/delegate` cannot see your own
-  `mcp__orrery-mail__*` send/fetch tools, or the helper or launcher fails,
+  `mcp__orrery-mail__*` send/fetch tools, or the spawn API fails,
   report that exact failure and stop the delegation attempt. Do not switch to a
   built-in agent, direct-mode launcher, or another improvised path.
 

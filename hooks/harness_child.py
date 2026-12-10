@@ -567,6 +567,13 @@ def prepare(args):
     state.update(harness=args.harness, harness_backend=args.backend,
                  harness_backend_kind=kind, harness_state_dir=str(state_dir),
                  standalone=getattr(args, "standalone", None) == "1")
+    if args.parent_agent:
+        servers = document["mcp_selection"]["servers"]
+        state["spawn_tools"] = {
+            **document["tools"],
+            "browser_forwarded": any(child_tools._codex_chrome_server(name, definition)
+                                     for name, definition in servers.items()),
+        }
     save(child_file, state)
     return state_dir
 

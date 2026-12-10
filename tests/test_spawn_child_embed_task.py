@@ -543,6 +543,12 @@ def test_task_file_is_embedded_literally_for_both_launch_paths(
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == child_name
+    state_path = pathlib.Path(env["AGENTSTACK_RUNTIME_DIR"]) / "child-agents" / f"{child_name}.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state["spawn_tools"] == {
+        "base": "default", "claude_chrome": False,
+        "tools": {} if file_io is None else {"efficient_file_io": file_io == "on"},
+    }
     injected = pathlib.Path(env["FAKE_TMUX_LOG"]).read_text(encoding="utf-8")
     assert task in injected
     # Both get the task as their argv, never as a paste: a pasted task reaches

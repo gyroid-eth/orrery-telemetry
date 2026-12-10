@@ -131,8 +131,9 @@ def test_server_substitution_is_reported_and_returned_name_is_authoritative():
 
 def test_delegate_skill_no_longer_tells_callers_to_hand_pick_a_name():
     skill = (_ROOT / "skills" / "delegate" / "SKILL.md").read_text(encoding="utf-8")
-    assert '--name "<child-name>"' not in skill, "skill still passes a hand-written name"
-    assert "Omit `--name`" in skill
+    naming_rules = skill.split("## Naming Rules\n", 1)[1].split("\n## ", 1)[0]
+    assert "Omit `name` for an available Adjective-Scientist name." in naming_rules
+    assert "Use the returned `child_name`" in naming_rules
 
 
 def _main() -> int:
