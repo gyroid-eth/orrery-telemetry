@@ -694,14 +694,23 @@ def main():
         if reason == 'credential_keyring_locked':
             print('Error: ' + llm_secret_reader.LOCKED_MESSAGE, file=sys.stderr)
             return 1
+        detail = ''
         if isinstance(error, child_tools.ToolsError):
-            reason = str(error) if str(error).startswith(('ego_', 'ego lite ')) else 'unsupported_mcp_selection'
+            if str(error).startswith(('ego_', 'ego lite ')):
+                reason = str(error)
+            else:
+                # Keep the stable code the dashboard maps to tools_unavailable,
+                # but leave the actual selection error in the launcher log.
+                reason = 'unsupported_mcp_selection'
+                detail = str(error)
         message = 'Harness ' + args.action + ' failed: ' + reason
         if (args.harness in HARNESSES and reason in {'runtime_not_prepared', 'plain_generation_required',
                 'runtime_version_mismatch', 'thin_config_unavailable', 'harness_not_enabled', 'FileNotFoundError'}):
             message += (f'. Install or repair {args.harness}. '
                         'See https://github.com/gyroid-eth/orrery/blob/master/docs/native-setup.md')
         print(message, file=sys.stderr)
+        if detail:
+            print('Detail: ' + detail, file=sys.stderr)
         return 1
     return 0
 

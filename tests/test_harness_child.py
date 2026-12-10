@@ -614,3 +614,19 @@ def test_failed_exit_marker_write_still_runs_cleanup_and_returns_failure(tmp_pat
         assert 'native-exit.status' in result.stderr
     finally:
         state.chmod(0o700)
+
+
+def test_tools_failure_keeps_stable_code_and_logs_the_detail(monkeypatch, capsys):
+    def fail(_args):
+        raise child.child_tools.ToolsError(
+            "This My Browser choice has not been verified on this OS.")
+
+    monkeypatch.setattr(child, 'prepare', fail)
+    monkeypatch.setattr(sys, 'argv', ['harness_child.py', 'prepare', '--harness', 'hermes',
+        '--runtime-dir', '/fixture/runtime', '--agent-name', 'FixtureChild',
+        '--generation', 'a' * 32])
+    assert child.main() == 1
+    assert capsys.readouterr().err.splitlines() == [
+        'Harness prepare failed: unsupported_mcp_selection',
+        'Detail: This My Browser choice has not been verified on this OS.',
+    ]

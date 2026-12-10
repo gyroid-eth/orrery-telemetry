@@ -1466,7 +1466,10 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
             if managed_screen is not None:
                 servers[name] = managed_screen
             continue
-        servers[name] = _copyable_definition(name, settings, cwd)
+        definition = _copyable_definition(name, settings, cwd)
+        if _codex_chrome_server(name, definition):
+            definition = _with_windows_interop(definition)
+        servers[name] = definition
         if mode and _codex_chrome_server(name, servers[name]):
             raise ToolsError("Select one browser server")
         _check_screen_source(spec, name, servers[name], platform=platform)
@@ -1500,6 +1503,38 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
     return {"servers": servers, "flags": flags}
 
 
+def _windows_interop_environment() -> dict:
+    """The interactive WSL socket a Windows executable needs from a child.
+
+    A dashboard started by systemd inherits no usable WSL_INTEROP (or one for
+    Session 0), so Windows node.exe exits with ``Invalid argument`` before the
+    MCP handshake. The screen relay already selects the user's desktop session
+    the same way and passes that socket to its own Windows process.
+    """
+    try:
+        socket = _ego_wsl_anchor()["interop_env"](interactive=True).get("WSL_INTEROP")
+    except OSError as error:
+        raise ToolsError(
+            "Windows interop is unavailable for My Browser. Open a WSL terminal "
+            "from the Windows desktop and try again.") from error
+    if not socket:
+        raise ToolsError(
+            "Windows interop is unavailable for My Browser. Open a WSL terminal "
+            "from the Windows desktop and try again.")
+    return {"WSL_INTEROP": socket}
+
+
+def _with_windows_interop(definition: dict) -> dict:
+    """Give a Windows MCP executable the WSL desktop's interop socket."""
+    command = definition.get("command")
+    if (sys.platform != "linux" or not ego_on_wsl()
+            or not isinstance(command, str) or not command.lower().endswith(".exe")):
+        return definition
+    env = dict(definition.get("env") or {})
+    env.update(_windows_interop_environment())
+    return {**definition, "env": env}
+
+
 def _native_codex_browser(config: dict, *, explicit: bool = False) -> tuple[str, dict] | None:
     """Copy the Codex browser transport without discarding tool restrictions.
 
@@ -1531,7 +1566,8 @@ def _native_codex_browser(config: dict, *, explicit: bool = False) -> tuple[str,
             or ('cwd' in definition and not isinstance(definition['cwd'], str))
             or ('enabled' in definition and not isinstance(definition['enabled'], bool))):
         raise ToolsError('native_mcp_selection_unsupported: invalid Codex browser transport')
-    return name, copy.deepcopy({key: value for key, value in definition.items() if key != 'enabled'})
+    return name, _with_windows_interop(
+        copy.deepcopy({key: value for key, value in definition.items() if key != 'enabled'}))
 
 
 def _personal_chrome(definition):
@@ -1633,7 +1669,7 @@ def _managed_browser_mcp(browser, codex_config=None):
 def _browser_mcp_definition(runtime, options):
     package = f"chrome-devtools-mcp@{CHROME_DEVTOOLS_VERSION}"
     args = [*runtime.get("args", ()), "-y", package, *options, "--no-usage-statistics"]
-    return "chrome-devtools", {**runtime, "args": args}
+    return "chrome-devtools", _with_windows_interop({**runtime, "args": args})
 
 
 def _browser_mcp(mode, codex_config=None):
@@ -1802,6 +1838,8 @@ def native_plan(spec: dict, *, cwd: str, claude_json: str,
         _check_screen_source(spec, name, definition, platform=platform)
         if definition.get('type','stdio') not in transports:
             raise ToolsError('native_mcp_transport_unsupported')
+        if _codex_chrome_server(name, definition):
+            definition = _with_windows_interop(definition)
         allow, hide = _approval(spec, name, definition, browser_server)
         if allow and not tool_approval:
             raise ToolsError('native_mcp_approval_unsupported')
@@ -2150,6 +2188,7 @@ def codex_apply(config: dict, spec: dict, *, managed_screen: dict | None = None)
                 raise ToolsError("My Browser requires Chrome DevTools with autoConnect")
         else:
             browser_server = codex_browser_server(servers)
+        servers[browser_server] = _with_windows_interop(servers[browser_server])
         entry = table_entry(servers[browser_server])
         if entry is None or entry[0] not in NAME_CLASSIFIED:
             raise ToolsError(

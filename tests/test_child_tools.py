@@ -1959,3 +1959,33 @@ def test_mac_agy_detects_active_global_desktop_mcp_before_launch(tmp_path, monke
     with pytest.raises(child_tools.ToolsError, match="Disable the global Antigravity MCP server 'old-desktop'"):
         child_tools.agy_config("/fixture/mail", spec, runtime=tmp_path, project="fixture",
                               child="FixtureAgent", mail_env="", home=tmp_path)
+
+
+def test_windows_browser_executable_gets_the_interactive_interop(monkeypatch):
+    monkeypatch.setattr(child_tools.sys, "platform", "linux")
+    monkeypatch.setattr(child_tools, "ego_on_wsl", lambda: True)
+    monkeypatch.setattr(child_tools, "_windows_interop_environment",
+                        lambda: {"WSL_INTEROP": "/run/WSL/1_interop"})
+    definition = {"command": "/mnt/c/Program Files/nodejs/node.exe", "args": ["C:\\npx-cli.js"]}
+    assert child_tools._with_windows_interop(definition) == {
+        **definition, "env": {"WSL_INTEROP": "/run/WSL/1_interop"}}
+    linux = {"command": "/usr/bin/npx", "args": ["chrome-devtools-mcp@1.10.1"]}
+    assert child_tools._with_windows_interop(linux) is linux
+    kept = {**definition, "env": {"KEEP": "1"}}
+    assert child_tools._with_windows_interop(kept)["env"] == {
+        "KEEP": "1", "WSL_INTEROP": "/run/WSL/1_interop"}
+
+
+def test_codex_inherited_windows_browser_gets_the_interop(monkeypatch):
+    monkeypatch.setattr(child_tools.sys, "platform", "linux")
+    monkeypatch.setattr(child_tools, "ego_on_wsl", lambda: True)
+    monkeypatch.setattr(child_tools, "_windows_interop_environment",
+                        lambda: {"WSL_INTEROP": "/run/WSL/1_interop"})
+    definition = {"command": "/mnt/c/Program Files/nodejs/node.exe",
+                  "args": ["C:\\node_modules\\npm\\bin\\npx-cli.js", "-y",
+                           "chrome-devtools-mcp@1.10.1", "--autoConnect"],
+                  "cwd": "/tmp"}
+    config = {"mcp_servers": {"chrome-devtools": definition}}
+    child_tools.codex_apply(config, _spec(None, {"browser": True}))
+    assert config["mcp_servers"]["chrome-devtools"]["env"] == {
+        "WSL_INTEROP": "/run/WSL/1_interop"}
