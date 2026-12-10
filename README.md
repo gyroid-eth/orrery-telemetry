@@ -73,3 +73,15 @@ canonical project と `namespace_metadata.scope_mode=instance` を書き込み�
 | **HTTP API・フック・内部契約を調べたい** | [開発者向け文書](docs/README.md) · [Dashboard API リファレンス](docs/api.md) · [Hooks と運用 helper](docs/hooks.md) |
 | **開発に参加・テストを実行したい** | [開発と試験（CONTRIBUTING）](CONTRIBUTING.md) · [変更履歴（CHANGELOG）](CHANGELOG.md) |
 | **ライセンスと同梱コンポーネントの来歴を確認したい** | [ライセンス（LICENSE）](LICENSE) · [第三者コンポーネントと同梱 Mail の来歴](docs/third-party.md) |
+
+---
+
+## ライセンス
+
+ORRERY Telemetry は **Apache License 2.0 と "Commons Clause" License Condition v1.0**（[LICENSE](LICENSE)）の下で公開しています。OSI の意味での open source ではなく、source-available です。
+
+- **許可なくできること**: 使う（会社の仕事での利用を含む）、変える、移植する、fork する、無償で配る、plug-in やサービスを作る。
+- **許可が要ること（売ること）**: ソフトウェア、またはその価値の全部か大部分がソフトウェアから来る製品・サービスを売ること（有料の hosting、有料のサポートやコンサルティングを含む）。
+- **無保証**: ソフトウェアは現状のまま提供され、明示・黙示を問わずいかなる保証もありません。
+
+これまでの版は PolyForm Perimeter License 1.0.1 のままです。販売の許可については maintainer（gyroid）に GitHub で連絡してください。

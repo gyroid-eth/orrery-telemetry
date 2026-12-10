@@ -1,4 +1,4 @@
-// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ fe38205 (PolyForm Perimeter 1.0.1).
+// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ fe38205 (Apache License 2.0 with the Commons Clause License Condition v1.0).
 /* Small Markdown projection. HTML stays text. Document attachments go
    through the Reader's local preview service. */
 (function(root){

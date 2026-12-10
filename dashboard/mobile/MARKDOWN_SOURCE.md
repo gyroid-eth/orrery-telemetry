@@ -2,7 +2,7 @@
 
 `conversation_markdown.js` is from `gyroid-eth/orrery`,
 `bridge/conversation_markdown.js` at commit `fe38205`, under the
-PolyForm Perimeter License 1.0.1 (Copyright © 2026 gyroid).
+Apache License 2.0 with the "Commons Clause" License Condition v1.0 (Copyright © 2026 gyroid).
 The first line records provenance; every byte after that line is unchanged.
 Mobile styling and integration belong in `mobile.css` and `conversation.js`.
 Do not edit the bundled parser independently.
