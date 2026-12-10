@@ -96,6 +96,26 @@ TRUST_OLD = "Do you trust the files in this folder?\n  Yes\n  No\n"
 READY = "\n❯ \n"
 TRUST_NEW_UNSELECTED = "Quick safety check\n  \u276f No, exit\n    Yes, I trust this folder\n"
 TRUST_NEW_SELECTED = "Quick safety check\n    No, exit\n  \u276f Yes, I trust this folder\n"
+# As captured from a WSL2 launch on Claude Code 2.1.341, 2026-12-10. Unlike the
+# 2.1.259 screen above, the options have no numbers, "No, exit" is first and
+# selected, and the footer is lowercase. A bare Enter exits the child.
+TRUST_CANONICAL = (
+    "\u2500" * 80 + "\n"
+    " Accessing workspace:\n"
+    " /home/user/project\n"
+    " Quick safety check: Is this a project you created or one you trust? (Like your\n"
+    " own code, a well-known open source project, or work from your team). If not,\n"
+    " take a moment to review what's in this folder first.\n"
+    " Claude Code'll be able to read, edit, and execute files here.\n"
+    " Security guide\n"
+    " \u276f No, exit\n"
+    "   Yes, I trust this folder\n"
+    " enter to confirm \u00b7 esc to cancel\n"
+)
+TRUST_CANONICAL_YES = TRUST_CANONICAL.replace(
+    " \u276f No, exit\n   Yes, I trust this folder",
+    "   No, exit\n \u276f Yes, I trust this folder",
+)
 UNKNOWN_CHOICE = """\
   Something new to decide
   ❯ 1. Option A
@@ -308,6 +328,33 @@ def test_new_trust_dialog_that_turns_into_the_question_after_down_gets_no_enter(
     assert result.returncode == 0, result.stderr
     assert _keys_with_screens(tmp_path) == ["screen=2 -t Probe-Curie Down"]
     assert "Yes row is not selected; not pressing Enter" in result.stderr
+
+
+def test_canonical_trust_screen_is_recognised_and_yes_is_confirmed(tmp_path):
+    """2.1.341 on WSL2: no option numbers, "No, exit" first and selected, and
+    a lowercase footer. The footer was not recognised, so the screen read as an
+    unknown choice and the launch stopped; a bare Enter would have chosen No."""
+    result, calls, polls, incidents = _launch(
+        tmp_path, [TRUST_CANONICAL, TRUST_CANONICAL, TRUST_CANONICAL_YES, READY])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "Probe-Curie"
+    assert _keys_with_screens(tmp_path)[:2] == [
+        "screen=2 -t Probe-Curie Down",
+        "screen=3 -t Probe-Curie C-m",
+    ]
+    assert "selecting 'Yes, I trust this folder'" in result.stderr
+    assert "unrecognised choice screen" not in incidents
+
+
+def test_canonical_trust_screen_never_confirms_no_exit(tmp_path):
+    """If Down does not reach the Yes row, the canonical screen must not get a
+    bare Enter: its default row is "No, exit"."""
+    result, calls, polls, incidents = _launch(tmp_path, [TRUST_CANONICAL])
+    assert result.returncode != 0
+    keys = _keys_with_screens(tmp_path)
+    assert keys and all(k.endswith(" Down") for k in keys), keys
+    assert "Yes row is not selected; not pressing Enter" in result.stderr
+    assert "selecting 'Yes, I trust this folder'" not in result.stderr
 
 
 def test_a_leftover_trust_line_does_not_make_an_unknown_choice_a_trust_dialog(tmp_path):
