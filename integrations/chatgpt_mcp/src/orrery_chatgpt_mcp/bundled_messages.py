@@ -52,7 +52,7 @@ class BundledMessages(MessageRequests):
         recipient = envelope['recipients'][0]['expected_target_name']
         result = self.runtime.call('send_message', {
             'to': [recipient], 'subject': envelope['subject'], 'body_md': envelope['body_md'],
-            'thread_id': record['request_id'],
+            'thread_id': record['request_id'], 'convert_images': False,
         })
         if (not isinstance(result, dict) or result.get('verified_sender') is not True
                 or type(result.get('count')) is not int or result['count'] != 1):

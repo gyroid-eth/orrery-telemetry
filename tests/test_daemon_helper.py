@@ -151,6 +151,7 @@ def test_binding_and_owner_fields_are_not_caller_arguments(binding):
     )
     sends = [args for name, args in b["calls"] if name == "send_message"]
     assert sends[0]["sender_name"] == "BlueLake" and sends[0]["sender_token"] == TOKEN
+    assert "convert_images" not in sends[0]
     assert all(
         "registration_token" not in args
         for name, args in b["calls"]
@@ -219,6 +220,7 @@ def test_changed_generation_and_http_instance_are_rejected(binding):
         ("recover", {}),
         ("fetch_inbox", {"agent_name": "OtherLake"}),
         ("send_message", {"registration_token": "synthetic"}),
+        ("send_message", {"convert_images": True}),
         ("runtime_status", {"project_key": "/other"}),
     ],
 )

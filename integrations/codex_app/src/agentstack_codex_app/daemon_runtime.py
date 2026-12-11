@@ -410,12 +410,13 @@ class DaemonRuntime:
             "whois": {"agent_name"},
             "fetch_inbox": {"limit", "include_bodies", "since_ts", "since_id"},
             "acknowledge_message": {"message_id"},
-            "send_message": {"to", "subject", "body_md", "thread_id"},
+            "send_message": {"to", "subject", "body_md", "thread_id", "convert_images"},
         }
         if (
             name not in allowed
             or not isinstance(arguments, dict)
             or set(arguments) - allowed[name]
+            or ("convert_images" in arguments and arguments["convert_images"] is not False)
         ):
             raise DaemonError("daemon-call-denied")
         with self._calls:

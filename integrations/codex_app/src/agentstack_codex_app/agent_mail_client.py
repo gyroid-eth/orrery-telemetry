@@ -293,6 +293,7 @@ class AgentMailClient:
         thread_id: str | None = None,
         topic: str | None = None,
         wake: str | None = None,
+        convert_images: bool | None = None,
     ) -> dict[str, Any]:
         arguments: dict[str, Any] = {
             "project_key": project_key,
@@ -309,6 +310,7 @@ class AgentMailClient:
         _put_optional(arguments, "thread_id", thread_id)
         _put_optional(arguments, "topic", topic)
         _put_optional(arguments, "wake", wake)
+        _put_optional(arguments, "convert_images", convert_images)
         return self._call_tool_object("send_message", arguments)
 
     def reply_message(

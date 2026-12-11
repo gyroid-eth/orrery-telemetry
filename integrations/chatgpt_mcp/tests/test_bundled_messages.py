@@ -13,6 +13,7 @@ import time
 from uuid import uuid4
 
 import pytest
+from PIL import Image
 
 from orrery_chatgpt_mcp.bundled_server import BundledGateway, enabled_config, main
 from orrery_chatgpt_mcp.server import Config, ConfigurationError, pair
@@ -137,8 +138,13 @@ def rpc(gateway, name, args):
 
 
 @pytest.mark.parametrize('mail', ['project', 'instance'], indirect=True)
-def test_bundled_mail_receives_once(mail, monkeypatch):
+def test_bundled_mail_receives_once(mail, tmp_path, monkeypatch):
     config, path, dashboard, args, client, project, token = mail
+    sender = client.whois(project_key=project, agent_name='BlueLake')
+    assert sender['attachments_policy'] == 'auto'
+    slug = client._call_tool_object('ensure_project', {'human_key': project})['slug']
+    Image.new('RGB', (1, 1)).save(tmp_path / 'archive' / 'projects' / slug / 'diagram.png')
+    args = {**args, 'body_md': '隔離本文\n![図](diagram.png)'}
     sends = []
     post = HttpJsonRpcTransport.__call__
 
@@ -146,6 +152,7 @@ def test_bundled_mail_receives_once(mail, monkeypatch):
         assert transport.endpoint == client.transport.endpoint
         params = request.get('params', {})
         if params.get('name') == 'send_message':
+            assert params['arguments'].get('convert_images') is False
             sends.append(bool(params['arguments'].get('sender_token')))
         return post(transport, request)
 
@@ -159,6 +166,7 @@ def test_bundled_mail_receives_once(mail, monkeypatch):
                     {'sender_token': 'external'}):
             assert 'error' in rpc(gateway, 'preview', {**args, **bad})
         preview = rpc(gateway, 'preview', args)
+        assert preview['message']['body_md'] == args['body_md']
         proof = {k: preview[k] for k in ('preview_id', 'content_digest')}
         proof['idempotency_key'] = args['idempotency_key']
         assert 'error' in rpc(gateway, 'commit', {**proof, 'content_digest': '0'*64})
@@ -170,7 +178,8 @@ def test_bundled_mail_receives_once(mail, monkeypatch):
         status = rpc(restarted, 'status', {'idempotency_key': 'one'})
         assert rpc(restarted, 'commit', proof) == status
         inbox = client.fetch_inbox(project_key=project, agent_name='AmberLake', registration_token=token, include_bodies=True)
-        assert [(row['id'], row['body_md']) for row in inbox] == [(status['receipt']['message_id'], args['body_md'])]
+        assert [row['id'] for row in inbox] == [status['receipt']['message_id']]
+        assert inbox[0]['body_md'] == preview['message']['body_md']
         assert status['execution_status'] == 'unobserved' and sends == [True]
 
         # A lookup that now resolves the same name to a different ID must withhold the write.
