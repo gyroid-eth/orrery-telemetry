@@ -5,10 +5,8 @@ import os
 from contextlib import closing
 from pathlib import Path
 import shlex
-import shutil
 import subprocess
 import sys
-import time
 
 import pytest
 
@@ -379,101 +377,6 @@ def resume_invocation_words(command):
     launch = command.split('; native_rc=$?', 1)[0]
     # The cd guard groups the launch in Bash. Its closing tokens are not argv.
     return shlex.split(launch.removesuffix('; }'))
-
-
-@pytest.mark.parametrize('harness', ['dsh', 'hermes'])
-@pytest.mark.parametrize('move_workspace', [True, False], ids=['missing-cwd', 'valid-cwd'])
-def test_dashboard_observes_native_resume_startup(tmp_path, monkeypatch, harness, move_workspace):
-    tmux = shutil.which('tmux')
-    if not tmux:
-        pytest.skip('tmux is required to observe the resumed pane')
-    runtime, state, directory, generator = prepared_native(tmp_path, monkeypatch, harness)
-    name, project = state['agent_name'], state['project_key']
-    resume.cancel_resume(runtime, name, agent_id=state['agent_id'], project_key=project)
-    workspace = tmp_path / 'work space'
-    workspace.mkdir()
-    for filename in ('input.json', 'launch.json'):
-        path = directory / filename
-        resume._atomic_json(path, dict(native.read(path), cwd=str(workspace)))
-    cli = tmp_path / 'native-started.json'
-    record = (
-        'import json,os,pathlib,sys,time; '
-        f'pathlib.Path({str(cli)!r}).write_text(json.dumps([sys.argv[1:],os.getcwd(),'
-        'os.environ.get("DSH_HOME") or os.environ.get("HERMES_HOME")])); time.sleep(30)'
-    )
-    generator.write_text(generator.read_text().replace(
-        repr('import sys; print(sys.argv[1])'), repr(record)))
-    cleaned = tmp_path / 'cleaned'
-    cleanup = tmp_path / 'cleanup.sh'
-    hooks = Path(native.__file__).resolve().parent
-    cleanup.write_text(
-        '#!/bin/bash\n' + shlex.join([
-            sys.executable, str(hooks / 'child_resume.py'), 'mark-retired',
-            '--runtime-dir', str(runtime), '--agent-name', name, '--retention-days', '30',
-        ]) + '\n' + f'touch {shlex.quote(str(cleaned))}\n')
-    python = tmp_path / 'fixture-python'
-    python.write_text(
-        f'#!{sys.executable}\n'
-        'from pathlib import Path\nimport subprocess,sys,time\n'
-        f'command = subprocess.check_output([{sys.executable!r}, *sys.argv[1:]], text=True)\n'
-        f'if {move_workspace!r}:\n'
-        '    time.sleep(1.1)\n'
-        f'    Path({str(workspace)!r}).rename({str(workspace.with_name("moved"))!r})\n'
-        f'sys.stdout.write(command.replace({shlex.quote(str(hooks / "cleanup-child-agent.sh"))!r},'
-        f' {shlex.quote(str(cleanup))!r}))\n')
-    python.chmod(0o700)
-
-    # conftest supplies a private socket directory. Use a separate named
-    # server too, and pass the same owned socket to the gated pane.
-    wrapper = tmp_path / 'tmux'
-    wrapper.write_text('#!/bin/sh\nexec ' + shlex.join([tmux, '-L', 'native-resume-cwd', '-f', os.devnull]) + ' "$@"\n')
-    wrapper.chmod(0o700)
-    monkeypatch.setenv('PATH', str(tmp_path) + os.pathsep + os.environ['PATH'])
-    monkeypatch.setenv('AGENTSTACK_PYTHON', str(python))
-    monkeypatch.setattr(server, '_login_shell', lambda: '/bin/bash')
-    monkeypatch.setattr(server, 'HOOKS_DIR', str(hooks))
-    monkeypatch.setattr(server, 'SPAWN_SCRIPT', str(hooks / 'spawn_child.sh'))
-    monkeypatch.setattr(server, 'RUNTIME_DIR', str(runtime))
-    monkeypatch.setattr(server, '_legacy_tmux_consumer', lambda: None)
-    monkeypatch.setattr(server, '_child_resume_module', lambda: resume)
-    monkeypatch.setattr(server, '_agent_program', lambda _: harness)
-    monkeypatch.setattr(server, '_resume_registration', lambda *a: state)
-    monkeypatch.setattr(server._standard_catalog_module().thin_launcher(), 'prepare_resume', native.prepare_resume)
-    monkeypatch.setattr(server, '_register_claude_resume', lambda *a: True)
-    mail = []
-    monkeypatch.setattr(server, '_set_claude_mail_retired', lambda *a, retired: mail.append(retired))
-
-    def control(*args, check=True):
-        return subprocess.run([str(wrapper), *args], text=True, capture_output=True,
-                              check=check, timeout=5).stdout.strip()
-
-    try:
-        control('new-session', '-d', '-s', 'seed', '/bin/sleep', '30')
-        control('set-option', '-gw', 'remain-on-exit', 'failed')
-        answer = server.do_resume(name, open_terminal=False)
-        evidence = cleaned if move_workspace else cli
-        deadline = time.monotonic() + 5
-        pane_state = ''
-        while time.monotonic() < deadline:
-            pane_state = control('display-message', '-pt', name, '#{pane_dead}|#{pane_dead_status}')
-            if evidence.exists() and (not move_workspace or pane_state == '1|1'):
-                break
-            time.sleep(0.02)
-        assert evidence.exists(), control('capture-pane', '-pt', name, check=False)
-        if move_workspace:
-            assert (directory / 'native-exit.status').read_text().strip() == '1'
-            assert pane_state == '1|1'
-            assert not cli.exists()
-            assert not answer['ok'] and answer['error'] == 'Native resume stopped during startup', answer
-            assert mail == [False, True]
-            assert resume.inspect_retained(runtime, name, agent_id=state['agent_id'],
-                                           project_key=project, program=harness)['retired_at']
-        else:
-            assert answer['ok'] and answer['action'] == 'resumed', answer
-            assert json.loads(cli.read_text()) == [['owned-session'], str(workspace), str(tmp_path / 'owned-profile')]
-            assert mail == [False]
-    finally:
-        control('kill-server', check=False)
 
 
 def test_resume_suite_ignores_unrelated_user_browser_settings(tmp_path):

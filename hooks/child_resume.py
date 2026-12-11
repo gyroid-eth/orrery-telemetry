@@ -1108,18 +1108,6 @@ def _load_native_connection_rules(path, version):
     return module
 
 
-NATIVE_RESUME_START_MARKER = 'native-start.status'
-
-
-def native_resume_start_state(directory: Path) -> str:
-    """Report what the prepared pane recorded, even if cleanup is still running."""
-    if os.path.lexists(directory / 'native-exit.status'):
-        return 'exited'
-    if (directory / NATIVE_RESUME_START_MARKER).is_file():
-        return 'started'
-    return 'pending'
-
-
 def native_resume_input(runtime_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     """Read this child's own native ID and configuration, never a latest ID.
 

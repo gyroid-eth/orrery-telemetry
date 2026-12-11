@@ -473,7 +473,6 @@ def prepare_resume(runtime_dir, name, project_key=None, *, child_sandbox=None):
     prepare_dsh_history(document, state, publish=False)
     generate_plan(document, runner, tools=tools, child_sandbox=child_sandbox)
     (state_dir / 'native-exit.status').unlink(missing_ok=True)
-    (state_dir / child_resume.NATIVE_RESUME_START_MARKER).unlink(missing_ok=True)
     return state_dir
 
 
@@ -490,8 +489,7 @@ def resume_command(runtime_dir, name, project_key=None):
             or source.get('resume_session_id') != document['resume_session_id']):
         raise ValueError('native_resume_not_prepared')
     invocation = command(document['state_dir'], name,
-                         tools=child_resume.native_tools_selection(runtime, state, document),
-                         runtime_dir=runtime_dir, resume_start=True)
+                         tools=child_resume.native_tools_selection(runtime, state, document), runtime_dir=runtime_dir)
     child_resume.prepare_active_state(runtime, name, project_key=state['project_key'],
                                      program=state['program'])
     if document.get('history_binding'):
@@ -635,7 +633,7 @@ def dynamic_prelaunch(source):
     return None
 
 
-def command(state_dir, name, *, tools=None, runtime_dir=None, resume_start=False):
+def command(state_dir, name, *, tools=None, runtime_dir=None):
     import shlex
     source = read(Path(state_dir) / 'input.json')
     if source['agent_name'] != name:
@@ -673,11 +671,7 @@ def command(state_dir, name, *, tools=None, runtime_dir=None, resume_start=False
     # A tmux server started in a deleted worktree can ignore new-session -c.
     # Keep a failed cd on the same exit-record and cleanup path as the CLI.
     workspace = shlex.quote(source['cwd'])
-    enter_workspace = f'cd -- {workspace}'
-    if resume_start:
-        started = shlex.quote(str(Path(state_dir) / child_resume.NATIVE_RESUME_START_MARKER))
-        enter_workspace += f' && : > {started}'
-    launch = f'{enter_workspace} && {{ {environment}{invocation}; }}'
+    launch = f'cd -- {workspace} && {{ {environment}{invocation}; }}'
     return (launch + '; native_rc=$?; marker_rc=0; printf "%s\\n" "$native_rc" > ' + marker +
             ' || marker_rc=1; ' + cleanup +
             ' || exit $?; test "$marker_rc" = 0 || exit "$marker_rc"; exit "$native_rc"')
