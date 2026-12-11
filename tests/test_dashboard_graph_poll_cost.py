@@ -20,6 +20,7 @@ import urllib.request
 import pytest
 
 import dashboard.server as server
+from dashboard import display_cache
 
 ROWS = 2000
 
@@ -182,7 +183,7 @@ def test_graph_cold_followers_share_the_running_computation(roster, http, monkey
     entered, release = threading.Event(), threading.Event()
     joined = threading.Semaphore(0)
     calls = []
-    real_graph, wait = server.graph_payload, server.wait
+    real_graph, wait = server.graph_payload, display_cache.wait
 
     def slow(*args, **kwargs):
         calls.append(1)
@@ -195,7 +196,7 @@ def test_graph_cold_followers_share_the_running_computation(roster, http, monkey
         return wait(*args, **kwargs)
 
     monkeypatch.setattr(server, "graph_payload", slow)
-    monkeypatch.setattr(server, "wait", observe_wait)
+    monkeypatch.setattr(display_cache, "wait", observe_wait)
     results = []
     threads = [threading.Thread(target=lambda: results.append(http("/api/graph?all=1")))
                for _ in range(3)]

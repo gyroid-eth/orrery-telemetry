@@ -10,7 +10,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from dashboard import server
+from dashboard import display_cache, server
 
 
 @pytest.fixture
@@ -125,7 +125,7 @@ def test_a_computation_overlapping_a_state_change_is_not_kept(roster, clock, mon
     assert reuse.get(key, lambda: "first") == "first"
     clock[0] += 4.0
     entered, release, waiting = [threading.Event() for _ in range(3)]
-    original_wait = server.wait
+    original_wait = display_cache.wait
 
     def observe_wait(*args, **kwargs):
         waiting.set()
@@ -136,7 +136,7 @@ def test_a_computation_overlapping_a_state_change_is_not_kept(roster, clock, mon
         assert release.wait(5)
         return "old operation"
 
-    monkeypatch.setattr(server, "wait", observe_wait)
+    monkeypatch.setattr(display_cache, "wait", observe_wait)
     assert reuse.get(key, stale_build) == "first"
     assert entered.wait(5)
     server.invalidate_display_reuse()
