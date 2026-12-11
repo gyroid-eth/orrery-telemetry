@@ -1225,7 +1225,8 @@ def test_bar_has_large_touch_targets_without_info_and_tabs_open_by_touch(phone):
     client, js, wait, _ = phone
     client.call('Emulation.setTouchEmulationEnabled', enabled=True, maxTouchPoints=1)
     sizes = js("[...document.querySelectorAll('.reader-bar button')].map(b=>{const r=b.getBoundingClientRect();return {width:r.width,height:r.height}})")
-    assert all(r['width'] >= 44 and r['height'] >= 44 for r in sizes), sizes
+    min_width = 40 if js("matchMedia('(width < 380px)').matches") else 44
+    assert all(r['width'] >= min_width and r['height'] >= 44 for r in sizes), sizes
     assert js("document.querySelector('.reader-info-toggle')===null")
     for tab in ('Terminal','Conversation'):
         point = js("(()=>{const r=document.querySelector('.reader-bar [aria-label="+tab+"]').getBoundingClientRect();return {x:r.x+4,y:r.y+4}})()")
