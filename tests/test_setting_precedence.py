@@ -386,6 +386,32 @@ def test_child_sandbox_upgrade_defaults_off_and_preserves_an_opt_in(tmp_path):
     assert _resolve_like_the_installer(home, "CHILD_SANDBOX_SETTING", env={"AGENTSTACK_CHILD_SANDBOX": "off"}) == ["off"]
 
 
+def test_dsh_approval_mode_is_written_only_when_set_and_survives_reinstall(tmp_path):
+    home, chosen = _previous_install(tmp_path)
+    env_file = home / ".agentstack/env.sh"
+    assert "export AGENTSTACK_DSH_APPROVAL_MODE=" not in env_file.read_text()
+    _write_env_sh_like_the_installer(
+        home, {**chosen, "DSH_APPROVAL_MODE_SETTING": "auto-review"})
+    assert "export AGENTSTACK_DSH_APPROVAL_MODE=auto-review" in env_file.read_text().splitlines()
+    assert _resolve_like_the_installer(home, "DSH_APPROVAL_MODE_SETTING") == ["auto-review"]
+    assert _resolve_like_the_installer(home, "DSH_APPROVAL_MODE_SETTING", args=("--reset-settings",)) == [""]
+    assert _resolve_like_the_installer(
+        home, "DSH_APPROVAL_MODE_SETTING",
+        env={"AGENTSTACK_DSH_APPROVAL_MODE": "danger-full-access"}) == ["danger-full-access"]
+    assert "export AGENTSTACK_DSH_APPROVAL_MODE=auto-review" in env_file.read_text()
+
+
+@pytest.mark.parametrize("value", ["invalid", "workspace-write ", "auto_review", "full-access"])
+def test_invalid_dsh_approval_mode_is_rejected_before_writing(tmp_path, value):
+    home, _ = _previous_install(tmp_path)
+    env_file = home / ".agentstack/env.sh"
+    before = env_file.read_bytes()
+    result = _dry_run(home, AGENTSTACK_DSH_APPROVAL_MODE=value)
+    assert result.returncode != 0
+    assert "AGENTSTACK_DSH_APPROVAL_MODE" in result.stderr
+    assert env_file.read_bytes() == before
+
+
 def test_dashboard_origins_follow_setting_precedence_and_safe_env_writer(tmp_path):
     home, chosen = _previous_install(tmp_path)
     variable = "DASHBOARD_ALLOWED_ORIGINS_SETTING"

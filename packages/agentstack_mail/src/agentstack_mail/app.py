@@ -111,6 +111,7 @@ from .storage import (
     get_fd_diagnostics,
     heal_archive_locks,
     process_attachments,
+    run_archive_gc_maintenance,
     shutdown_commit_queue,
     write_agent_profile,
     write_file_reservation_records,
@@ -941,7 +942,6 @@ def _lifespan_factory(
             heal_summary.get("locks_removed")
             or heal_summary.get("metadata_removed")
             or heal_summary.get("recovered_paths")
-            or heal_summary.get("gc_checked")
         ):
             logger.info(
                 "archive.healed_on_startup",
@@ -950,15 +950,13 @@ def _lifespan_factory(
                     "locks_removed": len(heal_summary.get("locks_removed", [])),
                     "metadata_removed": len(heal_summary.get("metadata_removed", [])),
                     "files_recovered": len(heal_summary.get("recovered_paths", [])),
-                    "gc_checked": bool(heal_summary.get("gc_checked")),
                 },
             )
-        if heal_summary.get("recovery_error") or heal_summary.get("gc_error"):
+        if heal_summary.get("recovery_error"):
             logger.warning(
                 "archive.heal_failed",
                 extra={
                     "recovery_error": heal_summary.get("recovery_error"),
-                    "gc_error": heal_summary.get("gc_error"),
                 },
             )
         await ensure_schema(settings)
@@ -994,6 +992,10 @@ def _lifespan_factory(
         engine = get_engine()
         if engine.dialect.name == "sqlite" and settings.database.maintenance_interval_seconds > 0:
             maintenance_task = asyncio.create_task(run_database_maintenance(engine, settings.database))
+        # GC is maintenance, not startup work: it runs in this task after the
+        # server can serve and repeats daily, so a large repack cannot delay
+        # startup or shutdown.
+        archive_gc_task = asyncio.create_task(run_archive_gc_maintenance(settings))
         try:
             yield
         finally:
@@ -1010,6 +1012,9 @@ def _lifespan_factory(
                     maintenance_task.cancel()
                     with suppress(asyncio.CancelledError):
                         await maintenance_task
+                archive_gc_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await archive_gc_task
                 if enrollment_control is not None:
                     await enrollment_control.close()
                 await shutdown_commit_queue()

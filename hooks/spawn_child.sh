@@ -1402,6 +1402,10 @@ PROJECT_CONTEXT_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/projec
 [[ -f "$PROJECT_CONTEXT_HELPER" ]] && . "$PROJECT_CONTEXT_HELPER"
 export AGENTSTACK_CHILD_SANDBOX="$(agentstack_resolve_setting AGENTSTACK_CHILD_SANDBOX \
     "${AGENTSTACK_CHILD_SANDBOX:-}" off "${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}/env.sh")"
+# dsh uses its own per-machine approval default. An explicit launch flag still
+# wins; unset or invalid leaves the product default at workspace-write.
+export AGENTSTACK_DSH_APPROVAL_MODE="$(agentstack_resolve_setting AGENTSTACK_DSH_APPROVAL_MODE \
+    "${AGENTSTACK_DSH_APPROVAL_MODE:-}" "" "${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}/env.sh")"
 
 # A delegated child keeps its parent's Mail namespace, but its workspace is
 # always the directory it will actually launch in. Runtime roots from a parent
@@ -2474,6 +2478,9 @@ codex_initial_task_status() {
 # - Codex 0.167.2 and 0.171: the same trust choice, but "2. Back to Agent
 #   Command Center" and "enter continue · esc back". Match the option/footer
 #   as a pair; the separate "Open restricted" screen must get no keys.
+# - Codex 0.174: the same layout, but the startup footer appends " · ⌃c quit"
+#   (openai/codex#64629). Accept that fixed hint; the title and both option
+#   rows still identify the screen, and "Open restricted" stays unanswered.
 # - Older Codex: "Do you trust the contents of this directory?", the pair
 #   "1. Yes, continue" / "2. No, quit" with the cursor, and "Press enter to
 #   continue" as the last line.
@@ -2483,7 +2490,7 @@ codex_trust_screen_up() {
     region="$(printf '%s\n' "$1" | pane_normalize_nbsp | pane_nonblank_tail 12)"
     printf '%s' "$region" | grep -qE 'Ask Codex to do anything|\? for shortcuts|esc to interrupt' && return 1
     last="$(printf '%s' "$region" | tail -n 1)"
-    if [[ "$last" =~ ^[[:space:]]*enter\ continue\ ·\ esc\ (quit|back)[[:space:]]*$ ]]; then
+    if [[ "$last" =~ ^[[:space:]]*enter\ continue\ ·\ esc\ (quit|back)(\ ·\ ⌃c\ quit)?[[:space:]]*$ ]]; then
         title='^[[:space:]]*Trust this folder\?'
         trust_row='Trust and( continue)?'
         case "${BASH_REMATCH[1]}" in

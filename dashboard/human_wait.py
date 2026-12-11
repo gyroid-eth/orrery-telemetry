@@ -54,6 +54,11 @@ def _numbered_menu(rows, options, *, cursor):
 
 def _codex_choice(rows):
     footer = rows[-1]
+    # Codex 0.174's startup footer appends " · ⌃c quit" after "esc back"
+    # (openai/codex#64629). The choice is unchanged, so compare the footer
+    # without that fixed hint; the restricted layout uses the same footer.
+    if footer.endswith(" · ⌃c quit"):
+        footer = footer[:-len(" · ⌃c quit")]
     close = {_CODEX_QUIT: "2. Quit", _CODEX_BACK: "2. Back to Agent Command Center"}.get(footer)
     if close and "Folder access" in rows[:-3]:
         if (_numbered_menu(rows[-3:-1], ("1. Trust and continue", close), cursor="› ")

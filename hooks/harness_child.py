@@ -502,8 +502,7 @@ def prepare(args):
     if approval_mode is not None and args.harness != 'dsh':
         raise ValueError('invalid_dsh_approval_mode')
     if args.harness == 'dsh':
-        approval_mode = native_connections.validate_dsh_approval_mode(
-            native_connections.DSH_DEFAULT_APPROVAL_MODE if approval_mode is None else approval_mode)
+        approval_mode = native_connections.resolve_dsh_approval_mode(approval_mode)
     if not re.fullmatch(r'[0-9a-f]{32}', args.generation):
         raise ValueError('invalid_registration_generation')
     runtime = Path(args.runtime_dir).resolve()

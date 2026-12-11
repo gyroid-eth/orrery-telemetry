@@ -470,14 +470,16 @@ commands. A configuration failure is logged without blocking Mail; native
 commits also disable implicit maintenance for that command. The user's
 global config, development repositories and the
 `gc.auto` threshold are unchanged.
-Startup also checks `git gc --auto`, rate-limited by a marker under `.git` to at
-most once every 24 hours. The daily limit avoids paying even the object-count
-check on every restart; `--auto` supplies the second gate, so a repack runs only
-when Git's own loose-object or pack thresholds say it is warranted. When Git
-does start maintenance, `gc.autoDetach=false` keeps completion and failure
-observable to the startup heal pass. An archive-wide interprocess lock
-protects the due check, execution and success marker update. If another
-process holds it, startup skips the duplicate GC check.
+`git gc --auto` runs in a background task after the server starts, and once
+more every 24 hours while Mail keeps running; a marker under `.git`
+rate-limits the check so restarts do not re-check the thresholds. `--auto`
+supplies the second gate, so a repack runs only when Git's own loose-object or
+pack thresholds say it is warranted. When Git does start maintenance,
+`gc.autoDetach=false` keeps completion and failure observable to that task,
+which logs them without affecting the server. An archive-wide interprocess
+lock protects the due check, execution and success marker update. If another
+process holds it, the check skips the duplicate GC. A long repack therefore
+never delays opening the port or shutting down.
 
 For scale, the 2026-08-14 Tier-1 measurements were taken on the development
 MacBook Pro, with Python 3.12.2, an ephemeral loopback server, an empty scratch

@@ -2325,8 +2325,11 @@ function dismissLayer(){
  if(composer){composer=false;sheet.focus({preventScroll:true});return true;}
  return false;
 }
-function changePane(){if(busy()||phase==='unknown')return;window.OrreryMobileComposer?.fold();composer=false;tab='terminal';return list();}
-function paneButton(label,cls=''){const b=action(label,'terminal-pane-button '+cls,changePane);b.disabled=busy()||phase==='unknown';return b;}
+// Refresh panes keeps the reader on the view it was pressed in; only the pane
+// picker moves to the terminal.
+function refreshPanes(){if(busy()||phase==='unknown')return;window.OrreryMobileComposer?.fold();composer=false;return list();}
+function changePane(){if(busy()||phase==='unknown')return;tab='terminal';return refreshPanes();}
+function paneButton(label,cls='',press=changePane){const b=action(label,'terminal-pane-button '+cls,press);b.disabled=busy()||phase==='unknown';return b;}
 let closeDetailAtRest=null;
 /* A scrubber the reader can drag or step with the keyboard. The value is sent
    once, on release (pointerup/Enter), never on every intermediate stop. */
@@ -2830,7 +2833,7 @@ function readerInputBar(){
   destination.replaceChildren();
   const shown=phase==='review'?prepared.target:choice;
   if(phase==='changed'||!shown&&phase!=='loading'){
-   destination.append(paneButton('Refresh panes','reader-pane-recovery'));
+   destination.append(paneButton('Refresh panes','reader-pane-recovery',refreshPanes));
   }else if(shown&&hasPanePicker()){
    const label=shown.pane_label;
    const picker=paneButton(label+' ⌄','reader-input-target');

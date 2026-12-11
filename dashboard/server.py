@@ -14100,6 +14100,10 @@ def _check_managed_personal_browser(browser, *, match_preferences=True):
 def _ego_launch_sandboxes(*, standalone, dsh_approval_mode=None, install_home=None):
     child_sandbox = (codex_models.read_launcher_setting("AGENTSTACK_CHILD_SANDBOX", install_home=install_home) or "off"
                      if install_home else _child_sandbox_mode())
+    configured_approval = codex_models.read_launcher_setting(
+        "AGENTSTACK_DSH_APPROVAL_MODE", install_home=install_home or os.path.dirname(HERE))
+    dsh_approval_mode = _standard_catalog_module().CONNECTIONS['resolve_dsh_approval_mode'](
+        dsh_approval_mode, configured=configured_approval)
     codex_sandbox = ("workspace-write" if child_sandbox != "off" else "danger-full-access")
     agy_sandbox = child_sandbox
     if standalone:
@@ -14152,6 +14156,7 @@ def _spawn_browser_catalog():
     prefs = _browser_prefs()
     browser = prefs.get("personal_browser", "chrome")
     catalog = {"browser_modes": modes,
+               "dsh_approval_default": _ego_launch_sandboxes(standalone=True)["dsh"],
                "browser": {"ego": ego_catalog,
                            **({"temporary": unavailable["temporary"]} if "temporary" in unavailable else {}),
                            **({"harness_reasons": {"antigravity": unavailable["antigravity"]}}

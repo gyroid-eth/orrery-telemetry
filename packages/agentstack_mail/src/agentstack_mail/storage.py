@@ -2523,7 +2523,7 @@ def _heal_archive_lock_files_guarded(root: Path, summary: dict[str, Any]) -> Non
 
 
 async def heal_archive_locks(settings: Settings) -> dict[str, Any]:
-    """Repair stale locks and uncommitted files, then conditionally check gc."""
+    """Repair stale locks and commit uncommitted files before serving."""
 
     root = _windows_extended_path(
         Path(settings.storage.root).expanduser().resolve()
@@ -2535,9 +2535,6 @@ async def heal_archive_locks(settings: Settings) -> dict[str, Any]:
         "metadata_removed": [],
         "recovered_paths": [],
         "recovery_error": None,
-        "gc_due": False,
-        "gc_checked": False,
-        "gc_error": None,
     }
     if not root.exists():
         return summary
@@ -2575,11 +2572,82 @@ async def heal_archive_locks(settings: Settings) -> dict[str, Any]:
     except Exception as exc:
         summary["recovery_error"] = str(exc)
 
-    # Keep the OS lock, subprocess and marker in the same worker thread.
-    # Cancellation of the awaiting coroutine cannot release a running GC's lock.
-    summary.update(await _to_thread(_check_archive_gc, root))
-
     return summary
+
+
+def _run_archive_gc_in_daemon_thread(
+    root: Path, loop: asyncio.AbstractEventLoop
+) -> asyncio.Future[dict[str, Any]]:
+    """Run the blocking GC check without tying process exit to its thread."""
+
+    future: asyncio.Future[dict[str, Any]] = loop.create_future()
+
+    def deliver(result: dict[str, Any] | None, error: BaseException | None) -> None:
+        if future.done():
+            return
+        if error is not None:
+            future.set_exception(error)
+        else:
+            future.set_result(result if result is not None else {})
+
+    def worker() -> None:
+        outcome: tuple[dict[str, Any] | None, BaseException | None]
+        try:
+            outcome = (_check_archive_gc(root), None)
+        except BaseException as exc:
+            outcome = (None, exc)
+        try:
+            loop.call_soon_threadsafe(deliver, *outcome)
+        except RuntimeError:
+            # The loop closed while the daemon thread was still working, so
+            # the process is exiting. The OS releases the lock; without a
+            # marker the next start simply retries after serving.
+            return
+
+    threading.Thread(
+        target=worker, name="agentstack-archive-gc", daemon=True
+    ).start()
+    return future
+
+
+async def run_archive_gc_maintenance(
+    settings: Settings, *, interval_seconds: float | None = None
+) -> None:
+    """Check the archive GC off the startup path, then repeat daily.
+
+    The check keeps its own archive-wide process lock and success marker, so
+    an overlapping Mail process skips it. This coroutine is meant to run as a
+    single background task for the server's lifetime. The GC runs in a daemon
+    thread: cancelling this task does not wait for it, and a long GC cannot
+    delay process exit. An interrupted GC leaves no marker, so the next start
+    retries it after serving.
+    """
+
+    root = _windows_extended_path(
+        Path(settings.storage.root).expanduser().resolve()
+    )
+    interval = _ARCHIVE_GC_INTERVAL_SECONDS if interval_seconds is None else interval_seconds
+    while True:
+        try:
+            if (root / ".git").is_dir():
+                summary = await _run_archive_gc_in_daemon_thread(
+                    root, asyncio.get_running_loop()
+                )
+                if summary.get("gc_checked"):
+                    _logger.info("archive.gc_checked", extra={"path": str(root)})
+                elif summary.get("gc_error"):
+                    _logger.warning(
+                        "archive.gc_failed",
+                        extra={"path": str(root), "error": summary["gc_error"]},
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Archive maintenance must never stop Mail from serving.
+            _logger.warning(
+                "archive.gc_failed", extra={"path": str(root), "error": str(exc)}
+            )
+        await asyncio.sleep(interval)
 
 
 # ==================================================================================
