@@ -625,7 +625,7 @@ def _codex_wrapped_weekly(rows, first, control_width=0):
     return _codex_wrapped_path_weekly(rows, first, control_width)
 
 
-def _extended_codex_footer(rows, model, separated, startup, shortcut, control_width):
+def _extended_codex_footer(rows, model, separated, startup, task_boundary, control_width):
     first = rows[0][model.end() - 1:].rstrip() if model else ""
     if (2 <= len(rows) <= 5 and (separated or not startup)
             and all(row.startswith("  ") for row in rows[1:])
@@ -636,7 +636,7 @@ def _extended_codex_footer(rows, model, separated, startup, shortcut, control_wi
     fields = first[1:]
     if len(rows) == 1:
         return separated and startup and _CODEX_COMPLETE_FIELDS_RE.fullmatch(fields) is not None
-    return (separated and (startup or shortcut) and 2 <= len(rows) <= 3
+    return (separated and task_boundary and 2 <= len(rows) <= 3
             and _CODEX_TASK_FIELDS_RE.fullmatch(fields) is not None
             and not (fields.endswith(" ·") and _CODEX_WRAPPED_WEEKLY_FRAGMENT_RE.match(
                 " ".join(row.strip() for row in rows[1:])))
@@ -662,14 +662,15 @@ def _legacy_codex_status_fields(fields):
     return bool(match and any(word.startswith(match["word"] or "") for word in ("left", "used")))
 
 
-def codex_composer_footer(suffix, prompt):
+def codex_composer_footer(suffix, prompt, *, frame_width=0):
     """Validate the native footer after a current Codex prompt."""
     end = len(suffix)
     while end and not suffix[end - 1].strip():
         end -= 1
     if not end:
         return None
-    draft = not _codex_empty_prompt(prompt)
+    framed = bool(frame_width)
+    draft = not framed and not _codex_empty_prompt(prompt)
     if draft:
         start = next((i + 1 for i in range(end - 1, -1, -1) if not suffix[i].strip()), 0)
         if any(row.strip() and not row.startswith("  ") for row in suffix[:start]):
@@ -687,7 +688,7 @@ def codex_composer_footer(suffix, prompt):
     if not re.match(r"  \S", rows[0]) or any(not row.strip() for row in rows):
         return None
     startup = shortcut = False
-    control_width = 0
+    control_width = frame_width
     while len(rows) > 1:
         control = rows[-1].rstrip()
         if control == _CODEX_STARTUP_ROW and not startup:
@@ -701,7 +702,8 @@ def codex_composer_footer(suffix, prompt):
     model = CODEX_STATUS_MODEL_RE.match(rows[0])
     card_model = model or _CODEX_CARD_MODEL_RE.fullmatch(rows[0].strip())
     if (card_model and (start or not draft)
-            and _extended_codex_footer(rows, model, bool(start), startup, shortcut, control_width)):
+            and _extended_codex_footer(rows, model, framed or bool(start), startup,
+                                       framed or startup or shortcut, control_width)):
         return CodexFooter(card_model["model"], card_model["effort"].lower(), extended=True)
 
     if startup or not codex_inline_weekly_valid(rows[0]) or len(rows) > (1 if shortcut or draft else 2):
@@ -730,7 +732,15 @@ def codex_model_effort(text):
     for index in range(len(rows) - 1, first - 1, -1):
         prompt = re.fullmatch(r"[›»](?:\s+(.*))?", rows[index].rstrip())
         if index not in fenced and prompt and not _NUMBERED_OPTION_RE.match(prompt[1] or ""):
-            footer = codex_composer_footer(rows[index + 1:], prompt[1])
+            suffix = rows[index + 1:]
+            top = rows[index - 1].rstrip() if index else ""
+            frame_width = 0
+            # The input's lower rule separates the status from the composer.
+            # Use both native rules as evidence and as a width for task wraps.
+            if suffix and re.fullmatch(r"─{8,}", top) and suffix[0].rstrip() == top:
+                suffix = suffix[1:]
+                frame_width = len(top)
+            footer = codex_composer_footer(suffix, prompt[1], frame_width=frame_width)
             if footer:
                 return footer.model, footer.effort
             break
