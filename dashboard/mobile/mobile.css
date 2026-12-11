@@ -1094,14 +1094,12 @@ html[data-demo="on"] .reader-bar::after{
   padding:2px 4px;letter-spacing:.6px;background:var(--panel);pointer-events:none;
 }
 .reader-bar{
-  --reader-action-width:40px;
   position:absolute;z-index:5;inset:0 0 auto;display:flex;align-items:center;flex-wrap:wrap;align-content:center;
   gap:1px;row-gap:3px;
   height:var(--reader-bar-bottom);
   padding:env(safe-area-inset-top) max(7px,env(safe-area-inset-right)) 0 max(7px,env(safe-area-inset-left));
   border-bottom:1px solid var(--hair);background:color-mix(in srgb,var(--panel) 96%,transparent);backdrop-filter:blur(10px);
 }
-@media(min-width:380px){.reader-bar{--reader-action-width:44px}}
 /* The compact bar has room for the permission summary at 360px and wider. */
 @media(min-width:360px){.reader-bar .reader-permission-unknown{display:inline}}
 .reader-person{position:relative;display:flex;align-items:center;gap:4px;flex:1;min-width:0}
@@ -1218,8 +1216,7 @@ html[data-demo="on"] .reader-bar::after{
 .mobile .reader-icon[aria-pressed=true]{color:var(--amber);background-color:color-mix(in srgb,var(--amber) 8%,transparent)}
 /* Paint a 38px control inside the larger hit target. */
 .mobile .reader-bar>.reader-icon{
-  width:var(--reader-action-width);min-width:var(--reader-action-width);height:44px;
-  padding:3px calc((var(--reader-action-width) - 38px) / 2);border-radius:8px;background-clip:content-box;
+  height:44px;padding:3px;border-radius:8px;background-clip:content-box;
 }
 .reader-fullscreen>.terminal-scroll{padding-top:calc(60px + env(safe-area-inset-top));padding-bottom:calc(82px + env(safe-area-inset-bottom))}
 .reader-fullscreen>.terminal-scroll.conversation-mode{padding:0}
