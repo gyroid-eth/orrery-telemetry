@@ -109,7 +109,9 @@ AGY_PLACEHOLDER = {
 DSH_PLACEHOLDER = 'Say something, or type / for commands…'
 DSH_COMPACT_WELCOME_PROMPT = re.compile(r'^(\s*│ )(❯)(\S.*)$')
 DSH_PASTE = re.compile(r'▸ (\d+) lines?・(\d+) chars?・(.+?)・hover to peek')
-DSH_PASTE_COUNTS = re.compile(r'▸ ([1-9][0-9]{0,8}) lines?・([1-9][0-9]{0,8}) chars?・hover to peek')
+DSH_PASTE_COUNTS = re.compile(
+    r'▸ ([1-9][0-9]{0,8}) lines?・([1-9][0-9]{0,8})'
+    r'(?: chars?・hover to peek| *・hover to\n +chars? +peek)')
 DSH_PASTE_STYLE = re.compile(r'\x1b\[38;5;145m(?=▸ )')
 SLASH_NAME = re.compile(r'/[\w.:-]+')
 CODEX_SKILL_NAME = r'[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*'
@@ -977,11 +979,15 @@ def _frame(fields, lines, pane, *, size=None):
         elif editor == 'agy':
             sized_paste = AGY_PASTE.fullmatch(draft)
         elif editor == 'dsh' and framed and left == '⌸' and glyph == '❯' and first.strip() in ('', '⛶'):
-            # Narrow dsh omits the preview but keeps the native styled pill
-            # on its own row, directly above the otherwise empty caret row.
-            if (cursor == start+2 and not plain[cursor].strip()
+            # Narrow dsh wraps the two labels in separate columns. The
+            # logical caret can share the second row of the rendered card.
+            caret_on_card = (cursor == start+2 and column == len(prefix)+2
+                             and bool(plain[cursor].strip()) and not plain[cursor+1].strip())
+            if (cursor > start+1 and (caret_on_card or not plain[cursor].strip())
                     and DSH_PASTE_STYLE.search(lines[start+1])):
-                dsh_paste = DSH_PASTE_COUNTS.fullmatch(draft)
+                end = cursor+1 if caret_on_card else cursor
+                card = '\n'.join(row.rstrip() for row in plain[start+1:end]).lstrip()
+                dsh_paste = DSH_PASTE_COUNTS.fullmatch(card)
         paste_chars = int(sized_paste[1]) if sized_paste else None
         paste_lines = None
         if dsh_paste:

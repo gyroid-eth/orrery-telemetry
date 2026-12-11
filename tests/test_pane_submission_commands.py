@@ -578,8 +578,10 @@ def test_watcher_confirms_a_wide_character_suffix_in_dsh_welcome(visible_chars, 
     assert not submission['ready'](view, notice + ' Different ending.')
 
 
-@pytest.mark.parametrize('case', ['fresh', 'retry', 'no-receipt', 'other-receipt', 'typed', 'wrong-lines', 'wrong-size'])
-def test_watcher_checks_narrow_dsh_paste_card_and_its_receipt(monkeypatch, tmp_path, case):
+@pytest.mark.parametrize('wrapped', [False, True], ids=['single-row', 'wrapped'])
+@pytest.mark.parametrize('case', ['fresh', 'retry', 'no-receipt', 'other-receipt', 'typed',
+                                  'wrong-lines', 'wrong-size', 'extra-draft'])
+def test_watcher_checks_narrow_dsh_paste_card_and_its_receipt(monkeypatch, tmp_path, case, wrapped):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
     submit = submission['submit']
     frames = submit.__globals__
@@ -594,11 +596,19 @@ def test_watcher_checks_narrow_dsh_paste_card_and_its_receipt(monkeypatch, tmp_p
     top = '  ╭' + '─' * 40 + '╮'
     bottom = '  ╰' + '─' * 40 + '╯'
     editor = '  ⌸ ❯ ' + ' ' * 36 + '⛶'
-    pill = f'▸ {lines} lines・{chars} chars・hover to peek'
-    if case != 'typed':
-        pill = f'\x1b[38;5;145m{pill}\x1b[39m'
+    color, reset = ('', '') if case == 'typed' else ('\x1b[38;5;145m', '\x1b[39m')
+    if wrapped:
+        pill_rows = [
+            f'      {color}▸ {lines} lines・{chars} {reset} {color}・hover to {reset}',
+            f'      {color}chars{reset}           {color}peek{reset}',
+        ]
+    else:
+        pill_rows = [f'      {color}▸ {lines} lines・{chars} chars・hover to peek{reset}']
+    if case == 'extra-draft':
+        pill_rows[-1] += ' unrelated draft'
     idle = [top, editor, bottom]
-    pending = [top, editor, '      ' + pill, '', bottom]
+    pending = [top, editor, *pill_rows, '', bottom]
+    pending_cursor = len(pending) - (3 if wrapped else 2)
     screen = idle if case == 'fresh' else pending
     effects = []
 
@@ -606,7 +616,7 @@ def test_watcher_checks_narrow_dsh_paste_card_and_its_receipt(monkeypatch, tmp_p
         nonlocal screen
         operation = args[0]
         if operation == 'display-message':
-            cursor = 1 if screen is idle else 3
+            cursor = 1 if screen is idle else pending_cursor
             meta = f'/tmp/fixture.sock\t100\t%1\t200\t{cursor}\t0\t6\t1\tdsh'
             return subprocess.CompletedProcess(args, 0, '\n'.join([meta, *screen, '']), '')
         effects.append(operation)
@@ -620,7 +630,7 @@ def test_watcher_checks_narrow_dsh_paste_card_and_its_receipt(monkeypatch, tmp_p
         return subprocess.CompletedProcess(args, 0, '', '')
 
     if case not in ('fresh', 'no-receipt'):
-        meta = '/tmp/fixture.sock\t100\t%1\t200\t3\t0\t6\t1\tdsh'
+        meta = f'/tmp/fixture.sock\t100\t%1\t200\t{pending_cursor}\t0\t6\t1\tdsh'
         view = submission['frame'](meta, pending, '%1')
         receipt_text = text.replace('Tester', 'Sample') if case == 'other-receipt' else text
         lock.write_bytes(submission['_notice_paste_digest'](view, receipt_text))
