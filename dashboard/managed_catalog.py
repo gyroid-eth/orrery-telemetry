@@ -103,7 +103,7 @@ def native_live_efforts(manifest, launch):
 def ego_native_sandboxes(*, standalone, child_sandbox, dsh_approval_mode=None):
     """Effective terminal policies for the two managed native harnesses."""
     return {
-        "dsh": dsh_approval_mode or CONNECTIONS['DSH_DEFAULT_APPROVAL_MODE'],
+        "dsh": CONNECTIONS['resolve_dsh_approval_mode'](dsh_approval_mode),
         "hermes": "local" if not standalone and child_sandbox == "off" else "inherit",
     }
 

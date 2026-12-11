@@ -2762,7 +2762,8 @@ OFF = legacy snapshot+comet mode">
             <div id="spm-dsh-approval-field" hidden>
               <label class="spm-lab" for="spm-dsh-approval-mode">dsh approvals</label>
               <select id="spm-dsh-approval-mode" aria-describedby="spm-dsh-approval-hint" disabled>
-                <option value="workspace-write">Workspace (default)</option>
+                <option value="">Use setting (machine default)</option>
+                <option value="workspace-write">Workspace</option>
                 <option value="auto-review">Auto review (experimental)</option>
                 <option value="danger-full-access">Full access</option>
               </select>
@@ -36837,7 +36838,7 @@ function renderSpawnBrowser(){
   const catalog=spmBrowserCatalog,prefs=catalog?.browser,status=spawnBrowserStatus();
   const harness=spawnBrowserHarness(),modes=catalog?.browser_modes?.[harness]||[];
   const egoReason=spawnEgoUnavailableReason(catalog,harness,
-    Boolean(SPM('spm-parent').value.trim()),SPM('spm-dsh-approval-mode').value,
+    Boolean(SPM('spm-parent').value.trim()),spawnDshApprovalMode(),
     SPM('spm-hermes-permission')?.value||'');
   const egoAvailable=egoReason===null?modes.includes('ego'):egoReason==='';
   row.hidden=!status&&!egoAvailable&&egoReason===null;
@@ -37740,19 +37741,25 @@ function renderSpawnHarnesses(provider){
   renderSpawnEfforts(provider);
   updateSpawnButton();
 }
+function spawnDshApprovalMode(){
+  const select=SPM('spm-dsh-approval-mode');
+  return (select&&select.value)||spmBrowserCatalog?.dsh_approval_default||'workspace-write';
+}
 function renderSpawnDshApproval(harness){
   const field=SPM('spm-dsh-approval-field'),select=SPM('spm-dsh-approval-mode');
   const hint=SPM('spm-dsh-approval-hint');
   field.hidden=harness!=='dsh';
   select.disabled=field.hidden;
-  if(field.hidden)select.value='workspace-write';
+  if(field.hidden)select.value='';
   const full=select.value==='danger-full-access';
   hint.classList.toggle('spm-approval-warning',full);
   hint.textContent=full
     ? 'Full access disables the dsh sandbox and approval prompts. Tools run with your OS user permissions.'
-    : select.value==='auto-review'
-      ? 'Run /permission auto in dsh to start review. Review adds model requests, and approved tools run without the dsh sandbox.'
-      : 'Ask before granting access beyond the workspace.';
+    : select.value===''
+      ? "Use this machine's dsh default. Set AGENTSTACK_DSH_APPROVAL_MODE in env.sh to change it."
+      : select.value==='auto-review'
+        ? 'Run /permission auto in dsh to start review. Review adds model requests, and approved tools run without the dsh sandbox.'
+        : 'Ask before granting access beyond the workspace.';
   const hermesField=SPM('spm-hermes-permission-field'),hermesSelect=SPM('spm-hermes-permission');
   const hermesHint=SPM('spm-hermes-permission-hint');
   if(hermesSelect&&hermesSelect.options){
@@ -38040,7 +38047,10 @@ function buildSpawnPayload(){
   if(selectedModel&&selectedModel.url_key)payload.url_key=selectedModel.url_key;
   if(provider&&(['deepseek','strata'].includes(provider.kind)||
      ['deepseek','strata'].includes(provider.id)))payload.harness=spmSelectedHarness;
-  if(payload.harness==='dsh')payload.dsh_approval_mode=SPM('spm-dsh-approval-mode').value;
+  if(payload.harness==='dsh'){
+    const dshApproval=SPM('spm-dsh-approval-mode').value;
+    if(dshApproval)payload.dsh_approval_mode=dshApproval;
+  }
   if(payload.harness==='hermes'){
     const hermesPermission=SPM('spm-hermes-permission');
     if(hermesPermission&&hermesPermission.value)payload.hermes_permission=hermesPermission.value;

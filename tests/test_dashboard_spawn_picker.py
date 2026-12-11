@@ -20,7 +20,7 @@ def run(body):
                  'spawnSelectedProviderCapabilities', 'spawnProviderStandalone', 'spawnProviderRequirementsMissing',
                  'spawnProviderAcceptsResources', 'spawnProviderHasFixedEffort', 'buildSpawnPayload',
                  'spawnBrowserTools', 'spawnBrowserStatus', 'renderSpawnBrowser', 'spawnBrowserBlocked',
-                 'renderSpawnDshApproval', 'spawnBrowserHarness', 'spawnEgoUnavailableReason',
+                 'renderSpawnDshApproval', 'spawnDshApprovalMode', 'spawnBrowserHarness', 'spawnEgoUnavailableReason',
                  'renderSpawnHarnesses', 'updateSpawnButton', 'spawnProviderRequirementsMet']
     script = picker + '\nconst SpawnPicker=module.exports;\n' + '\n'.join(function(n) for n in functions)
     script += """
@@ -36,7 +36,7 @@ controls['spm-browser-mode']={value:'',dataset:{},replaceChildren(...choices){th
 controls['spm-browser-row']={hidden:true};
 controls['spm-task']={value:'Fixture task'};controls['spm-dir']={value:'/fixture'};
 controls['spm-helper']={value:'same',disabled:true};
-controls['spm-dsh-approval-mode']={value:'workspace-write',disabled:true};
+controls['spm-dsh-approval-mode']={value:'',disabled:true};
 controls['spm-dsh-approval-hint']={classList:{toggle(name,on){this[name]=on;}}};
 controls['spm-hermes-permission-field']={hidden:true};
 controls['spm-hermes-permission']={value:'',disabled:true,options:[{value:''}]};
@@ -213,15 +213,27 @@ select.value='danger-full-access';const full=state('dsh');
 console.log(JSON.stringify([base,auto,full,state('hermes'),state('dsh')]));
 ''')
     default, auto, full, hermes, returned = results
-    assert default == returned and default['mode'] == 'workspace-write'
+    assert default == returned and 'mode' not in default
+    assert "machine's dsh default" in default['hint']
     assert auto['mode'] == 'auto-review' and '/permission auto' in auto['hint']
     assert full['mode'] == 'danger-full-access' and full['warning']
     assert 'OS user permissions' in full['hint'] and 'approval prompts' in full['hint']
     assert hermes['hidden'] and hermes['disabled'] and 'mode' not in hermes
     control = re.search(r'<select id="spm-dsh-approval-mode".*?</select>', HTML, re.S).group()
     assert 'aria-describedby="spm-dsh-approval-hint"' in control
-    assert re.findall(r'<option value="([^"]+)"', control) == [
-        'workspace-write', 'auto-review', 'danger-full-access']
+    assert re.findall(r'<option value="([^"]*)"', control) == [
+        '', 'workspace-write', 'auto-review', 'danger-full-access']
+
+
+def test_dsh_use_setting_resolves_the_catalog_default():
+    result = run('''
+spmBrowserCatalog={dsh_approval_default:'auto-review'};spmSelectedHarness='dsh';
+const select=SPM('spm-dsh-approval-mode');
+const resolved=spawnDshApprovalMode();
+select.value='danger-full-access';
+console.log(JSON.stringify([resolved,spawnDshApprovalMode()]));
+''')
+    assert result == ['auto-review', 'danger-full-access']
 
 
 def test_dynamic_same_model_three_urls_keeps_url_index_and_display_name():

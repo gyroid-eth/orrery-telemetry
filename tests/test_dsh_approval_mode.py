@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from dashboard import provider_server, server
-from hooks import child_resume, harness_child, native_server_models
+from hooks import child_resume, harness_child, native_connections, native_server_models
 import test_dsh_thin_config
 from test_harness_child import staged
 from test_spawn_child_harness import fixture as shell_fixture
@@ -17,6 +17,42 @@ from test_spawn_dry_run import spawn_http
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = 'workspace-write'
+
+
+@pytest.mark.parametrize(('configured', 'expected'), [
+    (None, DEFAULT), ('', DEFAULT), ('workspace-write', DEFAULT),
+    ('auto-review', 'auto-review'), ('danger-full-access', 'danger-full-access'),
+    ('never', DEFAULT), ('AUTO-REVIEW', DEFAULT),
+])
+def test_resolve_dsh_approval_mode_falls_back_to_the_product_default(configured, expected):
+    assert native_connections.resolve_dsh_approval_mode(None, configured=configured) == expected
+
+
+def test_resolve_dsh_approval_mode_rejects_an_invalid_explicit_choice():
+    with pytest.raises(ValueError, match='^invalid_dsh_approval_mode$'):
+        native_connections.resolve_dsh_approval_mode('never')
+
+
+@pytest.mark.parametrize(('configured', 'expected'), [
+    (None, DEFAULT), ('', DEFAULT), ('workspace-write', DEFAULT),
+    ('auto-review', 'auto-review'), ('danger-full-access', 'danger-full-access'),
+    ('never', DEFAULT),
+])
+def test_ego_launch_sandboxes_reads_the_machine_dsh_default(
+        monkeypatch, tmp_path, configured, expected):
+    monkeypatch.delenv('AGENTSTACK_DSH_APPROVAL_MODE', raising=False)
+    monkeypatch.setenv('AGENTSTACK_HOME', str(tmp_path))
+    if configured is not None:
+        (tmp_path / 'env.sh').write_text(
+            "export AGENTSTACK_DSH_APPROVAL_MODE='%s'\n" % configured)
+    assert server._ego_launch_sandboxes(
+        standalone=False, install_home=str(tmp_path))['dsh'] == expected
+
+
+def test_explicit_dsh_approval_mode_wins_over_the_machine_default(monkeypatch, tmp_path):
+    monkeypatch.setenv('AGENTSTACK_DSH_APPROVAL_MODE', 'danger-full-access')
+    assert server._ego_launch_sandboxes(
+        standalone=False, dsh_approval_mode='auto-review')['dsh'] == 'auto-review'
 
 
 @pytest.fixture
@@ -145,6 +181,23 @@ def test_standard_shell_preserves_the_dsh_approval_argument(tmp_path):
     assert harness_child.read(Path(state['harness_state_dir']) / 'input.json')['dsh_approval_mode'] == 'auto-review'
 
 
+def test_standard_shell_reads_the_machine_dsh_default_from_env_sh(tmp_path):
+    env, work, token = shell_fixture(tmp_path)
+    env['AGENTSTACK_CHILD_RESUME_RETENTION_DAYS'] = '0'
+    env.pop('AGENTSTACK_DSH_APPROVAL_MODE', None)
+    install_home = Path(env['AGENTSTACK_HOME'])
+    install_home.mkdir(parents=True, exist_ok=True)
+    (install_home / 'env.sh').write_text(
+        "export AGENTSTACK_DSH_APPROVAL_MODE=danger-full-access\n")
+    result = subprocess.run(['/bin/bash', str(ROOT / 'hooks/spawn_child.sh'), '--pre-registered',
+        'HarnessChild', '--child-token-file', str(token), '--harness', 'dsh', '--backend', 'strata',
+        '--model', 'fixture-model', '--standalone', '', str(work)],
+        env=env, cwd=ROOT, capture_output=True, text=True, timeout=25)
+    assert result.returncode == 0, result.stderr
+    state = harness_child.read(Path(env['AGENTSTACK_RUNTIME_DIR']) / 'child-agents/HarnessChild.json')
+    assert harness_child.read(Path(state['harness_state_dir']) / 'input.json')['dsh_approval_mode'] == 'danger-full-access'
+
+
 @pytest.fixture
 def dsh_runtime():
     runtime = test_dsh_thin_config.ThinTests()
@@ -212,6 +265,34 @@ def test_dsh_retains_the_mode_through_managed_resume(tmp_path, monkeypatch, dsh_
     assert harness_child.read(directory / 'launch.json') == resumed
 
 
+@pytest.mark.parametrize(('configured', 'requested', 'expected'), [
+    (None, None, DEFAULT),
+    ('', None, DEFAULT),
+    ('auto-review', None, 'auto-review'),
+    ('danger-full-access', None, 'danger-full-access'),
+    ('never', None, DEFAULT),
+    ('danger-full-access', 'auto-review', 'auto-review'),
+])
+def test_machine_dsh_default_applies_to_prepare(
+        tmp_path, monkeypatch, dsh_runtime, configured, requested, expected):
+    args = staged(tmp_path)
+    args.manifest = str(dsh_runtime.manifest)
+    args.mcp_config = dsh_runtime.doc['mcp_config']
+    args.model = dsh_runtime.doc['model']
+    args.parent_agent = 'FixtureParent'
+    args.dsh_approval_mode = requested
+    monkeypatch.setenv('AGENTSTACK_CHILD_SANDBOX', 'off')
+    monkeypatch.setenv('AGENTSTACK_CLAUDE_JSON', str(tmp_path / 'no-settings.json'))
+    monkeypatch.setattr(harness_child.child_tools, 'native_codex_config', lambda: {})
+    monkeypatch.setattr(harness_child, 'personal_skill_home', lambda _: (None, 'fixture'))
+    if configured is None:
+        monkeypatch.delenv('AGENTSTACK_DSH_APPROVAL_MODE', raising=False)
+    else:
+        monkeypatch.setenv('AGENTSTACK_DSH_APPROVAL_MODE', configured)
+    directory = harness_child.prepare(args)
+    assert harness_child.read(directory / 'input.json')['dsh_approval_mode'] == expected
+
+
 def test_fresh_dsh_reuses_the_managed_approval_choice(tmp_path, monkeypatch, dsh_runtime):
     monkeypatch.syspath_prepend(str(ROOT / 'packages/agentstack_mail/src'))
     from agentstack_mail import fresh_harness, fresh_proxy
@@ -237,6 +318,26 @@ def test_fresh_dsh_reuses_the_managed_approval_choice(tmp_path, monkeypatch, dsh
             assert plan['argv'][-2:] == ['--resume', session_id]
     with pytest.raises(fresh_harness.B1Error, match='FRESH_HARNESS_CONFIGURE_REQUIRED'):
         fresh_harness.selection(ROOT, 'dsh', dsh_runtime.doc['model'], dict(selection, dsh_approval_mode=True))
+
+
+def test_fresh_dsh_plan_uses_the_machine_default(tmp_path, monkeypatch, dsh_runtime):
+    monkeypatch.syspath_prepend(str(ROOT / 'packages/agentstack_mail/src'))
+    from agentstack_mail import fresh_harness, fresh_proxy
+
+    async def owner(_):
+        return {'agent_name': 'FixtureChild'}
+
+    monkeypatch.setattr(fresh_proxy, 'verified_owner', owner)
+    monkeypatch.setenv('AGENTSTACK_CLAUDE_JSON', str(tmp_path / 'no-settings.json'))
+    monkeypatch.setenv('AGENTSTACK_DSH_APPROVAL_MODE', 'danger-full-access')
+    selection = dict(manifest_file=str(dsh_runtime.manifest.resolve()), backend_id='strata')
+    runner, _, pins = fresh_harness.selection(ROOT, 'dsh', dsh_runtime.doc['model'], selection)
+    settings = {'model': dsh_runtime.doc['model'], 'spec': {'selection': selection, 'pins': pins}, 'runner': runner}
+    client = SimpleNamespace(path=tmp_path / 'context.json')
+    run = tmp_path / 'run'
+    run.mkdir()
+    plan = fresh_harness.plan(client, ROOT, 'dsh', settings, run, tmp_path, '', None, child=True)
+    assert plan['env']['DSH_PERMISSION_MODE'] == 'danger-full-access'
 
 
 def test_fresh_spawn_rejects_missing_reviewer_before_registration(tmp_path, monkeypatch, dsh_runtime):

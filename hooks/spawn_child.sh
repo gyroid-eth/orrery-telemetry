@@ -1402,6 +1402,10 @@ PROJECT_CONTEXT_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/projec
 [[ -f "$PROJECT_CONTEXT_HELPER" ]] && . "$PROJECT_CONTEXT_HELPER"
 export AGENTSTACK_CHILD_SANDBOX="$(agentstack_resolve_setting AGENTSTACK_CHILD_SANDBOX \
     "${AGENTSTACK_CHILD_SANDBOX:-}" off "${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}/env.sh")"
+# dsh uses its own per-machine approval default. An explicit launch flag still
+# wins; unset or invalid leaves the product default at workspace-write.
+export AGENTSTACK_DSH_APPROVAL_MODE="$(agentstack_resolve_setting AGENTSTACK_DSH_APPROVAL_MODE \
+    "${AGENTSTACK_DSH_APPROVAL_MODE:-}" "" "${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}/env.sh")"
 
 # A delegated child keeps its parent's Mail namespace, but its workspace is
 # always the directory it will actually launch in. Runtime roots from a parent
