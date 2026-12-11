@@ -176,7 +176,8 @@ def test_stopped_reader_confirms_the_selected_permissions_in_the_same_resume(pho
     assert js("document.activeElement.textContent") == 'Cancel'
     summary = js("document.querySelector('.reader-session-message').textContent")
     assert 'Computer use will be set to Control' in summary
-    assert ('Browser use will be set to Temporary Chrome' in summary) is both
+    assert ('Browser use will be set to Temporary' in summary) is both
+    assert 'Temporary Chrome' not in summary
     js("document.activeElement.click()")
     assert js("document.querySelector('.reader-session-options button[value=control]').getAttribute('aria-pressed')") == 'true'
     js("document.querySelector('.reader-session-resume').click()")

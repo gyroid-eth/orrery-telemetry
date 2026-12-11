@@ -14126,9 +14126,17 @@ def _spawn_browser_catalog():
     # The shared New agent catalog includes standalone launches, as used by Mobile.
     wsl = tools.ego_on_wsl()
     legacy = not (FRESH_MODE or GLOBAL_MODE)
-    modes = tools.launch_browser_modes(
-        config, unavailable=unavailable, temporary_info=temporary, legacy_new_spawn=legacy,
-        standalone=True, ego_sandboxes=_ego_launch_sandboxes(standalone=True) if wsl else None)
+    launch_modes = tools.launch_browser_modes
+    temporary_options = {"temporary_info": temporary}
+    # A dashboard-only update can keep the previous hooks' signature.
+    try:
+        inspect.signature(launch_modes).bind_partial(**temporary_options)
+    except (TypeError, ValueError):
+        temporary_options = {}
+    modes = launch_modes(
+        config, unavailable=unavailable, legacy_new_spawn=legacy,
+        standalone=True, ego_sandboxes=_ego_launch_sandboxes(standalone=True) if wsl else None,
+        **temporary_options)
     ego = _browser_ego_state()
     ego_catalog = {"state": ego["state"], "platform": sys.platform, "reason": ego["reason"]}
     if wsl:

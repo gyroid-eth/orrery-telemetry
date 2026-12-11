@@ -131,20 +131,52 @@ def test_mobile_catalog_reports_the_selected_browser_on_eligible_harnesses(name)
     assert "temporary_browser_name" not in dsh and "browser_temporary_override_reason" not in dsh
 
 
-@pytest.mark.parametrize("name", ["Brave", "Edge", None])
-def test_dashboard_catalog_reports_the_same_name_as_the_launcher(monkeypatch, name):
+@pytest.fixture
+def dashboard_browser_catalog(monkeypatch):
     from dashboard import server
+
     tools = server._child_tools_module()
     monkeypatch.setattr(tools, "native_codex_config", lambda **kw: {})
+    monkeypatch.setattr(server, "_managed_personal_catalog", lambda *a, **kw: None)
+    monkeypatch.setattr(server, "_personal_browser_status", lambda *a, **kw: {})
+    monkeypatch.setattr(server, "_browser_prefs", lambda: {"public_profile": None, "login_profiles": []})
+    monkeypatch.setattr(server, "_browser_ego_state", lambda: {"state": "not_installed", "reason": ""})
+    return server, tools
+
+
+@pytest.mark.parametrize("name", ["Brave", "Edge", None])
+def test_dashboard_catalog_reports_the_same_name_as_the_launcher(monkeypatch, dashboard_browser_catalog, name):
+    server, tools = dashboard_browser_catalog
+
     def launch_modes(*args, temporary_info, **options):
         temporary_info.update(name=name, override_reason="Use an absolute executable path.")
         return {"claude-code": ["off", "temporary"]}
 
     monkeypatch.setattr(tools, "launch_browser_modes", launch_modes)
-    monkeypatch.setattr(server, "_managed_personal_catalog", lambda *a, **kw: None)
-    monkeypatch.setattr(server, "_personal_browser_status", lambda *a, **kw: {})
-    monkeypatch.setattr(server, "_browser_prefs", lambda: {"public_profile": None, "login_profiles": []})
-    monkeypatch.setattr(server, "_browser_ego_state", lambda: {"state": "not_installed", "reason": ""})
     catalog = server._spawn_browser_catalog()["browser"]
     assert catalog.get("temporary_browser_name") == name
     assert catalog["temporary"]["override_reason"] == "Use an absolute executable path."
+
+
+def test_dashboard_catalog_accepts_hooks_from_before_temporary_info(monkeypatch, dashboard_browser_catalog):
+    server, tools = dashboard_browser_catalog
+
+    def launch_modes(config, *, unavailable, legacy_new_spawn, standalone, ego_sandboxes):
+        return {"claude-code": ["off", "temporary"]}
+
+    monkeypatch.setattr(tools, "launch_browser_modes", launch_modes)
+    catalog = server._spawn_browser_catalog()
+    assert catalog["browser_modes"]["claude-code"] == ["off", "temporary"]
+    assert "temporary_browser_name" not in catalog["browser"]
+
+
+def test_dashboard_catalog_propagates_errors_from_browser_hooks(monkeypatch, dashboard_browser_catalog):
+    server, tools = dashboard_browser_catalog
+
+    def launch_modes(*args, **options):
+        assert options["temporary_info"] == {}
+        raise TypeError("hook call failed internally")
+
+    monkeypatch.setattr(tools, "launch_browser_modes", launch_modes)
+    with pytest.raises(TypeError, match="hook call failed internally"):
+        server._spawn_browser_catalog()

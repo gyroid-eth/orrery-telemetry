@@ -3,7 +3,7 @@
 
   const modes = {
     computer_use: {off:'Off', view:'View', control:'Control'},
-    browser_use: {off:'Off', temporary:'Temporary Chrome', personal:'My Browser', ego:'ego lite'},
+    browser_use: {off:'Off', temporary:'Temporary', personal:'My Browser', ego:'ego lite'},
   };
   const labels = {computer_use:'Computer use', browser_use:'Browser use'};
   const el = (tag, cls, text) => {
