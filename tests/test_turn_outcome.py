@@ -648,3 +648,21 @@ def test_usage_limit_stall_reaches_the_notice_fields(monkeypatch):
                         lambda *_a, **_k: {"state": "stalled", "reason": "usage_limit",
                                            "at": NOW - 10})
     assert "stall_reset" not in server._stalled_turn_fields(_row(), NOW)
+
+
+def test_dsh_spent_balance_code_is_a_usage_limit():
+    for code in ("QUOTA", "ACCOUNT_QUOTA"):
+        assert turn_outcome._failure_kind(
+            {"message": "Insufficient Balance", "code": code, "status": 402}) == "usage_limit"
+    assert turn_outcome._failure_kind(
+        {"message": "Too Many Requests", "code": "RATE_LIMIT", "status": 429}) == "api_error"
+
+
+@pytest.mark.parametrize("text", (
+    "Usage limit reached",
+    "You've used your included Fable usage for this week",
+))
+def test_claude_limit_wordings_without_a_quota_record(text):
+    row = {"type": "assistant", "error": "rate_limit", "isApiErrorMessage": True,
+           "message": {"content": [{"type": "text", "text": text}]}}
+    assert turn_outcome._claude_limit(row, row["message"])["reason"] == "usage_limit"

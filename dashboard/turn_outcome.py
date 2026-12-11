@@ -56,8 +56,9 @@ _USAGE_LIMIT_CODES = frozenset({
     "api_key_spend_limit_exceeded",
     "project_spend_limit_exceeded",
     "organization_spend_limit_exceeded",
-    "insufficient_quota",
-    "billing_hard_limit_reached",
+    # dsh codes for a spent quota or balance (402).
+    "quota",
+    "account_quota",
 })
 # The only text this module ever copies out: the date/time after "try again
 # at" in a Codex notice, bounded and never the sentence around it.
@@ -66,7 +67,9 @@ _LIMIT_RESET = re.compile(
     r" \d{1,2}:\d{2} ?(?:AM|PM))", re.IGNORECASE)
 # Claude Code's own wording for a spent session/hour allowance.  A transient
 # 429 says "overloaded" or "too many requests" instead and does not match.
-_CLAUDE_LIMIT_TEXT = re.compile(r"\bhit your [^.\n]{0,24}limit\b", re.IGNORECASE)
+_CLAUDE_LIMIT_TEXT = re.compile(
+    r"\bhit your [^.\n]{0,24}limit\b|\busage limit reached\b"
+    r"|\bused your included [^.\n]{0,24}usage\b", re.IGNORECASE)
 
 # The two exact sentences the public Antigravity adapter matches.  A generic
 # "output token limit" phrase also appears in unrelated checkpoint messages.
