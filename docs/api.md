@@ -993,7 +993,7 @@ WSL の legacy instance モードでは、`dir` が `AGENTSTACK_SPAWN_ROOTS` 内
 
 通常起動の Browser を外すには、既定の `base` のまま `tools.browser_off: true`（CLI の `--tools no-browser`）を指定します。ハーネスの標準の道具は使えます。`GET /api/spawn-names` の `supports_browser_off: true` で対応を確認できます。
 
-API 71 では、New Agent または `POST /api/spawn` で `harness: "dsh"` を選ぶと、`dsh_approval_mode` を指定できます。値は次の3つです。ほかのハーネスでの指定や、`null` を含む不正な値は起動前に拒否します。
+API 71 では、New Agent または `POST /api/spawn` で `harness: "dsh"` を選ぶと、`dsh_approval_mode` を指定できます。値は次の3つです。ほかのハーネスでの指定や、`null` を含む不正な値は起動前に拒否します。resume 以外の dsh 起動でこのフィールドを省略したときは、マシンごとの `AGENTSTACK_DSH_APPROVAL_MODE` が3つの値のいずれかならそれを使い、未設定・不正なら `workspace-write` です。起動ごとに明示した値が常に優先します。`AGENTSTACK_CHILD_SANDBOX` や `AGENTSTACK_HERMES_PERMISSION` と同じく、マシンごとに1つの設定で、New Agent の表示は **Use setting** です。インストール時は `AGENTSTACK_DSH_APPROVAL_MODE=<mode> ./scripts/install.sh` で設定でき、env.sh の値は再インストールでも保持されます。
 
 - `workspace-write`（既定）は作業フォルダ外への書き込みなど、sandbox の拡張が必要な操作に承認を求めます。
 - `auto-review` は実験的な reviewer を読み込み、Workspace で開始します。dsh 内で `/permission auto` を実行すると、対象 tool 呼び出しごとにモデルへのリクエストを追加します。許可された操作は dsh の sandbox なしで実行され、reviewer が拒否した操作は人に承認を求めます。
@@ -1069,7 +1069,7 @@ request:
 | `claude_chrome` | Claude only | boolean。`true` で child に `--chrome` を付ける。省略・`false` は inherit（利用者の Claude 設定に従う）。launcher の env 既定は使わない。[Claude in Chrome](https://github.com/gyroid-eth/orrery/blob/master/docs/delegation.md#claude-child-とブラウザ操作claude-in-chrome) |
 | `claude_chrome_device` | Claude only | 使うブラウザーの deviceId（`[A-Za-z0-9._:-]{1,128}`）。指定すると `claude_chrome: true` と同じ。`claude_chrome: false` との併用は拒否 |
 | `base` | Claude / Codex / dsh / Hermes | `"default"`（明示すると installer の道具の既定を適用しない）または `"mail-only"`（ORRERY Mail と `tools` で選んだものだけ）。api 7 から |
-| `dsh_approval_mode` | dsh only | `"workspace-write"`（既定）、`"auto-review"`、または `"danger-full-access"`。他ハーネスや不正値は拒否 |
+| `dsh_approval_mode` | dsh only | `"workspace-write"`（既定）、`"auto-review"`、または `"danger-full-access"`。省略時はマシンごとの `AGENTSTACK_DSH_APPROVAL_MODE`（未設定・不正なら `workspace-write`）に従い、明示値が優先。他ハーネスや不正値は拒否 |
 | `hermes_permission` | Hermes only | `"workspace-write"` または `"danger-full-access"`。省略時は `AGENTSTACK_CHILD_SANDBOX` に従う。他ハーネスや不正値は `invalid_hermes_permission`、fresh モードでは `FRESH_SPAWN_FIELDS_INVALID` で拒否 |
 | `tools` | Claude / Codex / dsh / Hermes | object。`browser`（`true` は Claude/Codex、`{"device": "<deviceId>"}` の deviceId は Claude only）、`screen`（`"read"` / `"operate"` または `{"access": ..., "server": "<name>"}`。macOS で server を省くと `orrery-screen`）、`mcp`（server 名の配列。tool は承認しない）、`approve_all`（`mcp` のうち全 tool を承認する server。表に無い版は拒否）。`claude_chrome_device` と deviceId が食い違えば拒否。api 7 から。[子に渡す道具を選ぶ](https://github.com/gyroid-eth/orrery/blob/master/docs/delegation.md#子に渡す道具を選ぶ--base----tools) |
 

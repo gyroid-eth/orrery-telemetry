@@ -32,7 +32,7 @@ TUI の状態は本人の `harness_state_dir/tui` に保存し、起動時に選
 
 ## 子の承認モード
 
-New Agent の **DSH APPROVALS** と [spawn API](api.md#post-apispawn) は、Workspace（`workspace-write` と `ask`）、Auto review、Full access を選べます。標準 launcher では `--dsh-approval-mode` に API と同じ値を渡します。省略時と選択を記録していない子の managed resume では Workspace を使います。dsh の子は `AGENTSTACK_CHILD_SANDBOX` に代わり、この起動モードで権限を決めます。
+New Agent の **DSH APPROVALS** と [spawn API](api.md#post-apispawn) は、Workspace（`workspace-write` と `ask`）、Auto review、Full access を選べます。標準 launcher では `--dsh-approval-mode` に API と同じ値を渡します。省略時はマシンごとの `AGENTSTACK_DSH_APPROVAL_MODE` が3つの値のいずれかならそれを使い、未設定・不正なら Workspace です。明示した起動モードが常に優先します。`AGENTSTACK_DSH_APPROVAL_MODE=auto-review ./scripts/install.sh` のように installer に渡すか env.sh に書くと、その値は再インストールでも保持されます。選択を記録していない子の managed resume では Workspace を使います。dsh の子は `AGENTSTACK_CHILD_SANDBOX` に代わり、この起動モードで権限を決めます。
 
 Auto review は固定版に同梱された `@deepseek-ai/dsh-experimental-auto-review` を profile に追加します。起動時は Workspace で、画面で `/permission auto` を実行すると有効になります。Auto が保存された native セッションは、同じ reviewer を読み込んで再開します。新規セッションや Auto が記録されていないセッションは Workspace で始まります。reviewer の登録が失われたり、Auto review で起動したセッションが Full access に切り替わったりした場合は tool の実行を拒否します。
 
