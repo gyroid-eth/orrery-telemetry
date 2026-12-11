@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import threading
+import urllib.request
 
 import pytest
 
-from agentstack_codex_app.agent_mail_client import AgentMailClient, AgentMailError
+from agentstack_codex_app.agent_mail_client import AgentMailClient, AgentMailError, HttpJsonRpcTransport
 
 
 class FakeTransport:
@@ -15,6 +18,43 @@ class FakeTransport:
     def __call__(self, payload):
         self.payloads.append(payload)
         return self.response
+
+
+@pytest.mark.parametrize("allow_redirects", [True, False])
+def test_http_transport_reaches_local_mail_with_http_proxy(monkeypatch, allow_redirects):
+    proxy = "http://127.0.0.1:1"
+    monkeypatch.setenv("HTTP_PROXY", proxy)
+    monkeypatch.setenv("http_proxy", proxy)
+    monkeypatch.setenv("NO_PROXY", "")
+    monkeypatch.setenv("no_proxy", "")
+    monkeypatch.setattr(urllib.request, "_opener", None)
+    received = []
+
+    class MailHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            received.append((self.headers.get("Authorization"), json.loads(body)))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"result":{}}')
+
+        def log_message(self, *_args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), MailHandler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            transport = HttpJsonRpcTransport(
+                f"http://127.0.0.1:{server.server_port}/api/",
+                bearer_token="fixture-bearer", timeout=2, allow_redirects=allow_redirects,
+            )
+            payload = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+            assert transport(payload) == {"result": {}}
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+    assert received == [("Bearer fixture-bearer", payload)]
 
 
 def test_fetch_inbox_accepts_signed_64_bit_maximum_and_rejects_larger_ids():

@@ -270,7 +270,7 @@ class _KeepTheFirstAnswer(urllib.request.HTTPRedirectHandler):
         return None
 
 
-opener = urllib.request.build_opener(_KeepTheFirstAnswer)
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _KeepTheFirstAnswer)
 request = urllib.request.Request(url, method="HEAD")
 try:
     opener.open(request, timeout=2.0).close()

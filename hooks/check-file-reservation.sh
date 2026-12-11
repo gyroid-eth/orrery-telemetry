@@ -245,7 +245,7 @@ class _KeepTheFirstAnswer(urllib.request.HTTPRedirectHandler):
 
 
 # A redirect is already an HTTP answer, not an outage at its destination.
-opener = urllib.request.build_opener(_KeepTheFirstAnswer)
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _KeepTheFirstAnswer)
 if instance:
     try:
         helper = runpy.run_path(os.environ["QUERY_INSTANCE_HELPER"])

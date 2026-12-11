@@ -1391,6 +1391,19 @@ def test_a_redirect_is_an_answer(tmp_path: Path, redirecting_endpoint: str) -> N
     assert "UNMANAGED SESSION BLOCKED" in result.stderr
 
 
+def test_transport_probe_reaches_local_mail_with_http_proxy(
+    tmp_path: Path, redirecting_endpoint: str
+) -> None:
+    proxy = "http://127.0.0.1:1"
+    result = _run(
+        REGISTRATION_GUARD, _registration_payload("proxy-fixture"), tmp_path,
+        AGENTSTACK_MCP_URL=redirecting_endpoint,
+        HTTP_PROXY=proxy, http_proxy=proxy, NO_PROXY="", no_proxy="",
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "UNMANAGED SESSION BLOCKED" in result.stderr
+
+
 def test_a_named_session_is_not_exempt_from_the_outage_policy(tmp_path: Path) -> None:
     """Having a name is not a licence to write while coordination is down.
 
