@@ -480,7 +480,7 @@ def test_peer_style_endpoints_atomic_write_guards_and_live_reload(
         # Unconfigured state
         st, data = _http_json(httpd.server_port, "GET", "/api/peer-style")
         assert st == 200
-        assert data == {"configured": False, "machine": None, "style": None, "auto_style": None}
+        assert data == {"configured": False, "machine": None, "style": None, "auto_style": None, "peer_colors": {}}
         st, err = _http_json(httpd.server_port, "POST", "/api/peer-style", {"emoji": "🍎"})
         assert st == 404 and err["ok"] is False
 
@@ -611,6 +611,133 @@ def test_peer_style_endpoints_atomic_write_guards_and_live_reload(
         httpd.shutdown(); httpd.server_close()
 
 
+def test_peer_color_override_is_local_and_survives_clear(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loc_cert = generate_self_signed_ip_cert(tmp_path / "loc.crt", tmp_path / "loc.key", bind_ip="127.0.0.1")
+    peer_cert = generate_self_signed_ip_cert(tmp_path / "peer.crt", tmp_path / "peer.key", bind_ip="127.0.0.1")
+    db_path = tmp_path / "local.sqlite3"
+    _seed_db(db_path, [(1, "LocalLead", "codex", "gpt-5", "2026-12-07T00:00:00Z", None)])
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "DB_PATH", str(db_path))
+    monkeypatch.setattr(server, "build_agents", lambda *a, **kw: [
+        {"mail_agent_id": 1, "name": "LocalLead", "category": "agent", "program": "codex", "running": True, "act_state": "work"}
+    ])
+    server.invalidate_display_reuse()
+    server._PEER_SNAPSHOT_CACHE.clear()
+    server._PEER_LAST_LIVE_ROSTER.clear()
+
+    cfg_path = tmp_path / "peer-mail.json"
+    own_style = {"emoji": "🚀", "color": "#445566"}
+    cfg_path.write_text(json.dumps({
+        "enabled": True, "self_label": "host-a", "created_at": 1700000100,
+        "bind_ip": "127.0.0.1", "https_port": _unused_port(),
+        "tls_cert_path": loc_cert["cert_path"], "tls_key_path": loc_cert["key_path"],
+        "machine_style": own_style,
+        "peers": {"host-b": {"base_url": "https://127.0.0.1:9", "ca_cert_path": peer_cert["cert_path"]}},
+    }), encoding="utf-8")
+    os.chmod(cfg_path, 0o600)
+    monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(cfg_path))
+    monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{_unused_port()}")
+
+    peer_auto = server._default_machine_style("host-b", order_index=1)
+
+    def fake_peer_roster(_cfg, _peer, _now):
+        return {
+            "state": "connected", "conn_label": "Connected", "directory_stale": False,
+            "synced_at": 1700000400, "auth": "verified", "retry_at": None,
+            "agents": [], "peer_edges": [], "local_edges": [],
+            "raw_style": None, "machine_style": peer_auto, "machine_created_at": 1700000200,
+        }
+
+    monkeypatch.setattr(server, "_fetch_peer_roster", fake_peer_roster)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        st, data = _http_json(httpd.server_port, "GET", "/api/peer-style")
+        assert st == 200 and data["peer_colors"] == {}
+
+        for bad_payload in (
+            {"peer": "host-b", "color": "#fff"},
+            {"peer": "host-b", "color": "blue"},
+            {"peer": "unknown-peer", "color": "#aabbcc"},
+            {"peer": "host-b"},
+            {"peer": "host-b", "emoji": "🍎"},
+        ):
+            st, err = _http_json(httpd.server_port, "POST", "/api/peer-style", bad_payload)
+            assert st == 400 and err["ok"] is False and err.get("error"), bad_payload
+
+        st, res = _http_json(httpd.server_port, "POST", "/api/peer-style", {"peer": "host-b", "color": "#AABBCC"})
+        assert st == 200 and res["peer"] == "host-b" and res["color"] == "#aabbcc"
+        saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+        assert stat.S_IMODE(cfg_path.stat().st_mode) == 0o600
+        assert saved["peer_colors"] == {"host-b": "#aabbcc"}
+        assert saved["machine_style"] == own_style
+
+        st, data = _http_json(httpd.server_port, "GET", "/api/peer-style")
+        assert st == 200 and data["peer_colors"] == {"host-b": "#aabbcc"}
+
+        by_machine = {m["peer_id"]: m for m in server._peer_snapshot_payload()["machines"]}
+        assert by_machine["host-b"]["color"] == "#aabbcc"
+        assert by_machine["host-b"]["color_override"] is True
+        assert by_machine["host-b"]["glyph"] == peer_auto["glyph"]
+        assert "color_override" not in by_machine["host-a"]
+
+        # What this machine advertises to peers never carries the override.
+        rt = PeerMailRuntime(load_peer_mail_config(cfg_path), db_path=db_path)
+        roster = rt.collect_local_roster()
+        assert "peer_colors" not in roster
+        assert "#aabbcc" not in json.dumps(roster)
+        assert roster["machine_style"]["color"] == "#445566"
+
+        st, res = _http_json(httpd.server_port, "POST", "/api/peer-style", {"peer": "host-b", "color": None})
+        assert st == 200 and res["color"] is None
+        cleared = json.loads(cfg_path.read_text(encoding="utf-8"))
+        assert "peer_colors" not in cleared
+        assert cleared["machine_style"] == own_style
+
+        st, data = _http_json(httpd.server_port, "GET", "/api/peer-style")
+        assert st == 200 and data["peer_colors"] == {}
+        by_machine = {m["peer_id"]: m for m in server._peer_snapshot_payload()["machines"]}
+        assert by_machine["host-b"]["color"] == peer_auto["color"]
+        assert "color_override" not in by_machine["host-b"]
+    finally:
+        httpd.shutdown(); httpd.server_close()
+
+
+def test_peer_color_save_preserves_legacy_created_at(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cert = generate_self_signed_ip_cert(tmp_path / "local.crt", tmp_path / "local.key", bind_ip="127.0.0.1")
+    cfg_path = tmp_path / "peer-mail.json"
+    cfg_path.write_text(json.dumps({
+        "enabled": True, "self_label": "host-a", "bind_ip": "127.0.0.1", "https_port": 0,
+        "tls_cert_path": cert["cert_path"], "tls_key_path": cert["key_path"],
+        "peers": {"host-b": {"base_url": "https://127.0.0.1:9", "ca_cert_path": cert["cert_path"]}},
+    }), encoding="utf-8")
+    os.chmod(cfg_path, 0o600)
+    created_at = 1_700_000_100
+    os.utime(cfg_path, (created_at, created_at))
+    monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(cfg_path))
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_CACHE", {})
+    runtime = PeerMailRuntime(load_peer_mail_config(cfg_path), db_path=tmp_path / "fixture.sqlite3")
+    assert server._load_peer_snapshot_config()["created_at"] == runtime._current_machine_meta()[1] == created_at
+
+    status, _ = server._update_peer_machine_style({"peer": "host-b", "color": "#aabbcc"})
+
+    assert status == 200
+    assert int(cfg_path.stat().st_mtime) > created_at + 100
+    updated = server._load_peer_snapshot_config()["created_at"]
+    assert server._compute_machine_order_indices({"host-a": updated, "host-b": created_at + 100}) == {
+        "host-a": 0, "host-b": 1,
+    }
+    assert runtime._current_machine_meta()[1] == created_at
+    assert json.loads(cfg_path.read_text(encoding="utf-8"))["created_at"] == created_at
+
+
 def test_order_palette_helpers_tie_breaking_and_config_created_at(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -667,6 +794,145 @@ def test_order_palette_helpers_tie_breaking_and_config_created_at(
     raw_cfg["created_at"] = 1700000111
     cfg_path.write_text(json.dumps(raw_cfg), encoding="utf-8")
     assert rt.collect_local_roster()["machine_created_at"] == 1700000111
+
+
+def test_learned_peer_created_at_survives_restart_with_peer_offline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_CACHE", {})
+    monkeypatch.setattr(server, "_PEER_LAST_LIVE_ROSTER", {})
+
+    peers = {
+        "air": {"label": "air", "base_url": "https://air.example:8765", "cert_sha256": "a" * 64},
+        "win": {"label": "win", "base_url": "https://win.example:8765", "cert_sha256": "b" * 64},
+    }
+    cfg = {
+        "self_label": "mac",
+        "peers": peers,
+        "created_at": 1_700_000_100,
+        "config_path": str(tmp_path / "peer-mail.json"),
+        "raw_machine_style": None,
+    }
+    learned = {"air": 1_700_000_200, "win": 1_700_000_300}
+    state = {"offline": False}
+
+    def fake_peer_agents(_cfg, peer, _timeout):
+        if state["offline"]:
+            raise ConnectionError("peer unreachable")
+        return {"agents": [], "machine_created_at": learned[peer["label"]]}
+
+    monkeypatch.setattr(server, "_mtls_get_peer_agents", fake_peer_agents)
+
+    def snapshot_created_at() -> tuple[dict, dict]:
+        results = {lbl: server._fetch_peer_roster(cfg, peers[lbl], 1_700_000_400) for lbl in peers}
+        created = {cfg["self_label"]: cfg["created_at"]}
+        created.update({lbl: results[lbl]["machine_created_at"] for lbl in peers})
+        return created, results
+
+    def auto_styles(order: dict) -> dict:
+        return {lbl: server._default_machine_style(lbl, order_index=idx) for lbl, idx in order.items()}
+
+    created_before, first = snapshot_created_at()
+    order_before = server._compute_machine_order_indices(created_before)
+    assert order_before == {"mac": 0, "air": 1, "win": 2}
+    auto_before = auto_styles(order_before)
+    assert first["air"]["machine_created_at"] == 1_700_000_200
+
+    state_path = tmp_path / "runtime" / "peer-created-at.json"
+    stored = json.loads(state_path.read_text(encoding="utf-8"))
+    assert stored["peers"]["air"]["machine_created_at"] == 1_700_000_200
+    assert stored["peers"]["air"]["cert_sha256"] == "a" * 64
+
+    # Simulate a dashboard restart while every peer is unreachable.
+    server._PEER_SNAPSHOT_CACHE.clear()
+    server._PEER_LAST_LIVE_ROSTER.clear()
+    state["offline"] = True
+    created_after, after = snapshot_created_at()
+    assert after["air"]["state"] == "offline"
+    order_after = server._compute_machine_order_indices(created_after)
+    assert order_after == order_before
+    assert auto_styles(order_after) == auto_before
+    _local_style, local_auto = server._resolve_local_peer_style_state(cfg)
+    assert local_auto == auto_before["mac"]
+
+    # A changed certificate is a different peer: the old learned time must not be reused.
+    server._PEER_SNAPSHOT_CACHE.clear()
+    server._PEER_LAST_LIVE_ROSTER.clear()
+    peers["air"]["cert_sha256"] = "c" * 64
+    created_changed, changed = snapshot_created_at()
+    assert changed["air"]["machine_created_at"] is None
+    assert changed["win"]["machine_created_at"] == 1_700_000_300
+    assert server._compute_machine_order_indices(created_changed) == {}
+    kept = json.loads(state_path.read_text(encoding="utf-8"))
+    assert kept["peers"]["air"]["cert_sha256"] == "a" * 64
+
+
+def test_persisted_peer_created_at_requires_both_pins(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    pins = {"base_url": "https://127.0.0.1:9", "cert_sha256": "a" * 64}
+    peer = {"label": "host-b", **pins}
+    created_at = 1_700_000_100
+    state = tmp_path / "peer-created-at.json"
+
+    def write_record(record):
+        state.write_text(json.dumps({"peers": {"host-b": {"machine_created_at": created_at, **record}}}),
+                         encoding="utf-8")
+
+    write_record(pins)
+    assert server._persisted_peer_created_at(peer) == created_at
+    for pin in pins:
+        incomplete = pins.copy()
+        del incomplete[pin]
+        write_record(incomplete)
+        assert server._persisted_peer_created_at(peer) is None, f"missing {pin}"
+        write_record({**pins, pin: None})
+        assert server._persisted_peer_created_at(peer) is None, f"null {pin}"
+
+
+def test_set_peer_meta_persists_only_when_created_at_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_CACHE", {})
+    monkeypatch.setattr(server, "_PEER_LAST_LIVE_ROSTER", {})
+
+    peer = {"label": "air", "base_url": "https://air.example:8765", "cert_sha256": "a" * 64}
+    calls = {"remember": 0, "write": 0}
+    real_remember = server._remember_peer_created_at
+    real_write = server._write_private_json
+
+    def counted_remember(p, created_at):
+        calls["remember"] += 1
+        return real_remember(p, created_at)
+
+    def counted_write(target, payload):
+        calls["write"] += 1
+        return real_write(target, payload)
+
+    monkeypatch.setattr(server, "_remember_peer_created_at", counted_remember)
+    monkeypatch.setattr(server, "_write_private_json", counted_write)
+
+    server._set_peer_meta(peer, created_at=1_700_000_200)
+    state_path = tmp_path / "runtime" / "peer-created-at.json"
+    first_bytes = state_path.read_bytes()
+    assert calls == {"remember": 1, "write": 1}
+
+    # A snapshot that learns the same value again must not touch the file.
+    server._set_peer_meta(peer, created_at=1_700_000_200)
+    assert calls == {"remember": 1, "write": 1}
+    assert state_path.read_bytes() == first_bytes
+
+    # A genuinely new value is still persisted.
+    server._set_peer_meta(peer, created_at=1_700_000_300)
+    assert calls == {"remember": 2, "write": 2}
+    stored = json.loads(state_path.read_text(encoding="utf-8"))
+    assert stored["peers"]["air"]["machine_created_at"] == 1_700_000_300
 
 
 @pytest.mark.parametrize("machine_count", [2, 3])
