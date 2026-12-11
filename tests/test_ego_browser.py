@@ -53,6 +53,22 @@ def test_ego_prompt_passes_profile_only_when_creating_the_task_space():
     assert "ego" not in other.lower()
 
 
+@pytest.mark.parametrize("provider", ["claude", "codex", "dsh", "hermes"])
+def test_ego_prompt_runs_scripts_from_stdin_instead_of_the_runtime_dir(provider):
+    """The first ego step must not need a write outside the workspace.
+
+    dsh's default workspace-write lets a child write only the session
+    workspace (and temporary areas), so a script under $DSH_HOME asks for
+    approval before the first page is read. Every harness can pipe the script
+    on stdin, so the instruction never names an out-of-workspace file.
+    """
+    text = child_tools.prompt_text(_ego_spec(), provider)
+    assert "nodejs <<'EOF'" in text
+    assert "Write no script file" in text
+    assert "runtime dir" not in text.lower()
+    assert "< <file>" not in text
+
+
 def test_claude_hides_the_ego_skill_unless_selected(monkeypatch, tmp_path):
     monkeypatch.setattr(child_tools.sys, "platform", "darwin")
     monkeypatch.setattr(child_tools, "claude_native_screen_flags", lambda platform=None: [])

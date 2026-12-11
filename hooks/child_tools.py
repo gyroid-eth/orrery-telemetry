@@ -2358,8 +2358,10 @@ def prompt_text(spec: dict, provider: str, standalone: bool = False) -> str:
         else:
             head += (
                 " The Browser setting is ego lite, profile id " + profile + ". Use only "
-                "this browser. Save each script under the child runtime dir and run it with "
-                + binary + " nodejs < <file>. Pass profileId only when creating the task space. "
+                "this browser. Run each script through " + binary + " nodejs with the script "
+                "on stdin (a quoted here-document: " + binary + " nodejs <<'EOF', then the "
+                "script, then a line EOF). Write no script file. "
+                "Pass profileId only when creating the task space. "
                 "If you cannot use the assigned profile to create it, stop and report. "
                 "The first script creates the space and reads the page. "
                 "const task = await taskSpace(\"orrery/<child>/<slug>\", {profileId: \""
