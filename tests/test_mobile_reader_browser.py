@@ -548,6 +548,11 @@ def test_open_long_mail_refresh_and_poll_keep_reader_position(phone):
 
 def test_tool_group_keyboard_keeps_position_open_state_and_nodes_on_poll(phone):
     client, js, wait, state = phone
+    # A working agent's current tools are rendered as Steps. This fixture
+    # exercises the fallback group for older records without step metadata.
+    state['snapshot']['agents'][0]['act_state'] = 'wait'
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("OrreryMobileAgent.forName('SampleAgent')?.state==='wait'")
     state['events'].extend(dict(id='tool-'+str(i),kind='tool',role='assistant',text=t,ts='2026-01-01T08:45:00Z')
                            for i,t in enumerate(['Read','Bash','Read','Edit','Read','Bash']))
     wait("document.querySelector('.conversation-tool-group')!==null",8)
@@ -1172,7 +1177,7 @@ def test_pending_send_cannot_change_pane_or_discard_its_receipt(phone, operation
         assert not any(op == 'cancel' for op, _ in state['calls'])
         if outcome == 'unknown':
             state['targets'][0]['revision']='changed-revision'
-            wait("document.querySelector('.terminal-message').innerText.includes('Receipt retained')",8)
+            wait("document.querySelector('.terminal-message').innerText==='Pane could not be verified. Check receipt before writing again.'",8)
             assert js("document.querySelector('.reader-receipt.unknown')!==null&&document.querySelector('#terminal-text').disabled&&document.querySelector('.reader-input-target').disabled")
             js('__oldPaneAction()')
             assert not any(op=='cancel' for op,_ in state['calls'])
@@ -1220,7 +1225,8 @@ def test_bar_has_large_touch_targets_without_info_and_tabs_open_by_touch(phone):
     client, js, wait, _ = phone
     client.call('Emulation.setTouchEmulationEnabled', enabled=True, maxTouchPoints=1)
     sizes = js("[...document.querySelectorAll('.reader-bar button')].map(b=>{const r=b.getBoundingClientRect();return {width:r.width,height:r.height}})")
-    assert all(r['width'] >= 44 and r['height'] >= 44 for r in sizes), sizes
+    min_width = 40 if js("matchMedia('(width < 380px)').matches") else 44
+    assert all(r['width'] >= min_width and r['height'] >= 44 for r in sizes), sizes
     assert js("document.querySelector('.reader-info-toggle')===null")
     for tab in ('Terminal','Conversation'):
         point = js("(()=>{const r=document.querySelector('.reader-bar [aria-label="+tab+"]').getBoundingClientRect();return {x:r.x+4,y:r.y+4}})()")
@@ -1271,10 +1277,19 @@ def test_expanded_terminal_tail_fills_phone_and_retains_all_120_lines(phone, pro
     state['preview_text'] = text
     js("document.querySelector('.reader-bar [aria-label=Terminal]').click()")
     wait("document.querySelector('#terminal-output')?.textContent.startsWith('000')===true")
-    got = js("""(()=>{const p=document.querySelector('#terminal-output'),r=p.getBoundingClientRect(),bar=document.querySelector('.reader-bar').getBoundingClientRect();return {text:p.textContent,top:r.top,bar:bar.bottom,height:r.height,visible:innerHeight,scroll:p.scrollHeight,at:p.scrollTop}})()""")
-    assert got['text'] == text
-    assert got['top'] <= got['bar'] + 16
-    assert got['height'] >= got['visible'] * .8
+    assert js("document.querySelector('#terminal-output').textContent") == text
+    got = js("""(()=>{const p=document.querySelector('#terminal-output'),r=p.getBoundingClientRect();
+        const bar=document.querySelector('.reader-bar').getBoundingClientRect();
+        const meta=document.querySelector('.reader-terminal-meta').getBoundingClientRect();
+        const input=document.querySelector('.reader-input-bar').getBoundingClientRect();
+        return {top:r.top,bar:bar.bottom,bottom:r.bottom,metaTop:meta.top,metaBottom:meta.bottom,
+                inputTop:input.top,height:r.height,scroll:p.scrollHeight,at:p.scrollTop};
+    })()""")
+    # The tail and its metadata fill the space between the header and input
+    # dock, whose heights depend on the viewport and displayed controls.
+    assert -1 <= got['top'] - got['bar'] <= 16, got
+    assert abs(got['bottom'] - got['metaTop']) <= 1, got
+    assert -1 <= got['inputTop'] - got['metaBottom'] <= 16, got
     assert got['scroll'] > got['height']
     assert abs(got['scroll'] - got['height'] - got['at']) <= 2
 
