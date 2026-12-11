@@ -286,6 +286,7 @@ class AgentStackProxy:
         thread_id: str | None = None,
         topic: str | None = None,
         wake: str | None = None,
+        convert_images: bool | None = None,
     ) -> dict[str, Any]:
         binding, owner_token = self._resolve(session_id, agent_id)
         recipients = _agent_names(to, "to", required=True)
@@ -313,6 +314,7 @@ class AgentStackProxy:
             thread_id=thread_id,
             topic=topic,
             wake=wake,
+            convert_images=convert_images,
         )
 
     def reply_message(

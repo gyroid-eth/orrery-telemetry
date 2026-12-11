@@ -8,3 +8,5 @@ The read-only adapter supports legacy API generations 37–50, 52, 53 and 55–8
 <a id="prove-the-connected-endpoint-is-read-only"></a><a id="tests-and-verification-boundaries"></a>
 
 For instructions to a test fresh Mail instance, see the separate [phase-two adapter](FRESH_MESSAGES.en.md). The original entrypoint remains read-only.
+
+To send to bundled Mail in project or instance scope, see [Send MCP instructions to bundled ORRERY Mail](BUNDLED_MESSAGES.en.md).
