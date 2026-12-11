@@ -1693,8 +1693,10 @@ def temporary_browser_selection(home=None):
     for name, app, commands in _TEMPORARY_BROWSERS:
         if sys.platform == "darwin":
             if command := _mac_browser_executable(app, home):
-                # Leave Chrome's executable selection to DevTools as before.
-                return TemporaryBrowser(name, None if name == "Chrome" else command, override.override_reason)
+                # DevTools MCP's stable Chrome lookup only checks /Applications.
+                if name == "Chrome" and Path(command).is_relative_to(_MAC_APPLICATIONS):
+                    command = None
+                return TemporaryBrowser(name, command, override.override_reason)
         else:
             for alias in commands:
                 if command := shutil.which(alias):

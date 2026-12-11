@@ -63,11 +63,8 @@ def test_temporary_search_order_and_override(browser_fixture, tmp_path, monkeypa
     args = child_tools._browser_mcp("temporary")[1]["args"]
     assert "--isolated" in args
     assert not PERSONAL_FLAGS & {arg.split("=", 1)[0] for arg in args}
-    if platform == "darwin" and expected == "Chrome":
-        assert choice.executable is None and "--executablePath" not in args
-    else:
-        assert choice.executable == str(paths[expected])
-        assert args[args.index("--executablePath") + 1] == choice.executable
+    assert choice.executable == str(paths[expected])
+    assert args[args.index("--executablePath") + 1] == choice.executable
 
     custom = browser_fixture(tmp_path / "Custom Browser")
     env_file = tmp_path / ".agentstack/env.sh"
@@ -97,6 +94,17 @@ def test_temporary_search_order_and_override(browser_fixture, tmp_path, monkeypa
     personal = child_tools._browser_mcp("personal")[1]["args"] if platform != "wsl" else None
     if personal is not None:
         assert "--autoConnect" in personal and "--executablePath" not in personal and "--isolated" not in personal
+
+
+def test_temporary_system_chrome_uses_the_default_mcp_arguments(browser_fixture, tmp_path, monkeypatch):
+    monkeypatch.setattr(child_tools.sys, "platform", "darwin")
+    chrome = "Google Chrome.app/Contents/MacOS/Google Chrome"
+    browser_fixture(tmp_path / "system" / chrome)
+    browser_fixture(tmp_path / "Applications" / chrome)
+
+    assert child_tools.temporary_browser_selection() == child_tools.TemporaryBrowser("Chrome")
+    args = child_tools._browser_mcp("temporary")[1]["args"]
+    assert "--isolated" in args and "--executablePath" not in args
 
 
 def test_prompt_reports_temporary_browser_without_extra_instructions(browser_fixture, tmp_path, monkeypatch):
