@@ -27,6 +27,12 @@ note that `tests/conftest.py` strips `AGENTSTACK_*` from the environment for
 the whole session, so a shell started by an installed stack runs the suite
 the way CI does.
 
+On a machine where other agents are also working, do not run the full suite
+with `-n auto`. Several agents following the command above at once stack
+dozens of test processes, which can make the machine and the services on it,
+such as Mail, stop responding. Run only the test files related to your change,
+with `-n 2` at most, and leave the full suite to the pull request's CI.
+
 With `ORRERY_CI_SHADOW=off`, pull requests limited to release-note fragments
 run the documentation, anchor, release-note and publication checks on Ubuntu.
 The default shadow mode runs those checks and the full workflow on all
