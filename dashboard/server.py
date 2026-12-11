@@ -4049,9 +4049,13 @@ def _stalled_turn_fields(row: dict, now: float) -> dict:
     if type(instructed) in (int, float) and instructed > at:
         return {}
     code = outcome.get("reason") or "unknown"
-    return {"act_state": "stalled",
-            "stall_reason": turn_outcome.REASONS.get(code, "the last turn did not finish"),
-            "stall_reason_code": code, "stall_at": at}
+    fields = {"act_state": "stalled",
+              "stall_reason": turn_outcome.REASONS.get(code, "the last turn did not finish"),
+              "stall_reason_code": code, "stall_at": at}
+    reset = outcome.get("reset")
+    if isinstance(reset, str) and reset:
+        fields["stall_reset"] = reset
+    return fields
 
 
 @_with_registration_batch
@@ -11260,7 +11264,8 @@ def _stalled_turn_samples(rows=None) -> list[dict]:
                             project_key=registration["project_key"],
                             stall_at=row["stall_at"],
                             reason_code=row.get("stall_reason_code") or "unknown",
-                            reason=row.get("stall_reason") or ""))
+                            reason=row.get("stall_reason") or "",
+                            reset=row.get("stall_reset") or ""))
     return samples
 
 

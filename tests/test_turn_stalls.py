@@ -125,6 +125,26 @@ def test_message_names_the_child_reason_time_and_resume():
     assert "続けて" in body
 
 
+def test_usage_limit_notice_says_continue_will_not_work_until_it_resets():
+    subject, body = turn_stalls.message(sample(
+        reason_code="usage_limit", reason="the last turn stopped at the usage limit",
+        reset="2026-12-16 05:06 UTC"))
+    assert "ChildCurie" in subject and "利用上限" in subject
+    assert "上限の回復: 2026-12-16 05:06 UTC" in body
+    assert "利用上限が戻るまで「続けて」と送っても" in body
+    assert "別のモデルの子" in body
+    assert "続けて作業させるには" not in body
+
+
+def test_usage_limit_notice_without_a_recorded_reset_still_blocks_continue():
+    subject, body = turn_stalls.message(sample(
+        reason_code="usage_limit", reason="the last turn stopped at the usage limit"))
+    assert "利用上限" in subject
+    assert "上限の回復:" not in body
+    assert "利用上限が戻るまで" in body and "別のモデルの子" in body
+    assert "続けて作業させるには" not in body
+
+
 def _row(**changes):
     row = dict(name="ChildCurie", program="claude", act_state="stalled",
                stall_at=NOW - 10, stall_reason_code="max_tokens",
@@ -374,3 +394,17 @@ def test_stalled_mail_goes_to_the_parent_with_name_reason_and_time(tmp_path, mon
     assert "ChildCurie" in args["subject"] and "出力の上限" in args["subject"]
     assert "停止時刻:" in args["body_md"] and "続けて" in args["body_md"]
     assert "fixture-owner" not in args["body_md"]
+
+
+def test_samples_carry_the_usage_limit_reset(monkeypatch):
+    monkeypatch.setattr(server, "tmux_state",
+                        lambda: {"ChildCurie": {"created": 1, "session_id": "s"}})
+    monkeypatch.setattr(server, "build_agents", lambda *a, **k: [_row(
+        stall_reason_code="usage_limit", stall_reset="2026-12-16 05:06 UTC")])
+    monkeypatch.setattr(server, "_resume_registration",
+                        lambda name, programs: {"agent_id": 2, "project_key": "/fixture"})
+    monkeypatch.setattr(server, "_provider_capacity_now", lambda name, session: False)
+    monkeypatch.setattr(server, "_provider_stall_state", lambda name, session: None)
+    [found] = server._stalled_turn_samples()
+    assert found["reason_code"] == "usage_limit"
+    assert found["reset"] == "2026-12-16 05:06 UTC"
