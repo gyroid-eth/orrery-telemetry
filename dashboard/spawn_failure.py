@@ -29,6 +29,8 @@ TEXTS = {
     "model_unavailable": ("settings", "The model or harness is not available. Choose another one."),
     "credential_item_missing": ("settings", "The keyring has no item for this connection. "
                                             "Add the credential, then try again."),
+    "credential_keyring_locked": ("settings", "The ORRERY keyring is locked. In Ubuntu, open Passwords and Keys, "
+                                              "right-click the ORRERY keyring and choose Unlock, then try again."),
     "tools_unavailable": ("settings", "The selected tools cannot be used with this harness."),
     "browser_setup": ("settings", "The browser for this agent is not set up on the computer."),
     "ego_profile_setup": ("settings", "ego lite needs a configured profile in Telemetry Settings for this sign-in choice."),
@@ -91,6 +93,7 @@ _ERROR_CODES = (
     (("remote parent Mail upgrade required",), "remote_parent_upgrade_required"),
     (("remote parent Mail recipient ",), "remote_parent_conflict"),
     (("remote parent '",), "remote_parent_missing"),
+    (("Error: The ORRERY keyring is locked",), "credential_keyring_locked"),
     (("dir must ", "dir does not exist:", "working directory ", "work_dir ",
       "Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS",
       "This connection is available only in its configured workspaces."), "launch_folder"),

@@ -16,6 +16,7 @@ import subprocess
 import pytest
 
 from dashboard import mobile_spawn, server, spawn_failure
+from hooks import llm_secret_reader
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SPAWN = ROOT / "hooks" / "spawn_child.sh"
@@ -164,6 +165,14 @@ def test_missing_keyring_item_gets_its_own_sentence():
     })
     assert failure["code"] == "credential_item_missing" and failure["stage"] == "settings"
     assert "keyring has no item" in failure["text"]
+    _assert_private_absent(failure)
+
+
+def test_locked_keyring_gets_unlock_guidance_not_a_private_script():
+    failure = spawn_failure.describe({"error": "Error: " + llm_secret_reader.LOCKED_MESSAGE + " " + PRIVATE[0]})
+    assert (failure["code"], failure["stage"]) == ("credential_keyring_locked", "settings")
+    assert failure["text"] == llm_secret_reader.LOCKED_MESSAGE
+    assert "Passwords and Keys" in failure["text"] and "unlock-keyring" not in failure["text"]
     _assert_private_absent(failure)
 
 
