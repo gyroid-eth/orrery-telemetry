@@ -17434,9 +17434,9 @@ def _persisted_peer_created_at(peer: dict) -> int | None:
     entry = peers.get(str(peer["label"]).strip().lower()) if isinstance(peers, dict) else None
     if not isinstance(entry, dict):
         return None
-    if entry.get("base_url") not in (None, peer["base_url"]):
+    if entry.get("base_url") != peer["base_url"]:
         return None
-    if entry.get("cert_sha256") not in (None, peer["cert_sha256"]):
+    if entry.get("cert_sha256") != peer["cert_sha256"]:
         return None
     created_at = entry.get("machine_created_at")
     if type(created_at) is not int or created_at < 0:
@@ -18075,10 +18075,10 @@ def _update_peer_color_override(payload: dict) -> tuple[int, dict]:
             data["peer_colors"] = colors
         else:
             data.pop("peer_colors", None)
+        if cfg["created_at"] is not None and _parse_peer_created_at(data.get("created_at")) is None:
+            data["created_at"] = cfg["created_at"]
         if not _write_peer_config_file(cfg_path, data):
             return 500, {"ok": False, "error": "peer_config_write_failed"}
-        with _PEER_SNAPSHOT_LOCK:
-            _PEER_SNAPSHOT_CACHE.clear()
         return 200, {"ok": True, "peer": label, "color": color, "peer_colors": dict(colors)}
 
 

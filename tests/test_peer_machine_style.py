@@ -707,6 +707,37 @@ def test_peer_color_override_is_local_and_survives_clear(
         httpd.shutdown(); httpd.server_close()
 
 
+def test_peer_color_save_preserves_legacy_created_at(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cert = generate_self_signed_ip_cert(tmp_path / "local.crt", tmp_path / "local.key", bind_ip="127.0.0.1")
+    cfg_path = tmp_path / "peer-mail.json"
+    cfg_path.write_text(json.dumps({
+        "enabled": True, "self_label": "host-a", "bind_ip": "127.0.0.1", "https_port": 0,
+        "tls_cert_path": cert["cert_path"], "tls_key_path": cert["key_path"],
+        "peers": {"host-b": {"base_url": "https://127.0.0.1:9", "ca_cert_path": cert["cert_path"]}},
+    }), encoding="utf-8")
+    os.chmod(cfg_path, 0o600)
+    created_at = 1_700_000_100
+    os.utime(cfg_path, (created_at, created_at))
+    monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(cfg_path))
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_CACHE", {})
+    runtime = PeerMailRuntime(load_peer_mail_config(cfg_path), db_path=tmp_path / "fixture.sqlite3")
+    assert server._load_peer_snapshot_config()["created_at"] == runtime._current_machine_meta()[1] == created_at
+
+    status, _ = server._update_peer_machine_style({"peer": "host-b", "color": "#aabbcc"})
+
+    assert status == 200
+    assert int(cfg_path.stat().st_mtime) > created_at + 100
+    updated = server._load_peer_snapshot_config()["created_at"]
+    assert server._compute_machine_order_indices({"host-a": updated, "host-b": created_at + 100}) == {
+        "host-a": 0, "host-b": 1,
+    }
+    assert runtime._current_machine_meta()[1] == created_at
+    assert json.loads(cfg_path.read_text(encoding="utf-8"))["created_at"] == created_at
+
+
 def test_order_palette_helpers_tie_breaking_and_config_created_at(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -836,6 +867,31 @@ def test_learned_peer_created_at_survives_restart_with_peer_offline(
     assert server._compute_machine_order_indices(created_changed) == {}
     kept = json.loads(state_path.read_text(encoding="utf-8"))
     assert kept["peers"]["air"]["cert_sha256"] == "a" * 64
+
+
+def test_persisted_peer_created_at_requires_both_pins(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    pins = {"base_url": "https://127.0.0.1:9", "cert_sha256": "a" * 64}
+    peer = {"label": "host-b", **pins}
+    created_at = 1_700_000_100
+    state = tmp_path / "peer-created-at.json"
+
+    def write_record(record):
+        state.write_text(json.dumps({"peers": {"host-b": {"machine_created_at": created_at, **record}}}),
+                         encoding="utf-8")
+
+    write_record(pins)
+    assert server._persisted_peer_created_at(peer) == created_at
+    for pin in pins:
+        incomplete = pins.copy()
+        del incomplete[pin]
+        write_record(incomplete)
+        assert server._persisted_peer_created_at(peer) is None, f"missing {pin}"
+        write_record({**pins, pin: None})
+        assert server._persisted_peer_created_at(peer) is None, f"null {pin}"
 
 
 def test_set_peer_meta_persists_only_when_created_at_changes(
