@@ -14,6 +14,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 
 from _installed_client_payload import copy_client_library
@@ -310,6 +311,17 @@ class ReservationHookTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("authorization", server.requests[0]["headers"])
+
+    def test_renew_reaches_local_mail_with_http_proxy(self) -> None:
+        proxy = "http://127.0.0.1:1"
+        with tempfile.TemporaryDirectory() as directory, _Server(
+            lambda _count: (200, _mcp_result(1))
+        ) as server, patch.dict(os.environ, HTTP_PROXY=proxy, http_proxy=proxy, NO_PROXY="", no_proxy=""):
+            result = self.run_hook(server.url, Path(directory), bearer="fixture-bearer")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(server.requests), 1)
+        self.assertEqual(server.requests[0]["headers"]["authorization"], "Bearer fixture-bearer")
 
     def test_missing_reservation_blocks_and_never_auto_acquires(self) -> None:
         with tempfile.TemporaryDirectory() as directory, _Server(

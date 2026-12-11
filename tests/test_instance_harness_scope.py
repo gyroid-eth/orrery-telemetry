@@ -228,6 +228,28 @@ def test_instance_zero_release_is_recorded(protection):
     assert log.exists() and "expected 1, got 0" in log.read_text()
 
 
+def test_instance_release_reaches_local_mail_with_http_proxy(protection):
+    mail, project, ledger, _, env = protection
+    write_state(ledger, {"schema_version": 1, "state": "active",
+                         "roots": [{"path": str(project), "shared_id": None}]})
+    lease, = call(mail, "file_reservation_paths", agent_name="EditorAlpha",
+                  paths=[str(project / "note.txt")])["granted"]
+    pre, post, event = edit_case("claude", project)
+    checked = run_hook(pre, event, env, project)
+    assert checked.returncode == 0, checked.stderr
+
+    proxy = "http://127.0.0.1:1"
+    released = run_hook(post, {**event, "error": ""}, {
+        **env, "HTTP_PROXY": proxy, "http_proxy": proxy, "NO_PROXY": "", "no_proxy": "",
+    }, project)
+    assert released.returncode == 0, released.stderr
+    with closing(sqlite3.connect(mail["db"])) as conn:
+        released_at, = conn.execute(
+            "SELECT released_ts FROM file_reservations WHERE id = ?", (lease["id"],)
+        ).fetchone()
+    assert released_at is not None
+
+
 @pytest.mark.parametrize("protection", [False], indirect=True)
 def test_project_protection_ignores_a_broken_ledger_with_real_mail(protection):
     mail, project, ledger, _, env = protection

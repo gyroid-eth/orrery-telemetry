@@ -355,7 +355,7 @@ if instance:
         def redirect_request(self, *_args, **_kwargs):
             return None
 
-    opener = urllib.request.build_opener(_KeepTheFirstAnswer)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _KeepTheFirstAnswer)
     try:
         helper["verify_mail_scope"](opener, url, headers, instance)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
