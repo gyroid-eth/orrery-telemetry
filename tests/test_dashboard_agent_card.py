@@ -33,6 +33,45 @@ def test_codex_card_footer(pane, expected):
     assert terminal_state.codex_model_effort(pane) == expected
 
 
+_CODEX_TASK_STATUS = "  GPT-6.2-Astra ultra · ~/.agentstack/worktrees/X · "
+
+
+def _framed_codex_pane(footer, *, width=82):
+    rule = "─" * width
+    return f"{rule}\n› Ask Codex to do anything\n{rule}\n{footer}"
+
+
+@pytest.mark.parametrize(("task", "width"), [
+    pytest.param("確認して作業を進める", 82, id="single-row"),
+    pytest.param("確認して作業を\n  進める", 66, id="wrapped-japanese"),
+])
+def test_framed_codex_effort_reaches_the_agent_card(task, width):
+    pane = _framed_codex_pane(_CODEX_TASK_STATUS + task, width=width)
+    runtime = server._parse_runtime(pane)
+    card = server._agent_card_fields(
+        {"name": "FixtureAgent", "program": "codex", "running": True},
+        {}, runtime, None, ("gpt-6.2-astra",),
+    )
+    assert (card["model_id"], card["effort"]) == ("gpt-6.2-astra", "ultra")
+
+
+@pytest.mark.parametrize("pane", [
+    pytest.param(_framed_codex_pane(_CODEX_TASK_STATUS + "確認して作業を\n  進める"),
+                 id="continuation-fits-on-first-row"),
+    pytest.param(_framed_codex_pane("").replace(
+        "Ask Codex to do anything", "Draft\n" + _CODEX_TASK_STATUS + "確認して作業を進める"),
+        id="status-inside-draft"),
+    pytest.param("```text\n" + _framed_codex_pane(_CODEX_TASK_STATUS + "確認して作業を進める") + "\n```",
+                 id="quoted-frame"),
+    pytest.param(_framed_codex_pane(_CODEX_TASK_STATUS + "確認して作業を進める")
+                 + "\nWould you like to run the following command?\n"
+                 "› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n"
+                 "Press enter to confirm or esc to cancel", id="approval-after-frame"),
+])
+def test_framed_codex_card_rejects_unconfirmed_status(pane):
+    assert terminal_state.codex_model_effort(pane) == (None, None)
+
+
 def test_codex_model_id_requires_an_exact_or_unique_match():
     assert agent_card.codex_model_id("gpt-7-testing", ()) == "gpt-7-testing"
     assert agent_card.codex_model_id("GPT-6.2-Sol", ("gpt-6.2-sol",)) == "gpt-6.2-sol"
