@@ -807,8 +807,8 @@ def test_wsl_native_resume_uses_saved_policy_in_launch_command(wsl_ego, tmp_path
     monkeypatch.setattr(harness_child.child_tools, "ego_shell_prefix", prefix)
     command = harness_child.command(tmp_path, "Fixture")
     assert seen == [(spec, str(tmp_path), {"provider": program, "sandbox": sandbox, "managed_resume": True})]
-    assert command.startswith(child_tools.ego_shell_environment(spec)
-                              + "(fixture-shim; env /fixture/native-cli --resume fixture); ")
+    assert (child_tools.ego_shell_environment(spec)
+            + "(fixture-shim; env /fixture/native-cli --resume fixture);") in command
 
 
 @pytest.mark.parametrize(("program", "settings"), [

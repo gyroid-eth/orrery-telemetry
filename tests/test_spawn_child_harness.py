@@ -2,8 +2,11 @@
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -244,6 +247,69 @@ def test_native_early_exit_is_not_ready_while_cleanup_is_still_running(tmp_path,
         while not cleanup_done.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert cleanup_done.exists()
+
+
+def test_missing_workspace_fails_start_even_when_tmux_keeps_dead_pane(tmp_path):
+    binary = shutil.which("tmux")
+    if not binary:
+        pytest.skip("tmux is required to retain a failed pane")
+    env, work, token = fixture(tmp_path)
+    env["AGENTSTACK_MAIL_DISABLED"] = "1"
+    (tmp_path / "bin/sleep").unlink()
+    native_ran = tmp_path / "native-ran"
+    generator = tmp_path / "generator.py"
+    generator.write_text(generator.read_text().replace(
+        "['/usr/bin/true']", repr(["/usr/bin/touch", str(native_ran)])))
+    product = tmp_path / "pane-product"
+    (product / "hooks").mkdir(parents=True)
+    cleanup = tmp_path / "pane-cleanup"
+    _executable(product / "hooks/cleanup-child-agent.sh",
+                f'#!/bin/bash\nprintf "%s\\n" "$1" > {shlex.quote(str(cleanup))}\n')
+    helper = tmp_path / "harness-fixture.py"
+    helper.write_text(helper.read_text().replace('raise SystemExit(m["main"]())',
+        f'if sys.argv[1]=="command":g["ROOT"]=Path({str(product)!r})\nraise SystemExit(m["main"]())'))
+    pane_status = tmp_path / "pane-status"
+    with tempfile.TemporaryDirectory(prefix="ags-cwd-fail-", dir="/tmp") as directory:
+        env.update(TMUX_TMPDIR=str(Path(directory).resolve()), SHELL="/bin/bash")
+        tmux = [binary, "-L", "workspace-failure", "-f", os.devnull]
+        try:
+            subprocess.run([*tmux, "new-session", "-d", "-s", "seed", "/bin/sleep", "30"],
+                           env=env, check=True, timeout=5)
+            subprocess.run([*tmux, "set-option", "-gw", "remain-on-exit", "failed"],
+                           env=env, check=True, timeout=5)
+            target = subprocess.check_output([*tmux, "display-message", "-p", "#{socket_path},#{pid},0"],
+                                             env=env, text=True, timeout=5).strip()
+            env["TMUX"] = target
+            socket = target.rsplit(",", 2)[0]
+            command = shlex.join([binary, "-S", socket])
+            # Use the fixture's synthetic process identity (PID 400) for the
+            # retained pane. tmux 3.8 leaves pane_pid blank once it is dead;
+            # the startup check also needs coverage when admission succeeds.
+            _executable(tmp_path / "bin/tmux", f"""#!/bin/bash
+[[ "$1" == -S && "$2" == {shlex.quote(socket)} ]] || exit 91
+shift 2
+if [[ "$1" == new-session ]]; then
+    /bin/mv -- {shlex.quote(str(work))} {shlex.quote(str(work.with_name("moved")))} || exit 92
+elif [[ "$1" == list-sessions && "${{3:-}}" == *'#{{session_id}}'* ]]; then
+    {command} display-message -p -t 'HarnessChild:' '#{{pane_dead}}|#{{pane_dead_status}}' >> {shlex.quote(str(pane_status))}
+elif [[ "$1" == list-panes && "${{4:-}}" == =HarnessChild ]]; then
+    exec {command} "$1" "$2" "$3" "$4" "$5" $'#{{session_id}}\\t#{{session_name}}\\t#{{pane_id}}\\t400'
+fi
+exec {command} "$@"
+""")
+            result = subprocess.run(['/bin/bash', str(SPAWN), '--pre-registered', 'HarnessChild',
+                '--child-token-file', str(token), '--harness', 'dsh', '--backend', 'strata',
+                '--model', 'formal-model', '--standalone', '', str(work)], env=env, cwd=ROOT,
+                capture_output=True, text=True, timeout=15)
+            assert pane_status.exists(), result.stderr
+            assert "1|1" in pane_status.read_text().splitlines(), result.stderr
+            assert result.returncode == 1 and not result.stdout.strip(), result
+            assert "code=early_exit cli=dsh seconds=1 exit=1" in result.stderr
+            assert cleanup.read_text().strip() == "HarnessChild" and not native_ran.exists()
+            state = json.loads((Path(env['AGENTSTACK_RUNTIME_DIR']) / 'child-agents/HarnessChild.json').read_text())
+            assert (Path(state['harness_state_dir']) / 'native-exit.status').read_text().strip() == '1'
+        finally:
+            subprocess.run([*tmux, "kill-server"], env=env, capture_output=True, timeout=5)
 
 
 @pytest.mark.parametrize('case', ['connection-denied', 'session-absent', 'native-ended', 'other-error'])
