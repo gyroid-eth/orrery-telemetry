@@ -66,86 +66,48 @@ class BoundMail:
         return asyncio.run(self.client.call(tool, args, request_id=request_id))
 
 
-PREVIEW_FIELDS = {
-    'idempotency_key': {'type': 'string', 'pattern': '^' + KEY.pattern + '$'},
-    'mail_instance_id': {'type': 'string', 'pattern': '^' + INSTANCE.pattern + '$'},
-    'target_agent_id': {'type': 'integer', 'minimum': 1},
-    'expected_target_name': {'type': 'string'},
-    'subject': {'type': 'string', 'maxLength': 200},
-    'body_md': {'type': 'string', 'maxLength': 65536},
-}
-TOOL_DEFINITIONS = [
-    {'name': 'orrery_message_preview', 'title': 'Preview a fresh Mail instruction',
-     'description': 'Persist the exact body and one allowed recipient without sending. ' + NOTE,
-     'inputSchema': _schema(PREVIEW_FIELDS, list(PREVIEW_FIELDS)),
-     'annotations': {'readOnlyHint': False, 'destructiveHint': False, 'idempotentHint': True, 'openWorldHint': False}},
-    {'name': 'orrery_message_commit', 'title': 'Send the previewed fresh Mail instruction',
-     'description': 'One durable send claim; requires the exact preview ID and digest. ' + NOTE,
-     'inputSchema': _schema({'idempotency_key': PREVIEW_FIELDS['idempotency_key'],
-                             'preview_id': {'type': 'string'}, 'content_digest': {'type': 'string'}},
-                            ['idempotency_key', 'preview_id', 'content_digest']),
-     'annotations': {'readOnlyHint': False, 'destructiveHint': True, 'idempotentHint': True, 'openWorldHint': False}},
-    {'name': 'orrery_message_status', 'title': 'Read saved fresh Mail send evidence',
-     'description': 'Read only the saved local receipt; never contact Mail, send, replay or change the ledger. ' + NOTE,
-     'inputSchema': _schema({'idempotency_key': PREVIEW_FIELDS['idempotency_key']}, ['idempotency_key']),
-     'annotations': {'readOnlyHint': True, 'destructiveHint': False, 'idempotentHint': True, 'openWorldHint': False}},
-]
-for definition in TOOL_DEFINITIONS:
-    definition['securitySchemes'] = [{'type': 'noauth'}]
+def message_tools(label: str, instance_pattern: str) -> list[dict]:
+    preview_fields = {
+        'idempotency_key': {'type': 'string', 'pattern': '^' + KEY.pattern + '$'},
+        'mail_instance_id': {'type': 'string', 'pattern': '^' + instance_pattern + '$'},
+        'target_agent_id': {'type': 'integer', 'minimum': 1},
+        'expected_target_name': {'type': 'string'},
+        'subject': {'type': 'string', 'maxLength': 200},
+        'body_md': {'type': 'string', 'maxLength': 65536},
+    }
+    definitions = [
+        {'name': 'orrery_message_preview', 'title': f'Preview a {label} Mail instruction',
+         'description': 'Persist the exact body and one allowed recipient without sending. ' + NOTE,
+         'inputSchema': _schema(preview_fields, list(preview_fields)),
+         'annotations': {'readOnlyHint': False, 'destructiveHint': False, 'idempotentHint': True, 'openWorldHint': False}},
+        {'name': 'orrery_message_commit', 'title': f'Send the previewed {label} Mail instruction',
+         'description': 'One durable send claim; requires the exact preview ID and digest. ' + NOTE,
+         'inputSchema': _schema({'idempotency_key': preview_fields['idempotency_key'],
+                                 'preview_id': {'type': 'string'}, 'content_digest': {'type': 'string'}},
+                                ['idempotency_key', 'preview_id', 'content_digest']),
+         'annotations': {'readOnlyHint': False, 'destructiveHint': True, 'idempotentHint': True, 'openWorldHint': False}},
+        {'name': 'orrery_message_status', 'title': f'Read saved {label} Mail send evidence',
+         'description': 'Read only the saved local receipt; never contact Mail, send, replay or change the ledger. ' + NOTE,
+         'inputSchema': _schema({'idempotency_key': preview_fields['idempotency_key']}, ['idempotency_key']),
+         'annotations': {'readOnlyHint': True, 'destructiveHint': False, 'idempotentHint': True, 'openWorldHint': False}},
+    ]
+    for definition in definitions:
+        definition['securitySchemes'] = [{'type': 'noauth'}]
+    return definitions
 
 
-class FreshMessages:
-    def __init__(self, policy_path: Path, state_dir: Path):
-        self.path = policy_path
-        self.policy = read_private_json(policy_path)
-        self._validate_policy(self.policy)
-        self.policy_digest = digest(self.policy)
-        self.mail = BoundMail(Path(self.policy['context_path']))
-        if (self.mail.instance != self.policy['mail_instance_id']
-                or self.mail.sender_id != self.policy['sender_agent_id']):
-            raise ValueError('fresh sender and instance do not match the fixed policy')
-        self.binding = digest({'policy': self.policy_digest, 'context': self.mail.binding_digest})
-        self.state = MessageState(state_dir)
+TOOL_DEFINITIONS = message_tools('fresh', INSTANCE.pattern)
 
-    @staticmethod
-    def _validate_policy(policy: dict) -> None:
-        required = {'kind', 'context_path', 'mail_instance_id', 'sender_agent_id', 'recipients'}
-        if (set(policy) != required or policy['kind'] != 'orrery-mcp-fresh-message-policy-v1'
-                or not isinstance(policy['mail_instance_id'], str)
-                or not INSTANCE.fullmatch(policy['mail_instance_id']) or not positive(policy['sender_agent_id'])
-                or not isinstance(policy['context_path'], str)
-                or not Path(policy['context_path']).is_absolute()
-                or Path(policy['context_path']).resolve() != Path(policy['context_path'])):
-            raise ValueError('invalid fixed fresh message policy')
-        recipients = policy['recipients']
-        if not isinstance(recipients, list) or not 1 <= len(recipients) <= MAX_RECIPIENTS:
-            raise ValueError('an explicit allowlist of 1 to 16 recipients is required')
-        seen = set()
-        for recipient in recipients:
-            if (not isinstance(recipient, dict)
-                    or set(recipient) != {'target_agent_id', 'expected_target_name', 'kind'}
-                    or not positive(recipient['target_agent_id'])
-                    or not isinstance(recipient['expected_target_name'], str)
-                    or not AGENT_NAME.fullmatch(recipient['expected_target_name'])
-                    or recipient['kind'] != 'to' or recipient['target_agent_id'] in seen):
-                raise ValueError('invalid or duplicate allowlisted recipient')
-            seen.add(recipient['target_agent_id'])
 
-    def check(self) -> None:
-        try:
-            if digest(read_private_json(self.path)) != self.policy_digest:
-                raise ValueError('changed policy')
-            self.mail.check()
-        except Exception:
-            raise ToolError('message_configuration_changed', 'fixed message authority is unavailable; no send attempted') from None
-
+class MessageRequests:
+    """Preview, claim and expose local send evidence for a fixed Mail authority."""
     def public_policy(self) -> dict:
-        return {'mail_instance_id': self.mail.instance, 'sender_agent_id': self.mail.sender_id,
+        return {'mail_instance_id': self.instance, 'sender_agent_id': self.sender_id,
                 'recipients': json.loads(canonical(self.policy['recipients'])),
                 'approval_mode': 'operator_delegated', 'unknown_recovery': 'operator_review_no_automatic_resend'}
 
     def _envelope(self, args: dict) -> dict:
-        if (args['mail_instance_id'] != self.mail.instance or not positive(args['target_agent_id'])
+        if (args['mail_instance_id'] != self.instance or not positive(args['target_agent_id'])
                 or not isinstance(args['expected_target_name'], str)):
             raise ToolError('recipient_not_allowed', 'recipient does not match the fixed authority')
         recipient = {'target_agent_id': args['target_agent_id'],
@@ -179,7 +141,7 @@ class FreshMessages:
 
     def _request_id(self, key_hash: str) -> str:
         return str(uuid5(NAMESPACE_URL, 'urn:orrery:mcp:message:' + canonical(
-            [self.mail.instance, self.mail.sender_id, key_hash])))
+            [self.instance, self.sender_id, key_hash])))
 
     def _bound(self, record: dict, key_hash: str) -> dict:
         if (not isinstance(record, dict) or set(record) != {'binding', 'preview_id', 'request_id',
@@ -197,10 +159,10 @@ class FreshMessages:
                     or set(recipient) != {'target_agent_id', 'expected_target_name', 'kind'}
                     or recipient['kind'] != 'to'):
                 raise ValueError
-            self._envelope(dict(mail_instance_id=self.mail.instance,
+            self._envelope(dict(mail_instance_id=self.instance,
                 target_agent_id=recipient['target_agent_id'], expected_target_name=recipient['expected_target_name'],
                 subject=envelope['subject'], body_md=envelope['body_md']))
-            expected_digest = digest({'instance': self.mail.instance, 'sender': self.mail.sender_id,
+            expected_digest = digest({'instance': self.instance, 'sender': self.sender_id,
                                       'message': envelope})
             if (record['content_digest'] != expected_digest or record['request_id'] != self._request_id(key_hash)
                     or str(UUID(record['preview_id'])) != record['preview_id']
@@ -223,7 +185,7 @@ class FreshMessages:
         return self._bound(self.state.read(key_hash), key_hash)
 
     def preview(self, key_hash: str, envelope: dict) -> dict:
-        content_digest = digest({'instance': self.mail.instance, 'sender': self.mail.sender_id, 'message': envelope})
+        content_digest = digest({'instance': self.instance, 'sender': self.sender_id, 'message': envelope})
         with self.state.transaction() as db:
             old = self.state.get(db, key_hash)
             if old is not None:
@@ -233,12 +195,7 @@ class FreshMessages:
                 return self._public(old, preview=True)
         recipient = envelope['recipients'][0]
         try:
-            target = self.mail.call('whois', {k: v for k, v in recipient.items() if k != 'kind'})
-            if (not isinstance(target, dict) or target.get('mail_instance_id') != self.mail.instance
-                    or type(target.get('target_agent_id')) is not int
-                    or target['target_agent_id'] != recipient['target_agent_id']
-                    or target.get('name') != recipient['expected_target_name'] or target.get('state') != 'active'):
-                raise ValueError('unverified target')
+            self.verify_target(recipient)
         except Exception:
             raise ToolError('recipient_unavailable', 'Mail could not verify the active recipient; nothing sent') from None
         now = time.time()
@@ -277,8 +234,7 @@ class FreshMessages:
         # The claim is durable before transport. A crash keeps it unknown.
         try:
             self.check()
-            receipt = self.mail.call('send_message', record['envelope'], record['request_id'])
-            projected = self._receipt(receipt, record)
+            projected = self.send(record)
         except Exception:
             projected = None
         record['receipt'] = projected
@@ -290,6 +246,79 @@ class FreshMessages:
             else:
                 self.state.put(db, key_hash, record)
         return self._public(record)
+
+    def _public(self, record: dict, *, preview: bool = False) -> dict:
+        state = 'unknown' if record['state'] == 'sending' else record['state']
+        result = {'status': state, 'preview_id': record['preview_id'], 'content_digest': record['content_digest'],
+                  'request_id': record['request_id'], 'mail_instance_id': self.instance,
+                  'sender_agent_id': self.sender_id, 'expires_at': record['expires_at'],
+                  'recipients': json.loads(canonical(record['envelope']['recipients'])),
+                  'receipt': record['receipt'], 'execution_status': 'unobserved',
+                  'automatic_resend': False, 'note': NOTE}
+        if state == 'previewed' and not record['created_at'] <= time.time() < record['expires_at']:
+            result['status'] = 'expired'
+        if preview:
+            result['message'] = json.loads(canonical(record['envelope']))
+        return result
+
+
+class FreshMessages(MessageRequests):
+    def __init__(self, policy_path: Path, state_dir: Path):
+        self.path = policy_path
+        self.policy = read_private_json(policy_path)
+        self._validate_policy(self.policy)
+        self.policy_digest = digest(self.policy)
+        self.mail = BoundMail(Path(self.policy['context_path']))
+        if (self.mail.instance != self.policy['mail_instance_id']
+                or self.mail.sender_id != self.policy['sender_agent_id']):
+            raise ValueError('fresh sender and instance do not match the fixed policy')
+        self.instance, self.sender_id = self.mail.instance, self.mail.sender_id
+        self.binding = digest({'policy': self.policy_digest, 'context': self.mail.binding_digest})
+        self.state = MessageState(state_dir)
+
+    @staticmethod
+    def _validate_policy(policy: dict) -> None:
+        required = {'kind', 'context_path', 'mail_instance_id', 'sender_agent_id', 'recipients'}
+        if (set(policy) != required or policy['kind'] != 'orrery-mcp-fresh-message-policy-v1'
+                or not isinstance(policy['mail_instance_id'], str)
+                or not INSTANCE.fullmatch(policy['mail_instance_id']) or not positive(policy['sender_agent_id'])
+                or not isinstance(policy['context_path'], str)
+                or not Path(policy['context_path']).is_absolute()
+                or Path(policy['context_path']).resolve() != Path(policy['context_path'])):
+            raise ValueError('invalid fixed fresh message policy')
+        recipients = policy['recipients']
+        if not isinstance(recipients, list) or not 1 <= len(recipients) <= MAX_RECIPIENTS:
+            raise ValueError('an explicit allowlist of 1 to 16 recipients is required')
+        seen = set()
+        for recipient in recipients:
+            if (not isinstance(recipient, dict)
+                    or set(recipient) != {'target_agent_id', 'expected_target_name', 'kind'}
+                    or not positive(recipient['target_agent_id'])
+                    or not isinstance(recipient['expected_target_name'], str)
+                    or not AGENT_NAME.fullmatch(recipient['expected_target_name'])
+                    or recipient['kind'] != 'to' or recipient['target_agent_id'] in seen):
+                raise ValueError('invalid or duplicate allowlisted recipient')
+            seen.add(recipient['target_agent_id'])
+
+    def check(self) -> None:
+        try:
+            if digest(read_private_json(self.path)) != self.policy_digest:
+                raise ValueError('changed policy')
+            self.mail.check()
+        except Exception:
+            raise ToolError('message_configuration_changed', 'fixed message authority is unavailable; no send attempted') from None
+
+    def verify_target(self, recipient):
+        target = self.mail.call('whois', {k: v for k, v in recipient.items() if k != 'kind'})
+        if (not isinstance(target, dict) or target.get('mail_instance_id') != self.mail.instance
+                or type(target.get('target_agent_id')) is not int
+                or target['target_agent_id'] != recipient['target_agent_id']
+                or target.get('name') != recipient['expected_target_name'] or target.get('state') != 'active'):
+            raise ValueError('unverified target')
+
+    def send(self, record):
+        receipt = self.mail.call('send_message', record['envelope'], record['request_id'])
+        return self._receipt(receipt, record)
 
     def _receipt_projection(self, value: object) -> dict | None:
         if (not isinstance(value, dict) or value.get('mail_instance_id') != self.mail.instance
@@ -312,17 +341,3 @@ class FreshMessages:
                        for row, target in zip(rows, targets))):
             return None
         return projected
-
-    def _public(self, record: dict, *, preview: bool = False) -> dict:
-        state = 'unknown' if record['state'] == 'sending' else record['state']
-        result = {'status': state, 'preview_id': record['preview_id'], 'content_digest': record['content_digest'],
-                  'request_id': record['request_id'], 'mail_instance_id': self.mail.instance,
-                  'sender_agent_id': self.mail.sender_id, 'expires_at': record['expires_at'],
-                  'recipients': json.loads(canonical(record['envelope']['recipients'])),
-                  'receipt': record['receipt'], 'execution_status': 'unobserved',
-                  'automatic_resend': False, 'note': NOTE}
-        if state == 'previewed' and not record['created_at'] <= time.time() < record['expires_at']:
-            result['status'] = 'expired'
-        if preview:
-            result['message'] = json.loads(canonical(record['envelope']))
-        return result
