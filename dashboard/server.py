@@ -8512,6 +8512,30 @@ def _resume_windows_interop(environment, tools, *, keep_interop=False):
             environment["WSL_INTEROP"] = interop
 
 
+def _await_native_resume_start(session, identity, directory, module, *, timeout=5):
+    """Confirm the exact pane passed its cwd guard, or observe an early exit."""
+    if not re.fullmatch(r"\$\d+\|[1-9]\d*\|[1-9]\d*", identity):
+        return None
+    target = identity.split('|', 1)[0]
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = module.native_resume_start_state(directory)
+        if state == 'exited':
+            return False
+        observed = _tmux(['display-message', '-t', target, '-p',
+                          '#{session_name}|#{session_id}|#{session_created}|#{pid}|#{pane_dead}']).strip()
+        if observed == f'{session}|{identity}|1':
+            return False
+        if observed == f'{session}|{identity}|0' and state == 'started':
+            return module.native_resume_start_state(directory) == 'started'
+        if not observed:
+            names = module.tmux_session_names(tmux_run=_tmux_run)
+            if names is not None and session not in names:
+                return False
+        time.sleep(0.1)
+    return None
+
+
 def _await_native_permission_resume(session, program, sid, identity, generation, *, timeout=30):
     if not re.fullmatch(r"\$\d+\|[1-9]\d*\|[1-9]\d*", identity):
         return False
@@ -8574,7 +8598,7 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
         module.begin_resume(Path(RUNTIME_DIR), session, agent_id=registration['agent_id'],
                             project_key=registration['project_key'], program=program)
         started = True
-        prepare_resume(Path(RUNTIME_DIR), session, **prepare_options)
+        prepared_dir = prepare_resume(Path(RUNTIME_DIR), session, **prepare_options)
         # Reuse existing-owner authentication; never create a replacement identity.
         registration = {**registration, 'model': document['model']}
         was_retired = _register_claude_resume(session, registration, state['registration_token'])
@@ -8600,7 +8624,8 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
             environment['AGENTSTACK_TOOLS_CHANGE_GENERATION'] = generation
         command = _resume_ego_shell_environment(tools) + shlex.join(['/bin/bash', SPAWN_SCRIPT, '--resume-native', session])
         verify_resume = ego_resume or expected_history_session_id is not None
-        launch_options = {'include_identity': True} if verify_resume else {}
+        observe_start = prepared_dir is not None and hasattr(module, 'native_resume_start_state')
+        launch_options = {'include_identity': True} if verify_resume or observe_start else {}
         if confirmed_husk is not None:
             launch_options['expected_husk'] = confirmed_husk
         launched = _launch_claude_resume_tmux(
@@ -8610,6 +8635,13 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
             open_terminal=open_terminal, replace_husk=replace_husk, **launch_options)
         if not launched.get('ok'):
             raise _ResumeCapabilityError('config_unrestorable', 'Native resume startup failed')
+        if observe_start:
+            ready = _await_native_resume_start(session, launched.get('tmux_identity', ''), prepared_dir, module)
+            if ready is None:
+                return {'ok': False, 'error': 'Could not confirm native startup; check its terminal',
+                        'resume_confirmation_pending': True}
+            if not ready:
+                raise _ResumeCapabilityError('config_unrestorable', 'Native resume stopped during startup')
         if verify_resume and not _await_native_permission_resume(
                 session, program, document['resume_session_id'], launched.get('tmux_identity', ''), generation):
             if _child_session_live(session, module.boot_time()) is not False:
