@@ -56,7 +56,7 @@ jobs:
             *) scope=all ;;
           esac
           shadow=false
-          if [[ "$scope" != all && "$CI_MODE" == shadow ]]; then
+          if [[ "$scope" != all && "$scope" != docs && "$CI_MODE" == shadow ]]; then
             shadow=true
           fi
           echo "scope=$scope" >> "$GITHUB_OUTPUT"
@@ -75,6 +75,7 @@ jobs:
           PYTHONPATH=. python -m pytest --noconftest -q tests/test_ci_test_scope.py
           tests/test_docs_consistency.py tests/test_doc_anchor_links.py
           tests/test_changelog_release.py tests/test_no_personal_identifiers.py
+          tests/test_install_examples.py tests/test_delegate_harness.py
 
   secret-service-linux:
     needs: docs
@@ -343,7 +344,7 @@ jobs:
           case "$SCOPE:$SHADOW" in
             docs:false)  [[ "$results" == "skipped skipped skipped skipped skipped" ]] ;;
             quota:false) [[ "$results" == "success success skipped skipped skipped" ]] ;;
-            all:false|docs:true|quota:true|mail:*|dashboard:*|mcp:*|hooks:*|provider:*|installer:*|os:*)
+            all:false|quota:true|mail:*|dashboard:*|mcp:*|hooks:*|provider:*|installer:*|os:*)
               [[ "$results" == "success success success success success" ]] ;;
             *)      exit 1 ;;
           esac

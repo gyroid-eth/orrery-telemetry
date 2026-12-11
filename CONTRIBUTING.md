@@ -33,10 +33,13 @@ dozens of test processes, which can make the machine and the services on it,
 such as Mail, stop responding. Run only the test files related to your change,
 with `-n 2` at most, and leave the full suite to the pull request's CI.
 
-With `ORRERY_CI_SHADOW=off`, pull requests limited to release-note fragments
-run the documentation, anchor, release-note and publication checks on Ubuntu.
-The default shadow mode runs those checks and the full workflow on all
-platforms.
+With `ORRERY_CI_SHADOW=off`, pull requests whose changes are only Markdown
+files or images under `docs/`, other than the input documents named below, run
+the documentation, anchor, release-note and publication checks on Ubuntu, together with the tests that read the README,
+the examples and `docs/api.md`. The documentation scope never uses shadow
+mode: the macOS, Windows and other Ubuntu jobs are skipped, not run alongside.
+Shadow mode applies to the code scopes, where those checks and the full
+workflow run on all platforms.
 The exact paths and test suites in
 `scripts/ci_test_scope.py` cover reviewed changes in one area at a time.
 Each area includes macOS startup and publication smoke tests and the Windows
@@ -54,13 +57,19 @@ checks.
 | Installer | Claude settings and MCP config mergers | Install, uninstall, runtime defaults and permissions |
 | OS contracts | Windows process and spawn catalog helpers | Portable startup on Windows, dashboard and mobile spawn |
 
-The full workflow covers mixed areas, additions other than documentation,
-renames or deletions, changed file types, runtime instructions, shared code,
-and unavailable or ambiguous diffs or test paths. README files, contributor
-instructions and `docs/` run the full workflow because they contain commands
-and contracts. The WSL anchor and configuration helpers, the Codex App MCP
-server and its launcher also use the full workflow because they support
-multiple components.
+The full workflow covers mixed areas, added, renamed or deleted files other
+than documentation, changed file types, runtime instructions, shared code,
+and unavailable or ambiguous diffs or test paths. Instruction templates and
+skill definitions run the full suite because the installer and runtime read
+them as input: `claude/CLAUDE.md`, `codex/AGENTS.md`,
+`templates/fresh/{claude/CLAUDE,codex/AGENTS}.md`,
+`bin/lib/harness_instructions.md`, `skills/*/SKILL.md` and the package
+metadata read when a distribution is built, including
+`integrations/codex_app/README.md`. So do the guides that tests parse:
+`docs/fresh-global-update.md`, `docs/agentstack-mail.en.md` and
+`docs/global-delivery-client{,.en}.md`. The WSL anchor and configuration
+helpers, the Codex App MCP server and its launcher also use the full workflow
+because they support multiple components.
 The `selected tests passed` check verifies each planned job, including each
 macOS Python version individually.
 PRs and pushes to `master` use Python 3.12 on macOS when that job runs.

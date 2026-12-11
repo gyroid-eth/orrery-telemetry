@@ -100,6 +100,27 @@ MACOS_TESTS = {
 }
 REGULAR_CHANGE = re.compile(rb":100644 100644 [0-9a-f]+ [0-9a-f]+ M")
 DOCUMENT_ADD = re.compile(rb":000000 100644 [0-9a-f]+ [0-9a-f]+ A")
+DOCUMENT_DELETE = re.compile(rb":100644 000000 [0-9a-f]+ [0-9a-f]+ D")
+DOCUMENT_STATUSES = (REGULAR_CHANGE, DOCUMENT_ADD, DOCUMENT_DELETE)
+MARKDOWN = re.compile(rb"[^\0]*\.md")
+DOC_IMAGE = re.compile(rb"docs/(?:[^/\0]+/)*[^/\0]+\.(?:png|gif|jpg|jpeg|svg|webp)")
+# Instruction templates, skills, packaged metadata and the guides that tests
+# parse are read as input, so changing them still needs the full suite.
+INPUT_DOCUMENT = re.compile(
+    rb"(?:"
+    rb"claude/CLAUDE\.md|codex/AGENTS\.md|"
+    rb"templates/fresh/(?:claude/CLAUDE|codex/AGENTS)\.md|"
+    rb"bin/lib/harness_instructions\.md|"
+    rb"skills/[^/\0]+/SKILL\.md|"
+    rb"integrations/codex_app/plugin/skills/[^/\0]+/SKILL\.md|"
+    rb"tests/fixtures/managed_blocks/[^/\0]+\.md|"
+    rb"packages/agentstack_mail/(?:README|NOTICE)\.md|"
+    rb"integrations/codex_app/README\.md|"
+    rb"docs/fresh-global-update\.md|"
+    rb"docs/agentstack-mail\.en\.md|"
+    rb"docs/global-delivery-client(?:\.en)?\.md"
+    rb")"
+)
 
 
 def classify(raw_diff: bytes) -> tuple[str, str]:
@@ -109,22 +130,30 @@ def classify(raw_diff: bytes) -> tuple[str, str]:
         return "all", "empty or incomplete Git diff"
 
     focused = set()
+    documentation = False
     for change, path in zip(records[::2], records[1::2]):
         regular = REGULAR_CHANGE.fullmatch(change)
-        # Guides, README files and runtime instructions can contain executable
-        # examples or contract inputs. Only release fragments are docs-only.
-        if RELEASE_NOTE.fullmatch(path) and (regular or DOCUMENT_ADD.fullmatch(change)):
+        documented = any(status.fullmatch(change) for status in DOCUMENT_STATUSES)
+        if documented and (MARKDOWN.fullmatch(path) or DOC_IMAGE.fullmatch(path)):
+            if INPUT_DOCUMENT.fullmatch(path):
+                return "all", f"documentation is read as input: {path!r}"
+            if not RELEASE_NOTE.fullmatch(path):
+                documentation = True
             continue
         if regular and path in SCOPE_FOR_PATH:
             focused.add(SCOPE_FOR_PATH[path])
             continue
         return "all", f"change requires full coverage: {path!r}"
 
+    if documentation and focused:
+        return "all", "documentation and code changes need full coverage"
     if len(focused) > 1:
         return "all", "changes span more than one test scope"
     if focused:
         scope, = focused
         return scope, f"mapped {scope} inputs and reverse dependencies"
+    if documentation:
+        return "docs", "Markdown and documentation images only"
     return "docs", "release-note fragments only"
 
 
