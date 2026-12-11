@@ -1,0 +1,63 @@
+name: rerun unacquired jobs
+
+# macOS の hosted runner が付かず（"not acquired by Runner ... even after
+# multiple attempts"）job が cancel されたときだけ、tests を 1 回だけ回し直す。
+# PR の code は checkout しない。fork の PR でも回し直すだけで、その code は動かない。
+on:
+  workflow_run:
+    workflows: [tests]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  rerun:
+    # attempt 1 だけ。回し直した run（attempt 2 以降）では動かず、自動の回し直しは 1 回で止まる。
+    if: >-
+      github.event.workflow_run.conclusion == 'cancelled'
+      && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Rerun when a job never got a runner and the head is still current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          # job が 1 つも step を始めずに cancel されたものがあるか（matrix の未展開の行は除く）。
+          # 新しい push に置き換えられた run や、途中で止められた job は対象外。
+          stuck=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100&filter=latest" \
+            --jq '.jobs[] | select(.conclusion == "cancelled")
+                  | select((.steps | map(select(.conclusion != null)) | length) == 0)
+                  | select(.name | contains("{{") | not) | .name' | wc -l)
+          if [ "$stuck" -eq 0 ]; then
+            echo "no job was left without a runner; leaving the cancel as it is"
+            exit 0
+          fi
+          # 最新の head の run だけ回し直す。古い head は新しい run に置き換えられている。
+          case "$EVENT" in
+            pull_request)
+              # fork の PR は commits/<sha>/pulls に出ないので、開いている PR の head で見る
+              current=$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
+                --jq "[.[] | select(.head.sha == \"$HEAD_SHA\")] | length" | paste -sd+ | bc)
+              ;;
+            push)
+              current=$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq "select(.object.sha == \"$HEAD_SHA\") | 1" || true)
+              ;;
+            *)
+              current=0
+              ;;
+          esac
+          if [ "${current:-0}" -eq 0 ]; then
+            echo "the head $HEAD_SHA is no longer current; not rerunning"
+            exit 0
+          fi
+          echo "$stuck job(s) never got a runner; rerunning the failed jobs of run $RUN_ID once"
+          gh run rerun "$RUN_ID" --repo "$REPO" --failed
