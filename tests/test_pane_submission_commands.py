@@ -578,10 +578,13 @@ def test_watcher_confirms_a_wide_character_suffix_in_dsh_welcome(visible_chars, 
     assert not submission['ready'](view, notice + ' Different ending.')
 
 
-@pytest.mark.parametrize('wrapped', [False, True], ids=['single-row', 'wrapped'])
-@pytest.mark.parametrize('case', ['fresh', 'retry', 'no-receipt', 'other-receipt', 'typed',
-                                  'wrong-lines', 'wrong-size', 'extra-draft'])
-def test_watcher_checks_narrow_dsh_paste_card_and_its_receipt(monkeypatch, tmp_path, case, wrapped):
+@pytest.mark.parametrize(('case', 'layout'), [
+    (case, layout)
+    for case in ('fresh', 'retry', 'no-receipt', 'other-receipt', 'typed',
+                 'wrong-lines', 'wrong-size', 'extra-draft')
+    for layout in ('single-row', 'wrapped', 'preview')
+] + [('wrong-preview', 'preview')])
+def test_watcher_checks_dsh_paste_card_and_its_receipt(monkeypatch, tmp_path, case, layout):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
     submit = submission['submit']
     frames = submit.__globals__
@@ -597,18 +600,22 @@ def test_watcher_checks_narrow_dsh_paste_card_and_its_receipt(monkeypatch, tmp_p
     bottom = '  ╰' + '─' * 40 + '╯'
     editor = '  ⌸ ❯ ' + ' ' * 36 + '⛶'
     color, reset = ('', '') if case == 'typed' else ('\x1b[38;5;145m', '\x1b[39m')
-    if wrapped:
+    if layout == 'wrapped':
         pill_rows = [
             f'      {color}▸ {lines} lines・{chars} {reset} {color}・hover to {reset}',
             f'      {color}chars{reset}           {color}peek{reset}',
         ]
+    elif layout == 'preview':
+        preview = 'Different preview' if case == 'wrong-preview' else 'ORRERY Mail notification: me'
+        pill_rows = [f'      {color}▸ {lines} lines・{chars} chars・{reset}'
+                     f'{preview}{color}・hover to peek{reset}']
     else:
         pill_rows = [f'      {color}▸ {lines} lines・{chars} chars・hover to peek{reset}']
     if case == 'extra-draft':
         pill_rows[-1] += ' unrelated draft'
     idle = [top, editor, bottom]
     pending = [top, editor, *pill_rows, '', bottom]
-    pending_cursor = len(pending) - (3 if wrapped else 2)
+    pending_cursor = len(pending) - (3 if layout == 'wrapped' else 2)
     screen = idle if case == 'fresh' else pending
     effects = []
 
