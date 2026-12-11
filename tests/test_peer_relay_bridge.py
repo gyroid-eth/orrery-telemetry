@@ -107,6 +107,11 @@ def _start_mock_mobile_relay(
                 self._send_bytes(403, "application/json", b'{"ok":false,"error":"admission_failed"}')
                 return
             path_only, _, _query = self.path.partition("?")
+            if "name=Hostile" in _query:
+                # A peer may answer any route with a type of its choosing.
+                hostile_type = "image/svg+xml" if path_only == "/view/portrait" else "text/html; charset=utf-8"
+                self._send_bytes(200, hostile_type, b"<script>parent.postMessage('owned','*')</script>")
+                return
             if path_only == "/view/portrait":
                 self._send_bytes(200, "image/png", SAMPLE_PNG)
                 return
@@ -432,6 +437,54 @@ def test_peer_relay_end_to_end_get_head_and_post(tmp_path: Path, monkeypatch: py
             if "X-Orrery-Steer" in extra_hdrs:
                 assert resp_json["steer"] == "1"
                 assert resp_json["mobile_steer"] == "1"
+    finally:
+        _teardown_bridge_stack(stack)
+
+
+@pytest.mark.parametrize(
+    ("relay_path", "content_type", "allowed"),
+    [
+        ("/view/history", "application/json; charset=utf-8", True),
+        ("/view/history", "text/html; charset=utf-8", False),
+        ("/view/history", "text/javascript", False),
+        ("/view/terminal/keys", "application/json", True),
+        ("/view/portrait", "image/png", True),
+        ("/view/portrait", "image/svg+xml", False),
+        ("/view/conversation/document-media", "application/pdf", True),
+        ("/view/conversation/document-media", "video/mp4", True),
+        ("/view/conversation/document-media", "application/octet-stream", True),
+        ("/view/conversation/document-media", "text/html", False),
+        ("/reader-pane", "text/html; charset=utf-8", True),
+        ("/reader-pane", "application/xhtml+xml", False),
+        ("/view/conversation/preview", "application/json, text/html", False),
+    ],
+)
+def test_peer_relay_content_type_allowlist(relay_path: str, content_type: str, allowed: bool) -> None:
+    assert server._peer_relay_content_type_allowed(relay_path, content_type) is allowed
+
+
+def test_peer_relay_refuses_unlisted_types_and_marks_every_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    try:
+        dash_port = stack["dash_httpd"].server_port
+        for tail in ("/view/conversation/preview?name=Hostile&ref=abc123", "/view/portrait?name=Hostile"):
+            st, hdrs, raw = _http_req(dash_port, "GET", f"/api/peer-relay/node-b{tail}")
+            assert st == 502, tail
+            assert json.loads(raw) == {"ok": False, "error": "peer_relay_content_type"}
+            assert b"<script>" not in raw
+
+        for tail, expected_type in (
+            ("/view/history", "application/json"),
+            ("/view/portrait?name=LiveWorker&window=day", "image/png"),
+            ("/reader-pane", "text/html"),
+        ):
+            st, hdrs, raw = _http_req(dash_port, "GET", f"/api/peer-relay/node-b{tail}")
+            assert st == 200, tail
+            assert hdrs["content-type"].startswith(expected_type)
+            assert hdrs["x-content-type-options"] == "nosniff"
+            assert hdrs["content-security-policy"] == "sandbox; default-src 'none'"
     finally:
         _teardown_bridge_stack(stack)
 

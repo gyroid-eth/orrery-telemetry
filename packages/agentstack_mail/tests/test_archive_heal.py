@@ -5,18 +5,23 @@ from __future__ import annotations
 import asyncio
 import multiprocessing
 import os
+import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from git import Repo
 
-from agentstack_mail import config, storage
+from agentstack_mail import app, config, storage
 
 
 def _settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> config.Settings:
     monkeypatch.setenv("AGENTSTACK_MAIL_ENV_FILE", str(tmp_path / "missing.env"))
     monkeypatch.setenv("AGENTSTACK_MAIL_STORAGE_ROOT", str(tmp_path / "archive"))
+    monkeypatch.setenv("AGENTSTACK_MAIL_DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 'mail.sqlite3'}")
     monkeypatch.setenv("AGENTSTACK_MAIL_TOOLS_LOG_ENABLED", "false")
     config.clear_settings_cache()
     return config.get_settings()
@@ -56,23 +61,20 @@ def test_startup_heal_commits_untracked_and_modified_files(
 
     assert summary["recovery_error"] is None
     assert summary["recovered_paths"] == ["tracked.md", "untracked.md"]
-    assert summary["gc_due"] is True
-    assert summary["gc_checked"] is True
-    assert summary["gc_error"] is None
+    assert "gc_checked" not in summary
     assert sum(1 for _ in repo.iter_commits()) == before + 1
     assert repo.head.commit.message == "chore: recover uncommitted archive files"
     assert not repo.is_dirty(untracked_files=True)
-    assert (root / ".git" / storage._ARCHIVE_GC_MARKER_NAME).is_file()
+    # GC is background maintenance now; the startup heal must not run it.
+    assert not (root / ".git" / storage._ARCHIVE_GC_MARKER_NAME).exists()
     repo.close()
 
 
-def test_startup_gc_check_is_rate_limited_for_one_day(
+def test_archive_gc_check_is_rate_limited_for_one_day(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    settings = _settings(monkeypatch, tmp_path)
     repo, root = _archive_with_dirty_files(tmp_path)
-    first = asyncio.run(storage.heal_archive_locks(settings))
-    assert first["gc_checked"] is True
+    assert storage._check_archive_gc(root)["gc_checked"] is True
     index_before = (root / ".git" / "index").read_bytes()
 
     called = False
@@ -82,13 +84,154 @@ def test_startup_gc_check_is_rate_limited_for_one_day(
         called = True
 
     monkeypatch.setattr(storage, "_run_archive_gc_auto", unexpected_gc)
-    second = asyncio.run(storage.heal_archive_locks(settings))
+    second = storage._check_archive_gc(root)
 
-    assert second["gc_due"] is False
-    assert second["gc_checked"] is False
+    assert second == {"gc_due": False, "gc_checked": False, "gc_error": None}
     assert called is False
     assert (root / ".git" / "index").read_bytes() == index_before
     repo.close()
+
+
+def test_lifespan_does_not_wait_for_archive_gc_and_cancels_its_task(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = _settings(monkeypatch, tmp_path)
+    (Path(settings.storage.root) / ".git").mkdir(parents=True)
+    entered = threading.Event()
+    release = threading.Event()
+    tasks: list[asyncio.Task[Any]] = []
+    real_maintenance = storage.run_archive_gc_maintenance
+
+    async def tracked_maintenance(settings: config.Settings) -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        tasks.append(task)
+        await real_maintenance(settings)
+
+    def slow_gc(_root: Path) -> dict[str, Any]:
+        entered.set()
+        release.wait(10)
+        return {"gc_due": True, "gc_checked": False, "gc_error": None}
+
+    monkeypatch.setattr(app, "run_archive_gc_maintenance", tracked_maintenance)
+    monkeypatch.setattr(storage, "_check_archive_gc", slow_gc)
+    monkeypatch.setattr(storage, "_ARCHIVE_GC_INTERVAL_SECONDS", 3600)
+
+    async def run() -> None:
+        started = time.monotonic()
+        shutdown_started = 0.0
+        try:
+            async with app._lifespan_factory(settings)(None):
+                # The slow fake GC has started in its worker thread, but the
+                # lifespan already yielded: startup never waited for it.
+                assert await asyncio.to_thread(entered.wait, 2)
+                assert time.monotonic() - started < 5
+                shutdown_started = time.monotonic()
+            # The worker thread is still blocked in the fake GC here, so this
+            # measures cancellation rather than the thread finishing.
+            assert time.monotonic() - shutdown_started < 3
+        finally:
+            release.set()
+
+    asyncio.run(run())
+    assert len(tasks) == 1
+    assert tasks[0].cancelled()
+
+
+_GC_EXIT_PROBE = """
+import asyncio
+import threading
+import time
+
+from agentstack_mail import app, config, storage
+
+started = threading.Event()
+
+
+def slow_gc(_root):
+    started.set()
+    time.sleep(30)
+    return {"gc_due": True, "gc_checked": False, "gc_error": None}
+
+
+storage._check_archive_gc = slow_gc
+config.clear_settings_cache()
+settings = config.get_settings()
+
+
+async def main():
+    async with app._lifespan_factory(settings)(None):
+        assert await asyncio.to_thread(started.wait, 5)
+        await asyncio.sleep(1)
+
+
+asyncio.run(main())
+"""
+
+
+def test_process_exit_does_not_wait_for_archive_gc(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = _settings(monkeypatch, tmp_path)
+    (Path(settings.storage.root) / ".git").mkdir(parents=True)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = dict(os.environ)
+    env["HOME"] = str(home)
+    env["AGENTSTACK_MAIL_MANAGEMENT_SOCKET"] = ""
+    started = time.monotonic()
+    # The probe's fake GC sleeps for 30 s. A joined worker thread would keep
+    # the interpreter alive until then; the timeout turns that into a clear
+    # failure instead of a 30 s stall.
+    subprocess.run(
+        [sys.executable, "-c", _GC_EXIT_PROBE],
+        env=env,
+        check=True,
+        timeout=20,
+        capture_output=True,
+        text=True,
+    )
+    elapsed = time.monotonic() - started
+    assert elapsed < 10, f"process exit waited {elapsed:.1f}s for the archive GC"
+
+
+def test_archive_gc_background_repeats_at_the_interval(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = _settings(monkeypatch, tmp_path)
+    root = Path(settings.storage.root)
+    (root / ".git").mkdir(parents=True)
+    calls: list[Path] = []
+    repeated = threading.Event()
+    guard = threading.Lock()
+
+    def fake_gc(path: Path) -> dict[str, Any]:
+        with guard:
+            calls.append(path)
+            count = len(calls)
+            if count >= 2:
+                repeated.set()
+        if count == 1:
+            raise RuntimeError("simulated gc failure")
+        return {"gc_due": True, "gc_checked": True, "gc_error": None}
+
+    monkeypatch.setattr(storage, "_check_archive_gc", fake_gc)
+
+    async def run() -> None:
+        task = asyncio.create_task(
+            storage.run_archive_gc_maintenance(settings, interval_seconds=0.05)
+        )
+        try:
+            assert await asyncio.to_thread(repeated.wait, 5)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert task.cancelled()
+
+    asyncio.run(run())
+    assert len(calls) >= 2
+    assert calls[0] == root.resolve()
 
 
 @pytest.mark.parametrize("existing", [False, True])
@@ -191,10 +334,8 @@ def test_archive_gc_serializes_across_processes_and_preserves_git_locks(
         monkeypatch.setattr(storage, "_run_archive_gc_auto",
                             lambda _root: pytest.fail("overlapping GC"))
         summary = asyncio.run(storage.heal_archive_locks(settings))
-        assert summary["gc_due"] is True
-        assert summary["gc_checked"] is False
-        assert summary["gc_error"] is None
         assert summary["recovery_error"] is None
+        assert "gc_checked" not in summary
         assert repo.git.config("--local", "--get", "maintenance.auto") == "false"
         storage._seed_archive_gc_marker(root)
         assert not marker.exists()
@@ -277,7 +418,7 @@ def test_startup_config_write_failure_still_recovers(
                 assert config_lock.exists()
                 assert summary["recovery_error"] is None
                 assert summary["recovered_paths"] == ["tracked.md", "untracked.md"]
-                assert summary["gc_checked"] is False
+                assert "gc_checked" not in summary
             assert "archive.maintenance_config_failed" in caplog.text
             assert not repo.is_dirty(untracked_files=True)
         finally:

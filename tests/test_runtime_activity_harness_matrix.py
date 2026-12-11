@@ -24,7 +24,8 @@ CODEX_SPINNER = "• Working (10s • esc to interrupt)"
 CODEX_NOTICE = "  └ Tip: Use /status to see plan limits"
 CODEX_WARNING = "  ⚠ weekly limit: 18% left · resets\n    at 14:16 on 9 Dec · /status"
 CODEX_STATUS = "  gpt-6.2-sol xhigh · Context 66% left"
-AGY_SPINNER = "⣟ Working..."
+# agy draws two spaces after the spinner glyph.
+AGY_SPINNER = "⣟  Working..."
 AGY_NOTICE = "● [15:56:46] 20m timer running"
 AGY_STATUS = "accept-edits · Gemini 4 Neon (High) · high"
 DSH_SPINNER = "● Searching… (12s · ↓ 64 tokens)"
@@ -234,12 +235,56 @@ def test_claude_current_approval_is_not_hidden_by_earlier_work_and_notices(conte
 
 @pytest.mark.parametrize("mode", ["accept-edits", "auto", "plan"])
 @pytest.mark.parametrize("control", ["", "? for shortcuts  ", "esc to cancel  ", "? for shortcuts\n"])
-@pytest.mark.parametrize("spinner", [AGY_SPINNER, "⣷ Running command... 5s"])
+@pytest.mark.parametrize("spinner", [AGY_SPINNER, "⣷  Running command... 5s"])
 def test_antigravity_spinner_with_mode_and_timer_footer(mode, control, spinner):
     screen = "\n".join([spinner, RULE, "> ", RULE, AGY_NOTICE, RULE,
                         control + AGY_STATUS.replace("accept-edits", mode)])
     assert server._runtime_activity(screen) == ("work", spinner)
     assert server._runtime_activity(screen.removeprefix(spinner + "\n")) == ("wait", "")
+
+
+# Spinner rows captured from agy 1.5.28: the thought title with and without
+# the elapsed time and cut at the pane width, tool labels, and a command before
+# its first second. The one-space row is accepted as well.
+AGY_1528_SPINNERS = [
+    "⣟  The specified command duration exceeds the synchronous timeout threshold, forcing execution into the background... 1s",
+    "⣷  The specified command duration exceeds the synchronous timeout threshold, forcing execution into the background. R...",
+    "⣯  Running command...",
+    "⡿  Running command... 1m 4s",
+    "⣻  Managing tasks...",
+    "⣷  Generating...",
+    "⣷  Loading...",
+    "⣟ Working...",
+]
+
+
+@pytest.mark.parametrize("spinner", AGY_1528_SPINNERS)
+def test_antigravity_reads_every_spinner_label_as_work(spinner):
+    screen = "\n".join([spinner, RULE, "> ", RULE, AGY_NOTICE, RULE, AGY_STATUS])
+    assert server._runtime_activity(screen) == ("work", spinner)
+
+
+@pytest.mark.parametrize("row", [
+    "  Noted (queued note one). Still waiting for sleep 40 to finish...",
+    "○ Thought for 6.4s (The specified command duration exceeds the synchronous timeout threshold, forcing execution int...)",
+    "⣷  The specified command duration exceeds the synchronous timeout threshold",
+    "⣷  Running command... 5s in an example",
+    "  ⣷  Working...",
+    "⣷",
+])
+def test_antigravity_does_not_read_a_reply_row_as_a_spinner(row):
+    screen = "\n".join([row, RULE, "> ", RULE, AGY_NOTICE, RULE, AGY_STATUS])
+    assert server._runtime_activity(screen) == ("wait", "")
+
+
+AGY_TIP = "└ Tip: Press ctrl+r to review pending artifacts."
+
+
+@pytest.mark.parametrize("above", [["⣻  Managing tasks..."], ["Noted (direct note three)."], []])
+def test_antigravity_tip_row_between_spinner_and_prompt(above):
+    screen = "\n".join([*above, AGY_TIP, RULE, ">", RULE, AGY_STATUS])
+    expected = ("work", above[0]) if above and above[0].startswith("⣻") else ("wait", "")
+    assert server._runtime_activity(screen) == expected
 
 
 @pytest.mark.parametrize("framed", [False, True])

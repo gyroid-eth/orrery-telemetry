@@ -1419,6 +1419,9 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 }
 .reader-fullscreen .conversation-list{margin-inline:-16px;padding-left:16px;padding-right:16px}
 .reader-fullscreen>.terminal-scroll.reader-terminal{padding-top:var(--reader-content-top);padding-bottom:var(--reader-input-space,100px)}
+/* The pane choices follow the record, so they, not the record, end above the input bar. */
+.reader-fullscreen>.terminal-scroll.conversation-mode:has(>.terminal-choices){padding-bottom:var(--reader-input-space,100px);overflow-y:auto}
+.reader-fullscreen .conversation-mode:has(>.terminal-choices) .conversation-list{padding-bottom:14px}
 
 /* Terminal uses the same full-screen reading surface, with an aligned tail. */
 .reader-fullscreen>.reader-terminal{display:flex;flex-direction:column;overflow:hidden}

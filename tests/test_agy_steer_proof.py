@@ -119,7 +119,7 @@ def prepared_steer(tmp_path, proof_pane):
 
 @pytest.mark.parametrize('raw', [None, '{}', '{"queuedMessages":"queue"}',
                                  '{"queuedMessages":"send-immediately"}'])
-@pytest.mark.parametrize('version', ['1.5.22', '1.5.27'])
+@pytest.mark.parametrize('version', ['1.5.22', '1.5.27', '1.5.28'])
 def test_live_proof_renews_and_is_removed_on_exit(prepared_steer, monkeypatch, raw, version):
     command, env, settings = prepared_steer
     if raw is not None:
@@ -250,6 +250,59 @@ def test_status_changes_withdraw_proof_and_clear_live_observation(prepared_steer
     set_proof(command, pane)
     agy._observe_steer_status(env, {**live, **override})
     assert ready.read_text().startswith('0:')
+    marker = 'v1:unsupported-version:1.3.6' if override == {'version': '1.3.6'} else ''
+    assert command('show-options', '-pqv', '-t', pane, agy.AGY_STEER_STATE) == marker
+
+
+@pytest.mark.parametrize('version', ['1.5.29', '2.0', '10.1.2.3'])
+def test_unsupported_version_names_the_refusal_without_a_proof(prepared_steer, monkeypatch, version):
+    command, env, settings = prepared_steer
+    launch = agy._steer_settings(settings.parents[2], env)
+    pane = env['TMUX_PANE']
+    pid = int(command('display-message', '-p', '-t', pane, '#{pane_pid}'))
+    monkeypatch.setattr(agy.os, 'tcgetpgrp', lambda _: os.getpgid(pid))
+    marker = f'v1:unsupported-version:{version}'
+    agy._observe_steer_status(env, {'product': 'antigravity', 'version': version, 'agent_state': 'working'})
+    assert Path(env['AGENTSTACK_GEMINI_STEER_READY']).read_text().startswith('0:')
+    waits = 0
+
+    def wait(*, timeout=None):
+        nonlocal waits
+        waits += 1
+        # The supervisor neither replaces the marker with a proof nor clears it.
+        assert command('show-options', '-pqv', '-t', pane, agy.AGY_STEER_STATE) == marker
+        if waits == 1:
+            raise subprocess.TimeoutExpired('agy', timeout)
+        return 0
+
+    assert agy._wait_for_agy(SimpleNamespace(pid=pid, poll=lambda: None, wait=wait), env, launch) == 0
+    assert waits == 2
+    assert command('show-options', '-pqv', '-t', pane, agy.AGY_STEER_STATE) == ''
+
+
+@pytest.mark.parametrize('payload', [
+    {'product': 'antigravity', 'version': '1.5.29 ; kill-server'},
+    {'product': 'antigravity', 'version': '1.5.29-rc.1'},
+    {'product': 'antigravity', 'version': '١.٥.٢٩'},
+    {'product': 'antigravity', 'version': ''},
+    {'product': 'antigravity', 'version': 1.6},
+    {'product': 'antigravity'},
+    {'product': 'unknown', 'version': '1.5.29'},
+])
+def test_unsupported_marker_publishes_only_a_plain_antigravity_version(prepared_steer, payload):
+    command, env, _ = prepared_steer
+    pane = env['TMUX_PANE']
+    set_proof(command, pane)
+    agy._observe_steer_status(env, {**payload, 'agent_state': 'working'})
+    assert command('show-options', '-pqv', '-t', pane, agy.AGY_STEER_STATE) == ''
+    assert command('list-sessions', '-F', '#{session_name}') == 'Fixture'
+
+
+def test_unsupported_marker_is_withdrawn_without_an_observation(proof_pane):
+    command, env = proof_pane
+    pane = env['TMUX_PANE']
+    agy._set_steer_proof(env, 'v1:unsupported-version:1.5.29')
+    agy._observe_steer_status(env, {'product': 'antigravity', 'version': '1.5.29', 'agent_state': 'working'})
     assert command('show-options', '-pqv', '-t', pane, agy.AGY_STEER_STATE) == ''
 
 

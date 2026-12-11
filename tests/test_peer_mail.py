@@ -7,6 +7,7 @@ import os
 import re
 import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
 import threading
@@ -1113,6 +1114,177 @@ def test_mtls_rejects_untrusted_client_and_wrong_server_pin_and_wildcard_bind(tm
         assert len(seen) == 1 and seen[0][0] == "trusted-peer"
 
 
+def test_handshake_cap_counts_only_unauthenticated_connections(tmp_path: Path) -> None:
+    cert_srv = generate_self_signed_ip_cert(tmp_path / "srv.pem", tmp_path / "srv.key", bind_ip="127.0.0.1")
+    cert_peer = generate_self_signed_ip_cert(tmp_path / "peer.pem", tmp_path / "peer.key", bind_ip="127.0.0.1")
+    seen: list[str] = []
+
+    def _on_deliver(peer_label: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        seen.append(str(payload.get("delivery_id")))
+        return 200, {"status": "Delivered", "id": len(seen)}
+
+    with PeerMailHttpsServer(
+        bind_ip="127.0.0.1",
+        port=0,
+        cert_path=cert_srv["cert_path"],
+        key_path=cert_srv["key_path"],
+        peers=[PeerEndpoint(label="peer", base_url="https://127.0.0.1:19999",
+                            ca_cert_path=cert_peer["cert_path"], cert_sha256=cert_peer["cert_sha256"])],
+        on_deliver=_on_deliver,
+        handshake_timeout=5.0,
+        max_pending_handshakes=2,
+    ) as srv:
+        assert srv._httpd is not None
+        slots = srv._httpd.handshake_slots
+
+        def wait_free(count: int) -> None:
+            deadline = time.monotonic() + 5.0
+            while slots._value != count:  # type: ignore[attr-defined]
+                assert time.monotonic() < deadline, f"free handshake slots stayed {slots._value}, expected {count}"  # type: ignore[attr-defined]
+                time.sleep(0.01)
+
+        client = PeerMailHttpsClient(
+            cert_path=cert_peer["cert_path"],
+            key_path=cert_peer["key_path"],
+            peers=[PeerEndpoint(label="srv", base_url=srv.base_url,
+                                ca_cert_path=cert_srv["cert_path"], cert_sha256=cert_srv["cert_sha256"])],
+            retry_delay=0.0,
+        )
+        peer_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        peer_tls.load_verify_locations(cert_srv["cert_path"])
+        peer_tls.load_cert_chain(cert_peer["cert_path"], cert_peer["key_path"])
+        held: list[socket.socket] = []
+        try:
+            # A pinned peer gives its slot back once authenticated: many open
+            # peer connections, more than the cap, leave room for the next one.
+            for _ in range(5):
+                raw = socket.create_connection(("127.0.0.1", srv.bound_port), timeout=5)
+                held.append(peer_tls.wrap_socket(raw, server_hostname="127.0.0.1"))
+                wait_free(2)
+            assert client.deliver("srv", {"delivery_id": "past-open-peers"})["status"] == "Delivered"
+
+            # Connections that never authenticate keep their slots. With both
+            # taken, a newcomer is closed at once instead of waiting.
+            held.extend(socket.create_connection(("127.0.0.1", srv.bound_port), timeout=5) for _ in range(2))
+            wait_free(0)
+            started = time.monotonic()
+            with socket.create_connection(("127.0.0.1", srv.bound_port), timeout=5) as refused:
+                try:
+                    data = refused.recv(1)
+                except ConnectionResetError:
+                    data = b""
+            assert data == b"" and time.monotonic() - started < 2.0
+
+            for sock in held[-2:]:
+                sock.close()
+            wait_free(2)
+            assert client.deliver("srv", {"delivery_id": "after-release"})["status"] == "Delivered"
+        finally:
+            for sock in held:
+                sock.close()
+    assert seen == ["past-open-peers", "after-release"]
+
+
+def _peer_client(node_a: _NodeHandle, node_b: _NodeHandle) -> PeerMailHttpsClient:
+    """node_a's own client certificate, pointed at node_b, for raw /v1/deliver calls."""
+    return PeerMailHttpsClient(
+        cert_path=node_a.cert_path,
+        key_path=node_a.key_path,
+        peers=[
+            PeerEndpoint(
+                label="peer-b",
+                base_url=f"https://127.0.0.1:{node_b.https_port}",
+                ca_cert_path=str(node_b.cert_path),
+                cert_sha256=node_b.cert_sha256,
+            )
+        ],
+    )
+
+
+def test_remote_body_image_paths_are_not_read_on_the_receiver(
+    mtls_pair: tuple[_NodeHandle, _NodeHandle], tmp_path: Path,
+) -> None:
+    from PIL import Image
+
+    node_a, node_b = mtls_pair
+    node_b.register("ImageTarget", program="claude-code")
+    private = tmp_path / "private"
+    private.mkdir()
+    image = private / "secret.png"
+    Image.new("RGB", (4, 4), (200, 10, 10)).save(image)
+    not_image = private / "notes.txt"
+    not_image.write_text("not an image", encoding="utf-8")
+
+    client = _peer_client(node_a, node_b)
+    # Before the fix the image was embedded from this computer's disk and the
+    # text file failed the delivery, so the sender could probe paths.
+    bodies = [f"see ![x]({image})", f"see ![x]({not_image})", f"see ![x]({private / 'missing.png'})"]
+    for body in bodies:
+        resp = client.deliver("peer-b", {
+            "delivery_id": str(uuid.uuid4()),
+            "sender_name": "ImageSender",
+            "recipient_name": "ImageTarget",
+            "subject": "image path",
+            "body_md": body,
+        })
+        assert resp["status"] == "Delivered"
+
+    inbox = node_b.call(
+        "fetch_inbox",
+        {"project_key": node_b.project_key, "agent_name": "ImageTarget", "include_bodies": True},
+    )
+    assert sorted(m["body_md"] for m in inbox) == sorted(bodies)
+    assert all(not m.get("attachments") for m in inbox)
+
+
+def test_remote_delivery_honours_recipient_contact_policy(mtls_pair: tuple[_NodeHandle, _NodeHandle]) -> None:
+    node_a, node_b = mtls_pair
+    for name in ("BlockedTarget", "ContactsTarget", "OpenGate"):
+        node_b.register(name, program="claude-code")
+    for name, policy in (("BlockedTarget", "block_all"), ("ContactsTarget", "contacts_only")):
+        node_b.call("set_contact_policy", {"project_key": node_b.project_key, "agent_name": name, "policy": policy})
+    client = _peer_client(node_a, node_b)
+
+    def deliver(recipient: str) -> dict[str, Any]:
+        return client.deliver("peer-b", {
+            "delivery_id": str(uuid.uuid4()),
+            "sender_name": "PolicySender",
+            "recipient_name": recipient,
+            "subject": "policy",
+            "body_md": "hello",
+        })
+
+    with pytest.raises(PeerMailDeliveryError) as blocked:
+        deliver("BlockedTarget")
+    assert (blocked.value.code, blocked.value.status) == ("CONTACT_BLOCKED", 403)
+    with pytest.raises(PeerMailDeliveryError) as required:
+        deliver("ContactsTarget")
+    assert (required.value.code, required.value.status) == ("CONTACT_REQUIRED", 403)
+
+    # contacts_only admits the remote sender once its shadow identity holds an
+    # approved link, as it would a local sender.
+    assert deliver("OpenGate")["status"] == "Delivered"
+    with sqlite3.connect(node_b.db_path) as conn:
+        shadow_id, project_id, stamp = conn.execute(
+            "SELECT id, project_id, inception_ts FROM agents WHERE name = 'PolicySender@peer-a'"
+        ).fetchone()
+        (target_id,) = conn.execute("SELECT id FROM agents WHERE name = 'ContactsTarget'").fetchone()
+        conn.execute(
+            "INSERT INTO agent_links (a_project_id, a_agent_id, b_project_id, b_agent_id, status, reason,"
+            " created_ts, updated_ts) VALUES (?, ?, ?, ?, 'approved', 'test', ?, ?)",
+            (project_id, shadow_id, project_id, target_id, stamp, stamp),
+        )
+    assert deliver("ContactsTarget")["status"] == "Delivered"
+
+    def inbox(name: str) -> list[dict[str, Any]]:
+        return node_b.call(
+            "fetch_inbox", {"project_key": node_b.project_key, "agent_name": name, "include_bodies": True}
+        )
+
+    assert inbox("BlockedTarget") == []
+    assert [m["from"] for m in inbox("ContactsTarget")] == ["PolicySender@peer-a"]
+
+
 def test_duplicate_delivery_id_deduplicates_single_message_and_signal(
     mtls_pair: tuple[_NodeHandle, _NodeHandle],
 ) -> None:
@@ -1819,8 +1991,8 @@ def test_harness_script_syntax_and_guardrails(tmp_path: Path) -> None:
     assert r_repo.returncode != 0
     assert "repository root" in r_repo.stderr
 
-    # Refuse live ports 8765 / 8770 / 8791 / 18765 / 8781
-    for live_port in ("8765", "8770", "8791", "18765", "8781"):
+    # Refuse live ports 8765 / 8770 / 8791 / 18765 / 18766 / 18767 / 8781 / 9443
+    for live_port in ("8765", "8770", "8791", "18765", "18766", "18767", "8781", "9443"):
         r_port = subprocess.run(
             [
                 "bash",

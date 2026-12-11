@@ -108,8 +108,9 @@ AGY_PLACEHOLDER = {
 }
 DSH_PLACEHOLDER = 'Say something, or type / for commands…'
 DSH_COMPACT_WELCOME_PROMPT = re.compile(r'^(\s*│ )(❯)(\S.*)$')
-DSH_PASTE = re.compile(r'▸ (\d+) lines?・(\d+) chars?・(.+?)・hover to peek')
-DSH_PASTE_COUNTS = re.compile(r'▸ ([1-9][0-9]{0,8}) lines?・([1-9][0-9]{0,8}) chars?・hover to peek')
+DSH_PASTE = re.compile(
+    r'▸ ([1-9][0-9]{0,8}) lines?・([1-9][0-9]{0,8})'
+    r'(?: chars?・(?:(?P<preview>.+?)・)?hover to peek| *・hover to\n +chars? +peek)')
 DSH_PASTE_STYLE = re.compile(r'\x1b\[38;5;145m(?=▸ )')
 SLASH_NAME = re.compile(r'/[\w.:-]+')
 CODEX_SKILL_NAME = r'[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*'
@@ -203,6 +204,7 @@ class Frame:
     paste_chars: int | None = None
     codex_queue_hint: bool = False
     paste_lines: int | None = None
+    dsh_paste_preview: str | None = None
     command_ends_at_cursor: bool = False
     mcp_preparing: bool = False
     compacting: bool = False
@@ -977,15 +979,19 @@ def _frame(fields, lines, pane, *, size=None):
         elif editor == 'agy':
             sized_paste = AGY_PASTE.fullmatch(draft)
         elif editor == 'dsh' and framed and left == '⌸' and glyph == '❯' and first.strip() in ('', '⛶'):
-            # Narrow dsh omits the preview but keeps the native styled pill
-            # on its own row, directly above the otherwise empty caret row.
-            if (cursor == start+2 and not plain[cursor].strip()
+            # Narrow dsh wraps the two labels in separate columns. The
+            # logical caret can share the second row of the rendered card.
+            caret_on_card = (cursor == start+2 and column == len(prefix)+2
+                             and bool(plain[cursor].strip()) and not plain[cursor+1].strip())
+            if (cursor > start+1 and (caret_on_card or not plain[cursor].strip())
                     and DSH_PASTE_STYLE.search(lines[start+1])):
-                dsh_paste = DSH_PASTE_COUNTS.fullmatch(draft)
+                end = cursor+1 if caret_on_card else cursor
+                card = '\n'.join(row.rstrip() for row in plain[start+1:end]).lstrip()
+                dsh_paste = DSH_PASTE.fullmatch(card)
         paste_chars = int(sized_paste[1]) if sized_paste else None
         paste_lines = None
         if dsh_paste:
-            paste_lines, paste_chars = map(int, dsh_paste.groups())
+            paste_lines, paste_chars = map(int, dsh_paste.group(1, 2))
         command_menu = None
         if editor == 'codex' and draft.startswith('$'):
             command_menu = _codex_skill_menu(lines, plain, start)
@@ -1032,6 +1038,7 @@ def _frame(fields, lines, pane, *, size=None):
                      claude_paste=claude_paste, slash_view=slash_view, scrolled=scrolled,
                      draft_continues=more_below or bool(tail and not (lower or footer)),
                      paste_chars=paste_chars, codex_queue_hint=codex_queue_hint, paste_lines=paste_lines,
+                     dsh_paste_preview=dsh_paste['preview'] if dsh_paste else None,
                      command_menu=command_menu,
                      command_ends_at_cursor=column == command_end,
                      command_after_separator=command_end is not None and column == command_end + 1,
@@ -1255,13 +1262,19 @@ def visible_cells(text):
     return sum(2 if east_asian_width(char) in ('F', 'W') else 1 for char in text if not char.isspace())
 
 
+def _dsh_preview_matches(preview, text):
+    preview = ' '.join(preview.split()).removesuffix('…').removesuffix('...').rstrip()
+    return bool(preview) and ' '.join(text.split()).startswith(preview)
+
+
 def _matches_paste_summary(view, text):
     if view.draft_continues:
         return False
     if view.paste_chars is not None:
         if view.editor == 'dsh':
             return (view.paste_lines == text.count('\n') + 1
-                    and view.paste_chars == len(text.encode('utf-16-le')) // 2)
+                    and view.paste_chars == len(text.encode('utf-16-le')) // 2
+                    and (view.dsh_paste_preview is None or _dsh_preview_matches(view.dsh_paste_preview, text)))
         return view.paste_chars == len(text)
     if view.editor == 'agy' and view.draft:
         # Antigravity reports lines for a paste containing newlines and
@@ -1309,9 +1322,8 @@ def ready(observed, text, *, operator=False, picker_completed=False):
         return bool(marker and int(marker[2])==text.count('\n')+1)
     if observed.dsh:
         marker=DSH_PASTE.fullmatch(' '.join(observed.draft.split()))
-        if marker:
-            preview=marker[3].removesuffix('…').removesuffix('...').rstrip()
-            return (bool(preview) and ' '.join(text.split()).startswith(preview)
+        if marker and marker['preview'] is not None:
+            return (_dsh_preview_matches(marker['preview'], text)
                     and int(marker[1])==text.count('\n')+1
                     and int(marker[2])==len(text.encode('utf-16-le'))//2)
     return False

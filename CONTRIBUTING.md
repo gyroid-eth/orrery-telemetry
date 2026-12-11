@@ -27,9 +27,15 @@ note that `tests/conftest.py` strips `AGENTSTACK_*` from the environment for
 the whole session, so a shell started by an installed stack runs the suite
 the way CI does.
 
+On a machine where other agents are also working, do not run the full suite
+with `-n auto`. Several agents following the command above at once stack
+dozens of test processes, which can make the machine and the services on it,
+such as Mail, stop responding. Run only the test files related to your change,
+with `-n 2` at most, and leave the full suite to the pull request's CI.
+
 With `ORRERY_CI_SHADOW=off`, pull requests whose changes are only Markdown
-files or images under `docs/` run the documentation, anchor, release-note and
-publication checks on Ubuntu, together with the tests that read the README,
+files or images under `docs/`, other than the input documents named below, run
+the documentation, anchor, release-note and publication checks on Ubuntu, together with the tests that read the README,
 the examples and `docs/api.md`. The documentation scope never uses shadow
 mode: the macOS, Windows and other Ubuntu jobs are skipped, not run alongside.
 Shadow mode applies to the code scopes, where those checks and the full
@@ -58,7 +64,10 @@ skill definitions run the full suite because the installer and runtime read
 them as input: `claude/CLAUDE.md`, `codex/AGENTS.md`,
 `templates/fresh/{claude/CLAUDE,codex/AGENTS}.md`,
 `bin/lib/harness_instructions.md`, `skills/*/SKILL.md` and the package
-metadata read when a distribution is built. The WSL anchor and configuration
+metadata read when a distribution is built, including
+`integrations/codex_app/README.md`. So do the guides that tests parse:
+`docs/fresh-global-update.md`, `docs/agentstack-mail.en.md` and
+`docs/global-delivery-client{,.en}.md`. The WSL anchor and configuration
 helpers, the Codex App MCP server and its launcher also use the full workflow
 because they support multiple components.
 The `selected tests passed` check verifies each planned job, including each

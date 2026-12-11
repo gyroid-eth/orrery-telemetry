@@ -17,6 +17,9 @@ autonomous inter-agent messaging (**ORRERY Mail**), the mobile relay, and the in
 > For installation and day-to-day use, start with the main browser cockpit repository [**gyroid-eth/orrery**](https://github.com/gyroid-eth/orrery)—its one-line installer sets up both the Cockpit and Telemetry together.
 > → [**Quick start and guides (ORRERY README)**](https://github.com/gyroid-eth/orrery/blob/master/README.en.md#get-started)
 
+> **Updating an existing installation: switching from project scope to instance scope**
+> A new ORRERY Mail installation starts in **instance scope** (new), so no cutover is needed. Existing **project scope** (legacy) installations stay unchanged by normal installs and updates. Switch them only with [`agentstack-cutover`](docs/instance-scope-cutover.en.md) (`agentstack-scope-migrate plan` is read-only inspection).
+
 ---
 
 ## What this repository does
@@ -32,18 +35,6 @@ ORRERY spans two repositories. [`gyroid-eth/orrery`](https://github.com/gyroid-e
 | **Multi-harness Launcher & Hooks** | Unified launch, restart, permission switching, and session resume across Claude Code, Codex, Gemini (Antigravity), dsh, and Hermes | Local `tmux` |
 | **Mobile Relay** | Serves the phone/tablet web view and relays live snapshots and mid-turn Steer instructions privately over Tailscale | `127.0.0.1:8781` (optional Tailscale Serve) |
 | **Installer & Diagnostics** | Cross-platform setup (`scripts/install.sh`), health diagnostics (`agentstack-doctor`), and self-checks (`agentstack-selftest`) for macOS, Ubuntu, and WSL2 | Local CLI |
-
-Dashboard API 74 supports live effort changes for dsh and Hermes and reports effort availability in the agent roster. API 75 adds optional file-reading and reserved batch-editing guidance for standard launches. [Dashboard API reference](docs/api.en.md)
-
-When `GET /api/version` reports `machine_resources: true` (macOS and Linux/WSL), Telemetry reports load, memory, `/tmp` space, and GPU utilisation where available, closes orphaned automation browsers over loopback, and relays measurements and browser close requests across Peer Mail machines. [Machine resources and browsers](docs/api.en.md#machine-resources)
-
-API 80 reads one Mail topic's messages with every recipient's read and ack times. [Reading one Mail topic](docs/api.en.md#get-apimailtopic)
-
-A new ORRERY Mail installation starts in **instance scope** (new): when the installer
-initializes an empty database it writes one canonical project and
-`namespace_metadata.scope_mode=instance`, so no cutover is needed. Existing
-**project scope** (legacy) installations are left unchanged by normal installs and
-updates; switch them with [`agentstack-cutover`](docs/instance-scope-cutover.en.md) (`agentstack-scope-migrate plan` is read-only inspection).
 
 ---
 

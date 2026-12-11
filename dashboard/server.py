@@ -58,7 +58,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs, urlencode
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 80
+API_GENERATION = 81
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -3404,6 +3404,8 @@ def _card_antigravity_permissions(plan, screen_launch, project, identity, *, sel
         spec = None
     if spec is None:
         return agent_card.antigravity_tool_permissions(None)
+    if plan.get("standalone") is False and "browser_mode" not in spec["tools"]:
+        spec = {**spec, "tools": {**spec["tools"], "browser_mode": "off"}}
     browser_mode = spec["tools"].get("browser_mode")
     if (screen_launch and plan.get("screen_tmux") == identity
             and screen_launch["project"] == project
@@ -3503,7 +3505,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
         effort_extra["effort_unavailable"] = "unreported"
     decode = None
     provenance = {}
-    state = None
+    state = {}
     permission_reason = (_PERMISSION_SETTINGS_MISSING if kind in {"claude", "codex", "antigravity", *harness_runtime.HARNESSES}
                          else _PERMISSION_UNSUPPORTED)
     if kind == "codex":
@@ -3513,9 +3515,10 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
         effort = runtime.get("dsh_card_effort")
 
     transcript = row.get("transcript_path") if row.get("history_binding") == "bound" else None
-    if registration and transcript and _valid(name):
-        children = Path(RUNTIME_DIR) / "child-agents"
+    children = Path(RUNTIME_DIR) / "child-agents"
+    if registration and kind and _valid(name):
         state = _card_child_state(children, name, registration)
+    if registration and transcript and _valid(name):
         state_parent = agent_card.parent_name(state.get("parent_agent"), name)
         servers = {}
         chrome = isolated = False
@@ -3670,6 +3673,18 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
     if (permission_reason == _PERMISSION_SETTINGS_MISSING and computer is None and browser is None
             and row.get("running") is True and session.get("mail_disabled") != "1"):
         observed = _card_process_permissions(session, process_tree, program, kind)
+
+    if state.get("spawn_tools") and session.get("mail_disabled") != "1":
+        launch = agent_card.launch_tool_permissions(state["spawn_tools"])
+        current = {"computer_use": computer, "browser_use": browser, **observed}
+        for key in ("computer_use", "browser_use"):
+            if key == "computer_use" and managed_screen and row.get("running"):
+                continue
+            if current.get(key) is None and launch[key] is not None:
+                observed.pop(f"{key}_reason", None)
+                observed.update({key: launch[key], f"{key}_source": "launch"})
+                if key == "browser_use" and launch["browser_mode"] is not None:
+                    observed["browser_mode"] = launch["browser_mode"]
 
     if (kind in {"claude", "codex", "antigravity"} and registration and transcript and not parent
             and not os.path.lexists(Path(RUNTIME_DIR) / "child-agents" / f"{name}.json")
@@ -4012,8 +4027,10 @@ class _FinishedRosterRow:
 
     def card_version(self, *, read_permissions, fs=None):
         kind = self.kind
-        if kind is None or (kind != "antigravity" and not self.transcript):
+        if kind is None:
             return ()
+        if kind != "antigravity" and not self.transcript:
+            return read_permissions()
         fv = fs.file_version if fs is not None else file_version
         ftv = fs.target_version if fs is not None else _file_target_version
         di = fs.directory_identity if fs is not None else directory_identity
@@ -10953,8 +10970,14 @@ _AGY_RULE = re.compile(r"[─━]{8,}")
 _AGY_PROMPT = re.compile(r">(?:[ \t]+(.*))?")
 _AGY_TIMER = re.compile(
     r" *● \[(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\] (?:\d+[hms](?: \d+[ms]){0,2}) timer running")
+# agy draws two spaces after the spinner glyph and names the current step: a
+# fixed label, the running tool, or the model's thought title cut at the pane
+# width. After the first second it appends the elapsed time. The cockpit bridge
+# reads the same row with AGY_SPINNER.
 _AGY_WORK = re.compile(
-    r"[⠁-⣿] (?:Working|Running command)(?:\.{3}|…)(?: (?:\d+h )?(?:\d+m )?\d+s)?")
+    r"[⠁-⣿]\s+\S.*(?:\.{3}|…)(?: (?:\d+h )?(?:\d+m )?\d+s)?")
+# During a turn with pending artifacts agy shows this row under the spinner.
+_AGY_TIP = re.compile(r"└ Tip: \S.*")
 _CLAUDE_WARNING_START = re.compile(r"( {2,})⚠️?[ \t]+(\S.*)")
 _CLAUDE_WRAPPED_PROGRESS = re.compile(
     r"\((?:running [^()·]{1,80} · )?(?:(\d+)h )?(?:(\d+)m )?(\d+)s"
@@ -11660,11 +11683,12 @@ def _agy_runtime_activity(lines, fenced_rows):
                 or _AGY_WORK.fullmatch(value) or _activity_boundary(value)):
             return None
     del rows[offset:]
-    # A top border and a native timer can sit between the spinner and prompt.
+    # A top border, a native timer, and agy's tip row can sit between the
+    # spinner and prompt.
     for index, row in reversed(rows[-5:]):
         if index in fenced_rows:
             break
-        if _AGY_RULE.fullmatch(row.strip()) or index in timers:
+        if _AGY_RULE.fullmatch(row.strip()) or index in timers or _AGY_TIP.fullmatch(row):
             continue
         if _AGY_WORK.fullmatch(row):
             return "work", row
@@ -14129,6 +14153,9 @@ def _spawn_browser_catalog():
     browser = prefs.get("personal_browser", "chrome")
     catalog = {"browser_modes": modes,
                "browser": {"ego": ego_catalog,
+                           **({"temporary": unavailable["temporary"]} if "temporary" in unavailable else {}),
+                           **({"harness_reasons": {"antigravity": unavailable["antigravity"]}}
+                              if "antigravity" in unavailable else {}),
                            "public_profile": prefs["public_profile"],
                            "login_profiles": prefs["login_profiles"],
                            "login_profile_count": len(prefs["login_profiles"])}}
@@ -14211,8 +14238,10 @@ def _spawn_computer_catalog():
         return {"computer_use": not reason, "computer_use_transport": "orrery-screen",
                 "computer_modes": ["off"] if reason else ["off", "view", "control"],
                 **({"computer_use_reason": reason} if reason else {})}
+    if sys.platform == "darwin" and not FRESH_MODE:
+        return {"computer_use": True, "computer_modes": ["off", "view", "control"]}
     return {"computer_use": sys.platform == "darwin",
-            **({"computer_modes": ["off", "view", "control"]} if sys.platform == "darwin" and not FRESH_MODE else {})}
+            "computer_use_reason": "Computer use is unavailable in this launch mode."}
 
 
 def spawn_names_payload() -> dict:
@@ -15539,9 +15568,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         reason = _spawn_computer_catalog().get("computer_use_reason")
         if reason:
             return {"ok": False, "error": reason}
-    if requested_name and re.fullmatch(
-            r"[A-Z][A-Za-z]{1,63}(?:-[A-Z][A-Za-z]{1,63})?",
-            requested_name) is None:
+    if requested_name and agent_card.SPAWN_NAME.fullmatch(requested_name) is None:
         return {"ok": False, "error": "name invalid"}
     if requested_name and _spawn_name_status(requested_name) != "available":
         return {"ok": False, "error": "name is occupied or cannot be verified"}
@@ -15573,6 +15600,10 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
                                 "<child-token-file>", "<child-task-file>" if embed_task else None),
             "launcher_env": _spawn_env_overrides(payload, spec),
         }
+    tool_fields = {}
+    if parent:
+        tool_fields = {"tools_defaulted": "tools" not in payload,
+                       **agent_card.launch_tool_permissions(None)}
 
     if not standalone and not peer_parent:
         parent_token, error = _verify_local_spawn_parent(parent, project_key)
@@ -16068,9 +16099,20 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
                 return failed_spawn_result(
                     f"{reason} ({error})" if reason else error,
                     detail=tail, **_spawn_log_failure(log_path))
+            if tool_fields:
+                state = _card_child_state(Path(RUNTIME_DIR) / "child-agents", child_name,
+                                          {"agent_id": registered_agent_id, "project_key": project_key,
+                                           "program": program})
+                if isinstance(plan := state.get("gemini_launch"), dict):
+                    permissions = _card_antigravity_permissions(plan, None, project_key, "")
+                    tool_fields.update({key: permissions.get(key) for key in
+                                        ("computer_use", "browser_use", "browser_mode")})
+                else:
+                    tool_fields.update(agent_card.launch_tool_permissions(state.get("spawn_tools")))
             return {
                 "ok": True,
                 **launch_notices,
+                **tool_fields,
                 "child_name": child_name,
                 "requested_name": requested_name,
                 "name_substituted": name_substituted,
@@ -16091,6 +16133,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             pending = {
                 "ok": True,
                 **launch_notices,
+                **tool_fields,
                 "pending": True,
                 "child_name": child_name,
                 "requested_name": requested_name,
@@ -16678,6 +16721,28 @@ _PEER_RELAY_SPAWN_PATHS = frozenset({
 _PEER_RELAY_PREFIX = "/api/peer-relay/"
 _PEER_RELAY_MAX_POST_BYTES = 12 * 1024 * 1024
 _PEER_RELAY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+# The other computer chooses the Content-Type of what it returns. Only types a
+# route really serves get through, so a peer cannot hand this origin a page or
+# a script. Every route may answer JSON (its results and errors).
+_PEER_RELAY_RASTER_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+_PEER_RELAY_ROUTE_TYPES = {
+    "/view/portrait": _PEER_RELAY_RASTER_TYPES,
+    # A 416 answer carries application/octet-stream with an empty body.
+    "/view/conversation/document-media": _PEER_RELAY_RASTER_TYPES | {
+        "application/pdf", "video/mp4", "video/quicktime", "video/webm", "application/octet-stream",
+    },
+    "/reader-pane": frozenset({"text/html"}),
+}
+# Applies to this origin only. The phone relay re-serves these bodies under
+# its own per-page policy (pane, media or default) and ignores this header.
+_PEER_RELAY_RESPONSE_CSP = "sandbox; default-src 'none'"
+
+
+def _peer_relay_content_type_allowed(relay_path: str, content_type: str) -> bool:
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    return media_type == "application/json" or media_type in _PEER_RELAY_ROUTE_TYPES.get(relay_path, ())
+
+
 _PEER_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _PEER_MACHINE_RESOURCE_PATHS = {machine_resources.GET_PATH, machine_resources.CLOSE_PATH}
 _PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
@@ -18105,11 +18170,17 @@ class Handler(BaseHTTPRequestHandler):
             with _PEER_SNAPSHOT_LOCK:
                 _PEER_SNAPSHOT_CACHE.pop(key, None)
 
+        if not _peer_relay_content_type_allowed(relay_path, ctype):
+            self._send(502, b'{"ok":false,"error":"peer_relay_content_type"}', "application/json; charset=utf-8")
+            return
+
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         length_val = head_len if (method == "HEAD" and head_len is not None) else str(len(raw_resp))
         self.send_header("Content-Length", length_val)
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", _PEER_RELAY_RESPONSE_CSP)
         for key, value in extra_headers:
             self.send_header(key, value)
         self.end_headers()
@@ -18207,6 +18278,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path=='/api/spawn-names':
                 payload=spawn_names_payload()
                 payload['capabilities']={'worktree':False,'browser':False,'tools':False,'terminal_open':False,'annotations':False}
+                payload['browser']={'temporary':{'reason':'ORRERY Browser is unavailable in Fresh mode.'}}
             elif path=='/api/browser-profiles':
                 payload={'profiles':_browser_profiles_cached(),'ego':_browser_ego_state(profile_status=True)}
             elif path=='/api/browser-prefs':
