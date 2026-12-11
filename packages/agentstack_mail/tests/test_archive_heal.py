@@ -179,6 +179,10 @@ def test_process_exit_does_not_wait_for_archive_gc(
     env = dict(os.environ)
     env["HOME"] = str(home)
     env["AGENTSTACK_MAIL_MANAGEMENT_SOCKET"] = ""
+    # The subprocess does not inherit the checkout's sys.path from conftest.
+    package_src = str(Path(__file__).resolve().parents[1] / "src")
+    pythonpath = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{package_src}{os.pathsep}{pythonpath}" if pythonpath else package_src
     started = time.monotonic()
     # The probe's fake GC sleeps for 30 s. A joined worker thread would keep
     # the interpreter alive until then; the timeout turns that into a clear
