@@ -20,7 +20,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from dashboard import server
+from dashboard import display_cache, server
 
 ROWS = [
     {"name": "LiveWorker", "category": "agent", "running": True, "act_state": "work",
@@ -311,7 +311,7 @@ def test_http_roster_retry_uses_the_original_wait_deadline(monkeypatch, http):
     entered, release = threading.Event(), threading.Event()
     old = {"name": "Old", "category": "retired", "running": False}
     new = {"name": "New", "category": "agent", "running": True}
-    real_wait = server.wait
+    real_wait = display_cache.wait
     refresh = None
 
     def complete():
@@ -341,7 +341,7 @@ def test_http_roster_retry_uses_the_original_wait_deadline(monkeypatch, http):
     monkeypatch.setattr(server, "FRESH_MODE", False)
     monkeypatch.setattr(server, "_AGENTS_REUSE", server._DisplayReuse(60))
     monkeypatch.setattr(server, "build_agents", build)
-    monkeypatch.setattr(server, "wait", expire_pending_wait)
+    monkeypatch.setattr(display_cache, "wait", expire_pending_wait)
     assert json.loads(http("/api/agents?scope=live"))["retired"] == ["Old"]
 
     with ThreadPoolExecutor(max_workers=1) as pool:
