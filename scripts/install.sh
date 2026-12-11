@@ -52,6 +52,7 @@ TIER_OPTION=""
 DSH_OPT_IN=""
 HERMES_OPT_IN=""
 DSH_NODE="${AGENTSTACK_DSH_NODE:-}"
+TEMPORARY_BROWSER_EXECUTABLE="${AGENTSTACK_TEMPORARY_BROWSER_EXECUTABLE:-}"
 MANAGED_SPAWN_CONFIG_SETTING="${AGENTSTACK_MANAGED_SPAWN_CONFIG:-}"
 RUNTIME_MODE_SETTING="${AGENTSTACK_RUNTIME_MODE:-}"
 FRESH_CONTEXT_SETTING="${AGENTSTACK_FRESH_CLIENT_CONTEXT:-}"
@@ -786,6 +787,7 @@ resolve_setting() {
 
 resolve_setting PORT AGENTSTACK_PORT 8770
 resolve_setting DSH_NODE AGENTSTACK_DSH_NODE "" kept
+resolve_setting TEMPORARY_BROWSER_EXECUTABLE AGENTSTACK_TEMPORARY_BROWSER_EXECUTABLE ""
 resolve_setting MANAGED_SPAWN_CONFIG_SETTING AGENTSTACK_MANAGED_SPAWN_CONFIG ""
 resolve_setting RUNTIME_MODE_SETTING AGENTSTACK_RUNTIME_MODE legacy kept
 resolve_setting FRESH_CONTEXT_SETTING AGENTSTACK_FRESH_CLIENT_CONTEXT "" kept
@@ -3137,6 +3139,9 @@ install_payload() {
     cp "$REPO_ROOT/bin/agentstack-codex-setup" "$BIN_DIR/agentstack-codex-setup"
     cp "$REPO_ROOT/bin/agentstack-claude-setup" "$BIN_DIR/agentstack-claude-setup"
     cp "$REPO_ROOT/bin/agentstack-mailctl" "$BIN_DIR/agentstack-mailctl"
+    # Connects this computer's Mail to another computer (pair / join / status);
+    # it runs the implementation inside the Mail environment.
+    cp "$REPO_ROOT/bin/agentstack-peer-mail" "$BIN_DIR/agentstack-peer-mail"
     chmod +x "$BIN_DIR/agentstack-uninstall" "$BIN_DIR/agentstack-doctor" \
       "$BIN_DIR/agentstack-selftest" "$BIN_DIR/agentstack-merge-settings" \
       "$BIN_DIR/agentstack-merge-claude-mcp" \
@@ -3144,7 +3149,7 @@ install_payload() {
       "$BIN_DIR/agentstack-persistent" "$BIN_DIR/agentstack-persistent-deliver" \
       "$BIN_DIR/agentstack-preregister-child" "$BIN_DIR/agentstack-await-reply" "$BIN_DIR/agentstack-mobile" \
       "$BIN_DIR/agentstack-codex-bootstrap" "$BIN_DIR/agentstack-resume" "$BIN_DIR/agentstack-purge-child-resume" "$BIN_DIR/agentstack-codex-setup" "$BIN_DIR/agentstack-claude-setup" \
-      "$BIN_DIR/agentstack-mailctl" "$BIN_DIR/agentstack-protected-roots"
+      "$BIN_DIR/agentstack-mailctl" "$BIN_DIR/agentstack-peer-mail" "$BIN_DIR/agentstack-protected-roots"
   fi
 }
 
@@ -3587,6 +3592,7 @@ write_env_file() {
   AGENTSTACK_INSTALL_GEMINI_MODEL="${GEMINI_MODEL_SETTING:-}" \
   AGENTSTACK_INSTALL_GEMINI_EFFORT="${GEMINI_EFFORT_SETTING:-}" \
   AGENTSTACK_INSTALL_DASHBOARD_ORIGINS="${DASHBOARD_ALLOWED_ORIGINS_SETTING:-}" \
+  AGENTSTACK_INSTALL_TEMPORARY_BROWSER_EXECUTABLE="${TEMPORARY_BROWSER_EXECUTABLE:-}" \
   "$PYTHON_BIN" - "$ENV_FILE" "$PYTHON_BIN" <<PY
 import os
 import pathlib
@@ -3598,6 +3604,7 @@ path = pathlib.Path(sys.argv[1])
 values = {
     "AGENTSTACK_PORT": "$PORT",
     "AGENTSTACK_DASHBOARD_ALLOWED_ORIGINS": os.environ.get("AGENTSTACK_INSTALL_DASHBOARD_ORIGINS", ""),
+    "AGENTSTACK_TEMPORARY_BROWSER_EXECUTABLE": os.environ["AGENTSTACK_INSTALL_TEMPORARY_BROWSER_EXECUTABLE"],
     "AGENTSTACK_LABEL_PREFIX": "$LABEL_PREFIX",
     # An install that chose its own label prefix gets its own mail service
     # label too. Otherwise agentstack-mailctl falls back to the built-in

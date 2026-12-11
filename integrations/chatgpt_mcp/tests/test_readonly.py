@@ -420,7 +420,7 @@ def test_http_legacy_mode_and_mode_mismatch(tmp_path):
 
 
 @pytest.mark.parametrize("api", [
-    34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 52, 53, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+    34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 52, 53, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81,
 ])
 def test_supported_fresh_generations_still_require_fresh_contract(api):
     version = {**FRESH, "api": api}
@@ -430,7 +430,7 @@ def test_supported_fresh_generations_still_require_fresh_contract(api):
     assert data.scope["includes_unobserved"] is True
 
 
-@pytest.mark.parametrize("api", [67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80])
+@pytest.mark.parametrize("api", [67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81])
 def test_legacy_snapshot_accepts_recent_generations(api):
     data = snapshot(FakeDashboard({**LEGACY, "api": api}, AGENTS_LEGACY), "legacy", project_key=PROJECT)
     assert data.scope["kind"] == "legacy_project"

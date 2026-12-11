@@ -117,7 +117,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":80}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":81}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -251,7 +251,11 @@ Same-origin `GET /api/spawn-workspace?provider=…&dir=…` returns only `{"allo
 
 API 49 adds per-harness `browser_modes` to `GET /api/spawn-names`. Set `tools.browser_mode` to `off`, `temporary`, or `personal` when launching. This selection is exclusive with legacy browser options.
 
-On macOS, `GET /api/spawn-names` includes `browser.temporary_browser_name: "Brave"` when Temporary is available and executable Brave Browser is installed instead of Google Chrome in the standard application directories. The mobile launch catalog includes the same field on eligible harnesses. If absent, keep the existing Temporary Chrome label. Launch with `browser_mode: "temporary"` as before, without a personal browser ID.
+When Temporary is available, `GET /api/spawn-names` can include `browser.temporary_browser_name` with the selected browser's display name. The mobile launch catalog includes the same field on eligible harnesses. Display “Temporary” followed by the reported name, or “Temporary Chrome” when the name is absent or empty. Launch with `browser_mode: "temporary"` and omit the personal browser ID. An invalid executable override is reported in `browser.temporary.override_reason` while automatic discovery continues.
+
+When the catalog offers ego lite, send `tools.browser_mode: "ego"` with `tools.browser_auth` (`public` or `login`) or a catalog profile ID in `tools.browser_profile`. Supply the exact profile ID when selecting `login` with multiple login profiles.
+
+API 81 reports unavailability in `browser.temporary.reason`, `browser.harness_reasons`, and `computer_use_reason` where applicable. Fresh delegated launches accept explicit Off for Browser and Computer use.
 
 API 58 can return a `personal_browser_status` entry `{reason, unavailable}` per harness that uses Chrome DevTools MCP for My Chrome on macOS or WSL. When the entry carries a reason, the launch form defaults to Temporary Chrome if offered, or Off otherwise. The form only disables My Chrome when `unavailable: true` confirms that Chrome is stopped or its debugging endpoint is unreachable. On macOS, when Chrome is stopped, the check looks for Google Chrome in `/Applications` and `~/Applications` and shows installation guidance if neither contains it. A new check preserves any mode the user has selected.
 
@@ -1066,6 +1070,8 @@ dsh / Hermes accept `base` / `tools` only when the selection can be represented 
 
 Since API 41, the standard `/api/spawn` applies the installer's `AGENTSTACK_CHILD_DEFAULT_TOOLS` to Claude, Codex, dsh and Hermes when both `base` and `tools` are omitted. NEW AGENT uses this path. The launcher evaluates defaults for the provider and final working directory, and reports any unavailable items it omits. Explicit selections take precedence. An empty `tools: {}` or `base: "default"` with no extra tools still passes `--base default`, as in API 8, to suppress installer defaults. Unavailable explicit tools stop the launch.
 
+Since API 81, a successful delegated launch reports `tools_defaulted`, `browser_use`, `browser_mode`, and `computer_use`. Omitting `tools` sets `tools_defaulted: true` and keeps the existing launch behavior. The values describe tools assigned by ORRERY. `browser_use` is a boolean and `computer_use` is `off`, `view`, or `control`. Unconfirmed values are `null`. For an asynchronous launch, read the effective values from `result` in `GET /api/spawn-status` once the state is `ready`. The saved values also appear in `GET /api/agents`. Standalone and dry-run responses are unchanged.
+
 API 75 accepts `tools.efficient_file_io` (boolean) for standard Claude Code, Codex, Antigravity, dsh and Hermes launches. `true` adds guidance on reading files and making reserved batch edits. The default is off. `GET /api/spawn-names` includes the compatibility generation in `api` and advertises standard support through `supports_efficient_file_io`.
 
 Since API 44, `{"tools":{"chrome_extension":true}}` enables the configured `chrome@openai-bundled` plugin for a Codex child in `/api/spawn` and tool-changing `/api/jump`. macOS supports combining it with `orrery-screen`.
@@ -1238,6 +1244,12 @@ Folder rows contain `index`, `label` and the canonical `path` inside an allowed 
 Only entries for the actual home directory include `home: true` in presets, roots, breadcrumbs, browse and search results, and `last_directory`. The phone displays those entries as `~`. A folder named `~` has the usual path and tooltip.
 
 `POST /view/spawn` continues to accept an integer `directory`. The catalog lists available presets in their original order, and all indices are scoped to the catalog. The relay revalidates the selected canonical directory and then checks the session epoch before forwarding the launch. It sets `require_spawn_root: true` on its local `POST /api/spawn` call. That option requires a canonical absolute directory within the Dashboard's current spawn roots, including in dry runs. When the desktop accepts a launch with `remember_directory: true`, the relay remembers one folder in memory. The next catalog in the same session epoch offers the revalidated folder as `last_directory`, including in Demo mode. Session rotation or revocation clears it. The phone saves no paths to browser storage. The first available preset is selected initially.
+
+### Launch choices from another machine (`launch_choices`)
+
+In an API 31 session (`configurable: true`), `GET /view/spawn` returns `launch_choices: 1` and `naming` (`scientists` and `adjectives`; scientists in use are left out). New agent in ORRERY on another machine shows the harness, Computer use, Browser, name, and role fields only when this marker is present. To an older relay without it, it keeps sending `computer: false`, `browser: false`, and `role: ""`. Besides the existing `browser_modes`, `computer_modes`, `personal_browser`, `browser_ego_reason`, and `computer_use_reason`, each harness route carries `browser_temporary_reason` on a machine that cannot offer Temporary Chrome. `computer_use_reason` is also set on a machine that cannot offer Computer use (`computer_use: false`).
+
+`POST /view/spawn` accepts an optional `name` and passes it to the Dashboard's `POST /api/spawn`. The `name` takes the same form as in `POST /api/spawn`: 2–64 letters starting with a capital (such as `BoldCurie`). One hyphen may join a second part of the same form (`Bold-Curie`). That launch settles a name collision. Before it creates a receipt, the relay checks the choices against its own catalog. A harness, effort, Computer use mode, or Browser mode it does not offer, an unavailable My Browser, an ego lite sign-in without a profile, the older `browser: true` for a harness that offers neither Temporary Chrome nor My Browser, and a name, role, or tools with `configurable: false` are refused with 400 `{"error": "invalid_launch", "reason": "<reason>"}`. The `reason` is that machine's catalog sentence, and nothing is launched. Older clients read only `error`. When a relayed model chooses Computer use `off`, the relay passes `tools.screen_off: true` to the Dashboard.
 
 ## Mobile Terminal (API 31)
 

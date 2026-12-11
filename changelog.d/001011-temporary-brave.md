@@ -1,3 +1,3 @@
-### Temporary Brave に対応
+### Temporary で Chromium 系ブラウザーを選べるようにする
 
-macOS で Chrome が未導入かつ Brave が利用可能な場合、Temporary ブラウザを Brave で隔離起動し、起動画面に Temporary Brave と表示します。Chrome・My Browser・WSL の既存経路は維持します。
+macOS、Linux、WSL で Chrome、Chromium、Brave、Edge、Vivaldi を自動探索します。絶対パスで実行ファイルを指定することもでき、起動画面には隔離起動するブラウザーの名前を表示します。

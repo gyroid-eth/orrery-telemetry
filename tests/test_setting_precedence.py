@@ -404,6 +404,17 @@ def test_dashboard_origins_follow_setting_precedence_and_safe_env_writer(tmp_pat
     assert loaded.stdout == chosen[variable]
 
 
+def test_temporary_browser_override_survives_reinstall_as_a_literal_path(tmp_path):
+    home, chosen = _previous_install(tmp_path)
+    key = "AGENTSTACK_TEMPORARY_BROWSER_EXECUTABLE"
+    variable = "TEMPORARY_BROWSER_EXECUTABLE"
+    executable = "/Applications/Browser's App/Contents/MacOS/Browser"
+    _write_env_sh_like_the_installer(home, {**chosen, variable: executable})
+    assert _resolve_like_the_installer(home, variable) == [executable]
+    assert _resolve_like_the_installer(home, variable, env={key: "/usr/bin/chromium"}) == ["/usr/bin/chromium"]
+    assert _resolve_like_the_installer(home, variable, env={key: ""}) == [""]
+
+
 @pytest.mark.parametrize("dry_run", [True, False])
 @pytest.mark.parametrize("value", ["https://*.example", "https://example/path", "https://example\nhttp://other.example",
                                     'https://example";raise SystemExit(0);#', "http://$(touch marker)"])

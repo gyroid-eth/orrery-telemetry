@@ -134,7 +134,7 @@ def test_deliberate_mail_only_keeps_built_in_tools_in_the_prompt():
 def test_browser_mode_projects_into_each_provider_without_mixing_profiles(tmp_path, monkeypatch, mode, flag):
     monkeypatch.setattr(tools.shutil, 'which', lambda _: '/fixture/npx')
     monkeypatch.setattr(tools.sys, 'platform', 'darwin')
-    monkeypatch.setattr(tools, '_mac_temporary_brave', lambda home=None: None)  # Chrome-present launch
+    monkeypatch.setattr(tools, 'temporary_browser_selection', lambda home=None: tools.TemporaryBrowser("Chrome"))
     spec = tools.normalize(tools=tools.parse_cli(['browser-mode:' + mode]))
     chrome, _ = tools.merge_chrome(spec, False, '')
     assert chrome is (mode == 'personal')

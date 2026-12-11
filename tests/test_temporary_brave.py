@@ -1,135 +1,142 @@
-"""Temporary (isolated) browser falls back to an installed Brave when Chrome is absent.
+"""Temporary browser selection, isolation flags, and catalog projection."""
 
-No browser is started: these tests only build MCP arguments and catalog fields.
-"""
+import shlex
+
 import pytest
 
 from dashboard.mobile_spawn import MobileSpawn
 from hooks import child_tools
 from test_mobile_spawn import local_catalog
 
+BROWSERS = (
+    ("Chrome", "Google Chrome", "google-chrome"),
+    ("Chromium", "Chromium", "chromium"),
+    ("Brave", "Brave Browser", "brave-browser"),
+    ("Edge", "Microsoft Edge", "microsoft-edge"),
+    ("Vivaldi", "Vivaldi", "vivaldi"),
+)
+OVERRIDE = "AGENTSTACK_TEMPORARY_BROWSER_EXECUTABLE"
 PERSONAL_FLAGS = {"--autoConnect", "--userDataDir", "--browserUrl", "--wsEndpoint"}
 
 
 @pytest.fixture
-def mac(tmp_path, monkeypatch):
-    monkeypatch.setattr(child_tools.sys, "platform", "darwin")
+def browser_fixture(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv(OVERRIDE, raising=False)
+    monkeypatch.delenv("AGENTSTACK_HOME", raising=False)
     monkeypatch.setattr(child_tools, "_MAC_APPLICATIONS", tmp_path / "system")
     monkeypatch.setattr(child_tools, "_browser_npx", lambda home=None: {"command": "/fixture/npx"})
+    monkeypatch.setattr(child_tools.shutil, "which", lambda name: None)
 
-    def install(name):
-        executable = tmp_path / "Applications" / f"{name}.app" / "Contents/MacOS" / name
-        executable.parent.mkdir(parents=True)
-        executable.touch()
-        executable.chmod(0o700)
-        return executable
+    def install(path, mode=0o700):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+        path.chmod(mode)
+        return path
+
     return install
 
 
-def temporary_args():
-    return child_tools._browser_mcp("temporary")[1]["args"]
+@pytest.mark.parametrize("platform", ["darwin", "linux", "wsl"])
+@pytest.mark.parametrize("first", range(len(BROWSERS)), ids=[b[0] for b in BROWSERS])
+def test_temporary_search_order_and_override(browser_fixture, tmp_path, monkeypatch, platform, first):
+    monkeypatch.setattr(child_tools.sys, "platform", "darwin" if platform == "darwin" else "linux")
+    monkeypatch.setattr(child_tools, "running_in_wsl", lambda: platform == "wsl")
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    commands = {}
+    paths = {}
+    # Include the lower-priority browsers, installing Chrome in the user's
+    # Applications directory and the rest in the system directory.
+    for name, app, command in BROWSERS[first:]:
+        if platform == "darwin":
+            root = tmp_path / ("Applications" if name == "Chrome" else "system")
+            path = root / f"{app}.app/Contents/MacOS" / app
+        else:
+            path = tmp_path / "bin" / command
+            commands[command] = str(path)
+        paths[name] = browser_fixture(path)
+    monkeypatch.setattr(child_tools.shutil, "which", commands.get)
 
-
-def test_brave_only_falls_back_to_an_isolated_launch_that_never_opens_a_personal_profile(mac):
-    brave = mac("Brave Browser")
-    args = temporary_args()
+    expected = BROWSERS[first][0]
+    choice = child_tools.temporary_browser_selection()
+    assert choice.name == expected and not choice.override_reason
+    args = child_tools._browser_mcp("temporary")[1]["args"]
     assert "--isolated" in args
-    assert args[args.index("--executablePath") + 1] == str(brave)
     assert not PERSONAL_FLAGS & {arg.split("=", 1)[0] for arg in args}
-    assert child_tools.temporary_browser_name() == "Brave"
+    if platform == "darwin" and expected == "Chrome":
+        assert choice.executable is None and "--executablePath" not in args
+    else:
+        assert choice.executable == str(paths[expected])
+        assert args[args.index("--executablePath") + 1] == choice.executable
+
+    custom = browser_fixture(tmp_path / "Custom Browser")
+    env_file = tmp_path / ".agentstack/env.sh"
+    env_file.parent.mkdir()
+    env_file.write_text(f"export {OVERRIDE}={shlex.quote(str(custom))}\n")
+    assert child_tools.temporary_browser_selection() == child_tools.TemporaryBrowser("Custom Browser", str(custom))
+    args = child_tools._browser_mcp("temporary")[1]["args"]
+    assert "--isolated" in args and args[args.index("--executablePath") + 1] == str(custom)
+
+    invalid = (
+        ("relative-browser", "absolute path"),
+        (str(tmp_path / "missing"), "executable file"),
+        (str(browser_fixture(tmp_path / "not-executable", 0o600)), "executable file"),
+    )
+    if platform == "wsl":
+        invalid += ((str(browser_fixture(tmp_path / "chrome.exe")), "inside WSL"),)
+    for path, reason in invalid:
+        monkeypatch.setenv(OVERRIDE, path)
+        fallback = child_tools.temporary_browser_selection()
+        assert fallback[:2] == choice[:2] and reason in fallback.override_reason
+    temporary = {}
+    assert "temporary" in child_tools.launch_browser_modes({}, temporary_info=temporary)["claude-code"]
+    assert temporary == {"name": expected, "override_reason": fallback.override_reason}
+
+    monkeypatch.setenv(OVERRIDE, "")
+    assert child_tools.temporary_browser_selection() == choice
+    personal = child_tools._browser_mcp("personal")[1]["args"] if platform != "wsl" else None
+    if personal is not None:
+        assert "--autoConnect" in personal and "--executablePath" not in personal and "--isolated" not in personal
 
 
-@pytest.mark.parametrize("extra", [[], ["Brave Browser"]])
-def test_chrome_keeps_the_existing_temporary_launch(mac, extra):
-    mac("Google Chrome")
-    for name in extra:
-        mac(name)
-    assert "--executablePath" not in temporary_args()
-    assert "--isolated" in temporary_args()
-    assert child_tools.temporary_browser_name() is None
-
-
-def test_no_installed_browser_keeps_the_existing_launch(mac):
-    assert "--executablePath" not in temporary_args()
-    assert child_tools.temporary_browser_name() is None
-
-
-def test_non_executable_brave_does_not_override_chrome_default(mac):
-    mac("Brave Browser").chmod(0o600)
-    assert "--executablePath" not in temporary_args()
-    assert child_tools.temporary_browser_name() is None
-
-
-def test_system_installed_brave_is_used(mac):
-    brave = child_tools._MAC_APPLICATIONS / "Brave Browser.app/Contents/MacOS/Brave Browser"
-    brave.parent.mkdir(parents=True)
-    brave.touch()
-    brave.chmod(0o700)
-    args = temporary_args()
-    assert args[args.index("--executablePath") + 1] == str(brave)
-    assert "--isolated" in args
-    assert child_tools.temporary_browser_name() == "Brave"
-
-
-def test_other_platforms_are_unchanged(mac, monkeypatch):
-    mac("Brave Browser")
-    monkeypatch.setattr(child_tools.sys, "platform", "linux")
-    monkeypatch.setattr(child_tools, "running_in_wsl", lambda: False)
-    assert "--executablePath" not in temporary_args()
-    assert child_tools.temporary_browser_name() is None
-
-
-def test_my_browser_never_falls_back_to_brave(mac):
-    mac("Brave Browser")
-    args = child_tools._browser_mcp("personal")[1]["args"]
-    assert "--autoConnect" in args and "--executablePath" not in args and "--isolated" not in args
-
-
-def test_prompt_names_the_browser_that_will_open(mac):
+def test_prompt_reports_temporary_browser_without_extra_instructions(browser_fixture, tmp_path, monkeypatch):
+    monkeypatch.setattr(child_tools.sys, "platform", "darwin")
     spec = child_tools.normalize(tools={"browser_mode": "temporary"})
     assert "Temporary Chrome." in child_tools.prompt_text(spec, "claude")
-    mac("Brave Browser")
-    prompt = child_tools.prompt_text(spec, "claude")
-    assert "Temporary Brave (isolated)." in prompt and "Temporary Chrome" not in prompt
+    browser_fixture(tmp_path / "Applications/Brave Browser.app/Contents/MacOS/Brave Browser")
+    for provider in ("claude", "codex", "dsh", "hermes", "antigravity"):
+        prompt = child_tools.prompt_text(spec, provider)
+        assert "Temporary Brave (isolated)." in prompt
+        assert "registered chrome-devtools MCP" not in prompt
+        assert "Do not switch to a personal browser profile" not in prompt
 
 
-def test_temporary_prompt_keeps_isolation_whichever_browser_opens(mac):
-    # The isolated mode must never be answered by switching to a personal profile.
-    spec = child_tools.normalize(tools={"browser_mode": "temporary"})
-    for installed in (None, "Brave Browser"):
-        if installed:
-            mac(installed)
-        for provider in ("claude", "codex", "dsh", "hermes", "antigravity"):
-            prompt = child_tools.prompt_text(spec, provider)
-            assert "registered chrome-devtools MCP" in prompt
-            assert "Do not switch to a personal browser profile" in prompt
-            assert "My Brave" not in prompt
-    personal = child_tools.prompt_text(child_tools.normalize(tools={"browser_mode": "personal"}), "claude")
-    assert "Do not switch to a personal browser profile" not in personal
+@pytest.mark.parametrize("name", ["Brave", "Edge", "", None])
+def test_mobile_catalog_reports_the_selected_browser_on_eligible_harnesses(name):
+    reason = "Use an absolute executable path."
+    source = {**local_catalog(), "browser_modes": {"hermes": ["off", "temporary"], "dsh": ["off"]},
+              "browser": {"temporary_browser_name": name, "temporary": {"override_reason": reason}}}
+    hermes, dsh = MobileSpawn(lambda: source, None, None).catalog(
+        "a" * 32, configurable=True)["models"][0]["harnesses"]
+    assert hermes.get("temporary_browser_name") == (name or None)
+    assert hermes["browser_temporary_override_reason"] == reason
+    assert "temporary_browser_name" not in dsh and "browser_temporary_override_reason" not in dsh
 
 
-def test_mobile_catalog_labels_only_the_brave_fallback():
-    def route(browser):
-        source = {**local_catalog(), "browser_modes": {"hermes": ["off", "temporary"], "dsh": ["off"]},
-                  "browser": browser}
-        return MobileSpawn(lambda: source, None, None).catalog("a" * 32, configurable=True)["models"][0]["harnesses"]
-    hermes, dsh = route({"temporary_browser_name": "Brave"})
-    assert hermes["temporary_browser_name"] == "Brave"
-    assert "temporary_browser_name" not in dsh  # not offered for that harness
-    for browser in ({}, {"temporary_browser_name": "Evil"}, {"temporary_browser_name": None}):
-        assert "temporary_browser_name" not in route(browser)[0]
-
-
-@pytest.mark.parametrize("name,expected", [("Brave", "Brave"), (None, None)])
-def test_dashboard_catalog_reports_the_fallback_name_only_when_it_applies(monkeypatch, name, expected):
+@pytest.mark.parametrize("name", ["Brave", "Edge", None])
+def test_dashboard_catalog_reports_the_same_name_as_the_launcher(monkeypatch, name):
     from dashboard import server
     tools = server._child_tools_module()
     monkeypatch.setattr(tools, "native_codex_config", lambda **kw: {})
-    monkeypatch.setattr(tools, "launch_browser_modes", lambda *a, **kw: {"claude-code": ["off", "temporary"]})
-    monkeypatch.setattr(tools, "temporary_browser_name", lambda home=None: name)
+    def launch_modes(*args, temporary_info, **options):
+        temporary_info.update(name=name, override_reason="Use an absolute executable path.")
+        return {"claude-code": ["off", "temporary"]}
+
+    monkeypatch.setattr(tools, "launch_browser_modes", launch_modes)
     monkeypatch.setattr(server, "_managed_personal_catalog", lambda *a, **kw: None)
     monkeypatch.setattr(server, "_personal_browser_status", lambda *a, **kw: {})
     monkeypatch.setattr(server, "_browser_prefs", lambda: {"public_profile": None, "login_profiles": []})
     monkeypatch.setattr(server, "_browser_ego_state", lambda: {"state": "not_installed", "reason": ""})
-    assert server._spawn_browser_catalog()["browser"].get("temporary_browser_name") == expected
+    catalog = server._spawn_browser_catalog()["browser"]
+    assert catalog.get("temporary_browser_name") == name
+    assert catalog["temporary"]["override_reason"] == "Use an absolute executable path."

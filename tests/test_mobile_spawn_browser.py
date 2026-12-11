@@ -271,12 +271,12 @@ def test_local_tool_selection_and_launch_failure(phone, reason, message):
     assert js("document.querySelector('#spawn-task').value") == posted[0]['task']
 
 
-@pytest.mark.parametrize('temporary_name', [None, 'Brave'], ids=['chrome', 'brave'])
+@pytest.mark.parametrize('temporary_name', [None, 'Brave', 'Edge'], ids=['chrome', 'brave', 'edge'])
 @pytest.mark.parametrize('offer_ego', [False, True], ids=['three-modes', 'four-modes'])
 def test_browser_icon_opens_offered_modes_and_posts_the_choice(phone, offer_ego, temporary_name):
     _, js, wait, state = phone
     modes = ['off', 'temporary', 'personal']
-    temporary_label = 'Temporary Brave' if temporary_name else 'Temporary Chrome'
+    temporary_label = 'Temporary ' + (temporary_name or 'Chrome')
     labels = ['Off', temporary_label, 'My Browser']
     if offer_ego:
         modes.append('ego')

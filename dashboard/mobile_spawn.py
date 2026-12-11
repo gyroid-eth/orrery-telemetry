@@ -11,11 +11,11 @@ import time
 
 try:
     from dashboard.mobile_input import NAME
-    from dashboard.agent_card import BROWSER_MODES
+    from dashboard.agent_card import BROWSER_MODES, SPAWN_NAME
     from dashboard import spawn_failure
 except ModuleNotFoundError:
     from mobile_input import NAME
-    from agent_card import BROWSER_MODES
+    from agent_card import BROWSER_MODES, SPAWN_NAME
     import spawn_failure
 
 
@@ -30,12 +30,22 @@ ROOT_LIMIT = 32
 BROWSE_LIMIT = 500
 SEARCH_LIMIT = 30
 BREADCRUMB_LIMIT = 64
+# A catalog with this marker takes a chosen agent name and answers a choice
+# this machine cannot offer with a sentence in ``reason`` before any launch.
+LAUNCH_CHOICES = 1
+NAMING_LIMIT = 512
+SCIENTIST = re.compile(r'[A-Za-z][A-Za-z0-9]{0,63}\Z')
+ADJECTIVE = re.compile(r'[A-Za-z]{1,32}\Z')
+NAME_REASON = 'Use letters only, starting with a capital, like BoldCurie or Bold-Curie.'
+_BROWSER_LABELS = {'off': 'Off', 'temporary': 'Temporary Chrome', 'personal': 'My Browser', 'ego': 'ego lite'}
+_COMPUTER_LABELS = {'off': 'Off', 'view': 'View', 'control': 'Control'}
 
 
 class SpawnError(ValueError):
-    def __init__(self, code, status):
+    def __init__(self, code, status, reason=''):
         super().__init__(code)
         self.status = status
+        self.reason = reason
 
 
 def _text(value, limit):
@@ -75,6 +85,7 @@ class Catalog:
     preset_paths: list
     home: str | None
     discovered: list = field(default_factory=list)
+    ego_profiles: dict | None = None
     indices: dict = field(init=False)
 
     def __post_init__(self):
@@ -181,6 +192,10 @@ def _catalog_choices(value):
     temporary_name = browser_catalog.get('temporary_browser_name') if isinstance(browser_catalog, dict) else None
     computer_modes = value.get('computer_modes')
     managed_screen = value.get('computer_use_transport') == 'orrery-screen'
+    computer_reason = value.get('computer_use_reason')
+    temporary = (browser_catalog or {}).get('temporary') or {}
+    temporary_reason = temporary.get('reason')
+    temporary_override_reason = temporary.get('override_reason')
     for provider in value['providers']:
         if not isinstance(provider, dict) or not _text(provider.get('id'), 96):
             continue
@@ -231,8 +246,13 @@ def _catalog_choices(value):
                             routes[-1]['personal_browser'] = personal
                             modes.append('personal')
                     routes[-1]['browser_modes'] = [mode for mode in BROWSER_MODES if mode in modes]
-                    if temporary_name == 'Brave' and 'temporary' in modes:
-                        routes[-1]['temporary_browser_name'] = temporary_name
+                    if 'temporary' in modes:
+                        if _text(temporary_name, 256) and temporary_name.strip():
+                            routes[-1]['temporary_browser_name'] = temporary_name
+                        if _text(temporary_override_reason, 240):
+                            routes[-1]['browser_temporary_override_reason'] = temporary_override_reason
+                    if 'temporary' not in modes and key != 'antigravity' and _text(temporary_reason, 240):
+                        routes[-1]['browser_temporary_reason'] = temporary_reason
                     reason = ego_reasons.get(key)
                     if reason and key == 'dsh' and ego.get('dsh_full_access_reason') == '':
                         reason = 'ego lite for dsh requires Full access in Desktop New agent.'
@@ -250,9 +270,11 @@ def _catalog_choices(value):
                     routes[-1]['computer_modes'] = [mode for mode in _COMPUTER_MODES if mode in computer_modes]
                 if managed_screen:
                     routes[-1]['computer_use_transport'] = 'orrery-screen'
-                    reason = value.get('computer_use_reason')
                     if value.get('computer_use') is not True:
-                        routes[-1]['computer_use_reason'] = reason if _text(reason, 160) else 'Computer use is unavailable.'
+                        routes[-1]['computer_use_reason'] = (computer_reason if _text(computer_reason, 160)
+                                                             else 'Computer use is unavailable.')
+                elif value.get('computer_use') is False and _text(computer_reason, 160):
+                    routes[-1]['computer_use_reason'] = computer_reason
                 if antigravity:
                     if not isinstance(capabilities, dict) or capabilities.get('standalone') is not True:
                         routes[-1]['launch_blocked'] = True
@@ -301,7 +323,57 @@ def _catalog_choices(value):
     return models, dirs
 
 
-def _options(model, route, directory, task, role, effort, computer, browser, configurable, *, browser_mode=None, browser_auth=None):
+def _naming(value):
+    """The names a remote form can offer; the launch still settles collisions."""
+    naming = value.get('naming')
+    if isinstance(naming, dict):
+        scientists, adjectives = naming.get('scientists'), naming.get('adjectives')
+    else:
+        names = value.get('names')
+        scientists = [entry.get('name') for entry in names if isinstance(entry, dict)
+                      and entry.get('status') != 'occupied'] if isinstance(names, list) else []
+        adjectives = value.get('adjectives')
+    scientists = list(dict.fromkeys(item for item in scientists if isinstance(item, str)
+                                    and SCIENTIST.fullmatch(item)))[:NAMING_LIMIT] if isinstance(scientists, list) else []
+    adjectives = list(dict.fromkeys(item for item in adjectives if isinstance(item, str)
+                                    and ADJECTIVE.fullmatch(item)))[:NAMING_LIMIT] if isinstance(adjectives, list) else []
+    return {'scientists': scientists, 'adjectives': adjectives} if scientists and adjectives else None
+
+
+def _refusal(model, route, computer, browser, mode, auth, profiles):
+    """Why this machine cannot start the chosen tools, or '' when it can."""
+    harness = route['label']
+    if route.get('launch_blocked'):
+        return 'Antigravity needs a parent agent and declared resources on this machine.'
+    if route['key'] == 'antigravity' and (computer is True or browser):
+        return 'Antigravity takes Computer use and Browser only as modes on this machine.'
+    # The older browser=true starts a real Chrome; take it only where this harness offers one.
+    if browser is True and isinstance(modes := route.get('browser_modes'), list) and not {'temporary', 'personal'} & set(modes):
+        return f'Browser is not offered for {harness} on this machine.'
+    if computer is True or computer in ('view', 'control'):
+        if reason := route.get('computer_use_reason'):
+            return 'Computer use: ' + reason
+    if type(computer) is not bool and computer not in route.get('computer_modes', ()):
+        return f'Computer use {_COMPUTER_LABELS[computer]} is not offered for {harness} on this machine.'
+    if mode is not None and mode not in route.get('browser_modes', ()):
+        reason = {'temporary': route.get('browser_temporary_reason'), 'ego': route.get('browser_ego_reason'),
+                  'personal': (route.get('personal_browser') or route.get('personal_browser_status') or {}).get('reason')
+                  }.get(mode)
+        return (f'{_BROWSER_LABELS[mode]}: {reason}' if reason else
+                f'Browser {_BROWSER_LABELS[mode]} is not offered for {harness} on this machine.')
+    if mode == 'personal' and (personal := route.get('personal_browser') or {}).get('unavailable'):
+        return 'My Browser: ' + (personal.get('reason') or 'unavailable on this machine.')
+    if mode == 'ego':
+        if auth is None:
+            return 'Choose No sign-in or Sign in for ego lite.'
+        if profiles is not None and profiles.get(auth) is not True:
+            return ('Set the ego lite public profile in Settings on this machine.' if auth == 'public' else
+                    'Sign in for ego lite needs exactly one login profile in Settings on this machine.')
+    return ''
+
+
+def _options(model, route, directory, task, role, effort, computer, browser, configurable, *, browser_mode=None, browser_auth=None,
+             name=None):
     payload = {'task':task, 'model':model['model'], 'provider':model['provider'],
                'dir':directory['path'], 'standalone':True, 'headless':True, 'async':True}
     legacy = {'claude':'claude-code', 'codex':'codex', 'gemini':'antigravity'}
@@ -317,6 +389,8 @@ def _options(model, route, directory, task, role, effort, computer, browser, con
         return payload
     if role:
         payload['role'] = role
+    if name:
+        payload['name'] = name
     antigravity = route['key'] == 'antigravity'
     native = route['key'] in _NATIVE_HARNESSES
     browser = browser and (not native or directory.get('native_browser') is True)
@@ -327,7 +401,7 @@ def _options(model, route, directory, task, role, effort, computer, browser, con
         tools['screen'] = {'access': 'read' if computer == 'view' else 'operate'}
         if managed_screen:
             tools['screen']['server'] = 'orrery-screen'
-    elif model.get('relayed') and not computer:
+    elif model.get('relayed') and computer in (False, 'off'):
         tools['screen_off'] = True
     if browser_mode is not None:
         tools['browser_mode'] = browser_mode
@@ -544,7 +618,8 @@ class MobileSpawn:
             self._prune()
             if len(self._catalogs) >= CATALOG_LIMIT:
                 self._catalogs.popitem(last=False)
-            catalog = Catalog(self._clock() + CATALOG_TTL, epoch, configurable, models, presets, preset_paths, home)
+            catalog = Catalog(self._clock() + CATALOG_TTL, epoch, configurable, models, presets, preset_paths, home,
+                              ego_profiles=ego_profiles)
             self._catalogs[token] = catalog
             last = None
             if last_path is not None and last_path == self._last_directory:
@@ -564,6 +639,8 @@ class MobileSpawn:
             **({'last_directory': last} if last is not None else {}),
             'browser_ego_reason':reason if isinstance(reason, str) else '',
             **({'browser_ego_profiles': ego_profiles} if ego_profiles is not None else {}),
+            **({'launch_choices': LAUNCH_CHOICES} if configurable else {}),
+            **({'naming': naming} if configurable and (naming := _naming(source)) else {}),
         }
 
     def folders(self, epoch, token, index=None, *, query=None, validate_only=False):
@@ -648,12 +725,16 @@ class MobileSpawn:
             pass
 
     def launch(self, epoch, value):
-        if (set(value) - {'browser', 'browser_mode', 'browser_auth', 'remember_directory'} != {'catalog','receipt','model','harness','directory','task','computer','effort','role'}
+        if (set(value) - {'browser', 'browser_mode', 'browser_auth', 'remember_directory', 'name'} != {'catalog','receipt','model','harness','directory','task','computer','effort','role'}
                 or 'browser' in value and 'browser_mode' in value):
             raise SpawnError('invalid_launch', 400)
         browser = value.get('browser', False)
         mode = value.get('browser_mode')
         auth = value.get('browser_auth')
+        name = value.get('name')
+        # The same pattern as this machine's launch, so a name it would refuse never gets a receipt.
+        if name is not None and (not isinstance(name, str) or not SPAWN_NAME.fullmatch(name)):
+            raise SpawnError('invalid_launch', 400, NAME_REASON)
         if 'browser_mode' in value and mode not in BROWSER_MODES:
             raise SpawnError('invalid_launch', 400)
         if auth is not None and (mode != 'ego' or auth not in _BROWSER_AUTHS):
@@ -691,15 +772,16 @@ class MobileSpawn:
                 raise SpawnError('invalid_launch', 400) from None
             model = catalog.models[model_index]
             route = next((item for item in model['harnesses'] if item['id'] == value['harness']), None)
-            if (route is None or route.get('launch_blocked') or (effort is None and route['effort_required'])
-                    or (effort is not None and effort not in route['efforts'])
-                    or (route['key'] == 'antigravity' and (computer is True or browser))
-                    or (route.get('computer_use_reason') and (computer is True or computer in ('view', 'control')))
-                    or (type(computer) is not bool and computer not in route.get('computer_modes', ()))
-                    or (mode is not None and mode not in route.get('browser_modes', ()))
-                    or (mode == 'personal' and route.get('personal_browser', {}).get('unavailable'))
-                    or (not configurable and (role or computer or browser or mode is not None))):
-                raise SpawnError('invalid_launch', 400)
+            if route is None:
+                raise SpawnError('invalid_launch', 400, 'That harness is not offered for this model on this machine.')
+            if (effort is None and route['effort_required']) or (effort is not None and effort not in route['efforts']):
+                raise SpawnError('invalid_launch', 400, 'That effort is not offered for this model on this machine.')
+            if not configurable and (role or name or computer or browser or mode is not None):
+                raise SpawnError('invalid_launch', 400,
+                                 'This machine does not take a name, role or tools for a remote launch.')
+            # The answer goes back to the form, before a receipt or a launch exists.
+            if refusal := _refusal(model, route, computer, browser, mode, auth, catalog.ego_profiles):
+                raise SpawnError('invalid_launch', 400, refusal)
             if len(self._receipts) >= RECEIPT_LIMIT:
                 raise SpawnError('launch_unavailable', 503)
             receipt = Receipt(epoch, self._clock() + RECEIPT_TTL)
@@ -733,7 +815,7 @@ class MobileSpawn:
             result = self._launch(_options(model, route, directory, task.strip(), role.strip(),
                                            effort or route['default_effort'],
                                            computer, browser, configurable, browser_mode=mode,
-                                           browser_auth=auth))
+                                           browser_auth=auth, name=name))
             if result.get('ok') is False:
                 state, name = 'failed', None
                 failure = result

@@ -24,6 +24,8 @@ AGY_BROWSER_UNRECORDED = "Antigravity browser mode was not recorded"
 # The Browser use choices shared by the desktop card, the phone reader and the
 # permission endpoint. "ego" means the ego lite browser, never another mode.
 BROWSER_MODES = ("off", "temporary", "personal", "ego")
+# A chosen agent name, checked alike by the launch endpoint and the phone relay.
+SPAWN_NAME = re.compile(r"[A-Z][A-Za-z]{1,63}(?:-[A-Z][A-Za-z]{1,63})?")
 _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,255}")
 _PARENT = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,127}")
 _PEER_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
@@ -153,6 +155,23 @@ def tool_permissions(spec, servers, *, chrome=False, isolated=False):
         if browser is None and screen.get("server") in (None, "cua-driver", "chrome-devtools"):
             browser = False
     return computer, browser
+
+
+def launch_tool_permissions(spec):
+    """Report the Browser and Computer use assigned by ORRERY at launch."""
+    if not isinstance(spec, dict) or not isinstance(spec.get("tools"), dict):
+        return dict(computer_use=None, browser_use=None, browser_mode=None)
+    tools = spec["tools"]
+    mcp_names = tools.get("mcp", ())
+    chrome = spec.get("claude_chrome") is True
+    computer, browser = tool_permissions(spec, {}, chrome=chrome)
+    if computer is None and "cua-driver" not in mcp_names:
+        computer = "off"
+    if browser is None:
+        browser = (spec.get("browser_forwarded") is True or bool(tools.get("chrome_extension"))
+                   or "chrome-devtools" in mcp_names)
+    mode = tools.get("browser_mode") or ("off" if not browser else "personal" if chrome else None)
+    return dict(computer_use=computer, browser_use=browser, browser_mode=mode)
 
 
 def antigravity_tool_permissions(spec, computer=None, *, screen_live=False):

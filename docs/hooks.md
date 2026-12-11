@@ -69,7 +69,7 @@ file と tool argument の境界を変えません。旧 Keychain service は既
 
 ### macOS の同意ダイアログ
 
-macOS の tmux 内では、Claude Code、Codex、dsh、Hermes、Antigravity CLI がシェル実行前に共通の [macOS consent guard](../hooks/macos_consent_guard.py) を参照します。直接の `screencapture`、`osascript` と、一般的な Python・Swift の Quartz 撮影を止めます。画面操作は Cua Driver、ブラウザは chrome MCP または CDP service を使います。対象はシェルの実行位置と明示的に起動するスクリプトで、Linux と tmux 外では判定しません。
+macOS の tmux 内では、Claude Code、Codex、dsh、Hermes、Antigravity CLI がシェル実行前に共通の [macOS consent guard](../hooks/macos_consent_guard.py) を参照します。直接の `screencapture`、`osascript` と、一般的な Python・Swift の Quartz 撮影を止めます。画面操作は Cua Driver、ブラウザーは chrome MCP または CDP service を使います。対象はシェルの実行位置と明示的に起動するスクリプトで、Linux と tmux 外では判定しません。
 
 legacy の Claude 子はインストール済みの Bash hook を継承します。legacy の Antigravity は対話型と headless の両方で PreToolUse を設定します。headless の子 worktree に追跡済みの `.agents/hooks.json` がある場合は、プロジェクトの設定を保護するために起動を止めます。
 
@@ -210,7 +210,9 @@ source 専用 helper で、`RESOLVED_AGENT` と解決 source を caller へ返�
 
 My Browser を明示するには `--tools browser-mode:personal,browser-personal:<id>` を使います。ID は Google Chrome の `chrome`、Brave Browser の `brave`、Microsoft Edge の `edge` です。従来の My Chrome は Chrome のデータフォルダーだけを探索していました。ブラウザーを明示すると、起動前の確認と MCP が同じブラウザーの安定版の `DevToolsActivePort` を参照します。macOS では macOS の Node.js、WSL2 では Windows の Node.js を使います。macOS と WSL2 のどちらでも 3 ブランドすべてを選べ、接続できない場合は readiness の理由を表示します。選んだブラウザーの Inspect ページでリモートデバッグを有効にし、接続許可を求められたらブラウザー上で応答します。従来の Claude 拡張機能は `--claude-chrome` または device 指定を使います。Temporary Chrome には専用の一時データフォルダーを使います。
 
-macOS の Temporary は、`/Applications` または `~/Applications` に Google Chrome の実行ファイルがある場合は従来どおり起動します。Chrome がなく同じ場所に実行可能な Brave Browser がある場合だけ `--isolated --executablePath` で Brave を起動します。個人用プロファイルへの接続や切り替えは行いません。WSL の Chrome / Chromium の起動経路は変わりません。
+Temporary は Chrome、Chromium、Brave、Edge、Vivaldi の順に探します。macOS では `/Applications` と `~/Applications`、Linux と WSL では `PATH` を確認します。macOS の自動探索で Chrome が見つかった場合は従来の起動方法を使います。それ以外で選ばれた実行ファイルは、Chrome DevTools MCP の `--executablePath` に渡します。Temporary は常に `--isolated` で起動し、専用のデータフォルダーを使います。
+
+実行ファイルを固定するには、`${AGENTSTACK_HOME:-$HOME/.agentstack}/env.sh` に絶対パスを書きます。記入例は `export AGENTSTACK_TEMPORARY_BROWSER_EXECUTABLE='/Applications/Brave Browser.app/Contents/MacOS/Brave Browser'` です。ランチャーの環境変数に同じ項目があれば優先します。WSL では Linux 側の実行ファイルを指定します。空なら自動探索します。パスが存在しない、相対パス、実行不可の場合は、起動カタログに理由を表示して自動探索に戻ります。
 
 Claude in Chrome の起動時の質問は、子の端末を開いたまま デスクトップクライアント の「need you」に表示します。端末で利用者が答えると、Claude は起動時に受け取った依頼を続けます。
 

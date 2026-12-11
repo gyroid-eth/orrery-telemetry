@@ -308,6 +308,7 @@ def finish_tools_change(runtime: Path, name: str, generation: str, *, commit: bo
         else:
             for path in (home, mcp):
                 _remove_exact(path.with_name(f".{path.name}.tools-{generation}"))
+            state.pop("spawn_tools", None)
         if phase == "rollback" and saved.get("adopted") is True:
             state_path.unlink()
         else:
@@ -864,7 +865,8 @@ def _registration_matches(pending: Path, generation: str | None) -> bool:
     return snapshot.get("generation") == generation
 
 
-def _finish_registration_unlocked(runtime_dir: Path, agent_name: str, *, generation: str, rollback: bool) -> bool:
+def _finish_registration_unlocked(runtime_dir: Path, agent_name: str, *, generation: str,
+                                  rollback: bool, spawn_tools: dict | None = None) -> bool:
     state_path, token_path, _home, _mcp, _lock = _paths(runtime_dir, agent_name)
     pending = state_path.with_name(f".{agent_name}.registration-pending.json")
     if not _registration_matches(pending, generation):
@@ -880,15 +882,25 @@ def _finish_registration_unlocked(runtime_dir: Path, agent_name: str, *, generat
                 path.unlink(missing_ok=True)
             else:
                 _atomic_bytes(path, bytes.fromhex(original["raw"]), original["mode"])
+    elif spawn_tools is not None:
+        try:
+            state = _load_state(state_path)
+            _validate_identity(state, agent_name=agent_name, agent_id=snapshot["agent_id"])
+            state["spawn_tools"] = spawn_tools
+            _atomic_json(state_path, state)
+        except (OSError, ResumeStateError):
+            print("Warning: could not record the delegated launch tools", file=os.sys.stderr)
     pending.unlink()
     return True
 
 
-def finish_registration(runtime_dir: Path, agent_name: str, *, generation: str, rollback: bool) -> bool:
+def finish_registration(runtime_dir: Path, agent_name: str, *, generation: str, rollback: bool,
+                        spawn_tools: dict | None = None) -> bool:
     """Restore the pre-launch files on failure, or discard the undo record on success."""
     *_paths_unused, lock_path = _paths(runtime_dir, agent_name)
     with _AgentLock(lock_path, exclusive=True):
-        return _finish_registration_unlocked(runtime_dir, agent_name, generation=generation, rollback=rollback)
+        return _finish_registration_unlocked(runtime_dir, agent_name, generation=generation,
+                                             rollback=rollback, spawn_tools=spawn_tools)
 
 
 def mark_retired(
@@ -3503,6 +3515,8 @@ def main() -> int:
     finish.add_argument("--agent-name", required=True)
     finish.add_argument("--generation", required=True)
     finish.add_argument("--rollback", action="store_true")
+    finish.add_argument("--spawn-tools", type=json.loads)
+    finish.add_argument("--spawn-chrome", action="store_true")
     legacy_finish = sub.add_parser("finish-legacy-migration")
     legacy_finish.add_argument("--runtime-dir", required=True)
     legacy_finish.add_argument("--agent-name", required=True)
@@ -3599,7 +3613,11 @@ def main() -> int:
                                      binding=Path(args.binding) if args.binding else None,
                                      legacy_agent_id=args.legacy_agent_id))
         elif args.command == "finish-registration":
-            if not finish_registration(runtime, args.agent_name, generation=args.generation, rollback=args.rollback):
+            spawn_tools = args.spawn_tools
+            if spawn_tools is not None:
+                spawn_tools["claude_chrome"] = args.spawn_chrome
+            if not finish_registration(runtime, args.agent_name, generation=args.generation,
+                                       rollback=args.rollback, spawn_tools=spawn_tools):
                 print("child_resume: registration attempt is no longer pending; nothing changed", file=os.sys.stderr)
                 return 3
         elif args.command == "finish-legacy-migration":

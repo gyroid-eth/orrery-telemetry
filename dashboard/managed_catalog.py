@@ -29,7 +29,9 @@ _STRATA_QWEN_EFFORTS = ('none', 'low', 'medium', 'high')
 # four wire levels; `off` disables thinking, and omitted effort means high.
 # dsh's Anthropic Messages route carries output_config.effort including xhigh;
 # Hermes' native vocabulary spells the disabled level `none`.
-_QWEN4_MODEL = 'yasakani-qwen4-35b-a3b'
+# Abyss 1.3.261 lists the same model as qwen4-35b-a3b and still accepts the
+# earlier name.
+_QWEN4_MODELS = frozenset({'qwen4-35b-a3b', 'yasakani-qwen4-35b-a3b'})
 _QWEN4_EFFORTS = ('off', 'low', 'high', 'xhigh')
 _QWEN4_DEFAULT = 'high'
 _QWEN4_DSH_WIRE = ('off', 'low', 'high', 'xhigh')
@@ -43,7 +45,7 @@ def known_model_efforts(model):
     Only models with a checked native declaration belong here. Returning
     (None, None) means unreported, never "no effort".
     """
-    if model == _QWEN4_MODEL:
+    if model in _QWEN4_MODELS:
         return list(_QWEN4_EFFORTS), _QWEN4_DEFAULT
     return None, None
 
@@ -55,7 +57,7 @@ def native_live_efforts(manifest, launch):
     levels. Discovery is performed at launch, never while building the roster.
     """
     harness, backend, model = (launch.get(key) for key in ('program', 'backend_id', 'model'))
-    wire = _QWEN4_DSH_WIRE if harness == 'dsh' and model == _QWEN4_MODEL else _NATIVE_WIRE_EFFORTS[harness]
+    wire = _QWEN4_DSH_WIRE if harness == 'dsh' and model in _QWEN4_MODELS else _NATIVE_WIRE_EFFORTS[harness]
     try:
         kind, spec = CONNECTIONS['resolve_connection'](manifest, backend)
     except (ValueError, TypeError, KeyError):
