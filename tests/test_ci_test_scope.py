@@ -82,8 +82,8 @@ def test_classify(diff, scope):
 @pytest.mark.parametrize("path", [
     b"README.md", b"README.en.md", b"CONTRIBUTING.md", b"CHANGELOG.md", b"AGENTS.md",
     b"docs/en/getting-started.md", b"docs/install.en.md", b"docs/install.md", b"docs/api.en.md",
-    b"docs/agentstack-mail.en.md", b"integrations/chatgpt_mcp/README.md",
-    b"scripts/windows/README.md", b"integrations/codex_app/README.md",
+    b"docs/agentstack-mail.md", b"integrations/chatgpt_mcp/README.md",
+    b"scripts/windows/README.md",
 ])
 def test_documentation_only_changes_use_the_docs_scope(path):
     assert ci_test_scope.classify(record(path))[0] == "docs"
@@ -121,6 +121,9 @@ def test_release_note_and_docs_mixed_use_the_docs_scope():
     b"integrations/codex_app/plugin/skills/coordinate/SKILL.md",
     b"tests/fixtures/managed_blocks/codex-AGENTS-helper-first.md",
     b"packages/agentstack_mail/README.md", b"packages/agentstack_mail/NOTICE.md",
+    b"integrations/codex_app/README.md", b"docs/fresh-global-update.md",
+    b"docs/agentstack-mail.en.md",
+    b"docs/global-delivery-client.md", b"docs/global-delivery-client.en.md",
 ])
 def test_documentation_read_as_input_is_not_docs_only(path):
     assert ci_test_scope.classify(record(path))[0] == "all"

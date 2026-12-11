@@ -104,8 +104,8 @@ DOCUMENT_DELETE = re.compile(rb":100644 000000 [0-9a-f]+ [0-9a-f]+ D")
 DOCUMENT_STATUSES = (REGULAR_CHANGE, DOCUMENT_ADD, DOCUMENT_DELETE)
 MARKDOWN = re.compile(rb"[^\0]*\.md")
 DOC_IMAGE = re.compile(rb"docs/(?:[^/\0]+/)*[^/\0]+\.(?:png|gif|jpg|jpeg|svg|webp)")
-# Instruction templates, skills and packaged metadata are read as input by the
-# installer, runtime or tests, so changing them still needs the full suite.
+# Instruction templates, skills, packaged metadata and the guides that tests
+# parse are read as input, so changing them still needs the full suite.
 INPUT_DOCUMENT = re.compile(
     rb"(?:"
     rb"claude/CLAUDE\.md|codex/AGENTS\.md|"
@@ -114,7 +114,11 @@ INPUT_DOCUMENT = re.compile(
     rb"skills/[^/\0]+/SKILL\.md|"
     rb"integrations/codex_app/plugin/skills/[^/\0]+/SKILL\.md|"
     rb"tests/fixtures/managed_blocks/[^/\0]+\.md|"
-    rb"packages/agentstack_mail/(?:README|NOTICE)\.md"
+    rb"packages/agentstack_mail/(?:README|NOTICE)\.md|"
+    rb"integrations/codex_app/README\.md|"
+    rb"docs/fresh-global-update\.md|"
+    rb"docs/agentstack-mail\.en\.md|"
+    rb"docs/global-delivery-client(?:\.en)?\.md"
     rb")"
 )
 
