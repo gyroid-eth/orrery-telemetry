@@ -20,8 +20,8 @@ REASONS = {'invalid_credential_ref', 'credential_reference_conflict',
            'credential_unavailable', 'credential_item_missing',
            'credential_timeout'}
 LOCKED_MESSAGE = (
-    'The ORRERY keyring is locked. In the Ubuntu terminal, '
-    'run python3 ~/orrery-unlock-keyring.py.'
+    'The ORRERY keyring is locked. In Ubuntu, open Passwords and Keys, '
+    'right-click the ORRERY keyring and choose Unlock, then try again.'
 )
 DEFAULT_COLLECTION_WARNING = (
     'Warning: the Secret Service has no default collection (ReadAlias is "/"). '
