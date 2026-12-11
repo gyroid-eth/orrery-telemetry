@@ -20,7 +20,7 @@ Fresh terminal host checks use a private Unix socket between the dashboard and C
 
 Legacy mode checks a fixed Host allowlist on every method and path. Before dispatch, it returns HTTP 403 for an untrusted, missing, duplicate or malformed Host, duplicate Origin headers, or an absolute-form request target with a mismatched authority. The defaults allow only `127.0.0.1` / `localhost` / `[::1]` at the actual listening port. Explicitly configure fixed LAN / VPN origins with [`AGENTSTACK_DASHBOARD_ALLOWED_ORIGINS`](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-configuration.md#host-configuration-for-lan--vpn-access). Host checks do not authenticate callers.
 
-Every method and path validates a supplied Origin against the origin corresponding to the admitted Host. `Sec-Fetch-Site: cross-site` is accepted only for navigation. Local CLI, hook and proxy clients may omit Origin. Global mode applies the same provenance check to public static GET/HEAD resources and retains operator capability admission for other routes.
+Every method and path validates a supplied Origin against the origin corresponding to the admitted Host. `Sec-Fetch-Site: cross-site` is accepted only for navigation. Local CLI, hook and proxy clients may omit Origin. Global mode applies the same provenance check to public static GET/HEAD resources and retains operator capability admission for other routes. See also [local HTTP trust boundaries](local-http-security.md).
 
 Every POST endpoint requires `Content-Type: application/json` and a JSON object body. Browser requests receive HTTP 403 unless `Origin` / `Sec-Fetch-Site` are same-origin; CLI requests may omit both headers. This is the common guard that rejects simple-form CSRF.
 
@@ -39,13 +39,15 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
 | GET | `/` | optional `?embed=1` | dashboard HTML |
-| GET | `/api/version` | none | `{name, version, api, session_action_revision, resume_target_proof?}` |
+| GET | `/api/version` | none | `{name, version, api, session_action_revision, resume_target_proof, effort_change, connection_efforts, machine_resources, scope_mode, mail_instance_id?}` |
 | GET | `/api/spawn-names` | none | name / dir / provider catalog |
 | GET | `/api/name-status` | `name` | exact identity status |
 | GET | `/api/suggest-name` | `scientist` | verified `Adjective-Scientist` (requested form; read-back from the registration response is authoritative for the actual registered name) |
 | GET | `/api/fs/dirs` | optional `path` | root-scoped child directories |
 | GET | `/api/fs/dir-search` | `q`, optional `under` | work folder name search (API 41) |
 | GET | `/api/agents` | none | `{ts, agents}` |
+| GET | `/api/machine-resources` | none | [Machine resources and browsers](#machine-resources) |
+| POST | `/api/machine-resources/browsers/close` | `{id}` | Request local automation browser termination (`machine_resources: true`) |
 | GET | `/api/peer-snapshot` | none | Peer machines, agents, messages, and `parent_party` (API 73) |
 | GET / POST | `/api/computer-use` | Operator capability | [Launch permission](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | none | `{ok, agent}` (one agent's conversation-record binding, API 36) |
@@ -53,6 +55,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/history` | `session`, `limit` | transcript events |
 | GET | `/api/agent-history` | `name` or `names`, `hours`, `include_pane_states` | agent event timeline |
 | GET | `/api/edge-messages` | `a`, `b`, `limit` | messages between two agents |
+| GET | `/api/mail/topic` | `topic`, `limit`, `before_id` or `after_id` | one topic's messages with every recipient (API 80) |
 | GET | `/api/messages-since` | `since`, `limit` | live mail events |
 | GET | `/api/annotations` | none | role / group / task map |
 | GET | `/api/deliverables` | `agent` | vault deliverables |
@@ -66,7 +69,29 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | save or clear a peer agent's role (API 73) |
+| GET | `/api/peer-relay/<machine>/api/machine-resources` | none | read peer pressure and automation browsers (`machine_resources: true`) |
+| POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | request peer automation browser termination (`machine_resources: true`) |
 | POST | `/api/spawn` | spawn payload | child launch result |
+
+## Machine resources
+
+The standard Dashboard advertises `machine_resources: true` in `GET /api/version` on macOS and Linux/WSL. Cockpit enables this feature when that flag is `true`. Direct requests apply to the host running that Dashboard.
+
+`GET /api/machine-resources` shares each sample for about 4.5 seconds. During a refresh, it returns the last sample immediately when one is available. The `ts` field is the sample time in Unix seconds. The `pressure` object contains `cores`, the one-minute `load1`, `load_per_core`, `memory_available_bytes`, `memory_total_bytes`, `tmp_free_bytes`, and `tmp_total_bytes`. Unavailable values are `null`. macOS estimates available memory from free, inactive and speculative pages. Linux uses `MemAvailable`.
+
+`pressure.gpu_utilization_percent` is returned when a GPU reading is available. The value is an integer from 0 to 100. With multiple GPUs, it is the highest available reading. macOS uses `IOAccelerator`, and Linux/WSL uses `nvidia-smi`. Peer relay includes the same field. Saturation thresholds depend on load, memory, and `/tmp` space.
+
+`pressure.tmp_in_memory` is `true` when `/tmp` is mounted as tmpfs on Linux or WSL, and `false` otherwise.
+
+Each `browsers` row contains `id`, `pid`, `kind` (`headless` or `automation`), `agent`, `owner_active`, `age_seconds`, `cpu_percent`, `rss_bytes`, and `can_close`. The list includes headless Chromium browsers and browsers with `--remote-debugging-port`, `--remote-debugging-pipe`, or `--enable-automation`. Observed process ancestry takes precedence when identifying the owner. If ancestry is unavailable, the browser's working directory can identify the agent's worktree. Age, CPU and RSS are the main browser process's `ps` values. Unknown ownership, owner liveness or age is `null`. A failed process scan returns `browsers: null`.
+
+Send the displayed `{"id":"…"}` to `POST /api/machine-resources/browsers/close` over a loopback connection. The browser must have been observed as a descendant of a registered agent, and its owner must have been confirmed to have exited. The browser's current parent must be PID 1 or, on Linux/WSL, `systemd --user` running under the Dashboard's UID. The endpoint rechecks the owner and the current process identity, then sends one SIGTERM to the automation browser. HTTP 200 with `{"ok":true,"state":"signal_sent"}` acknowledges the signal. A non-loopback connection returns 403, and a vanished process returns 404. Unverified ownership, an unavailable roster, and other unmet cleanup conditions return 409. Unavailable process or signal facilities return 503.
+
+Prefix either endpoint path with `/api/peer-relay/<machine>` on the local Dashboard over loopback to query or close browsers on a peer. Use the peer's `peer_id` from `/api/peer-snapshot` as `<machine>`. Peer Mail authenticates the connection with mTLS, and the destination Dashboard supplies the measurements and checks whether the browser can be closed. Use an `id` from the same peer's GET. An unsupported peer relay or machine-resources endpoint returns 404 `machine_resources_unsupported`. Unreachable Peer Mail returns 503 `peer_relay_unavailable`, and an unavailable destination Dashboard returns 503 `dashboard_unavailable`. A vanished browser returns 404 `browser_not_found`.
+
+If a relayed close returns 503, refresh the browser list before retrying because the destination may have processed the request.
+
+`saturation_reasons` lists active thresholds. `load` requires a per-core load of at least 1.5, `memory` requires less than 5% available memory, and `tmp` requires less free space than the smaller of 1 GiB or 5% of capacity. After 60 seconds of sustained pressure, the host sends one Mail alert to a parentless local agent with a running child. A definite Mail rejection lets the host try the next candidate. The host can send a new alert after five continuous minutes of healthy measurements for every threshold. The Mail lists processes with the highest CPU or RSS and their agent owners where known.
 
 ## Computer use API
 
@@ -92,7 +117,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","api":75}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":81}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -102,7 +127,7 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 - `scope_mode` (since API 62) reports the Mail scope of the standard Dashboard. **`instance`** (new, default for fresh installs) identifies a single Mail roster with `mail_instance_id`; **`project`** (legacy, preserved on existing installs) uses per-project namespaces. Clients can treat a missing `scope_mode` field on older responses as `project` (legacy). Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`.
 
-The ChatGPT read-only adapter supports standard API generations 37–50, 52, 53 and 55–75, and fresh generations 34–50, 52, 53 and 55–75. It checks the generation before reading the selected scope.
+The ChatGPT read-only adapter supports standard API generations 37–50, 52, 53 and 55–80, and fresh generations 34–50, 52, 53 and 55–80. It checks the generation before reading the selected scope.
 
 | Adapter and Dashboard | Result |
 |---|---|
@@ -226,9 +251,13 @@ Same-origin `GET /api/spawn-workspace?provider=…&dir=…` returns only `{"allo
 
 API 49 adds per-harness `browser_modes` to `GET /api/spawn-names`. Set `tools.browser_mode` to `off`, `temporary`, or `personal` when launching. This selection is exclusive with legacy browser options.
 
+When the catalog offers ego lite, send `tools.browser_mode: "ego"` with `tools.browser_auth` (`public` or `login`) or a catalog profile ID in `tools.browser_profile`. Supply the exact profile ID when selecting `login` with multiple login profiles.
+
+API 81 reports unavailability in `browser.temporary.reason`, `browser.harness_reasons`, and `computer_use_reason` where applicable. Fresh delegated launches accept explicit Off for Browser and Computer use.
+
 API 58 can return a `personal_browser_status` entry `{reason, unavailable}` per harness that uses Chrome DevTools MCP for My Chrome on macOS or WSL. When the entry carries a reason, the launch form defaults to Temporary Chrome if offered, or Off otherwise. The form only disables My Chrome when `unavailable: true` confirms that Chrome is stopped or its debugging endpoint is unreachable. On macOS, when Chrome is stopped, the check looks for Google Chrome in `/Applications` and `~/Applications` and shows installation guidance if neither contains it. A new check preserves any mode the user has selected.
 
-API 72 adds `browser.personal` to `GET /api/spawn-names` on macOS and WSL2 in standard project and Mail instance scopes. The object has `id` (the saved preference), `choices` (verified browser IDs and labels for this OS), and `status_by_harness`. Each status has `state`, `reason`, and `unavailable`. States are `absent`, `stopped`, `debugging`, `approval`, `ready`, `permission`, `interop`, `timeout`, and `unknown`. Approval allows the launch and asks the operator to respond in the browser. Use the capability to show My Browser. API 58's catalog and requests without a browser ID retain their legacy behavior.
+API 72 adds `browser.personal` to `GET /api/spawn-names` on macOS and WSL2 in standard project and Mail instance scopes. The object has `id` (the saved preference), `choices` (all supported browser IDs and labels on both hosts), and `status_by_harness`. Each status has `state`, `reason`, and `unavailable`. States are `absent`, `stopped`, `debugging`, `approval`, `ready`, `permission`, `interop`, `timeout`, and `unknown`. Approval allows the launch and asks the operator to respond in the browser. Use the capability to show My Browser. API 58's catalog and requests without a browser ID retain their legacy behavior.
 
 `GET /api/browser-prefs` returns `personal_browser`, `public_profile`, `login_profiles`, and the read-only `managed_personal_browser` capability. Existing-session permission changes send a browser ID for a new personal-browser selection only when this capability is `true`. The browser defaults to `chrome`. Same-origin `POST /api/browser-prefs` accepts partial JSON updates and returns the saved fields with `ok: true` and `version: 3`. The supported IDs are `chrome`, `brave`, and `edge`. Updates to the browser preference work when ego lite is offline. Ego profile updates still validate against live profiles.
 
@@ -242,7 +271,7 @@ API33 adds dynamic Local providers with `dynamic_models: true` / `model_source: 
 
 API 27 separates a native connection's `id` from its `kind`. The `id` identifies the configured connection (for example, `strata` and `strata-epyc`); `kind` is `deepseek` or `strata` (the OpenCode Go connection `opencode-go` is `deepseek`). Send the catalog's exact `id` as `provider` in `POST /api/spawn`, together with the selected `model` and `harness`. Equal model IDs on different connections still select different servers. `label` and `server` are display metadata, never routing selectors. Existing `deepseek`/`strata` IDs remain valid. See [multiple connections](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-configuration.md#native-connections).
 
-The bundled NEW AGENT selects Model → Harness → Helper model → Effort. Untouched Effort and Use default send a supported concrete default reported by the catalog; a null, unknown, or unsupported default omits effort. The first candidate is not guessed as a default, and providers requiring explicit effort still require a selection. Same as main omits helper_model. Untouched Terminal omits headless to inherit the existing launch policy; only an explicit change sends it.
+The bundled NEW AGENT selects Model → Harness → Helper model → Effort. Untouched Effort and Use default send a supported concrete default reported by the catalog; a null, unknown, or unsupported default omits effort. The first candidate is not guessed as a default. When a provider requires effort but the catalog reports a default, the picker opens with that value selected; without a default it still requires an explicit selection. Same as main omits helper_model. Untouched Terminal omits headless to inherit the existing launch policy; only an explicit change sends it.
 
 API 23 includes explicitly configured DeepSeek (`provider=deepseek`) and Local (`provider=strata`, `locality=local`) in standard spawn. Use the model's `harnesses` availability and `efforts` / `default_effort` / `effort_source`. Capabilities come from checked local evidence, never trial effort settings. The normal catalog does not require managed task modes or attempt IDs. Missing runtimes and disabled opt-ins are unavailable.
 
@@ -265,7 +294,7 @@ non-browser local clients can still use the example above.
     {"name":"Curie","portrait":true,"status":"available"}
   ],
   "adjectives":["Windy","Curious"],
-  "naming":"adjective+scientist",
+  "naming":"adjective-scientist",
   "dirs":["~","/path/to/project"],
   "models":[
     "claude-opus-5-5",
@@ -283,7 +312,10 @@ non-browser local clients can still use the example above.
       "program":"claude-code",
       "models":["claude-opus-5-5","claude-sonnet-5-5","claude-haiku-4-5-20251001","claude-fable-5-1","claude-sonnet-5","claude-opus-5"],
       "default_model":"claude-opus-5-5",
-      "efforts":null
+      "efforts":["low","medium","high","xhigh","max"],
+      "effort_default":"",
+      "model_efforts":{"claude-opus-5-5":["low","medium","high","xhigh","max"]},
+      "model_effort_defaults":{"claude-opus-5-5":"medium"}
     },
     {
       "id":"codex",
@@ -395,7 +427,7 @@ For running Claude Code and Codex CLI, the roster and graph prefer an observatio
 | `model_id` | Canonical ID or `null` | Claude Code uses the last assistant record from the bound transcript. Codex CLI uses the footer below the composer and resolves a display name only when it has one match in the local catalog. dsh and Hermes use their verified launch records. |
 | `effort` | String or `null` | Claude Code uses the last recorded turn or session effort. Codex CLI and dsh use the current footer when legible. Hermes does not report its current effort here. |
 | `effort_unavailable` (API 74) | `unsupported`, `unreported`, or absent | `unsupported` means the model and harness offer no selectable effort. `unreported` means the available choices are unknown. Launch-only choices appear in `efforts` with `effort_live` disabled. |
-| `harness_kind` | `claude`, `codex`, `dsh`, `hermes`, or `null` | Normalized CLI name from the registered `program`. |
+| `harness_kind` | `claude`, `codex`, `antigravity`, `dsh`, `hermes`, or `null` | Normalized CLI name from the registered `program`. |
 | `ctx_window_tokens` | Positive integer or `null` | The window size from the verified conversation when available. Otherwise, the observed `ctx_window` converted to tokens at the precision of the reported count. |
 | `computer_use` | `off`, `view`, `control`, or `null` | The current `orrery-screen` launch permission for a running Claude session, or a recorded screen selection or standard Cua Driver configuration for other screen tools. |
 | `browser_use` | Boolean or `null` | Recorded browser selection or an enabled Chrome MCP configuration. Conversation-only Claude sessions use the choice for that launch. |
@@ -672,6 +704,29 @@ curl -s 'http://127.0.0.1:8770/api/edge-messages?a=Parent&b=WindyFermi&limit=60'
 
 The response is `{ok, messages}`. Each message includes direction, subject, body, importance, and timestamp and is used by the NETWORK edge drawer.
 
+## GET `/api/mail/topic`
+
+```bash
+curl -s 'http://127.0.0.1:8770/api/mail/topic?topic=board-demo&limit=50'
+curl -s 'http://127.0.0.1:8770/api/mail/topic?topic=board-demo&limit=50&before_id=8410'
+curl -s 'http://127.0.0.1:8770/api/mail/topic?topic=board-demo&after_id=8452'
+```
+
+Since API 80, one Mail topic's messages can be read with every recipient's kind and read and ack times. An add-on that keeps a board per topic no longer has to gather `/api/edge-messages` pair by pair.
+
+- `topic`: required; 1-64 letters, digits, `-` or `_`, as Mail allows for a topic; matched without regard to case, as Mail's `fetch_topic` does
+- `limit`: default `50`, clamped to `1`-`200`
+- `before_id`: messages older than this id, newest first (without it, from the newest)
+- `after_id`: messages newer than this id, oldest first; asking again with the last id read skips none beyond `limit`
+- `before_id` and `after_id` do not go together. Numbers are non-negative decimal integers; an unknown key, a repeated key, an empty value or a number out of range is HTTP 400 `QUERY_INVALID`
+- When Mail cannot be read (an instance mismatch, for example) the answer is HTTP 503
+
+The response is `{ok, topic, order, count, has_more, messages, next_before_id | next_after_id}`. `order` is `newest_first` or `oldest_first`. When the page has messages, the last id is returned as `next_before_id` (`next_after_id` with `after_id`), and `has_more` is `true` when there are more. Each message has `id`, `ts`, `ts_unix`, `sender`, `subject`, `body_md`, `importance`, `ack_required`, `thread_id`, `reply_to` and `recipients`, which lists each recipient's `name`, `kind`, `read_ts` and `ack_ts`, `to` first, then `cc` and `bcc`.
+
+- Read and ack times change on older messages too, so `after_id` alone does not show them: re-read the page being shown.
+- Mail does not store a reply's direct parent, so `reply_to` is `null`; `thread_id` groups a conversation.
+- It reads this machine's Mail only. Because it lists bcc recipients, it is not available through the peer relay (`/api/peer-relay/`). The fresh and global runtimes do not serve it yet.
+
 ## GET `/api/messages-since`
 
 ```bash
@@ -925,7 +980,7 @@ On WSL in legacy instance mode, a launch requires an existing `dir` within `AGEN
 
 To start a standard child with the browser integration off, keep the default `base` and send `tools.browser_off: true` (`--tools no-browser` on the CLI). Built-in harness tools remain available. `GET /api/spawn-names` advertises this option with `supports_browser_off: true`.
 
-API 71 adds optional `dsh_approval_mode` to New Agent and `POST /api/spawn` for `harness: "dsh"`. Values outside the three below, including `null`, are rejected before launch. The field requires dsh.
+API 71 adds optional `dsh_approval_mode` to New Agent and `POST /api/spawn` for `harness: "dsh"`. Values outside the three below, including `null`, are rejected before launch. The field requires dsh. When a non-resume dsh launch omits the field, the machine-wide `AGENTSTACK_DSH_APPROVAL_MODE` applies if it is one of the three values; unset or invalid keeps `workspace-write`. An explicit per-spawn value always wins. Like `AGENTSTACK_CHILD_SANDBOX` and `AGENTSTACK_HERMES_PERMISSION`, this is one setting per machine, and the New Agent label is **Use setting**. Set it at install with `AGENTSTACK_DSH_APPROVAL_MODE=<mode> ./scripts/install.sh`; a reinstall keeps the env.sh value.
 
 - `workspace-write` is the default. dsh asks for approval when a tool needs to widen its sandbox, for example to write outside the working directory.
 - `auto-review` loads the experimental reviewer and starts in Workspace mode. Run `/permission auto` in dsh to activate it. The reviewer adds a model request per supported tool call. Approved calls execute without the dsh sandbox. A reviewer denial asks the operator for approval.
@@ -1001,7 +1056,7 @@ Request:
 | `claude_chrome` | Claude only | Boolean. `true` adds `--chrome` to the child. Omitted or `false` means inherit (the user's Claude settings decide). The launcher's env defaults are not used. See [Claude in Chrome](https://github.com/gyroid-eth/orrery/blob/master/docs/en/delegation.md#claude-children-and-browser-control-claude-in-chrome) |
 | `claude_chrome_device` | Claude only | deviceId of the browser to use (`[A-Za-z0-9._:-]{1,128}`). Implies `claude_chrome: true`; combining it with `claude_chrome: false` is rejected |
 | `base` | Claude / Codex / dsh / Hermes | `"default"` (explicitly suppresses installer tool defaults) or `"mail-only"` (ORRERY Mail and only what `tools` selects). Since api 7 |
-| `dsh_approval_mode` | dsh only | `"workspace-write"` (default), `"auto-review"`, or `"danger-full-access"`. Rejected for other harnesses or invalid values |
+| `dsh_approval_mode` | dsh only | `"workspace-write"` (default), `"auto-review"`, or `"danger-full-access"`. Omitted follows the machine's `AGENTSTACK_DSH_APPROVAL_MODE` (unset or invalid = `workspace-write`); an explicit value wins. Rejected for other harnesses or invalid values |
 | `hermes_permission` | Hermes only | `"workspace-write"` or `"danger-full-access"`. Omitted follows `AGENTSTACK_CHILD_SANDBOX`. Rejected with `invalid_hermes_permission` for other harnesses or invalid values, and with `FRESH_SPAWN_FIELDS_INVALID` in fresh mode |
 | `tools` | Claude / Codex / dsh / Hermes | Object: `browser` (`true` for Claude/Codex, `{"device": "<deviceId>"}` with a Claude-only deviceId), `screen` (`"read"` / `"operate"` or `{"access": ..., "server": "<name>"}`; macOS uses `orrery-screen` when no server is specified), `mcp` (array of server names; no tool is approved), `approve_all` (servers in `mcp` whose every tool is approved; rejected for a version not in the table). Rejected when its deviceId differs from `claude_chrome_device`. Since api 7. See [Choosing the tools a child gets](https://github.com/gyroid-eth/orrery/blob/master/docs/en/delegation.md#choosing-the-tools-a-child-gets---base----tools) |
 
@@ -1012,6 +1067,8 @@ The ordinary DeepSeek / Local catalog shares plain-generation admission and gene
 dsh / Hermes accept `base` / `tools` only when the selection can be represented in native configuration. They copy stdio / HTTP MCP servers and reject Chrome devices and unrepresentable per-tool approvals or filters with a reason. A successful launch does not imply those approvals are enabled.
 
 Since API 41, the standard `/api/spawn` applies the installer's `AGENTSTACK_CHILD_DEFAULT_TOOLS` to Claude, Codex, dsh and Hermes when both `base` and `tools` are omitted. NEW AGENT uses this path. The launcher evaluates defaults for the provider and final working directory, and reports any unavailable items it omits. Explicit selections take precedence. An empty `tools: {}` or `base: "default"` with no extra tools still passes `--base default`, as in API 8, to suppress installer defaults. Unavailable explicit tools stop the launch.
+
+Since API 81, a successful delegated launch reports `tools_defaulted`, `browser_use`, `browser_mode`, and `computer_use`. Omitting `tools` sets `tools_defaulted: true` and keeps the existing launch behavior. The values describe tools assigned by ORRERY. `browser_use` is a boolean and `computer_use` is `off`, `view`, or `control`. Unconfirmed values are `null`. For an asynchronous launch, read the effective values from `result` in `GET /api/spawn-status` once the state is `ready`. The saved values also appear in `GET /api/agents`. Standalone and dry-run responses are unchanged.
 
 API 75 accepts `tools.efficient_file_io` (boolean) for standard Claude Code, Codex, Antigravity, dsh and Hermes launches. `true` adds guidance on reading files and making reserved batch edits. The default is off. `GET /api/spawn-names` includes the compatibility generation in `api` and advertises standard support through `supports_efficient_file_io`.
 
@@ -1064,9 +1121,9 @@ With `standalone: true`, `parent` is fixed as empty and `PARENT_AGENT` is remove
 
 On macOS and WSL, the `gemini` entry from `/api/spawn-names` advertises `capabilities.standalone: true` and `capabilities.worktree_required: false`. Delegated launches require `resources` and create a worktree when `worktree` is omitted. With `worktree: false`, the child uses `dir` directly and checks and reserves resources against that directory. Managed MCP and hook files are loaded from a private launch directory. Git and `worktree_base` apply when creating a worktree.
 
-Standalone `gemini` agents inherit Antigravity's mode and terminal sandbox settings on launch and resume by default. Optional overrides are configured on the Dashboard host. [Dashboard standalone permissions](antigravity.en.md#dashboard-new-agent)
+Standalone `gemini` agents inherit Antigravity's mode and terminal sandbox settings on launch and resume by default. Optional overrides are configured on the Dashboard host. [Dashboard standalone permissions](https://github.com/gyroid-eth/orrery/blob/master/docs/en/antigravity.md#dashboard-new-agent)
 
-Claude rejects `effort`. Codex accepts formal `gpt-*` IDs even when absent from cache; only an explicit `AGENTSTACK_CODEX_MODELS` restricts membership. The UI uses per-model effort metadata for choices and omitted defaults; explicit effort is passed through to Codex CLI for final validation. Omitted model and effort use the configured defaults, or the built-in policy when unset. Family aliases follow the newest eligible version in the fresh catalog, rejecting an absent family in a fresh catalog and using bundled fallback for unavailable or stale catalogs. Claude accepts well-formed formal IDs independently of local catalog membership or expiry; an explicit `AGENTSTACK_CLAUDE_MODELS` remains a strict allow-list, and invalid configuration blocks Claude launch. The fixed Claude default is `claude-opus-5-5`; it is rejected if an override excludes it and the request omits a model. Orrery never substitutes another model. See [Claude model catalog](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-configuration.md#claude-model-catalog).
+Claude accepts model-supported `effort` values (`low`, `medium`, `high`, `xhigh`, `max`); unsupported models and invalid values are rejected, while empty or omitted values leave effort to Claude Code. Codex accepts formal `gpt-*` IDs even when absent from cache; only an explicit `AGENTSTACK_CODEX_MODELS` restricts membership. The UI uses per-model effort metadata for choices and omitted defaults; explicit effort is passed through to Codex CLI for final validation. Omitted model and effort use the configured defaults, or the built-in policy when unset. Family aliases follow the newest eligible version in the fresh catalog, rejecting an absent family in a fresh catalog and using bundled fallback for unavailable or stale catalogs. Claude accepts well-formed formal IDs independently of local catalog membership or expiry; an explicit `AGENTSTACK_CLAUDE_MODELS` remains a strict allow-list, and invalid configuration blocks Claude launch. The fixed Claude default is `claude-opus-5-5`; it is rejected if an override excludes it and the request omits a model. Orrery never substitutes another model. See [Claude model catalog](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-configuration.md#claude-model-catalog).
 
 Codex may show a trust dialog in a non-Git directory. The spawner accepts it with `C-m`; if the dialog remains after checks every three seconds, up to ten times, it fails fast. The server waits up to 120 seconds for launcher readiness and cleans up the tmux session and token / child credential files on failure.
 
@@ -1100,6 +1157,8 @@ curl -s 'http://127.0.0.1:8770/api/spawn-status?name=WindyFermi'
 ```
 
 `state` is `launching / ready / failed`. A `failed` record includes `error` and `detail`, the end of the launcher log, matching synchronous spawn. Records remain for 30 minutes, and an unknown name returns 404. Omitting `name` returns every retained record. NEW AGENT in both the dashboard and [ORRERY cockpit](https://github.com/gyroid-eth/orrery) uses this path, closing the modal immediately and showing the result in a toast. Calls without `async` continue to wait for the decision as before.
+
+When the launcher detects Codex's model-migration prompt during startup, the launch becomes `failed`. The failure reason `codex_model_migration` advises choosing another model.
 
 ## Related documentation
 
@@ -1184,9 +1243,15 @@ Only entries for the actual home directory include `home: true` in presets, root
 
 `POST /view/spawn` continues to accept an integer `directory`. The catalog lists available presets in their original order, and all indices are scoped to the catalog. The relay revalidates the selected canonical directory and then checks the session epoch before forwarding the launch. It sets `require_spawn_root: true` on its local `POST /api/spawn` call. That option requires a canonical absolute directory within the Dashboard's current spawn roots, including in dry runs. When the desktop accepts a launch with `remember_directory: true`, the relay remembers one folder in memory. The next catalog in the same session epoch offers the revalidated folder as `last_directory`, including in Demo mode. Session rotation or revocation clears it. The phone saves no paths to browser storage. The first available preset is selected initially.
 
+### Launch choices from another machine (`launch_choices`)
+
+In an API 31 session (`configurable: true`), `GET /view/spawn` returns `launch_choices: 1` and `naming` (`scientists` and `adjectives`; scientists in use are left out). New agent in ORRERY on another machine shows the harness, Computer use, Browser, name, and role fields only when this marker is present. To an older relay without it, it keeps sending `computer: false`, `browser: false`, and `role: ""`. Besides the existing `browser_modes`, `computer_modes`, `personal_browser`, `browser_ego_reason`, and `computer_use_reason`, each harness route carries `browser_temporary_reason` on a machine that cannot offer Temporary Chrome. `computer_use_reason` is also set on a machine that cannot offer Computer use (`computer_use: false`).
+
+`POST /view/spawn` accepts an optional `name` and passes it to the Dashboard's `POST /api/spawn`. The `name` takes the same form as in `POST /api/spawn`: 2–64 letters starting with a capital (such as `BoldCurie`). One hyphen may join a second part of the same form (`Bold-Curie`). That launch settles a name collision. Before it creates a receipt, the relay checks the choices against its own catalog. A harness, effort, Computer use mode, or Browser mode it does not offer, an unavailable My Browser, an ego lite sign-in without a profile, the older `browser: true` for a harness that offers neither Temporary Chrome nor My Browser, and a name, role, or tools with `configurable: false` are refused with 400 `{"error": "invalid_launch", "reason": "<reason>"}`. The `reason` is that machine's catalog sentence, and nothing is launched. Older clients read only `error`. When a relayed model chooses Computer use `off`, the relay passes `tools.screen_off: true` to the Dashboard.
+
 ## Mobile Terminal (API 31)
 
-The viewing contract remains; a separate pane adapter is opt-in. Preview and input are off by default and require reader opt-in plus the operator's `--phone-policy-reviewed` declaration (device restriction is recommended, allows multiple devices, and is not verified by the product). `GET /view/terminal` returns capability. POST is limited to `/view/terminal/{targets,preview,prepare,commit,cancel,status}`. Every POST, including targets/preview, requires the owner, fixed outer Host, exactly one matching Origin and finite JSON; queries and arbitrary proxying are refused. Phone JSON cannot supply owner/reader identity. The reader adds contract `orrery-mobile-pane-v1`, owner and reader epoch to fixed loopback `/_mobile/terminal/<operation>` calls and checks the API 31 capability. An adapter restart invalidates old handles/intents.
+The viewing contract remains; a separate pane adapter is opt-in. Preview and input are off by default and require reader opt-in plus the operator's `--phone-policy-reviewed` declaration (device restriction is recommended, allows multiple devices, and is not verified by the product). `GET /view/terminal` returns capability. POST is limited to 16 routes: `/view/terminal/{targets,preview,prepare,commit,cancel,status,image,file,keys,interrupt,steer,queue,approve,answer,escape,session}`. Every POST, including targets/preview, requires the owner, fixed outer Host, exactly one matching Origin and finite JSON; queries and arbitrary proxying are refused. Phone JSON cannot supply owner/reader identity. The reader adds contract `orrery-mobile-pane-v1`, owner and reader epoch to fixed loopback `/_mobile/terminal/<operation>` calls and checks the API 31 capability. An adapter restart invalidates old handles/intents.
 
 External JSON is `targets:{epoch,name}`, `preview:{epoch,choice}`, `prepare:{epoch,choice,revision,text}`, `commit:{epoch,intent,confirmation}` and `cancel/status:{epoch,intent}`. Targets use an exact existing manager session-name match. At most 128 candidates fit within the actual 16 KiB serialized response; omissions are explicit. The user chooses among panes. Aliases and the active pane are not guessed. Owner/reader/bridge/pane-bound handles live in memory for 30 seconds, with at most 16 selected proofs. Foreground previews can renew that selection lease, never a prepared confirmation's text, proof or 30 second expiry.
 

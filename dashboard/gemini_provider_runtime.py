@@ -227,7 +227,9 @@ def _catalog_item(models: list[str]) -> dict:
         "default_model": models[0],
         "efforts": list(_EFFORTS),
         "model_efforts": model_efforts,
-        "effort_default": "" if CAPABILITIES["effort_required"] else "high",
+        # A required effort can still have a catalog default: the New agent
+        # controls preselect it, while validation keeps refusing an omitted one.
+        "effort_default": "high",
         "provider_key": "google",
         "capabilities": {**CAPABILITIES, "standalone": sys.platform in {"darwin", "linux"},
                          "worktree_required": sys.platform not in {"darwin", "linux"}},
@@ -665,10 +667,6 @@ def _preflight(base: Any, request: dict, resources: str) -> tuple[dict, str]:
             return {}, boundary
     if not base._project_key():
         return {}, "AGENTSTACK_PROJECT_KEY or AGENTSTACK_VAULT is not configured"
-    parent = request["parent"]
-    if (not (request["standalone"] or request["dry_run"] or base.agent_card.peer_parent_address(parent))
-            and not base._runtime_agent_token(parent)):
-        return {}, f"parent registration token unavailable for '{request['parent']}'"
     return context, ""
 
 

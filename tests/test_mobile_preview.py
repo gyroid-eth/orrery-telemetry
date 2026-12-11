@@ -92,6 +92,39 @@ def test_preview_calls_the_fixed_cockpit_route_for_a_mobile_rendition():
                       'truncated': False, 'notice': 'Current file · may differ from the recorded edit'}
 
 
+def test_html_navigation_is_full_length_sandboxed_and_owner_authenticated():
+    import http.client
+
+    document = '<!doctype html><h1>Local example</h1><!--' + 'x' * (185 * 1024) + '-->'
+    def reply(query):
+        if 'ref' not in query:
+            return 200, dict(ok=True, events=[event(1, references=[
+                dict(id=COCKPIT_REF, label='demo.html', kind='file', format='html')])])
+        assert query == {'ref': [COCKPIT_REF], 'mobile': ['1'], 'html': ['1']}
+        return 200, dict(ok=True, kind='html', mime='text/html', text=document)
+
+    with cockpit(reply) as port, serving(reader(client=history.HistoryClient(port))) as relay_port:
+        status, raw = get(relay_port, '/view/conversation?name=Vega')
+        chip = json.loads(raw)['events'][0]['files'][0]
+        assert status == 200 and chip['format'] == 'html'
+        url = '/view/conversation/html?name=Vega&ref=' + chip['ref']
+        assert get(relay_port, url, headers={'Host': OWNER['Host']})[0] == 403
+        assert get(relay_port, url.replace('Vega', 'Atlas'))[0] == 410
+
+        con = http.client.HTTPConnection('127.0.0.1', relay_port, timeout=5)
+        try:
+            con.request('GET', url, headers=OWNER)
+            response = con.getresponse()
+            assert response.status == 200
+            assert response.getheader('Content-Type') == 'text/html; charset=utf-8'
+            assert response.getheader('Cache-Control') == 'no-store'
+            policy = response.getheader('Content-Security-Policy')
+            assert "sandbox allow-scripts; default-src 'none'" in policy
+            assert response.read().decode() == document
+        finally:
+            con.close()
+
+
 def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
     doc = 'D' * 32
     child = 'N' * 32

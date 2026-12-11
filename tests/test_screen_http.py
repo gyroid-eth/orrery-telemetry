@@ -17,16 +17,21 @@ def test_non_wsl_catalog_keeps_existing_computer_use_field(monkeypatch, platform
     monkeypatch.setattr(server, "_is_wsl", lambda: False)
     monkeypatch.setattr(server, "sys", SimpleNamespace(platform=platform))
     monkeypatch.setattr(server, "FRESH_MODE", False)
-    assert server._spawn_computer_catalog() == {
-        "computer_use": enabled, **({"computer_modes": ["off", "view", "control"]} if enabled else {}),
-    }
+    expected = {"computer_use": enabled}
+    if enabled:
+        expected["computer_modes"] = ["off", "view", "control"]
+    else:
+        expected["computer_use_reason"] = "Computer use is unavailable in this launch mode."
+    assert server._spawn_computer_catalog() == expected
 
 
 @pytest.mark.parametrize("returncode, message", [
     (0, None),
     (2, "Windows Cua Driver executable was not found or is not executable."),
-    (3, "Windows Cua Driver did not answer. Check that its daemon is running."),
+    (3, "Windows Cua Driver is not usable. Check its daemon and permissions on Windows, then try again."),
     (4, "Install the Windows Cua Driver version supported by ORRERY."),
+    (5, "Windows Cua Driver is running but is not answering. On Windows, run "
+        "`cua-driver stop`, then `cua-driver autostart kick`, and try again."),
 ])
 def test_wsl_catalog_checks_operator_then_windows_relay(monkeypatch, tmp_path, returncode, message):
     home = tmp_path / "install"
@@ -36,12 +41,12 @@ def test_wsl_catalog_checks_operator_then_windows_relay(monkeypatch, tmp_path, r
     monkeypatch.setattr(server, "_is_wsl", lambda: True)
     monkeypatch.setattr(server, "FRESH_MODE", False)
     monkeypatch.setattr(server, "GLOBAL_MODE", False)
-    monkeypatch.setattr(screen_http, "wsl_launch_interop", lambda: "/fixture/interop")
+    monkeypatch.setattr(screen_http, "interop_env", lambda *, interactive=False: {"WSL_INTEROP": "/fixture/interop"})
     module = screen_http.state_module(server.HOOKS_DIR)
-    monkeypatch.setattr(module, "_python", lambda mail_env, deadline: "/fixture/mail-python")
+    monkeypatch.setattr(module, "_python", lambda mail_env, *, deadline=None, allow_cached=False: "/fixture/mail-python")
     monkeypatch.setattr(screen_http.subprocess, "run", lambda *args, **kwargs:
                         (calls.append((args, kwargs)) or SimpleNamespace(returncode=returncode)))
-    screen_http._windows_driver_reason.cache_clear()
+    screen_http._windows_driver_ok.clear()
     try:
         assert server._spawn_computer_catalog() == {
             "computer_use": False, "computer_use_transport": "orrery-screen",
@@ -60,7 +65,68 @@ def test_wsl_catalog_checks_operator_then_windows_relay(monkeypatch, tmp_path, r
         assert opts["env"]["WSL_INTEROP"] == "/fixture/interop"
         assert opts["env"]["AGENTSTACK_CUA_DRIVER"] == "/fixture/cua-driver.exe"
     finally:
-        screen_http._windows_driver_reason.cache_clear()
+        screen_http._windows_driver_ok.clear()
+
+
+def test_wsl_driver_failure_is_not_remembered(monkeypatch, tmp_path):
+    http_operator.configure(tmp_path)
+    monkeypatch.setattr(screen_http, "interop_env",
+                        lambda *, interactive=False: {"WSL_INTEROP": "/fixture/interop"})
+    state = screen_http.state_module(server.HOOKS_DIR)
+    monkeypatch.setattr(state, "_python", lambda *args, **kwargs: "/fixture/mail-python")
+    calls = []
+    monkeypatch.setattr(screen_http.subprocess, "run", lambda *args, **kwargs:
+                        (calls.append(1) or SimpleNamespace(returncode=3)))
+    screen_http._windows_driver_ok.clear()
+    try:
+        reason = screen_http.wsl_computer_use_reason(tmp_path, server.HOOKS_DIR)
+        assert reason == screen_http._WINDOWS_NOT_USABLE
+        assert screen_http.wsl_computer_use_reason(tmp_path, server.HOOKS_DIR) == reason
+        assert len(calls) == 2
+    finally:
+        screen_http._windows_driver_ok.clear()
+
+
+def test_wsl_driver_timeout_reports_a_stuck_daemon(monkeypatch, tmp_path):
+    import subprocess
+
+    http_operator.configure(tmp_path)
+    monkeypatch.setattr(screen_http, "interop_env",
+                        lambda *, interactive=False: {"WSL_INTEROP": "/fixture/interop"})
+    state = screen_http.state_module(server.HOOKS_DIR)
+    monkeypatch.setattr(state, "_python", lambda *args, **kwargs: "/fixture/mail-python")
+    calls = []
+
+    def run(argv, *, timeout, **kwargs):
+        calls.append(1)
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(screen_http.subprocess, "run", run)
+    screen_http._windows_driver_ok.clear()
+    try:
+        assert screen_http.wsl_computer_use_reason(tmp_path, server.HOOKS_DIR) == (
+            screen_http._WINDOWS_STUCK)
+        assert len(calls) == 1
+    finally:
+        screen_http._windows_driver_ok.clear()
+
+
+def test_wsl_driver_success_is_remembered_briefly(monkeypatch, tmp_path):
+    http_operator.configure(tmp_path)
+    monkeypatch.setattr(screen_http, "interop_env",
+                        lambda *, interactive=False: {"WSL_INTEROP": "/fixture/interop"})
+    state = screen_http.state_module(server.HOOKS_DIR)
+    monkeypatch.setattr(state, "_python", lambda *args, **kwargs: "/fixture/mail-python")
+    calls = []
+    monkeypatch.setattr(screen_http.subprocess, "run", lambda *args, **kwargs:
+                        (calls.append(1) or SimpleNamespace(returncode=0)))
+    screen_http._windows_driver_ok.clear()
+    try:
+        assert screen_http.wsl_computer_use_reason(tmp_path, server.HOOKS_DIR) == ""
+        assert screen_http.wsl_computer_use_reason(tmp_path, server.HOOKS_DIR) == ""
+        assert len(calls) == 1
+    finally:
+        screen_http._windows_driver_ok.clear()
 
 
 def test_wsl_computer_use_reselects_a_socket_after_cua_times_out(monkeypatch, tmp_path):
@@ -68,7 +134,7 @@ def test_wsl_computer_use_reselects_a_socket_after_cua_times_out(monkeypatch, tm
 
     http_operator.configure(tmp_path)
     choices = iter(("/fixture/broken_interop", "/fixture/working_interop"))
-    monkeypatch.setattr(screen_http, "interop_env", lambda: {"WSL_INTEROP": next(choices)})
+    monkeypatch.setattr(screen_http, "interop_env", lambda *, interactive=False: {"WSL_INTEROP": next(choices)})
     invalidated = []
     monkeypatch.setattr(screen_http, "invalidate_interop", invalidated.append)
     state = screen_http.state_module(server.HOOKS_DIR)
@@ -81,14 +147,14 @@ def test_wsl_computer_use_reselects_a_socket_after_cua_times_out(monkeypatch, tm
             raise subprocess.TimeoutExpired(argv, timeout)
         return subprocess.CompletedProcess(argv, 0)
 
-    screen_http._windows_driver_reason.cache_clear()
+    screen_http._windows_driver_ok.clear()
     monkeypatch.setattr(screen_http.subprocess, "run", run)
     try:
         assert screen_http.wsl_computer_use_reason(tmp_path, server.HOOKS_DIR) == ""
         assert calls == ["/fixture/broken_interop", "/fixture/working_interop"]
         assert invalidated == ["/fixture/broken_interop"]
     finally:
-        screen_http._windows_driver_reason.cache_clear()
+        screen_http._windows_driver_ok.clear()
 
 
 def test_wsl_computer_use_reports_unavailable_when_no_socket_responds(monkeypatch, tmp_path):
@@ -97,7 +163,7 @@ def test_wsl_computer_use_reports_unavailable_when_no_socket_responds(monkeypatc
     http_operator.configure(tmp_path)
     monkeypatch.setenv("WSL_INTEROP", "/fixture/unverified_interop")
 
-    def unavailable():
+    def unavailable(*, interactive=False):
         raise InteropUnavailable("No usable Windows interop socket.")
 
     def unexpected(*args, **kwargs):
@@ -107,7 +173,7 @@ def test_wsl_computer_use_reports_unavailable_when_no_socket_responds(monkeypatc
     monkeypatch.setattr(screen_http, "_windows_driver_reason", unexpected)
     assert screen_http.wsl_launch_interop() == ""
     assert screen_http.wsl_computer_use_reason(tmp_path, server.HOOKS_DIR) == (
-        "Windows Cua Driver did not answer. Check that its daemon is running."
+        "No usable Windows interop socket."
     )
 
 

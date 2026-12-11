@@ -103,17 +103,23 @@ def test_hermes_permission_survives_a_resume_without_the_launcher_env(tmp_path, 
     assert resumed['child_sandbox'] is True and resumed['hermes_permission'] == 'workspace-write'
 
 
-@pytest.mark.parametrize(('permission', 'expected'), [
-    ('workspace-write', 'inherit'),
-    ('danger-full-access', 'local'),
+@pytest.mark.parametrize(('permission', 'parented', 'child_sandbox', 'expected'), [
+    ('workspace-write', False, 'off', 'inherit'),
+    ('danger-full-access', False, 'off', 'inherit'),
+    ('workspace-write', True, 'off', 'inherit'),
+    ('danger-full-access', True, 'on', 'local'),
+    ('danger-full-access', True, 'off', 'local'),
 ])
-def test_hermes_resume_keeps_the_saved_terminal_policy(monkeypatch, permission, expected):
+def test_hermes_resume_uses_the_same_local_backend_rule_as_the_picker(
+        monkeypatch, permission, parented, child_sandbox, expected):
     monkeypatch.delenv('AGENTSTACK_HERMES_PERMISSION', raising=False)
     document = {'program': 'hermes', 'child_sandbox': False,
                 'hermes_permission': permission}
+    if parented:
+        document['parent_agent'] = 'Parent'
     monkeypatch.setattr(child.child_tools, 'check_ego_launch',
                         lambda tools, provider, sandbox, managed_resume: sandbox)
-    assert child.check_ego_resume(document, {}, child_sandbox='on') == expected
+    assert child.check_ego_resume(document, {}, child_sandbox=child_sandbox) == expected
 
 
 @pytest.mark.parametrize('program', ['dsh', 'hermes'])
@@ -259,6 +265,10 @@ def test_prepare_keeps_the_child_state_when_the_keyring_item_is_unlocked(tmp_pat
     # The credential probe must not replace the child state that the launch
     # expectation and the saved record still need.
     args = staged(tmp_path, program)
+    args.parent_agent = "ParentAgent"
+    monkeypatch.setattr(child.child_tools, "native_codex_config", lambda: {
+        "mcp_servers": {"chrome-devtools": {"command": "/fixture/bin/browser", "args": ["--autoConnect"]}},
+    })
     ref = dict(store='secret-service', attributes={'service': 'synthetic-reference'})
     monkeypatch.setattr(child, 'sys', SimpleNamespace(platform='linux'))
     monkeypatch.setattr(child, 'selection', lambda *a: {'python': sys.executable, 'credential_ref': ref})
@@ -274,6 +284,7 @@ def test_prepare_keeps_the_child_state_when_the_keyring_item_is_unlocked(tmp_pat
     state_dir = child.prepare(args)
     saved = child.read(Path(args.runtime_dir) / 'child-agents' / 'FixtureChild.json')
     assert saved['agent_id'] == 7 and saved['harness_state_dir'] == str(state_dir)
+    assert saved["spawn_tools"] == {"base": "default", "tools": {}, "browser_forwarded": True}
     source = child.read(state_dir / 'input.json')
     assert source['program'] == program and source['agent_name'] == 'FixtureChild'
     if program == 'dsh':
@@ -608,3 +619,19 @@ def test_failed_exit_marker_write_still_runs_cleanup_and_returns_failure(tmp_pat
         assert 'native-exit.status' in result.stderr
     finally:
         state.chmod(0o700)
+
+
+def test_tools_failure_keeps_stable_code_and_logs_the_detail(monkeypatch, capsys):
+    def fail(_args):
+        raise child.child_tools.ToolsError(
+            "This My Browser choice has not been verified on this OS.")
+
+    monkeypatch.setattr(child, 'prepare', fail)
+    monkeypatch.setattr(sys, 'argv', ['harness_child.py', 'prepare', '--harness', 'hermes',
+        '--runtime-dir', '/fixture/runtime', '--agent-name', 'FixtureChild',
+        '--generation', 'a' * 32])
+    assert child.main() == 1
+    assert capsys.readouterr().err.splitlines() == [
+        'Harness prepare failed: unsupported_mcp_selection',
+        'Detail: This My Browser choice has not been verified on this OS.',
+    ]

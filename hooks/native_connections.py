@@ -38,6 +38,22 @@ def validate_dsh_approval_mode(value):
     return value
 
 
+def resolve_dsh_approval_mode(value=None, *, configured=None):
+    """Choose an explicit launch mode, else this machine's default.
+
+    ``configured`` is the AGENTSTACK_DSH_APPROVAL_MODE value the caller read
+    from the environment or env.sh, the same way AGENTSTACK_CHILD_SANDBOX is
+    read for children. An explicit per-spawn choice wins; unset or invalid
+    machine values keep the product default.
+    """
+    if value is not None:
+        return validate_dsh_approval_mode(value)
+    if configured is None:
+        configured = os.environ.get('AGENTSTACK_DSH_APPROVAL_MODE', '')
+    configured = configured.strip() if isinstance(configured, str) else ''
+    return configured if configured in DSH_APPROVAL_MODES else DSH_DEFAULT_APPROVAL_MODE
+
+
 def validate_id(value):
     if (not isinstance(value, str) or not _ID.fullmatch(value)
             or value in RESERVED_IDS):

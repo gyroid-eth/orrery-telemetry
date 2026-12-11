@@ -29,6 +29,14 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 DELIVER_PATH = "/v1/deliver"
 AGENTS_PATH = "/v1/agents"
 MAX_DELIVER_BODY_BYTES = 256 * 1024  # 256 KiB
+# The Codex proxy waits 10 seconds for the whole Mail HTTP request.
+PEER_DELIVERY_BUDGET_SECONDS = 5.0
+PEER_DELIVERY_UNCONFIRMED = "PEER_DELIVERY_UNCONFIRMED"
+PEER_DELIVERY_NOT_SENT = "PEER_DELIVERY_NOT_SENT"
+_DELIVERY_CONNECT_TIMEOUT_SECONDS = 1.5
+# Connections that have not yet shown a pinned certificate. A handshake takes
+# milliseconds, so pinned peers do not fill this; anyone else is refused at once.
+MAX_PENDING_HANDSHAKES = 32
 
 
 class PeerMailDeliveryError(RuntimeError):
@@ -38,6 +46,40 @@ class PeerMailDeliveryError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.status = int(status)
+
+    @property
+    def message_with_code(self) -> str:
+        message = str(self)
+        return message if message.startswith(f"{self.code}:") else f"{self.code}: {message}"
+
+    @property
+    def recoverable(self) -> bool:
+        return self.code in {"PEER_UNREACHABLE", PEER_DELIVERY_NOT_SENT}
+
+    @classmethod
+    def not_sent(cls, peer_label: str) -> PeerMailDeliveryError:
+        return cls(
+            PEER_DELIVERY_NOT_SENT,
+            f"Delivery to peer machine '{peer_label}' did not start before the deadline.",
+            status=503,
+        )
+
+    @classmethod
+    def unconfirmed(cls, peer_label: str) -> PeerMailDeliveryError:
+        return cls(
+            PEER_DELIVERY_UNCONFIRMED,
+            f"Delivery to peer machine '{peer_label}' could not be confirmed. The message may already have arrived.",
+            status=504,
+        )
+
+    @classmethod
+    def unreachable(cls, peer_label: str, detail: str) -> PeerMailDeliveryError:
+        return cls(
+            "PEER_UNREACHABLE",
+            f"PEER_UNREACHABLE: Could not reach peer machine '{peer_label}' ({detail}). "
+            "The peer machine may be asleep or disconnected; retry sending later.",
+            status=503,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,9 +261,56 @@ class _PeerHttpsThreadingServer(ThreadingHTTPServer):
     allow_reuse_address = True
     block_on_close = False
     request_queue_size = 64
+    max_pending_handshakes = MAX_PENDING_HANDSHAKES
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.handshake_slots = threading.BoundedSemaphore(self.max_pending_handshakes)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        # Each connection takes a slot before it gets a thread and keeps it
+        # until its certificate matches a pin, so unauthenticated clients
+        # cannot pile up threads. A full set closes the newcomer without waiting.
+        if not self.handshake_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.handshake_slots.release()
+            raise
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         return
+
+
+def _serve_peer_connection(
+    srv: _PeerHttpsThreadingServer,
+    request: socket.socket,
+    client_address: Any,
+    ssl_ctx: ssl.SSLContext,
+    owner: "PeerMailHttpsServer",
+) -> None:
+    """Complete the TLS handshake, free the pending slot once the peer is pinned, then serve."""
+    tls_sock: ssl.SSLSocket | None = None
+    pending = True
+    try:
+        tls_sock = ssl_ctx.wrap_socket(request, server_side=True, do_handshake_on_connect=False)
+        tls_sock.settimeout(owner.handshake_timeout)
+        tls_sock.do_handshake()
+        if owner._identify_peer_label(tls_sock) is not None:
+            srv.handshake_slots.release()
+            pending = False
+        tls_sock.settimeout(owner.request_timeout)
+        srv.finish_request(tls_sock, client_address)
+    except Exception:
+        srv.handle_error(tls_sock or request, client_address)
+    finally:
+        try:
+            srv.shutdown_request(tls_sock or request)
+        finally:
+            if pending:
+                srv.handshake_slots.release()
 
 
 class PeerMailHttpsServer:
@@ -240,6 +329,7 @@ class PeerMailHttpsServer:
         max_body_bytes: int = MAX_DELIVER_BODY_BYTES,
         handshake_timeout: float = 5.0,
         request_timeout: float = 10.0,
+        max_pending_handshakes: int = MAX_PENDING_HANDSHAKES,
     ) -> None:
         self._ip_obj = validate_explicit_bind_ip(bind_ip)
         if type(port) is not int or not 0 <= port <= 65535:
@@ -264,6 +354,7 @@ class PeerMailHttpsServer:
         self.max_body_bytes = int(max_body_bytes)
         self.handshake_timeout = max(0.1, float(handshake_timeout))
         self.request_timeout = max(0.1, float(request_timeout))
+        self.max_pending_handshakes = max(1, int(max_pending_handshakes))
         self._httpd: _PeerHttpsThreadingServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -409,21 +500,7 @@ class PeerMailHttpsServer:
             ssl_ctx.load_verify_locations(cafile=ep.ca_cert_path)
 
         def _process_request_thread(srv: _PeerHttpsThreadingServer, request: socket.socket, client_address: Any) -> None:
-            tls_sock: ssl.SSLSocket | None = None
-            try:
-                tls_sock = ssl_ctx.wrap_socket(
-                    request,
-                    server_side=True,
-                    do_handshake_on_connect=False,
-                )
-                tls_sock.settimeout(owner.handshake_timeout)
-                tls_sock.do_handshake()
-                tls_sock.settimeout(owner.request_timeout)
-                srv.finish_request(tls_sock, client_address)
-            except Exception:
-                srv.handle_error(tls_sock or request, client_address)
-            finally:
-                srv.shutdown_request(tls_sock or request)
+            _serve_peer_connection(srv, request, client_address, ssl_ctx, owner)
 
         server_cls = type(
             "_BoundPeerHttpsServer",
@@ -431,6 +508,7 @@ class PeerMailHttpsServer:
             {
                 "address_family": socket.AF_INET6 if self._ip_obj.version == 6 else socket.AF_INET,
                 "process_request_thread": _process_request_thread,
+                "max_pending_handshakes": self.max_pending_handshakes,
             },
         )
         httpd = server_cls((self.bind_ip, self.requested_port), _DeliverHandler)
@@ -495,6 +573,8 @@ class PeerMailHttpsClient:
         *,
         body_bytes: bytes | None = None,
         timeout: float | None = None,
+        deadline: float | None = None,
+        on_post: Callable[[], None] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         parsed = urlparse(endpoint.base_url)
         assert parsed.hostname is not None and parsed.port is not None
@@ -507,10 +587,18 @@ class PeerMailHttpsClient:
         ssl_ctx.load_cert_chain(certfile=str(self.cert_path), keyfile=str(self.key_path))
 
         req_timeout = self.timeout if timeout is None else max(0.1, float(timeout))
+
+        def time_left(limit: float) -> float:
+            return limit if deadline is None else min(limit, deadline - time.monotonic())
+
+        connect_limit = req_timeout if body_bytes is None else min(req_timeout, _DELIVERY_CONNECT_TIMEOUT_SECONDS)
+        connect_timeout = time_left(connect_limit)
+        if connect_timeout <= 0:
+            raise PeerMailDeliveryError.not_sent(endpoint.label)
         conn = http.client.HTTPSConnection(
             host=parsed.hostname,
             port=parsed.port,
-            timeout=req_timeout,
+            timeout=connect_timeout,
             context=ssl_ctx,
         )
         try:
@@ -529,18 +617,39 @@ class PeerMailHttpsClient:
                     status=403,
                 )
 
-            if body_bytes is not None:
-                headers = {
-                    "Content-Type": "application/json",
-                    "Content-Length": str(len(body_bytes)),
-                    "Connection": "close",
-                }
-                conn.request(method, path, body=body_bytes, headers=headers)
-            else:
-                conn.request(method, path, headers={"Accept": "application/json", "Connection": "close"})
-            resp = conn.getresponse()
-            status = int(resp.status)
-            raw = resp.read()
+            send_timeout = time_left(req_timeout)
+            if send_timeout <= 0:
+                raise PeerMailDeliveryError.not_sent(endpoint.label)
+            sock.settimeout(send_timeout)
+            try:
+                if body_bytes is not None:
+                    headers = {
+                        "Content-Type": "application/json",
+                        "Content-Length": str(len(body_bytes)),
+                        "Connection": "close",
+                    }
+                    if on_post is not None:
+                        on_post()
+                    conn.request(method, path, body=body_bytes, headers=headers)
+                    response_timeout = time_left(req_timeout)
+                    if response_timeout <= 0:
+                        raise PeerMailDeliveryError.unconfirmed(endpoint.label)
+                    sock.settimeout(response_timeout)
+                else:
+                    conn.request(method, path, headers={"Accept": "application/json", "Connection": "close"})
+                resp = conn.getresponse()
+                status = int(resp.status)
+                raw = resp.read()
+            except (OSError, http.client.HTTPException) as exc:
+                if body_bytes is None:
+                    raise
+                # TLS 1.3 can report a rejected client certificate on the first read.
+                if isinstance(exc, ssl.SSLError) and (
+                    "_ALERT_CERTIFICATE_" in (exc.reason or "")
+                    or (exc.reason or "").endswith(("_ALERT_BAD_CERTIFICATE", "_ALERT_UNKNOWN_CA"))
+                ):
+                    raise
+                raise PeerMailDeliveryError.unconfirmed(endpoint.label) from exc
         finally:
             conn.close()
 
@@ -551,9 +660,6 @@ class PeerMailHttpsClient:
         except Exception:
             parsed_body = {}
         return status, parsed_body
-
-    def _deliver_once(self, endpoint: PeerEndpoint, body_bytes: bytes) -> tuple[int, dict[str, Any]]:
-        return self._request_once(endpoint, "POST", DELIVER_PATH, body_bytes=body_bytes)
 
     def get_agents(self, peer_label: str, *, timeout: float | None = None) -> dict[str, Any]:
         endpoint = self._peers.get(peer_label.lower())
@@ -585,7 +691,14 @@ class PeerMailHttpsClient:
                 status=503,
             ) from exc
 
-    def deliver(self, peer_label: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    def deliver(
+        self,
+        peer_label: str,
+        payload: Mapping[str, Any],
+        *,
+        deadline: float | None = None,
+        on_post: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
         endpoint = self._peers.get(peer_label.lower())
         if endpoint is None:
             raise PeerMailDeliveryError(
@@ -595,16 +708,25 @@ class PeerMailHttpsClient:
             )
 
         body_bytes = json.dumps(dict(payload), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if deadline is None:
+            deadline = time.monotonic() + PEER_DELIVERY_BUDGET_SECONDS
         last_exc: Exception | None = None
         for attempt in range(2):
             try:
-                status, resp_body = self._deliver_once(endpoint, body_bytes)
+                status, resp_body = self._request_once(
+                    endpoint, "POST", DELIVER_PATH, body_bytes=body_bytes,
+                    deadline=deadline, on_post=on_post,
+                )
                 if 200 <= status < 300:
                     return resp_body
+                if status >= 500:
+                    raise PeerMailDeliveryError.unconfirmed(endpoint.label)
                 code = str(resp_body.get("error") or f"HTTP_{status}")
                 message = str(resp_body.get("message") or f"Peer '{endpoint.label}' returned HTTP {status}.")
                 raise PeerMailDeliveryError(code, message, status=status)
-            except PeerMailDeliveryError:
+            except PeerMailDeliveryError as exc:
+                if exc.code == PEER_DELIVERY_NOT_SENT and last_exc is not None:
+                    break
                 raise
             except ssl.SSLError as exc:
                 raise PeerMailDeliveryError(
@@ -614,14 +736,10 @@ class PeerMailHttpsClient:
                 ) from exc
             except (TimeoutError, OSError, http.client.HTTPException) as exc:
                 last_exc = exc
-                if attempt == 0 and self.retry_delay > 0:
-                    time.sleep(self.retry_delay)
-                elif attempt == 0:
-                    continue
+                if attempt == 0:
+                    if self.retry_delay >= deadline - time.monotonic():
+                        break
+                    if self.retry_delay > 0:
+                        time.sleep(self.retry_delay)
         detail = str(last_exc) if last_exc is not None else "connection failed"
-        raise PeerMailDeliveryError(
-            "PEER_UNREACHABLE",
-            f"PEER_UNREACHABLE: Could not reach peer machine '{endpoint.label}' ({detail}). "
-            "The peer machine may be asleep or disconnected; retry sending later.",
-            status=503,
-        )
+        raise PeerMailDeliveryError.unreachable(endpoint.label, detail)

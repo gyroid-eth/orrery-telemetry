@@ -199,7 +199,7 @@ Unix socketはfinally close、HTTP serverは既存fixtureのteardownを使う。
 
 ## R3 / 後続との担当境界
 
-#266 `docs/r3-local-profile-fixtures.md`（13b2bdb）のLaunchIntent/profile/auth/skillsはR3。
+#266（13b2bdb）の R3 LaunchIntent/profile/auth/skills は R3 の担当。
 Tbは**保存済みtyped executionの argv/env/cwd を不透明な入力として保持**し、local:解決、
 credential helper、model/default/tools/base/worktree正規化、provider HOME/trust変更をしない。
 R3の全5caller adapterは同じstart/execute gate/receiptへ接続し、独自tmux launcherを作らない。

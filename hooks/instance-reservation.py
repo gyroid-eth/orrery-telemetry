@@ -15,6 +15,7 @@ import urllib.request
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin/lib"))
 from instance_scope import PUBLIC_INSTANCE_KEY, read_scope
 from protected_roots import normalize_folder, physical_spelling, protected_path_match, read_ledger
+from reservation_paths import instance_path_key
 
 
 def _text(value):
@@ -63,7 +64,7 @@ def write_receipt(path, *, agent, key, project, instance, leases):
 
 
 def debounce_key(agent, path):
-    return hashlib.sha1((agent + "\x00" + path).encode("utf-8")).hexdigest()
+    return hashlib.sha1((agent + "\x00" + instance_path_key(path)).encode("utf-8")).hexdigest()
 
 
 def _read_receipt(path):
@@ -108,7 +109,7 @@ def main():
             return 1
         if saved["instance"] != scope.mail_instance_id or saved["project"] not in scope.internal_keys:
             raise ValueError("reservation receipt belongs to another Mail connection")
-        fields = (session, saved["key"], saved["project"], PUBLIC_INSTANCE_KEY,
+        fields = (session, instance_path_key(saved["key"]), saved["project"], PUBLIC_INSTANCE_KEY,
                   scope.mail_instance_id, str(receipt), saved["agent"], json.dumps(_lease_ids(saved["leases"])))
     else:
         try:
@@ -139,7 +140,7 @@ def main():
         project = live_key or scope.canonical_project_key
         if project not in scope.internal_keys or not session:
             raise ValueError("unknown project or missing session for the protected edit")
-        fields = (session, key, project, PUBLIC_INSTANCE_KEY, scope.mail_instance_id,
+        fields = (session, instance_path_key(key), project, PUBLIC_INSTANCE_KEY, scope.mail_instance_id,
                   str(receipt), "-", "[]")
     print("\t".join(_text(value) for value in fields))
     return 0

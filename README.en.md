@@ -17,6 +17,9 @@ autonomous inter-agent messaging (**ORRERY Mail**), the mobile relay, and the in
 > For installation and day-to-day use, start with the main browser cockpit repository [**gyroid-eth/orrery**](https://github.com/gyroid-eth/orrery)—its one-line installer sets up both the Cockpit and Telemetry together.
 > → [**Quick start and guides (ORRERY README)**](https://github.com/gyroid-eth/orrery/blob/master/README.en.md#get-started)
 
+> **Updating an existing installation: switching from project scope to instance scope**
+> A new ORRERY Mail installation starts in **instance scope** (new), so no cutover is needed. Existing **project scope** (legacy) installations stay unchanged by normal installs and updates. Switch them only with [`agentstack-cutover`](docs/instance-scope-cutover.en.md) (`agentstack-scope-migrate plan` is read-only inspection).
+
 ---
 
 ## What this repository does
@@ -32,14 +35,6 @@ ORRERY spans two repositories. [`gyroid-eth/orrery`](https://github.com/gyroid-e
 | **Multi-harness Launcher & Hooks** | Unified launch, restart, permission switching, and session resume across Claude Code, Codex, Gemini (Antigravity), dsh, and Hermes | Local `tmux` |
 | **Mobile Relay** | Serves the phone/tablet web view and relays live snapshots and mid-turn Steer instructions privately over Tailscale | `127.0.0.1:8781` (optional Tailscale Serve) |
 | **Installer & Diagnostics** | Cross-platform setup (`scripts/install.sh`), health diagnostics (`agentstack-doctor`), and self-checks (`agentstack-selftest`) for macOS, Ubuntu, and WSL2 | Local CLI |
-
-Dashboard API 74 supports live effort changes for dsh and Hermes and reports effort availability in the agent roster. API 75 adds optional file-reading and reserved batch-editing guidance for standard launches. [Dashboard API reference](docs/api.en.md)
-
-A new ORRERY Mail installation starts in **instance scope** (new): when the installer
-initializes an empty database it writes one canonical project and
-`namespace_metadata.scope_mode=instance`, so no cutover is needed. Existing
-**project scope** (legacy) installations are left unchanged by normal installs and
-updates; switch them with [`agentstack-cutover`](docs/instance-scope-cutover.en.md) (`agentstack-scope-migrate plan` is read-only inspection).
 
 ---
 
@@ -65,3 +60,15 @@ updates; switch them with [`agentstack-cutover`](docs/instance-scope-cutover.en.
 | **Explore the HTTP API, hooks, and contracts** | [Developer documentation](docs/README.en.md) · [Dashboard API reference](docs/api.en.md) · [Hooks & helpers](docs/hooks.en.md) |
 | **Build, run tests, and contribute** | [Build, test, and contribute (CONTRIBUTING)](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) |
 | **Check licensing and bundled Mail provenance** | [License](LICENSE) · [Third-party components and bundled Mail provenance](docs/third-party.md) |
+
+---
+
+## License
+
+ORRERY Telemetry is released under the **Apache License 2.0 with the "Commons Clause" License Condition v1.0** ([LICENSE](LICENSE)). It is source-available, not open source in the OSI sense.
+
+- **Allowed without permission**: use it (including for work), change it, port it, fork it, distribute it free of charge, and build plug-ins or services.
+- **Permission required (selling)**: selling the software, or a product or service whose value derives entirely or substantially from the software (including paid hosting, paid support, or consulting).
+- **No warranty**: the software is provided as is, without any express or implied warranty.
+
+Earlier releases remain under the PolyForm Perimeter License 1.0.1. For permission to sell, contact the maintainer (gyroid) on GitHub.

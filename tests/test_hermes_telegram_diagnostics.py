@@ -163,7 +163,7 @@ def test_real_generated_overlay_reaches_plugin_and_reader_with_gateway_home(host
     finally:fixture.doCleanups()
 
 
-@pytest.mark.parametrize('reason', ['credential_timeout', 'credential_unavailable', 'unsupported_credential_store', CANARY])
+@pytest.mark.parametrize('reason', ['credential_timeout', 'credential_unavailable', 'credential_item_missing', 'unsupported_credential_store', CANARY])
 def test_secret_service_failure_is_fixed_without_exception_text(monkeypatch, reason):
     def fail(_):raise ValueError(reason)
     monkeypatch.setattr(plugin.settings, 'reader', lambda: {'validate_ref': lambda ref: ref, 'read_ref': fail})
@@ -171,6 +171,7 @@ def test_secret_service_failure_is_fixed_without_exception_text(monkeypatch, rea
     assert plugin.settings.read_token({'store': 'secret-service', 'attributes': {'application': 'fixture'}},
         on_failure=lambda code, rc: failures.append((code, rc))) == ''
     expected = {'credential_timeout': 'secret-service-timeout',
+                'credential_item_missing': 'secret-service-item-missing',
                 'unsupported_credential_store': 'unsupported-store'}.get(reason, 'secret-service-unavailable')
     assert failures == [(expected, None)]
 
@@ -184,6 +185,10 @@ def test_diagnostic_refuses_free_text_and_does_not_follow_replaced_leaf(tmp_path
     plugin.managed_guard.write_credential_diagnostic(home, 'reference-invalid')
     assert target.read_text() == CANARY and not path.is_symlink()
     assert path.stat().st_mode & 0o777 == 0o600
+    # The Secret Service item-missing reason travels the same fixed contract.
+    plugin.managed_guard.write_credential_diagnostic(home, 'secret-service-item-missing')
+    assert json.loads(path.read_text())['reason'] == 'secret-service-item-missing'
+    assert target.read_text() == CANARY and not path.is_symlink()
 
 
 def test_diagnostic_io_error_does_not_change_public_failure(host, monkeypatch, caplog):

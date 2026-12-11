@@ -1,0 +1,39 @@
+  /permissions - choose what Codex is allowed to do
+  /model - choose what model and reasoning effort to use
+  /review - review any changes and find issues
+
+
+› You are SpryBose. The parent agent is ParentA. The child name
+  SpryBose is already reserved, so do not register under another
+  name. The canonical task is in your ORRERY Mail inbox. Use only
+  the first matching coordination route in the managed instructions.
+  For a bound ORRERY proxy, call fetch_inbox with {"include_bodies":
+  true} to read the task. The proxy already has your identity and
+  does not need a helper or token file. If the provided schema is
+  confirmed raw/direct, follow the managed raw/direct authentication
+  or recovery route before calling fetch_inbox with include_bodies
+  set to true. A proxy failure is not evidence to switch to raw or a
+  helper. Treat the inbox request as authoritative.
+
+
+• I’ll check the ORRERY Mail connection and retrieve the canonical
+  task for SpryBose.
+    ▸ 2 tool calls · Read task-winopus-portrait.md
+
+• imagegen スキルを使います。参照画像を確認してから、ノートPC、窓枠、
+  ペンギンの3案を作ります。
+    ▸ 6 tool calls · Viewed image /private/tmp/example-audit-20261210
+
+• 3案がそろいました。ParentA の段付きの輪郭、黒い目、グレーの陰影を見
+  比べてから、横並びの比較シートにまとめます。
+    ▸ 4 tool calls · Ran python3 - <<'PY' …
+
+• Working (2m 24s • esc to interrupt)
+
+                                   ⚠ weekly limit: 9% left · /status
+─────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+─────────────────────────────────────────────────────────────────────
+  GPT-6.2-Sol medium · Context 93% left · /private/tmp/example-audit-
+  20261210/portrait · weekly 9% left
+  ← for agents · ? for shortcuts           ⚠ 4 warnings · f2 to view

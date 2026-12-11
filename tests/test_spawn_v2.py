@@ -473,19 +473,25 @@ def test_mcp_call_shapes_credentials_to_the_live_server_schema(monkeypatch):
     }
 
 
+_PARENT_PROFILE = {"id": 17, "project_id": 3, "name": "Parent",
+                   "program": "claude-code", "model": "claude-opus-5-5"}
+
+
 @pytest.mark.parametrize("model", ["gpt-5.6-sol", "gpt-6-sol", "gpt-6-luna", "gpt-6-pro", "", "sol"])
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_codex_spawn_passes_model_effort_and_readback_name(monkeypatch, tmp_path, model, asynchronous):
     launcher = tmp_path / "spawn_child.sh"
     launcher.write_text("#!/bin/bash\n")
     launcher.chmod(0o755)
+    monkeypatch.setattr(server, "HOOKS_DIR", str(pathlib.Path(__file__).resolve().parents[1] / "hooks"))
     calls, launched, environments = [], [], []
     records = []
     settled = threading.Event()
     resolved = "gpt-6.1-sol" if model == "sol" else (model or "gpt-6-luna")
+    monkeypatch.setattr(server.codex_models, "resolve_launcher",
+                        lambda: server.codex_models.LauncherPolicy(version=(0, 160, 1)))
     if model == "sol":
         monkeypatch.setenv("CODEX_HOME", str(tmp_path / "missing-catalog"))
-        monkeypatch.setattr(server.codex_models, "resolve_launcher", lambda: server.codex_models.LauncherPolicy(version=(0, 160, 1)))
     if not model:
         cache_home = tmp_path / "codex"
         cache_home.mkdir()
@@ -503,6 +509,8 @@ def test_codex_spawn_passes_model_effort_and_readback_name(monkeypatch, tmp_path
 
     def mcp(method, args, timeout=15):
         calls.append((method, args))
+        if method == "whois" or "existing_agent_id" in args:
+            return {"ok": True, "data": _PARENT_PROFILE}
         return {
             "ok": True,
             "data": {
@@ -522,15 +530,46 @@ def test_codex_spawn_passes_model_effort_and_readback_name(monkeypatch, tmp_path
     monkeypatch.setattr(server, "_spawn_name_status", lambda _: "available")
     monkeypatch.setattr(server, "_mcp_call", mcp)
     monkeypatch.setattr(server.time, "sleep", lambda _: None)
-    monkeypatch.setattr(server.subprocess, "Popen", lambda args, **kwargs: (environments.append(kwargs["env"]), launched.append(args))[-1])
+    explicit_off = model == "gpt-6-sol"
+    request_tools = {"tools": {"browser_mode": "off"}} if explicit_off else {}
+    if explicit_off:
+        effective_tools = {"browser_mode": "off"}
+    elif model == "gpt-6-luna":
+        effective_tools = {"browser_mode": "temporary", "screen": {"access": "read"}}
+    else:
+        effective_tools = {}
+
+    def launch(args, **kwargs):
+        environments.append(kwargs["env"])
+        launched.append(args)
+        directory = runtime / "child-agents"
+        directory.mkdir()
+        state = directory / "SunnyCurie.json"
+        state.write_text(json.dumps(
+            dict(agent_id=73, agent_name="SunnyCurie", project_key="/project", program="codex-cli",
+                 launch_origin="child", spawn_tools={"base": "default", "tools": effective_tools})))
+        state.chmod(0o600)
+
+    monkeypatch.setattr(server.subprocess, "Popen", launch)
     monkeypatch.setattr(server.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 0})())
-    result = server.do_spawn({"parent": "Parent", "name": "Sunny-Curie", "task": "work", "dir": str(tmp_path), "provider": "codex", "model": model, "effort": "high", "async": asynchronous})
+    monkeypatch.setattr(server, "_tmux_run", lambda *a, **k: subprocess.CompletedProcess([], 0))
+    result = server.do_spawn({"parent": "Parent", "name": "Sunny-Curie", "task": "work", "dir": str(tmp_path), "provider": "codex", "model": model, "effort": "high", "async": asynchronous, **request_tools})
 
     assert result["ok"] is True
     assert result["model"] == resolved
+    assert result["tools_defaulted"] is not explicit_off
     if asynchronous:
+        assert result["browser_use"] is None and result["computer_use"] is None
         assert settled.wait(2), "mock launcher did not settle"
         assert records[-1]["model"] == resolved
+    final = records[-1] if asynchronous else result
+    assert final["tools_defaulted"] is not explicit_off
+    expected = {"browser_use": model == "gpt-6-luna", "browser_mode": effective_tools.get("browser_mode", "off"),
+                "computer_use": "view" if model == "gpt-6-luna" else "off"}
+    card = server._agent_card_fields({"name": "SunnyCurie", "program": "codex-cli"}, {}, {},
+                                     {"agent_id": 73, "project_key": "/project", "program": "codex-cli"}, ())
+    assert {key: final[key] for key in expected} == expected
+    assert {key: card[key] for key in expected} == expected
     if not model:
         assert "from gpt-6.1-sol to gpt-6-luna" in result["model_note"]
         assert result["model_note"] in (tmp_path / "logs/spawn.log").read_text()
@@ -545,12 +584,13 @@ def test_codex_spawn_passes_model_effort_and_readback_name(monkeypatch, tmp_path
     assert result["name_substituted"] is False
     # The request stays in stock-safe hyphen spelling; only the registration
     # response's actual name is used by the launcher/token path below.
-    assert calls[0][1]["name"] == "Sunny-Curie"
     assert [method for method, _ in calls] == [
-        "register_agent", "set_contact_policy", "send_message",
+        "whois", "register_agent", "register_agent", "set_contact_policy", "send_message",
     ]
-    assert calls[1][1]["registration_token"] == "server-child-token"
-    assert calls[2][1]["sender_token"] == "parent-owner-token"
+    assert calls[1][1]["existing_agent_id"] == _PARENT_PROFILE["id"]
+    assert calls[2][1]["name"] == "Sunny-Curie"
+    assert calls[3][1]["registration_token"] == "server-child-token"
+    assert calls[4][1]["sender_token"] == "parent-owner-token"
     assert pathlib.Path(launched[0][4]).read_text() == "server-child-token"
     binding_path = pathlib.Path(launched[0][4] + ".binding.json")
     assert json.loads(binding_path.read_text(encoding="utf-8")) == {
@@ -559,7 +599,8 @@ def test_codex_spawn_passes_model_effort_and_readback_name(monkeypatch, tmp_path
         "project_key": "/project",
         "program": "codex-cli",
     }
-    assert launched[0][1:] == ["--pre-registered", "SunnyCurie", "--child-token-file", launched[0][4], "--codex", "--model", resolved, "--effort", "high", "work", str(tmp_path)]
+    tool_args = ["--tools", "browser-mode:off"] if explicit_off else []
+    assert launched[0][1:] == ["--pre-registered", "SunnyCurie", "--child-token-file", launched[0][4], "--codex", *tool_args, "--model", resolved, "--effort", "high", "work", str(tmp_path)]
 
 
 def test_auto_spawn_registers_an_explicit_hyphenated_name(monkeypatch, tmp_path):
@@ -571,6 +612,8 @@ def test_auto_spawn_registers_an_explicit_hyphenated_name(monkeypatch, tmp_path)
 
     def mcp(method, args, timeout=15):
         calls.append((method, args))
+        if method == "whois" or "existing_agent_id" in args:
+            return {"ok": True, "data": _PARENT_PROFILE}
         return {
             "ok": True,
             "data": {
@@ -599,21 +642,22 @@ def test_auto_spawn_registers_an_explicit_hyphenated_name(monkeypatch, tmp_path)
     assert result["ok"] is True
     assert result["requested_name"] == "Zesty-Curie"
     assert result["name_substituted"] is False
-    assert calls[0] == ("register_agent", {
+    _, _, register, contact, send = calls
+    assert register == ("register_agent", {
         "project_key": "/project", "program": "claude-code", "model": "claude-opus-5-5",
-        "task_description": task, "registration_token": calls[0][1]["registration_token"],
+        "task_description": task, "registration_token": register[1]["registration_token"],
         "name": "Zesty-Curie",
     })
-    assert calls[1] == ("set_contact_policy", {
+    assert contact == ("set_contact_policy", {
         "project_key": "/project", "agent_name": "Zesty-Curie",
         "policy": "open", "registration_token": "server-child-token",
     })
-    assert calls[2][0] == "send_message"
-    assert calls[2][1]["sender_token"] == "parent-owner-token"
-    assert calls[2][1]["subject"] == "タスク依頼: work ## Task summary with details"
+    assert send[0] == "send_message"
+    assert send[1]["sender_token"] == "parent-owner-token"
+    assert send[1]["subject"] == "タスク依頼: work ## Task summary with details"
     # The parent keeps an audit copy without a notification of its own task.
-    assert calls[2][1]["bcc"] == ["Parent"] and "cc" not in calls[2][1]
-    assert task in calls[2][1]["body_md"]
+    assert send[1]["bcc"] == ["Parent"] and "cc" not in send[1]
+    assert task in send[1]["body_md"]
     assert pathlib.Path(launched[0][4]).read_text() == "server-child-token"
     assert launched[0][2] == "Zesty-Curie"
 
@@ -677,6 +721,101 @@ def test_standalone_flag_requires_a_boolean():
     assert server.do_spawn({"standalone": "true"}) == {
         "ok": False, "error": "standalone must be boolean",
     }
+
+
+def test_missing_local_parent_fails_before_child_registration(monkeypatch, tmp_path):
+    launcher = tmp_path / "launcher"
+    launcher.touch()
+    mail_calls = []
+
+    def mcp(method, args):
+        mail_calls.append(method)
+        return {"ok": True, "data": {"id": 73, "name": "FixtureChild"}}
+
+    monkeypatch.setattr(server, "SPAWN_SCRIPT", str(launcher))
+    monkeypatch.setattr(server, "_project_key", lambda: "/fixture")
+    monkeypatch.setattr(server, "_spawn_name_status", lambda _: "available")
+    monkeypatch.setattr(server, "_runtime_agent_token", lambda _: "")
+    monkeypatch.setattr(server, "_mcp_call", mcp)
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {
+        "peers": {"peer-z": {}, "peer-a": {}},
+    })
+    monkeypatch.setattr(server, "_resolve_peer_spawn_parent",
+                        lambda *args: pytest.fail("bare parent triggered a peer lookup"))
+
+    result = server.do_spawn({
+        "provider": "claude", "harness": "claude-code", "model": "claude-opus-5-5",
+        "parent": "FixtureParent", "name": "FixtureChild", "task": "work",
+        "dir": str(tmp_path), "async": True,
+    })
+
+    assert not result["ok"]
+    assert mail_calls == []
+    assert not result.get("registration_retained")
+    assert "name@peer" in result["error"]
+    assert "peer-a, peer-z" in result["error"]
+
+
+def test_stale_local_parent_token_fails_before_child_registration(monkeypatch, tmp_path):
+    launcher = tmp_path / "launcher"
+    launcher.touch()
+    profile = {**_PARENT_PROFILE, "name": "FixtureParent"}
+    calls = []
+
+    def mcp(method, args):
+        calls.append((method, args))
+        if method == "whois":
+            return {"ok": True, "data": profile}
+        assert method == "register_agent" and args.get("existing_agent_id") == profile["id"]
+        return {"ok": False, "error": "registration token mismatch"}
+
+    monkeypatch.setattr(server, "SPAWN_SCRIPT", str(launcher))
+    monkeypatch.setattr(server, "_project_key", lambda: "/fixture")
+    monkeypatch.setattr(server, "_spawn_name_status", lambda _: "available")
+    monkeypatch.setattr(server, "_runtime_agent_token", lambda _: "stale-owner-token")
+    monkeypatch.setattr(server, "_mcp_call", mcp)
+
+    result = server.do_spawn({
+        "provider": "claude", "harness": "claude-code", "model": "claude-opus-5-5",
+        "parent": "FixtureParent", "name": "FixtureChild", "task": "work",
+        "dir": str(tmp_path), "async": True,
+    })
+
+    assert result == {"ok": False,
+                      "error": "parent registration token could not be verified for 'FixtureParent'"}
+    assert calls == [
+        ("whois", {"project_key": "/fixture", "agent_name": "FixtureParent",
+                   "include_recent_commits": False}),
+        ("register_agent", {"project_key": "/fixture", "name": "FixtureParent",
+                            "existing_agent_id": profile["id"], "program": profile["program"],
+                            "model": profile["model"], "registration_token": "stale-owner-token"}),
+    ]
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_spawn_root_error_lists_effective_folders(monkeypatch, tmp_path, relative):
+    first, second, missing = (tmp_path / name for name in ("first", "second", "missing"))
+    first.mkdir()
+    second.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(first, target_is_directory=True)
+    launcher = tmp_path / "launcher"
+    launcher.touch()
+    monkeypatch.setenv("AGENTSTACK_SPAWN_ROOTS", f"{alias}:{missing}:{second}")
+    monkeypatch.setattr(server, "_project_key", lambda: "/fixture")
+    spec = server.SpawnLaunchSpec(provider="claude", program="claude-code", model="fixture",
+                                  script=str(launcher))
+
+    result = server.spawn_with_launch_spec({
+        "standalone": True, "task": "work", "dry_run": True, "require_spawn_root": True,
+        "dir": "outside" if relative else str(tmp_path),
+    }, spec)
+
+    assert result["error_code"] == "launch_directory"
+    assert result["error"] == (
+        "Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS: "
+        f"{first.resolve()}, {second.resolve()}"
+    )
 
 
 def test_spawn_dry_validation_expands_dir_and_uses_current_default(monkeypatch, tmp_path):
@@ -920,6 +1059,7 @@ def test_async_spawn_returns_pending_and_settles_in_the_background(monkeypatch, 
     result = server.do_spawn({"standalone": True, "name": "QuietCurie", "task": "work", "dir": str(tmp_path), "async": True})
     assert _time.monotonic() - started < 1.0, "an async spawn must not wait for the launcher"
     assert result["ok"] is True and result["pending"] is True
+    assert not {"tools_defaulted", "browser_use", "computer_use", "browser_mode"} & result.keys()
     assert result["child_name"] == "QuietCurie"
     assert server.spawn_launch_status("QuietCurie")["state"] == "launching"
 
@@ -930,6 +1070,7 @@ def test_async_spawn_returns_pending_and_settles_in_the_background(monkeypatch, 
     status = server.spawn_launch_status("QuietCurie")
     assert status["state"] == "ready", status
     assert status["result"]["tmux_session"] == "QuietCurie"
+    assert not {"tools_defaulted", "browser_use", "computer_use", "browser_mode"} & status["result"].keys()
     assert server.spawn_launch_status("Nobody")["ok"] is False
 
 

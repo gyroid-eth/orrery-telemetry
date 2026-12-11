@@ -122,12 +122,20 @@ def test_handler_new_agent_native_common_handoff_and_roster(tmp_path,monkeypatch
             payload=dict(name='DashboardNative',task='Literal task `no-shell` $(no-eval)',dir=str(tmp_path),
                 provider=provider,model='claude-sonnet-4-6' if provider=='claude' else 'gpt-6.1-sol',
                 effort='high',resources=['note.py'],role='',group='',**({'standalone':True} if standalone else {'parent':'Alpha'}))
+            if provider == 'codex' and not standalone:
+                payload['tools'] = {'browser_mode': 'off', 'screen_off': True}
+            expected_tools = dict(browser_mode='off', browser_use=False, computer_use='off')
             with dashboard(parent,backend,monkeypatch,tmp_path) as (module,request):
                 code,version=await asyncio.to_thread(request,'/api/version')
                 assert code==200 and version['api']==module.API_GENERATION and version['runtime_mode']=='fresh'
                 assert version['capabilities']['terminal'] is True
                 code,result=await asyncio.to_thread(request,'/api/spawn',payload)
                 assert code==200 and result['ok'] and result['pending'],result
+                if standalone:
+                    assert 'tools_defaulted' not in result and not expected_tools.keys() & result.keys()
+                else:
+                    assert result['tools_defaulted'] == ('tools' not in payload)
+                    assert {key: result[key] for key in expected_tools} == expected_tools
                 assert result['child_name']=='DashboardNative' and result['mail_agent_id']!=parent.context['mail_agent_id']
                 assert len(transport.calls)==1
                 _,pending=await asyncio.to_thread(request,'/api/spawn-status?name=DashboardNative')
@@ -152,6 +160,9 @@ def test_handler_new_agent_native_common_handoff_and_roster(tmp_path,monkeypatch
                 _,finished=await asyncio.to_thread(request,'/api/spawn-status?name=DashboardNative')
                 row=next(a for a in roster['agents'] if a['mail_agent_id']==result['mail_agent_id'])
                 assert row['native_ready'] and row['state']=='finished'
+                if not standalone:
+                    assert {key: row[key] for key in expected_tools} == expected_tools
+                    assert {key: finished['result'][key] for key in expected_tools} == expected_tools
                 assert finished['state']=='ready' and finished['result']['native_ready'] and finished['detail']=='ended'
                 assert await snapshot(runtime)==before
                 wire=json.dumps([result,roster,finished])

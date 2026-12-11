@@ -14,11 +14,11 @@ from typing import Callable
 
 if __package__:
     from .agent_process import UNKNOWN_REASONS
-    from .agent_card import AGY_BROWSER_UNRECORDED, AGY_LAUNCH_UNRECORDED
+    from .agent_card import AGY_BROWSER_UNRECORDED, AGY_LAUNCH_UNRECORDED, BROWSER_MODES
     from .decode_rate import is_fresh as decode_is_fresh
 else:
     from agent_process import UNKNOWN_REASONS
-    from agent_card import AGY_BROWSER_UNRECORDED, AGY_LAUNCH_UNRECORDED
+    from agent_card import AGY_BROWSER_UNRECORDED, AGY_LAUNCH_UNRECORDED, BROWSER_MODES
     from decode_rate import is_fresh as decode_is_fresh
 
 WINDOWS = {'all': None, 'day': 86400, '15m': 900,
@@ -106,8 +106,6 @@ def effort_step(harness, model, effort, efforts=None):
     return None if index is None else pips(index, count)
 
 
-# The words the desktop's agent card uses for Browser use, in its order.
-BROWSER_MODES = ('off', 'temporary', 'personal')
 # The model name the desktop card shows; a display label, never a path.
 DISPLAY = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._:+-]{0,39}\Z')
 STATES = {'run', 'idle', 'finished', 'gone', 'retired', 'unknown'}

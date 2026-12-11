@@ -356,6 +356,7 @@ def test_permission_rejects_whole_selection_and_invalid_patch_values(monkeypatch
 
 def test_permission_request_accepts_bound_native_history_id():
     assert server._valid_permission_request({"history_session_id": "native-session.2", "browser_mode": "temporary"})
+    assert server._valid_permission_request({"history_session_id": "native-session.2", "browser_mode": "ego"})
 
 
 @pytest.mark.parametrize("selection", [{}, {"mcp": ["reader"]}])

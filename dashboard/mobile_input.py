@@ -21,6 +21,11 @@ try:
 except ImportError:
     from question_screen import valid_choice
 
+try:
+    from .agent_card import BROWSER_MODES
+except ImportError:
+    from agent_card import BROWSER_MODES
+
 CONTRACT='orrery-mobile-pane-v1'
 STEER_HEADER='X-ORRERY-Mobile-Steer'
 RECEIPT_HEADER='X-ORRERY-Mobile-Receipt'
@@ -48,6 +53,7 @@ OPERATIONS={'targets':{'epoch','name'},'preview':{'epoch','choice'},'prepare':{'
             'commit':{'epoch','intent','confirmation'},'cancel':{'epoch','intent'},'status':{'epoch','intent'},
             'image':{'epoch','choice','revision','image'},'file':{'epoch','choice','revision','file'},
             'keys':{'epoch','choice','revision','key'},'interrupt':{'epoch','choice','revision'},
+            'queue':{'epoch','action'},
             'session':{'epoch','action'}}
 KEYS={'up','down','left','right','enter','esc','tab','backspace','ctrl-c',
       'pageup','pagedown','wheelup','wheeldown'}
@@ -73,6 +79,13 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
     fields=set() if operation=='capability' else OPERATIONS.get(operation)
     if fields is None or not isinstance(payload,dict):return False
     fields=set(fields)
+    if operation=='queue':
+        action=payload.get('action')
+        if not _matches(EPOCH,payload.get('epoch')):return False
+        if action!='capability':
+            if (action not in ('queue','queue-status','promote') or not plain_steer_text(payload.get('text'))
+                    or not _matches(HEX,payload.get('choice')) or not _matches(HEX,payload.get('revision'))):return False
+            fields|={'choice','revision','text'}
     if operation=='preview':
         fields|={key for key in ('lines','bytes','offset','snapshot') if key in payload}
         if 'cols' in payload or 'rows' in payload:fields|={'cols','rows'}
@@ -92,7 +105,7 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
                         or payload['mail_agent_id']<=0):return False
         elif not _matches(EPOCH,payload.get('ticket')):return False
         if action=='computer_use' and payload.get('value') not in ('off','view','control'):return False
-        if action=='browser_mode' and payload.get('value') not in ('off','temporary','personal'):return False
+        if action=='browser_mode' and payload.get('value') not in BROWSER_MODES:return False
         if action=='effort':
             value=payload.get('value')
             if value is not None and (not isinstance(value,str) or not _matches(EFFORT,value)):return False
@@ -100,7 +113,7 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
             value=payload.get('value')
             if (not isinstance(value,dict) or set(value)!={'computer_use','browser_mode'}
                     or value['computer_use'] not in ('off','view','control')
-                    or value['browser_mode'] not in ('off','temporary','personal')):return False
+                    or value['browser_mode'] not in BROWSER_MODES):return False
     if operation=='targets' and ('mail_instance_id' in payload or 'mail_agent_id' in payload):
         if fresh is False:return False
         fields|={'mail_instance_id','mail_agent_id'}
@@ -251,7 +264,7 @@ def _session_response(value, action):
                     and (value['ticket'] is None or _matches(EPOCH, value['ticket']))
                     and isinstance(controls, dict) and set(controls) == {'computer_use', 'browser_use'}):
                 for key, modes in (('computer_use', ('off', 'view', 'control')),
-                                   ('browser_use', ('off', 'temporary', 'personal'))):
+                                   ('browser_use', BROWSER_MODES)):
                     item = controls[key]
                     if (not isinstance(item, dict)
                             or set(item) != {'value', 'action', 'reason', 'observation', 'options', 'unavailable'}
@@ -347,6 +360,13 @@ class InputClient:
             self.fresh=value['api']==34
             return value
         if value['epoch']!=payload['epoch']: raise InputUnavailable('input_epoch_changed')
+        if operation=='queue':
+            if payload['action']=='capability':
+                valid=set(value)=={'contract','epoch','native_queue'} and value['native_queue'] is True
+            else:
+                valid=set(value)=={'contract','epoch','state'} and value['state'] in ('accepted','refused','drafted','unknown')
+            if not valid:raise InputUnavailable('input_response_invalid')
+            return value
         if operation=='session':
             return _session_response(value,payload['action'])
         if operation=='targets':

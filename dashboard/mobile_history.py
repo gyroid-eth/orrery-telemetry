@@ -60,6 +60,7 @@ UPSTREAM_TIMEOUT = 15
 MAX_REFS = 1024
 MAX_DOCUMENT_REFS = 256
 MAX_PREVIEW_TEXT = 32 * 1024
+MAX_HTML_BYTES = 1024 * 1024
 # Cockpit limits Markdown to 128 * 1024 Unicode code points. Allow those bytes
 # here so that relative links can reach headings after the text preview cap.
 MAX_DOCUMENT_TEXT = 4 * 128 * 1024
@@ -330,6 +331,8 @@ def project_event(raw, text_limit=MAX_TEXT, mail_limit=MAX_MAIL_BODY, issue=None
         chip = {'label': _label(r.get('label')), 'kind': 'image' if r.get('kind') == 'image' else 'file'}
         if issue is not None and isinstance(r.get('id'), str) and COCKPIT_REF.fullmatch(r['id']):
             chip['ref'] = issue(r['id'])
+            if chip['kind'] == 'file' and r.get('format') == 'html':
+                chip['format'] = 'html'
         chips.append(chip)
     if chips:
         result['files'] = chips
@@ -641,21 +644,30 @@ class HistoryClient:
         self._require_preview(status, raw)
         return self._project_file(name, raw)
 
-    def preview(self, name, ref, *, thumbnail=False):
+    def preview(self, name, ref, *, thumbnail=False, html=False):
         """One previewable file named by an ID this reader issued for ``name``."""
         cockpit_ref = self._resolve_ref(name, ref, 'preview')
         route = '/telemetry/conversation/preview?'
         query = {'ref': cockpit_ref, 'mobile': '1'}
         if thumbnail:
             query['thumbnail'] = '1'
+        if html:
+            query['html'] = '1'
         status, raw = self._get(route + urlencode(query),
                                 limit=MAX_PREVIEW_UPSTREAM, too_large='preview_too_large')
         legacy = status == 400 and isinstance(raw, dict) and raw.get('error') == 'invalid_query'
-        if legacy:
+        if legacy and not html:
             # Older bridge versions only accept the reference here.
             status, raw = self._get(route + urlencode({'ref': cockpit_ref}),
                                     limit=MAX_PREVIEW_UPSTREAM, too_large='preview_too_large')
         self._require_preview(status, raw)
+        if html:
+            if raw.get('kind') != 'html' or raw.get('mime') != 'text/html' or not isinstance(raw.get('text'), str):
+                raise HistoryUnavailable('preview_type_denied')
+            body = raw['text'].encode('utf-8')
+            if len(body) > MAX_HTML_BYTES:
+                raise HistoryUnavailable('preview_too_large')
+            return body
         preview = self._project_file(name, raw, documents=not thumbnail and not legacy)
         if thumbnail and preview['kind'] != 'image':
             raise HistoryUnavailable('preview_type_denied')

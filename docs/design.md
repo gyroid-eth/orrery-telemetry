@@ -33,9 +33,9 @@ ORRERY surface 層は `--void` `--bone` `--cyan` `--line` などの古い名前�
 
 ## 3. 書体
 
-header は Orbit ロゴを32pxで名前の左に配置します。`assets/orbit.svg` と
-`assets/orbit-light.svg` は同じ形の dark / light 版です。header は既存のページ
-theme、favicon はブラウザの明暗設定に合わせます。ロゴは操作ボタンではなく、
+header は Orbit ロゴを32pxで名前の左に配置します。`dashboard/assets/orbit.svg` と
+`dashboard/assets/orbit-light.svg` は同じ形の dark / light 版です。header は既存のページ
+theme、favicon はブラウザーの明暗設定に合わせます。ロゴは操作ボタンではなく、
 wordmark と既存の操作の役割・書体は変えません。
 
 | 役割 | 書体 | 例 |
@@ -49,7 +49,7 @@ serif は「名前を持つもの」に使います。agent の名前は人の�
 
 寸法（dark の実装値）:
 
-- wordmark 20px / 600 / 字間 .12em。副題 `TMUX · ORRERY MAIL` は 9px / .2em
+- wordmark 20px / 600 / 字間 .12em。副題 `tmux × ORRERY Mail` は 9px / .2em
 - ラベル・chip: 9〜9.5px、字間 .12〜.22em、大文字
 - 本文: 現在の行 12px、ORD / RX 11.5px（行高 1.5）、入力 12px
 - agent 名 17px / 500、統計の数字 18px / 500、NEW AGENT のタイトル 24px / 500、detail の名前 19px

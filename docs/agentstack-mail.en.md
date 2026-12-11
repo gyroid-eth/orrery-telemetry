@@ -140,11 +140,25 @@ Direct loopback connections (such as top-level Claude Code connected directly to
 **instance scope** (new) is the standard mode for ORRERY Mail. New installations start in **instance scope**: when the installer initializes an empty Mail database it writes one canonical project and `namespace_metadata.scope_mode=instance`, so no cutover is needed.
 
 - **instance scope (new, default for fresh installs)**:
-  - One shared Mail roster per machine (`scope_mode: "instance"`, public key `/__orrery_global__`). Mail tools can omit `project_key` (`human_key` on `ensure_project` / `macro_start_session`).
-  - Reservation hooks read `$AGENTSTACK_HOME/protected-roots.json` (managed via `agentstack-protected-roots`) immediately before edits and match physical absolute paths.
+  - One shared Mail roster per machine (one ORRERY Mail instance). `health_check` returns `capabilities.single_scope_v1` and `scope_mode: "instance"`.
+  - `ensure_project` returns the instance-wide public key `/__orrery_global__` as `human_key`, and Mail tools can omit `project_key` (`human_key` on `ensure_project` / `macro_start_session`).
+  - On a switched database, `legacy_project_keys_json` records the former project identifiers and `legacy_agent_ids_json` records each identifier's former agent name and persistent agent ID pairs; recipients that specify an old key resolve through that provenance table. Agents registered after cutover are absent from the provenance table and are reachable through any old key, whereas agents recorded under another old project are not reachable through that key. A send containing an unknown recipient is rejected before delivery.
+  - Reservation hooks read `$AGENTSTACK_HOME/protected-roots.json` (managed via `agentstack-protected-roots` below) immediately before edits and match physical absolute paths.
 - **project scope (legacy, preserved on existing installs)**:
-  - Existing **project scope** installations (`scope_mode: "project"`) are left unchanged by normal installs and updates. Omitting `project_key` returns `MIGRATION_REQUIRED`, and legacy protection settings continue to apply until cutover.
-  - To switch an existing `project scope` installation to `instance scope`, use `agentstack-cutover` (`preflight` / `run --dry-run` / `run` / `rollback`) — see [Switch from project scope to instance scope](instance-scope-cutover.en.md). For read-only low-level inspection you can also run `agentstack-scope-migrate plan [--json]`, which writes nothing and returns `ready` / `blocked` / `unknown` (exit code 0 / 2 / 3); see [Preflight and low-level scope migration reference](scope-migration-preflight.en.md).
+  - Existing **project scope** installations (`install-state.json` present, `--update-mail`, or `connections/local.json` set to `project`) are left unchanged by normal installs and updates and stay in `scope_mode: "project"`.
+  - Omitting or passing an empty `project_key` / `human_key` in project scope returns `MIGRATION_REQUIRED`, and legacy explicit project keys and protected-folder settings continue to apply.
+  - You can name the project explicitly for an approved contact as `Name@/project/path`. The path may contain periods (`BlueLake@/work/project.v2`). Mail resolves symlinks, matches the path against a registered project, and delivers nothing if any To, CC or BCC recipient cannot be confirmed.
+  - To switch an existing `project scope` installation to `instance scope`, use `agentstack-cutover`.
+
+### Protected-folder ledger (`agentstack-protected-roots`)
+
+`agentstack-protected-roots list`, `add <dir>`, `remove <dir>`, and `status --json [--check-path <file>]` inspect and edit the local ledger (`$AGENTSTACK_HOME/protected-roots.json`). `add` records the physical path of an existing directory and rejects `/`. Adding the home directory, install directory, or `/tmp` prints the effective path and a broad-scope warning.
+
+In **instance scope** (new), regular runtime reservation hooks read this ledger immediately before edits. In **project scope** (legacy, pre-cutover), `AGENTSTACK_EXTRA_PROTECTED_ROOTS` and the launch directory continue to apply.
+
+### Cutover from project scope and preflight
+
+To switch an existing **project scope** (legacy) installation to **instance scope** (new), use `agentstack-cutover` (`preflight` / `run --dry-run` / `run` / `rollback`); see [Switch from project scope to instance scope](instance-scope-cutover.en.md) for the runbook and interrupted-run recovery. Low-level read-only inspection is also available directly via `agentstack-scope-migrate plan [--json]`, which checks Mail management mode, project collisions, inherited protection, and writers to stop, returning `ready` / `blocked` / `unknown` (exit code 0 / 2 / 3); see [Preflight and low-level scope migration reference](scope-migration-preflight.en.md).
 
 ## Installation and lifecycle
 
@@ -167,6 +181,26 @@ The rendered runner owns crash recovery. A live PID with the wrong command,
 a healthy endpoint without the owned PID
 file, or an endpoint reporting another database is refused rather than stopped
 or reused.
+
+When a running managed runner has its port open but fails the health check,
+`start` and `status` add the result of the last probe, as in
+`(last probe: timeout)`. Results include `timeout`, an HTTP status such as
+`HTTP 503`, `MCP error`, and `database mismatch`. While the port is still
+closed, no probe result is added.
+
+### Fetching the inbox and removing old messages
+
+- With `since_id`, `fetch_inbox` returns only messages with a greater ID.
+  When `include_bodies` is `false` (the default), bodies are not read from the
+  database.
+- By default no message is removed from the database. Pass
+  `AGENTSTACK_MAIL_RETENTION_READ_DAYS` (days) to the Mail process to remove,
+  a little at a time every hour, messages older than that which everyone has
+  read and whose required acknowledgements (acks) are all in. In a database
+  whose `messages` table has a `reply_to` column, messages with replies are
+  kept. The standard Mail `messages` table has no such column. The Git archive
+  keeps the history.
+- A newly created SQLite database reclaims free pages a little at a time.
 
 ### Daemon logs
 
@@ -436,14 +470,16 @@ commands. A configuration failure is logged without blocking Mail; native
 commits also disable implicit maintenance for that command. The user's
 global config, development repositories and the
 `gc.auto` threshold are unchanged.
-Startup also checks `git gc --auto`, rate-limited by a marker under `.git` to at
-most once every 24 hours. The daily limit avoids paying even the object-count
-check on every restart; `--auto` supplies the second gate, so a repack runs only
-when Git's own loose-object or pack thresholds say it is warranted. When Git
-does start maintenance, `gc.autoDetach=false` keeps completion and failure
-observable to the startup heal pass. An archive-wide interprocess lock
-protects the due check, execution and success marker update. If another
-process holds it, startup skips the duplicate GC check.
+`git gc --auto` runs in a background task after the server starts, and once
+more every 24 hours while Mail keeps running; a marker under `.git`
+rate-limits the check so restarts do not re-check the thresholds. `--auto`
+supplies the second gate, so a repack runs only when Git's own loose-object or
+pack thresholds say it is warranted. When Git does start maintenance,
+`gc.autoDetach=false` keeps completion and failure observable to that task,
+which logs them without affecting the server. An archive-wide interprocess
+lock protects the due check, execution and success marker update. If another
+process holds it, the check skips the duplicate GC. A long repack therefore
+never delays opening the port or shutting down.
 
 For scale, the 2026-08-14 Tier-1 measurements were taken on the development
 MacBook Pro, with Python 3.12.2, an ephemeral loopback server, an empty scratch

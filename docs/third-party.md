@@ -23,7 +23,7 @@ license は [`AGENTSTACK_LICENSE`](../packages/agentstack_mail/AGENTSTACK_LICENS
 
 ## provider のロゴ
 
-dashboard（と ORRERY cockpit の usage の表示）が Claude・Codex（OpenAI）・Gemini・OpenCode を示すのに使うロゴです。cockpit の repository も、Claude と OpenAI の 2 つを同じ file で同梱しています。
+dashboard（と ORRERY cockpit の usage・ネットワーク表示）が各 provider・モデル作者を示すのに使うロゴです。cockpit の repository（`bridge/assets/`）も、Claude・OpenAI・Google・OpenCode Go・DeepSeek・Qwen・GLM・Thinking Machines Lab・dsh・Hermes の各ロゴ（SVG 10 点と `hermes.png`）を同梱しています。
 
 | 配置 | マーク | 出典 | License |
 | --- | --- | --- | --- |
@@ -35,9 +35,9 @@ dashboard（と ORRERY cockpit の usage の表示）が Claude・Codex（OpenAI
 
 > Provider logos: `dashboard/assets/anthropic.svg` (Claude) is from Simple Icons (Iconify `simple-icons:claude`) and `dashboard/assets/openai.svg` (OpenAI) from SVG Logos by Gil Barbara (Iconify `logos:openai-icon`), both CC0 1.0; `dashboard/assets/google.svg` (Gemini) has no recorded source. Changes: the fill colour of the three files above is `#ece2cc`. Each logo is a trademark of its company and is used only to identify the provider.
 
-OpenCodeのロゴは [公式ブランド資料](https://opencode.ai/brand) の `opencode-logo-light.svg` / `opencode-logo-dark.svg` を、形状・色・viewBox・mask を変えずに `dashboard/assets/opencode-go-light.svg` / `opencode-go-dark.svg` として同梱しています。スマホの usage に表示し、light theme では light 版に切り替えます。OpenCode の商標で、provider を識別するためだけに使います。
+OpenCodeのロゴは [公式ブランド資料](https://opencode.ai/brand) の `opencode-logo-light.svg` / `opencode-logo-dark.svg` を、形状・色・viewBox・mask を変えずに `dashboard/assets/opencode-go-light.svg` / `opencode-go-dark.svg` として同梱しています。デスクトップ Cockpit、ネットワーク図、スマホの usage に表示し、light theme では light 版に切り替えます。OpenCode の商標で、provider を識別するためだけに使います。
 
-> OpenCode logos: `dashboard/assets/opencode-go-light.svg` and `opencode-go-dark.svg` are the official `opencode-logo-light.svg` and `opencode-logo-dark.svg` from the [OpenCode brand guidelines](https://opencode.ai/brand), bundled without changes to shape, colours, viewBox or masks. The phone usage sheet shows the mark and uses the light file in the light theme. OpenCode is a trademark of its owner, used only to identify the provider.
+> OpenCode logos: `dashboard/assets/opencode-go-light.svg` and `opencode-go-dark.svg` are the official `opencode-logo-light.svg` and `opencode-logo-dark.svg` from the [OpenCode brand guidelines](https://opencode.ai/brand), bundled without changes to shape, colours, viewBox or masks. Desktop Cockpit, the network graph, and the phone usage sheet show the mark and use the light file in the light theme. OpenCode is a trademark of its owner, used only to identify the provider.
 
 DeepSeekとQwenの利用は運営者の判断（2026-10-19）。
 DeepSeekは [公式integration配布元](https://github.com/deepseek-ai/awesome-deepseek-integration/tree/main/docs/_logo%20svg)
@@ -55,6 +55,8 @@ GLMの利用は運営者の判断（2026-11-08）。
 [公式organizationのavatar](https://avatars.githubusercontent.com/u/223098841?v=4) は背景が不透明なため、このSVGを選んだ。
 確認した [Z.ai Terms of Use](https://chat.z.ai/legal-agreement/terms-of-service)（更新日2026-04-14）のV.2は、事前の書面の同意なしのlogo・商標等の利用を制限している。
 専用の再配布・再着色の許可は確認した公式資料では見つからなかった。この制限を承知の上で、運営者が2026-11-08にbone色の公式ロゴを使うと決めた記録であり、権利者からの許諾を主張しない。
+
+Thinking Machines Lab のマーク（`dashboard/assets/thinking-machines.svg`）は、Inkling 2 Mini のモデル作者を示すために [公式 favicon](https://thinkingmachines.ai/images/favicon-32x32.png) を SVG に埋め込み、元の画素と形状を保って bone 色の濃淡に変換して同梱しています（詳細は [`dashboard/assets/README.md`](../dashboard/assets/README.md) を参照）。
 
 ## 肖像画像
 

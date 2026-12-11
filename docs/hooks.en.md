@@ -21,7 +21,7 @@ After the installer merges `settings.template.json` into `~/.claude/settings.jso
 | `SessionStart` | [`session-start-reminder.sh`](../hooks/session-start-reminder.sh) | Same as above, after the title helper | Check ORRERY Mail health and the existing identity, then output route-aware guidance for embedded tasks, bound proxies, and raw/direct connections into session context |
 | `PreToolUse` / `Edit|Write` | [`check-file-reservation.sh`](../hooks/check-file-reservation.sh) | Immediately before Claude Code edits a file | Check an existing exact-path reservation inside a protected root with renew-only semantics. Retry zero results once, then block with exit 2 if the result remains zero |
 | `PreToolUse` / `Edit|Write|Bash` | [`check-agent-registered.sh`](../hooks/check-agent-registered.sh) | Immediately before an edit, write, or shell command | Check a session flag to confirm that the current Claude session has called `register_agent`. Block an unregistered session with exit 2 |
-| `PreToolUse` / `Bash` | [`deny-llm-key-read.sh`](../hooks/deny-llm-key-read.sh) | Before shell execution | Refuse reads matching model credential references and `tmux kill-server` without an explicit socket |
+| `PreToolUse` / `Bash` | [`deny-llm-key-read.sh`](../hooks/deny-llm-key-read.sh) | Before shell execution | Refuse reads matching model credential references, `tmux kill-server` without an explicit socket, and direct `screencapture` / `osascript` / Quartz capture in macOS tmux (`macos_consent_guard.py`) |
 | `PreToolUse` / reservation tools | [`invalidate-release-debounce.sh`](../hooks/invalidate-release-debounce.sh) | Immediately before acquiring or renewing a file reservation | Invalidate the token of an older release worker for the same agent/path, preventing a race that would remove the new reservation immediately |
 | `PostToolUse` / `Edit|Write` | [`release-file-reservation.sh`](../hooks/release-file-reservation.sh) | Immediately after a successful file edit | After the default 90-second grace period, release the reservation using the same project, identity, and relative/absolute path as the guard |
 | `PostToolUse` / `register_agent` | [`mark-agent-registered.sh`](../hooks/mark-agent-registered.sh) | Immediately after a response from `mcp__orrery-mail__register_agent` or a compatible tool | Validate the response and update the session flag, session index, and pane / tmux metadata only after an exact match with an explicitly requested name |
@@ -41,6 +41,7 @@ The installer distributes the endpoint and transport credential selector in the 
 ### `session-start-reminder.sh`
 
 - **Trigger:** Every `SessionStart` source, including startup, resume, `/clear`, and after compaction.
+- **Nested launch:** On both macOS and Linux, the hook walks the process ancestry through `ps` across shell wrappers. When it confirms that Claude is running inside another Claude or Codex process, it skips SessionStart registration, owner-token access, and session-index updates while letting the inner Claude conversation continue. When ancestry does not confirm nesting, it proceeds with normal identity resolution.
 - On the legacy shell registration path, the hook uses `whois` to check the profile for the resolved project and name after Mail responds. Shell reregistration requires an existing `claude` or `claude-code` profile. If the name belongs to another provider or the profile cannot be verified, the hook exits before accessing the owner token or writing a session index or liveness lease.
 - For reregistration, the hook takes the model from `CLAUDE_CHILD_MODEL`, `AGENTSTACK_CLAUDE_MODEL`, the SessionStart model ID, or the verified profile's model ID, in that order. It falls back to `claude-code` when all four are missing.
 - **Behavior:** Resolves identity in the order `AGENT_NAME` → pane metadata → exact tmux session and checks ORRERY Mail liveness. It reregisters a verified Claude identity from the shell using its owner token. It then tells the model to use only the first matching route: an embedded task that explicitly says registration is complete and no ritual is required, the bound proxy shown by the provided tool schema, or raw/direct MCP. An embedded task is not excluded merely because there is no parent. Shell registration and authentication of a raw model-side MCP tool session are separate.
@@ -51,8 +52,6 @@ The installer distributes the endpoint and transport credential selector in the 
 
 In **instance scope** (new, default for fresh installs), the regular runtime reads `$AGENTSTACK_HOME/protected-roots.json` immediately before an edit. A valid empty ledger requires no reservations. Inside a protected folder, use the physical absolute path reported by `agentstack-protected-roots status --json --check-path <file>` to acquire, verify, renew, and release the lease. A missing, invalid, or migrating ledger blocks the edit with `PROTECTED_ROOTS_STATE_INVALID`. Tools with a release hook release the lease IDs checked before the edit, even if the ledger changed. Codex CLI `apply_patch` continues to use manual release.
 
-In **instance scope**, Antigravity CLI uses user-level hooks for direct launches. For an interactive managed launch, the user hooks verify the launch record and the managed hooks before deferring the check and release to those hooks. The same common block that Claude and Codex receive is written to `~/.gemini/config/AGENTS.md` in both project and instance scope, and every session, including children, reads it there. The workspace does not carry a second copy.
-
 In **project scope** (legacy, pre-cutover installations), the legacy protected-folder and `project_key` rules below apply:
 
 - **Trigger:** Immediately before `Edit` / `Write`. For managed launches in legacy `project scope`, enforcement applies to the computed `AGENTSTACK_PROTECTED_ROOTS`: deliberate `AGENTSTACK_EXTRA_PROTECTED_ROOTS` in configured order, then the actual launch workspace. The matching root determines enforcement scope only; managed launches use the physical absolute file path as reservation identity, so nested workspaces sharing a Mail namespace detect conflicts. Managed hooks compare canonical file/root paths; legacy/direct sessions keep their existing root and path-resolution behavior, including the project-root fallback when no roots are set. A path-shaped namespace is not an extra protected root for a new managed launch. See [protection migration](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-configuration.md#reservation-protection-and-migration) before restarting older sessions.
@@ -62,6 +61,16 @@ In **project scope** (legacy, pre-cutover installations), the legacy protected-f
 - **Decision:** An existing reservation exits 0. Definitive zero, HTTP rejection, JSON-RPC error, MCP `isError=true` or a non-boolean value, schema violation, malformed response, or retry failure after zero exits 2. `isError` is accepted as success only when omitted or boolean `false`. After establishing exact identity and protected scope, an operational fail-open exists only when the **first query** finds the transport unreachable. A missing path or a path outside the protected roots is outside enforcement and exits 0.
 - **Acquisition:** A managed `workspace-v1` denial displays the required physical absolute path. Pass that path to the bound proxy's `reserve_files`, and use the same path for renewal/release (upstream names such as `file_reservation_paths` are not duplicated). Relative reservations are not automatically converted. See [the shared proxy's path contract and update procedure](https://github.com/gyroid-eth/orrery/blob/master/docs/en/codex-app.md#agent-usage). Native dsh/Hermes adapters and the approved Codex hook use this same guard. While bound-proxy reservation calls continue to use `reserve_files` / `renew_reservations` / `release_reservations`, parentless standalone direct bindings (`AGENTSTACK_PROXY_STANDALONE=1` with no parent) also expose `ensure_project`, contact tools, and the rest of the 28-tool surface (parented children and Codex App bridge stay at 11 tools; 23 of the 28 tools are auto-approved while `macro_contact_handshake`, `search_messages`, `summarize_thread`, `retire_agent`, and `unretire_agent` remain outside auto-approval; a client whose initial tool listing fails stays at 11 tools until reconnected with `/mcp`).
 - **Deployment order:** Do not partially apply the strict-identity version to existing sessions. At cutover C5, restart/rebind every client through `agent-start`, verify exact identity, synchronize the repository version into the live installation, and pass tests in both the reservation-present and reservation-absent directions.
+
+### macOS consent dialogs
+
+Inside macOS tmux, Claude Code, Codex, dsh, Hermes, and Antigravity CLI consult the shared [macOS consent guard](../hooks/macos_consent_guard.py) before shell execution. It blocks direct `screencapture` and `osascript` calls and common Python/Swift Quartz captures. Use Cua Driver for screen operations and Chrome MCP or a CDP service for browsers. The guard inspects shell command positions and explicitly invoked scripts, and does not run on Linux or outside tmux.
+
+Legacy Claude children inherit the installed Bash hook. Legacy Antigravity installs `PreToolUse` for both interactive and headless sessions; a headless child worktree containing a tracked `.agents/hooks.json` stops launch to preserve project configuration.
+
+In **instance scope**, Antigravity CLI uses user-level hooks for direct launches. For an interactive managed launch, the user hooks verify the launch record and the managed hooks before deferring the check and release to those hooks. The same common block that Claude and Codex receive is written to `~/.gemini/config/AGENTS.md` in both project and instance scope, and every session, including children, reads it there. The workspace does not carry a second copy.
+
+Codex uses the enabled and human-reviewed ORRERY plugin hooks, and reservations go through the shared core check.
 
 ### Preventing accidental tmux server shutdown
 
@@ -135,7 +144,7 @@ Both guards use the same checks in the same order. Opening only one leads to the
 - **Parent-child protection:** Even when a parent preregisters a child in PostToolUse, the parent's pane metadata is not rewritten to the child identity.
 - **Guarantee boundary:** PostToolUse runs after the server call, so it cannot roll back a rejected alternate-name row. `check-agent-registered.sh` also allows a channel with an existing `AGENT_NAME` even without a flag. This hook guarantees that it “does not silently accept a mismatch or create new success state”; it does not force every session's subsequent operations to stop.
 
-## Operational helpers (8)
+## Operational helpers and internal libraries
 
 These are not registered directly with events in `settings.template.json`. Their callers and startup conditions are explicit.
 
@@ -146,9 +155,22 @@ These are not registered directly with events in `settings.template.json`. Their
 | [`record-codex-session-index.py`](../integrations/codex_app/plugin/scripts/record-codex-session-index.py) | Given the official Codex `SessionStart` payload synchronously by the plugin runner | Compare the payload `session_id` with the rollout header ID and atomically index only the current launch with the same `launch_id`; carry verified `child` / `standalone` provenance into the receipt |
 | [`resolve-agent-name.sh`](../hooks/resolve-agent-name.sh) | Sourced by reminder, reservation, and cleanup helpers that need identity | Resolve identity in the order env → exact tmux session → session index (when the caller passes `AGENTSTACK_SESSION_ID`) |
 | [`spawn_child.sh`](../hooks/spawn_child.sh) | Explicitly run by `/delegate` or dashboard NEW AGENT when starting a child | Combine identity, token, task mail, reservation, tmux, Claude / Codex, worktree, and readiness into one launch transaction |
+| [`spawn_gemini_child.sh`](../hooks/spawn_gemini_child.sh) | Run by a parent agent or CLI to delegate to a Gemini (Antigravity) child | Preregister identity, create worktree, reserve declared resources, and hand off to `spawn_gemini_preregistered.sh` |
+| [`spawn_gemini_preregistered.sh`](../hooks/spawn_gemini_preregistered.sh) | Run by the dashboard or `spawn_gemini_child.sh` for a preregistered Gemini launch | Prepare private MCP/hook config and manage interactive or stream-json `agy` execution for standalone or delegated launches |
 | [`cleanup-child-agent.sh`](../hooks/cleanup-child-agent.sh) | Immediately after the child REPL command started by `spawn_child.sh` ends | Confirm reservation release and identity retirement before removing generated state; preserve state and credentials and return nonzero on failure |
 | [`monitor_child_agent.sh`](../hooks/monitor_child_agent.sh) | Run once per monitoring interval by a `/delegate` parent | Capture the tmux pane and report completion, session disappearance, permission prompt, stasis, and an optional danger pattern through exit codes |
-| [`watch_agent_mail_signals.sh`](../hooks/watch_agent_mail_signals.sh) | Started by launcher registration as a dedicated `mail-watcher` tmux service | Watch ORRERY Mail signals and inject notification text plus `C-m` into the exact matching agent tmux session |
+| [`watch_agent_mail_signals.sh`](../hooks/watch_agent_mail_signals.sh) | Primary path is the OS service (`org.agentstack.mail-watcher` launchd agent on macOS / systemd unit on Linux); launcher registration starts a `mail-watcher` tmux session only as a fallback when no watcher is running | Watch ORRERY Mail signals and inject notification text plus `C-m` into the exact matching agent tmux session |
+| [`check-codex-file-reservation.py`](../hooks/check-codex-file-reservation.py) | Run by the Codex ORRERY plugin's `PreToolUse` hooks (`apply_patch` and shell writes) | Extract patch or shell write targets and check reservations through the shared `check-file-reservation.sh` |
+| [`codex_shell_targets.py`](../hooks/codex_shell_targets.py) | Imported by `check-codex-file-reservation.py` | Extract direct shell write targets (redirections, `tee`, `sed -i`) without executing the command |
+
+In addition, `hooks/` holds internal libraries and workers shared by event hooks, launchers, and the dashboard:
+
+| Category | Executables | Primary role |
+| --- | --- | --- |
+| Reservations & boundaries | [`reservation-common.sh`](../hooks/reservation-common.sh) · [`instance-reservation.py`](../hooks/instance-reservation.py) · [`check-reservation-conflicts.py`](../hooks/check-reservation-conflicts.py) · [`release-file-reservation-worker.py`](../hooks/release-file-reservation-worker.py) · [`project-context.sh`](../hooks/project-context.sh) · [`installed-env.py`](../hooks/installed-env.py) · [`session-identity-policy.sh`](../hooks/session-identity-policy.sh) | Shared reservation resolution, instance-scope ledger lookup, conflict-certificate validation, debounced release worker, literal `env.sh` reader, and unmanaged-session policy |
+| Shell guards | [`deny-llm-key-read.py`](../hooks/deny-llm-key-read.py) · [`macos_consent_guard.py`](../hooks/macos_consent_guard.py) · [`tmux_server_guard.py`](../hooks/tmux_server_guard.py) | Model credential-read refusal, macOS consent-dialog command refusal, and `tmux kill-server` without `-L`/`-S` refusal |
+| Launch, resume & tools | [`child_resume.py`](../hooks/child_resume.py) · [`child_tools.py`](../hooks/child_tools.py) · [`claude_chrome_policy.py`](../hooks/claude_chrome_policy.py) · [`screen_state.py`](../hooks/screen_state.py) · [`ego_launch_environment.sh`](../hooks/ego_launch_environment.sh) · [`claude-child-bin.sh`](../hooks/claude-child-bin.sh) · [`codex-bin.sh`](../hooks/codex-bin.sh) · [`claude-initial-task-status.py`](../hooks/claude-initial-task-status.py) · [`codex-initial-task-status.py`](../hooks/codex-initial-task-status.py) · [`gemini_interactive.py`](../hooks/gemini_interactive.py) | Child resume state, tool selection, Chrome/screen/ego lite launch config, CLI binary resolution, initial-task checks, and interactive Antigravity launch & Steer proof |
+| Native harnesses & observation | [`harness_child.py`](../hooks/harness_child.py) · [`native_connections.py`](../hooks/native_connections.py) · [`native_server_models.py`](../hooks/native_server_models.py) · [`native_web_search.py`](../hooks/native_web_search.py) · [`opencode_go_models.py`](../hooks/opencode_go_models.py) · [`llm_secret_reader.py`](../hooks/llm_secret_reader.py) · [`notification_key.py`](../hooks/notification_key.py) · [`pane-name.py`](../hooks/pane-name.py) | dsh / Hermes launch config, connection definitions, model inventories, search config, non-secret credential reader, notification keys, and tmux pane-name state |
 
 ### `record-session-index.py`
 
@@ -180,7 +202,7 @@ By default, a target declaration through `--resources` is required, and conflict
 
 Generated Chrome DevTools MCP configurations for My Browser and Temporary Chrome pin `1.10.1`. Update the pin at release time after checking `tools/list` against the classification table.
 
-Explicit My Browser selection uses `--tools browser-mode:personal,browser-personal:<id>` with `chrome` (Google Chrome), `brave` (Brave Browser), or `edge` (Microsoft Edge). The previous My Chrome discovery only looked in Chrome's data root. Selecting a brand makes both preflight and MCP use the same stable browser's `DevToolsActivePort`, with the host's Node runtime reading the marker on macOS or Windows Node reading it from WSL2. The catalog offers the brands verified for the active OS. Enable remote debugging in that browser's Inspect page and respond there when it requests approval. Keep using `--claude-chrome` or the device option for a legacy Claude extension launch. Temporary Chrome opens its own isolated data directory.
+Explicit My Browser selection uses `--tools browser-mode:personal,browser-personal:<id>` with `chrome` (Google Chrome), `brave` (Brave Browser), or `edge` (Microsoft Edge). The previous My Chrome discovery only looked in Chrome's data root. Selecting a brand makes both preflight and MCP use the same stable browser's `DevToolsActivePort`, with the host's Node runtime reading the marker on macOS or Windows Node reading it from WSL2. Both macOS and WSL2 offer all three brands; the readiness check reports why a selected browser cannot connect instead of hiding it. Enable remote debugging in that browser's Inspect page and respond there when it requests approval. Keep using `--claude-chrome` or the device option for a legacy Claude extension launch. Temporary Chrome opens its own isolated data directory.
 
 When a Claude child opens the one-time Chrome extension question, the terminal stays open and the desktop client shows it under **need you**. Answer in that terminal and Claude continues with the task supplied at launch.
 
@@ -193,6 +215,8 @@ This helper is chained after the child's Claude / Codex command and runs only wh
 Claude / Codex children configured with `AGENTSTACK_CHILD_RESUME_RETENTION_DAYS=0` fully delete state, token, MCP configuration, and isolated home. By default a Claude / Codex child deletes its MCP configuration, home, and proxy runtime but retains mode-0600 state containing the schema version, `retired_at`, `resume_expires_at`, and non-secret provenance together with the canonical owner credential. If safe retention cannot be finalized, cleanup does not guess and delete the credential; it leaves private state for explicit recovery or purge and exits nonzero. Bound session receipts and transcripts are outside both cleanup and purge scope.
 
 The shared `child_resume.py` helper uses one lock and validation path for fresh-spawn / resume state preparation, private-material checks, rebuilding a child home from the current source home, expiry maintenance, and explicit purge. Before building a Codex child home, it creates `sessions/`, `history.jsonl`, and `session_index.jsonl` in the user's Codex home (`CODEX_HOME`, or `~/.codex` when unset), then shares them through symlinks. Existing records are never overwritten. Records survive cleanup even on a fresh machine that only runs Codex through children. If a legacy child home contains a real `sessions/` directory, cleanup warns on stderr that conversation history may be lost and shows the path before deleting it. Operator entry points are `agentstack-purge-child-resume <agent>` and `agentstack-purge-child-resume --expired`. `agentstack-doctor` reports expired entries but never invokes purge.
+
+The dashboard checks child exit state every 30 seconds. A child that stopped without running cleanup has its resume state repaired once 60 seconds have passed since launch or resume, no tmux session or live lease is found, no registration, migration, or tool-change operation is pending, and its saved credentials match. For state written during the current machine boot, the check also verifies that no terminal-attached process carries the child's name, protecting children on another tmux server; headless GUI apps or servers started by the child do not block recovery. If process liveness cannot be determined, recovery is skipped. An interrupted resume keeps its original retention deadline, and ORRERY Mail is restored when the child is actually resumed.
 
 The dashboard's hourly expiry sweep and `agentstack-purge-child-resume --expired` check for a tmux session, a live lease, and a terminal-attached child process. They only delete material for children confirmed to be stopped. The final lease check and credential removal hold the same lock.
 
@@ -246,6 +270,18 @@ The official `SessionStart` hook still records history receipts. It is separate 
 
 Codex Desktop uses a further, separate plugin hook / Bridge lifecycle. See [Codex App integration](https://github.com/gyroid-eth/orrery/blob/master/docs/en/codex-app.md) for details.
 
+### Approve again in `/hooks` after a plugin update
+
+The ORRERY plugin has the three `PreToolUse` hooks below. When a plugin update changes a hook, Codex asks for approval again. After the update, approve all three in Codex's `/hooks` and start a new Codex process. Until then, these checks do not run.
+
+| matcher | What it checks |
+| --- | --- |
+| `apply_patch` | Reservations for the files a patch writes |
+| shell (`Bash`, `exec_command`, `shell_command`, `shell`) | Reservations for files written by output redirection, `tee`, and `sed` in-place edits |
+| shell (the same four) | Refuses model credential reads and `tmux kill-server` without `-L` / `-S` |
+
+Once you approve a hook in a Codex child's "Hooks need review" screen, later children do not ask again. If the hook's contents change, you are asked once more. A child's approval is carried to the user's config only while it matches the hook hash Codex currently reports. Nothing is written when the current hash cannot be observed, so an old approval left in a finished child's home cannot overwrite a newer approval made in `/hooks`.
+
 ## Related documentation
 
 - [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md)
@@ -258,7 +294,11 @@ Codex Desktop uses a further, separate plugin hook / Bridge lifecycle. See [Code
 
 The operator-only CLI in [daemon-agents.en.md](daemon-agents.en.md) reuses the bound proxy and canonical await-reply primitive. Ordinary lifecycle hooks and child registration are unchanged; live deployment requires separate approval.
 
-The [absolute reservation candidate](absolute-reservations.en.md) supplies explicit guard/release adapters and a shared normalizer. Existing hooks remain in legacy mode and do not automatically call the candidate helper. Applying reservations to all folders of participating sessions and connecting the real binding resolver belongs to the later cutover PR.
+The API for trusting only the target Codex plugin hooks and the `/hooks` review fallback are documented in [reusing Codex plugin installation](codex-plugin-lifecycle.md#hook-の定義確認と信頼).
+
+`check-file-reservation.sh` dispatches explicit `fresh` and `global` contexts ahead of the legacy path, and `reservation-common.sh` automatically invokes `instance-reservation.py` (`$AGENTSTACK_HOME/protected-roots.json`) when `$AGENTSTACK_HOME/connections/local.json` is present (falling back to the project-mode resolver otherwise). See [absolute reservations](absolute-reservations.en.md) for the path normalizer and reservation adapter design.
+
+For preparing isolated global child clients and resume, see [global child client](global-child-client.en.md). Legacy remains the default.
 
 For explicit isolated launch, delivery and operator recovery, see [global delivery client](global-delivery-client.en.md). Legacy remains the default.
 

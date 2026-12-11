@@ -1,0 +1,30 @@
+ 40 +line 039: the replacement text of this long paragraph, now longer than before
+ 41 +line 040: the replacement text of this long paragraph, now longer than before
+ 42 +line 041: the replacement text of this long paragraph, now longer than before
+ 43 +line 042: the replacement text of this long paragraph, now longer than before
+ 44 +line 043: the replacement text of this long paragraph, now longer than before
+ 45 +line 044: the replacement text of this long paragraph, now longer than before
+ 46 +line 045: the replacement text of this long paragraph, now longer than before
+ 47 +line 046: the replacement text of this long paragraph, now longer than before
+ 48 +line 047: the replacement text of this long paragraph, now longer than before
+ 49 +line 048: the replacement text of this long paragraph, now longer than before
+ 50 +line 049: the replacement text of this long paragraph, now longer than before
+ 51 +line 050: the replacement text of this long paragraph, now longer than before
+ 52 +line 051: the replacement text of this long paragraph, now longer than before
+ 53 +line 052: the replacement text of this long paragraph, now longer than before
+ 54 +line 053: the replacement text of this long paragraph, now longer than before
+ 55 +line 054: the replacement text of this long paragraph, now longer than before
+ 56 +line 055: the replacement text of this long paragraph, now longer than before
+ 57 +line 056: the replacement text of this long paragraph, now longer than before
+ 58 +line 057: the replacement text of this long paragraph, now longer than before
+ 59 +line 058: the replacement text of this long paragraph, now longer than before
+ 60 +line 059: the replacement text of this long paragraph, now longer than before
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to make this edit to notes.txt?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this
+      session (shift+tab)
+   3. No
+ ↑ 104 more lines
+ Tab to amend · Esc to cancel

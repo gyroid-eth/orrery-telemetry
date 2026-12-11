@@ -30,8 +30,9 @@ The first release must satisfy these invariants:
 - canonical notification writes use one file per message, while consumers may
   continue to read the legacy single-file layout;
 - imported records keep their stable database identifiers and timestamps;
-- new AgentStack code retains the repository's PolyForm license while derived
-  portions retain the original license and copyright notice;
+- new AgentStack code retains the repository's Apache License 2.0 with the
+  "Commons Clause" License Condition v1.0 while derived portions retain the
+  original license and copyright notice;
 - every wheel and source distribution carries both license texts and the
   versioned compatibility fixtures.
 

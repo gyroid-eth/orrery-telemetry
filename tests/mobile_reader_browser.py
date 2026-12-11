@@ -240,7 +240,7 @@ def serve_reader(session=None, root=None):
                     controls = dict(
                         computer_use=dict(value='view' if stopped else ('off' if state.get('computer_off') else None), action=effect, options=['off', 'view', 'control'],
                                           reason='', observation='' if stopped else 'Screen relay mode could not be verified', unavailable=state.get('computer_unavailable', {})),
-                        browser_use=dict(value='off', action=effect, options=['off', 'temporary'],
+                        browser_use=dict(value='off', action=effect, options=['off', 'temporary'] + (['ego'] if state.get('browser_ego') else []),
                                          reason='', observation='', unavailable={'personal':'My Browser is unavailable'}),
                     )
                     features = {'permission_batch':True} if state.get('permission_batch') else {}
@@ -285,6 +285,20 @@ def serve_reader(session=None, root=None):
                 if gate:
                     gate.wait(5)
                 return self.send(dict(contract, target=selected, state=state.get('interrupt_state','accepted')))
+            if operation == 'queue':
+                if not state.get('native_queue'):
+                    return self.send(dict(error='input_unavailable'), status=404)
+                action = payload['action']
+                if action == 'capability':
+                    return self.send(dict(contract, native_queue=True))
+                if action == 'queue':
+                    if outcome := state.get('native_queue_outcome'):
+                        return self.send(dict(contract, state=outcome))
+                    state['queue_tail'] = payload['text']
+                matches = state.get('queue_tail') == payload['text']
+                if action == 'promote' and matches:
+                    state['queue_tail'] = None
+                return self.send(dict(contract, state='accepted' if matches else 'refused'))
             if operation == 'preview':
                 if state.get('preview_failures',0):
                     state['preview_failures'] -= 1

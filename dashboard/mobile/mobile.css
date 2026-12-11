@@ -955,6 +955,9 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .conversation-bubble>.conversation-text,.conversation-reference-body>.conversation-text{font:var(--reader-text-size)/1.7 var(--reader-sans)}
 .conversation-bubble.assistant{align-self:flex-start;background:var(--bg);border:1px solid var(--hair);border-bottom-left-radius:3px}
 .conversation-pending{opacity:.65;border-style:dashed}
+.mobile .conversation-queue-promote{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;width:44px;height:44px;padding:0;border:0;border-radius:8px;background:none;color:var(--amber)}
+.mobile .conversation-queue-promote[hidden]{display:none}
+.mobile .conversation-queue-promote .mobile-icon{width:17px;height:17px}
 .mobile .conversation-reply-reference{
   display:flex;align-items:center;gap:6px;max-width:100%;min-height:32px;margin:0 0 2px auto;padding:2px 10px;
   border:0;border-radius:0;background:none;color:var(--ink-dim);font:11px/1.45 var(--reader-sans);text-align:left;
@@ -1416,6 +1419,9 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 }
 .reader-fullscreen .conversation-list{margin-inline:-16px;padding-left:16px;padding-right:16px}
 .reader-fullscreen>.terminal-scroll.reader-terminal{padding-top:var(--reader-content-top);padding-bottom:var(--reader-input-space,100px)}
+/* The pane choices follow the record, so they, not the record, end above the input bar. */
+.reader-fullscreen>.terminal-scroll.conversation-mode:has(>.terminal-choices){padding-bottom:var(--reader-input-space,100px);overflow-y:auto}
+.reader-fullscreen .conversation-mode:has(>.terminal-choices) .conversation-list{padding-bottom:14px}
 
 /* Terminal uses the same full-screen reading surface, with an aligned tail. */
 .reader-fullscreen>.reader-terminal{display:flex;flex-direction:column;overflow:hidden}

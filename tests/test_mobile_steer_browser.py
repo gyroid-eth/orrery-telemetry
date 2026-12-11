@@ -16,6 +16,65 @@ QUEUE = f"{MENU}.querySelector('button:first-child')"
 CURRENT = f"{MENU}.querySelector('button:nth-child(2)')"
 
 
+@pytest.mark.parametrize('support,harness', [(True, 'codex'), (False, 'codex'), (True, 'claude')])
+def test_mobile_promotes_only_the_verified_native_queue_tail(webkit, support, harness):
+    with serve_reader(dict(steer=True, native_queue=support)) as (url, state):
+        state['snapshot']['agents'][0]['harness'] = harness
+        context = webkit.new_context(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+        context.set_default_timeout(8000)
+        try:
+            page = context.new_page()
+            page.goto(url)
+            page.wait_for_function('OrreryMobileTerminal?.inputAvailable()')
+            page.evaluate("OrreryMobileTerminal.open('SampleAgent')")
+            promote = page.get_by_role('button', name='Send queued message to the current turn')
+            active = support and harness == 'codex'
+            for draft in ('First follow-up', 'Latest follow-up') if active else ('First follow-up',):
+                page.locator('#terminal-text').fill(draft)
+                page.locator('#terminal-review').tap()
+                page.get_by_role('heading', name='SampleAgent — send this input?').wait_for()
+                assert page.locator('.terminal-exact').inner_text() == draft
+                page.get_by_role('button', name='Send once').tap()
+                page.get_by_text('Received by terminal', exact=True).wait_for()
+                if active:
+                    promote.wait_for()
+                    assert promote.count() == 1
+                    bubble = page.locator('.conversation-pending').filter(has=promote)
+                    assert draft in bubble.inner_text()
+            if not active:
+                assert not promote.is_visible()
+                assert sum(op == 'commit' for op, _ in state['calls']) == 1
+                assert not any(op == 'queue' and body.get('action') == 'promote' for op, body in state['calls'])
+                return
+            assert promote.bounding_box()['width'] >= 44
+            promote.tap()
+            page.get_by_text('Sent to the current turn', exact=True).wait_for()
+            promote.wait_for(state='hidden')
+            actions = [(body['action'], body.get('text')) for op, body in state['calls'] if op == 'queue']
+            assert [(action, text) for action, text in actions if action in ('queue', 'promote')] == [
+                ('queue', 'First follow-up'), ('queue', 'Latest follow-up'), ('promote', 'Latest follow-up'),
+            ]
+            assert not any(op == 'commit' for op, _ in state['calls'])
+        finally:
+            context.close()
+
+
+@pytest.mark.parametrize('phone', [dict(steer=True, native_queue=True, native_queue_outcome='unknown')], indirect=True)
+def test_mobile_queue_unknown_leaves_no_commit_to_retry(phone):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0]['harness'] = 'codex'
+    js('OrreryMobileAgents.refresh()')
+    wait(f"{TOGGLE}?.hidden === false")
+    fill(js, 'Queue once.')
+    js("document.querySelector('#terminal-review').click()")
+    wait("document.querySelector('.terminal-confirm') !== null")
+    js("const send = document.querySelector('.terminal-confirm'); send.click(); send.click()")
+    wait("document.querySelector('.reader-receipt.unknown') !== null")
+    assert js("!document.querySelector('.reader-receipt button, .conversation-queue-promote')")
+    assert [body['text'] for op, body in state['calls'] if op == 'queue' and body['action'] == 'queue'] == ['Queue once.']
+    assert not any(op in ('commit', 'status') for op, _ in state['calls'])
+
+
 def assert_steer_disabled(js, reason, *, queue_enabled):
     assert js(f"!{TOGGLE}.hidden && !{MENU}.hidden")
     assert js(f"!{QUEUE}.disabled") is queue_enabled

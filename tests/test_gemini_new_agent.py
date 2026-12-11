@@ -126,6 +126,9 @@ class _Launches:
     def mcp(self, method, args, timeout=15):
         with self._lock:
             self.mcp_calls.append((method, dict(args)))
+            if method == "whois" or "existing_agent_id" in args:
+                return {"ok": True, "data": {"id": 17, "project_id": 3, "name": "Parent",
+                                             "program": "claude-code", "model": "claude-opus-5-5"}}
             if method == "register_agent":
                 self.registrations[args["name"]] = dict(args)
         data = {"id": 73, "name": args["name"], "registration_token": "server-child-token"} \
@@ -251,7 +254,7 @@ def test_spawn_catalog_exposes_gemini_provider(monkeypatch, tmp_path, platform, 
         lambda _adjectives, scientists: {name: "unknown" for name in scientists},
     )
     data = server.spawn_names_payload()
-    assert data["api"] == 75
+    assert data["api"] == server.API_GENERATION
     assert data["supports_efficient_file_io"] is True
     gemini = next(provider for provider in data["providers"] if provider["id"] == "gemini")
     assert gemini == {
@@ -265,7 +268,7 @@ def test_spawn_catalog_exposes_gemini_provider(monkeypatch, tmp_path, platform, 
         "efforts": ["low", "medium", "high", "xhigh"],
         "model_efforts": {model: ["low", "medium", "high"] for model in (
             "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low")},
-        "effort_default": "",
+        "effort_default": "high",
         "provider_key": "google",
         "capabilities": {
             "effort": True,
@@ -320,7 +323,7 @@ def test_windows_chrome_probe_logs_one_failure_and_reports_unverified(
     if socket_state == 'present':
         socket_path.touch()
 
-    def interop_env():
+    def interop_env(*, interactive=False):
         if failure == 'socket_lookup':
             raise OSError('private lookup error')
         return {} if socket_state == 'unset' else {'WSL_INTEROP': str(socket_path)}
@@ -349,7 +352,7 @@ def test_windows_chrome_retries_after_the_selected_socket_fails(monkeypatch):
 
     choices = iter(("/fixture/broken_interop", "/fixture/working_interop"))
     monkeypatch.setattr(wsl_anchor, "_powershell", lambda: "powershell.exe")
-    monkeypatch.setattr(wsl_anchor, "interop_env", lambda: {"WSL_INTEROP": next(choices)})
+    monkeypatch.setattr(wsl_anchor, "interop_env", lambda *, interactive=False: {"WSL_INTEROP": next(choices)})
     invalidated = []
     monkeypatch.setattr(wsl_anchor, "invalidate_interop", invalidated.append)
     calls = []
@@ -981,6 +984,7 @@ def test_unsafe_resources_fail_before_registration(gemini_env, resources, error)
 # --------------------------------------------------------------------------- #
 def test_preflight_failures_do_not_register_junk_identities(gemini_env, monkeypatch, tmp_path):
     checks = []
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: None)
 
     def attempt(label, **extra):
         result = server.do_spawn(_gemini_payload(gemini_env, **extra))
@@ -1014,7 +1018,10 @@ def test_preflight_failures_do_not_register_junk_identities(gemini_env, monkeypa
     assert errors["git"] == "provider gemini requires a git repository"
     assert errors["base"] == "could not resolve worktree base for provider gemini: no-such-rev"
     assert errors["base-option"].startswith("worktree base must not start with '-'")
-    assert errors["parent"] == "parent registration token unavailable for 'Missing'"
+    assert errors["parent"] == (
+        "parent registration token unavailable for 'Missing'. For a parent on another machine, "
+        "use name@peer (configured peer labels: none)"
+    )
     assert errors["adapter"].startswith("spawn adapter missing for provider gemini")
 
 
@@ -1044,8 +1051,9 @@ def test_gemini_spawn_dispatches_existing_preregistered_adapter(gemini_env, monk
     assert registration["model"] == "gemini-4-neon-medium"
     # One task authority: the launcher's full-task handoff, not a task mail
     # asking the child to reply while the launcher also reports.
+    parent_check = ["whois", "register_agent"] if parent == "Parent" else []
     assert [method for method, _ in gemini_env.launches.mcp_calls] == [
-        "register_agent", "set_contact_policy",
+        *parent_check, "register_agent", "set_contact_policy",
     ]
 
     [(args, kwargs)] = gemini_env.launches.launched
@@ -1122,7 +1130,7 @@ def test_native_spawn_still_sends_task_mail(gemini_env):
                               "dir": str(gemini_env.repo)})
     assert result["ok"] is True and result["provider"] == "claude"
     assert [method for method, _ in gemini_env.launches.mcp_calls] == [
-        "register_agent", "set_contact_policy", "send_message",
+        "whois", "register_agent", "register_agent", "set_contact_policy", "send_message",
     ]
 
 
@@ -1529,13 +1537,18 @@ def test_provider_switching_does_not_leak_capability_state(monkeypatch):
     }
     assert out["geminiSelected"] | {"payload": None} == {
         "worktree": False, "locked": False, "resourcesShown": True, "resources": "",
-        "effort": "", "launchDisabled": True,
+        "effort": "high", "launchDisabled": True,
         "status": "resources are required for this provider", "statusError": False,
         "payload": None,
     }
-    assert out["geminiResourcesOnly"]["launchDisabled"] is True
-    assert out["geminiResourcesOnly"]["status"] == "select an effort for this provider"
+    assert out["geminiSelected"]["payload"]["effort"] == "high"
+    assert out["geminiResourcesOnly"]["launchDisabled"] is False
+    assert out["geminiResourcesOnly"]["status"] == "ready · review the launch manifest"
     assert out["geminiResourcesOnly"]["statusError"] is False
+    assert out["geminiResourcesOnly"]["payload"] == {
+        **base_payload, "provider": "gemini", "model": "gemini-4-neon-high",
+        "effort": "high", "resources": "src/**", "worktree": False,
+    }
     assert out["geminiReady"]["launchDisabled"] is False
     assert out["geminiReady"]["status"] == "ready · review the launch manifest"
     assert out["geminiReady"]["statusError"] is False
@@ -1793,7 +1806,10 @@ elif args[0] == "submit-input":
         opened.touch()
     else:
         assert not opened.exists()
-        capture.with_suffix(".trigger").write_text(content)
+        # Publish only after the complete trigger is written; agy polls for existence.
+        pending = capture.with_suffix(".trigger.tmp")
+        pending.write_text(content)
+        pending.replace(capture.with_suffix(".trigger"))
 elif args[0] == "send-keys":
     assert args[-1] == "Escape"
     opened.unlink()

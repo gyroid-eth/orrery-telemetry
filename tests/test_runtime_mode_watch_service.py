@@ -125,11 +125,14 @@ def test_service_dispatch_reaches_actual_http_health_without_legacy_database(mon
     from test_global_runtime_delivery import ROOT, s2
     prep=s2.prepared.__wrapped__(monkeypatch);state=next(prep)
     facade=state['root']/'mail-server'
-    facade.write_text('#!/bin/sh\nexec '+shlex.join([sys.executable,'-m','agentstack_mail.cli'])+' "$@"\n')
-    facade.chmod(0o700)
     original=subprocess.Popen;calls=[]
     def start(argv, **kwargs):
-        if argv[:3]==[sys.executable,'-m','agentstack_mail.cli']:
+        if argv[:3]==[sys.executable,'-c',messages._RESERVED_SOCKET_CLI]:
+            # Preserve the fixture's reserved listener through service-exec's
+            # real execve and the facade. Do not fall back to a new TCP bind.
+            assert kwargs['pass_fds']==(int(argv[3]),)
+            facade.write_text('#!/bin/sh\nexec '+shlex.join(argv[:4])+' "$@"\n')
+            facade.chmod(0o700)
             calls.append(argv)
             port=argv[argv.index('--port')+1]
             env=dict(kwargs['env'])

@@ -6,6 +6,7 @@ import re
 import shlex
 import subprocess
 import time
+import uuid
 
 
 MAIL_TARGET = '#{pid}|#{session_id}|#{session_name}|#{session_created}|#{pane_id}|#{pane_pid}'
@@ -45,6 +46,44 @@ class LegacyConsumer:
         selector={'pane':target} if re.fullmatch(r'%[0-9]+',target) else ({'window':target} if re.fullmatch(r'@[0-9]+',target) else {'session':target.split(':',1)[0]})
         return self.tmux['legacy_admission'](self.transport,self.home,operation=operation,api=self.api,proof_reader=self.proof_reader,**selector)
 
+    def _dashboard_reads(self, commands, deadline, *, parent_environment=False):
+        if len(commands) > 1:
+            marker = 'orrery-read-' + uuid.uuid4().hex
+            args = []
+            for command in commands.values():
+                if args:
+                    args.append(';')
+                if parent_environment:
+                    # A missing local variable is a normal reply. An if-shell
+                    # subcommand can fail without aborting the outer command list.
+                    command = ('if-shell', '-F', '1', shlex.join(command))
+                args.extend((*command, ';', 'display-message', '-p', marker))
+            result = self.transport.command(*args, deadline=deadline)
+            parts = re.split(rf'(?m)^{marker}\n', result.stdout)
+            if len(parts) == len(commands) + 1 and parts[-1] == '':
+                missing = result.stderr.splitlines()
+                if result.returncode == 0 or (
+                    parent_environment and missing
+                    and missing == ['unknown variable: PARENT_AGENT'] * parts[:-1].count('')
+                ):
+                    return dict(zip(commands, parts[:-1]))
+            # A deleted target can break the list. Retry each read separately
+            # so it cannot hide the other targets' data.
+        reads = {}
+        for name, command in commands.items():
+            result = self.transport.command(*command, deadline=deadline)
+            reads[name] = result.stdout if result.returncode == 0 else None
+        return reads
+
+    def dashboard_inventory(self, session_format, pane_format, client_format):
+        """Read the same pinned endpoint without spawning three tmux clients."""
+        commands = {
+            "list-sessions": ("list-sessions", "-F", session_format),
+            "list-panes": ("list-panes", "-a", "-F", pane_format),
+            "list-clients": ("list-clients", "-F", client_format),
+        }
+        return self._dashboard_reads(commands, time.monotonic() + 5)
+
     def dashboard_observations(self, sessions, captures, variables):
         """Read one refresh's singleton legacy panes against shared snapshots."""
         if (any(options not in {('-J', '-S', '-45'), ('-J',), ('-J', '-e')} for options in captures.values())
@@ -78,17 +117,15 @@ class LegacyConsumer:
             return {}, {}
         snapshot = self.tmux['module_api']('process_observation')['process_snapshot']
         births = snapshot(deadline=deadline) or {}
-        screens, environment = {}, {}
-        for name, row in targets.items():
-            if row['pid'] not in births:
-                continue
-            if name in captures:
-                result = self.transport.command('capture-pane', '-p', '-t', row['pane_id'],
-                                                *captures[name], deadline=deadline)
-                screens[name] = result.stdout if result.returncode == 0 else None
-            for key in variables.get(name, ()):
-                result = self.transport.command('show-environment', '-t', row['session_id'], key, deadline=deadline)
-                environment.setdefault(name, {})[key] = result.stdout.rstrip('\n') if result.returncode == 0 else ''
+        commands = {name: ('capture-pane', '-p', '-t', row['pane_id'], *captures[name])
+                    for name, row in targets.items() if name in captures and row['pid'] in births}
+        parent_commands = {name: ('show-environment', '-t', row['session_id'], 'PARENT_AGENT')
+                           for name, row in targets.items()
+                           if variables.get(name) and row['pid'] in births}
+        screens = self._dashboard_reads(commands, deadline)
+        environment = {name: {'PARENT_AGENT': (value or '').rstrip('\n')}
+                       for name, value in self._dashboard_reads(
+                           parent_commands, deadline, parent_environment=True).items()}
 
         after = observe_panes()
         current = snapshot(deadline=deadline) or {}

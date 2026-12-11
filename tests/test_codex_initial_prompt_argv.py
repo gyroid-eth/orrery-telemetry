@@ -149,10 +149,10 @@ def _extract(func: str) -> str:
 
 
 def _launcher_functions() -> str:
-    names = ("pane_nonblank_tail", "pane_normalize_nbsp", "codex_trust_without_selection",
+    names = ("launch_failure", "spawn_reason", "pane_nonblank_tail", "pane_normalize_nbsp", "codex_trust_without_selection",
              "codex_accept_trust_dialog", "codex_trust_screen_up", "codex_turn_running_on_screen",
              "injection_utf8_locale", "codex_task_pinned_on_screen", "codex_turn_finished_on_screen",
-             "codex_watch_initial_task")
+             "codex_model_migration_screen_up", "codex_watch_initial_task")
     return "\n".join(_extract(name) for name in names)
 
 
@@ -325,10 +325,45 @@ def test_a_legacy_trust_screen_in_its_full_form_is_answered(tmp_path):
 @pytest.mark.parametrize("screen", [
     "  Choose a model\n\n› 1. Use existing model\n  2. Upgrade\n",
     "  Signed in as someone\n\n  Press enter to continue\n",
-], ids=["model", "signin"])
+    "  Signed in as someone\n\n  enter/esc continue · ^c quit\n",
+], ids=["model", "signin", "unrelated-continue"])
 def test_unverified_model_and_signin_layouts_get_no_keys(tmp_path, screen):
     result, keys, _ = _watch(tmp_path, [screen])
     assert "STATUS=3" in result.stdout
+    assert keys == []
+
+
+# Native tmux captures from Codex 0.172 on Linux. The Terra frame matched at
+# both 80 and 200 columns. The Sol frame has its local working path redacted.
+MODEL_MIGRATION = (ROOT / "tests/fixtures/codex-0.172-terra-migration-frame.txt").read_text(encoding="utf-8")
+SOL_STARTUP = (ROOT / "tests/fixtures/codex-0.172-sol-startup-frame.txt").read_text(encoding="utf-8")
+RETIRED_MIGRATION = (ROOT / "tests/fixtures/codex-0.172-retired-model-migration-frame.txt").read_text(encoding="utf-8")
+# Also cover the Unicode key hint wrapping and second choice in Codex's upstream snapshot.
+NARROW_MODEL_MIGRATION = (MODEL_MIGRATION.replace("› 1.", "  1.")
+                          .replace("  2.", "› 2.").replace("^c quit", "⌃c\n  quit"))
+UPGRADE_MIGRATION = "  Codex just got an upgrade. Introducing gpt-5.1.\n\n  enter/esc continue · ⌃c quit\n"
+
+
+@pytest.mark.parametrize(("screen", "receipt"), [
+    (MODEL_MIGRATION, "unknown"),
+    (NARROW_MODEL_MIGRATION, "bound"),
+    (RETIRED_MIGRATION, "bound"),
+    (UPGRADE_MIGRATION, "unknown"),
+], ids=["first-choice", "second-choice-wrapped-bound", "retired-model-continue-bound", "upgrade-continue"])
+def test_codex_model_migration_fails_before_the_deadline(tmp_path, screen, receipt):
+    result, keys, notes = _watch(tmp_path, [screen], [receipt])
+    assert "STATUS=4 VERIFIED=false" in result.stdout, result.stderr
+    assert "[launch-failure] code=codex_model_migration cli=Codex" in result.stderr
+    assert "reason: Codex is waiting at a model migration screen. Choose another model" in notes
+    assert keys == []
+    assert (tmp_path / "calls").read_text().splitlines() == ["capture-pane -t Child -p"]
+
+
+@pytest.mark.parametrize("screen", [SOL_STARTUP, MODEL_MIGRATION + SOL_STARTUP, RETIRED_MIGRATION + SOL_STARTUP],
+                         ids=["native-sol", "menu-above-composer", "continue-above-composer"])
+def test_a_composer_at_the_bottom_is_not_a_migration_failure(tmp_path, screen):
+    result, keys, _ = _watch(tmp_path, [screen])
+    assert "STATUS=3 VERIFIED=false" in result.stdout, result.stderr
     assert keys == []
 
 

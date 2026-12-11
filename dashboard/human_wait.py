@@ -11,15 +11,15 @@ try:
     from .provider_stalls import locked_events, save_events
     from .question_screen import parse_question
     from .terminal_state import (
-        AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE, agy_command_approval,
-        agy_mcp_approval, agy_url_approval, current_modal_activity, normalize,
+        AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE,
+        agy_command_approval, agy_mcp_approval, agy_url_approval, approval_menu, current_modal_activity, normalize,
     )
 except ImportError:  # executable dashboard/server.py
     from provider_stalls import locked_events, save_events
     from question_screen import parse_question
     from terminal_state import (
-        AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE, agy_command_approval,
-        agy_mcp_approval, agy_url_approval, current_modal_activity, normalize,
+        AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE,
+        agy_command_approval, agy_mcp_approval, agy_url_approval, approval_menu, current_modal_activity, normalize,
     )
 
 
@@ -45,18 +45,6 @@ class Screen:
 
 _CODEX_QUIT = "enter continue · esc quit"
 _CODEX_BACK = "enter continue · esc back"
-_CODEX_CONFIRM = "Press enter to confirm or esc to cancel"
-_CLAUDE_APPROVAL_FOOTER_EXTRAS = {"Tab to amend", "ctrl+x r to report unwanted prompt"}
-
-
-def _is_claude_approval_footer(line: str) -> bool:
-    parts = line.strip().split(" · ")
-    extras = parts[1:]
-    return (
-        parts[0] == "Esc to cancel"
-        and len(extras) == len(set(extras))
-        and set(extras) <= _CLAUDE_APPROVAL_FOOTER_EXTRAS
-    )
 
 
 def _numbered_menu(rows, options, *, cursor):
@@ -66,6 +54,11 @@ def _numbered_menu(rows, options, *, cursor):
 
 def _codex_choice(rows):
     footer = rows[-1]
+    # Codex 0.174's startup footer appends " · ⌃c quit" after "esc back"
+    # (openai/codex#64629). The choice is unchanged, so compare the footer
+    # without that fixed hint; the restricted layout uses the same footer.
+    if footer.endswith(" · ⌃c quit"):
+        footer = footer[:-len(" · ⌃c quit")]
     close = {_CODEX_QUIT: "2. Quit", _CODEX_BACK: "2. Back to Agent Command Center"}.get(footer)
     if close and "Folder access" in rows[:-3]:
         if (_numbered_menu(rows[-3:-1], ("1. Trust and continue", close), cursor="› ")
@@ -217,22 +210,11 @@ def observe(text, program, activity):
             if not any(hint in row for row in rows[-10:]):
                 hint = "↑/↓ to select, Enter to confirm"
             return Screen("approval", (hint,))
-        # The display classifier is shared by Claude, Codex and Antigravity.
-        # Bind notification to the harness's actual control, and require its
-        # own current menu rather than a generic y/n or confirmation footer.
-        if program == "codex":
-            if rows[-1] == "enter confirm · esc skip" and current_modal_activity(lines) == "ask":
-                return Screen("trust", ("Hooks need review", "enter confirm · esc skip"))
-            options = rows[-5:-1]
-            title = "Would you like to run the following command?"
-            if (rows[-1] == _CODEX_CONFIRM and title in rows[:-1]
-                    and "1. Yes, proceed (y)" in [row.removeprefix("› ") for row in options]
-                    and any(re.match(r"^› [1-9]\d*\. ", row) for row in options)):
-                return Screen("approval", (title, _CODEX_CONFIRM))
+        if (approval := approval_menu(lines)) and approval[0] == program and approval[1]:
+            return Screen("approval", approval[1])
+        if program == "codex" and rows[-1] == "enter confirm · esc skip" and current_modal_activity(lines) == "ask":
+            return Screen("trust", ("Hooks need review", "enter confirm · esc skip"))
         if program == "claude":
-            if _is_claude_approval_footer(rows[-1]) and any(
-                    re.match(r"^❯\s+[1-9]\d*\. ", row) for row in rows[-12:-1]):
-                return Screen("approval", (rows[-1],))
             if (rows[-1].endswith("Enter to confirm · Esc to cancel")
                     and any(row.startswith("Computer use needs macOS permissions") for row in rows[-32:])):
                 return Screen("approval", ("Computer use needs macOS permissions",))

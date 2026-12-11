@@ -14,8 +14,11 @@
 <br>
 
 > **はじめて ORRERY を使う方へ**
-> 日常の操作と最初の導入は、ブラウザ画面を提供する本体 repository [**gyroid-eth/orrery**](https://github.com/gyroid-eth/orrery) から始めるのがおすすめです（1 行インストーラーで Cockpit と Telemetry がまとめて入ります）。
+> 日常の操作と最初の導入は、ブラウザー画面を提供する本体 repository [**gyroid-eth/orrery**](https://github.com/gyroid-eth/orrery) から始めるのがおすすめです（1 行インストーラーで Cockpit と Telemetry がまとめて入ります）。
 > → [**クイックスタートと使い方（ORRERY README）**](https://github.com/gyroid-eth/orrery/blob/master/README.md#始める)
+
+> **既存の環境を更新する方へ: project scope から instance scope への切り替え**
+> 新しく install した ORRERY Mail は、最初から **instance scope**（新しい方式）で始まるので、切り替えは要りません。既存の **project scope**（古い方式）の環境は、通常の install と更新では変わりません。切り替えるときだけ [`agentstack-cutover`](docs/instance-scope-cutover.md) を使います（`agentstack-scope-migrate plan` は読むだけの事前検査です）。
 
 ---
 
@@ -32,14 +35,6 @@ ORRERY は 2 つの repository で構成されています。[`gyroid-eth/orrery
 | **Multi-harness Launcher & Hooks** | Claude Code・Codex・Gemini（Antigravity）・dsh・Hermes の起動・再起動・権限切替・会話引き継ぎを共通化 | ローカル `tmux` |
 | **Mobile Relay** | スマホ・タブレット向け画面の配信と、Tailscale 経由の安全な状態閲覧・割込指示（Steer）を中継 | `127.0.0.1:8781`（任意で Tailscale Serve） |
 | **Installer & Diagnostics** | macOS / Ubuntu / WSL2 向け導入（`scripts/install.sh`）・診断（`agentstack-doctor`）・自己検査（`agentstack-selftest`） | ローカル CLI |
-
-Dashboard API 74 では、稼働中の dsh と Hermes の effort を変更でき、モデルの選択可否をエージェント一覧で確認できます。API 75 では、標準起動時にファイルのまとめ読みと予約を伴う一括編集の指示を追加できます。[Dashboard API リファレンス](docs/api.md)
-
-新規に install した ORRERY Mail は、空のデータベースを初期化する時点で単一の
-canonical project と `namespace_metadata.scope_mode=instance` を書き込み、最初から
-**instance scope**（新しい方式）で始まります。切り替え作業は不要です。既存の
-**project scope**（古い方式）環境は通常の installer / updater では変更しません。
-切り替える場合だけ [`agentstack-cutover`](docs/instance-scope-cutover.md) を使います（`agentstack-scope-migrate plan` は読むだけの事前検査です）。
 
 ---
 
@@ -65,3 +60,15 @@ canonical project と `namespace_metadata.scope_mode=instance` を書き込み�
 | **HTTP API・フック・内部契約を調べたい** | [開発者向け文書](docs/README.md) · [Dashboard API リファレンス](docs/api.md) · [Hooks と運用 helper](docs/hooks.md) |
 | **開発に参加・テストを実行したい** | [開発と試験（CONTRIBUTING）](CONTRIBUTING.md) · [変更履歴（CHANGELOG）](CHANGELOG.md) |
 | **ライセンスと同梱コンポーネントの来歴を確認したい** | [ライセンス（LICENSE）](LICENSE) · [第三者コンポーネントと同梱 Mail の来歴](docs/third-party.md) |
+
+---
+
+## ライセンス
+
+ORRERY Telemetry は **Apache License 2.0 と "Commons Clause" License Condition v1.0**（[LICENSE](LICENSE)）の下で公開しています。OSI の意味での open source ではなく、source-available です。
+
+- **許可なくできること**: 使う（会社の仕事での利用を含む）、変える、移植する、fork する、無償で配る、plug-in やサービスを作る。
+- **許可が要ること（売ること）**: ソフトウェア、またはその価値の全部か大部分がソフトウェアから来る製品・サービスを売ること（有料の hosting、有料のサポートやコンサルティングを含む）。
+- **無保証**: ソフトウェアは現状のまま提供され、明示・黙示を問わずいかなる保証もありません。
+
+これまでの版は PolyForm Perimeter License 1.0.1 のままです。販売の許可については maintainer（gyroid）に GitHub で連絡してください。

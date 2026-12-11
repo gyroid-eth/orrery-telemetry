@@ -10,4 +10,19 @@
 <a id="hook-が-agent-not-registered-で-block-する"></a><a id="最初の-editwritebash-が-block-されるlauncher-を経由しない-client--service-停止中"></a><a id="service-が応答していない場合"></a><a id="service-が応答している場合"></a>
 <a id="installer-を再実行したら外したはずの-hook-が戻ってきた"></a><a id="hook-が-file-reservation-required-で-block-する"></a><a id="spawned-child-が自分の-inbox-を読めない"></a><a id="codex-app-bridge--cold-wake-が動かない"></a>
 <a id="dashboard-に-agent-が二重表示される"></a><a id="history-が見つからない"></a><a id="pc-の再起動強制終了の後に-resume-が拒否される"></a><a id="terminal-が開かない"></a>
-<a id="tmux-の-scrollback-が使えない"></a><a id="uninstall-が止まる"></a><a id="関連文書"></a><a id="nvm-の-codex-で-node-が見つからない"></a>
+<a id="tmux-の-scrollback-が使えない"></a><a id="uninstall-が止まる"></a><a id="関連文書"></a><a id="nvm-の-codex-で-node-が見つからない"></a><a id="wsl-で起動画面の画面操作が-off-のまま"></a>
+
+## WSL で起動画面の画面操作が Off のまま
+
+起動画面の画面操作（View / Control）が Off のままになるのは、次の 2 つのどちらかです。dashboard は、利用者の desktop のセッションで動く socket を選べないとき、その理由を起動画面に表示します。
+
+**原因**
+
+- **WSL に Windows の service や SSH 経由で入った。** WSL から起こす Windows の process は Session 0（画面なし）で動き、画面操作と Windows 側のブラウザーが使えません。
+- **Windows の Cua Driver の daemon が固まっている。** `cua-driver.exe status` が「daemon is running」と出ても、画面操作が返らないことがあります。
+
+**利用者がやること**
+
+1. Windows の desktop から WSL の terminal を 1 つ開きます（service や SSH の接続だけでは画面は使えません）。
+2. 開いた terminal で `cua-driver.exe status` を確認します。
+3. daemon が固まっていれば、desktop の terminal から `cua-driver stop` を実行し、その後 daemon を起こし直します（`cua-driver autostart kick` など）。

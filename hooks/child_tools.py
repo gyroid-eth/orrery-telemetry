@@ -142,7 +142,8 @@ def ego_reason(state) -> str:
         "ready": "",
         "not_installed": ("ego-browser.exe is not installed or could not be found on Windows."
                           if ego_on_wsl() else "ego lite is not installed on this Mac."),
-        "interop_unavailable": "Windows interop is unavailable. Open a WSL terminal and check interop.",
+        "interop_unavailable": ("Windows interop is unavailable. Open a WSL terminal "
+                                "from the Windows desktop and try again."),
         "not_running": "ego lite is installed but not answering. Open ego lite and try again.",
         "timeout": "ego lite timed out. Check that the app is running and try again.",
         "error": "ego lite did not answer its version check.",
@@ -167,9 +168,8 @@ def ego_harness_reason(provider, *, legacy_new_spawn=True, sandbox=None, standal
         return ""
     if provider == "claude" and not standalone and sandbox != "off":
         return "ego lite on WSL2 is unavailable with the Claude child sandbox enabled."
-    if provider in {"codex", "dsh"} and sandbox != "danger-full-access":
-        label = "Codex" if provider == "codex" else "dsh"
-        return f"ego lite on WSL2 cannot use Windows interop with the {label} {sandbox} policy."
+    # Codex and dsh only need the interop socket that the launcher already
+    # selected; their file/approval policy does not change the Windows shim.
     if provider == "hermes" and sandbox != "local":
         return "ego lite on WSL2 requires the managed local Hermes terminal backend."
     if provider == "antigravity" and sandbox != "off":
@@ -193,7 +193,9 @@ def _ego_wsl_anchor():
 
 def _ego_interop_env(anchor):
     try:
-        return anchor["interop_env"]()
+        # ego lite drives the browser in the interactive desktop, so reject
+        # Session 0 sockets (a service/SSH login) just like the screen relay.
+        return anchor["interop_env"](interactive=True)
     except OSError as exc:
         raise EgoError("interop_unavailable") from exc
 
@@ -1464,7 +1466,10 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
             if managed_screen is not None:
                 servers[name] = managed_screen
             continue
-        servers[name] = _copyable_definition(name, settings, cwd)
+        definition = _copyable_definition(name, settings, cwd)
+        if _codex_chrome_server(name, definition):
+            definition = _with_windows_interop(definition)
+        servers[name] = definition
         if mode and _codex_chrome_server(name, servers[name]):
             raise ToolsError("Select one browser server")
         _check_screen_source(spec, name, servers[name], platform=platform)
@@ -1498,6 +1503,38 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
     return {"servers": servers, "flags": flags}
 
 
+def _windows_interop_environment() -> dict:
+    """The interactive WSL socket a Windows executable needs from a child.
+
+    A dashboard started by systemd inherits no usable WSL_INTEROP (or one for
+    Session 0), so Windows node.exe exits with ``Invalid argument`` before the
+    MCP handshake. The screen relay already selects the user's desktop session
+    the same way and passes that socket to its own Windows process.
+    """
+    try:
+        socket = _ego_wsl_anchor()["interop_env"](interactive=True).get("WSL_INTEROP")
+    except OSError as error:
+        raise ToolsError(
+            "Windows interop is unavailable for My Browser. Open a WSL terminal "
+            "from the Windows desktop and try again.") from error
+    if not socket:
+        raise ToolsError(
+            "Windows interop is unavailable for My Browser. Open a WSL terminal "
+            "from the Windows desktop and try again.")
+    return {"WSL_INTEROP": socket}
+
+
+def _with_windows_interop(definition: dict) -> dict:
+    """Give a Windows MCP executable the WSL desktop's interop socket."""
+    command = definition.get("command")
+    if (sys.platform != "linux" or not ego_on_wsl()
+            or not isinstance(command, str) or not command.lower().endswith(".exe")):
+        return definition
+    env = dict(definition.get("env") or {})
+    env.update(_windows_interop_environment())
+    return {**definition, "env": env}
+
+
 def _native_codex_browser(config: dict, *, explicit: bool = False) -> tuple[str, dict] | None:
     """Copy the Codex browser transport without discarding tool restrictions.
 
@@ -1529,7 +1566,8 @@ def _native_codex_browser(config: dict, *, explicit: bool = False) -> tuple[str,
             or ('cwd' in definition and not isinstance(definition['cwd'], str))
             or ('enabled' in definition and not isinstance(definition['enabled'], bool))):
         raise ToolsError('native_mcp_selection_unsupported: invalid Codex browser transport')
-    return name, copy.deepcopy({key: value for key, value in definition.items() if key != 'enabled'})
+    return name, _with_windows_interop(
+        copy.deepcopy({key: value for key, value in definition.items() if key != 'enabled'}))
 
 
 def _personal_chrome(definition):
@@ -1595,7 +1633,14 @@ def _temporary_browser_runtime(home=None):
     for name in ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser"):
         command = shutil.which(name)
         if command and Path(command).resolve().suffix.lower() != ".exe":
-            return runtime, ["--executablePath", command]
+            options = ["--executablePath", command]
+            # A dashboard started by a systemd user service has no DISPLAY, so
+            # a headful Temporary Chrome cannot start even though WSLg owns an
+            # X socket somewhere else. Temporary is agent-only; running it
+            # headless keeps it usable without showing a window to the user.
+            if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+                options.append("--headless")
+            return runtime, options
     raise ToolsError(WSL_TEMPORARY_BROWSER_MISSING)
 
 
@@ -1624,7 +1669,7 @@ def _managed_browser_mcp(browser, codex_config=None):
 def _browser_mcp_definition(runtime, options):
     package = f"chrome-devtools-mcp@{CHROME_DEVTOOLS_VERSION}"
     args = [*runtime.get("args", ()), "-y", package, *options, "--no-usage-statistics"]
-    return "chrome-devtools", {**runtime, "args": args}
+    return "chrome-devtools", _with_windows_interop({**runtime, "args": args})
 
 
 def _browser_mcp(mode, codex_config=None):
@@ -1658,7 +1703,7 @@ def launch_browser_modes(codex_config, *, home=None, unavailable=None,
         _temporary_browser_runtime(home)
     except ToolsError as error:
         have_temporary = False
-        if unavailable is not None and sys.platform == "linux" and running_in_wsl():
+        if unavailable is not None:
             detail = {"reason": str(error)}
             if str(error) == WSL_TEMPORARY_BROWSER_MISSING:
                 detail.update(
@@ -1683,12 +1728,14 @@ def launch_browser_modes(codex_config, *, home=None, unavailable=None,
     choices["hermes"] = list(choices["dsh"])
     choices["antigravity"] = []
     inherited = None
+    agy_reason = "Browser modes are unavailable for Antigravity on this platform."
     if sys.platform in {"darwin", "linux"}:
         try:
             inherited = _agy_inherited_servers(
                 (home or Path.home()) / ".gemini" / "config" / "mcp_config.json", "global")
-        except ToolsError:
-            inherited = None
+            agy_reason = "Antigravity already has a global browser MCP configured."
+        except ToolsError as error:
+            agy_reason = str(error)
         if inherited is not None and not _agy_managed_browser_conflict(inherited):
             choices["antigravity"] = ["off"]
             if have_temporary:
@@ -1699,6 +1746,8 @@ def launch_browser_modes(codex_config, *, home=None, unavailable=None,
                 pass
             else:
                 choices["antigravity"].append("personal")
+    elif unavailable is not None:
+        unavailable["antigravity"] = agy_reason
     ego = ego_state(home)
     ego_unavailable = {}
     ego_sandboxes = ego_sandboxes or {}
@@ -1793,6 +1842,8 @@ def native_plan(spec: dict, *, cwd: str, claude_json: str,
         _check_screen_source(spec, name, definition, platform=platform)
         if definition.get('type','stdio') not in transports:
             raise ToolsError('native_mcp_transport_unsupported')
+        if _codex_chrome_server(name, definition):
+            definition = _with_windows_interop(definition)
         allow, hide = _approval(spec, name, definition, browser_server)
         if allow and not tool_approval:
             raise ToolsError('native_mcp_approval_unsupported')
@@ -2141,6 +2192,7 @@ def codex_apply(config: dict, spec: dict, *, managed_screen: dict | None = None)
                 raise ToolsError("My Browser requires Chrome DevTools with autoConnect")
         else:
             browser_server = codex_browser_server(servers)
+        servers[browser_server] = _with_windows_interop(servers[browser_server])
         entry = table_entry(servers[browser_server])
         if entry is None or entry[0] not in NAME_CLASSIFIED:
             raise ToolsError(
@@ -2306,12 +2358,18 @@ def prompt_text(spec: dict, provider: str, standalone: bool = False) -> str:
         else:
             head += (
                 " The Browser setting is ego lite, profile id " + profile + ". Use only "
-                "this browser. Write the script to a file under the child runtime dir and run: "
-                + binary + " nodejs < <file>. Minimal script: "
+                "this browser. Run each script through " + binary + " nodejs with the script "
+                "on stdin (a quoted here-document: " + binary + " nodejs <<'EOF', then the "
+                "script, then a line EOF). Write no script file. "
+                "Pass profileId only when creating the task space. "
+                "If you cannot use the assigned profile to create it, stop and report. "
+                "The first script creates the space and reads the page. "
                 "const task = await taskSpace(\"orrery/<child>/<slug>\", {profileId: \""
                 + profile + "\"}); const page = task.page(\"p1\"); await page.goto(\"https://...\"); "
-                "console.log(await page.snapshot()); then, after the last output, a separate run: "
-                "task.finish({ keep: [] }). Always pass profileId; if you cannot, stop and report. "
+                "console.log(await page.snapshot()); "
+                "After the last output, run a separate script that reopens the same space "
+                "by name without profileId and finishes it. "
+                "const task = await taskSpace(\"orrery/<child>/<slug>\"); await task.finish({ keep: [] }); "
                 "Use only this API (help(\"page.click\") for the rest); do not import Playwright "
                 "or call locator()/route(). If a call fails, stop; do not switch to Chrome, "
                 "another profile, or a new space. For login/CAPTCHA/2FA call task.handOff() and stop.")

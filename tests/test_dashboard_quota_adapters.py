@@ -424,24 +424,8 @@ def test_a_fresh_model_window_is_not_marked_as_carried(tmp_path, monkeypatch, ca
     assert next(b for b in parsed.buckets if b.id == "model-fable").observed_at is None
 
 
-def test_antigravity_opt_in_gate_never_invokes_cli():
-    calls: list[object] = []
-
-    def runner(*args, **kwargs):
-        calls.append((args, kwargs))
-        raise AssertionError("runner must not be called before explicit opt-in")
-
-    provider = AntigravityQuotaProvider(command="/fake/agy", enabled=False, runner=runner)
-    snapshot = provider.read()
-
-    assert snapshot.status == "unavailable"
-    assert snapshot.reason == "telemetry_opt_in_required"
-    assert calls == []
-
-
-def test_antigravity_marker_enables_read_only_usage_poll(tmp_path):
+def test_antigravity_reads_usage_by_default():
     calls: list[list[str]] = []
-    marker = tmp_path / "antigravity-quota.enabled"
 
     def runner(argv, **kwargs):
         calls.append(list(argv))
@@ -465,16 +449,10 @@ def test_antigravity_marker_enables_read_only_usage_poll(tmp_path):
         }
         return subprocess.CompletedProcess(argv, 0, json.dumps(payload), "")
 
-    provider = AntigravityQuotaProvider(
-        command="/fake/agy",
-        opt_in_file=marker,
-        runner=runner,
-    )
-    assert provider.read().reason == "telemetry_opt_in_required"
-    assert calls == []
+    provider = AntigravityQuotaProvider(command="/fake/agy", runner=runner)
 
-    marker.touch()
     snapshot = provider.read()
+
     assert snapshot.status == "ok"
     assert snapshot.buckets[0].remaining_percent == 50.0
     assert calls == [
@@ -498,7 +476,7 @@ def test_antigravity_accepts_current_usage_command_envelope():
                    'command': {'name': 'usage', 'data': {'groups': groups}}}
         return subprocess.CompletedProcess(argv, 0, json.dumps(payload), '')
 
-    snapshot = AntigravityQuotaProvider(command='/fixture/agy', enabled=True, runner=runner).read()
+    snapshot = AntigravityQuotaProvider(command='/fixture/agy', runner=runner).read()
     assert snapshot.status == 'ok'
     assert [(bucket.label, bucket.remaining_percent) for bucket in snapshot.buckets] == [
         ('Gemini Models · 7d', 62.5), ('Gemini Models · 5h', 75),
@@ -518,7 +496,7 @@ def test_antigravity_unstarted_window_has_no_reset_time():
         payload = {'status': 'SUCCESS', 'command': {'name': 'usage', 'data': {'groups': groups}}}
         return subprocess.CompletedProcess(argv, 0, json.dumps(payload), '')
 
-    snapshot = AntigravityQuotaProvider(command='/fixture/agy', enabled=True, runner=runner).read()
+    snapshot = AntigravityQuotaProvider(command='/fixture/agy', runner=runner).read()
     assert snapshot.status == 'ok'
     assert [bucket.resets_at for bucket in snapshot.buckets] == [None, None]
     assert [bucket.remaining_percent for bucket in snapshot.buckets] == [100, 100]
@@ -538,7 +516,7 @@ def test_antigravity_version_gate_rejects_unproven_safe_support(code, stdout, st
         calls.append((argv, kwargs))
         return subprocess.CompletedProcess(argv, code, stdout, stderr)
 
-    result = AntigravityQuotaProvider(command="fixture", enabled=True, runner=runner).read()
+    result = AntigravityQuotaProvider(command="fixture", runner=runner).read()
     assert result.status == "unavailable"
     assert len(calls) == 1
     assert calls[0][0][-1] == "--version"

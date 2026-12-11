@@ -880,11 +880,13 @@ PY
 
 finish_child_registration() {
     local agent_name="$1" rollback="${2:-false}"
+    shift
+    [[ "$#" -eq 0 ]] || shift
     local helper="${AGENTSTACK_CHILD_RESUME_HELPER:-$HOOKS_DIR/child_resume.py}"
     local rollback_args=()
     [[ "$rollback" != true ]] || rollback_args=(--rollback)
     "${AGENTSTACK_PYTHON:-python3}" "$helper" finish-registration \
-        --runtime-dir "$RUNTIME_DIR" --agent-name "$agent_name" --generation "$CHILD_REGISTRATION_GENERATION" ${rollback_args[@]+"${rollback_args[@]}"}
+        --runtime-dir "$RUNTIME_DIR" --agent-name "$agent_name" --generation "$CHILD_REGISTRATION_GENERATION" ${rollback_args[@]+"${rollback_args[@]}"} "$@"
 }
 
 # Verify that a Codex token and its formal registration metadata belong to the
@@ -1400,6 +1402,10 @@ PROJECT_CONTEXT_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/projec
 [[ -f "$PROJECT_CONTEXT_HELPER" ]] && . "$PROJECT_CONTEXT_HELPER"
 export AGENTSTACK_CHILD_SANDBOX="$(agentstack_resolve_setting AGENTSTACK_CHILD_SANDBOX \
     "${AGENTSTACK_CHILD_SANDBOX:-}" off "${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}/env.sh")"
+# dsh uses its own per-machine approval default. An explicit launch flag still
+# wins; unset or invalid leaves the product default at workspace-write.
+export AGENTSTACK_DSH_APPROVAL_MODE="$(agentstack_resolve_setting AGENTSTACK_DSH_APPROVAL_MODE \
+    "${AGENTSTACK_DSH_APPROVAL_MODE:-}" "" "${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}/env.sh")"
 
 # A delegated child keeps its parent's Mail namespace, but its workspace is
 # always the directory it will actually launch in. Runtime roots from a parent
@@ -1854,7 +1860,10 @@ claude_choice_block_kind() {
     printf '%s\n' "$1" | pane_normalize_nbsp | LC_ALL=C awk '
         function trim(t) { sub(/^[[:space:]]+/, "", t); sub(/[[:space:]]+$/, "", t); return t }
         function unnumber(t) { sub(/^[0-9]+\.[[:space:]]*/, "", t); return t }
-        function footer(t) { return t ~ /Enter to confirm/ || t ~ /Esc to / }
+        # Claude Code 2.1.341 on WSL stopped capitalizing this footer
+        # ("enter to confirm · esc to cancel"), so match it case-insensitively.
+        function confirm_footer(t) { return tolower(t) ~ /enter to confirm/ }
+        function footer(t) { return confirm_footer(t) || tolower(t) ~ /esc to / }
         function lead(t,   k) { k = match(t, /[^ ]/); return k ? k : 0 }
         { line[NR] = $0 }
         END {
@@ -1873,7 +1882,7 @@ claude_choice_block_kind() {
                 q = 0
                 for (i = n; i >= 1; i--) if (line[i] ~ /Do you trust/) { q = i; break }
                 if (q == 0) {
-                    for (i = 1; i <= n; i++) if (line[i] ~ /Enter to confirm/) { print "other"; exit }
+                    for (i = 1; i <= n; i++) if (confirm_footer(trim(line[i]))) { print "other"; exit }
                     print "none"; exit
                 }
                 opts = 0
@@ -1908,7 +1917,7 @@ claude_choice_block_kind() {
             if (count < 2) {
                 # A single row with text is an input line, not a choice,
                 # unless a confirm footer says otherwise.
-                for (i = sel; i <= n; i++) if (line[i] ~ /Enter to confirm/) { print "other"; exit }
+                for (i = sel; i <= n; i++) if (confirm_footer(trim(line[i]))) { print "other"; exit }
                 print "none"; exit
             }
             if (yes == 1 && no == 1 && unknown == 0 && trailing == 0) print "trust-" picked
@@ -2469,17 +2478,19 @@ codex_initial_task_status() {
 # - Codex 0.167.2 and 0.171: the same trust choice, but "2. Back to Agent
 #   Command Center" and "enter continue · esc back". Match the option/footer
 #   as a pair; the separate "Open restricted" screen must get no keys.
+# - Codex 0.174: the same layout, but the startup footer appends " · ⌃c quit"
+#   (openai/codex#64629). Accept that fixed hint; the title and both option
+#   rows still identify the screen, and "Open restricted" stays unanswered.
 # - Older Codex: "Do you trust the contents of this directory?", the pair
 #   "1. Yes, continue" / "2. No, quit" with the cursor, and "Press enter to
 #   continue" as the last line.
-# Model and sign-in screens get no keys: their current layouts have not been
-# seen on a real screen, and a guess could answer a quoted phrase instead.
+# Model and sign-in screens get no keys.
 codex_trust_screen_up() {
     local region last title trust_row exit_row first second selected
     region="$(printf '%s\n' "$1" | pane_normalize_nbsp | pane_nonblank_tail 12)"
     printf '%s' "$region" | grep -qE 'Ask Codex to do anything|\? for shortcuts|esc to interrupt' && return 1
     last="$(printf '%s' "$region" | tail -n 1)"
-    if [[ "$last" =~ ^[[:space:]]*enter\ continue\ ·\ esc\ (quit|back)[[:space:]]*$ ]]; then
+    if [[ "$last" =~ ^[[:space:]]*enter\ continue\ ·\ esc\ (quit|back)(\ ·\ ⌃c\ quit)?[[:space:]]*$ ]]; then
         title='^[[:space:]]*Trust this folder\?'
         trust_row='Trust and( continue)?'
         case "${BASH_REMATCH[1]}" in
@@ -2582,6 +2593,24 @@ codex_task_pinned_on_screen() {
     [[ "$head" == "$first"* ]]
 }
 
+# Match Codex's migration text at the bottom of the visible pane. An available
+# model has two choices, while a removed model shows migration copy and only
+# a continue hint. Either footer can wrap and use an ASCII or Unicode key hint.
+codex_model_migration_screen_up() {
+    [[ "$1" == *"enter/esc confirm"* || "$1" == *"enter/esc continue"* ]] || return 1
+    local region newline=$'\n'
+    local first='[[:blank:]]*1[.] Try new model[[:blank:]]*'
+    local second='[[:blank:]]*2[.] Use existing model[[:blank:]]*'
+    local cursor='[[:blank:]]*›'
+    local options="(${cursor}${first}${newline}${second}|${first}${newline}${cursor}${second})"
+    local quit_hint='[[:space:]]+·[[:space:]]+(\^c|⌃c)[[:space:]]+quit[[:space:]]*$'
+    local confirm_layout="(^|${newline})${options}[[:space:]]+enter/esc confirm${quit_hint}"
+    local continue_footer="(^|${newline})[[:blank:]]*enter/esc continue${quit_hint}"
+    local migration_copy="(^|${newline})[[:blank:]]*Codex[[:space:]]+(now[[:space:]]+uses[[:space:]]+|just[[:space:]]+got[[:space:]]+an[[:space:]]+upgrade[.])"
+    region="$(printf '%s\n' "$1" | pane_normalize_nbsp | pane_nonblank_tail 12)"
+    [[ "$region" =~ $confirm_layout ]] || [[ "$region" =~ $continue_footer && "$region" =~ $migration_copy ]]
+}
+
 # Watch a cold-started Codex child until its first task has started.
 # Success comes only from this launch's rollout (codex_initial_task_status),
 # never from the screen. Until this launch's session binding is verified, a
@@ -2596,8 +2625,8 @@ codex_task_pinned_on_screen() {
 # into the composer and nothing is resent.
 # Returns 0 when the task has started, 1 when the trust screen could not be
 # accepted, 2 for explicit session absence, 3 when observation or the start
-# could not be confirmed
-# in time (the child is left running; the caller only records a diagnostic).
+# could not be confirmed in time (the child is left running), 4 for a model
+# migration screen blocking startup.
 codex_watch_initial_task() {
     local session_name="$1" prompt_text="$2" log_prefix="$3" launch_path="$4" launch_id="$5"
     local waited=0 wait_max=90 trust_attempts=0 trust_max=10 pane_text
@@ -2652,6 +2681,11 @@ codex_watch_initial_task() {
             CODEX_TARGET_OBSERVATION_UNAVAILABLE=true
             spawn_note "WARNING: first-task confirmation unknown ($session_name): target observation unavailable; capture_rc=$capture_rc has_session_rc=${CODEX_SESSION_OBSERVATION_RC:-$session_rc} reason=${CODEX_SESSION_OBSERVATION_REASON:-unknown}. The child identity and recovery state are retained; no cleanup, task resend, replacement spawn or alternate transport. Only this launch's history receipt will be checked until the deadline; trust-screen handling and automatic attach are unavailable. Check the existing child's ORRERY Mail report."
             continue
+        fi
+        if [[ "$turn_seen" == false ]] && codex_model_migration_screen_up "$pane_text"; then
+            launch_failure "code=codex_model_migration cli=Codex"
+            spawn_reason "Codex is waiting at a model migration screen. Choose another model and retry."
+            return 4
         fi
         [[ "$bound" == true ]] && continue
         # A trust screen on the current screen comes first, whatever was seen
@@ -4007,6 +4041,7 @@ ${TASK}"
                 echo "[spawn_child/pre-reg] Aborting: the child exited before starting its task (check the codex flags above)." >&2
                 exit 1
                 ;;
+            4) exit 1 ;;
         esac
     else
         # Claude Code startup (--pre-registered mode).
@@ -4164,7 +4199,14 @@ ${TASK}"
         echo "[spawn_child/pre-reg] cleanup: git -C $WORKTREE_SOURCE worktree remove $WORKTREE_DIR && git -C $WORKTREE_SOURCE branch -D exp/${CHILD_NAME}" >&2
     fi
 
-    if ! finish_child_registration "$CHILD_NAME"; then
+    spawn_tools_args=()
+    if [[ "$STANDALONE" != true && -n "$PARENT_NAME" && -z "$HARNESS" ]]; then
+        spawn_tools_spec="$CHILD_TOOLS_SPEC"
+        [[ -n "$spawn_tools_spec" ]] || spawn_tools_spec='{"base":"default","tools":{}}'
+        spawn_tools_args=(--spawn-tools "$spawn_tools_spec")
+        [[ "$CLAUDE_CHILD_CHROME" != true ]] || spawn_tools_args+=(--spawn-chrome)
+    fi
+    if ! finish_child_registration "$CHILD_NAME" false ${spawn_tools_args[@]+"${spawn_tools_args[@]}"}; then
         echo "Error: could not finalize child registration; handoff preserved" >&2
         exit 1
     fi
@@ -4905,6 +4947,7 @@ elif [[ "$USE_CODEX" == true ]]; then
             echo "[spawn_child] Aborting: the child exited before starting its task (check the codex flags above)." >&2
             exit 1
             ;;
+        4) exit 1 ;;
     esac
 else
     # Claude Code 起動（モデル指定付き）

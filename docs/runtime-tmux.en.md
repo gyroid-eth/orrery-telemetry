@@ -1,6 +1,6 @@
 # Shared boundary for tmux consumers
 
-This draft shares legacy transport resolution and target protection. It adds no public Mail tool or dashboard API. Legacy remains the default and activation remains false. New global launches on a dedicated server are not enabled yet; global cockpit terminal/protocol migration remains a later step.
+This shared helper provides legacy transport resolution, target protection, and isolated global target operations. It adds no public Mail tool or dashboard API. Legacy remains the default mode.
 
 ## CLI and schema
 
@@ -8,14 +8,14 @@ The entry is the existing `agentstack-runtime-client`. `bin/lib/runtime_tmux_con
 
 | Command | Input | Output / use |
 |---|---|---|
-| `tmux-capabilities` | None | `contract=orrery-tmux-target-v1` and `legacy-transport` / `legacy-target-admission` / `legacy-target-diagnostics` / `legacy-window-target-admission`. Do not infer capabilities from a version string |
+| `tmux-capabilities` | None | `contract=orrery-tmux-target-v1` and seven capabilities (`legacy-transport` / `legacy-target-admission` / `legacy-target-diagnostics` / `legacy-window-target-admission` / `global-target-read` / `global-target-attach` / `global-target-compact`). Do not infer capabilities from a version string |
 | `tmux-legacy-transport` | None | Verified socket, tmux argv prefix, server PID and environment removals, pinned at consumer startup |
 | `tmux-legacy-target` | `--session NAME` / `--pane %N` / `--window @N`, and `--operation capture\|attach\|input\|split\|close\|kill-session\|signal` | Admitted panes/PIDs/start times and a digest. Refusals return exit2 and a fixed reason; the consumer performs no side effect on that target |
 | `tmux-diagnostics` | None | Placement completeness and client_name / instance / check identifying repairs, from the same root reader; opens no socket |
 
 A default legacy startup without a server returns only its destination and a null server_pid. It creates no socket, server or mutex; target actions remain unavailable until an actual server is verified.
 
-All commands are read-only. They accept no arbitrary socket/root argument, token or substitute for owner authorization. `environment_unset` is a delta removing `TMUX` and `TMUX_PANE`; output never contains inherited credentials or the full environment. Global owner target/attach/compact/end require separate authorization and are not provided by this capability.
+All `tmux-*` commands are read-only. They accept no arbitrary socket/root argument, token or substitute for owner authorization. `environment_unset` is a delta removing `TMUX` and `TMUX_PANE`; output never contains inherited credentials or the full environment. Global owner `target`, `capture`, `attach`, `send-compact`, `end`, and `replay-end` run through separate authorized `agentstack-runtime-client` subcommands (`bin/lib/runtime_target.py`).
 
 Consumers pin socket_path / server_pid / argv at startup and repeat admission immediately before each operation. Because the CLI resolves from its environment, consumers must validate the reply schema and compare the returned transport to the startup pin before any side effect. The shared check_pinned_transport performs this comparison. Only an initial null server_pid may be pinned once to the first verified PID at the same socket/argv; later changes are refused. This pin is memory only. Append operations to the returned argv prefix and apply the environment removals. Retain explicit `-S`; never return to bare name targeting. Session destruction checks every constituent pane. A pane number or name prefix alone does not prove membership.
 
@@ -23,7 +23,7 @@ Consumers pin socket_path / server_pid / argv at startup and repeat admission im
 
 The default endpoint follows `TMUX_TMPDIR` and UID. An inherited custom `TMUX` must match a UID-owned socket in a private directory and the actual server PID. A new global fixed-directory endpoint is refused as a legacy endpoint with `GLOBAL_TMUX_LEGACY_CONSUMER_REFUSED`. Standard tmux0660 sockets are accepted only beneath a same-UID0700 parent that prevents traversal by others. Existing sockets are never chmodded.
 
-The global endpoint derivation hashes canonical client home and Mail instance into a short absolute path. Epoch, TMPDIR and deep HOME do not change it. There is no socket registry, and launch does not use this function at this stage.
+The global endpoint derivation (`global_socket`) hashes canonical client home and Mail instance into a short absolute path. Epoch, TMPDIR and deep HOME do not change it, and there is no socket registry. Isolated global launch and delivery (`bin/lib/runtime_delivery.py`) call `global_socket` to create and resolve the dedicated socket.
 
 Installed placement paths are read through the existing hooks/project-context.sh literal reader; env.sh is never executed. Existing config/context locates client homes validated by RuntimeOperator, so wrapper home and isolated client home are not confused.
 
@@ -64,7 +64,7 @@ Placement-read timeouts, deadline exhaustion and internal KeyError/TypeError ret
 
 ## Implementation stages
 
-Telemetry transport/consumers and public cockpit legacy protection use separate PRs. This draft fixes their shared CLI, and cockpit fixtures deploy its actual code through the installer payload declaration. Dedicated launch is not enabled before both merges and launcher deployment support. No rollout flag or verification ledger is added.
+Telemetry transport/consumers and public cockpit legacy protection share this CLI, deployed through the installer payload declaration. No rollout flag or verification ledger is added.
 
 Tests use temporary HOME, short private directories and isolated `-L` servers. The execution boundary pins the verified absolute `-S` socket. Tests never use the live default tmux server, real provider HOME or real Mail DB.
 

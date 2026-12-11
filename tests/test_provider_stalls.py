@@ -370,7 +370,7 @@ def test_sampler_uses_shared_capture_and_session_parent(monkeypatch):
     monkeypatch.setattr(server, "_codex_registration", lambda name: dict(agent_id=2, project_key="/project"))
     monkeypatch.setattr(server, "_batched_registrations", lambda: None)
     monkeypatch.setattr(server, "_agent_runtime", lambda *a: {})
-    monkeypatch.setattr(server, "_tmux", lambda argv: "PARENT_AGENT=ParentNewton\n")
+    monkeypatch.setattr(server, "_tmux_observed", lambda argv: "PARENT_AGENT=ParentNewton\n")
     monkeypatch.setattr(server, "_provider_captures", {"ChildCurie": ("101:$1", 10, stalls.classify(CAPACITY))})
     rows = server._provider_stall_samples()
     assert rows == [sample(10)]

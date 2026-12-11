@@ -233,7 +233,7 @@ function paintPermissions(box){
  box.hidden=!marks.length;
 }
 // The words the desktop's agent card prints for Browser use.
-const BROWSER_LABELS={off:'Off',temporary:'Temporary Chrome',personal:'My Browser'};
+const BROWSER_LABELS={off:'Off',temporary:'Temporary Chrome',personal:'My Browser',ego:'ego lite'};
 // The same harness names the desktop card uses, so the phone adds no vocabulary.
 const HARNESS_LABELS={claude:'Claude Code',codex:'Codex CLI',antigravity:'Antigravity',dsh:'dsh',hermes:'Hermes'};
 // The bar's summary is one pressable line: model name, harness, effort steps.
@@ -1269,6 +1269,7 @@ const q=s=>document.querySelector(s),make=(t,c,txt)=>{const e=document.createEle
 const sheet=q('#terminal-sheet'),contract='orrery-mobile-pane-v1';
 const MAX_TERMINAL_LINES=200,MAX_TERMINAL_BYTES=16384,TERMINAL_ROW_BUFFER=24,MAX_TERMINAL_RESPONSE=65536;
 const steerHeader='X-ORRERY-Mobile-Steer',steerHarnesses=new Set(['claude','codex','dsh','hermes','antigravity','agy']);
+const nativeQueueHarnesses=new Set(['codex','dsh','antigravity','agy']);
 let capability=null,localCapability=null,enabled=false,phase='loading',name='',baseName='',relayPrefix='',remoteMachine=null,choices=[],choice=null,target=null,text='',output='',preview=null,previewOK=false,message='';
 let selector=null,history=false,tab='terminal',composer=false,backEntry=false,backClosing=false,inputObserver=null;
 let readerWidth=0,readerRestHeight=0;
@@ -1362,7 +1363,8 @@ async function request(operation,payload,controller,timeout=8000,steer=false){
    throw Object.assign(Error(value?.error==='peer_relay_unavailable'?'peer_relay_unavailable':'peer_relay_unavailable'),{status:response.status});
   }
   if(!response.ok||!value||value.contract!==contract||operation&&value.epoch!==payload.epoch){
-   throw Error((operation==='image'&&/^image_[a-z_]+$/.test(value?.error)||operation==='file'&&/^file_[a-z_]+$/.test(value?.error))?value.error:'unavailable');
+   const error=(operation==='image'&&/^image_[a-z_]+$/.test(value?.error)||operation==='file'&&/^file_[a-z_]+$/.test(value?.error))?value.error:'unavailable';
+   throw Object.assign(Error(error),{status:response.status});
   }
   return value;
  }finally{clearTimeout(timer);}
@@ -2124,6 +2126,26 @@ function makeSendOptions(primary){
  sendOptions=state;state.refresh();return host;
 }
 sheet.addEventListener('pointerdown',event=>{if(!sendOptions?.host.contains(event.target))sendOptions?.close();});
+function canQueueNatively(draft){
+ const harness=window.OrreryMobileAgent?.forName(name)?.harness;
+ return agentWorking()&&nativeQueueHarnesses.has(harness)&&!attachments.length&&!replyReference&&
+  !!draft&&draft===draft.trim()&&!/^[\/!$>]|[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(draft);
+}
+async function nativeQueueRequest(action,p,choice,controller){
+ try{
+  const result=await request('queue',{epoch:p.epoch,action,choice,revision:p.target.revision,text:p.text},controller,6000);
+  return ['accepted','refused'].includes(result.state)?result.state:'unknown';
+ }catch(error){return error.status===403?'refused':'unknown';}
+}
+function queuedPromptAction(p){
+ const session=name,prefix=relayPrefix;
+ return action=>{
+  if(!sheet.open||document.hidden||name!==session||relayPrefix!==prefix||tab!=='conversation'||
+     busy()||phase==='review'||phase==='unknown'||!previewOK||!sameTarget(target)||
+     target?.epoch!==p.epoch||target.revision!==p.target.revision)return 'refused';
+  return nativeQueueRequest(action,p,target.choice,new AbortController());
+ };
+}
 async function reviewInput(option,fromApproval=false,mode=null){
  const steer=mode==='steer';
  const steerTarget=steer?currentSteerTarget():null;
@@ -2150,8 +2172,11 @@ async function reviewInput(option,fromApproval=false,mode=null){
    ...(answer?{question:answer}:{}),...(steer?{mode}:{})},controller,8000,steer);
   if(g!==generation||!sheet.open||document.hidden)return;
   if(data.state!=='prepared'||data.text!==draft||data.mode!==(steer?mode:undefined)||data.expires_in!==30||data.target?.revision!==t.revision||data.target?.choice!==t.choice||data.target?.name!==(baseName||name)||!sameTarget(data.target))throw Error('unavailable');
+  const queueCapability=!steer&&!answer&&canQueueNatively(draft)&&
+   await request('queue',{epoch:data.epoch,action:'capability'},controller,2500).catch(()=>null);
+  if(g!==generation||!sheet.open||document.hidden)return;
   if(!referenceCurrent(reference))throw Error('reference_changed');
-  preparedReference=reference;prepared=Object.freeze({...data,question:Boolean(answer),target:Object.freeze({...data.target})});reviewUntil=Date.now()+data.expires_in*1000;receipt=null;phase='review';message='';render();
+  preparedReference=reference;prepared=Object.freeze({...data,question:Boolean(answer),nativeQueue:queueCapability?.native_queue===true,target:Object.freeze({...data.target})});reviewUntil=Date.now()+data.expires_in*1000;receipt=null;phase='review';message='';render();
   const identity=prepared;expiryTimer=setTimeout(()=>{if(prepared!==identity||document.hidden)return;cancelIntent();phase='editing';message='Confirmation expired. Review again.';render();},data.expires_in*1000);
  }catch(_){if(g===generation&&sheet.open){prepared=null;phase='editing';message='Could not review input. Try again.';reconnect=true;render();}}
  finally{if(g===generation){operationController=null;if(reconnect)poll(true);else schedulePoll();}}
@@ -2163,13 +2188,17 @@ async function send(){
   cancelIntent();phase='editing';message='Current turn is no longer available.';render();return;
  }
  if(!referenceCurrent(preparedReference)){cancelIntent();phase='editing';message='';render();return;}
+ if(prepared.nativeQueue&&(Date.now()>=reviewUntil||prepared.epoch!==target?.epoch||
+    prepared.target.choice!==target.choice||prepared.target.revision!==target.revision||!sameTarget(target))){
+  cancelIntent();phase='editing';message='Pane changed. Review input again.';render();return;
+ }
  sendFeedback?.begin(q('.reader-send-confirm'));
  const box=q('.terminal-exact')?.getBoundingClientRect();
  const origin=box&&{top:box.top,right:box.right,width:box.width};
  const display={text:steer?prepared.text:inputText(lineEndings(text).replace(/\n+$/u,''),draftText()),attachments:attachments.map(({kind,label,file})=>({kind,label,file}))};
  const draft={text,reference:replyReference,attachments:attachments.map(({url,...attachment})=>attachment)};
  const p={epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
-  text:prepared.text,mode:prepared.mode,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
+  text:prepared.text,mode:prepared.mode,nativeQueue:prepared.nativeQueue,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
   approvalTell:approvalTell&&Boolean(prepared.question)};
  prepared=null;preparedReference=replyReference=null;receipt=p;text='';clearAttachments();clearTimeout(expiryTimer);clearTimeout(pollTimer);previewController?.abort();previewController=null;
  const g=generation,controller=new AbortController();operationController=controller;phase='sending';message='';
@@ -2178,6 +2207,14 @@ async function send(){
   render();
   if(history&&tab==='conversation'&&!p.question)p.pending=conversation()?.beginPending(p.text,origin,p.display);
   commitStarted=true;
+  if(p.nativeQueue){
+   // The confirmed Queue action uses the same pane and text that were reviewed.
+   // Retire the unused normal intent so it cannot be committed afterward.
+   request('cancel',{epoch:p.epoch,intent:p.intent},new AbortController(),2000).catch(()=>{});
+   const result=await nativeQueueRequest('queue',p,p.target.choice,controller);
+   if(g!==generation||!sheet.open||document.hidden)return;
+   phase=result;showSendReceipt(p);return;
+  }
   const result=await request('commit',{epoch:p.epoch,intent:p.intent,confirmation:p.confirmation},controller,7000,p.mode==='steer');
   if(g!==generation||!sheet.open||document.hidden)return;
   if(result.intent!==p.intent||result.mode!==p.mode||result.target?.revision!==p.target.revision||!sameTarget(result.target))throw Error('unavailable');
@@ -2198,10 +2235,11 @@ function showSendReceipt(p){
  if(accepted&&p.approvalTell)setTimeout(()=>q('#terminal-text')?.focus({preventScroll:true}),0);
  if(history){
   const reader=conversation();
+  const queueAction=accepted&&p.nativeQueue?queuedPromptAction(p):null;
   // The verified record remains authoritative. The local copy only shows
   // this send while terminal confirmation and the matching record arrive.
-  if(p.pending)reader?.finishPending(p.pending,accepted);
-  else if(accepted&&!p.question)reader?.addPending(p.text,p.origin,p.display,p.at);
+  if(p.pending)reader?.finishPending(p.pending,accepted,queueAction);
+  else if(accepted&&!p.question)reader?.addPending(p.text,p.origin,p.display,p.at,queueAction);
   if(accepted)window.OrreryReaderReplyMotion?.acknowledge(q('.reader-bar h2'));
  }
  if(phase!=='unknown'){p.display=null;p.draft=null;}
@@ -2287,8 +2325,11 @@ function dismissLayer(){
  if(composer){composer=false;sheet.focus({preventScroll:true});return true;}
  return false;
 }
-function changePane(){if(busy()||phase==='unknown')return;window.OrreryMobileComposer?.fold();composer=false;tab='terminal';return list();}
-function paneButton(label,cls=''){const b=action(label,'terminal-pane-button '+cls,changePane);b.disabled=busy()||phase==='unknown';return b;}
+// Refresh panes keeps the reader on the view it was pressed in; only the pane
+// picker moves to the terminal.
+function refreshPanes(){if(busy()||phase==='unknown')return;window.OrreryMobileComposer?.fold();composer=false;return list();}
+function changePane(){if(busy()||phase==='unknown')return;tab='terminal';return refreshPanes();}
+function paneButton(label,cls='',press=changePane){const b=action(label,'terminal-pane-button '+cls,press);b.disabled=busy()||phase==='unknown';return b;}
 let closeDetailAtRest=null;
 /* A scrubber the reader can drag or step with the keyboard. The value is sent
    once, on release (pointerup/Enter), never on every intermediate stop. */
@@ -2792,7 +2833,7 @@ function readerInputBar(){
   destination.replaceChildren();
   const shown=phase==='review'?prepared.target:choice;
   if(phase==='changed'||!shown&&phase!=='loading'){
-   destination.append(paneButton('Refresh panes','reader-pane-recovery'));
+   destination.append(paneButton('Refresh panes','reader-pane-recovery',refreshPanes));
   }else if(shown&&hasPanePicker()){
    const label=shown.pane_label;
    const picker=paneButton(label+' ⌄','reader-input-target');
@@ -2880,8 +2921,8 @@ function readerInputBar(){
 function readerReceipt(host){
  const accepted=phase==='accepted',unknown=phase==='unknown',sending=phase==='sending',box=make('div','reader-receipt '+phase);box.setAttribute('role','status');
  box.append(make('strong','',accepted?(receipt?.question?'Answer sent':'Received by terminal'):unknown?'Outcome unknown':sending?'Sending once…':'Input not sent'));
- box.append(make('small','',accepted?(receipt?.question?'The terminal accepted the answer keys.':'Input and Enter received. Completion is not confirmed.'):unknown?'Some input may have arrived. No automatic retry.':sending?'Waiting for the terminal receipt.':'Input refused or confirmation expired.'));
- if(unknown)box.append(action('Check receipt','',status));
+ box.append(make('small','',accepted?(receipt?.question?'The terminal accepted the answer keys.':receipt?.nativeQueue?'The terminal accepted the input.':'Input and Enter received. Completion is not confirmed.'):unknown?(receipt?.nativeQueue?'Some input may have arrived. Check the terminal.':'Some input may have arrived. No automatic retry.'):sending?'Waiting for the terminal receipt.':'Input refused or confirmation expired.'));
+ if(unknown&&!receipt?.nativeQueue)box.append(action('Check receipt','',status));
  host.append(box);return box;
 }
 function render({restoreFocus=true}={}){
@@ -2985,12 +3026,12 @@ function render({restoreFocus=true}={}){
   field.oninput=()=>{text=field.value;count.textContent=new TextEncoder().encode(inputText()).length+' / 4096 bytes';review.disabled=!previewOK||!inputValid()||!!preview?.approval;error.refresh();sendOptions?.refresh();};field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&singleLineInput())e.preventDefault();};actions.append(action('Cancel','',close),makeSendOptions(review));actionsHost.append(actions);
  }else if(phase==='review'){
   scroll.append(make('p','terminal-compose-label',(prepared.mode==='steer'?'Current turn in ':'Exact text to ')+prepared.target.name),make('pre','terminal-exact',prepared.text));
-  if(prepared.mode!=='steer'){const enter=make('div','terminal-enter');enter.append(make('span','','After this text'),make('kbd','','Enter ↵'));scroll.append(enter,make('p','terminal-help','Sends once to this pane. It may be a shell. Existing terminal input may be combined with it.'));}
+  if(prepared.mode!=='steer'&&!prepared.nativeQueue){const enter=make('div','terminal-enter');enter.append(make('span','','After this text'),make('kbd','','Enter ↵'));scroll.append(enter,make('p','terminal-help','Sends once to this pane. It may be a shell. Existing terminal input may be combined with it.'));}
   const actions=make('div','terminal-actions');actions.append(action('Edit','',()=>{cancelIntent();phase='editing';render();}),action('Send once','terminal-primary terminal-confirm',send));actionsHost.append(actions);
  }else{
-  const accepted=phase==='accepted',unknown=phase==='unknown';scroll.append(make('p','terminal-result',accepted?'Received by terminal':unknown?'Outcome unknown':phase==='sending'?'Sending once…':'Input not sent'),make('p','terminal-receipt',accepted?'Input and Enter received. This does not confirm the task is complete.':unknown?'Some input may have arrived. No automatic retry. Check the pane before writing again.':phase==='sending'?'Waiting for the terminal receipt.':'The input was refused or its confirmation expired.'));
+  const accepted=phase==='accepted',unknown=phase==='unknown';scroll.append(make('p','terminal-result',accepted?'Received by terminal':unknown?'Outcome unknown':phase==='sending'?'Sending once…':'Input not sent'),make('p','terminal-receipt',accepted?(receipt?.nativeQueue?'The terminal accepted the input.':'Input and Enter received. This does not confirm the task is complete.'):unknown?'Some input may have arrived. No automatic retry. Check the pane before writing again.':phase==='sending'?'Waiting for the terminal receipt.':'The input was refused or its confirmation expired.'));
   if(accepted)scroll.append(make('p','terminal-result-note','The pane keeps updating while this sheet is open.'));
-  const actions=make('div','terminal-actions');actions.append(action('Close','',close));if(unknown)actions.append(action('Check receipt','terminal-primary',status));else if(phase!=='sending')actions.append(action(accepted?'Write again':'Edit draft','terminal-primary',()=>{cancelIntent();phase='editing';render();}));sheet.append(actions);
+  const actions=make('div','terminal-actions');actions.append(action('Close','',close));if(unknown){if(!receipt?.nativeQueue)actions.append(action('Check receipt','terminal-primary',status));}else if(phase!=='sending')actions.append(action(accepted?'Write again':'Edit draft','terminal-primary',()=>{cancelIntent();phase='editing';render();}));sheet.append(actions);
  }
  if(!reading)scroll.append(make('p','terminal-message',message));
  if(readTop!==null&&pre){terminalText(pre,historyView?historyText:readOutput);pre._preview=historyView?historyPreview:readPreview;pre._scrollView=readView;pre.scrollTop=readTop;}

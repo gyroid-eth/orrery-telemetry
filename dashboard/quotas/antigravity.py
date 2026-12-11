@@ -1,9 +1,10 @@
 """Antigravity quota through the unmodified CLI's headless read-only command.
 
 Antigravity's Additional Terms (2026-12-01) allow calling the unmodified
-Antigravity harness from another harness, including headless CLI use. This
-adapter only runs ``agy --version`` and ``agy -p /usage --output-format json``;
-it never reads or exports OAuth credentials and never modifies the runtime.
+Antigravity harness from another harness, including headless CLI use. The
+adapter runs by default whenever ``agy`` is installed and signed in. It only
+runs ``agy --version`` and ``agy -p /usage --output-format json``; it never
+reads or exports OAuth credentials and never modifies the runtime.
 """
 
 from __future__ import annotations
@@ -23,9 +24,6 @@ from .base import QuotaBucket, QuotaSnapshot
 
 
 _MIN_SAFE_VERSION = (1, 1, 24)
-_OPT_IN_ENV = "AGENTSTACK_ANTIGRAVITY_QUOTA_ENABLED"
-_OPT_IN_FILE_ENV = "AGENTSTACK_ANTIGRAVITY_QUOTA_OPT_IN_FILE"
-_OPT_IN_FILENAME = "antigravity-quota.enabled"
 
 
 class AntigravityQuotaProvider:
@@ -33,18 +31,14 @@ class AntigravityQuotaProvider:
     source_name = "agy-print-usage"
     ttl_seconds = 180
 
-    def __init__(self, command: str | None = None, *, timeout: float = 15.0, enabled: bool | None = None, opt_in_file: str | os.PathLike[str] | None = None, runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> None:
+    def __init__(self, command: str | None = None, *, timeout: float = 15.0, runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> None:
         configured = command or os.environ.get("AGENTSTACK_GEMINI_BIN", "").strip() or os.environ.get("AGENTSTACK_ANTIGRAVITY_BIN", "").strip()
         self.command = _resolve_command(configured or "agy")
         self.timeout = timeout
-        self._enabled_override = enabled
-        self.opt_in_file = Path(opt_in_file).expanduser() if opt_in_file is not None else _default_opt_in_file()
         self._runner = runner
 
     def read(self) -> QuotaSnapshot:
         observed_at = int(time.time())
-        if not self._is_enabled():
-            return QuotaSnapshot(provider=self.provider_name, source=self.source_name, observed_at=observed_at, status="unavailable", reason="telemetry_opt_in_required")
         version = _read_version(self.command, runner=self._runner)
         if version is None or version < _MIN_SAFE_VERSION:
             return QuotaSnapshot(provider=self.provider_name, source=self.source_name, observed_at=observed_at, status="unavailable", reason="agy_too_old_for_safe_print_usage")
@@ -58,16 +52,6 @@ class AntigravityQuotaProvider:
         if not isinstance(payload, Mapping):
             raise RuntimeError("agy /usage returned a non-object payload")
         return parse_antigravity_usage(payload, observed_at=observed_at)
-
-    def _is_enabled(self) -> bool:
-        if self._enabled_override is not None:
-            return bool(self._enabled_override)
-        if _env_bool(_OPT_IN_ENV, False):
-            return True
-        try:
-            return self.opt_in_file.is_file()
-        except OSError:
-            return False
 
 
 def parse_antigravity_usage(payload: Mapping[str, Any], *, observed_at: int) -> QuotaSnapshot:
@@ -152,16 +136,6 @@ def _resolve_command(configured: str) -> str:
     return configured
 
 
-def _default_opt_in_file() -> Path:
-    explicit = os.environ.get(_OPT_IN_FILE_ENV, "").strip()
-    if explicit:
-        return Path(explicit).expanduser()
-    runtime = os.environ.get("AGENTSTACK_RUNTIME_DIR", "").strip()
-    if runtime:
-        return Path(runtime).expanduser() / _OPT_IN_FILENAME
-    return Path("~/.agentstack/runtime").expanduser() / _OPT_IN_FILENAME
-
-
 def _read_version(command: str, *, runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> tuple[int, int, int] | None:
     try:
         process = runner([command, "--version"], capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=3)
@@ -173,13 +147,6 @@ def _read_version(command: str, *, runner: Callable[..., subprocess.CompletedPro
     if not match:
         return None
     return tuple(int(part) for part in match.groups())  # type: ignore[return-value]
-
-
-def _env_bool(name: str, default: bool) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _number(value: object) -> float | None:

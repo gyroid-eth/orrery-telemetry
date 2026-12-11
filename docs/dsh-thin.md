@@ -6,7 +6,7 @@
 
 install の opt-in は従来どおり `--enable-dsh`。同じ固定版でも新しい `-plain-datadir1` 世代を作り、検証済み tarball/lock を使って TUI の source は DATA_DIR を `DSH_TUI_DATA_DIR` で替える1行だけ変更します。旧 managed patch は使いません。owner receipt は `variant: plain-datadir` と `thin_config_contract: 1`、template は `generation_receipt` を参照します。旧 managed 世代は移行中も残し、古い receipt を薄い起動へ自動昇格させません。operator の template/manifest の配置は別作業です。
 
-鍵は native credentials plugin が Keychain から一度だけ取得して memory に保持します。OS の入口は macOS の `/usr/bin/security`、他 OS は未対応です。取得失敗は固定 error、再取得 loop はありません。選択 ref は env/file に fallback せず、native の set/unset からも disk へ保存しません。標準 API-key adapter は credentials service を必須の依存として設定します。plugin の欠落を generator が静的に検出しますが、実登録を起動前に検査する preflight は作りません。
+鍵は native credentials plugin が一度だけ取得して memory に保持します。macOS の `/usr/bin/security` による Keychain 参照に加え、Linux／WSL（および macOS）で `hooks/llm_secret_reader.py` 経由の Secret Service 参照に対応します。取得失敗は固定 error、再取得 loop はありません。選択 ref は env/file に fallback せず、native の set/unset からも disk へ保存しません。標準 API-key adapter は credentials service を必須の依存として設定します。plugin の欠落を generator が静的に検出しますが、実登録を起動前に検査する preflight は作りません。
 
 生成patchはbundledのcredentials行を無効にし、別idでKeychain pluginを挿入します。native patchの`name`は既存行の一致条件であり、pluginの置換には使いません。
 
@@ -32,7 +32,7 @@ TUI の状態は本人の `harness_state_dir/tui` に保存し、起動時に選
 
 ## 子の承認モード
 
-New Agent の **DSH APPROVALS** と [spawn API](api.md#post-apispawn) は、Workspace（`workspace-write` と `ask`）、Auto review、Full access を選べます。標準 launcher では `--dsh-approval-mode` に API と同じ値を渡します。省略時と選択を記録していない子の managed resume では Workspace を使います。dsh の子は `AGENTSTACK_CHILD_SANDBOX` に代わり、この起動モードで権限を決めます。
+New Agent の **DSH APPROVALS** と [spawn API](api.md#post-apispawn) は、Workspace（`workspace-write` と `ask`）、Auto review、Full access を選べます。標準 launcher では `--dsh-approval-mode` に API と同じ値を渡します。省略時はマシンごとの `AGENTSTACK_DSH_APPROVAL_MODE` が3つの値のいずれかならそれを使い、未設定・不正なら Workspace です。明示した起動モードが常に優先します。`AGENTSTACK_DSH_APPROVAL_MODE=auto-review ./scripts/install.sh` のように installer に渡すか env.sh に書くと、その値は再インストールでも保持されます。選択を記録していない子の managed resume では Workspace を使います。dsh の子は `AGENTSTACK_CHILD_SANDBOX` に代わり、この起動モードで権限を決めます。
 
 Auto review は固定版に同梱された `@deepseek-ai/dsh-experimental-auto-review` を profile に追加します。起動時は Workspace で、画面で `/permission auto` を実行すると有効になります。Auto が保存された native セッションは、同じ reviewer を読み込んで再開します。新規セッションや Auto が記録されていないセッションは Workspace で始まります。reviewer の登録が失われたり、Auto review で起動したセッションが Full access に切り替わったりした場合は tool の実行を拒否します。
 

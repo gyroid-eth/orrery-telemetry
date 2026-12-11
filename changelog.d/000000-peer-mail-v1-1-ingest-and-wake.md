@@ -1,7 +1,0 @@
-### Peer-Mail v1 の加算的受領取込・ワイヤー契約・共通ツール契約を追加
-
-マルチマシンネイティブ Mail の第一段階として、既存のローカル Mail（`messages`・`message_recipients`・FTS・`since_id`・既定ツール一覧およびローカル応答形）を一切変更せず既定オフのまま維持しつつ、以下の機能を追加しました。
-
-- **v1 機体間ワイヤー契約（`peer_mail_wire.py`）**: 厳密な UTF-8 正規化 JSON、`PM1-REQ` / `PM1-RES` の HMAC-SHA-256 署名（`Peer-Mail-Meta` / `Peer-Mail-Signature`）、`envelope_digest` SHA-256、3 操作（`address-confirm`・`push`・`receipt`）の固定テストベクトル 7 値の検証、および型不正・深ネスト入力（`RecursionError` / `MemoryError` を含む）の安全拒否と認証済み不正本文での nonce 消費を実装しました。
-- **加算ストレージ・隔離 DB 準備・有効化前検査（`peer_mail_store.py`）**: 両端の `instance` scope（`health_check.scope_mode`）および加算テーブル・トリガ存在確認を必須化し、`CHECK`・外部キー・他テーブルトリガ・ビューおよびビューの `INSTEAD OF` トリガ・`sqlite_sequence` 採番上限を保った単一トランザクション内の原子的再構築・実動作プローブを実装しました。さらに認可版・現在鍵のコミット点検証、ロック取得後クロックによる厳密期限判定（`now < T` / `now < Q`）、発行記録照合型の不透明参照オブジェクト `{"v": 1, "ref": "<opaque>"}`、主体・ストリーム版束縛署名付き `peer_cursor`、必須 UUID `request_uuid` による参照失効後を含む冪等再試行、固定（遠隔送信者, ローカル宛先）組の wake 承認と取消時即時失効を実装しました。
-- **共通ツール契約と主体認証（`peer_mail_service.py`・`app.py`・`tool_descriptions.py`・`mcp_server.py`・`agent_mail_client.py`）**: 両端 `instance` scope かつ事前検査通過時のみ `mail_capability: "peer_mail_v1"` を公開し、呼出しごとの明示 `mail_capability` 指定を必須化（未指定・未対応値はローカルフォールバックせず `PEER_MAIL_UNSUPPORTED` で拒否）しました。直接サーバーは `caller_agent_name` + `sender_token`、bound proxy はセッション結合資格を用いて、`whois`（`@Name@machine` 対応・不透明オブジェクト `peer_recipient_ref` 返却・内部確認 ID 非露出）、単一宛先 Markdown 送信（UUID `request_uuid` 必須）、`fetch_inbox`（`limit` 1..100・ローカル条件混在禁止・単件読取時 `include_bodies=true` 必須・他主体/未知参照の非開示同一エラー）、`reply_message` を提供します。

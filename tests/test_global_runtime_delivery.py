@@ -432,6 +432,14 @@ print(json.dumps(hooks('SessionEnd')),flush=True)
         assert started[0]['runtime_ready'] is True
         assert api['runtime_delivery'](client).launch()['phase']=='running'
         mid=send(server)
+        # send_message commits the dirty fact; the server worker materializes
+        # its signal asynchronously. Wait for the real hint before the hook.
+        import time
+        delivery=api['runtime_delivery'](client)
+        deadline=time.monotonic()+10
+        while mid not in delivery.hints():
+            assert time.monotonic()<deadline, 'server signal worker did not materialize the fixture hint'
+            time.sleep(.03)
         process.stdin.write('post\n');process.stdin.flush()
         raw=process.stdout.readline()
         assert raw,process.stderr.read()

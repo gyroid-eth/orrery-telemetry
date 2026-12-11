@@ -36,14 +36,37 @@ def test_ego_requires_mode_and_accepts_profile_id():
         child_tools.normalize(None, {"browser_mode": "ego", "browser_profile": "two, ids"})
 
 
-def test_ego_prompt_carries_the_id_and_no_dont_use_line():
+def test_ego_prompt_passes_profile_only_when_creating_the_task_space():
     spec = child_tools.normalize(None, {"browser_mode": "ego", "browser_profile": "Profile 5"})
     text = child_tools.prompt_text(spec, "claude")
-    assert 'profile id Profile 5' in text and 'profileId: "Profile 5"' in text
+    assert "profile id Profile 5" in text
+    space = '"orrery/<child>/<slug>"'
+    create = f'await taskSpace({space}, {{profileId: "Profile 5"}});'
+    finish = f'await taskSpace({space}); await task.finish({{ keep: [] }});'
+    assert create in text
+    assert finish in text
+    assert text.index(create) < text.index(finish)
+    assert "Always pass profileId" not in text
     assert "do not use" not in text.lower()
     assert "ego-browser nodejs" in text
     other = child_tools.prompt_text(child_tools.normalize(None, {"browser_mode": "off"}), "claude")
     assert "ego" not in other.lower()
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex", "dsh", "hermes"])
+def test_ego_prompt_runs_scripts_from_stdin_instead_of_the_runtime_dir(provider):
+    """The first ego step must not need a write outside the workspace.
+
+    dsh's default workspace-write lets a child write only the session
+    workspace (and temporary areas), so a script under $DSH_HOME asks for
+    approval before the first page is read. Every harness can pipe the script
+    on stdin, so the instruction never names an out-of-workspace file.
+    """
+    text = child_tools.prompt_text(_ego_spec(), provider)
+    assert "nodejs <<'EOF'" in text
+    assert "Write no script file" in text
+    assert "runtime dir" not in text.lower()
+    assert "< <file>" not in text
 
 
 def test_claude_hides_the_ego_skill_unless_selected(monkeypatch, tmp_path):
@@ -207,7 +230,7 @@ def wsl_ego(tmp_path, monkeypatch):
     socket.touch()
     invalidated = []
     anchor = {
-        "interop_env": lambda: {**os.environ, "WSL_INTEROP": str(socket)},
+        "interop_env": lambda *, interactive=False: {**os.environ, "WSL_INTEROP": str(socket)},
         "invalidate_interop": invalidated.append,
         "_windows_system_program": lambda name: None,
     }
@@ -310,7 +333,7 @@ def test_wsl_probe_refreshes_a_stale_interop_socket(wsl_ego, tmp_path, monkeypat
     _, anchor, stale, invalidated = wsl_ego
     fresh = tmp_path / "fresh_interop"
     fresh.touch()
-    anchor["interop_env"] = lambda: {"WSL_INTEROP": str(fresh if invalidated else stale)}
+    anchor["interop_env"] = lambda *, interactive=False: {"WSL_INTEROP": str(fresh if invalidated else stale)}
     used = []
 
     def run(argv, *, env, **kwargs):
@@ -334,7 +357,7 @@ def test_wsl_failures_keep_distinct_states(wsl_ego, monkeypatch, profile_state):
             raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
         return subprocess.CompletedProcess(argv, 1, "", "the app did not answer\r\n")
 
-    def interop_unavailable():
+    def interop_unavailable(*, interactive=False):
         raise OSError("no usable socket")
 
     if profile_state == "interop_unavailable":
@@ -354,11 +377,11 @@ def test_wsl_failures_keep_distinct_states(wsl_ego, monkeypatch, profile_state):
 
 @pytest.mark.parametrize(("harness", "key", "sandbox", "allowed"), [
     ("claude", "claude-code", "off", True),
-    ("codex", "codex", "read-only", False),
-    ("codex", "codex", "workspace-write", False),
+    ("codex", "codex", "read-only", True),
+    ("codex", "codex", "workspace-write", True),
     ("codex", "codex", "danger-full-access", True),
-    ("dsh", "dsh", "auto-review", False),
-    ("dsh", "dsh", "workspace-write", False),
+    ("dsh", "dsh", "auto-review", True),
+    ("dsh", "dsh", "workspace-write", True),
     ("dsh", "dsh", "danger-full-access", True),
     ("hermes", "hermes", "inherit", False),
     ("hermes", "hermes", "local", True),
@@ -395,7 +418,10 @@ def test_wsl_catalog_and_claude_launch_modes(wsl_ego, monkeypatch, tmp_path, leg
     modes = child_tools.launch_browser_modes({}, home=tmp_path, unavailable=unavailable,
                                              legacy_new_spawn=legacy, sandbox=sandbox, standalone=standalone)
     assert ("ego" in modes["claude-code"]) is allowed
-    assert all("ego" not in modes[key] for key in ("dsh", "hermes", "codex", "antigravity"))
+    # Codex and dsh follow the managed legacy launch, not a narrower sandbox.
+    for key in ("codex", "dsh"):
+        assert ("ego" in modes[key]) is legacy
+    assert all("ego" not in modes[key] for key in ("hermes", "antigravity"))
     assert reason in unavailable["ego"]["reason"]
     assert unavailable["ego"]["harness_reasons"]["hermes"]
     with pytest.raises(child_tools.ToolsError, match="managed legacy launch"):
@@ -445,9 +471,13 @@ def test_wsl_catalog_distinguishes_standalone_and_parented_policies(wsl_ego, mon
     monkeypatch.setattr(server, "_personal_browser_status", lambda *args, **kwargs: {})
 
     ego = server._spawn_browser_catalog()["browser"]["ego"]
-    assert set(ego["harness_reasons"]) == {"codex", "dsh", "hermes", "antigravity"}
-    expected = {"dsh"} if child_sandbox == "off" else {*ego["harness_reasons"], "claude-code"}
+    # Standalone: Antigravity has no managed interactive launch and Hermes has
+    # no parent, while Codex and dsh now follow the default sandbox.
+    assert set(ego["harness_reasons"]) == {"hermes", "antigravity"}
+    expected = set() if child_sandbox == "off" else {"claude-code", "hermes", "antigravity"}
     assert set(ego["parented_harness_reasons"]) == expected
+    assert ego["hermes_full_access_reason"] == ""
+    assert "managed local Hermes terminal backend" in ego["hermes_workspace_reason"]
     assert ego["dsh_full_access_reason"] == ""
     assert server._ego_launch_sandboxes(standalone=False, dsh_approval_mode="danger-full-access")["dsh"] == "danger-full-access"
 
@@ -655,7 +685,7 @@ fi
 def test_wsl_shim_refreshes_interop_on_exec_failure(wsl_ego, tmp_path, monkeypatch):
     binary, anchor, stale, invalidated = wsl_ego
     fresh = tmp_path / "fresh_interop"
-    anchor["interop_env"] = lambda: {"WSL_INTEROP": str(fresh if invalidated else stale)}
+    anchor["interop_env"] = lambda *, interactive=False: {"WSL_INTEROP": str(fresh if invalidated else stale)}
     calls = []
 
     def execve(path, argv, env):
@@ -772,7 +802,7 @@ def test_wsl_antigravity_resume_checks_ego_before_reopening_mail(wsl_ego, tmp_pa
 
 @pytest.mark.parametrize(("program", "settings", "sandbox"), [
     ("dsh", {"dsh_approval_mode": "danger-full-access"}, "danger-full-access"),
-    ("hermes", {"child_sandbox": False}, "local"),
+    ("hermes", {"parent_agent": "Parent", "child_sandbox": False}, "local"),
 ])
 def test_wsl_native_resume_uses_saved_policy_in_launch_command(wsl_ego, tmp_path, monkeypatch, program, settings, sandbox):
     spec = _ego_spec()
@@ -799,7 +829,7 @@ def test_wsl_native_resume_uses_saved_policy_in_launch_command(wsl_ego, tmp_path
 
 @pytest.mark.parametrize(("program", "settings"), [
     ("dsh", {"dsh_approval_mode": "danger-full-access"}),
-    ("hermes", {"child_sandbox": False}),
+    ("hermes", {"parent_agent": "Parent", "child_sandbox": False}),
 ])
 def test_wsl_ego_prefix_keeps_shim_before_install_bin(tmp_path, monkeypatch, program, settings):
     spec = _ego_spec()

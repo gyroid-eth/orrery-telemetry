@@ -90,6 +90,8 @@ WORKTREE_ROOT_SETTING="${AGENTSTACK_WORKTREE_ROOT:-}"
 # nobody is there to answer.
 CODEX_SANDBOX_SETTING="${AGENTSTACK_CODEX_SANDBOX:-}"
 CHILD_SANDBOX_SETTING="${AGENTSTACK_CHILD_SANDBOX:-}"
+# dsh ignores AGENTSTACK_CHILD_SANDBOX; empty keeps its product default.
+DSH_APPROVAL_MODE_SETTING="${AGENTSTACK_DSH_APPROVAL_MODE:-}"
 GEMINI_STANDALONE_SANDBOX_SETTING="${AGENTSTACK_GEMINI_STANDALONE_SANDBOX:-}"
 CODEX_CHILD_APPROVAL_SETTING="${AGENTSTACK_CODEX_CHILD_APPROVAL:-}"
 CODEX_CHILD_CONFIG_OVERLAY_SETTING="${AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY:-}"
@@ -813,6 +815,7 @@ resolve_setting SPAWN_ROOTS_SETTING AGENTSTACK_SPAWN_ROOTS
 resolve_setting WORKTREE_ROOT_SETTING AGENTSTACK_WORKTREE_ROOT "$INSTALL_DIR/worktrees"
 resolve_setting CODEX_SANDBOX_SETTING AGENTSTACK_CODEX_SANDBOX workspace-write
 resolve_setting CHILD_SANDBOX_SETTING AGENTSTACK_CHILD_SANDBOX off
+resolve_setting DSH_APPROVAL_MODE_SETTING AGENTSTACK_DSH_APPROVAL_MODE ""
 resolve_setting GEMINI_STANDALONE_SANDBOX_SETTING AGENTSTACK_GEMINI_STANDALONE_SANDBOX ""
 resolve_setting CODEX_CHILD_APPROVAL_SETTING AGENTSTACK_CODEX_CHILD_APPROVAL never
 resolve_setting CODEX_CHILD_CONFIG_OVERLAY_SETTING AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY
@@ -1192,6 +1195,10 @@ esac
 case "$CHILD_SANDBOX_SETTING" in
   on|off) ;;
   *) die "AGENTSTACK_CHILD_SANDBOX must be on or off" ;;
+esac
+case "$DSH_APPROVAL_MODE_SETTING" in
+  ""|workspace-write|auto-review|danger-full-access) ;;
+  *) die "AGENTSTACK_DSH_APPROVAL_MODE must be workspace-write, auto-review, or danger-full-access" ;;
 esac
 case "$GEMINI_STANDALONE_SANDBOX_SETTING" in
   on|off|"") ;;
@@ -3137,6 +3144,9 @@ install_payload() {
     cp "$REPO_ROOT/bin/agentstack-codex-setup" "$BIN_DIR/agentstack-codex-setup"
     cp "$REPO_ROOT/bin/agentstack-claude-setup" "$BIN_DIR/agentstack-claude-setup"
     cp "$REPO_ROOT/bin/agentstack-mailctl" "$BIN_DIR/agentstack-mailctl"
+    # Connects this computer's Mail to another computer (pair / join / status);
+    # it runs the implementation inside the Mail environment.
+    cp "$REPO_ROOT/bin/agentstack-peer-mail" "$BIN_DIR/agentstack-peer-mail"
     chmod +x "$BIN_DIR/agentstack-uninstall" "$BIN_DIR/agentstack-doctor" \
       "$BIN_DIR/agentstack-selftest" "$BIN_DIR/agentstack-merge-settings" \
       "$BIN_DIR/agentstack-merge-claude-mcp" \
@@ -3144,7 +3154,38 @@ install_payload() {
       "$BIN_DIR/agentstack-persistent" "$BIN_DIR/agentstack-persistent-deliver" \
       "$BIN_DIR/agentstack-preregister-child" "$BIN_DIR/agentstack-await-reply" "$BIN_DIR/agentstack-mobile" \
       "$BIN_DIR/agentstack-codex-bootstrap" "$BIN_DIR/agentstack-resume" "$BIN_DIR/agentstack-purge-child-resume" "$BIN_DIR/agentstack-codex-setup" "$BIN_DIR/agentstack-claude-setup" \
-      "$BIN_DIR/agentstack-mailctl" "$BIN_DIR/agentstack-protected-roots"
+      "$BIN_DIR/agentstack-mailctl" "$BIN_DIR/agentstack-peer-mail" "$BIN_DIR/agentstack-protected-roots"
+  fi
+}
+
+# A new machine cannot query Computer use until this private capability exists.
+# create_layout leaves the install root at the ambient umask (often 0755), and
+# the reader admits only owner-only directories. Prepare both, create the file
+# once with the installed CLI, and never rewrite one the person already has.
+prepare_operator_capability() {
+  local capability="$RUNTIME_DIR/http-operator.json"
+  local operator_cli="$BIN_DIR/agentstack-http-operator"
+  local path detail
+  plan "prepare operator capability $capability"
+  if [[ "$DRY_RUN" == true ]]; then
+    plan "chmod 700 the owned install root and runtime, and create the capability once when absent"
+    return 0
+  fi
+  for path in "$INSTALL_DIR" "$RUNTIME_DIR"; do
+    if [[ -d "$path" && ! -L "$path" && -O "$path" ]]; then
+      chmod 700 "$path" 2>/dev/null || true
+    fi
+  done
+  if [[ -e "$capability" || -L "$capability" ]]; then
+    return 0
+  fi
+  if [[ ! -x "$operator_cli" ]]; then
+    warn "operator capability not created: $operator_cli is not executable; create it later with: AGENTSTACK_HOME=\"$INSTALL_DIR\" \"$operator_cli\" configure"
+    return 0
+  fi
+  if ! detail="$(AGENTSTACK_HOME="$INSTALL_DIR" "$operator_cli" configure 2>&1 >/dev/null)"; then
+    detail="${detail%%$'\n'*}"
+    warn "operator capability not created${detail:+: $detail}; create it later with: AGENTSTACK_HOME=\"$INSTALL_DIR\" \"$operator_cli\" configure"
   fi
 }
 
@@ -3590,6 +3631,7 @@ values = {
     "AGENTSTACK_WORKTREE_ROOT": "$WORKTREE_ROOT_SETTING",
     "AGENTSTACK_CODEX_SANDBOX": "$CODEX_SANDBOX_SETTING",
     "AGENTSTACK_CHILD_SANDBOX": "$CHILD_SANDBOX_SETTING",
+    "AGENTSTACK_DSH_APPROVAL_MODE": "$DSH_APPROVAL_MODE_SETTING",
     "AGENTSTACK_GEMINI_STANDALONE_SANDBOX": "${GEMINI_STANDALONE_SANDBOX_SETTING:-}",
     "AGENTSTACK_CODEX_CHILD_APPROVAL": "$CODEX_CHILD_APPROVAL_SETTING",
     "AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY": "$CODEX_CHILD_CONFIG_OVERLAY_SETTING",
@@ -3629,6 +3671,10 @@ values = {
     # even when their names are absent from this list.
     "AGENTSTACK_CHOSEN_SETTINGS": "$CHOSEN_SETTINGS",
 }
+# dsh has no installer default: keep the key out of env.sh unless this machine
+# chose a mode, so an unset value stays unset for the product default.
+if not values["AGENTSTACK_DSH_APPROVAL_MODE"]:
+    values.pop("AGENTSTACK_DSH_APPROVAL_MODE")
 values.update({
     "AGENTSTACK_MAIL_DIR": "$NATIVE_MAIL_SERVICE_ROOT",
     "AGENTSTACK_MAIL_STATE_ROOT": "$NATIVE_MAIL_STATE_ROOT",
@@ -6738,6 +6784,7 @@ PY
   migrate_legacy_annotations
   migrate_legacy_dashboard_log
   install_payload
+  prepare_operator_capability
   if [[ "$WITH_MOBILE_PUSH" == true ]]; then
     local mobile_push_args=(--install "$INSTALL_DIR" --python "$PYTHON_BIN"
       --requirements "$SCRIPT_DIR/mobile-push-requirements.txt")

@@ -1093,6 +1093,13 @@ function row(e){
 function chip(x){
  const label=(x.kind==='image'?'Image · ':'File · ')+x.label;
  if(typeof x.ref!=='string'||!REF.test(x.ref))return make('span','conversation-chip '+x.kind,label);
+ if(x.format==='html'&&!relayPrefix){
+  const link=make('a','conversation-chip file previewable',label);
+  link.href='/view/conversation/html?'+new URLSearchParams({name:baseName,ref:x.ref});
+  link.target='_blank';link.rel='noopener noreferrer';
+  link.title='Open in browser';link.setAttribute('aria-label','Open '+x.label+' in browser');
+  return link;
+ }
  const b=make('button','conversation-chip '+x.kind+' previewable',label);b.type='button';
  b.setAttribute('aria-label','Preview '+x.label);b.onclick=()=>openPreview(x);return b;
 }
@@ -1541,6 +1548,48 @@ function keepPending(keep){
   releasePendingRow(item);return false;
  });
 }
+function paintQueueAction(p,row,anchor){
+ const previous=row.querySelector('.conversation-queue-promote');
+ if(!p.queueAction||p!==pending.at(-1)){
+  if(previous===document.activeElement)list.focus({preventScroll:true});
+  previous?.remove();
+  return;
+ }
+ if(previous)return;
+ const label='Send queued message to the current turn';
+ const button=make('button','conversation-queue-promote');
+ button.type='button';button.title=label;button.setAttribute('aria-label',label);button.hidden=true;
+ const ns='http://www.w3.org/2000/svg';
+ const svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+ svg.setAttribute('class','mobile-icon');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+ path.setAttribute('d','m14 3-8 11h6l-2 7 8-11h-6z');
+ svg.append(path);button.append(svg);
+ let inspection=null;
+ button.onclick=async()=>{
+  button.disabled=true;
+  await inspection;
+  if(!button.isConnected||p!==pending.at(-1))return;
+  const result=await p.queueAction('promote');
+  p.queueAction=null;
+  p.queueResult=result==='accepted'?'Sent to the current turn':result==='refused'?'Queued message changed':'Could not confirm. Check the terminal.';
+  renderPending();
+ };
+ async function inspect(){
+  if(!button.isConnected||button.disabled)return;
+  if(!document.hidden){
+   inspection=Promise.resolve(p.queueAction('queue-status'));
+   const result=await inspection;
+   inspection=null;
+   if(button.isConnected&&!button.disabled){
+    p.queueProved=result==='accepted';
+    button.hidden=!p.queueProved;
+   }
+  }
+  if(button.isConnected&&!button.disabled)setTimeout(inspect,2000);
+ }
+ anchor.before(button);
+ queueMicrotask(inspect);
+}
 function renderPending(){
  if(!list)return;
  const kept=new Set();
@@ -1577,10 +1626,11 @@ function renderPending(){
   }
   const {row,label,dismiss}=entry;
   kept.add(row);
-  const status=p.accepted?'Sent to terminal · not yet in the record':'Sending…';
+  const status=p.queueResult||(p.accepted?'Sent to terminal · not yet in the record':'Sending…');
   if(label.textContent!==status)label.textContent=status;
   row.dataset.state=p.accepted?'accepted':'sending';dismiss.hidden=!p.accepted;
   if(row.parentElement!==list)list.insertBefore(row,list.querySelector(':scope > .conversation-activity'));
+  paintQueueAction(p,row,dismiss);
  }
  for(const row of list.querySelectorAll(':scope > .conversation-pending')){
   if(!kept.has(row)){if(row.contains(document.activeElement))list.focus({preventScroll:true});row.remove();}
@@ -1589,7 +1639,7 @@ function renderPending(){
 }
 function settlePending(){
  const now=Date.now();
- keepPending(p=>now-p.at<180000);
+ keepPending(p=>now-p.at<180000||p===pending.at(-1)&&p.queueAction&&p.queueProved);
  const landings=[];
  for(const event of events){
   if(!pending.length)break;
@@ -1845,16 +1895,17 @@ function beginPending(text,origin,display,accepted=false,at=Date.now()){
  if(origin)replyMotion()?.flyPrompt(pendingRows.get(item)?.row,origin);
  return item;
 }
-function finishPending(item,accepted){
+function finishPending(item,accepted,queueAction=null){
  if(!item||item.owner!==root||item.recorded)return;
  if(accepted){
   if(!pending.includes(item))pending.push(item);
   item.accepted=true;
+  item.queueAction=queueAction;
  }else keepPending(p=>p!==item);
  const landings=settlePending();renderPending();restore();flyLandings(landings);
 }
-function addPending(text,origin,display,at){
- const item=beginPending(text,origin,display,true,at);if(item)finishPending(item,true);
+function addPending(text,origin,display,at,queueAction){
+ const item=beginPending(text,origin,display,true,at);if(item)finishPending(item,true,queueAction);
 }
 function unmount(){
  replyMotion()?.finishReplies();matchedSends.clear();

@@ -276,15 +276,15 @@ def _unicode_key(value: str, rule: str | None) -> str:
                 raise ReservationError("UNICODE_RULES_UNKNOWN")
         return unicodedata.normalize("NFC", value)
     if rule == "hfs":
-        # Apple HFS+ excludes these ranges from canonical decomposition. Keep
-        # them as segment boundaries so NFC cannot accidentally alias them.
+        # HFS+ excludes these ranges and decomposes individual UTF-16 code
+        # units. Keep exclusions and supplementary characters as boundaries.
         result, pending = [], []
         for character in value:
             code = ord(character)
             if (
                 0x2000 <= code <= 0x2FFF
                 or 0xF900 <= code <= 0xFAFF
-                or 0x2F800 <= code <= 0x2FAFF
+                or code > 0xFFFF
             ):
                 result.append(unicodedata.ucd_3_2_0.normalize("NFC", "".join(pending)))
                 pending = []
@@ -294,6 +294,21 @@ def _unicode_key(value: str, rule: str | None) -> str:
         result.append(unicodedata.ucd_3_2_0.normalize("NFC", "".join(pending)))
         return "".join(result)
     raise ReservationError("UNICODE_RULES_UNKNOWN")
+
+
+def instance_path_key(value: str) -> str:
+    """Canonicalize a physical lease key with the local Mac volume's Unicode rules."""
+    if sys.platform != "darwin" or not value.startswith("/") or unicodedata.is_normalized("NFC", value):
+        return value
+    parent = Path(value).parent
+    try:
+        key = _unicode_key(value, unicode_rule_at(parent))
+        key_parent = Path(key).parent
+        if parent == key_parent or same_filesystem_path(parent, key_parent):
+            return key
+    except (OSError, ValueError):
+        pass
+    return value
 
 
 def case_insensitive_at(directory: Path) -> bool:

@@ -129,6 +129,40 @@ def argv(pid):
     return None
 
 
+@lru_cache(maxsize=1)
+def _darwin_pidinfo():
+    read = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
+    read.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
+    read.restype = ctypes.c_int
+    return read
+
+
+def _darwin_cwd(pid):
+    # sys/proc_info.h: proc_vnodepathinfo contains the cwd and root vnode
+    # paths. Each vnode_info_path has 152 bytes of metadata and MAXPATHLEN bytes.
+    offset, path_size = 152, 1024
+    buffer = ctypes.create_string_buffer(2 * (offset + path_size))
+    proc_pidvnodepathinfo = 9
+    if _darwin_pidinfo()(pid, proc_pidvnodepathinfo, 0, buffer, len(buffer)) != len(buffer):
+        return None
+    path, terminator, _ = buffer.raw[offset:offset + path_size].partition(b"\0")
+    return os.fsdecode(path) if path and terminator else None
+
+
+def cwd(pid):
+    """Return the process working directory, or None when it cannot be read."""
+    if type(pid) is not int or pid <= 0:
+        return None
+    try:
+        if sys.platform == "darwin":
+            return _darwin_cwd(pid)
+        if sys.platform.startswith("linux"):
+            return os.readlink(f"/proc/{pid}/cwd")
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
 def is_cua(values):
     """A direct `cua-driver mcp` or a relay whose last two arguments start it."""
     return len(values) >= 2 and values[-1] == "mcp" and os.path.basename(values[-2]) == "cua-driver"

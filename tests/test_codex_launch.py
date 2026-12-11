@@ -1771,6 +1771,30 @@ def test_codex_trust_heading_is_not_mistaken_for_the_selected_row():
     assert _codex_accept_with_screens([heading]) == ["KEYS:send-keys -t Child Up"]
 
 
+_CODEX_TRUST_FRAMES = (
+    "codex-0.158-trust-frame.txt",
+    "codex-0.167-trust-frame.txt",
+    "codex-0.172-trust-frame.txt",
+    "codex-0.174-trust-frame.txt",
+    "codex-0.174-trust-frame-wrapped.txt",
+)
+
+
+@pytest.mark.parametrize("name", _CODEX_TRUST_FRAMES)
+def test_codex_trust_frames_are_detected_and_confirmed(name):
+    pane = (_ROOT / "tests/fixtures" / name).read_text(encoding="utf-8")
+    detector = "\n".join(_extract(function) for function in (
+        "pane_nonblank_tail", "pane_normalize_nbsp", "codex_trust_screen_up"))
+    selected = _run_bash(detector + '\ncodex_trust_screen_up "$PANE" selection\n', {"PANE": pane})
+    assert selected.returncode == 0, selected.stderr
+    assert selected.stdout.strip() == "1"
+    assert _codex_accept_with_screens([pane]) == ["KEYS:send-keys -t Child C-m"]
+
+
+def test_codex_restricted_screen_is_still_not_answered():
+    assert _codex_accept_with_screens([_RESTRICTED_172]) == []
+
+
 # --- #60: no startup update screen in a product-launched Codex ----------------
 # Codex's "Update available" screen defaults to `npm install -g @openai/codex`.
 # An unattended child has nobody to decline it, and a launcher that stops the
@@ -1898,9 +1922,8 @@ def test_delegate_launcher_default_falls_back_and_prints_notice(tmp_path, age):
 
 def test_delegate_example_omits_effort_and_launcher_resolves_configured_default(tmp_path):
     skill = (_ROOT / 'skills/delegate/SKILL.md').read_text()
-    example = skill.split('AGENTSTACK_CODEX_BIN="$CODEX_BIN" PARENT_AGENT=', 1)[1].split('```', 1)[0]
-    assert '--model "$CODEX_MODEL"' in example
-    assert '--effort' not in example
+    assert 'omit `effort` to keep the native default' in skill
+    assert 'if effort:\n    payload["effort"] = effort' in skill
     stack = tmp_path / 'stack'
     stack.mkdir()
     (stack / 'env.sh').write_text('export AGENTSTACK_CODEX_DEFAULT_EFFORT=high\n')

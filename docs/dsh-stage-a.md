@@ -54,7 +54,7 @@ redirect・自動retryも行わない。workerのstdoutは検査済みの金額�
 
 | 既存経路と接続点（実装時の行番号） | 役割 |
 | --- | --- |
-| `dashboard/quotas/__init__.py:14` | Claude・Codex・Antigravityと同じserviceへ任意の残高providerを登録 |
+| `dashboard/quotas/__init__.py:21` | Claude・Codex・Antigravityと同じserviceへ任意の残高providerを登録 |
 | `dashboard/quotas/claude_route.py:32` / `codex.py:22` | 既存providerは各TTL30秒/120秒。DeepSeekは `deepseek.py:18` の240秒 |
 | `dashboard/quotas/service.py:54,80,94` | provider選択・取得時刻・既存cache/lock/失敗の隔離。残高はwindowへ変換しない |
 | `dashboard/quotas/base.py` / `balance.py` | quotaと別の任意balance型、wireはUSD総額・利用可否だけ |

@@ -17,6 +17,60 @@ from test_pane_submission_pickers import FIXTURE_SOCKET, capture_reply, effect_k
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize("start, expected", [("idle", "accepted"), ("draft", "refused")])
+def test_watcher_replays_a_wrapped_hermes_rule(monkeypatch, tmp_path, start, expected):
+    # Cropped ANSI rows from an isolated Hermes 0.22.2 capture after tmux
+    # reflowed a 110-column rule into 64 and 46 columns.
+    fixtures = json.loads(
+        (Path(__file__).with_name("fixtures") / "hermes-wrapped-rule.json").read_text(encoding="utf-8")
+    )
+    submission = runpy.run_path(str(ROOT / "bin/lib/pane_submission.py"))
+    submit = submission["submit"]
+    scope = submit.__globals__
+    monkeypatch.setitem(scope, "try_lock",
+                        lambda _: os.open(tmp_path / "pane.lock", os.O_RDWR | os.O_CREAT, 0o600))
+    ticks = itertools.count()
+    monkeypatch.setitem(scope, "time", SimpleNamespace(
+        monotonic=lambda: next(ticks) * .05, sleep=lambda _: None))
+    text = "Fixture prompt 1A"
+    screen = fixtures[start]
+    effects = []
+    reasons = []
+
+    def metadata():
+        return "\t".join([str(FIXTURE_SOCKET), "100", "%1", "200", *screen["meta"]])
+
+    def command(*args, input=None):
+        nonlocal screen
+        operation = args[0]
+        if operation == "display-message":
+            capture = capture_reply(args, metadata(), screen["lines"], width=64)
+            return subprocess.CompletedProcess(args, 0, capture, "")
+        if operation == "load-buffer":
+            assert input == text
+        elif operation == "paste-buffer":
+            screen = fixtures["echo"]
+        elif operation == "send-keys":
+            assert args[-1] == "C-m"
+            screen = fixtures["idle"]
+        else:
+            assert operation == "delete-buffer"
+        effects.append(operation)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    view = submission["frame"](metadata(), screen["lines"], "%1")
+    assert view.editor == "hermes"
+    assert view.draft == ("" if start == "idle" else "Existing Hermes draft")
+    assert view.empty is (start == "idle")
+    assert submit(command, lambda: True, "%1", text, on_wait=reasons.append) == expected
+    if expected == "accepted":
+        assert effects == ["load-buffer", "paste-buffer", "send-keys", "delete-buffer"]
+        assert not reasons
+    else:
+        assert not effects
+        assert reasons == ["editor_not_empty"]
+
+
 @pytest.mark.parametrize(('row', 'scrollbar'), [
     pytest.param(None, '', id='no-scrollbar'),
     pytest.param(1, '━━', id='menu-top-thumb'),
@@ -524,8 +578,13 @@ def test_watcher_confirms_a_wide_character_suffix_in_dsh_welcome(visible_chars, 
     assert not submission['ready'](view, notice + ' Different ending.')
 
 
-@pytest.mark.parametrize('case', ['fresh', 'retry', 'no-receipt', 'other-receipt', 'typed', 'wrong-lines', 'wrong-size'])
-def test_watcher_checks_narrow_dsh_paste_card_and_its_receipt(monkeypatch, tmp_path, case):
+@pytest.mark.parametrize(('case', 'layout'), [
+    (case, layout)
+    for case in ('fresh', 'retry', 'no-receipt', 'other-receipt', 'typed',
+                 'wrong-lines', 'wrong-size', 'extra-draft')
+    for layout in ('single-row', 'wrapped', 'preview')
+] + [('wrong-preview', 'preview')])
+def test_watcher_checks_dsh_paste_card_and_its_receipt(monkeypatch, tmp_path, case, layout):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
     submit = submission['submit']
     frames = submit.__globals__
@@ -540,11 +599,23 @@ def test_watcher_checks_narrow_dsh_paste_card_and_its_receipt(monkeypatch, tmp_p
     top = '  ╭' + '─' * 40 + '╮'
     bottom = '  ╰' + '─' * 40 + '╯'
     editor = '  ⌸ ❯ ' + ' ' * 36 + '⛶'
-    pill = f'▸ {lines} lines・{chars} chars・hover to peek'
-    if case != 'typed':
-        pill = f'\x1b[38;5;145m{pill}\x1b[39m'
+    color, reset = ('', '') if case == 'typed' else ('\x1b[38;5;145m', '\x1b[39m')
+    if layout == 'wrapped':
+        pill_rows = [
+            f'      {color}▸ {lines} lines・{chars} {reset} {color}・hover to {reset}',
+            f'      {color}chars{reset}           {color}peek{reset}',
+        ]
+    elif layout == 'preview':
+        preview = 'Different preview' if case == 'wrong-preview' else 'ORRERY Mail notification: me'
+        pill_rows = [f'      {color}▸ {lines} lines・{chars} chars・{reset}'
+                     f'{preview}{color}・hover to peek{reset}']
+    else:
+        pill_rows = [f'      {color}▸ {lines} lines・{chars} chars・hover to peek{reset}']
+    if case == 'extra-draft':
+        pill_rows[-1] += ' unrelated draft'
     idle = [top, editor, bottom]
-    pending = [top, editor, '      ' + pill, '', bottom]
+    pending = [top, editor, *pill_rows, '', bottom]
+    pending_cursor = len(pending) - (3 if layout == 'wrapped' else 2)
     screen = idle if case == 'fresh' else pending
     effects = []
 
@@ -552,7 +623,7 @@ def test_watcher_checks_narrow_dsh_paste_card_and_its_receipt(monkeypatch, tmp_p
         nonlocal screen
         operation = args[0]
         if operation == 'display-message':
-            cursor = 1 if screen is idle else 3
+            cursor = 1 if screen is idle else pending_cursor
             meta = f'/tmp/fixture.sock\t100\t%1\t200\t{cursor}\t0\t6\t1\tdsh'
             return subprocess.CompletedProcess(args, 0, '\n'.join([meta, *screen, '']), '')
         effects.append(operation)
@@ -566,7 +637,7 @@ def test_watcher_checks_narrow_dsh_paste_card_and_its_receipt(monkeypatch, tmp_p
         return subprocess.CompletedProcess(args, 0, '', '')
 
     if case not in ('fresh', 'no-receipt'):
-        meta = '/tmp/fixture.sock\t100\t%1\t200\t3\t0\t6\t1\tdsh'
+        meta = f'/tmp/fixture.sock\t100\t%1\t200\t{pending_cursor}\t0\t6\t1\tdsh'
         view = submission['frame'](meta, pending, '%1')
         receipt_text = text.replace('Tester', 'Sample') if case == 'other-receipt' else text
         lock.write_bytes(submission['_notice_paste_digest'](view, receipt_text))

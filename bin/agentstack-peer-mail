@@ -1,0 +1,31 @@
+#!/bin/bash
+# Connect this computer's ORRERY Mail to another computer (Peer Mail).
+#
+#   agentstack-peer-mail pair --label mac     # print this computer's code
+#   agentstack-peer-mail join '<code>'        # add the other computer, restart Mail, check
+#   agentstack-peer-mail status               # check each joined computer
+#
+# The implementation ships with ORRERY Mail; this entry point runs the copy in
+# the Mail environment recorded by the installer (env.sh).
+set -euo pipefail
+
+AGENTSTACK_HOME="${AGENTSTACK_HOME:-$HOME/.agentstack}"
+_ags_bin="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_ags_mode_loader="$_ags_bin/lib/global-client-loader.sh"
+if [[ -f "$_ags_mode_loader" ]]; then
+  . "$_ags_mode_loader"
+  ags_client_bootstrap "$AGENTSTACK_HOME/env.sh" --system || exit $?
+elif [[ -f "$AGENTSTACK_HOME/env.sh" ]]; then
+  . "$AGENTSTACK_HOME/env.sh"
+fi
+
+_ags_mail_bin=""
+if [[ -n "${AGENTSTACK_MAIL_ENROLL_BIN:-}" ]]; then
+  _ags_mail_bin="$(dirname "$AGENTSTACK_MAIL_ENROLL_BIN")/agentstack-peer-mail"
+fi
+if [[ -z "$_ags_mail_bin" || ! -x "$_ags_mail_bin" || "$_ags_mail_bin" -ef "${BASH_SOURCE[0]}" ]]; then
+  echo "agentstack-peer-mail: ORRERY Mail's environment was not found (AGENTSTACK_MAIL_ENROLL_BIN in $AGENTSTACK_HOME/env.sh); run agentstack-doctor" >&2
+  exit 1
+fi
+export AGENTSTACK_HOME
+exec "$_ags_mail_bin" "$@"
