@@ -47,14 +47,14 @@ def test_http_transport_reaches_local_mail_with_http_proxy(monkeypatch, allow_re
         try:
             transport = HttpJsonRpcTransport(
                 f"http://127.0.0.1:{server.server_port}/api/",
-                bearer_token="fixture-bearer", timeout=2, allow_redirects=allow_redirects,
+                bearer_token="test-token", timeout=2, allow_redirects=allow_redirects,
             )
             payload = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
             assert transport(payload) == {"result": {}}
         finally:
             server.shutdown()
             thread.join(timeout=2)
-    assert received == [("Bearer fixture-bearer", payload)]
+    assert received == [("Bearer test-token", payload)]
 
 
 def test_fetch_inbox_accepts_signed_64_bit_maximum_and_rejects_larger_ids():
