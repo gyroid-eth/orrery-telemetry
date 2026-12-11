@@ -2,6 +2,7 @@ name: rerun unacquired jobs
 
 # macOS の hosted runner が付かず（"not acquired by Runner ... even after
 # multiple attempts"）job が cancel されたときだけ、tests を 1 回だけ回し直す。
+# run の結論は集約の job が落ちて failure になるので、cancelled でなく success 以外で受ける。
 # PR の code は checkout しない。fork の PR でも回し直すだけで、その code は動かない。
 on:
   workflow_run:
@@ -16,7 +17,7 @@ jobs:
   rerun:
     # attempt 1 だけ。回し直した run（attempt 2 以降）では動かず、自動の回し直しは 1 回で止まる。
     if: >-
-      github.event.workflow_run.conclusion == 'cancelled'
+      github.event.workflow_run.conclusion != 'success'
       && github.event.workflow_run.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
