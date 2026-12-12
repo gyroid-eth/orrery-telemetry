@@ -19,24 +19,42 @@ RETENTION_SECONDS = 30 * 86400
 REASONS = {
     "max_tokens": "出力の上限",
     "api_error": "API のエラー",
+    "usage_limit": "利用上限",
 }
+
+
+def _reset(value) -> str:
+    """A bounded reset time from the record, or empty when it has none."""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    return " ".join(value.split())[:40]
 
 
 def message(sample: dict) -> tuple[str, str]:
     """The subject names the child and reason; the body carries time and reason."""
     name = sample["name"]
-    label = REASONS.get(sample.get("reason_code"), "理由不明")
+    code = sample.get("reason_code")
+    label = REASONS.get(code, "理由不明")
     detail = sample.get("reason") or "the last turn did not finish"
     when = datetime.fromtimestamp(
         sample["stall_at"], timezone(timedelta(hours=9))).isoformat(timespec="seconds")
-    return (
-        f"{name} が{label}で停止",
-        "ORRERY Dashboard の自動通知です。\n\n"
-        f"子 `{name}` の最後の turn が{label}で終わり、そのまま止まっています。\n\n"
-        f"停止時刻: {when} (JST)\n"
-        f"理由: {label}（{detail}）\n\n"
-        "続けて作業させるには、子へ「続けて」と Mail を送ってください。",
-    )
+    lines = [
+        "ORRERY Dashboard の自動通知です。",
+        "",
+        f"子 `{name}` の最後の turn が{label}で終わり、そのまま止まっています。",
+        "",
+        f"停止時刻: {when} (JST)",
+        f"理由: {label}（{detail}）",
+    ]
+    if code == "usage_limit":
+        reset = _reset(sample.get("reset"))
+        if reset:
+            lines.append(f"上限の回復: {reset}")
+        lines += ["", "利用上限が戻るまで「続けて」と送っても、同じところで止まります。"
+                      "時間をおくか、別のモデルの子へ作業を渡してください。"]
+    else:
+        lines += ["", "続けて作業させるには、子へ「続けて」と Mail を送ってください。"]
+    return (f"{name} が{label}で停止", "\n".join(lines))
 
 
 def claimed(path, name: str, at: int, *, window: int = 60):

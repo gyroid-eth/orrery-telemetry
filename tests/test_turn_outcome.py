@@ -5,7 +5,7 @@ readers; no real conversation is copied.  Only terminal fields are present.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
 import subprocess
@@ -62,6 +62,73 @@ def test_claude_api_error(tmp_path):
          "timestamp": _iso(NOW - 10)},
     ])
     assert turn_outcome.observe("claude-code", path, now=NOW)["reason"] == "api_error"
+
+
+def test_claude_session_limit_is_a_usage_limit_with_its_recorded_reset(tmp_path):
+    resets_at = NOW + 3600
+    path = _write(tmp_path / "session-limit.jsonl", [
+        {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 20)},
+        {"type": "assistant", "isApiErrorMessage": True, "error": "rate_limit",
+         "apiErrorStatus": 429,
+         "quotaLimits": {"status": "rejected", "resetsAt": resets_at,
+                         "rateLimitType": "five_hour", "overageStatus": "allowed"},
+         "message": {"id": "m1", "stop_reason": "stop_sequence",
+                     "content": [{
+                         "type": "text",
+                         "text": "You've hit your session limit · resets 9:99pm (Asia/Tokyo)"}]},
+         "timestamp": _iso(NOW - 10)},
+    ])
+    outcome = turn_outcome.observe("claude", path, now=NOW)
+    assert outcome["reason"] == "usage_limit"
+    assert outcome["reset"] == datetime.fromtimestamp(
+        resets_at, timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M JST")
+    # The structured window alone is enough; the wording is not required.
+    structured = _write(tmp_path / "structured-limit.jsonl", [
+        {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 20)},
+        {"type": "assistant", "isApiErrorMessage": True, "error": "rate_limit",
+         "apiErrorParams": {"rate_limit_info": {"status": "rejected", "resetsAt": resets_at}},
+         "message": {"id": "m1", "stop_reason": "stop_sequence",
+                     "content": [{"type": "text", "text": "API Error"}]},
+         "timestamp": _iso(NOW - 10)},
+    ])
+    assert turn_outcome.observe("claude", structured, now=NOW)["reason"] == "usage_limit"
+
+
+def test_claude_limit_wording_without_quota_is_its_own_reason(tmp_path):
+    path = _write(tmp_path / "hour-limit.jsonl", [
+        {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 20)},
+        {"type": "assistant", "isApiErrorMessage": True, "error": "rate_limit",
+         "apiErrorStatus": 429,
+         "message": {"id": "m1", "stop_reason": "stop_sequence",
+                     "content": [{
+                         "type": "text",
+                         "text": "You've hit your 9-hour limit · resets 9:99am (Asia/Tokyo)"
+                                 " · out of usage credits"}]},
+         "timestamp": _iso(NOW - 10)},
+    ])
+    outcome = turn_outcome.observe("claude", path, now=NOW)
+    assert outcome["reason"] == "usage_limit" and "reset" not in outcome
+
+
+def test_claude_retryable_throttle_stays_an_api_error(tmp_path):
+    for index, quota in enumerate((
+            None,
+            # A transient 429 can carry the per-window snapshot too; an
+            # allowed window must not look like a spent allowance.
+            {"status": "allowed", "resetsAt": NOW + 3600, "rateLimitType": "five_hour"})):
+        row = {"type": "assistant", "isApiErrorMessage": True, "error": "rate_limit",
+               "apiErrorStatus": 429,
+               "message": {"id": "m1", "stop_reason": "stop_sequence",
+                           "content": [{"type": "text", "text": "Overloaded"}]},
+               "timestamp": _iso(NOW - 10)}
+        if quota is not None:
+            row["quotaLimits"] = quota
+        path = _write(tmp_path / f"throttle-{index}.jsonl", [
+            {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 20)},
+            row,
+        ])
+        outcome = turn_outcome.observe("claude", path, now=NOW)
+        assert outcome == {"state": "stalled", "reason": "api_error", "at": NOW - 10}
 
 
 def test_claude_normal_end_ignores_a_later_error(tmp_path):
@@ -200,6 +267,53 @@ def test_codex_api_error_and_unfinished(tmp_path):
          "payload": {"type": "task_started", "turn_id": "t2"}},
     ])
     assert turn_outcome.observe("codex", unfinished, now=NOW) is None
+
+
+def test_codex_usage_limit_is_its_own_reason_with_the_reset_fragment(tmp_path):
+    message = ("You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage"
+               " to purchase more credits or try again at Dec 8th, 2026 12:12 PM.")
+    path = _write(tmp_path / "usage-limit.jsonl", [
+        {"type": "event_msg", "timestamp": _iso(NOW - 20),
+         "payload": {"type": "task_started", "turn_id": "t1"}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 10),
+         "payload": {"type": "task_complete", "turn_id": "t1", "completed_at": NOW - 10,
+                     "error": {"message": message,
+                               "codex_error_info": "usage_limit_exceeded"}}},
+    ])
+    assert turn_outcome.observe("codex", path, now=NOW) == {
+        "state": "stalled", "reason": "usage_limit", "at": NOW - 10,
+        "reset": "Dec 8th, 2026 12:12 PM"}
+
+
+def test_codex_usage_limit_text_alone_is_recognised(tmp_path):
+    path = _write(tmp_path / "usage-limit-text.jsonl", [
+        {"type": "event_msg", "timestamp": _iso(NOW - 20),
+         "payload": {"type": "task_started", "turn_id": "t1"}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 10),
+         "payload": {"type": "task_complete", "turn_id": "t1", "completed_at": NOW - 10,
+                     "error": {"message": "You’ve hit your usage limit. Try again at"
+                                          " Dec 16th, 2026 2:06 PM."}}},
+    ])
+    outcome = turn_outcome.observe("codex", path, now=NOW)
+    assert outcome["reason"] == "usage_limit"
+    assert outcome["reset"] == "Dec 16th, 2026 2:06 PM"
+
+
+def test_codex_retryable_throttle_and_overload_stay_api_errors(tmp_path):
+    for index, error in enumerate((
+            {"message": "Too many requests, please retry.",
+             "codex_error_info": "rate_limit_exceeded"},
+            {"message": "The server is overloaded",
+             "codex_error_info": "server_overloaded"})):
+        path = _write(tmp_path / f"throttle-{index}.jsonl", [
+            {"type": "event_msg", "timestamp": _iso(NOW - 20),
+             "payload": {"type": "task_started", "turn_id": "t1"}},
+            {"type": "event_msg", "timestamp": _iso(NOW - 10),
+             "payload": {"type": "task_complete", "turn_id": "t1",
+                         "completed_at": NOW - 10, "error": error}},
+        ])
+        outcome = turn_outcome.observe("codex", path, now=NOW)
+        assert outcome == {"state": "stalled", "reason": "api_error", "at": NOW - 10}
 
 
 def test_dsh_max_tokens_error_and_completed(tmp_path):
@@ -520,3 +634,35 @@ def test_normal_waiting_child_is_not_stalled(monkeypatch):
                         lambda *_a, **_k: {"state": "stalled", "reason": "api_error", "at": NOW - 90000})
     assert server._stalled_turn_fields(_row(), NOW) == {}
 
+
+def test_usage_limit_stall_reaches_the_notice_fields(monkeypatch):
+    monkeypatch.setattr(turn_outcome, "observe",
+                        lambda *_a, **_k: {"state": "stalled", "reason": "usage_limit",
+                                           "at": NOW - 10, "reset": "2026-12-08 03:12 UTC"})
+    fields = server._stalled_turn_fields(_row(), NOW)
+    assert fields["stall_reason_code"] == "usage_limit"
+    assert fields["stall_reason"] == turn_outcome.REASONS["usage_limit"]
+    assert fields["stall_reset"] == "2026-12-08 03:12 UTC"
+    # No recorded reset time: the row simply does not carry the field.
+    monkeypatch.setattr(turn_outcome, "observe",
+                        lambda *_a, **_k: {"state": "stalled", "reason": "usage_limit",
+                                           "at": NOW - 10})
+    assert "stall_reset" not in server._stalled_turn_fields(_row(), NOW)
+
+
+def test_dsh_spent_balance_code_is_a_usage_limit():
+    for code in ("QUOTA", "ACCOUNT_QUOTA"):
+        assert turn_outcome._failure_kind(
+            {"message": "Insufficient Balance", "code": code, "status": 402}) == "usage_limit"
+    assert turn_outcome._failure_kind(
+        {"message": "Too Many Requests", "code": "RATE_LIMIT", "status": 429}) == "api_error"
+
+
+@pytest.mark.parametrize("text", (
+    "Usage limit reached",
+    "You've used your included Fable usage for this week",
+))
+def test_claude_limit_wordings_without_a_quota_record(text):
+    row = {"type": "assistant", "error": "rate_limit", "isApiErrorMessage": True,
+           "message": {"content": [{"type": "text", "text": text}]}}
+    assert turn_outcome._claude_limit(row, row["message"])["reason"] == "usage_limit"

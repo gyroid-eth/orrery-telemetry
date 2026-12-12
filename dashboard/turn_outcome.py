@@ -3,16 +3,18 @@
 This is display evidence, never an authenticated event.  Every reader is
 bounded and fails closed: a missing, truncated, or unreadable record is
 unknown, not a stalled turn.  Message content is never extracted into the
-result; only the terminal status and timestamp leave this module.
+result; only the terminal status, a timestamp, and at most a bounded date/time
+fragment from a usage-limit notice leave this module.
 """
 from __future__ import annotations
 
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import json
 import os
 from pathlib import Path
+import re
 import select
 import sqlite3
 import stat
@@ -27,7 +29,47 @@ _DECODE_JSON_LINE = json.JSONDecoder().decode
 REASONS = {
     "max_tokens": "the last turn hit the output limit",
     "api_error": "the last turn ended with an API error",
+    "usage_limit": "the last turn stopped at the usage limit",
 }
+
+# An exhausted allowance is not a short-lived throttle.  A plain 429, "too many
+# requests", or an overloaded server is retried and stays an API error; these
+# markers name a plan, session, weekly, spend, or credit allowance that ran out.
+_USAGE_LIMIT_MARKERS = (
+    "usage limit",
+    "session limit",
+    "weekly limit",
+    "monthly limit",
+    "spend limit",
+    "quota limit",
+    "quota exceeded",
+    "exceeded your current quota",
+    "insufficient quota",
+    "credit balance",
+    "out of usage credits",
+    "billing hard limit",
+)
+# Codex reports the reason as this structured code, ahead of its message text.
+_USAGE_LIMIT_CODES = frozenset({
+    "usage_limit_exceeded",
+    "session_budget_exceeded",
+    "api_key_spend_limit_exceeded",
+    "project_spend_limit_exceeded",
+    "organization_spend_limit_exceeded",
+    # dsh codes for a spent quota or balance (402).
+    "quota",
+    "account_quota",
+})
+# The only text this module ever copies out: the date/time after "try again
+# at" in a Codex notice, bounded and never the sentence around it.
+_LIMIT_RESET = re.compile(
+    r"try again at ([A-Za-z]{3,9} \d{1,2}(?:st|nd|rd|th)?,? \d{4}"
+    r" \d{1,2}:\d{2} ?(?:AM|PM))", re.IGNORECASE)
+# Claude Code's own wording for a spent session/hour allowance.  A transient
+# 429 says "overloaded" or "too many requests" instead and does not match.
+_CLAUDE_LIMIT_TEXT = re.compile(
+    r"\bhit your [^.\n]{0,24}limit\b|\busage limit reached\b"
+    r"|\bused your included [^.\n]{0,24}usage\b", re.IGNORECASE)
 
 # The two exact sentences the public Antigravity adapter matches.  A generic
 # "output token limit" phrase also appears in unrelated checkpoint messages.
@@ -64,15 +106,46 @@ def _text(value):
     return ""
 
 
+def _error_code(value):
+    """A harness's own machine-readable reason, when it records one."""
+    if not isinstance(value, dict):
+        return ""
+    for key in ("codex_error_info", "code"):
+        code = value.get(key)
+        if isinstance(code, str):
+            return code.strip().lower()
+    return ""
+
+
 def _failure_kind(value):
+    if _error_code(value) in _USAGE_LIMIT_CODES:
+        return "usage_limit"
     text = " ".join(_text(value).lower().split())
     if "max_output_tokens" in text or "max output tokens" in text:
         return "max_tokens"
+    if any(marker in text for marker in _USAGE_LIMIT_MARKERS):
+        return "usage_limit"
     return "api_error"
 
 
-def _result(state, reason="", at=None):
-    return {"state": state, "reason": reason, "at": at}
+def _usage_reset(value):
+    """The bounded date/time after "try again at", or None."""
+    match = _LIMIT_RESET.search(_text(value))
+    return match.group(1)[:40] if match else None
+
+
+def _result(state, reason="", at=None, reset=None):
+    outcome = {"state": state, "reason": reason, "at": at}
+    if reset is not None:
+        outcome["reset"] = reset
+    return outcome
+
+
+def _stalled_error(value, at):
+    """A terminal error's reason, with a bounded reset time when it names one."""
+    kind = _failure_kind(value)
+    return _result("stalled", kind, at,
+                   _usage_reset(value) if kind == "usage_limit" else None)
 
 
 def _regular(path):
@@ -184,6 +257,64 @@ def _claude_input(row):
     return isinstance(content, str)
 
 
+def _mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _claude_quota(row, message):
+    """Claude's own record of the spent window, on the row or its message."""
+    for holder in (row, message):
+        for path in (("quotaLimits",), ("apiErrorParams", "rate_limit_info")):
+            value = holder
+            for key in path:
+                value = _mapping(value).get(key)
+            if isinstance(value, dict):
+                return value
+    return None
+
+
+def _claude_message_text(message):
+    content = _mapping(message).get("content")
+    if isinstance(content, list):
+        return " ".join(block.get("text") for block in content
+                        if isinstance(block, dict) and isinstance(block.get("text"), str))
+    return _text(message)
+
+
+def _claude_reset(quota):
+    """Only the structured reset time, never the notice's own sentence."""
+    value = _mapping(quota).get("resetsAt")
+    if value is None:
+        value = _mapping(quota).get("resets_at")
+    epoch = _epoch(value)
+    if epoch is None:
+        return None
+    try:
+        return datetime.fromtimestamp(
+            epoch, timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M JST")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _claude_limit(row, message):
+    """Mark session/usage-limit rows apart from retryable 429 throttles.
+
+    Both carry error "rate_limit", and a 429's row can carry the per-window
+    quota snapshot too, so the snapshot's presence proves nothing by itself.
+    Only a window the server marked "rejected" (or the "You've hit your ...
+    limit" wording) says the allowance is spent.
+    """
+    quota = _claude_quota(row, message)
+    if row.get("error") != "rate_limit" and quota is None:
+        return None
+    exhausted = (_mapping(quota).get("status") == "rejected"
+                 or _CLAUDE_LIMIT_TEXT.search(_claude_message_text(message)))
+    if not exhausted:
+        return None
+    return _result("stalled", "usage_limit", _epoch(row.get("timestamp")),
+                   _claude_reset(quota))
+
+
 def _claude(rows):
     start = next((index for index in range(len(rows) - 1, -1, -1)
                   if _claude_input(rows[index])), None)
@@ -203,10 +334,10 @@ def _claude(rows):
                 if error is not None else None)
     index, row = assistant
     at = _epoch(row.get("timestamp"))
-    message = row.get("message") or {}
+    message = _mapping(row.get("message"))
     stop = message.get("stop_reason")
     if row.get("isApiErrorMessage") is True:
-        return _result("stalled", "api_error", at)
+        return _claude_limit(row, message) or _result("stalled", "api_error", at)
     if stop == "max_tokens":
         return _result("stalled", "max_tokens", at)
     if stop in ("end_turn", "stop_sequence", "refusal"):
@@ -254,7 +385,7 @@ def _codex(rows):
         payload = complete.get("payload") or {}
         failure = payload.get("error")
         at = _epoch(payload.get("completed_at") or complete.get("timestamp"))
-        return (_result("stalled", _failure_kind(failure), at) if failure
+        return (_stalled_error(failure, at) if failure
                 else _result("ok", "", at))
     if abort is not None:
         payload = abort.get("payload") or {}
@@ -265,13 +396,14 @@ def _codex(rows):
             return _result("unknown")
         failure = payload.get("error")
         at = _epoch(payload.get("completed_at") or abort.get("timestamp"))
-        return (_result("stalled", _failure_kind(failure), at) if failure
+        return (_stalled_error(failure, at) if failure
                 else _result("ok", "", at))
     # An error followed by real progress is not a terminal stop.  Usage and
     # context bookkeeping can still be written after a terminal error.
     if trailing_error is not None and all(
             _codex_housekeeping(row) for row in rows[trailing_index + 1:]):
-        return _result("stalled", "api_error", _epoch(trailing_error.get("timestamp")))
+        return _stalled_error(trailing_error.get("payload") or trailing_error,
+                              _epoch(trailing_error.get("timestamp")))
     return None
 
 
@@ -290,7 +422,7 @@ def _dsh(rows):
     if kind == "max-tokens":
         return _result("stalled", "max_tokens", at)
     if kind == "error":
-        return _result("stalled", _failure_kind(reason.get("error")), at)
+        return _stalled_error(reason.get("error"), at)
     if kind in ("completed", "blocked", "interrupted", "aborted"):
         return _result("ok", "", at)
     return None
