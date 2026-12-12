@@ -57,6 +57,47 @@ def test_fresh_cache_adds_gpt6_and_unknown_future_models_without_changing_defaul
     assert "ultra" in provider["model_efforts"]["gpt-6-sol"]
 
 
+def test_older_writer_keeps_recent_launcher_choices_without_extending_their_lifetime(monkeypatch):
+    model = "gpt-9-astra"
+    cache([row(), row(model, ("medium", "high"))], client_version="0.159.1", age=60)
+    assert model in models.provider_catalog()["models"]
+    cache([row("gpt-6-sol")], client_version="0.99.0")
+    monkeypatch.setattr(models, "_probe_launcher", lambda: pytest.fail("launcher already resolved"))
+    provider = models.provider_catalog()
+    assert model in provider["models"]
+    assert provider["model_efforts"][model] == ["medium", "high"]
+    assert provider["default_model"] == "gpt-6-sol"
+    assert models.normalize_model("astra") == model
+    assert model in models.resolve_catalog(NOW + 240).models
+    assert model not in models.resolve_catalog(NOW + 241).models
+
+
+@pytest.mark.parametrize("change", ["same", "newer", "unknown", "hidden", "identity", "home", "launcher",
+                                    "allowlist", "missing", "broken", "stale"])
+def test_launcher_choices_do_not_cross_catalog_boundaries(monkeypatch, tmp_path, change):
+    model = "gpt-9-astra"
+    path = cache([row(), row(model)], client_version="0.159.1", identity="first")
+    assert model in models.resolve_catalog().models
+    if change == "home":
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "other"))
+    if change == "launcher":
+        monkeypatch.setattr(models, "cli_version", lambda: (0, 158, 0))
+    if change == "allowlist":
+        monkeypatch.setenv("AGENTSTACK_CODEX_MODELS", models.DEFAULT_MODEL)
+    version = {"same": "0.159.1", "newer": "0.160.0", "unknown": "invalid"}.get(change, "0.155.0")
+    rows = [row(), row(model, visibility="hide")] if change == "hidden" else [row()]
+    cache(rows, client_version=version, identity="second" if change == "identity" else "first",
+          age=models.CACHE_TTL_SECONDS + 1 if change == "stale" else 0)
+    if change == "missing":
+        path.unlink()
+    if change == "broken":
+        path.write_text("{")
+    assert model not in models.resolve_catalog().models
+    if change in ("same", "hidden"):
+        cache([row()], client_version="0.155.0", identity="first")
+        assert model not in models.resolve_catalog().models
+
+
 @pytest.mark.parametrize("use_priority", [False, True])
 def test_listed_models_come_first_and_use_stable_cache_priority(use_priority):
     listed = [

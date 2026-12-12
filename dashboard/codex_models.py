@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -201,6 +202,37 @@ class CacheSnapshot:
     models: frozenset[str]
     fetched_at: str
     fresh: bool
+    timestamp: float
+    client_version: tuple[int, int, int] | None
+    scope: tuple
+
+
+_CATALOG_LOCK = threading.Lock()
+_LAUNCHER_CHOICES: tuple[CacheSnapshot, dict[str, EffortPolicy]] | None = None
+
+
+def _retain_launcher_choices(snapshot: CacheSnapshot | None, discovered: dict[str, EffortPolicy],
+                             version: tuple[int, int, int] | None, now: float) -> None:
+    """An older CLI can overwrite the same file while newer children are running."""
+    global _LAUNCHER_CHOICES
+    if not (snapshot and snapshot.fresh and snapshot.client_version and version and discovered):
+        _LAUNCHER_CHOICES = None
+    elif snapshot.client_version == version:
+        extras = {m: p for m, p in discovered.items() if m not in DEFAULT_MODELS}
+        _LAUNCHER_CHOICES = (snapshot, extras)
+    elif _LAUNCHER_CHOICES is not None:
+        previous, extras = _LAUNCHER_CHOICES
+        if (snapshot.client_version < version == previous.client_version
+                and snapshot.scope == previous.scope
+                and 0 <= now - previous.timestamp <= CACHE_TTL_SECONDS):
+            # Keep current rows (including explicit hides) and default selection.
+            # Never renew the original timestamp from an older writer.
+            for model in snapshot.models - discovered.keys():
+                extras.pop(model, None)
+            for model, policy in extras.items():
+                discovered.setdefault(model, policy)
+        else:
+            _LAUNCHER_CHOICES = None
 
 
 def is_model_id(value: object) -> bool:
@@ -345,7 +377,8 @@ def _read_cache(path: Path, now: float,
         fetched = datetime.fromisoformat(f"{match[1]}.{fraction}{offset}")
         if fetched.tzinfo is None:
             return {}
-        age = now - fetched.timestamp()
+        timestamp = fetched.timestamp()
+        age = now - timestamp
         if age < 0:
             return {}
         fresh = age <= CACHE_TTL_SECONDS
@@ -389,7 +422,13 @@ def _read_cache(path: Path, now: float,
             # An older snapshot may lower a default (a working lower tier is
             # preferable to a child that fails on its first request), but must
             # never add picker choices or advertise stale effort metadata.
-            snapshot_out.append(CacheSnapshot(frozenset(available), data["fetched_at"], fresh))
+            raw_version = data.get("client_version")
+            version = (tuple(map(int, raw_version.split("."))) if isinstance(raw_version, str)
+                       and re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){2}", raw_version) else None)
+            # Compare opaque cache identities without retaining their contents.
+            identity = hashlib.sha256(json.dumps(data.get("identity"), sort_keys=True).encode()).digest()
+            snapshot_out.append(CacheSnapshot(frozenset(available), data["fetched_at"], fresh,
+                                              timestamp, version, (path, open_path, identity)))
         if not fresh:
             return {}
         if hidden_out is not None:
@@ -421,14 +460,17 @@ def resolve_catalog(now: float | None = None, *, launcher: LauncherPolicy | None
         return ModelCatalog((), "override", {}, str(exc))
     hidden: set[str] = set()
     snapshots: list[CacheSnapshot] = []
-    discovered = discover_models(now, hidden, snapshots)
-    snapshot = snapshots[0] if snapshots else None
+    version = launcher.version if launcher is not None else cli_version()
+    with _CATALOG_LOCK:
+        now = time.time() if now is None else now
+        discovered = discover_models(now, hidden, snapshots)
+        snapshot = snapshots[0] if snapshots else None
+        _retain_launcher_choices(snapshot, discovered, version, now)
     available = snapshot.models if snapshot is not None else frozenset()
     policies = {**BUNDLED_EFFORTS, **discovered}
     # Old, still-running CLI sessions overwrite the shared catalog periodically.
     # Trust the binary selected for NEW AGENT over that snapshot's client_version.
     # If its version cannot be read, use positive fresh catalog evidence instead.
-    version = launcher.version if launcher is not None else cli_version()
     supported = version >= CLI_MIN_VERSION if version is not None else DEFAULT_MODEL in discovered
     default = DEFAULT_MODEL if supported else FALLBACK_MODEL
     note = "" if supported else DEFAULT_MODEL_NOTE
