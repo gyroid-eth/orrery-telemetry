@@ -20,6 +20,10 @@ from service_teardown import TEST_LABEL_PREFIX, stop_dashboard
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
+requires_plutil = pytest.mark.skipif(
+    sys.platform != "darwin", reason="the legacy launchd probe reads property lists with macOS plutil"
+)
+
 
 class _SilentListener(http.server.BaseHTTPRequestHandler):
     """An occupied port that is not a healthy ORRERY Mail endpoint."""
@@ -399,6 +403,7 @@ def test_healthy_listener_with_foreign_database_is_rejected(tmp_path):
     assert str(foreign) in result.stderr
 
 
+@requires_plutil
 def test_retire_flag_plans_legacy_retirement_before_listener_reuse_probe(tmp_path):
     server = _serve(_RelativeDatabaseListener)
     try:
@@ -418,6 +423,7 @@ def test_retire_flag_plans_legacy_retirement_before_listener_reuse_probe(tmp_pat
     assert "unsupported database URL" not in result.stderr
 
 
+@requires_plutil
 def test_legacy_listener_without_retire_flag_fails_with_actionable_label(tmp_path):
     server = _serve(_RelativeDatabaseListener)
     try:
