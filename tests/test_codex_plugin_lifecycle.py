@@ -635,6 +635,7 @@ STATE.write_text(json.dumps(state))
     binary.chmod(0o755)
     manifest = {'tool': 'agentstack-codex-app', 'install_dir': str(install), 'runtime_dir': str(runtime),
                 'shared_codex_home': str(tmp_path/'shared-home'), 'codex_binary': str(binary),
+                'python_binary': sys.executable,
                 'ownership': {'marketplace_root': str(market)},
                 'plugin': {'enabled': True, 'id': PLUGIN_ID, 'marketplace_name': 'agentstack-local'},
                 'service': {'kind': 'disabled'}}
