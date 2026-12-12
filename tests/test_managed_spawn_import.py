@@ -48,6 +48,7 @@ import managed_catalog as m
             cwd='/', env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'},
             capture_output=True, text=True, timeout=10)
 
+    @unittest.skipUnless(sys.platform == "darwin", "importing the launcher as Darwin requires Python's macOS _scproxy")
     def test_catalog_resolves_shared_launcher_and_returns_unavailable_rows(self):
         result = self.child('''
 # Platform is synthetic; filesystem checks use the real installed helpers.

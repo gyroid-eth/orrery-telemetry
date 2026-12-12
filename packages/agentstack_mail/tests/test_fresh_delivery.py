@@ -377,7 +377,7 @@ def test_real_tmux_watcher_uses_only_bound_native_and_rejects_respawn(tmp_path,p
         async with live(tmp_path) as (runtime,people,client,_):
             home,binary=prepare(client,provider,tmp_path)
             binary.write_text('#!'+sys.executable+'\n'+NATIVE)
-            private=Path(tempfile.mkdtemp(prefix='o213-owned-tmux-',dir='/private/tmp'))
+            private=Path(tempfile.mkdtemp(prefix='o213-owned-tmux-',dir=Path('/tmp').resolve()))
             socket=private/'notify.sock'
             control=tmp_path/'control';control.write_text('busy')
             received,ready=tmp_path/'received.jsonl',tmp_path/'native.ready'

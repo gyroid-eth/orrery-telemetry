@@ -13,13 +13,13 @@ import tempfile
 import threading
 import time
 import urllib.parse
-import urllib.request
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
+from _chromium_startup import launch_chromium, wait_for_tabs
 from test_dashboard_help_map import _WebSocket
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -229,20 +229,12 @@ def _chromium_page(url: str, width: int = 1280, height: int = 720):
     env = dict(os.environ)
     if real_home:
         env["HOME"] = real_home
-    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = launch_chromium(cmd, profile, env=env)
     client = None
     old_timeout = socket.getdefaulttimeout()
     socket.setdefaulttimeout(20)
     try:
-        tabs = None
-        for _ in range(80):
-            try:
-                tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{cdp_port}/json"))
-                break
-            except OSError:
-                time.sleep(0.1)
-        if not tabs:
-            raise RuntimeError("Chromium CDP endpoint did not start")
+        tabs = wait_for_tabs(proc, cdp_port, profile)
         page = next(t for t in tabs if t["type"] == "page")
         client = _WebSocket(page["webSocketDebuggerUrl"])
         client.call("Page.enable")

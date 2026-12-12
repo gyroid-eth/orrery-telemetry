@@ -719,7 +719,7 @@ exit 1
         gemini = catalog(result)["gemini"]
         assert gemini["label"] == "Antigravity"
         assert model in gemini["models"]
-        assert gemini["capabilities"]["standalone"] == (sys.platform == "darwin")
+        assert gemini["capabilities"]["standalone"] == (sys.platform in {"darwin", "linux"})
         assert mcp_config.read_bytes() == original_config
 
         invoke(install / "bin/agentstack-uninstall", "--install-dir", install)

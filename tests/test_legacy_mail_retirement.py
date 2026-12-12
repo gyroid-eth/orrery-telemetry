@@ -20,12 +20,17 @@ from __future__ import annotations
 import os
 import plistlib
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = REPO_ROOT / "scripts" / "install.sh"
+
+requires_plutil = pytest.mark.skipif(
+    sys.platform != "darwin", reason="retiring a launchd job requires macOS plutil to verify its property list"
+)
 
 FAKE_LAUNCHCTL = """#!/bin/bash
 # Records every call, and reports a job as loaded only while its marker exists.
@@ -158,6 +163,7 @@ retire_legacy_mail_services
     return result.stdout, result.stderr, loaded_dir, log
 
 
+@requires_plutil
 def test_the_label_older_installers_actually_used_is_retired(tmp_path: Path) -> None:
     label = "org.agentstack.mcp-agent-mail"
     out, _err, loaded_dir, log = _run_retirement(tmp_path, [label])
@@ -168,6 +174,7 @@ def test_the_label_older_installers_actually_used_is_retired(tmp_path: Path) -> 
     assert parked.exists(), "the plist was deleted instead of parked"
 
 
+@requires_plutil
 def test_the_per_user_label_is_retired_too(tmp_path: Path) -> None:
     # The installer builds this label from `id -un`; os.getlogin() disagrees
     # under pytest (it reports the controlling terminal's owner).
@@ -177,6 +184,7 @@ def test_the_per_user_label_is_retired_too(tmp_path: Path) -> None:
     assert not (loaded_dir / label).exists()
 
 
+@requires_plutil
 def test_retirement_scan_is_idempotent(tmp_path: Path) -> None:
     label = "org.agentstack.mcp-agent-mail"
     out, err, loaded_dir, log = _run_retirement(tmp_path, [label], twice=True)
@@ -193,6 +201,7 @@ def test_nothing_is_touched_when_no_legacy_job_is_loaded(tmp_path: Path) -> None
     assert "bootout" not in _log_text(log)
 
 
+@requires_plutil
 def test_retirement_is_opt_in(tmp_path: Path) -> None:
     """Stopping a service someone is running is the operator's call.
 
@@ -242,6 +251,7 @@ def test_a_job_that_is_not_a_mail_service_is_left_alone(tmp_path: Path) -> None:
     assert "does not look like a mail service" in (out + err)
 
 
+@requires_plutil
 def test_a_failed_bootout_stops_the_install_and_keeps_the_plist(tmp_path: Path) -> None:
     """Never report 'retired' while the job is still loaded.
 
@@ -261,6 +271,7 @@ def test_a_failed_bootout_stops_the_install_and_keeps_the_plist(tmp_path: Path) 
     assert still_there.exists()
 
 
+@requires_plutil
 def test_the_known_labels_can_be_overridden(tmp_path: Path) -> None:
     label = "com.example.some-other-mail"
     env, loaded_dir, log = _harness(tmp_path, [])
@@ -341,6 +352,7 @@ def test_this_installs_own_dashboard_label_is_protected(tmp_path: Path) -> None:
     assert "this install owns it" in (out + err)
 
 
+@requires_plutil
 def test_an_existing_parked_copy_is_never_overwritten(tmp_path: Path) -> None:
     """The parked plist may be the only remaining definition of that service."""
     label = "org.agentstack.mcp-agent-mail"
@@ -412,6 +424,7 @@ def test_the_mail_autostart_label_is_protected(tmp_path: Path) -> None:
     assert "this install owns it" in (out + err)
 
 
+@requires_plutil
 def test_the_predecessor_recorded_in_the_cutover_document_is_retired(
     tmp_path: Path,
 ) -> None:
@@ -590,6 +603,7 @@ def test_an_executable_nobody_can_run_is_not_a_running_service(tmp_path: Path) -
     assert "bootout" not in _log_text(log)
 
 
+@requires_plutil
 def test_a_differently_named_link_to_the_real_thing_is_recognised(
     tmp_path: Path,
 ) -> None:

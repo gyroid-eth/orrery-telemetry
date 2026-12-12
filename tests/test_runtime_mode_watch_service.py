@@ -3,11 +3,14 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import sys
 import time
 
 import pytest
 
 from test_global_runtime_delivery import server, launch, api, messages, send, context
+
+DEFAULT_SCAN_SECONDS = 2 if sys.platform.startswith('linux') else 30
 
 
 def wait_hint(delivery, mid):
@@ -178,7 +181,7 @@ def test_legacy_gemini_child_keeps_inherited_mode_when_default_changes(tmp_path)
     root=tmp_path/'installed';(root/'hooks').mkdir(parents=True)
     (root/'bin/lib').mkdir(parents=True)
     shutil.copy2(ROOT/'hooks/spawn_gemini_child.sh',root/'hooks/spawn_gemini_child.sh')
-    for helper in ('project-context.sh', 'installed-env.py'):
+    for helper in ('project-context.sh', 'installed-env.py', 'ego_launch_environment.sh'):
         shutil.copy2(ROOT / 'hooks' / helper, root / 'hooks' / helper)
     shutil.copy2(ROOT/'bin/lib/global-client-loader.sh',root/'bin/lib/global-client-loader.sh')
     # Installed env.sh contains export data only. Observe the final mode in
@@ -219,7 +222,7 @@ def test_service_waits_through_transport_outage_at_start_and_tick(server,monkeyp
         assert tick() is None
     monkeypatch.setitem(service.__globals__,'watch_loop',loop)
     service(server['config_path'],api,stop=Stop())
-    assert len(calls)==4 and waits==[30]
+    assert len(calls)==4 and waits==[DEFAULT_SCAN_SECONDS]
 
 
 @pytest.mark.parametrize('reason',['MANAGEMENT_BINDING_MISMATCH','OWNER_REQUIRED','WRITER_FENCED','RESPONSE_INVALID'])
@@ -240,7 +243,7 @@ def test_watcher_transport_outage_waits_rescue_interval_without_event_spin(tmp_p
     monkeypatch.setattr(loop.__globals__['shutil'],'which',lambda name:None)
     tmp_path.chmod(0o700)
     loop(tmp_path,api,lambda:False,Stop())
-    assert waits==[30]
+    assert waits==[DEFAULT_SCAN_SECONDS]
 
 
 @pytest.mark.parametrize('source',['env','argument','equals'])

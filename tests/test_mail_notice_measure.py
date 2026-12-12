@@ -533,7 +533,7 @@ def test_unchanged_watcher_delivers_into_real_tmux_tty_sink(tmp_path):
     (command_bin / 'python3').chmod(0o700)
     (command_bin / 'fswatch').write_text('#!/bin/sh\nexec /bin/sleep 60\n')
     (command_bin / 'fswatch').chmod(0o700)
-    with tempfile.TemporaryDirectory(prefix='notice-tty-', dir='/private/tmp') as socket_root:
+    with tempfile.TemporaryDirectory(prefix='notice-tty-', dir=Path('/tmp').resolve()) as socket_root:
         env = dict(HOME=str(home), PATH=str(command_bin)+':'+str(Path(tmux).parent)+':/usr/bin:/bin',
             TMUX_TMPDIR=socket_root, TMPDIR=str(tmp_path), AGENTSTACK_HOME=str(install),
             AGENTSTACK_RUNTIME_MODE='legacy', AGENTSTACK_RUNTIME_DIR=str(runtime),
@@ -547,7 +547,7 @@ def test_unchanged_watcher_delivers_into_real_tmux_tty_sink(tmp_path):
         keep_fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
         pending, process = bytearray(), None
         def terminal(*args):
-            return subprocess.run([tmux, '-f', '/dev/null', *args], env=env,
+            return subprocess.run([tmux, '-L', 'default', '-f', '/dev/null', *args], env=env,
                 capture_output=True, text=True, timeout=10)
         try:
             result = terminal('new-session', '-d', '-P', '-F', '#{pane_id}', '-s', 'ProbeReceiver',

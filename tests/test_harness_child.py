@@ -429,6 +429,11 @@ def test_real_dynamic_prepare_and_command_selected_endpoint_once(tmp_path, monke
         assert len(calls) == 4
         from dashboard import server
         captured = []
+        # ThinTests supplies a macOS keychain route. Scope that platform to the
+        # catalog alone so the real launcher and model requests still run here.
+        if sys.platform == 'linux':
+            monkeypatch.setattr(server._standard_catalog_module(), 'sys',
+                                SimpleNamespace(platform='darwin', modules=sys.modules))
         monkeypatch.setenv('AGENTSTACK_MANAGED_SPAWN_CONFIG', str(fixture.manifest))
         monkeypatch.setattr(server, 'GLOBAL_MODE', False)
         monkeypatch.setattr(server, '_project_key', lambda: '/fixture/project')

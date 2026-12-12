@@ -313,6 +313,15 @@ def test_parent_selector_counts_retired_aliases_and_explicit_id_stays_fixed(tmp_
     asyncio.run(run())
 
 
+def use_fixture_catalog(module,monkeypatch,api):
+    # Both fixture templates use macOS credential selectors. Only the catalog
+    # needs that platform; keep the real selection and native generators.
+    catalog=module._standard_catalog_module()
+    if sys.platform=='linux':
+        monkeypatch.setattr(catalog,'sys',SimpleNamespace(platform='darwin',modules=sys.modules))
+    monkeypatch.setattr(catalog,'thin_launcher',lambda:api)
+
+
 @pytest.mark.parametrize('program',['dsh','hermes'])
 @pytest.mark.parametrize('standalone',[False,True])
 def test_handler_managed_selection_native_plugin_and_logical_parent(tmp_path,monkeypatch,program,standalone):
@@ -331,7 +340,7 @@ def test_handler_managed_selection_native_plugin_and_logical_parent(tmp_path,mon
                     # The synthetic CA receipt belongs to this private payload,
                     # not the author's checkout. Keep real selection/generators.
                     api=SimpleNamespace(**helper(root))
-                    monkeypatch.setattr(module._standard_catalog_module(),'thin_launcher',lambda:api)
+                    use_fixture_catalog(module,monkeypatch,api)
                     code,result=await asyncio.to_thread(request,'/api/spawn',payload)
                     assert code==200 and result['ok'],result
                     child=backend.context_for(await backend.resolve(name='DashboardManaged'))
@@ -389,7 +398,7 @@ def test_handler_local_route_pins_and_actual_http_prelaunch_once(tmp_path,monkey
                 payload=dict(standalone=True,name='DashboardLocal',dir=str(tmp_path),task='local task',
                     provider='strata',harness='dsh',model='local-model',url_index=1,url_key=key)
                 with dashboard(parent,backend,monkeypatch,tmp_path) as (module,request):
-                    monkeypatch.setattr(module._standard_catalog_module(),'thin_launcher',lambda:SimpleNamespace(**api))
+                    use_fixture_catalog(module,monkeypatch,SimpleNamespace(**api))
                     for changes in ({'url_key':'0'*64},{'harness':'hermes'}):
                         code,error=await asyncio.to_thread(request,'/api/spawn',{**payload,**changes})
                         assert code==409 and not error['ok']
