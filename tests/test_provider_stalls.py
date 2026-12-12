@@ -376,6 +376,25 @@ def test_sampler_uses_shared_capture_and_session_parent(monkeypatch):
     assert rows == [sample(10)]
 
 
+def test_sampler_uses_only_witnessed_panes_from_an_incomplete_inventory(monkeypatch):
+    from dashboard import server
+    sessions = {"Good": {"pane_pid": 42}, "Changed": {"pane_pid": 0}}
+    monkeypatch.setattr(server, "_display_tmux_identity", lambda: object())
+    monkeypatch.setattr(server, "_observe_display_tmux", lambda: (sessions, False))
+    agents = {name: {"program": "codex"} for name in sessions}
+    monkeypatch.setattr(server, "agentmail_state", lambda **kwargs: (agents, {}))
+    monkeypatch.setattr(server, "_process_tree_snapshot", lambda: {})
+    observed = []
+
+    def record(name, *args):
+        observed.append(name)
+        return "codex", "agent", False, None
+
+    monkeypatch.setattr(server, "_tmux_row_state", record)
+    server._provider_stall_samples()
+    assert observed == ["Good"]
+
+
 @pytest.mark.parametrize("parent", ["ParentNewton", "DifferentParent"])
 def test_sender_checks_child_owner_and_parent_before_existing_mail_helper(tmp_path, monkeypatch, parent):
     from dashboard import server
