@@ -1468,6 +1468,38 @@ def test_rejected_token_recovers_early_on_same_account_renewal():
     assert len(calls) == 2
 
 
+def test_a_rate_limit_after_auth_recovery_keeps_the_authenticated_snapshot():
+    now = [1000.0]
+    token = ["expired"]
+    outcomes = [claude_account._AuthRequired(), USAGE_BODY, claude_account._RateLimited(0)]
+    provider = _refreshing_provider(token, ["same-account"], outcomes, now)
+
+    assert provider.read().reason == "account_auth_rejected"
+    token[0] = "renewed"
+    now[0] += 30
+    authenticated = provider.read()
+    assert authenticated.status == "ok"
+
+    now[0] += provider.fetch_interval_seconds
+    limited = provider.read()
+    assert (limited.status, limited.reason) == ("stale", "rate_limited")
+    assert limited.buckets == authenticated.buckets
+
+
+def test_disabling_account_usage_clears_a_previous_auth_rejection(monkeypatch):
+    now = [1000.0]
+    outcomes = [claude_account._AuthRequired(), claude_account._RateLimited(0)]
+    provider = _refreshing_provider(["token"], ["same-account"], outcomes, now)
+
+    assert provider.read().reason == "account_auth_rejected"
+    monkeypatch.setenv(claude_account.DISABLE_ENV, "off")
+    assert provider.read().reason == "account_usage_disabled"
+
+    monkeypatch.delenv(claude_account.DISABLE_ENV)
+    now[0] += provider.fetch_interval_seconds
+    assert provider.read().reason == "rate_limited"
+
+
 def test_repeated_rejected_rotations_get_only_one_early_probe():
     now = [1000.0]
     token = ["first"]
