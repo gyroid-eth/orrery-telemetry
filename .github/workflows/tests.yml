@@ -1,4 +1,4 @@
-name: Ubuntu comparison
+name: Ubuntu browser comparison
 
 on: pull_request
 
@@ -6,73 +6,23 @@ permissions:
   contents: read
 
 jobs:
-  ubuntu-trial:
-    name: Ubuntu comparison (shard ${{ matrix.shard }}/4)
+  browser-trial:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
         with:
-          # Test the bundle itself, including the workflow read by its tests.
           ref: 30e00023a0b702d20490f8fe56e9ca09cf8314d0
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24.3.0"
-      - name: Install test and package-build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y tmux fswatch zsh
-          python3 -m pip install uv pytest pytest-timeout pytest-xdist build -e ./packages/agentstack_mail
-          for browser in chromium chromium-browser google-chrome; do
-            if command -v "$browser"; then "$browser" --version || true; fi
-          done
-      - name: Run the same full pytest shard
-        id: full
+      - run: python3 -m pip install pytest pytest-timeout pytest-xdist -e ./packages/agentstack_mail
+      - name: Check the nine PC network cases with the runner's Google Chrome
         shell: bash
-        env:
-          SHARD_INDEX: ${{ matrix.shard }}
-          SHARD_TOTAL: 4
         run: |
           set -euo pipefail
-          git rev-parse HEAD HEAD^{tree}
-          python3 scripts/ci_shard_files.py "$SHARD_INDEX" "$SHARD_TOTAL" > "$RUNNER_TEMP/shard.txt"
-          mapfile -t files < "$RUNNER_TEMP/shard.txt"
-          [[ ${#files[@]} -gt 0 ]]
-          PYTHONPATH=.:packages/agentstack_mail/src python3 -m pytest -q -n auto --dist loadfile --no-loadscope-reorder \
-            --junitxml="$RUNNER_TEMP/ci-full.xml" -o junit_family=xunit1 "${files[@]}"
-      - name: Keep JUnit statuses without log output or failure text
-        if: ${{ !cancelled() && (steps.full.outcome == 'success' || steps.full.outcome == 'failure') }}
-        run: |
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          from xml.etree import ElementTree as ET
-
-          folder = Path(os.environ["RUNNER_TEMP"])
-          report = ET.parse(folder / "ci-full.xml")
-          for parent in report.iter():
-              for child in list(parent):
-                  if child.tag in ("system-out", "system-err", "properties"):
-                      parent.remove(child)
-                  elif child.tag in ("failure", "error", "skipped"):
-                      collection = "collection" in child.get("message", "").lower()
-                      child.clear()
-                      if collection:
-                          child.set("message", "collection")
-          report.write(folder / "junit.xml", encoding="utf-8", xml_declaration=True)
-          PY
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() && (steps.full.outcome == 'success' || steps.full.outcome == 'failure') }}
-        with:
-          name: ubuntu-junit-${{ github.run_attempt }}-${{ matrix.shard }}
-          path: ${{ runner.temp }}/junit.xml
-          if-no-files-found: error
-          retention-days: 7
+          ORRERY_TEST_BROWSER_BIN="$(command -v google-chrome)"
+          export ORRERY_TEST_BROWSER_BIN
+          "$ORRERY_TEST_BROWSER_BIN" --version
+          PYTHONPATH=.:packages/agentstack_mail/src python3 -m pytest -v -n 1 --dist loadfile \
+            tests/test_pc_network_clouds_and_portraits.py -k test_chromium_
