@@ -410,13 +410,14 @@ def test_unknown_reasoning_tier_keeps_the_model_and_is_not_advertised():
     assert provider["model_efforts"]["gpt-9-perpetual"] == []
 
 
-@pytest.mark.parametrize("efforts, expected", [
-    (("low", "xhigh"), models.DEFAULT_EFFORT),
-    (("low", "high"), "low"),
+@pytest.mark.parametrize("efforts, default, expected", [
+    (("low", "xhigh"), "persistent", models.DEFAULT_EFFORT),
+    (("low", "high"), "persistent", ""),
+    (("low", "high"), "ultra", ""),
 ])
-def test_unknown_default_reasoning_tier_falls_back_to_a_known_tier(efforts, expected):
+def test_default_reasoning_tier_absent_from_supported_is_left_to_codex(efforts, default, expected):
     data = row("gpt-9-astra", efforts)
-    data["default_reasoning_level"] = "persistent"
+    data["default_reasoning_level"] = default
     cache([data])
     assert models.resolve_catalog().efforts["gpt-9-astra"] == models.EffortPolicy(efforts, expected)
 

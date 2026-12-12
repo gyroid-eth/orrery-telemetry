@@ -423,7 +423,7 @@ def _read_cache(path: Path, now: float,
             policy = EffortPolicy(
                 supported,
                 DEFAULT_EFFORT if DEFAULT_EFFORT in supported
-                else (default if default in supported else (supported[0] if supported else "")))
+                else (default if default in supported else ""))
             if model in policies and policies[model] != policy:
                 return {}  # Conflicting duplicate metadata is not a trustworthy snapshot.
             policies[model] = policy
