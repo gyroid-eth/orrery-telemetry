@@ -93,7 +93,11 @@ def dashboard(parent,backend,monkeypatch,tmp):
     monkeypatch.setenv('AGENTSTACK_CODEX_MODELS','gpt-6.1-sol')
     server=module.ThreadingHTTPServer(('127.0.0.1',0),module.Handler)
     assert server.server_port not in {8765,8770,8781,8791}
-    thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    # Bound the idle wait in shutdown() for this short-lived test server.
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True,
+    )
+    thread.start()
     def request(path,body=None,headers=None,raw=None):
         data=json.dumps(body).encode() if body is not None else raw
         req=urllib.request.Request('http://127.0.0.1:'+str(server.server_port)+path,data=data,
@@ -364,7 +368,10 @@ def test_handler_local_route_pins_and_actual_http_prelaunch_once(tmp_path,monkey
             self.wfile.write(b'{"data":[{"id":"local-model"}]}')
         def log_message(self,*args):pass
     models=ThreadingHTTPServer(('127.0.0.1',0),Models)
-    worker=threading.Thread(target=models.serve_forever,daemon=True);worker.start()
+    worker = threading.Thread(
+        target=models.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True,
+    )
+    worker.start()
     async def run():
         async with live(tmp_path) as (_,_,parent,_):
             root,manifest,_,cleanup=managed_fixture('dsh',tmp_path,parent.context['mail_agent_id'])
