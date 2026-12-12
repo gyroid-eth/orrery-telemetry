@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -201,6 +202,45 @@ class CacheSnapshot:
     models: frozenset[str]
     fetched_at: str
     fresh: bool
+    timestamp: float
+    client_version: tuple[int, int, int] | None
+    scope: tuple
+
+
+_CATALOG_LOCK = threading.Lock()
+_LAUNCHER_CHOICES: tuple[CacheSnapshot, dict[str, EffortPolicy], set[str]] | None = None
+
+
+def _retain_launcher_choices(snapshot: CacheSnapshot | None, discovered: dict[str, EffortPolicy],
+                             hidden: set[str], version: tuple[int, int, int] | None, now: float) -> frozenset[str]:
+    """Keep the launcher's menu and return presence evidence for default selection."""
+    global _LAUNCHER_CHOICES
+    if not (snapshot and snapshot.fresh and snapshot.client_version and version):
+        _LAUNCHER_CHOICES = None
+    elif snapshot.client_version == version:
+        extras = {m: p for m, p in discovered.items() if m not in DEFAULT_MODELS}
+        _LAUNCHER_CHOICES = (snapshot, extras, hidden.copy())
+    elif _LAUNCHER_CHOICES is not None:
+        previous, extras, withheld = _LAUNCHER_CHOICES
+        if (snapshot.client_version < version == previous.client_version
+                and snapshot.scope == previous.scope
+                and 0 <= now - previous.timestamp <= CACHE_TTL_SECONDS):
+            # Older writers can withdraw choices, never restore removed ones.
+            # Remember bundled hides too, since those IDs can bypass discovery.
+            withheld.update(hidden.intersection(DEFAULT_MODELS))
+            hidden.update(withheld)
+            for model in snapshot.models - discovered.keys():
+                extras.pop(model, None)
+            # Bundled aliases still follow the current CLI fallback.
+            for model in tuple(discovered):
+                if model not in DEFAULT_MODELS or model in hidden:
+                    del discovered[model]
+            discovered.update(extras)
+            # The older cache may still lower the default, but cannot use that
+            # fallback to put a hidden bundled model back on the menu.
+            return snapshot.models - (hidden - {DEFAULT_MODEL})
+        _LAUNCHER_CHOICES = None
+    return snapshot.models if snapshot is not None else frozenset()
 
 
 def is_model_id(value: object) -> bool:
@@ -345,7 +385,8 @@ def _read_cache(path: Path, now: float,
         fetched = datetime.fromisoformat(f"{match[1]}.{fraction}{offset}")
         if fetched.tzinfo is None:
             return {}
-        age = now - fetched.timestamp()
+        timestamp = fetched.timestamp()
+        age = now - timestamp
         if age < 0:
             return {}
         fresh = age <= CACHE_TTL_SECONDS
@@ -389,7 +430,13 @@ def _read_cache(path: Path, now: float,
             # An older snapshot may lower a default (a working lower tier is
             # preferable to a child that fails on its first request), but must
             # never add picker choices or advertise stale effort metadata.
-            snapshot_out.append(CacheSnapshot(frozenset(available), data["fetched_at"], fresh))
+            raw_version = data.get("client_version")
+            version = (tuple(map(int, raw_version.split("."))) if isinstance(raw_version, str)
+                       and re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){2}", raw_version) else None)
+            # Compare opaque cache identities without retaining their contents.
+            identity = hashlib.sha256(json.dumps(data.get("identity"), sort_keys=True).encode()).digest()
+            snapshot_out.append(CacheSnapshot(frozenset(available), data["fetched_at"], fresh,
+                                              timestamp, version, (path, open_path, identity)))
         if not fresh:
             return {}
         if hidden_out is not None:
@@ -421,14 +468,16 @@ def resolve_catalog(now: float | None = None, *, launcher: LauncherPolicy | None
         return ModelCatalog((), "override", {}, str(exc))
     hidden: set[str] = set()
     snapshots: list[CacheSnapshot] = []
-    discovered = discover_models(now, hidden, snapshots)
-    snapshot = snapshots[0] if snapshots else None
-    available = snapshot.models if snapshot is not None else frozenset()
+    version = launcher.version if launcher is not None else cli_version()
+    with _CATALOG_LOCK:
+        now = time.time() if now is None else now
+        discovered = discover_models(now, hidden, snapshots)
+        snapshot = snapshots[0] if snapshots else None
+        available = _retain_launcher_choices(snapshot, discovered, hidden, version, now)
     policies = {**BUNDLED_EFFORTS, **discovered}
     # Old, still-running CLI sessions overwrite the shared catalog periodically.
     # Trust the binary selected for NEW AGENT over that snapshot's client_version.
     # If its version cannot be read, use positive fresh catalog evidence instead.
-    version = launcher.version if launcher is not None else cli_version()
     supported = version >= CLI_MIN_VERSION if version is not None else DEFAULT_MODEL in discovered
     default = DEFAULT_MODEL if supported else FALLBACK_MODEL
     note = "" if supported else DEFAULT_MODEL_NOTE
@@ -520,8 +569,9 @@ def resolve_effort(model: str, raw: str = "", catalog: ModelCatalog | None = Non
 
 
 def provider_catalog() -> dict:
-    catalog = resolve_catalog()
-    cli_available = bool(catalog.models and resolve_launcher().binary)
+    launcher = resolve_launcher()
+    catalog = resolve_catalog(launcher=launcher)
+    cli_available = bool(catalog.models and launcher.binary)
     configured_effort = read_launcher_setting("AGENTSTACK_CODEX_DEFAULT_EFFORT").strip().lower()
     effort_error = "invalid AGENTSTACK_CODEX_DEFAULT_EFFORT" if configured_effort and configured_effort not in EFFORTS else ""
     return {
