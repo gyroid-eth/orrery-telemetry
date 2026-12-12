@@ -251,6 +251,8 @@ Same-origin `GET /api/spawn-workspace?provider=…&dir=…` returns only `{"allo
 
 API 49 adds per-harness `browser_modes` to `GET /api/spawn-names`. Set `tools.browser_mode` to `off`, `temporary`, or `personal` when launching. This selection is exclusive with legacy browser options.
 
+When Temporary is available, `GET /api/spawn-names` can include `browser.temporary_browser_name` with the selected browser's display name. The mobile launch catalog includes the same field on eligible harnesses. Display “Temporary” followed by the reported name, or “Temporary Chrome” when the name is absent or empty. Launch with `browser_mode: "temporary"` and omit the personal browser ID. An invalid executable override is reported in `browser.temporary.override_reason` while automatic discovery continues.
+
 When the catalog offers ego lite, send `tools.browser_mode: "ego"` with `tools.browser_auth` (`public` or `login`) or a catalog profile ID in `tools.browser_profile`. Supply the exact profile ID when selecting `login` with multiple login profiles.
 
 API 81 reports unavailability in `browser.temporary.reason`, `browser.harness_reasons`, and `computer_use_reason` where applicable. Fresh delegated launches accept explicit Off for Browser and Computer use.

@@ -108,7 +108,7 @@ _ERROR_CODES = (
     (("ego_not_running", "ego_not_installed:", "ego_interop_unavailable:", "ego_timeout:", "ego_error:",
       "ego_platform_unsupported:", "ego_shim_path:", "On WSL2, ego lite ", "ego lite ",
       "ego-browser.exe is not installed ", "The ego lite shim ", "My Browser ", "This My Browser choice ",
-      "My Chrome requires ", "Install Node.js to use Chrome DevTools", "Temporary Chrome needs ",
+      "My Chrome requires ", "Install Node.js to use Chrome DevTools", "Temporary Chrome needs ", "Temporary mode needs ",
       "Windows interop is unavailable", "Windows interop could not resolve the My Browser data directory.",
       "Windows did not report a local browser data directory.",
       "An inherited browser MCP has tool restrictions.", "Chrome is not running on ",

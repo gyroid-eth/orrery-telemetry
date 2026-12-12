@@ -188,10 +188,14 @@ def _catalog_choices(value):
     if not isinstance(personal_catalog, dict):
         personal_catalog = None
     personal_browser_status = value.get('personal_browser_status')
+    browser_catalog = value.get('browser')
+    temporary_name = browser_catalog.get('temporary_browser_name') if isinstance(browser_catalog, dict) else None
     computer_modes = value.get('computer_modes')
     managed_screen = value.get('computer_use_transport') == 'orrery-screen'
     computer_reason = value.get('computer_use_reason')
-    temporary_reason = ((value.get('browser') or {}).get('temporary') or {}).get('reason')
+    temporary = (browser_catalog or {}).get('temporary') or {}
+    temporary_reason = temporary.get('reason')
+    temporary_override_reason = temporary.get('override_reason')
     for provider in value['providers']:
         if not isinstance(provider, dict) or not _text(provider.get('id'), 96):
             continue
@@ -242,6 +246,11 @@ def _catalog_choices(value):
                             routes[-1]['personal_browser'] = personal
                             modes.append('personal')
                     routes[-1]['browser_modes'] = [mode for mode in BROWSER_MODES if mode in modes]
+                    if 'temporary' in modes:
+                        if _text(temporary_name, 256) and temporary_name.strip():
+                            routes[-1]['temporary_browser_name'] = temporary_name
+                        if _text(temporary_override_reason, 240):
+                            routes[-1]['browser_temporary_override_reason'] = temporary_override_reason
                     if 'temporary' not in modes and key != 'antigravity' and _text(temporary_reason, 240):
                         routes[-1]['browser_temporary_reason'] = temporary_reason
                     reason = ego_reasons.get(key)

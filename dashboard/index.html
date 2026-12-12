@@ -36841,13 +36841,15 @@ function renderSpawnBrowser(){
     Boolean(SPM('spm-parent').value.trim()),spawnDshApprovalMode(),
     SPM('spm-hermes-permission')?.value||'');
   const egoAvailable=egoReason===null?modes.includes('ego'):egoReason==='';
-  row.hidden=!status&&!egoAvailable&&egoReason===null;
+  const temporaryName=prefs?.temporary_browser_name,temporaryWarning=prefs?.temporary?.override_reason;
+  row.hidden=!status&&!egoAvailable&&egoReason===null&&!modes.includes('temporary')&&!temporaryWarning;
   if(row.hidden){select.value='';return;}
   const label=dashboardBrowserNames[prefs?.personal?.id]||'My Browser';
   const previous=select.value;
   const choices=[['','Use default']];
   if(modes.includes('off'))choices.push(['off','Off']);
-  if(modes.includes('temporary'))choices.push(['temporary','Temporary Chrome']);
+  if(modes.includes('temporary'))choices.push(['temporary',
+    typeof temporaryName==='string'&&temporaryName.trim()?'Temporary '+temporaryName:'Temporary Chrome']);
   if(status)choices.push(['personal','My Browser · '+label]);
   const publicProfile=prefs?.public_profile?.id,logins=prefs?.login_profiles||[];
   if(egoAvailable){
@@ -36869,7 +36871,7 @@ function renderSpawnBrowser(){
         debugging:'Enable remote debugging in the selected browser.'}[status.state]??'Check Browser Settings before launching.')
     : status.reason);
   const egoNotice=egoReason||(egoAvailable&&!publicProfile&&!logins.length?'Configure an ego lite profile in Settings.':'');
-  notice.textContent=shown?label+' · '+shown:egoNotice;
+  notice.textContent=[shown?label+' · '+shown:egoNotice,temporaryWarning].filter(Boolean).join(' ');
   notice.hidden=!notice.textContent;
   select.title=personal?(notice.textContent||'My Browser · '+label):'Browser access for this launch';
 }

@@ -1620,28 +1620,107 @@ def _windows_browser_npx():
     raise ToolsError("My Browser requires Windows Node.js with npm when running in WSL")
 
 
-WSL_TEMPORARY_BROWSER_MISSING = "Temporary Chrome needs Chrome or Chromium installed inside WSL."
+_MAC_APPLICATIONS = Path("/Applications")
+_TEMPORARY_BROWSER_SETTING = "AGENTSTACK_TEMPORARY_BROWSER_EXECUTABLE"
+_TEMPORARY_BROWSERS = (
+    ("Chrome", "Google Chrome", ("google-chrome-stable", "google-chrome")),
+    ("Chromium", "Chromium", ("chromium", "chromium-browser")),
+    ("Brave", "Brave Browser", ("brave-browser", "brave-browser-stable", "brave")),
+    ("Edge", "Microsoft Edge", ("microsoft-edge-stable", "microsoft-edge")),
+    ("Vivaldi", "Vivaldi", ("vivaldi-stable", "vivaldi")),
+)
+
+
+class TemporaryBrowser(NamedTuple):
+    name: str | None = None
+    executable: str | None = None
+    override_reason: str = ""
+
+
+def _mac_browser_executable(app, home):
+    for directory in (_MAC_APPLICATIONS, home / "Applications"):
+        path = directory / f"{app}.app" / "Contents/MacOS" / app
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
+@lru_cache(maxsize=1)
+def _installed_env_reader():
+    return runpy.run_path(str(Path(__file__).with_name("installed-env.py")))
+
+
+def _temporary_browser_override(home, wsl):
+    configured = os.environ.get(_TEMPORARY_BROWSER_SETTING)
+    if configured is None:
+        install_home = Path(os.environ.get("AGENTSTACK_HOME") or home / ".agentstack").expanduser()
+        reader = _installed_env_reader()
+        try:
+            _, configured = reader["read_assignment"](install_home / "env.sh", _TEMPORARY_BROWSER_SETTING)
+        except reader["InvalidAssignment"]:
+            return TemporaryBrowser(override_reason=f"{_TEMPORARY_BROWSER_SETTING} is not a valid setting.")
+    if not configured:
+        return TemporaryBrowser()
+    path = Path(configured)
+    if not path.is_absolute():
+        reason = "must be an absolute path"
+    else:
+        try:
+            executable = path.is_file() and os.access(path, os.X_OK)
+        except (OSError, ValueError):
+            executable = False
+        if not executable:
+            reason = "does not point to an executable file"
+        elif wsl and (path.suffix.lower() == ".exe" or path.resolve().suffix.lower() == ".exe"):
+            reason = "must point to an executable inside WSL"
+        else:
+            basename = path.name if path.name.isprintable() and path.name.strip() else None
+            name = next((name for name, app, commands in _TEMPORARY_BROWSERS
+                         if basename == app or basename in commands), basename)
+            return TemporaryBrowser(name, configured)
+    return TemporaryBrowser(override_reason=f"{_TEMPORARY_BROWSER_SETTING} {reason}.")
+
+
+def temporary_browser_selection(home=None):
+    """Resolve the executable and the catalog label for the same isolated launch."""
+    if sys.platform not in ("darwin", "linux"):
+        return TemporaryBrowser()
+    home = home or Path.home()
+    wsl = sys.platform == "linux" and running_in_wsl()
+    override = _temporary_browser_override(home, wsl)
+    if override.executable:
+        return override
+    for name, app, commands in _TEMPORARY_BROWSERS:
+        if sys.platform == "darwin":
+            if command := _mac_browser_executable(app, home):
+                # DevTools MCP's stable Chrome lookup only checks /Applications.
+                if name == "Chrome" and Path(command).is_relative_to(_MAC_APPLICATIONS):
+                    command = None
+                return TemporaryBrowser(name, command, override.override_reason)
+        else:
+            for alias in commands:
+                if command := shutil.which(alias):
+                    path = Path(command)
+                    if path.is_absolute() and not (wsl and path.resolve().suffix.lower() == ".exe"):
+                        return TemporaryBrowser(name, command, override.override_reason)
+    return override
+
+
+WSL_TEMPORARY_BROWSER_MISSING = "Temporary mode needs a Chromium-based browser installed inside WSL."
 WSL_TEMPORARY_BROWSER_INSTALL = "sudo apt install ./google-chrome-stable_current_amd64.deb"
 
 
-def _temporary_browser_runtime(home=None):
+def _temporary_browser_runtime(home=None, browser=None):
     runtime = _browser_npx(home)
-    if sys.platform != "linux" or not running_in_wsl():
-        return runtime, []
-    # Node runs in WSL for this mode. Pin a Linux executable so Puppeteer
-    # cannot choose a Windows browser and cross the WSL debugging boundary.
-    for name in ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser"):
-        command = shutil.which(name)
-        if command and Path(command).resolve().suffix.lower() != ".exe":
-            options = ["--executablePath", command]
-            # A dashboard started by a systemd user service has no DISPLAY, so
-            # a headful Temporary Chrome cannot start even though WSLg owns an
-            # X socket somewhere else. Temporary is agent-only; running it
-            # headless keeps it usable without showing a window to the user.
-            if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-                options.append("--headless")
-            return runtime, options
-    raise ToolsError(WSL_TEMPORARY_BROWSER_MISSING)
+    browser = browser or temporary_browser_selection(home)
+    options = ["--executablePath", browser.executable] if browser.executable else []
+    if sys.platform == "linux" and running_in_wsl():
+        # Pin a Linux executable so Puppeteer cannot cross the WSL boundary.
+        if not browser.executable:
+            raise ToolsError(WSL_TEMPORARY_BROWSER_MISSING)
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            options.append("--headless")
+    return runtime, options
 
 
 def check_managed_browser_config(codex_config):
@@ -1695,12 +1774,15 @@ def browser_mcp_for_tools(tools, codex_config=None):
     return _browser_mcp(mode) if codex_config is None else _browser_mcp(mode, codex_config)
 
 
-def launch_browser_modes(codex_config, *, home=None, unavailable=None,
+def launch_browser_modes(codex_config, *, home=None, unavailable=None, temporary_info=None,
                          legacy_new_spawn=True, sandbox="off", standalone=False,
                          ego_sandboxes=None, managed_resume=False):
     choices = {key: ["off"] for key in ("claude-code", "codex", "dsh", "hermes")}
+    browser = temporary_browser_selection(home)
+    if temporary_info is not None and browser.override_reason:
+        temporary_info["override_reason"] = browser.override_reason
     try:
-        _temporary_browser_runtime(home)
+        _temporary_browser_runtime(home, browser)
     except ToolsError as error:
         have_temporary = False
         if unavailable is not None:
@@ -1713,6 +1795,8 @@ def launch_browser_modes(codex_config, *, home=None, unavailable=None,
             unavailable["temporary"] = detail
     else:
         have_temporary = True
+        if temporary_info is not None and browser.name:
+            temporary_info["name"] = browser.name
         for modes in choices.values():
             modes.append("temporary")
     choices["claude-code"].append("personal")
@@ -2384,9 +2468,14 @@ def prompt_text(spec: dict, provider: str, standalone: bool = False) -> str:
         label = _personal_browser_registry()["PERSONAL_BROWSERS"][personal][0]
         head += (f" My Browser uses {label} through chrome-devtools MCP. If the browser "
                  "asks for debugging approval, wait for the operator to choose Allow.")
-    elif mode:
-        head += " The Browser setting is " + ("Temporary Chrome." if mode == "temporary" else "My Browser.")
-        if mode == "personal" and provider != "claude":
+    elif mode == "temporary":
+        browser = temporary_browser_selection()
+        head += (f" The Browser setting is Temporary {browser.name or 'browser'} (isolated)."
+                 if browser.executable and browser.name != "Chrome"
+                 else " The Browser setting is Temporary Chrome.")
+    elif mode == "personal":
+        head += " The Browser setting is My Browser."
+        if provider != "claude":
             head += (' If Chrome shows “Allow remote debugging?”, wait for the operator to allow '
                      'the connection. If the browser tool times out connecting, report that to ' + report_to + '.')
     screen = spec["tools"].get("screen")

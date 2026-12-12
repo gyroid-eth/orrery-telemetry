@@ -210,6 +210,10 @@ source 専用 helper で、`RESOLVED_AGENT` と解決 source を caller へ返�
 
 My Browser を明示するには `--tools browser-mode:personal,browser-personal:<id>` を使います。ID は Google Chrome の `chrome`、Brave Browser の `brave`、Microsoft Edge の `edge` です。従来の My Chrome は Chrome のデータフォルダーだけを探索していました。ブラウザーを明示すると、起動前の確認と MCP が同じブラウザーの安定版の `DevToolsActivePort` を参照します。macOS では macOS の Node.js、WSL2 では Windows の Node.js を使います。macOS と WSL2 のどちらでも 3 ブランドすべてを選べ、接続できない場合は readiness の理由を表示します。選んだブラウザーの Inspect ページでリモートデバッグを有効にし、接続許可を求められたらブラウザー上で応答します。従来の Claude 拡張機能は `--claude-chrome` または device 指定を使います。Temporary Chrome には専用の一時データフォルダーを使います。
 
+Temporary は Chrome、Chromium、Brave、Edge、Vivaldi の順に探します。macOS では `/Applications` と `~/Applications`、Linux と WSL では `PATH` を確認します。自動探索で `/Applications` の Chrome が見つかった場合は Chrome DevTools MCP の既定の起動方法を使います。`~/Applications` の Chrome などは実行ファイルを `--executablePath` に渡します。Temporary は常に `--isolated` で起動し、専用のデータフォルダーを使います。
+
+実行ファイルを固定するには、`${AGENTSTACK_HOME:-$HOME/.agentstack}/env.sh` に絶対パスを書きます。記入例は `export AGENTSTACK_TEMPORARY_BROWSER_EXECUTABLE='/Applications/Brave Browser.app/Contents/MacOS/Brave Browser'` です。ランチャーの環境変数に同じ項目があれば優先します。WSL では Linux 側の実行ファイルを指定します。空なら自動探索します。パスが存在しない、相対パス、実行不可の場合は、起動カタログに理由を表示して自動探索に戻ります。
+
 Claude in Chrome の起動時の質問は、子の端末を開いたまま デスクトップクライアント の「need you」に表示します。端末で利用者が答えると、Claude は起動時に受け取った依頼を続けます。
 
 Claude が `AskUserQuestion` で選択肢つきの質問をした場合も、端末を開いたまま待ちます。回答するまで初回タスクの未開始通知は送らず、回答後に続きを確認します。transcript の行が改行される前に書き出された場合も、その行が完全な JSON ならすぐ読みます。

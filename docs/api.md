@@ -263,6 +263,8 @@ API 66 は、紐づけを確認済みの会話の最後の turn が出力上限�
 
 API 49 は `GET /api/spawn-names` にハーネス別の `browser_modes` を追加します。起動時に `tools.browser_mode` へ `off`、`temporary`、`personal` のいずれかを指定します。従来の Browser 指定との併用はできません。
 
+Temporary を使えるとき、`GET /api/spawn-names` の `browser.temporary_browser_name` に選択したブラウザーの表示名が入ります。スマホの起動カタログは対応するハーネスに同じ項目を返します。「Temporary」に表示名を続け、名前が無いか空のときは「Temporary Chrome」を表示します。起動時は `browser_mode: "temporary"` を指定し、個人用ブラウザーの ID は省略します。実行ファイルの設定が無効な場合は `browser.temporary.override_reason` に理由を返し、自動探索を続けます。
+
 カタログで ego lite を使える場合は、`tools.browser_mode: "ego"` とし、`tools.browser_auth`（`public` または `login`）か、カタログにあるプロフィールの ID を `tools.browser_profile` に指定します。ログイン用プロフィールが複数あるときは、使用する ID も指定します。
 
 API 81 では、利用できない場合に `browser.temporary.reason`、`browser.harness_reasons`、`computer_use_reason` に理由を返します。Fresh の委任では Browser と Computer use の Off を明示できます。

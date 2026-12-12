@@ -95,7 +95,7 @@ def test_launch_browser_modes_offers_ego_only_when_ready(monkeypatch):
     monkeypatch.setattr(child_tools.sys, "platform", "darwin")
     monkeypatch.setattr(child_tools, "ego_state",
                         lambda home=None, refresh=False: {"state": "ready", "version": "v", "binary": "/x"})
-    monkeypatch.setattr(child_tools, "_temporary_browser_runtime", lambda home=None: (None, []))
+    monkeypatch.setattr(child_tools, "_temporary_browser_runtime", lambda *_: (None, []))
     modes = child_tools.launch_browser_modes({})
     assert "ego" in modes["claude-code"] and "ego" in modes["antigravity"]
     monkeypatch.setattr(child_tools, "ego_state",
@@ -413,7 +413,7 @@ def test_wsl_spawn_preflight_matches_catalog_policy(wsl_ego, monkeypatch, tmp_pa
 def test_wsl_catalog_and_claude_launch_modes(wsl_ego, monkeypatch, tmp_path, legacy, sandbox,
                                            standalone, allowed, reason):
     monkeypatch.setattr(child_tools, "ego_state", lambda home=None: {"state": "ready"})
-    monkeypatch.setattr(child_tools, "_temporary_browser_runtime", lambda home=None: (None, []))
+    monkeypatch.setattr(child_tools, "_temporary_browser_runtime", lambda *_: (None, []))
     unavailable = {}
     modes = child_tools.launch_browser_modes({}, home=tmp_path, unavailable=unavailable,
                                              legacy_new_spawn=legacy, sandbox=sandbox, standalone=standalone)
