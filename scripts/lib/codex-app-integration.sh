@@ -939,7 +939,23 @@ MANIFEST="$INSTALL_DIR/install-state.json"
   exit 1
 }
 
-PYTHONDONTWRITEBYTECODE=1 python3 - "$MANIFEST" "$DRY_RUN" "$PURGE_DATA" "$KEEP_PAYLOAD" "$SCRIPT_DIR" <<'PY'
+# The removal path imports tomllib in codex_plugin_trust. macOS system Python
+# may be 3.9 and lack tomllib, so use the interpreter pinned by the installer.
+PYTHON_BIN="${AGENTSTACK_PYTHON:-}"
+if [[ -f "$INSTALL_DIR/env.sh" ]]; then
+  # shellcheck disable=SC1090
+  . "$INSTALL_DIR/env.sh"
+  PYTHON_BIN="${AGENTSTACK_PYTHON:-$PYTHON_BIN}"
+fi
+if [[ -z "$PYTHON_BIN" ]]; then
+  PYTHON_BIN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("python_binary", ""))' "$MANIFEST" 2>/dev/null || true)"
+fi
+if [[ -z "$PYTHON_BIN" || ! -x "$PYTHON_BIN" ]]; then
+  echo "A usable pinned Python is required to remove the Codex App integration." >&2
+  exit 1
+fi
+
+PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" - "$MANIFEST" "$DRY_RUN" "$PURGE_DATA" "$KEEP_PAYLOAD" "$SCRIPT_DIR" <<'PY'
 import json
 import os
 import pathlib
