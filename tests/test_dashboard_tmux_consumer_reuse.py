@@ -162,6 +162,47 @@ def test_display_retries_inventory_changed_inside_the_same_socket(endpoint, monk
     assert (after["session_id"] != before["session_id"]) == (change == "session")
 
 
+def test_provider_monitor_reads_one_fresh_inventory_per_sample(endpoint, monkeypatch):
+    tmux = endpoint["tmux"]
+    consumer = server._legacy_tmux_consumer()
+    run = consumer.transport.run
+    commands = []
+    observed = {}
+
+    def count_command(argv, **kwargs):
+        commands.append("inventory" if ";" in argv else argv[3])
+        return run(argv, **kwargs)
+
+    def record_session(name, session, agent, tree):
+        observed[name] = session
+        return "codex", "agent", False, None
+
+    agents = {name: {"program": "codex"} for name in ("Alpha", "Beta")}
+    monkeypatch.setattr(consumer.transport, "run", count_command)
+    monkeypatch.setattr(server, "agentmail_state", lambda **kwargs: (agents, {}))
+    monkeypatch.setattr(server, "_process_tree_snapshot", lambda: {})
+    monkeypatch.setattr(server, "_tmux_row_state", record_session)
+
+    def sample():
+        observed.clear()
+        commands.clear()
+        server._provider_stall_samples()
+        assert commands == ["inventory"]
+        return dict(observed)
+
+    assert set(sample()) == {"Alpha"}
+    tmux("new-session", "-d", "-s", "Beta", "sleep 600")
+    added = sample()
+    assert set(added) == {"Alpha", "Beta"}
+    tmux("set-environment", "-t", "=Beta", "PARENT_AGENT", "NewParent")
+    assert sample()["Beta"]["parent_agent"] == "NewParent"
+    tmux("kill-session", "-t", "=Beta")
+    tmux("new-session", "-d", "-s", "Beta", "sleep 600")
+    assert sample()["Beta"]["session_id"] != added["Beta"]["session_id"]
+    tmux("kill-session", "-t", "=Beta")
+    assert set(sample()) == {"Alpha"}
+
+
 def test_display_retries_a_mismatched_batched_inventory(endpoint, monkeypatch):
     expected = server.tmux_state()
     consumer = endpoint["built"][-1]

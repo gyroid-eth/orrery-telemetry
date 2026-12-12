@@ -11116,7 +11116,15 @@ def _stall_parent(name: str, generation: str) -> str | None:
 @_with_registration_batch
 def _provider_stall_samples(human_samples=None):
     samples = []
-    sessions = tmux_state()
+    # Each monitor tick needs a fresh inventory, including when a session name
+    # is reused. Older installations can still use the ordinary tmux reads.
+    if _display_tmux_identity() is None:
+        sessions = tmux_state()
+    else:
+        sessions, complete = _observe_display_tmux()
+        if not complete:
+            # A session with no matching pane witness cannot supply evidence.
+            sessions = {name: row for name, row in sessions.items() if row["pane_pid"]}
     try:
         agents, _ = agentmail_state(instruction_names=())
     except TypeError:
