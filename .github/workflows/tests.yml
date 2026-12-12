@@ -286,6 +286,11 @@ jobs:
           brew install fswatch
           env -u TMUX -u TMUX_PANE PYTHONPATH=. python3 -m pytest -q -n 1 \
             tests/test_mail_watcher_recovery_scan.py::test_real_event_backend_watches_atomic_renames_after_delivery
+      - name: Report proposed macOS file selection
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && matrix.shard && (steps.full.outcome == 'success' || steps.full.outcome == 'failure') }}
+        continue-on-error: true
+        shell: bash
+        run: python3 scripts/ci_shadow_report.py --macos-files "$RUNNER_TEMP/ci-full.xml" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Separate job IDs let the required check verify every Python version.
   tests-py311:
