@@ -667,7 +667,11 @@ def command(state_dir, name, *, tools=None, runtime_dir=None):
                                                  provider=source['program'], sandbox=ego_sandbox(source),
                                                  managed_resume=bool(source.get('resume_session_id')))
         invocation = f"({ego_prefix}{invocation})"
-    return (environment + invocation + '; native_rc=$?; marker_rc=0; printf "%s\\n" "$native_rc" > ' + marker +
+    # A tmux server started in a deleted worktree can ignore new-session -c.
+    # Keep a failed cd on the same exit-record and cleanup path as the CLI.
+    workspace = shlex.quote(source['cwd'])
+    launch = f'cd -- {workspace} && {{ {environment}{invocation}; }}'
+    return (launch + '; native_rc=$?; marker_rc=0; printf "%s\\n" "$native_rc" > ' + marker +
             ' || marker_rc=1; ' + cleanup +
             ' || exit $?; test "$marker_rc" = 0 || exit "$marker_rc"; exit "$native_rc"')
 

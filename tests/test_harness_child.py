@@ -2,9 +2,12 @@
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 import sys
+import tempfile
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -330,10 +333,8 @@ os.chmod(a.out,0o600)
     assert 'end your turn and keep the session open' in instructions
     assert 'Do not wait in a sleep loop.' in instructions
     assert not any(word in instructions.lower() for word in ('codex', 'claude-code'))
-    import shlex
     invocation = child.command(state, 'FixtureChild').split('; native_rc=$?',1)[0]
     assert f"PATH={ROOT / 'bin'}:" in invocation
-    assert shlex.split(invocation)[-1] == Path(args.prompt_file).read_text()
     result=child.subprocess.run(['/bin/bash','-c',invocation],capture_output=True,text=True,cwd=tmp_path,check=True)
     assert json.loads(result.stdout)==[Path(args.prompt_file).read_text()]
     assert source.get('helper_model') == (helper if helper=='alternate' else None)
@@ -594,6 +595,82 @@ def test_static_validation_cache_covers_models_failure_and_file_changes(tmp_path
         with pytest.raises(ValueError,match='invalid_effort'):
             child.selection(str(manifest),'hermes','strata','main')
     assert len(calls)==6
+
+
+@pytest.fixture
+def darwin_tmux():
+    if sys.platform != "darwin":
+        pytest.skip("macOS tmux cwd reproduction")
+    binary = shutil.which("tmux")
+    if not binary:
+        pytest.skip("real tmux required")
+    with tempfile.TemporaryDirectory(prefix="ags-cwd-", dir="/tmp") as directory:
+        root = Path(directory).resolve()
+        env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
+        env.update(HOME=str(root), TMUX_TMPDIR=str(root), SHELL="/bin/bash")
+        command = [binary, "-L", "cwd-regression", "-f", os.devnull]
+
+        def tmux(*args, cwd=root, check=True):
+            return subprocess.run(
+                [*command, *args], cwd=cwd, env=env, text=True,
+                capture_output=True, check=check, timeout=10,
+            ).stdout
+
+        try:
+            yield root, tmux
+        finally:
+            tmux("kill-server", check=False)
+
+
+def test_native_harness_starts_in_workspace_on_tmux_server_with_deleted_cwd(darwin_tmux, monkeypatch):
+    root, tmux = darwin_tmux
+    stale = root / "deleted worktree"
+    stale.mkdir()
+    workspace = root / "child's $worktree"
+    workspace.mkdir()
+    tmux("new-session", "-d", "-s", "seed", "-c", str(stale), "exec /bin/sleep 30", cwd=stale)
+    stale.rmdir()
+
+    state = root / "state"
+    observed = root / "native-cwd"
+    private(state / "input.json", {"agent_name": "FixtureChild", "cwd": str(workspace)})
+    probe = (
+        'cwd=$(/bin/pwd -P) || cwd="getcwd failed"; '
+        'printf "%s\n" "$cwd" > "$1.pending"; /bin/mv "$1.pending" "$1"; exec /bin/sleep 30'
+    )
+    private(state / "launch.json", {
+        "argv": ["/bin/sh", "-c", probe, "cwd-probe", str(observed)], "env": {}, "cwd": str(workspace),
+    })
+    private(root / "hooks" / "cleanup-child-agent.sh", "exit 0\n")
+    monkeypatch.setattr(child, "ROOT", root)
+    command = child.command(state, "FixtureChild")
+    tmux("new-session", "-d", "-s", "harness", "-c", str(workspace), "unset NO_COLOR; " + command)
+
+    deadline = time.monotonic() + 5
+    while not observed.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert observed.is_file(), tmux("capture-pane", "-p", "-t", "harness:")
+    assert observed.read_text().rstrip("\n") == str(workspace)
+    assert tmux("display-message", "-p", "-t", "harness:", "#{pane_current_path}").rstrip("\n") == str(workspace)
+
+
+def test_native_harness_does_not_launch_when_workspace_is_missing(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    workspace = tmp_path / "deleted worktree"
+    marker = tmp_path / "native-ran"
+    private(state / "input.json", {"agent_name": "FixtureChild", "cwd": str(workspace)})
+    private(state / "launch.json", {
+        "argv": ["/usr/bin/touch", str(marker)], "env": {}, "cwd": str(workspace),
+    })
+    private(tmp_path / "hooks" / "cleanup-child-agent.sh", "exit 0\n")
+    monkeypatch.setattr(child, "ROOT", tmp_path)
+
+    result = subprocess.run(
+        ["/bin/bash", "-c", child.command(state, "FixtureChild")],
+        cwd=tmp_path, capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode != 0 and str(workspace) in result.stderr
+    assert not marker.exists()
 
 
 @pytest.mark.parametrize('cleanup_exit', [0, 7])

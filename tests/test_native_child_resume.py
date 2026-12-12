@@ -373,6 +373,12 @@ if __name__ == '__main__':
     return runtime, state, directory, generator
 
 
+def resume_invocation_words(command):
+    launch = command.split('; native_rc=$?', 1)[0]
+    # The cd guard groups the launch in Bash. Its closing tokens are not argv.
+    return shlex.split(launch.removesuffix('; }'))
+
+
 def test_resume_suite_ignores_unrelated_user_browser_settings(tmp_path):
     # A legitimate user configuration must not become an input to resume fixtures.
     home = tmp_path / 'user-home'
@@ -404,8 +410,7 @@ def test_prepare_and_foreground_resume_keep_exact_id_and_profile(tmp_path, monke
     proxy = native.read(source['mcp_config'])['mcpServers']['orrery-mail']['env']
     assert proxy['AGENTSTACK_PROXY_PROGRAM'] == harness
     assert proxy['AGENTSTACK_PROXY_TOKEN_FILE'] == str(runtime / 'agent_token_FirstAgent')
-    invocation = native.resume_command(runtime, 'FirstAgent').split('; native_rc=$?', 1)[0]
-    assert shlex.split(invocation)[-1] == 'owned-session'
+    assert resume_invocation_words(native.resume_command(runtime, 'FirstAgent'))[-1] == 'owned-session'
     current = resume._load_state(runtime / 'child-agents/FirstAgent.json')
     assert current['retired_at'] is None and 'resume_in_progress_at' not in current
     assert current['harness_state_dir'] == str(directory)
@@ -475,7 +480,7 @@ def test_prepared_resume_cli_in_isolated_minimal_environment(tmp_path, monkeypat
         env={'HOME': str(tmp_path), 'PATH': '/usr/bin:/bin'}, cwd='/',
         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
-    assert shlex.split(result.stdout.split('; native_rc=$?', 1)[0])[-1] == 'owned-session'
+    assert resume_invocation_words(result.stdout)[-1] == 'owned-session'
     assert state['registration_token'] not in result.stdout + result.stderr
     current = resume._load_state(runtime / 'child-agents/FirstAgent.json')
     assert current['retired_at'] is None and 'resume_in_progress_at' not in current
@@ -546,8 +551,8 @@ def test_real_dsh_generator_round_trip_preserves_owned_native_session(tmp_path, 
     assert proxy['config']['env']['AGENTSTACK_PROXY_PROGRAM'] == 'dsh'
     assert proxy['config']['env']['AGENTSTACK_PROXY_TOKEN_FILE'] == str(runtime / ('agent_token_' + args.agent_name))
     assert next(row for row in blocks if row.get('id') == 'tool-subagent')['config']['agentOptions']['model'] == 'b'
-    invocation = native.resume_command(runtime, args.agent_name).split('; native_rc=$?', 1)[0]
-    assert shlex.split(invocation)[-2:] == ['--resume', 'exact-owned-id']
+    command = native.resume_command(runtime, args.agent_name)
+    assert resume_invocation_words(command)[-2:] == ['--resume', 'exact-owned-id']
     # The synthetic node is deliberately invalid: this test generates a plan,
     # never executes a runtime, provider plugin, credential helper or Mail RPC.
 
@@ -690,12 +695,12 @@ def test_real_hermes_generator_round_trip_preserves_owned_native_session(tmp_pat
         proxy = overlay['mcp_servers']['orrery-mail']['env']
         assert proxy['AGENTSTACK_PROXY_PROGRAM'] == 'hermes'
         assert proxy['AGENTSTACK_PROXY_TOKEN_FILE'] == str(runtime / ('agent_token_' + args.agent_name))
-        invocation = native.resume_command(runtime, args.agent_name).split('; native_rc=$?', 1)[0]
+        command = native.resume_command(runtime, args.agent_name)
         if changed_profile == 'dynamic':
             assert model_checks == ['https://three.invalid/v1']
             final = native.read(directory / 'input.json')
             assert (final['backend_id'], final['url_index'], final['model']) == (backend, 2, 'new-wire-id')
-        assert shlex.split(invocation)[-2:] == ['--resume', 'exact-hermes-id']
+        assert resume_invocation_words(command)[-2:] == ['--resume', 'exact-hermes-id']
 
 
 @pytest.mark.parametrize('harness', ['dsh', 'hermes'])
