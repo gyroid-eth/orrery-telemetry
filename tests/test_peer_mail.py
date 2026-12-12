@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from cryptography import x509
@@ -1071,10 +1072,25 @@ def test_mtls_rejects_untrusted_client_and_wrong_server_pin_and_wildcard_bind(tm
             ],
             retry_delay=0.0,
         )
-        with pytest.raises(PeerMailDeliveryError) as rogue_exc:
-            rogue_client.deliver("srv", {"delivery_id": "d1"})
-        assert rogue_exc.value.code in {"NOT_AUTHORIZED", "PEER_UNREACHABLE"}
+        # The server may close during the write, before the client reads the
+        # TLS alert. Wait for the real handler to finish before checking delivery.
+        httpd = srv._httpd
+        assert httpd is not None
+        handle = httpd.process_request_thread
+        finished = threading.Event()
+
+        def handle_and_signal(request, address):
+            handle(request, address)
+            finished.set()
+
+        with patch.object(httpd, "process_request_thread", side_effect=handle_and_signal) as handler:
+            with pytest.raises(PeerMailDeliveryError) as rogue_exc:
+                rogue_client.deliver("srv", {"delivery_id": "d1"})
+            assert finished.wait(timeout=5)
+            handler.assert_called_once()
         assert seen == []
+        assert rogue_exc.value.code in {"NOT_AUTHORIZED", "PEER_DELIVERY_UNCONFIRMED"}
+        assert rogue_exc.value.recoverable is False
 
         # 2. Wrong server cert SHA-256 pin is rejected with NOT_AUTHORIZED
         wrong_pin_client = PeerMailHttpsClient(
