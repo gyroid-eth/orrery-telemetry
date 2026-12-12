@@ -391,10 +391,34 @@ def test_duplicates_are_deduplicated_but_conflicting_efforts_fall_back():
     assert models.resolve_catalog().source == "bundled"
 
 
-@pytest.mark.parametrize("bad_levels", [None, "high", [{}], [{"effort": []}], [{"effort": "not-an-effort"}]])
+@pytest.mark.parametrize("bad_levels", [None, "high", [{}], [{"effort": []}]])
 def test_changed_effort_schema_never_advertises_unvalidated_tiers(bad_levels):
     cache([row("gpt-future", supported_reasoning_levels=bad_levels)])
     assert "gpt-future" not in models.resolve_catalog().models
+
+
+def test_unknown_reasoning_tier_keeps_the_model_and_is_not_advertised():
+    cache([row("gpt-9-astra", ("low", "high", "xhigh", "persistent")),
+           row("gpt-9-perpetual", ("persistent",))])
+    catalog = models.resolve_catalog()
+    assert "gpt-9-astra" in catalog.models and "gpt-9-perpetual" in catalog.models
+    assert catalog.efforts["gpt-9-astra"] == models.EffortPolicy(
+        ("low", "high", "xhigh"), models.DEFAULT_EFFORT)
+    assert catalog.efforts["gpt-9-perpetual"] == models.EffortPolicy((), "")
+    provider = models.provider_catalog()
+    assert "persistent" not in provider["model_efforts"]["gpt-9-astra"]
+    assert provider["model_efforts"]["gpt-9-perpetual"] == []
+
+
+@pytest.mark.parametrize("efforts, expected", [
+    (("low", "xhigh"), models.DEFAULT_EFFORT),
+    (("low", "high"), "low"),
+])
+def test_unknown_default_reasoning_tier_falls_back_to_a_known_tier(efforts, expected):
+    data = row("gpt-9-astra", efforts)
+    data["default_reasoning_level"] = "persistent"
+    cache([data])
+    assert models.resolve_catalog().efforts["gpt-9-astra"] == models.EffortPolicy(efforts, expected)
 
 
 def test_explicit_allowlist_wins_and_keeps_fixed_default(monkeypatch):
