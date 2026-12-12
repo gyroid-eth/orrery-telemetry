@@ -15,7 +15,6 @@ import shlex
 import socket
 import stat
 import subprocess
-import sys
 import time
 import threading
 import weakref
@@ -65,7 +64,7 @@ class _PinnedIdentity(tuple):
 
 
 def _pin_socket(path, identity, changed):
-    if identity is None or sys.platform != 'linux':
+    if identity is None or not hasattr(os, 'O_PATH'):
         return identity
     pinned = _PinnedIdentity(identity)
     pinned._owner = _PinnedIdentity._Owner()

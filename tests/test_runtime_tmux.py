@@ -184,7 +184,6 @@ def test_linux_socket_reference_tracks_identity_lifetime_and_rejects_a_race(endp
     system.fstat = lambda fd: endpoint.lstat()
     system.close = closed.append
     namespace = API['_pin_socket'].__globals__
-    monkeypatch.setitem(namespace, 'sys', SimpleNamespace(platform='linux'))
     monkeypatch.setitem(namespace, 'os', system)
     transport, _ = fake_transport(endpoint, '')
     identity = transport.identity
