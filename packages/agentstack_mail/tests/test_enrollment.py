@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import hashlib
 import json
-import os
 import sys
+import tempfile
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Awaitable, Callable, ParamSpec
 
@@ -83,12 +83,15 @@ async def _setup_database(
     return database, agent_id
 
 
+@pytest.fixture(name="tmp_path")
+def _short_enrollment_path() -> Iterator[Path]:
+    # Keep the socket below the 100-byte limit, including across server restarts.
+    with tempfile.TemporaryDirectory(prefix="enroll-", dir=Path("/tmp").resolve()) as root:
+        yield Path(root)
+
+
 async def _start_server(tmp_path: Path) -> EnrollmentControlServer:
-    short_root = Path("/private/tmp") / f"orrery-enroll-tests-{os.getuid()}"
-    short_root.mkdir(mode=0o700, exist_ok=True)
-    short_root.chmod(0o700)
-    suffix = hashlib.sha256(str(tmp_path).encode()).hexdigest()[:16]
-    server = EnrollmentControlServer(short_root / f"{suffix}.sock")
+    server = EnrollmentControlServer(tmp_path / "enroll.sock")
     await server.start()
     return server
 
