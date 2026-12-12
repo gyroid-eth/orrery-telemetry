@@ -901,9 +901,15 @@ function mailLookupRoute(m){
  return {prefix:'/view/peer-relay/'+encodeURIComponent(remoteSlug),a:qualifiedSender,b:tp.base,
   direction:qualifiedSender===tp.base?'both':'forward'};
 }
+// The Mail id the notification carried (#949). Only it identifies the Mail:
+// a nearby Mail with the same subject or preview is never a substitute.
+function mailMessageId(m){
+ const id=m?.message_id;
+ return Number.isSafeInteger(id)&&id>0?String(id):'';
+}
 async function fetchFullMail(m,ts,signal){
- const route=mailLookupRoute(m);
- if(!route)throw Error('Full Mail unavailable.');
+ const route=mailLookupRoute(m),id=mailMessageId(m);
+ if(!route||!id)throw Error('Full Mail unavailable.');
  const tsSec=typeof ts==='string'&&ts?Date.parse(ts)/1000:NaN;
  if(!Number.isFinite(tsSec))throw Error('Full Mail unavailable.');
  const windows=(Date.now()/1000-tsSec>82800)?['all']:['day','all'];
@@ -914,12 +920,6 @@ async function fetchFullMail(m,ts,signal){
   if(response.status===503&&data?.error==='peer_relay_unavailable')throw Error('Other machine unavailable.');
   return {status:response.status,ok:response.ok,data};
  };
- const previewNorm=normMailText(m.body).replace(/(?:\.{3}|…)\s*$/,'').trim();
- if(!previewNorm)throw Error('Full Mail unavailable.');
- // Notifications cut raw body text (2000, then 480/240/120/60 chars) and do
- // not remove Markdown; after the same normalization the preview is the body's
- // prefix, never a later fragment.
- const bodyMatches=fullText=>normMailText(fullText).startsWith(previewNorm);
  for(const win of windows){
   const query=new URLSearchParams({window:win,a:route.a,b:route.b,direction:route.direction});
   const listed=await readJson(route.prefix+'/view/mail?'+query);
@@ -941,26 +941,16 @@ async function fetchFullMail(m,ts,signal){
    const xPrior=(x.event_at||0)<=tsSec+60?0:1,yPrior=(y.event_at||0)<=tsSec+60?0:1;
    return xPrior-yPrior;
   });
-  let matched=null;
-  for(let i=0;i<candidates.length;i++){
-   const ev=candidates[i];
-   if(i>0&&m.subject&&m.subject!=='(no subject)'){
-    const subQuery=new URLSearchParams({window:win,event:ev.key,mode:'subject'});
-    const sub=await readJson(route.prefix+'/view/message?'+subQuery);
-    if(sub.ok&&typeof sub.data?.subject==='string'&&!mailSubjectMatches(m.subject,sub.data.subject))continue;
-   }
-   const msgQuery=new URLSearchParams({window:win,event:ev.key});
+  for(const ev of candidates){
+   // The relay returns a body only when this event is the claimed Mail; any
+   // other event answers mail_message_mismatch without its body.
+   const msgQuery=new URLSearchParams({window:win,event:ev.key,message:id});
    const msg=await readJson(route.prefix+'/view/message?'+msgQuery);
-   if(!msg.ok||typeof msg.data?.body!=='string'||typeof msg.data?.subject!=='string')throw Error('Full Mail unavailable.');
-   if(mailSubjectMatches(m.subject,msg.data.subject)&&bodyMatches(msg.data.body)){
-    if(matched){
-     const same=matched.subject===msg.data.subject&&matched.body===msg.data.body
-      &&matched.body_truncated===(msg.data.body_truncated===true);
-     if(!same)throw Error('Full Mail unavailable.');
-    }else matched={subject:msg.data.subject,body:msg.data.body,body_truncated:msg.data.body_truncated===true};
-   }
+   if(msg.status===404&&msg.data?.error==='mail_message_mismatch')continue;
+   if(!msg.ok||typeof msg.data?.body!=='string'||typeof msg.data?.subject!=='string'
+    ||!mailSubjectMatches(m.subject,msg.data.subject))throw Error('Full Mail unavailable.');
+   return {subject:msg.data.subject,body:msg.data.body,body_truncated:msg.data.body_truncated===true};
   }
-  if(matched)return matched;
   if(win==='day'&&windows.length>1)break;
  }
  throw Error('Full Mail unavailable.');
@@ -995,7 +985,7 @@ function mailCard(raw,ts,images){
  let closedNote=note.textContent,fullState=null,fullLoading=false,bodyNode=null,actions=null;
  const openNote=()=>fullState?(fullState.body_truncated?'Full Mail (shortened) · tap to hide':'Full Mail · tap to hide'):(m.coverage==='preview'?'Recorded preview · tap to hide':m.coverage==='unavailable'?'Body not in the record · tap to hide':'Recorded body · tap to hide');
  function attachFullAction(){
-  if(!m.incomplete||fullState||actions||!normMailText(m.body).replace(/(?:\.{3}|…)\s*$/,'').trim())return;
+  if(!m.incomplete||fullState||actions||!mailMessageId(m))return;
   actions=make('div','conversation-mail-actions');
   const fullBtn=make('button','icon-button conversation-mail-full');
   fullBtn.type='button';fullBtn.title='Show full Mail';fullBtn.setAttribute('aria-label','Show full Mail');

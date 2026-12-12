@@ -1,6 +1,7 @@
 """Explicit, bounded view-only projections; no filesystem or provider readers."""
 from __future__ import annotations
 
+import hashlib
 import math
 import json
 import re
@@ -25,6 +26,7 @@ WINDOWS = {'all': None, 'day': 86400, '15m': 900,
 NAME = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,95}\Z')
 MODEL = re.compile(r'[A-Za-z0-9_.:+-]+(?:/[A-Za-z0-9_.:+-]+)?\Z')
 EVENT_KEY = re.compile(r'[a-f0-9]{32}\Z')
+MAIL_MESSAGE_ID = re.compile(r'[1-9][0-9]{0,17}\Z')
 MAIL_INSTANCE_UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z')
 
 
@@ -902,6 +904,17 @@ def checked_content(raw, *, content=True):
 _UNSET = object()
 
 
+class MailMessageMismatch(Exception):
+    """The event is a current, valid delivery of a different Mail (#949)."""
+
+
+def mail_fingerprint(scope, message_id):
+    # The same per-message digest graph_data.mobile_mail_detail returns. The
+    # relay can confirm the Mail id a notification carried without any id
+    # leaving the reader.
+    return hashlib.sha256(f'{scope}:{message_id}'.encode()).hexdigest()[:32]
+
+
 def _check_mail_instance(raw, expected_instance):
     if expected_instance is _UNSET:
         return
@@ -1048,7 +1061,8 @@ class MobileMailStore:
             if self._closed or self._generation!=generation:raise LookupError('reader_generation_changed')
         return {'subject':subject,'importance':importance if importance in ('high','urgent') else 'normal'}
 
-    def message(self,window,key,*,expected_instance=_UNSET):
+    def message(self,window,key,*,expected_instance=_UNSET,message_id=None):
+        if message_id is not None and (type(message_id) is not int or message_id<=0):raise ValueError('message_id')
         expected,scope,generation,stored_instance=self._issued_event(window,key)
         expected_inst=stored_instance if expected_instance is _UNSET else expected_instance
         shadow=next((n for n in (expected.get('source'),expected.get('target'))
@@ -1065,6 +1079,10 @@ class MobileMailStore:
                     if generation==self._generation:self._clear();self._scope=None
                 raise LookupError('event_scope_changed')
             if revision['event']!=expected:raise LookupError('event_changed')
+            # A different Mail is a valid read, not a stale one: it raises past
+            # the handler below and leaves the cache intact.
+            if message_id is not None and revision['fingerprint']!=mail_fingerprint(scope,message_id):
+                raise MailMessageMismatch('different_mail')
             with self._lock:
                 cached=self._cache.get(revision['fingerprint'])
                 item=deepcopy(cached[2]) if cached and cached[2]['revision']==revision['revision'] else None

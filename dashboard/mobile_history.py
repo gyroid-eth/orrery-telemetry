@@ -155,10 +155,16 @@ def project_mail(item, body_limit=MAX_MAIL_BODY):
             preview_hit = True
         if preview_hit or (item.get('body_truncated') is True and coverage == 'complete'):
             coverage = 'preview'
-    return {'direction': item['direction'], 'sender': _label(item.get('sender')),
-            'recipients': [_label(r) for r in recipients[:24] if isinstance(r, str) and r][:24],
-            'subject': _label(item.get('subject'), 512), 'importance': importance, 'coverage': coverage,
-            'body': body, 'truncated': truncated}
+    result = {'direction': item['direction'], 'sender': _label(item.get('sender')),
+              'recipients': [_label(r) for r in recipients[:24] if isinstance(r, str) and r][:24],
+              'subject': _label(item.get('subject'), 512), 'importance': importance, 'coverage': coverage,
+              'body': body, 'truncated': truncated}
+    # The cockpit reads the Mail id from the notification header (#949). Only
+    # an exact positive integer the phone can hold without rounding is kept.
+    message_id = item.get('message_id')
+    if type(message_id) is int and 0 < message_id <= 2**53 - 1:
+        result['message_id'] = message_id
+    return result
 
 
 def _step_time(value):
