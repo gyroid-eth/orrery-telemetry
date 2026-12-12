@@ -11720,11 +11720,11 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     codex_warning_suffix = claude_warning_suffix = False
     for index in range(len(lines) - 1, max(-1, len(lines) - CODEX_PROMPT_ROWS - 1), -1):
         # Draft lines are indented, even when they quote a terminal prompt.
-        prompt = re.fullmatch(r"[❯›](?:\s+(.*))?", lines[index])
+        prompt = re.fullmatch(r"[❯›»](?:\s+(.*))?", lines[index])
         if index in fenced_rows or prompt is None or _NUMBERED_OPTION_RE.match(prompt[1] or ""):
             continue
         suffix = lines[index + 1:]
-        is_codex = lines[index].startswith("›")
+        is_codex = lines[index].startswith(("›", "»"))
         if is_codex:
             verified_codex = codex_composer_footer(codex_footer_rows(suffix), prompt[1])
             if verified_codex is None:
@@ -11760,7 +11760,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             claude_warning_suffix = bool(warning)
             break
     extended_codex_footer = verified_codex is not None and verified_codex.extended
-    codex_composer = (composer is not None and lines[composer].startswith("›")
+    codex_composer = (composer is not None and lines[composer].startswith(("›", "»"))
                       and (verified_codex is not None or any(
                           _CTX_CODEX_LEFT_RE.search(row) or _CTX_CODEX_USED_RE.search(row)
                           for row in lines[composer + 1:])))

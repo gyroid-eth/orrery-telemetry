@@ -221,6 +221,52 @@ _CODEX_ASK = "Would you like to run this command?\n› Yes\n  No\nPress enter to
 _QUESTION = "Choose a result\n❯ 1. Option\nEnter to select · Esc to cancel\n"
 
 
+_CODEX_FRAMED_INPUT = (
+    "────────────────────────────────────────\n"
+    "{prompt}\n"
+    "────────────────────────────────────────\n"
+    "  GPT-6.2-Sol ultra · ~/project · fixture\n"
+    "  ← for agents · ? for shortcuts                      ⚠ 2 warnings · f2 to view\n"
+)
+_CODEX_FRAMED_WORK = "• Working (4m 56s • esc to interrupt)\n"
+
+
+@pytest.mark.parametrize("marker", ["»", "›"], ids=["guillemet", "chevron"])
+@pytest.mark.parametrize("status,seconds,display", [
+    (_CODEX_FRAMED_WORK.strip(), 296, "4m56s"),
+    ("• Waiting for phase-three retry (10m 38s • esc to interrupt)", 638, "10m38s"),
+    ("• Preparing synthetic runtime fixtures (2m 55s • esc to interrupt)", 175, "2m55s"),
+    ("─ Worked for 6m 3s ─", None, None),
+], ids=["working", "waiting-with-timer", "preparing", "completed"])
+def test_codex_framed_prompt_keeps_only_current_work(marker, status, seconds, display):
+    tip = "\n  └ Tip: Use /status to see plan limits." if seconds else ""
+    input_box = _CODEX_FRAMED_INPUT.format(prompt=f"{marker} Ask Codex to do anything")
+    parsed = server._parse_runtime(status + tip + "\n\n" + input_box)
+    state = "work" if seconds else "wait"
+    assert (parsed["act_state"], parsed["work_secs"], parsed["work_disp"]) == (state, seconds, display)
+    assert parsed["last_disp"] == (None if seconds else "6m03s")
+
+
+_CODEX_GUILLEMET_INPUT = _CODEX_FRAMED_INPUT.format(prompt="» Ask Codex to do anything")
+
+
+@pytest.mark.parametrize("screen,state", [
+    ("  " + _CODEX_FRAMED_WORK + _CODEX_GUILLEMET_INPUT, "wait"),
+    (_CODEX_FRAMED_WORK + _CODEX_FRAMED_INPUT.format(prompt="  » Ask Codex to do anything"), "wait"),
+    ("```text\n" + _CODEX_FRAMED_WORK + _CODEX_GUILLEMET_INPUT + "```\n", "wait"),
+    (_CODEX_FRAMED_INPUT.format(prompt="» Draft with a spinner:\n  " + _CODEX_FRAMED_WORK.rstrip()), "wait"),
+    (_CODEX_FRAMED_WORK + _CODEX_FRAMED_INPUT.format(prompt="» 1. Continue"), "wait"),
+    (_CODEX_FRAMED_WORK + "\n• The requested checks passed.\n\n" + _CODEX_GUILLEMET_INPUT, "wait"),
+    (_CODEX_FRAMED_WORK + "\n• Waiting for external CI to finish.\n\n" + _CODEX_GUILLEMET_INPUT, "wait"),
+    (_CODEX_FRAMED_WORK + _CODEX_GUILLEMET_INPUT + "\n" + _QUESTION, "question"),
+    (_CODEX_FRAMED_WORK + _CODEX_GUILLEMET_INPUT + "\n" + _CODEX_ASK, "ask"),
+], ids=["indented-spinner", "indented-prompt", "fence", "draft", "numbered-option",
+        "completed-reply", "external-ci-reply", "question", "approval"])
+def test_codex_guillemet_prompt_preserves_activity_boundaries(screen, state):
+    parsed = server._parse_runtime(screen)
+    assert (parsed["act_state"], parsed["work_secs"], parsed["work_disp"]) == (state, None, None)
+
+
 def test_claude_auto_mode_without_statusline_keeps_current_work():
     # Claude Code 2.1.291 screen reported in #465; the tip text is synthetic.
     text = (Path(__file__).parent / 'fixtures/claude-auto-mode-work.txt').read_text()
