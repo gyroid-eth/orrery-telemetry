@@ -72,6 +72,28 @@ def test_older_writer_keeps_recent_launcher_choices_without_extending_their_life
     assert model not in models.resolve_catalog(NOW + 241).models
 
 
+def test_older_writer_cannot_relist_a_removed_launcher_model():
+    model = "gpt-9-astra"
+    cache([row(), row(model)], client_version="0.159.1")
+    assert model in models.provider_catalog()["models"]
+    cache([row()], client_version="0.159.1")
+    assert model not in models.provider_catalog()["models"]
+    cache([row(), row(model)], client_version="0.158.0")
+    assert model not in models.provider_catalog()["models"]
+    with pytest.raises(ValueError, match="no eligible astra"):
+        models.normalize_model("astra")
+
+
+def test_older_writer_cannot_restore_hidden_bundled_models():
+    cache([row(), row("gpt-5.6-sol", visibility="hide"), row("gpt-6-sol", visibility="hide")],
+          client_version="0.159.1")
+    assert "gpt-5.6-sol" not in models.provider_catalog()["models"]
+    cache([row("gpt-6-sol"), row("gpt-5.6-sol")], client_version="0.158.0")
+    provider = models.provider_catalog()
+    assert "gpt-5.6-sol" not in provider["models"] + provider["overflow_models"]
+    assert "gpt-6-sol" not in provider["models"]
+
+
 @pytest.mark.parametrize("change", ["same", "newer", "unknown", "hidden", "identity", "home", "launcher",
                                     "allowlist", "missing", "broken", "stale"])
 def test_launcher_choices_do_not_cross_catalog_boundaries(monkeypatch, tmp_path, change):
@@ -514,6 +536,7 @@ def test_explicit_allowlist_keeps_a_model_the_cache_hides(monkeypatch):
 @pytest.mark.parametrize("version", [(0, 158, 0), (0, 159, 0), (0, 159, 1), (1, 0, 0), None])
 def test_cli_version_caps_default_and_cache_can_lower_it(monkeypatch, version):
     monkeypatch.setattr(models, "cli_version", lambda: version)
+    monkeypatch.setattr(models, "resolve_launcher", lambda: models.LauncherPolicy(version=version))
     for client, rows in [("0.159.1", [row()]), ("0.158.0", [row("gpt-6-sol")]),
                          ("0.159.0", [row()]), ("0.157.0", [row("gpt-6-sol")])]:
         cache(rows, client_version=client)
@@ -723,6 +746,16 @@ def test_discovery_does_not_probe_cli(monkeypatch):
     cache()
     monkeypatch.setattr(models.subprocess, "Popen", lambda *a, **kw: pytest.fail("catalog reading must not execute CLI"))
     assert models.DEFAULT_MODEL in models.discover_models()
+
+
+def test_provider_resolves_one_launcher_for_version_and_availability(monkeypatch):
+    from unittest.mock import Mock
+    launcher = Mock(return_value=models.LauncherPolicy("fixture", (0, 158, 0)))
+    monkeypatch.setattr(models, "resolve_launcher", launcher)
+    provider = models.provider_catalog()
+    assert provider["default_model"] == models.FALLBACK_MODEL
+    assert provider["harnesses"][0]["available"]
+    launcher.assert_called_once_with()
 
 
 def test_aliases_follow_fresh_catalog_numeric_versions_and_ignore_order(monkeypatch):

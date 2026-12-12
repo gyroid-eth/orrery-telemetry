@@ -208,31 +208,39 @@ class CacheSnapshot:
 
 
 _CATALOG_LOCK = threading.Lock()
-_LAUNCHER_CHOICES: tuple[CacheSnapshot, dict[str, EffortPolicy]] | None = None
+_LAUNCHER_CHOICES: tuple[CacheSnapshot, dict[str, EffortPolicy], set[str]] | None = None
 
 
 def _retain_launcher_choices(snapshot: CacheSnapshot | None, discovered: dict[str, EffortPolicy],
-                             version: tuple[int, int, int] | None, now: float) -> None:
-    """An older CLI can overwrite the same file while newer children are running."""
+                             hidden: set[str], version: tuple[int, int, int] | None, now: float) -> frozenset[str]:
+    """Keep the launcher's menu and return presence evidence for default selection."""
     global _LAUNCHER_CHOICES
-    if not (snapshot and snapshot.fresh and snapshot.client_version and version and discovered):
+    if not (snapshot and snapshot.fresh and snapshot.client_version and version):
         _LAUNCHER_CHOICES = None
     elif snapshot.client_version == version:
         extras = {m: p for m, p in discovered.items() if m not in DEFAULT_MODELS}
-        _LAUNCHER_CHOICES = (snapshot, extras)
+        _LAUNCHER_CHOICES = (snapshot, extras, hidden.copy())
     elif _LAUNCHER_CHOICES is not None:
-        previous, extras = _LAUNCHER_CHOICES
+        previous, extras, withheld = _LAUNCHER_CHOICES
         if (snapshot.client_version < version == previous.client_version
                 and snapshot.scope == previous.scope
                 and 0 <= now - previous.timestamp <= CACHE_TTL_SECONDS):
-            # Keep current rows (including explicit hides) and default selection.
-            # Never renew the original timestamp from an older writer.
+            # Older writers can withdraw choices, never restore removed ones.
+            # Remember bundled hides too, since those IDs can bypass discovery.
+            withheld.update(hidden.intersection(DEFAULT_MODELS))
+            hidden.update(withheld)
             for model in snapshot.models - discovered.keys():
                 extras.pop(model, None)
-            for model, policy in extras.items():
-                discovered.setdefault(model, policy)
-        else:
-            _LAUNCHER_CHOICES = None
+            # Bundled aliases still follow the current CLI fallback.
+            for model in tuple(discovered):
+                if model not in DEFAULT_MODELS or model in hidden:
+                    del discovered[model]
+            discovered.update(extras)
+            # The older cache may still lower the default, but cannot use that
+            # fallback to put a hidden bundled model back on the menu.
+            return snapshot.models - (hidden - {DEFAULT_MODEL})
+        _LAUNCHER_CHOICES = None
+    return snapshot.models if snapshot is not None else frozenset()
 
 
 def is_model_id(value: object) -> bool:
@@ -465,8 +473,7 @@ def resolve_catalog(now: float | None = None, *, launcher: LauncherPolicy | None
         now = time.time() if now is None else now
         discovered = discover_models(now, hidden, snapshots)
         snapshot = snapshots[0] if snapshots else None
-        _retain_launcher_choices(snapshot, discovered, version, now)
-    available = snapshot.models if snapshot is not None else frozenset()
+        available = _retain_launcher_choices(snapshot, discovered, hidden, version, now)
     policies = {**BUNDLED_EFFORTS, **discovered}
     # Old, still-running CLI sessions overwrite the shared catalog periodically.
     # Trust the binary selected for NEW AGENT over that snapshot's client_version.
@@ -562,8 +569,9 @@ def resolve_effort(model: str, raw: str = "", catalog: ModelCatalog | None = Non
 
 
 def provider_catalog() -> dict:
-    catalog = resolve_catalog()
-    cli_available = bool(catalog.models and resolve_launcher().binary)
+    launcher = resolve_launcher()
+    catalog = resolve_catalog(launcher=launcher)
+    cli_available = bool(catalog.models and launcher.binary)
     configured_effort = read_launcher_setting("AGENTSTACK_CODEX_DEFAULT_EFFORT").strip().lower()
     effort_error = "invalid AGENTSTACK_CODEX_DEFAULT_EFFORT" if configured_effort and configured_effort not in EFFORTS else ""
     return {
