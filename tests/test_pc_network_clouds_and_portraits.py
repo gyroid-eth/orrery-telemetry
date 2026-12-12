@@ -9,6 +9,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -68,7 +69,8 @@ def _find_chromium() -> tuple[str | None, str | None]:
             for shell in sorted(cache_dir.glob("chromium_headless_shell-*/chrome-linux*/chrome-headless-shell")):
                 if shell.is_file() and os.access(shell, os.X_OK):
                     return str(shell), candidate_home
-    for name in ("chromium", "google-chrome", "chromium-browser"):
+    preferred = ("google-chrome", "chromium") if sys.platform == "linux" else ("chromium", "google-chrome")
+    for name in (*preferred, "chromium-browser"):
         found = shutil.which(name)
         if found:
             return found, pw_home
