@@ -33,10 +33,14 @@ _instruction_spec = importlib.util.spec_from_file_location(
 _instruction_blocks = importlib.util.module_from_spec(_instruction_spec)
 _instruction_spec.loader.exec_module(_instruction_blocks)
 INSTALL_STATE_SAMPLE = ROOT / "scripts" / "install-state.sample.json"
-# These operator-only source entries are deliberately not installer payload.
 # Keep this literal list narrow: all other tracked bin entries must be copied.
-# Contract: docs/daemon-agents.md and docs/daemon-agents.en.md.
-SOURCE_ONLY_ENTRIES = frozenset({"bin/agentstack-daemon"})
+SOURCE_ONLY_ENTRIES = frozenset({
+    "bin/agentstack-daemon",  # Operator checkout only, see docs/daemon-agents.md.
+    # The isolated migration harness owns fixture writers. Installed cutovers
+    # use scripts/lib/scope_migrate_apply.py and the data and signal helpers.
+    "bin/lib/scope_migrate_runner.py",
+    "bin/lib/scope_migrate_supervised.py",
+})
 
 
 def _fake_systemctl(*, start_dashboard: bool = True) -> str:
@@ -185,6 +189,15 @@ def test_source_only_payload_exception_does_not_hide_unlisted_bin(monkeypatch):
     expected = {f"/installed/{path}" for path in _tracked_core_payload_files()}
     actual = {"/installed/bin/agentstack-enroll"}
     assert expected - actual == {"/installed/bin/agentstack-unlisted"}
+
+
+def test_scope_migration_payload_matches_installer():
+    # The full manifest rehearsal needs a live dashboard and skips hosted CI.
+    from _installed_client_payload import client_library_sources
+
+    expected = {p for p in _tracked_core_payload_files() if p.startswith("bin/lib/scope_migrate")}
+    copied = {p for p in client_library_sources() if p.startswith("bin/lib/scope_migrate")}
+    assert expected == copied
 
 
 def _expected_owned_dirs(install_dir: pathlib.Path) -> list[str]:
@@ -1136,6 +1149,12 @@ def test_isolated_installer_migrates_annotations_and_matches_manifest_sample(tmp
 
     sample = json.loads(INSTALL_STATE_SAMPLE.read_text(encoding="utf-8"))
     assert set(sample) == set(manifest)
+    assert manifest["components"] == sample["components"]
+    assert _normalize_sample_paths(manifest["integrations"], manifest) == sample["integrations"]
+    # The explicit development venv cannot prove the origin of the Mail build.
+    assert manifest["installed_capabilities"] == {
+        **sample["installed_capabilities"], "instance_origin_key_v1": False,
+    }
     assert set(sample["env"]) == set(manifest["env"])
     assert set(sample["agent_mail"]) == set(manifest["agent_mail"])
     assert set(sample["agent_mail"]["requested_name_honoring"]) == set(
@@ -1207,6 +1226,9 @@ def test_isolated_installer_migrates_annotations_and_matches_manifest_sample(tmp
 
     token_path = install_dir / "runtime" / "agent_token_WiseFaraday"
     token_path.write_text("retained-token\n", encoding="utf-8")
+    # Fresh instance setup keeps its protected folders alongside the profile.
+    ledger = install_dir / "protected-roots.json"
+    ledger_before = ledger.read_bytes()
 
     subprocess.run(
         [
@@ -1224,6 +1246,7 @@ def test_isolated_installer_migrates_annotations_and_matches_manifest_sample(tmp
     _stop_fake_dashboard(env)
     assert json.loads(runtime_path.read_text(encoding="utf-8")) == legacy_data
     assert token_path.read_text(encoding="utf-8") == "retained-token\n"
+    assert ledger.read_bytes() == ledger_before
     remaining = {
         str(path.relative_to(install_dir))
         for path in install_dir.rglob("*")
@@ -1243,11 +1266,10 @@ def test_isolated_installer_migrates_annotations_and_matches_manifest_sample(tmp
         "connections",
         "connections/local.json",
     } <= remaining
-    assert all(
-        path.split("/", 1)[0]
-        in {"runtime", "mail", "mail-service", "profiles", "connections"}
-        for path in remaining
-    )
+    retained_dirs = {"runtime", "mail", "mail-service", "profiles", "connections"}
+    assert {path for path in remaining if path.split("/", 1)[0] not in retained_dirs} == {
+        "protected-roots.json", "protected-roots.lock",
+    }
     assert not (install_dir / "VERSION").exists()
     assert not (install_dir / "integrations").exists()
     assert not (home / ".claude" / "skills" / "delegate").exists()
