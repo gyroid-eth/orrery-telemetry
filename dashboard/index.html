@@ -36329,7 +36329,7 @@ const USAGE_REASON={
   no_rate_limit_windows:'no windows returned',
   no_windows_returned:'no windows returned',
   sign_in_required:'sign in required',
-  account_auth_rejected:'credentials rejected · waiting for renewal',
+  account_auth_rejected:'usage credentials rejected · waiting for renewal',
   rate_limited:'rate limited · waiting',
   account_usage_disabled:'account usage turned off',
   account_usage_failed:'account usage unreachable',
@@ -36552,7 +36552,14 @@ function renderUsagePill(providers){
       tips.push(`${usageName(pv.provider)} ${b.text} ${b.availability}${pv.last_observed_at?' · last read '+usageClock(pv.last_observed_at):''}`);
       continue;
     }
-    if(!pv.buckets||!pv.buckets.length) continue;
+    if(!pv.buckets||!pv.buckets.length){
+      if(pv.provider==='claude'&&['sign_in_required','account_auth_rejected'].includes(pv.reason)){
+        const why=pv.reason==='sign_in_required'?'usage credentials not found':usageReason(pv.reason);
+        parts.push(`<span class="up-p stale">${usageLogo(pv.provider)}<b>?</b><i class="up-flag">!</i></span>`);
+        tips.push(`${usageName(pv.provider)} ${why}`);
+      }
+      continue;
+    }
     const b=usageBinding(pv.provider,pv.buckets);
     const degraded=pv.degraded===true||pv.status==='degraded';
     const partial=pv.partial===true||(pv.partial==null&&pv.status==='degraded');
@@ -36591,10 +36598,12 @@ function renderUsagePopover(data){
         <div class="up-balance ${b.cls}"><span>${esc(b.text)}</span><span>${esc(b.availability)}</span></div></div>`;
     }
     if(!pv.buckets||!pv.buckets.length){
-      const why=usageReason(pv.reason)||'not observed';
+      const claudeAuth=pv.provider==='claude'&&['sign_in_required','account_auth_rejected'].includes(pv.reason);
+      const why=claudeAuth&&pv.reason==='sign_in_required'?'usage credentials not found':usageReason(pv.reason)||'not observed';
       const when=pv.last_observed_at?`last read ${usageClock(pv.last_observed_at)}`:'';
+      const guidance=claudeAuth?' This does not mean you are signed out. Check claude auth status; if signed in, run Claude Code normally (e.g. /usage), and sign in only if the CLI asks.':'';
       return `<div class="up-prov"><div class="up-h">${head}<span>${esc(when)}</span></div>
-        <div class="up-wait"><b>WAITING FOR UPDATE</b> · ${esc(why)}</div></div>`;
+        <div class="up-wait"><b>WAITING FOR UPDATE</b> · ${esc(why+guidance)}</div></div>`;
     }
     const stale=pv.status==='stale';
     const degraded=pv.degraded===true||pv.status==='degraded';
