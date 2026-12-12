@@ -9,6 +9,7 @@
     "packages/agentstack_mail/tests/test_global_server.py": 276.7,
     "tests/test_global_runtime_delivery.py": 257.5,
     "tests/test_runtime_target_http.py": 226.7,
+    "tests/test_install_mail_update_budget.py": 223.0,
     "tests/r2_tb_v3/test_lifecycle_interruptions.py": 222.9,
     "packages/agentstack_mail/tests/test_fresh_targets.py": 218.2,
     "tests/test_child_tools.py": 218.1,
