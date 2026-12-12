@@ -410,15 +410,20 @@ def _read_cache(path: Path, now: float,
                 continue
             model = row.get("slug")
             levels = row.get("supported_reasoning_levels")
-            if not is_model_id(model) or not isinstance(levels, list) or len(levels) > len(EFFORTS):
+            if not is_model_id(model) or not isinstance(levels, list):
                 continue
-            if any(not isinstance(level, dict) or level.get("effort") not in EFFORTS for level in levels):
+            # Malformed rows stay out; unknown labels are dropped from the
+            # choices below, never the model the CLI can still launch.
+            if any(not isinstance(level, dict) or not isinstance(level.get("effort"), str)
+                   for level in levels):
                 continue
-            supported = tuple(dict.fromkeys(level["effort"] for level in levels))
+            supported = tuple(dict.fromkeys(level["effort"] for level in levels
+                                            if level["effort"] in EFFORTS))
             default = row.get("default_reasoning_level")
-            if supported and default not in supported:
-                continue
-            policy = EffortPolicy(supported, DEFAULT_EFFORT if DEFAULT_EFFORT in supported else (default if supported else ""))
+            policy = EffortPolicy(
+                supported,
+                DEFAULT_EFFORT if DEFAULT_EFFORT in supported
+                else (default if default in supported else ""))
             if model in policies and policies[model] != policy:
                 return {}  # Conflicting duplicate metadata is not a trustworthy snapshot.
             policies[model] = policy
