@@ -243,7 +243,7 @@ jobs:
         env:
           SHARD_INDEX: ${{ matrix.shard || '' }}
           SHARD_TOTAL: ${{ matrix.shard && 4 || '' }}
-        run: |
+        run: &trial_pytest |
           set -euo pipefail
           # tests/windows/ is the community Windows lane; its conftest already skips collection off win32,
           # and --ignore keeps that explicit here.
@@ -291,6 +291,76 @@ jobs:
         continue-on-error: true
         shell: bash
         run: python3 scripts/ci_shadow_report.py --macos-files "$RUNNER_TEMP/ci-full.xml" | tee -a "$GITHUB_STEP_SUMMARY"
+      - &trial_results
+        name: Record pytest outcomes for the OS comparison
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && matrix.shard && (steps.full.outcome == 'success' || steps.full.outcome == 'failure') }}
+        continue-on-error: true
+        id: trial-results
+        env:
+          SHARD: ${{ matrix.shard }}
+          OUTCOME: ${{ steps.full.outcome }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          folder = Path(os.environ["RUNNER_TEMP"])
+          report = ElementTree.parse(folder / "ci-full.xml")
+          rows = []
+          for case in report.iter("testcase"):
+              status = next((s for s in ("error", "failure", "skipped") if case.find(s) is not None), "passed")
+              if status == "error" and "collection" in case.find("error").get("message", "").lower():
+                  status = "collection"
+              rows.append([case.get(k, "") for k in ("file", "classname", "name")] + [status])
+          keys = ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA", "RUNNER_OS", "SHARD", "OUTCOME")
+          record = {k: os.environ[k] for k in keys}
+          (folder / "results.json").write_text(json.dumps(dict(record, cases=rows)))
+          PYTHON
+      - &trial_upload
+        uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.trial-results.outcome == 'success' }}
+        continue-on-error: true
+        with:
+          name: os-trial-${{ github.run_attempt }}-${{ runner.os }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/results.json
+          if-no-files-found: error
+          retention-days: 7
+
+  ubuntu-trial:
+    name: Ubuntu comparison (shard ${{ matrix.shard }}/4)
+    needs: docs
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.docs.outputs.scope == 'all' || needs.docs.outputs.shadow == 'true') }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.3.0"
+      - name: Install test and package-build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tmux fswatch
+          python3 -m pip install uv pytest pytest-timeout pytest-xdist build -e ./packages/agentstack_mail
+      - name: Run the same full pytest shard
+        id: full
+        shell: bash
+        env:
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: 4
+        run: *trial_pytest
+      - *trial_results
+      - *trial_upload
 
   # Separate job IDs let the required check verify every Python version.
   tests-py311:
