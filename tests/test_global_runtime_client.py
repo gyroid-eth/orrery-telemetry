@@ -3,6 +3,7 @@
 The synthetic PR3 database is created by S1's canonical fixture. Providers
 are shell stubs; no installed Mail DB or actual model process is used.
 """
+from contextlib import closing
 import fcntl
 import importlib.util
 import json
@@ -10,6 +11,7 @@ import os
 from pathlib import Path
 import runpy
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -29,12 +31,34 @@ spec.loader.exec_module(s1)
 
 @pytest.fixture
 def prepared(monkeypatch):
-    fixture = s1.server.__wrapped__(monkeypatch)
-    state = next(fixture)
+    with closing(s1.server.__wrapped__(monkeypatch)) as server:
+        yield from _prepare_client(next(server), monkeypatch)
+
+
+@pytest.fixture(scope='module')
+def _readonly_server():
+    # Restore HOME as soon as the isolated server starts. Other tests in
+    # this worker must never inherit its environment.
+    with pytest.MonkeyPatch.context() as patch:
+        server = s1.server.__wrapped__(patch)
+        state = next(server)
+    with closing(server):
+        yield state
+
+
+@pytest.fixture
+def readonly_client(_readonly_server, monkeypatch, tmp_path):
+    # Only for cases that verify an unchanged server mutation revision.
+    # Each case gets a fresh HOME, client tree and configuration.
+    monkeypatch.setenv('HOME', str(tmp_path))
+    yield from _prepare_client(dict(_readonly_server), monkeypatch)
+
+
+def _prepare_client(state, monkeypatch):
+    c = state['config']
+    client_home = state['root'] / 'agentstack'
+    client_home.mkdir(mode=0o700)
     try:
-        c = state['config']
-        client_home = state['root'] / 'agentstack'
-        client_home.mkdir(mode=0o700)
         (client_home / 'clients').mkdir(mode=0o700)
         client_root = client_home / 'clients/client'
         client_root.mkdir(mode=0o700)
@@ -65,7 +89,7 @@ def prepared(monkeypatch):
         monkeypatch.setenv('AGENTSTACK_MCP_URL', 'http://127.0.0.1:1/mcp')
         yield state
     finally:
-        fixture.close()
+        shutil.rmtree(client_home)
 
 
 def fresh_context(state, config, name):
@@ -772,7 +796,6 @@ def test_client_start_waits_for_a_mutex_another_caller_is_writing(tmp_path, role
 
 
 def test_installed_payload_reconnects_from_its_own_root(prepared):
-    import shutil
     installed = prepared['root'] / 'installed'
     (installed / 'bin/lib').mkdir(parents=True)
     (installed / 'hooks').mkdir()
@@ -794,7 +817,6 @@ def test_installed_payload_reconnects_from_its_own_root(prepared):
 
 
 def test_actual_dedicated_tmux_server_stale_environment_does_not_route(prepared):
-    import shutil
     import tempfile
     import time
     tmux = shutil.which('tmux')
@@ -1291,8 +1313,8 @@ def test_foreign_file_appearing_before_rename_is_not_overwritten(prepared, monke
 
 
 @pytest.mark.parametrize('role', ['credential', 'profile', 'session'])
-def test_released_files_require_explicit_import_before_network(prepared, monkeypatch, role):
-    c = client(prepared)
+def test_released_files_require_explicit_import_before_network(readonly_client, monkeypatch, role):
+    c = client(readonly_client)
     before = c.call('health_check')['mutation_revision']
     files = []
     if role == 'credential':
@@ -1300,7 +1322,7 @@ def test_released_files_require_explicit_import_before_network(prepared, monkeyp
         path.write_text('released-owner-token-00000001' + '\n')
         sidecar = path.with_name(path.name + '.identity.json')
         private(sidecar, {'kind': 'orrery-enrollment-active-v1',
-                          'server_instance_id': prepared['binding']['expected_server_instance_id'],
+                          'server_instance_id': readonly_client['binding']['expected_server_instance_id'],
                           'project_key': '/legacy/scope', 'agent_id': 1, 'agent_name': 'OldAlpha',
                           'request_id': 'released-request', 'credential_generation': c.identity['credential_generation'],
                           'credential_fingerprint': 'preserved-fingerprint'})
@@ -1335,8 +1357,8 @@ def test_released_files_require_explicit_import_before_network(prepared, monkeyp
         p.unlink()
     if role == 'credential':
         private(path, {'kind': 'orrery-global-credential-v1', **c.binding,
-                       **c.identity, 'registration_token': prepared['token']})
-    assert client(prepared).call('health_check')['mutation_revision'] == before
+                       **c.identity, 'registration_token': readonly_client['token']})
+    assert client(readonly_client).call('health_check')['mutation_revision'] == before
 
 
 @pytest.mark.parametrize('role', ['metadata', 'session'])
@@ -1366,88 +1388,88 @@ def test_new_identity_requires_a_fresh_runtime_directory(prepared, monkeypatch, 
     assert client(prepared).call('health_check')['mutation_revision'] == before
 
 @pytest.mark.parametrize('target', ['authority', 'mail_db', 'session_index'])
-def test_old_arbitrary_output_context_is_rejected_before_network(prepared, monkeypatch, target):
-    c = client(prepared)
+def test_old_arbitrary_output_context_is_rejected_before_network(readonly_client, monkeypatch, target):
+    c = client(readonly_client)
     before = c.call('health_check')['mutation_revision']
-    paths = {'authority': c.authority, 'mail_db': Path(prepared['config']['database']),
+    paths = {'authority': c.authority, 'mail_db': Path(readonly_client['config']['database']),
              'session_index': c.runtime_dir / 'session_index/new-credential.json'}
     destination = paths[target]
     original = destination.read_bytes() if destination.exists() else None
-    config = {**prepared['client_config'], 'credential_file': str(destination)}
+    config = {**readonly_client['client_config'], 'credential_file': str(destination)}
     private(c.path, config)
     monkeypatch.setattr(RuntimeClient, 'rpc', lambda *a, **k: pytest.fail('network before layout refusal'))
     with pytest.raises(ClientError, match='FIXED_LAYOUT_CONTEXT_REQUIRED'):
-        client(prepared)
+        client(readonly_client)
     assert (destination.read_bytes() if destination.exists() else None) == original
-    private(c.path, prepared['client_config'])
-    assert s1.call(prepared, 'health_check')['mutation_revision'] == before
+    private(c.path, readonly_client['client_config'])
+    assert s1.call(readonly_client, 'health_check')['mutation_revision'] == before
 
 
 @pytest.mark.parametrize('target', ['authority', 'mail_db', 'session_index'])
-def test_daemon_arbitrary_profile_slot_is_rejected_before_registration(prepared, target):
-    config = prepared['client_config']
+def test_daemon_arbitrary_profile_slot_is_rejected_before_registration(readonly_client, target):
+    config = readonly_client['client_config']
     config['identity'] = None
-    fresh_context(prepared, config, 'daemon-path-refusal')
-    c = client(prepared)
-    before = s1.call(prepared, 'health_check')['mutation_revision']
-    paths = {'authority': c.authority, 'mail_db': Path(prepared['config']['database']),
+    fresh_context(readonly_client, config, 'daemon-path-refusal')
+    c = client(readonly_client)
+    before = s1.call(readonly_client, 'health_check')['mutation_revision']
+    paths = {'authority': c.authority, 'mail_db': Path(readonly_client['config']['database']),
              'session_index': c.runtime_dir / 'session_index/new-profile.json'}
     path = paths[target]
     original = path.read_bytes() if path.exists() else None
-    result = run(prepared, 'bin/agentstack-daemon', 'create', '--connection', str(c.path),
+    result = run(readonly_client, 'bin/agentstack-daemon', 'create', '--connection', str(c.path),
                  '--name', 'RefusedProfileOwner', '--journal', str(path), '--operator')
     assert result.returncode == 2
     assert 'FIXED_LAYOUT_PATH_NOT_SUPPORTED' in result.stderr
     assert (path.read_bytes() if path.exists() else None) == original
     assert not c.credential.exists() and not c.profile_path.exists()
-    assert client(prepared).identity is None
-    assert s1.call(prepared, 'health_check')['mutation_revision'] == before
+    assert client(readonly_client).identity is None
+    assert s1.call(readonly_client, 'health_check')['mutation_revision'] == before
 
 
 @pytest.mark.parametrize('overlap', ['same_mail_root', 'contains_mail_root', 'inside_mail_root'])
-def test_client_root_and_mail_root_must_be_disjoint(prepared, monkeypatch, overlap):
-    c = client(prepared)
-    before = s1.call(prepared, 'health_check')['mutation_revision']
+def test_client_root_and_mail_root_must_be_disjoint(readonly_client, monkeypatch, overlap):
+    c = client(readonly_client)
+    before = s1.call(readonly_client, 'health_check')['mutation_revision']
     target = c.clients_parent if overlap == 'same_mail_root' else c.client_home if overlap == 'contains_mail_root' else c.client_root / 'mail'
-    config = {**prepared['client_config'], 'runtime_root': str(target)}
+    config = {**readonly_client['client_config'], 'runtime_root': str(target)}
     private(c.path, config)
     monkeypatch.setattr(RuntimeClient, 'rpc', lambda *a, **k: pytest.fail('network before parent refusal'))
     with pytest.raises(ClientError, match='CLIENT_ROOT_OVERLAP'):
-        client(prepared)
-    assert s1.call(prepared, 'health_check')['mutation_revision'] == before
+        client(readonly_client)
+    assert s1.call(readonly_client, 'health_check')['mutation_revision'] == before
 
 
 @pytest.mark.parametrize('role', ['authority', 'authority_lock', 'management_socket'])
-def test_client_root_cannot_own_external_fence_inputs(prepared, monkeypatch, role):
-    c = client(prepared)
+def test_client_root_cannot_own_external_fence_inputs(readonly_client, monkeypatch, role):
+    c = client(readonly_client)
     before = c.call('health_check')['mutation_revision']
-    config = {**prepared['client_config'], role: str(c.client_root / 'external-input')}
+    config = {**readonly_client['client_config'], role: str(c.client_root / 'external-input')}
     private(c.path, config)
     monkeypatch.setattr(RuntimeClient, 'rpc', lambda *a, **k: pytest.fail('network before root refusal'))
     with pytest.raises(ClientError, match='CLIENT_ROOT_OVERLAP'):
-        client(prepared)
-    private(c.path, prepared['client_config'])
-    assert s1.call(prepared, 'health_check')['mutation_revision'] == before
+        client(readonly_client)
+    private(c.path, readonly_client['client_config'])
+    assert s1.call(readonly_client, 'health_check')['mutation_revision'] == before
 
 
-def test_bad_fixed_profile_preflight_cannot_commit_a_new_identity(prepared):
-    config = prepared['client_config']
+def test_bad_fixed_profile_preflight_cannot_commit_a_new_identity(readonly_client):
+    config = readonly_client['client_config']
     config['identity'] = None
-    fresh_context(prepared, config, 'invalid-profile-client')
+    fresh_context(readonly_client, config, 'invalid-profile-client')
     path = local_root(config) / 'profile.json'
     path.write_text('user-owned notes\n')
     path.chmod(0o600)
-    before = s1.call(prepared, 'health_check')['mutation_revision']
-    result = run(prepared, 'bin/agentstack-daemon', 'create', '--connection', str(prepared['client_path']),
+    before = s1.call(readonly_client, 'health_check')['mutation_revision']
+    result = run(readonly_client, 'bin/agentstack-daemon', 'create', '--connection', str(readonly_client['client_path']),
                  '--name', 'NotCommittedOwner', '--operator')
     assert result.returncode == 2 and 'OUTPUT_SCHEMA_INVALID' in result.stderr
     assert path.read_text() == 'user-owned notes\n'
     assert not (path.parent / 'credential.json').exists()
-    assert s1.call(prepared, 'health_check')['mutation_revision'] == before
+    assert s1.call(readonly_client, 'health_check')['mutation_revision'] == before
 
 
-def test_fixed_writer_rejects_unknown_role_and_another_role_slot(prepared):
-    c = client(prepared)
+def test_fixed_writer_rejects_unknown_role_and_another_role_slot(readonly_client):
+    c = client(readonly_client)
     before = c.call('health_check')['mutation_revision']
     for path, role in [(c.runtime_dir / 'session_index/self.json', 'profile'),
                        (c.profile_path, 'unknown')]:
@@ -1458,18 +1480,18 @@ def test_fixed_writer_rejects_unknown_role_and_another_role_slot(prepared):
 
 
 @pytest.mark.parametrize('sidecar', [True, False])
-def test_released_raw_token_in_fixed_slot_requires_import(prepared, sidecar):
-    c = client(prepared)
-    before = s1.call(prepared, 'health_check')['mutation_revision']
+def test_released_raw_token_in_fixed_slot_requires_import(readonly_client, sidecar):
+    c = client(readonly_client)
+    before = s1.call(readonly_client, 'health_check')['mutation_revision']
     raw = 'released-owner-token-00000001\n'
     c.credential.write_text(raw)
     identity = c.credential.with_name(c.credential.name + '.identity.json')
     if sidecar:
         private(identity, {'kind': 'orrery-enrollment-active-v1'})
     with pytest.raises(ClientError, match='LEGACY_FILE_REQUIRES_IMPORT'):
-        client(prepared)
+        client(readonly_client)
     assert c.credential.read_text() == raw
-    assert s1.call(prepared, 'health_check')['mutation_revision'] == before
+    assert s1.call(readonly_client, 'health_check')['mutation_revision'] == before
 
 
 def test_documented_codex_recovery_refreshes_without_saved_metadata(prepared):
@@ -1487,31 +1509,31 @@ def test_documented_codex_recovery_refreshes_without_saved_metadata(prepared):
 
 
 @pytest.mark.parametrize('role', ['runtime_root', 'authority'])
-def test_filesystem_case_alias_cannot_hide_root_overlap(prepared, monkeypatch, role):
-    c = client(prepared)
+def test_filesystem_case_alias_cannot_hide_root_overlap(readonly_client, monkeypatch, role):
+    c = client(readonly_client)
     alias = c.client_root.with_name(c.client_root.name.upper())
     if not alias.exists() or not alias.samefile(c.client_root):
         pytest.skip('filesystem distinguishes these directory names')
-    before = s1.call(prepared, 'health_check')['mutation_revision']
-    config = {**prepared['client_config'], role: str(alias if role == 'runtime_root' else alias / 'authority.json')}
+    before = s1.call(readonly_client, 'health_check')['mutation_revision']
+    config = {**readonly_client['client_config'], role: str(alias if role == 'runtime_root' else alias / 'authority.json')}
     private(c.path, config)
     monkeypatch.setattr(RuntimeClient, 'rpc', lambda *a, **k: pytest.fail('network before inode root refusal'))
     with pytest.raises(ClientError, match='CLIENT_ROOT_OVERLAP'):
-        client(prepared)
-    assert s1.call(prepared, 'health_check')['mutation_revision'] == before
+        client(readonly_client)
+    assert s1.call(readonly_client, 'health_check')['mutation_revision'] == before
 
 
 
 @pytest.mark.parametrize('name', ['../other', 'a/b', '.', 'UPPER', '', 'é'])
-def test_client_name_cannot_select_a_path(prepared, name):
-    c = client(prepared)
+def test_client_name_cannot_select_a_path(readonly_client, name):
+    c = client(readonly_client)
     original = c.credential.read_bytes()
-    private(c.path, {**prepared['client_config'], 'client_name': name})
-    before = s1.call(prepared, 'health_check')['mutation_revision']
+    private(c.path, {**readonly_client['client_config'], 'client_name': name})
+    before = s1.call(readonly_client, 'health_check')['mutation_revision']
     with pytest.raises(ClientError, match='CLIENT_NAME_INVALID'):
-        client(prepared)
+        client(readonly_client)
     assert c.credential.read_bytes() == original
-    assert s1.call(prepared, 'health_check')['mutation_revision'] == before
+    assert s1.call(readonly_client, 'health_check')['mutation_revision'] == before
 
 
 def test_arbitrary_client_root_and_home_cannot_create_nested_clients(prepared):
