@@ -1,7 +1,7 @@
 {
   "default_weight": 1.0,
   "weights": {
-    "tests/test_install_mail_update.py": 850.0,
+    "tests/test_install_mail_update.py": 737.0,
     "tests/test_global_runtime_client.py": 670.6,
     "tests/test_setting_precedence.py": 484.1,
     "packages/agentstack_mail/tests/test_fresh_launch.py": 367.2,
