@@ -50,7 +50,7 @@ def endpoint(monkeypatch):
             return subprocess.run([TMUX, "-L", "default", "-f", os.devnull, *args],
                                   env=env, capture_output=True, text=True, check=check)
 
-        tmux("new-session", "-d", "-s", "Alpha", "sleep 600")
+        tmux("new-session", "-d", "-s", "Alpha", "sleep", "600")
         built, admitted, entries = [], [], []
         real_build = server._build_legacy_tmux_consumer
         real_entry = server._tmux_helper_entry
@@ -96,9 +96,22 @@ def test_inventory_still_reads_through_the_kept_consumer(endpoint):
     assert len(endpoint["built"]) == 1
 
 
+def _initial_inventory(endpoint):
+    # A detached session can exist before its pane has executed sleep. Only
+    # compare complete inventories once the command field has settled.
+    deadline = time.monotonic() + 5
+    while True:
+        cmd = endpoint["tmux"]("display-message", "-p", "-t", "=Alpha:", "#{pane_current_command}").stdout.strip()
+        if cmd == "sleep":
+            return server.tmux_state()
+        if time.monotonic() >= deadline:
+            pytest.fail(f"Alpha did not start sleep, last command was {cmd!r}")
+        time.sleep(0.02)
+
+
 @pytest.mark.parametrize("fail_first_probe", [False, True])
 def test_only_complete_display_observations_reuse_tmux_inventory(endpoint, monkeypatch, fail_first_probe):
-    server.tmux_state()
+    _initial_inventory(endpoint)
     consumer = endpoint["built"][-1]
     original = consumer.transport.run
     commands = []
@@ -163,7 +176,7 @@ def test_display_retries_inventory_changed_inside_the_same_socket(endpoint, monk
 
 
 def test_display_retries_a_mismatched_batched_inventory(endpoint, monkeypatch):
-    expected = server.tmux_state()
+    expected = _initial_inventory(endpoint)
     consumer = endpoint["built"][-1]
     original = consumer.dashboard_inventory
     calls = []
@@ -181,7 +194,7 @@ def test_display_retries_a_mismatched_batched_inventory(endpoint, monkeypatch):
 
 
 def test_display_falls_back_when_batched_panes_are_missing(endpoint, monkeypatch):
-    expected = server.tmux_state()
+    expected = _initial_inventory(endpoint)
     consumer = endpoint["built"][-1]
     original = consumer.transport.run
     commands = []

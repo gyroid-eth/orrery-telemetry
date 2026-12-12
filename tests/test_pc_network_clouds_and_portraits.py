@@ -9,17 +9,18 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import urllib.parse
-import urllib.request
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
+from _chromium_startup import launch_chromium, wait_for_tabs
 from test_dashboard_help_map import _WebSocket
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,7 +69,8 @@ def _find_chromium() -> tuple[str | None, str | None]:
             for shell in sorted(cache_dir.glob("chromium_headless_shell-*/chrome-linux*/chrome-headless-shell")):
                 if shell.is_file() and os.access(shell, os.X_OK):
                     return str(shell), candidate_home
-    for name in ("chromium", "google-chrome", "chromium-browser"):
+    preferred = ("google-chrome", "chromium") if sys.platform == "linux" else ("chromium", "google-chrome")
+    for name in (*preferred, "chromium-browser"):
         found = shutil.which(name)
         if found:
             return found, pw_home
@@ -229,20 +231,12 @@ def _chromium_page(url: str, width: int = 1280, height: int = 720):
     env = dict(os.environ)
     if real_home:
         env["HOME"] = real_home
-    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = launch_chromium(cmd, profile, env=env)
     client = None
     old_timeout = socket.getdefaulttimeout()
     socket.setdefaulttimeout(20)
     try:
-        tabs = None
-        for _ in range(80):
-            try:
-                tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{cdp_port}/json"))
-                break
-            except OSError:
-                time.sleep(0.1)
-        if not tabs:
-            raise RuntimeError("Chromium CDP endpoint did not start")
+        tabs = wait_for_tabs(proc, cdp_port, profile)
         page = next(t for t in tabs if t["type"] == "page")
         client = _WebSocket(page["webSocketDebuggerUrl"])
         client.call("Page.enable")

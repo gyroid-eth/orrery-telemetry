@@ -17,6 +17,7 @@ import stat
 import subprocess
 import time
 import threading
+import weakref
 
 _MODULES = {}
 _SETTINGS = {}
@@ -55,6 +56,33 @@ class TargetError(RuntimeError):
     pass
 
 
+class _PinnedIdentity(tuple):
+    """Keep an unlinked Linux socket's inode allocated while its identity is live."""
+
+    class _Owner:
+        """Tuples cannot themselves be weakly referenced."""
+
+
+def _pin_socket(path, identity, changed):
+    if identity is None or not hasattr(os, 'O_PATH'):
+        return identity
+    pinned = _PinnedIdentity(identity)
+    pinned._owner = _PinnedIdentity._Owner()
+    try:
+        fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISSOCK(info.st_mode) or (info.st_dev, info.st_ino) != identity[-2:]:
+                raise TargetError(changed)
+            weakref.finalize(pinned._owner, os.close, fd)
+        except BaseException:
+            os.close(fd)
+            raise
+    except OSError as exc:
+        raise TargetError(changed) from exc
+    return pinned
+
+
 def fresh_host_path(context):
     """Derive a short same-user endpoint; the context remains on the host."""
     path = Path(context)
@@ -83,6 +111,8 @@ def fresh_host_call(path, payload, *, expected_socket=None):
         identity = fresh_host_identity(path)
         if expected_socket is not None and identity != expected_socket:
             raise TargetError('FRESH_HOST_CHANGED')
+        identity = (expected_socket if isinstance(expected_socket, _PinnedIdentity)
+                    else _pin_socket(path, identity, 'FRESH_HOST_CHANGED'))
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(7)
             conn.connect(os.fspath(path))
@@ -221,6 +251,15 @@ class Transport:
             self.identity = None
         else:
             self.identity = validate_socket(self.path)
+
+    @property
+    def identity(self):
+        return self._identity
+
+    @identity.setter
+    def identity(self, value):
+        # A successful new-session may also replace a stale socket.
+        self._identity = _pin_socket(self.path, value, 'TMUX_SOCKET_CHANGED')
 
     @property
     def argv(self):

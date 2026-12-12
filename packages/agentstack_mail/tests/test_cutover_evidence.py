@@ -17,6 +17,10 @@ import pytest
 
 from agentstack_mail import evidence
 
+requires_launchctl = pytest.mark.skipif(
+    sys.platform != "darwin", reason="the cutover rehearsal resolves the macOS launchctl executable"
+)
+
 
 def _completed(
     arguments: list[str],
@@ -357,6 +361,7 @@ def test_terminal_receipt_payload_has_no_caller_authored_verdict(tmp_path: Path)
     assert not ({"status", "passed", "verdict"} & payload.keys())
 
 
+@requires_launchctl
 def test_disabled_override_snapshot_retains_only_exact_label() -> None:
     raw = """disabled services = {
         \"unrelated.private.job\" => disabled
@@ -385,6 +390,7 @@ def test_disabled_override_snapshot_retains_only_exact_label() -> None:
     assert "unrelated" not in json.dumps(result)
 
 
+@requires_launchctl
 def test_disabled_override_snapshot_rejects_duplicate_exact_label() -> None:
     label = "org.orrery.mail.rehearsal.12345678.once"
 
@@ -403,6 +409,7 @@ def test_disabled_override_snapshot_rejects_duplicate_exact_label() -> None:
         evidence._disabled_override_snapshot(label, runner=runner)
 
 
+@requires_launchctl
 def test_launchd_job_fingerprint_distinguishes_absent_and_stable_loaded() -> None:
     outputs = iter(
         (
@@ -432,6 +439,7 @@ arguments = {
     assert "private/tmp" not in json.dumps(loaded)
 
 
+@requires_launchctl
 def test_legacy_launchd_definition_snapshot_binds_loaded_job_to_plist(
     tmp_path: Path,
 ) -> None:
@@ -471,6 +479,7 @@ arguments = {{
     assert base64.b64decode(snapshot["plist_bytes_base64"]) == plist.read_bytes()
 
 
+@requires_launchctl
 def test_legacy_launchd_definition_snapshot_allows_explicit_offline_absence() -> None:
     def runner(arguments: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         return _completed(arguments, returncode=113, stderr="not found")
@@ -654,6 +663,7 @@ def test_legacy_launchd_receipt_is_candidate_bound_and_write_once(
         )
 
 
+@requires_launchctl
 def test_rehearsal_cleanup_boots_out_only_exact_loaded_identity() -> None:
     label = "org.orrery.mail.rehearsal.12345678.once"
     calls: list[list[str]] = []
@@ -710,6 +720,7 @@ def test_rehearsal_cleanup_rejects_production_before_launchctl() -> None:
         )
 
 
+@requires_launchctl
 def test_rehearsal_cleanup_waits_for_asynchronous_bootout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -757,6 +768,7 @@ arguments = {
     ]
 
 
+@requires_launchctl
 def test_rehearsal_cleanup_rejects_ownership_change_during_bootout_poll(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -807,6 +819,7 @@ arguments = {
     assert sum(call[1] == "bootout" for call in calls) == 1
 
 
+@requires_launchctl
 def test_rehearsal_cleanup_rejects_absence_observed_after_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -906,6 +919,7 @@ def test_foreground_receipt_identity_requires_same_candidate_and_wrapper_loss(
         )
 
 
+@requires_launchctl
 def test_disabled_override_snapshot_rejects_malformed_exact_entry() -> None:
     label = "org.orrery.mail.rehearsal.12345678.once"
 
@@ -942,6 +956,7 @@ def test_disabled_override_transition_is_exact() -> None:
             evidence._require_disabled_override_after(invalid)
 
 
+@requires_launchctl
 def test_rehearsal_cleanup_refuses_foreign_definition_without_bootout() -> None:
     label = "org.orrery.mail.rehearsal.12345678.once"
     calls: list[list[str]] = []

@@ -54,6 +54,7 @@ DEFAULT_WATCHER_LOCK_DIR="${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runtime}/m
 WATCHER_LOCK_DIR="${AGENTSTACK_MAIL_WATCHER_LOCK_DIR:-$DEFAULT_WATCHER_LOCK_DIR}"
 WATCHER_PIDFILE="${AGENTSTACK_MAIL_WATCHER_PIDFILE:-${WATCHER_LOCK_DIR}/watcher.pid}"
 WATCHER_HEARTBEAT="${AGENTSTACK_MAIL_WATCHER_HEARTBEAT:-${WATCHER_LOCK_DIR}/heartbeat}"
+WATCHER_HEARTBEAT_DIR="$(dirname "$WATCHER_HEARTBEAT")"
 WATCH_FIFO=""
 WATCH_BACKEND_PID=""
 LOCK_ACQUIRED=0
@@ -628,7 +629,9 @@ lock_owner_uid() {
 }
 
 write_heartbeat() {
-    mkdir -p "$(dirname "$WATCHER_HEARTBEAT")"
+    if [[ ! -d "$WATCHER_HEARTBEAT_DIR" ]]; then
+        mkdir -p "$WATCHER_HEARTBEAT_DIR"
+    fi
     : > "$WATCHER_HEARTBEAT"
 }
 
@@ -680,7 +683,7 @@ acquire_lock() {
     # it was actually running elsewhere. So: touch nothing, say which path and
     # whose it is, and stop.
     local culprit owner_uid
-    for culprit in "$WATCHER_LOCK_DIR" "$(dirname "$WATCHER_PIDFILE")" "$(dirname "$WATCHER_HEARTBEAT")" \
+    for culprit in "$WATCHER_LOCK_DIR" "$(dirname "$WATCHER_PIDFILE")" "$WATCHER_HEARTBEAT_DIR" \
         "$WATCHER_PIDFILE" "$WATCHER_HEARTBEAT"; do
         if path_is_foreign "$culprit"; then
             owner_uid="$(lock_owner_uid "$culprit")"

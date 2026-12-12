@@ -35,7 +35,7 @@ def event(home,sid,*,sub=None,name='SessionStart',originator='Codex Desktop'):
 @asynccontextmanager
 async def desktop(tmp_path,monkeypatch,*,overrides=None):
     async with live(tmp_path) as (runtime,people,template,_):
-        private=Path(tempfile.mkdtemp(prefix='o213-app-',dir='/private/tmp'))
+        private=Path(tempfile.mkdtemp(prefix='o213-app-',dir=Path('/tmp').resolve()))
         home=private/'home';home.mkdir(mode=0o700);(home/'sessions').mkdir()
         state=private/'runtime'
         env=environment(template,AGENTSTACK_RUNTIME_MODE='fresh',AGENTSTACK_HOME=str(ROOT),CODEX_HOME=str(home),
@@ -247,7 +247,7 @@ def test_external_app_common_child_native_on_explicit_private_socket(tmp_path,mo
     from agentstack_mail.fresh_client import FreshBoundClient
     from test_fresh_launch import NATIVE,prepare
     async def run():
-        private=Path(tempfile.mkdtemp(prefix='o213-app-tmux-',dir='/private/tmp'));private.chmod(0o700)
+        private=Path(tempfile.mkdtemp(prefix='o213-app-tmux-',dir=Path('/tmp').resolve()));private.chmod(0o700)
         socket=private/'tmux.sock';created=False;tmux=shutil.which('tmux');assert tmux
         env=None
         async def command(*args):

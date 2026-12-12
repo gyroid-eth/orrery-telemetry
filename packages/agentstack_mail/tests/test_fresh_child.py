@@ -156,7 +156,7 @@ def test_external_private_tmux_child_two_entries_and_parent_mail(tmp_path,provid
                 '\npathlib.Path('+repr(str(tmp_path/'fake-entry.json'))+').write_text(json.dumps(dict('
                 'entered=True, mode=os.environ.get("AGENTSTACK_RUNTIME_MODE"), '
                 'LC_ALL=os.environ.get("LC_ALL"), LC_CTYPE=os.environ.get("LC_CTYPE"))))'+marker,1))
-            private=Path(tempfile.mkdtemp(prefix='o213-child-tmux-',dir='/private/tmp'));private.chmod(0o700)
+            private=Path(tempfile.mkdtemp(prefix='o213-child-tmux-',dir=Path('/tmp').resolve()));private.chmod(0o700)
             socket=private/'tmux.sock';tmux=shutil.which('tmux');assert tmux
             env=environment(parent,AGENTSTACK_RUNTIME_MODE='fresh',AGENTSTACK_PYTHON=sys.executable,LC_ALL='C',
                 **{'AGENTSTACK_'+provider.upper()+'_BIN':str(binary)})

@@ -113,7 +113,7 @@ def test_external_managed_child_existing_watcher_private_tmux(tmp_path,program):
     async def run():
         async with live(tmp_path) as (runtime,people,parent,_):
             root,manifest,model,cleanup=fixture(program,tmp_path,parent.context['mail_agent_id'])
-            private=Path(tempfile.mkdtemp(prefix='o213-managed-tmux-',dir='/private/tmp'));socket=private/'mail.sock'
+            private=Path(tempfile.mkdtemp(prefix='o213-managed-tmux-',dir=Path('/tmp').resolve()));socket=private/'mail.sock'
             created=False
             try:
                 # Only the fixture's synthetic native is replaced; receipts stay tied to its bytes.

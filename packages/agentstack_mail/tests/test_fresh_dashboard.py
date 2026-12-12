@@ -93,7 +93,11 @@ def dashboard(parent,backend,monkeypatch,tmp):
     monkeypatch.setenv('AGENTSTACK_CODEX_MODELS','gpt-6.1-sol')
     server=module.ThreadingHTTPServer(('127.0.0.1',0),module.Handler)
     assert server.server_port not in {8765,8770,8781,8791}
-    thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    # Bound the idle wait in shutdown() for this short-lived test server.
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True,
+    )
+    thread.start()
     def request(path,body=None,headers=None,raw=None):
         data=json.dumps(body).encode() if body is not None else raw
         req=urllib.request.Request('http://127.0.0.1:'+str(server.server_port)+path,data=data,
@@ -309,6 +313,15 @@ def test_parent_selector_counts_retired_aliases_and_explicit_id_stays_fixed(tmp_
     asyncio.run(run())
 
 
+def use_fixture_catalog(module,monkeypatch,api):
+    # Both fixture templates use macOS credential selectors. Only the catalog
+    # needs that platform; keep the real selection and native generators.
+    catalog=module._standard_catalog_module()
+    if sys.platform=='linux':
+        monkeypatch.setattr(catalog,'sys',SimpleNamespace(platform='darwin',modules=sys.modules))
+    monkeypatch.setattr(catalog,'thin_launcher',lambda:api)
+
+
 @pytest.mark.parametrize('program',['dsh','hermes'])
 @pytest.mark.parametrize('standalone',[False,True])
 def test_handler_managed_selection_native_plugin_and_logical_parent(tmp_path,monkeypatch,program,standalone):
@@ -327,7 +340,7 @@ def test_handler_managed_selection_native_plugin_and_logical_parent(tmp_path,mon
                     # The synthetic CA receipt belongs to this private payload,
                     # not the author's checkout. Keep real selection/generators.
                     api=SimpleNamespace(**helper(root))
-                    monkeypatch.setattr(module._standard_catalog_module(),'thin_launcher',lambda:api)
+                    use_fixture_catalog(module,monkeypatch,api)
                     code,result=await asyncio.to_thread(request,'/api/spawn',payload)
                     assert code==200 and result['ok'],result
                     child=backend.context_for(await backend.resolve(name='DashboardManaged'))
@@ -364,7 +377,10 @@ def test_handler_local_route_pins_and_actual_http_prelaunch_once(tmp_path,monkey
             self.wfile.write(b'{"data":[{"id":"local-model"}]}')
         def log_message(self,*args):pass
     models=ThreadingHTTPServer(('127.0.0.1',0),Models)
-    worker=threading.Thread(target=models.serve_forever,daemon=True);worker.start()
+    worker = threading.Thread(
+        target=models.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True,
+    )
+    worker.start()
     async def run():
         async with live(tmp_path) as (_,_,parent,_):
             root,manifest,_,cleanup=managed_fixture('dsh',tmp_path,parent.context['mail_agent_id'])
@@ -382,7 +398,7 @@ def test_handler_local_route_pins_and_actual_http_prelaunch_once(tmp_path,monkey
                 payload=dict(standalone=True,name='DashboardLocal',dir=str(tmp_path),task='local task',
                     provider='strata',harness='dsh',model='local-model',url_index=1,url_key=key)
                 with dashboard(parent,backend,monkeypatch,tmp_path) as (module,request):
-                    monkeypatch.setattr(module._standard_catalog_module(),'thin_launcher',lambda:SimpleNamespace(**api))
+                    use_fixture_catalog(module,monkeypatch,SimpleNamespace(**api))
                     for changes in ({'url_key':'0'*64},{'harness':'hermes'}):
                         code,error=await asyncio.to_thread(request,'/api/spawn',{**payload,**changes})
                         assert code==409 and not error['ok']

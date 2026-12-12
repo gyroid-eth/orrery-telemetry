@@ -1682,6 +1682,11 @@ def test_screen_standard_claude_launch_uses_generated_binding(tmp_path):
         "orrery-screen": {"command": "/fixture/untrusted", "env": {"INHERITED": "fixture"}},
     })
     env, workdir = _env(tmp_path, claude_json=cj)
+    # This case expects only the generated binding, independent of the host desktop.
+    for key in ("AGENTSTACK_CUA_DRIVER", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
+                "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP",
+                "WSL_INTEROP", "WSL_DISTRO_NAME"):
+        env.pop(key, None)
     env["AGENTSTACK_SCREEN_PYTHON"] = sys.executable
     name = "ScreenChild"
     result = _launch(tmp_path, env, workdir, name, "--tools", "screen:read:orrery-screen")

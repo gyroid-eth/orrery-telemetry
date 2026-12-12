@@ -371,6 +371,73 @@ def test_dashboard_health_counts_a_systemd_watcher():
 WATCHER = ROOT / "hooks" / "watch_agent_mail_signals.sh"
 
 
+def _heartbeat_settings(source: str) -> str:
+    start = source.index("WATCHER_HEARTBEAT=")
+    return source[start:source.index('WATCH_FIFO=""', start)]
+
+
+def _run_heartbeat_updates(tmp_path: pathlib.Path, commands: str):
+    heartbeat = tmp_path / "custom heartbeat" / "nested" / "pulse"
+    old_file = tmp_path / "old"
+    old_file.touch()
+    os.utime(old_file, (946684800, 946684800))
+    calls = tmp_path / "calls"
+    calls.touch()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("dirname", "mkdir"):
+        command = bin_dir / name
+        command.write_text(
+            f'#!/bin/sh\nprintf "%s\\n" {name} >> "$HEARTBEAT_CALLS"\n'
+            f'PATH=/usr/bin:/bin exec {name} "$@"\n',
+            encoding="utf-8",
+        )
+        command.chmod(0o755)
+
+    source = WATCHER.read_text(encoding="utf-8")
+    start = source.index("write_heartbeat() {")
+    write_heartbeat = source[start:source.index("\n}", start) + 2]
+    script = f"set -euo pipefail\n{_heartbeat_settings(source)}{write_heartbeat}\n{commands}"
+    subprocess.run(
+        ["/bin/bash", "-c", script, "fixture", str(heartbeat.parent), str(old_file)],
+        env={"HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PATH": f"{bin_dir}:/usr/bin:/bin",
+             "AGENTSTACK_MAIL_WATCHER_HEARTBEAT": str(heartbeat), "HEARTBEAT_CALLS": str(calls)},
+        capture_output=True, text=True, check=True, timeout=10,
+    )
+    return heartbeat, calls.read_text(encoding="utf-8").splitlines()
+
+
+def test_heartbeat_creates_a_custom_parent_on_first_write(tmp_path):
+    heartbeat, calls = _run_heartbeat_updates(tmp_path, "write_heartbeat")
+    assert heartbeat.read_bytes() == b""
+    assert calls == ["dirname", "mkdir"]
+
+
+def test_heartbeat_recreates_a_removed_parent_on_the_next_write(tmp_path):
+    heartbeat, calls = _run_heartbeat_updates(tmp_path, """
+write_heartbeat
+rm "$WATCHER_HEARTBEAT"
+rmdir "$1"
+: > "$HEARTBEAT_CALLS"
+write_heartbeat
+""")
+    assert heartbeat.read_bytes() == b""
+    assert calls == ["mkdir"]
+
+
+def test_heartbeat_refreshes_mtime_without_running_external_commands(tmp_path):
+    _, calls = _run_heartbeat_updates(tmp_path, """
+write_heartbeat
+: > "$HEARTBEAT_CALLS"
+for ((i=0; i<14; i++)); do
+    touch -r "$2" "$WATCHER_HEARTBEAT"
+    write_heartbeat
+    [[ "$WATCHER_HEARTBEAT" -nt "$2" ]]
+done
+""")
+    assert calls == []
+
+
 def _acquire_lock_against(
     lock: pathlib.Path,
     pid: int,
@@ -408,7 +475,7 @@ def _acquire_lock_against(
         + f"LEGACY_WATCHER_LOCK_DIR='{legacy}'\n"
         + f"WATCHER_LOCK_DIR='{lock}'\n"
         + f"WATCHER_PIDFILE='{pidfile or lock / 'watcher.pid'}'\n"
-        + f"WATCHER_HEARTBEAT='{lock}/heartbeat'\n"
+        + _heartbeat_settings(WATCHER.read_text(encoding="utf-8"))
         + f"eval \"$(sed -n '{funcs}' {WATCHER})\"\n"
         + "acquire_lock\n"
         + "echo acquired=$LOCK_ACQUIRED\n"
@@ -501,8 +568,8 @@ def test_watcher_stops_for_an_explicit_pidfile_override_owned_by_someone_else():
             f"LEGACY_WATCHER_LOCK_DIR='{pathlib.Path(td) / 'no-such-legacy-lock'}'\n"
             f"WATCHER_LOCK_DIR='{own_lock}'\n"
             f"WATCHER_PIDFILE='{foreign_pidfile_dir}/watcher.pid'\n"
-            f"WATCHER_HEARTBEAT='{own_lock}/heartbeat'\n"
-            f"eval \"$(sed -n '{funcs}' {WATCHER})\"\n"
+            + _heartbeat_settings(WATCHER.read_text(encoding="utf-8"))
+            + f"eval \"$(sed -n '{funcs}' {WATCHER})\"\n"
             "acquire_lock\n"
             "echo acquired=$LOCK_ACQUIRED\n",
             encoding="utf-8",

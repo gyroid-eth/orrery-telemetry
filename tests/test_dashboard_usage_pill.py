@@ -310,3 +310,27 @@ def test_a_source_is_named_only_when_the_reading_took_another_route():
     rendered = _render_popover([provider])
 
     assert "statusLine" in rendered["html"], rendered["html"]
+
+
+def test_claude_auth_rejection_remains_visible_without_any_quota_windows():
+    provider = _provider("unavailable", "account_auth_rejected")
+    provider["buckets"] = []
+    rendered = _render([provider])
+    assert not rendered["hidden"]
+    assert "Claude" in rendered["title"]
+    assert "usage credentials rejected" in rendered["title"]
+    assert "%" not in rendered["html"]
+    popover = _render_popover([provider])
+    assert "does not mean you are signed out" in popover["html"]
+    assert "claude auth status" in popover["html"]
+    assert "run Claude Code normally" in popover["html"]
+    assert "sign in only if" in popover["html"]
+
+
+def test_claude_missing_credentials_also_keeps_recovery_guidance_reachable():
+    provider = _provider("unavailable", "sign_in_required")
+    provider["buckets"] = []
+    assert not _render([provider])["hidden"]
+    popover = _render_popover([provider])
+    assert "claude auth status" in popover["html"]
+    assert "sign in only if" in popover["html"]

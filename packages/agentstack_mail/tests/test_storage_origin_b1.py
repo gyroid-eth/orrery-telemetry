@@ -847,7 +847,7 @@ asyncio.run(main())
                AGENTSTACK_MAIL_STORAGE_ROOT=str(tmp_path/'archive'),
                AGENTSTACK_MAIL_LOG_RICH_ENABLED='false')
     # Isolated management socket, with a short path below the Unix limit.
-    with tempfile.TemporaryDirectory(prefix='o213-b1-', dir='/private/tmp') as management:
+    with tempfile.TemporaryDirectory(prefix='o213-b1-', dir=Path('/tmp').resolve()) as management:
         env['AGENTSTACK_MAIL_MANAGEMENT_SOCKET']=str(Path(management)/'mail.sock')
         result=subprocess.run([sys.executable,'-c',script],env=env,capture_output=True,text=True,timeout=45)
     assert result.returncode==0,result.stdout+result.stderr
