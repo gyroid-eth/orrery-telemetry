@@ -37,7 +37,7 @@ def restart(install: Path, *, dry_run: bool) -> None:
     if not mobile_settings.load(config)['access']:
         return
 
-    if mobile_systemd.is_wsl():
+    if mobile_systemd.uses_systemd():
         unit = mobile_systemd.RelayUnit(config, script)
         if unit.interpreter() is None:
             return

@@ -172,7 +172,7 @@ def domain() -> str:
 
 
 def job_loaded() -> bool | None:
-    if mobile_systemd.is_wsl():
+    if mobile_systemd.uses_systemd():
         try:
             return relay_unit().active()
         except (OSError, mobile_systemd.UnitError):
@@ -275,7 +275,7 @@ def serve_state(serve: dict, dns_name: str, listen_port: int):
 
 def job_python_missing() -> bool:
     """True when the installed job's interpreter has been removed."""
-    if mobile_systemd.is_wsl():
+    if mobile_systemd.uses_systemd():
         try:
             python = relay_unit().interpreter()
         except (OSError, mobile_systemd.UnitError):
@@ -409,7 +409,7 @@ def _apply_wsl(change: dict, now):
 
 def apply(change: dict, *, now=None) -> dict:
     """Apply the existing cockpit settings contract to the platform's service."""
-    if mobile_systemd.is_wsl():
+    if mobile_systemd.uses_systemd():
         try:
             return _apply_wsl(change, now)
         except OSError:
