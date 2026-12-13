@@ -125,6 +125,13 @@ macOS does not ask for the Chrome Safe Storage keychain password. It never
 reads or writes your normal Chrome profile, and `stop` removes the temporary
 profile. Set `ORRERY_TEST_BROWSER_BIN` to choose a specific browser executable.
 
+The required Ubuntu browser job runs 11 selected mobile and desktop cases with
+the isolated helper, using `ORRERY_CDP_URL` and `ORRERY_TEST_CDP_URL`.
+It verifies exact JUnit case IDs and rejects missing, skipped or failed cases.
+The aggregate check requires this job outside docs-only and quota-only selected
+runs; shadow runs include it. The JUnit report is uploaded as an artifact.
+
+
 ## S1 terminal submission tests
 
 Run the five-profile terminal regression on macOS, Linux, or WSL with tmux installed.

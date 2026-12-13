@@ -152,12 +152,15 @@ def verify_selected_jobs(tmp_path):
     assert "    if: ${{ always() }}\n" in plan
     assert "      EVENT: ${{ github.event_name }}\n" in plan
     dependencies = re.search(r"^    needs: \[([^]]+)\]", plan, re.MULTILINE)[1].split(", ")
-    for variable, job in (("MACOS_311", "tests-py311"), ("MACOS_312", "tests"), ("MACOS_314", "tests-py314")):
+    for variable, job in (
+        ("MACOS_311", "tests-py311"), ("MACOS_312", "tests"), ("MACOS_314", "tests-py314"),
+        ("BROWSER", "mobile-reader-browser"),
+    ):
         assert job in dependencies
         assert f"      {variable}: ${{{{ needs.{job}.result }}}}\n" in plan
     script = plan.split("        run: |\n", 1)[1]
 
-    def verify(event, *, scope="all", shadow="false", other="success", **macos_results):
+    def verify(event, *, scope="all", shadow="false", other="success", browser=None, **lane_results):
         return subprocess.run(
             ["bash", "-eu", "-o", "pipefail", "-c", textwrap.dedent(script)],
             env={
@@ -170,8 +173,9 @@ def verify_selected_jobs(tmp_path):
                 "MACOS_311": "skipped",
                 "MACOS_312": "success",
                 "MACOS_314": "skipped",
-                **macos_results,
+                "BROWSER": other if browser is None else browser,
                 **dict.fromkeys(("WINDOWS", "SECRET", "PANE", "WATCHER"), other),
+                **lane_results,
             },
             capture_output=True,
             text=True,
@@ -195,6 +199,24 @@ def test_required_check_preserves_pr_and_push_scope(verify_selected_jobs, event,
     result = verify_selected_jobs(event, scope=scope, shadow=shadow, other=other, MACOS_312=macos)
     assert result.returncode == expected
     assert f"3.11=skipped 3.12={macos} 3.14=skipped" in result.stdout
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out", "skipped", ""])
+def test_required_check_rejects_unsuccessful_browser_job(verify_selected_jobs, conclusion):
+    assert verify_selected_jobs("pull_request", scope="dashboard", browser=conclusion).returncode == 1
+
+
+def test_browser_job_follows_existing_documentation_and_quota_scopes(verify_selected_jobs):
+    assert verify_selected_jobs(
+        "pull_request", scope="quota", other="skipped", WINDOWS="success", browser="success",
+    ).returncode == 1
+    assert verify_selected_jobs(
+        "pull_request", scope="quota", other="skipped", WINDOWS="success", browser="skipped",
+    ).returncode == 0
+    assert verify_selected_jobs(
+        "pull_request", scope="quota", shadow="true", browser="skipped",
+    ).returncode == 1
+    assert verify_selected_jobs("pull_request", scope="quota", shadow="true").returncode == 0
 
 
 @pytest.mark.parametrize("event", ["pull_request", "push"])

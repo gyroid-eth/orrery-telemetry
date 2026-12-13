@@ -186,6 +186,46 @@ jobs:
           # -s keeps the measured delivery latencies in the log.
           PYTHONPATH=. python -m pytest -q -s tests/test_mail_watcher_recovery_scan.py tests/test_notify_importance_filter.py
 
+  mobile-reader-browser:
+    name: required browser tests (Ubuntu)
+    needs: docs
+    if: ${{ !cancelled() && ((needs.docs.outputs.scope != 'docs' && needs.docs.outputs.scope != 'quota') || needs.docs.outputs.shadow == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.3.0"
+      - run: python -m pip install pytest pytest-timeout pillow==13.0.0
+      - name: Run required browser cases
+        env:
+          PYTHONPATH: .
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          ORRERY_TEST_BROWSER_BIN=$(command -v google-chrome)
+          export ORRERY_TEST_BROWSER_BIN
+          "$ORRERY_TEST_BROWSER_BIN" --version
+          trap 'scripts/test-browser.sh stop' EXIT
+          cdp=$(scripts/test-browser.sh start)
+          export ORRERY_TEST_CDP_URL="${cdp#ORRERY_TEST_CDP_URL=}"
+          export ORRERY_CDP_URL="$ORRERY_TEST_CDP_URL"
+          python -m scripts.ci_mobile_reader_browser "$RUNNER_TEMP/required-browser.xml"
+      - name: Upload required browser test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: required-browser-junit
+          overwrite: true
+          path: ${{ runner.temp }}/required-browser.xml
+          if-no-files-found: error
+
   tests:
     name: tests (python 3.12, shard ${{ matrix.shard }}/4)
     needs: docs
@@ -313,7 +353,7 @@ jobs:
 
   test-plan:
     name: selected tests passed
-    needs: [docs, secret-service-linux, pane-frame-replay, portable-startup, watcher-linux, tests, tests-py311, tests-py314]
+    needs: [docs, secret-service-linux, pane-frame-replay, portable-startup, watcher-linux, mobile-reader-browser, tests, tests-py311, tests-py314]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     env:
@@ -328,13 +368,14 @@ jobs:
       SECRET: ${{ needs.secret-service-linux.result }}
       PANE: ${{ needs.pane-frame-replay.result }}
       WATCHER: ${{ needs.watcher-linux.result }}
+      BROWSER: ${{ needs.mobile-reader-browser.result }}
     steps:
       - name: Verify the selected jobs ran and passed
         shell: bash
         run: |
-          results="$MACOS_312 $WINDOWS $SECRET $PANE $WATCHER"
+          results="$MACOS_312 $WINDOWS $SECRET $PANE $WATCHER $BROWSER"
           {
-            echo "Scope: $SCOPE (shadow: $SHADOW). Results: docs=$DOCS Windows=$WINDOWS secret=$SECRET pane=$PANE watcher=$WATCHER"
+            echo "Scope: $SCOPE (shadow: $SHADOW). Results: docs=$DOCS Windows=$WINDOWS secret=$SECRET pane=$PANE watcher=$WATCHER browser=$BROWSER"
             echo "macOS Python: 3.11=$MACOS_311 3.12=$MACOS_312 3.14=$MACOS_314"
           } | tee -a "$GITHUB_STEP_SUMMARY"
           [[ "$DOCS" == success ]] || exit 1
@@ -347,9 +388,9 @@ jobs:
           esac
           [[ "$MACOS_311" == "$expected_compat" && "$MACOS_314" == "$expected_compat" ]] || exit 1
           case "$SCOPE:$SHADOW" in
-            docs:false)  [[ "$results" == "skipped skipped skipped skipped skipped" ]] ;;
-            quota:false) [[ "$results" == "success success skipped skipped skipped" ]] ;;
+            docs:false)  [[ "$results" == "skipped skipped skipped skipped skipped skipped" ]] ;;
+            quota:false) [[ "$results" == "success success skipped skipped skipped skipped" ]] ;;
             all:false|quota:true|mail:*|dashboard:*|mcp:*|hooks:*|provider:*|installer:*|os:*)
-              [[ "$results" == "success success success success success" ]] ;;
+              [[ "$results" == "success success success success success success" ]] ;;
             *)      exit 1 ;;
           esac

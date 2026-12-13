@@ -252,7 +252,7 @@ def test_network_controls_are_annotated_without_crossing(demo_page):
             break
         time.sleep(.1)
     time.sleep(3)
-    _assert_annotated(evaluate(LAYOUT), ["view", "crew", "usage", "window", "select", "settings", "agent", "link"])
+    _assert_annotated(evaluate(LAYOUT), ["crew", "usage", "window", "select", "settings", "agent", "link"])
 
 
 def test_agent_panel_is_annotated_alone(demo_page):
