@@ -352,3 +352,30 @@ SPM('spm-parent').value='';const parentless=state();
 console.log(JSON.stringify([unset,workspace,full,parentless]));
 ''')
     assert result == ['requires the local backend', 'workspace backend', '', 'requires a parent']
+
+
+def test_folder_discovery_preserves_edits_and_uses_launch_home():
+    script = '\n'.join(function(n) for n in (
+        'renderSpawnDirs', 'splitSpawnDirQuery', 'spawnDirRows'))
+    script += '\nasync ' + function('fetchSpawnDirOptions') + r"""
+const dashboardDemo=false,SPM_DIR_KEY='key',localStorage={getItem:()=>'/old'};
+const input={value:'/new',classList:{toggle(){}}},root={querySelectorAll:()=>[]};
+const document={activeElement:input};
+const SPM=id=>id==='spm-dir'?input:root,esc=s=>s;
+let spmDraftDir='/old',spmDirSeq=0;
+const setSpawnDir=value=>{input.value=value;};
+renderSpawnDirs(['/preset']);
+const edited=input.value;
+input.value=spmDraftDir='';
+renderSpawnDirs(['/preset']);
+const paths=[],resolveSpawnDirRoot=async()=>'/other';
+const fetch=async url=>{
+  paths.push(decodeURIComponent(url.split('path=')[1]));
+  return {ok:true,json:async()=>({path:null,dirs:[]})};
+};
+const renderSpawnDirOptions=()=>{};
+fetchSpawnDirOptions('~/code/repo').then(()=>
+  console.log(JSON.stringify([edited,input.value,paths])));
+"""
+    assert json.loads(subprocess.check_output(['node', '-e', script], text=True)) == [
+        '/new', '/preset', ['~/code/repo', '~/code']]

@@ -37264,12 +37264,11 @@ async function fetchSpawnDirOptions(value,seq=++spmDirSeq){
     // because its parent lies outside the browsable roots, and the operator
     // was left typing every level by hand.
     if(raw&&raw!=='~'&&raw!=='.'&&!raw.endsWith('/')){
-      let candidate=raw;
-      if(candidate==='~'||candidate.startsWith('~/'))
-        candidate=(await resolveSpawnDirRoot())+candidate.slice(1);
-      if(candidate.startsWith('/')){
+      // The server expands ~ just as it does at launch. The first browse
+      // root can be a different workspace entirely.
+      if(raw.startsWith('/')||raw.startsWith('~/')){
         const response=await fetch('/api/fs/dirs?path='+
-          encodeURIComponent(candidate),{cache:'no-store'});
+          encodeURIComponent(raw),{cache:'no-store'});
         const payload=await response.json();
         if(seq!==spmDirSeq)return;
         if(response.ok&&payload&&typeof payload.path==='string'){
@@ -37279,9 +37278,8 @@ async function fetchSpawnDirOptions(value,seq=++spmDirSeq){
       }
     }
     let response=null,payload=null;
-    if(query.path==='~'||query.path.startsWith('~/')){
-      const root=await resolveSpawnDirRoot();
-      query={path:root+query.path.slice(1),prefix:query.prefix};
+    if(query.path==='~'&&!raw.startsWith('~')){
+      query.path=await resolveSpawnDirRoot();
     }
     response=await fetch('/api/fs/dirs?path='+
       encodeURIComponent(query.path),{cache:'no-store'});
@@ -37362,10 +37360,10 @@ function renderSpawnDirs(dirs){
   root.querySelectorAll('.spm-dir-chip').forEach(btn=>{
     btn.onclick=()=>setSpawnDir(btn.dataset.dir,true);
   });
-  let remembered='';
-  if(!dashboardDemo)try{remembered=localStorage.getItem(SPM_DIR_KEY)||'';}catch(e){}
-  setSpawnDir(remembered||clean[0]||'~',false);
   const input=SPM('spm-dir');
+  // The operator may already be editing the folder while discovery runs.
+  if(input.value===spmDraftDir)setSpawnDir(input.value||clean[0]||'~',false);
+  else if(document.activeElement!==input)setSpawnDir(input.value,false);
   input.classList.toggle('spm-demo-directory',dashboardDemo);
   input.oninput=()=>{
     const value=input.value.trim();
