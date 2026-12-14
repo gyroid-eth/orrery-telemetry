@@ -781,7 +781,7 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
         return tmux_version_at_least_38(observed.stdout)
 
     status = submission['submit'](guarded_command, admitted, pane, '/exit', on_wait=on_wait,
-                                  discard_unsubmitted=True,
+                                  discard_unsubmitted=True, exit_on_enter=True,
                                   before_submit_key=prepare_submit_key if on_submit_key is not None else None)
     if entered:
         return None, interrupted
