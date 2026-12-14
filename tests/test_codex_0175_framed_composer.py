@@ -166,3 +166,15 @@ def test_completed_reply_with_lingering_interrupt_footer_stays_work_until_redraw
     footer = _NARROW_FOOTER.replace("? for shortcuts", "esc to interrupt")
     assert server._runtime_activity(_narrow_frame(history, footer)) == ("work", "")
     assert server._runtime_activity(_narrow_frame(history)) == ("wait", "")
+
+
+@pytest.mark.parametrize("history", [
+    "• Previous status: • Reviewing changes (17s • esc to interrupt)\n",
+    "• The log says (17s • elapsed) and ends with (esc to interrupt)\n",
+])
+@pytest.mark.parametrize("queue", ["", "• Queued follow-up inputs\n  ? 1 question\n    ⇧← to answer\n"])
+def test_named_work_quoted_or_separated_controls_stay_waiting(history, queue):
+    screen = _narrow_frame(history + queue)
+    assert server._runtime_activity(screen) == ("wait", "")
+    parsed = server._parse_runtime(screen)
+    assert (parsed["act_state"], parsed["work_secs"]) == ("wait", None)

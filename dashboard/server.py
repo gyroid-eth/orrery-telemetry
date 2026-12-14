@@ -11829,16 +11829,19 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             queue_removed = True
 
     def timed_codex_work(row):
-        if not row or row[0] not in _CODEX_WORK_GLYPHS:
-            return False
-        if _ACTIVE_T_RE.search(row) and _WORK_RE.search(row) and _CODEX_INTERRUPT_END_RE.search(row):
+        # Preserve fixed native labels (including MCP initialization). A
+        # generated label must be one complete status, not fragments of prose.
+        if _CODEX_NATIVE_WORK_RE.fullmatch(row):
             return True
-        # A generated label may end in the same clipped /ps hint as Working.
-        # Only admit that prefix after verifying the current Codex composer.
         match = re.fullmatch(
-            rf"[{_CODEX_WORK_GLYPHS}] [^()\n·•]{{1,160}} (?P<control>\({_CODEX_WORK_CLOCK} • esc to interrupt\).*)",
+            rf"[{_CODEX_WORK_GLYPHS}] [^()\n·•]{{1,160}} (?P<control>\({_CODEX_WORK_CLOCK} • (?P<hint>esc to interrupt\).*))",
             row)
-        return (verified_codex is not None and match is not None
+        if match is None:
+            return False
+        if _CODEX_INTERRUPT_END_RE.fullmatch(match["hint"]):
+            return True
+        # Clipped /ps hints require the verified current composer.
+        return (verified_codex is not None
                 and _codex_truncated_work(f"• Working {match['control']}") is not None)
 
     generic_scan_stop = max(-1, len(current) - 26)
