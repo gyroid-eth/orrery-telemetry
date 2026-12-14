@@ -127,7 +127,7 @@ def http():
     thread = threading.Thread(target=listener.serve_forever)
     thread.start()
 
-    def request_json(path="/api/agents", *, rotation=False, body=None):
+    def request_json(path="/api/agents", *, rotation=False, body=None, expected_status=None):
         headers = {server.context_rotation_evidence.HEADER: "1"} if rotation else {}
         data = None
         if body is not None:
@@ -135,6 +135,8 @@ def http():
             data = json.dumps(body).encode()
         request = Request(f"http://127.0.0.1:{listener.server_port}{path}", data=data, headers=headers)
         with urlopen(request, timeout=10) as response:
+            if expected_status is not None:
+                assert response.status == expected_status
             return json.load(response)
 
     try:
@@ -143,6 +145,28 @@ def http():
         listener.shutdown()
         listener.server_close()
         thread.join(timeout=5)
+
+
+def test_agent_history_keeps_events_when_a_pane_is_missing(roster_world, http, monkeypatch, native_default):
+    db, runtime, _, _ = roster_world(stopped=1, running=1)
+    monkeypatch.setattr(server, "_HIST_CACHE", {})
+    monkeypatch.setattr(server, "_TPATH_OWNER", {})
+    monkeypatch.setattr(server, "HOOKS_DIR", str(Path(__file__).resolve().parents[1] / "hooks"))
+    # Force the cwd lookup for the retired agent, without an indexed transcript.
+    (runtime / "session_index" / "1.json").unlink()
+    with closing(sqlite3.connect(db)) as con, con:
+        con.executescript("""
+            ALTER TABLE messages ADD COLUMN thread_id TEXT;
+            INSERT INTO messages VALUES (1, 1, 2, 'Replay', '', datetime('now'), 'normal', NULL);
+            INSERT INTO message_recipients VALUES (1, 1, 'to');
+        """)
+    binary, socket, _, _ = native_default
+    subprocess.run([binary, "-L", socket.name, "new-session", "-d", "-s", "Worker0001",
+                    "/bin/sleep", "30"], check=True, timeout=5)
+    payload = http("/api/agent-history?include_pane_states=1&names=Worker0000,Worker0001", expected_status=200)
+    assert payload["ok"] and payload["include_pane_states"]
+    assert payload["names"] == ["Worker0000", "Worker0001"]
+    assert any(e["agent"] == "Worker0001" and e["subject"] == "Replay" for e in payload["events"])
 
 
 def private_json(path, record):

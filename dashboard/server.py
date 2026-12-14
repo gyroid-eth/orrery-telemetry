@@ -6642,9 +6642,16 @@ def _transcript_path(session: str) -> str | None:
     chosen_score = 0
 
     # 1) 稼働中: tmux ペイン cwd 由来
-    out = _tmux_run(['display-message', '-p', '-t', session, '#{pane_current_path}'], capture_output=True, text=True, timeout=4)
-    cwd = (out.stdout or "").strip()
-    if out.returncode == 0 and cwd:
+    try:
+        out = _tmux_run(['display-message', '-p', '-t', session, '#{pane_current_path}'],
+                        capture_output=True, text=True, timeout=4)
+        cwd = (out.stdout or "").strip() if out.returncode == 0 else ""
+    except RuntimeError as exc:
+        # The guarded transport can report a missing pane before tmux runs.
+        if str(exc) != "TMUX_TARGET_UNAVAILABLE":
+            raise
+        cwd = ""
+    if cwd:
         d = os.path.join(CLAUDE_PROJECTS, re.sub(r"[^A-Za-z0-9]", "-", cwd))
         if os.path.isdir(d):
             js = sorted(
