@@ -1051,7 +1051,7 @@ def test_isolated_installer_migrates_annotations_and_matches_manifest_sample(tmp
         install_dir / "integrations/codex_app/src/agentstack_codex_app/mcp_server.py"
     ) in manifest["owned_files"]
     expected_skill_links = []
-    for prefix in (".claude/skills", ".codex/skills", ".gemini/config/skills"):
+    for prefix in (".claude/skills", ".codex/skills"):
         for name in ("delegate", "log"):
             link = home / prefix / name
             parent, info = link.parent.stat(), link.lstat()
@@ -1060,6 +1060,12 @@ def test_isolated_installer_migrates_annotations_and_matches_manifest_sample(tmp
                 "parent_id": [parent.st_dev, parent.st_ino],
                 "link_id": [info.st_dev, info.st_ino, info.st_ctime_ns],
             })
+    for name in ("delegate", "log"):
+        skill = home / ".gemini/config/skills" / name / "SKILL.md"
+        assert not skill.parent.is_symlink() and not skill.is_symlink()
+        assert skill.is_file() and skill.read_bytes() == (install_dir / "skills" / name / "SKILL.md").read_bytes()
+        if name == "delegate":
+            assert "POST /api/spawn" in skill.read_text()
     assert manifest["skill_links"] == expected_skill_links
     for record in expected_skill_links:
         link = pathlib.Path(record["path"])
@@ -1209,6 +1215,10 @@ def test_isolated_installer_migrates_annotations_and_matches_manifest_sample(tmp
     for record in sample_skill_links:
         record.update(parent_id=[0, 0], link_id=[0, 0, 0])
     assert sample_skill_links == sample["skill_links"]
+    copies = _normalize_sample_paths(manifest["skill_copies"], manifest)
+    for record in copies:
+        record.update(parent_id=[0, 0], dir_id=[0, 0], file_id=[0, 0, 0])
+    assert copies == sample["skill_copies"]
     services = _normalize_sample_paths(manifest["services"], manifest)
     services[0]["interpreter"] = "/usr/bin/python3"
     assert services == sample["services"]

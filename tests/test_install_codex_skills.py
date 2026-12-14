@@ -5,6 +5,7 @@ No services, user settings, or managed instruction files are changed.
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import pathlib
@@ -32,10 +33,10 @@ def _function(name):
     return match.group(0)
 
 
-def _install(home, *, codex_home=None, gemini_skills_dir=None, tier="tier1", dry_run=False):
+def _install(home, *, codex_home=None, gemini_skills_dir=None, tier="tier1", dry_run=False, bundle=None):
     install_dir = home / ".agentstack"
     (install_dir / "runtime").mkdir(parents=True, exist_ok=True)
-    shutil.copytree(ROOT / "skills", install_dir / "skills", dirs_exist_ok=True)
+    shutil.copytree(bundle or ROOT / "skills", install_dir / "skills", dirs_exist_ok=True)
     functions = "\n".join(_function(name) for name in (
         "plan", "run", "symlink_points_to", "install_skill_links_for",
         "install_claude_skill_links", "install_codex_skill_links",
@@ -120,7 +121,7 @@ def test_install_reinstall_and_uninstall_codex_links(tmp_path, codex_home_name):
     manifest = _manifest(install_dir)
     expected = [_expected_record(skills_dir / name, install_dir / "skills" / name)
                 for name in ("delegate", "log")]
-    assert manifest["skill_links"][-4:-2] == expected
+    assert manifest["skill_links"][-2:] == expected
     for record in expected:
         link = pathlib.Path(record["path"])
         assert link.is_symlink() and str(link.resolve()) == record["target"]
@@ -180,23 +181,177 @@ def test_uninstall_keeps_modified_owned_codex_link(tmp_path, kind):
         assert link.is_dir()
 
 
-def test_install_reinstall_and_uninstall_antigravity_links(tmp_path):
+def test_antigravity_migrates_owned_link_and_refreshes_copy(tmp_path):
     home = tmp_path / "home"
-    skills_dir = home / ".gemini/config/skills"
-    result, install_dir = _install(home)
-    manifest = _manifest(install_dir)
-    expected = [_expected_record(skills_dir / name, install_dir / "skills" / name)
-                for name in ("delegate", "log")]
-    assert manifest["skill_links"][-2:] == expected
-    for record in expected:
-        link = pathlib.Path(record["path"])
-        assert link.is_symlink() and str(link.resolve()) == record["target"]
-        assert record["path"] in manifest["owned_files"]
-    result, _ = _install(home)
-    assert "reuse Antigravity skill link" in result.stdout
-    assert _manifest(install_dir)["skill_links"] == manifest["skill_links"]
-    _uninstall(home, install_dir)
-    assert all(not pathlib.Path(record["path"]).is_symlink() for record in expected)
+    bundle = tmp_path / "bundle"
+    shutil.copytree(ROOT / "skills", bundle)
+    (bundle / "delegate/SKILL.md").write_text("old version")
+    install = home / ".agentstack"
+    path = home / ".gemini/config/skills/delegate"
+    path.parent.mkdir(parents=True)
+    create = runpy.run_path(str(ROOT / "bin/lib/bundled_skill_links.py"))["create"]
+    assert create(install, path, install / "skills/delegate")
+    _install(home, bundle=bundle)
+    assert not path.is_symlink()
+    assert (path / "SKILL.md").read_text() == "old version"
+    _install(home)
+    assert "POST /api/spawn" in (path / "SKILL.md").read_text()
+    assert len(_manifest(install)["skill_copies"]) == 2
+    (path / "SKILL.md").write_text("personal")
+    _install(home)
+    _uninstall(home, install)
+    assert (path / "SKILL.md").read_text() == "personal"
+    assert not (path.parent / "log").exists()
+
+
+@pytest.mark.parametrize("verified", [False, True])
+def test_migrate_manifest_only_gemini_link(tmp_path, verified):
+    home = tmp_path / "home"
+    install = home / ".agentstack"
+    link = home / ".gemini/config/skills/delegate"
+    target = install / "skills/delegate"
+    link.parent.mkdir(parents=True)
+    install.mkdir()
+    link.symlink_to(target)
+    row = _expected_record(link, target) if verified else {"path": str(link), "target": str(target)}
+    (install / "install-state.json").write_text(json.dumps({"skill_links": [row]}))
+    _install(home)
+    assert link.is_symlink() is not verified
+    assert (link / "SKILL.md").is_file()
+
+
+@pytest.mark.parametrize("kind", ["original", "file", "link"])
+def test_old_uninstaller_excludes_copies_from_generic_unlink(tmp_path, kind):
+    home = tmp_path / "home"
+    _, install = _install(home)
+    manifest = _manifest(install)
+    path = home / ".gemini/config/skills/delegate"
+    if kind != "original":
+        shutil.rmtree(path)
+        if kind == "file":
+            path.write_text("personal")
+        else:
+            path.symlink_to(tmp_path / "personal")
+    # Simulate the old reader, which recognizes neither copies nor their receipts.
+    manifest.pop("skill_copies")
+    shutil.rmtree(install / "runtime/bundled-skill-links")
+    assert str(path) not in manifest["owned_files"]
+    assert str(path) in manifest["protected_skill_paths"]
+    (install / "install-state.json").write_text(json.dumps(manifest))
+    _uninstall(home, install)
+    assert path.is_symlink() if kind == "link" else path.exists()
+
+
+@pytest.mark.parametrize("failure", ["fsync", "receipt"])
+def test_failed_copy_update_is_retryable(tmp_path, monkeypatch, failure):
+    home = tmp_path / "home"
+    _, install = _install(home)
+    path = home / ".gemini/config/skills/delegate"
+    source = install / "skills/delegate"
+    old = (path / "SKILL.md").read_bytes()
+    (source / "SKILL.md").write_text("updated")
+    update = runpy.run_path(str(ROOT / "bin/lib/bundled_skill_links.py"))["install_copy"]
+
+    def fail(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "simulated failure")
+
+    with monkeypatch.context() as patch:
+        if failure == "receipt":
+            patch.setitem(update.__globals__, "_write_receipt", fail)
+        else:
+            patch.setattr(os, failure, fail)
+        with pytest.raises(OSError):
+            update(install, path, source)
+    assert (path / "SKILL.md").read_bytes() == old
+    assert not list(path.parent.glob(".orrery-skill-*"))
+    update(install, path, source)
+    assert (path / "SKILL.md").read_text() == "updated"
+
+
+def test_new_notes_during_removal_fail_update_without_claiming_untouched(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home"
+    _, install = _install(home)
+    path = home / ".gemini/config/skills/delegate"
+    update = runpy.run_path(str(ROOT / "bin/lib/bundled_skill_links.py"))["install_copy"]
+    rmdir = os.rmdir
+
+    def add_notes(name, *, dir_fd=None):
+        if name == path.name:
+            (path / "notes").write_text("personal")
+        rmdir(name, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "rmdir", add_notes)
+    with pytest.raises(OSError, match="changed during update"):
+        update(install, path, install / "skills/delegate")
+    assert "leaving it untouched" not in capsys.readouterr().err
+    assert (path / "notes").read_text() == "personal"
+
+
+def test_remove_copy_without_hashlib_file_digest(tmp_path, monkeypatch):
+    _, install = _install(tmp_path / "home")
+    record = _manifest(install)["skill_copies"][0]
+    monkeypatch.delattr(hashlib, "file_digest", raising=False)
+    check = runpy.run_path(str(ROOT / "bin/lib/bundled_skill_links.py"))["check"]
+    assert check(install, record, remove=True) == "owned"
+    assert not pathlib.Path(record["path"]).exists()
+
+
+def test_copy_in_place_edit_during_isolation_is_restored(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _, install = _install(home)
+    record = _manifest(install)["skill_copies"][0]
+    skill = pathlib.Path(record["path"]) / "SKILL.md"
+    rename = os.rename
+
+    def edit_then_rename(*args, **kwargs):
+        skill.write_text("personal")
+        rename(*args, **kwargs)
+
+    check = runpy.run_path(str(ROOT / "bin/lib/bundled_skill_links.py"))["check"]
+    monkeypatch.setattr(os, "rename", edit_then_rename)
+    assert check(install, record, remove=True) == "unverified"
+    assert skill.read_text() == "personal"
+
+
+def test_extra_file_preserved_in_dry_run_and_uninstall(tmp_path):
+    home = tmp_path / "home"
+    _, install = _install(home)
+    path = home / ".gemini/config/skills/delegate"
+    (path / "notes").write_text("personal")
+    for dry_run in (True, False):
+        result = _uninstall(home, install, dry_run=dry_run)
+        assert f"kept modified skill path: {path}" in result.stderr
+        assert (path / "SKILL.md").is_file() and (path / "notes").read_text() == "personal"
+
+
+def test_doctor_warns_on_linked_or_changed_antigravity_skill(tmp_path):
+    home = tmp_path / "home"
+    skills = tmp_path / "custom skills"
+    _, install = _install(home, gemini_skills_dir=skills)
+    doctor = (ROOT / "scripts/doctor.sh").read_text()
+    function = re.search(r"^check_antigravity_skills\(\) \{\n.*?^\}", doctor, re.M | re.S)
+
+    def check():
+        return subprocess.check_output(
+            ["bash", "-c", function.group() + "\ncheck_antigravity_skills"],
+            env={"HOME": str(home), "INSTALL_DIR": str(install),
+                 "MANIFEST": str(install / "install-state.json"), "PYTHON_BIN": sys.executable},
+            text=True)
+
+    assert check() == ""
+    shutil.rmtree(skills / "delegate")
+    (skills / "delegate").symlink_to(install / "skills/delegate")
+    (skills / "log/SKILL.md").write_text("personal")
+    assert check().count("WARN Antigravity") == 2
+    # Interrupted update: the old link remains, or SKILL.md was isolated.
+    shutil.rmtree(skills / "log")
+    (skills / "log").mkdir()
+    for name in ("delegate", "log"):
+        assert str(skills / name / "SKILL.md") in check()
+    stage = skills / "log/.orrery-skill-interrupted"
+    stage.mkdir()
+    (stage / "SKILL.md").write_text("previous")
+    assert str(skills / "log/SKILL.md") in check()
 
 
 def test_uninstall_keeps_track_of_links_after_discovery_directories_change(tmp_path):
@@ -208,15 +363,15 @@ def test_uninstall_keeps_track_of_links_after_discovery_directories_change(tmp_p
     assert not (home / ".gemini/config/skills").exists()
     first_paths = {pathlib.Path(row["path"]) for row in _manifest(install_dir)["skill_links"]}
     replaced = gemini_skills_dir / "log"
-    replaced.unlink()
+    shutil.rmtree(replaced)
     replaced.symlink_to(tmp_path / "personal log")
 
     _install(home)
     updated = _manifest(install_dir)
-    expected = (first_paths - {replaced}) | {
-        home / directory / skill
-        for directory in (".codex/skills", ".gemini/config/skills")
-        for skill in ("delegate", "log")
+    expected = first_paths | {home / ".codex/skills" / name for name in ("delegate", "log")}
+    assert {pathlib.Path(row["path"]) for row in updated["skill_copies"]} == {
+        gemini_skills_dir / "delegate", home / ".gemini/config/skills/delegate",
+        home / ".gemini/config/skills/log",
     }
     paths = [pathlib.Path(row["path"]) for row in updated["skill_links"]]
     assert set(paths) == expected and len(paths) == len(expected)
@@ -227,6 +382,7 @@ def test_uninstall_keeps_track_of_links_after_discovery_directories_change(tmp_p
         assert path.is_symlink()
     _uninstall(home, install_dir)
     assert all(not path.is_symlink() for path in expected)
+    assert not (gemini_skills_dir / "delegate").exists()
     assert replaced.is_symlink() and replaced.readlink() == tmp_path / "personal log"
 
 
@@ -281,7 +437,7 @@ def test_legacy_skill_payload_path_remains_protected_across_reinstalls(tmp_path,
     _, install_dir = _install(home, gemini_skills_dir=discovery)
     _use_legacy_skill_records(install_dir)
     link = discovery / "delegate"
-    link.unlink()
+    shutil.rmtree(link)
     user_file = link
     if replacement == "directory":
         link.mkdir()
@@ -310,11 +466,10 @@ def test_reinstall_protects_physical_skill_path_after_discovery_alias_is_removed
     alias.symlink_to(discovery, target_is_directory=True)
     _, install_dir = _install(home, gemini_skills_dir=alias)
     skill = discovery / "delegate"
-    [record] = [row for row in _manifest(install_dir)["skill_links"]
+    [record] = [row for row in _manifest(install_dir)["skill_copies"]
                 if row["path"] == str(alias / "delegate")]
     assert record["resolved_path"] == str(discovery.resolve() / skill.name)
-    skill.unlink()
-    skill.mkdir()
+    (skill / "SKILL.md").unlink()
     user_file = skill / "SKILL.md"
     user_file.write_text("personal skill")
     alias.unlink()
@@ -446,16 +601,16 @@ def test_self_referential_old_link_survives_uninstall(tmp_path, reinstall):
     old_dir = tmp_path / "skills override"
     _, install_dir = _install(home, gemini_skills_dir=old_dir)
     old_link = old_dir / "delegate"
-    old_link.unlink()
+    shutil.rmtree(old_link)
     old_link.symlink_to(old_link.name)
     if reinstall:
         _install(home)
-        paths = {row["path"] for row in _manifest(install_dir)["skill_links"]}
+        paths = {row["path"] for row in _manifest(install_dir)["skill_copies"]}
         assert str(old_link) not in paths
         assert str(home / ".gemini/config/skills/delegate") in paths
     _uninstall(home, install_dir)
     assert old_link.readlink() == pathlib.Path(old_link.name)
-    assert not (old_dir / "log").is_symlink()
+    assert not (old_dir / "log").exists()
 
 
 @pytest.mark.parametrize("error", [RuntimeError, OSError])
@@ -544,7 +699,7 @@ def test_user_antigravity_skill_is_preserved_and_not_owned(tmp_path, kind):
         user_skill.symlink_to(target)
     result, install_dir = _install(home)
     assert "Antigravity skill 'log' already exists; leaving it untouched" in result.stderr
-    assert (home / ".gemini/config/skills/delegate").is_symlink()
+    assert (home / ".gemini/config/skills/delegate/SKILL.md").is_file()
     manifest = _manifest(install_dir)
     assert str(user_skill) not in manifest["owned_files"]
     assert all(record["path"] != str(user_skill) for record in manifest["skill_links"])
