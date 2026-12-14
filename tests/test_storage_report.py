@@ -129,3 +129,51 @@ def test_json_cli_keeps_unknown_without_install(tmp_path, capsys):
     assert report["mail_archive"]["reason"] == "not_configured"
     assert report["deployment_candidates"]["reason"] == "candidate_list_unavailable"
     assert not (tmp_path / "absent").exists()
+
+
+def test_external_filter_is_not_executed(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    (repo / "tracked").write_text("before\n")
+    git(repo, "add", "tracked")
+    git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture")
+    (repo / "tracked").write_text("after\n")
+    (repo / ".gitattributes").write_text("tracked filter=fixture\n")
+    git(repo, "config", "filter.fixture.clean", "touch filter-ran; cat")
+    row = reporter.worktrees(repo, [])["worktrees"][0]
+    assert row["git_status"] is None
+    assert row["git_status_reason"] == "external_filter_configured"
+    assert not (repo / "filter-ran").exists()
+
+
+def test_dirty_submodule_is_not_recursively_inspected(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    git(source, "init")
+    (source / "tracked").write_text("before\n")
+    git(source, "add", "tracked")
+    git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", str(source), "child")
+    git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-am", "fixture")
+    child = repo / "child"
+    (child / "tracked").write_text("after\n")
+    (child / ".gitattributes").write_text("tracked filter=fixture\n")
+    git(child, "config", "filter.fixture.clean", "touch filter-ran; cat")
+    row = reporter.worktrees(repo, [])["worktrees"][0]
+    assert row["git_status"] == []
+    assert row["git_status_submodules"] == "not_inspected"
+    assert not (child / "filter-ran").exists()
+
+
+def test_degraded_agent_observation_is_unknown(monkeypatch):
+    import io
+    class Opener:
+        def open(self, *args, **kwargs):
+            return io.BytesIO(json.dumps(payload).encode())
+    monkeypatch.setattr(reporter.urllib.request, "build_opener", lambda *args: Opener())
+    for payload in ({"agents": [], "ok": False}, {"agents": [], "degraded": True}):
+        assert reporter.agents("http://localhost:8770") is None

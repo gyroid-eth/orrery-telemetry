@@ -34,6 +34,17 @@ def git(path, *args):
                     "-c", "core.untrackedCache=false", "-C", str(path), *args])
 
 
+def external_filters(path):
+    try:
+        return bool(git(path, "config", "--get-regexp", r"^filter\..*\.(clean|process)$").strip())
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode == 1:
+            return False
+        return None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def size(path):
     if path is None:
         return {"path": None, "allocated_bytes": None, "reason": "not_configured"}
@@ -99,6 +110,7 @@ def agents(url):
             payload = json.loads(response.read(8 * 1024 * 1024 + 1))
         rows = payload["agents"]
         if (not isinstance(rows, list) or payload.get("truncated") or payload.get("error")
+                or payload.get("ok") is False or payload.get("degraded")
                 or any(not isinstance(row, dict) or not isinstance(row.get("running"), bool) for row in rows)):
             return None
         return rows
@@ -148,11 +160,17 @@ def worktrees(repo, rows):
         path = Path(fields["worktree"])
         entry = {**size(path), "git_worktree": fields,
                  "git_status": None, "git_status_reason": None,
+                 "git_status_submodules": "not_inspected",
                  "running_agents": associations(path, rows)}
-        try:
-            entry["git_status"] = git(path, "status", "--porcelain=v1", "--untracked-files=normal").splitlines()
-        except (OSError, subprocess.SubprocessError):
-            entry["git_status_reason"] = "status_unavailable"
+        filters = external_filters(path)
+        if filters is not False:
+            entry["git_status_reason"] = "external_filter_configured" if filters else "filter_config_unavailable"
+        else:
+            try:
+                entry["git_status"] = git(path, "status", "--porcelain=v1", "--untracked-files=normal",
+                                          "--ignore-submodules=all").splitlines()
+            except (OSError, subprocess.SubprocessError):
+                entry["git_status_reason"] = "status_unavailable"
         report["worktrees"].append(entry)
     return report
 
@@ -181,7 +199,9 @@ def display(report):
             amount = entry["allocated_bytes"]
             print(f"  {json.dumps(entry['path'], ensure_ascii=True)}: {amount if amount is not None else 'unknown'} bytes")
             print("    worktree:", json.dumps(entry["git_worktree"], ensure_ascii=True))
-            print("    status:", json.dumps(entry["git_status"], ensure_ascii=True) if entry["git_status"] is not None else "unknown")
+            print("    status (submodule contents not inspected):",
+                  json.dumps(entry["git_status"], ensure_ascii=True) if entry["git_status"] is not None
+                  else "unknown: " + entry["git_status_reason"])
             print("    running agents:", json.dumps(entry["running_agents"], ensure_ascii=True))
     print("\nMail archive:", json.dumps(report["mail_archive"], ensure_ascii=True))
     print("\nDeployment candidates (includes current candidates; age is not deletion permission):")
