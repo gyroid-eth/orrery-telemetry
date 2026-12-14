@@ -1036,7 +1036,9 @@ def test_markdown_file_preview_renders_and_downloads_edited_source(phone):
     wait("document.querySelector('.previewable')!==null", 8)
     js("document.querySelector('.previewable').click()")
     wait("document.querySelector('.conversation-preview-markdown')!==null")
-    assert_mail_markdown(js, '.conversation-preview-markdown')
+    # The path probe unwraps the unavailable local link to plain text.
+    wait("!document.querySelector('.conversation-preview-markdown [data-path-candidate]')")
+    assert_mail_markdown(js, '.conversation-preview-markdown', probed=True)
     assert js("!document.querySelector('.conversation-preview-markdown a[href^=javascript]')")
     assert js("document.querySelector('.conversation-preview-status').textContent") == 'Showing the start of the file.'
 

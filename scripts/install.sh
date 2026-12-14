@@ -3134,6 +3134,10 @@ install_payload() {
     cp "$SCRIPT_DIR/lib/agentstack-persistent-launcher.sh" "$BIN_DIR/agentstack-persistent"
     cp "$REPO_ROOT/bin/agentstack-persistent-deliver" "$BIN_DIR/agentstack-persistent-deliver"
     cp "$REPO_ROOT/bin/agentstack-preregister-child" "$BIN_DIR/agentstack-preregister-child"
+    if [[ "$TIER" != "tier0" ]]; then
+      cp "$REPO_ROOT/bin/agentstack-delegate-skill" "$BIN_DIR/agentstack-delegate-skill"
+      chmod +x "$BIN_DIR/agentstack-delegate-skill"
+    fi
     cp "$REPO_ROOT/bin/agentstack-await-reply" "$BIN_DIR/agentstack-await-reply"
     # Phone access helper; it creates no launchd job until the person turns
     # Phone access on (in Settings or with `agentstack-mobile apply`).

@@ -1034,7 +1034,7 @@ def test_probe_paths_and_clicked_path_preview_use_existing_cockpit_routes():
             assert payload == {'texts': texts}
             return 200, {'ok': True, 'paths': [
                 {'shown': '/tmp/reader-path/report.md', 'path': '/tmp/reader-path/report.md'}, None]}
-        assert payload == {'path': '/tmp/reader-path/report.md'}
+        assert payload == {'name': 'Vega', 'path': '/tmp/reader-path/report.md'}
         return 200, {'ok': True, 'kind': 'text', 'mime': 'text/plain', 'text': '# Report',
                      'label': 'report.md', 'truncated': False, 'document': 'c' * 32,
                      'document_path': '/tmp/reader-path/report.md'}
@@ -1047,9 +1047,24 @@ def test_probe_paths_and_clicked_path_preview_use_existing_cockpit_routes():
         preview = client.path('Vega', '/tmp/reader-path/report.md')
     assert [urlsplit(path).path for path, _ in Cockpit.requests] == [
         '/telemetry/conversation/path-probe', '/telemetry/conversation/path-image']
+    assert urlsplit(Cockpit.requests[-1][0]).query == 'mobile=1'
     assert history.TOKEN.fullmatch(preview['document'])
     assert preview['document_path'] == '/tmp/reader-path/report.md'
     assert 'path' not in preview
+
+
+def test_old_path_endpoint_keeps_text_and_drops_desktop_grant():
+    def post(payload):
+        if 'name' in payload:
+            return 400, {'ok': False, 'error': 'invalid_query'}
+        return 200, {'ok': True, 'kind': 'text', 'mime': 'text/plain', 'text': '# Report',
+                     'label': 'report.md', 'document': 'c' * 32, 'document_path': '/fixture/report.MD'}
+
+    with cockpit(lambda q: (200, {})) as port:
+        Cockpit.post_reply = staticmethod(post)
+        preview = history.HistoryClient(port).path('Vega', '/fixture/report.MD')
+    assert preview['text'] == '# Report' and 'document' not in preview
+    assert preview['document_path'] == '/fixture/report.MD'
 
 
 def test_path_and_probe_inputs_are_refused_before_cockpit(monkeypatch):

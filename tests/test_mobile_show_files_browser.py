@@ -173,7 +173,7 @@ def test_markdown_images_use_event_refs_in_reader_and_mail(phone):
     assert js("document.querySelector('[data-id=markdown] .conversation-markdown-image').getAttribute('aria-label')") == 'Open image: Chart'
     assert js("document.querySelector('[data-id=markdown] .conversation-markdown-image .conversation-thumbnail-status').hidden")
     assert js("Array.from(document.querySelectorAll('[data-id=markdown] .markdown-image')).map(e=>e.textContent)") == [
-        f'Missing ({missing})', f'Online ({remote})']
+        f'Missing ({missing})', f'Online · {remote}']
     link = "document.querySelector('[data-id=markdown] a.markdown-image')"
     assert js(f"[{link}.href,{link}.rel,{link}.referrerPolicy]") == [
         remote.replace(' ', '%20'), 'noopener noreferrer', 'no-referrer']
@@ -313,3 +313,30 @@ def test_demo_masks_code_paths_but_opens_the_original(phone, tmp_path):
        ".find(a=>a.dataset.localPath===" + json.dumps(masked) + ").click()")
     wait("document.querySelector('.conversation-preview-markdown h1')?.textContent==='Home note'")
     assert [call['path'] for call in state['path_calls'] if 'path' in call] == [masked]
+
+
+def test_path_document_image_zoom_keeps_reader_and_source(phone):
+    _, js, wait, state = phone
+    path = '/fixture/Field.md'
+    remote = js('location.origin') + '/icons/orbit-192.png'
+    state['path_files'] = [path]
+    state['path_previews'] = {path: dict(ok=True, kind='text', label='Field.md',
+                                         text=f'![[Bay.png|120]]\n\n![Sky]({remote})',
+                                         document='c' * 32)}
+    state['events'] = [dict(id='paths', kind='text', role='assistant', ts='', text=path)]
+    js("""window.originalFetch=window.fetch;
+        window.fetch=(url,options)=>url==='/view/conversation/document'
+          ?Promise.resolve(Response.json(""" + json.dumps(image(png(640, 320), width=640, height=320)) + """))
+          :originalFetch(url,options);
+        OrreryMobileTerminal.open('SampleAgent')""")
+    wait("!!document.querySelector('a[data-local-path]')")
+    js("document.querySelector('a[data-local-path]').click()")
+    wait("document.querySelector('.conversation-preview-markdown img')?.naturalWidth===640")
+    wait("document.querySelector('.conversation-markdown-remote-image')?.naturalWidth===192")
+    js("document.querySelector('.conversation-preview-markdown img').click()")
+    wait("document.querySelector('.conversation-image-zoom[open] img')?.width>300")
+    js("document.querySelector('.conversation-image-zoom img').click()")
+    wait("document.querySelector('.conversation-image-zoom img')?.width===640")
+    js("document.querySelector('.conversation-image-zoom button').click()")
+    wait("!document.querySelector('.conversation-image-zoom')")
+    assert js("document.querySelector('.conversation-preview-markdown img').width") == 120

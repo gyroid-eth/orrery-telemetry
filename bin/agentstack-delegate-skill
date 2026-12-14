@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Inspect the selected delegate skill, or migrate one entry with consent."""
+import argparse
+import difflib
+import errno
+import os
+from pathlib import Path
+import re
+import runpy
+import shlex
+import sys
+import tempfile
+
+INSTALL = Path(__file__).resolve().parents[1]
+PRODUCT = INSTALL / 'skills/delegate/SKILL.md'
+SUPPLEMENT = INSTALL / 'delegate-supplement.path'
+ENTRY = runpy.run_path(str(INSTALL / 'bin/lib/bundled_skill_links.py'))['delegate_entry'](PRODUCT)
+
+# A reference in prose, a token helper alone or an unrelated shell script
+# isn't enough to identify the retired ORRERY launch procedure.
+OLD_COMMAND = re.compile(
+    r'^[ \t]*(?:\$ )?(?:[A-Z_]+=\S+[ \t]+)*(?:bash[ \t]+)?'
+    r'(?P<command>["\']?(?:(?:~|\$HOME|\${HOME})/\.agentstack|'
+    r'\$AGENTSTACK_HOME|\${AGENTSTACK_HOME}|' + re.escape(str(INSTALL)) +
+    r')/hooks/spawn_child\.sh["\']?[ \t]+[^\n]*)$', re.M)
+
+
+def read(path):
+    if not path.is_file() or path.stat().st_size > 1024 * 1024:
+        raise ValueError(f'not a readable skill file: {path}')
+    return path.read_text(encoding='utf-8')
+
+
+def declares_delegate(text):
+    header, sep, _ = text.removeprefix('---\n').partition('\n---\n')
+    return (text.startswith('---\n') and sep
+            and re.search(r"""^name:\s*['"]?delegate['"]?\s*$""", header, re.M)
+            and re.search(r'^description:[ \t]*\S', header, re.M))
+
+
+def old_command(text):
+    command = OLD_COMMAND.search(text.replace('\\\n', ' '))
+    if command:
+        try:
+            args = shlex.split(command['command'], comments=True)[1:]
+        except ValueError:
+            return None
+        if any(arg.split('=', 1)[0] in ('--pre-registered', '--embed-task', '--task-file') for arg in args):
+            return command
+
+
+def legacy(text):
+    if not declares_delegate(text) or 'skills/delegate/SKILL.md' in text:
+        return False
+    if '/api/spawn' in re.sub(r'instead of\s+`?/api/spawn\b', '', text, flags=re.I):
+        return False
+    command = old_command(text)
+    if not command:
+        return False
+    # A retired example in a migration guide is not an instruction.
+    context = '\n'.join(command.string[:command.start()].splitlines()[-3:])
+    return not re.search(r"do not|don't|never|deprecated|obsolete|廃止|禁止|使わない|しない|しません|避け", context, re.I)
+
+
+def check(path):
+    """Only an explicitly selected, readable old entry can return 3."""
+    try:
+        if path.samefile(PRODUCT):
+            return 0
+        text = read(path)
+    except (OSError, ValueError):
+        return 0
+    if not legacy(text):
+        return 0
+    review = shlex.join([str(INSTALL / 'bin/agentstack-delegate-skill'), 'migrate', str(path)])
+    print(f'delegate: {path} contains the old child launcher and no reference to {PRODUCT}.\n'
+          f'Update the source or review migration with {review}',
+          file=sys.stderr)
+    return 3
+
+
+def audit():
+    home = Path.home()
+
+    def configured(key, default=None, suffix='skills'):
+        value = os.environ.get(key) or default
+        try:
+            return Path(value).expanduser() / suffix if value else None
+        except (RuntimeError, OSError):
+            return None
+
+    claude = configured('CLAUDE_CONFIG_DIR', home / '.claude')
+    dsh = configured('DSH_AGENTS_HOME', claude.parent if claude and claude.is_dir() else home / '.agents')
+    roots = {claude, dsh, configured('CODEX_HOME', home / '.codex'),
+             configured('AGENTSTACK_GEMINI_SKILLS_DIR', home / '.gemini/config/skills', ''),
+             configured('DSH_HOME'), configured('HERMES_HOME')}
+    seen = set()
+    for root in sorted(roots - {None}):
+        try:
+            # dsh uses the declared name even when the directory differs.
+            candidates = root.glob('*/SKILL.md') if root == dsh else [root / 'delegate/SKILL.md']
+            for path in candidates:
+                try:
+                    identity = path.resolve(strict=True)
+                    if identity not in seen:
+                        seen.add(identity)
+                        check(path)
+                except (OSError, RuntimeError):
+                    continue
+        except OSError:
+            continue
+
+
+def consent(yes):
+    if not yes and (not sys.stdin.isatty() or input('Apply this change? Type yes: ') != 'yes'):
+        raise ValueError('no changes made (explicit approval required)')
+
+
+def select(path, yes):
+    if path:
+        path = path.expanduser().resolve(strict=True)
+        if path in (PRODUCT, SUPPLEMENT) or old_command(read(path)) or '\n' in str(path):
+            raise ValueError('select a separate supplement without legacy launch instructions')
+    old = SUPPLEMENT.read_text().rstrip('\n') if SUPPLEMENT.exists() else None
+    print(f'Delegate supplement for all harnesses: {old} -> {path}')
+    consent(yes)
+    if path:
+        with tempfile.TemporaryDirectory(dir=INSTALL) as stage:
+            pointer = Path(stage) / SUPPLEMENT.name
+            pointer.write_text(str(path) + '\n', encoding='utf-8')
+            pointer.replace(SUPPLEMENT)
+    else:
+        SUPPLEMENT.unlink(missing_ok=True)
+
+
+def move_exclusive(source, destination):
+    """Preserve concurrent writes even between the last check and the move."""
+    if os.name == 'nt':
+        source.rename(destination)  # Windows rename refuses an existing destination.
+        return
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(source), os.fsencode(destination)
+    if sys.platform == 'darwin' and hasattr(libc, 'renamex_np'):
+        result = libc.renamex_np(src, dst, 0x00000004)  # RENAME_EXCL
+    elif sys.platform.startswith('linux') and hasattr(libc, 'renameat2'):
+        result = libc.renameat2(-100, src, -100, dst, 1)  # AT_FDCWD, RENAME_NOREPLACE
+    else:
+        raise OSError(errno.ENOTSUP, 'exclusive rename unavailable')
+    if result:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), destination)
+
+
+def migrate(path, yes, restore):
+    if path.name != 'SKILL.md' or path.parent.name in ('', '.', '..'):
+        raise ValueError('specify the discovered <skill>/SKILL.md')
+    # Keep the final directory link intact, including relative symlinks.
+    root = path.parent.parent.resolve(strict=True)
+    entry = root / path.parent.name
+    path = entry / 'SKILL.md'
+    store = root.parent / '.orrery-delegate-backups' / root.name
+    backup = store / entry.name
+    if any(p.is_symlink() for p in (store.parent, store, backup)) or root == PRODUCT.parent.parent.resolve():
+        raise ValueError('unsafe backup or product directory')
+    original = backup / 'original'
+    if restore:
+        if not os.path.lexists(original):
+            raise ValueError(f'no backup at {original}')
+        if original.is_symlink():
+            # Relative links will resolve from the discovery root again.
+            target = root / original.readlink()
+            if not (target / 'SKILL.md').is_file():
+                raise ValueError(f'missing link target or SKILL.md at {target}. Repair it before restoring {entry}.')
+        print(f'Restore {original} to {entry}. Keep the current entry under {backup}.')
+        consent(yes)
+        current = backup / 'replaced'
+        if os.path.lexists(current):
+            raise ValueError(f'review existing recovery files at {backup}')
+        if os.path.lexists(entry):
+            move_exclusive(entry, current)
+        try:
+            move_exclusive(original, entry)
+        except OSError as error:
+            raise ValueError(f'Cannot restore {entry}: {error}. Inspect {original} and {current} '
+                             'before retrying. No existing destination was overwritten.') from error
+        saved = Path(tempfile.mkdtemp(prefix='restored-', dir=store))
+        move_exclusive(backup, saved / 'archive')
+        print(f'Restored {entry}. Previous state retained in {saved}.')
+        return
+
+    text = read(path)
+    if path.samefile(PRODUCT) or text == ENTRY:
+        return
+    if not declares_delegate(text):
+        raise ValueError('expected a personal skill declaring name: delegate')
+    if SUPPLEMENT.is_file() and Path(SUPPLEMENT.read_text().strip()).is_relative_to(entry):
+        raise ValueError('the supplement would move. Select its external source or clear it first.')
+    if backup.exists():
+        raise ValueError(f'backup already exists at {backup}. Review or restore it first.')
+    print(f'Move the entire entry {entry} to {original}.')
+    print('Restore with:', shlex.join([str(INSTALL / 'bin/agentstack-delegate-skill'), 'restore', str(path)]))
+    print(''.join(difflib.unified_diff(text.splitlines(True), ENTRY.splitlines(True),
+                                       fromfile=str(path), tofile='product entry')))
+    consent(yes)
+    if read(path) != text:
+        raise ValueError('skill changed during review')
+    store.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=store) as stage:
+        replacement = Path(stage) / 'delegate'
+        replacement.mkdir()
+        (replacement / 'SKILL.md').write_text(ENTRY, encoding='utf-8')
+        backup.mkdir(mode=0o700)
+        try:
+            move_exclusive(entry, original)
+            move_exclusive(replacement, entry)
+        except OSError:
+            if os.path.lexists(original) and not os.path.lexists(entry):
+                move_exclusive(original, entry)
+            if not os.path.lexists(original):
+                backup.rmdir()
+            raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='action', required=True)
+    for action in ('audit', 'check', 'migrate', 'restore', 'supplement', 'clear'):
+        sub = commands.add_parser(action)
+        if action not in ('audit', 'clear'):
+            sub.add_argument('path', type=Path)
+        if action not in ('check', 'audit'):
+            sub.add_argument('--yes', action='store_true', help='approve the displayed change')
+    args = parser.parse_args()
+    if args.action == 'check':
+        return check(args.path)
+    if args.action == 'audit':
+        return audit()
+    if args.action in ('supplement', 'clear'):
+        return select(getattr(args, 'path', None), args.yes)
+    migrate(args.path.expanduser(), args.yes, args.action == 'restore')
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError) as error:
+        sys.exit(f'delegate: {error}')
