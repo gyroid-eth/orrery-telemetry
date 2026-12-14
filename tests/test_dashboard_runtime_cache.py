@@ -247,6 +247,13 @@ def test_codex_framed_prompt_keeps_only_current_work(marker, status, seconds, di
     assert parsed["last_disp"] == (None if seconds else "6m03s")
 
 
+@pytest.mark.parametrize("marker", ["»", "›"])
+def test_codex_indented_prompt_ends_previous_work(marker):
+    screen = (_CODEX_FRAMED_WORK + f"  {marker} newer input\n{marker} Ask Codex to do anything\n"
+              "gpt-5.6-terra medium · Context 70% left")
+    assert server._parse_runtime(screen)["act_state"] == "wait"
+
+
 _CODEX_GUILLEMET_INPUT = _CODEX_FRAMED_INPUT.format(prompt="» Ask Codex to do anything")
 
 

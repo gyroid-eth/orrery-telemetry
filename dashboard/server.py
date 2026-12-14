@@ -11514,7 +11514,7 @@ def _notice_rows(rows, fenced_rows, start, pattern, *, limit, marker="⚠", wrap
 
 def _activity_boundary(value):
     """Visible prompts, replies and controls interrupt a decoration or draft."""
-    return (value.startswith(("⏺", "❯", "›", ">", "```", "~~~", "Hooks need review",
+    return (value.startswith(("⏺", "❯", "›", "»", ">", "```", "~~~", "Hooks need review",
                               "Run this command?", "Allow calling this tool?", "Allow access to this URL?"))
             or value.lower().startswith(("esc to ", "enter to ", "↑/↓"))
             or _NUMBERED_OPTION_RE.match(value) or _ASK_Q_RE.match(value)
@@ -11852,7 +11852,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             return True
         return (row[:1].isspace()
                 and value[0] not in _CODEX_WORK_GLYPHS
-                and not value.startswith(("⏺", "❯", "›", "```", "~~~", "Hooks need review"))
+                and not value.startswith(("⏺", "❯", "›", "»", "```", "~~~", "Hooks need review"))
                 and not (_ASK_Q_RE.match(value) or _QUESTION_RE.match(value) or _ASK_CODEX_RE.match(value))
                 and not (_is_activity_glyph(value[0]) and _LAST_T_RE.search(value)))
 
