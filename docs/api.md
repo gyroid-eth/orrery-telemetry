@@ -1262,6 +1262,14 @@ API 31 のセッション（`configurable: true`）では、`GET /view/spawn` �
 
 `POST /view/spawn` は省略可能な `name` を受け付け、Dashboard の `POST /api/spawn` に渡します。`name` の形は `POST /api/spawn` と同じで、大文字で始まる英字2〜64文字です（`BoldCurie` のように）。同じ形の部分をハイフン1つでつなぐこともできます（`Bold-Curie`）。名前の衝突はその起動で決まります。relay は受付票を作る前に、選択を自分のカタログと照合します。出せない harness・effort・Computer use・Browser の種類、使えない My Browser、profile のない ego lite の sign-in、Temporary Chrome も My Browser も出さない harness への古い形の `browser: true`、`configurable: false` での名前・role・道具の指定は、400 の `{"error": "invalid_launch", "reason": "<理由>"}` で断ります。`reason` はその機械のカタログの文で、起動はしません。古いクライアントは `error` だけを読みます。relay 経由の model が Computer use `off` を選んだときは、Dashboard に `tools.screen_off: true` を渡します。
 
+### 自分を親にして別の機械に子を起こす
+
+親の Dashboard で `GET /api/peer-relay/{machine}/view/spawn` を読み、上記の選択と新しい receipt を組み立てます。束縛済みの Mail で `spawn_peer_child(peer=machine, launch=選択)` を呼びます。`parent` は渡しません。応答は `status`（HTTP 状態）と `result`（受付結果）です。応答が途切れたら同じ receipt で `GET /api/peer-relay/{machine}/view/spawn/status?receipt=...` を確認します。
+
+直接接続では Mail が `sender_name` と必須の `sender_token` を有効な登録と照合します。proxy は両方を束縛から補います。送り側の Mail だけが認証済みの名前を mTLS の `POST /v1/spawn-child` で伝え、受け側は証明書で機体を決めます。通常の relay からはこのパスを呼べません。受け側の Mail と mobile は同じ HOME を使い、乱数を含む要求全体の SHA-256 に対応する空ファイルを一度だけ消費します。これでブラウザーによる親の自己申告を拒みます。機体の秘密鍵や同じ OS ユーザーの権限を奪われると、この保証は失われます。
+
+起動先では通常と同じ書き込み許可、カタログ、フォルダ、道具、受付票の検査に加え、親の新しい名簿と Mail 宛先の一意性を確認します。旧版で失敗しても親なしの起動には切り替えません。
+
 ## スマホのTerminal（API 31）
 
 通常の閲覧契約は維持し、別opt-inのpane adapterを追加します。previewとwriteは既定オフで、readerの有効化と`--phone-policy-reviewed`による運用者の申告が必要です（端末限定は複数可の推奨で、製品によるpolicy検証ではありません）。`GET /view/terminal`はcapability、POSTは固定`/view/terminal/{targets,preview,prepare,commit,cancel,status,image,file,keys,interrupt,steer,queue,approve,answer,escape,session}`の16本です。targets/previewを含む全POSTに本人・固定外側Host・単一の一致Origin・有限JSONを要求し、queryや任意proxyは受けません。本文へowner/reader identityを渡せません。readerが固定loopback `/_mobile/terminal/<operation>`へcontract `orrery-mobile-pane-v1`、owner、reader epochを付与し、両側capability/API31を照合します。起動epochが変われば旧handle/intentは失効します。

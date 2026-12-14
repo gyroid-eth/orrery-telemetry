@@ -7390,6 +7390,27 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             "expired_at": _iso(now),
         }
 
+    @mcp.tool(name="spawn_peer_child")
+    @_instrument_tool(
+        "spawn_peer_child", cluster=CLUSTER_MESSAGING, capabilities={"messaging", "write"},
+        project_arg="project_key", agent_arg="sender_name",
+    )
+    async def spawn_peer_child(
+        ctx: Context, *, project_key: PublishedScopeArgument = None,
+        sender_name: str, sender_token: str, peer: str, launch: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Submit a /view/spawn catalog selection and receipt as the authenticated parent."""
+        if peer_mail_runtime is None:
+            raise ValueError("Peer Mail is not configured")
+        project = await _get_project_by_identifier(project_key)
+        sender = await _get_agent(project, sender_name)
+        if (sender.retired_at or sender.program == "peer-mail"
+                or not _PEER_AGENT_NAME_PATTERN.fullmatch(sender.name)
+                or not sender.registration_token or not sender_token.strip()
+                or not hmac.compare_digest(sender_token.encode(), sender.registration_token.encode())):
+            raise ValueError("Peer spawn requires an active verified sender")
+        return await asyncio.to_thread(peer_mail_runtime.spawn_child, peer, sender.name, launch)
+
     @mcp.tool(name="send_message")
     @_instrument_tool(
         "send_message",

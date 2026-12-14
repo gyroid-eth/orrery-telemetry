@@ -75,7 +75,8 @@ COMPATIBILITY_TOOLS = (
 # Local presentation tools also available over direct loopback HTTP. They
 # have no predecessor Mail operation or candidate namespace dispatch.
 DIRECT_LOCAL_TOOLS = frozenset({"show_files"})
-PUBLISHED_TOOLS = COMPATIBILITY_TOOLS | DIRECT_LOCAL_TOOLS
+PEER_TOOLS = frozenset({"spawn_peer_child"})
+PUBLISHED_TOOLS = COMPATIBILITY_TOOLS | DIRECT_LOCAL_TOOLS | PEER_TOOLS
 
 # The recorded live fixture describes the predecessor. Project mode still
 # needs the key at execution time, even though the published shape allows None.

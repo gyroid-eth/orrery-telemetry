@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -1080,7 +1081,7 @@ class Handler(BaseHTTPRequestHandler):
         except mobile_history.HistoryUnavailable as exc:
             self._send(400, {'ok': False, 'error': exc.code})
 
-    def _request_json(self, limit, timeout):
+    def _request_json(self, limit, timeout, *, spawn=False):
         def expire():
             try:self.connection.shutdown(socket.SHUT_RDWR)
             except OSError:pass
@@ -1088,7 +1089,19 @@ class Handler(BaseHTTPRequestHandler):
         try:
             size=int(self.headers['Content-Length']);data=self.rfile.read(size)
             if len(data)!=size:raise ValueError('input_json_invalid')
-            return mobile_input.decode_json(data,max_bytes=limit)
+            value = mobile_input.decode_json(data,max_bytes=limit)
+            if not spawn:
+                return value
+            if set(value) != {'ticket', 'parent', 'launch'}:
+                return value, None
+            # Only local Peer Mail holds a matching, short-lived handoff.
+            # Hash the exact bytes, including the unpredictable ticket.
+            path = Path.home() / ('.orrery-spawn-' + hashlib.sha256(data).hexdigest())
+            path.unlink()  # Only one request can consume this exact ticket.
+            parent = value['parent']
+            if not isinstance(value['launch'], dict) or not isinstance(parent, str) or not parent:
+                raise ValueError('invalid_launch')
+            return value['launch'], parent
         finally:timer.cancel()
 
     def _spawn_folder_query(self, parts):
@@ -1144,12 +1157,12 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection=True
         if not self._admitted(write=True):
             self._send(403,{'error':'request_denied'});return
-        try:payload=self._request_json(mobile_input.MAX_JSON_BYTES,5)
+        try:payload,parent=self._request_json(mobile_input.MAX_JSON_BYTES,5,spawn=True)
         except (OSError,ValueError):
             self._send(400,{'error':'invalid_launch'});return
         try:
             capability=self.server.mobile_spawn.capability()
-            self._send(200,self.server.mobile_spawn.launch(capability['epoch'],payload))
+            self._send(200,self.server.mobile_spawn.launch(capability['epoch'],payload,parent=parent))
         except mobile_spawn.SpawnError as error:
             # A refused choice names this machine's reason; the code stays for older clients.
             self._send(error.status,{'error':str(error),**({'reason':error.reason} if error.reason else {})})

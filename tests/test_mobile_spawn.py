@@ -712,6 +712,36 @@ def test_remote_naming_falls_back_to_the_compact_name_list():
     assert catalog['naming'] == {'scientists': ['Curie'], 'adjectives': ['Bold']}
 
 
+@pytest.mark.parametrize('provider,harness', [
+    ('claude', 'claude-code'), ('codex', 'codex-cli'), ('gemini', 'antigravity'),
+    ('deepseek', 'dsh'), ('deepseek', 'hermes'),
+])
+def test_peer_parent_changes_only_lineage(provider, harness):
+    offered = {'id': provider, 'models': [{'id': 'fixture-model'}],
+               'capabilities': {'standalone': True}, 'harnesses': [{'id': harness, 'available': True}]}
+    submitted = []
+
+    def launch(values):
+        submitted.append(values)
+        return {'ok': True, 'child_name': 'FixtureChild'}
+
+    store = MobileSpawn(lambda: {**CATALOG, 'providers': [offered]}, launch, lambda _: {})
+    catalog = store.catalog('a' * 32, configurable=True)
+    value = dict(payload(catalog), harness=harness, effort=None, computer=False, browser=False)
+    parent = 'FixtureParent@peer-b'
+    store.launch('a' * 32, value)
+    store.launch('a' * 32, dict(value, receipt='c' * 32), parent=parent)
+    standalone, child = submitted
+    assert standalone.pop('standalone') is True
+    assert child == dict(standalone, parent=parent)
+    if harness == 'antigravity':
+        offered['capabilities']['standalone'] = False
+        catalog = store.catalog('a' * 32, configurable=True)
+        with pytest.raises(relay.mobile_spawn.SpawnError):
+            store.launch('a' * 32, dict(value, catalog=catalog['catalog'], receipt='d' * 32), parent=parent)
+        assert len(submitted) == 2
+
+
 def test_remote_launch_forwards_the_chosen_name_role_and_tools():
     submitted = []
 

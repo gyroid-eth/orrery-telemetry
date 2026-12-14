@@ -55,6 +55,8 @@ MACHINE_STYLE_PALETTE: tuple[tuple[str, str, str, str, str], ...] = (
 )
 MACHINE_STYLE_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 MACHINE_STYLE_MAX_EMOJI_LEN = 16
+CHILD_PATH = "/v1/spawn-child"
+MAX_CHILD_BYTES = 16 * 1024  # mobile_input.MAX_JSON_BYTES
 RELAY_PATH_PREFIX = "/v1/relay/"
 MAX_RELAY_POST_BYTES = 12 * 1024 * 1024
 MAX_RELAY_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -888,7 +890,10 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
                         {"error": "NOT_AUTHORIZED", "message": "Client certificate is not authorized."},
                     )
                     return
-                raw_tail = "/" + self.path[len(RELAY_PATH_PREFIX) :]
+                # Only the dedicated mTLS endpoint can attest a sender. A
+                # dashboard relay can supply arbitrary JSON and steer headers.
+                child = self.path == CHILD_PATH and method == "POST"
+                raw_tail = "/view/spawn" if child else "/" + self.path[len(RELAY_PATH_PREFIX) :]
                 if validate_relay_target(method, raw_tail) is None:
                     self._send_json(404, {"ok": False, "error": "not_found"})
                     return
@@ -915,6 +920,8 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
                         self._send_json(400, {"ok": False, "error": "invalid_content_length"})
                         return
                     max_body = owner.max_relay_body_bytes
+                    if child:
+                        max_body = min(max_body, MAX_CHILD_BYTES)
                     if raw_tail == MACHINE_BROWSER_CLOSE_PATH:
                         max_body = min(max_body, 512)
                     if content_length > max_body:
@@ -935,6 +942,8 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
                     if rng is not None:
                         req_headers["Range"] = rng
 
+                if child:
+                    req_headers["verified-child"] = "1"
                 assert owner._on_relay is not None
                 try:
                     status, content_type, resp_bytes, extra_headers = owner._on_relay(
@@ -1005,7 +1014,7 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
             do_OPTIONS = _handle_non_post
 
             def do_POST(self) -> None:
-                if self.path.startswith(RELAY_PATH_PREFIX) and owner._on_relay is not None:
+                if (self.path == CHILD_PATH or self.path.startswith(RELAY_PATH_PREFIX)) and owner._on_relay is not None:
                     self._handle_relay("POST")
                     return
                 if self.path != DELIVER_PATH:
@@ -1423,9 +1432,21 @@ class PeerMailRuntime:
                 self._roster_cache = None
         return status, content_type, raw, []
 
+    def spawn_child(self, peer: str, sender: str, launch: dict[str, Any]) -> dict[str, Any]:
+        endpoint = self.config.peers.get(peer)
+        if endpoint is None:
+            raise ValueError("Unknown peer")
+        data = json.dumps({"sender": sender, "launch": launch}, ensure_ascii=False).encode()
+        if len(data) > MAX_CHILD_BYTES:
+            raise ValueError("Launch too large")
+        status, result = self.client._request_once(
+            endpoint, "POST", CHILD_PATH, body_bytes=data, timeout=_RELAY_SPAWN_TIMEOUT,
+        )
+        return {"status": status, "result": result}
+
     def _handle_relay(
         self,
-        _peer_label: str,
+        peer_label: str,
         method: str,
         raw_tail: str,
         req_headers: Mapping[str, str],
@@ -1476,12 +1497,31 @@ class PeerMailRuntime:
             if rng is not None:
                 headers["Range"] = rng
 
+        ticket = None
+        if req_headers.get("verified-child"):
+            envelope = json.loads(body_bytes or b"{}")
+            sender, launch = envelope.get("sender"), envelope.get("launch")
+            if (not isinstance(sender, str) or not AGENT_NAME_PATTERN.fullmatch(sender)
+                    or not isinstance(launch, dict)):
+                return 400, "application/json", b'{"error":"invalid_launch"}', []
+            # A browser can also POST to mobile. Bind this one loopback
+            # handoff to the exact selection without trusting a public header.
+            payload = json.dumps({
+                "ticket": uuid.uuid4().hex, "parent": f"{sender}@{peer_label}", "launch": launch,
+            }, ensure_ascii=False).encode()
+            headers["Content-Length"] = str(len(payload))
+            ticket = Path.home() / (".orrery-spawn-" + hashlib.sha256(payload).hexdigest())
+
         conn = http.client.HTTPConnection(
             "127.0.0.1",
             listen_port,
             timeout=_RELAY_SPAWN_TIMEOUT if relay_path in RELAY_SPAWN_PATHS else _RELAY_UPSTREAM_TIMEOUT,
         )
+        created = False
         try:
+            if ticket is not None:
+                ticket.touch(mode=0o600, exist_ok=False)
+                created = True
             conn.request(method, target, body=payload, headers=headers)
             resp = conn.getresponse()
             status = int(resp.status)
@@ -1515,6 +1555,8 @@ class PeerMailRuntime:
             )
         finally:
             conn.close()
+            if created and ticket is not None:
+                ticket.unlink(missing_ok=True)
 
     def start(self) -> None:
         if self._started:

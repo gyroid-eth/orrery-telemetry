@@ -473,6 +473,7 @@ def _failure_reason(response):
 class Receipt:
     epoch: str | None
     expiry: float
+    parent: str | None = None
     state: str = 'submitting'
     name: str | None = None
     status_until: float | None = None
@@ -715,7 +716,7 @@ class MobileSpawn:
         except (OSError, ValueError):
             pass
 
-    def launch(self, epoch, value):
+    def launch(self, epoch, value, *, parent=None):
         if (set(value) - {'browser', 'browser_mode', 'browser_auth', 'remember_directory', 'name'} != {'catalog','receipt','model','harness','directory','task','computer','effort','role'}
                 or 'browser' in value and 'browser_mode' in value):
             raise SpawnError('invalid_launch', 400)
@@ -750,7 +751,7 @@ class MobileSpawn:
             self._check_generation(epoch)
             self._prune()
             if previous := self._receipts.get(receipt_id):
-                if previous.epoch != epoch:
+                if previous.epoch != epoch or previous.parent != parent:
                     raise SpawnError('launch_unavailable', 409)
                 return previous.public()
             catalog = self._active_catalog(epoch, catalog_id)
@@ -775,7 +776,7 @@ class MobileSpawn:
                 raise SpawnError('invalid_launch', 400, refusal)
             if len(self._receipts) >= RECEIPT_LIMIT:
                 raise SpawnError('launch_unavailable', 503)
-            receipt = Receipt(epoch, self._clock() + RECEIPT_TTL)
+            receipt = Receipt(epoch, self._clock() + RECEIPT_TTL, parent=parent)
             self._receipts[receipt_id] = receipt
 
         remember = remember and self._directories is not None
@@ -803,10 +804,13 @@ class MobileSpawn:
             if canonical is None or canonical != catalog.canonical_path(dir_index):
                 raise SpawnError('folder_unavailable', 404)
             directory = {**directory, 'path': canonical}
-            result = self._launch(_options(model, route, directory, task.strip(), role.strip(),
-                                           effort or route['default_effort'],
-                                           computer, browser, configurable, browser_mode=mode,
-                                           browser_auth=auth, name=name))
+            options = _options(model, route, directory, task.strip(), role.strip(),
+                               effort or route['default_effort'], computer, browser, configurable,
+                               browser_mode=mode, browser_auth=auth, name=name)
+            if parent is not None:
+                options.pop('standalone')
+                options['parent'] = parent
+            result = self._launch(options)
             if result.get('ok') is False:
                 state, name = 'failed', None
                 failure = result

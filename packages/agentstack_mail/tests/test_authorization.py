@@ -29,6 +29,7 @@ EXPECTED_CURRENT_CREDENTIAL_ARGUMENTS = {
     # Recovery carries the same credential as the retirement it reverses.
     "unretire_agent": ("registration_token",),
     "send_message": ("sender_token",),
+    "spawn_peer_child": ("sender_token",),
 }
 AUTHORIZATION_FIXTURE_PATH = (
     PACKAGE_ROOT / "fixtures" / authorization.AUTHORIZATION_FIXTURE
@@ -110,7 +111,7 @@ def test_authorization_catalog_exactly_matches_the_published_contract() -> None:
         },
         "default_principal_candidate": authorization.LOCAL_SINGLE_PRINCIPAL,
         "rule_status": (
-            "current_loopback_retire_unretire_show_files_boundary_other_rules_prospective_non_binding"
+            "current_loopback_retire_unretire_show_files_spawn_peer_child_boundary_other_rules_prospective_non_binding"
         ),
         "tools": authorization.catalog_as_plain_data(),
     }
@@ -119,6 +120,8 @@ def test_authorization_catalog_exactly_matches_the_published_contract() -> None:
     input_properties = _live_input_properties()
     expected_required["show_files"] = ("paths",)
     input_properties["show_files"] = {"paths"}
+    expected_required["spawn_peer_child"] = ("sender_name", "sender_token", "peer", "launch")
+    input_properties["spawn_peer_child"] = set(expected_required["spawn_peer_child"]) | {"project_key"}
     for tool_name, record in catalog.items():
         assert set(record) == EXPECTED_FIELDS
         assert record["required_arguments"] == expected_required[tool_name]
