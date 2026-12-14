@@ -2171,7 +2171,10 @@ def _iso_to_epoch(s: str | None) -> int:
         s = s.replace("T", " ").split("+")[0].strip()
         if "." in s:
             s = s.split(".")[0]
-        dt = datetime.strptime(s, "%Y-%m-%d %H:%M:%S")
+        if len(s) == 19 and s[4] == s[7] == "-" and s[10] == " " and s[13] == s[16] == ":":
+            dt = datetime.fromisoformat(s)
+        else:
+            dt = datetime.strptime(s, "%Y-%m-%d %H:%M:%S")
         return int(dt.replace(tzinfo=timezone.utc).timestamp())
     except Exception:
         return 0
@@ -10394,12 +10397,12 @@ def _extract_ask_events(path: str | None, name: str,
     events: list[dict] = []
     pending: dict[str, int] = {}   # tool_use_id -> ts
     try:
-        with open(path, "rb") as f:
+        with open(path, "rb", buffering=1 << 20) as f:
             for line in f:
-                # Ignore results until a matching call is possible. Escaped JSON
-                # strings still need decoding before we know their block type.
-                if (b'"tool_use"' not in line and not (pending and b'"tool_result"' in line)
-                        and b"\\u" not in line):
+                # A literal block type needs an underscore. Every escaped
+                # character in either ASCII block type starts with \u00.
+                if not ((b"_" in line and (b'"tool_use"' in line or (pending and b'"tool_result"' in line)))
+                        or (b"\\" in line and b"\\u00" in line)):
                     continue
                 try:
                     o = json.loads(line.decode("utf-8", errors="ignore"))
