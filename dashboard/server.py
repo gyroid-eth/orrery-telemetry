@@ -949,6 +949,12 @@ def _observe_display_tmux() -> tuple[dict, bool]:
     if complete and not consistent:
         rows, consistent = _read_tmux_state(read, verify_generation=True)
     _prune_runtime_cache(rows)
+    # A partial inventory must not re-enable notifications for a failed pane.
+    if complete and consistent and _failed_codex_launches:
+        with _rt_lock:
+            for name, marker in list(_failed_codex_launches.items()):
+                if rows.get(name, {}).get("codex_launch_id") != marker:
+                    _failed_codex_launches.pop(name, None)
     return rows, complete and consistent
 
 
@@ -11058,6 +11064,21 @@ def _provider_generation(session: dict) -> str:
     return _runtime_generation(session.get("created"), session.get("session_id")) + ":" + str(session.get("pane_pid", 0))
 
 
+# A failed launch can leave its pane alive while cleanup is uncertain.
+# Match the launch marker, never just the name of a later replacement.
+_failed_codex_launches: dict[str, str] = {}
+
+
+def _remember_failed_codex_launch(name, agent_id, started):
+    launch = _card_private_mapping(Path(RUNTIME_DIR) / "codex_launches" / f"{agent_id}.json")
+    marker = launch.get("launch_id")
+    if (launch.get("agent_name") == name and launch.get("agent_id") == agent_id
+            and isinstance(marker, str) and marker and isinstance(launch.get("expected_at"), (int, float))
+            and launch["expected_at"] >= started):
+        with _rt_lock:
+            _failed_codex_launches[name] = marker
+
+
 def _human_wait_generation(session: dict) -> str:
     return _provider_generation(session) + ":" + str(session.get("server_pid", ""))
 
@@ -11182,6 +11203,10 @@ def _child_observation_mail(row: dict, subject: str, body: str, *, human=False,
     generation = _human_wait_generation if human else _provider_generation
     if not session or generation(session) != row["generation"] or (human and session.get("mail_disabled") == "1"):
         return "parent_unverified"
+    if human and "human_wait" in row and session.get("codex_launch_id"):
+        with _rt_lock:
+            if _failed_codex_launches.get(name) == session["codex_launch_id"]:
+                return "launch_failed"
     env = _tmux(["show-environment", "-t", "=" + name, "PARENT_AGENT"]).strip()
     if env != "PARENT_AGENT=" + parent:
         return "parent_unverified"
@@ -11211,7 +11236,20 @@ def _child_observation_mail(row: dict, subject: str, body: str, *, human=False,
         subject=subject, body_md=body), timeout=3)
     # An HTTP failure may occur after Mail commits. Never create a second send.
     if result.get("ok"):
-        return "sent"
+        data = result.get("data")
+        if not isinstance(data, dict):
+            return "delivery_unknown"
+        if "error" in data or data.get("errors"):
+            return "failed"
+        deliveries = data.get("deliveries")
+        if (data.get("verified_sender") is not True or type(data.get("count")) is not int
+                or data["count"] != 1 or not isinstance(deliveries, list) or len(deliveries) != 1
+                or not isinstance(deliveries[0], dict)):
+            return "delivery_unknown"
+        payload = deliveries[0].get("payload")
+        if "error" in deliveries[0] or (isinstance(payload, dict) and "error" in payload):
+            return "failed"
+        return "sent" if isinstance(payload, dict) and payload else "delivery_unknown"
     return "failed" if result.get("rejected") else "delivery_unknown"
 
 
@@ -15754,6 +15792,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
              "cleanup_child_agent_can_recover": False})
 
     spawn_stop_confirmed = False
+    launcher_started = None
 
     def kill_spawn_session() -> bool:
         nonlocal spawn_stop_confirmed
@@ -15761,6 +15800,8 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         if log_path is None:
             # Logging failed before the launcher started: no session ownership.
             return False
+        if provider == "codex" and launcher_started is not None:
+            _remember_failed_codex_launch(child_name, registered_agent_id, launcher_started)
         tail, _ = _spawn_log_tail_and_reason(log_path)
         if any(marker in tail for marker in (
                 "Harness start/stop unconfirmed; recovery state retained",
@@ -15929,6 +15970,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             remove_spawn_credentials(keep_owner_credential=True)
             return retained_registration_error(_spawn_root_error(), error_code="launch_directory")
         args = _spawn_argv(request, spec, child_name, token_file, task_file)
+        launcher_started = time.time()
         proc = subprocess.Popen(args, stdout=log_fh, stderr=log_fh, env=env,
                                 start_new_session=True)
 

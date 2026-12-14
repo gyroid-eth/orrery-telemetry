@@ -472,7 +472,8 @@ def test_sender_revalidates_the_child_parent_and_mail_enabled(tmp_path, monkeypa
     monkeypatch.setattr(server, "_resume_registration", lambda name, programs: {
         "agent_id": 2 if name == "ChildCurie" else 1, "project_key": "/fixture"})
     calls = []
-    monkeypatch.setattr(server, "_mcp_call", lambda tool, args, **kw: calls.append((tool, args)) or {"ok": True})
+    monkeypatch.setattr(server, "_mcp_call", lambda tool, args, **kw: calls.append((tool, args)) or {
+        "ok": True, "data": {"count": 1, "deliveries": [{"payload": {"id": 1}}], "verified_sender": True}})
 
     screen = observed(TRUST, "codex")
     result = server._human_wait_send(sample(20, screen), screen)
@@ -487,6 +488,58 @@ def test_sender_revalidates_the_child_parent_and_mail_enabled(tmp_path, monkeypa
         assert "/home/example" not in args["body_md"] and "fixture-owner" not in args["body_md"]
     else:
         assert not calls
+
+
+def test_failed_launch_suppresses_only_its_own_late_wait(tmp_path, monkeypatch):
+    session = dict(created=101, session_id="$1", pane_pid=17, server_pid="23", codex_launch_id="a" * 32)
+    monkeypatch.setattr(server, "tmux_state", lambda: {"ChildCurie": session})
+    monkeypatch.setattr(server, "_failed_codex_launches", {})
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    calls = []
+    monkeypatch.setattr(server, "_tmux", lambda args: calls.append(args) or "")
+    binding = tmp_path / "codex_launches" / "2.json"
+    binding.parent.mkdir()
+    binding.write_text(json.dumps(dict(agent_name="ChildCurie", agent_id=2,
+                                       launch_id=session["codex_launch_id"], expected_at=101)))
+    binding.chmod(0o600)
+    server._remember_failed_codex_launch("ChildCurie", 2, 102)
+    assert not server._failed_codex_launches
+    server._remember_failed_codex_launch("ChildCurie", 2, 100)
+    screen = observed(TRUST, "codex")
+    assert server._human_wait_send(sample(20, screen), screen) == "launch_failed"
+    assert not calls
+    session["codex_launch_id"] = "b" * 32
+    assert server._human_wait_send(sample(20, screen), screen) == "parent_unverified"
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("changes, status", [
+    ({"error": {"code": "rejected"}}, "failed"),
+    ({"errors": [{"code": "rejected"}]}, "failed"),
+    ({"deliveries": [{"payload": {"error": {"code": "blocked"}}}]}, "failed"),
+    ({"count": 0, "deliveries": []}, "delivery_unknown"),
+    ({"deliveries": [{}, {}]}, "delivery_unknown"),
+    ({"deliveries": [{}]}, "delivery_unknown"),
+    ({"verified_sender": False}, "delivery_unknown"),
+])
+def test_unconfirmed_wait_mail_warns_once_without_retry(tmp_path, monkeypatch, caplog, changes, status):
+    session = dict(created=101, session_id="$1", pane_pid=17, server_pid="23")
+    monkeypatch.setattr(server, "tmux_state", lambda: {"ChildCurie": session})
+    monkeypatch.setattr(server, "_tmux", lambda args: "PARENT_AGENT=ParentNewton")
+    monkeypatch.setattr(server, "_resume_registration", lambda *args: dict(agent_id=2, project_key="/fixture"))
+    monkeypatch.setattr(server, "_runtime_agent_token", lambda name: "fixture-owner")
+    monkeypatch.setattr(server, "_child_resume_module", lambda: SimpleNamespace(
+        _load_state=lambda path: dict(parent_agent="ParentNewton", launch_origin="child",
+                                      registration_token="fixture-owner"),
+        _validate_identity=lambda *args, **kwargs: None))
+    calls = []
+    data = {"count": 1, "deliveries": [{"payload": {"id": 1}}], "verified_sender": True, **changes}
+    monkeypatch.setattr(server, "_mcp_call", lambda *args, **kwargs: calls.append(1) or {"ok": True, "data": data})
+    monitor = human_wait.Monitor(tmp_path / "human-waits.json", server._human_wait_send)
+    for capture in (0, 10, 20, 30, 40):
+        monitor.tick([sample(capture, observed(TRUST, "codex"))])
+    assert calls == [1]
+    assert caplog.text.count("Human-wait Mail for ChildCurie: " + status) == 1
 
 
 def test_one_notification_reaches_only_the_parent_on_isolated_mail(tmp_path, monkeypatch):

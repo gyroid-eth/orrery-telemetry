@@ -1171,6 +1171,8 @@ curl -s 'http://127.0.0.1:8770/api/spawn-status?name=WindyFermi'
 
 `state` は `launching / ready / failed`。`failed` のとき `error` と `detail`（launcher の末尾ログ）が入り、同期 spawn が返すものと同じ内容です。記録は 30 分保持し、未知の名前は 404 です。`name` を省略すると保持中の全件を返します。dashboard と [ORRERY cockpit](https://github.com/gyroid-eth/orrery) の NEW AGENT はこの経路を使い、modal を即閉じて結果を toast で出します。`async` を付けない呼び出しは従来どおり判定まで待ちます。
 
+`ready` は launcher の起動チェックが正常に終わり、tmux セッションの存在を確認できた状態です。最初の仕事を開始したことまでは保証しません。今回の起動で作成した worktree 以外で Codex がフォルダの信頼確認を求めた場合は、自動応答せず `failed`（`cli_question`）になります。
+
 launcher が起動時に Codex のモデル移行画面を検出すると、`failed` になります。失敗理由 `codex_model_migration` は別のモデルを選ぶよう案内します。
 
 ## 関連文書

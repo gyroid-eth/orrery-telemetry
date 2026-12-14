@@ -1780,6 +1780,13 @@ claude_trust_dialog_present() {
     printf '%s' "$1" | grep -qiE "Do you trust|Quick safety check|Yes, I trust this folder"
 }
 
+# Recheck the active pane before each key, including after moving the cursor.
+codex_trust_target_matches() {
+    local cwd
+    cwd="$(tmux display-message -p -t "=$1:" '#{pane_current_path}' 2>/dev/null)" || return 1
+    [[ -n "${WORKTREE_DIR:-}" && -d "$cwd" && "$cwd" -ef "$WORKTREE_DIR" ]]
+}
+
 # Accept Codex's untrusted-directory prompt.  tmux's symbolic `Enter` did not
 # submit this dialog on Codex 0.144.x; the carriage return key `C-m` does.
 # Bound repeated detections so a future dialog change fails through the normal
@@ -1799,6 +1806,7 @@ codex_accept_trust_dialog() {
     [[ "$pane_text" == "$detected_screen" ]] || return 0
     selected="$(codex_trust_screen_up "$pane_text" selection)" || return 0
     if [[ "$selected" == 2 ]]; then
+        codex_trust_target_matches "$session_name" || return 1
         tmux send-keys -t "$session_name" Up || return 0
         sleep 1
         pane_text="$(tmux capture-pane -t "$session_name" -p 2>/dev/null)" || return 0
@@ -1806,6 +1814,7 @@ codex_accept_trust_dialog() {
         [[ "$(codex_trust_without_selection "$pane_text")" == "$(codex_trust_without_selection "$detected_screen")" ]] || return 0
     fi
     if [[ "$selected" == 1 ]]; then
+        codex_trust_target_matches "$session_name" || return 1
         echo "[$log_prefix] Trust dialog detected; accepting with C-m (${attempt}/${max_attempts})" >&2
         tmux send-keys -t "$session_name" C-m
     fi
@@ -2625,8 +2634,8 @@ codex_model_migration_screen_up() {
 # into the composer and nothing is resent.
 # Returns 0 when the task has started, 1 when the trust screen could not be
 # accepted, 2 for explicit session absence, 3 when observation or the start
-# could not be confirmed in time (the child is left running), 4 for a model
-# migration screen blocking startup.
+# could not be confirmed in time (the child is left running), 4 for a startup
+# screen requiring the operator (model migration or folder trust).
 codex_watch_initial_task() {
     local session_name="$1" prompt_text="$2" log_prefix="$3" launch_path="$4" launch_id="$5"
     local waited=0 wait_max=90 trust_attempts=0 trust_max=10 pane_text
@@ -2694,8 +2703,9 @@ codex_watch_initial_task() {
             # Only maybe_create_worktree sets WORKTREE_DIR after a successful
             # checkout. Workspace preparation can resolve symlinks in WORK_DIR.
             if [[ -z "${WORKTREE_DIR:-}" || ! "${WORK_DIR:-}" -ef "$WORKTREE_DIR" ]]; then
-                spawn_note "Codex is waiting for folder trust ($session_name). Automatic trust is limited to this launch's managed worktree."
-                return 3
+                launch_failure "code=cli_question cli=Codex"
+                spawn_reason "Codex requires folder trust. Open Codex in this folder to review it, then retry. Automatic trust is limited to this launch's managed worktree."
+                return 4
             fi
             turn_seen=false
             trust_attempts=$((trust_attempts + 1))

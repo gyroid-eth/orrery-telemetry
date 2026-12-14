@@ -150,7 +150,7 @@ def _extract(func: str) -> str:
 
 def _launcher_functions() -> str:
     names = ("launch_failure", "spawn_reason", "pane_nonblank_tail", "pane_normalize_nbsp", "codex_trust_without_selection",
-             "codex_accept_trust_dialog", "codex_trust_screen_up", "codex_turn_running_on_screen",
+             "codex_trust_target_matches", "codex_accept_trust_dialog", "codex_trust_screen_up", "codex_turn_running_on_screen",
              "injection_utf8_locale", "codex_task_pinned_on_screen", "codex_turn_finished_on_screen",
              "codex_model_migration_screen_up", "codex_watch_initial_task")
     return "\n".join(_extract(name) for name in names)
@@ -194,6 +194,7 @@ def _watch(tmp_path, screens: list[str], statuses: list[str] | None = None, aliv
         "tmux() {\n"
         '  printf "%s\\n" "$*" >> "$DIR/calls"\n'
         '  case "$1" in\n'
+        '    display-message) printf "%s" "$DIR" ;;\n'
         "    capture-pane)\n"
         + ('' if alive else '      return 1  # a dead session cannot yield an admitted screen\n')
         +
@@ -218,16 +219,18 @@ def _watch(tmp_path, screens: list[str], statuses: list[str] | None = None, aliv
     )
     result = subprocess.run(["/bin/bash", "-c", script], env=dict(os.environ, PROMPT=prompt),
                             capture_output=True, text=True, timeout=60)
-    keys = [line for line in calls.read_text().splitlines() if not line.startswith(("capture-pane", "has-session"))]
+    keys = [line for line in calls.read_text().splitlines() if not line.startswith(("capture-pane", "has-session", "display-message"))]
     notes = (tmp_path / "notes").read_text() if (tmp_path / "notes").exists() else ""
     return result, keys, notes
 
 
-def test_non_worktree_trust_is_left_for_the_operator(tmp_path):
+def test_non_worktree_trust_fails_startup_for_both_launch_paths(tmp_path):
     result, keys, notes = _watch(tmp_path, [TRUST_BACK], worktree=False)
-    assert "STATUS=3" in result.stdout
+    assert "STATUS=4" in result.stdout
+    assert "[launch-failure] code=cli_question cli=Codex" in result.stderr
     assert not keys
-    assert "managed worktree" in notes
+    assert "reason: Codex requires folder trust" in notes
+    assert SPAWN.read_text().count("4) exit 1 ;;") == 2
 
 
 @pytest.mark.parametrize("trust", [

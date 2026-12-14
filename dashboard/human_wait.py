@@ -291,5 +291,5 @@ class Monitor:
                 status = self.send(sample, sample["human_wait"])
             except Exception:
                 status = "delivery_unknown"
-            if status != "sent":
+            if status not in {"sent", "launch_failed"}:
                 logging.warning("Human-wait Mail for %s: %s", sample["name"], status)
