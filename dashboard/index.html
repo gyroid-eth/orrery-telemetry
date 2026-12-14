@@ -37271,12 +37271,11 @@ async function fetchSpawnDirOptions(value,seq=++spmDirSeq){
     // because its parent lies outside the browsable roots, and the operator
     // was left typing every level by hand.
     if(raw&&raw!=='~'&&raw!=='.'&&!raw.endsWith('/')){
-      let candidate=raw;
-      if(candidate==='~'||candidate.startsWith('~/'))
-        candidate=(await resolveSpawnDirRoot())+candidate.slice(1);
-      if(candidate.startsWith('/')){
+      // The server expands ~ just as it does at launch. The first browse
+      // root can be a different workspace entirely.
+      if(raw.startsWith('/')||raw.startsWith('~/')){
         const response=await fetch('/api/fs/dirs?path='+
-          encodeURIComponent(candidate),{cache:'no-store'});
+          encodeURIComponent(raw),{cache:'no-store'});
         const payload=await response.json();
         if(seq!==spmDirSeq)return;
         if(response.ok&&payload&&typeof payload.path==='string'){
@@ -37286,9 +37285,8 @@ async function fetchSpawnDirOptions(value,seq=++spmDirSeq){
       }
     }
     let response=null,payload=null;
-    if(query.path==='~'||query.path.startsWith('~/')){
-      const root=await resolveSpawnDirRoot();
-      query={path:root+query.path.slice(1),prefix:query.prefix};
+    if(query.path==='~'&&!raw.startsWith('~')){
+      query.path=await resolveSpawnDirRoot();
     }
     response=await fetch('/api/fs/dirs?path='+
       encodeURIComponent(query.path),{cache:'no-store'});
@@ -37369,12 +37367,25 @@ function renderSpawnDirs(dirs){
   root.querySelectorAll('.spm-dir-chip').forEach(btn=>{
     btn.onclick=()=>setSpawnDir(btn.dataset.dir,true);
   });
-  let remembered='';
-  if(!dashboardDemo)try{remembered=localStorage.getItem(SPM_DIR_KEY)||'';}catch(e){}
-  setSpawnDir(remembered||clean[0]||'~',false);
   const input=SPM('spm-dir');
+  // The operator may already be editing the folder while discovery runs.
+  if(input.value===spmDraftDir)setSpawnDir(input.value||clean[0]||'~',false);
+}
+
+function initSpawnDir(){
+  const input=SPM('spm-dir'),root=SPM('spm-dir-chips');
+  let rememberedDir='';
+  if(!dashboardDemo)try{rememberedDir=localStorage.getItem(SPM_DIR_KEY)||'';}catch(e){}
+  restoreSpawnTaskDraft(rememberedDir);
+  SPM('spm-task').oninput=()=>{
+    spmDraftRestored=false;
+    saveSpawnTaskDraft();
+  };
+  input.value=rememberedDir;
+  closeSpawnDirOptions();
   input.classList.toggle('spm-demo-directory',dashboardDemo);
   input.oninput=()=>{
+    closeSpawnDirOptions();
     const value=input.value.trim();
     root.querySelectorAll('.spm-dir-chip').forEach(btn=>{
       const on=btn.dataset.dir===value;
@@ -37384,12 +37395,13 @@ function renderSpawnDirs(dirs){
     scheduleSpawnDirOptions(input.value);
   };
   input.onfocus=()=>scheduleSpawnDirOptions(input.value,0);
-  input.onblur=()=>setTimeout(()=>{
-    if(!SPM('spm-dir-options').contains(document.activeElement))
-      closeSpawnDirOptions();
-  },100);
-  input.onchange=()=>{
-    if(spmDirActive<0)setSpawnDir(input.value,true);
+  input.onchange=()=>setSpawnDir(input.value,true);
+  input.onblur=()=>{
+    if(input.value.trim()!==spmDraftDir)input.onchange();
+    setTimeout(()=>{
+      if(!SPM('spm-dir-options').contains(document.activeElement))
+        closeSpawnDirOptions();
+    },100);
   };
   input.onkeydown=event=>{
     if(event.key==='ArrowDown'&&spmDirOptions.length){
@@ -37934,13 +37946,6 @@ function openSpawnModal(){
   if(!md) return;
   populateParentSelect();
   // Reset the manifest; parent deliberately returns to standalone every time.
-  let rememberedDir='';
-  if(!dashboardDemo)try{rememberedDir=localStorage.getItem(SPM_DIR_KEY)||'';}catch(e){}
-  restoreSpawnTaskDraft(rememberedDir);
-  SPM('spm-task').oninput=()=>{
-    spmDraftRestored=false;
-    saveSpawnTaskDraft();
-  };
   SPM('spm-role').value='';
   SPM('spm-worktree').checked=false;
   resetSpawnProviderCapabilities();
@@ -37971,8 +37976,7 @@ function openSpawnModal(){
   renderSpawnComposite();
   SPM('spm-shuffle').onclick=shuffleSpawnAdjective;
   SPM('spm-dir-chips').innerHTML='';
-  SPM('spm-dir').value=rememberedDir;
-  closeSpawnDirOptions();
+  initSpawnDir();
   restoreSpawnAdvanced();
   SPM('spm-providers').innerHTML='';
   SPM('spm-engine-note').textContent='provider · model';
