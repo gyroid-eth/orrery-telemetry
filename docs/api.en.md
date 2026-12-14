@@ -127,7 +127,9 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 - `scope_mode` (since API 62) reports the Mail scope of the standard Dashboard. **`instance`** (new, default for fresh installs) identifies a single Mail roster with `mail_instance_id`; **`project`** (legacy, preserved on existing installs) uses per-project namespaces. Clients can treat a missing `scope_mode` field on older responses as `project` (legacy). Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`.
 
-The ChatGPT read-only adapter supports standard API generations 37–50, 52, 53 and 55–80, and fresh generations 34–50, 52, 53 and 55–80. It checks the generation before reading the selected scope.
+The ChatGPT read-only adapter supports standard API generations 37–50, 52, 53 and 55–82, and fresh generations 34–50, 52, 53 and 55–82. It checks the generation before reading the selected scope.
+
+Before upgrading the Dashboard to API 82, update and restart the bundled MCP adapter. Older adapters that only support up to API 81 stop even read-only roster access on API 82.
 
 | Adapter and Dashboard | Result |
 |---|---|
