@@ -38145,7 +38145,7 @@ async function submitSpawn(){
     btn.classList.remove('busy');
     SPM('newbtn').classList.remove('busy');
     if(!j.ok){
-      setSpawnStat('✕ '+(j.error||'spawn failed')+
+      setSpawnStat('✕ '+(j.error||'spawn failed')+(j.hint?' · '+j.hint:'')+
         (draftSaved?' · task draft saved':' · task remains in this form'),'err');
       updateSpawnButton();
       return;

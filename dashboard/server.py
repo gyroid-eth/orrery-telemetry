@@ -14990,14 +14990,7 @@ def _spawn_workspace_allowed(provider, directory):
         return False
 
 
-def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
-    """Validate the provider-independent NEW AGENT fields of a payload."""
-    if FRESH_MODE:
-        try:
-            _fresh_backend().validate(payload, _spawn_roots())
-            return dict(payload), None
-        except Exception as exc:
-            return None, _fresh_failure(exc)
+def _spawn_fields(payload: dict) -> set[str]:
     allowed = {
         "parent", "standalone", "task", "role", "group", "worktree",
         "worktree_base", "name", "dir", "provider", "model", "effort",
@@ -15007,6 +15000,57 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
     }
     if str(payload.get("provider") or "").strip().lower() == "gemini":
         allowed.add("resources")
+    return allowed
+
+
+def _spawn_correction(payload: dict, result: dict) -> dict:
+    """Local HTTP guidance only. Do not probe providers or copy request values."""
+    error = result.get("error") or ""
+    code = result["failure"]["code"]
+    if code == "launch_folder":
+        if result.get("error_code") == "connection_workspace_not_allowed":
+            return {"hint": "Choose a workspace configured for this connection on the launch host."}
+        return {"hint": "Use an existing absolute dir on the launch host. For scoped launches check GET /api/fs/dirs?mode=scope&path=… and use the returned path if allowed."}
+    if code == "ego_profile_setup":
+        return {"hint": "Check GET /api/spawn-names. Set tools.browser_auth to public (No sign-in) or login (Sign in). For login set tools.browser_profile to an authorized browser.login_profiles id."}
+    if code == "model_unavailable":
+        if error == "unsupported harness":
+            provider = str(payload.get("provider") or "claude").strip().lower()
+            if provider in ("claude", "codex"):
+                return {"hint": "Use harness " + ("claude-code" if provider == "claude" else "codex-cli") + " for this provider."}
+            return {"hint": "Use an available dsh or hermes harness for a native connection. Check provider IDs in GET /api/spawn-names."}
+        if error == "configured URL/model selection is unavailable":
+            return {"hint": "Refresh the model from GET /api/spawn-names. Only for dynamic Local, copy url_index and url_key from that same row."}
+        return {"hint": "Check GET /api/spawn-names for the exact provider and model IDs, an available harness and its supported efforts."}
+    if code == "request_rejected":
+        if error.startswith("unknown spawn fields:"):
+            from difflib import get_close_matches
+            allowed = _spawn_fields(payload)
+            # Suggest only descriptive fields, never a change to permissions or parentage.
+            choices = sorted((allowed - payload.keys()) & {
+                "name", "role", "group", "task", "dir", "headless", "emoji",
+                "provider", "model", "helper_model", "harness", "effort", "resources",
+            })
+            matches = set()
+            for key in sorted(payload.keys() - allowed)[:8]:
+                if len(key) <= 32:
+                    matches.update(get_close_matches(key, choices, n=1, cutoff=0.8))
+            if matches:
+                return {"hint": "Did you mean " + ", ".join(sorted(matches)) + "?"}
+        if error in ("parent name invalid", "task description required"):
+            return {"hint": "Supply a nonempty task and your verified parent name (name@peer for a remote parent)."}
+    return {}
+
+
+def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
+    """Validate the provider-independent NEW AGENT fields of a payload."""
+    if FRESH_MODE:
+        try:
+            _fresh_backend().validate(payload, _spawn_roots())
+            return dict(payload), None
+        except Exception as exc:
+            return None, _fresh_failure(exc)
+    allowed = _spawn_fields(payload)
     unknown = sorted(set(payload) - allowed)
     if unknown:
         return None, {"ok": False, "error": f"unknown spawn fields: {', '.join(unknown)}"}
@@ -15018,6 +15062,9 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
         return None, {"ok": False, "error": "headless must be boolean"}
     if "emoji" in payload and not isinstance(payload["emoji"], str):
         return None, {"ok": False, "error": "emoji must be a string"}
+    for field in ("task", "role", "group", "worktree_base", "name"):
+        if payload.get(field) is not None and not isinstance(payload[field], str):
+            return None, {"ok": False, "error": f"{field} must be a string"}
     standalone = payload.get("standalone", False)
     parent = payload.get("parent") or ""
     if not standalone and not isinstance(parent, str):
@@ -15128,7 +15175,9 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
         go_provider = str(provider_id or provider).lower() in {"go", "opencode", "opencode-go"} or str(provider_id or provider).lower().startswith("opencode")
         if not profile:
             if auth == "login":
-                if len(logins) != 1:
+                if len(logins) > 1:
+                    return (), "ego_profile_required: choose one login profile with tools.browser_profile"
+                if not logins:
                     return (), "ego_profile_required: configure one login profile in Settings"
                 profile = logins[0]
             elif auth == "public" or (auth is None and go_provider):
@@ -19315,6 +19364,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = _spawn_failure_noted(
                     str(result.get("child_name") or body.get("name") or ""),
                     str(result.get("provider") or body.get("provider") or ""), result)
+                if not FRESH_MODE and result["failure"]["stage"] == "settings":
+                    result.update(_spawn_correction(body, result))
             if FRESH_MODE:
                 status = 200 if result.get("ok") else 409
             elif result.get("ok"):

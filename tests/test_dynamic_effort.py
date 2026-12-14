@@ -128,6 +128,10 @@ def test_dynamic_local_spawn_effort_http(dynamic_spawn_http, changes, error_code
     if error_code:
         assert status == 400 and result['ok'] is False
         assert result['error_code'] == error_code
+        if error_code == 'spawn_pair_unavailable':
+            assert 'url_index' in result['hint'] and 'url_key' in result['hint']
+        elif error_code == 'unsupported_harness':
+            assert 'dsh' in result['hint'] and 'hermes' in result['hint']
     else:
         assert status == 200 and result['ok'] is True, result
         assert result['effort'] == payload.get('effort', '')
