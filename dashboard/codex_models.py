@@ -1,7 +1,7 @@
 """Non-secret Codex CLI catalog discovery and the shared child model contract.
 
 Discovery is not account authorization. Local metadata supplies choices.
-Only fresh rows supply effort policy and aliases. Bounded,
+Listed IDs resolve aliases. Only fresh rows supply effort policy. Bounded,
 cached probes use the spawner's CLI resolver and child environment
 to select the default; no network, credentials or model instruction text is read.
 """
@@ -433,11 +433,10 @@ def _read_cache(path: Path, now: float,
             order.append((not ranked, priority if ranked else 0, index, model))
         if snapshot_out is not None:
             # Presence is independent of picker visibility and effort schema.
-            # Keep expired, listed IDs for explicit selection only. Exclude
-            # bundled IDs so this cannot bypass CLI compatibility checks.
+            # Keep listed IDs for the picker and aliases without stale effort policy.
             stale_choices = () if fresh else tuple(dict.fromkeys(
                 model for _, _, _, model in sorted(order)
-                if model not in DEFAULT_MODELS and model not in hidden))
+                if model not in hidden))
             raw_version = data.get("client_version")
             version = (tuple(map(int, raw_version.split("."))) if isinstance(raw_version, str)
                        and re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){2}", raw_version) else None)
@@ -506,7 +505,8 @@ def resolve_catalog(now: float | None = None, *, launcher: LauncherPolicy | None
     bundled = tuple(model for model in DEFAULT_MODELS
                     if (model != DEFAULT_MODEL or supported)
                     and (model == default or model not in hidden))
-    listed = tuple(model for model in discovered if model != DEFAULT_MODEL or supported)
+    choices = snapshot.stale_choices if snapshot and not snapshot.fresh else discovered
+    listed = tuple(model for model in choices if model != DEFAULT_MODEL or supported)
     aliases = dict(ALIASES)
     aliases["sol"] = DEFAULT_MODEL if supported else FALLBACK_MODEL
     for family in aliases:
@@ -529,10 +529,9 @@ def resolve_catalog(now: float | None = None, *, launcher: LauncherPolicy | None
         else:
             default = configured_model
             note = ""
-    extras = snapshot.stale_choices if snapshot else ()
     models = allowed if allowed is not None else tuple(
-        dict.fromkeys((*listed, *extras, *bundled, *((default,) if configured else ()))))
-    source = "override" if allowed is not None else ("local_cache" if discovered or extras else "bundled")
+        dict.fromkeys((*listed, *bundled, *((default,) if configured else ()))))
+    source = "override" if allowed is not None else ("local_cache" if discovered or listed else "bundled")
     # An explicit allow-list is the operator's own menu and is not folded,
     # matching the Claude provider.
     overflow = () if allowed is not None else tuple(
