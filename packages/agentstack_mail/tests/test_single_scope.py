@@ -691,3 +691,43 @@ def test_cutover_name_normalization_is_reserved(store, tmp_path):
             assert counts(store) == baseline
 
     asyncio.run(run())
+
+
+def test_instance_self_label_and_unknown_machine(store, tmp_path):
+    sent = []
+
+    def deliver(**kwargs):
+        sent.append(kwargs["recipient_name"])
+        return {"status": "Delivered", "id": len(sent)}
+
+    runtime = SimpleNamespace(
+        config=SimpleNamespace(self_label="local-box"), known_labels=frozenset({"other-box"}),
+        is_running=True, attach_inbound_handler=lambda *a, **k: None,
+        detach_inbound_handler=lambda: None, send_to_peer=deliver,
+    )
+
+    async def run():
+        async with Client(app.build_mcp_server(peer_mail_runtime=runtime)) as client:
+            key = str(tmp_path / "canonical")
+            await call(client, "ensure_project", human_key=key)
+            for name in ("SenderFixture", "LocalFixture"):
+                await call(client, "register_agent", project_key=key, name=name, program="codex", model="fixture")
+            old = str(tmp_path / "old")
+            prior = await call(client, "register_agent", project_key=key, name="OldFixture",
+                               program="codex", model="fixture")
+            set_scope(store, [old], {old: {"OriginalFixture": prior["id"]}})
+            args = dict(sender_name="SenderFixture", subject="Routing", body_md="Test")
+            result = await call(client, "send_message", **args, to=["ParentFixture@other-box"],
+                                cc=["LocalFixture@LOCAL-BOX"])
+            assert result["count"] == 2 and sent == ["ParentFixture"]
+            assert result["deliveries"][0]["payload"]["cc"] == ["LocalFixture"]
+            await assert_refused(client, "send_message", "Machine labels: local-box, other-box", **args,
+                                 to=["ParentFixture@other-box"], cc=["LocalFixture@unused-box"])
+            result = await call(client, "send_message", **args, to=["LocalFixture@local-box"],
+                                cc=["OriginalFixture@" + old])
+            assert result["deliveries"][0]["payload"]["cc"] == ["OldFixture"]
+            await assert_refused(client, "send_message", "PROJECT_NOT_FOUND", **args,
+                                 to=["ParentFixture@other-box"], cc=["project:wrong#LocalFixture"])
+            assert sent == ["ParentFixture"]
+
+    asyncio.run(run())

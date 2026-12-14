@@ -122,6 +122,7 @@ from .peer_mail import (
     VALID_IMPORTANCE as _PEER_VALID_IMPORTANCE,
     PeerMailDeliveryError,
     PeerMailRuntime,
+    parse_peer_address,
 )
 from .peer_mail_https import PEER_DELIVERY_BUDGET_SECONDS, PEER_DELIVERY_UNCONFIRMED
 
@@ -200,6 +201,19 @@ async def _peer_recipient_lookup(name: str) -> tuple[int, dict[str, Any]]:
     return 200, {"name": agent.name}
 
 
+def _machine_hint(runtime: PeerMailRuntime) -> str:
+    return " Machine labels: " + ", ".join(sorted(runtime.known_labels | {runtime.config.self_label})) + "."
+
+
+def _machine_address(runtime: PeerMailRuntime, address: str) -> tuple[str, str] | None:
+    if "@" not in address:
+        return None
+    parsed = parse_peer_address(address, runtime.known_labels | {runtime.config.self_label})
+    if parsed is None and address.strip().startswith("@") and address.count("@") == 2:
+        raise ToolExecutionError("PEER_UNREACHABLE", "The addressed Peer Mail machine is not configured." + _machine_hint(runtime))
+    return parsed
+
+
 def _partition_peer_recipients(
     runtime: PeerMailRuntime,
     to_list: Sequence[str],
@@ -207,28 +221,33 @@ def _partition_peer_recipients(
     bcc_list: Sequence[str],
 ) -> tuple[list[str], list[str], list[str], list[tuple[str, str, str]]]:
     """Split recipient lists into local addresses and unique remote (name, peer_label, kind) targets."""
+    local_bcc: list[str] = []
     for addr in bcc_list:
-        if runtime.parse_address(addr) is not None:
+        parsed = _machine_address(runtime, addr)
+        if parsed is not None and parsed[1] != runtime.config.self_label:
             raise ToolExecutionError(
                 "INVALID_ARGUMENT",
                 "Remote peer delivery does not support bcc recipients.",
                 recoverable=True,
             )
+        local_bcc.append(parsed[0] if parsed else addr)
     local_to: list[str] = []
     local_cc: list[str] = []
     remote: list[tuple[str, str, str]] = []
     seen_remote: set[tuple[str, str]] = set()
     for kind, src, dst in (("to", to_list, local_to), ("cc", cc_list, local_cc)):
         for addr in src:
-            parsed = runtime.parse_address(addr)
-            if parsed is not None:
+            parsed = _machine_address(runtime, addr)
+            if parsed is not None and parsed[1] == runtime.config.self_label:
+                dst.append(parsed[0])
+            elif parsed is not None:
                 key = (parsed[0].lower(), parsed[1].lower())
                 if key not in seen_remote:
                     seen_remote.add(key)
                     remote.append((parsed[0], parsed[1], kind))
             else:
                 dst.append(addr)
-    return local_to, local_cc, list(bcc_list), remote
+    return local_to, local_cc, local_bcc, remote
 
 
 from .utils import (
@@ -3871,6 +3890,7 @@ def _split_qualified_recipient(name: str) -> tuple[str | None, str]:
 
 async def _legacy_approved_recipient(
     project: Project, sender: Agent, address: str, qualifier: str, name: str,
+    runtime: PeerMailRuntime | None = None,
 ) -> tuple[Project, Agent]:
     """Resolve the exact project and recipient before testing their contact link."""
     try:
@@ -3880,7 +3900,11 @@ async def _legacy_approved_recipient(
                 and "/" not in qualifier and _looks_like_email(address)):
             mistake = _detect_agent_name_mistake(address)
             if mistake is not None:
-                raise ToolExecutionError(mistake[0], f"Unknown recipient '{address}': {mistake[1]}", recoverable=True) from exc
+                hint = _machine_hint(runtime) if runtime else ""
+                raise ToolExecutionError(mistake[0], f"Unknown recipient '{address}': {mistake[1]}{hint}", recoverable=True) from exc
+        if (runtime and exc.error_type == "RECIPIENT_NOT_FOUND" and "/" not in qualifier
+                and not address.strip().startswith("project:")):
+            raise ToolExecutionError(exc.error_type, str(exc) + _machine_hint(runtime)) from exc
         raise
 
     agent = (await _get_agents_batch_lenient(target, [name])).get(name)
@@ -3956,7 +3980,7 @@ async def _approve_planned_local_contacts(
         await session.commit()
 
 
-async def _instance_recipients(project: Project, names: Sequence[str]) -> list[str]:
+async def _instance_recipients(project: Project, names: Sequence[str], runtime: PeerMailRuntime | None = None) -> list[str]:
     """Resolve every address before contact automation can change any state."""
     scope = project.__dict__["_instance_scope"]
     if not names:
@@ -3974,7 +3998,12 @@ async def _instance_recipients(project: Project, names: Sequence[str]) -> list[s
         _reject_placeholder_agent_name(agent_name)
         if key not in groups:
             groups[key] = []
-            targets[key] = project if key is None else _select_instance_project(scope, key)
+            try:
+                targets[key] = project if key is None else _select_instance_project(scope, key)
+            except ToolExecutionError as exc:
+                if runtime and exc.error_type == "PROJECT_NOT_FOUND" and not address.startswith("project:") and "/" not in address:
+                    raise ToolExecutionError(exc.error_type, str(exc) + _machine_hint(runtime)) from exc
+                raise
         groups[key].append((index, agent_name))
     resolved: dict[int, str] = {}
     for key, group in groups.items():
@@ -7536,7 +7565,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                 if not isinstance(address, str):
                     continue
                 parsed_peer = (
-                    peer_mail_runtime.parse_address(address)
+                    _machine_address(peer_mail_runtime, address)
                     if peer_mail_runtime is not None
                     else None
                 )
@@ -7749,9 +7778,9 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                 return result_peer
         if instance_scope is not None:
             if not broadcast:
-                to = await _instance_recipients(project, to)
-            cc = await _instance_recipients(project, cc or [])
-            bcc = await _instance_recipients(project, bcc or [])
+                to = await _instance_recipients(project, to, peer_mail_runtime)
+            cc = await _instance_recipients(project, cc or [], peer_mail_runtime)
+            bcc = await _instance_recipients(project, bcc or [], peer_mail_runtime)
             # Downstream policy, delivery and archive code takes names of
             # canonical rows. Every legacy name was checked by ID above.
             project.__dict__.pop("_origin_agents", None)
@@ -7765,7 +7794,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                     if qualifier is None:
                         unqualified[kind].append(address)
                         continue
-                    target, agent = await _legacy_approved_recipient(project, sender, address, qualifier, name)
+                    target, agent = await _legacy_approved_recipient(project, sender, address, qualifier, name, peer_mail_runtime)
                     explicit_agent_ids[(target.id, agent.name)] = agent.id
                     group = external.setdefault(target.id or 0, {"project": target, "to": [], "cc": [], "bcc": []})
                     group[kind].append(agent.name)
@@ -8509,7 +8538,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         bcc_list = bcc or []
         for address in (to or []) + (cc or []) + (bcc or []):
             parsed_peer = (
-                peer_mail_runtime.parse_address(address)
+                _machine_address(peer_mail_runtime, address)
                 if peer_mail_runtime is not None
                 else None
             )
@@ -8552,11 +8581,11 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                 return primary_payload
         if getattr(project, "_instance_scope", None) is not None:
             if to:
-                to_names = await _instance_recipients(project, to_names)
+                to_names = await _instance_recipients(project, to_names, peer_mail_runtime)
             elif original_sender.retired_at is not None:
                 raise ToolExecutionError("RECIPIENT_RETIRED", "The original sender is retired.")
-            cc_list = await _instance_recipients(project, cc_list)
-            bcc_list = await _instance_recipients(project, bcc_list)
+            cc_list = await _instance_recipients(project, cc_list, peer_mail_runtime)
+            bcc_list = await _instance_recipients(project, bcc_list, peer_mail_runtime)
             project.__dict__.pop("_origin_agents", None)
 
         local_to: list[str] = []

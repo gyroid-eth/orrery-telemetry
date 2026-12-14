@@ -2099,3 +2099,51 @@ def test_isolated_pair_script_loopback_e2e(tmp_path: Path) -> None:
     assert res.returncode == 0, res.stdout + res.stderr
     payload = json.loads(res.stdout)
     assert payload == {"ok": True, "self_test_loopback": "passed"}
+
+
+@pytest.mark.parametrize("program", ["claude-code", "codex", "dsh", "hermes", "antigravity"])
+def test_self_label_routes_local_cc_alongside_peer(mtls_pair, tmp_path, program):
+    local, remote = mtls_pair
+    tag = program.replace("-", "").title()
+    sender = local.register("Sender" + tag, program=program)
+    copy = local.register("Copy" + tag)["name"]
+    target = remote.register("Target" + tag)["name"]
+    proxy = AgentStackProxy(IdentityStore(tmp_path / "ids"), SnapshotStore(tmp_path / "snap.json"),
+                            AgentMailClient(HttpJsonRpcTransport(local.mcp_url)))
+    session = proxy.bind_direct(agent_name=sender["name"], project_key=local.project_key,
+                                owner_token=sender["registration_token"], program=program)["session_id"]
+    for direct in (True, False):
+        args = dict(to=[target + "@peer-b"], cc=[copy + "@PEER-A"], subject=str(direct), body_md="Test")
+        if direct:
+            result = local.call("send_message", dict(args, project_key=local.project_key,
+                                                      sender_name=sender["name"]))
+        else:
+            result = proxy.send_message(session, **args)
+        assert result["count"] == 2 and "errors" not in result
+        assert result["deliveries"][0]["payload"]["cc"] == [copy]
+    for node, name in [(local, copy), (remote, target)]:
+        inbox = node.call("fetch_inbox", dict(project_key=node.project_key, agent_name=name))
+        assert sorted(m["subject"] for m in inbox) == ["False", "True"]
+
+
+def test_self_label_bcc_reply_and_bad_addresses(mtls_pair):
+    node, other = mtls_pair
+    sender = node.register("LabelSender")["name"]
+    local = node.register("LabelLocal")["name"]
+    blind = node.register("LabelBlind")["name"]
+    remote = other.register("LabelRemote")["name"]
+    args = dict(project_key=node.project_key, sender_name=sender, subject="Routing", body_md="Test")
+    result = node.call("send_message", dict(args, to=["@" + local + "@peer-a"],
+                                            bcc=[blind + "@peer-a"]))
+    assert result["count"] == 1
+    original = result["deliveries"][0]["payload"]
+    assert original["to"] == [local]
+    assert len(node.call("fetch_inbox", dict(project_key=node.project_key, agent_name=blind))) == 1
+    reply = node.call("reply_message", dict(project_key=node.project_key, sender_name=local,
+                       message_id=original["id"], body_md="Reply", to=[sender + "@peer-a"],
+                       cc=[remote + "@peer-b"]))
+    assert reply["count"] == 2
+    for invalid in ("LabelLocal@wrong", "@LabelLocal@wrong"):
+        ok, error = node.call_raw("send_message", dict(args, to=[remote + "@peer-b"], cc=[invalid]))
+        assert not ok and "Machine labels: peer-a, peer-b" in str(error)
+    assert len(other.call("fetch_inbox", dict(project_key=other.project_key, agent_name=remote))) == 1
