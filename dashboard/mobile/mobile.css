@@ -995,7 +995,7 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .conversation-thumbnail-label{grid-row:2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11px var(--mono)}
 .conversation-thumbnail-status{grid-row:3;color:var(--ink-dim);font:9px/1.5 var(--mono)}
 .conversation-thumbnail:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
-.mobile .conversation-markdown-image{display:inline-grid;grid-template-rows:none;width:min(360px,100%);max-width:100%;margin:2px 0;padding:7px;vertical-align:top}
+.mobile button.conversation-markdown-image{display:inline-grid;grid-template-rows:none;width:min(360px,100%);max-width:100%;margin:2px 0;padding:7px;vertical-align:top}
 .conversation-markdown-image > *{grid-row:auto}
 .conversation-markdown-image .conversation-thumbnail-image{height:auto;max-height:220px}
 .conversation-markdown-image .conversation-thumbnail-label{white-space:normal;overflow-wrap:anywhere;font:inherit}
@@ -1058,6 +1058,12 @@ summary.markdown-callout-title::marker{color:var(--callout-color)}
 .conversation-preview-markdown .markdown-wikilink[aria-disabled="true"]{color:var(--ink-dim);text-decoration:underline dotted;cursor:default}
 .conversation-preview-markdown .conversation-markdown-embed{display:inline-block;max-width:100%;vertical-align:top;overflow-wrap:anywhere}
 .conversation-preview-markdown .conversation-markdown-image{display:block;width:auto;height:auto;max-width:100%;border-radius:4px;object-fit:contain}
+.conversation-preview-markdown img[role=button]{cursor:zoom-in}
+.mobile .conversation-image-zoom[open]{display:flex;flex-direction:column;inset:0;width:100%;height:100dvh;max-width:none;max-height:none;margin:0;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);box-sizing:border-box;border:0;background:var(--panel);color:var(--ink)}
+.conversation-image-zoom .conversation-preview-close{align-self:flex-end;margin:8px;min-height:44px}
+.conversation-image-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;display:flex}
+.conversation-image-scroll img{flex:none;margin:auto;width:100%;height:100%;object-fit:contain;cursor:zoom-in}
+.conversation-image-scroll img.actual{width:auto;height:auto;max-width:none;max-height:none;cursor:zoom-out}
 .conversation-markdown-embed-pdf{display:block;width:100%}
 .conversation-markdown-pdf{display:block;width:100%;height:min(60vh,600px);border:0;background:#fff}
 .conversation-markdown-video{display:block;width:auto;height:auto;max-width:100%;max-height:55vh;border-radius:4px;background:#000}

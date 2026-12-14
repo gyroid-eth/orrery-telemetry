@@ -633,10 +633,18 @@ class HistoryClient:
                 or not isinstance(value, str) or not 0 < len(value) <= 2000
                 or not value.startswith(('/', '~/')) or re.search(r'[\x00-\x1f\x7f]', value)):
             raise HistoryUnavailable('preview_path_denied')
-        status, raw = self._get('/telemetry/conversation/path-image', body={'path': value},
-                                limit=MAX_PREVIEW_UPSTREAM, too_large='preview_too_large')
+        route = '/telemetry/conversation/path-image'
+        limits = dict(limit=MAX_PREVIEW_UPSTREAM, too_large='preview_too_large')
+        if value.lower().endswith(('.md', '.markdown')):
+            status, raw = self._get(route + '?mobile=1', body={'name': name, 'path': value}, **limits)
+            # Old bridges only issue desktop grants. Keep their text preview
+            # without advertising a document ID that phone requests cannot use.
+            if status != 400 or not isinstance(raw, dict) or raw.get('error') != 'invalid_query':
+                self._require_preview(status, raw)
+                return self._project_file(name, raw)
+        status, raw = self._get(route, body={'path': value}, **limits)
         self._require_preview(status, raw)
-        return self._project_file(name, raw)
+        return self._project_file(name, raw, issue_document=False)
 
     def preview(self, name, ref, *, thumbnail=False, html=False):
         """One previewable file named by an ID this reader issued for ``name``."""
@@ -679,12 +687,12 @@ class HistoryClient:
         known = isinstance(error, str) and error in ERRORS and error != 'history_unavailable'
         raise HistoryUnavailable(error if known else 'preview_unavailable')
 
-    def _project_file(self, name, raw, *, documents=True):
+    def _project_file(self, name, raw, *, documents=True, issue_document=True):
         token = raw.get('document')
         scoped = (documents and raw.get('kind') == 'text' and isinstance(token, str)
                   and COCKPIT_REF.fullmatch(token))
         preview = project_preview(raw, text_limit=MAX_DOCUMENT_TEXT if scoped else MAX_PREVIEW_TEXT)
-        if scoped:
+        if scoped and issue_document:
             preview['document'] = self._issue_ref(name, token, kind='document')
         path = raw.get('document_path')
         if (documents and preview['kind'] == 'text' and isinstance(path, str) and path.startswith('/')
