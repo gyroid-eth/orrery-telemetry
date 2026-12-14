@@ -6335,13 +6335,14 @@ skill_paths = {alias for path in skill_paths for alias in skills["path_aliases"]
 for record in [*previous_skill_records, *skill_records]:
     skill_paths.update(skills["record_paths"](record))
 owned_files = [raw for raw in owned_files if not skills["protected_path"](raw, skill_paths)]
-skill_links = [record for record in skill_records if skills["check"](install_dir, record) == "owned"]
-# Clear protection only for the current verified location of each link.
+managed_skills = [record for record in skill_records if skills["check"](install_dir, record) == "owned"]
+discovery_order = {directory.absolute(): index for index, directory in enumerate(skill_dirs)}
+managed_skills.sort(key=lambda row: (discovery_order.get(pathlib.Path(row["path"]).parent, len(skill_dirs)),
+                                     row["path"]))
+# Old uninstallers only understand links. Keep copies protected from generic unlink.
+skill_links = [row for row in managed_skills if "link_id" in row]
 verified = {alias for record in skill_links for alias in skills["path_aliases"](record["path"])}
 protected_skill_paths = sorted(str(path) for path in skill_paths - verified)
-discovery_order = {directory.absolute(): index for index, directory in enumerate(skill_dirs)}
-skill_links.sort(key=lambda row: (discovery_order.get(pathlib.Path(row["path"]).parent, len(skill_dirs)),
-                                  row["path"]))
 owned_files.extend(record["path"] for record in skill_links if not record.get("native"))
 owned_files = sorted(dict.fromkeys(owned_files))
 owned_dir_paths = {
@@ -6461,8 +6462,9 @@ manifest = {
     "managed_harness_roots": [str(p.parent) for h in ("dsh", "hermes")
                               for p in (install_dir / "harnesses" / h).glob("*/.orrery-managed-install.json")
                               if json.loads(p.read_text()).get("complete") is True],
-    "skill_links": [row for row in skill_links if "link_id" in row],
-    "skill_copies": [row for row in skill_links if "file_id" in row],
+    "gemini_skills_dir": str(skill_dirs[2].absolute()),
+    "skill_links": skill_links,
+    "skill_copies": [row for row in managed_skills if "file_id" in row],
     "protected_skill_paths": protected_skill_paths,
     "services": services,
     "backups": [

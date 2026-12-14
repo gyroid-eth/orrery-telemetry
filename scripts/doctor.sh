@@ -779,7 +779,11 @@ report_claude_model_aliases "$INSTALL_DIR/dashboard/claude_models.py"
 PROJECT_KEY="${AGENTSTACK_PROJECT_KEY:-}"
 check_antigravity_skills() {
   local skill copy
-  local gemini_skills="${AGENTSTACK_GEMINI_SKILLS_DIR:-$HOME/.gemini/config/skills}"
+  local gemini_skills="${AGENTSTACK_GEMINI_SKILLS_DIR:-}"
+  if [[ -z "$gemini_skills" && -f "$MANIFEST" ]]; then
+    gemini_skills="$("$PYTHON_BIN" -c 'import json, sys; print(json.load(open(sys.argv[1])).get("gemini_skills_dir", ""))' "$MANIFEST" 2>/dev/null || true)"
+  fi
+  gemini_skills="${gemini_skills:-$HOME/.gemini/config/skills}"
   for skill in delegate log; do
     copy="$gemini_skills/$skill/SKILL.md"
     if [[ -L "$gemini_skills/$skill" || -L "$copy" || ! -f "$copy" || ! -r "$copy" ]] ||

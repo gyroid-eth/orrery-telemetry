@@ -132,6 +132,12 @@ def _unlink_verified(parent, parent_fd, name, expected_id, *, regular=False):
         if not matches(pinned.st_mode) or _link_identity(pinned) != expected_id:
             return False
 
+        # rename changes ctime. Compare the pinned bytes across isolation too.
+        if regular:
+            with os.fdopen(link_fd, 'rb', closefd=False) as stream:
+                digest = hashlib.file_digest(stream, 'sha256').digest()
+            if _link_identity(os.fstat(link_fd)) != expected_id:
+                return False
         with _private_stage(parent_fd) as (stage, stage_fd):
             os.rename(name, name, src_dir_fd=parent_fd, dst_dir_fd=stage_fd)
             removed = False
@@ -140,6 +146,11 @@ def _unlink_verified(parent, parent_fd, name, expected_id, *, regular=False):
                 # Moving an entry can change its ctime. The open descriptor
                 # keeps the verified inode alive through this comparison.
                 if matches(item.st_mode) and _identity(item) == _identity(pinned):
+                    if regular:
+                        os.lseek(link_fd, 0, os.SEEK_SET)
+                        with os.fdopen(link_fd, 'rb', closefd=False) as stream:
+                            if hashlib.file_digest(stream, 'sha256').digest() != digest:
+                                return False
                     os.unlink(name, dir_fd=stage_fd)
                     removed = True
                 return removed
@@ -273,14 +284,17 @@ def check(install, record, *, remove=False):
                     item = os.stat('SKILL.md', dir_fd=child, follow_symlinks=False)
                     if not stat.S_ISREG(item.st_mode) or _link_identity(item) != record['file_id']:
                         return 'modified'
+                    if os.listdir(child) != ['SKILL.md']:
+                        return 'modified'
                     if remove:
-                        if os.listdir(child) != ['SKILL.md']:
-                            return 'modified'
                         if not _unlink_verified(path, child, 'SKILL.md', record['file_id'], regular=True):
                             return 'unverified'
                         if _identity(os.stat(path.name, dir_fd=fd, follow_symlinks=False)) != record['dir_id']:
-                            return 'unverified'
-                        os.rmdir(path.name, dir_fd=fd)
+                            return 'changed during removal'
+                        try:
+                            os.rmdir(path.name, dir_fd=fd)
+                        except OSError:
+                            return 'changed during removal'
                     return 'owned'
                 finally:
                     os.close(child)
@@ -305,13 +319,13 @@ def check(install, record, *, remove=False):
 def install_copy(install, path, source):
     """Migrate verified links and refresh only unmodified installer copies."""
     install, path, source = (Path(arg).absolute() for arg in (install, path, source))
-    content = (source / 'SKILL.md').read_bytes()
+    old = None
     if path.is_symlink() or path.exists():
         manifest = install / 'install-state.json'
         previous = json.loads(manifest.read_text()) if manifest.is_file() else {}
         rows = previous.get('skill_links', []) + previous.get('skill_copies', [])
-        record = next((r for r in records(install, rows) if r['path'] == str(path)), None)
-        if not record or check(install, record, remove=True) != 'owned':
+        old = next((r for r in records(install, rows) if r['path'] == str(path)), None)
+        if not old or check(install, old) != 'owned':
             print(f"warning: Antigravity skill '{path.name}' already exists; leaving it untouched: {path}",
                   file=sys.stderr)
             return
@@ -319,21 +333,37 @@ def install_copy(install, path, source):
     parent = path.parent.resolve(strict=True)
     fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        os.mkdir(path.name, dir_fd=fd)
-        child = os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-        try:
-            with os.fdopen(os.open('SKILL.md', os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                                   0o644, dir_fd=child), 'wb') as stream:
-                stream.write(content)
-                stream.flush()
-                record = {'path': str(path), 'target': str(source),
-                          'parent_id': _identity(os.fstat(fd)), 'dir_id': _identity(os.fstat(child)),
-                          'file_id': _link_identity(os.fstat(stream.fileno()))}
-            if parent != path.parent:
-                record['resolved_path'] = str(parent / path.name)
-            _write_receipt(install, record)
-        finally:
-            os.close(child)
+        # Finish both writes before retiring the old entry. Renaming the whole
+        # directory preserves the staged file identity recorded in the receipt.
+        with _private_stage(fd) as (stage, child):
+            published = False
+            try:
+                with os.fdopen(os.open('SKILL.md', os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                                       0o644, dir_fd=child), 'wb') as stream:
+                    stream.write((source / 'SKILL.md').read_bytes())
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                    record = {'path': str(path), 'target': str(source),
+                              'parent_id': _identity(os.fstat(fd)), 'dir_id': _identity(os.fstat(child)),
+                              'file_id': _link_identity(os.fstat(stream.fileno()))}
+                if parent != path.parent:
+                    record['resolved_path'] = str(parent / path.name)
+                _write_receipt(install, record)
+                try:
+                    if old and check(install, old, remove=True) != 'owned':
+                        raise OSError(f'Antigravity skill changed during update: {path}')
+                    os.rename(stage, path.name, src_dir_fd=fd, dst_dir_fd=fd)
+                    published = True
+                except OSError:
+                    if old:
+                        _write_receipt(install, old)
+                    raise
+            finally:
+                if not published:
+                    try:
+                        os.unlink('SKILL.md', dir_fd=child)
+                    except FileNotFoundError:
+                        pass
     finally:
         os.close(fd)
 

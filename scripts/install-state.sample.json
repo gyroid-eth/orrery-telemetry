@@ -463,6 +463,7 @@
       "target": "/home/alice/.agentstack/skills/log"
     }
   ],
+  "gemini_skills_dir": "/home/alice/.gemini/config/skills",
   "skill_copies": [
     {
       "parent_id": [0, 0],
@@ -479,7 +480,10 @@
       "target": "/home/alice/.agentstack/skills/log"
     }
   ],
-  "protected_skill_paths": [],
+  "protected_skill_paths": [
+    "/home/alice/.gemini/config/skills/delegate",
+    "/home/alice/.gemini/config/skills/log"
+  ],
   "tier": "tier1",
   "tool": "claude-agent-stack"
 }
