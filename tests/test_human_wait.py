@@ -35,8 +35,24 @@ def _capture(monkeypatch, program, text):
     for attr in ("_rt_cache", "_NATIVE_CONTEXT_CACHE", "_human_wait_captures", "_provider_captures"):
         monkeypatch.setattr(server, attr, {})
     name = "ChildCurie"
-    runtime = server._roster_runtime(name, dict(created=101, session_id="$1"), program, {name: text})
+    registered = "antigravity" if program == "agy" else program
+    runtime = server._roster_runtime(name, dict(created=101, session_id="$1"), registered, {name: text})
     return runtime["act_state"], server._human_wait_captures[name][2][program]
+
+
+@pytest.mark.parametrize("program", ["codex-cli", "antigravity"])
+def test_roster_uses_only_registered_program_for_cached_choice(monkeypatch, program):
+    text = next(case["active"] for case in MAC_STARTUP if case["program"] == "claude")
+    state, evidence = _capture(monkeypatch, "claude", text)
+    assert state == "ask" and human_wait.choice_wait(evidence)
+    session = dict(created=101, session_id="$1")
+    name = "ChildCurie"
+    monkeypatch.setattr(server, "_runtime_screen", lambda *_: pytest.fail("unexpected recapture"))
+    for alias in (program, "claude-code", program):
+        runtime = server._roster_runtime(name, session, alias, {})
+        native = human_wait.PROGRAMS[alias]
+        mail = server._human_wait_captures[name][2][native]
+        assert (runtime["act_state"] == "ask") == human_wait.choice_wait(mail) == (native == "claude")
 
 
 @pytest.mark.parametrize("case", MAC_STARTUP, ids=lambda case: case["program"])
@@ -421,7 +437,8 @@ def test_trust_wait_reaches_roster_and_parent_once(tmp_path, monkeypatch, footer
     monkeypatch.setattr(server, "_rt_cache", {})
     monkeypatch.setattr(server, "_human_wait_captures", {})
     monkeypatch.setattr(server, "_provider_captures", {})
-    runtime = server._agent_runtime("ChildCurie", 101, "$1", screen=pane)
+    runtime = server._roster_runtime("ChildCurie", dict(created=101, session_id="$1"),
+                                     "codex-cli", {"ChildCurie": pane})
     assert runtime["act_state"] == "ask"
     evidence = server._human_wait_captures["ChildCurie"][2]["codex"]
     mail = []
