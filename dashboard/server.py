@@ -6377,10 +6377,11 @@ def _ownership_score(text: str, name: str) -> int:
     これらは他人の transcript にはほぼ出ない(他人は N の sender_name で
     送らない)。最後に素の `"N"` 出現を弱い加点として残す。
     """
-    s = 0
+    s = text.count(f'"{name}"')
+    if not s:  # Every weighted match also contains the quoted name.
+        return 0
     for prefix, weight in _CLAUDE_OWNERSHIP_PREFIXES:
         s += weight * text.count(f'{prefix}"{name}"')
-    s += text.count(f'"{name}"')          # 弱い加点(mail 未使用 agent 用)
     return s
 
 
@@ -10393,13 +10394,15 @@ def _extract_ask_events(path: str | None, name: str,
     events: list[dict] = []
     pending: dict[str, int] = {}   # tool_use_id -> ts
     try:
-        with open(path, encoding="utf-8", errors="ignore") as f:
+        with open(path, "rb") as f:
             for line in f:
-                line = line.strip()
-                if not line:
+                # Ignore results until a matching call is possible. Escaped JSON
+                # strings still need decoding before we know their block type.
+                if (b'"tool_use"' not in line and not (pending and b'"tool_result"' in line)
+                        and b"\\u" not in line):
                     continue
                 try:
-                    o = json.loads(line)
+                    o = json.loads(line.decode("utf-8", errors="ignore"))
                 except ValueError:
                     continue
                 ts = _iso_to_epoch(o.get("timestamp", ""))
@@ -10519,7 +10522,7 @@ def agent_history_payload(name: str = "", hours: int | None = 24,
             for nm in names_list:
                 cur.execute(
                     f"""
-                    SELECT a.id, a.inception_ts, {_retired_at_select()}
+                    SELECT a.id, a.program, a.inception_ts, {_retired_at_select()}
                     FROM agents a
                     JOIN projects p ON p.id = a.project_id
                     WHERE p.human_key = ? AND a.name = ?
@@ -10534,6 +10537,7 @@ def agent_history_payload(name: str = "", hours: int | None = 24,
                     continue
                 agent_infos[nm] = {
                     "id": row["id"],
+                    "program": row["program"],
                     "inception_ts": row["inception_ts"],
                     "retired_at": row["retired_at"],
                 }
@@ -10650,7 +10654,10 @@ def agent_history_payload(name: str = "", hours: int | None = 24,
     # transcript が無い / Codex / Edit 系を呼ばない agent は何も追加されない。
     if include_pane_states:
         ask_window_until = max((e["ts"] for e in events), default=now) if events else now
-        for nm in agent_infos:
+        for nm, info in agent_infos.items():
+            # Only Claude has these tool wait markers. Keep legacy lookups for unknown programs.
+            if agent_card.HARNESS_KIND.get(info["program"]) not in (None, "claude"):
+                continue
             tpath = _transcript_path(nm)
             if not tpath:
                 continue
