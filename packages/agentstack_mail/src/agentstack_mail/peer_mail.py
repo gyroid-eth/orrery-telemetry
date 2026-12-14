@@ -1111,6 +1111,8 @@ class PeerMailRuntime:
             raise ValueError("PeerMailRuntime requires a file-backed SQLite db_path or database_url")
         self.db_path = resolved_db
         self.known_labels: frozenset[str] = frozenset(config.peers.keys())
+        # Self is addressable, but never a transport peer.
+        self.address_labels = self.known_labels | {config.self_label}
         self.delivery_store = PeerDeliveryStore(resolved_db)
         self.client = PeerMailHttpsClient(
             cert_path=config.tls_cert_path,

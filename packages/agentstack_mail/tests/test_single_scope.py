@@ -700,8 +700,11 @@ def test_instance_self_label_and_unknown_machine(store, tmp_path):
         sent.append(kwargs["recipient_name"])
         return {"status": "Delivered", "id": len(sent)}
 
+    from agentstack_mail.peer_mail import parse_peer_address
+
     runtime = SimpleNamespace(
-        config=SimpleNamespace(self_label="local-box"), known_labels=frozenset({"other-box"}),
+        parse_address=lambda raw: parse_peer_address(raw, {"other-box"}),
+        config=SimpleNamespace(self_label="local-box"), address_labels=frozenset({"local-box", "other-box"}),
         is_running=True, attach_inbound_handler=lambda *a, **k: None,
         detach_inbound_handler=lambda: None, send_to_peer=deliver,
     )

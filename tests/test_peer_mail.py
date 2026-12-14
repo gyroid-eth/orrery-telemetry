@@ -871,6 +871,11 @@ def test_e2e_local_qualified_project_routing_untouched(
         },
     )
 
+    for address in (f"project:{other_slug}#LocalBob", "LocalBob@/work/other-proj"):
+        result = node_a.call("send_message", dict(project_key=node_a.project_key, sender_name="LocalAlice",
+                                                   to=[address], subject="Explicit", body_md="Test"))
+        assert result["deliveries"][0]["project"] == "/work/other-proj"
+
     # Send simultaneously to local qualified project AND remote peer!
     res = node_a.call(
         "send_message",
@@ -1466,7 +1471,8 @@ def test_e2e_ambiguous_inbound_recipient_across_projects_returns_409(
     assert "AMBIGUOUS_RECIPIENT" in json.dumps(err)
 
 
-def test_peer_label_colliding_with_existing_project_slug_fails_closed(tmp_path: Path) -> None:
+@pytest.mark.parametrize("self_collision", [False, True])
+def test_peer_label_colliding_with_existing_project_slug_fails_closed(tmp_path: Path, self_collision: bool) -> None:
     node_root = tmp_path / "collide-node"
     node_root.mkdir()
     db_path = node_root / "storage.sqlite3"
@@ -1508,13 +1514,13 @@ def test_peer_label_colliding_with_existing_project_slug_fails_closed(tmp_path: 
             json.dumps(
                 {
                     "enabled": True,
-                    "self_label": "machine-a",
+                    "self_label": slug.upper() if self_collision else "machine-a",
                     "bind_ip": "127.0.0.1",
                     "https_port": https_port,
                     "tls_cert_path": cert_a["cert_path"],
                     "tls_key_path": cert_a["key_path"],
                     "peers": {
-                        slug: {
+                        ("machine-b" if self_collision else slug): {
                             "base_url": f"https://127.0.0.1:{peer_port}",
                             "ca_cert_path": cert_b["cert_path"],
                             "cert_sha256": cert_b["cert_sha256"],
@@ -1876,11 +1882,13 @@ def test_broadcast_skips_peer_mail_shadow_agents(mtls_pair: tuple[_NodeHandle, _
             "sender_name": "BcastLocalOne",
             "to": [],
             "broadcast": True,
+            "cc": ["BcastLocalOne@peer-b"],
             "subject": "Local broadcast",
             "body_md": "Local agents only",
         },
     )
     assert bcast_res["count"] == 1
+    assert bcast_res["deliveries"][0]["payload"]["cc"] == ["BcastLocalOne"]
     recipients = bcast_res["deliveries"][0]["payload"]["to"]
     assert "BcastLocalTwo" in recipients
     assert not any("@peer-a" in r for r in recipients)
@@ -2128,6 +2136,8 @@ def test_self_label_routes_local_cc_alongside_peer(mtls_pair, tmp_path, program)
 
 def test_self_label_bcc_reply_and_bad_addresses(mtls_pair):
     node, other = mtls_pair
+    ok, error = node.call_raw("ensure_project", {"human_key": "/peer-a"})
+    assert not ok and "collides with the local machine label" in str(error)
     sender = node.register("LabelSender")["name"]
     local = node.register("LabelLocal")["name"]
     blind = node.register("LabelBlind")["name"]

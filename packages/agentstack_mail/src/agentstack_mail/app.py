@@ -202,16 +202,27 @@ async def _peer_recipient_lookup(name: str) -> tuple[int, dict[str, Any]]:
 
 
 def _machine_hint(runtime: PeerMailRuntime) -> str:
-    return " Machine labels: " + ", ".join(sorted(runtime.known_labels | {runtime.config.self_label})) + "."
+    return " Machine labels: " + ", ".join(sorted(runtime.address_labels)) + "."
 
 
-def _machine_address(runtime: PeerMailRuntime, address: str) -> tuple[str, str] | None:
-    if "@" not in address:
-        return None
-    parsed = parse_peer_address(address, runtime.known_labels | {runtime.config.self_label})
-    if parsed is None and address.strip().startswith("@") and address.count("@") == 2:
-        raise ToolExecutionError("PEER_UNREACHABLE", "The addressed Peer Mail machine is not configured." + _machine_hint(runtime))
-    return parsed
+def _validate_recipients(runtime: PeerMailRuntime | None, *groups: list[str] | None) -> None:
+    """Validate caller input and strip the self label before broadcast or peer routing."""
+    for addresses in groups:
+        if not isinstance(addresses, list):
+            continue
+        for index, address in enumerate(addresses):
+            if not isinstance(address, str):
+                continue
+            parsed = parse_peer_address(address, runtime.address_labels) if runtime else None
+            if parsed is not None and runtime is not None:
+                name, label = parsed
+                if label == runtime.config.self_label:
+                    addresses[index] = name
+            else:
+                if runtime and address.strip().startswith("@") and address.count("@") == 2:
+                    raise ToolExecutionError("PEER_UNREACHABLE", "Unknown machine." + _machine_hint(runtime))
+                _, name = _split_qualified_recipient(address)
+            _reject_placeholder_agent_name(name)
 
 
 def _partition_peer_recipients(
@@ -221,33 +232,28 @@ def _partition_peer_recipients(
     bcc_list: Sequence[str],
 ) -> tuple[list[str], list[str], list[str], list[tuple[str, str, str]]]:
     """Split recipient lists into local addresses and unique remote (name, peer_label, kind) targets."""
-    local_bcc: list[str] = []
     for addr in bcc_list:
-        parsed = _machine_address(runtime, addr)
-        if parsed is not None and parsed[1] != runtime.config.self_label:
+        if runtime.parse_address(addr) is not None:
             raise ToolExecutionError(
                 "INVALID_ARGUMENT",
                 "Remote peer delivery does not support bcc recipients.",
                 recoverable=True,
             )
-        local_bcc.append(parsed[0] if parsed else addr)
     local_to: list[str] = []
     local_cc: list[str] = []
     remote: list[tuple[str, str, str]] = []
     seen_remote: set[tuple[str, str]] = set()
     for kind, src, dst in (("to", to_list, local_to), ("cc", cc_list, local_cc)):
         for addr in src:
-            parsed = _machine_address(runtime, addr)
-            if parsed is not None and parsed[1] == runtime.config.self_label:
-                dst.append(parsed[0])
-            elif parsed is not None:
+            parsed = runtime.parse_address(addr)
+            if parsed is not None:
                 key = (parsed[0].lower(), parsed[1].lower())
                 if key not in seen_remote:
                     seen_remote.add(key)
                     remote.append((parsed[0], parsed[1], kind))
             else:
                 dst.append(addr)
-    return local_to, local_cc, local_bcc, remote
+    return local_to, local_cc, list(bcc_list), remote
 
 
 from .utils import (
@@ -988,7 +994,7 @@ def _lifespan_factory(
                     if isinstance(row[0], str)
                 ]
             slug_by_lower = {slug.lower(): slug for slug in existing_slugs}
-            for label in sorted(peer_mail_runtime.known_labels):
+            for label in sorted(peer_mail_runtime.address_labels):
                 colliding_slug = slug_by_lower.get(label.lower())
                 if colliding_slug is not None:
                     raise RuntimeError(
@@ -2534,7 +2540,8 @@ def _select_instance_project(scope: InstanceScope, key: str | None) -> Project:
     return project
 
 
-async def _ensure_project(human_key: str | None, *, require_absolute: bool = False) -> Project:
+async def _ensure_project(human_key: str | None, *, require_absolute: bool = False,
+                          runtime: PeerMailRuntime | None = None) -> Project:
     scope = await _current_instance_scope()
     if scope is not None:
         return _select_instance_project(scope, human_key)
@@ -2549,6 +2556,8 @@ async def _ensure_project(human_key: str | None, *, require_absolute: bool = Fal
     # resolve to the same project identity
     human_key = str(Path(human_key).resolve())
     slug = _compute_project_slug(human_key)
+    if runtime and slug.lower() == runtime.config.self_label.lower():
+        raise ToolExecutionError("INVALID_ARGUMENT", f"Project slug {slug!r} collides with the local machine label.")
     for attempt in range(6):
         try:
             async with get_session() as session:
@@ -6293,7 +6302,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         - Safe to call multiple times. If the project already exists, the existing
           record is returned and the archive is ensured on disk (no destructive changes).
         """
-        project = await _ensure_project(human_key, require_absolute=True)
+        project = await _ensure_project(human_key, require_absolute=True, runtime=peer_mail_runtime)
         await _ctx_info_safe(ctx, f"Ensuring project for key '{human_key}'.")
         await ensure_archive(settings, project.slug)
         payload = _project_to_dict(project)
@@ -7558,22 +7567,13 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         # Caller-supplied destinations are checked before broadcast expansion
         # or contact automation can act on them. Names expanded from stored
         # identities (a broadcast) are not checked here.
-        for value in (to, cc, bcc):
-            addresses = ([value] if isinstance(value, str)
-                         else value if isinstance(value, list) else [])
-            for address in addresses:
-                if not isinstance(address, str):
-                    continue
-                parsed_peer = (
-                    _machine_address(peer_mail_runtime, address)
-                    if peer_mail_runtime is not None
-                    else None
-                )
-                if parsed_peer is not None:
-                    agent_name = parsed_peer[0]
-                else:
-                    _, agent_name = _split_qualified_recipient(address)
-                _reject_placeholder_agent_name(agent_name)
+        if isinstance(to, str):
+            to = [to]
+        if isinstance(cc, str):
+            cc = [cc]
+        if isinstance(bcc, str):
+            bcc = [bcc]
+        _validate_recipients(peer_mail_runtime, to, cc, bcc)
 
         # Validate topic format if provided
         instance_scope = getattr(project, "_instance_scope", None)
@@ -7627,9 +7627,6 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             if not to:
                 await ctx.info("[warn] Broadcast: no eligible recipients found (sender is the only active agent).")
 
-        # Normalize 'to' parameter - accept single string and convert to list
-        if isinstance(to, str):
-            to = [to]
         if not isinstance(to, list):
             raise ToolExecutionError(
                 "INVALID_ARGUMENT",
@@ -7649,11 +7646,6 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                     data={"argument": "to", "invalid_item": repr(recipient)},
                 )
 
-        # Normalize cc/bcc inputs and validate types for friendlier UX
-        if isinstance(cc, str):
-            cc = [cc]
-        if isinstance(bcc, str):
-            bcc = [bcc]
         if cc is not None and not isinstance(cc, list):
             await ctx.error("INVALID_ARGUMENT: cc must be a list of strings or a single string.")
             raise ToolExecutionError(
@@ -8536,17 +8528,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         to_names = to or [original_sender.name]
         cc_list = cc or []
         bcc_list = bcc or []
-        for address in (to or []) + (cc or []) + (bcc or []):
-            parsed_peer = (
-                _machine_address(peer_mail_runtime, address)
-                if peer_mail_runtime is not None
-                else None
-            )
-            if parsed_peer is not None:
-                agent_name = parsed_peer[0]
-            else:
-                _, agent_name = _split_qualified_recipient(address)
-            _reject_placeholder_agent_name(agent_name)
+        _validate_recipients(peer_mail_runtime, to, cc, bcc)
         remote_peer_targets: list[tuple[str, str, str]] = []
         if peer_mail_runtime is not None:
             to_names, cc_list, bcc_list, remote_peer_targets = _partition_peer_recipients(
@@ -9447,7 +9429,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         """
         _validate_program_model(program, model)
         settings = get_settings()
-        project = await _ensure_project(human_key)
+        project = await _ensure_project(human_key, runtime=peer_mail_runtime)
         agent = await _get_or_create_agent(project, agent_name, program, model, task_description, settings)
 
         file_reservations_result: Optional[dict[str, Any]] = None
