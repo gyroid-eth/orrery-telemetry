@@ -217,6 +217,11 @@ def _validate_recipients(runtime: PeerMailRuntime | None, *groups: list[str] | N
             if parsed is not None and runtime is not None:
                 name, label = parsed
                 if label == runtime.config.self_label:
+                    if slug := runtime.self_label_slug_collision:
+                        raise ToolExecutionError(
+                            "AMBIGUOUS_RECIPIENT",
+                            f"Ambiguous recipient {address!r}. Use {name} locally or project:{slug}#{name} for the project.",
+                        )
                     addresses[index] = name
             else:
                 if runtime and address.strip().startswith("@") and address.count("@") == 2:
@@ -994,12 +999,17 @@ def _lifespan_factory(
                     if isinstance(row[0], str)
                 ]
             slug_by_lower = {slug.lower(): slug for slug in existing_slugs}
-            for label in sorted(peer_mail_runtime.address_labels):
+            for label in sorted(peer_mail_runtime.known_labels):
                 colliding_slug = slug_by_lower.get(label.lower())
                 if colliding_slug is not None:
                     raise RuntimeError(
                         f"Peer label {label!r} collides with existing local project slug {colliding_slug!r}"
                     )
+            self_label = peer_mail_runtime.config.self_label
+            peer_mail_runtime.self_label_slug_collision = slug_by_lower.get(self_label.lower())
+            if peer_mail_runtime.self_label_slug_collision:
+                logger.warning("Local machine label %r collides with a project slug. Name@%s is ambiguous.",
+                               self_label, self_label)
             handler_fn = peer_handler_ref[0] if peer_handler_ref else None
             if handler_fn is not None:
                 peer_mail_runtime.attach_inbound_handler(
@@ -2556,8 +2566,6 @@ async def _ensure_project(human_key: str | None, *, require_absolute: bool = Fal
     # resolve to the same project identity
     human_key = str(Path(human_key).resolve())
     slug = _compute_project_slug(human_key)
-    if runtime and slug.lower() == runtime.config.self_label.lower():
-        raise ToolExecutionError("INVALID_ARGUMENT", f"Project slug {slug!r} collides with the local machine label.")
     for attempt in range(6):
         try:
             async with get_session() as session:
@@ -2565,6 +2573,8 @@ async def _ensure_project(human_key: str | None, *, require_absolute: bool = Fal
                 project = result.scalars().first()
                 if project:
                     return project
+                if runtime and slug.lower() == runtime.config.self_label.lower():
+                    raise ToolExecutionError("INVALID_ARGUMENT", f"Project slug {slug!r} collides with the local machine label.")
                 project = Project(slug=slug, human_key=human_key)
                 session.add(project)
                 try:

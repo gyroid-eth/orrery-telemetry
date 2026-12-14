@@ -1472,7 +1472,8 @@ def test_e2e_ambiguous_inbound_recipient_across_projects_returns_409(
 
 
 @pytest.mark.parametrize("self_collision", [False, True])
-def test_peer_label_colliding_with_existing_project_slug_fails_closed(tmp_path: Path, self_collision: bool) -> None:
+def test_peer_label_colliding_with_existing_project_slug(tmp_path: Path, self_collision: bool, caplog, monkeypatch) -> None:
+    monkeypatch.setenv("AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE", "passthrough")
     node_root = tmp_path / "collide-node"
     node_root.mkdir()
     db_path = node_root / "storage.sqlite3"
@@ -1508,7 +1509,7 @@ def test_peer_label_colliding_with_existing_project_slug_fails_closed(tmp_path: 
         slug = asyncio.run(_seed_project())
         assert slug == "peer-collide"
 
-        # Now configure PeerMailRuntime with peer label == slug -> lifespan startup must fail closed!
+        # Only a remote peer collision stops startup.
         cfg_path = node_root / "peer-mail.json"
         cfg_path.write_text(
             json.dumps(
@@ -1534,11 +1535,34 @@ def test_peer_label_colliding_with_existing_project_slug_fails_closed(tmp_path: 
 
         async def _boot_colliding() -> None:
             mcp = build_mcp_server(peer_mail_runtime=runtime)
-            async with Client(mcp):
-                pass
+            async with Client(mcp) as client:
+                assert self_collision and runtime.is_running
+                local, other = "/local-project", "/peer-collide"
+                for key in (local, other):
+                    await client.call_tool("ensure_project", {"human_key": key})
+                    await client.call_tool("register_agent", dict(project_key=key, name="SameName",
+                                                                  program="codex", model="fixture"))
+                await client.call_tool("register_agent", dict(project_key=local, name="TestSender",
+                                                              program="codex", model="fixture"))
+                contact = dict(from_agent="TestSender", to_agent="SameName")
+                await client.call_tool("request_contact", dict(contact, project_key=local, to_project=other))
+                await client.call_tool("respond_contact", dict(contact, project_key=other, from_project=local, accept=True))
+                args = dict(project_key=local, sender_name="TestSender", subject="Test", body_md="Test")
+                denied = await client.call_tool("send_message", dict(args, to=["SameName@peer-collide"]),
+                                                raise_on_error=False)
+                assert denied.is_error and "Ambiguous" in str(denied.content)
+                assert "project:peer-collide#SameName" in str(denied.content)
+                for address, expected in (("SameName", local), ("project:peer-collide#SameName", other)):
+                    result = await client.call_tool("send_message", dict(args, to=[address]))
+                    data = result.structured_content
+                    assert data.get("result", data)["deliveries"][0]["project"] == expected
 
-        with pytest.raises(RuntimeError, match="collides with existing local project slug"):
+        if self_collision:
             asyncio.run(_boot_colliding())
+            assert caplog.text.count("collides with a project slug") == 1
+        else:
+            with pytest.raises(RuntimeError, match="collides with existing local project slug"):
+                asyncio.run(_boot_colliding())
         assert not runtime.is_running
     finally:
         reset_database_state()
