@@ -607,8 +607,8 @@ def test_free_account_cache_lowers_implicit_default_and_notifies(age):
         assert "stale" in catalog.note
         assert json.loads(path.read_text())["fetched_at"] in catalog.note
         assert "Start codex once" in catalog.note
-        assert "gpt-reserve" not in catalog.models
-        assert catalog.source == "bundled"
+        assert "gpt-reserve" in catalog.models
+        assert catalog.source == "local_cache"
     else:
         assert "fresh" in catalog.note
         assert "gpt-reserve" in catalog.models
@@ -652,13 +652,14 @@ def test_free_cache_preserves_explicit_requests(requested):
         assert models.normalize_model(requested) == models.ALIASES.get(requested, requested)
 
 
-def test_stale_snapshot_cannot_add_models_hide_models_or_override_efforts():
+def test_stale_snapshot_adds_only_ids_without_hiding_bundled_models_or_overriding_efforts():
     cache([row("gpt-6-luna", ("medium",)), row("gpt-6-sol", visibility="hide"),
            row("gpt-new-cache-only")], age=86_400)
     catalog = models.resolve_catalog()
     # Presence includes hidden IDs, so the next Sol is preferred over Luna.
     assert catalog.default_model == "gpt-6-sol"
-    assert "gpt-new-cache-only" not in catalog.models
+    assert "gpt-new-cache-only" in catalog.models
+    assert "gpt-6-sol" in catalog.models
     assert catalog.efforts["gpt-6-luna"] == models.BUNDLED_EFFORTS["gpt-6-luna"]
     assert models.discover_models() == {}
 
@@ -846,3 +847,20 @@ def test_fresh_catalog_missing_family_rejects_alias_but_formal_id_remains_explic
     with pytest.raises(ValueError, match="no eligible terra"):
         models.normalize_model("terra")
     assert models.normalize_model("gpt-5.6-terra") == "gpt-5.6-terra"
+
+
+def test_expiry_keeps_explicit_choices_without_using_stale_launch_policy(monkeypatch):
+    model = "gpt-9-astra"
+    cache([row(model, ("medium", "persistent")), row("gpt-hidden", visibility="hide"),
+           row("gpt-invalid", supported_reasoning_levels=None), row()],
+          age=models.CACHE_TTL_SECONDS + 1)
+    monkeypatch.setenv("AGENTSTACK_CODEX_DEFAULT_MODEL", "astra")
+    provider = models.provider_catalog()
+    assert provider["models"] == [model, *models.DEFAULT_MODELS]
+    assert provider["model_source"] == "local_cache"
+    assert provider["default_model"] == models.ALIASES["astra"]
+    assert provider["model_efforts"][model] == []
+    assert provider["model_effort_defaults"][model] == ""
+    assert models.resolve_effort(model) == ""
+    monkeypatch.setenv("AGENTSTACK_CODEX_MODELS", models.DEFAULT_MODEL)
+    assert models.provider_catalog()["models"] == [models.DEFAULT_MODEL]
