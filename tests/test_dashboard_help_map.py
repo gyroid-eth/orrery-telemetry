@@ -235,17 +235,23 @@ def _assert_annotated(result: dict, expected: list[str]) -> None:
 
 
 @pytest.mark.parametrize("width,height", [(1920, 1080), (1440, 900), (1100, 760)])
-def test_deck_controls_are_annotated_without_crossing(demo_page, width, height):
+def test_legacy_deck_links_show_network_annotations(demo_page, width, height):
     _client, evaluate, size, open_page = demo_page
     size(width, height)
-    open_page()
-    _assert_annotated(evaluate(LAYOUT), ["view", "crew", "usage", "filter", "history", "new", "card", "exit"])
+    open_page("view=deck")
+    evaluate("setView('deck')")
+    assert evaluate("document.body.dataset.view") == "net"
+    _assert_network_annotations(evaluate)
 
 
 def test_network_controls_are_annotated_without_crossing(demo_page):
-    _client, evaluate, size, open_page = demo_page
+    _client, evaluate, _size, open_page = demo_page
     open_page()
     evaluate("setView('net')")
+    _assert_network_annotations(evaluate)
+
+
+def _assert_network_annotations(evaluate):
     # Wait until the story has sent mail (a link to annotate), then let the layout settle.
     for _ in range(200):
         if evaluate("[...document.querySelectorAll('#net .edge-count')].some(e=>e.getBoundingClientRect().width>0)"):

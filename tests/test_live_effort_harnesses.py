@@ -191,7 +191,6 @@ def test_desktop_panel_explains_unselectable_effort(demo_page):
     })()''')
 
 
-
 def _private_json(path, payload):
     path.write_text(json.dumps(payload), encoding='utf-8')
     os.chmod(path, 0o600)

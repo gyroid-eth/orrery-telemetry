@@ -131,7 +131,6 @@ It verifies exact JUnit case IDs and rejects missing, skipped or failed cases.
 The aggregate check requires this job outside docs-only and quota-only selected
 runs; shadow runs include it. The JUnit report is uploaded as an artifact.
 
-
 ## S1 terminal submission tests
 
 Run the five-profile terminal regression on macOS, Linux, or WSL with tmux installed.
