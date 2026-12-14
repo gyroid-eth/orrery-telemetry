@@ -1,4 +1,4 @@
-"""Track the symlinks created for bundled skills, independently of discovery.
+"""Track the links and copies created for bundled skills, independently of discovery.
 
 Native profiles may be provisioned after install-state.json is published. The
 per-link receipts are also available to uninstall before the next install.
@@ -119,15 +119,17 @@ def _private_stage(parent_fd):
             pass
 
 
-def _unlink_verified(parent, parent_fd, name, expected_id):
-    # Pin the symlink inode before isolation so its number cannot be reused.
+def _unlink_verified(parent, parent_fd, name, expected_id, *, regular=False):
+    matches = stat.S_ISREG if regular else stat.S_ISLNK
+    # Pin the entry inode before isolation so its number cannot be reused.
     try:
-        link_fd = _open_link(parent_fd, name)
+        link_fd = (os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+                   if regular else _open_link(parent_fd, name))
     except NotImplementedError:
         return False
     try:
         pinned = os.fstat(link_fd)
-        if not stat.S_ISLNK(pinned.st_mode) or _link_identity(pinned) != expected_id:
+        if not matches(pinned.st_mode) or _link_identity(pinned) != expected_id:
             return False
 
         with _private_stage(parent_fd) as (stage, stage_fd):
@@ -137,7 +139,7 @@ def _unlink_verified(parent, parent_fd, name, expected_id):
                 item = os.stat(name, dir_fd=stage_fd, follow_symlinks=False)
                 # Moving an entry can change its ctime. The open descriptor
                 # keeps the verified inode alive through this comparison.
-                if stat.S_ISLNK(item.st_mode) and _identity(item) == _identity(pinned):
+                if matches(item.st_mode) and _identity(item) == _identity(pinned):
                     os.unlink(name, dir_fd=stage_fd)
                     removed = True
                 return removed
@@ -236,7 +238,7 @@ def records(install, manifest_records):
             continue
         try:
             record = json.loads(path.read_text(encoding='utf-8'))
-            if (isinstance(record, dict) and {'parent_id', 'link_id'} <= record.keys()
+            if (isinstance(record, dict) and 'parent_id' in record and ('link_id' in record or 'file_id' in record)
                     and all(isinstance(record.get(key), str) for key in ('path', 'target'))):
                 result[record['path']] = record
         except (OSError, ValueError):
@@ -245,9 +247,9 @@ def records(install, manifest_records):
 
 
 def check(install, record, *, remove=False):
-    """Return the current state, optionally unlinking a verified symlink."""
+    """Return the current state, optionally removing a verified link or copy."""
     # Path and target alone cannot establish ownership after replacement.
-    if not {'parent_id', 'link_id'} <= record.keys():
+    if 'parent_id' not in record or not ('link_id' in record or 'file_id' in record):
         return 'unverified'
     path = Path(record['path']).expanduser().absolute()
     source = Path(record['target']).expanduser().absolute()
@@ -261,6 +263,27 @@ def check(install, record, *, remove=False):
             if record['parent_id'] != _identity(os.fstat(fd)):
                 return 'unverified'
             info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+            if 'file_id' in record:
+                if not stat.S_ISDIR(info.st_mode) or _identity(info) != record.get('dir_id'):
+                    return 'modified'
+                child = os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    if _identity(os.fstat(child)) != record['dir_id']:
+                        return 'unverified'
+                    item = os.stat('SKILL.md', dir_fd=child, follow_symlinks=False)
+                    if not stat.S_ISREG(item.st_mode) or _link_identity(item) != record['file_id']:
+                        return 'modified'
+                    if remove:
+                        if os.listdir(child) != ['SKILL.md']:
+                            return 'modified'
+                        if not _unlink_verified(path, child, 'SKILL.md', record['file_id'], regular=True):
+                            return 'unverified'
+                        if _identity(os.stat(path.name, dir_fd=fd, follow_symlinks=False)) != record['dir_id']:
+                            return 'unverified'
+                        os.rmdir(path.name, dir_fd=fd)
+                    return 'owned'
+                finally:
+                    os.close(child)
             if not stat.S_ISLNK(info.st_mode):
                 return 'modified'
             raw = os.readlink(path.name, dir_fd=fd)
@@ -279,6 +302,45 @@ def check(install, record, *, remove=False):
         return 'unverified'
 
 
+def install_copy(install, path, source):
+    """Migrate verified links and refresh only unmodified installer copies."""
+    install, path, source = (Path(arg).absolute() for arg in (install, path, source))
+    content = (source / 'SKILL.md').read_bytes()
+    if path.is_symlink() or path.exists():
+        manifest = install / 'install-state.json'
+        previous = json.loads(manifest.read_text()) if manifest.is_file() else {}
+        rows = previous.get('skill_links', []) + previous.get('skill_copies', [])
+        record = next((r for r in records(install, rows) if r['path'] == str(path)), None)
+        if not record or check(install, record, remove=True) != 'owned':
+            print(f"warning: Antigravity skill '{path.name}' already exists; leaving it untouched: {path}",
+                  file=sys.stderr)
+            return
+
+    parent = path.parent.resolve(strict=True)
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.mkdir(path.name, dir_fd=fd)
+        child = os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        try:
+            with os.fdopen(os.open('SKILL.md', os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                                   0o644, dir_fd=child), 'wb') as stream:
+                stream.write(content)
+                stream.flush()
+                record = {'path': str(path), 'target': str(source),
+                          'parent_id': _identity(os.fstat(fd)), 'dir_id': _identity(os.fstat(child)),
+                          'file_id': _link_identity(os.fstat(stream.fileno()))}
+            if parent != path.parent:
+                record['resolved_path'] = str(parent / path.name)
+            _write_receipt(install, record)
+        finally:
+            os.close(child)
+    finally:
+        os.close(fd)
+
+
 if __name__ == '__main__':
+    if sys.argv[1] == '--copy':
+        install_copy(*sys.argv[2:])
+        sys.exit(0)
     if not create(*sys.argv[1:]):
         print(f'could not verify publication of bundled skill link: {sys.argv[2]}', file=sys.stderr)

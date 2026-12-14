@@ -777,6 +777,18 @@ report_claude_model_aliases() {
 report_claude_model_aliases "$INSTALL_DIR/dashboard/claude_models.py"
 
 PROJECT_KEY="${AGENTSTACK_PROJECT_KEY:-}"
+check_antigravity_skills() {
+  local skill copy
+  local gemini_skills="${AGENTSTACK_GEMINI_SKILLS_DIR:-$HOME/.gemini/config/skills}"
+  for skill in delegate log; do
+    copy="$gemini_skills/$skill/SKILL.md"
+    if [[ -L "$gemini_skills/$skill" || -L "$copy" || ! -f "$copy" || ! -r "$copy" ]] ||
+       ! cmp -s "$INSTALL_DIR/skills/$skill/SKILL.md" "$copy"; then
+      echo "WARN Antigravity bundled skill missing, linked or different: $copy (check personal skills before reinstalling)"
+    fi
+  done
+}
+
 WORKTREE_ROOT="${AGENTSTACK_WORKTREE_ROOT:-$INSTALL_DIR/worktrees}"
 CLAUDE_SCOPE="${AGENTSTACK_CLAUDE_MD_SCOPE:-global}"
 check_managed_block "Claude CLAUDE.md" agentstack-claude-setup \
@@ -786,6 +798,7 @@ if command -v agy >/dev/null 2>&1 || \
    { [[ -x "$INSTALL_DIR/bin/agentstack-gemini-setup" ]] && \
      AGENTSTACK_HOME="$INSTALL_DIR" AGENTSTACK_PYTHON="$PYTHON_BIN" \
        "$INSTALL_DIR/bin/agentstack-gemini-setup" --check-mcp >/dev/null 2>&1; }; then
+  check_antigravity_skills
   check_managed_block "Gemini AGENTS.md" agentstack-gemini-setup --check-instructions \
     AGENTSTACK_PROJECT_KEY="$PROJECT_KEY"
 fi

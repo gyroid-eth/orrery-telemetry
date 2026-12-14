@@ -32,10 +32,10 @@ def _function(name):
     return match.group(0)
 
 
-def _install(home, *, codex_home=None, gemini_skills_dir=None, tier="tier1", dry_run=False):
+def _install(home, *, codex_home=None, gemini_skills_dir=None, tier="tier1", dry_run=False, bundle=None):
     install_dir = home / ".agentstack"
     (install_dir / "runtime").mkdir(parents=True, exist_ok=True)
-    shutil.copytree(ROOT / "skills", install_dir / "skills", dirs_exist_ok=True)
+    shutil.copytree(bundle or ROOT / "skills", install_dir / "skills", dirs_exist_ok=True)
     functions = "\n".join(_function(name) for name in (
         "plan", "run", "symlink_points_to", "install_skill_links_for",
         "install_claude_skill_links", "install_codex_skill_links",
@@ -120,7 +120,7 @@ def test_install_reinstall_and_uninstall_codex_links(tmp_path, codex_home_name):
     manifest = _manifest(install_dir)
     expected = [_expected_record(skills_dir / name, install_dir / "skills" / name)
                 for name in ("delegate", "log")]
-    assert manifest["skill_links"][-4:-2] == expected
+    assert manifest["skill_links"][-2:] == expected
     for record in expected:
         link = pathlib.Path(record["path"])
         assert link.is_symlink() and str(link.resolve()) == record["target"]
@@ -180,23 +180,47 @@ def test_uninstall_keeps_modified_owned_codex_link(tmp_path, kind):
         assert link.is_dir()
 
 
-def test_install_reinstall_and_uninstall_antigravity_links(tmp_path):
+def test_antigravity_migrates_owned_link_and_refreshes_copy(tmp_path):
     home = tmp_path / "home"
-    skills_dir = home / ".gemini/config/skills"
-    result, install_dir = _install(home)
-    manifest = _manifest(install_dir)
-    expected = [_expected_record(skills_dir / name, install_dir / "skills" / name)
-                for name in ("delegate", "log")]
-    assert manifest["skill_links"][-2:] == expected
-    for record in expected:
-        link = pathlib.Path(record["path"])
-        assert link.is_symlink() and str(link.resolve()) == record["target"]
-        assert record["path"] in manifest["owned_files"]
-    result, _ = _install(home)
-    assert "reuse Antigravity skill link" in result.stdout
-    assert _manifest(install_dir)["skill_links"] == manifest["skill_links"]
-    _uninstall(home, install_dir)
-    assert all(not pathlib.Path(record["path"]).is_symlink() for record in expected)
+    bundle = tmp_path / "bundle"
+    shutil.copytree(ROOT / "skills", bundle)
+    (bundle / "delegate/SKILL.md").write_text("old version")
+    install = home / ".agentstack"
+    path = home / ".gemini/config/skills/delegate"
+    path.parent.mkdir(parents=True)
+    create = runpy.run_path(str(ROOT / "bin/lib/bundled_skill_links.py"))["create"]
+    assert create(install, path, install / "skills/delegate")
+    _install(home, bundle=bundle)
+    assert not path.is_symlink()
+    assert (path / "SKILL.md").read_text() == "old version"
+    _install(home)
+    assert "POST /api/spawn" in (path / "SKILL.md").read_text()
+    assert len(_manifest(install)["skill_copies"]) == 2
+    (path / "SKILL.md").write_text("personal")
+    _install(home)
+    _uninstall(home, install)
+    assert (path / "SKILL.md").read_text() == "personal"
+    assert not (path.parent / "log").exists()
+
+
+def test_doctor_warns_on_linked_or_changed_antigravity_skill(tmp_path):
+    home = tmp_path / "home"
+    skills = tmp_path / "custom skills"
+    _, install = _install(home, gemini_skills_dir=skills)
+    doctor = (ROOT / "scripts/doctor.sh").read_text()
+    function = re.search(r"^check_antigravity_skills\(\) \{\n.*?^\}", doctor, re.M | re.S)
+
+    def check():
+        return subprocess.check_output(
+            ["bash", "-c", function.group() + "\ncheck_antigravity_skills"],
+            env={"HOME": str(home), "INSTALL_DIR": str(install),
+                 "AGENTSTACK_GEMINI_SKILLS_DIR": str(skills)}, text=True)
+
+    assert check() == ""
+    shutil.rmtree(skills / "delegate")
+    (skills / "delegate").symlink_to(install / "skills/delegate")
+    (skills / "log/SKILL.md").write_text("personal")
+    assert check().count("WARN Antigravity") == 2
 
 
 def test_uninstall_keeps_track_of_links_after_discovery_directories_change(tmp_path):
@@ -208,15 +232,15 @@ def test_uninstall_keeps_track_of_links_after_discovery_directories_change(tmp_p
     assert not (home / ".gemini/config/skills").exists()
     first_paths = {pathlib.Path(row["path"]) for row in _manifest(install_dir)["skill_links"]}
     replaced = gemini_skills_dir / "log"
-    replaced.unlink()
+    shutil.rmtree(replaced)
     replaced.symlink_to(tmp_path / "personal log")
 
     _install(home)
     updated = _manifest(install_dir)
-    expected = (first_paths - {replaced}) | {
-        home / directory / skill
-        for directory in (".codex/skills", ".gemini/config/skills")
-        for skill in ("delegate", "log")
+    expected = first_paths | {home / ".codex/skills" / name for name in ("delegate", "log")}
+    assert {pathlib.Path(row["path"]) for row in updated["skill_copies"]} == {
+        gemini_skills_dir / "delegate", home / ".gemini/config/skills/delegate",
+        home / ".gemini/config/skills/log",
     }
     paths = [pathlib.Path(row["path"]) for row in updated["skill_links"]]
     assert set(paths) == expected and len(paths) == len(expected)
@@ -227,6 +251,7 @@ def test_uninstall_keeps_track_of_links_after_discovery_directories_change(tmp_p
         assert path.is_symlink()
     _uninstall(home, install_dir)
     assert all(not path.is_symlink() for path in expected)
+    assert not (gemini_skills_dir / "delegate").exists()
     assert replaced.is_symlink() and replaced.readlink() == tmp_path / "personal log"
 
 
@@ -281,7 +306,7 @@ def test_legacy_skill_payload_path_remains_protected_across_reinstalls(tmp_path,
     _, install_dir = _install(home, gemini_skills_dir=discovery)
     _use_legacy_skill_records(install_dir)
     link = discovery / "delegate"
-    link.unlink()
+    shutil.rmtree(link)
     user_file = link
     if replacement == "directory":
         link.mkdir()
@@ -310,11 +335,10 @@ def test_reinstall_protects_physical_skill_path_after_discovery_alias_is_removed
     alias.symlink_to(discovery, target_is_directory=True)
     _, install_dir = _install(home, gemini_skills_dir=alias)
     skill = discovery / "delegate"
-    [record] = [row for row in _manifest(install_dir)["skill_links"]
+    [record] = [row for row in _manifest(install_dir)["skill_copies"]
                 if row["path"] == str(alias / "delegate")]
     assert record["resolved_path"] == str(discovery.resolve() / skill.name)
-    skill.unlink()
-    skill.mkdir()
+    (skill / "SKILL.md").unlink()
     user_file = skill / "SKILL.md"
     user_file.write_text("personal skill")
     alias.unlink()
@@ -446,16 +470,16 @@ def test_self_referential_old_link_survives_uninstall(tmp_path, reinstall):
     old_dir = tmp_path / "skills override"
     _, install_dir = _install(home, gemini_skills_dir=old_dir)
     old_link = old_dir / "delegate"
-    old_link.unlink()
+    shutil.rmtree(old_link)
     old_link.symlink_to(old_link.name)
     if reinstall:
         _install(home)
-        paths = {row["path"] for row in _manifest(install_dir)["skill_links"]}
+        paths = {row["path"] for row in _manifest(install_dir)["skill_copies"]}
         assert str(old_link) not in paths
         assert str(home / ".gemini/config/skills/delegate") in paths
     _uninstall(home, install_dir)
     assert old_link.readlink() == pathlib.Path(old_link.name)
-    assert not (old_dir / "log").is_symlink()
+    assert not (old_dir / "log").exists()
 
 
 @pytest.mark.parametrize("error", [RuntimeError, OSError])
@@ -544,7 +568,7 @@ def test_user_antigravity_skill_is_preserved_and_not_owned(tmp_path, kind):
         user_skill.symlink_to(target)
     result, install_dir = _install(home)
     assert "Antigravity skill 'log' already exists; leaving it untouched" in result.stderr
-    assert (home / ".gemini/config/skills/delegate").is_symlink()
+    assert (home / ".gemini/config/skills/delegate/SKILL.md").is_file()
     manifest = _manifest(install_dir)
     assert str(user_skill) not in manifest["owned_files"]
     assert all(record["path"] != str(user_skill) for record in manifest["skill_links"])
