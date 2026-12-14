@@ -724,6 +724,15 @@ def codex_composer_footer(suffix, prompt, *, frame_width=0):
     return None
 
 
+def codex_composer_frame_width(rows, index, fenced_rows):
+    """Use matching native input borders as evidence and as the footer width."""
+    top = rows[index - 1].rstrip() if index else ""
+    if (index and index - 1 not in fenced_rows and index + 1 < len(rows)
+            and re.fullmatch(r"─{8,}", top) and rows[index + 1].rstrip() == top):
+        return len(top)
+    return 0
+
+
 def codex_model_effort(text):
     """Read the current model and effort below a recognizable Codex composer."""
     rows = normalize(text).splitlines()
@@ -733,13 +742,9 @@ def codex_model_effort(text):
         prompt = re.fullmatch(r"[›»](?:\s+(.*))?", rows[index].rstrip())
         if index not in fenced and prompt and not _NUMBERED_OPTION_RE.match(prompt[1] or ""):
             suffix = rows[index + 1:]
-            top = rows[index - 1].rstrip() if index else ""
-            frame_width = 0
-            # The input's lower rule separates the status from the composer.
-            # Use both native rules as evidence and as a width for task wraps.
-            if suffix and re.fullmatch(r"─{8,}", top) and suffix[0].rstrip() == top:
+            frame_width = codex_composer_frame_width(rows, index, fenced)
+            if frame_width:
                 suffix = suffix[1:]
-                frame_width = len(top)
             footer = codex_composer_footer(suffix, prompt[1], frame_width=frame_width)
             if footer:
                 return footer.model, footer.effort

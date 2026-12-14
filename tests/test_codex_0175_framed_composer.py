@@ -112,3 +112,69 @@ def test_a_reply_above_the_framed_composer_stays_waiting():
     work = next(index for index, row in enumerate(rows) if row.startswith("• Working"))
     rows.insert(work + 1, "  Closed the previous command.")
     assert server._runtime_activity(_screen(rows))[0] == "wait"
+
+
+# The actual 80-column Astra capture has no blank separator after the bottom
+# border, and the Japanese task footer wraps. Preserve the display width using
+# a synthetic path with the same number of terminal columns.
+_NARROW_FRAME = "─" * 80
+_NARROW_FOOTER = (
+    "  GPT-6.3-Astra ultra · ~/.agentstack/worktrees/FixtureABCDEFGHI · 監査する共同命\n"
+    "  名実験の退行\n"
+    "  ← for agents · ? for shortcuts                      ⚠ 2 warnings · f2 to view\n"
+)
+_NARROW_SPINNER = "• Working (31m 39s • esc to interrupt) · 1 background terminal running · /ps to…\n"
+_NARROW_TIP = "  └ Tip: Use /archive to archive the current session.\n"
+
+
+def _narrow_frame(history="", footer=_NARROW_FOOTER):
+    return history + f"\n{_NARROW_FRAME}\n» Ask Codex to do anything\n{_NARROW_FRAME}\n" + footer
+
+
+@pytest.mark.parametrize("tip", ["", _NARROW_TIP])
+def test_narrow_framed_task_footer_keeps_live_elapsed(tip):
+    parsed = server._parse_runtime(_narrow_frame(_NARROW_SPINNER + tip))
+    assert (parsed["act_state"], parsed["work_secs"]) == ("work", 1899)
+
+
+def test_narrow_framed_task_footer_stays_idle_after_reply():
+    assert server._runtime_activity(_narrow_frame(_NARROW_SPINNER + "• Finished.\n")) == ("wait", "")
+
+
+@pytest.mark.parametrize("warnings", [True, False])
+def test_current_framed_interrupt_control_is_work_even_between_spinner_frames(warnings):
+    footer = _NARROW_FOOTER.replace("? for shortcuts", "esc to interrupt")
+    if not warnings:
+        footer = footer.split("⚠", 1)[0].rstrip() + "\n"
+    assert server._runtime_activity(_narrow_frame(footer=footer), unknown=None) == ("work", "")
+
+
+def test_unframed_interrupt_prose_is_not_work():
+    footer = _NARROW_FOOTER.replace("? for shortcuts", "esc to interrupt")
+    assert server._runtime_activity("» Ask Codex to do anything\n" + footer, unknown=None)[0] != "work"
+
+
+def test_wrong_interrupt_control_is_not_work():
+    footer = _NARROW_FOOTER.replace("? for shortcuts", "esc to interrupt your command")
+    assert server._runtime_activity(_narrow_frame(footer=footer), unknown=None)[0] != "work"
+
+
+def test_completed_reply_with_lingering_interrupt_footer_stays_work_until_redrawn():
+    # The native interrupt control remains display evidence for this frame.
+    # Prose such as "Finished" is not a provider-independent completion signal.
+    history = _NARROW_SPINNER + "• Finished.\n"
+    footer = _NARROW_FOOTER.replace("? for shortcuts", "esc to interrupt")
+    assert server._runtime_activity(_narrow_frame(history, footer)) == ("work", "")
+    assert server._runtime_activity(_narrow_frame(history)) == ("wait", "")
+
+
+@pytest.mark.parametrize("history", [
+    "• Previous status: • Reviewing changes (17s • esc to interrupt)\n",
+    "• The log says (17s • elapsed) and ends with (esc to interrupt)\n",
+])
+@pytest.mark.parametrize("queue", ["", "• Queued follow-up inputs\n  ? 1 question\n    ⇧← to answer\n"])
+def test_named_work_quoted_or_separated_controls_stay_waiting(history, queue):
+    screen = _narrow_frame(history + queue)
+    assert server._runtime_activity(screen) == ("wait", "")
+    parsed = server._parse_runtime(screen)
+    assert (parsed["act_state"], parsed["work_secs"]) == ("wait", None)
