@@ -6,7 +6,7 @@ user-invocable: true
 ---
 # Delegate a task
 
-Only use ORRERY Mail `send_message` for child communication. Its name follows the connection's actual schema. If send/fetch is missing or launch fails, report that exact failure and stop; do not fall back to a built-in agent or another transport. Never disable approvals, edit settings to bypass a refusal, or type instructions into a pane.
+Only use ORRERY Mail `send_message` for child communication. Its name follows the connection's actual schema. If send/fetch is missing or launch fails, report that exact failure and stop; do not fall back to a built-in agent or another transport. Never disable approvals, edit settings to bypass a refusal, or type instructions into a pane. Never search private runtime state for a shadowed skill, read token files during normal launches, or bypass Antigravity.
 
 ## Naming Rules
 
@@ -48,6 +48,7 @@ Write a task file for every harness. Lead with the goal and constraints. Leave t
 ## Work
 <goal and expected output>
 <constraints and files in scope>
+<For Codex, specify allowed paths and exact tests to run, down to the test node if needed.>
 <what failed last time, if applicable>
 
 If you disagree or suggest an alternative, give a one-line conclusion, supporting numbers, what you would give up, and whether the user needs to decide.
@@ -81,11 +82,11 @@ Use the bound Mail scope and actual schema. An instance supplies its scope. In p
 Use `POST /api/spawn` for every parent and child harness. The API registers the child, delivers its task and starts the harness. Keep normal shell and Mail approvals. If either fails, report the exact failure and stop delegation.
 
 - Select `provider: "claude"` with `harness: "claude-code"` or `provider: "codex"` with `harness: "codex-cli"`. DeepSeek, Local (Strata) and OpenCode Go use the exact connection ID with dsh or Hermes (`hermes`).
-- Reuse the `/api/spawn-names` response from section 2 even if a requested tool is unavailable. Use a formal catalog model ID (string or row ID), and a model or provider harness with `available: true`. Report unavailable reasons. Clarify ambiguous choices. For dynamic Local copy both `DELEGATE_URL_INDEX` and `DELEGATE_URL_KEY` from that row.
-- Set `AGENT_NAME` to your verified Mail identity. If unset, use bound `runtime_status`. Stop if unresolved. Export `DELEGATE_PROVIDER`, `DELEGATE_MODEL`, `DELEGATE_HARNESS`, `DELEGATE_TASK_FILE`, `DELEGATE_ROLE`, `DELEGATE_BROWSER`, `DELEGATE_COMPUTER`. Run in the parent directory or set an existing absolute `DELEGATE_DIR`. Set `DELEGATE_GROUP` and `DELEGATE_EFFORT` when applicable. If annotations are disabled, keep the role in the task and remove role/group from JSON.
+- Reuse the `/api/spawn-names` response from section 2 even if a requested tool is unavailable. Use a formal catalog model ID (string or row ID), and a model or provider harness with `available: true`. Report unavailable reasons. Clarify ambiguous choices. Scope optional exports to one launch and copy `DELEGATE_URL_INDEX` and `DELEGATE_URL_KEY` from that row only for dynamic Local.
+- Set `AGENT_NAME` to your verified Mail identity. If unset, use bound `runtime_status`. Stop if unresolved. Export `AGENT_NAME`, `DELEGATE_PROVIDER`, `DELEGATE_MODEL`, `DELEGATE_HARNESS`, `DELEGATE_TASK_FILE`, `DELEGATE_ROLE`, `DELEGATE_BROWSER`, `DELEGATE_COMPUTER`. Run in the parent directory or set an existing absolute `DELEGATE_DIR`. Set `DELEGATE_GROUP` and `DELEGATE_EFFORT` when applicable. If annotations are disabled, keep the role in the task and remove role/group from JSON.
 - For Antigravity set provider `gemini`, omit harness, supply required effort and `DELEGATE_RESOURCES` as comma-separated repository-relative paths. The launcher creates a worktree and holds reservations. Browser Off omits browser_mode to preserve existing MCP. Keep agy unmodified, never read or reuse OAuth credentials outside its runtime or use it as a model relay. See `docs/antigravity.md#gemini-consumer-terms`.
 - For personal set `DELEGATE_PERSONAL_BROWSER` to `browser.personal.id` when present. Set `DELEGATE_EGO_AUTH` to public/login or use an exact `DELEGATE_EGO_PROFILE`. Multiple login choices require an explicit ID.
-- Add selected `name`, `worktree`, `worktree_base`, `base`, supported `helper_model` or native `web_search` (exa/searxng) to payload before writing. Preserve requested tools. Never send attempt_id. See `docs/api.md`. Use quoted input and 0600 files.
+- Add selected `name`, `worktree`, `worktree_base`, `base`, supported `helper_model` or native `web_search` (exa/searxng) to payload before writing. Preserve requested tools. Never send attempt_id or legacy managed task/scope fields. See `docs/api.md`. Use quoted input and 0600 files.
 
 ```bash
 (
@@ -179,7 +180,7 @@ For new work, rewrite its `role` in the same turn via POST `/api/annotate` with 
 
 Continue work or end the turn for a Mail notification. No inbox polling, pane-diff, sleep loops or homemade watchers. dsh, Hermes and Antigravity parents must end the turn to wait (60-second command limit, no foreground await or cron). Claude/Codex parents may use `"$AGENTSTACK_HOME/bin/agentstack-await-reply" --agent-name "$AGENT_NAME" --from "$CHILD_NAME" --timeout 1800` in background or, only when blocked, foreground. Exit 124 means timeout.
 
-For backup monitoring use the installed `hooks/monitor_child_agent.sh` with child, risk, resources, parent and auto mode. Check apparent stalls before intervening. Prompts, suggestions and benign cleanup can cause false alarms. A prompt never proves completion. Preserve approvals and report unresolved stops.
+For backup monitoring use the installed `hooks/monitor_child_agent.sh` with child, risk, resources, parent and auto mode. On exit 30 check for long silent tests before continuing, cancel periodic checks on false alarms, and on 40 decide whether to resume or terminate before escalation to 50 kills the session. Prompts, suggestions and benign cleanup can cause false alarms. A prompt never proves completion. Preserve approvals and report unresolved stops.
 
 Prefer automatic compaction. Only consider manual `/compact` at a saved, idle boundary with empty input. Never clear drafts or suggestions, interrupt active work or inject test characters. In global mode use `agentstack-runtime-client target --context <parent-context> --agent-id <child-id> --print` and `send-compact` with the returned `--confirm-state-digest`. On unknown outcome (exit 3), inspect and explicitly reconfirm before risking duplication.
 
