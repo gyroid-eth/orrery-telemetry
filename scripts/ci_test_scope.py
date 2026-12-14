@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 COMMIT_ID = re.compile(r"[0-9a-f]{40}")
-RELEASE_NOTE = re.compile(rb"changelog\.d/[0-9]{6}-[a-z0-9][a-z0-9-]*\.md")
+RELEASE_NOTE = re.compile(rb"changelog\.d/(?:\d{6}|branch)-[a-z0-9][a-z0-9-]*\.md")
 QUOTA_ADAPTERS = {
     b"dashboard/quotas/antigravity.py",
     b"dashboard/quotas/claude.py",

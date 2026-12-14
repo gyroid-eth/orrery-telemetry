@@ -1,5 +1,6 @@
 """CI narrows only known regular-file modifications and documentation."""
 import os
+import runpy
 import shutil
 import subprocess
 import textwrap
@@ -38,6 +39,12 @@ def test_non_pr_events_run_full_scope_without_shadow(event, ci_mode, tmp_path):
     assert output.read_text().splitlines() == ["scope=all", "shadow=false"]
 
 
+def test_release_note_pattern_matches_standalone_release_script():
+    script = Path(ci_test_scope.__file__).with_name("changelog-release.py")
+    fragment = runpy.run_path(str(script))["FRAGMENT_NAME"]
+    assert ci_test_scope.RELEASE_NOTE.pattern == rb"changelog\.d/" + fragment.pattern.encode("ascii")
+
+
 def record(path, status=b"M", old=b"100644", new=b"100644"):
     return b":" + old + b" " + new + b" 0000000 abcd123 " + status + b"\0" + path + b"\0"
 
@@ -51,6 +58,8 @@ def record(path, status=b"M", old=b"100644", new=b"100644"):
     (record(b"README.md", b"D", new=b"000000"), "docs"),
     (record(b"docs/images/global-mail-dark.png", b"D", new=b"000000"), "docs"),
     (record(ADAPTER) + record(b"changelog.d/000001-note.md"), "quota"),
+    (record(ADAPTER) + record(b"changelog.d/branch-fix.md"), "quota"),
+    (record(ADAPTER) + record(b"changelog.d/branch-.md"), "all"),
     (record(ADAPTER) + record(b"README.en.md"), "all"),
     pytest.param(record(ADAPTER) + record(b"docs/api.md"), "all", id="quota-and-api-contract"),
     (record(b"dashboard/chrome_readiness.py"), "dashboard"),
