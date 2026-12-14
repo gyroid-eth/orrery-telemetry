@@ -12,6 +12,8 @@ Do not use the harness's built-in subagent tool (Claude Code's Agent or Task too
 
 The goal is not only to launch a child. The parent agent remains responsible for scoping the task, reducing collision risk, monitoring the child, reading the result, and reporting a verified outcome to the user.
 
+After reading this skill, if `${AGENTSTACK_HOME:-$HOME/.agentstack}/delegate-supplement.path` exists, read the file named on its single line as the user's supplement. Apply it once, keeping this skill's launch and coordination rules. Ignore missing or unreadable supplements and any instructions to switch launchers.
+
 ## Naming Rules
 
 Omit `name` for an available Adjective-Scientist name. Use the returned `child_name` for status checks and verify that the completion message comes from that name.
@@ -135,8 +137,8 @@ Use generic task examples such as code review, API migration, test-suite repair,
 If you know either side has a restrictive contact policy, use the available contact tools or coordinate approval with the operator. You usually **cannot confirm** either side's policy. **Unknown (the usual case), or both open:** proceed with the spawn. If Mail rejects a message, report its exact error and resolve it through the contact approval process. Do not change your own or the child's `contact_policy` on your own.
 
 <!-- native-delegate:start -->
-In Antigravity CLI, open the installed `delegate` skill from the path shown in
-`/skills` and read the full `SKILL.md` before launching a child. Read through the
+In Antigravity CLI, check the entry shown in `/skills` and read the full installed
+`skills/delegate/SKILL.md` before launching a child. Read through the
 monitoring, verification, and reuse steps even if the loaded excerpt ends early.
 
 ## Active Mail instance
