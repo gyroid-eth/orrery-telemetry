@@ -11,6 +11,7 @@ on:
 
 permissions:
   actions: write
+  checks: read
   contents: read
 
 jobs:
@@ -32,12 +33,20 @@ jobs:
           BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
-          # job が 1 つも step を始めずに cancel されたものがあるか（matrix の未展開の行は除く）。
-          # 新しい push に置き換えられた run や、途中で止められた job は対象外。
-          stuck=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100&filter=latest" \
+          # 回し直すのは、GitHub が runner を割り当てられずに cancel した job があるときだけ。
+          # 手の cancel も「step を始めずに cancelled」になるので、annotation の文面で見分ける
+          # （手の cancel は "The run was canceled by @..."）。
+          jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100&filter=latest" \
             --jq '.jobs[] | select(.conclusion == "cancelled")
                   | select((.steps | map(select(.conclusion != null)) | length) == 0)
-                  | select(.name | contains("{{") | not) | .name' | wc -l)
+                  | select(.name | contains("{{") | not) | .id')
+          stuck=0
+          for job in $jobs; do
+            notes=$(gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message')
+            case "$notes" in
+              *"was not acquired by Runner"*) stuck=$((stuck + 1)) ;;
+            esac
+          done
           if [ "$stuck" -eq 0 ]; then
             echo "no job was left without a runner; leaving the cancel as it is"
             exit 0
