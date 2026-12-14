@@ -44,10 +44,42 @@ def test_macos_shadow_reports_only_executed_outside_failures(tmp_path):
     assert "::native" not in result and "::missing" not in result
 
 
+def test_expanded_shadow_uses_one_hop_across_shards_and_keeps_unknowns_separate(tmp_path):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_platform.py").write_text("import sys; sys.platform")
+    files = {
+        "consumer": "from tests.test_platform import helper",
+        "mention": "# test_platform.py",
+        "indirect": "import test_consumer",
+        "fresh_start": "",
+        "spawn_child_retry": "",
+        "codex_hook_setup": "",
+        "mail_p2_health_watchdog": "",
+        "codex_reservation_guard": "",
+    }
+    suite = ElementTree.Element("testsuite", time="1")
+    for name, text in files.items():
+        (tests / f"test_{name}.py").write_text(text)
+    for name in [*files, "missing"]:
+        case = ElementTree.SubElement(suite, "testcase", file=f"tests/test_{name}.py",
+                                      classname="suite", name="<broken>")
+        ElementTree.SubElement(case, "failure")
+    full = tmp_path / "full.xml"
+    ElementTree.ElementTree(suite).write(full)
+    result = ci_shadow_report.macos_shadow(full, tmp_path)
+    assert "outside the proposed macOS selection: 8" in result
+    assert "| Unknown file | 1 | 1 |" in result
+    assert "Executed cases outside the expanded macOS selection: 1" in result
+    _, tail = result.split("Full-run failures outside the expanded macOS selection: 1")
+    assert "test_indirect.py::suite::&lt;broken&gt;" in tail
+    assert tail.count("::suite::") == 1
+
+
 def test_macos_shadow_is_advisory_on_pass_and_failure(tmp_path, capsys):
     workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/tests.yml").read_text()
     block = workflow.split("- name: Report proposed macOS file selection", 1)[1].split("\n\n", 1)[0]
-    assert "github.event_name == 'pull_request' && matrix.shard" in block
+    assert "(github.event_name == 'pull_request' || github.event_name == 'push') && matrix.shard" in block
     assert "steps.full.outcome == 'success' || steps.full.outcome == 'failure'" in block
     assert 'continue-on-error: true' in block
     assert '--macos-files "$RUNNER_TEMP/ci-full.xml"' in block

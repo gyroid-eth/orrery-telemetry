@@ -84,10 +84,13 @@ aggregate check records the results of the other platform jobs. After reviewing
 those comparisons, maintainers can set the repository Actions variable
 `ORRERY_CI_SHADOW` to `off` to use the selected scope for PRs.
 
-Each PR shard that runs the full macOS suite also summarizes its existing
-JUnit report. The file selection experiment counts failures in files with no
-OS marker in their path or source. It lists cases with no usable file separately.
-This estimate can miss platform checks in dependencies. It never selects tests
+Each PR and push shard that runs the full macOS suite also summarizes its existing
+JUnit report. The first estimate counts failures in files with no OS marker in
+their path or source. The second also retains files that import or name those
+tests directly, fresh-start and child-launch tests, Codex hook tests, and a
+short list from earlier failures and cross-platform skips. Both estimates
+report cases with no usable file separately.
+These estimates can miss platform checks in dependencies. Neither selects tests
 or changes a check result. A missing report is an unavailable measurement.
 
 Caveats learned by measurement:

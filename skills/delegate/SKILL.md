@@ -98,6 +98,8 @@ Give the child a short role label and a concrete task description. Keep them sep
 | `task` | Concrete instruction read from a local task file and delivered by the API |
 | `group` | Shared cluster name for a set of related child agents |
 
+Assume a child on any model may find a better approach than yours. Lead with the goal, constraints and what failed last time. Leave the method open. If you share ideas, put them last under `Examples` and include the invitation below. Otherwise omit that section.
+
 Use the following task template for every harness, including tasks sent through the dashboard API. Include the same completion and waiting instructions when adapting the template.
 
 ```markdown
@@ -105,7 +107,11 @@ Use the following task template for every harness, including tasks sent through 
 ## Task summary: <short description of the work>
 
 ## Work
-<specific request, constraints, files, and expected output>
+<goal and expected output>
+<constraints and files in scope>
+<what failed last time, if applicable>
+
+If you disagree or suggest an alternative, give a one-line conclusion, supporting numbers, what you would give up, and whether the user needs to decide.
 
 ## Tools
 - ORRERY Browser: <mode>. Computer use: <mode>.
@@ -118,6 +124,10 @@ Use the following task template for every harness, including tasks sent through 
 - Before reporting, call `show_files` with the reports, figures or screenshots the parent or the person should look at.
 - Report completion to <parent-agent-name> with `send_message` at importance `high`, including changed paths, summary, and verification.
 - After sending your completion report or a question that blocks your work, end your turn and keep the session open. Replies arrive as ORRERY Mail notifications. Do not wait in a sleep loop.
+
+## Examples
+Propose at least one idea of your own. You may replace all of these examples.
+<parent's ideas>
 ```
 
 Use generic task examples such as code review, API migration, test-suite repair, documentation cleanup, or data import validation. Avoid embedding organization-specific project lore in the delegated task unless the current user request requires it.
