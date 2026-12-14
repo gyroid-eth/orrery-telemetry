@@ -181,15 +181,15 @@ def test_no_selectable_effort_is_projected(monkeypatch, levels, status):
     assert 'effort_live' not in row
 
 
-def test_desktop_card_explains_unselectable_effort(demo_page):
+def test_desktop_panel_explains_unselectable_effort(demo_page):
     _, evaluate, _, open_page = demo_page
     open_page()
     assert evaluate('''(() => {
-      const row = {...lastData.find(a => a.running), effort_unavailable: 'unsupported'};
-      const wrapper = document.createElement('div');
-      wrapper.innerHTML = bay(row, 0);
-      return wrapper.querySelector('.kv').textContent.includes('This model has no selectable effort.');
+      const row = {name: 'SampleAgent', running: true, effort_unavailable: 'unsupported'};
+      renderPanelSummary(row.name, row, {});
+      return document.querySelector('#tm-summary').textContent.includes('This model has no selectable effort.');
     })()''')
+
 
 def _private_json(path, payload):
     path.write_text(json.dumps(payload), encoding='utf-8')
