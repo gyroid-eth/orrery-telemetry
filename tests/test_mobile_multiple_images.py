@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 
 import pytest
-from PIL import Image, ImageDraw
 
 from mobile_reader_browser import phone
 from test_mobile_reference_reply import draft, setup, stage
@@ -27,6 +26,8 @@ def start(js, wait, state):
 
 
 def select(js, count, invalid=False):
+    from PIL import Image, ImageDraw
+
     images = []
     for i in range(count):
         image = Image.new('RGB', (240, 120), ['#c66b48', '#4f8292', '#697e52'][i % 3])
