@@ -11,6 +11,7 @@ from agentstack_mail.contract import (
     MODEL_COMPATIBILITY_TOOLS,
     NON_COMPATIBILITY_UPSTREAM_TOOLS,
     POST_CUTOVER_PUBLISHED_TOOLS,
+    PEER_TOOLS,
     PUBLISHED_TOOLS,
     POLICY_EXCLUDED_UPSTREAM_TOOLS,
     RUNTIME_REQUIRED_TOOLS,
@@ -73,7 +74,8 @@ def test_compatibility_surface_matches_caller_audit() -> None:
     assert set(fixture["compatibility_union"]) == COMPATIBILITY_TOOLS
     assert set(fixture["local_only_not_upstream"]) == LOCAL_ONLY_TOOLS
     assert set(fixture["direct_local_published"]) == DIRECT_LOCAL_TOOLS == {"show_files"}
-    assert PUBLISHED_TOOLS == COMPATIBILITY_TOOLS | DIRECT_LOCAL_TOOLS
+    assert set(fixture["peer_published"]) == PEER_TOOLS == {"spawn_peer_child"}
+    assert PUBLISHED_TOOLS == COMPATIBILITY_TOOLS | DIRECT_LOCAL_TOOLS | PEER_TOOLS
     assert not DIRECT_LOCAL_TOOLS & LOCAL_ONLY_TOOLS
     assert (
         set(fixture["non_compatibility_upstream"])

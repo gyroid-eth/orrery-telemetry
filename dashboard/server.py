@@ -14429,6 +14429,9 @@ def _mcp_call(method: str, args: dict, timeout: int = 15, *, require_sender_toke
     allowed = _mcp_tool_parameters(method)
     if require_sender_token and (not args.get("sender_token") or not allowed or "sender_token" not in allowed):
         return {"ok": False, "error": "Mail sender authentication unavailable", "rejected": True}
+    if (method == "register_agent" and "peer_parent" in args
+            and (allowed is None or "peer_parent" not in allowed)):
+        return {"ok": False, "error": "ORRERY Mail needs remote parent registration support"}
     if (method == "register_agent" and "existing_agent_id" in args
             and (allowed is None or "existing_agent_id" not in allowed)):
         # This recovery guard must never be silently dropped for an older Mail.
@@ -14992,7 +14995,7 @@ def _spawn_workspace_allowed(provider, directory):
 
 def _spawn_fields(payload: dict) -> set[str]:
     allowed = {
-        "parent", "standalone", "task", "role", "group", "worktree",
+        "parent", "parent_registration_id", "standalone", "task", "role", "group", "worktree",
         "worktree_base", "name", "dir", "provider", "model", "effort",
         "claude_chrome", "claude_chrome_device", "async", "dry_run", "headless", "emoji",
         "base", "tools", "harness", "helper_model", "url_index", "url_key", "web_search",
@@ -15658,9 +15661,15 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         return {"ok": False, "error": _spawn_root_error(), "error_code": "launch_directory"}
     peer_parent = agent_card.peer_parent_address(parent)
     if peer_parent:
-        parent, error = _resolve_peer_spawn_parent(*peer_parent)
+        resolved, error = _resolve_peer_spawn_parent(*peer_parent)
         if error:
             return {"ok": False, "error": error}
+        parent, parent_id = resolved
+        expected_id = payload.get("parent_registration_id", parent_id)
+        if type(expected_id) is not int or expected_id != parent_id:
+            return {"ok": False, "error": "remote parent registration changed"}
+    elif "parent_registration_id" in payload:
+        return {"ok": False, "error": "remote parent required"}
     # The peer cannot author Mail on this instance. Use the launcher's private
     # embedded task handoff unless the provider already hands off its own task.
     embed_task = bool(peer_parent and spec.task_mail)
@@ -15695,6 +15704,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
     # 1) Always send an explicit hyphenated request name.  The response name
     # is authoritative and may be separator-less on a local patched server.
     child_token = secrets.token_urlsafe(32)
+    parent_binding = f"{parent}#{parent_id}" if peer_parent else None
     reg = _mcp_call("register_agent", {
         "project_key": project_key,
         "program": program,
@@ -15702,11 +15712,15 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         "task_description": task_short,
         "registration_token": child_token,
         "name": requested_name,
+        **({"peer_parent": parent_binding} if parent_binding else {}),
     })
     if not reg["ok"]:
         return {"ok": False,
                 "error": f"register_agent failed: {reg.get('error')}"}
     registration = reg["data"] or {}
+    if parent_binding and registration.get("peer_parent") != parent_binding:
+        return {"ok": False, "error": "Mail did not confirm the remote parent binding",
+                "registration_retained": True}
     child_name = registration.get("name", "")
     if not child_name or _NAME_RE.fullmatch(child_name) is None:
         return {"ok": False,
@@ -17244,7 +17258,7 @@ def _mtls_get_peer_recipient(cfg: dict, peer: dict, name: str) -> dict:
     return _mtls_get_peer_json(cfg, peer, _PEER_SNAPSHOT_TIMEOUT, "/v1/recipient?" + urlencode({"name": name}))
 
 
-def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[str | None, str | None]:
+def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[tuple[str, int] | None, str | None]:
     cfg = _load_peer_snapshot_config()
     if cfg is None:
         return None, "remote parent requires Peer Mail configuration"
@@ -17275,7 +17289,9 @@ def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[str | None, str |
         return None, missing
     unavailable = f"remote parent Mail lookup unavailable for '{address}'"
     try:
-        canonical_name = _mtls_get_peer_recipient(cfg, peer, name).get("name")
+        recipient = _mtls_get_peer_recipient(cfg, peer, name)
+        canonical_name = recipient.get("name")
+        parent_id = recipient.get("id")
     except _PeerSnapshotError as exc:
         if exc.code in ("RECIPIENT_NOT_FOUND", "AGENT_RETIRED"):
             return None, f"remote parent '{address}' is not an active Mail recipient"
@@ -17288,7 +17304,12 @@ def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[str | None, str |
         return None, unavailable
     if not isinstance(canonical_name, str) or canonical_name not in visible:
         return None, missing
-    return f"{canonical_name}@{peer['label']}", None
+    if type(parent_id) is not int or parent_id <= 0:
+        return None, f"remote parent Mail upgrade required on machine '{label}'"
+    if not any(isinstance(row, dict) and row.get("name") == canonical_name
+               and str(row.get("mail_agent_id") or row.get("id")) == str(parent_id) for row in agents):
+        return None, missing
+    return (f"{canonical_name}@{peer['label']}", parent_id), None
 
 
 def _with_peer_relay_deadline(timeout, request):

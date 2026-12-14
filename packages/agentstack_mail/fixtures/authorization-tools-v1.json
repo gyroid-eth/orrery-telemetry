@@ -5,7 +5,7 @@
     "reason": "policy_empty_default_allow"
   },
   "default_principal_candidate": "local-single-principal",
-  "rule_status": "current_loopback_retire_unretire_show_files_boundary_other_rules_prospective_non_binding",
+  "rule_status": "current_loopback_retire_unretire_show_files_spawn_peer_child_boundary_other_rules_prospective_non_binding",
   "tools": {
     "acknowledge_message": {
       "action": "acknowledge_received_message",
@@ -202,6 +202,14 @@
       "required_arguments": ["paths"],
       "resource": "local:files:{paths}",
       "subject": "local-single-principal"
+    },
+    "spawn_peer_child": {
+      "action": "spawn_peer_child",
+      "authorization_rule": "active sender owner with a configured peer and admitted remote launch",
+      "current_credential_arguments": ["sender_token"],
+      "required_arguments": ["sender_name", "sender_token", "peer", "launch"],
+      "resource": "peer:{peer}/child",
+      "subject": "agent:{sender_name}"
     },
     "summarize_thread": {
       "action": "summarize_project_thread",

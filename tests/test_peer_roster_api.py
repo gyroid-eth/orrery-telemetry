@@ -260,6 +260,26 @@ def test_dashboard_peer_snapshot_endpoint(tmp_path: Path, monkeypatch: pytest.Mo
         httpd.shutdown(); httpd.server_close()
 
 
+@pytest.mark.parametrize("recipient_id", [None, True, 8])
+def test_peer_parent_requires_matching_registration_id(monkeypatch, recipient_id):
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {"peers": {"peer-b": {"label": "peer-b"}}})
+    monkeypatch.setattr(server, "_mtls_get_peer_agents", lambda *args: {
+        "machine_label": "peer-b", "roster_observed": True, "roster_stale": False,
+        "agents": [{"name": "Lead", "id": "7"}],
+    })
+    monkeypatch.setattr(server, "_mtls_get_peer_recipient", lambda *args: {"name": "Lead", "id": recipient_id})
+    parent, error = server._resolve_peer_spawn_parent("Lead", "peer-b")
+    assert parent is None and error
+
+
+def test_older_mail_cannot_silently_drop_remote_parent(monkeypatch):
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "_mcp_tool_parameters", lambda method: {"name", "registration_token"})
+    monkeypatch.setattr(server, "_mcp_jsonrpc", lambda *args: pytest.fail("unsafe registration"))
+    result = server._mcp_call("register_agent", {"name": "Child", "peer_parent": "Lead@peer-b#7"})
+    assert not result["ok"] and "remote parent" in result["error"]
+
+
 @pytest.mark.parametrize("roster_fields", [
     {"roster_observed": True, "roster_stale": True},
     {"roster_observed": False, "roster_stale": False},
