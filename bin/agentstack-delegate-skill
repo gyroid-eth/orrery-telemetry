@@ -2,6 +2,7 @@
 """Inspect the selected delegate skill, or migrate one entry with consent."""
 import argparse
 import difflib
+import errno
 import os
 from pathlib import Path
 import re
@@ -18,8 +19,10 @@ ENTRY = runpy.run_path(str(INSTALL / 'bin/lib/bundled_skill_links.py'))['delegat
 # A reference in prose, a token helper alone or an unrelated shell script
 # isn't enough to identify the retired ORRERY launch procedure.
 OLD_COMMAND = re.compile(
-    r'^[ \t]*(?:\$ )?(?:[A-Z_]+=\S+[ \t]+)*(?:bash[ \t]+)?["\']?(?:[~$./]|\w)[^\s#]*?/hooks/spawn_child\.sh["\']?[ \t]+'
-    r'[^\n]*?--(?:pre-registered|embed-task|task-file)(?:[=\s]|$)', re.M)
+    r'^[ \t]*(?:\$ )?(?:[A-Z_]+=\S+[ \t]+)*(?:bash[ \t]+)?'
+    r'(?P<command>["\']?(?:(?:~|\$HOME|\${HOME})/\.agentstack|'
+    r'\$AGENTSTACK_HOME|\${AGENTSTACK_HOME}|' + re.escape(str(INSTALL)) +
+    r')/hooks/spawn_child\.sh["\']?[ \t]+[^\n]*)$', re.M)
 
 
 def read(path):
@@ -36,18 +39,27 @@ def declares_delegate(text):
 
 
 def old_command(text):
-    return OLD_COMMAND.search(text.replace('\\\n', ' '))
+    command = OLD_COMMAND.search(text.replace('\\\n', ' '))
+    if command:
+        try:
+            args = shlex.split(command['command'], comments=True)[1:]
+        except ValueError:
+            return None
+        if any(arg.split('=', 1)[0] in ('--pre-registered', '--embed-task', '--task-file') for arg in args):
+            return command
 
 
 def legacy(text):
-    if not declares_delegate(text) or 'skills/delegate/SKILL.md' in text or '/api/spawn' in text:
+    if not declares_delegate(text) or 'skills/delegate/SKILL.md' in text:
+        return False
+    if '/api/spawn' in re.sub(r'instead of\s+`?/api/spawn\b', '', text, flags=re.I):
         return False
     command = old_command(text)
     if not command:
         return False
     # A retired example in a migration guide is not an instruction.
     context = '\n'.join(command.string[:command.start()].splitlines()[-3:])
-    return not re.search(r'do not|never|deprecated|obsolete|廃止|禁止|使わない', context, re.I)
+    return not re.search(r"do not|don't|never|deprecated|obsolete|廃止|禁止|使わない|しない|しません|避け", context, re.I)
 
 
 def check(path):
@@ -69,17 +81,21 @@ def check(path):
 
 def audit():
     home = Path.home()
-    def configured(key, default):
-        return Path(os.environ.get(key) or default).expanduser()
-    claude = configured('CLAUDE_CONFIG_DIR', home / '.claude') / 'skills'
-    roots = {claude, configured('CODEX_HOME', home / '.codex') / 'skills',
-             configured('AGENTSTACK_GEMINI_SKILLS_DIR', home / '.gemini/config/skills')}
-    dsh = configured('DSH_AGENTS_HOME', claude.parent if claude.is_dir() else home / '.agents') / 'skills'
-    for var in ('DSH_HOME', 'HERMES_HOME'):
-        if os.environ.get(var):
-            roots.add(Path(os.environ[var]) / 'skills')
+
+    def configured(key, default=None, suffix='skills'):
+        value = os.environ.get(key) or default
+        try:
+            return Path(value).expanduser() / suffix if value else None
+        except (RuntimeError, OSError):
+            return None
+
+    claude = configured('CLAUDE_CONFIG_DIR', home / '.claude')
+    dsh = configured('DSH_AGENTS_HOME', claude.parent if claude and claude.is_dir() else home / '.agents')
+    roots = {claude, dsh, configured('CODEX_HOME', home / '.codex'),
+             configured('AGENTSTACK_GEMINI_SKILLS_DIR', home / '.gemini/config/skills', ''),
+             configured('DSH_HOME'), configured('HERMES_HOME')}
     seen = set()
-    for root in sorted(roots | {dsh}):
+    for root in sorted(roots - {None}):
         try:
             # dsh uses the declared name even when the directory differs.
             candidates = root.glob('*/SKILL.md') if root == dsh else [root / 'delegate/SKILL.md']
@@ -117,6 +133,26 @@ def select(path, yes):
         SUPPLEMENT.unlink(missing_ok=True)
 
 
+def move_exclusive(source, destination):
+    """Preserve concurrent writes even between the last check and the move."""
+    if os.name == 'nt':
+        source.rename(destination)  # Windows rename refuses an existing destination.
+        return
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(source), os.fsencode(destination)
+    if sys.platform == 'darwin' and hasattr(libc, 'renamex_np'):
+        result = libc.renamex_np(src, dst, 0x00000004)  # RENAME_EXCL
+    elif sys.platform.startswith('linux') and hasattr(libc, 'renameat2'):
+        result = libc.renameat2(-100, src, -100, dst, 1)  # AT_FDCWD, RENAME_NOREPLACE
+    else:
+        raise OSError(errno.ENOTSUP, 'exclusive rename unavailable')
+    if result:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), destination)
+
+
 def migrate(path, yes, restore):
     if path.name != 'SKILL.md' or path.parent.name in ('', '.', '..'):
         raise ValueError('specify the discovered <skill>/SKILL.md')
@@ -132,21 +168,25 @@ def migrate(path, yes, restore):
     if restore:
         if not os.path.lexists(original):
             raise ValueError(f'no backup at {original}')
+        if original.is_symlink():
+            # Relative links will resolve from the discovery root again.
+            target = root / original.readlink()
+            if not (target / 'SKILL.md').is_file():
+                raise ValueError(f'missing link target or SKILL.md at {target}. Repair it before restoring {entry}.')
         print(f'Restore {original} to {entry}. Keep the current entry under {backup}.')
         consent(yes)
         current = backup / 'replaced'
         if os.path.lexists(current):
             raise ValueError(f'review existing recovery files at {backup}')
         if os.path.lexists(entry):
-            entry.rename(current)
+            move_exclusive(entry, current)
         try:
-            original.rename(entry)
-        except OSError:
-            if os.path.lexists(current) and not os.path.lexists(entry):
-                current.rename(entry)
-            raise
+            move_exclusive(original, entry)
+        except OSError as error:
+            raise ValueError(f'Cannot restore {entry}: {error}. Inspect {original} and {current} '
+                             'before retrying. No existing destination was overwritten.') from error
         saved = Path(tempfile.mkdtemp(prefix='restored-', dir=store))
-        backup.rename(saved / 'archive')
+        move_exclusive(backup, saved / 'archive')
         print(f'Restored {entry}. Previous state retained in {saved}.')
         return
 
@@ -173,11 +213,11 @@ def migrate(path, yes, restore):
         (replacement / 'SKILL.md').write_text(ENTRY, encoding='utf-8')
         backup.mkdir(mode=0o700)
         try:
-            entry.rename(original)
-            replacement.rename(entry)
+            move_exclusive(entry, original)
+            move_exclusive(replacement, entry)
         except OSError:
             if os.path.lexists(original) and not os.path.lexists(entry):
-                original.rename(entry)
+                move_exclusive(original, entry)
             if not os.path.lexists(original):
                 backup.rmdir()
             raise

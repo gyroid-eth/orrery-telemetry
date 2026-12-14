@@ -186,3 +186,81 @@ def test_native_profiles_accept_only_the_exact_migrated_entry(cli):
     file.write_text(OLD)
     with pytest.raises(ValueError, match='owned_link_conflict'):
         ensure(*args)
+
+
+@pytest.mark.parametrize('collision', ['file', 'directory'])
+def test_restore_preserves_concurrent_writer_and_both_backups(cli, monkeypatch, collision):
+    path = cli.entry
+    source = put(path.parents[2] / 'source/SKILL.md')
+    path.parent.parent.mkdir()
+    if collision == 'file':
+        path.parent.symlink_to('../source')
+    else:
+        put(path)
+    assert cli('migrate', path, '--yes').returncode == 0
+    migrated = path.read_bytes()
+    module = runpy.run_path(str(cli.install / 'bin/agentstack-delegate-skill'))
+    move = module['move_exclusive']
+
+    def race(src, dst):
+        if src.name == 'original':
+            if collision == 'file':
+                dst.write_text('new writer')
+            else:
+                dst.mkdir()
+        move(src, dst)
+
+    monkeypatch.setitem(module['migrate'].__globals__, 'move_exclusive', race)
+    with pytest.raises(ValueError, match='original.*replaced'):
+        module['migrate'](path, True, True)
+    backup = path.parents[2] / '.orrery-delegate-backups/skills/delegate'
+    assert (backup / 'replaced/SKILL.md').read_bytes() == migrated
+    if collision == 'file':
+        assert path.parent.read_text() == 'new writer'
+        assert os.readlink(backup / 'original') == '../source'
+        assert source.read_text() == OLD
+    else:
+        assert list(path.parent.iterdir()) == []
+        assert (backup / 'original/SKILL.md').read_text() == OLD
+
+
+def test_missing_relative_target_keeps_working_entry(cli):
+    path = cli.entry
+    source = put(path.parents[2] / 'source/SKILL.md')
+    path.parent.parent.mkdir()
+    path.parent.symlink_to('../source')
+    assert cli('migrate', path, '--yes').returncode == 0
+    migrated = path.read_bytes()
+    moved = source.parent.rename(source.parent.with_name('moved'))
+    result = cli('restore', path, '--yes')
+    assert result.returncode and 'missing link target' in result.stderr
+    assert 'Restored' not in result.stdout and path.read_bytes() == migrated
+    moved.rename(source.parent)
+    assert cli('restore', path, '--yes').returncode == 0
+    assert path.samefile(source)
+
+
+@pytest.mark.parametrize('example', [
+    '次は実行しないでください。\n```bash\n' + COMMAND + '```',
+    'bash ./vendor/hooks/spawn_child.sh --task-file plan.md',
+    'bash ~/.agentstack/hooks/spawn_child.sh # --task-file plan.md',
+    'bash ~/.agentstack/hooks/spawn_child.sh --help',
+])
+def test_ambiguous_commands_do_not_stop_delegation(cli, example):
+    assert cli('check', put(cli.entry, HEADER + example)).returncode == 0
+
+
+def test_explicit_instead_of_api_is_not_a_forwarder(cli):
+    put(cli.entry, HEADER + 'Run this command instead of /api/spawn:\n' + COMMAND)
+    assert cli('check', cli.entry).returncode == 3
+
+
+def test_audit_skips_unexpandable_roots_and_checks_others(cli, tmp_path):
+    missing = '~orrery-user-that-does-not-exist/config'
+    settings = {key: missing for key in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'DSH_AGENTS_HOME',
+                                         'DSH_HOME', 'HERMES_HOME')}
+    result = cli('audit', **settings)
+    assert (result.returncode, result.stdout, result.stderr) == (0, '', '')
+    file = put(tmp_path / '.gemini/config/skills/delegate/SKILL.md')
+    result = cli('audit', **settings)
+    assert result.returncode == 0 and str(file) in result.stderr and missing not in result.stderr
