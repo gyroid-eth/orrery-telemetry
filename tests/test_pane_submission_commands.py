@@ -1779,6 +1779,8 @@ def _claude_size_frame(width, height, available, text=''):
         return lines
 
     rows = [''] * height
+    if len(text) > 1000:
+        text = '[Pasted text #1]'
     if not text:
         start = height - available - 1
         rows[start - 1] = '─' * width
@@ -1882,11 +1884,13 @@ CLAUDE_400 = (
     '***** の依頼で、YASAKANI の主力（' + '本文の続きです。' * 60)
 
 
-def _submit_claude_at(monkeypatch, tmp_path, width, height, available, notice):
+def _submit_claude_at(monkeypatch, tmp_path, width, height, available, notice, *, clipped=False, version=None):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
     submit = submission['submit']
     monkeypatch.setitem(submit.__globals__, 'try_lock',
                         lambda view: os.open(tmp_path / 'pane.lock', os.O_RDWR | os.O_CREAT, 0o600))
+    image = f'/fixture/claude/versions/{version}' if version else ''
+    monkeypatch.setitem(submit.__globals__, '_claude_image', lambda pid: image)
     ticks = itertools.count()
     monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
         monotonic=lambda: next(ticks) * .05, sleep=lambda _: None))
@@ -1906,13 +1910,61 @@ def _submit_claude_at(monkeypatch, tmp_path, width, height, available, notice):
         elif args[0] == 'paste-buffer':
             state['text'] = pasted[-1]
             _, state['screen'] = _claude_size_frame(width, height, available, state['text'])
+            if clipped:
+                state['screen'][-1] = '  unfinished draft'
         elif args[0] == 'send-keys':
+            assert not clipped
             state['screen'] = idle
         return subprocess.CompletedProcess(args, 0, '', '')
 
     result = submit(command, lambda: True, '%1', notice, on_wait=waits.append,
                     claim_handoff=handoff.claim, enter_handoff=handoff)
     return result, pasted, waits
+
+
+def test_claude_checks_the_running_editor_under_a_shell(monkeypatch):
+    check = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))['_claude_can_expand_notice']
+    images = {1: '/bin/bash', 2: '/fixture/claude/versions/2.1.346'}
+    monkeypatch.setitem(check.__globals__, '_claude_image', images.get)
+    monkeypatch.setitem(check.__globals__, '_wrapped_editor_pid', lambda view: 2)
+    assert check(SimpleNamespace(process=1))
+    images[2] = '/fixture/claude/versions/2.1.332'
+    assert not check(SimpleNamespace(process=1))
+
+
+@pytest.mark.parametrize('length', [400, 1000, 2000, 2001])
+def test_claude_keeps_complete_mail_in_a_narrow_pane(monkeypatch, tmp_path, length):
+    formatter = runpy.run_path(str(ROOT / 'bin/lib/runtime_delivery.py'))['format_notification']
+    body = '文' * (length - 1) + '終'
+    notice = formatter({'id': 42, 'from': 'Sender', 'subject': 'fixture', 'body_md': body})
+    result, pasted, waits = _submit_claude_at(monkeypatch, tmp_path, 85, 32, 3, notice, version='2.1.346')
+    assert result == 'accepted' and not waits
+    [payload] = pasted
+    if length <= 2000:
+        assert payload == notice and notice.endswith(body)
+        assert 'Body (complete;' in notice
+    else:
+        assert 'Body preview: ' in payload and 'fetch_inbox' in payload
+
+
+def test_claude_does_not_submit_when_the_lower_rule_is_missing(monkeypatch, tmp_path):
+    notice = ('ORRERY Mail notification: message #1 from Sender [normal]: fixture. '
+              'Body (complete; no inbox fetch needed): ' + '文' * 400)
+    result, pasted, waits = _submit_claude_at(
+        monkeypatch, tmp_path, 85, 32, 3, notice, clipped=True, version='2.1.346')
+    assert result == 'unknown' and waits == ['draft_not_confirmed']
+    assert pasted == [notice]
+
+
+@pytest.mark.parametrize('version', ['2.1.332', None])
+def test_claude_chooses_preview_before_paste_on_older_or_unknown_builds(monkeypatch, tmp_path, version):
+    notice = ('ORRERY Mail notification: message #1 from Sender [normal]: fixture. '
+              'Body (complete; no inbox fetch needed): ' + '文' * 400)
+    result, pasted, waits = _submit_claude_at(
+        monkeypatch, tmp_path, 85, 32, 3, notice, version=version)
+    assert result == 'accepted' and not waits
+    [preview] = pasted
+    assert 'Body preview: ' in preview and 'fetch_inbox' in preview
 
 
 def test_claude_keeps_a_400_character_japanese_mail_long_at_85_columns(monkeypatch, tmp_path):
