@@ -825,6 +825,11 @@ def _install_spawn(base: Any, integration: _Integration) -> None:
         else:
             if not effort:
                 if CAPABILITIES["effort_required"]:
+                    resources = payload.get("resources")
+                    if not request["standalone"] and (resources is None or
+                            isinstance(resources, str) and not resources.replace(",", "").strip()):
+                        return {"ok": False, "error": "effort and resources required for provider gemini",
+                                "missing": ["effort", "resources"]}
                     return {"ok": False, "error": "effort required for provider gemini"}
                 effort = "high"
             family, separator, model_effort = model.rpartition("-")

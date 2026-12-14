@@ -1158,6 +1158,8 @@ curl -s 'http://127.0.0.1:8770/api/spawn-status?name=WindyFermi'
 
 `state` is `launching / ready / failed`. A `failed` record includes `error` and `detail`, the end of the launcher log, matching synchronous spawn. Records remain for 30 minutes, and an unknown name returns 404. Omitting `name` returns every retained record. NEW AGENT in both the dashboard and [ORRERY cockpit](https://github.com/gyroid-eth/orrery) uses this path, closing the modal immediately and showing the result in a toast. Calls without `async` continue to wait for the decision as before.
 
+`ready` means that the launcher completed its startup checks successfully and the tmux session exists. It does not guarantee that the first task has started. If Codex asks for folder trust outside the worktree created by this launch, the launcher leaves the question unanswered and reports `failed` (`cli_question`).
+
 When the launcher detects Codex's model-migration prompt during startup, the launch becomes `failed`. The failure reason `codex_model_migration` advises choosing another model.
 
 ## Related documentation

@@ -422,6 +422,35 @@ def test_handler_local_route_pins_and_actual_http_prelaunch_once(tmp_path,monkey
     finally:models.shutdown();models.server_close();worker.join(timeout=5)
 
 
+def test_child_exit_before_receipt_notifies_parent_once(tmp_path, monkeypatch):
+    async def run():
+        async with live(tmp_path) as (_, _, parent, _):
+            _, binary = binary_for_child(parent, 'claude', tmp_path)
+            binary.write_text('#!/bin/sh\nexit 8\n')
+            monkeypatch.setenv('AGENTSTACK_CLAUDE_BIN', str(binary))
+            transport = Transport(tmp_path)
+            backend = Backend(parent.path, ROOT, transport=lambda: transport)
+            payload = dict(parent='Alpha', name='FixtureChild', task='work', dir=str(tmp_path),
+                           provider='claude', model='claude-sonnet-4-6')
+            with dashboard(parent, backend, monkeypatch, tmp_path) as (_, request):
+                _, result = await asyncio.to_thread(request, '/api/spawn', payload)
+                assert result['pending']
+                env = dict(os.environ)
+                env.pop('TMUX', None)
+                env.pop('TMUX_PANE', None)
+                done = await asyncio.to_thread(subprocess.run, shlex.split(transport.calls[0][-1]),
+                    env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+                assert done.returncode == 8, done.stderr
+                for _ in range(2):
+                    row = await backend.resolve(name='FixtureChild')
+                    assert row['spawn_failure']['code'] == 'FRESH_NATIVE_STARTUP_UNCONFIRMED'
+                    assert (await backend.spawn_status(name='FixtureChild'))['state'] == 'failed'
+                message, = await parent.call('fetch_inbox', {})
+                assert message['sender_id'] == result['mail_agent_id']
+                assert message['subject'] == 'Launch failed: FixtureChild'
+    asyncio.run(run())
+
+
 def test_public_status_drives_real_new_agent_watch_and_preserves_unconfirmed(tmp_path,monkeypatch):
     from test_fresh_notifications import running
     from agentstack_mail.fresh_launch import record_session

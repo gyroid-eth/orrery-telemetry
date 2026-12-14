@@ -106,6 +106,21 @@ def roster_world(tmp_path, monkeypatch):
     return create
 
 
+def test_recent_spawn_failure_on_retired_row_is_bound_to_registration(roster_world, monkeypatch):
+    roster_world(stopped=2, running=0)
+    monkeypatch.setattr(server, "_SPAWN_LAUNCHES", {})
+    for name in ("Worker0000", "Worker0001"):
+        server._spawn_launch_record(name, dict(ok=False, child_agent_id=1, parent_notice="unconfirmed",
+                                               error="private detail", launch_failure={"code": "early_exit"}))
+    rows = {row["name"]: row for row in server.build_agents()}
+    failed = rows["Worker0000"]
+    assert failed["retired"] and failed["spawn_failure"]["code"] == "early_exit"
+    assert "Mail unconfirmed" in failed["live"] and "private detail" not in failed["live"]
+    assert "spawn_failure" not in rows["Worker0001"]
+    monkeypatch.setattr(server, "_SPAWN_LAUNCH_RETENTION", -1)
+    assert all("spawn_failure" not in row for row in server.build_agents())
+
+
 @pytest.fixture
 def http():
     listener = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)

@@ -147,9 +147,8 @@ def test_dsh_exit_enter_is_sent_only_with_current_picker_generation(tmp_path, mo
 
     def command(*args, **kwargs):
         if args[0] == 'display-message':
-            if state['entered']:
-                metadata, screen = empty_metadata, empty
-            elif state['pasted']:
+            assert not state['entered'], 'Exit must not wait for the editor to clear after Enter'
+            if state['pasted']:
                 metadata, screen = picker_metadata, with_picker
             else:
                 metadata, screen = empty_metadata, empty

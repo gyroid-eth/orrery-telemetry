@@ -409,3 +409,132 @@ tmux() {
     assert done.returncode == (1 if identity_found else 7)
     assert [line for line in done.stderr.splitlines() if line.startswith("[launch-failure] ")] == [
         "[launch-failure] code=git_metadata cli=Antigravity exit=1"]
+
+
+def test_antigravity_mcp_failure_reaches_public_code():
+    template = GEMINI.read_text()
+    start = template.index('if [[ "$INTERACTIVE" == 1 ]]; then\n  identity=')
+    readiness = template[start:template.index('\nmkdir -p "$(dirname "$MANAGED_FILE")"', start)]
+    script = """
+LAUNCH_NOTE='' INTERACTIVE=1 CHILD_NAME=FixtureChild RUNTIME_DIR=/fixture
+PYTHON_BIN=check_ready INTERACTIVE_HELPER=fixture PROG=fixture
+tmux() { echo fixture; }
+check_ready() { echo 'Antigravity MCP tools did not become ready (orrery-mail). stop=deadline'; return 2; }
+""" + _function("report_start_failure", GEMINI) + readiness
+    done = subprocess.run(["/bin/bash", "-eu", "-c", script], capture_output=True, text=True, timeout=5)
+    assert done.returncode == 1
+    assert spawn_failure.from_log(done.stderr) == {"code": "mcp_not_ready", "cli": "Antigravity"}
+
+
+@pytest.mark.parametrize("provider,program,parent", [
+    ("claude", "claude-code", "FixtureParent"),
+    ("codex", "codex", "FixtureParent@peer"),
+    ("deepseek", "dsh", "FixtureParent"),
+    ("deepseek", "hermes", "FixtureParent@peer"),
+    ("gemini", "antigravity", "FixtureParent"),
+    ("gemini", "antigravity", ""),
+    ("gemini", "antigravity", "WorkerUnavailable"),
+])
+def test_async_failure_delivery(monkeypatch, tmp_path, provider, program, parent):
+    from types import SimpleNamespace
+    name = "FixtureChild"
+    calls = []
+    code = "mcp_not_ready" if program == "antigravity" else "early_exit"
+
+    def mail(method, args, *, require_sender_token=False):
+        if method == "send_message":
+            assert require_sender_token
+            assert server.spawn_launch_status(name)["state"] == "failed"
+            calls.append(args)
+            if program == "hermes":
+                raise TimeoutError(PRIVATE[0])
+            return {"ok": True, "data": {"count": 1, "verified_sender": True}}
+        registration = {"name": name, "id": 42, "registration_token": "fixture-token"}
+        if method == "register_agent" and "@" in parent:
+            assert args["peer_parent"] == f"{parent}#17"
+            registration["peer_parent"] = args["peer_parent"]
+        return {"ok": True, "data": registration}
+
+    def launch(*args, stdout, **kwargs):
+        stdout.write((PRIVATE[0] + f"\n[launch-failure] code={code}\n").encode())
+        return SimpleNamespace(wait=lambda timeout: 1)
+
+    def cleanup(*args):
+        if program == "dsh":
+            raise OSError("cleanup failed")
+        return True
+
+    def worker(target, **kwargs):
+        if parent == "WorkerUnavailable":
+            raise RuntimeError("no thread")
+        return SimpleNamespace(start=target)
+
+    monkeypatch.setattr(server, "_SPAWN_LAUNCHES", {})
+    monkeypatch.setattr(server, "_project_key", lambda: "/fixture")
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(server, "HERE", str(tmp_path))
+    monkeypatch.setattr(server, "_spawn_name_status", lambda _: "available")
+    monkeypatch.setattr(server, "_verify_local_spawn_parent", lambda *args: ("fixture-parent-token", ""))
+    monkeypatch.setattr(server, "_resolve_peer_spawn_parent", lambda *args: ((parent, 17), None))
+    monkeypatch.setattr(server, "_mcp_call", mail)
+    monkeypatch.setattr(server, "_tmux_run", lambda *a, **k: SimpleNamespace(
+        returncode=1, stderr="can't find session: FixtureChild"))
+    monkeypatch.setattr(server, "_failed_spawn_cleanup", cleanup)
+    monkeypatch.setattr(server.subprocess, "Popen", launch)
+    monkeypatch.setattr(server.threading, "Thread", worker)
+    spec = server.SpawnLaunchSpec(provider, program, "fixture-model", str(SPAWN), task_mail=False)
+    result = server.spawn_with_launch_spec(
+        {"parent": parent, "standalone": not parent, "name": name, "task": "work",
+         "dir": str(tmp_path), "async": True}, spec)
+    if parent == "WorkerUnavailable":
+        assert not result["ok"] and result["parent_notice"] == "sent"
+    else:
+        assert result.get("pending"), result
+    _, notice = server._recent_spawn_failures()[name, 42]
+    assert notice["spawn_failure"]["code"] == code
+    assert code in notice["live"]
+    _assert_private_absent(str(notice))
+    if parent:
+        message, = calls
+        assert message["sender_token"] == "fixture-token" and message["sender_name"] == name
+        assert message["to"] == ["@" + parent if "@" in parent else parent] and message["wake"] == "to"
+        assert code in message["subject"]
+        if program == "dsh":
+            assert "Cleanup is unconfirmed" in message["body_md"]
+        _assert_private_absent(message["body_md"])
+        assert notice["parent_notice"] == ("unconfirmed" if program == "hermes" else "sent")
+    else:
+        assert not calls and notice["parent_notice"] is None
+    server._spawn_launch_record(name, {"ok": True, "pending": True})
+    assert not server._recent_spawn_failures()
+
+
+@pytest.mark.parametrize("schema", [None, {"sender_name", "to"}])
+def test_failure_mail_requires_advertised_sender_token(monkeypatch, schema):
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "_mcp_tool_parameters", lambda method: schema)
+    monkeypatch.setattr(server, "_mcp_jsonrpc", lambda *args: pytest.fail("unauthenticated send"))
+    assert server._notify_spawn_failure("/fixture", "FixtureChild", "token", "FixtureParent", {}) == "unconfirmed"
+
+
+@pytest.mark.parametrize("data,expected", [
+    ({"count": 1}, "unconfirmed"),
+    ({"count": 1, "verified_sender": False}, "unconfirmed"),
+    ({"count": 1, "verified_sender": True, "errors": ["rejected"]}, "unconfirmed"),
+    ({"count": 0, "verified_sender": True}, "unconfirmed"),
+    ({"count": 1, "verified_sender": True}, "sent"),
+])
+def test_trust_cancellation_mail_requires_verified_delivery(monkeypatch, data, expected):
+    calls = []
+    def rpc(method, params, timeout):
+        calls.append(params["arguments"])
+        return {"ok": True, "result": {"structuredContent": data}}
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "_mcp_tool_parameters", lambda method: {"sender_token", "body_md"})
+    monkeypatch.setattr(server, "_mcp_jsonrpc", rpc)
+    cause = spawn_failure.from_log("[launch-failure] code=codex_trust_aborted cli=Codex")
+    assert server._notify_spawn_failure("/fixture", "FixtureChild", "token", "FixtureParent", cause) == expected
+    message, = calls
+    assert message["sender_token"] == "token"
+    assert "wait for Codex folder trust ended" in message["body_md"]
+    assert "cancelled the launch" in message["body_md"]

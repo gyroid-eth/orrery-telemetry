@@ -949,6 +949,12 @@ def _observe_display_tmux() -> tuple[dict, bool]:
     if complete and not consistent:
         rows, consistent = _read_tmux_state(read, verify_generation=True)
     _prune_runtime_cache(rows)
+    # A partial inventory must not re-enable notifications for a failed pane.
+    if complete and consistent and _failed_codex_launches:
+        with _rt_lock:
+            for name, marker in list(_failed_codex_launches.items()):
+                if rows.get(name, {}).get("codex_launch_id") != marker:
+                    _failed_codex_launches.pop(name, None)
     return rows, complete and consistent
 
 
@@ -4203,6 +4209,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     unbound_panes = set()
     history_owners = {}
     if project_key:
+        failures = _recent_spawn_failures()
         con = None
         try:
             con = _db()
@@ -4228,8 +4235,12 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             )
             for r in cur.fetchall():
                 pane_row = pane_rows.get(r["name"])
+                notice = failures.get((r["name"], r["id"]))
                 if pane_row is not None:
                     if _INSTANCE_SCOPE is None or rows[pane_row]["mail_agent_id"] == r["id"]:
+                        # Failed cleanup can leave the original pane behind.
+                        if notice and (rows[pane_row]["created"] or 0) <= notice[0]:
+                            rows[pane_row].update(notice[1])
                         continue
                 la = _iso_to_epoch(r["last_active_ts"])
                 retired = r["retired_at"] is not None
@@ -4267,6 +4278,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                     row.update(category="agent", running=True)
                     if pane_row is None:
                         row["terminal"] = False
+                if not row["running"] and notice:
+                    row.update(notice[1])
                 if row["category"] in {"retired", "gone"} and pane_row is None and r["name"] not in codex_apps:
                     history_owners[id(row)] = (r["id"], r["retired_at"])
                 if pane_row is None:
@@ -11058,6 +11071,21 @@ def _provider_generation(session: dict) -> str:
     return _runtime_generation(session.get("created"), session.get("session_id")) + ":" + str(session.get("pane_pid", 0))
 
 
+# A failed launch can leave its pane alive while cleanup is uncertain.
+# Match the launch marker, never just the name of a later replacement.
+_failed_codex_launches: dict[str, str] = {}
+
+
+def _remember_failed_codex_launch(name, agent_id, started):
+    launch = _card_private_mapping(Path(RUNTIME_DIR) / "codex_launches" / f"{agent_id}.json")
+    marker = launch.get("launch_id")
+    if (launch.get("agent_name") == name and launch.get("agent_id") == agent_id
+            and isinstance(marker, str) and marker and isinstance(launch.get("expected_at"), (int, float))
+            and launch["expected_at"] >= started):
+        with _rt_lock:
+            _failed_codex_launches[name] = marker
+
+
 def _human_wait_generation(session: dict) -> str:
     return _provider_generation(session) + ":" + str(session.get("server_pid", ""))
 
@@ -11182,6 +11210,10 @@ def _child_observation_mail(row: dict, subject: str, body: str, *, human=False,
     generation = _human_wait_generation if human else _provider_generation
     if not session or generation(session) != row["generation"] or (human and session.get("mail_disabled") == "1"):
         return "parent_unverified"
+    if human and "human_wait" in row and session.get("codex_launch_id"):
+        with _rt_lock:
+            if _failed_codex_launches.get(name) == session["codex_launch_id"]:
+                return "launch_failed"
     env = _tmux(["show-environment", "-t", "=" + name, "PARENT_AGENT"]).strip()
     if env != "PARENT_AGENT=" + parent:
         return "parent_unverified"
@@ -11211,7 +11243,20 @@ def _child_observation_mail(row: dict, subject: str, body: str, *, human=False,
         subject=subject, body_md=body), timeout=3)
     # An HTTP failure may occur after Mail commits. Never create a second send.
     if result.get("ok"):
-        return "sent"
+        data = result.get("data")
+        if not isinstance(data, dict):
+            return "delivery_unknown"
+        if "error" in data or data.get("errors"):
+            return "failed"
+        deliveries = data.get("deliveries")
+        if (data.get("verified_sender") is not True or type(data.get("count")) is not int
+                or data["count"] != 1 or not isinstance(deliveries, list) or len(deliveries) != 1
+                or not isinstance(deliveries[0], dict)):
+            return "delivery_unknown"
+        payload = deliveries[0].get("payload")
+        if "error" in deliveries[0] or (isinstance(payload, dict) and "error" in payload):
+            return "failed"
+        return "sent" if isinstance(payload, dict) and payload else "delivery_unknown"
     return "failed" if result.get("rejected") else "delivery_unknown"
 
 
@@ -12145,6 +12190,8 @@ def _agent_runtime(
                 out = _parse_runtime(screen, current_activity=current)
                 observed = {program: human_wait.observe(screen, program, current[0])
                             for program in ("codex", "claude", "agy")}
+                if isinstance(observed["codex"], human_wait.Screen) and observed["codex"].kind == "trust":
+                    out["act_state"] = "ask"
                 with _rt_lock:
                     _provider_captures[session] = (generation, now, provider_stalls.observe(screen))
             else:
@@ -14354,7 +14401,7 @@ def _mcp_send_rejected(method: str, text: str) -> bool:
     )
 
 
-def _mcp_call(method: str, args: dict, timeout: int = 15) -> dict:
+def _mcp_call(method: str, args: dict, timeout: int = 15, *, require_sender_token=False) -> dict:
     """Call one ORRERY Mail tool, shaping arguments to its advertised schema."""
     if _INSTANCE_SCOPE is not None and method != "health_check":
         health = _mcp_call("health_check", {}, timeout=timeout).get("data", {})
@@ -14368,6 +14415,8 @@ def _mcp_call(method: str, args: dict, timeout: int = 15) -> dict:
             # whole instance, including agents registered since the cutover.
             args = {key: value for key, value in args.items() if key != "project_key"}
     allowed = _mcp_tool_parameters(method)
+    if require_sender_token and (not args.get("sender_token") or not allowed or "sender_token" not in allowed):
+        return {"ok": False, "error": "Mail sender authentication unavailable", "rejected": True}
     if (method == "register_agent" and "peer_parent" in args
             and (allowed is None or "peer_parent" not in allowed)):
         return {"ok": False, "error": "ORRERY Mail needs remote parent registration support"}
@@ -14474,7 +14523,53 @@ _SPAWN_LAUNCHES_LOCK = threading.Lock()
 _SPAWN_LAUNCH_RETENTION = 1800.0
 
 
-def _spawn_launch_record(name: str, result: dict) -> None:
+def _recent_spawn_failures() -> dict:
+    """Project only fixed text onto the matching registration's history row."""
+    cutoff = time.time() - _SPAWN_LAUNCH_RETENTION
+    with _SPAWN_LAUNCHES_LOCK:
+        entries = list(_SPAWN_LAUNCHES.items())
+    notices = {}
+    for name, entry in entries:
+        if entry["state"] != "failed" or entry["ts"] < cutoff:
+            continue
+        result = entry["result"]
+        failure = spawn_failure.public(result["failure"])
+        mail = result.get("parent_notice")
+        summary = f"Launch failed [{failure['code']}] {failure['text']}"
+        if mail == "unconfirmed":
+            summary = "Parent Mail unconfirmed. " + summary
+        notices[name, result.get("child_agent_id")] = entry["ts"], {
+            "spawn_failure": failure, "parent_notice": mail, "live": summary,
+        }
+    return notices
+
+
+def _notify_spawn_failure(project_key, child, token, parent, failure):
+    """One attempt, including peer parents. Never forward launcher output."""
+    cause = spawn_failure.public(failure)
+    body = (f"Dashboard could not start {child}. [{cause['stage']}/{cause['code']}] "
+            f"{cause['text']}")
+    if cause["cleanup_incomplete"]:
+        body += " Cleanup is unconfirmed. Check the child before retrying."
+    try:
+        reply = _mcp_call("send_message", {
+            "project_key": project_key, "sender_name": child, "sender_token": token,
+            "to": [f"@{parent}" if "@" in parent else parent], "wake": "to", "importance": "high",
+            "format": "json",
+            "subject": f"Launch failed: {child} [{cause['code']}]", "body_md": body,
+        }, require_sender_token=True)
+        data = reply.get("data")
+        if (reply.get("ok") and isinstance(data, dict) and data.get("verified_sender") is True
+                and type(data.get("count")) is int and data["count"] == 1
+                and not data.get("errors") and not data.get("error")):
+            return "sent"
+    except Exception:
+        pass  # A transport exception can include private arguments.
+    logging.warning("Spawn failure Mail unconfirmed for child %s", child)
+    return "unconfirmed"
+
+
+def _spawn_launch_record(name: str, result: dict) -> dict:
     """Remember the outcome of an asynchronous launch for /api/spawn-status."""
     if result.get("pending"):
         state = "launching"
@@ -14493,12 +14588,16 @@ def _spawn_launch_record(name: str, result: dict) -> None:
             result = _spawn_failure_noted(name, provider, result)
         _SPAWN_LAUNCHES[name] = {
             "ts": now,
-            "started": previous["started"] if previous else now,
+            "started": previous["started"] if previous and previous["state"] == "launching" else now,
             "state": state,
             "result": result,
         }
     if state != "launching":
-        _wsl_anchor_settle(name)
+        try:
+            _wsl_anchor_settle(name)
+        except Exception:
+            logging.warning("Could not release WSL hold for %s", name)
+    return result
 
 
 def _spawn_failure_noted(name: str, provider: str, result: dict) -> dict:
@@ -15766,6 +15865,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
              "cleanup_child_agent_can_recover": False})
 
     spawn_stop_confirmed = False
+    launcher_started = None
 
     def kill_spawn_session() -> bool:
         nonlocal spawn_stop_confirmed
@@ -15773,6 +15873,8 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         if log_path is None:
             # Logging failed before the launcher started: no session ownership.
             return False
+        if provider == "codex" and launcher_started is not None:
+            _remember_failed_codex_launch(child_name, registered_agent_id, launcher_started)
         tail, _ = _spawn_log_tail_and_reason(log_path)
         if any(marker in tail for marker in (
                 "Harness start/stop unconfirmed; recovery state retained",
@@ -15813,7 +15915,12 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
                 _promote_spawn_credential(owner_credential, effective_child_token, owner_state)
                 owner_state = _spawn_credential_state(owner_credential, effective_child_token)
             owner_ready = owner_state == "complete"
-        if owner_ready and _failed_spawn_cleanup(spec.script, child_name, cleanup_env):
+        try:
+            cleaned = owner_ready and _failed_spawn_cleanup(spec.script, child_name, cleanup_env)
+        except Exception:
+            # Preserve the original launcher cause even if cleanup itself fails.
+            cleaned = False
+        if cleaned:
             # A successful cleanup may intentionally retain a resumable child.
             # Only the consumed one-shot handoff is ours to discard here.
             remove_spawn_credentials(keep_owner_credential=True)
@@ -15941,6 +16048,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             remove_spawn_credentials(keep_owner_credential=True)
             return retained_registration_error(_spawn_root_error(), error_code="launch_directory")
         args = _spawn_argv(request, spec, child_name, token_file, task_file)
+        launcher_started = time.time()
         proc = subprocess.Popen(args, stdout=log_fh, stderr=log_fh, env=env,
                                 start_new_session=True)
 
@@ -16080,21 +16188,53 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             _spawn_launch_record(child_name, pending)
             owned_log = log_fh
 
-            def runner() -> None:
+            def runner() -> dict:
                 try:
-                    verdict = settle()
-                except Exception as e:  # noqa: BLE001
-                    kill_spawn_session()
-                    verdict = failed_spawn_result(f"spawn launch failed: {e}")
+                    try:
+                        verdict = settle()
+                    except Exception as e:
+                        kill_spawn_session()
+                        verdict = failed_spawn_result(f"spawn launch failed: {e}")
+                except Exception:
+                    handoff["cleanup_unknown"] = True
+                    verdict = retained_registration_error("spawn cleanup failed", cleanup_incomplete=True)
                 finally:
-                    _archive_spawn_log(owned_log)
-                    discard_handoff()
-                _spawn_launch_record(child_name, verdict)
+                    try:
+                        _archive_spawn_log(owned_log)
+                    except Exception:
+                        logging.warning("Spawn log archive failed for %s", child_name)
+                    try:
+                        discard_handoff()
+                    except Exception:
+                        logging.warning("Spawn handoff cleanup failed for %s", child_name)
+                if not verdict["ok"]:
+                    if type(registered_agent_id) is int:
+                        verdict["child_agent_id"] = registered_agent_id
+                    if parent:
+                        verdict["parent_notice"] = "sending"
+                recorded = _spawn_launch_record(child_name, verdict)
+                if not verdict["ok"] and parent:
+                    notice = _notify_spawn_failure(project_key, child_name, effective_child_token,
+                                                   parent, recorded["failure"])
+                    updated = {**recorded, "parent_notice": notice}
+                    with _SPAWN_LAUNCHES_LOCK:
+                        entry = _SPAWN_LAUNCHES.get(child_name)
+                        if entry and entry["result"] is recorded:
+                            entry["result"] = updated
+                    return updated
+                return recorded
 
-            threading.Thread(target=runner, name=f"spawn-{child_name}", daemon=True).start()
+            response = pending
+            try:
+                threading.Thread(target=runner, name=f"spawn-{child_name}", daemon=True).start()
+            except RuntimeError:
+                # No pending response has gone out. Keep ownership and perform
+                # the same bounded readiness check in the request thread.
+                logging.warning("Spawn worker unavailable for %s; waiting synchronously", child_name)
+                response = runner()
             log_fh = None
             handoff["transferred"] = True
-            return pending
+            return response
 
         result = settle()
     except Exception as e:  # noqa: BLE001

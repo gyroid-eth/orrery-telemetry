@@ -1009,6 +1009,27 @@ def test_first_task_waits_for_same_panes_mcp_tools(monkeypatch, tmp_path, browse
         assert actions == [("submit-input", str(menu))]
 
 
+@pytest.mark.parametrize("screen,expected", [
+    ("private draft", "last_menu_mail=unseen"),
+    ("MCP Servers\n◌ orrery-mail  private draft\nKeyboard: ↑/↓ Navigate  esc Exit",
+     "last_menu_mail=listed_without_ready_tools"),
+    ("MCP Servers\nKeyboard: ↑/↓ Navigate  esc Exit", "last_menu_mail=missing"),
+])
+def test_mcp_failure_distinguishes_menu_from_tools(monkeypatch, tmp_path, screen, expected):
+    clock = [0.]
+    def run(argv, **kwargs):
+        return SimpleNamespace(returncode=0, stdout=IDENTITY if "display-message" in argv else screen)
+    monkeypatch.setattr(agy.subprocess, "run", run)
+    monkeypatch.setattr(agy.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(agy.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    with pytest.raises(ValueError, match="MCP tools did not become ready") as caught:
+        agy._deliver_first_task(SimpleNamespace(poll=lambda: None), "%4", IDENTITY,
+                                tmp_path / "task", tmp_path / "menu", None, {"orrery-mail"}, 1)
+    message = str(caught.value)
+    assert expected in message and "stop=deadline" in message
+    assert "private draft" not in message
+
+
 def test_first_task_allows_slow_mcp_initialization(monkeypatch, tmp_path):
     clock = [0.0]
     actions = []

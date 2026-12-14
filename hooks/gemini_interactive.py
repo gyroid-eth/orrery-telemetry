@@ -906,6 +906,11 @@ def _deliver_first_task(process, pane, identity, task_file, menu_file, receipt, 
     resume = task_file is None
     stage = "opening"
     waiting_on = servers
+    started = time.monotonic()
+    menu_after = None
+    capture_errors = 0
+    menu_visible = False
+    mail_state = "unseen"
 
     def tmux(*args):
         command = ([sys.executable, str(_home() / "bin/lib/runtime_tmux_consumer.py")]
@@ -925,11 +930,23 @@ def _deliver_first_task(process, pane, identity, task_file, menu_file, receipt, 
             continue
         if not same_pane():
             raise ValueError("The Antigravity pane changed before its first task")
-        rows = {row.strip() for row in tmux("capture-pane", "-p", "-t", pane).stdout.splitlines()}
-        if stage == "opening" and _mcp_menu(rows):
+        capture = tmux("capture-pane", "-p", "-t", pane)
+        capture_errors += int(capture.returncode != 0)
+        rows = {row.strip() for row in capture.stdout.splitlines()}
+        menu_visible = _mcp_menu(rows)
+        if stage == "opening" and menu_visible:
             stage = "waiting"
         if stage == "waiting":
             waiting_on = servers - _ready_mcp_servers(rows)
+            if menu_visible:
+                if menu_after is None:
+                    menu_after = round(time.monotonic() - started, 1)
+                if "orrery-mail" not in waiting_on:
+                    mail_state = "ready"
+                elif any("orrery-mail" in row.split() for row in rows):
+                    mail_state = "listed_without_ready_tools"
+                else:
+                    mail_state = "missing"
             if not waiting_on and same_pane():
                 if tmux("send-keys", "-t", pane, "Escape").returncode:
                     raise ValueError("Antigravity's MCP manager could not be closed")
@@ -958,7 +975,11 @@ def _deliver_first_task(process, pane, identity, task_file, menu_file, receipt, 
         time.sleep(0.15)
     if stage == "waiting" and waiting_on:
         names = ", ".join(sorted(waiting_on))
-        raise ValueError(f"Antigravity MCP tools did not become ready ({names}). Check /mcp and try again.")
+        stop = "deadline" if process.poll() is None else "process_exit"
+        elapsed = time.monotonic() - started
+        raise ValueError(f"Antigravity MCP tools did not become ready ({names}). Check /mcp and try again. "
+                         f"stop={stop} elapsed_s={elapsed:.1f} menu_after_s={menu_after} "
+                         f"menu_visible={menu_visible} last_menu_mail={mail_state} capture_errors={capture_errors}")
     if stage == "confirming":
         raise ValueError("Antigravity did not acknowledge its first task in PreInvocation.")
     if resume:

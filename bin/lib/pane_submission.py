@@ -2054,6 +2054,10 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                                 trace('submit', f'{key}:failed')
                                 return incomplete('screen_changed_before_key', view)
                             trace('submit', f'{key}:sent')
+                            # Exit reports delivery of Enter. A terminating editor
+                            # may never render another frame, let alone clear.
+                            if discard_unsubmitted and text == '/exit' and key == 'C-m':
+                                return 'sent'
                             entered_from = view
                             break
                 previous=choice
