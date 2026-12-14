@@ -263,6 +263,24 @@ def status(child, base):
     return result
 
 
+STARTUP_FAILURE = "Child ended before native startup was confirmed."
+
+
+async def notify_startup_failure(child, parent, base, ready):
+    """The one-shot child-run owns delivery. Status and roster reads never send."""
+    if ready.get('standalone'):
+        return
+    try:
+        verdict = status(child, base)
+        if verdict['native_ready'] or verdict['execution'] not in ('ended', 'resolved-ended'):
+            return
+        await child.call('send_message', dict(
+            recipients=[{'target_agent_id': parent.context['mail_agent_id']}],
+            subject=f"Launch failed: {ready['name']}", body_md=STARTUP_FAILURE, importance='high'))
+    except Exception:
+        print('Child startup failure Mail unconfirmed', file=sys.stderr)
+
+
 def launch_task(client):
     parent, base, ready = family(client)
     if base is None:return None, None
@@ -310,12 +328,19 @@ def main(operation_name, argv):
         if operation_name == 'child-run':
             task, _ = launch_task(client)
             if task is None or task['spawn_id'] != args.spawn_id:raise B1Error('FRESH_CHILD_BINDING_MISMATCH')
-            _, base, _ = family(client)
+            parent, base, ready = family(client)
             with operation(base):
                 try:_write_private(base / 'exec.json', {'spawn_id':args.spawn_id})
                 except FileExistsError:raise B1Error('FRESH_CHILD_LAUNCH_OUTCOME_UNKNOWN') from None
             from .fresh_launch import launch
-            return launch(client, task['wrapper_root'], task['provider'], task['cwd'])
+            code = None
+            try:
+                code = launch(client, task['wrapper_root'], task['provider'], task['cwd'])
+                return code
+            finally:
+                # A zero return already requires a validated session receipt.
+                if code != 0:
+                    asyncio.run(notify_startup_failure(client, parent, base, ready))
         root = root_path(args.wrapper_root)
         transport=None
         app_runtime=bool(os.environ.get('AGENTSTACK_CODEX_APP_RUNTIME_DIR'))

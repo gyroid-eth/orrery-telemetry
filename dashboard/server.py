@@ -4203,6 +4203,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     unbound_panes = set()
     history_owners = {}
     if project_key:
+        failures = _recent_spawn_failures()
         con = None
         try:
             con = _db()
@@ -4228,8 +4229,12 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             )
             for r in cur.fetchall():
                 pane_row = pane_rows.get(r["name"])
+                notice = failures.get((r["name"], r["id"]))
                 if pane_row is not None:
                     if _INSTANCE_SCOPE is None or rows[pane_row]["mail_agent_id"] == r["id"]:
+                        # Failed cleanup can leave the original pane behind.
+                        if notice and (rows[pane_row]["created"] or 0) <= notice[0]:
+                            rows[pane_row].update(notice[1])
                         continue
                 la = _iso_to_epoch(r["last_active_ts"])
                 retired = r["retired_at"] is not None
@@ -4267,6 +4272,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                     row.update(category="agent", running=True)
                     if pane_row is None:
                         row["terminal"] = False
+                if not row["running"] and notice:
+                    row.update(notice[1])
                 if row["category"] in {"retired", "gone"} and pane_row is None and r["name"] not in codex_apps:
                     history_owners[id(row)] = (r["id"], r["retired_at"])
                 if pane_row is None:
@@ -14471,7 +14478,52 @@ _SPAWN_LAUNCHES_LOCK = threading.Lock()
 _SPAWN_LAUNCH_RETENTION = 1800.0
 
 
-def _spawn_launch_record(name: str, result: dict) -> None:
+def _recent_spawn_failures() -> dict:
+    """Project only fixed text onto the matching registration's history row."""
+    cutoff = time.time() - _SPAWN_LAUNCH_RETENTION
+    with _SPAWN_LAUNCHES_LOCK:
+        entries = list(_SPAWN_LAUNCHES.items())
+    notices = {}
+    for name, entry in entries:
+        if entry["state"] != "failed" or entry["ts"] < cutoff:
+            continue
+        result = entry["result"]
+        failure = spawn_failure.public(result["failure"])
+        mail = result.get("parent_notice")
+        summary = f"Launch failed [{failure['code']}] {failure['text']}"
+        if mail == "unconfirmed":
+            summary = "Parent Mail unconfirmed. " + summary
+        notices[name, result.get("child_agent_id")] = entry["ts"], {
+            "spawn_failure": failure, "parent_notice": mail, "live": summary,
+        }
+    return notices
+
+
+def _notify_spawn_failure(project_key, child, token, parent, failure):
+    """One attempt, including peer parents. Never forward launcher output."""
+    cause = spawn_failure.public(failure)
+    body = (f"Dashboard could not start {child}. [{cause['stage']}/{cause['code']}] "
+            f"{cause['text']}")
+    if cause["cleanup_incomplete"]:
+        body += " Cleanup is unconfirmed. Check the child before retrying."
+    try:
+        reply = _mcp_call("send_message", {
+            "project_key": project_key, "sender_name": child, "sender_token": token,
+            "to": [f"@{parent}" if "@" in parent else parent], "wake": "to", "importance": "high",
+            "format": "json",
+            "subject": f"Launch failed: {child} [{cause['code']}]", "body_md": body,
+        })
+        data = reply.get("data")
+        if (reply.get("ok") and isinstance(data, dict) and data.get("count") == 1
+                and not data.get("errors") and not data.get("error")):
+            return "sent"
+    except Exception:
+        pass  # A transport exception can include private arguments.
+    logging.warning("Spawn failure Mail unconfirmed for child %s", child)
+    return "unconfirmed"
+
+
+def _spawn_launch_record(name: str, result: dict) -> dict:
     """Remember the outcome of an asynchronous launch for /api/spawn-status."""
     if result.get("pending"):
         state = "launching"
@@ -14490,12 +14542,16 @@ def _spawn_launch_record(name: str, result: dict) -> None:
             result = _spawn_failure_noted(name, provider, result)
         _SPAWN_LAUNCHES[name] = {
             "ts": now,
-            "started": previous["started"] if previous else now,
+            "started": previous["started"] if previous and previous["state"] == "launching" else now,
             "state": state,
             "result": result,
         }
     if state != "launching":
-        _wsl_anchor_settle(name)
+        try:
+            _wsl_anchor_settle(name)
+        except Exception:
+            logging.warning("Could not release WSL hold for %s", name)
+    return result
 
 
 def _spawn_failure_noted(name: str, provider: str, result: dict) -> dict:
@@ -15799,7 +15855,12 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
                 _promote_spawn_credential(owner_credential, effective_child_token, owner_state)
                 owner_state = _spawn_credential_state(owner_credential, effective_child_token)
             owner_ready = owner_state == "complete"
-        if owner_ready and _failed_spawn_cleanup(spec.script, child_name, cleanup_env):
+        try:
+            cleaned = owner_ready and _failed_spawn_cleanup(spec.script, child_name, cleanup_env)
+        except Exception:
+            # Preserve the original launcher cause even if cleanup itself fails.
+            cleaned = False
+        if cleaned:
             # A successful cleanup may intentionally retain a resumable child.
             # Only the consumed one-shot handoff is ours to discard here.
             remove_spawn_credentials(keep_owner_credential=True)
@@ -16066,21 +16127,53 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             _spawn_launch_record(child_name, pending)
             owned_log = log_fh
 
-            def runner() -> None:
+            def runner() -> dict:
                 try:
-                    verdict = settle()
-                except Exception as e:  # noqa: BLE001
-                    kill_spawn_session()
-                    verdict = failed_spawn_result(f"spawn launch failed: {e}")
+                    try:
+                        verdict = settle()
+                    except Exception as e:
+                        kill_spawn_session()
+                        verdict = failed_spawn_result(f"spawn launch failed: {e}")
+                except Exception:
+                    handoff["cleanup_unknown"] = True
+                    verdict = retained_registration_error("spawn cleanup failed", cleanup_incomplete=True)
                 finally:
-                    _archive_spawn_log(owned_log)
-                    discard_handoff()
-                _spawn_launch_record(child_name, verdict)
+                    try:
+                        _archive_spawn_log(owned_log)
+                    except Exception:
+                        logging.warning("Spawn log archive failed for %s", child_name)
+                    try:
+                        discard_handoff()
+                    except Exception:
+                        logging.warning("Spawn handoff cleanup failed for %s", child_name)
+                if not verdict["ok"]:
+                    if type(registered_agent_id) is int:
+                        verdict["child_agent_id"] = registered_agent_id
+                    if parent:
+                        verdict["parent_notice"] = "sending"
+                recorded = _spawn_launch_record(child_name, verdict)
+                if not verdict["ok"] and parent:
+                    notice = _notify_spawn_failure(project_key, child_name, effective_child_token,
+                                                   parent, recorded["failure"])
+                    updated = {**recorded, "parent_notice": notice}
+                    with _SPAWN_LAUNCHES_LOCK:
+                        entry = _SPAWN_LAUNCHES.get(child_name)
+                        if entry and entry["result"] is recorded:
+                            entry["result"] = updated
+                    return updated
+                return recorded
 
-            threading.Thread(target=runner, name=f"spawn-{child_name}", daemon=True).start()
+            response = pending
+            try:
+                threading.Thread(target=runner, name=f"spawn-{child_name}", daemon=True).start()
+            except RuntimeError:
+                # No pending response has gone out. Keep ownership and perform
+                # the same bounded readiness check in the request thread.
+                logging.warning("Spawn worker unavailable for %s; waiting synchronously", child_name)
+                response = runner()
             log_fh = None
             handoff["transferred"] = True
-            return pending
+            return response
 
         result = settle()
     except Exception as e:  # noqa: BLE001
