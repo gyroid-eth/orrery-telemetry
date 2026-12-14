@@ -66,7 +66,13 @@ def test_child_approval_allowlists_match_proxy_surface_exactly():
         from agentstack_codex_app.mcp_server import TOOL_DEFINITIONS
     finally:
         sys.path.pop(0)
-    assert MAIL_TOOLS == _CODEX_PROXY_TOOLS == tuple(item["name"] for item in TOOL_DEFINITIONS)
+    # Remote process creation is exposed by the proxy but must not be
+    # preapproved for children alongside routine Mail operations.
+    proxy_tools = tuple(item["name"] for item in TOOL_DEFINITIONS)
+    assert proxy_tools.count("spawn_peer_child") == 1
+    assert MAIL_TOOLS == _CODEX_PROXY_TOOLS == tuple(
+        name for name in proxy_tools if name != "spawn_peer_child"
+    )
 
 
 def test_windows_launcher_approval_list_matches_proxy_surface_exactly():

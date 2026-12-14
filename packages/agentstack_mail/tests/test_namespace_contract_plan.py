@@ -559,6 +559,14 @@ def test_default_mcp_still_routes_by_project_with_optional_scope_schema(
                     properties = dict(
                         candidate_tools[tool.name]["input_schema"]["properties"]
                     )
+                    if tool.name == "register_agent":
+                        # Peer registration extends the project API only.
+                        assert "peer_parent" not in properties
+                        properties["peer_parent"] = {
+                            "anyOf": [{"type": "string"}, {"type": "null"}],
+                            "default": None,
+                        }
+                        assert "peer_parent" not in tool.inputSchema.get("required", [])
                     if tool.name == "send_message":
                         properties.pop("reply_to")
                     if tool.name == "fetch_inbox":
