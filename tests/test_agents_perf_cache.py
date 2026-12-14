@@ -106,6 +106,24 @@ def roster_world(tmp_path, monkeypatch):
     return create
 
 
+def test_replay_preserves_escaped_block_types_and_wait_threshold(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "_ASK_CACHE", {})
+    path = tmp_path / "fixture.jsonl"
+    start = int(datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp())
+    path.write_bytes(
+        b'{"timestamp":"2026-01-01T00:00:00.000Z","message":{"content":['
+        b'{"type":"tool\\u005fuse","name":"Bash","id":"first"},'
+        b'{"type":"tool_use","name":"Edit","id":"short"}]}}\n'
+        b'{"timestamp":"2026-01-01T00:00:24.900Z","message":{"content":['
+        b'{"type":"tool_result","tool_use_id":"short"}]}}\n'
+        b'{"timestamp":"2026-01-01T00:00:25.000Z","message":{"content":['
+        b'{"type":"tool\\u005fresult","tool\\u005fuse\\u005fid":"first"}]}}\n'
+    )
+    events = server._extract_ask_events(str(path), "Fixture", start, start + 60)
+    assert [(e["kind"], e["ts"]) for e in events] == [
+        ("ask_start", start), ("ask_end", start + 25)]
+
+
 def test_replay_keeps_older_and_unindexed_claude_waits(roster_world, http, monkeypatch):
     db, runtime, _, _ = roster_world(stopped=1, running=2)
     index = runtime / "session_index"
