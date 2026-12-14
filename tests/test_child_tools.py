@@ -1242,6 +1242,33 @@ def test_record_v3_is_bound_and_announces_tools_at_session_start(tmp_path):
     assert "Browser:" not in out
 
 
+@pytest.mark.parametrize("harness", ["claude", "dsh", "hermes"])
+@pytest.mark.parametrize("access", ["read", "operate"])
+def test_missing_screen_server_fails_before_launch(monkeypatch, harness, access):
+    monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
+    monkeypatch.setattr(server, "_spawn_unavailable_error", lambda: None)
+    monkeypatch.setattr(server, "_spawn_catalog_providers", lambda: [
+        {"id": "deepseek", "kind": "deepseek", "models": [
+            {"id": "fixture", "harnesses": [{"id": harness, "available": True}]}]}])
+    monkeypatch.setattr(server, "_claude_catalog", lambda: type(
+        "Catalog", (), {"error": None, "source": "local_cache", "models": ()})())
+    monkeypatch.setattr(server, "spawn_with_launch_spec",
+                        lambda *_: pytest.fail("invalid tools reached registration"))
+    payload = {"standalone": True, "task": "check", "model": "claude-opus-5-5",
+               "tools": {"screen": access}}
+    if harness != "claude":
+        payload.update(provider="deepseek", harness=harness, model="fixture")
+    monkeypatch.setattr(child_tools.sys, "platform", "linux")
+    result = server.do_spawn(payload)
+    assert result["ok"] is False and "tools.screen.server" in result["error"]
+    assert server.spawn_failure.describe(result)["code"] == "tools_unavailable"
+    expected = (("--tools", f"screen:{access}:orrery-screen"), None)
+    explicit = {"tools": {"screen": {"access": access, "server": "orrery-screen"}}}
+    assert server._spawn_tools_args(explicit, harness, False, "") == expected
+    monkeypatch.setattr(child_tools.sys, "platform", "darwin")
+    assert server._spawn_tools_args(payload, harness, False, "") == expected
+
+
 def test_api_passes_base_and_tools_to_the_launcher(monkeypatch):
     captured = []
     monkeypatch.setattr(server, "_spawn_unavailable_error", lambda: None)
@@ -1252,13 +1279,13 @@ def test_api_passes_base_and_tools_to_the_launcher(monkeypatch):
                         lambda _payload, spec: captured.append(spec) or {"ok": True})
     result = server.do_spawn({
         "task": "t", "model": "claude-opus-5-5", "base": "mail-only",
-        "tools": {"browser": {"device": "win-brave"}, "screen": "operate",
+        "tools": {"browser": {"device": "win-brave"},
+                  "screen": {"access": "operate", "server": "orrery-screen"},
                   "mcp": ["notes"]}})
     assert result == {"ok": True}
-    screen = "screen:operate:orrery-screen" if sys.platform == "darwin" else "screen:operate"
     assert captured[0].provider_args == (
         "--base", "mail-only", "--tools", "browser:win-brave",
-        "--tools", screen, "--tools", "mcp:notes")
+        "--tools", "screen:operate:orrery-screen", "--tools", "mcp:notes")
     captured.clear()
     assert server.do_spawn({"task": "t", "model": "claude-opus-5-5",
                             "tools": {"mcp": ["a", "b"], "approve_all": ["b"]}}) == {"ok": True}

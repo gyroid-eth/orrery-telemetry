@@ -15149,6 +15149,12 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
     try:
         spec = tools_module.normalize(base, tools_payload)
         tools_module.check_provider(spec, provider)
+        # macOS normalization already assigns the managed relay. Elsewhere
+        # the launcher cannot honor an unnamed screen after registration.
+        screen = spec["tools"].get("screen")
+        if screen and screen["server"] is None:
+            return (), ("unsupported_mcp_selection: set tools.screen.server to the intended "
+                        "screen server. Use orrery-screen only when offered for Computer use.")
         if provider == "claude":
             tools_module.merge_chrome(spec, chrome, chrome_device)
         if browser := spec["tools"].get("personal_browser"):
@@ -15226,12 +15232,8 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
         args += ["--tools", "chrome-extension"]
     if tools.get("screen_off"):
         args += ["--tools", "no-screen"]
-    if "screen" in tools:
-        screen = tools["screen"]
-        value = "screen:" + screen["access"]
-        if screen["server"]:
-            value += ":" + screen["server"]
-        args += ["--tools", value]
+    if screen:
+        args += ["--tools", f"screen:{screen['access']}:{screen['server']}"]
     approve_all = set(tools.get("approve_all", ()))
     for name in tools.get("mcp", ()):
         args += ["--tools", "mcp:" + name + (":all" if name in approve_all else "")]
