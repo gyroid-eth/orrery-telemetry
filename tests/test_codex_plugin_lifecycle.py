@@ -545,7 +545,10 @@ def test_library_source_has_no_side_effects_or_shell_option_changes(tmp_path):
 def test_remove_registration_failure_retains_payload_and_runtime(tmp_path):
     install = tmp_path/'integration'; install.mkdir()
     runtime = tmp_path/'runtime'; runtime.mkdir()
-    binary = tmp_path/'codex'; binary.write_text('#!/bin/sh\nexit 1\n'); binary.chmod(0o755)
+    calls = tmp_path/'codex-calls'
+    binary = tmp_path/'codex'
+    binary.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" > " + shlex.quote(str(calls)) + '\nexit 1\n')
+    binary.chmod(0o755)
     manifest = {'tool': 'agentstack-codex-app', 'install_dir': str(install), 'runtime_dir': str(runtime),
                 'shared_codex_home': str(tmp_path/'codex-home'), 'codex_binary': str(binary),
                 'plugin': {'enabled': True, 'id': PLUGIN_ID, 'marketplace_name': 'agentstack-local'},
@@ -554,6 +557,7 @@ def test_remove_registration_failure_retains_payload_and_runtime(tmp_path):
     result = subprocess.run([str(ROOT/'scripts/uninstall-codex-app-integration.sh'), '--install-dir', str(install)],
                             env=dict(os.environ, HOME=str(tmp_path)), capture_output=True, text=True)
     assert result.returncode != 0
+    assert calls.read_text() == 'plugin list --json\n'
     assert (install/'install-state.json').exists() and runtime.exists()
 
 
@@ -569,6 +573,30 @@ def test_registration_only_removal_targets_saved_home_and_keeps_proxy(tmp_path):
     assert calls[1]['argv'] == ['plugin', 'marketplace', 'list', '--json']
     assert json.loads(state_path.read_text())['installed'] == []
     assert json.loads((install/'install-state.json').read_text())['plugin']['enabled'] is False
+
+
+@pytest.mark.parametrize('saved_python', ['python3', '/missing/managed/python3'])
+def test_registration_removal_needs_no_tomllib_or_pinned_python(tmp_path, monkeypatch, saved_python):
+    fixture = removal_fixture(tmp_path)
+    install, runtime, state_path, _log_path = fixture
+    manifest = install/'install-state.json'
+    data = json.loads(manifest.read_text())
+    data['python_binary'] = saved_python
+    manifest.write_text(json.dumps(data))
+    (install/'env.sh').write_text(f'AGENTSTACK_PYTHON={shlex.quote(saved_python)}\n')
+    no_tomllib = tmp_path/'no-tomllib'
+    no_tomllib.mkdir()
+    (no_tomllib/'tomllib.py').write_text("raise ModuleNotFoundError('tomllib unavailable in test')\n")
+    monkeypatch.setenv('PYTHONPATH', str(no_tomllib))
+    unavailable = subprocess.run(['python3', '-c', 'import tomllib'], capture_output=True, text=True)
+    assert unavailable.returncode != 0 and 'tomllib unavailable in test' in unavailable.stderr
+
+    result = remove_fixture(fixture, tmp_path)
+    assert result.returncode == 0, result.stderr
+    registry = json.loads(state_path.read_text())
+    assert registry['installed'] == [] and registry['marketplaces'] == []
+    assert json.loads(manifest.read_text())['plugin']['enabled'] is False
+    assert (install/'run-mcp.sh').read_text() == 'core proxy' and runtime.exists()
 
 
 def test_flat_metadata_from_cli_0161_is_reviewed_and_verified(runtime):
@@ -635,7 +663,6 @@ STATE.write_text(json.dumps(state))
     binary.chmod(0o755)
     manifest = {'tool': 'agentstack-codex-app', 'install_dir': str(install), 'runtime_dir': str(runtime),
                 'shared_codex_home': str(tmp_path/'shared-home'), 'codex_binary': str(binary),
-                'python_binary': sys.executable,
                 'ownership': {'marketplace_root': str(market)},
                 'plugin': {'enabled': True, 'id': PLUGIN_ID, 'marketplace_name': 'agentstack-local'},
                 'service': {'kind': 'disabled'}}
