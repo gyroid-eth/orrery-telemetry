@@ -119,6 +119,15 @@ def _private_stage(parent_fd):
             pass
 
 
+def _file_digest(fd):
+    # uninstall.sh can run under the system Python 3.10.
+    os.lseek(fd, 0, os.SEEK_SET)
+    digest = hashlib.sha256()
+    while chunk := os.read(fd, 64 * 1024):
+        digest.update(chunk)
+    return digest.digest()
+
+
 def _unlink_verified(parent, parent_fd, name, expected_id, *, regular=False):
     matches = stat.S_ISREG if regular else stat.S_ISLNK
     # Pin the entry inode before isolation so its number cannot be reused.
@@ -134,8 +143,7 @@ def _unlink_verified(parent, parent_fd, name, expected_id, *, regular=False):
 
         # rename changes ctime. Compare the pinned bytes across isolation too.
         if regular:
-            with os.fdopen(link_fd, 'rb', closefd=False) as stream:
-                digest = hashlib.file_digest(stream, 'sha256').digest()
+            digest = _file_digest(link_fd)
             if _link_identity(os.fstat(link_fd)) != expected_id:
                 return False
         with _private_stage(parent_fd) as (stage, stage_fd):
@@ -146,11 +154,8 @@ def _unlink_verified(parent, parent_fd, name, expected_id, *, regular=False):
                 # Moving an entry can change its ctime. The open descriptor
                 # keeps the verified inode alive through this comparison.
                 if matches(item.st_mode) and _identity(item) == _identity(pinned):
-                    if regular:
-                        os.lseek(link_fd, 0, os.SEEK_SET)
-                        with os.fdopen(link_fd, 'rb', closefd=False) as stream:
-                            if hashlib.file_digest(stream, 'sha256').digest() != digest:
-                                return False
+                    if regular and _file_digest(link_fd) != digest:
+                        return False
                     os.unlink(name, dir_fd=stage_fd)
                     removed = True
                 return removed

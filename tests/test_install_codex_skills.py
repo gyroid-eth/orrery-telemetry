@@ -5,6 +5,7 @@ No services, user settings, or managed instruction files are changed.
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import pathlib
@@ -286,6 +287,15 @@ def test_new_notes_during_removal_fail_update_without_claiming_untouched(tmp_pat
     assert (path / "notes").read_text() == "personal"
 
 
+def test_remove_copy_without_hashlib_file_digest(tmp_path, monkeypatch):
+    _, install = _install(tmp_path / "home")
+    record = _manifest(install)["skill_copies"][0]
+    monkeypatch.delattr(hashlib, "file_digest", raising=False)
+    check = runpy.run_path(str(ROOT / "bin/lib/bundled_skill_links.py"))["check"]
+    assert check(install, record, remove=True) == "owned"
+    assert not pathlib.Path(record["path"]).exists()
+
+
 def test_copy_in_place_edit_during_isolation_is_restored(tmp_path, monkeypatch):
     home = tmp_path / "home"
     _, install = _install(home)
@@ -333,6 +343,15 @@ def test_doctor_warns_on_linked_or_changed_antigravity_skill(tmp_path):
     (skills / "delegate").symlink_to(install / "skills/delegate")
     (skills / "log/SKILL.md").write_text("personal")
     assert check().count("WARN Antigravity") == 2
+    # Interrupted update: the old link remains, or SKILL.md was isolated.
+    shutil.rmtree(skills / "log")
+    (skills / "log").mkdir()
+    for name in ("delegate", "log"):
+        assert str(skills / name / "SKILL.md") in check()
+    stage = skills / "log/.orrery-skill-interrupted"
+    stage.mkdir()
+    (stage / "SKILL.md").write_text("previous")
+    assert str(skills / "log/SKILL.md") in check()
 
 
 def test_uninstall_keeps_track_of_links_after_discovery_directories_change(tmp_path):
