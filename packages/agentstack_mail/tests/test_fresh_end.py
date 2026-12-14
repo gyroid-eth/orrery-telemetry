@@ -566,7 +566,7 @@ def test_api40_spawn_status_keeps_resolution_separate_from_native_receipt(tmp_pa
     from test_fresh_child import binary_for_child
     from test_fresh_dashboard import dashboard,Transport
     from dashboard.fresh_backend import Backend
-    from agentstack_mail.fresh_child import family,provider_home
+    from agentstack_mail.fresh_child import family,provider_home,notify_startup_failure
     async def check():
         async with live(tmp_path) as (_,_,parent,_):
             _,binary=binary_for_child(parent,'claude',tmp_path)
@@ -575,12 +575,12 @@ def test_api40_spawn_status_keeps_resolution_separate_from_native_receipt(tmp_pa
             with dashboard(parent,backend,monkeypatch,tmp_path) as (module,request):
                 code,version=await asyncio.to_thread(request,'/api/version')
                 assert code==200 and version['api']==module.API_GENERATION and version['api']>=40
-                payload=dict(standalone=True,name='ResolvedVerdict',task='bounded status fixture',
+                payload=dict(parent='Alpha',name='ResolvedVerdict',task='bounded status fixture',
                     dir=str(tmp_path),provider='claude',model='claude-sonnet-4-6')
                 code,accepted=await asyncio.to_thread(request,'/api/spawn',payload)
                 assert code==200 and accepted['ok']
                 child=backend.context_for(await backend.resolve(name='ResolvedVerdict'))
-                _,task_base,_=family(child)
+                _,task_base,prepared=family(child)
                 run,intent,_=actual_candidate(child,closed_candidate)
                 intent['child_spawn_id']=_read_private(task_base/'task.json')['spawn_id'];replace(run/'intent.json',intent)
                 if with_receipt:
@@ -597,5 +597,10 @@ def test_api40_spawn_status_keeps_resolution_separate_from_native_receipt(tmp_pa
                 assert status['detail']==status['result']['execution']==expected
                 assert status['result']['native_ready'] is ready
                 assert status['state']==('ready' if ready else 'failed')
+                row = await backend.resolve(name='ResolvedVerdict')
+                assert ('spawn_failure' in row) is not with_receipt
+                await notify_startup_failure(child, parent, task_base, prepared)
+                messages = await parent.call('fetch_inbox', {})
+                assert len(messages) == (0 if with_receipt else 1)
                 assert len(transport.calls)==1  # Status never launches another native.
     asyncio.run(check())

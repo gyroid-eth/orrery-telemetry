@@ -244,6 +244,13 @@ def test_the_real_trust_screen_is_answered_and_the_rollout_confirms_the_start(tm
     assert "recorded in this launch's rollout" in notes
 
 
+def test_trust_wait_exhaustion_reports_launch_cancellation(tmp_path):
+    result, keys, _ = _watch(tmp_path, [TRUST])
+    assert "STATUS=1 VERIFIED=false" in result.stdout
+    assert len(keys) == 10
+    assert result.stderr.count("[launch-failure] code=codex_trust_aborted cli=Codex") == 1
+
+
 def test_without_a_binding_the_start_is_unknown_not_a_failure(tmp_path):
     # The history binding is optional: a late trust screen is still answered,
     # and the watch ends saying the start could not be confirmed.

@@ -2709,7 +2709,10 @@ codex_watch_initial_task() {
             fi
             turn_seen=false
             trust_attempts=$((trust_attempts + 1))
-            codex_accept_trust_dialog "$session_name" "$trust_attempts" "$trust_max" "$log_prefix" "$pane_text" || return 1
+            codex_accept_trust_dialog "$session_name" "$trust_attempts" "$trust_max" "$log_prefix" "$pane_text" || {
+                launch_failure "code=codex_trust_aborted cli=Codex"
+                return 1
+            }
             sleep 3
             continue
         fi
