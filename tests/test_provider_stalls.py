@@ -391,7 +391,8 @@ def test_sender_checks_child_owner_and_parent_before_existing_mail_helper(tmp_pa
         _load_state=lambda p: dict(parent_agent=parent, registration_token="fixture-owner"),
         _validate_identity=lambda *a, **k: None))
     calls = []
-    monkeypatch.setattr(server, "_mcp_call", lambda *a, **k: calls.append((a, k)) or {"ok": True})
+    monkeypatch.setattr(server, "_mcp_call", lambda *a, **k: calls.append((a, k)) or {
+        "ok": True, "data": {"count": 1, "deliveries": [{"payload": {"id": 1}}], "verified_sender": True}})
     event = dict(since=100, event_id="event-fixture", error=ERROR)
     status = server._provider_stall_send(row, event)
     if parent != row["parent"]:

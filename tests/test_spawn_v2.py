@@ -1253,7 +1253,19 @@ def test_a_launcher_reason_line_becomes_the_error_the_cockpit_shows(monkeypatch,
         "still-present", "inventory-refused"])
 def test_async_codex_cleanup_publishes_verdict_when_tmux_refuses(
         monkeypatch, tmp_path, refused, inventory, commands):
-    launcher, runtime = _prepare_real_spawn(monkeypatch, tmp_path, script=_REASON_LAUNCHER)
+    script = """#!/bin/bash
+echo $$ > "$TEST_MARK.pid"
+echo "[launch-failure] code=cli_question cli=Codex" >&2
+echo "[spawn_child] reason: Codex requires folder trust." >&2
+exit 1
+"""
+    launcher, runtime = _prepare_real_spawn(monkeypatch, tmp_path, script=script)
+    monkeypatch.setattr(server, "_SPAWN_LAUNCHES", {})
+    monkeypatch.setattr(server, "_failed_codex_launches", {})
+    monkeypatch.setattr(server, "_wsl_anchor_settle", lambda name: None)
+    marker = "a" * 32
+    monkeypatch.setattr(server, "_card_private_mapping", lambda path: dict(
+        agent_name="QuietCurie", agent_id=73, launch_id=marker, expected_at=time.time()))
     monkeypatch.setattr(server, "_SPAWN_READINESS_TIMEOUT_SECONDS", 20)
     spec = server.SpawnLaunchSpec(
         provider="codex", program="codex", model="codex-test", script=str(launcher),
@@ -1271,11 +1283,11 @@ def test_async_codex_cleanup_publishes_verdict_when_tmux_refuses(
         return subprocess.CompletedProcess(args, 0, stdout, "")
 
     final = threading.Event()
-    verdicts = []
+    publish = server._spawn_launch_record
 
     def record(name, result):
+        publish(name, result)
         if not result.get("pending"):
-            verdicts.append(result)
             final.set()
 
     monkeypatch.setattr(server, "_tmux_run", tmux)
@@ -1285,7 +1297,11 @@ def test_async_codex_cleanup_publishes_verdict_when_tmux_refuses(
          "dir": str(tmp_path), "async": True}, spec)
     assert pending["pending"] is True
     assert final.wait(5), "spawn thread did not publish a final verdict"
-    result, = verdicts
+    status = server.spawn_launch_status("QuietCurie")
+    assert status["state"] == "failed"
+    assert status["failure"]["code"] == "cli_question"
+    assert server._failed_codex_launches["QuietCurie"] == marker
+    result = status["result"]
     assert result["ok"] is False
     assert "spawn launcher exited with status 1" in result["error"]
     cleanup_confirmed = inventory is not None and "QuietCurie" not in inventory.splitlines()
