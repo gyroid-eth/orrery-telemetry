@@ -892,7 +892,7 @@ def _mcp_menu(rows):
     # Layout and capitalization vary by CLI version. Keep both the menu title
     # and its navigation/exit controls mandatory before allowing Escape.
     return (any(" ".join(row.split()).casefold() == "mcp servers" for row in rows)
-            and any(re.fullmatch(r"keyboard:\s*↑/?↓\s+navigate\s+.*?esc\s+exit", row, re.I)
+            and any(re.fullmatch(r"keyboard:\s*↑/?↓\s+navigate\s+.*?\besc\s+exit", row, re.I)
                     for row in rows))
 
 

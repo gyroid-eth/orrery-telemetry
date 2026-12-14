@@ -959,6 +959,7 @@ def test_mcp_menu_spacing_and_case_still_require_a_verified_server_and_exit():
     assert not agy._mcp_menu(rows - {footer})
     assert not agy._mcp_menu(rows - {"MCP  servers"})
     assert not agy._mcp_menu(rows - {footer} | {"Keyboard: ↑↓ navigate Enter exit"})
+    assert not agy._mcp_menu(rows - {footer} | {footer.replace("ESC", "desc")})
 
 
 @pytest.mark.parametrize(("browser_ready", "acknowledged"), [(True, True), (True, False), (False, False)])

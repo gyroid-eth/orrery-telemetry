@@ -1918,10 +1918,22 @@ claude_choice_block_kind() {
                 else if (t == "no, exit") { no++; if (i == sel) picked = "no" }
                 else unknown++
             }
-            trailing = 0
+            # A footer prefix can identify a choice, but cannot by itself
+            # authorize a key. Stop at the preceding dialog or question.
+            heading = 0
+            for (i = first - 1; i >= 1; i--) {
+                t = tolower(trim(line[i]))
+                gsub(/[[:space:]]+/, " ", t)
+                if (t ~ /^quick safety check(:|$)/ || t ~ /^do you trust .*folder[?]$/) { heading = 1; break }
+                if (index(t, glyph) || confirm_footer(t) || t ~ /[?]$/) break
+            }
+            trailing = 0; full_footer = 0
             for (i = last + 1; i <= n; i++) {
                 t = trim(line[i])
-                if (t == "" || footer(t)) continue
+                if (t == "") continue
+                gsub(/[[:space:]]+/, " ", t)
+                if (i == n && tolower(t) == "enter to confirm · esc to cancel") { full_footer = 1; continue }
+                if (heading && footer(t)) continue
                 trailing++
             }
             if (count < 2) {
@@ -1930,7 +1942,7 @@ claude_choice_block_kind() {
                 for (i = sel; i <= n; i++) if (confirm_footer(trim(line[i]))) { print "other"; exit }
                 print "none"; exit
             }
-            if (yes == 1 && no == 1 && unknown == 0 && trailing == 0) print "trust-" picked
+            if (yes == 1 && no == 1 && unknown == 0 && trailing == 0 && (heading || full_footer)) print "trust-" picked
             else print "other"
         }'
 }

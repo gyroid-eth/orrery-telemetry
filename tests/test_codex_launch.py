@@ -1525,6 +1525,16 @@ def test_claude_trust_tolerates_spacing_but_never_accepts_a_new_action():
     assert "KEYS:" not in _accept_with_screens(["Do you trust this folder?\n  No"])
 
 
+def test_claude_trust_without_heading_requires_complete_controls():
+    menu = "   No, exit\n ❯ Yes, I trust this folder\n"
+    assert "Child C-m" in _accept_with_screens([menu + " ENTER  to confirm · esc to cancel\n"])
+    for footer in ("", "Enter to confirm", "Enter confirm another operation",
+                   "Enter to confirm · Esc to cancel something else"):
+        other = "Different question?\n" + menu + footer
+        assert "KEYS:" not in _accept_with_screens([other])
+        assert "Child C-m" not in _accept_with_screens([_CLAUDE_SAFETY_CHECK, other])
+
+
 def test_claude_safety_check_moves_to_yes_before_confirming():
     out = _accept_with_screens([_CLAUDE_SAFETY_CHECK, _CLAUDE_SAFETY_CHECK_YES_SELECTED])
     keys = [line for line in out.splitlines() if line.startswith("KEYS:")]

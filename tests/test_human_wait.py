@@ -51,8 +51,9 @@ def test_isolated_macos_startup_capture(monkeypatch, case):
 @pytest.mark.parametrize("program,cursor", [
     ("claude", "❯"), ("codex", "›"), ("dsh", "❯"), ("hermes", "→"), ("agy", ">"),
 ])
-def test_unfamiliar_menu_is_visible_and_notifies_once_without_quoting(tmp_path, monkeypatch, program, cursor):
-    text = f"Private prompt?\n{cursor} 1. Private option\n  2. Alternative\nENTER choose • ESC return"
+@pytest.mark.parametrize("heading,extra", [("Private prompt?\n", ""), ("", ""), ("", "  3. Other\n")])
+def test_unfamiliar_menu_is_visible_and_notifies_once_without_quoting(tmp_path, monkeypatch, program, cursor, heading, extra):
+    text = f"{heading}{cursor} 1. Private option\n  2. Alternative\n{extra}ENTER choose • ESC return"
     state, evidence = _capture(monkeypatch, program, text)
     assert state == "ask" and evidence == human_wait.Screen("choice", ())
     sent = []
@@ -79,11 +80,11 @@ enter confirm · esc skip"""
     assert not isinstance(observed(incomplete, "codex"), human_wait.Screen)
 
 
-def test_unfamiliar_unnumbered_claude_choice_is_observed_without_quoting():
+@pytest.mark.parametrize("program", ["claude", "codex", "dsh", "hermes", "agy"])
+def test_unnumbered_output_is_not_a_generic_choice(monkeypatch, program):
     pane = "Settings prompt\n  ❯ Allow\n    Deny\n  Enter to confirm"
-    assert observed(pane, "claude") == human_wait.Screen("choice", ())
-    assert not isinstance(observed("~~~text\n" + pane, "claude"), human_wait.Screen)
-    assert not isinstance(observed(pane.replace("❯ ", ""), "claude"), human_wait.Screen)
+    state, evidence = _capture(monkeypatch, program, pane)
+    assert state != "ask" and not isinstance(evidence, human_wait.Screen)
 
 
 @pytest.mark.parametrize("case_id,changes", [

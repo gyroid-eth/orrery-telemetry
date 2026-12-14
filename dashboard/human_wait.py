@@ -79,7 +79,7 @@ def _menu_start(rows):
 
 def _unfamiliar_choice(rows):
     # Observation only. No arbitrary text from an unfamiliar menu goes to Mail.
-    if len(rows) < 4:
+    if len(rows) < 3:
         return None
     footer = _controls(rows[-1])
     if footer != "enter to confirm":
@@ -88,14 +88,7 @@ def _unfamiliar_choice(rows):
         if not re.search(r"\benter\b", footer) or not re.search(r"\besc(?:ape)?\b|↑/?↓", footer):
             return None
     start = _menu_start(rows)
-    if not start and re.fullmatch(r"enter (?:to )?confirm(?: · esc (?:to )?cancel)?", footer):
-        # Claude also renders an unnumbered two-row selector. Require the
-        # actual cursor and both labels, never a lone confirmation hint.
-        options = rows[-3:-1]
-        if (sum(row.startswith("❯ ") for row in options) == 1
-                and all(re.fullmatch(r"(?:❯ )?[A-Za-z][^:?\n]{0,100}", row) for row in options)):
-            start = len(rows) - 3
-    if start:
+    if start is not None:
         # Do not reinterpret incomplete known approvals as a different wait.
         if any(row.startswith(("Trust this folder?", "Hooks need review", "Allow access to this URL?", "Allow calling this tool?"))
                for row in rows[max(0, start - 8):start]):
