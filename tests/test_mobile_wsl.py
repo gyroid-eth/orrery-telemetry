@@ -361,3 +361,17 @@ def test_route_admits_local_post_with_preview_and_rejects_cross_origin(wsl, monk
         dashboard.shutdown()
         dashboard.server_close()
         thread.join()
+
+
+def test_native_linux_uses_systemd_without_windows_interop(wsl, monkeypatch):
+    monkeypatch.setattr(systemd, 'is_wsl', lambda: False)
+    monkeypatch.setattr(systemd.sys, 'platform', 'linux')
+    assert systemd.uses_systemd()
+    assert mobile.tailscale_bin() is None
+    state = mobile.apply(ENABLE)
+    assert state['relay']['job'] == 'loaded'
+    assert state['effective']['send'] is False
+    assert state['settings']['policy_reviewed_at'] is None
+    assert wsl.unit.exists()
+    mobile.apply({'access': False})
+    assert not wsl.unit.exists()

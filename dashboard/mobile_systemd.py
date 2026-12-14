@@ -1,4 +1,4 @@
-"""Manage the opt-in mobile relay's systemd user unit under WSL."""
+"""Manage the opt-in mobile relay's systemd user unit on Linux (including WSL)."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -26,6 +26,11 @@ def is_wsl() -> bool:
         return 'microsoft' in Path('/proc/version').read_text(errors='replace').lower()
     except OSError:
         return False
+
+
+def uses_systemd() -> bool:
+    """Native Linux and WSL both use the systemd user service."""
+    return sys.platform == 'linux' or is_wsl()
 
 
 def unit_path() -> Path:
