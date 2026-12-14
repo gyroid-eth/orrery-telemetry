@@ -730,15 +730,15 @@ def test_peer_parent_changes_only_lineage(provider, harness):
     value = dict(payload(catalog), harness=harness, effort=None, computer=False, browser=False)
     parent = 'FixtureParent@peer-b'
     store.launch('a' * 32, value)
-    store.launch('a' * 32, dict(value, receipt='c' * 32), parent=parent)
+    store.launch('a' * 32, dict(value, receipt='c' * 32), parent=parent, parent_id=17)
     standalone, child = submitted
     assert standalone.pop('standalone') is True
-    assert child == dict(standalone, parent=parent)
+    assert child == dict(standalone, parent=parent, parent_registration_id=17)
     if harness == 'antigravity':
         offered['capabilities']['standalone'] = False
         catalog = store.catalog('a' * 32, configurable=True)
         with pytest.raises(relay.mobile_spawn.SpawnError):
-            store.launch('a' * 32, dict(value, catalog=catalog['catalog'], receipt='d' * 32), parent=parent)
+            store.launch('a' * 32, dict(value, catalog=catalog['catalog'], receipt='d' * 32), parent=parent, parent_id=17)
         assert len(submitted) == 2
 
 

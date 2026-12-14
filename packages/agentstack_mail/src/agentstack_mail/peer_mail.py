@@ -757,7 +757,7 @@ def load_peer_mail_config(path: str | Path) -> PeerMailConfig:
 
 
 class PeerDeliveryStore:
-    """Single-table SQLite deduplication store for inbound Peer Mail deliveries."""
+    """Persistent delivery receipts and immutable remote parent bindings."""
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
@@ -783,6 +783,31 @@ class PeerDeliveryStore:
                 )
                 """
             )
+
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS peer_child_parents (
+                    child_id INTEGER PRIMARY KEY,
+                    parent_address TEXT NOT NULL COLLATE NOCASE,
+                    parent_id INTEGER NOT NULL CHECK(parent_id > 0)
+                )"""
+            )
+
+    def pin_parent(self, child_id: int, address: str, parent_id: int) -> None:
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute("INSERT INTO peer_child_parents VALUES (?, ?, ?) ON CONFLICT(child_id) DO NOTHING",
+                         (child_id, address, parent_id))
+            if not conn.execute(
+                "SELECT 1 FROM peer_child_parents WHERE child_id=? AND parent_address=? AND parent_id=?",
+                (child_id, address, parent_id),
+            ).fetchone():
+                raise ValueError("Child already has a different remote parent")
+
+    def parent_for(self, child_id: int) -> tuple[str, int] | None:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT parent_address, parent_id FROM peer_child_parents WHERE child_id=?", (child_id,),
+            ).fetchone()
+        return (row[0].lower(), int(row[1])) if row else None
 
     def get(self, peer_label: str, delivery_id: str) -> int | None:
         with self._lock, closing(self._connect()) as conn:
@@ -1432,11 +1457,11 @@ class PeerMailRuntime:
                 self._roster_cache = None
         return status, content_type, raw, []
 
-    def spawn_child(self, peer: str, sender: str, launch: dict[str, Any]) -> dict[str, Any]:
+    def spawn_child(self, peer: str, sender: str, sender_id: int, launch: dict[str, Any]) -> dict[str, Any]:
         endpoint = self.config.peers.get(peer)
         if endpoint is None:
             raise ValueError("Unknown peer")
-        data = json.dumps({"sender": sender, "launch": launch}, ensure_ascii=False).encode()
+        data = json.dumps({"sender": {"name": sender, "id": sender_id}, "launch": launch}, ensure_ascii=False).encode()
         if len(data) > MAX_CHILD_BYTES:
             raise ValueError("Launch too large")
         status, result = self.client._request_once(
@@ -1500,14 +1525,18 @@ class PeerMailRuntime:
         ticket = None
         if req_headers.get("verified-child"):
             envelope = json.loads(body_bytes or b"{}")
-            sender, launch = envelope.get("sender"), envelope.get("launch")
+            identity, launch = envelope.get("sender"), envelope.get("launch")
+            if not isinstance(identity, dict):
+                return 400, "application/json", b'{"error":"invalid_launch"}', []
+            sender, sender_id = identity.get("name"), identity.get("id")
             if (not isinstance(sender, str) or not AGENT_NAME_PATTERN.fullmatch(sender)
-                    or not isinstance(launch, dict)):
+                    or type(sender_id) is not int or sender_id <= 0 or not isinstance(launch, dict)):
                 return 400, "application/json", b'{"error":"invalid_launch"}', []
             # A browser can also POST to mobile. Bind this one loopback
             # handoff to the exact selection without trusting a public header.
             payload = json.dumps({
-                "ticket": uuid.uuid4().hex, "parent": f"{sender}@{peer_label}", "launch": launch,
+                "ticket": uuid.uuid4().hex, "parent": f"{sender}@{peer_label}",
+                "parent_id": sender_id, "launch": launch,
             }, ensure_ascii=False).encode()
             headers["Content-Length"] = str(len(payload))
             ticket = Path.home() / (".orrery-spawn-" + hashlib.sha256(payload).hexdigest())
@@ -1576,6 +1605,7 @@ class PeerMailRuntime:
         peer_label: str,
         sender_name: str,
         recipient_name: str,
+        parent: tuple[str, int] | None,
         subject: str,
         body_md: str,
         recipient_kind: str = "to",
@@ -1603,6 +1633,10 @@ class PeerMailRuntime:
             "importance": importance,
             "ack_required": bool(ack_required),
         }
+        if parent is not None and parent[0] == f"{recipient_name}@{peer_label}".lower():
+            # Older receivers reject non-string names. An optional sibling
+            # field could be silently ignored and deliver to a replacement.
+            payload["recipient_name"] = {"name": recipient_name, "id": parent[1]}
         if thread_id is not None:
             payload["thread_id"] = thread_id
         if topic is not None:

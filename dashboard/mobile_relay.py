@@ -1092,8 +1092,8 @@ class Handler(BaseHTTPRequestHandler):
             value = mobile_input.decode_json(data,max_bytes=limit)
             if not spawn:
                 return value
-            if set(value) != {'ticket', 'parent', 'launch'}:
-                return value, None
+            if set(value) != {'ticket', 'parent', 'parent_id', 'launch'}:
+                return value, None, None
             # Only local Peer Mail holds a matching, short-lived handoff.
             # Hash the exact bytes, including the unpredictable ticket.
             path = Path.home() / ('.orrery-spawn-' + hashlib.sha256(data).hexdigest())
@@ -1101,7 +1101,7 @@ class Handler(BaseHTTPRequestHandler):
             parent = value['parent']
             if not isinstance(value['launch'], dict) or not isinstance(parent, str) or not parent:
                 raise ValueError('invalid_launch')
-            return value['launch'], parent
+            return value['launch'], parent, value['parent_id']
         finally:timer.cancel()
 
     def _spawn_folder_query(self, parts):
@@ -1157,12 +1157,12 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection=True
         if not self._admitted(write=True):
             self._send(403,{'error':'request_denied'});return
-        try:payload,parent=self._request_json(mobile_input.MAX_JSON_BYTES,5,spawn=True)
+        try:payload,parent,parent_id=self._request_json(mobile_input.MAX_JSON_BYTES,5,spawn=True)
         except (OSError,ValueError):
             self._send(400,{'error':'invalid_launch'});return
         try:
             capability=self.server.mobile_spawn.capability()
-            self._send(200,self.server.mobile_spawn.launch(capability['epoch'],payload,parent=parent))
+            self._send(200,self.server.mobile_spawn.launch(capability['epoch'],payload,parent=parent,parent_id=parent_id))
         except mobile_spawn.SpawnError as error:
             # A refused choice names this machine's reason; the code stays for older clients.
             self._send(error.status,{'error':str(error),**({'reason':error.reason} if error.reason else {})})

@@ -473,7 +473,7 @@ def _failure_reason(response):
 class Receipt:
     epoch: str | None
     expiry: float
-    parent: str | None = None
+    parent: tuple[str, int] | None = None
     state: str = 'submitting'
     name: str | None = None
     status_until: float | None = None
@@ -716,7 +716,12 @@ class MobileSpawn:
         except (OSError, ValueError):
             pass
 
-    def launch(self, epoch, value, *, parent=None):
+    def launch(self, epoch, value, *, parent=None, parent_id=None):
+        identity = None
+        if parent is not None:
+            if type(parent_id) is not int or parent_id <= 0:
+                raise SpawnError('invalid_launch', 400)
+            identity = (parent, parent_id)
         if (set(value) - {'browser', 'browser_mode', 'browser_auth', 'remember_directory', 'name'} != {'catalog','receipt','model','harness','directory','task','computer','effort','role'}
                 or 'browser' in value and 'browser_mode' in value):
             raise SpawnError('invalid_launch', 400)
@@ -751,7 +756,7 @@ class MobileSpawn:
             self._check_generation(epoch)
             self._prune()
             if previous := self._receipts.get(receipt_id):
-                if previous.epoch != epoch or previous.parent != parent:
+                if previous.epoch != epoch or previous.parent != identity:
                     raise SpawnError('launch_unavailable', 409)
                 return previous.public()
             catalog = self._active_catalog(epoch, catalog_id)
@@ -776,7 +781,7 @@ class MobileSpawn:
                 raise SpawnError('invalid_launch', 400, refusal)
             if len(self._receipts) >= RECEIPT_LIMIT:
                 raise SpawnError('launch_unavailable', 503)
-            receipt = Receipt(epoch, self._clock() + RECEIPT_TTL, parent=parent)
+            receipt = Receipt(epoch, self._clock() + RECEIPT_TTL, parent=identity)
             self._receipts[receipt_id] = receipt
 
         remember = remember and self._directories is not None
@@ -810,6 +815,7 @@ class MobileSpawn:
             if parent is not None:
                 options.pop('standalone')
                 options['parent'] = parent
+                options['parent_registration_id'] = parent_id
             result = self._launch(options)
             if result.get('ok') is False:
                 state, name = 'failed', None

@@ -89,6 +89,8 @@ async def verify() -> None:
             for key, value in actual[name]["inputSchema"]["properties"].items()
             if key not in SCOPE_ARGUMENTS
         }
+        if name == "register_agent":
+            current.pop("peer_parent")
         if name == "fetch_inbox":
             # The offline namespace candidate has its own versioned schema.
             current.pop("since_id")
@@ -98,6 +100,10 @@ async def verify() -> None:
             raise SystemExit("installed wheel candidate argument mismatch: " + name)
     # Pin the additive #140 recovery guard separately from the frozen surface.
     registration_schema = actual["register_agent"]["inputSchema"]
+    parent_guard = registration_schema["properties"].pop("peer_parent", None)
+    if (parent_guard != {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None}
+            or "peer_parent" in registration_schema.get("required", [])):
+        raise SystemExit("installed wheel peer parent schema mismatch")
     recovery_guard = registration_schema["properties"].pop("existing_agent_id", None)
     if (recovery_guard != {"anyOf": [{"type": "integer"}, {"type": "null"}], "default": None}
             or "existing_agent_id" in registration_schema.get("required", [])):

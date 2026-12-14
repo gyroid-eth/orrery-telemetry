@@ -400,6 +400,18 @@ def _start_pair(tmp_path_factory, peer_dashboards):
 # ---------------------------------------------------------------------------
 
 
+def test_peer_parent_survives_reopening_and_cannot_be_replaced(tmp_path):
+    path = tmp_path / "mail.sqlite3"
+    store = PeerDeliveryStore(path)
+    store.pin_parent(8, "Lead@peer-a", 12)
+    reopened = PeerDeliveryStore(path)
+    reopened.pin_parent(8, "lead@peer-a", 12)
+    with pytest.raises(ValueError):
+        reopened.pin_parent(8, "Lead@peer-a", 13)
+    assert reopened.parent_for(8) == ("lead@peer-a", 12)
+    assert reopened.parent_for(9) is None
+
+
 @pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
 def test_dashboard_spawns_for_remote_parent_and_reports_to_it(spawn_pair, tmp_path, monkeypatch, codex):
     from dashboard import server
@@ -523,7 +535,8 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(spawn_pair, tmp_pa
                 forged = dict(catalog=catalog["catalog"], receipt=uuid.uuid4().hex, model=0,
                               directory=0, harness=harness, task=task, name=child,
                               role="", computer=False, effort=None)
-                fake = urllib.request.Request(path, data=json.dumps({"sender": parent, "launch": forged}).encode(),
+                wire = {"sender": {"name": parent, "id": remote_parent["id"]}, "launch": forged}
+                fake = urllib.request.Request(path, data=json.dumps(wire).encode(),
                                               headers={"Content-Type": "application/json",
                                                        "verified-child": "1"})
                 with pytest.raises(urllib.error.HTTPError) as denied:
@@ -531,7 +544,8 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(spawn_pair, tmp_pa
                 assert denied.value.code == 400
             launch = dict(forged, receipt=uuid.uuid4().hex)
             assert request(port, "POST", "/view/spawn", dict(launch, parent=qualified_parent))[0] == 400
-            spoof = dict(ticket=uuid.uuid4().hex, parent=qualified_parent, launch=launch)
+            spoof = dict(ticket=uuid.uuid4().hex, parent=qualified_parent, parent_id=remote_parent["id"],
+                         launch=launch)
             assert request(port, "POST", "/view/spawn", spoof)[0] == 400
             args = dict(peer=node_a.label, launch=launch)
             ok, _ = node_b.call_raw("spawn_peer_child", dict(args, project_key=node_b.project_key,
@@ -617,6 +631,20 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(spawn_pair, tmp_pa
                 rows = {agent["name"]: agent for agent in json.load(response)["agents"]}
             assert rows[child]["parent_party"] == parent_ref
             assert rows[parent]["machine_id"] == parent_ref["machine_id"]
+
+        # The old address now resolves uniquely, but to a different project.
+        node_b.call("retire_agent", {"project_key": node_b.project_key, "agent_name": parent,
+                                      "registration_token": remote_parent["registration_token"]})
+        replacement = "/work/replacement"
+        other = node_b.register(parent, project_key=replacement)
+        assert other["id"] != remote_parent["id"]
+        for address in (observed_parent, observed_parent.lower()):
+            ok, error = node_a.call_raw("send_message", {
+                "project_key": node_a.project_key, "sender_name": child, "sender_token": registered["owner"],
+                "to": [f"@{address}"], "subject": "Late report", "body_md": "Private result",
+            })
+            assert not ok and "PARENT_CHANGED" in json.dumps(error), error
+        assert node_b.call("fetch_inbox", {"project_key": replacement, "agent_name": parent}) == []
     finally:
         httpd.shutdown()
         httpd.server_close()

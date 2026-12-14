@@ -1266,9 +1266,11 @@ API 31 のセッション（`configurable: true`）では、`GET /view/spawn` �
 
 親の Dashboard で `GET /api/peer-relay/{machine}/view/spawn` を読み、上記の選択と新しい receipt を組み立てます。束縛済みの Mail で `spawn_peer_child(peer=machine, launch=選択)` を呼びます。`parent` は渡しません。応答は `status`（HTTP 状態）と `result`（受付結果）です。応答が途切れたら同じ receipt で `GET /api/peer-relay/{machine}/view/spawn/status?receipt=...` を確認します。
 
-直接接続では Mail が `sender_name` と必須の `sender_token` を有効な登録と照合します。proxy は両方を束縛から補います。送り側の Mail だけが認証済みの名前を mTLS の `POST /v1/spawn-child` で伝え、受け側は証明書で機体を決めます。通常の relay からはこのパスを呼べません。受け側の Mail と mobile は同じ HOME を使い、乱数を含む要求全体の SHA-256 に対応する空ファイルを一度だけ消費します。これでブラウザーによる親の自己申告を拒みます。機体の秘密鍵や同じ OS ユーザーの権限を奪われると、この保証は失われます。
+直接接続では Mail が `sender_name` と必須の `sender_token` を有効な登録と照合します。proxy は両方を束縛から補います。送り側の Mail だけが認証済みの名前と登録 ID を mTLS の `POST /v1/spawn-child` で伝え、受け側は証明書で機体を決めます。通常の relay からはこのパスを呼べません。受け側の Mail と mobile は同じ HOME を使い、乱数を含む要求全体の SHA-256 に対応する空ファイルを一度だけ消費します。これでブラウザーによる親の自己申告を拒みます。機体の秘密鍵や同じ OS ユーザーの権限を奪われると、この保証は失われます。
 
-起動先では通常と同じ書き込み許可、カタログ、フォルダ、道具、受付票の検査に加え、親の新しい名簿と Mail 宛先の一意性を確認します。旧版で失敗しても親なしの起動には切り替えません。
+この経路で親付きの起動ができるのは、接続済みの機械で Mail が認証したエージェントだけです。子には起動先で直接起こした子と同じ権限が適用され（Codex は `danger-full-access` と承認 `never`、Claude の sandbox と Hermes の Docker も手元の子と同じ）、親なしの起動の権限は変わりません。
+
+起動先では通常と同じ書き込み許可、カタログ、フォルダ、道具、受付票の検査に加え、親の新しい名簿と Mail 宛先の一意性を確認します。子の登録に親の機体名・名前・登録 ID を固定し、配送時に ID が一致しなければ報告を拒否します。親の退役後に同名のエージェントが別のプロジェクトで唯一の宛先になっても、報告は引き継ぎません。旧版で失敗しても親なしの起動には切り替えません。
 
 ## スマホのTerminal（API 31）
 
