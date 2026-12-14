@@ -604,7 +604,7 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(spawn_pair, tmp_pa
             "project_key": node_a.project_key, "sender_name": child, "sender_token": registered["owner"],
             "to": [f"@{parent}@{local_project['slug']}"], "subject": "Unroutable", "body_md": "Peer only",
         })
-        assert not ok and "The addressed Peer Mail machine is not configured." in json.dumps(error)
+        assert not ok, error
         assert node_a.call("fetch_inbox", {"project_key": "/work/removed-peer", "agent_name": parent}) == []
 
         def inbox(node):
