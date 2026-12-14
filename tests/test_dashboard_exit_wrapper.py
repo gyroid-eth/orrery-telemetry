@@ -67,6 +67,33 @@ _MAC_TREE = (
 )
 
 
+@pytest.mark.parametrize("stage", ["environment", "provider_pid", "command", "shell_pid"])
+def test_exit_refuses_a_disappearing_pane_without_input(monkeypatch, stage):
+    server = _load_server()
+    native = stage in ("environment", "provider_pid")
+    category = "finished" if stage == "shell_pid" else "agent"
+    monkeypatch.setattr(server, "lookup_agent", lambda name: {"category": category})
+    monkeypatch.setattr(server, "_has_session", lambda name: True)
+    monkeypatch.setattr(server, "_agent_program", lambda name: "antigravity" if native else "claude-code")
+    monkeypatch.setattr(server, "_tmux", lambda args: "FixtureWorker|11|22|%3")
+    reason = "TMUX_TARGET_UNAVAILABLE"
+
+    def probe(args, **kwargs):
+        if args[0] == "show-environment" and stage == "provider_pid":
+            value = "1" if args[-1] == "AGENTSTACK_RESERVED_IDENTITY" else "0"
+            return subprocess.CompletedProcess(args, 0, f"{args[-1]}={value}")
+        if args[-1] == "#{pane_current_command}" and stage == "shell_pid":
+            return subprocess.CompletedProcess(args, 0, "bash")
+        assert args[0] in ("show-environment", "display-message")
+        raise RuntimeError(reason)
+
+    monkeypatch.setattr(server, "_tmux_run", probe)
+    assert server.do_exit("FixtureWorker") == {"ok": False, "error": reason}
+    reason = "TMUX_SOCKET_CHANGED"
+    with pytest.raises(RuntimeError, match=reason):
+        server.do_exit("FixtureWorker")
+
+
 def test_descendant_walk_finds_the_agent_under_a_wrapper_shell():
     server = _load_server()
     assert server._pane_agent_process("x", ps_output=_WSL_TREE) == "node"

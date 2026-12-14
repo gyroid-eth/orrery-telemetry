@@ -13,6 +13,34 @@ from dashboard import harness_activity
 import dashboard.server as server
 
 
+@pytest.mark.parametrize("program", ["dsh", "hermes"])
+def test_missing_pane_leaves_native_activity_unknown(monkeypatch, program):
+    def gone(args, **kwargs):
+        assert args[0] == "capture-pane"
+        raise RuntimeError("TMUX_TARGET_UNAVAILABLE")
+
+    monkeypatch.setattr(server, "_tmux_run", gone)
+    monkeypatch.setattr(server, "_NATIVE_CONTEXT_CACHE", {})
+    monkeypatch.setattr(server, "_human_wait_captures", {})
+    row = server._roster_runtime("FixtureWorker", {"created": 1, "session_id": "$1"}, program, {})
+    assert row == {"ctx_used": None, "ctx_window": None, "act_state": None}
+
+
+def test_term_loses_pane_after_session_check(monkeypatch):
+    reason = "TMUX_TARGET_UNAVAILABLE"
+
+    def capture(args, **kwargs):
+        assert args[0] == "capture-pane"
+        raise RuntimeError(reason)
+
+    monkeypatch.setattr(server, "_has_session", lambda name: True)
+    monkeypatch.setattr(server, "_tmux_run", capture)
+    assert server.term_capture("FixtureWorker", 60)["ok"] is False
+    reason = "TMUX_SOCKET_CHANGED"
+    with pytest.raises(RuntimeError, match=reason):
+        server.term_capture("FixtureWorker", 60)
+
+
 def test_runtime_keeps_attributes_but_not_live_state_across_failed_scrape(
     monkeypatch,
 ):
