@@ -952,6 +952,16 @@ def test_delegated_first_task_names_the_configured_mcp_tools(managed, monkeypatc
     assert ("`new_page`" in prompt) == (browser_mode != "off")
 
 
+def test_mcp_menu_spacing_and_case_still_require_a_verified_server_and_exit():
+    footer = "Keyboard: ↑↓ navigate  Enter actions  ESC exit"
+    rows = {"MCP  servers", "✓ orrery-mail  tools: send_message", "◌ pending", footer}
+    assert agy._ready_mcp_servers(rows) == {"orrery-mail"}
+    assert not agy._mcp_menu(rows - {footer})
+    assert not agy._mcp_menu(rows - {"MCP  servers"})
+    assert not agy._mcp_menu(rows - {footer} | {"Keyboard: ↑↓ navigate Enter exit"})
+    assert not agy._mcp_menu(rows - {footer} | {footer.replace("ESC", "desc")})
+
+
 @pytest.mark.parametrize(("browser_ready", "acknowledged"), [(True, True), (True, False), (False, False)])
 @pytest.mark.parametrize("startup_screen", [
     "? for shortcuts  Gemini 3.8 Flash · low",

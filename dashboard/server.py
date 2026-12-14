@@ -5659,12 +5659,7 @@ def graph_payload(days: float, show_all: bool) -> dict:
         # graph ノードは全て ORRERY Mail 登録済。present だが claude 非稼働
         # = exit 済でセッションだけ残った husk → idle ではなく finished
         # HP(ctx 残量) + 動作状態は running のみ取得
-        rt = (
-            (_native_context_runtime(name, s.get("created"), s.get("session_id"), program)
-             if program in harness_runtime.HARNESSES
-             else _agent_runtime(name, s.get("created"), s.get("session_id")))
-            if running else {}
-        )
+        rt = _roster_runtime(name, s, program, {}) if running else {}
         provider = agent_card.HARNESS_KIND.get(program)
         phase = rt.get("_reader_compaction")
         context = (
@@ -12106,7 +12101,16 @@ def _roster_runtime(name, session, program, screens):
     captured = {"screen": screens[name]} if name in screens else {}
     if program in harness_runtime.HARNESSES:
         return _native_context_runtime(*args, program, **captured)
-    return _agent_runtime(*args, **captured)
+    runtime = _agent_runtime(*args, **captured)
+    # Mail and the roster share a pane capture. Keep the cached activity
+    # program-independent and apply only this harness's choice on read.
+    native = human_wait.PROGRAMS.get(program)
+    with _rt_lock:
+        observed = _human_wait_captures.get(name)
+        if (observed and observed[0] == _runtime_generation(*args[1:])
+                and human_wait.choice_wait(observed[2].get(native))):
+            return {**runtime, "act_state": "ask"}
+    return runtime
 
 
 def _runtime_screen(target, program=None):
@@ -12140,6 +12144,8 @@ def _native_context_runtime(session, created, session_id, program, *, screen=_RE
                 if elapsed is not None:
                     result['work_secs'], result['work_disp'] = _dur(*elapsed)
                 evidence = human_wait.observe(screen, program, result['act_state'])
+                if human_wait.choice_wait(evidence):
+                    result['act_state'] = 'ask'
                 phase = reader_compaction(screen, (program,))
                 if phase:
                     result["_reader_compaction"] = phase
@@ -12190,8 +12196,6 @@ def _agent_runtime(
                 out = _parse_runtime(screen, current_activity=current)
                 observed = {program: human_wait.observe(screen, program, current[0])
                             for program in ("codex", "claude", "agy")}
-                if isinstance(observed["codex"], human_wait.Screen) and observed["codex"].kind == "trust":
-                    out["act_state"] = "ask"
                 with _rt_lock:
                     _provider_captures[session] = (generation, now, provider_stalls.observe(screen))
             else:

@@ -12,14 +12,16 @@ try:
     from .question_screen import parse_question
     from .terminal_state import (
         AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE,
-        agy_command_approval, agy_mcp_approval, agy_url_approval, approval_menu, current_modal_activity, normalize,
+        agy_command_approval, agy_mcp_approval, agy_url_approval, approval_menu, claude_chrome_question,
+        current_modal_activity, normalize, pane_fenced_rows,
     )
 except ImportError:  # executable dashboard/server.py
     from provider_stalls import locked_events, save_events
     from question_screen import parse_question
     from terminal_state import (
         AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE,
-        agy_command_approval, agy_mcp_approval, agy_url_approval, approval_menu, current_modal_activity, normalize,
+        agy_command_approval, agy_mcp_approval, agy_url_approval, approval_menu, claude_chrome_question,
+        current_modal_activity, normalize, pane_fenced_rows,
     )
 
 
@@ -38,6 +40,8 @@ class Screen:
 
     def message(self, name):
         quote = "\n".join("> " + line for line in self.lines)
+        if not quote:
+            quote = "端末の選択肢を確認してください。自動応答はしていません。"
         return (f"{name} が人の操作待ち（{self.kind}）",
                 f"ORRERY Dashboard の自動通知です。子 `{name}` が `{self.kind}` の画面で"
                 f"{WAIT_SECONDS}秒以上待っています。\n\n{quote}")
@@ -52,12 +56,58 @@ def _numbered_menu(rows, options, *, cursor):
             and tuple(row.removeprefix(cursor) for row in rows) == options)
 
 
+def _controls(row):
+    return " ".join(row.casefold().split()).replace(" • ", " · ")
+
+
+def _menu_start(rows):
+    """A contiguous 1..N menu ending immediately before the controls."""
+    selected = 0
+    index = len(rows) - 1
+    numbers = []
+    while index > 0:
+        match = re.fullmatch(r"([❯›>→]\s+)?([1-9]\d?)[.)]\s+\S.*", rows[index - 1])
+        if not match:
+            break
+        index -= 1
+        selected += bool(match[1])
+        numbers.append(int(match[2]))
+    if selected == 1 and len(numbers) >= 2 and numbers == list(range(len(numbers), 0, -1)):
+        return index
+    return None
+
+
+def _unfamiliar_choice(rows):
+    # Observation only. No arbitrary text from an unfamiliar menu goes to Mail.
+    if len(rows) < 3:
+        return None
+    footer = _controls(rows[-1])
+    if footer != "enter to confirm":
+        if not re.fullmatch(r"(?:keyboard: )?(?:↑/?↓|enter|esc|tab)\s+.+", footer):
+            return None
+        if not re.search(r"\benter\b", footer) or not re.search(r"\besc(?:ape)?\b|↑/?↓", footer):
+            return None
+    start = _menu_start(rows)
+    if start is not None:
+        # Do not reinterpret incomplete known approvals as a different wait.
+        if any(row.startswith(("Trust this folder?", "Hooks need review", "Allow access to this URL?", "Allow calling this tool?"))
+               for row in rows[max(0, start - 8):start]):
+            return None
+        return Screen("choice", ())
+    return None
+
+
+def choice_wait(evidence):
+    """Only modal choices override the roster's ordinary idle prompt."""
+    return isinstance(evidence, Screen) and evidence.kind in {"choice", "login", "trust", "consent", "other"}
+
+
 def _codex_choice(rows):
     # The quit shortcut varies across terminals. Keep only fixed UI text
     # for Mail, even if a new footer prevents automatic confirmation.
     footer = re.sub(r"\s+·\s+(?!esc\s)\S+\s+quit$", "", rows[-1])
-    if len(rows) >= 4 and footer.lower().startswith("enter "):
-        controls = " ".join(footer.split())
+    controls = _controls(footer)
+    if len(rows) >= 4 and controls.startswith("enter "):
         menu = rows[-3:-1]
         # The folder heading may already have scrolled off a short pane.
         if any(row.startswith("Trust this folder?") for row in rows[:-3]):
@@ -71,64 +121,74 @@ def _codex_choice(rows):
                         for row in rows[:-3])):
             return Screen("trust", ("Folder access", "Open restricted"))
 
-    if footer == "enter continue · esc skip" and _numbered_menu(rows[-4:-1], (
-            "1. Update now (runs `npm install -g @openai/codex`)", "2. Skip", "3. Skip until next version"),
-            cursor="› ") and any(re.fullmatch(r"Update available · \d+\.\d+\.\d+ → \d+\.\d+\.\d+", row)
-                                   for row in rows[:-4]):
-        return Screen("other", ("Update available", footer))
+    if controls == "enter/esc confirm" and _menu_start(rows):
+        return Screen("choice", ())
+    if (re.fullmatch(r"enter (?:continue|select) · esc skip", controls)
+            and (start := _menu_start(rows)) and any(row.startswith("Update available") for row in rows[:start])
+            and any("skip" in row.casefold() for row in rows[start:-1])):
+        return Screen("other", ("Update available",))
 
     login = "Choose how you want to use Codex."
-    if footer == "Press enter to continue" and login in rows[:-1]:
-        options = [row for row in rows[rows.index(login) + 1:-1] if re.match(r"^(?:> )?\d+\. ", row)]
-        if _numbered_menu(options, ("1. Sign in with ChatGPT", "2. Sign in with Device Code",
-                                   "3. Sign in another way"), cursor="> "):
-            return Screen("login", (login, footer))
+    if controls.rstrip(".…") == "press enter to continue" and login in rows[:-1]:
+        options = [row for row in rows[rows.index(login) + 1:-1] if re.match(r"^(?:[>›❯] )?\d+\. ", row)]
+        if (len(options) >= 2 and sum(row.startswith(("> ", "› ", "❯ ")) for row in options) == 1
+                and all(re.match(rf"^(?:[>›❯] )?{i}\. sign in\b", row, re.I) for i, row in enumerate(options, 1))):
+            return Screen("login", (login,))
 
     model = "Select Model and Effort"
-    if footer == "enter select · esc back" and model in rows[:-1]:
+    if controls == "enter select · esc back" and model in rows[:-1]:
         options = [row for row in rows[rows.index(model) + 1:-1] if row not in {"↑", "↓"}]
         if (len(options) >= 2 and sum(row.startswith("› ") for row in options) == 1
                 and all(re.fullmatch(r"(?:› )?[1-9]\d*\. \S.*", row) for row in options)):
-            return Screen("other", (model, footer))
+            return Screen("other", (model,))
     return None
 
 
 def _claude_choice(rows):
     footer = rows[-1]
-    if footer == "Enter to confirm · Esc to cancel" and any(
-            row.startswith("Quick safety check:") for row in rows[:-3]):
+    controls = _controls(footer)
+    if (re.fullmatch(r"enter (?:to )?confirm(?: · esc (?:to )?(?:cancel|exit))?", controls)
+            and any(_controls(row).startswith("quick safety check") for row in rows[:-3])):
         options = rows[-3:-1]
         if (sum(row.startswith("❯ ") for row in options) == 1
-                and {row.removeprefix("❯ ") for row in options} == {"No, exit", "Yes, I trust this folder"}):
-            return Screen("trust", ("Quick safety check", footer))
+                and {re.sub(r"^(?:❯ )?(?:[12]\. )?", "", _controls(row)) for row in options}
+                == {"no, exit", "yes, i trust this folder"}):
+            return Screen("trust", ("Quick safety check",))
+    if (len(rows) >= 3 and rows[-2:] == ["Yes", "No"]
+            and re.fullmatch(r"Do you trust .*folder[?]", rows[-3])):
+        return Screen("trust", ("Do you trust",))
+    if claude_chrome_question(rows):
+        return Screen("other", ("Claude in Chrome",))
+    if (controls.startswith("syntax theme:") and any("/theme" in row for row in rows[:-1])
+            and any("text style" in row.casefold() for row in rows[:-1])
+            and any(row.startswith("❯ ") for row in rows[:-1])):
+        return Screen("other", ("/theme",))
+    if (re.search(r"press enter to continue[.…]*$", controls)
+            and any(row.startswith(("Security notes", "Login successful")) for row in rows)):
+        return Screen("other", ("Press Enter to continue",))
+    if controls in {"esc to cancel", "esc cancel"} and (start := _menu_start(rows)):
+        if re.fullmatch(r"(?:select|choose) (?:a )?login method:?", _controls(rows[start - 1])):
+            return Screen("login", ("login method",))
 
-    if (footer == "Esc to cancel" and len(rows) >= 6 and rows[-5] == "Select login method:"
-            and "Login" in rows[-12:-5]):
-        options = rows[-4:-1]
-        prefixes = ("1. Claude account with subscription · ", "2. Anthropic Console account · ",
-                    "3. 3rd-party platform · ")
-        if (sum(row.startswith("❯ ") for row in options) == 1
-                and all(row.removeprefix("❯ ").startswith(prefix) for row, prefix in zip(options, prefixes))):
-            return Screen("login", ("Select login method:", footer))
-
-    if (footer == "s to use this session only · Enter to save · Esc to cancel"
+    if (controls == "s to use this session only · enter to save · esc to cancel"
             and "Select model" in rows[:-1]
             and any(re.match(r"^❯ [1-9]\d*\. ", row) for row in rows[:-1])):
-        return Screen("other", ("Select model", footer))
+        return Screen("other", ("Select model",))
     return None
 
 
 def _hermes_choice(rows):
-    if len(rows) >= 5 and "Help improve Hermes?" in rows[:-4]:
+    if len(rows) >= 5 and any("hermes" in row.casefold() for row in rows[:-4]):
         choices = rows[-3:]
-        if (" ".join(rows[-4].split()) == "↑↓ navigate ENTER/SPACE select ESC cancel"
-                and sum(row.startswith("→ ") for row in choices) == 1
-                and tuple(re.sub(r"^(?:→ )?\([○●]\) ", "", row) for row in choices) == (
-                    "Collect and send to Nous", "Collect locally only", "No thanks")):
-            return Screen("consent", ("Help improve Hermes?", "↑↓ navigate  ENTER/SPACE select  ESC cancel"))
-    if rows[-3:] == ["It looks like Hermes isn't configured yet -- no API keys or providers found.",
-                     "Run:  hermes setup", "Run setup now? [Y/n]"]:
-        return Screen("login", ("Run setup now? [Y/n]",))
+        if (re.fullmatch(r"↑/?↓ navigate enter(?:/space)? select esc cancel", _controls(rows[-4]))
+                and sum(row.startswith(("→ ", "❯ ")) for row in choices) == 1
+                and all(re.fullmatch(r"(?:[→❯]\s+)?\([○●]\)\s+\S.*", row) for row in choices)):
+            if any("collect" in row.casefold() for row in choices):
+                return Screen("consent", ("Hermes",))
+            return Screen("choice", ())
+    if (len(rows) >= 2 and re.search(r"\bhermes setup\b", rows[-2], re.I)
+            and re.fullmatch(r".*\bsetup\b.*\?\s*\[y/n\]", rows[-1], re.I)):
+        return Screen("login", ("hermes setup",))
 
     if len(rows) >= 8 and rows[-2] == "❯" and rows[-3] == rows[-1] and re.fullmatch(r"─{8,}", rows[-1]):
         panel = rows[-18:-3]
@@ -142,12 +202,12 @@ def _hermes_choice(rows):
 
 
 def _dsh_choice(rows):
-    footer = "←/→ step · Enter act on this step / go next · Esc skip the guide"
-    title = "Welcome to dsh-TUI"
-    if (rows[-1] == footer and title + "  Step 1 of 4" in rows[:-1]
-            and "❯ Check again" in rows[:-1]
-            and "✗ No usable credential, so the check cannot start" in rows[:-1]):
-        return Screen("login", (title, footer))
+    if (re.fullmatch(r"←/?→ step .*?\benter\b.+\besc\b.+", _controls(rows[-1]))
+            and any(re.search(r"\bdsh(?:-tui)?\b.*\bstep \d+(?: of |\s*/\s*)\d+", _controls(row)) for row in rows[:-1])
+            and any(row.startswith("❯ ") for row in rows[-5:-1])):
+        if any(re.search(r"no .*(?:credential|api.key)", row, re.I) for row in rows[:-1]):
+            return Screen("login", ("Enter", "Esc"))
+        return Screen("choice", ())
 
     controls = "Tab / Shift+Tab providers · ↑/↓ model · Enter select · Esc cancel"
     # The picker sits directly above the input box, on both welcome and chat.
@@ -167,19 +227,18 @@ def _dsh_choice(rows):
                 panel = rows[max(0, index - 14):index]
                 break
     for index, row in enumerate(panel[:-1]):
-        if (row == "Model" and re.fullmatch(re.escape(controls) + r"(?: {4,}\S.*)?", panel[index + 1])
-                and "Reasoning effort  ←/→ adjust" in panel[index + 2:]
+        if (row == "Model" and _controls(panel[index + 1]).startswith(_controls(controls))
+                and any(_controls(item) == "reasoning effort ←/→ adjust" for item in panel[index + 2:])
                 and any(row.startswith("❯ ") for row in panel[index + 2:])):
-            return Screen("other", ("Model", controls))
+            return Screen("other", ("Model",))
     return "clear" if welcome else None
 
 
 def _agy_choice(rows):
-    footer = "↑/↓ Navigate · enter Select"
-    if (len(rows) >= 5 and rows[-1] == footer and rows[-4] == "Select login method:"
-            and rows[-5] == "Welcome to the Antigravity CLI. You are currently not signed in."
-            and _numbered_menu(rows[-3:-1], ("1. Google OAuth", "2. Use a Google Cloud project"), cursor="> ")):
-        return Screen("login", ("Select login method:", footer))
+    if (re.fullmatch(r"↑/?↓ navigate (?:· )?enter (?:select|confirm)", _controls(rows[-1]))
+            and (start := _menu_start(rows))
+            and re.fullmatch(r"(?:select|choose) (?:a )?login method:?", _controls(rows[start - 1]))):
+        return Screen("login", ("login method",))
     return None
 
 
@@ -195,12 +254,11 @@ def observe(text, program, activity):
         return None
     choice = _CHOICE.get(program)
     if choice and (screen := choice(rows)):
-        return screen
+        if not isinstance(screen, Screen) or len(rows) - 1 not in pane_fenced_rows(rows):
+            return screen
     if question := parse_question(text, program):
         # Controls are fixed native strings. Never include questions or drafts in Mail.
         return Screen("question", (question["control"],))
-    if activity in {"wait", "work", "question"}:
-        return "clear"
     if activity == "ask":
         if program == "dsh":
             title = ("⏳ 等待审批" if any("⏳ 等待审批" in row or "Esc 拒绝" in row for row in rows)
@@ -226,6 +284,11 @@ def observe(text, program, activity):
                 return Screen("approval", ("Allow calling this tool?", AGY_MCP_APPROVAL_CONTROLS))
             if agy_command_approval(rows):
                 return Screen("approval", ("Run this command?",))
+    if (choice and activity not in {"work", "question"} and (screen := _unfamiliar_choice(rows))
+            and len(rows) - 1 not in pane_fenced_rows(rows)):
+        return screen
+    if activity in {"wait", "work", "question"}:
+        return "clear"
     if program == "agy" and len(rows) >= 4 and rows[-1].startswith("? for shortcuts"):
         if (rows[-4] == rows[-2] and re.fullmatch(r"[─━]{8,}", rows[-2])
                 and re.fullmatch(r">(?:\s.*)?", rows[-3])):

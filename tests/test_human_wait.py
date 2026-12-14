@@ -28,6 +28,105 @@ def sample(capture, evidence, **changes):
                    human_wait=evidence), **changes}
 
 
+MAC_STARTUP = json.loads((FIXTURES / "native_activity/startup-macos.json").read_text())["cases"]
+
+
+def _capture(monkeypatch, program, text):
+    for attr in ("_rt_cache", "_NATIVE_CONTEXT_CACHE", "_human_wait_captures", "_provider_captures"):
+        monkeypatch.setattr(server, attr, {})
+    name = "ChildCurie"
+    registered = "antigravity" if program == "agy" else program
+    runtime = server._roster_runtime(name, dict(created=101, session_id="$1"), registered, {name: text})
+    return runtime["act_state"], server._human_wait_captures[name][2][program]
+
+
+@pytest.mark.parametrize("program", ["codex-cli", "antigravity"])
+def test_roster_uses_only_registered_program_for_cached_choice(monkeypatch, program):
+    text = next(case["active"] for case in MAC_STARTUP if case["program"] == "claude")
+    state, evidence = _capture(monkeypatch, "claude", text)
+    assert state == "ask" and human_wait.choice_wait(evidence)
+    session = dict(created=101, session_id="$1")
+    name = "ChildCurie"
+    monkeypatch.setattr(server, "_runtime_screen", lambda *_: pytest.fail("unexpected recapture"))
+    for alias in (program, "claude-code", program):
+        runtime = server._roster_runtime(name, session, alias, {})
+        native = human_wait.PROGRAMS[alias]
+        mail = server._human_wait_captures[name][2][native]
+        assert (runtime["act_state"] == "ask") == human_wait.choice_wait(mail) == (native == "claude")
+
+
+@pytest.mark.parametrize("case", MAC_STARTUP, ids=lambda case: case["program"])
+def test_isolated_macos_startup_capture(monkeypatch, case):
+    state, evidence = _capture(monkeypatch, case["program"], case["active"])
+    if case["kind"] is None:
+        assert state != "ask" and not isinstance(evidence, human_wait.Screen)
+    else:
+        assert state == "ask" and evidence.kind == case["kind"]
+
+
+@pytest.mark.parametrize("program,cursor", [
+    ("claude", "❯"), ("codex", "›"), ("dsh", "❯"), ("hermes", "→"), ("agy", ">"),
+])
+@pytest.mark.parametrize("heading,extra", [("Private prompt?\n", ""), ("", ""), ("", "  3. Other\n")])
+def test_unfamiliar_menu_is_visible_and_notifies_once_without_quoting(tmp_path, monkeypatch, program, cursor, heading, extra):
+    text = f"{heading}{cursor} 1. Private option\n  2. Alternative\n{extra}ENTER choose • ESC return"
+    state, evidence = _capture(monkeypatch, program, text)
+    assert state == "ask" and evidence == human_wait.Screen("choice", ())
+    sent = []
+    monitor = human_wait.Monitor(tmp_path / "human-waits.json",
+        lambda row, screen: sent.append((row["capture_id"], screen.message(row["name"]))) or "sent")
+    for capture in (0, 10, 19, 20, 30, 40):
+        monitor.tick([sample(capture, evidence, program=program)])
+    assert len(sent) == 1 and sent[0][0] == 20 and "Private" not in str(sent)
+    for bad in (text.replace(cursor, " "), text.replace("  2.", f"{cursor} 2."),
+                text.replace("  2.", "  3."), text.rsplit("\n", 1)[0], text + "\nLater output"):
+        assert not isinstance(observed(bad, program), human_wait.Screen)
+
+
+def test_unknown_menu_fallback_preserves_hook_review_checks():
+    text = """Hooks need review
+1 hook is new or changed.
+Hooks can run outside the sandbox after you trust them.
+› 1. Review hooks
+  2. Trust all and continue
+  3. Continue without trusting (hooks won't run)
+enter confirm · esc skip"""
+    assert observed(text, "codex").kind == "trust"
+    incomplete = text.replace("  3. Continue without trusting (hooks won't run)\n", "")
+    assert not isinstance(observed(incomplete, "codex"), human_wait.Screen)
+
+
+@pytest.mark.parametrize("program", ["claude", "codex", "dsh", "hermes", "agy"])
+def test_unnumbered_output_is_not_a_generic_choice(monkeypatch, program):
+    pane = "Settings prompt\n  ❯ Allow\n    Deny\n  Enter to confirm"
+    state, evidence = _capture(monkeypatch, program, pane)
+    assert state != "ask" and not isinstance(evidence, human_wait.Screen)
+
+
+@pytest.mark.parametrize("case_id,changes", [
+    ("claude-folder-trust", [("Enter to confirm · Esc to cancel", "enter confirm • esc exit")]),
+    ("claude-login", [("Claude account with subscription", "Subscription"), ("Esc to cancel", "esc cancel")]),
+    ("codex-update", [("npm install -g", "npm update"), ("enter continue", "ENTER select")]),
+    ("codex-login", [("Device Code", "browser"), ("Press enter", "Press Enter")]),
+    ("dsh-onboarding-credentials", [("Step 1 of 4", "Step 1 of 5"), ("Check again", "Retry"),
+                                    ("act on this step / go next", "next")]),
+    ("hermes-setup", [("Run:  hermes setup", "Try hermes setup"), ("Run setup now?", "Start setup?")]),
+    ("hermes-metrics-consent", [("Help improve Hermes?", "Improve Hermes"),
+                                 ("No thanks", "Decline"), ("ENTER/SPACE", "Enter")]),
+    ("agy-login", [("Welcome to the Antigravity CLI. You are currently not signed in.", ""),
+                   ("Google OAuth", "Continue with Google"), ("enter Select", "ENTER Confirm")]),
+])
+def test_startup_copy_changes_do_not_hide_the_choice(case_id, changes, monkeypatch):
+    case = next(item for item in NATIVE_WAITS["cases"] if item["id"] == case_id)
+    text = case["active"]
+    for old, new in changes:
+        assert old in text
+        text = text.replace(old, new)
+    state, evidence = _capture(monkeypatch, case["program"], text)
+    assert state == "ask" and evidence.kind == case["kind"]
+    assert not isinstance(observed(text + "\nLater output", case["program"]), human_wait.Screen)
+
+
 def test_compact_hermes_question_is_a_human_wait_without_quoting_the_body():
     capture = (FIXTURES / 'native_activity/hermes-clarify-compact.txt').read_text()
     assert harness_activity.parse_activity(capture,'hermes')=='question'
@@ -338,7 +437,8 @@ def test_trust_wait_reaches_roster_and_parent_once(tmp_path, monkeypatch, footer
     monkeypatch.setattr(server, "_rt_cache", {})
     monkeypatch.setattr(server, "_human_wait_captures", {})
     monkeypatch.setattr(server, "_provider_captures", {})
-    runtime = server._agent_runtime("ChildCurie", 101, "$1", screen=pane)
+    runtime = server._roster_runtime("ChildCurie", dict(created=101, session_id="$1"),
+                                     "codex-cli", {"ChildCurie": pane})
     assert runtime["act_state"] == "ask"
     evidence = server._human_wait_captures["ChildCurie"][2]["codex"]
     mail = []

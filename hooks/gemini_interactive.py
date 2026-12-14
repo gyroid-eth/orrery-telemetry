@@ -889,8 +889,11 @@ def top_level_argv(binary, cwd, model, effort):
 
 
 def _mcp_menu(rows):
-    return ("MCP Servers" in rows
-            and any(row.startswith("Keyboard: ↑/↓ Navigate") and "esc Exit" in row for row in rows))
+    # Layout and capitalization vary by CLI version. Keep both the menu title
+    # and its navigation/exit controls mandatory before allowing Escape.
+    return (any(" ".join(row.split()).casefold() == "mcp servers" for row in rows)
+            and any(re.fullmatch(r"keyboard:\s*↑/?↓\s+navigate\s+.*?\besc\s+exit", row, re.I)
+                    for row in rows))
 
 
 def _ready_mcp_servers(rows):
@@ -898,7 +901,7 @@ def _ready_mcp_servers(rows):
         return set()
     return {
         match[1] for row in rows
-        if (match := re.match(r"^(?:>\s+)?✓\s+(\S+)\s+Tools:\s+\S", row))
+        if (match := re.match(r"^(?:>\s+)?✓\s+(\S+)\s+Tools:\s+\S", row, re.I))
     }
 
 

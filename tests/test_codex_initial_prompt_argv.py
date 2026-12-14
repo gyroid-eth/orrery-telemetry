@@ -150,7 +150,7 @@ def _extract(func: str) -> str:
 
 def _launcher_functions() -> str:
     names = ("launch_failure", "spawn_reason", "pane_nonblank_tail", "pane_normalize_nbsp", "codex_trust_without_selection",
-             "codex_trust_target_matches", "codex_accept_trust_dialog", "codex_trust_screen_up", "codex_turn_running_on_screen",
+             "trust_target_matches", "codex_accept_trust_dialog", "codex_trust_screen_up", "codex_turn_running_on_screen",
              "injection_utf8_locale", "codex_task_pinned_on_screen", "codex_turn_finished_on_screen",
              "codex_model_migration_screen_up", "codex_watch_initial_task")
     return "\n".join(_extract(name) for name in names)
@@ -366,10 +366,11 @@ UPGRADE_MIGRATION = "  Codex just got an upgrade. Introducing gpt-5.1.\n\n  ente
 
 @pytest.mark.parametrize(("screen", "receipt"), [
     (MODEL_MIGRATION, "unknown"),
+    (MODEL_MIGRATION.replace("^c quit", "Ctrl+C quit"), "unknown"),
     (NARROW_MODEL_MIGRATION, "bound"),
     (RETIRED_MIGRATION, "bound"),
     (UPGRADE_MIGRATION, "unknown"),
-], ids=["first-choice", "second-choice-wrapped-bound", "retired-model-continue-bound", "upgrade-continue"])
+], ids=["first-choice", "alternate-key", "second-choice-wrapped-bound", "retired-model-continue-bound", "upgrade-continue"])
 def test_codex_model_migration_fails_before_the_deadline(tmp_path, screen, receipt):
     result, keys, notes = _watch(tmp_path, [screen], [receipt])
     assert "STATUS=4 VERIFIED=false" in result.stdout, result.stderr

@@ -1,0 +1,30 @@
+{
+  "source": "macOS, 2026-12-14. Initial tmux panes in temporary homes, no input. Logos and padding omitted, workspace anonymized. dsh opened the idle editor.",
+  "cases": [
+    {
+      "program": "claude",
+      "kind": "other",
+      "active": "Choose the text style that looks best with your terminal\n To change this later, run /theme\n\n ❯ ✔ Auto (match terminal)\n     Dark mode\n     Light mode\n     Dark mode (colorblind-friendly)\n     Light mode (colorblind-friendly)\n     Dark mode (ANSI colors only)\n     Light mode (ANSI colors only)\n\n ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n  1  function greet() {\n  2 -  console.log(\"Hello, World!\");\n  2 +  console.log(\"Hello, Claude!\");\n  3  }\n ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n  Syntax theme: Monokai Extended (ctrl+t to disable)"
+    },
+    {
+      "program": "codex",
+      "kind": "login",
+      "active": "  Welcome to Codex, OpenAI's command-line coding agent\n\n  Choose how you want to use Codex.\n\n> 1. Sign in with ChatGPT\n     Usage included with Plus, Pro, Business, and Enterprise plans\n\n  2. Sign in with Device Code\n     Sign in from another device with a one-time code\n\n  3. Sign in another way\n     Use an API key or another provider\n\n  Press enter to continue"
+    },
+    {
+      "program": "hermes",
+      "kind": "login",
+      "active": "It looks like Hermes isn't configured yet -- no API keys or providers found.\n\n  Run:  hermes setup\n\nRun setup now? [Y/n]"
+    },
+    {
+      "program": "dsh",
+      "kind": null,
+      "active": "╭──────────────────────────────────────────────────────────────────────╮\n                   │ ❯ Say something, or type / for commands…                             │\n                   ╰──────────────────────────────────────────────────────────────────────╯\n                     deepseek-flash  ·  Max  ·  standard  ·  Workspace read/write\n\n\n\n\n\n\n\n  /fixture/workspace                                                     dsh-tui v0.16.1\n                                                                                ▸ DSH · dsh-core v0.2.1-rc.2\n                                                                   Claude · Not installed · Enter to install\n                                                                                  Codex · codex-cli v0.177.3"
+    },
+    {
+      "program": "agy",
+      "kind": "login",
+      "active": " Welcome to the Antigravity CLI. You are currently not signed in.\n\n Select login method:\n > 1. Continue with Google\n   2. Use enterprise SSO\n\n   ↑/↓ Navigate · enter Select"
+    }
+  ]
+}
