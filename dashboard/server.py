@@ -12133,6 +12133,8 @@ def _native_context_runtime(session, created, session_id, program, *, screen=_RE
                 if elapsed is not None:
                     result['work_secs'], result['work_disp'] = _dur(*elapsed)
                 evidence = human_wait.observe(screen, program, result['act_state'])
+                if human_wait.choice_wait(evidence):
+                    result['act_state'] = 'ask'
                 phase = reader_compaction(screen, (program,))
                 if phase:
                     result["_reader_compaction"] = phase
@@ -12183,7 +12185,7 @@ def _agent_runtime(
                 out = _parse_runtime(screen, current_activity=current)
                 observed = {program: human_wait.observe(screen, program, current[0])
                             for program in ("codex", "claude", "agy")}
-                if isinstance(observed["codex"], human_wait.Screen) and observed["codex"].kind == "trust":
+                if any(map(human_wait.choice_wait, observed.values())):
                     out["act_state"] = "ask"
                 with _rt_lock:
                     _provider_captures[session] = (generation, now, provider_stalls.observe(screen))

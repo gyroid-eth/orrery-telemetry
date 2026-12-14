@@ -131,7 +131,7 @@ def _executable(path: pathlib.Path, text: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
-def _launch(tmp_path, screens, *, die_after=0, unknown=False):
+def _launch(tmp_path, screens, *, die_after=0, unknown=False, worktree=False):
     """Run a pre-registered Claude launch against a fake tmux.
 
     ``screens`` are shown on successive polls (capture-pane without -S); the
@@ -167,11 +167,23 @@ def _launch(tmp_path, screens, *, die_after=0, unknown=False):
         "    n=$(cat \"$count_file\" 2>/dev/null || echo 0)\n"
         "    printf 'screen=%s %s\\n' \"$n\" \"${*:2}\" >> \"$FAKE_DIR/keys\" ;;\n"
         "  kill-session) rm -f \"$FAKE_DIR/alive\" ;;\n"
-        "  display-message) printf 'ParentAgent\\n' ;;\n"
+        "  display-message)\n"
+        "    if [[ \"${!#}\" == '#{pane_current_path}' ]]; then\n"
+        "      if [[ -n \"$FAKE_MOVED_AFTER_DOWN\" && -s \"$FAKE_DIR/keys\" ]]; then echo \"$FAKE_DIR/work\";\n"
+        "      else echo \"$FAKE_DIR/wt/Probe-Curie\"; fi\n"
+        "    else echo ParentAgent; fi ;;\n"
         "esac\n",
     )
     _executable(bindir / "sleep", "#!/bin/bash\nexit 0\n")
     _executable(bindir / "claude", "#!/bin/bash\nexit 0\n")
+    if worktree:
+        _executable(bindir / "git", """#!/bin/bash
+case "$3" in
+  rev-parse) [[ "$4" == --git-dir ]] || exit 1; echo .git ;;
+  show-ref) exit 1 ;;
+  worktree) if [[ "$4" == add ]]; then mkdir -p "$5"; fi ;;
+esac
+""")
     handoff = tmp_path / "child-token"
     handoff.write_text("child-owner-token", encoding="utf-8")
     handoff.chmod(0o600)
@@ -194,6 +206,7 @@ def _launch(tmp_path, screens, *, die_after=0, unknown=False):
         "AGENTSTACK_REGISTER_LIB": str(ROOT / "bin" / "lib" / "agentstack-register.sh"),
         "AGENTSTACK_MCP_PROXY": str(tmp_path / "missing-proxy"),
         "AGENTSTACK_TERMINAL": "none",
+        "AGENTSTACK_WORKTREE_ROOT": str(tmp_path / "wt"),
         "FAKE_TMUX_LOG": str(log),
         "FAKE_DIR": str(tmp_path),
         "FAKE_DIE_AFTER": str(die_after),
@@ -208,9 +221,10 @@ def _launch(tmp_path, screens, *, die_after=0, unknown=False):
     pathlib.Path(env["HOME"]).mkdir()
     result = subprocess.run(
         ["/bin/bash", str(SPAWN), "--pre-registered", "Probe-Curie",
-         "--child-token-file", str(handoff), "task", str(workdir)],
+         *(["--worktree"] if worktree else []), "--child-token-file", str(handoff), "task", str(workdir)],
         cwd=ROOT, env=env, text=True, capture_output=True, timeout=60, check=False,
     )
+    assert log.exists(), result.stderr
     calls = log.read_text(encoding="utf-8").splitlines()
     polls = int((tmp_path / "polls").read_text()) if (tmp_path / "polls").exists() else 0
     incidents = runtime / "spawn_incidents.log"
@@ -298,6 +312,14 @@ def test_the_theme_screen_alone_is_not_mistaken_for_first_run_setup(tmp_path):
     assert "first-run setup" not in result.stderr
 
 
+def test_claude_worktree_changed_after_down_gets_no_enter(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_MOVED_AFTER_DOWN", "1")
+    result, _, _, _ = _launch(tmp_path, [TRUST_CANONICAL, TRUST_CANONICAL, TRUST_CANONICAL_YES],
+                               worktree=True)
+    assert result.returncode != 0
+    assert _keys_with_screens(tmp_path) == ["screen=2 -t Probe-Curie Down"]
+
+
 def test_chrome_question_replacing_the_trust_dialog_gets_no_key(tmp_path):
     """The wait loop saw the trust dialog, but by the time the trust helper
     captured again the Chrome question was up: no key may be sent."""
@@ -330,14 +352,16 @@ def test_new_trust_dialog_that_turns_into_the_question_after_down_gets_no_enter(
     assert "Yes row is not selected; not pressing Enter" in result.stderr
 
 
-def test_canonical_trust_screen_is_recognised_and_yes_is_confirmed(tmp_path):
+@pytest.mark.parametrize("worktree", [False, True], ids=["ordinary", "worktree"])
+def test_canonical_trust_screen_is_recognised_and_yes_is_confirmed(tmp_path, worktree):
     """2.1.341 on WSL2: no option numbers, "No, exit" first and selected, and
     a lowercase footer. The footer was not recognised, so the screen read as an
     unknown choice and the launch stopped; a bare Enter would have chosen No."""
     result, calls, polls, incidents = _launch(
-        tmp_path, [TRUST_CANONICAL, TRUST_CANONICAL, TRUST_CANONICAL_YES, READY])
+        tmp_path, [TRUST_CANONICAL, TRUST_CANONICAL, TRUST_CANONICAL_YES, READY], worktree=worktree)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "Probe-Curie"
+    assert sum("#{pane_current_path}" in call for call in calls) == (2 if worktree else 0)
     assert _keys_with_screens(tmp_path)[:2] == [
         "screen=2 -t Probe-Curie Down",
         "screen=3 -t Probe-Curie C-m",

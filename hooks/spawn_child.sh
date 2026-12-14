@@ -1781,7 +1781,7 @@ claude_trust_dialog_present() {
 }
 
 # Recheck the active pane before each key, including after moving the cursor.
-codex_trust_target_matches() {
+trust_target_matches() {
     local cwd
     cwd="$(tmux display-message -p -t "=$1:" '#{pane_current_path}' 2>/dev/null)" || return 1
     [[ -n "${WORKTREE_DIR:-}" && -d "$cwd" && "$cwd" -ef "$WORKTREE_DIR" ]]
@@ -1806,7 +1806,7 @@ codex_accept_trust_dialog() {
     [[ "$pane_text" == "$detected_screen" ]] || return 0
     selected="$(codex_trust_screen_up "$pane_text" selection)" || return 0
     if [[ "$selected" == 2 ]]; then
-        codex_trust_target_matches "$session_name" || return 1
+        trust_target_matches "$session_name" || return 1
         tmux send-keys -t "$session_name" Up || return 0
         sleep 1
         pane_text="$(tmux capture-pane -t "$session_name" -p 2>/dev/null)" || return 0
@@ -1814,7 +1814,7 @@ codex_accept_trust_dialog() {
         [[ "$(codex_trust_without_selection "$pane_text")" == "$(codex_trust_without_selection "$detected_screen")" ]] || return 0
     fi
     if [[ "$selected" == 1 ]]; then
-        codex_trust_target_matches "$session_name" || return 1
+        trust_target_matches "$session_name" || return 1
         echo "[$log_prefix] Trust dialog detected; accepting with C-m (${attempt}/${max_attempts})" >&2
         tmux send-keys -t "$session_name" C-m
     fi
@@ -1871,8 +1871,8 @@ claude_choice_block_kind() {
         function unnumber(t) { sub(/^[0-9]+\.[[:space:]]*/, "", t); return t }
         # Claude Code 2.1.341 on WSL stopped capitalizing this footer
         # ("enter to confirm · esc to cancel"), so match it case-insensitively.
-        function confirm_footer(t) { return tolower(t) ~ /enter to confirm/ }
-        function footer(t) { return confirm_footer(t) || tolower(t) ~ /esc to / }
+        function confirm_footer(t) { return tolower(t) ~ /^enter[[:space:]]+(to[[:space:]]+)?confirm([[:space:]]|$)/ }
+        function footer(t) { return confirm_footer(t) || tolower(t) ~ /^esc (to )?(cancel|exit)$/ }
         function lead(t,   k) { k = match(t, /[^ ]/); return k ? k : 0 }
         { line[NR] = $0 }
         END {
@@ -1889,7 +1889,7 @@ claude_choice_block_kind() {
             }
             if (sel == 0) {
                 q = 0
-                for (i = n; i >= 1; i--) if (line[i] ~ /Do you trust/) { q = i; break }
+                for (i = n; i >= 1; i--) if (line[i] ~ /^[[:space:]]*Do you trust .*folder[?]/) { q = i; break }
                 if (q == 0) {
                     for (i = 1; i <= n; i++) if (confirm_footer(trim(line[i]))) { print "other"; exit }
                     print "none"; exit
@@ -1898,10 +1898,10 @@ claude_choice_block_kind() {
                 for (i = q + 1; i <= n; i++) {
                     t = unnumber(trim(line[i]))
                     if (t == "" || footer(t)) continue
-                    if (t != "Yes" && t != "No") { print "other"; exit }
+                    if (t != (opts == 0 ? "Yes" : "No")) { print "other"; exit }
                     opts++
                 }
-                print (opts > 0 ? "trust-old" : "none"); exit
+                print (opts == 2 ? "trust-old" : "other"); exit
             }
             rest = substr(line[sel], c + 3)
             textcol = c + 1 + (match(rest, /[^ ]/) - 1)
@@ -1911,10 +1911,11 @@ claude_choice_block_kind() {
             count = 0; yes = 0; no = 0; unknown = 0; picked = ""
             for (i = first; i <= last; i++) {
                 t = (i == sel) ? rest : line[i]
-                t = unnumber(trim(t))
+                t = tolower(unnumber(trim(t)))
+                gsub(/[[:space:]]+/, " ", t)
                 count++
-                if (t == "Yes, I trust this folder") { yes++; if (i == sel) picked = "yes" }
-                else if (t == "No, exit") { no++; if (i == sel) picked = "no" }
+                if (t == "yes, i trust this folder") { yes++; if (i == sel) picked = "yes" }
+                else if (t == "no, exit") { no++; if (i == sel) picked = "no" }
                 else unknown++
             }
             trailing = 0
@@ -1965,6 +1966,12 @@ claude_accept_trust_dialog() {
         echo "[$log_prefix] Claude trust dialog is no longer on screen; not pressing a key (${attempt}/${max_attempts})" >&2
         return 0
     fi
+    # Claude also accepts folder trust for ordinary launches. Only a managed
+    # worktree has a launcher-owned directory to compare against the pane.
+    if [[ -n "${WORKTREE_DIR:-}" ]] && ! trust_target_matches "$session_name"; then
+        echo "[$log_prefix] Cannot confirm the Claude pane is in this launch's worktree; no key sent." >&2
+        return 1
+    fi
     if [[ "$kind" == trust-old ]]; then
         echo "[$log_prefix] Claude trust dialog detected; accepting with C-m (${attempt}/${max_attempts})" >&2
         tmux send-keys -t "$session_name" C-m
@@ -1979,6 +1986,9 @@ claude_accept_trust_dialog() {
         pane_text="$(tmux capture-pane -t "$session_name" -p 2>/dev/null || true)"
         kind="$(claude_choice_block_kind "$pane_text")"
         claude_user_prompt_present "$pane_text" && kind=other
+        if [[ "$kind" == trust-yes && -n "${WORKTREE_DIR:-}" ]]; then
+            trust_target_matches "$session_name" || return 1
+        fi
     fi
     if [[ "$kind" == trust-yes ]]; then
         echo "[$log_prefix] Claude trust dialog detected; selecting 'Yes, I trust this folder' (${attempt}/${max_attempts})" >&2
@@ -2022,11 +2032,11 @@ claude_chrome_question_current() {
 claude_onboarding_present() {
     local text
     text="$(printf '%s' "$1" | pane_normalize_nbsp)"
-    if printf '%s' "$text" | grep -qiF "Choose the text style" \
+    if printf '%s' "$text" | grep -qiE "(choose|select) (the |a )?text style" \
         && printf '%s' "$text" | grep -qiF "/theme"; then
         return 0
     fi
-    if printf '%s' "$text" | grep -qiF "Select login method" \
+    if printf '%s' "$text" | grep -qiE "(select|choose) (a )?login method" \
         && printf '%s' "$text" | grep -qiE "Claude account with subscription|Anthropic Console account"; then
         return 0
     fi
@@ -2045,7 +2055,7 @@ claude_notice_title() {
             n = NR
             while (n > 0 && trim(line[n]) == "") n--
             footer = trim(line[n])
-            if (footer !~ /^Enter to (continue|confirm)[[:space:]]+·[[:space:]]+Esc to (close|cancel)$/) exit
+            if (tolower(footer) !~ /^enter (to )?(continue|confirm)[[:space:]]+·[[:space:]]+esc (to )?(close|cancel)$/) exit
             column = match(line[n], /[^[:space:]]/)
             first = n
             for (i = n - 1; i >= 1; i--) {
@@ -2219,6 +2229,11 @@ wait_for_claude_ready() {
             return 1
         fi
         if [[ "$choice_kind" == trust-* ]]; then
+            if [[ "$USE_WORKTREE" == true && ( -z "${WORKTREE_DIR:-}" || ! "$WORK_DIR" -ef "$WORKTREE_DIR" ) ]]; then
+                launch_failure "code=cli_question cli=Claude"
+                spawn_reason "Claude's working directory does not match the launch worktree."
+                return 1
+            fi
             trust_attempts=$((trust_attempts + 1))
             if ! claude_accept_trust_dialog \
                 "$session_name" "$trust_attempts" "$trust_max" "$log_prefix"; then
@@ -2612,7 +2627,7 @@ codex_model_migration_screen_up() {
     local second='[[:blank:]]*2[.] Use existing model[[:blank:]]*'
     local cursor='[[:blank:]]*›'
     local options="(${cursor}${first}${newline}${second}|${first}${newline}${cursor}${second})"
-    local quit_hint='[[:space:]]+·[[:space:]]+(\^c|⌃c)[[:space:]]+quit[[:space:]]*$'
+    local quit_hint='[[:space:]]+·[[:space:]]+[^[:space:]]+[[:space:]]+quit[[:space:]]*$'
     local confirm_layout="(^|${newline})${options}[[:space:]]+enter/esc confirm${quit_hint}"
     local continue_footer="(^|${newline})[[:blank:]]*enter/esc continue${quit_hint}"
     local migration_copy="(^|${newline})[[:blank:]]*Codex[[:space:]]+(now[[:space:]]+uses[[:space:]]+|just[[:space:]]+got[[:space:]]+an[[:space:]]+upgrade[.])"

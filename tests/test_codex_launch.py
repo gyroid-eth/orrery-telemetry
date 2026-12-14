@@ -121,6 +121,7 @@ def _claude_trust_helpers() -> str:
         "claude_choice_block_kind",
         "claude_trust_screen_to_answer",
         "claude_unknown_choice_present",
+        "trust_target_matches",
         "claude_accept_trust_dialog",
     ))
 
@@ -938,7 +939,7 @@ def test_claude_fresh_directory_trust_gate_is_not_mistaken_for_readiness():
 
     # The helper decides from its own capture, so the stub shows the dialog.
     accepted = _run_bash(
-        trust + "\ntmux() { case \"$1\" in capture-pane) printf '%s\\n' "
+        trust + "\nWORKTREE_DIR=$PWD; tmux() { case \"$1\" in display-message) pwd ;; capture-pane) printf '%s\\n' "
         "'Do you trust the files in this folder?' '  Yes' '  No' ;; "
         "*) printf '%s\\n' \"$*\" ;; esac; }\n"
         + "\nclaude_accept_trust_dialog Child 1 5 test-prefix\n"
@@ -1491,6 +1492,7 @@ def _accept_with_screens(screens: list[str]) -> str:
         'SCREEN_IDX_FILE="$(mktemp)"; printf 0 > "$SCREEN_IDX_FILE"',
         "tmux() {",
         '  case "$1" in',
+        "    display-message) pwd ;;",
         "    capture-pane)",
         '      local idx; idx="$(cat "$SCREEN_IDX_FILE")"',
         '      printf \'%s\' "${SCREENS[$idx]}"',
@@ -1504,6 +1506,7 @@ def _accept_with_screens(screens: list[str]) -> str:
         "sleep() { :; }",
     ]
     env = {f"SCREEN_{i}": screen for i, screen in enumerate(screens)}
+    env["WORKTREE_DIR"] = str(_ROOT)
     script = (
         "SCREENS=(" + " ".join(f'"$SCREEN_{i}"' for i in range(len(screens))) + ")\n"
         + "\n".join(stub_lines)
@@ -1512,6 +1515,14 @@ def _accept_with_screens(screens: list[str]) -> str:
         + "\nclaude_accept_trust_dialog Child 1 5 test-prefix\n"
     )
     return _run_bash(script, env).stdout
+
+
+def test_claude_trust_tolerates_spacing_but_never_accepts_a_new_action():
+    pane = _CLAUDE_SAFETY_CHECK_YES_SELECTED.replace("Yes, I trust", "YES,  I TRUST").replace(
+        "Enter to confirm · Esc to cancel", "enter confirm • esc cancel")
+    assert "Child C-m" in _accept_with_screens([pane])
+    assert "KEYS:" not in _accept_with_screens([pane.replace("I TRUST", "I SHARE")])
+    assert "KEYS:" not in _accept_with_screens(["Do you trust this folder?\n  No"])
 
 
 def test_claude_safety_check_moves_to_yes_before_confirming():
@@ -1649,7 +1660,7 @@ def test_codex_trust_detector_sees_old_and_new_wordings():
     assert _run_bash(detector + '\ncodex_trust_dialog_present "$PANE"\n', {"PANE": _CODEX_FOOTER_PADDED}).returncode != 0
 
 
-_CODEX_TRUST_HELPERS = ("codex_trust_target_matches", "pane_nonblank_tail", "codex_trust_screen_up", "codex_trust_without_selection")
+_CODEX_TRUST_HELPERS = ("trust_target_matches", "pane_nonblank_tail", "codex_trust_screen_up", "codex_trust_without_selection")
 
 def _codex_accept_with_screens(screens: list[str], *, detected_screen: str | None = None) -> list[str]:
     script = _accept_script_with_screens(screens, "codex_accept_trust_dialog",
