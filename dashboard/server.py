@@ -14913,9 +14913,21 @@ def _spawn_correction(payload: dict, result: dict) -> dict:
         return {"hint": "Check GET /api/spawn-names for the exact provider and model IDs, an available harness and its supported efforts."}
     if code == "request_rejected":
         if error.startswith("unknown spawn fields:"):
-            return {"accepted_fields": sorted(_spawn_fields(payload))}
+            from difflib import get_close_matches
+            allowed = _spawn_fields(payload)
+            # Suggest only descriptive fields, never a change to permissions or parentage.
+            choices = sorted((allowed - payload.keys()) & {
+                "name", "role", "group", "task", "dir", "headless", "emoji",
+                "provider", "model", "helper_model", "harness", "effort", "resources",
+            })
+            matches = set()
+            for key in sorted(payload.keys() - allowed)[:8]:
+                if len(key) <= 32:
+                    matches.update(get_close_matches(key, choices, n=1, cutoff=0.8))
+            if matches:
+                return {"hint": "Did you mean " + ", ".join(sorted(matches)) + "?"}
         if error in ("parent name invalid", "task description required"):
-            return {"hint": "Supply a nonempty task and your verified parent name (name@peer for a remote parent). Use standalone=true only for an independent agent."}
+            return {"hint": "Supply a nonempty task and your verified parent name (name@peer for a remote parent)."}
     return {}
 
 

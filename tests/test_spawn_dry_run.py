@@ -157,9 +157,7 @@ def test_unknown_fields_are_http_400_before_model_resolution(
                                "typo": 1})
     assert code == 400
     assert result.pop("failure")["code"] == "request_rejected"
-    fields = result.pop("accepted_fields")
-    assert "headless" in fields and "headles" not in fields
-    assert ("resources" in fields) == (provider == "gemini")
+    assert result.pop("hint") == "Did you mean headless?"
     assert result == {"ok": False, "error": "unknown spawn fields: headles, typo"}
 
 
@@ -277,6 +275,7 @@ def test_spawn_corrections(preview_env, spawn_http, monkeypatch):
     ]:
         status, result = spawn_http({**base, **extra})
         assert status == 400 and expected in result["hint"]
+        assert "standalone" not in result["hint"]
     for key in ("task", "role", "group", "worktree_base", "name"):
         status, result = spawn_http({**base, key: ["invalid"]})
         assert status == 400 and result["error"] == f"{key} must be a string"
@@ -295,3 +294,14 @@ def test_spawn_corrections(preview_env, spawn_http, monkeypatch):
     status, result = spawn_http(base)
     assert status == 400 and result["failure"]["code"] == "credential_keyring_locked"
     assert "hint" not in result and "accepted_fields" not in result
+
+
+def test_spawn_typo_hints_skip_permission_and_parentage_fields(preview_env, spawn_http):
+    base = {"dry_run": True, "task": "check", "standalon": True, "parnt": "Example",
+            "dsh_approval_mod": "invalid", "hermes_permissio": "invalid", "taske": "duplicate"}
+    status, result = spawn_http(base)
+    assert status == 400 and "hint" not in result and "accepted_fields" not in result
+    for provider, hint in [("claude", "Did you mean model?"),
+                           ("gemini", "Did you mean model, resources?")]:
+        status, result = spawn_http({**base, "provider": provider, "modle": "", "resourcs": ""})
+        assert status == 400 and result["hint"] == hint
