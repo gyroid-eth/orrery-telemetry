@@ -989,6 +989,11 @@ def test_e2e_local_qualified_project_routing_untouched(
         },
     )
 
+    for address in (f"project:{other_slug}#LocalBob", "LocalBob@/work/other-proj"):
+        result = node_a.call("send_message", dict(project_key=node_a.project_key, sender_name="LocalAlice",
+                                                   to=[address], subject="Explicit", body_md="Test"))
+        assert result["deliveries"][0]["project"] == "/work/other-proj"
+
     # Send simultaneously to local qualified project AND remote peer!
     res = node_a.call(
         "send_message",
@@ -1584,7 +1589,9 @@ def test_e2e_ambiguous_inbound_recipient_across_projects_returns_409(
     assert "AMBIGUOUS_RECIPIENT" in json.dumps(err)
 
 
-def test_peer_label_colliding_with_existing_project_slug_fails_closed(tmp_path: Path) -> None:
+@pytest.mark.parametrize("self_collision", [False, True])
+def test_peer_label_colliding_with_existing_project_slug(tmp_path: Path, self_collision: bool, caplog, monkeypatch) -> None:
+    monkeypatch.setenv("AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE", "passthrough")
     node_root = tmp_path / "collide-node"
     node_root.mkdir()
     db_path = node_root / "storage.sqlite3"
@@ -1620,19 +1627,19 @@ def test_peer_label_colliding_with_existing_project_slug_fails_closed(tmp_path: 
         slug = asyncio.run(_seed_project())
         assert slug == "peer-collide"
 
-        # Now configure PeerMailRuntime with peer label == slug -> lifespan startup must fail closed!
+        # Only a remote peer collision stops startup.
         cfg_path = node_root / "peer-mail.json"
         cfg_path.write_text(
             json.dumps(
                 {
                     "enabled": True,
-                    "self_label": "machine-a",
+                    "self_label": slug.upper() if self_collision else "machine-a",
                     "bind_ip": "127.0.0.1",
                     "https_port": https_port,
                     "tls_cert_path": cert_a["cert_path"],
                     "tls_key_path": cert_a["key_path"],
                     "peers": {
-                        slug: {
+                        ("machine-b" if self_collision else slug): {
                             "base_url": f"https://127.0.0.1:{peer_port}",
                             "ca_cert_path": cert_b["cert_path"],
                             "cert_sha256": cert_b["cert_sha256"],
@@ -1646,11 +1653,34 @@ def test_peer_label_colliding_with_existing_project_slug_fails_closed(tmp_path: 
 
         async def _boot_colliding() -> None:
             mcp = build_mcp_server(peer_mail_runtime=runtime)
-            async with Client(mcp):
-                pass
+            async with Client(mcp) as client:
+                assert self_collision and runtime.is_running
+                local, other = "/local-project", "/peer-collide"
+                for key in (local, other):
+                    await client.call_tool("ensure_project", {"human_key": key})
+                    await client.call_tool("register_agent", dict(project_key=key, name="SameName",
+                                                                  program="codex", model="fixture"))
+                await client.call_tool("register_agent", dict(project_key=local, name="TestSender",
+                                                              program="codex", model="fixture"))
+                contact = dict(from_agent="TestSender", to_agent="SameName")
+                await client.call_tool("request_contact", dict(contact, project_key=local, to_project=other))
+                await client.call_tool("respond_contact", dict(contact, project_key=other, from_project=local, accept=True))
+                args = dict(project_key=local, sender_name="TestSender", subject="Test", body_md="Test")
+                denied = await client.call_tool("send_message", dict(args, to=["SameName@peer-collide"]),
+                                                raise_on_error=False)
+                assert denied.is_error and "Ambiguous" in str(denied.content)
+                assert "project:peer-collide#SameName" in str(denied.content)
+                for address, expected in (("SameName", local), ("project:peer-collide#SameName", other)):
+                    result = await client.call_tool("send_message", dict(args, to=[address]))
+                    data = result.structured_content
+                    assert data.get("result", data)["deliveries"][0]["project"] == expected
 
-        with pytest.raises(RuntimeError, match="collides with existing local project slug"):
+        if self_collision:
             asyncio.run(_boot_colliding())
+            assert caplog.text.count("collides with a project slug") == 1
+        else:
+            with pytest.raises(RuntimeError, match="collides with existing local project slug"):
+                asyncio.run(_boot_colliding())
         assert not runtime.is_running
     finally:
         reset_database_state()
@@ -1994,11 +2024,13 @@ def test_broadcast_skips_peer_mail_shadow_agents(mtls_pair: tuple[_NodeHandle, _
             "sender_name": "BcastLocalOne",
             "to": [],
             "broadcast": True,
+            "cc": ["BcastLocalOne@peer-b"],
             "subject": "Local broadcast",
             "body_md": "Local agents only",
         },
     )
     assert bcast_res["count"] == 1
+    assert bcast_res["deliveries"][0]["payload"]["cc"] == ["BcastLocalOne"]
     recipients = bcast_res["deliveries"][0]["payload"]["to"]
     assert "BcastLocalTwo" in recipients
     assert not any("@peer-a" in r for r in recipients)
@@ -2217,3 +2249,53 @@ def test_isolated_pair_script_loopback_e2e(tmp_path: Path) -> None:
     assert res.returncode == 0, res.stdout + res.stderr
     payload = json.loads(res.stdout)
     assert payload == {"ok": True, "self_test_loopback": "passed"}
+
+
+@pytest.mark.parametrize("program", ["claude-code", "codex", "dsh", "hermes", "antigravity"])
+def test_self_label_routes_local_cc_alongside_peer(mtls_pair, tmp_path, program):
+    local, remote = mtls_pair
+    tag = program.replace("-", "").title()
+    sender = local.register("Sender" + tag, program=program)
+    copy = local.register("Copy" + tag)["name"]
+    target = remote.register("Target" + tag)["name"]
+    proxy = AgentStackProxy(IdentityStore(tmp_path / "ids"), SnapshotStore(tmp_path / "snap.json"),
+                            AgentMailClient(HttpJsonRpcTransport(local.mcp_url)))
+    session = proxy.bind_direct(agent_name=sender["name"], project_key=local.project_key,
+                                owner_token=sender["registration_token"], program=program)["session_id"]
+    for direct in (True, False):
+        args = dict(to=[target + "@peer-b"], cc=[copy + "@PEER-A"], subject=str(direct), body_md="Test")
+        if direct:
+            result = local.call("send_message", dict(args, project_key=local.project_key,
+                                                      sender_name=sender["name"]))
+        else:
+            result = proxy.send_message(session, **args)
+        assert result["count"] == 2 and "errors" not in result
+        assert result["deliveries"][0]["payload"]["cc"] == [copy]
+    for node, name in [(local, copy), (remote, target)]:
+        inbox = node.call("fetch_inbox", dict(project_key=node.project_key, agent_name=name))
+        assert sorted(m["subject"] for m in inbox) == ["False", "True"]
+
+
+def test_self_label_bcc_reply_and_bad_addresses(mtls_pair):
+    node, other = mtls_pair
+    ok, error = node.call_raw("ensure_project", {"human_key": "/peer-a"})
+    assert not ok and "collides with the local machine label" in str(error)
+    sender = node.register("LabelSender")["name"]
+    local = node.register("LabelLocal")["name"]
+    blind = node.register("LabelBlind")["name"]
+    remote = other.register("LabelRemote")["name"]
+    args = dict(project_key=node.project_key, sender_name=sender, subject="Routing", body_md="Test")
+    result = node.call("send_message", dict(args, to=["@" + local + "@peer-a"],
+                                            bcc=[blind + "@peer-a"]))
+    assert result["count"] == 1
+    original = result["deliveries"][0]["payload"]
+    assert original["to"] == [local]
+    assert len(node.call("fetch_inbox", dict(project_key=node.project_key, agent_name=blind))) == 1
+    reply = node.call("reply_message", dict(project_key=node.project_key, sender_name=local,
+                       message_id=original["id"], body_md="Reply", to=[sender + "@peer-a"],
+                       cc=[remote + "@peer-b"]))
+    assert reply["count"] == 2
+    for invalid in ("LabelLocal@wrong", "@LabelLocal@wrong"):
+        ok, error = node.call_raw("send_message", dict(args, to=[remote + "@peer-b"], cc=[invalid]))
+        assert not ok and "Machine labels: peer-a, peer-b" in str(error)
+    assert len(other.call("fetch_inbox", dict(project_key=other.project_key, agent_name=remote))) == 1
