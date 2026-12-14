@@ -11559,7 +11559,7 @@ def _notice_rows(rows, fenced_rows, start, pattern, *, limit, marker="⚠", wrap
 
 def _activity_boundary(value):
     """Visible prompts, replies and controls interrupt a decoration or draft."""
-    return (value.startswith(("⏺", "❯", "›", ">", "```", "~~~", "Hooks need review",
+    return (value.startswith(("⏺", "❯", "›", "»", ">", "```", "~~~", "Hooks need review",
                               "Run this command?", "Allow calling this tool?", "Allow access to this URL?"))
             or value.lower().startswith(("esc to ", "enter to ", "↑/↓"))
             or _NUMBERED_OPTION_RE.match(value) or _ASK_Q_RE.match(value)
@@ -11765,11 +11765,11 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     codex_warning_suffix = claude_warning_suffix = False
     for index in range(len(lines) - 1, max(-1, len(lines) - CODEX_PROMPT_ROWS - 1), -1):
         # Draft lines are indented, even when they quote a terminal prompt.
-        prompt = re.fullmatch(r"[❯›](?:\s+(.*))?", lines[index])
+        prompt = re.fullmatch(r"[❯›»](?:\s+(.*))?", lines[index])
         if index in fenced_rows or prompt is None or _NUMBERED_OPTION_RE.match(prompt[1] or ""):
             continue
         suffix = lines[index + 1:]
-        is_codex = lines[index].startswith("›")
+        is_codex = lines[index].startswith(("›", "»"))
         if is_codex:
             verified_codex = codex_composer_footer(codex_footer_rows(suffix), prompt[1])
             if verified_codex is None:
@@ -11805,7 +11805,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             claude_warning_suffix = bool(warning)
             break
     extended_codex_footer = verified_codex is not None and verified_codex.extended
-    codex_composer = (composer is not None and lines[composer].startswith("›")
+    codex_composer = (composer is not None and lines[composer].startswith(("›", "»"))
                       and (verified_codex is not None or any(
                           _CTX_CODEX_LEFT_RE.search(row) or _CTX_CODEX_USED_RE.search(row)
                           for row in lines[composer + 1:])))
@@ -11897,7 +11897,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             return True
         return (row[:1].isspace()
                 and value[0] not in _CODEX_WORK_GLYPHS
-                and not value.startswith(("⏺", "❯", "›", "```", "~~~", "Hooks need review"))
+                and not value.startswith(("⏺", "❯", "›", "»", "```", "~~~", "Hooks need review"))
                 and not (_ASK_Q_RE.match(value) or _QUESTION_RE.match(value) or _ASK_CODEX_RE.match(value))
                 and not (_is_activity_glyph(value[0]) and _LAST_T_RE.search(value)))
 
