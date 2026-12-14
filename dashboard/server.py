@@ -15157,6 +15157,12 @@ def _load_child_tools(path):
         raise RuntimeError("child_tools.py is unavailable")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # The browser picker and Windows MCP both need the interactive socket.
+    # Share its probe and invalidation only within the same installation.
+    if _is_wsl():
+        anchor = Path(path).resolve().parents[1] / "dashboard" / "wsl_anchor.py"
+        if anchor.is_file() and anchor == Path(HERE).resolve() / "wsl_anchor.py":
+            module._EGO_ANCHOR = chrome_readiness._windows_anchor()
     return module
 
 
