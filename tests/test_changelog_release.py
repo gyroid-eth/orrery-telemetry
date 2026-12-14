@@ -55,6 +55,16 @@ def test_multiple_fragments_sorted_and_second_run_is_noop(tmp_path):
     assert (root / "CHANGELOG.md").stat().st_mtime_ns == before
 
 
+def test_branch_fragments_follow_numbered_fragments(tmp_path):
+    root = repository(tmp_path)
+    names = ["000260-new", "000251-old", "branch-fix-a", "branch-perf-b"]
+    for name in reversed(names):
+        (root / "changelog.d" / f"{name}.md").write_text(f"### {name}\n")
+    assert release(root, "2026.10.11") == len(names)
+    lines = (root / "CHANGELOG.md").read_text().splitlines()
+    assert [line[4:] for line in lines if line.startswith("### ")] == names + ["Old"]
+
+
 def test_initial_release_and_links(tmp_path):
     root = repository(tmp_path)
     (root / "CHANGELOG.md").write_text("# Changelog\n\nIntroduction.\n")
@@ -223,7 +233,7 @@ def test_migrated_and_new_fragments_use_descending_pr_numbers(tmp_path):
     ]
 
 
-@pytest.mark.parametrize("name", ["251-old.md", "branch-name.md", "README.md"])
+@pytest.mark.parametrize("name", ["251-old.md", "branch-.md", "branch-Bad.md", "README.md"])
 def test_other_md_names_are_rejected_not_consumed(tmp_path, name):
     root = repository(tmp_path)
     (root / "changelog.d" / name).write_text("### New\n\nPending.\n")

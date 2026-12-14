@@ -13,7 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_TITLE = re.compile(r"\d{4}\.\d{2}\.\d{2}(?:\.[1-9]\d*)?")
-FRAGMENT_NAME = re.compile(r"\d{6}-[a-z0-9][a-z0-9-]*\.md")
+FRAGMENT_NAME = re.compile(r"(?:\d{6}|branch)-[a-z0-9][a-z0-9-]*\.md")
 
 
 def markdown_lines(text: str):
@@ -83,7 +83,7 @@ def render_fragment(text: str) -> str:
 def validate_fragment(path: Path) -> str:
     """Validate one whole fragment before CI accepts it or release consumes it."""
     if not FRAGMENT_NAME.fullmatch(path.name):
-        raise ValueError(f"{path.name}: use NNNNNN-description.md (six-digit PR number)")
+        raise ValueError(f"{path.name}: use NNNNNN-description.md (six-digit PR number) or branch-slug.md")
     text = path.read_text(encoding="utf-8")
     # Exhaust the shared scanner: it also rejects an unclosed fence at EOF.
     headings = list(markdown_headings(text))
@@ -93,10 +93,11 @@ def validate_fragment(path: Path) -> str:
 
 
 def read_fragments(root: Path) -> list[tuple[Path, str]]:
-    return [
-        (path, validate_fragment(path))
-        for path in sorted((root / "changelog.d").glob("*.md"), reverse=True)
-    ]
+    numbered, branches = [], []
+    for path in (root / "changelog.d").glob("*.md"):
+        group = branches if path.name.startswith("branch-") else numbered
+        group.append((path, validate_fragment(path)))
+    return sorted(numbered, reverse=True) + sorted(branches)
 
 
 def release_order(version: str) -> tuple[str, int]:

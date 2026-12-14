@@ -33,6 +33,9 @@ dozens of test processes, which can make the machine and the services on it,
 such as Mail, stop responding. Run only the test files related to your change,
 with `-n 2` at most, and leave the full suite to the pull request's CI.
 
+Draft PRs run documentation checks only. Marking a PR ready for review
+starts the normal test plan and its `selected tests passed` check.
+
 With `ORRERY_CI_SHADOW=off`, pull requests whose changes are only Markdown
 files or images under `docs/`, other than the input documents named below, run
 the documentation, anchor, release-note and publication checks on Ubuntu, together with the tests that read the README,
@@ -200,13 +203,14 @@ that should be an explicit review decision, not an accidental omission.
 
 ## Changelog fragments and releases
 
-Each PR adds one `changelog.d/NNNNNN-description.md`: its PR number padded
-with zeros to six digits, followed by a lowercase ASCII slug (letters, digits,
-hyphens). Examples: `changelog.d/000251-changelog-fragments.md` and
-`changelog.d/000260-branch-name.md`. After opening the PR, set its actual number
-before merge. Release notes use descending PR-number order (larger numbers
-first); this is PR order, not merge-time order. Migrated notes use their
-original PR numbers too. Multiple change headings from one PR share its file.
+Each PR adds one file in `changelog.d/`. Use `branch-slug.md` (for example,
+`fix/startup` becomes `branch-fix-startup.md`) or `NNNNNN-description.md`
+with the six-digit zero-padded PR number. Use lowercase ASCII letters, digits
+and hyphens, starting with a letter or digit. No rename is needed for branch
+files. Releases list numbered files in descending PR order, followed by
+branch files in ascending filename order.
+
+Multiple change headings from one PR share its file.
 Start with `### A user-facing change`, followed by the same prose or bullets
 used in a released CHANGELOG section. Use Japanese, describe the resulting
 behavior, and record any API generation change here. Use `../docs/...` for
@@ -237,8 +241,8 @@ follows `2026.10.22`. Revisions are ordered numerically, so `.10` follows
 make the ordering check pass.
 
 The stdlib-only script inserts
-a version section before the newest release, in descending six-digit
-PR-number order, then removes the consumed `NNNNNN-description.md` fragments. Other `.md` filenames are
+a version section before the newest release, in the order above,
+then removes the consumed fragments. Other `.md` filenames are
 rejected. The permanent `changelog.d/README.txt` is never consumed and keeps
 the directory and documentation links present in a fresh release checkout.
 It leaves the introduction and older releases intact. With valid CHANGELOG

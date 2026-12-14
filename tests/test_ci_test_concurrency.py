@@ -16,12 +16,15 @@ def test_daily_and_manual_runs_add_independent_macos_jobs():
     jobs_text = workflow.split("\njobs:\n", 1)[1]
     blocks = re.split(r"^  ([\w-]+):\n", jobs_text, flags=re.MULTILINE)[1:]
     jobs = dict(zip(blocks[::2], blocks[1::2]))
+    assert "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]" in triggers
+    for job in ("tests", "secret-service-linux", "pane-frame-replay", "portable-startup", "watcher-linux"):
+        assert "    if: ${{ !cancelled() && !github.event.pull_request.draft && " in jobs[job]
     primary = jobs["tests"]
     assert "    name: tests (python 3.12, shard ${{ matrix.shard }}/4)\n" in primary
     assert "    needs: docs\n" in primary
     assert "    runs-on: macos-latest\n" in primary
     assert '      PYTHON_VERSION: "3.12"\n' in primary
-    assert "    if: ${{ !cancelled() && (needs.docs.outputs.scope != 'docs' || needs.docs.outputs.shadow == 'true') }}\n" in primary
+    assert "    if: ${{ !cancelled() && !github.event.pull_request.draft && (needs.docs.outputs.scope != 'docs' || needs.docs.outputs.shadow == 'true') }}\n" in primary
     assert (
         "    strategy:\n"
         "      fail-fast: false\n"
