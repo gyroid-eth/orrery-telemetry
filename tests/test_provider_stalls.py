@@ -363,6 +363,7 @@ def test_capacity_in_real_pane_after_codex_wrap(tmp_path, monkeypatch, width, re
 def test_sampler_uses_shared_capture_and_session_parent(monkeypatch):
     from dashboard import server
     session = dict(created=101, session_id="$1", pane_pid=17)
+    monkeypatch.setattr(server, "_display_tmux_identity", lambda: None)
     monkeypatch.setattr(server, "tmux_state", lambda: {"ChildCurie": session})
     monkeypatch.setattr(server, "agentmail_state", lambda: ({"ChildCurie": {"program": "codex"}}, {}))
     monkeypatch.setattr(server, "_process_tree_snapshot", lambda: {})
