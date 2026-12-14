@@ -18,7 +18,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -162,7 +161,12 @@ def worktrees(repo, rows):
                  "git_status": None, "git_status_reason": None,
                  "git_status_submodules": "not_inspected",
                  "running_agents": associations(path, rows)}
-        if "prunable" in fields or path.is_symlink() or (path / ".git").is_symlink() or not (path / ".git").exists():
+        try:
+            unavailable = ("prunable" in fields or path.is_symlink()
+                           or (path / ".git").is_symlink() or not (path / ".git").exists())
+        except OSError:
+            unavailable = True
+        if unavailable:
             entry["git_status_reason"] = "worktree_unavailable"
         else:
             filters = external_filters(path)

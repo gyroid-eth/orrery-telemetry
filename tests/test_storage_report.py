@@ -229,3 +229,31 @@ def test_incomplete_dashboard_read_is_unknown(monkeypatch):
 
     monkeypatch.setattr(reporter.urllib.request, "build_opener", lambda *args: Opener())
     assert reporter.agents("http://localhost:8770") is None
+
+
+def test_unreadable_locked_worktree_keeps_other_results(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "--allow-empty", "-m", "fixture")
+    linked = repo / "nested"
+    git(repo, "worktree", "add", "--detach", str(linked))
+    git(repo, "worktree", "lock", str(linked))
+    # Python 3.11/3.12 Path.exists may propagate PermissionError, while
+    # newer Python versions can return False for inaccessible paths.
+    original = Path.exists
+
+    def exists(path):
+        if path == linked / ".git":
+            raise PermissionError("fixture: cannot inspect .git")
+        return original(path)
+
+    monkeypatch.setattr(Path, "exists", exists)
+    report = reporter.worktrees(repo, [])
+    result = {row["path"]: row for row in report["worktrees"]}
+    assert report["reason"] is None
+    assert set(result) == {str(repo), str(linked)}
+    assert result[str(linked)]["git_status"] is None
+    assert result[str(linked)]["git_status_reason"] == "worktree_unavailable"
+    assert result[str(repo)]["git_status"] is not None
