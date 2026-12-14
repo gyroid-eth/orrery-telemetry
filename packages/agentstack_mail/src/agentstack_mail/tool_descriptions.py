@@ -60,8 +60,8 @@ COMPACT_TOOL_DESCRIPTIONS = MappingProxyType(
         ),
         "show_files": DIRECT_DESCRIPTION,
         "spawn_peer_child": (
-            "Submit a /view/spawn catalog selection and receipt to a configured peer as "
-            "the authenticated parent. Requires sender_token. Omit parent from launch."
+            "Launch a child on a paired peer. launch = /view/spawn selection + receipt; "
+            "omit parent."
         ),
         "list_contacts": (
             "List an agent's contacts and their policies. Args: project_key, "
