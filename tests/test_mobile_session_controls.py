@@ -127,6 +127,8 @@ def test_stopped_reader_confirms_plain_resume_once_and_reloads_the_pane(phone):
     cdp,js,wait,state=phone
     state['gate']=threading.Event()
     js("OrreryMobileTerminal.close();OrreryMobileGraph.show();document.querySelector('[data-mode=all]').click()")
+    wait("document.querySelector('#graph-past b').textContent==='1'")
+    js("document.querySelector('#graph-past').click()")
     wait("Boolean(document.querySelector('#gsvg .node[data-name=SampleAgent]'))")
     js("document.querySelector('#gsvg .node[data-name=SampleAgent]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))")
     wait("Boolean(document.querySelector('.reader-session-trigger'))")

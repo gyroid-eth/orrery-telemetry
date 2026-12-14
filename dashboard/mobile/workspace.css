@@ -115,3 +115,18 @@ body:has(.workspace-active[data-terminal-layout=full]) #mobile-new-agent{display
   body:has(.workspace-active) .mobile-brand strong{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   .mobile>header .workspace-tools{gap:2px}
 }
+
+.workspace-scopes,.workspace-periods{display:flex;flex:none;gap:4px;margin:0 13px}
+.workspace-scopes{margin-top:10px;padding:3px;background:var(--bg);border:1px solid var(--hair);border-radius:10px}
+.mobile .workspace-scopes button,.mobile .workspace-periods button{
+  display:flex;flex:1;align-items:center;justify-content:center;gap:7px;
+  height:44px;width:auto;border:1px solid transparent;border-radius:7px;
+  color:var(--ink-dim);background:none;font:13px var(--mono)
+}
+.mobile .workspace-scopes [aria-pressed=true],.mobile .workspace-periods [aria-pressed=true]{
+  color:var(--amber);background:var(--control-active)
+}
+.mobile .workspace-scopes [aria-pressed=true]{border-color:color-mix(in srgb,var(--amber) 38%,transparent)}
+.workspace-periods[hidden]{display:none}
+.mobile .workspace-periods button:last-child{font-size:20px}
+.mobile .workspace-retry{width:100%;min-height:44px;color:var(--amber);background:none;border:0}

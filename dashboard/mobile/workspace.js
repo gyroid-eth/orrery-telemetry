@@ -79,12 +79,38 @@
   search.type = 'search';
   search.placeholder = 'Find an agent';
   search.setAttribute('aria-label', 'Find an agent');
+  const scopes = node('div', 'workspace-scopes');
+  const live = button('Live agents', 'working'), past = button('Past agents', 'past-agents');
+  const liveCount = node('span'), pastCount = node('span');
+  live.append(liveCount);
+  past.append(pastCount);
+  scopes.append(live, past);
+  const periods = node('div', 'workspace-periods');
   const roster = node('div', 'workspace-roster');
+  let showPast = false, days = 30, pendingRoster = null, historyRows = [], historyError = false;
+  const selectedRefs = new Map();
+  function switchScope(value) {
+    showPast = value;
+    roster.scrollTop = 0;
+    populatePicker();
+  }
+  live.onclick = () => switchScope(false);
+  past.onclick = () => switchScope(true);
+  for (const period of [7, 30, 0]) {
+    const label = period ? 'Last ' + period + ' days' : 'All history';
+    const option = node('button', '', period ? period + 'd' : '∞');
+    option.type = 'button';
+    option.title = label;
+    option.setAttribute('aria-label', label);
+    option.dataset.days = period;
+    option.onclick = () => {days = period; switchScope(true);};
+    periods.append(option);
+  }
   const pickerActions = node('div', 'workspace-picker-actions');
   const apply = node('button', 'workspace-commit', 'Open agents');
   apply.type = 'button';
   pickerActions.append(apply);
-  picker.append(pickerHead, search, roster, pickerActions);
+  picker.append(pickerHead, scopes, search, periods, roster, pickerActions);
   document.body.append(picker);
 
   const panes = node('section', 'workspace-panes');
@@ -97,18 +123,85 @@
       control.disabled = draft.size === 0;
     }
   }
+  // The graph may cover just the last few minutes. Load the other periods
+  // once per opening, independently of the graph and its existing refresh.
+  async function loadRoster() {
+    pendingRoster?.abort();
+    const request = new AbortController();
+    pendingRoster = request;
+    try {
+      const response = await fetch('/view/snapshot?window=all', {
+        signal:request.signal, cache:'no-store', credentials:'same-origin', referrerPolicy:'no-referrer',
+      });
+      if (!response.ok) throw Error();
+      const data = await response.json();
+      if (data.schema !== 1 || !Array.isArray(data.agents)) throw Error();
+      if (pendingRoster === request) historyRows = data.agents;
+    } catch {
+      if (pendingRoster === request) historyError = true;
+    } finally {
+      if (pendingRoster === request) {
+        pendingRoster = null;
+        if (picker.open) refreshPicker();
+      }
+    }
+  }
+  picker.onclose = () => {
+    if (picker.open) return;
+    pendingRoster?.abort();
+    pendingRoster = null;
+    historyRows = [];
+  };
+  function refreshPicker() {
+    const focused = document.activeElement?.dataset.agent;
+    populatePicker();
+    if (focused) [...roster.querySelectorAll('input')].find(input=>input.dataset.agent===focused)?.focus({preventScroll:true});
+  }
   function populatePicker() {
     const term = search.value.trim().toLocaleLowerCase();
+    // A resumed agent may already be back in the graph. Keep one row per
+    // name, with the current observation taking precedence over history.
+    const agents = new Map(historyRows.map(agent => [agent.name, agent]));
+    for (const agent of graphView().agents()) agents.set(agent.name, agent);
+    const cutoff = Date.now() / 1000 - days * 86400;
+    const current = [], previous = [];
+    for (const agent of agents.values()) {
+      if (!window.OrreryMobileNetwork.isPast(agent)) current.push(agent);
+      else if (!days || agent.last_active >= cutoff) previous.push(agent);
+    }
+    liveCount.textContent = current.length;
+    pastCount.textContent = pendingRoster ? '…' : historyError ? '–' : previous.length;
+    live.setAttribute('aria-label', 'Live agents: ' + liveCount.textContent);
+    past.setAttribute('aria-label', 'Past agents: ' + pastCount.textContent);
+    live.setAttribute('aria-pressed', String(!showPast));
+    past.setAttribute('aria-pressed', String(showPast));
+    periods.hidden = !showPast;
+    for (const option of periods.children) option.setAttribute('aria-pressed', String(Number(option.dataset.days) === days));
     roster.replaceChildren();
-    for (const agent of graphView().agents().filter(a => (a.name + ' ' + (a.role || '')).toLocaleLowerCase().includes(term))) {
+    if (showPast && historyError) {
+      const retry = node('button', 'workspace-retry', 'History unavailable · Retry');
+      retry.type = 'button';
+      retry.onclick = () => {historyError = false; loadRoster(); populatePicker();};
+      roster.append(retry);
+    }
+    const rows = showPast ? previous.sort((a,b) => b.last_active - a.last_active) : current;
+    for (const agent of rows) {
+      if (!(agent.name + ' ' + (agent.role || '')).toLocaleLowerCase().includes(term)) continue;
       const row = node('label', 'workspace-agent-choice');
       const mark = node('input');
       mark.type = 'checkbox';
       mark.checked = draft.has(agent.name);
       mark.dataset.agent = agent.name;
       mark.onchange = () => {
-        if (mark.checked) draft.add(agent.name);
-        else draft.delete(agent.name);
+        if (mark.checked) {
+          draft.add(agent.name);
+          if (agent.mail_instance_id && agent.mail_agent_id) {
+            selectedRefs.set(agent.name, {mail_instance_id:agent.mail_instance_id, mail_agent_id:agent.mail_agent_id});
+          }
+        } else {
+          draft.delete(agent.name);
+          selectedRefs.delete(agent.name);
+        }
         setCount();
       };
       row.append(OrreryMobileProfile.face(agent.name), node('span', 'name', agent.name));
@@ -120,15 +213,21 @@
       row.append(mark);
       roster.append(row);
     }
-    if (!roster.children.length) roster.append(node('p', 'empty', 'No matching agents'));
+    if (!roster.children.length) roster.append(node('p', 'empty', pendingRoster ? 'Loading…' :
+      term ? 'No matching agents' : showPast ? 'No past agents' : 'No live agents'));
     setCount();
   }
   function openPicker(selection = opened, origin = null) {
     if (!readerReady) return;
     readerSelection = origin;
+    if (selection !== draft) selectedRefs.clear();
     draft = new Set(selection);
     search.value = '';
-    populatePicker();
+    days = 30;
+    historyError = false;
+    historyRows = [];
+    loadRoster();
+    switchScope(false);
     if (!picker.open) picker.showModal();
   }
   function paintGraphChecks() {
@@ -149,7 +248,7 @@
     }
   }
   function toggleAgent(name) {
-    if (draft.has(name)) draft.delete(name);
+    if (draft.has(name)) {draft.delete(name); selectedRefs.delete(name);}
     else draft.add(name);
     paintGraphChecks();
     setCount();
@@ -158,6 +257,7 @@
 
   function startGraphPick(selection = opened) {
     if (!readerReady) return;
+    if (selection !== draft) selectedRefs.clear();
     draft = new Set(selection);
     if (picker.open) picker.close();
     if (readerSelection) window.OrreryMobileTerminal.close();
@@ -184,7 +284,7 @@
     }
     for (const name of opened) if (!draft.has(name)) removeCard(name);
     for (const name of draft) if (!identities.has(name)) {
-      identities.set(name, readerSelection?.name === name ? readerSelection.identity : window.OrreryMobileIdentity.forName(name));
+      identities.set(name, readerSelection?.name === name ? readerSelection.identity : selectedRefs.get(name) || window.OrreryMobileIdentity.forName(name));
     }
     opened = [...draft];
     if (picker.open) picker.close();
@@ -518,11 +618,7 @@
   window.OrreryMobileWorkspace = Object.freeze({
     viewFor(frame){return bindings.get(frame);},
     refresh(){
-      if (picker.open) {
-        const focused = document.activeElement?.dataset.agent;
-        populatePicker();
-        if (focused) [...roster.querySelectorAll('input')].find(input=>input.dataset.agent===focused)?.focus({preventScroll:true});
-      }
+      if (picker.open) refreshPicker();
       for (const card of cards.values()) {
         const conversation = card.firstElementChild.contentWindow?.OrreryMobileConversation;
         conversation?.refreshProfiles();

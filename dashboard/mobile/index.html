@@ -55,6 +55,7 @@
   <symbol id="icon-bell" viewBox="0 0 24 24"><path d="M6 10a6 6 0 1 1 12 0c0 2.5 1 4.5 2 6H4c1-1.5 2-3.5 2-6Zm4 9a2 2 0 0 0 4 0"/></symbol>
   <symbol id="icon-focus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="2.4"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21"/></symbol>
   <symbol id="icon-agents" viewBox="0 0 24 24"><circle cx="9" cy="8" r="2.5"/><path d="M4 18v-1.5a4.5 4.5 0 0 1 4.5-4.5h1a4.5 4.5 0 0 1 4.5 4.5V18m1-12a2.5 2.5 0 0 1 0 5m2 1a4.5 4.5 0 0 1 3 4.3V18"/></symbol>
+  <symbol id="icon-past-agents" viewBox="0 0 24 24"><path d="M3 4v5h5M3.5 9a9 9 0 1 1 .4 7M12 7v5l3 2"/></symbol>
   <symbol id="icon-working" viewBox="0 0 24 24"><path d="M2 12h4l2.4-6 4.2 12 2.7-6H22"/></symbol>
   <symbol id="icon-waiting" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8.5V12l2.7 1.6"/></symbol>
   <symbol id="icon-calendar" viewBox="0 0 24 24"><path d="M4 7h16v13H4Z M4 10h16M8 4v4m8-4v4m-8 7h3m3 0h2"/></symbol>
@@ -129,6 +130,9 @@
             <summary class="graph-count waiting" title="Waiting: unavailable" aria-label="Waiting: unavailable" aria-controls="graph-waiting-agents"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-waiting"/></svg><b id="waiting-count" aria-hidden="true">–</b></summary>
             <div id="graph-waiting-agents" class="graph-status-agents" aria-label="Waiting agents"></div>
           </details>
+          <button type="button" id="graph-past" class="graph-count" title="Show exited agents" aria-label="Show exited agents" aria-pressed="false">
+            <svg class="mobile-icon" aria-hidden="true"><use href="#icon-past-agents"/></svg><b id="graph-past-count" aria-hidden="true">–</b>
+          </button>
         </div>
         <details id="observation-notice" class="observation-note">
           <summary class="icon-button" title="Graph details" aria-label="Graph details"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-info"/></svg><span id="health-label" class="sr-only" role="status"></span></summary>

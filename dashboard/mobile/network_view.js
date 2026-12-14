@@ -36,8 +36,20 @@ const mobileDefaults=()=>{
  return out;
 };
 class NetworkView{
+ static isPast(agent){
+  return agent.retired===true||agent.running===false||['finished','gone','retired'].includes(agent.state);
+ }
  constructor(onSelect,onMailPair,onOpen,onPeerUpdate){
   this.svg=document.getElementById('gsvg');this.net=document.getElementById('net');
+  this.showPast=false;
+  this.pastButton=document.getElementById('graph-past');
+  if(this.pastButton)this.pastButton.onclick=()=>{
+   if(!this.snapshot)return;
+   this.net.querySelectorAll('.graph-status details[open]').forEach(menu=>{menu.open=false;});
+   this.cancelPointers();this.userView=false;
+   this.showPast=!this.showPast;
+   this.update(this.snapshot);
+  };
   this.map=new Map();this.elements={node:new Map(),edge:[],badge:[]};this.edges=[];this.spawn=[];
   this.params=mobileDefaults();this.mode='focus';this.selected='';this.agents=[];
   this.view={vx:0,vy:0,k:1};this.raf=0;this.hot=0;this.userView=false;this.onSelect=onSelect;this.onMailPair=onMailPair;this.pointerEnded=-Infinity;
@@ -115,7 +127,19 @@ class NetworkView{
   // Peer snapshots arrive in whatever order the remote roster was built.
   // Sort once here so both the layout key and the physics see a stable list.
   const spawn=[...merged.spawn].sort((a,b)=>compare(spawnKey(a),spawnKey(b)));
-  this.agents=merged.nodes;this.graphSpawn=spawn;
+  // Filter before laying out the graph so hidden nodes cannot influence
+  // spacing or connect two visible agents through an invisible parent.
+  const live=merged.nodes.filter(a=>!NetworkView.isPast(a));
+  const count=merged.nodes.length-live.length;
+  this.agents=this.showPast?merged.nodes:live;
+  this.graphSpawn=spawn;
+  if(this.pastButton){
+   const label=(this.showPast?'Hide':'Show')+' exited agents: '+count;
+   this.pastButton.title=label;
+   this.pastButton.setAttribute('aria-label',label);
+   this.pastButton.setAttribute('aria-pressed',String(this.showPast));
+   document.getElementById('graph-past-count').textContent=String(count);
+  }
   if(!this.agents.some(a=>a.name===this.selected)){
    this.selected=this.agents.find(a=>a.running)?.name||this.agents[0]?.name||'';this.userView=false;
   }

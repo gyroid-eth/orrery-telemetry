@@ -221,6 +221,8 @@ html[data-color-theme=light] .mobile #net .edge.spawn.hl{stroke:var(--theme-acce
 .graph-count{display:flex;align-items:center;justify-content:center;gap:5px;min-width:43px;height:44px;padding:0 6px;font:600 13px/1 system-ui,sans-serif}
 .graph-agent-count+.graph-agent-count{border-left:1px solid var(--hair)}
 .graph-count{list-style:none;cursor:pointer;touch-action:manipulation}
+.mobile #graph-past{border:0;border-left:1px solid var(--hair);border-radius:0;background:none;color:var(--ink-dim);padding-inline:9px}
+.mobile #graph-past[aria-pressed=true]{color:var(--amber);background:var(--control-active)}
 .graph-count::-webkit-details-marker{display:none}
 .graph-agent-count[open]>.graph-count,.graph-count:hover{background:var(--control-active);color:var(--amber)}
 .graph-status-agents{
