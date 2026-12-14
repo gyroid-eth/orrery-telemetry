@@ -4,11 +4,35 @@ import json
 from pathlib import Path
 import subprocess
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("storage_report", ROOT / "scripts/storage-report.py")
 reporter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reporter)
+
+
+@pytest.fixture(autouse=True)
+def isolated_git_config(tmp_path_factory, monkeypatch):
+    """Keep host Git settings out of the fixtures.
+
+    The reporter skips git status when any external filter is configured, so a
+    host-wide one (Git LFS on a CI runner) changes what these tests see.
+    """
+    home = tmp_path_factory.mktemp("git-home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    real_run = subprocess.run
+
+    def run(args, **kwargs):
+        # reporter.command drops GIT_* variables, so restore this one per call.
+        if kwargs.get("env") is not None:
+            kwargs["env"] = {**kwargs["env"], "GIT_CONFIG_NOSYSTEM": "1"}
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
 
 
 def git(path, *args):
@@ -37,6 +61,7 @@ def test_report_preserves_dirty_locked_worktree_and_index(tmp_path):
     assert row["allocated_bytes"] > 0
     assert row["git_worktree"]["locked"] == "running build"
     assert "detached" in row["git_worktree"]
+    assert row["git_status"] is not None, row.get("git_status_reason")
     assert " M tracked" in row["git_status"]
     assert "?? untracked" in row["git_status"]
     assert row["running_agents"]["matches"] == [{"name": "FixtureAgent", "cwd": str(linked / "src")}]
@@ -165,7 +190,7 @@ def test_dirty_submodule_is_not_recursively_inspected(tmp_path):
     (child / ".gitattributes").write_text("tracked filter=fixture\n")
     git(child, "config", "filter.fixture.clean", "touch filter-ran; cat")
     row = reporter.worktrees(repo, [])["worktrees"][0]
-    assert row["git_status"] == []
+    assert row["git_status"] == [], row.get("git_status_reason")
     assert row["git_status_submodules"] == "not_inspected"
     assert not (child / "filter-ran").exists()
 
@@ -256,4 +281,4 @@ def test_unreadable_locked_worktree_keeps_other_results(tmp_path, monkeypatch):
     assert set(result) == {str(repo), str(linked)}
     assert result[str(linked)]["git_status"] is None
     assert result[str(linked)]["git_status_reason"] == "worktree_unavailable"
-    assert result[str(repo)]["git_status"] is not None
+    assert result[str(repo)]["git_status"] is not None, result[str(repo)].get("git_status_reason")
