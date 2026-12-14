@@ -4,16 +4,18 @@
 Example: python3 scripts/storage-report.py --repo /path/to/repository --json
 Add --dashboard-url http://127.0.0.1:8770 for one live-agent observation.
 The default install is ~/.agentstack; --install-dir selects another install.
+Deployment candidates are read only from the default mail-service/candidates
+location under the selected install, not from a custom service root.
 Archive discovery reads the manifest's service env as data. Use --archive
 when that configuration is unavailable. No settings or Git indexes are written.
 Unknown sizes and creation times remain null. No deletion safety is inferred.
 """
 import argparse
 from datetime import datetime, timezone
+import http.client
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
 import urllib.error
@@ -78,11 +80,9 @@ def configured_archive(install_dir):
             return None
         values = []
         for line in Path(env_file).read_text().splitlines():
-            words = shlex.split(line, comments=True)
-            if words[:1] == ["export"]:
-                words = words[1:]
-            if len(words) == 1 and words[0].startswith("AGENTSTACK_MAIL_STORAGE_ROOT="):
-                values.append(words[0].split("=", 1)[1])
+            name, separator, value = line.partition("=")
+            if separator and name == "AGENTSTACK_MAIL_STORAGE_ROOT":
+                values.append(value)
         if len(values) == 1 and Path(values[0]).is_absolute():
             return Path(values[0])
     except (OSError, ValueError, KeyError, TypeError):
@@ -114,7 +114,7 @@ def agents(url):
                 or any(not isinstance(row, dict) or not isinstance(row.get("running"), bool) for row in rows)):
             return None
         return rows
-    except (OSError, ValueError, KeyError, TypeError, urllib.error.URLError):
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
         return None
 
 
@@ -162,15 +162,18 @@ def worktrees(repo, rows):
                  "git_status": None, "git_status_reason": None,
                  "git_status_submodules": "not_inspected",
                  "running_agents": associations(path, rows)}
-        filters = external_filters(path)
-        if filters is not False:
-            entry["git_status_reason"] = "external_filter_configured" if filters else "filter_config_unavailable"
+        if "prunable" in fields or path.is_symlink() or (path / ".git").is_symlink() or not (path / ".git").exists():
+            entry["git_status_reason"] = "worktree_unavailable"
         else:
-            try:
-                entry["git_status"] = git(path, "status", "--porcelain=v1", "--untracked-files=normal",
-                                          "--ignore-submodules=all").splitlines()
-            except (OSError, subprocess.SubprocessError):
-                entry["git_status_reason"] = "status_unavailable"
+            filters = external_filters(path)
+            if filters is not False:
+                entry["git_status_reason"] = "external_filter_configured" if filters else "filter_config_unavailable"
+            else:
+                try:
+                    entry["git_status"] = git(path, "status", "--porcelain=v1", "--untracked-files=normal",
+                                              "--ignore-submodules=all").splitlines()
+                except (OSError, subprocess.SubprocessError):
+                    entry["git_status_reason"] = "status_unavailable"
         report["worktrees"].append(entry)
     return report
 

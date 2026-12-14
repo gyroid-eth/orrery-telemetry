@@ -58,6 +58,7 @@ def test_missing_worktree_retains_prunable_reason(tmp_path):
     assert "prunable" in row["git_worktree"]
     assert row["allocated_bytes"] is None
     assert row["git_status"] is None
+    assert row["git_status_reason"] == "worktree_unavailable"
     assert row["running_agents"] == {"status": "unknown", "matches": []}
     assert str(linked) in git(repo, "worktree", "list")
 
@@ -65,8 +66,8 @@ def test_missing_worktree_retains_prunable_reason(tmp_path):
 def test_archive_configuration_is_data_not_shell(tmp_path):
     marker = tmp_path / "must-not-exist"
     env_file = tmp_path / "service.env"
-    archive = tmp_path / "archive with spaces"
-    env_file.write_text(f"UNRELATED=$(touch {marker})\nAGENTSTACK_MAIL_STORAGE_ROOT='{archive}'\n")
+    archive = tmp_path / "archive with spaces # and = signs"
+    env_file.write_text(f"UNRELATED=$(touch {marker})\nAGENTSTACK_MAIL_STORAGE_ROOT={archive}\n")
     (tmp_path / "install-state.json").write_text(json.dumps({"agent_mail": {"service_env": str(env_file)}}))
     assert reporter.configured_archive(tmp_path) == archive
     assert not marker.exists()
@@ -177,3 +178,54 @@ def test_degraded_agent_observation_is_unknown(monkeypatch):
     monkeypatch.setattr(reporter.urllib.request, "build_opener", lambda *args: Opener())
     for payload in ({"agents": [], "ok": False}, {"agents": [], "degraded": True}):
         assert reporter.agents("http://localhost:8770") is None
+
+
+def test_nested_worktree_without_git_does_not_report_parent_status(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "fixture")
+    linked = repo / "nested"
+    git(repo, "worktree", "add", "--detach", str(linked))
+    (linked / ".git").unlink()
+    (linked / "untracked").write_text("keep")
+    report = reporter.worktrees(repo, [])
+    row = next(row for row in report["worktrees"] if row["path"] == str(linked))
+    assert row["git_status"] is None
+    assert row["git_status_reason"] == "worktree_unavailable"
+
+
+def test_symlink_worktree_does_not_read_git_status(tmp_path, monkeypatch):
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / ".git").mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(target, target_is_directory=True)
+    def fake_git(path, *args):
+        assert args == ("worktree", "list", "--porcelain", "-z")
+        return f"worktree {link}\0HEAD fixture\0\0"
+    monkeypatch.setattr(reporter, "git", fake_git)
+    row = reporter.worktrees(target, [])["worktrees"][0]
+    assert row["git_status"] is None
+    assert row["git_status_reason"] == "worktree_unavailable"
+
+
+def test_incomplete_dashboard_read_is_unknown(monkeypatch):
+    from http.client import IncompleteRead
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self, size):
+            raise IncompleteRead(b'{"agents": [')
+
+    class Opener:
+        def open(self, *args, **kwargs):
+            return Response()
+
+    monkeypatch.setattr(reporter.urllib.request, "build_opener", lambda *args: Opener())
+    assert reporter.agents("http://localhost:8770") is None
