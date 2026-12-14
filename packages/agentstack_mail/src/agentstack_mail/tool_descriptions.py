@@ -59,6 +59,10 @@ COMPACT_TOOL_DESCRIPTIONS = MappingProxyType(
             "arguments; safe to call anytime."
         ),
         "show_files": DIRECT_DESCRIPTION,
+        "spawn_peer_child": (
+            "Launch a child on a paired peer. launch = /view/spawn selection + receipt; "
+            "omit parent."
+        ),
         "list_contacts": (
             "List an agent's contacts and their policies. Args: project_key, "
             "agent_name."

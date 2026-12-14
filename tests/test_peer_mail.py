@@ -292,6 +292,16 @@ def peer_dashboards():
 
 @pytest.fixture(scope="module")
 def mtls_pair(tmp_path_factory: pytest.TempPathFactory, peer_dashboards) -> tuple[_NodeHandle, _NodeHandle]:
+    yield from _start_pair(tmp_path_factory, peer_dashboards)
+
+
+@pytest.fixture
+def spawn_pair(tmp_path_factory, peer_dashboards):
+    # Each direction needs a fresh roster, independent of the preceding launch.
+    yield from _start_pair(tmp_path_factory, peer_dashboards)
+
+
+def _start_pair(tmp_path_factory, peer_dashboards):
     """Real 2-node mTLS ORRERY Mail pair booted via auto-discovered peer-mail.json."""
     root = tmp_path_factory.mktemp("peer_mail_pair")
     dir_a = root / "peer-a"
@@ -390,12 +400,28 @@ def mtls_pair(tmp_path_factory: pytest.TempPathFactory, peer_dashboards) -> tupl
 # ---------------------------------------------------------------------------
 
 
-def test_dashboard_spawns_for_remote_parent_and_reports_to_it(mtls_pair, tmp_path, monkeypatch):
+def test_peer_parent_survives_reopening_and_cannot_be_replaced(tmp_path):
+    path = tmp_path / "mail.sqlite3"
+    store = PeerDeliveryStore(path)
+    store.pin_parent(8, "Lead@peer-a", 12)
+    reopened = PeerDeliveryStore(path)
+    reopened.pin_parent(8, "lead@peer-a", 12)
+    with pytest.raises(ValueError):
+        reopened.pin_parent(8, "Lead@peer-a", 13)
+    assert reopened.parent_for(8) == ("lead@peer-a", 12)
+    assert reopened.parent_for(9) is None
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+def test_dashboard_spawns_for_remote_parent_and_reports_to_it(spawn_pair, tmp_path, monkeypatch, codex):
     from dashboard import server
     from test_spawn_child_embed_task import _executable, _fake_launch_env
 
-    node_a, node_b = mtls_pair
-    child, parent = "PeerSpawnChild", "PeerSpawnParent"
+    node_a, node_b = reversed(spawn_pair) if codex else spawn_pair
+    harness = "codex-cli" if codex else "claude-code"
+    provider = "codex" if codex else "claude"
+    model = "gpt-5.5" if codex else "claude-sonnet-4-6"
+    child, parent = ("CodeChild", "CodeParent") if codex else ("PeerSpawnChild", "PeerSpawnParent")
     qualified_parent = f"{parent}@{node_b.label}"
     node_a.register(parent)
     remote_parent = node_b.register(parent)
@@ -406,7 +432,10 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(mtls_pair, tmp_pat
         {"name": "PeerSpawnUnregistered", "program": "claude-code", "running": True},
         {"name": "PeerSpawnAmbiguous", "mail_agent_id": ambiguous["id"], "program": "claude-code", "running": True},
     ])
-    env, workdir = _fake_launch_env(tmp_path, codex=False)
+    env, workdir = _fake_launch_env(tmp_path, codex=codex)
+    if codex:
+        from test_spawn_child_embed_task import _enable_fake_codex_profile
+        _enable_fake_codex_profile(tmp_path, env)
     runner = tmp_path / "run-mcp.sh"
     _executable(runner, "#!/bin/bash\nexit 0\n")
     env.update(PROJECT_KEY=node_a.project_key, AGENTSTACK_PROJECT_KEY=node_a.project_key,
@@ -459,18 +488,93 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(mtls_pair, tmp_pat
             return response.code, json.load(response)
 
     try:
-        for address, code in (("NoSuchParent@peer-b", "remote_parent_missing"),
+        for address, code in ((f"NoSuchParent@{node_b.label}", "remote_parent_missing"),
                               (f"{parent}@unknown", "remote_parent_peer"),
-                              ("PeerSpawnUnregistered@peer-b", "remote_parent_missing"),
-                              ("PeerSpawnAmbiguous@peer-b", "remote_parent_conflict")):
+                              (f"PeerSpawnUnregistered@{node_b.label}", "remote_parent_missing"),
+                              (f"PeerSpawnAmbiguous@{node_b.label}", "remote_parent_conflict")):
             status, result = spawn(address)
             assert status == 400 and result["failure"]["code"] == code, result
         assert not registered
-        status, result = spawn(qualified_parent.lower())
-        assert status == 200, result
-        assert result["child_name"] == child
+        from agentstack_codex_app.mcp_server import _dispatch
+        from dashboard import mobile_relay
+        from test_mobile_spawn import Input, OWNER, ORIGIN, Store, serving, request
+
+        monkeypatch.setenv("HOME", str(node_a.root / "home"))
+        monkeypatch.setattr(server, "_spawn_roots", lambda: [str(workdir)])
+        config = mobile_relay.Config(OWNER, ORIGIN, upstream_port=httpd.server_port,
+                                     input_enabled=True, phone_policy_reviewed=True)
+        reader = mobile_relay.make_server(config, store=Store(), input_client=Input(31), test_port=0)
+        reader.mobile_spawn._fetch_catalog = lambda: {
+            "providers": [{"id": provider, "models": [{"id": model}],
+                           "harnesses": [{"id": harness, "available": True}]}],
+            "dirs": [{"path": str(workdir)}],
+        }
+        finished = threading.Event()
+        record = server._spawn_launch_record
+
+        def observe(name, verdict):
+            record(name, verdict)
+            if not verdict.get("pending"):
+                finished.set()
+
+        monkeypatch.setattr(server, "_spawn_launch_record", observe)
+        with serving(reader) as port:
+            settings = Path.home() / ".agentstack/mobile.json"
+            settings.parent.mkdir(exist_ok=True)
+            settings.write_text(json.dumps(dict(owner_login=OWNER, public_origin=ORIGIN, listen_port=port)))
+            # Use the sending dashboard for discovery, then restore the
+            # destination's config before it verifies the peer roster.
+            with monkeypatch.context() as source_env, serving(
+                ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+            ) as source_port:
+                source_env.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(node_b.root / "peer-mail.json"))
+                path = f"http://127.0.0.1:{source_port}/api/peer-relay/{node_a.label}/view/spawn"
+                with opener.open(path, timeout=10) as response:
+                    catalog = json.load(response)
+                # Ordinary relay callers cannot impersonate the trusted hop.
+                forged = dict(catalog=catalog["catalog"], receipt=uuid.uuid4().hex, model=0,
+                              directory=0, harness=harness, task=task, name=child,
+                              role="", computer=False, effort=None)
+                wire = {"sender": {"name": parent, "id": remote_parent["id"]}, "launch": forged}
+                fake = urllib.request.Request(path, data=json.dumps(wire).encode(),
+                                              headers={"Content-Type": "application/json",
+                                                       "verified-child": "1"})
+                with pytest.raises(urllib.error.HTTPError) as denied:
+                    opener.open(fake, timeout=10)
+                assert denied.value.code == 400
+            launch = dict(forged, receipt=uuid.uuid4().hex)
+            assert request(port, "POST", "/view/spawn", dict(launch, parent=qualified_parent))[0] == 400
+            spoof = dict(ticket=uuid.uuid4().hex, parent=qualified_parent, parent_id=remote_parent["id"],
+                         launch=launch)
+            assert request(port, "POST", "/view/spawn", spoof)[0] == 400
+            args = dict(peer=node_a.label, launch=launch)
+            ok, _ = node_b.call_raw("spawn_peer_child", dict(args, project_key=node_b.project_key,
+                                    sender_name=parent, sender_token="wrong"))
+            assert not ok and not registered
+            source = AgentStackProxy(IdentityStore(tmp_path / "source"),
+                                     SnapshotStore(tmp_path / "source.json"),
+                                     AgentMailClient(HttpJsonRpcTransport(node_b.mcp_url)))
+            source.bind_direct(agent_name=parent, project_key=node_b.project_key,
+                               owner_token=remote_parent["registration_token"])
+            for extra in ({"parent": "Other"}, {"directory": 100}, {"harness": "hermes"}):
+                denied = _dispatch(source, "spawn_peer_child", dict(args, launch=dict(launch, **extra)))
+                assert denied["status"] == 400, denied
+            assert not registered
+            reader.mobile_can_send = lambda: False
+            assert _dispatch(source, "spawn_peer_child", args)["status"] in (404, 405)
+            reader.mobile_can_send = lambda: True
+            _, refreshed = request(port, "GET", "/view/spawn")
+            launch["catalog"] = refreshed["catalog"]
+            result = _dispatch(source, "spawn_peer_child", args)
+            assert result == {"status": 200, "result": {"state": "launching", "name": child}}, result
+            assert finished.wait(30)
+            assert _dispatch(source, "spawn_peer_child", args) == result
+            assert request(port, "POST", "/view/spawn", launch)[0] == 409
+            assert not list(Path.home().glob(".orrery-spawn-*"))
+        assert Path(env["FAKE_TMUX_LOG"]).exists(), (Path(server.HERE) / "logs/spawn.log").read_text()
         launches = Path(env["FAKE_TMUX_LOG"]).read_text()
-        assert f"PARENT_AGENT={qualified_parent}" in launches and task in launches
+        observed_parent = re.search(r"PARENT_AGENT=([A-Za-z0-9@_.-]+)", launches).group(1)
+        assert observed_parent == qualified_parent and task in launches
         assert f"@{qualified_parent} に報告" in launches
         assert not list((Path(server.RUNTIME_DIR) / "spawn-tokens").glob("task-*"))
 
@@ -478,8 +582,8 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(mtls_pair, tmp_pat
                                SnapshotStore(tmp_path / "snapshot.json"),
                                AgentMailClient(HttpJsonRpcTransport(node_a.mcp_url)))
         binding = proxy.bind_direct(agent_name=child, project_key=node_a.project_key,
-                                    owner_token=registered["owner"], parent_agent=qualified_parent)
-        assert proxy.send_message(binding["session_id"], to=[f"@{qualified_parent}"],
+                                    owner_token=registered["owner"], parent_agent=observed_parent)
+        assert proxy.send_message(binding["session_id"], to=[f"@{observed_parent}"],
                                   subject="Task finished", body_md="Completed")["count"] == 1
 
         session = {"created": 1, "session_id": "$1", "pane_pid": 17, "server_pid": "23"}
@@ -488,7 +592,7 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(mtls_pair, tmp_pat
         registration = {"agent_id": registered["id"], "project_key": node_a.project_key}
         monkeypatch.setattr(server, "_resume_registration", lambda name, programs:
                             registration if name == child else None)
-        sample = dict(registration, name=child, parent=qualified_parent, program="claude-code",
+        sample = dict(registration, name=child, parent=qualified_parent, program=registered["program"],
                       generation=server._human_wait_generation(session))
         assert server._child_observation_mail(sample, "Child needs input", "Approval required", human=True) == "sent"
 
@@ -500,7 +604,7 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(mtls_pair, tmp_pat
             "project_key": node_a.project_key, "sender_name": child, "sender_token": registered["owner"],
             "to": [f"@{parent}@{local_project['slug']}"], "subject": "Unroutable", "body_md": "Peer only",
         })
-        assert not ok and "The addressed Peer Mail machine is not configured." in json.dumps(error)
+        assert not ok, error
         assert node_a.call("fetch_inbox", {"project_key": "/work/removed-peer", "agent_name": parent}) == []
 
         def inbox(node):
@@ -510,8 +614,8 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(mtls_pair, tmp_pat
         assert {m["subject"] for m in inbox(node_b) if m["from"] == f"{child}@{node_a.label}"} == subjects
         assert not subjects.intersection(m["subject"] for m in inbox(node_a))
 
-        node_a.roster.append({"name": child, "mail_agent_id": registered["id"], "program": "claude-code",
-                              "running": True, "parent_agent": qualified_parent})
+        node_a.roster.append({"name": child, "mail_agent_id": registered["id"], "program": registered["program"],
+                              "running": True, "parent_agent": observed_parent})
         parent_ref = {"name": parent, "machine_id": f"peer-{node_b.label}"}
         client_b = PeerMailHttpsClient(cert_path=node_b.cert_path, key_path=node_b.key_path, peers=[
             PeerEndpoint(node_a.label, f"https://127.0.0.1:{node_a.https_port}",
@@ -527,6 +631,20 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(mtls_pair, tmp_pat
                 rows = {agent["name"]: agent for agent in json.load(response)["agents"]}
             assert rows[child]["parent_party"] == parent_ref
             assert rows[parent]["machine_id"] == parent_ref["machine_id"]
+
+        # The old address now resolves uniquely, but to a different project.
+        node_b.call("retire_agent", {"project_key": node_b.project_key, "agent_name": parent,
+                                      "registration_token": remote_parent["registration_token"]})
+        replacement = "/work/replacement"
+        other = node_b.register(parent, project_key=replacement)
+        assert other["id"] != remote_parent["id"]
+        for address in (observed_parent, observed_parent.lower()):
+            ok, error = node_a.call_raw("send_message", {
+                "project_key": node_a.project_key, "sender_name": child, "sender_token": registered["owner"],
+                "to": [f"@{address}"], "subject": "Late report", "body_md": "Private result",
+            })
+            assert not ok and "PARENT_CHANGED" in json.dumps(error), error
+        assert node_b.call("fetch_inbox", {"project_key": replacement, "agent_name": parent}) == []
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -870,6 +988,11 @@ def test_e2e_local_qualified_project_routing_untouched(
             "accept": True,
         },
     )
+
+    for address in (f"project:{other_slug}#LocalBob", "LocalBob@/work/other-proj"):
+        result = node_a.call("send_message", dict(project_key=node_a.project_key, sender_name="LocalAlice",
+                                                   to=[address], subject="Explicit", body_md="Test"))
+        assert result["deliveries"][0]["project"] == "/work/other-proj"
 
     # Send simultaneously to local qualified project AND remote peer!
     res = node_a.call(
@@ -1466,7 +1589,9 @@ def test_e2e_ambiguous_inbound_recipient_across_projects_returns_409(
     assert "AMBIGUOUS_RECIPIENT" in json.dumps(err)
 
 
-def test_peer_label_colliding_with_existing_project_slug_fails_closed(tmp_path: Path) -> None:
+@pytest.mark.parametrize("self_collision", [False, True])
+def test_peer_label_colliding_with_existing_project_slug(tmp_path: Path, self_collision: bool, caplog, monkeypatch) -> None:
+    monkeypatch.setenv("AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE", "passthrough")
     node_root = tmp_path / "collide-node"
     node_root.mkdir()
     db_path = node_root / "storage.sqlite3"
@@ -1502,19 +1627,19 @@ def test_peer_label_colliding_with_existing_project_slug_fails_closed(tmp_path: 
         slug = asyncio.run(_seed_project())
         assert slug == "peer-collide"
 
-        # Now configure PeerMailRuntime with peer label == slug -> lifespan startup must fail closed!
+        # Only a remote peer collision stops startup.
         cfg_path = node_root / "peer-mail.json"
         cfg_path.write_text(
             json.dumps(
                 {
                     "enabled": True,
-                    "self_label": "machine-a",
+                    "self_label": slug.upper() if self_collision else "machine-a",
                     "bind_ip": "127.0.0.1",
                     "https_port": https_port,
                     "tls_cert_path": cert_a["cert_path"],
                     "tls_key_path": cert_a["key_path"],
                     "peers": {
-                        slug: {
+                        ("machine-b" if self_collision else slug): {
                             "base_url": f"https://127.0.0.1:{peer_port}",
                             "ca_cert_path": cert_b["cert_path"],
                             "cert_sha256": cert_b["cert_sha256"],
@@ -1528,11 +1653,34 @@ def test_peer_label_colliding_with_existing_project_slug_fails_closed(tmp_path: 
 
         async def _boot_colliding() -> None:
             mcp = build_mcp_server(peer_mail_runtime=runtime)
-            async with Client(mcp):
-                pass
+            async with Client(mcp) as client:
+                assert self_collision and runtime.is_running
+                local, other = "/local-project", "/peer-collide"
+                for key in (local, other):
+                    await client.call_tool("ensure_project", {"human_key": key})
+                    await client.call_tool("register_agent", dict(project_key=key, name="SameName",
+                                                                  program="codex", model="fixture"))
+                await client.call_tool("register_agent", dict(project_key=local, name="TestSender",
+                                                              program="codex", model="fixture"))
+                contact = dict(from_agent="TestSender", to_agent="SameName")
+                await client.call_tool("request_contact", dict(contact, project_key=local, to_project=other))
+                await client.call_tool("respond_contact", dict(contact, project_key=other, from_project=local, accept=True))
+                args = dict(project_key=local, sender_name="TestSender", subject="Test", body_md="Test")
+                denied = await client.call_tool("send_message", dict(args, to=["SameName@peer-collide"]),
+                                                raise_on_error=False)
+                assert denied.is_error and "Ambiguous" in str(denied.content)
+                assert "project:peer-collide#SameName" in str(denied.content)
+                for address, expected in (("SameName", local), ("project:peer-collide#SameName", other)):
+                    result = await client.call_tool("send_message", dict(args, to=[address]))
+                    data = result.structured_content
+                    assert data.get("result", data)["deliveries"][0]["project"] == expected
 
-        with pytest.raises(RuntimeError, match="collides with existing local project slug"):
+        if self_collision:
             asyncio.run(_boot_colliding())
+            assert caplog.text.count("collides with a project slug") == 1
+        else:
+            with pytest.raises(RuntimeError, match="collides with existing local project slug"):
+                asyncio.run(_boot_colliding())
         assert not runtime.is_running
     finally:
         reset_database_state()
@@ -1876,11 +2024,13 @@ def test_broadcast_skips_peer_mail_shadow_agents(mtls_pair: tuple[_NodeHandle, _
             "sender_name": "BcastLocalOne",
             "to": [],
             "broadcast": True,
+            "cc": ["BcastLocalOne@peer-b"],
             "subject": "Local broadcast",
             "body_md": "Local agents only",
         },
     )
     assert bcast_res["count"] == 1
+    assert bcast_res["deliveries"][0]["payload"]["cc"] == ["BcastLocalOne"]
     recipients = bcast_res["deliveries"][0]["payload"]["to"]
     assert "BcastLocalTwo" in recipients
     assert not any("@peer-a" in r for r in recipients)
@@ -2099,3 +2249,53 @@ def test_isolated_pair_script_loopback_e2e(tmp_path: Path) -> None:
     assert res.returncode == 0, res.stdout + res.stderr
     payload = json.loads(res.stdout)
     assert payload == {"ok": True, "self_test_loopback": "passed"}
+
+
+@pytest.mark.parametrize("program", ["claude-code", "codex", "dsh", "hermes", "antigravity"])
+def test_self_label_routes_local_cc_alongside_peer(mtls_pair, tmp_path, program):
+    local, remote = mtls_pair
+    tag = program.replace("-", "").title()
+    sender = local.register("Sender" + tag, program=program)
+    copy = local.register("Copy" + tag)["name"]
+    target = remote.register("Target" + tag)["name"]
+    proxy = AgentStackProxy(IdentityStore(tmp_path / "ids"), SnapshotStore(tmp_path / "snap.json"),
+                            AgentMailClient(HttpJsonRpcTransport(local.mcp_url)))
+    session = proxy.bind_direct(agent_name=sender["name"], project_key=local.project_key,
+                                owner_token=sender["registration_token"], program=program)["session_id"]
+    for direct in (True, False):
+        args = dict(to=[target + "@peer-b"], cc=[copy + "@PEER-A"], subject=str(direct), body_md="Test")
+        if direct:
+            result = local.call("send_message", dict(args, project_key=local.project_key,
+                                                      sender_name=sender["name"]))
+        else:
+            result = proxy.send_message(session, **args)
+        assert result["count"] == 2 and "errors" not in result
+        assert result["deliveries"][0]["payload"]["cc"] == [copy]
+    for node, name in [(local, copy), (remote, target)]:
+        inbox = node.call("fetch_inbox", dict(project_key=node.project_key, agent_name=name))
+        assert sorted(m["subject"] for m in inbox) == ["False", "True"]
+
+
+def test_self_label_bcc_reply_and_bad_addresses(mtls_pair):
+    node, other = mtls_pair
+    ok, error = node.call_raw("ensure_project", {"human_key": "/peer-a"})
+    assert not ok and "collides with the local machine label" in str(error)
+    sender = node.register("LabelSender")["name"]
+    local = node.register("LabelLocal")["name"]
+    blind = node.register("LabelBlind")["name"]
+    remote = other.register("LabelRemote")["name"]
+    args = dict(project_key=node.project_key, sender_name=sender, subject="Routing", body_md="Test")
+    result = node.call("send_message", dict(args, to=["@" + local + "@peer-a"],
+                                            bcc=[blind + "@peer-a"]))
+    assert result["count"] == 1
+    original = result["deliveries"][0]["payload"]
+    assert original["to"] == [local]
+    assert len(node.call("fetch_inbox", dict(project_key=node.project_key, agent_name=blind))) == 1
+    reply = node.call("reply_message", dict(project_key=node.project_key, sender_name=local,
+                       message_id=original["id"], body_md="Reply", to=[sender + "@peer-a"],
+                       cc=[remote + "@peer-b"]))
+    assert reply["count"] == 2
+    for invalid in ("LabelLocal@wrong", "@LabelLocal@wrong"):
+        ok, error = node.call_raw("send_message", dict(args, to=[remote + "@peer-b"], cc=[invalid]))
+        assert not ok and "Machine labels: peer-a, peer-b" in str(error)
+    assert len(other.call("fetch_inbox", dict(project_key=other.project_key, agent_name=remote))) == 1

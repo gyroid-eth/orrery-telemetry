@@ -2171,7 +2171,10 @@ def _iso_to_epoch(s: str | None) -> int:
         s = s.replace("T", " ").split("+")[0].strip()
         if "." in s:
             s = s.split(".")[0]
-        dt = datetime.strptime(s, "%Y-%m-%d %H:%M:%S")
+        if len(s) == 19 and s[4] == s[7] == "-" and s[10] == " " and s[13] == s[16] == ":":
+            dt = datetime.fromisoformat(s)
+        else:
+            dt = datetime.strptime(s, "%Y-%m-%d %H:%M:%S")
         return int(dt.replace(tzinfo=timezone.utc).timestamp())
     except Exception:
         return 0
@@ -5659,12 +5662,7 @@ def graph_payload(days: float, show_all: bool) -> dict:
         # graph ノードは全て ORRERY Mail 登録済。present だが claude 非稼働
         # = exit 済でセッションだけ残った husk → idle ではなく finished
         # HP(ctx 残量) + 動作状態は running のみ取得
-        rt = (
-            (_native_context_runtime(name, s.get("created"), s.get("session_id"), program)
-             if program in harness_runtime.HARNESSES
-             else _agent_runtime(name, s.get("created"), s.get("session_id")))
-            if running else {}
-        )
+        rt = _roster_runtime(name, s, program, {}) if running else {}
         provider = agent_card.HARNESS_KIND.get(program)
         phase = rt.get("_reader_compaction")
         context = (
@@ -6382,10 +6380,11 @@ def _ownership_score(text: str, name: str) -> int:
     これらは他人の transcript にはほぼ出ない(他人は N の sender_name で
     送らない)。最後に素の `"N"` 出現を弱い加点として残す。
     """
-    s = 0
+    s = text.count(f'"{name}"')
+    if not s:  # Every weighted match also contains the quoted name.
+        return 0
     for prefix, weight in _CLAUDE_OWNERSHIP_PREFIXES:
         s += weight * text.count(f'{prefix}"{name}"')
-    s += text.count(f'"{name}"')          # 弱い加点(mail 未使用 agent 用)
     return s
 
 
@@ -6642,9 +6641,16 @@ def _transcript_path(session: str) -> str | None:
     chosen_score = 0
 
     # 1) 稼働中: tmux ペイン cwd 由来
-    out = _tmux_run(['display-message', '-p', '-t', session, '#{pane_current_path}'], capture_output=True, text=True, timeout=4)
-    cwd = (out.stdout or "").strip()
-    if out.returncode == 0 and cwd:
+    try:
+        out = _tmux_run(['display-message', '-p', '-t', session, '#{pane_current_path}'],
+                        capture_output=True, text=True, timeout=4)
+        cwd = (out.stdout or "").strip() if out.returncode == 0 else ""
+    except RuntimeError as exc:
+        # The guarded transport can report a missing pane before tmux runs.
+        if str(exc) != "TMUX_TARGET_UNAVAILABLE":
+            raise
+        cwd = ""
+    if cwd:
         d = os.path.join(CLAUDE_PROJECTS, re.sub(r"[^A-Za-z0-9]", "-", cwd))
         if os.path.isdir(d):
             js = sorted(
@@ -10391,13 +10397,15 @@ def _extract_ask_events(path: str | None, name: str,
     events: list[dict] = []
     pending: dict[str, int] = {}   # tool_use_id -> ts
     try:
-        with open(path, encoding="utf-8", errors="ignore") as f:
+        with open(path, "rb", buffering=1 << 20) as f:
             for line in f:
-                line = line.strip()
-                if not line:
+                # A literal block type needs an underscore. Every escaped
+                # character in either ASCII block type starts with \u00.
+                if not ((b"_" in line and (b'"tool_use"' in line or (pending and b'"tool_result"' in line)))
+                        or (b"\\" in line and b"\\u00" in line)):
                     continue
                 try:
-                    o = json.loads(line)
+                    o = json.loads(line.decode("utf-8", errors="ignore"))
                 except ValueError:
                     continue
                 ts = _iso_to_epoch(o.get("timestamp", ""))
@@ -10517,7 +10525,7 @@ def agent_history_payload(name: str = "", hours: int | None = 24,
             for nm in names_list:
                 cur.execute(
                     f"""
-                    SELECT a.id, a.inception_ts, {_retired_at_select()}
+                    SELECT a.id, a.program, a.inception_ts, {_retired_at_select()}
                     FROM agents a
                     JOIN projects p ON p.id = a.project_id
                     WHERE p.human_key = ? AND a.name = ?
@@ -10532,6 +10540,7 @@ def agent_history_payload(name: str = "", hours: int | None = 24,
                     continue
                 agent_infos[nm] = {
                     "id": row["id"],
+                    "program": row["program"],
                     "inception_ts": row["inception_ts"],
                     "retired_at": row["retired_at"],
                 }
@@ -10648,7 +10657,10 @@ def agent_history_payload(name: str = "", hours: int | None = 24,
     # transcript が無い / Codex / Edit 系を呼ばない agent は何も追加されない。
     if include_pane_states:
         ask_window_until = max((e["ts"] for e in events), default=now) if events else now
-        for nm in agent_infos:
+        for nm, info in agent_infos.items():
+            # Only Claude has these tool wait markers. Keep legacy lookups for unknown programs.
+            if agent_card.HARNESS_KIND.get(info["program"]) not in (None, "claude"):
+                continue
             tpath = _transcript_path(nm)
             if not tpath:
                 continue
@@ -11148,7 +11160,15 @@ def _stall_parent(name: str, generation: str) -> str | None:
 @_with_registration_batch
 def _provider_stall_samples(human_samples=None):
     samples = []
-    sessions = tmux_state()
+    # Each monitor tick needs a fresh inventory, including when a session name
+    # is reused. Older installations can still use the ordinary tmux reads.
+    if _display_tmux_identity() is None:
+        sessions = tmux_state()
+    else:
+        sessions, complete = _observe_display_tmux()
+        if not complete:
+            # A session with no matching pane witness cannot supply evidence.
+            sessions = {name: row for name, row in sessions.items() if row["pane_pid"]}
     try:
         agents, _ = agentmail_state(instruction_names=())
     except TypeError:
@@ -11564,7 +11584,7 @@ def _notice_rows(rows, fenced_rows, start, pattern, *, limit, marker="⚠", wrap
 
 def _activity_boundary(value):
     """Visible prompts, replies and controls interrupt a decoration or draft."""
-    return (value.startswith(("⏺", "❯", "›", ">", "```", "~~~", "Hooks need review",
+    return (value.startswith(("⏺", "❯", "›", "»", ">", "```", "~~~", "Hooks need review",
                               "Run this command?", "Allow calling this tool?", "Allow access to this URL?"))
             or value.lower().startswith(("esc to ", "enter to ", "↑/↓"))
             or _NUMBERED_OPTION_RE.match(value) or _ASK_Q_RE.match(value)
@@ -11770,11 +11790,11 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     codex_warning_suffix = claude_warning_suffix = False
     for index in range(len(lines) - 1, max(-1, len(lines) - CODEX_PROMPT_ROWS - 1), -1):
         # Draft lines are indented, even when they quote a terminal prompt.
-        prompt = re.fullmatch(r"[❯›](?:\s+(.*))?", lines[index])
+        prompt = re.fullmatch(r"[❯›»](?:\s+(.*))?", lines[index])
         if index in fenced_rows or prompt is None or _NUMBERED_OPTION_RE.match(prompt[1] or ""):
             continue
         suffix = lines[index + 1:]
-        is_codex = lines[index].startswith("›")
+        is_codex = lines[index].startswith(("›", "»"))
         if is_codex:
             verified_codex = codex_composer_footer(codex_footer_rows(suffix), prompt[1])
             if verified_codex is None:
@@ -11810,7 +11830,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             claude_warning_suffix = bool(warning)
             break
     extended_codex_footer = verified_codex is not None and verified_codex.extended
-    codex_composer = (composer is not None and lines[composer].startswith("›")
+    codex_composer = (composer is not None and lines[composer].startswith(("›", "»"))
                       and (verified_codex is not None or any(
                           _CTX_CODEX_LEFT_RE.search(row) or _CTX_CODEX_USED_RE.search(row)
                           for row in lines[composer + 1:])))
@@ -11902,7 +11922,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             return True
         return (row[:1].isspace()
                 and value[0] not in _CODEX_WORK_GLYPHS
-                and not value.startswith(("⏺", "❯", "›", "```", "~~~", "Hooks need review"))
+                and not value.startswith(("⏺", "❯", "›", "»", "```", "~~~", "Hooks need review"))
                 and not (_ASK_Q_RE.match(value) or _QUESTION_RE.match(value) or _ASK_CODEX_RE.match(value))
                 and not (_is_activity_glyph(value[0]) and _LAST_T_RE.search(value)))
 
@@ -12106,13 +12126,31 @@ def _roster_runtime(name, session, program, screens):
     captured = {"screen": screens[name]} if name in screens else {}
     if program in harness_runtime.HARNESSES:
         return _native_context_runtime(*args, program, **captured)
-    return _agent_runtime(*args, **captured)
+    runtime = _agent_runtime(*args, **captured)
+    # Mail and the roster share a pane capture. Keep the cached activity
+    # program-independent and apply only this harness's choice on read.
+    native = human_wait.PROGRAMS.get(program)
+    with _rt_lock:
+        observed = _human_wait_captures.get(name)
+        if (observed and observed[0] == _runtime_generation(*args[1:])
+                and human_wait.choice_wait(observed[2].get(native))):
+            return {**runtime, "act_state": "ask"}
+    return runtime
+
+
+def _capture_pane(args, *, timeout):
+    """A pane can disappear between the session snapshot and capture."""
+    try:
+        result = _tmux_run(['capture-pane', *args], capture_output=True, text=True, timeout=timeout)
+    except RuntimeError as exc:
+        if str(exc) != "TMUX_TARGET_UNAVAILABLE":
+            raise
+        return None
+    return result.stdout if result.returncode == 0 else None
 
 
 def _runtime_screen(target, program=None):
-    result = _tmux_run(['capture-pane', '-p', '-J', '-t', target, *_runtime_capture_suffix(program)],
-                       capture_output=True, text=True, timeout=3)
-    return result.stdout if result.returncode == 0 else None
+    return _capture_pane(['-p', '-J', '-t', target, *_runtime_capture_suffix(program)], timeout=3)
 
 
 def _native_context_runtime(session, created, session_id, program, *, screen=_READ_RUNTIME_PANE):
@@ -12140,6 +12178,8 @@ def _native_context_runtime(session, created, session_id, program, *, screen=_RE
                 if elapsed is not None:
                     result['work_secs'], result['work_disp'] = _dur(*elapsed)
                 evidence = human_wait.observe(screen, program, result['act_state'])
+                if human_wait.choice_wait(evidence):
+                    result['act_state'] = 'ask'
                 phase = reader_compaction(screen, (program,))
                 if phase:
                     result["_reader_compaction"] = phase
@@ -12190,8 +12230,6 @@ def _agent_runtime(
                 out = _parse_runtime(screen, current_activity=current)
                 observed = {program: human_wait.observe(screen, program, current[0])
                             for program in ("codex", "claude", "agy")}
-                if isinstance(observed["codex"], human_wait.Screen) and observed["codex"].kind == "trust":
-                    out["act_state"] = "ask"
                 with _rt_lock:
                     _provider_captures[session] = (generation, now, provider_stalls.observe(screen))
             else:
@@ -12223,10 +12261,10 @@ def term_capture(session: str, lines: int) -> dict:
     lines = max(40, min(4000, lines))
     # capture-pane の -t はペイン指定。= 接頭辞は不可なのでセッション名を
     # そのまま渡す(存在は上で has-session -t =session で厳密確認済み)。
-    out = _tmux_run(['capture-pane', '-e', '-p', '-J', '-t', session, '-S', f'-{lines}'], capture_output=True, text=True, timeout=6)
-    if out.returncode != 0:
+    content = _capture_pane(['-e', '-p', '-J', '-t', session, '-S', f'-{lines}'], timeout=6)
+    if content is None:
         return {"ok": False, "error": "capture-pane 失敗"}
-    return {"ok": True, "session": session, "content": out.stdout}
+    return {"ok": True, "session": session, "content": content}
 
 
 _TOOLS_UNSET = object()
@@ -14205,8 +14243,8 @@ def _spawn_computer_catalog():
             "computer_use_reason": "Computer use is unavailable in this launch mode."}
 
 
-def spawn_names_payload() -> dict:
-    """Picker data; scientist vocabulary is emitted by the launcher source."""
+def _spawn_picker_fields(has_native: bool) -> dict:
+    """Name vocabulary, directory presets and tool choices for the full picker."""
     if sys.platform == "win32":
         from scripts.windows.spawn_catalog import UNAVAILABLE, load_vocabulary
         scientists, adjectives = load_vocabulary(SPAWN_SCIENTISTS_SCRIPT)
@@ -14232,6 +14270,24 @@ def spawn_names_payload() -> dict:
     # Keep ~ symbolic for the catalog. The launcher expands it when needed.
     # The legacy fallback starts in the project, with home as a second chip.
     dirs = _spawn_directory_presets() or (["~"] if FRESH_MODE else [d for d in (PROJECT_KEY, "~") if d])
+    return {
+        **_spawn_computer_catalog(),
+        "names": [{"name": name, "portrait": bool(_portrait_file(name, False)),
+                   "status": statuses.get(name, "unknown")} for name in scientists],
+        "adjectives": adjectives,
+        "naming": "adjective-scientist",
+        "dirs": dirs,
+        "native_browser_dirs": _native_browser_directories(dirs) if has_native and not FRESH_MODE else [],
+        "supports_browser_off": not FRESH_MODE,
+        "supports_hermes_permission": not FRESH_MODE,
+        "supports_efficient_file_io": not (FRESH_MODE or GLOBAL_MODE),
+        **(_spawn_browser_catalog() if not FRESH_MODE else {}),
+    }
+
+
+def spawn_names_payload(*, models_only=False) -> dict:
+    if sys.platform == "win32":
+        return _spawn_picker_fields(False)
     claude_catalog = _claude_catalog()
     # Check the last child-shell path or the native installer's usual location.
     claude_available = bool(shutil.which(claude_models_mod.child_cli_path()) or
@@ -14241,18 +14297,8 @@ def spawn_names_payload() -> dict:
     local_catalog = _standard_catalog_module().discover_catalog(_spawn_catalog_providers(),
         os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), mode="fresh" if FRESH_MODE else "global" if GLOBAL_MODE else "legacy")
     return {
-        **_spawn_computer_catalog(),
-        "names": [{"name": name, "portrait": bool(_portrait_file(name, False)),
-                   "status": statuses.get(name, "unknown")} for name in scientists],
-        "adjectives": adjectives,
-        "naming": "adjective-scientist",
-        "dirs": dirs,
-        "native_browser_dirs": _native_browser_directories(dirs) if local_catalog and not FRESH_MODE else [],
+        **({} if models_only else _spawn_picker_fields(bool(local_catalog))),
         "api": API_GENERATION,
-        "supports_browser_off": not FRESH_MODE,
-        "supports_hermes_permission": not FRESH_MODE,
-        "supports_efficient_file_io": not (FRESH_MODE or GLOBAL_MODE),
-        **(_spawn_browser_catalog() if not FRESH_MODE else {}),
         "models": list(claude_models),
         "default_model": claude_default,
         "providers": [
@@ -14417,6 +14463,9 @@ def _mcp_call(method: str, args: dict, timeout: int = 15, *, require_sender_toke
     allowed = _mcp_tool_parameters(method)
     if require_sender_token and (not args.get("sender_token") or not allowed or "sender_token" not in allowed):
         return {"ok": False, "error": "Mail sender authentication unavailable", "rejected": True}
+    if (method == "register_agent" and "peer_parent" in args
+            and (allowed is None or "peer_parent" not in allowed)):
+        return {"ok": False, "error": "ORRERY Mail needs remote parent registration support"}
     if (method == "register_agent" and "existing_agent_id" in args
             and (allowed is None or "existing_agent_id" not in allowed)):
         # This recovery guard must never be silently dropped for an older Mail.
@@ -14978,6 +15027,58 @@ def _spawn_workspace_allowed(provider, directory):
         return False
 
 
+def _spawn_fields(payload: dict) -> set[str]:
+    allowed = {
+        "parent", "parent_registration_id", "standalone", "task", "role", "group", "worktree",
+        "worktree_base", "name", "dir", "provider", "model", "effort",
+        "claude_chrome", "claude_chrome_device", "async", "dry_run", "headless", "emoji",
+        "base", "tools", "harness", "helper_model", "url_index", "url_key", "web_search",
+        "require_spawn_root", "dsh_approval_mode", "hermes_permission",
+    }
+    if str(payload.get("provider") or "").strip().lower() == "gemini":
+        allowed.add("resources")
+    return allowed
+
+
+def _spawn_correction(payload: dict, result: dict) -> dict:
+    """Local HTTP guidance only. Do not probe providers or copy request values."""
+    error = result.get("error") or ""
+    code = result["failure"]["code"]
+    if code == "launch_folder":
+        if result.get("error_code") == "connection_workspace_not_allowed":
+            return {"hint": "Choose a workspace configured for this connection on the launch host."}
+        return {"hint": "Use an existing absolute dir on the launch host. For scoped launches check GET /api/fs/dirs?mode=scope&path=… and use the returned path if allowed."}
+    if code == "ego_profile_setup":
+        return {"hint": "Check GET /api/spawn-names. Set tools.browser_auth to public (No sign-in) or login (Sign in). For login set tools.browser_profile to an authorized browser.login_profiles id."}
+    if code == "model_unavailable":
+        if error == "unsupported harness":
+            provider = str(payload.get("provider") or "claude").strip().lower()
+            if provider in ("claude", "codex"):
+                return {"hint": "Use harness " + ("claude-code" if provider == "claude" else "codex-cli") + " for this provider."}
+            return {"hint": "Use an available dsh or hermes harness for a native connection. Check provider IDs in GET /api/spawn-names."}
+        if error == "configured URL/model selection is unavailable":
+            return {"hint": "Refresh the model from GET /api/spawn-names. Only for dynamic Local, copy url_index and url_key from that same row."}
+        return {"hint": "Check GET /api/spawn-names for the exact provider and model IDs, an available harness and its supported efforts."}
+    if code == "request_rejected":
+        if error.startswith("unknown spawn fields:"):
+            from difflib import get_close_matches
+            allowed = _spawn_fields(payload)
+            # Suggest only descriptive fields, never a change to permissions or parentage.
+            choices = sorted((allowed - payload.keys()) & {
+                "name", "role", "group", "task", "dir", "headless", "emoji",
+                "provider", "model", "helper_model", "harness", "effort", "resources",
+            })
+            matches = set()
+            for key in sorted(payload.keys() - allowed)[:8]:
+                if len(key) <= 32:
+                    matches.update(get_close_matches(key, choices, n=1, cutoff=0.8))
+            if matches:
+                return {"hint": "Did you mean " + ", ".join(sorted(matches)) + "?"}
+        if error in ("parent name invalid", "task description required"):
+            return {"hint": "Supply a nonempty task and your verified parent name (name@peer for a remote parent)."}
+    return {}
+
+
 def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
     """Validate the provider-independent NEW AGENT fields of a payload."""
     if FRESH_MODE:
@@ -14986,15 +15087,7 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
             return dict(payload), None
         except Exception as exc:
             return None, _fresh_failure(exc)
-    allowed = {
-        "parent", "standalone", "task", "role", "group", "worktree",
-        "worktree_base", "name", "dir", "provider", "model", "effort",
-        "claude_chrome", "claude_chrome_device", "async", "dry_run", "headless", "emoji",
-        "base", "tools", "harness", "helper_model", "url_index", "url_key", "web_search",
-        "require_spawn_root", "dsh_approval_mode", "hermes_permission",
-    }
-    if str(payload.get("provider") or "").strip().lower() == "gemini":
-        allowed.add("resources")
+    allowed = _spawn_fields(payload)
     unknown = sorted(set(payload) - allowed)
     if unknown:
         return None, {"ok": False, "error": f"unknown spawn fields: {', '.join(unknown)}"}
@@ -15006,6 +15099,9 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
         return None, {"ok": False, "error": "headless must be boolean"}
     if "emoji" in payload and not isinstance(payload["emoji"], str):
         return None, {"ok": False, "error": "emoji must be a string"}
+    for field in ("task", "role", "group", "worktree_base", "name"):
+        if payload.get(field) is not None and not isinstance(payload[field], str):
+            return None, {"ok": False, "error": f"{field} must be a string"}
     standalone = payload.get("standalone", False)
     parent = payload.get("parent") or ""
     if not standalone and not isinstance(parent, str):
@@ -15061,6 +15157,12 @@ def _load_child_tools(path):
         raise RuntimeError("child_tools.py is unavailable")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # The browser picker and Windows MCP both need the interactive socket.
+    # Share its probe and invalidation only within the same installation.
+    if _is_wsl():
+        anchor = Path(path).resolve().parents[1] / "dashboard" / "wsl_anchor.py"
+        if anchor.is_file() and anchor == Path(HERE).resolve() / "wsl_anchor.py":
+            module._EGO_ANCHOR = chrome_readiness._windows_anchor()
     return module
 
 
@@ -15087,6 +15189,12 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
     try:
         spec = tools_module.normalize(base, tools_payload)
         tools_module.check_provider(spec, provider)
+        # macOS normalization already assigns the managed relay. Elsewhere
+        # the launcher cannot honor an unnamed screen after registration.
+        screen = spec["tools"].get("screen")
+        if screen and screen["server"] is None:
+            return (), ("unsupported_mcp_selection: set tools.screen.server to the intended "
+                        "screen server. Use orrery-screen only when offered for Computer use.")
         if provider == "claude":
             tools_module.merge_chrome(spec, chrome, chrome_device)
         if browser := spec["tools"].get("personal_browser"):
@@ -15116,7 +15224,9 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
         go_provider = str(provider_id or provider).lower() in {"go", "opencode", "opencode-go"} or str(provider_id or provider).lower().startswith("opencode")
         if not profile:
             if auth == "login":
-                if len(logins) != 1:
+                if len(logins) > 1:
+                    return (), "ego_profile_required: choose one login profile with tools.browser_profile"
+                if not logins:
                     return (), "ego_profile_required: configure one login profile in Settings"
                 profile = logins[0]
             elif auth == "public" or (auth is None and go_provider):
@@ -15162,12 +15272,8 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
         args += ["--tools", "chrome-extension"]
     if tools.get("screen_off"):
         args += ["--tools", "no-screen"]
-    if "screen" in tools:
-        screen = tools["screen"]
-        value = "screen:" + screen["access"]
-        if screen["server"]:
-            value += ":" + screen["server"]
-        args += ["--tools", value]
+    if screen:
+        args += ["--tools", f"screen:{screen['access']}:{screen['server']}"]
     approve_all = set(tools.get("approve_all", ()))
     for name in tools.get("mcp", ()):
         args += ["--tools", "mcp:" + name + (":all" if name in approve_all else "")]
@@ -15597,9 +15703,15 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         return {"ok": False, "error": _spawn_root_error(), "error_code": "launch_directory"}
     peer_parent = agent_card.peer_parent_address(parent)
     if peer_parent:
-        parent, error = _resolve_peer_spawn_parent(*peer_parent)
+        resolved, error = _resolve_peer_spawn_parent(*peer_parent)
         if error:
             return {"ok": False, "error": error}
+        parent, parent_id = resolved
+        expected_id = payload.get("parent_registration_id", parent_id)
+        if type(expected_id) is not int or expected_id != parent_id:
+            return {"ok": False, "error": "remote parent registration changed"}
+    elif "parent_registration_id" in payload:
+        return {"ok": False, "error": "remote parent required"}
     # The peer cannot author Mail on this instance. Use the launcher's private
     # embedded task handoff unless the provider already hands off its own task.
     embed_task = bool(peer_parent and spec.task_mail)
@@ -15634,6 +15746,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
     # 1) Always send an explicit hyphenated request name.  The response name
     # is authoritative and may be separator-less on a local patched server.
     child_token = secrets.token_urlsafe(32)
+    parent_binding = f"{parent}#{parent_id}" if peer_parent else None
     reg = _mcp_call("register_agent", {
         "project_key": project_key,
         "program": program,
@@ -15641,11 +15754,15 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         "task_description": task_short,
         "registration_token": child_token,
         "name": requested_name,
+        **({"peer_parent": parent_binding} if parent_binding else {}),
     })
     if not reg["ok"]:
         return {"ok": False,
                 "error": f"register_agent failed: {reg.get('error')}"}
     registration = reg["data"] or {}
+    if parent_binding and registration.get("peer_parent") != parent_binding:
+        return {"ok": False, "error": "Mail did not confirm the remote parent binding",
+                "registration_retained": True}
     child_name = registration.get("name", "")
     if not child_name or _NAME_RE.fullmatch(child_name) is None:
         return {"ok": False,
@@ -16322,7 +16439,13 @@ def _pane_agent_process(session: str, ps_output: str | None = None) -> str:
 
 def do_exit(session: str, *, history_session_id=_TOOLS_UNSET, expected_start=_TOOLS_UNSET) -> dict:
     if history_session_id is _TOOLS_UNSET:
-        return _do_exit(session, **({"expected_start": expected_start} if expected_start is not _TOOLS_UNSET else {}))
+        try:
+            return _do_exit(session, **({"expected_start": expected_start} if expected_start is not _TOOLS_UNSET else {}))
+        except RuntimeError as exc:
+            # Abort the action. Missing process or environment evidence is not a safe default.
+            if str(exc) != "TMUX_TARGET_UNAVAILABLE":
+                raise
+            return {"ok": False, "error": str(exc)}
     if not isinstance(session, str) or not _valid(session) or session.startswith(("warm-", "pending-")):
         return {"ok": False, "error": "Invalid or protected session"}
     try:
@@ -17183,7 +17306,7 @@ def _mtls_get_peer_recipient(cfg: dict, peer: dict, name: str) -> dict:
     return _mtls_get_peer_json(cfg, peer, _PEER_SNAPSHOT_TIMEOUT, "/v1/recipient?" + urlencode({"name": name}))
 
 
-def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[str | None, str | None]:
+def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[tuple[str, int] | None, str | None]:
     cfg = _load_peer_snapshot_config()
     if cfg is None:
         return None, "remote parent requires Peer Mail configuration"
@@ -17214,7 +17337,9 @@ def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[str | None, str |
         return None, missing
     unavailable = f"remote parent Mail lookup unavailable for '{address}'"
     try:
-        canonical_name = _mtls_get_peer_recipient(cfg, peer, name).get("name")
+        recipient = _mtls_get_peer_recipient(cfg, peer, name)
+        canonical_name = recipient.get("name")
+        parent_id = recipient.get("id")
     except _PeerSnapshotError as exc:
         if exc.code in ("RECIPIENT_NOT_FOUND", "AGENT_RETIRED"):
             return None, f"remote parent '{address}' is not an active Mail recipient"
@@ -17227,7 +17352,12 @@ def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[str | None, str |
         return None, unavailable
     if not isinstance(canonical_name, str) or canonical_name not in visible:
         return None, missing
-    return f"{canonical_name}@{peer['label']}", None
+    if type(parent_id) is not int or parent_id <= 0:
+        return None, f"remote parent Mail upgrade required on machine '{label}'"
+    if not any(isinstance(row, dict) and row.get("name") == canonical_name
+               and str(row.get("mail_agent_id") or row.get("id")) == str(parent_id) for row in agents):
+        return None, missing
+    return (f"{canonical_name}@{peer['label']}", parent_id), None
 
 
 def _with_peer_relay_deadline(timeout, request):
@@ -18811,7 +18941,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(status, json.dumps(payload).encode(), "application/json; charset=utf-8")
         elif path == "/api/spawn-names":
             try:
-                self._send(200, json.dumps(spawn_names_payload()).encode(), "application/json; charset=utf-8")
+                models_only = parse_qs(urlparse(self.path).query).get("view") == ["models"]
+                catalog = spawn_names_payload(models_only=True) if models_only else spawn_names_payload()
+                self._send(200, json.dumps(catalog).encode(), "application/json; charset=utf-8")
             except ValueError as e:
                 self._send(503, json.dumps({"ok": False, "error": str(e)}).encode(), "application/json; charset=utf-8")
         elif path == "/api/browser-profiles":
@@ -19301,6 +19433,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = _spawn_failure_noted(
                     str(result.get("child_name") or body.get("name") or ""),
                     str(result.get("provider") or body.get("provider") or ""), result)
+                if not FRESH_MODE and result["failure"]["stage"] == "settings":
+                    result.update(_spawn_correction(body, result))
             if FRESH_MODE:
                 status = 200 if result.get("ok") else 409
             elif result.get("ok"):

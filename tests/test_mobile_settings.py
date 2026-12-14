@@ -125,6 +125,7 @@ STATUS = {'BackendState': 'Running',
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(ms.mobile_systemd, 'uses_systemd', lambda: False)
     home = tmp_path / 'home'
     (home / '.agentstack').mkdir(parents=True)
     tools = tmp_path / 'tools'

@@ -157,6 +157,7 @@ def test_unknown_fields_are_http_400_before_model_resolution(
                                "typo": 1})
     assert code == 400
     assert result.pop("failure")["code"] == "request_rejected"
+    assert result.pop("hint") == "Did you mean headless?"
     assert result == {"ok": False, "error": "unknown spawn fields: headles, typo"}
 
 
@@ -254,7 +255,53 @@ def test_working_folder_refusal_adds_safe_failure_and_one_log(
         assert result["error"] == result["error_code"] == expected
     else:
         assert result["error"] == f"dir does not exist: {absent}"
+        assert "/api/fs/dirs?mode=scope" in result["hint"]
+        assert "private-folder" not in result["hint"]
     log = [message for message in caplog.messages if message.startswith("spawn failed:")]
     assert len(log) == 1
     assert "name=FixtureCurie provider=claude stage=settings code=launch_folder" in log[0]
     assert "private-folder" not in log[0]
+
+
+def test_spawn_corrections(preview_env, spawn_http, monkeypatch):
+    directory, _ = preview_env
+    base = {"standalone": True, "task": "check", "dry_run": True, "dir": str(directory)}
+    for extra, expected in [
+        ({"harness": "other"}, "claude-code"),
+        ({"provider": "codex", "harness": "other"}, "codex-cli"),
+        ({"model": "invalid"}, "/api/spawn-names"),
+        ({"task": ""}, "nonempty task"),
+        ({"standalone": False}, "verified parent"),
+    ]:
+        status, result = spawn_http({**base, **extra})
+        assert status == 400 and expected in result["hint"]
+        assert "standalone" not in result["hint"]
+    for key in ("task", "role", "group", "worktree_base", "name"):
+        status, result = spawn_http({**base, key: ["invalid"]})
+        assert status == 400 and result["error"] == f"{key} must be a string"
+    from hooks import child_tools
+    module = provider_server
+    monkeypatch.setattr(module, "_child_tools_module", lambda: child_tools)
+    monkeypatch.setattr(child_tools, "ego_on_wsl", lambda: False)
+    monkeypatch.setattr(module, "_browser_prefs", lambda: {
+        "public_profile": None, "login_profiles": [{"id": "private-a"}, {"id": "private-b"}]})
+    status, result = spawn_http({**base, "tools": {"browser_mode": "ego", "browser_auth": "login"}})
+    assert status == 400 and "browser_profile" in result["error"]
+    assert "browser_profile" in result["hint"] and "private-" not in str(result)
+    assert spawn_http({**base, "harness": "claude-code"})[0] == 200
+    monkeypatch.setattr(module, "do_spawn_held", lambda _: {
+        "ok": False, "error": "Error: The ORRERY keyring is locked"})
+    status, result = spawn_http(base)
+    assert status == 400 and result["failure"]["code"] == "credential_keyring_locked"
+    assert "hint" not in result and "accepted_fields" not in result
+
+
+def test_spawn_typo_hints_skip_permission_and_parentage_fields(preview_env, spawn_http):
+    base = {"dry_run": True, "task": "check", "standalon": True, "parnt": "Example",
+            "dsh_approval_mod": "invalid", "hermes_permissio": "invalid", "taske": "duplicate"}
+    status, result = spawn_http(base)
+    assert status == 400 and "hint" not in result and "accepted_fields" not in result
+    for provider, hint in [("claude", "Did you mean model?"),
+                           ("gemini", "Did you mean model, resources?")]:
+        status, result = spawn_http({**base, "provider": provider, "modle": "", "resourcs": ""})
+        assert status == 400 and result["hint"] == hint

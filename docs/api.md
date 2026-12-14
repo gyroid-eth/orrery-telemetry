@@ -255,6 +255,8 @@ dsh opt-inが有効な時だけ `providers` に `provider: "dsh"` を加える�
 
 ## GET `/api/spawn-names`
 
+標準の legacy ダッシュボードで名前が Auto、Browser と Computer use が両方 Off の場合は `GET /api/spawn-names?view=models` を使えます。名前・フォルダ・道具の探索を省き、通常と同じ providers を返します。旧版や Fresh では通常の応答も受け入れてください。起動時の検証は共通です。
+
 API 65 は作業フォルダを制限した接続に `workspace_restricted: true` を返します。許可フォルダの外での `POST /api/spawn` は `connection_workspace_not_allowed` を返します。`GET /api/quotas` は OpenCode Go が設定されている場合に `opencode-go` の `rolling`・`weekly`・`monthly` の枠を返します。
 
 API 66 は、紐づけを確認済みの会話の最後の turn が出力上限・API エラー・利用上限（契約・セッション・週次などの枠やクレジットの枯渇）で終わり、agent が作業中でなく、その終端の後に Mail の活動が無いとき、roster row の nullable な `act_state` に `stalled` を返します。row は `stall_reason`（短い英語1文）、`stall_reason_code`（`max_tokens`・`api_error`・`usage_limit`）、`stall_at`（UTC epoch 秒）も持ちます。記録に回復時刻があれば `stall_reset`（短い文字列）も付きます。stalled を付けるのは稼働中で入力待ち（`act_state: wait`）の子だけで、終了した子には付けません。正常終了・承認待ち（`ask`）・質問中（`question`）は変わりません。読めない記録や紐づけの無い記録は stalled にせず unknown のままです。抑制には既存の `mail_active` を使うため、親への送信とは限らず、何らかの Mail 活動で消えます。
@@ -1285,6 +1287,16 @@ metadata pageのloopback経路は`/api/mobile-mail-page`、固定24hの内部cac
 API 31 のセッション（`configurable: true`）では、`GET /view/spawn` が `launch_choices: 1` と `naming`（`scientists` と `adjectives`。使用中の scientist は除きます）を返します。別の機械の ORRERY の New agent は、この印があるときだけ harness・Computer use・Browser・名前・role の欄を出し、印のない古い relay には従来どおり `computer: false`・`browser: false`・`role: ""` を送ります。各 harness の候補には、従来の `browser_modes`・`computer_modes`・`personal_browser`・`browser_ego_reason`・`computer_use_reason` に加え、Temporary Chrome を出せない機械では `browser_temporary_reason` が付きます。`computer_use_reason` は、Computer use を出せない機械（`computer_use: false`）でも付きます。
 
 `POST /view/spawn` は省略可能な `name` を受け付け、Dashboard の `POST /api/spawn` に渡します。`name` の形は `POST /api/spawn` と同じで、大文字で始まる英字2〜64文字です（`BoldCurie` のように）。同じ形の部分をハイフン1つでつなぐこともできます（`Bold-Curie`）。名前の衝突はその起動で決まります。relay は受付票を作る前に、選択を自分のカタログと照合します。出せない harness・effort・Computer use・Browser の種類、使えない My Browser、profile のない ego lite の sign-in、Temporary Chrome も My Browser も出さない harness への古い形の `browser: true`、`configurable: false` での名前・role・道具の指定は、400 の `{"error": "invalid_launch", "reason": "<理由>"}` で断ります。`reason` はその機械のカタログの文で、起動はしません。古いクライアントは `error` だけを読みます。relay 経由の model が Computer use `off` を選んだときは、Dashboard に `tools.screen_off: true` を渡します。
+
+### 自分を親にして別の機械に子を起こす
+
+親の Dashboard で `GET /api/peer-relay/{machine}/view/spawn` を読み、上記の選択と新しい receipt を組み立てます。束縛済みの Mail で `spawn_peer_child(peer=machine, launch=選択)` を呼びます。`parent` は渡しません。応答は `status`（HTTP 状態）と `result`（受付結果）です。応答が途切れたら同じ receipt で `GET /api/peer-relay/{machine}/view/spawn/status?receipt=...` を確認します。
+
+直接接続では Mail が `sender_name` と必須の `sender_token` を有効な登録と照合します。proxy は両方を束縛から補います。送り側の Mail だけが認証済みの名前と登録 ID を mTLS の `POST /v1/spawn-child` で伝え、受け側は証明書で機体を決めます。通常の relay からはこのパスを呼べません。受け側の Mail と mobile は同じ HOME を使い、乱数を含む要求全体の SHA-256 に対応する空ファイルを一度だけ消費します。これでブラウザーによる親の自己申告を拒みます。機体の秘密鍵や同じ OS ユーザーの権限を奪われると、この保証は失われます。
+
+この経路で親付きの起動ができるのは、接続済みの機械で Mail が認証したエージェントだけです。子には起動先で直接起こした子と同じ権限が適用され（Codex は既定では `danger-full-access` と承認 `never`、Claude の sandbox と Hermes の Docker も手元の子と同じ）、親なしの起動の権限は変わりません。
+
+起動先では通常と同じ書き込み許可、カタログ、フォルダ、道具、受付票の検査に加え、親の新しい名簿と Mail 宛先の一意性を確認します。子の登録に親の機体名・名前・登録 ID を固定し、配送時に ID が一致しなければ報告を拒否します。親の退役後に同名のエージェントが別のプロジェクトで唯一の宛先になっても、報告は引き継ぎません。旧版で失敗しても親なしの起動には切り替えません。
 
 ## スマホのTerminal（API 31）
 

@@ -1881,37 +1881,117 @@ CLAUDE_400 = (
     '***** の依頼で、YASAKANI の主力（' + '本文の続きです。' * 60)
 
 
-def _submit_claude_at(monkeypatch, tmp_path, width, height, available, notice):
+def _submit_claude_at(monkeypatch, tmp_path, width, height, available, notice, *,
+                      version=None, folded=False, change=None, clipped=False):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
     submit = submission['submit']
     monkeypatch.setitem(submit.__globals__, 'try_lock',
                         lambda view: os.open(tmp_path / 'pane.lock', os.O_RDWR | os.O_CREAT, 0o600))
+    images = {200: '/bin/bash', 201: f'/fixture/claude/versions/{version}' if version else ''}
+    editor = 201
+    monkeypatch.setitem(submit.__globals__, '_claude_image', images.get)
+    monkeypatch.setitem(submit.__globals__, '_wrapped_editor_pid', lambda view: editor)
     ticks = itertools.count()
     monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
         monotonic=lambda: next(ticks) * .05, sleep=lambda _: None))
-    idle_meta, idle = _claude_size_frame(width, height, available)
-    state = {'screen': idle, 'text': ''}
+    draft = ''
     pasted, waits = [], []
     handoff = _FitHandoff()
 
     def command(*args, input=None):
+        nonlocal editor, draft
         if args[0] == 'display-message':
-            metadata = idle_meta if state['screen'] is idle else _claude_size_frame(
-                width, height, available, state['text'])[0]
-            return subprocess.CompletedProcess(
-                args, 0, '\n'.join([metadata, *state['screen'], '']), '')
+            if not draft and pasted and change == 'resize':
+                metadata, rows = _claude_size_frame(width, height - 1, available)
+            else:
+                metadata, rows = _claude_size_frame(width, height, available, draft)
+            if clipped and draft:
+                rows[-1] = '  unfinished draft'
+            return subprocess.CompletedProcess(args, 0, '\n'.join([metadata, *rows, '']), '')
         if args[0] == 'load-buffer':
             pasted.append(input)
+            if change == 'pid':
+                editor = 202
+                images[editor] = images[201]
+            if change == 'version':
+                images[editor] = '/fixture/claude/versions/2.1.332'
         elif args[0] == 'paste-buffer':
-            state['text'] = pasted[-1]
-            _, state['screen'] = _claude_size_frame(width, height, available, state['text'])
+            assert not change
+            if folded:
+                assert len(pasted[-1]) >= 2001
+                draft = '[Pasted text #1]'
+            else:
+                draft = pasted[-1]
         elif args[0] == 'send-keys':
-            state['screen'] = idle
+            assert args[-1] == 'C-m' and not clipped
+            draft = ''
         return subprocess.CompletedProcess(args, 0, '', '')
 
     result = submit(command, lambda: True, '%1', notice, on_wait=waits.append,
                     claim_handoff=handoff.claim, enter_handoff=handoff)
     return result, pasted, waits
+
+
+FOLD_NOTICE = ('ORRERY Mail notification: message #1 from Sender [normal]: fixture. '
+               'Body (complete; no inbox fetch needed): ' + '文' * 400)
+
+
+def test_claude_does_not_submit_when_the_lower_rule_is_missing(monkeypatch, tmp_path):
+    result, pasted, waits = _submit_claude_at(
+        monkeypatch, tmp_path, 85, 32, 3, FOLD_NOTICE, version='2.1.346', folded=True, clipped=True)
+    assert result == 'unknown' and waits == ['draft_not_confirmed']
+    assert pasted == [FOLD_NOTICE.ljust(2001)]
+
+
+@pytest.mark.parametrize('change', ['pid', 'version', 'resize'])
+def test_claude_rechecks_fold_target_before_paste(monkeypatch, tmp_path, change):
+    result, loaded, waits = _submit_claude_at(
+        monkeypatch, tmp_path, 85, 32, 3, FOLD_NOTICE, version='2.1.346', change=change)
+    assert result == 'refused' and waits == ['notice_layout_changed']
+    assert len(loaded) == 1
+
+
+@pytest.mark.parametrize('length', [400, 1000, 2000, 2001])
+def test_claude_keeps_complete_mail_in_a_narrow_pane(monkeypatch, tmp_path, length):
+    formatter = runpy.run_path(str(ROOT / 'bin/lib/runtime_delivery.py'))['format_notification']
+    body = '文' * (length - 1) + '終'
+    notice = formatter({'id': 42, 'from': 'Sender', 'subject': 'fixture', 'body_md': body})
+    result, pasted, waits = _submit_claude_at(
+        monkeypatch, tmp_path, 85, 32, 3, notice, version='2.1.346', folded=length <= 2000)
+    assert result == 'accepted' and not waits
+    [payload] = pasted
+    if length <= 2000:
+        assert payload == notice.ljust(2001) and notice.endswith(body)
+        assert 'Body (complete;' in notice
+    else:
+        assert 'Body preview: ' in payload and 'fetch_inbox' in payload
+
+
+@pytest.mark.parametrize('length', [400, 1000, 2000])
+def test_claude_expanded_notice_keeps_its_exact_text_when_it_fits(monkeypatch, tmp_path, length):
+    notice = ('ORRERY Mail notification: message #1 from Sender [normal]: fixture. '
+              'Body (complete; no inbox fetch needed): ' + '文' * length)
+    result, pasted, waits = _submit_claude_at(
+        monkeypatch, tmp_path, 340, 40, 16, notice, version='2.1.346')
+    assert result == 'accepted' and not waits and pasted == [notice]
+
+
+@pytest.mark.parametrize('width,height', [(39, 9), (55, 12), (78, 20)])
+def test_claude_short_window_requires_a_folded_paste(monkeypatch, tmp_path, width, height):
+    result, pasted, waits = _submit_claude_at(
+        monkeypatch, tmp_path, width, height, 3, FOLD_NOTICE, version='2.1.346', folded=True)
+    assert result == 'accepted' and not waits and pasted == [FOLD_NOTICE.ljust(2001)]
+
+
+@pytest.mark.parametrize('version', ['2.1.332', None])
+def test_claude_chooses_preview_before_paste_on_older_or_unknown_builds(monkeypatch, tmp_path, version):
+    notice = ('ORRERY Mail notification: message #1 from Sender [normal]: fixture. '
+              'Body (complete; no inbox fetch needed): ' + '文' * 400)
+    result, pasted, waits = _submit_claude_at(
+        monkeypatch, tmp_path, 85, 32, 3, notice, version=version)
+    assert result == 'accepted' and not waits
+    [preview] = pasted
+    assert 'Body preview: ' in preview and 'fetch_inbox' in preview
 
 
 def test_claude_keeps_a_400_character_japanese_mail_long_at_85_columns(monkeypatch, tmp_path):

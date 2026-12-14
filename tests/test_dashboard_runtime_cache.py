@@ -13,6 +13,34 @@ from dashboard import harness_activity
 import dashboard.server as server
 
 
+@pytest.mark.parametrize("program", ["dsh", "hermes"])
+def test_missing_pane_leaves_native_activity_unknown(monkeypatch, program):
+    def gone(args, **kwargs):
+        assert args[0] == "capture-pane"
+        raise RuntimeError("TMUX_TARGET_UNAVAILABLE")
+
+    monkeypatch.setattr(server, "_tmux_run", gone)
+    monkeypatch.setattr(server, "_NATIVE_CONTEXT_CACHE", {})
+    monkeypatch.setattr(server, "_human_wait_captures", {})
+    row = server._roster_runtime("FixtureWorker", {"created": 1, "session_id": "$1"}, program, {})
+    assert row == {"ctx_used": None, "ctx_window": None, "act_state": None}
+
+
+def test_term_loses_pane_after_session_check(monkeypatch):
+    reason = "TMUX_TARGET_UNAVAILABLE"
+
+    def capture(args, **kwargs):
+        assert args[0] == "capture-pane"
+        raise RuntimeError(reason)
+
+    monkeypatch.setattr(server, "_has_session", lambda name: True)
+    monkeypatch.setattr(server, "_tmux_run", capture)
+    assert server.term_capture("FixtureWorker", 60)["ok"] is False
+    reason = "TMUX_SOCKET_CHANGED"
+    with pytest.raises(RuntimeError, match=reason):
+        server.term_capture("FixtureWorker", 60)
+
+
 def test_runtime_keeps_attributes_but_not_live_state_across_failed_scrape(
     monkeypatch,
 ):
@@ -219,6 +247,59 @@ _CLAUDE_USAGE_INPUT = "❯\n[Opus 5.5] | 5h 85% left | 7d 88% left\n"
 _CLAUDE_ASK = "Do you want to run this command?\n❯ 1. Yes\n  2. No\n"
 _CODEX_ASK = "Would you like to run this command?\n› Yes\n  No\nPress enter to confirm or esc to cancel\n"
 _QUESTION = "Choose a result\n❯ 1. Option\nEnter to select · Esc to cancel\n"
+
+
+_CODEX_FRAMED_INPUT = (
+    "────────────────────────────────────────\n"
+    "{prompt}\n"
+    "────────────────────────────────────────\n"
+    "  GPT-6.2-Sol ultra · ~/project · fixture\n"
+    "  ← for agents · ? for shortcuts                      ⚠ 2 warnings · f2 to view\n"
+)
+_CODEX_FRAMED_WORK = "• Working (4m 56s • esc to interrupt)\n"
+
+
+@pytest.mark.parametrize("marker", ["»", "›"], ids=["guillemet", "chevron"])
+@pytest.mark.parametrize("status,seconds,display", [
+    (_CODEX_FRAMED_WORK.strip(), 296, "4m56s"),
+    ("• Waiting for phase-three retry (10m 38s • esc to interrupt)", 638, "10m38s"),
+    ("• Preparing synthetic runtime fixtures (2m 55s • esc to interrupt)", 175, "2m55s"),
+    ("─ Worked for 6m 3s ─", None, None),
+], ids=["working", "waiting-with-timer", "preparing", "completed"])
+def test_codex_framed_prompt_keeps_only_current_work(marker, status, seconds, display):
+    tip = "\n  └ Tip: Use /status to see plan limits." if seconds else ""
+    input_box = _CODEX_FRAMED_INPUT.format(prompt=f"{marker} Ask Codex to do anything")
+    parsed = server._parse_runtime(status + tip + "\n\n" + input_box)
+    state = "work" if seconds else "wait"
+    assert (parsed["act_state"], parsed["work_secs"], parsed["work_disp"]) == (state, seconds, display)
+    assert parsed["last_disp"] == (None if seconds else "6m03s")
+
+
+@pytest.mark.parametrize("marker", ["»", "›"])
+def test_codex_indented_prompt_ends_previous_work(marker):
+    screen = (_CODEX_FRAMED_WORK + f"  {marker} newer input\n{marker} Ask Codex to do anything\n"
+              "gpt-5.6-terra medium · Context 70% left")
+    assert server._parse_runtime(screen)["act_state"] == "wait"
+
+
+_CODEX_GUILLEMET_INPUT = _CODEX_FRAMED_INPUT.format(prompt="» Ask Codex to do anything")
+
+
+@pytest.mark.parametrize("screen,state", [
+    ("  " + _CODEX_FRAMED_WORK + _CODEX_GUILLEMET_INPUT, "wait"),
+    (_CODEX_FRAMED_WORK + _CODEX_FRAMED_INPUT.format(prompt="  » Ask Codex to do anything"), "wait"),
+    ("```text\n" + _CODEX_FRAMED_WORK + _CODEX_GUILLEMET_INPUT + "```\n", "wait"),
+    (_CODEX_FRAMED_INPUT.format(prompt="» Draft with a spinner:\n  " + _CODEX_FRAMED_WORK.rstrip()), "wait"),
+    (_CODEX_FRAMED_WORK + _CODEX_FRAMED_INPUT.format(prompt="» 1. Continue"), "wait"),
+    (_CODEX_FRAMED_WORK + "\n• The requested checks passed.\n\n" + _CODEX_GUILLEMET_INPUT, "wait"),
+    (_CODEX_FRAMED_WORK + "\n• Waiting for external CI to finish.\n\n" + _CODEX_GUILLEMET_INPUT, "wait"),
+    (_CODEX_FRAMED_WORK + _CODEX_GUILLEMET_INPUT + "\n" + _QUESTION, "question"),
+    (_CODEX_FRAMED_WORK + _CODEX_GUILLEMET_INPUT + "\n" + _CODEX_ASK, "ask"),
+], ids=["indented-spinner", "indented-prompt", "fence", "draft", "numbered-option",
+        "completed-reply", "external-ci-reply", "question", "approval"])
+def test_codex_guillemet_prompt_preserves_activity_boundaries(screen, state):
+    parsed = server._parse_runtime(screen)
+    assert (parsed["act_state"], parsed["work_secs"], parsed["work_disp"]) == (state, None, None)
 
 
 def test_claude_auto_mode_without_statusline_keeps_current_work():

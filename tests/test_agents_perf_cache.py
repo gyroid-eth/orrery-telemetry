@@ -106,6 +106,66 @@ def roster_world(tmp_path, monkeypatch):
     return create
 
 
+def test_replay_preserves_escaped_block_types_and_wait_threshold(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "_ASK_CACHE", {})
+    path = tmp_path / "fixture.jsonl"
+    start = int(datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp())
+    path.write_bytes(
+        b'{"timestamp":"2026-01-01T00:00:00.000Z","message":{"content":['
+        b'{"type":"tool\\u005fuse","name":"Bash","id":"first"},'
+        b'{"type":"tool_use","name":"Edit","id":"short"}]}}\n'
+        b'{"timestamp":"2026-01-01T00:00:24.900Z","message":{"content":['
+        b'{"type":"tool_result","tool_use_id":"short"}]}}\n'
+        b'{"timestamp":"2026-01-01T00:00:25.000Z","message":{"content":['
+        b'{"type":"tool\\u005fresult","tool\\u005fuse\\u005fid":"first"}]}}\n'
+    )
+    events = server._extract_ask_events(str(path), "Fixture", start, start + 60)
+    assert [(e["kind"], e["ts"]) for e in events] == [
+        ("ask_start", start), ("ask_end", start + 25)]
+
+
+def test_replay_keeps_older_and_unindexed_claude_waits(roster_world, http, monkeypatch):
+    db, runtime, _, _ = roster_world(stopped=1, running=2)
+    index = runtime / "session_index"
+    unindexed = Path(json.loads((index / "1.json").read_text())["transcript_path"])
+    (index / "1.json").unlink()
+    with closing(sqlite3.connect(db)) as con, con:
+        con.executescript("""
+            UPDATE agents SET program='codex' WHERE id=2;
+            ALTER TABLE messages ADD COLUMN thread_id TEXT;
+            INSERT INTO messages VALUES (1, 1, 2, 'Replay', '', datetime('now'), 'normal', NULL);
+            INSERT INTO message_recipients VALUES (1, 1, 'to');
+        """)
+
+    def record(age, **block):
+        ts = datetime.fromtimestamp(time.time() - age, timezone.utc).isoformat()
+        return (json.dumps({"timestamp": ts, "message": {"content": [block]}}) + "\n").encode()
+
+    recent = (record(90, type="tool_use", name="Edit", id="new")
+              + record(30, type="tool_result", tool_use_id="new"))
+    old = (record(300, type="tool_use", name="Bash", id="old")
+           + record(240, type="tool_result", tool_use_id="old"))
+    unindexed.write_bytes(b'{"agent_name":"Worker0000"}\n' + recent)
+    indexed = Path(json.loads((index / "3.json").read_text())["transcript_path"])
+    indexed.write_bytes(old + (b'{"text":"' + b'x' * 65536 + b'"}\n') * 257 + recent)
+    monkeypatch.setattr(server, "_HIST_CACHE", {})
+    monkeypatch.setattr(server, "_ASK_CACHE", {})
+    monkeypatch.setattr(server, "_TPATH_OWNER", {})
+    probes = []
+
+    def no_pane(args, **kwargs):
+        probes.append(args[args.index("-t") + 1])
+        return subprocess.CompletedProcess(args, 1, "", "")
+
+    monkeypatch.setattr(server, "_tmux_run", no_pane)
+    replay = http("/api/agent-history?names=Worker0000,Worker0001,Worker0002&include_pane_states=1")
+    assert replay["ok"] and probes == ["Worker0000"]
+    assert [e["agent"] for e in replay["events"] if e["kind"] == "ask_start"] == [
+        "Worker0002", "Worker0000", "Worker0002"]
+    assert any(e["kind"] == "retire" and e["agent"] == "Worker0000" for e in replay["events"])
+    assert any(e["subject"] == "Replay" and e["agent"] == "Worker0001" for e in replay["events"])
+
+
 def test_recent_spawn_failure_on_retired_row_is_bound_to_registration(roster_world, monkeypatch):
     roster_world(stopped=2, running=0)
     monkeypatch.setattr(server, "_SPAWN_LAUNCHES", {})
@@ -127,7 +187,7 @@ def http():
     thread = threading.Thread(target=listener.serve_forever)
     thread.start()
 
-    def request_json(path="/api/agents", *, rotation=False, body=None):
+    def request_json(path="/api/agents", *, rotation=False, body=None, expected_status=None):
         headers = {server.context_rotation_evidence.HEADER: "1"} if rotation else {}
         data = None
         if body is not None:
@@ -135,6 +195,8 @@ def http():
             data = json.dumps(body).encode()
         request = Request(f"http://127.0.0.1:{listener.server_port}{path}", data=data, headers=headers)
         with urlopen(request, timeout=10) as response:
+            if expected_status is not None:
+                assert response.status == expected_status
             return json.load(response)
 
     try:
@@ -143,6 +205,28 @@ def http():
         listener.shutdown()
         listener.server_close()
         thread.join(timeout=5)
+
+
+def test_agent_history_keeps_events_when_a_pane_is_missing(roster_world, http, monkeypatch, native_default):
+    db, runtime, _, _ = roster_world(stopped=1, running=1)
+    monkeypatch.setattr(server, "_HIST_CACHE", {})
+    monkeypatch.setattr(server, "_TPATH_OWNER", {})
+    monkeypatch.setattr(server, "HOOKS_DIR", str(Path(__file__).resolve().parents[1] / "hooks"))
+    # Force the cwd lookup for the retired agent, without an indexed transcript.
+    (runtime / "session_index" / "1.json").unlink()
+    with closing(sqlite3.connect(db)) as con, con:
+        con.executescript("""
+            ALTER TABLE messages ADD COLUMN thread_id TEXT;
+            INSERT INTO messages VALUES (1, 1, 2, 'Replay', '', datetime('now'), 'normal', NULL);
+            INSERT INTO message_recipients VALUES (1, 1, 'to');
+        """)
+    binary, socket, _, _ = native_default
+    subprocess.run([binary, "-L", socket.name, "new-session", "-d", "-s", "Worker0001",
+                    "/bin/sleep", "30"], check=True, timeout=5)
+    payload = http("/api/agent-history?include_pane_states=1&names=Worker0000,Worker0001", expected_status=200)
+    assert payload["ok"] and payload["include_pane_states"]
+    assert payload["names"] == ["Worker0000", "Worker0001"]
+    assert any(e["agent"] == "Worker0001" and e["subject"] == "Replay" for e in payload["events"])
 
 
 def private_json(path, record):

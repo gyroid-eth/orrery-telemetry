@@ -83,6 +83,8 @@ HERMES_EDITOR_ROWS = 8
 # a real 2.1.332 capture showed; the cap leaves the status and transcript room.
 CLAUDE_NOTICE_MIN_ROWS = 6
 CLAUDE_NOTICE_MAX_ROWS = 14
+# A single-line bracketed paste this long renders as [Pasted text #N].
+CLAUDE_FOLDED_PASTE_CHARS = 2001
 ITALIC_CHANGE = re.compile(r'\x1b\[(0|3|23)m')
 HERMES_TOOL_PROGRESS = re.compile(
     r'^  [^ \t┊│].* {2}\(\s*(?:\d+\.\ds|\d+m[0-5]\ds|cli\.shared\.duration_(?:s|ms_compact))'
@@ -211,6 +213,7 @@ class Frame:
     claude_paste: str | None = None
     claude_notice_size: tuple[int, int] | None = None
     claude_bottom_visible: bool = False
+    claude_viewport: tuple[int, int] | None = None
     pane_width: int = 0
     bottom_clipped: bool = False
     command_menu: SlashMenu | None = None
@@ -344,7 +347,7 @@ def _editor_has_terminal_input(pid, terminal):
     return stat.S_ISCHR(stdin.st_mode) and stdin.st_rdev == tty.st_rdev
 
 
-def confirm_wrapped_editor(view):
+def _wrapped_editor_pid(view):
     # WSL can report the shell as the foreground group leader even while its
     # agent is reading. Require that editor in this pane's live foreground group.
     processes = {}
@@ -361,10 +364,10 @@ def confirm_wrapped_editor(view):
         processes[pid] = (group, foreground, tty, state, Path(command).name.lower())
         children.setdefault(parent, []).append(pid)
     if view.process not in processes:
-        return view
+        return None
     _, foreground, tty, _, _ = processes[view.process]
     if foreground <= 0 or tty == '?':
-        return view
+        return None
     pending = children.get(view.process, [])[:]
     seen = {view.process}
     while pending:
@@ -377,8 +380,47 @@ def confirm_wrapped_editor(view):
         if (group == foreground == active and terminal == tty and state[0] not in 'TtXZ'
                 and _editor_process(view.editor, pid, executable)
                 and _editor_has_terminal_input(pid, tty)):
-            return replace(view, wrapped_editor=True)
-    return view
+            return pid
+    return None
+
+
+def confirm_wrapped_editor(view):
+    return replace(view, wrapped_editor=True) if _wrapped_editor_pid(view) else view
+
+
+def _claude_image(pid):
+    try:
+        if sys.platform == 'linux':
+            return os.readlink(f'/proc/{pid}/exe')
+        if sys.platform == 'darwin':
+            import ctypes
+            image = ctypes.create_string_buffer(4096)
+            if ctypes.CDLL(None).proc_pidpath(pid, image, len(image)) > 0:
+                return os.fsdecode(image.value)
+    except (AttributeError, OSError):
+        pass
+    return ''
+
+
+def _claude_fold_target(view):
+    # 2.1.332 can hide the lower rule after a large paste. Choose a preview
+    # *before* touching that editor: a clipped draft is unsafe to replace.
+    # Only opt in from the first verified native version. The installed
+    # symlink may point at a newer build than the one running in this pane.
+    if not view.claude_bottom_visible or not view.claude_viewport:
+        return None
+    width, height = view.claude_viewport
+    if width < 39 or height < 9 or view.bracketed is not True:
+        return None
+    pid = view.process
+    image = _claude_image(pid)
+    if Path(image).name in SHELLS:
+        pid = _wrapped_editor_pid(view)
+        image = _claude_image(pid) if pid else ''
+    version = re.search(r'/claude/versions/(\d+)\.(\d+)\.(\d+)$', image)
+    if version and tuple(map(int, version.groups())) >= (2, 1, 346):
+        return pid, image, view.claude_viewport
+    return None
 
 
 def _slash_selection(lines, plain, start, *, codex):
@@ -1035,6 +1077,7 @@ def _frame(fields, lines, pane, *, size=None):
                      claude_notice_size=(size[0], _claude_notice_rows(size[1], start))
                      if size is not None and editor == 'claude' else None,
                      claude_bottom_visible=framed and editor == 'claude',
+                     claude_viewport=size if editor == 'claude' else None,
                      claude_paste=claude_paste, slash_view=slash_view, scrolled=scrolled,
                      draft_continues=more_below or bool(tail and not (lower or footer)),
                      paste_chars=paste_chars, codex_queue_hint=codex_queue_hint, paste_lines=paste_lines,
@@ -1860,8 +1903,14 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 if not enter_handoff.rearm():
                     return defer('unknown', 'prior_delivery_unconfirmed')
 
-        if not resuming and sized_notice:
-            text = next((candidate for candidate in variants if _claude_notice_fits(before, candidate)), None)
+        fold_target = None
+        if not resuming and sized_notice and not _claude_notice_fits(before, text):
+            marker = _notice_body_marker(text)
+            if marker and marker[0] == NOTICE_COMPLETE:
+                fold_target = _claude_fold_target(before)
+            if not fold_target:
+                text = next((candidate for candidate in variants[1:]
+                             if _claude_notice_fits(before, candidate)), None)
             if text is None:
                 return defer('refused', 'notice_will_not_fit')
             digest = _notice_paste_digest(before, text, original=original)
@@ -1896,7 +1945,10 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
 
         try:
             if name is not None:
-                if command('load-buffer','-b',name,'-',input=text).returncode:
+                # Pad only the wire paste. Retry receipts still identify the
+                # original notice even after a resize or process restart.
+                payload = text.ljust(CLAUDE_FOLDED_PASTE_CHARS) if fold_target else text
+                if command('load-buffer','-b',name,'-',input=payload).returncode:
                     return defer('refused', 'load_buffer_failed')
                 if time.monotonic()>=end:
                     return defer('refused', 'submission_deadline')
@@ -1913,7 +1965,10 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     return defer('refused', 'editor_changed')
                 if output_generation_lost(current):
                     return defer('refused', 'completion_generation_unavailable')
-                if sized_notice and (current.claude_notice_size is None or not _claude_notice_fits(current, text)):
+                if fold_target:
+                    if _claude_fold_target(current) != fold_target:
+                        return defer('refused', 'notice_layout_changed')
+                elif sized_notice and (current.claude_notice_size is None or not _claude_notice_fits(current, text)):
                     return defer('refused', 'notice_layout_changed')
                 if claim_handoff is not None:
                     claim_codex = getattr(enter_handoff, 'claim_codex', None)

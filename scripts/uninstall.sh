@@ -378,7 +378,7 @@ if settings_result is not None and settings_result not in owned_files:
 skills = runpy.run_path(sys.argv[8])
 skill_link_paths = {alias for raw in data.get("protected_skill_paths", [])
                    for alias in skills["path_aliases"](safe_path(raw))}
-manifest_skill_links = data.get("skill_links", [])
+manifest_skill_links = data.get("skill_links", []) + data.get("skill_copies", [])
 for record in manifest_skill_links:
     skill_link_paths.update(skills["record_paths"](record))
 for record in skills["records"](manifest_path.parent, manifest_skill_links):
@@ -386,7 +386,7 @@ for record in skills["records"](manifest_path.parent, manifest_skill_links):
     skill_link_paths.update(skills["record_paths"](record))
     state = skills["check"](manifest_path.parent, record, remove=not dry_run)
     if state == "owned":
-        say("remove owned skill link", path)
+        say("remove owned skill copy" if "file_id" in record else "remove owned skill link", path)
     elif state != "missing":
         kind = "path" if state == "modified" else "link"
         print(f"kept {state} skill {kind}: {path}", file=sys.stderr)

@@ -32,7 +32,7 @@
         "prompt_count": 0
       },
       "core": {
-        "tool_count": 26,
+        "tool_count": 27,
         "resource_count": 0,
         "resource_template_count": 0,
         "prompt_count": 0
@@ -207,7 +207,7 @@
           ]
         },
         "core": {
-          "tool_count": 26,
+          "tool_count": 27,
           "resource_count": 0,
           "resource_names": [],
           "resource_template_count": 0,
@@ -238,12 +238,13 @@
             "send_message",
             "set_contact_policy",
             "show_files",
+            "spawn_peer_child",
             "summarize_thread",
             "unretire_agent",
             "whois"
           ]
         },
-        "reason": "Live publishes 40 tools, zero concrete resources, 21 resource templates, and zero prompts. Core publishes the exact v1 compatibility union and the direct local show_files tool. Core publishes zero concrete resources, resource templates, or prompts."
+        "reason": "Live publishes 40 tools, zero concrete resources, 21 resource templates, and zero prompts. Core publishes the exact v1 compatibility union, direct local show_files and authenticated spawn_peer_child. Core publishes zero concrete resources, resource templates, or prompts."
       },
       {
         "id": "isolation.namespace",

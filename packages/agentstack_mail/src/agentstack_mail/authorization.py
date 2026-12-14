@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 LOCAL_SINGLE_PRINCIPAL = "local-single-principal"
 AUTHORIZATION_FIXTURE = "authorization-tools-v1.json"
 AUTHORIZATION_FIXTURE_SHA256 = (
-    "16c191d6ad831fc3afc32757aa88af5daaab039d91c2b0fbaf11c6137a17c005"
+    "6ad9a5cc0252dd3b3c04b15350d90f2dc80227159988f829ec1c825324a0e16b"
 )
 
 
@@ -230,6 +230,14 @@ AUTHORIZATION_CATALOG: dict[str, dict[str, object]] = {
         required_arguments=("paths",),
         authorization_rule="loopback local caller may check metadata for absolute paths",
     ),
+    "spawn_peer_child": _entry(
+        subject="agent:{sender_name}",
+        action="spawn_peer_child",
+        resource="peer:{peer}/child",
+        required_arguments=("sender_name", "sender_token", "peer", "launch"),
+        current_credential_arguments=("sender_token",),
+        authorization_rule="active sender owner with a configured peer and admitted remote launch",
+    ),
     "summarize_thread": _entry(
         subject=LOCAL_SINGLE_PRINCIPAL,
         action="summarize_project_thread",
@@ -395,7 +403,7 @@ def assert_authorization_catalog_boundary(
         },
         "default_principal_candidate": LOCAL_SINGLE_PRINCIPAL,
         "rule_status": (
-            "current_loopback_retire_unretire_show_files_boundary_other_rules_prospective_non_binding"
+            "current_loopback_retire_unretire_show_files_spawn_peer_child_boundary_other_rules_prospective_non_binding"
         ),
         "tools": catalog_as_plain_data(),
     }:

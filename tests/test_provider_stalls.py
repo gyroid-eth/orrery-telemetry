@@ -363,6 +363,7 @@ def test_capacity_in_real_pane_after_codex_wrap(tmp_path, monkeypatch, width, re
 def test_sampler_uses_shared_capture_and_session_parent(monkeypatch):
     from dashboard import server
     session = dict(created=101, session_id="$1", pane_pid=17)
+    monkeypatch.setattr(server, "_display_tmux_identity", lambda: None)
     monkeypatch.setattr(server, "tmux_state", lambda: {"ChildCurie": session})
     monkeypatch.setattr(server, "agentmail_state", lambda: ({"ChildCurie": {"program": "codex"}}, {}))
     monkeypatch.setattr(server, "_process_tree_snapshot", lambda: {})
@@ -374,6 +375,25 @@ def test_sampler_uses_shared_capture_and_session_parent(monkeypatch):
     monkeypatch.setattr(server, "_provider_captures", {"ChildCurie": ("101:$1", 10, stalls.classify(CAPACITY))})
     rows = server._provider_stall_samples()
     assert rows == [sample(10)]
+
+
+def test_sampler_uses_only_witnessed_panes_from_an_incomplete_inventory(monkeypatch):
+    from dashboard import server
+    sessions = {"Good": {"pane_pid": 42}, "Changed": {"pane_pid": 0}}
+    monkeypatch.setattr(server, "_display_tmux_identity", lambda: object())
+    monkeypatch.setattr(server, "_observe_display_tmux", lambda: (sessions, False))
+    agents = {name: {"program": "codex"} for name in sessions}
+    monkeypatch.setattr(server, "agentmail_state", lambda **kwargs: (agents, {}))
+    monkeypatch.setattr(server, "_process_tree_snapshot", lambda: {})
+    observed = []
+
+    def record(name, *args):
+        observed.append(name)
+        return "codex", "agent", False, None
+
+    monkeypatch.setattr(server, "_tmux_row_state", record)
+    server._provider_stall_samples()
+    assert observed == ["Good"]
 
 
 @pytest.mark.parametrize("parent", ["ParentNewton", "DifferentParent"])

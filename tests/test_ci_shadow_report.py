@@ -180,8 +180,8 @@ def test_workflow_queue_and_classifier_share_shadow_mode():
 def verify_selected_jobs(tmp_path):
     workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/tests.yml").read_text()
     plan = workflow.split("\n  test-plan:\n", 1)[1]
-    assert "    name: selected tests passed\n" in plan
-    assert "    if: ${{ always() }}\n" in plan
+    assert "    name: ${{ github.event.pull_request.draft && 'draft - tests deferred' || 'selected tests passed' }}\n" in plan
+    assert "    if: ${{ always() && !github.event.pull_request.draft }}\n" in plan
     assert "      EVENT: ${{ github.event_name }}\n" in plan
     dependencies = re.search(r"^    needs: \[([^]]+)\]", plan, re.MULTILINE)[1].split(", ")
     for variable, job in (("MACOS_311", "tests-py311"), ("MACOS_312", "tests"), ("MACOS_314", "tests-py314")):

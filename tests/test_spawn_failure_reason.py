@@ -449,7 +449,11 @@ def test_async_failure_delivery(monkeypatch, tmp_path, provider, program, parent
             if program == "hermes":
                 raise TimeoutError(PRIVATE[0])
             return {"ok": True, "data": {"count": 1, "verified_sender": True}}
-        return {"ok": True, "data": {"name": name, "id": 42, "registration_token": "fixture-token"}}
+        registration = {"name": name, "id": 42, "registration_token": "fixture-token"}
+        if method == "register_agent" and "@" in parent:
+            assert args["peer_parent"] == f"{parent}#17"
+            registration["peer_parent"] = args["peer_parent"]
+        return {"ok": True, "data": registration}
 
     def launch(*args, stdout, **kwargs):
         stdout.write((PRIVATE[0] + f"\n[launch-failure] code={code}\n").encode())
@@ -471,7 +475,7 @@ def test_async_failure_delivery(monkeypatch, tmp_path, provider, program, parent
     monkeypatch.setattr(server, "HERE", str(tmp_path))
     monkeypatch.setattr(server, "_spawn_name_status", lambda _: "available")
     monkeypatch.setattr(server, "_verify_local_spawn_parent", lambda *args: ("fixture-parent-token", ""))
-    monkeypatch.setattr(server, "_resolve_peer_spawn_parent", lambda *args: (parent, ""))
+    monkeypatch.setattr(server, "_resolve_peer_spawn_parent", lambda *args: ((parent, 17), None))
     monkeypatch.setattr(server, "_mcp_call", mail)
     monkeypatch.setattr(server, "_tmux_run", lambda *a, **k: SimpleNamespace(
         returncode=1, stderr="can't find session: FixtureChild"))
