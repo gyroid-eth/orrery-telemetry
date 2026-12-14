@@ -14209,8 +14209,8 @@ def _spawn_computer_catalog():
             "computer_use_reason": "Computer use is unavailable in this launch mode."}
 
 
-def spawn_names_payload() -> dict:
-    """Picker data; scientist vocabulary is emitted by the launcher source."""
+def _spawn_picker_fields(has_native: bool) -> dict:
+    """Name vocabulary, directory presets and tool choices for the full picker."""
     if sys.platform == "win32":
         from scripts.windows.spawn_catalog import UNAVAILABLE, load_vocabulary
         scientists, adjectives = load_vocabulary(SPAWN_SCIENTISTS_SCRIPT)
@@ -14236,6 +14236,24 @@ def spawn_names_payload() -> dict:
     # Keep ~ symbolic for the catalog. The launcher expands it when needed.
     # The legacy fallback starts in the project, with home as a second chip.
     dirs = _spawn_directory_presets() or (["~"] if FRESH_MODE else [d for d in (PROJECT_KEY, "~") if d])
+    return {
+        **_spawn_computer_catalog(),
+        "names": [{"name": name, "portrait": bool(_portrait_file(name, False)),
+                   "status": statuses.get(name, "unknown")} for name in scientists],
+        "adjectives": adjectives,
+        "naming": "adjective-scientist",
+        "dirs": dirs,
+        "native_browser_dirs": _native_browser_directories(dirs) if has_native and not FRESH_MODE else [],
+        "supports_browser_off": not FRESH_MODE,
+        "supports_hermes_permission": not FRESH_MODE,
+        "supports_efficient_file_io": not (FRESH_MODE or GLOBAL_MODE),
+        **(_spawn_browser_catalog() if not FRESH_MODE else {}),
+    }
+
+
+def spawn_names_payload(*, models_only=False) -> dict:
+    if sys.platform == "win32":
+        return _spawn_picker_fields(False)
     claude_catalog = _claude_catalog()
     # Check the last child-shell path or the native installer's usual location.
     claude_available = bool(shutil.which(claude_models_mod.child_cli_path()) or
@@ -14245,18 +14263,8 @@ def spawn_names_payload() -> dict:
     local_catalog = _standard_catalog_module().discover_catalog(_spawn_catalog_providers(),
         os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), mode="fresh" if FRESH_MODE else "global" if GLOBAL_MODE else "legacy")
     return {
-        **_spawn_computer_catalog(),
-        "names": [{"name": name, "portrait": bool(_portrait_file(name, False)),
-                   "status": statuses.get(name, "unknown")} for name in scientists],
-        "adjectives": adjectives,
-        "naming": "adjective-scientist",
-        "dirs": dirs,
-        "native_browser_dirs": _native_browser_directories(dirs) if local_catalog and not FRESH_MODE else [],
+        **({} if models_only else _spawn_picker_fields(bool(local_catalog))),
         "api": API_GENERATION,
-        "supports_browser_off": not FRESH_MODE,
-        "supports_hermes_permission": not FRESH_MODE,
-        "supports_efficient_file_io": not (FRESH_MODE or GLOBAL_MODE),
-        **(_spawn_browser_catalog() if not FRESH_MODE else {}),
         "models": list(claude_models),
         "default_model": claude_default,
         "providers": [
@@ -18815,7 +18823,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(status, json.dumps(payload).encode(), "application/json; charset=utf-8")
         elif path == "/api/spawn-names":
             try:
-                self._send(200, json.dumps(spawn_names_payload()).encode(), "application/json; charset=utf-8")
+                models_only = parse_qs(urlparse(self.path).query).get("view") == ["models"]
+                catalog = spawn_names_payload(models_only=True) if models_only else spawn_names_payload()
+                self._send(200, json.dumps(catalog).encode(), "application/json; charset=utf-8")
             except ValueError as e:
                 self._send(503, json.dumps({"ok": False, "error": str(e)}).encode(), "application/json; charset=utf-8")
         elif path == "/api/browser-profiles":
