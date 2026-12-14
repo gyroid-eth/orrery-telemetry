@@ -57,6 +57,13 @@ a transport or authentication failure, stop the affected coordination action
 and report that exact condition. Do not switch to raw tools or a helper merely
 because the proxy failed.
 
+### Delegation
+
+When delegating, read `__AGENTSTACK_HOME__/skills/delegate/SKILL.md` first. For a selected
+personal `delegate`, run `"__AGENTSTACK_HOME__/bin/agentstack-delegate-skill" check "<selected SKILL.md>"`.
+Only exit 3 stops delegation for a skill conflict. Show its diagnostic. Otherwise keep compatible
+supplements. On uncertainty follow the product skill.
+
 ### 3. Raw/direct connection after shell registration
 
 The SessionStart hook has already registered the shell identity when it says
