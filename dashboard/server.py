@@ -12128,10 +12128,19 @@ def _roster_runtime(name, session, program, screens):
     return runtime
 
 
-def _runtime_screen(target, program=None):
-    result = _tmux_run(['capture-pane', '-p', '-J', '-t', target, *_runtime_capture_suffix(program)],
-                       capture_output=True, text=True, timeout=3)
+def _capture_pane(args, *, timeout):
+    """A pane can disappear between the session snapshot and capture."""
+    try:
+        result = _tmux_run(['capture-pane', *args], capture_output=True, text=True, timeout=timeout)
+    except RuntimeError as exc:
+        if str(exc) != "TMUX_TARGET_UNAVAILABLE":
+            raise
+        return None
     return result.stdout if result.returncode == 0 else None
+
+
+def _runtime_screen(target, program=None):
+    return _capture_pane(['-p', '-J', '-t', target, *_runtime_capture_suffix(program)], timeout=3)
 
 
 def _native_context_runtime(session, created, session_id, program, *, screen=_READ_RUNTIME_PANE):
@@ -12242,10 +12251,10 @@ def term_capture(session: str, lines: int) -> dict:
     lines = max(40, min(4000, lines))
     # capture-pane の -t はペイン指定。= 接頭辞は不可なのでセッション名を
     # そのまま渡す(存在は上で has-session -t =session で厳密確認済み)。
-    out = _tmux_run(['capture-pane', '-e', '-p', '-J', '-t', session, '-S', f'-{lines}'], capture_output=True, text=True, timeout=6)
-    if out.returncode != 0:
+    content = _capture_pane(['-e', '-p', '-J', '-t', session, '-S', f'-{lines}'], timeout=6)
+    if content is None:
         return {"ok": False, "error": "capture-pane 失敗"}
-    return {"ok": True, "session": session, "content": out.stdout}
+    return {"ok": True, "session": session, "content": content}
 
 
 _TOOLS_UNSET = object()
@@ -16414,7 +16423,13 @@ def _pane_agent_process(session: str, ps_output: str | None = None) -> str:
 
 def do_exit(session: str, *, history_session_id=_TOOLS_UNSET, expected_start=_TOOLS_UNSET) -> dict:
     if history_session_id is _TOOLS_UNSET:
-        return _do_exit(session, **({"expected_start": expected_start} if expected_start is not _TOOLS_UNSET else {}))
+        try:
+            return _do_exit(session, **({"expected_start": expected_start} if expected_start is not _TOOLS_UNSET else {}))
+        except RuntimeError as exc:
+            # Abort the action. Missing process or environment evidence is not a safe default.
+            if str(exc) != "TMUX_TARGET_UNAVAILABLE":
+                raise
+            return {"ok": False, "error": str(exc)}
     if not isinstance(session, str) or not _valid(session) or session.startswith(("warm-", "pending-")):
         return {"ok": False, "error": "Invalid or protected session"}
     try:
