@@ -177,7 +177,7 @@ STARTED = ("\n› You are Child, a standalone agent with no parent. Start it imm
            "  reply STARTED\n\n• Working (1s • esc to interrupt)\n\n› Ask Codex to do anything\n")
 
 
-def _watch(tmp_path, screens: list[str], statuses: list[str] | None = None, alive=True, prompt=PROMPT):
+def _watch(tmp_path, screens: list[str], statuses: list[str] | None = None, alive=True, prompt=PROMPT, worktree=True):
     """Run codex_watch_initial_task with tmux replaying `screens` and the rollout
     helper replaying `statuses` (each list's last entry repeats)."""
     statuses = statuses or ["unknown"]
@@ -211,6 +211,7 @@ def _watch(tmp_path, screens: list[str], statuses: list[str] | None = None, aliv
         f'spawn_note() {{ printf "NOTE:%s\\n" "$1" >> {shlex.quote(str(tmp_path / "notes"))}; }}\n'
         "codex_session_alive() { tmux has-session -t \"=$1\"; }\n"
         "INJECTION_VERIFIED=false\n"
+        + ('WORKTREE_DIR="$DIR"; WORK_DIR="$DIR"\n' if worktree else 'WORKTREE_DIR=""; WORK_DIR="$DIR"\n')
         + _launcher_functions()
         + '\nstatus=0; codex_watch_initial_task Child "$PROMPT" test /launch/1.json abc || status=$?\n'
         'printf "STATUS=%s VERIFIED=%s\\n" "$status" "$INJECTION_VERIFIED"\n'
@@ -222,7 +223,16 @@ def _watch(tmp_path, screens: list[str], statuses: list[str] | None = None, aliv
     return result, keys, notes
 
 
-@pytest.mark.parametrize("trust", [TRUST, TRUST_BACK], ids=["quit", "back"])
+def test_non_worktree_trust_is_left_for_the_operator(tmp_path):
+    result, keys, notes = _watch(tmp_path, [TRUST_BACK], worktree=False)
+    assert "STATUS=3" in result.stdout
+    assert not keys
+    assert "managed worktree" in notes
+
+
+@pytest.mark.parametrize("trust", [
+    TRUST, TRUST_BACK, (ROOT / "tests/fixtures/codex-0.177-trust-frame.txt").read_text(encoding="utf-8"),
+], ids=["quit", "back", "ascii-ctrl-c"])
 def test_the_real_trust_screen_is_answered_and_the_rollout_confirms_the_start(tmp_path, trust):
     result, keys, notes = _watch(tmp_path, [PROVISIONAL, trust, STARTED],
                                  ["unknown", "unknown", "unknown", "started"])

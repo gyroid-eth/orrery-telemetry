@@ -1777,6 +1777,7 @@ _CODEX_TRUST_FRAMES = (
     "codex-0.172-trust-frame.txt",
     "codex-0.174-trust-frame.txt",
     "codex-0.174-trust-frame-wrapped.txt",
+    "codex-0.177-trust-frame.txt",  # Last seven nonblank rows captured on WSL 0.177.3.
 )
 
 
@@ -1789,6 +1790,14 @@ def test_codex_trust_frames_are_detected_and_confirmed(name):
     assert selected.returncode == 0, selected.stderr
     assert selected.stdout.strip() == "1"
     assert _codex_accept_with_screens([pane]) == ["KEYS:send-keys -t Child C-m"]
+
+
+def test_trust_shortcut_label_can_change_but_actions_cannot():
+    pane = (_ROOT / "tests/fixtures/codex-0.177-trust-frame.txt").read_text(encoding="utf-8")
+    assert _codex_accept_with_screens([pane.replace("^c quit", "Ctrl+C   quit")]) == [
+        "KEYS:send-keys -t Child C-m"]
+    assert _codex_accept_with_screens([pane.replace("^c quit", "tab details")]) == []
+    assert _codex_accept_with_screens([pane.replace("enter continue", "enter review")]) == []
 
 
 def test_codex_restricted_screen_is_still_not_answered():

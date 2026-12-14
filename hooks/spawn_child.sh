@@ -2478,9 +2478,8 @@ codex_initial_task_status() {
 # - Codex 0.167.2 and 0.171: the same trust choice, but "2. Back to Agent
 #   Command Center" and "enter continue · esc back". Match the option/footer
 #   as a pair; the separate "Open restricted" screen must get no keys.
-# - Codex 0.174: the same layout, but the startup footer appends " · ⌃c quit"
-#   (openai/codex#64629). Accept that fixed hint; the title and both option
-#   rows still identify the screen, and "Open restricted" stays unanswered.
+# - 0.174 and 0.177 render the optional quit shortcut differently. Match
+#   a single key label and its action, keeping the Enter/Esc pair mandatory.
 # - Older Codex: "Do you trust the contents of this directory?", the pair
 #   "1. Yes, continue" / "2. No, quit" with the cursor, and "Press enter to
 #   continue" as the last line.
@@ -2490,7 +2489,8 @@ codex_trust_screen_up() {
     region="$(printf '%s\n' "$1" | pane_normalize_nbsp | pane_nonblank_tail 12)"
     printf '%s' "$region" | grep -qE 'Ask Codex to do anything|\? for shortcuts|esc to interrupt' && return 1
     last="$(printf '%s' "$region" | tail -n 1)"
-    if [[ "$last" =~ ^[[:space:]]*enter\ continue\ ·\ esc\ (quit|back)(\ ·\ ⌃c\ quit)?[[:space:]]*$ ]]; then
+    local footer='^[[:space:]]*enter[[:space:]]+continue[[:space:]]+·[[:space:]]+esc[[:space:]]+(quit|back)([[:space:]]+·[[:space:]]+[^[:space:]]+[[:space:]]+quit)?[[:space:]]*$'
+    if [[ "$last" =~ $footer ]]; then
         title='^[[:space:]]*Trust this folder\?'
         trust_row='Trust and( continue)?'
         case "${BASH_REMATCH[1]}" in
@@ -2691,6 +2691,12 @@ codex_watch_initial_task() {
         # A trust screen on the current screen comes first, whatever was seen
         # before: it is answered and the early end starts over.
         if codex_trust_screen_up "$pane_text"; then
+            # Only maybe_create_worktree sets WORKTREE_DIR after a successful
+            # checkout. Workspace preparation can resolve symlinks in WORK_DIR.
+            if [[ -z "${WORKTREE_DIR:-}" || ! "${WORK_DIR:-}" -ef "$WORKTREE_DIR" ]]; then
+                spawn_note "Codex is waiting for folder trust ($session_name). Automatic trust is limited to this launch's managed worktree."
+                return 3
+            fi
             turn_seen=false
             trust_attempts=$((trust_attempts + 1))
             codex_accept_trust_dialog "$session_name" "$trust_attempts" "$trust_max" "$log_prefix" "$pane_text" || return 1

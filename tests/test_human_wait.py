@@ -324,10 +324,30 @@ def test_codex_folder_trust_requires_the_complete_current_choice():
     ("codex-0.172-trust-frame.txt", "enter continue · esc back"),
     ("codex-0.174-trust-frame.txt", "enter continue · esc back"),
     ("codex-0.174-trust-frame-wrapped.txt", "enter continue · esc back"),
-], ids=["0.158", "0.167", "0.172", "0.174", "0.174-wrapped"])
+    ("codex-0.177-trust-frame.txt", "enter continue · esc back"),
+], ids=["0.158", "0.167", "0.172", "0.174", "0.174-wrapped", "0.177"])
 def test_codex_trust_frames_are_a_trust_wait(name, footer):
     text = (FIXTURES / name).read_text()
     assert observed(text, "codex") == human_wait.Screen("trust", ("Trust this folder?", footer))
+
+
+@pytest.mark.parametrize("footer", ["enter continue · esc back · ^c quit", "enter review · esc return · private"])
+def test_trust_wait_reaches_roster_and_parent_once(tmp_path, monkeypatch, footer):
+    pane = (FIXTURES / "codex-0.177-trust-frame.txt").read_text().replace(
+        "enter continue · esc back · ^c quit", footer)
+    monkeypatch.setattr(server, "_rt_cache", {})
+    monkeypatch.setattr(server, "_human_wait_captures", {})
+    monkeypatch.setattr(server, "_provider_captures", {})
+    runtime = server._agent_runtime("ChildCurie", 101, "$1", screen=pane)
+    assert runtime["act_state"] == "ask"
+    evidence = server._human_wait_captures["ChildCurie"][2]["codex"]
+    mail = []
+    monitor = human_wait.Monitor(tmp_path / "human-waits.json",
+                                 lambda row, screen: mail.append(screen.message(row["name"])) or "sent")
+    for second in (0, 10, 20, 30):
+        monitor.tick([sample(second, evidence)])
+    assert len(mail) == 1
+    assert "trust" in mail[0][1] and "private" not in mail[0][1]
 
 
 def test_codex_restricted_trust_frame_is_unchanged():
@@ -536,7 +556,7 @@ async def _isolated_mail_scenario(tmp_path, monkeypatch):
                 return asyncio.run_coroutine_threadsafe(deliver(params), loop).result(timeout=15)
 
             monkeypatch.setattr(server, "_mcp_jsonrpc", rpc)
-            screen = observed(TRUST, "codex")
+            screen = observed((FIXTURES / "codex-0.177-trust-frame.txt").read_text(), "codex")
             journal = tmp_path / "human-waits.json"
             for captures in ((0, 10, 20, 30), (40, 50, 60)):
                 monitor = human_wait.Monitor(journal, server._human_wait_send)

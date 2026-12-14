@@ -12145,6 +12145,8 @@ def _agent_runtime(
                 out = _parse_runtime(screen, current_activity=current)
                 observed = {program: human_wait.observe(screen, program, current[0])
                             for program in ("codex", "claude", "agy")}
+                if isinstance(observed["codex"], human_wait.Screen) and observed["codex"].kind == "trust":
+                    out["act_state"] = "ask"
                 with _rt_lock:
                     _provider_captures[session] = (generation, now, provider_stalls.observe(screen))
             else:
