@@ -153,7 +153,8 @@ def test_dynamic_picker_three_real_endpoints_optional_status_and_no_stale(tmp_pa
         public = catalog.discover_catalog(static, manifest, mode='legacy')[0]
         assert len(calls) == 3 and len(public['models']) == 9
         assert [(r['url_index'], r['id']) for r in public['models'] if r['id'] == 'same'] == [(0, 'same'), (1, 'same'), (2, 'same')]
-        assert all(h['available'] == (r['id'] != 'sleeping') for r in public['models'] for h in r['harnesses'])
+        assert all(h['available'] for r in public['models'] for h in r['harnesses'])
+        assert all(r['model_state'] == 'unloaded' for r in public['models'] if r['id'] == 'sleeping')
         assert all(r['context_source'] == 'default' for r in public['models'])
         assert 'synthetic-key' not in json.dumps(public) and urls[0] not in json.dumps(public)
         payload.clear()

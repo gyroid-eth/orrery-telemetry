@@ -2,7 +2,9 @@
 
 This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https://github.com/gyroid-eth/orrery/blob/master/docs/en/chatgpt-mcp.md).
 
-The read-only adapter supports legacy API generations 37–50, 52, 53 and 55–80, and fresh generations 34–50, 52, 53 and 55–80.
+The read-only adapter supports legacy API generations 37–50, 52, 53 and 55–82, and fresh generations 34–50, 52, 53 and 55–82.
+
+Before upgrading the Dashboard to API 82, update and restart the bundled MCP adapter. Older adapters that only support up to API 81 stop even read-only roster access on API 82.
 
 <a id="compatibility-and-exposed-scope"></a><a id="public-fields"></a><a id="manual-operation"></a><a id="secure-mcp-tunnel-configuration"></a>
 <a id="prove-the-connected-endpoint-is-read-only"></a><a id="tests-and-verification-boundaries"></a>

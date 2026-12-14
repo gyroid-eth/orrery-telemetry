@@ -308,7 +308,15 @@ def test_fresh_local_selected_route_and_one_prelaunch_model_check(tmp_path,progr
                 payload['data']=[{'id':'other'}]
                 with pytest.raises(B1Error,match='FRESH_HARNESS_CONFIGURE_REQUIRED'):await plan(1)
                 payload['data']=[{'id':'local-model','status':{'value':'unloaded'}}]
-                with pytest.raises(B1Error,match='FRESH_HARNESS_CONFIGURE_REQUIRED'):await plan(2)
+                unloaded=await plan(2)
+                if program=='dsh':
+                    overlay=json.loads((Path(unloaded['config_dir'])/'native.patch.json').read_text())
+                    route=next(r['config'] for r in overlay if r.get('id')=='llm-deepseek')
+                    assert (route['baseURL'],route['models'][0]['id'])==(url,'local-model')
+                else:
+                    config=json.loads((Path(unloaded['env']['HERMES_MANAGED_DIR'])/'config.yaml').read_text())
+                    route=config['providers'][unloaded['argv'][3]]
+                    assert (route['base_url'],config['model']['default'])==(url+'/v1','local-model')
                 # Missing/unknown status and absent context retain the public fallback contract.
                 for number,row in enumerate(({'id':'local-model'}, {'id':'local-model','status':{'value':'future'}}),3):
                     payload['data']=[row];await plan(number)
@@ -320,7 +328,7 @@ def test_fresh_local_selected_route_and_one_prelaunch_model_check(tmp_path,progr
                 assert len(calls)==5
                 (tmp_path/'local-model-proof.json').write_text(json.dumps(dict(program=program,
                     lookup='synthetic-HTTPS-inventory' if program=='hermes' else 'actual-private-HTTP',
-                    selected_once_per_plan=True,missing_and_unloaded_refused=True,optional_status_context=True,
+                    selected_once_per_plan=True,missing_refused=True,unloaded_selectable=True,optional_status_context=True,
                     hermes_http_refused=program=='hermes',real_credentials=False)))
             finally:cleanup()
     try:asyncio.run(run())
