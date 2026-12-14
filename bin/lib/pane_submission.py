@@ -1698,8 +1698,7 @@ def _discard_unsubmitted_slash(command, admit, pane, before, text):
 
 def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=None,discard_unsubmitted=False,
            prepare_mcp=False,on_owned_draft=None,on_trace=None,on_draft_failure=None,retry_pending=False,
-           enter_handoff=None,message_read=None,before_submit_key=None,require_idle=False,
-           exit_on_enter=False):
+           enter_handoff=None,message_read=None,before_submit_key=None,require_idle=False):
     """Watcher path. Refused means a prompt was never pasted."""
     timeout = DRAFT_PROBE_TIMEOUT if retry_pending else TIMEOUT
     end = time.monotonic() + timeout if deadline is None else deadline
@@ -2057,7 +2056,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                             trace('submit', f'{key}:sent')
                             # Exit reports delivery of Enter. A terminating editor
                             # may never render another frame, let alone clear.
-                            if exit_on_enter and text == '/exit' and key == 'C-m':
+                            if discard_unsubmitted and text == '/exit' and key == 'C-m':
                                 return 'sent'
                             entered_from = view
                             break
