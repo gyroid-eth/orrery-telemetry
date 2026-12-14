@@ -441,13 +441,14 @@ def test_async_failure_delivery(monkeypatch, tmp_path, provider, program, parent
     calls = []
     code = "mcp_not_ready" if program == "antigravity" else "early_exit"
 
-    def mail(method, args):
+    def mail(method, args, *, require_sender_token=False):
         if method == "send_message":
+            assert require_sender_token
             assert server.spawn_launch_status(name)["state"] == "failed"
             calls.append(args)
             if program == "hermes":
                 raise TimeoutError(PRIVATE[0])
-            return {"ok": True, "data": {"count": 1}}
+            return {"ok": True, "data": {"count": 1, "verified_sender": True}}
         return {"ok": True, "data": {"name": name, "id": 42, "registration_token": "fixture-token"}}
 
     def launch(*args, stdout, **kwargs):
@@ -502,3 +503,34 @@ def test_async_failure_delivery(monkeypatch, tmp_path, provider, program, parent
         assert not calls and notice["parent_notice"] is None
     server._spawn_launch_record(name, {"ok": True, "pending": True})
     assert not server._recent_spawn_failures()
+
+
+@pytest.mark.parametrize("schema", [None, {"sender_name", "to"}])
+def test_failure_mail_requires_advertised_sender_token(monkeypatch, schema):
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "_mcp_tool_parameters", lambda method: schema)
+    monkeypatch.setattr(server, "_mcp_jsonrpc", lambda *args: pytest.fail("unauthenticated send"))
+    assert server._notify_spawn_failure("/fixture", "FixtureChild", "token", "FixtureParent", {}) == "unconfirmed"
+
+
+@pytest.mark.parametrize("data,expected", [
+    ({"count": 1}, "unconfirmed"),
+    ({"count": 1, "verified_sender": False}, "unconfirmed"),
+    ({"count": 1, "verified_sender": True, "errors": ["rejected"]}, "unconfirmed"),
+    ({"count": 0, "verified_sender": True}, "unconfirmed"),
+    ({"count": 1, "verified_sender": True}, "sent"),
+])
+def test_trust_cancellation_mail_requires_verified_delivery(monkeypatch, data, expected):
+    calls = []
+    def rpc(method, params, timeout):
+        calls.append(params["arguments"])
+        return {"ok": True, "result": {"structuredContent": data}}
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "_mcp_tool_parameters", lambda method: {"sender_token", "body_md"})
+    monkeypatch.setattr(server, "_mcp_jsonrpc", rpc)
+    cause = spawn_failure.from_log("[launch-failure] code=codex_trust_aborted cli=Codex")
+    assert server._notify_spawn_failure("/fixture", "FixtureChild", "token", "FixtureParent", cause) == expected
+    message, = calls
+    assert message["sender_token"] == "token"
+    assert "wait for Codex folder trust ended" in message["body_md"]
+    assert "cancelled the launch" in message["body_md"]

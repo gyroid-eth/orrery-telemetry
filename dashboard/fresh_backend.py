@@ -148,7 +148,7 @@ class Backend:
                             signature=launch_revision(client,selection,intent,receipt,outcome,route)
                             if not ended:row['session_action_revision']=signature
                             selections.append(Selected(client,row['name'],run,intent,receipt,outcome,route,signature))
-                    if (ended and ready and intent.get('child_spawn_id') and not row.get('native_ready')):
+                    elif ended and ready and intent.get('child_spawn_id'):
                         row.update(spawn_failure=dict(code='FRESH_NATIVE_STARTUP_UNCONFIRMED',
                                                       stage='startup',text=STARTUP_FAILURE),
                                    live='Launch failed. ' + STARTUP_FAILURE)

@@ -55,6 +55,7 @@ TEXTS = {
     "cli_setup": ("startup", "{cli} needs its first-run setup on the computer. Open it once in a terminal."),
     "cli_question": ("startup", "{cli} is asking a one-time question on the computer. "
                                 "Open it once in a terminal and answer it."),
+    "codex_trust_aborted": ("startup", "The wait for Codex folder trust ended. ORRERY cancelled the launch."),
     "codex_model_migration": ("startup", "Codex is waiting at a model migration screen. "
                                          "Choose another model and retry."),
     "cli_screen": ("startup", "{cli} showed a screen ORRERY does not recognise."),

@@ -14361,7 +14361,7 @@ def _mcp_send_rejected(method: str, text: str) -> bool:
     )
 
 
-def _mcp_call(method: str, args: dict, timeout: int = 15) -> dict:
+def _mcp_call(method: str, args: dict, timeout: int = 15, *, require_sender_token=False) -> dict:
     """Call one ORRERY Mail tool, shaping arguments to its advertised schema."""
     if _INSTANCE_SCOPE is not None and method != "health_check":
         health = _mcp_call("health_check", {}, timeout=timeout).get("data", {})
@@ -14375,6 +14375,8 @@ def _mcp_call(method: str, args: dict, timeout: int = 15) -> dict:
             # whole instance, including agents registered since the cutover.
             args = {key: value for key, value in args.items() if key != "project_key"}
     allowed = _mcp_tool_parameters(method)
+    if require_sender_token and (not args.get("sender_token") or not allowed or "sender_token" not in allowed):
+        return {"ok": False, "error": "Mail sender authentication unavailable", "rejected": True}
     if (method == "register_agent" and "existing_agent_id" in args
             and (allowed is None or "existing_agent_id" not in allowed)):
         # This recovery guard must never be silently dropped for an older Mail.
@@ -14512,9 +14514,10 @@ def _notify_spawn_failure(project_key, child, token, parent, failure):
             "to": [f"@{parent}" if "@" in parent else parent], "wake": "to", "importance": "high",
             "format": "json",
             "subject": f"Launch failed: {child} [{cause['code']}]", "body_md": body,
-        })
+        }, require_sender_token=True)
         data = reply.get("data")
-        if (reply.get("ok") and isinstance(data, dict) and data.get("count") == 1
+        if (reply.get("ok") and isinstance(data, dict) and data.get("verified_sender") is True
+                and type(data.get("count")) is int and data["count"] == 1
                 and not data.get("errors") and not data.get("error")):
             return "sent"
     except Exception:

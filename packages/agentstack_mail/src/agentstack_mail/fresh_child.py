@@ -243,6 +243,13 @@ async def handoff(parent, root, *, slot=None, name=None, cwd, task, resources, t
 
 
 def status(child, base):
+    return _status_with_receipt(child, base)[0]
+
+
+def _status_with_receipt(child, base):
+    # API 40 keeps native_ready false after explicit end resolution, even
+    # when a valid session receipt proves the original startup.
+    has_receipt = False
     row = _read_private(base / 'handoff.json')
     current = child.path.parent / 'launch/current.json'
     result = dict(accepted=True, execution='unknown', native_ready=False, **identity(child))
@@ -258,9 +265,13 @@ def status(child, base):
         if ended is not None:
             result.update(end_kind=ended.kind, provider_exit_code=ended.exit_code)
         if (run / 'session.json').exists():
-            pinned(child, _read_private(run / 'session.json'))
+            receipt = _read_private(run / 'session.json')
+            pinned(child, receipt)
+            if receipt.get('launch_id') != run.name or receipt.get('provider') != intent['provider']:
+                raise B1Error('FRESH_LAUNCH_RECEIPT_MISMATCH')
+            has_receipt = True
             result['native_ready'] = ended is None or ended.kind == 'normal'
-    return result
+    return result, has_receipt
 
 
 STARTUP_FAILURE = "Child ended before native startup was confirmed."
@@ -271,8 +282,8 @@ async def notify_startup_failure(child, parent, base, ready):
     if ready.get('standalone'):
         return
     try:
-        verdict = status(child, base)
-        if verdict['native_ready'] or verdict['execution'] not in ('ended', 'resolved-ended'):
+        verdict, has_receipt = _status_with_receipt(child, base)
+        if has_receipt or verdict['execution'] not in ('ended', 'resolved-ended'):
             return
         await child.call('send_message', dict(
             recipients=[{'target_agent_id': parent.context['mail_agent_id']}],
