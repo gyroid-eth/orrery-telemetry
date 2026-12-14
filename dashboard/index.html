@@ -32394,7 +32394,7 @@ function _armBulk(kind){
 async function bulkDispatch(kind,names,btn){
   // /api/exit (kind='exit') または /api/jump (kind='resume', 既存 do_jump が
   // tmux 不在 → do_resume へフォールバックするので resume 経路も /api/jump で OK)。
-  // rate limit を避けるため 60ms 間隔で順次 POST。失敗詳細は console、結果は集計 toast。
+  // Exit can overlap independent panes. Keep Resume launches paced and serial.
   const url=kind==='exit'?'/api/exit':'/api/jump';
   const lab=kind==='exit'?'EXIT':'RESUME';
   bulkBusy=true;
@@ -32403,7 +32403,7 @@ async function bulkDispatch(kind,names,btn){
   btn.querySelector('.sb-tx').textContent='Sending…';
   toast('▸ BULK '+lab,'> '+names.length+' agents …');
   let ok=0,fail=0;const failNames=[];
-  for(const nm of names){
+  async function send(nm){
     try{
       // Embedded, a resume stays headless: the cockpit shows the tmux session.
       const r=await fetch(url,{method:'POST',
@@ -32415,12 +32415,19 @@ async function bulkDispatch(kind,names,btn){
       if(j.ok)ok++;
       else{fail++;failNames.push(nm+':'+(j.error||'?'));console.warn('bulk '+kind+' fail',nm,j);}
     }catch(e){fail++;failNames.push(nm+':'+e);console.warn('bulk '+kind+' err',nm,e);}
-    await new Promise(r=>setTimeout(r,60));
   }
+  const pending=names.values();
+  async function worker(){
+    for(const nm of pending){
+      await send(nm);
+      if(kind==='resume')await new Promise(r=>setTimeout(r,60));
+    }
+  }
+  await Promise.all(Array.from({length:kind==='exit'?Math.min(3,names.length):1},worker));
   bulkBusy=false;
   btn.classList.remove('busy');
   btn.querySelector('.sb-tx').textContent=origTx;
-  const verb=kind==='exit'?'Exited':'Resumed';
+  const verb=kind==='exit'?'Sent':'Resumed';
   toast('▸ BULK '+lab,verb+' '+ok+(fail?', failed '+fail:''),fail>0);
   if(failNames.length)console.warn('bulk '+kind+' failed names:',failNames);
   // 成功したぶんは選択解除 (反復誤爆防止)

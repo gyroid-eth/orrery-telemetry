@@ -150,7 +150,7 @@ def _extract(func: str) -> str:
 
 def _launcher_functions() -> str:
     names = ("launch_failure", "spawn_reason", "pane_nonblank_tail", "pane_normalize_nbsp", "codex_trust_without_selection",
-             "codex_accept_trust_dialog", "codex_trust_screen_up", "codex_turn_running_on_screen",
+             "codex_trust_target_matches", "codex_accept_trust_dialog", "codex_trust_screen_up", "codex_turn_running_on_screen",
              "injection_utf8_locale", "codex_task_pinned_on_screen", "codex_turn_finished_on_screen",
              "codex_model_migration_screen_up", "codex_watch_initial_task")
     return "\n".join(_extract(name) for name in names)
@@ -177,7 +177,7 @@ STARTED = ("\n› You are Child, a standalone agent with no parent. Start it imm
            "  reply STARTED\n\n• Working (1s • esc to interrupt)\n\n› Ask Codex to do anything\n")
 
 
-def _watch(tmp_path, screens: list[str], statuses: list[str] | None = None, alive=True, prompt=PROMPT):
+def _watch(tmp_path, screens: list[str], statuses: list[str] | None = None, alive=True, prompt=PROMPT, worktree=True):
     """Run codex_watch_initial_task with tmux replaying `screens` and the rollout
     helper replaying `statuses` (each list's last entry repeats)."""
     statuses = statuses or ["unknown"]
@@ -194,6 +194,7 @@ def _watch(tmp_path, screens: list[str], statuses: list[str] | None = None, aliv
         "tmux() {\n"
         '  printf "%s\\n" "$*" >> "$DIR/calls"\n'
         '  case "$1" in\n'
+        '    display-message) printf "%s" "$DIR" ;;\n'
         "    capture-pane)\n"
         + ('' if alive else '      return 1  # a dead session cannot yield an admitted screen\n')
         +
@@ -211,24 +212,43 @@ def _watch(tmp_path, screens: list[str], statuses: list[str] | None = None, aliv
         f'spawn_note() {{ printf "NOTE:%s\\n" "$1" >> {shlex.quote(str(tmp_path / "notes"))}; }}\n'
         "codex_session_alive() { tmux has-session -t \"=$1\"; }\n"
         "INJECTION_VERIFIED=false\n"
+        + ('WORKTREE_DIR="$DIR"; WORK_DIR="$DIR"\n' if worktree else 'WORKTREE_DIR=""; WORK_DIR="$DIR"\n')
         + _launcher_functions()
         + '\nstatus=0; codex_watch_initial_task Child "$PROMPT" test /launch/1.json abc || status=$?\n'
         'printf "STATUS=%s VERIFIED=%s\\n" "$status" "$INJECTION_VERIFIED"\n'
     )
     result = subprocess.run(["/bin/bash", "-c", script], env=dict(os.environ, PROMPT=prompt),
                             capture_output=True, text=True, timeout=60)
-    keys = [line for line in calls.read_text().splitlines() if not line.startswith(("capture-pane", "has-session"))]
+    keys = [line for line in calls.read_text().splitlines() if not line.startswith(("capture-pane", "has-session", "display-message"))]
     notes = (tmp_path / "notes").read_text() if (tmp_path / "notes").exists() else ""
     return result, keys, notes
 
 
-@pytest.mark.parametrize("trust", [TRUST, TRUST_BACK], ids=["quit", "back"])
+def test_non_worktree_trust_fails_startup_for_both_launch_paths(tmp_path):
+    result, keys, notes = _watch(tmp_path, [TRUST_BACK], worktree=False)
+    assert "STATUS=4" in result.stdout
+    assert "[launch-failure] code=cli_question cli=Codex" in result.stderr
+    assert not keys
+    assert "reason: Codex requires folder trust" in notes
+    assert SPAWN.read_text().count("4) exit 1 ;;") == 2
+
+
+@pytest.mark.parametrize("trust", [
+    TRUST, TRUST_BACK, (ROOT / "tests/fixtures/codex-0.177-trust-frame.txt").read_text(encoding="utf-8"),
+], ids=["quit", "back", "ascii-ctrl-c"])
 def test_the_real_trust_screen_is_answered_and_the_rollout_confirms_the_start(tmp_path, trust):
     result, keys, notes = _watch(tmp_path, [PROVISIONAL, trust, STARTED],
                                  ["unknown", "unknown", "unknown", "started"])
     assert "STATUS=0 VERIFIED=true" in result.stdout, result.stderr
     assert keys == ["send-keys -t Child C-m"]
     assert "recorded in this launch's rollout" in notes
+
+
+def test_trust_wait_exhaustion_reports_launch_cancellation(tmp_path):
+    result, keys, _ = _watch(tmp_path, [TRUST])
+    assert "STATUS=1 VERIFIED=false" in result.stdout
+    assert len(keys) == 10
+    assert result.stderr.count("[launch-failure] code=codex_trust_aborted cli=Codex") == 1
 
 
 def test_without_a_binding_the_start_is_unknown_not_a_failure(tmp_path):

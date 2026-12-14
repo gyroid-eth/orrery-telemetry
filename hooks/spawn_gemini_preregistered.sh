@@ -747,7 +747,11 @@ if [[ "$INTERACTIVE" == 1 ]]; then
     fi
     if [[ -n "$startup_status" ]]; then
       echo "$PROG: $startup_status" >&2
-      report_start_failure first_task
+      if [[ "$startup_status" == "Antigravity MCP tools did not become ready ("* ]]; then
+        report_start_failure mcp_not_ready
+      else
+        report_start_failure first_task
+      fi
       exit 1
     elif (( SECONDS >= deadline )); then
       echo "$PROG: Antigravity did not accept its first task. Check CLI sign-in, worktree trust and MCP setup." >&2

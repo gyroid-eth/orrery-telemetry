@@ -1171,7 +1171,31 @@ curl -s 'http://127.0.0.1:8770/api/spawn-status?name=WindyFermi'
 
 `state` は `launching / ready / failed`。`failed` のとき `error` と `detail`（launcher の末尾ログ）が入り、同期 spawn が返すものと同じ内容です。記録は 30 分保持し、未知の名前は 404 です。`name` を省略すると保持中の全件を返します。dashboard と [ORRERY cockpit](https://github.com/gyroid-eth/orrery) の NEW AGENT はこの経路を使い、modal を即閉じて結果を toast で出します。`async` を付けない呼び出しは従来どおり判定まで待ちます。
 
+`ready` は launcher の起動チェックが正常に終わり、tmux セッションの存在を確認できた状態です。最初の仕事を開始したことまでは保証しません。今回の起動で作成した worktree 以外で Codex がフォルダの信頼確認を求めた場合は、自動応答せず `failed`（`cli_question`）になります。
+
 launcher が起動時に Codex のモデル移行画面を検出すると、`failed` になります。失敗理由 `codex_model_migration` は別のモデルを選ぶよう案内します。
+
+### 非同期の子の起動失敗を確認する
+
+`pending: true` は受付を表します。利用者に起動完了を伝えられるのは `state: ready` の時点です。通常の dashboard では Claude、Codex、dsh、Hermes、Antigravity のすべてに次の表が適用されます。
+
+| 止まった箇所 | 親への通知 | 利用者が確認できる場所 |
+|---|---|---|
+| 受付前の入力検査、登録、依頼送信、launcher 作成 | 呼び出し元に直接エラーを返す | POST の応答 |
+| 起動結果を待つスレッドを作成できない | リクエスト内で同じ判定を行い、失敗時に通知 | POST が最終結果を返す |
+| 受付後の checkout、CLI 準備、初回タスク、時間切れ、異常終了、tmux 確認失敗 | 子から親へ高優先度の Mail を 1 通送る。別の機械の親にも送る | spawn-status の `failure` と名簿の `spawn_failure` |
+| 後片付けを確認できない | 同じ通知に注意を追記 | `failure.cleanup_incomplete` |
+| Mail が `sender_token` に対応しない、または対応を確認できない | 認証なしでの送信を防ぐため送らない | `result.parent_notice: unconfirmed`、名簿、dashboard のログ |
+| Mail が拒否、応答なし、送信者や配送件数を確認できない | 重複を避けて再送しない | `result.parent_notice: unconfirmed`、名簿、dashboard のログ |
+| 親なしの起動失敗 | 送信先なし | spawn-status と名簿 |
+| 起動成功後の停止 | 起動失敗通知の対象外 | 各 agent の稼働状態 |
+| 判定前に dashboard が強制終了 | 通知とメモリ上の記録を保証できない | launcher が残したログを確認 |
+
+名簿は履歴を含む `GET /api/agents` で確認します。登録 ID と名前が一致する行に 30 分間、固定文とコードを表示します。再起動や同名の次の非同期起動で記録は消えます。`parent_notice` は送信中が `sending`、Mail の応答が `verified_sender: true`、配送 1 件、エラーなしの場合だけ `sent` です。既読は保証しません。
+
+Codex の `codex_trust_aborted` はフォルダーの信頼確認待ちが終わり、起動を中止したことを示します。待機中に通知済みでも中止を別途知らせます。Antigravity の `mcp_not_ready` は初回タスク前のツール確認失敗です。起動ログでメニュー初回認識までの秒数、最後の Mail 表示、画面取得エラー数、時間切れかプロセス終了かを確認できます。
+
+Fresh モードでは子の実行終了と起動記録の欠落が確認できた場合に、子の実行処理が親 ID 宛てに 1 回送信を試みます。名簿には `FRESH_NATIVE_STARTUP_UNCONFIRMED` を表示します。`resolved-ended` で `native_ready: false` でも、有効な起動記録があれば失敗通知と名簿の失敗表示を省きます。実行結果が不明な場合や、子の実行処理自体が始まらない場合は自動通知できません。状態照会は送信を行いません。
 
 ## 関連文書
 

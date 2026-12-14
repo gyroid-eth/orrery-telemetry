@@ -564,6 +564,14 @@ def test_gemini_spawn_requires_declared_resources(tmp_path):
     assert result == {"ok": False, "error": "resources required for provider gemini"}
 
 
+def test_gemini_spawn_lists_both_missing_fields(tmp_path):
+    result = server.do_spawn({"parent": "FixtureParent", "task": "inspect",
+                              "dir": str(tmp_path), "provider": "gemini",
+                              "model": "gemini-4-neon-high"})
+    assert result["missing"] == ["effort", "resources"]
+    assert "effort and resources required" in result["error"]
+
+
 def test_gemini_spawn_requires_explicit_effort(tmp_path):
     result = server.do_spawn({
         "parent": "Parent-Curie",

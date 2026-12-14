@@ -53,19 +53,20 @@ def _numbered_menu(rows, options, *, cursor):
 
 
 def _codex_choice(rows):
-    footer = rows[-1]
-    # Codex 0.174's startup footer appends " · ⌃c quit" after "esc back"
-    # (openai/codex#64629). The choice is unchanged, so compare the footer
-    # without that fixed hint; the restricted layout uses the same footer.
-    if footer.endswith(" · ⌃c quit"):
-        footer = footer[:-len(" · ⌃c quit")]
-    close = {_CODEX_QUIT: "2. Quit", _CODEX_BACK: "2. Back to Agent Command Center"}.get(footer)
-    if close and "Folder access" in rows[:-3]:
-        if (_numbered_menu(rows[-3:-1], ("1. Trust and continue", close), cursor="› ")
-                and any(row.startswith("Trust this folder?") for row in rows[:-3])):
-            return Screen("trust", ("Trust this folder?", footer))
-        if (footer == _CODEX_BACK
-                and _numbered_menu(rows[-3:-1], ("1. Open restricted", close), cursor="› ")
+    # The quit shortcut varies across terminals. Keep only fixed UI text
+    # for Mail, even if a new footer prevents automatic confirmation.
+    footer = re.sub(r"\s+·\s+(?!esc\s)\S+\s+quit$", "", rows[-1])
+    if len(rows) >= 4 and footer.lower().startswith("enter "):
+        controls = " ".join(footer.split())
+        menu = rows[-3:-1]
+        # The folder heading may already have scrolled off a short pane.
+        if any(row.startswith("Trust this folder?") for row in rows[:-3]):
+            for expected, close in ((_CODEX_QUIT, "2. Quit"), (_CODEX_BACK, "2. Back to Agent Command Center")):
+                if _numbered_menu(menu, ("1. Trust and continue", close), cursor="› "):
+                    hint = expected if controls == expected else "1. Trust and continue"
+                    return Screen("trust", ("Trust this folder?", hint))
+        if (controls == _CODEX_BACK and "Folder access" in rows[:-3]
+                and _numbered_menu(menu, ("1. Open restricted", "2. Back to Agent Command Center"), cursor="› ")
                 and any(row.startswith("Config, hooks, and exec policies from untrusted folders stay disabled.")
                         for row in rows[:-3])):
             return Screen("trust", ("Folder access", "Open restricted"))
@@ -290,5 +291,5 @@ class Monitor:
                 status = self.send(sample, sample["human_wait"])
             except Exception:
                 status = "delivery_unknown"
-            if status != "sent":
+            if status not in {"sent", "launch_failed"}:
                 logging.warning("Human-wait Mail for %s: %s", sample["name"], status)

@@ -150,6 +150,25 @@ def test_bulk_exit_body_is_unchanged():
     assert out["calls"] == [["/api/exit", {"session": "LiveCurie"}]]
 
 
+def test_bulk_exit_limits_inflight_requests_and_continues_after_failure():
+    out = _run("""
+    let active=0,peak=0;
+    fetch=async (url,opts)=>{
+      const {session}=JSON.parse(opts.body);
+      calls.push(session);
+      peak=Math.max(peak,++active);
+      await Promise.resolve();
+      active--;
+      if(session==='SampleB')throw Error('offline');
+      return {ok:true,json:async()=>({ok:true})};
+    };
+    await bulkDispatch('exit',['SampleA','SampleB','SampleC','SampleD','SampleE'],btn);
+    calls.push(peak,bulkBusy);
+    """, embed=True, reply={}, terminal_actions=True)
+    assert out["calls"] == ["SampleA", "SampleB", "SampleC", "SampleD", "SampleE", 3, False]
+    assert out["toasts"][-1] == ["▸ BULK EXIT", "Sent 4, failed 1", True]
+
+
 def _panel_outcome(view, *, deck_row, net_row):
     return _run(f"""
     view={json.dumps(view)};

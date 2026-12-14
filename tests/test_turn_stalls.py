@@ -384,7 +384,8 @@ def test_stalled_mail_goes_to_the_parent_with_name_reason_and_time(tmp_path, mon
         "agent_id": 2 if name == "ChildCurie" else 1, "project_key": "/fixture"})
     calls = []
     monkeypatch.setattr(server, "_mcp_call",
-                        lambda tool, args, **kw: calls.append((tool, args)) or {"ok": True})
+                        lambda tool, args, **kw: calls.append((tool, args)) or {
+        "ok": True, "data": {"count": 1, "deliveries": [{"payload": {"id": 1}}], "verified_sender": True}})
 
     row = sample(generation=server._provider_generation(session), program="dsh")
     assert server._stalled_turn_send(row) == "sent"
