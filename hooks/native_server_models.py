@@ -145,7 +145,7 @@ def parse_models(payload):
         architecture = value.get('architecture')
         inputs = input_modalities(architecture.get('input_modalities')) if isinstance(architecture, dict) else None
         result.append({'id': identity, 'display_name': display,
-            'available': state != 'unloaded',
+            'available': True,
             'model_state': 'unloaded' if state == 'unloaded' else 'loaded' if state == 'loaded' else 'available',
             **({'meta': {'n_ctx': value['meta']['n_ctx']}} if isinstance(value.get('meta'), dict)
                 and type(value['meta'].get('n_ctx')) is int else {}),
@@ -200,8 +200,6 @@ def require_model(base, identity, key):
     selected = next((row for row in rows if row['id'] == identity), None)
     if selected is None:
         raise ValueError('model_not_served')
-    if not selected['available']:
-        raise ValueError('model_not_loaded')
     return selected
 
 

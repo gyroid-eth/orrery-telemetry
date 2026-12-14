@@ -20,7 +20,8 @@ def test_optional_status_context_and_explicit_unloaded():
         {'id': 'sleeping', 'status': {'value': 'unloaded'}},
     ]})
     assert [(r['id'], r['available']) for r in rows] == [
-        ('ordinary', True), ('future', True), ('loaded', True), ('sleeping', False)]
+        ('ordinary', True), ('future', True), ('loaded', True), ('sleeping', True)]
+    assert rows[3]['model_state'] == 'unloaded'
     assert models.context({}, rows[2]) == (131072, 'server')
     assert models.context({}, rows[0]) == (64000, 'default')
     assert models.context({'context_override': 96000}, rows[2]) == (131072, 'server')
@@ -91,8 +92,8 @@ def test_real_http_selected_id_one_lookup_redirect_and_response_cap():
         assert calls == [('/v1/models', 'Bearer synthetic-key')]
         with pytest.raises(ValueError, match='model_not_served'):
             models.require_model(base, 'other', 'synthetic-key')
-        with pytest.raises(ValueError, match='model_not_loaded'):
-            models.require_model(base, 'sleeping', 'synthetic-key')
+        selected = models.require_model(base, 'sleeping', 'synthetic-key')
+        assert selected['id'] == 'sleeping' and selected['model_state'] == 'unloaded'
         with pytest.raises(ValueError, match='model_discovery_failed'):
             models.fetch_models(base + '/redirect', 'synthetic-key')
         with pytest.raises(ValueError, match='model_discovery_failed'):

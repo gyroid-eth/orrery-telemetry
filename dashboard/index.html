@@ -37687,7 +37687,7 @@ function renderSpawnLocalModels(){
   root.innerHTML=providers.map(provider=>{
     const rows=(provider.models||[]).map(model=>{
       const available=SpawnPicker.harnesses(provider,model).some(h=>h.available);
-      const state=model.model_state==='unloaded'?'Not loaded':!available?'Unavailable':model.model_state==='loaded'?'Loaded':'Available';
+      const state=!available?'Unavailable':model.model_state==='unloaded'?'Loads on first request':model.model_state==='loaded'?'Loaded':'Available';
       return `<button type="button" class="spm-chip spm-model-chip" data-provider="${esc(provider.id)}" data-model="${esc(model.id)}" data-url-index="${Number.isInteger(model.url_index)?model.url_index:''}" data-url-key="${esc(model.url_key||'')}" role="radio" aria-checked="false" ${available?'':'disabled'}>`+
         `<span class="spm-local-copy"><b>${esc(model.display_name||model.id)}</b><small>${esc(SpawnPicker.metadata(provider,model))}</small></span>`+
         `<span class="spm-local-state">${esc(state)}</span></button>`;
