@@ -499,6 +499,32 @@ def test_same_personal_permission_keeps_recorded_browser_and_approval(prefs, tmp
         assert committed == [True]
 
 
+def test_wsl_picker_and_mcp_share_socket_probe_and_invalidation(monkeypatch):
+    from dashboard import wsl_anchor
+
+    monkeypatch.setattr(server, "_is_wsl", lambda: True)
+    monkeypatch.setattr(wsl_anchor, "_interop_selection", None)
+    probes = []
+
+    def probe(run_dir, inherited, env, *, interactive):
+        assert interactive
+        probes.append(interactive)
+        return wsl_anchor._InteropSelection(
+            (run_dir, inherited, interactive), float("inf"), f"/fixture/socket-{len(probes)}")
+
+    monkeypatch.setattr(wsl_anchor, "_probe_interop", probe)
+    monkeypatch.setattr(wsl_anchor, "_socket_stat", lambda path: None)
+    tools = server._load_child_tools.__wrapped__(child_tools.__file__)
+    anchor = chrome_readiness._windows_anchor()
+    assert tools._ego_wsl_anchor()["interop_env"] is anchor["interop_env"]
+    first = tools._windows_interop_environment()["WSL_INTEROP"]
+    assert anchor["interop_env"](interactive=True)["WSL_INTEROP"] == first
+    assert len(probes) == 1
+    anchor["invalidate_interop"](first)
+    assert tools._windows_interop_environment()["WSL_INTEROP"] != first
+    assert len(probes) == 2
+
+
 @pytest.mark.parametrize("state", ["approval", "reply_timeout"])
 def test_wsl_picker_reuses_one_live_chrome_probe_for_managed_and_legacy_catalogs(
         prefs, monkeypatch, permission_browser_tools, state):
