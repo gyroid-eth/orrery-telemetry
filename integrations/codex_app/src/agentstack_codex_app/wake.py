@@ -46,6 +46,7 @@ _DIAGNOSTIC_LINES = 2
 AGENTSTACK_PROXY_TOOLS = (
     "bootstrap",
     "fetch_inbox",
+    "spawn_peer_child",
     "send_message",
     "reply_message",
     "acknowledge_message",
@@ -788,7 +789,7 @@ def proxy_tool_approval_args(
     plugin_id: str,
     proxy_mcp_script: str | os.PathLike[str],
 ) -> list[str]:
-    """Build a single-run, eight-tool-only headless proxy configuration."""
+    """Build a single-run headless configuration for the allowlisted proxy tools."""
 
     if _PLUGIN_ID.fullmatch(plugin_id) is None:
         raise ValueError("plugin_id has an invalid format")
