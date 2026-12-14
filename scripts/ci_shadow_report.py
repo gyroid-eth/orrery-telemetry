@@ -6,6 +6,12 @@ from html import escape
 from pathlib import Path
 from xml.etree import ElementTree
 
+if __package__:
+    from .ci_shard_files import discover_test_files
+else:
+    from ci_shard_files import discover_test_files
+
+
 # A file-level hypothesis for observation only. Comments, fixtures and paths
 # count as signals, but a platform branch in an imported helper can be missed.
 OS_MARKER = re.compile(
@@ -16,6 +22,45 @@ OS_MARKER = re.compile(
     r"\blinux\b|/proc/|inotify|\bwsl2?\b|win32|\bwindows\b|/Applications/",
     re.IGNORECASE,
 )
+
+
+# Freeze the extra files before observing new runs. These were outside
+# the reference heuristic but had previous failures or Linux skips.
+EXTRA_MACOS_FILES = {
+    "packages/agentstack_mail/tests/test_mail_p1_optimization.py",
+    "packages/agentstack_mail/tests/test_mail_wake_param.py",
+    "tests/r2_tb_v3/test_classifier_v3_red.py",
+    "tests/test_codex_reservation_guard.py",
+    "tests/test_dashboard_graph_poll_cost.py",
+    "tests/test_dashboard_theme_bridge.py",
+    "tests/test_dsh_logos.py",
+    "tests/test_graph_mail_cache.py",
+    "tests/test_mail_p2_health_watchdog.py",
+    "tests/test_preregister_child_naming.py",
+    "tests/test_reservation_conflict_http.py",
+    "tests/test_resume_capability.py",
+}
+
+
+def macos_candidates(root: Path, files: set[str]) -> tuple[set[str], set[str], set[str]]:
+    # A dependency may run on another shard. Inspect the same source set
+    # everywhere, without importing test modules or following outside links.
+    root = root.resolve()
+    sources = {}
+    for file in files | set(discover_test_files(root)):
+        path = root / file
+        if path.suffix == ".py" and path.is_file() and path.resolve().is_relative_to(root):
+            sources[file] = path.read_text(encoding="utf-8", errors="replace")
+    marked = {f for f, text in sources.items() if OS_MARKER.search(f + "\n" + text)}
+    names = {Path(f).stem for f in marked}
+    expanded = marked | (EXTRA_MACOS_FILES & sources.keys())
+    for file in sources.keys() - expanded:
+        imports = re.findall(r"(?:from|import)\s+([\w.]+)", sources[file])
+        refs = {module.split(".")[-1] for module in imports}
+        refs.update(re.findall(r"\btest_\w+(?=\.py)", sources[file]))
+        if refs & names or Path(file).name.startswith(("test_fresh_", "test_spawn_child_", "test_codex_hook_")):
+            expanded.add(file)
+    return set(sources), marked, expanded
 
 
 def read_report(path: Path) -> tuple[dict[tuple[str, str, str], bool], float]:
@@ -61,25 +106,29 @@ def summarize(selected: Path, full: Path) -> str:
 def macos_shadow(full: Path, root: Path = Path(".")) -> str:
     cases, _ = read_report(full)
     groups = {"OS marker": [], "No marker": [], "Unknown file": []}
-    by_file = {}
+    known, marked, expanded = macos_candidates(root, {key[0] for key in cases})
+    outside = []
     for (file, classname, name), failed in cases.items():
-        if file not in by_file:
-            path = root / file
-            group = "Unknown file"
-            if path.suffix == ".py" and path.is_file() and path.resolve().is_relative_to(root.resolve()):
-                text = path.read_text(encoding="utf-8", errors="replace")
-                group = "OS marker" if OS_MARKER.search(file + "\n" + text) else "No marker"
-            by_file[file] = group
-        groups[by_file[file]].append((failed, f"{file}::{classname}::{name}"))
+        record = (failed, f"{file}::{classname}::{name}")
+        if file not in known:
+            groups["Unknown file"].append(record)
+        elif file in marked:
+            groups["OS marker"].append(record)
+        else:
+            groups["No marker"].append(record)
+            if file not in expanded:
+                outside.append(record)
 
     lines = ["### macOS file selection (observation only)", "",
              "| File category | Executed cases | Failures or errors |", "| --- | ---: | ---: |"]
     for group, results in groups.items():
         lines.append(f"| {group} | {len(results)} | {sum(failed for failed, _ in results)} |")
-    missed = [key for failed, key in groups["No marker"] if failed]
-    lines.append(f"\nFull-run failures outside the proposed macOS selection: {len(missed)}")
-    if missed:
-        lines.extend(["", "<pre>", *map(escape, missed), "</pre>"])
+    for label, records in (("proposed", groups["No marker"]), ("expanded", outside)):
+        missed = [key for failed, key in records if failed]
+        lines.append(f"\nFull-run failures outside the {label} macOS selection: {len(missed)}")
+        if missed:
+            lines.extend(["", "<pre>", *map(escape, missed), "</pre>"])
+    lines.append(f"\nExecuted cases outside the expanded macOS selection: {len(outside)}")
     return "\n".join(lines)
 
 
