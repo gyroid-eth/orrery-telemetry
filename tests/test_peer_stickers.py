@@ -129,6 +129,17 @@ def test_helper_accepts_only_matching_ack_and_inherits_no_credentials(monkeypatc
     assert stickers._display(item) == "helper_unavailable"
 
 
+def test_display_request_omits_expiry_seconds(monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
+    run = Mock(return_value=NS(returncode=0, stdout=b'{"status":"shown","ids":["a"]}'))
+    monkeypatch.setattr(stickers.subprocess, "run", run)
+    item = dict(id="a", text="Publish?", detail=None)
+    assert stickers._display(item) == "shown"
+    request = json.loads(run.call_args.kwargs["input"])
+    assert request == {"display": 0, "items": [item]}
+    assert "seconds" not in request and "expiresAt" not in request
+
+
 class FakeBridge:
     """A local display-only receiver; never touches a live backend."""
 
