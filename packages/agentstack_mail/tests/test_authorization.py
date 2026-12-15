@@ -350,10 +350,16 @@ def test_instrumentation_redacts_credential_before_rich_log(
                 raise_on_error=False,
             )
             assert result.is_error is False
+            await client.call_tool("send_sticker", {
+                "project_key": str(tmp_path / "project"), "sender_name": "RedStone",
+                "sender_token": canary, "request_id": canary,
+                "detail": "Bearer " + canary, "question": "Question " + canary,
+            }, raise_on_error=False)
 
     try:
         authorization.clear_shadow_authorization_observations()
         asyncio.run(call_register())
+        assert next(c for c in started if c.tool_name == "send_sticker").kwargs == {}
         register_log = next(
             context for context in started if context.tool_name == "register_agent"
         )

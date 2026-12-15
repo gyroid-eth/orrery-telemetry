@@ -718,6 +718,10 @@ def test_sticker_requires_active_owner_and_receiver_opt_in(mtls_pair, tmp_path, 
                             AgentMailClient(HttpJsonRpcTransport(source.mcp_url)))
     proxy.bind_direct(agent_name=name, project_key=source.project_key, owner_token=owner["registration_token"])
     assert _dispatch(proxy, "send_sticker", args) == {"status": "disabled"}
+    if program == "codex":
+        for field in ("question", "detail", "request_id"):
+            pasted = dict(args, **{field: "prefix-" + owner["registration_token"]})
+            assert _dispatch(proxy, "send_sticker", pasted) == {"status": "invalid"}
     with pytest.raises(ProxyError):
         _dispatch(proxy, "send_sticker", dict(args, sender_name="Another"))
 

@@ -12,7 +12,7 @@ from agentstack_mail.peer_mail_https import (
 
 
 def receiver(path):
-    return NS(config=NS(sticker_sources={"laptop", "linux"}), delivery_store=PeerDeliveryStore(path))
+    return NS(config=NS(sticker_sources={"lab.office", "linux"}), delivery_store=PeerDeliveryStore(path))
 
 
 def test_two_pinned_senders(tmp_path, monkeypatch):
@@ -41,7 +41,7 @@ def test_two_pinned_senders(tmp_path, monkeypatch):
             assert send("A or B?") == send("A or B?") == {"status": "shown"}
             assert send("Another?") == {"status": "id_conflict"}
     assert len(shown) == 2
-    assert {x["forwardedFrom"] for x in shown} == {"ExampleCurie@laptop", "ExampleCurie@linux"}
+    assert {x["forwardedFrom"] for x in shown} == {"ExampleCurie@lab.office", "ExampleCurie@linux"}
 
 
 def test_fail_closed_with_concurrent_retry_and_restart(tmp_path, monkeypatch):

@@ -14,7 +14,7 @@ import subprocess
 import sys
 import unicodedata
 
-from .peer_mail import PeerMailRuntime
+from .peer_mail import LABEL_PATTERN, PeerMailRuntime
 from .peer_mail_https import PeerMailDeliveryError
 
 KIND = "sticker-v1"
@@ -84,7 +84,7 @@ def receive(runtime: PeerMailRuntime, peer: str, data: dict):
     # peer is selected by the mTLS certificate pin, never a field in data.
     if peer not in runtime.config.sticker_sources:
         return 200, {"status": "disabled"}
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", peer) or not _valid(data):
+    if not LABEL_PATTERN.fullmatch(peer) or not _valid(data):
         return 200, {"status": "invalid"}
     key = (peer, data["id"], data["request"])
     digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()

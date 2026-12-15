@@ -629,7 +629,9 @@ def _instrument_tool(
 
             if log_enabled:
                 try:
-                    clean_kwargs = redact_tool_arguments(bound.arguments)
+                    # A pasted credential can be in any sticker field, even
+                    # before the caller is authenticated. Log no draft data.
+                    clean_kwargs = {} if tool_name == "send_sticker" else redact_tool_arguments(bound.arguments)
                     log_ctx = rich_logger.ToolCallContext(
                         tool_name=tool_name,
                         args=[],
@@ -7492,6 +7494,8 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         if peer_mail_runtime is None:
             return {"status": "unconfigured"}
         sender = await _peer_owner(project_key, sender_name, sender_token)
+        if any(sender_token in field for field in (request_id, question, detail or "")):
+            return {"status": "invalid"}
         return await asyncio.to_thread(peer_stickers.send, peer_mail_runtime, sender, request_id, question, detail)
 
     @mcp.tool(name="spawn_peer_child")
