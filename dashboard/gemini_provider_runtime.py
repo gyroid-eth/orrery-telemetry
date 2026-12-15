@@ -248,8 +248,12 @@ def normalize_resources(raw: Any) -> str:
     """
     if raw is None:
         raw = ""
+    if isinstance(raw, list):
+        if not all(isinstance(item, str) for item in raw):
+            raise ValueError("resources array elements must be strings")
+        raw = ",".join(raw)
     if not isinstance(raw, str):
-        raise ValueError("resources must be a comma-separated string")
+        raise ValueError("resources must be a comma-separated string or an array of strings")
     if _CONTROL_RE.search(raw):
         raise ValueError("resource contains a control character")
     canonical: list[str] = []
