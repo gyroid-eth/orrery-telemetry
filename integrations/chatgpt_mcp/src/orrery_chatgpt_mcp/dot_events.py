@@ -471,6 +471,11 @@ class DotEventBroker:
         self._initialize_database()
 
     def _initialize_database(self) -> None:
+        db = self._new_connection()
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
+        finally:
+            db.close()
         with self.transaction() as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS subscriptions ("
@@ -507,17 +512,19 @@ class DotEventBroker:
                 "key TEXT PRIMARY KEY, value TEXT NOT NULL)"
             )
 
-    @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
-        if self.state_dir.resolve() != self.state_dir or self.path.resolve() != self.path:
-            raise ValueError("dot event state path changed")
+    def _new_connection(self) -> sqlite3.Connection:
         _check_private(self.state_dir, directory=True)
         _check_private(self.path)
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA synchronous=NORMAL")
+        return db
+
+    @contextmanager
+    def _transaction(self, begin: str) -> Iterator[sqlite3.Connection]:
+        db = self._new_connection()
         try:
-            db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
+            db.execute(begin)
             yield db
             db.execute("COMMIT")
         except BaseException:
@@ -526,6 +533,16 @@ class DotEventBroker:
             raise
         finally:
             db.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        with self._transaction("BEGIN IMMEDIATE") as db:
+            yield db
+
+    @contextmanager
+    def read_transaction(self) -> Iterator[sqlite3.Connection]:
+        with self._transaction("BEGIN") as db:
+            yield db
 
     # ------------------------------------------------------------------ pause
     def is_paused(self) -> bool:
@@ -1085,14 +1102,14 @@ class DotEventBroker:
             self._process_pending()
 
     def _has_pending_events(self) -> bool:
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             row = db.execute(
                 "SELECT 1 FROM events WHERE processed=0 LIMIT 1"
             ).fetchone()
         return row is not None
 
     def _process_pending(self) -> None:
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             rows = db.execute(
                 "SELECT seq, event_id, body, data_json FROM events "
                 "WHERE processed=0 ORDER BY seq"
@@ -1117,31 +1134,31 @@ class DotEventBroker:
             outcome = self._deliver_to_subscription(event_id, body, sub["id"], data)
             if outcome == "paused":
                 return "paused"
-        if self._all_delivered(event_id):
-            self._clear_error()
-        self._finish_event(event_id)
+        self._finish_event(event_id, clear_error=self._all_delivered(event_id))
         return "done"
 
     def _all_delivered(self, event_id: str) -> bool:
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             rows = db.execute(
                 "SELECT status FROM deliveries WHERE event_id=?", (event_id,)
             ).fetchall()
         return bool(rows) and all(row["status"] == "delivered" for row in rows)
 
-    def _finish_event(self, event_id: str) -> None:
+    def _finish_event(self, event_id: str, *, clear_error: bool = False) -> None:
         now = self._clock()
         with self.transaction() as db:
             db.execute(
                 "UPDATE events SET processed=1, processed_at=? WHERE event_id=?",
                 (now, event_id),
             )
+            if clear_error:
+                db.execute("DELETE FROM meta WHERE key='last_event_error'")
         with self._cond:
             self._cond.notify_all()
 
     def _matching_subscriptions(self, data: dict) -> list[dict]:
         now = self._clock()
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             rows = db.execute(
                 "SELECT * FROM subscriptions ORDER BY id"
             ).fetchall()
@@ -1161,7 +1178,7 @@ class DotEventBroker:
         return matches
 
     def _load_subscription(self, sub_id: str) -> dict | None:
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             row = db.execute("SELECT * FROM subscriptions WHERE id=?", (sub_id,)).fetchone()
         return dict(row) if row is not None else None
 
@@ -1173,40 +1190,29 @@ class DotEventBroker:
         except Exception:
             return False
 
-    def _prepare_delivery(self, event_id: str, sub_id: str) -> dict:
-        now = self._clock()
-        with self.transaction() as db:
+    @staticmethod
+    def _write_delivery(
+        db: sqlite3.Connection,
+        event_id: str,
+        sub_id: str,
+        status: str,
+        last_status: int | None,
+        last_error: str | None,
+        now: float,
+        *,
+        error_code: str | None = None,
+    ) -> None:
+        db.execute(
+            "UPDATE deliveries SET status=?, last_status=?, last_error=?, "
+            "updated_at=? WHERE event_id=? AND subscription_id=?",
+            (status, last_status, last_error, now, event_id, sub_id),
+        )
+        if error_code is not None:
             db.execute(
-                "INSERT OR IGNORE INTO deliveries(event_id, subscription_id, "
-                "attempts, status, updated_at) VALUES (?, ?, 0, 'pending', ?)",
-                (event_id, sub_id, now),
+                "INSERT INTO meta(key, value) VALUES ('last_event_error', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (error_code,),
             )
-            row = db.execute(
-                "SELECT * FROM deliveries WHERE event_id=? AND subscription_id=?",
-                (event_id, sub_id),
-            ).fetchone()
-        return dict(row)
-
-    def _reserve_attempt(self, event_id: str, sub_id: str) -> int | None:
-        """Consume one aggregate rate slot and increment the delivery attempt."""
-        now = self._clock()
-        cutoff = now - self.rate_window
-        with self.transaction() as db:
-            db.execute("DELETE FROM rate_log WHERE at <= ?", (cutoff,))
-            count = db.execute("SELECT COUNT(*) FROM rate_log WHERE at > ?", (cutoff,)).fetchone()[0]
-            if count >= self.rate_limit:
-                return None
-            db.execute("INSERT INTO rate_log(at, event_id) VALUES (?, ?)", (now, event_id))
-            db.execute(
-                "UPDATE deliveries SET attempts=attempts+1, updated_at=? "
-                "WHERE event_id=? AND subscription_id=?",
-                (now, event_id, sub_id),
-            )
-            row = db.execute(
-                "SELECT attempts FROM deliveries WHERE event_id=? AND subscription_id=?",
-                (event_id, sub_id),
-            ).fetchone()
-        return int(row["attempts"])
 
     def _finish_delivery(
         self,
@@ -1220,37 +1226,83 @@ class DotEventBroker:
     ) -> None:
         now = self._clock()
         with self.transaction() as db:
-            db.execute(
-                "UPDATE deliveries SET status=?, last_status=?, last_error=?, "
-                "updated_at=? WHERE event_id=? AND subscription_id=?",
-                (status, last_status, last_error, now, event_id, sub_id),
+            self._write_delivery(
+                db, event_id, sub_id, status, last_status, last_error, now,
+                error_code=error_code,
             )
-            if error_code is not None:
-                self._set_error(db, error_code)
 
     def _record_retry(
         self, event_id: str, sub_id: str, last_status: int | None, code: str
     ) -> None:
         now = self._clock()
         with self.transaction() as db:
-            db.execute(
-                "UPDATE deliveries SET status='pending', last_status=?, "
-                "last_error=?, updated_at=? WHERE event_id=? AND subscription_id=?",
-                (last_status, code, now, event_id, sub_id),
+            self._write_delivery(
+                db, event_id, sub_id, "pending", last_status, code, now,
+                error_code=code,
             )
-            self._set_error(db, code)
 
-    @staticmethod
-    def _set_error(db: sqlite3.Connection, code: str) -> None:
-        db.execute(
-            "INSERT INTO meta(key, value) VALUES ('last_event_error', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (code,),
-        )
-
-    def _clear_error(self) -> None:
+    def _begin_attempt(self, event_id: str, sub_id: str, data: dict) -> dict:
+        """Validate, reserve one rate slot and increment attempts in one tx."""
+        now = self._clock()
+        cutoff = now - self.rate_window
         with self.transaction() as db:
-            db.execute("DELETE FROM meta WHERE key='last_event_error'")
+            db.execute(
+                "INSERT OR IGNORE INTO deliveries(event_id, subscription_id, "
+                "attempts, status, updated_at) VALUES (?, ?, 0, 'pending', ?)",
+                (event_id, sub_id, now),
+            )
+            delivery = db.execute(
+                "SELECT * FROM deliveries WHERE event_id=? AND subscription_id=?",
+                (event_id, sub_id),
+            ).fetchone()
+            if delivery["status"] in ("delivered", "failed", "cancelled", "rate_limited"):
+                return {"outcome": "done"}
+            attempts = int(delivery["attempts"])
+            sub_row = db.execute(
+                "SELECT * FROM subscriptions WHERE id=?", (sub_id,)
+            ).fetchone()
+            sub = dict(sub_row) if sub_row is not None else None
+            if sub is None:
+                self._write_delivery(
+                    db, event_id, sub_id, "cancelled", None, "subscription_removed", now
+                )
+                return {"outcome": "done"}
+            if sub["refresh_before"] <= now:
+                self._write_delivery(
+                    db, event_id, sub_id, "cancelled", None, "subscription_expired", now
+                )
+                return {"outcome": "done"}
+            if not self._guard_allows(sub, data):
+                self._write_delivery(
+                    db, event_id, sub_id, "failed", None, "delivery_not_allowed", now,
+                    error_code="delivery_not_allowed",
+                )
+                return {"outcome": "done"}
+            if attempts >= self.max_attempts:
+                self._write_delivery(
+                    db, event_id, sub_id, "failed", delivery["last_status"],
+                    delivery["last_error"] or "max_attempts", now,
+                )
+                return {"outcome": "done"}
+            db.execute("DELETE FROM rate_log WHERE at <= ?", (cutoff,))
+            count = db.execute(
+                "SELECT COUNT(*) FROM rate_log WHERE at > ?", (cutoff,)
+            ).fetchone()[0]
+            if count >= self.rate_limit:
+                self._write_delivery(
+                    db, event_id, sub_id, "rate_limited", None, "rate_limited", now,
+                    error_code="rate_limited",
+                )
+                return {"outcome": "done"}
+            db.execute(
+                "INSERT INTO rate_log(at, event_id) VALUES (?, ?)", (now, event_id)
+            )
+            db.execute(
+                "UPDATE deliveries SET attempts=attempts+1, updated_at=? "
+                "WHERE event_id=? AND subscription_id=?",
+                (now, event_id, sub_id),
+            )
+            return {"outcome": "send", "sub": sub, "attempts": attempts + 1}
 
     def _retry_delay(self, index: int) -> float:
         base = self.retry_delays[min(index, len(self.retry_delays) - 1)]
@@ -1295,10 +1347,12 @@ class DotEventBroker:
         last_status: int | None,
         code: str,
     ) -> str:
-        self._record_retry(event_id, sub_id, last_status, code)
         if attempts >= self.max_attempts:
-            self._finish_delivery(event_id, sub_id, "failed", last_status, code)
+            self._finish_delivery(
+                event_id, sub_id, "failed", last_status, code, error_code=code
+            )
             return "done"
+        self._record_retry(event_id, sub_id, last_status, code)
         outcome = self._wait_retry(self._retry_delay(attempts - 1), sub_id, data)
         if outcome == "paused":
             return "paused"
@@ -1317,42 +1371,15 @@ class DotEventBroker:
     def _deliver_to_subscription(
         self, event_id: str, body: bytes, sub_id: str, data: dict
     ) -> str:
-        delivery = self._prepare_delivery(event_id, sub_id)
-        if delivery["status"] in ("delivered", "failed", "cancelled", "rate_limited"):
-            return "done"
-        attempts = int(delivery["attempts"])
         last_timestamp = 0
         while True:
             if not self._allow_send():
                 return "paused"
-            sub = self._load_subscription(sub_id)
-            if sub is None:
-                self._finish_delivery(event_id, sub_id, "cancelled", None, "subscription_removed")
+            claim = self._begin_attempt(event_id, sub_id, data)
+            if claim["outcome"] != "send":
                 return "done"
-            if sub["refresh_before"] <= self._clock():
-                self._finish_delivery(event_id, sub_id, "cancelled", None, "subscription_expired")
-                return "done"
-            if not self._guard_allows(sub, data):
-                self._finish_delivery(
-                    event_id, sub_id, "failed", None, "delivery_not_allowed",
-                    error_code="delivery_not_allowed",
-                )
-                return "done"
-            if attempts >= self.max_attempts:
-                self._finish_delivery(
-                    event_id, sub_id, "failed", delivery.get("last_status"),
-                    delivery.get("last_error") or "max_attempts",
-                )
-                return "done"
-            if not self._allow_send():
-                return "paused"
-            attempts = self._reserve_attempt(event_id, sub_id)
-            if attempts is None:
-                self._finish_delivery(
-                    event_id, sub_id, "rate_limited", None, "rate_limited",
-                    error_code="rate_limited",
-                )
-                return "done"
+            sub = claim["sub"]
+            attempts = claim["attempts"]
             if not self._allow_send():
                 return "paused"
             timestamp = max(int(self._clock()), last_timestamp + 1)
@@ -1393,11 +1420,12 @@ class DotEventBroker:
                 self._finish_delivery(event_id, sub_id, "delivered", status, None)
                 return "done"
             if status == 410:
-                self._finish_delivery(
-                    event_id, sub_id, "cancelled", status, "subscription_gone",
-                    error_code="subscription_gone",
-                )
+                now = self._clock()
                 with self.transaction() as db:
+                    self._write_delivery(
+                        db, event_id, sub_id, "cancelled", status, "subscription_gone", now,
+                        error_code="subscription_gone",
+                    )
                     db.execute("DELETE FROM subscriptions WHERE id=?", (sub_id,))
                 with self._cond:
                     self._cond.notify_all()
@@ -1418,7 +1446,7 @@ class DotEventBroker:
         deadline = time.monotonic() + timeout
         with self._cond:
             while True:
-                with self.transaction() as db:
+                with self.read_transaction() as db:
                     row = db.execute(
                         "SELECT processed FROM events WHERE event_id=?", (event_id,)
                     ).fetchone()
@@ -1431,8 +1459,11 @@ class DotEventBroker:
                     return False
                 self._cond.wait(timeout=remaining)
 
-    def _result_from_deliveries(self, event_id: str, *, processed: bool) -> dict:
-        with self.transaction() as db:
+    def event_result(self, event_id: str) -> dict:
+        with self.read_transaction() as db:
+            event = db.execute(
+                "SELECT processed FROM events WHERE event_id=?", (event_id,)
+            ).fetchone()
             rows = db.execute(
                 "SELECT subscription_id, attempts, status, last_status, last_error "
                 "FROM deliveries WHERE event_id=? ORDER BY subscription_id",
@@ -1451,24 +1482,13 @@ class DotEventBroker:
         delivered = bool(deliveries) and all(
             item["status"] == "delivered" for item in deliveries
         )
-        http_status = deliveries[-1]["http_status"] if deliveries else None
         return {
             "event_id": event_id,
-            "processed": processed,
+            "processed": bool(event["processed"]) if event is not None else False,
             "delivered": delivered,
-            "http_status": http_status,
+            "http_status": deliveries[-1]["http_status"] if deliveries else None,
             "deliveries": deliveries,
         }
-
-    def event_result(self, event_id: str) -> dict:
-        with self.transaction() as db:
-            event = db.execute(
-                "SELECT processed FROM events WHERE event_id=?", (event_id,)
-            ).fetchone()
-        return self._result_from_deliveries(
-            event_id,
-            processed=bool(event["processed"]) if event is not None else False,
-        )
 
     def cleanup_event(self, event_id: str) -> None:
         with self.transaction() as db:
@@ -1478,7 +1498,7 @@ class DotEventBroker:
 
     def status(self) -> dict:
         now = self._clock()
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             rows = db.execute(
                 "SELECT refresh_before, ttl_seconds FROM subscriptions"
             ).fetchall()

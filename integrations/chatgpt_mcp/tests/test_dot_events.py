@@ -1744,6 +1744,34 @@ def test_emit_test_event_keeps_running_serve_wake_port(
     assert not wake_path.exists()
 
 
+def test_wal_mode_and_nonblocking_read_transactions(tmp_path, stub_callback):
+    state = tmp_path / "state"
+    transport = StubTransport(stub_callback)
+    broker = DotEventBroker(state, webhook_client=transport.client)
+    try:
+        with sqlite3.connect(state / "dot-events.sqlite3") as db:
+            mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+            assert str(mode).lower() == "wal"
+        with broker.read_transaction() as db:
+            assert db.execute("PRAGMA synchronous").fetchone()[0] == 1
+        writer = sqlite3.connect(
+            state / "dot-events.sqlite3", timeout=0.2, isolation_level=None
+        )
+        try:
+            writer.execute("BEGIN IMMEDIATE")
+            assert broker.status()["subscription_state"] == "none"
+            assert broker.event_result("evt_missing")["processed"] is False
+            assert broker._has_pending_events() is False
+            assert broker._all_delivered("evt_missing") is False
+            assert broker._matching_subscriptions(mail_payload()) == []
+            assert broker._load_subscription("sub_missing") is None
+            writer.execute("ROLLBACK")
+        finally:
+            writer.close()
+    finally:
+        broker.close()
+
+
 def test_secret_validation_rules():
     assert len(decode_secret(SECRET_A)) == 24
     with pytest.raises(WebhookSecretError):
