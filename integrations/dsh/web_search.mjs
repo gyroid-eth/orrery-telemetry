@@ -31,7 +31,45 @@ export class SearXNGProvider {
   }
 }
 
+// Exa can send progress events before the JSON-RPC reply.
+export class KeylessExaProvider {
+  id = 'orrery-exa-free';
+  available() { return true; }
+  async search({query, maxResults = 5}, signal) {
+    const response = await fetch('https://mcp.exa.ai/mcp', {
+      method: 'POST', signal, redirect: 'error',
+      headers: {'Content-Type': 'application/json', Accept: 'application/json, text/event-stream'},
+      body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: {name: 'web_search_exa', arguments: {query, numResults: maxResults}}}),
+    });
+    if (!response.ok) throw new Error('Exa MCP search failed: HTTP ' + response.status);
+    const body = await response.text();
+    const events = /^data:/m.test(body) ? body.split(/\r?\n\r?\n/).map(event =>
+      event.match(/^data:.*$/gm)?.map(line => line.slice(5)).join('\n')) : [body];
+    for (const event of events) {
+      const {id, error, result} = JSON.parse(event?.trim() || 'null') ?? {};
+      if (id !== 1) continue;
+      if (error || result?.isError || !Array.isArray(result?.content)) break;
+      const text = result.content.map(item => item?.type === 'text' && typeof item.text === 'string' ? item.text : '').join('\n').trim();
+      const sources = [];
+      for (const block of text.split(/(?=^Title: )/m)) {
+        const [, title, url] = /^Title: (.*)\r?\nURL: (https?:\/\/\S+)/.exec(block) ?? [];
+        if (!url) continue;
+        const snippet = block.split(/^(?:Highlights|Text):\s*/m)[1]?.trim().slice(0, 1200) || '';
+        sources.push({title: title === 'N/A' ? url : title, url, snippet});
+      }
+      if (!sources.length && !/^no results/i.test(text)) break;
+      return {sources, truncated: false};
+    }
+    throw new Error('Exa MCP search failed');
+  }
+}
+
 export async function apply(ctx, config) {
+  if (config.provider === 'exa-free') {
+    ctx.web.registerSearchProvider(new KeylessExaProvider());
+    return;
+  }
   if (config.provider === 'searxng') {
     ctx.web.registerSearchProvider(new SearXNGProvider(config.url));
     return;

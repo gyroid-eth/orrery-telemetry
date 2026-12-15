@@ -1402,8 +1402,36 @@ def claude_native_screen_flags(platform=None) -> list[str]:
     return ["--settings", deny, "--disallowed-tools", f"mcp__{BUILTIN_SCREEN}"]
 
 
-def claude_sandbox_flags(flags: list[str], *, sandbox: bool) -> list[str]:
+def claude_child_web_settings(cwd, *, config_dir=None) -> dict:
+    """Keep even domain-specific ask/deny rules out of blanket tool grants."""
+    home = Path(config_dir or os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    directory = Path(cwd).resolve()
+    roots = [home]
+    for parent in (directory, *directory.parents):
+        roots.append(parent / ".claude")
+        if (parent / ".git").exists() or parent == Path.home():
+            break
+    grants = ["WebSearch", "WebFetch"]
+    for root in dict.fromkeys(roots):
+        for filename in ("settings.json", "settings.local.json"):
+            try:
+                permissions = _load_claude_settings(str(root / filename)).get("permissions", {})
+            except ToolsError:
+                return {}
+            if not isinstance(permissions, dict):
+                return {}
+            for key in ("deny", "ask"):
+                rules = permissions.get(key, [])
+                if not isinstance(rules, list) or not all(isinstance(rule, str) for rule in rules):
+                    return {}
+                blocked = {rule.partition("(")[0].strip() for rule in rules}
+                grants = [tool for tool in grants if tool not in blocked and "*" not in blocked]
+    return {"permissions": {"allow": grants}} if grants else {}
+
+
+def claude_sandbox_flags(flags: list[str], *, sandbox: bool, cwd: str) -> list[str]:
     settings = {"sandbox": {"enabled": sandbox}}
+    settings.update(claude_child_web_settings(cwd))
     if "--settings" not in flags:
         return [*flags, "--settings", json.dumps(settings, separators=(",", ":"))]
     index = flags.index("--settings") + 1
@@ -2642,7 +2670,7 @@ def main(argv: list[str]) -> int:
                                  legacy_ego_spawn=args.ego_legacy_spawn)
             flags = result["flags"]
             if args.child_sandbox is not None:
-                flags = claude_sandbox_flags(flags, sandbox=args.child_sandbox == "on")
+                flags = claude_sandbox_flags(flags, sandbox=args.child_sandbox == "on", cwd=args.cwd)
             sys.stdout.write(shlex.join(flags) + "\n")
             return 0
         if args.command in ("ego-prepare", "ego-shell-prefix"):

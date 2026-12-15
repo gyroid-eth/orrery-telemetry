@@ -65,3 +65,44 @@ test('Exa: 上流の固定版で偽 HTTP を呼び、鍵無しは検索時だけ
     assert.equal(provider.available(), true);
     await assert.rejects(provider.search({ query: '鍵無し' }), /Exa.*資格/);
   });
+
+test('OpenCode Go: anonymous Exa sends only the search and parses both MCP response formats', async t => {
+  const content = [{type: 'text', text: [
+    'Title: First', 'URL: https://example.invalid/1', 'Published: N/A', 'Highlights:', 'Summary', '',
+    'Title: N/A', 'URL: https://example.invalid/2', 'Text: More',
+  ].join('\r\n')}];
+  const message = JSON.stringify({jsonrpc: '2.0', id: 1, result: {content}});
+  const signal = new AbortController().signal;
+  let provider;
+  await apply({web: {registerSearchProvider(p) { provider = p; }}}, {provider: 'exa-free'});
+  assert.equal(provider.id, 'orrery-exa-free');
+  const mock = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'https://mcp.exa.ai/mcp');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.signal, signal);
+    assert.equal(new Headers(options.headers).has('authorization'), false);
+    assert.deepEqual(JSON.parse(options.body), {
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: {name: 'web_search_exa', arguments: {query: 'fixture', numResults: 2}},
+    });
+    return new Response(body);
+  });
+  let body;
+  const search = () => provider.search({query: 'fixture', maxResults: 2}, signal);
+  const progress = 'data: {"method":"notifications/progress"}\n\ndata: {"id":2,"error":{}}\n\n';
+  const mixed = JSON.stringify({id: 1, result: {content: [null, {type: 'text'}, ...content]}});
+  for (body of [message, 'event: message\r\ndata: ' + message + '\r\n\r\n', mixed,
+                progress + 'data: ' + message.replace(',"result"', ',\ndata: "result"') + '\n\n']) {
+    assert.deepEqual((await search()).sources, [
+      {title: 'First', url: 'https://example.invalid/1', snippet: 'Summary'},
+      {title: 'https://example.invalid/2', url: 'https://example.invalid/2', snippet: 'More'},
+    ]);
+  }
+  for (body of ['null', progress, JSON.stringify({id: 1, result: {isError: true, content}}),
+                JSON.stringify({id: 1, result: {content: [null, {type: 'text'}, {type: 'text', text: 42}]}})]) {
+    await assert.rejects(search, /Exa MCP/);
+  }
+  mock.mock.mockImplementation(async () => new Response('', {status: 429}));
+  await assert.rejects(search, /HTTP 429/);
+  assert.equal(mock.mock.callCount(), 9);
+});
