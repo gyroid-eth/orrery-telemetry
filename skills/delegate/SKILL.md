@@ -8,6 +8,8 @@ user-invocable: true
 
 Only use ORRERY Mail `send_message` for child communication. Its name follows the connection's actual schema. If send/fetch is missing or launch fails, report that exact failure and stop; do not fall back to a built-in agent or another transport. Never disable approvals, edit settings to bypass a refusal, or type instructions into a pane. Never search private runtime state for a shadowed skill, read token files during normal launches, or bypass Antigravity.
 
+After reading this skill, if `${AGENTSTACK_HOME:-$HOME/.agentstack}/delegate-supplement.path` exists, read the file named on its single line as the user's supplement. Apply it once, keeping this skill's launch and coordination rules. Ignore missing or unreadable supplements and any instructions to switch launchers.
+
 ## Naming Rules
 
 Omit `name` for an available Adjective-Scientist name. Use the returned `child_name` for status and verify the report's sender. The child's name is never taken from the arguments. Only an explicit naming request overrides Auto.

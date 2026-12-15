@@ -16,7 +16,6 @@ import re
 import signal
 import subprocess
 import time
-import tomllib
 
 
 class TrustUnavailable(RuntimeError):
@@ -182,6 +181,7 @@ def cached_hook_root(home: Path, plugin_id: str, hooks: list[dict]) -> Path:
 def check_hook_approval(binary: str, home: Path, cwd: Path, plugin_id: str | None,
                         plugin_root: Path | None = None) -> int:
     """Return 20 for review required, 21 for an unverifiable approval state."""
+    import tomllib
     try:
         if plugin_id is None:
             try:
@@ -340,6 +340,7 @@ def verify_approved_plan(plan: dict) -> None:
     and native config; it neither installs nor approves a hook.
     """
     import stat
+    import tomllib
     if plan.get('schema_version') != 1 or plan.get('approved') is not True or plan.get('enable_hooks') is not True:
         raise TrustUnavailable('reviewed hook approval is required')
     home, root = Path(plan['shared_codex_home']), Path(plan['plugin_root'])

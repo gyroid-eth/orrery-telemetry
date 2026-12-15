@@ -78,6 +78,7 @@ def test_all_node_tap_opens_reader_and_returns_to_focus(phone):
 
 def focus_graph(js,wait,state):
     graph(js,wait,state,8)
+    js("document.querySelector('#graph-past').click()")
     agents=state['snapshot']['agents']
     agents[0]['role']='Coordinator'
     agents[1].update(name='SampleAgent',role='Review')

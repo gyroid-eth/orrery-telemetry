@@ -83,6 +83,10 @@ check_cmd tmux
 check_cmd git
 check_cmd uv
 
+if [[ -f "$INSTALL_DIR/bin/agentstack-delegate-skill" && -f "$INSTALL_DIR/skills/delegate/SKILL.md" && -x "$PYTHON_BIN" ]]; then
+  "$PYTHON_BIN" "$INSTALL_DIR/bin/agentstack-delegate-skill" audit || true
+fi
+
 if [[ -f "$MANIFEST" ]]; then
   echo "ok: manifest $MANIFEST"
   "$PYTHON_BIN" -m json.tool "$MANIFEST" >/dev/null || status=1

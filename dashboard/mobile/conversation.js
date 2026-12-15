@@ -1267,7 +1267,12 @@ function closePreview(restoreFocus=false){
  panel=null;
  if(restoreFocus&&previewFocus?.isConnected)previewFocus.focus?.({preventScroll:true});previewFocus=null;
 }
-function dismissPreview(){if(!panel)return false;closePreview(true);return true;}
+function dismissPreview(){
+ if(!panel)return false;
+ const zoom=panel.querySelector('.conversation-image-zoom');
+ if(zoom)zoom.close();else closePreview(true);
+ return true;
+}
 /* A plain file name: the last path part, without control or bidi-override
    characters, at most 120 characters. Images are saved as the PNG cockpit
    re-drew, so they end in .png; text that a viewer could render as markup
@@ -1339,6 +1344,35 @@ function nativeDocumentMedia(value,label,page){
  frame.src=destination;holder.append(expand,frame);
  return holder;
 }
+function enableDocumentZoom(image,signal){
+ image.tabIndex=0;image.setAttribute('role','button');
+ image.setAttribute('aria-label','Enlarge image'+(image.alt?' · '+image.alt:''));
+ function enlarge(event){
+  if(signal.aborted||!panel||!image.naturalWidth)return;
+  event.preventDefault();
+  const dialog=make('dialog','conversation-image-zoom');
+  dialog.setAttribute('aria-label',image.alt||'Image preview');
+  const close=make('button','conversation-preview-close','Close');
+  const scroll=make('div','conversation-image-scroll'),copy=image.cloneNode();
+  copy.className='';copy.removeAttribute('style');copy.removeAttribute('aria-label');
+  copy.removeAttribute('width');copy.removeAttribute('height');
+  copy.setAttribute('aria-label','Actual size');copy.setAttribute('aria-pressed','false');
+  const toggle=()=>{
+   const actual=copy.classList.toggle('actual');
+   copy.setAttribute('aria-pressed',String(actual));
+   scroll.scrollTo((scroll.scrollWidth-scroll.clientWidth)/2,(scroll.scrollHeight-scroll.clientHeight)/2);
+  };
+  copy.onclick=toggle;
+  copy.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();toggle();}};
+  close.type='button';close.onclick=()=>dialog.close();
+  const remove=()=>dialog.remove();
+  dialog.onclose=()=>{signal.removeEventListener('abort',remove);remove();};
+  signal.addEventListener('abort',remove,{once:true});
+  scroll.append(copy);dialog.append(close,scroll);panel.append(dialog);dialog.showModal();
+ }
+ image.onclick=enlarge;
+ image.onkeydown=e=>{if(e.key==='Enter'||e.key===' ')enlarge(e);};
+}
 function showDocumentImages(doc,reference,signal){
  const documentView=window.OrreryConversationDocument;
  documentView.showRemoteImages(doc);
@@ -1354,6 +1388,7 @@ function showDocumentImages(doc,reference,signal){
     if(pngSource(value)){
      content=documentView.mediaElement('image',embed.alt);
      content.width=value.width;content.height=value.height;paintImage(content,value);
+     enableDocumentZoom(content,signal);
     }else content=nativeDocumentMedia(value,embed.alt,embed.page);
     if(!content)throw Error('preview_unavailable');
     documentView.sizeMedia(content,embed);
@@ -1386,7 +1421,9 @@ function markdownPreview(text,head,close,view,{reference,follow,saved,heading,wi
  let mediaObserver=null;
  function draw(value){
   if(!REF.test(reference??'')){
-   const doc=body(value,true);doc.classList.add('conversation-preview-markdown');return doc;
+   const doc=body(value,true);doc.classList.add('conversation-preview-markdown');
+   documentView?.showRemoteImages(doc);
+   return doc;
   }
   documentReading?.abort();
   const controller=new AbortController();documentReading=controller;

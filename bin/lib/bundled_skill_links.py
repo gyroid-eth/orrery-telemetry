@@ -227,8 +227,33 @@ def create(install, path, source, *, native=False):
         os.close(fd)
 
 
+def delegate_entry(product):
+    return f"""---
+name: delegate
+description: Delegate to an ORRERY child and supervise its work.
+user-invocable: true
+---
+
+Read `{product}` in full and follow it, including its supplement rule.
+"""
+
+
+def _migrated_delegate(path, source):
+    # A consent-based migration leaves a real directory so sync cannot
+    # follow a link into the installed product. Never claim ownership of it.
+    if source.name != 'delegate' or path.is_symlink() or not path.is_dir():
+        return False
+    file = path / 'SKILL.md'
+    expected = delegate_entry(source / 'SKILL.md').encode()
+    try:
+        return (not file.is_symlink() and file.is_file() and file.stat().st_size == len(expected)
+                and list(path.iterdir()) == [file] and file.read_bytes() == expected)
+    except OSError:
+        return False
+
+
 def ensure_native(install, path, source):
-    if points_to(path, source):
+    if points_to(path, source) or _migrated_delegate(path, source):
         return
     if path.exists() or path.is_symlink():
         raise ValueError('owned_link_conflict')

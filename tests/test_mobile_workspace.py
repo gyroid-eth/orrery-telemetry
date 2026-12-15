@@ -541,3 +541,47 @@ def test_file_picker_adds_a_binary_file_to_existing_input_review(phone):
         js("""delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));""")
         wait("document.querySelector('#terminal-sheet').innerText.includes('Pane changed.')")
         assert [payload for op,payload in state['calls'] if op=='file' and payload.get('file')] == uploads
+
+
+def test_workspace_history_periods_and_selection_are_independent_of_graph(phone):
+    _, js, wait, state = phone
+    import time
+    now = time.time()
+    agent = state['snapshot']['agents'][0]
+    state['snapshot']['agents'].extend(
+        dict(agent, name=name, running=False, state='gone', last_active=now - days * 86400)
+        for name, days in [('Recent', 1), ('Earlier', 10), ('Old', 45)]
+    )
+    js("""OrreryMobileTerminal.close();OrreryMobileGraph.show();
+      window.pick = s => document.querySelector('.workspace-picker '+s);
+      document.querySelector('[aria-label="Open agent workspace"]').click()""")
+    wait("pick('.workspace-scopes button:last-child span').textContent==='2'")
+    assert js("document.querySelectorAll('.workspace-agent-choice').length") == 1
+    js("pick('[data-agent=SampleAgent]').click();pick('.workspace-scopes button:last-child').click()")
+    assert js("document.querySelectorAll('.workspace-agent-choice').length") == 2
+    js("pick('[data-agent=Earlier]').click();pick('[data-days=\"7\"]').click()")
+    assert js("!pick('[data-agent=Earlier]') && !!pick('[data-agent=Recent]')")
+    js("pick('[data-days=\"0\"]').click()")
+    assert js("pick('[data-agent=Earlier]').checked && !!pick('[data-agent=Old]')")
+    js("pick('.workspace-scopes button').click()")
+    assert js("pick('[data-agent=SampleAgent]').checked && pick('.workspace-commit').textContent==='Open 2'")
+    assert state['get_calls'].count('/view/snapshot?window=all') == 1
+
+
+@pytest.mark.parametrize('phone', [{'session': True, 'resume': True}], indirect=True)
+def test_workspace_past_opens_reader_before_confirming_resume(phone):
+    _, js, wait, state = phone
+    js("""OrreryMobileTerminal.close();OrreryMobileGraph.show();
+        document.querySelector('[aria-label="Open agent workspace"]').click();
+        document.querySelector('.workspace-scopes button:last-child').click();
+        document.querySelector('.workspace-periods button:last-child').click()""")
+    wait("!!document.querySelector('.workspace-roster [data-agent=SampleAgent]')")
+    js("""document.querySelector('.workspace-roster [data-agent=SampleAgent]').click();
+        document.querySelector('.workspace-picker .workspace-commit').click();
+        window.inPane = s => document.querySelector('.workspace-reader-frame')?.contentDocument?.querySelector(s)""")
+    wait("!!inPane('.reader-session-trigger')")
+    js("inPane('.reader-session-trigger').click()")
+    wait("inPane('.reader-session-submit')?.textContent==='Resume'")
+    js("inPane('.reader-session-submit').click()")
+    wait("inPane('#reader-session-title')?.textContent==='Resume SampleAgent?'")
+    assert not [p for op, p in state['calls'] if op == 'session' and p['action'] != 'view']

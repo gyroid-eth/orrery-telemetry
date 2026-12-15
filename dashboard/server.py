@@ -58,7 +58,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs, urlencode
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 81
+API_GENERATION = 82
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -10786,7 +10786,7 @@ try:
         _ASK_CODEX_RE, _ASK_Q_RE, _CTX_CODEX_LEFT_RE,
         _CTX_CODEX_USED_RE, _CTX_RE, _QUESTION_RE, _WORK_CLAUDE_TASK_RE, _WORK_CODEX_RE,
         _WORK_RE, _CODEX_WEEKLY_CONTINUATION_RE, CODEX_PROMPT_ROWS, _codex_empty_prompt,
-        CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, codex_composer_footer,
+        CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, codex_composer_footer, codex_composer_frame_width,
         codex_inline_weekly_valid, codex_model_effort, compact_readiness, compact_refusal,
         current_modal_activity, normalize as normalize_terminal, pane_fenced_rows as _pane_fenced_rows, reader_compaction,
     )
@@ -10795,7 +10795,7 @@ except ModuleNotFoundError:
         _ASK_CODEX_RE, _ASK_Q_RE, _CTX_CODEX_LEFT_RE,
         _CTX_CODEX_USED_RE, _CTX_RE, _QUESTION_RE, _WORK_CLAUDE_TASK_RE, _WORK_CODEX_RE,
         _WORK_RE, _CODEX_WEEKLY_CONTINUATION_RE, CODEX_PROMPT_ROWS, _codex_empty_prompt,
-        CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, codex_composer_footer,
+        CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, codex_composer_footer, codex_composer_frame_width,
         codex_inline_weekly_valid, codex_model_effort, compact_readiness, compact_refusal,
         current_modal_activity, normalize as normalize_terminal, pane_fenced_rows as _pane_fenced_rows, reader_compaction,
     )
@@ -11776,17 +11776,32 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
 
     # Only a complete composer suffix can supersede old modal text. Numbered
     # choices use the same pointer, but are not an ordinary input prompt.
-    def codex_footer_rows(rows):
-        # Codex 0.175 frames the input with a rule on each side. The border
-        # under the prompt belongs to the input box, not to the status fields.
-        # The blank separator is kept: it distinguishes a composer from a draft.
+    def codex_activity_footer(rows, index, prompt):
+        # Keep the paired frame as evidence of a real composer and pass its
+        # width to the shared footer parser. Without it, a wrapped task label
+        # immediately below the lower rule is rejected as an unseparated draft.
         start = next((i for i, row in enumerate(rows) if row.strip()), len(rows))
+        frame_width = codex_composer_frame_width(lines, index, fenced_rows)
         if start < len(rows) and rule(rows[start]):
-            return rows[:start] + rows[start + 1:]
-        return rows
+            rows = rows[:start] + rows[start + 1:]
+        # In a framed Codex composer the native shortcut footer alternates
+        # between "? for shortcuts" and "esc to interrupt" during work.
+        # Validate the whole footer using the shared parser, not a substring
+        # in arbitrary output. This is display evidence, not compact readiness.
+        interrupted = False
+        end = next((i for i in range(len(rows) - 1, -1, -1) if rows[i].strip()), None)
+        if frame_width and end is not None and re.fullmatch(
+                r"  ← for agents · esc to interrupt(?: +⚠ \d+ warnings? · f2 to view)?",
+                rows[end].rstrip()):
+            rows = list(rows)
+            rows[end] = rows[end].replace("esc to interrupt", "? for shortcuts", 1)
+            interrupted = True
+        footer = codex_composer_footer(rows, prompt, frame_width=frame_width)
+        return footer, bool(footer and interrupted)
 
     composer = None
     verified_codex = None
+    codex_interrupt_footer = False
     codex_warning_suffix = claude_warning_suffix = False
     for index in range(len(lines) - 1, max(-1, len(lines) - CODEX_PROMPT_ROWS - 1), -1):
         # Draft lines are indented, even when they quote a terminal prompt.
@@ -11796,7 +11811,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
         suffix = lines[index + 1:]
         is_codex = lines[index].startswith(("›", "»"))
         if is_codex:
-            verified_codex = codex_composer_footer(codex_footer_rows(suffix), prompt[1])
+            verified_codex, codex_interrupt_footer = codex_activity_footer(suffix, index, prompt[1])
             if verified_codex is None:
                 start = index + 1
                 if not _codex_empty_prompt(prompt[1]):
@@ -11806,7 +11821,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
                 warning = _notice_rows(lines, fenced_rows, start, _CODEX_USAGE_WARNING_RE, limit=5)
                 if warning:
                     footer = [row for i, row in enumerate(suffix, index + 1) if i not in warning]
-                    verified_codex = codex_composer_footer(codex_footer_rows(footer), prompt[1])
+                    verified_codex, codex_interrupt_footer = codex_activity_footer(footer, index, prompt[1])
                     codex_warning_suffix = verified_codex is not None
             if verified_codex:
                 composer = index
@@ -11856,7 +11871,8 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     # Only complete native queue chrome may expose the work block above it.
     queue_removed = False
     if (codex_composer and current and current[-1].rstrip() in (
-            '    ⇧← edit last queued message', '    shift+← edit last queued message')):
+            '    ⇧← edit last queued message', '    shift+← edit last queued message',
+            '    ⇧← to answer', '    shift+← to answer')):
         start = len(current) - 2
         while start >= 0 and current[start].startswith('  '):
             start -= 1
@@ -11865,16 +11881,38 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
         def queue_item(row):
             return row.startswith('  ↳ ') and bool(row[4:].strip())
 
-        if (start >= 0 and current[start].rstrip() == '• Queued follow-up inputs'
-                and queued and queue_item(queued[0])
-                and all(queue_item(row) or (row.startswith('    ') and row.strip()) for row in queued)):
+        edit_footer = current[-1].rstrip().endswith('edit last queued message')
+        message_queue = (edit_footer and queued and queue_item(queued[0])
+                         and all(queue_item(row) or (row.startswith('    ') and row.strip())
+                                 for row in queued))
+        # A deferred human question is also displayed in the native queue
+        # while the current turn keeps running. Do not remove arbitrary prose.
+        question_queue = (not edit_footer and len(queued) == 1
+                          and re.fullmatch(r'  \? (?:1 question|[2-9][0-9]* questions|1[0-9]+ questions)',
+                                           queued[0].rstrip()) is not None)
+        if (start >= 0 and start not in fenced_rows
+                and current[start].rstrip() == '• Queued follow-up inputs'
+                and (message_queue or question_queue)):
             del current[start:]
             while current and not current[-1].strip():
                 current.pop()
             queue_removed = True
 
     def timed_codex_work(row):
-        return _ACTIVE_T_RE.search(row) and _WORK_RE.search(row) and _CODEX_INTERRUPT_END_RE.search(row)
+        # Preserve fixed native labels (including MCP initialization). A
+        # generated label must be one complete status, not fragments of prose.
+        if _CODEX_NATIVE_WORK_RE.fullmatch(row):
+            return True
+        match = re.fullmatch(
+            rf"[{_CODEX_WORK_GLYPHS}] [^()\n·•]{{1,160}} (?P<control>\({_CODEX_WORK_CLOCK} • (?P<hint>esc to interrupt\).*))",
+            row)
+        if match is None:
+            return False
+        if _CODEX_INTERRUPT_END_RE.fullmatch(match["hint"]):
+            return True
+        # Clipped /ps hints require the verified current composer.
+        return (verified_codex is not None
+                and _codex_truncated_work(f"• Working {match['control']}") is not None)
 
     generic_scan_stop = max(-1, len(current) - 26)
     if codex_composer:
@@ -11899,6 +11937,8 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             # A single detail row is part of the spinner directly above it.
             if row.startswith("  └ ") and index > scan_start and index - 1 not in fenced_rows:
                 row = current[index - 1].rstrip()
+            if verified_codex is not None and timed_codex_work(row):
+                return "work", row
             if (extended_codex_footer or codex_warning_suffix or wrapped_warning_rows
                     or _CODEX_BACKGROUND_WAIT_PREFIX_RE.match(row)) and (
                 _CODEX_NATIVE_WORK_RE.fullmatch(row)
@@ -11908,6 +11948,8 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             ):
                 return "work", row
             break
+        if codex_interrupt_footer:
+            return "work", ""
         if extended_codex_footer or codex_warning_suffix:
             return "wait", ""
         # The generic scan may only see work below the newest wrapped warning.

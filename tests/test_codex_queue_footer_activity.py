@@ -195,3 +195,50 @@ def test_long_invalid_footer_parses_in_bounded_time():
     parsed = server._parse_runtime(text)
     assert _activity(parsed) == ("wait", None, None)
     assert perf_counter() - start < 0.25
+
+
+# 2026-12-13 real Astra pane: generated activity label, clipped background
+# terminal suffix, deferred question queue, framed composer and task footer.
+_NAMED_WORK = "• Refining delegation naming filter (22m 53s • esc to interrupt) · 1 background terminal running · /ps to v…\n"
+_QUESTION_QUEUE = "• Queued follow-up inputs\n  ? 1 question\n    ⇧← to answer\n"
+_FRAME = "─" * 108
+_FRAMED_COMPOSER = (f"\n{_FRAME}\n» Ask Codex to do anything\n{_FRAME}\n"
+                    "  GPT-6.3-Astra ultra · ~/project · synthetic task\n"
+                    "  ← for agents · ? for shortcuts                                                  ⚠ 2 warnings · f2 to view\n")
+
+
+@pytest.mark.parametrize("status,seconds,display", [
+    (_NAMED_WORK, 1373, "22m53s"),
+    (_WORK, 1592, "26m32s"),
+    ("◦ Reviewing changes (17s • esc to interrupt)\n", 17, "17s"),
+])
+@pytest.mark.parametrize("queue", ["", _QUESTION_QUEUE, _QUESTION_QUEUE.replace("1 question", "12 questions")])
+def test_named_status_and_deferred_question_remain_work(status, seconds, display, queue):
+    assert _activity(server._parse_runtime(status + "\n" + queue + _FRAMED_COMPOSER)) == (
+        "work", seconds, display)
+
+
+@pytest.mark.parametrize("history", [
+    "",
+    "  " + _NAMED_WORK,
+    _NAMED_WORK + "• Finished the task.\n",
+    _NAMED_WORK.replace("/ps to v…", "/ps to nonsense…"),
+    "```text\n" + _NAMED_WORK + "```\n",
+    _NAMED_WORK.replace("(22m 53s", "(999s"),
+])
+def test_question_queue_cannot_revive_noncurrent_or_malformed_named_status(history):
+    assert _activity(server._parse_runtime(history + "\n" + _QUESTION_QUEUE + _FRAMED_COMPOSER)) == (
+        "wait", None, None)
+
+
+def test_unrecognized_question_queue_does_not_expose_old_status():
+    queue = _QUESTION_QUEUE.replace("⇧← to answer", "⇧← answer later")
+    assert _activity(server._parse_runtime(_NAMED_WORK + "\n" + queue + _FRAMED_COMPOSER)) == (
+        "wait", None, None)
+
+
+def test_visible_approval_overrides_named_work_and_deferred_question():
+    approval = ("Would you like to run this command?\n› 1. Yes\n  2. No\n"
+                "Press enter to confirm or esc to cancel\n")
+    assert _activity(server._parse_runtime(_NAMED_WORK + "\n" + _QUESTION_QUEUE + "\n" + approval)) == (
+        "ask", None, None)

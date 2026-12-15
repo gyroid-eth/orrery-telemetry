@@ -424,8 +424,11 @@ def test_real_dynamic_prepare_and_command_selected_endpoint_once(tmp_path, monke
             child.command(state, args.agent_name)
         assert len(calls) == 3
         payload['data'][0] = {'id': identity, 'status': {'value': 'unloaded'}}
-        with pytest.raises(ValueError, match='model_not_loaded'):
-            child.command(state, args.agent_name)
+        invocation = child.command(state, args.agent_name)
+        assert invocation
+        overlay = child.read(state / 'dsh-config/native.patch.json')
+        route = next(r['config'] for r in overlay if r.get('id') == 'llm-deepseek')
+        assert (route['baseURL'], route['models'][0]['id']) == (base, identity)
         assert len(calls) == 4
         from dashboard import server
         captured = []

@@ -42,7 +42,7 @@ python verify.py --release staging
 Literal HTML: <em data-fixture>sample</em>.
 '''
 
-def assert_mail_markdown(js, selector):
+def assert_mail_markdown(js, selector, *, probed=False):
     result = js("""(selector => {
         const body=document.querySelector(selector), table=body.querySelector('.conversation-table-scroll');
         const path=body.querySelector('[data-path-candidate="/workspace/release/report.md"]');
@@ -55,14 +55,16 @@ def assert_mail_markdown(js, selector):
             rows:body.querySelectorAll('table tr').length,
             items:body.querySelectorAll('li').length,
             code:body.querySelector('pre').textContent,
-            path:[path.textContent,path.tagName,path.getAttribute('href')],
+            path:path?[path.textContent,path.tagName,path.getAttribute('href')]:
+                [...body.querySelectorAll('p')].some(p=>p.firstChild?.nodeType===Node.TEXT_NODE&&
+                    p.firstChild.textContent.startsWith('Report')),
             link:[link.href,link.rel],
             literal:body.textContent.includes('<em data-fixture>sample</em>')&&!body.querySelector('[data-fixture]'),
             contained:table.scrollLeft>0&&table.scrollWidth>width&&body.scrollWidth<=body.clientWidth+1,
         };
     })(""" + json.dumps(selector) + ')')
     assert result == dict(heading='Release checks', emphasis=['Ready', 'inline'], rows=3, items=2,
-                         code='python verify.py --release staging\n', path=['Report', 'SPAN', None],
+                         code='python verify.py --release staging\n', path=True if probed else ['Report', 'SPAN', None],
                          link=['https://example.test/guide', 'noopener noreferrer'], literal=True,
                          contained=True), result
 

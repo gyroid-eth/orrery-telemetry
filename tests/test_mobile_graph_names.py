@@ -12,6 +12,8 @@ def named_graph(js,wait,state,scope='all',selected_running=True):
     graph(js,wait,state)
     changed=state['snapshot']
     for i,agent in enumerate(changed['agents']):agent['role']=['Coordinator','Review','Build'][i]
+    if not selected_running:
+        js("document.querySelector('#graph-past').click()")
     changed['agents'][0].update(running=selected_running,state='run' if selected_running else 'finished')
     changed['graph']['edges']=[dict(source='Agent0',target='Agent'+str(i),kind='to',count=2) for i in [1,2]]
     # Run the real adapter's rebuild/metadata path in either display mode.
@@ -112,6 +114,8 @@ def test_role_pills_fit_after_zoom_and_fonts_load(phone):
     wait('rolePills().Agent2.text==='+json.dumps(roles[2])+'&&rolePills().Agent2.fits')
 
     js("testNetwork.activateNode('Agent2')")
+    # The initial pane lookup replaces the reader bar when it completes.
+    wait("!!document.querySelector('.reader-pane-recovery')")
     wait("document.querySelector('.reader-summary:not([hidden]) .reader-model')?.textContent==='Agent details'")
     js("document.querySelector('.reader-summary').click()")
     assert js("document.querySelector('.reader-detail-role').textContent")==roles[2]
