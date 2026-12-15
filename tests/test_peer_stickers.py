@@ -129,15 +129,24 @@ def test_helper_accepts_only_matching_ack_and_inherits_no_credentials(monkeypatc
     assert stickers._display(item) == "helper_unavailable"
 
 
-def test_display_request_omits_expiry_seconds(monkeypatch):
+def test_mac_display_keeps_seconds_and_windows_bridge_omits_it(monkeypatch, tmp_path):
     monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
     run = Mock(return_value=NS(returncode=0, stdout=b'{"status":"shown","ids":["a"]}'))
     monkeypatch.setattr(stickers.subprocess, "run", run)
     item = dict(id="a", text="Publish?", detail=None)
     assert stickers._display(item) == "shown"
     request = json.loads(run.call_args.kwargs["input"])
-    assert request == {"display": 0, "items": [item]}
-    assert "seconds" not in request and "expiresAt" not in request
+    assert request == {"display": 0, "seconds": 600, "items": [item]}
+
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    owner = NS(id=7, name="Alpha")
+    _, url = mail_db(tmp_path)
+    with FakeBridge([{"status": "shown"}]) as bridge:
+        install_bridge(tmp_path, monkeypatch, bridge.url)
+        assert stickers.send(None, owner, "r1", "Publish?", None, database_url=url) == {"status": "shown"}
+        body = bridge.requests[0]["body"]
+        assert "seconds" not in body and "expiresAt" not in body
+        assert body["question"] == "Publish?" and body["detail"] is None
 
 
 class FakeBridge:

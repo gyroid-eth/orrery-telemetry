@@ -292,7 +292,7 @@ def send(runtime: PeerMailRuntime | None, sender, request_id, question, detail, 
 def _display(item, *, agent=None):
     if sys.platform != "darwin":
         return "mac_required"
-    request = {"display": 0, "items": [item]}
+    request = {"display": 0, "seconds": 600, "items": [item]}
     env = {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}
     if agent:
         env["AGENT_NAME"] = agent
