@@ -248,6 +248,25 @@ def test_a_report_to_someone_else_is_not_the_report(tmp_path):
     assert _status(tmp_path)["status"] == "ended_without_report"
 
 
+@pytest.mark.parametrize(("parent", "recipient"), [
+    ("ParentAgent@peer-a", "ParentAgent@peer-a"),
+    ("ParentAgent@peer-a", "@ParentAgent@peer-a"),
+    ("parentagent@peer-a", "ParentAgent@peer-a"),
+])
+def test_a_remote_parent_report_without_the_leading_at_is_reported(tmp_path, parent, recipient):
+    report = dict(REPORT, input={**REPORT["input"], "to": [recipient]})
+    delivered = _result("report1", content=json.dumps({
+        "count": 1,
+        "deliveries": [{"project": f"peer:{recipient.split('@')[-1]}",
+                        "payload": {"id": 2, "to": [recipient]}}],
+    }))
+    _transcript(tmp_path / "p" / "a.jsonl", _assistant(TOOL, stop="tool_use"), RESULT,
+                _assistant(report, stop="tool_use"), delivered,
+                _assistant(DONE, stop="end_turn"))
+    module = runpy.run_path(str(HELPER))
+    assert module["check"](tmp_path, 0, HEAD, parent)["status"] == "reported"
+
+
 def test_a_first_turn_still_being_written_is_thinking(tmp_path):
     _transcript(tmp_path / "p" / "a.jsonl", _assistant(THINKING, stop=None))
     assert _status(tmp_path)["status"] == "thinking"
