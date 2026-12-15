@@ -708,6 +708,20 @@ def test_platform_unavailable_takes_precedence_for_gemini(monkeypatch):
 def test_unsafe_resource_declarations_are_rejected(raw):
     with pytest.raises(ValueError):
         gemini_runtime.normalize_resources(raw)
+    with pytest.raises(ValueError):
+        gemini_runtime.normalize_resources(raw.split(","))
+
+
+@pytest.mark.parametrize("item", [None, True, 1, {}, ["src/**"]])
+def test_resource_arrays_require_strings(item):
+    with pytest.raises(ValueError, match="elements must be strings"):
+        gemini_runtime.normalize_resources(["src/**", item])
+
+
+@pytest.mark.parametrize("raw", [[], [" ", ""], ["x" * 1025], [str(i) for i in range(65)]])
+def test_resource_arrays_enforce_declaration_limits(raw):
+    with pytest.raises(ValueError):
+        gemini_runtime.normalize_resources(raw)
 
 
 @pytest.mark.parametrize("raw", ["./-rf", ".//--ttl=1", "src/**,./-rf"])
@@ -721,8 +735,9 @@ def test_leading_dash_is_rejected_after_normalization_by_both_validators(tmp_pat
 
 
 def test_resource_declarations_have_one_canonical_form():
-    assert gemini_runtime.normalize_resources(
-        " src/** , ./tests//unit/ ,src/**,docs/*.md") == "src/**,tests/unit,docs/*.md"
+    raw = " src/** , ./tests//unit/ ,src/**,docs/*.md"
+    for resources in (raw, raw.split(",")):
+        assert gemini_runtime.normalize_resources(resources) == "src/**,tests/unit,docs/*.md"
     with pytest.raises(ValueError, match="resources required"):
         gemini_runtime.normalize_resources(" , ")
 
@@ -1039,7 +1054,8 @@ def test_preflight_failures_do_not_register_junk_identities(gemini_env, monkeypa
 # Dispatch contract, identity, and task authority
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("parent", ["Parent", "Lead@peer-b"])
-def test_gemini_spawn_dispatches_existing_preregistered_adapter(gemini_env, monkeypatch, parent):
+@pytest.mark.parametrize("resources", ["src/**, tests/**", ["src/**", " tests/**"]])
+def test_gemini_spawn_dispatches_existing_preregistered_adapter(gemini_env, monkeypatch, parent, resources):
     if "@" in parent:
         monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {
             "peers": {"peer-b": {"label": "peer-b"}},
@@ -1049,7 +1065,7 @@ def test_gemini_spawn_dispatches_existing_preregistered_adapter(gemini_env, monk
             "roster_observed": True, "roster_stale": False,
         })
         monkeypatch.setattr(server, "_mtls_get_peer_recipient", lambda *args: {"name": "Lead", "id": 87})
-    result = server.do_spawn(_gemini_payload(gemini_env, parent=parent))
+    result = server.do_spawn(_gemini_payload(gemini_env, parent=parent, resources=resources))
 
     assert result["ok"] is True
     assert result["provider"] == "gemini"
