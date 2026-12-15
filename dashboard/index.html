@@ -32486,9 +32486,9 @@ function deckProviderLogo(agent,led){
     const badge=providerBadge(key,0,0,14);
     return `<svg class="prov-logo prov-local node ${led}" viewBox="-8 -8 16 16" role="img" aria-label="Local model" title="Local model">${badge.outerHTML}</svg>`;
   }
-  if(!['anthropic','openai'].includes(provider)&&
+  if(!['anthropic','openai','dot'].includes(provider)&&
      !(provider==='deepseek'&&window.AGENTSTACK_DSH_ENABLED===true))return '';
-  return `<img class="prov-logo prov-${provider} ${led}" src="${assetURL(provider)}" alt="${provider}" title="${provider}">`;
+  return `<img class="prov-logo prov-${provider} ${led}" src="${assetURL(provider)}" alt="${provider==='dot'?'OpenAI dot':provider}" title="${provider==='dot'?'OpenAI dot':provider}"${provider==='dot'?' aria-label="OpenAI dot"':''}>`;
 }
 function bay(a,i){
   const led=a.running?'on':'';
