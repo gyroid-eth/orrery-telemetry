@@ -5,6 +5,7 @@ Synthetic runtimes only; their executables and credential commands never run.
 from contextlib import contextmanager
 import copy
 import json
+import os
 from pathlib import Path
 import sys
 import subprocess
@@ -115,6 +116,42 @@ def test_catalog_exposes_declared_connection_without_leaking_routes():
     assert 'must-stay-private' not in json.dumps(rows)
 
 
+@pytest.mark.parametrize('layout', ['legacy', 'standard', 'separate'])
+def test_workspace_pin_survives_device_renumbering(tmp_path, monkeypatch, layout):
+    root = tmp_path.resolve() / 'checkout'
+    common = root.parent / 'metadata' if layout == 'separate' else root / '.git'
+    args = ['--separate-git-dir', str(common)] if layout == 'separate' else []
+    subprocess.run(['git', 'init', *args, str(root)], check=True)
+    pin = native_connections.git_workspace_pin(root)
+    if layout == 'legacy':
+        pin = {key: [path.stat().st_dev, path.stat().st_ino]
+               for key, path in [('root', root), ('git_common_dir', common)]}
+    manifest = {'backends': {'preview': {'kind': 'strata', 'allowed_workspaces': [str(root)],
+                                         'workspace_git_pins': {str(root): pin}}}}
+    original = Path.stat
+
+    def renumber(path, *args, **kwargs):
+        info = original(path, *args, **kwargs)
+        if path in (root, common):
+            fields = list(info)
+            fields[2] += 2  # st_dev
+            return os.stat_result(fields)
+        return info
+
+    monkeypatch.setattr(Path, 'stat', renumber)
+    native_connections.require_workspace(manifest, 'preview', root)
+    if layout == 'separate':
+        moved = root.parent / 'moved'
+        common.rename(moved)
+        (root / '.git').write_text(f'gitdir: {moved}\n')
+        common = moved
+    else:
+        common.rename(root.parent / 'old')
+        subprocess.run(['git', 'init', str(root)], check=True)
+    with pytest.raises(ValueError, match='connection_workspace_not_allowed'):
+        native_connections.require_workspace(manifest, 'preview', root)
+
+
 def test_connection_workspaces_follow_registered_worktrees(tmp_path, monkeypatch):
     tmp_path = tmp_path.resolve()
     root, worktree, other = (tmp_path / name for name in ('public', 'linked', 'private'))
@@ -127,6 +164,8 @@ def test_connection_workspaces_follow_registered_worktrees(tmp_path, monkeypatch
         git(path, 'init')
     git(root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'fixture')
     git(root, 'worktree', 'add', '--detach', str(worktree))
+    with pytest.raises(ValueError, match='invalid_connection_workspaces'):
+        native_connections.git_workspace_pin(worktree)
     pin = native_connections.git_workspace_pin(root)
     document = {'backends': {'opencode-go': {'kind': 'deepseek', 'model_source': 'opencode-go',
                                              'credential_ref': {'fixture': True}, 'allowed_workspaces': [str(root)],
