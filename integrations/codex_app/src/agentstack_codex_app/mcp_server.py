@@ -1394,7 +1394,7 @@ TOOL_DEFINITIONS = [
     },
     {
         "name": "send_sticker",
-        "description": "Show a non-sensitive question already left in Reader on the designated Mac. Keep request_id on retry. Closing a sticker never answers it.",
+        "description": "When asking the user to choose or take action, show the same non-sensitive question on the designated Mac. Also ask in chat. Use a stable request_id. Closing a sticker never answers it.",
         "inputSchema": _schema(
             {"request_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,48}$"},
              "question": {"type": "string", "minLength": 1, "maxLength": 120},

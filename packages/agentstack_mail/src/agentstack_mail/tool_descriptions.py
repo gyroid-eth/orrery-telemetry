@@ -21,70 +21,24 @@ from .show_files import DIRECT_DESCRIPTION
 
 COMPACT_TOOL_DESCRIPTIONS = MappingProxyType(
     {
-        "acknowledge_message": (
-            "Acknowledge a message that was sent with ack_required=true. "
-            "Args: project_key, agent_name, message_id."
-        ),
-        "ensure_project": (
-            "Create or fetch the project workspace for a human_key (an absolute "
-            "project path). Idempotent; call once before registering agents. "
-            "Do not invent variants of the key — cooperating agents must pass "
-            "the identical string."
-        ),
-        "fetch_inbox": (
-            "List recent inbox messages for an agent without changing "
-            "read/ack state. Filters: urgent_only, since_ts, since_id (exclusive), topic, limit "
-            "(default 20), include_bodies (default false — bodies cost "
-            "tokens; fetch them only when the notification did not already "
-            "carry the text)."
-        ),
-        "fetch_summary": (
-            "Compact inbox digest for an agent: unread/urgent counts plus "
-            "short previews. Cheaper than fetch_inbox when you only need to "
-            "know whether anything demands attention."
-        ),
-        "fetch_topic": (
-            "List recent messages carrying a topic tag within a project. "
-            "Args: project_key, topic; optional limit/include_bodies."
-        ),
-        "file_reservation_paths": (
-            "Reserve project-relative paths/globs before editing so other "
-            "agents see your intent (advisory lease). ttl_seconds >= 600 "
-            "recommended; exclusive=true for edits. Returns granted leases "
-            "and conflicts — do not edit a path another agent holds "
-            "exclusively; coordinate or wait for expiry."
-        ),
-        "health_check": (
-            "Return service readiness (status, endpoint, database). No "
-            "arguments; safe to call anytime."
-        ),
+        "acknowledge_message": "Acknowledge a message with ack_required=true.",
+        "ensure_project": "Get or create a project before registration. All agents must use the same absolute path as human_key.",
+        "fetch_inbox": "List messages without marking them read or acknowledged. since_id is exclusive. Include bodies only for incomplete notifications.",
+        "fetch_summary": "Check unread and urgent counts with short previews.",
+        "fetch_topic": "List recent messages tagged with a project topic.",
+        "file_reservation_paths": "Reserve project paths or globs before edits (exclusive=true, ttl_seconds >= 600). Check conflicts. Coordinate or wait for others' exclusive leases to expire.",
+        "health_check": "Check service and database readiness.",
         "show_files": DIRECT_DESCRIPTION,
-        "send_sticker": "Show a non-sensitive question already left in Reader on the designated Mac. Keep request_id on retry. Closing a sticker never answers it.",
+        "send_sticker": "When asking the user to choose or take action, show the same non-sensitive question on the designated Mac. Also ask in chat. Use a stable request_id. Closing a sticker never answers it.",
         "spawn_peer_child": (
             "Launch a child on a paired peer. launch = /view/spawn selection + receipt; "
             "omit parent."
         ),
-        "list_contacts": (
-            "List an agent's contacts and their policies. Args: project_key, "
-            "agent_name."
-        ),
-        "macro_contact_handshake": (
-            "One-call contact setup between two agents (request + auto-accept "
-            "where policy allows). Args: project_key, requester, target."
-        ),
-        "macro_file_reservation_cycle": (
-            "Reserve paths and report conflicts in one call — the preferred "
-            "way to take file reservations before editing. Args: project_key, "
-            "agent_name, paths, ttl_seconds (>=600 recommended)."
-        ),
-        "macro_start_session": (
-            "One-call session bootstrap: ensure_project + register_agent + "
-            "inbox summary. Equivalent to calling the three tools separately."
-        ),
-        "mark_message_read": (
-            "Mark a message as read for an agent. Args: project_key, "
-            "agent_name, message_id."
-        ),
+        "list_contacts": "List contacts and their policies.",
+        "macro_contact_handshake": "Request contact and auto-accept where allowed.",
+        "macro_file_reservation_cycle": "Reserve paths and check conflicts before edits (ttl_seconds >= 600).",
+        "macro_start_session": "Ensure the project, register the agent and summarize its inbox.",
+        "mark_message_read": "Mark a message as read.",
         "register_agent": (
             "Register this session as an agent, or refresh an existing "
             "agent's program/model/task_description and last_active. If "
@@ -102,12 +56,7 @@ COMPACT_TOOL_DESCRIPTIONS = MappingProxyType(
             "Extend the TTL of reservations you hold. Args: project_key, "
             "agent_name; optional paths, ttl_seconds."
         ),
-        "reply_message": (
-            "Reply within an existing thread; recipients default to the "
-            "original sender. Args: project_key, message_id, sender_name, "
-            "body_md. Keep bodies short — send paths plus a summary, never "
-            "whole file contents."
-        ),
+        "reply_message": "Reply in the same thread to the original sender by default. Send a summary and paths, never whole files.",
         "request_contact": (
             "Ask another agent for contact permission (required when their "
             "policy is contacts_only). Args: project_key, requester, target."
@@ -121,14 +70,7 @@ COMPACT_TOOL_DESCRIPTIONS = MappingProxyType(
             "truthful. Args: project_key, agent_name; pass registration_token "
             "if you hold one. Message history is preserved."
         ),
-        "send_message": (
-            "Send a Markdown message to named agents (to/cc/bcc). Args: "
-            "project_key, sender_name, to, subject, body_md; optional "
-            "importance (low/normal/high/urgent), ack_required, thread_id, "
-            "topic, attachment_paths. Keep bodies short — send file paths "
-            "plus a change summary, never whole file contents; recipients "
-            "read files themselves."
-        ),
+        "send_message": "Send Markdown to agents (to/cc/bcc). Share paths and a short summary, never whole files.",
         "set_contact_policy": (
             "Set an agent's inbound contact policy: open, contacts_only, or "
             "block_all. Args: project_key, agent_name, policy."

@@ -1494,7 +1494,7 @@ def _user_instruction_alternatives():
     install, renderer, shared = _user_instruction_source()
     projects = {os.environ.get("AGENTSTACK_PROJECT_KEY", ""),
                 os.environ.get("AGENTSTACK_LEGACY_PROJECT_KEY", "")}
-    sources = {shared, renderer["before_stickers"](shared)}
+    sources = {shared, *renderer["previous_sticker_templates"](shared)}
     try:
         catalog = json.loads((_home() / "bin/lib/instruction_templates.json").read_bytes())
     except (OSError, ValueError):

@@ -66,6 +66,8 @@ def test_native_harnesses_render_auto_release_guidance(tmp_path, monkeypatch, pr
     output = harness_child.write_instructions(
         tmp_path, '/fixture/project', tools={'base':'default', 'tools':{}}, program=program).read_bytes()
     assert output.count(b'`send_sticker`') == 1
+    assert b'call `send_sticker` once if available (non-sensitive summary only)' in output
+    assert b'Always ask in chat, even on failure.' in output
     reservations = output.split(b'## File reservations', 1)[1].split(b'## Messaging Other Agents', 1)[0]
     assert (b'agentstack-protected-roots' in reservations) == instance
     guidance = b' '.join(reservations.split())
