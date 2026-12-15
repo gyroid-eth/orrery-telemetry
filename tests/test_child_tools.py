@@ -496,12 +496,43 @@ def test_codex_temporary_browser_works_with_noninteractive_approval(monkeypatch)
 
 
 @pytest.mark.parametrize("sandbox", [False, True])
-def test_claude_sandbox_setting_merges_with_the_native_screen_filter(sandbox):
+def test_claude_sandbox_setting_merges_with_the_native_screen_filter(sandbox, tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
     flags = child_tools.claude_native_screen_flags(platform="darwin")
-    result = child_tools.claude_sandbox_flags(flags, sandbox=sandbox)
+    result = child_tools.claude_sandbox_flags(flags, sandbox=sandbox, cwd=str(tmp_path))
     assert result.count("--settings") == 1
     assert result[2:] == flags[2:]
-    assert json.loads(result[1]) == {**json.loads(flags[1]), "sandbox": {"enabled": sandbox}}
+    assert json.loads(result[1]) == {**json.loads(flags[1]), "sandbox": {"enabled": sandbox},
+                                     "permissions": {"allow": ["WebSearch", "WebFetch"]}}
+
+
+@pytest.mark.parametrize("scope", ["user", "project", "local"])
+@pytest.mark.parametrize("rule", ["deny", "ask"])
+def test_claude_child_respects_web_rules(tmp_path, monkeypatch, scope, rule):
+    config = tmp_path / "config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    work = tmp_path / "work"
+    (work / ".git").mkdir(parents=True)
+    cwd = work / "subdir"
+    cwd.mkdir()
+    path = (config if scope == "user" else work / ".claude") / (
+        "settings.local.json" if scope == "local" else "settings.json")
+    path.parent.mkdir()
+    path.write_text(json.dumps({"permissions": {rule: ["WebFetch(domain:example.org)"]}}))
+    assert child_tools.claude_child_web_settings(cwd) == {"permissions": {"allow": ["WebSearch"]}}
+    path.write_text(json.dumps({"permissions": {rule: ["WebFetch", "WebSearch"]}}))
+    assert child_tools.claude_child_web_settings(cwd) == {}
+    path.write_text("{")
+    assert child_tools.claude_child_web_settings(cwd) == {}
+
+
+@pytest.mark.parametrize("child", [False, True])
+def test_fresh_claude_web_grants_apply_only_to_children(tmp_path, child):
+    from agentstack_mail.fresh_launch import command
+    (tmp_path / "settings.json").write_text(json.dumps({"permissions": {"ask": ["WebSearch"]}}))
+    command(ROOT, tmp_path, "claude", "claude", {}, tmp_path, tmp_path, None, child=child)
+    settings = json.loads((tmp_path / "hooks.json").read_text())
+    assert settings.get("permissions") == ({"allow": ["WebFetch"]} if child else None)
 
 
 def test_browser_read_cannot_approve_host_file_output_arguments():
@@ -836,7 +867,7 @@ def _launched(extra: str = "", *, keep_interop=False) -> str:
     chrome = bool(args and args[-1] == "--chrome")
     if chrome:
         args.pop()
-    settings = {"sandbox": {"enabled": False}}
+    settings = {"sandbox": {"enabled": False}, "permissions": {"allow": ["WebSearch", "WebFetch"]}}
     if sys.platform == "darwin":
         settings = {"deniedMcpServers": [{"serverName": "computer-use"}], **settings}
         if "--disallowed-tools" in args:
@@ -1545,6 +1576,19 @@ def _bound_tools_record(runtime, spec, *, chrome=False):
                    "1" if chrome else "0", json.dumps(spec)).returncode == 0
     assert _policy("session", d, NAME, SID, RESUME_LAUNCH).returncode == 0
     assert (runtime / "child-agents" / f"{NAME}.claude-launch.{SID}.json").exists()
+
+
+@pytest.mark.parametrize("parented", [False, True])
+def test_claude_resume_checks_current_web_rules(resume, tmp_path, parented):
+    runtime, registration, launches, _ = resume
+    child(runtime, {**registration, "parent_agent": "Parent"} if parented else registration)
+    settings = tmp_path / ".claude" / "settings.local.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"permissions": {"deny": ["WebFetch"]}}))
+    result = server.do_resume(NAME)
+    assert result["ok"], result
+    assert ("WebSearch" in launches[0][-1]) == parented
+    assert "WebFetch" not in launches[0][-1]
 
 
 def test_resume_rebuilds_the_selected_config_and_flags(resume, monkeypatch, tmp_path):

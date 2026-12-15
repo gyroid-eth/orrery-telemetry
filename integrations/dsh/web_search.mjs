@@ -31,7 +31,46 @@ export class SearXNGProvider {
   }
 }
 
+// Exa's public MCP endpoint accepts a single stateless tools/call. The
+// response is one JSON-RPC message, either JSON or a server-sent event.
+export class KeylessExaProvider {
+  id = 'orrery-exa-free';
+  available() { return true; }
+  async search({query, maxResults = 5}, signal) {
+    const response = await fetch('https://mcp.exa.ai/mcp', {
+      method: 'POST', signal, redirect: 'error',
+      headers: {'Content-Type': 'application/json', Accept: 'application/json, text/event-stream'},
+      body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: {name: 'web_search_exa', arguments: {query, numResults: maxResults}}}),
+    });
+    if (!response.ok) throw new Error('Exa MCP search failed: HTTP ' + response.status);
+    const body = await response.text();
+    const message = JSON.parse(body.match(/^data: *(.*)$/m)?.[1] ?? body);
+    const result = message.result;
+    if (message.error || result?.isError || !Array.isArray(result?.content))
+      throw new Error('Exa MCP search failed');
+    const sources = [];
+    for (const item of result.content) {
+      if (item.type !== 'text') continue;
+      for (const block of item.text.split(/(?=^Title: )/m)) {
+        const match = /^Title: (.*)\r?\nURL: (https?:\/\/\S+)/.exec(block);
+        if (!match) continue;
+        const [, title, url] = match;
+        const snippet = block.split(/^(?:Highlights|Text):\s*/m)[1]?.trim().slice(0, 1200) || '';
+        sources.push({title: title === 'N/A' ? url : title, url, snippet});
+      }
+    }
+    if (!sources.length && result.content.some(item => item.text && !/^no results/i.test(item.text)))
+      throw new Error('Exa MCP returned no recognizable search results');
+    return {sources, truncated: false};
+  }
+}
+
 export async function apply(ctx, config) {
+  if (config.provider === 'exa-free') {
+    ctx.web.registerSearchProvider(new KeylessExaProvider());
+    return;
+  }
   if (config.provider === 'searxng') {
     ctx.web.registerSearchProvider(new SearXNGProvider(config.url));
     return;

@@ -222,6 +222,7 @@ def command(root, home, binary, provider, plan, run, cwd, session_id, *,
         values = {'hooks': hooks}
         if child:
             values['sandbox'] = {'enabled': child_sandbox}
+            values.update(policy['claude_child_web_settings'](cwd, config_dir=home))
         _write_private(settings, values)
         args = [binary, '--mcp-config', str(config), '--strict-mcp-config', '--settings', str(settings)]
         if session_id is not None:args += ['--resume', session_id]

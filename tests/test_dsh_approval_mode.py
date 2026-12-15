@@ -338,6 +338,7 @@ def test_fresh_dsh_plan_uses_the_machine_default(tmp_path, monkeypatch, dsh_runt
     run.mkdir()
     plan = fresh_harness.plan(client, ROOT, 'dsh', settings, run, tmp_path, '', None, child=True)
     assert plan['env']['DSH_PERMISSION_MODE'] == 'danger-full-access'
+    assert harness_child.read(run / 'managed/input.json')['fresh_child'] is True
 
 
 def test_fresh_spawn_rejects_missing_reviewer_before_registration(tmp_path, monkeypatch, dsh_runtime):
