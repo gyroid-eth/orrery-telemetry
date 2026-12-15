@@ -829,6 +829,7 @@ def test_report_lists_pending_harnesses_and_next_command_when_instructions_diffe
     assert "Pending instruction updates (Gemini;" in result.stdout
     assert "agentstack-gemini-setup --instructions-only" in result.stdout
     assert "--plan --json" in result.stdout and "--apply --plan-id" in result.stdout
+    assert "Without a terminal" in result.stdout and "--apply --assume-yes --plan-id" in result.stdout
 
 
 def _legacy_gemini_file(tmp_path, home):

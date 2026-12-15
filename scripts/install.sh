@@ -3614,6 +3614,7 @@ MANAGED_CHECK
   for cmd in "${next_cmds[@]}"; do
     say "  $cmd"
   done
+  say "Without a terminal (an agent or a script), run each harness's setup as: <setup> --plan --json, then <setup> --apply --assume-yes --plan-id <plan_id>. The setup is in $BIN_DIR; --assume-yes approves only that managed block."
 }
 
 write_env_file() {
