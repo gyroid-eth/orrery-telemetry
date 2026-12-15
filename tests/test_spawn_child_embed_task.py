@@ -495,7 +495,7 @@ def test_task_file_is_embedded_literally_for_both_launch_paths(
     task = (
         "Read `literal-code` and do not execute "
         f"`touch {backtick_marker}` or $(touch {dollar_marker}).\n"
-        "Second task line stays literal."
+        "Second task line stays literal." + "検証" * 10000
     )
     task_file.write_text(task, encoding="utf-8")
     handoff = tmp_path / "child-token"

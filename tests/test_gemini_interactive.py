@@ -940,7 +940,7 @@ def test_delegated_first_task_names_the_configured_mcp_tools(managed, monkeypatc
     monkeypatch.setattr(agy.subprocess, "run", launch)
     monkeypatch.setattr(agy, "_run_first_task", lambda argv, *, env, **kwargs: launch(argv, env=env).returncode)
     task = tmp_path / "handoff"
-    original = "Canonical task:\nReport the result.\n"
+    original = "検証" * 10000 + "Canonical task:\nReport the result.\n"
     child_resume._atomic_json(task, {"message": {"content": original}})
     assert agy.run(runtime, NAME, task_file=task) == 0
     [(flag, prompt)] = launches

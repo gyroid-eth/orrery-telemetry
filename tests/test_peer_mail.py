@@ -542,7 +542,8 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(spawn_pair, tmp_pa
                 with pytest.raises(urllib.error.HTTPError) as denied:
                     opener.open(fake, timeout=10)
                 assert denied.value.code == 400
-            launch = dict(forged, receipt=uuid.uuid4().hex)
+            task += "検証" * 10000
+            launch = dict(forged, receipt=uuid.uuid4().hex, task=task)
             assert request(port, "POST", "/view/spawn", dict(launch, parent=qualified_parent))[0] == 400
             spoof = dict(ticket=uuid.uuid4().hex, parent=qualified_parent, parent_id=remote_parent["id"],
                          launch=launch)
@@ -569,7 +570,7 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(spawn_pair, tmp_pa
             assert result == {"status": 200, "result": {"state": "launching", "name": child}}, result
             assert finished.wait(30)
             assert _dispatch(source, "spawn_peer_child", args) == result
-            assert request(port, "POST", "/view/spawn", launch)[0] == 409
+            assert request(port, "POST", "/view/spawn", dict(launch, task="retry"))[0] == 409
             assert not list(Path.home().glob(".orrery-spawn-*"))
         assert Path(env["FAKE_TMUX_LOG"]).exists(), (Path(server.HERE) / "logs/spawn.log").read_text()
         launches = Path(env["FAKE_TMUX_LOG"]).read_text()
