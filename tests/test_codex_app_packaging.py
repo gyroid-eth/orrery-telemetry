@@ -655,6 +655,68 @@ def test_dedicated_installer_fails_on_symlinked_marketplace_without_rewriting_ma
     assert keep.read_text(encoding="utf-8") == "keep\n"
 
 
+@needs_codex_cli
+def test_hook_approval_tracks_hook_bundle_not_non_hook_source(tmp_path: Path):
+    home = _prepare_home(tmp_path)
+    environment = _environment(home)
+    install_dir = home / ".agentstack/integrations/codex_app"
+    cwd = home / "project"
+    subprocess.run(
+        _install_args(home), env=environment, capture_output=True, text=True, check=True,
+    )
+    codex_binary = shutil.which("codex")
+    assert codex_binary is not None
+    config = home / ".codex/config.toml"
+
+    def discover():
+        with AppServer(codex_binary, config.parent, cwd, environment=environment) as server:
+            return plugin_hooks(server, cwd, PLUGIN_ID)
+
+    initial = discover()
+    assert initial and all(hook["trustStatus"] != "trusted" for hook in initial)
+    blocks = []
+    for hook in initial:
+        hashes = _persisted_trust_state(hook["currentHash"])
+        blocks.extend([
+            f'[hooks.state.{json.dumps(hook["key"])}]',
+            "enabled = true",
+            f'trusted_hash = "{hashes["trusted_hash"]}"',
+            f'trusted_content_hash = "{hashes["trusted_content_hash"]}"',
+            "",
+        ])
+    config.write_text(config.read_text(encoding="utf-8").rstrip() + "\n\n" + "\n".join(blocks),
+                      encoding="utf-8")
+    approved = discover()
+    assert all(hook["trustStatus"] == "trusted" for hook in approved)
+    approved_hashes = {hook["key"]: hook["currentHash"] for hook in approved}
+
+    mcp_source = install_dir / "src/agentstack_codex_app/mcp_server.py"
+    mcp_source.write_text(mcp_source.read_text(encoding="utf-8") + "\n# non-hook change\n",
+                          encoding="utf-8")
+    refreshed = subprocess.run(
+        [*_refresh_args(home, install_dir, codex_binary), "--project-key", str(cwd)],
+        env=environment, capture_output=True, text=True, check=False,
+    )
+    assert refreshed.returncode == 0, refreshed.stdout + refreshed.stderr
+    after_source = discover()
+    assert all(hook["trustStatus"] == "trusted" for hook in after_source)
+    assert {hook["key"]: hook["currentHash"] for hook in after_source} == approved_hashes
+
+    hook_runner = install_dir / "plugin/scripts/run-hook.sh"
+    hook_runner.write_text(hook_runner.read_text(encoding="utf-8") + "\n# hook change\n",
+                           encoding="utf-8")
+    refreshed = subprocess.run(
+        [*_refresh_args(home, install_dir, codex_binary), "--project-key", str(cwd)],
+        env=environment, capture_output=True, text=True, check=False,
+    )
+    assert refreshed.returncode == 0, refreshed.stdout + refreshed.stderr
+    after_hook = discover()
+    assert any(hook["trustStatus"] != "trusted" for hook in after_hook)
+    assert any(hook["key"] in approved_hashes
+               and hook["currentHash"] != approved_hashes[hook["key"]]
+               for hook in after_hook)
+
+
 def test_installer_skip_git_check_is_explicit_and_persisted(tmp_path):
     home = _prepare_home(tmp_path)
     environment = _environment(home)
@@ -1007,10 +1069,21 @@ def test_clean_home_install_uninstall_reinstall(tmp_path):
         / "agentstack-codex-app"
         / "0.1.0"
     )
-    assert (cached / "src" / "agentstack_codex_app" / "mcp_server.py").is_file()
-    assert (cached / "schemas" / "migrations" / "001_delivery_state.sql").is_file()
+    assert not (cached / "src" / "agentstack_codex_app" / "mcp_server.py").exists()
+    assert not (cached / "schemas").exists()
+    assert (cached / "src" / "agentstack_codex_app" / "hook_entry.py").is_file()
+    assert (cached / "src" / "agentstack_codex_app" / "global_runtime.py").is_file()
+    assert (cached / "src" / "agentstack_codex_app" / "fresh_bridge.py").is_file()
+    assert (cached / "src" / "agentstack_codex_app" / "_global-client-loader.sh").is_file()
     assert (cached / "scripts" / "record-codex-session-index.py").is_file()
     assert (cached / "scripts" / "run-mcp.sh").is_file()
+    assert str(install_dir) in (cached / "scripts" / "run-mcp.sh").read_text(encoding="utf-8")
+    fresh_import = subprocess.run(
+        [sys.executable, "-c", "from agentstack_codex_app.fresh_bridge import guard; assert callable(guard)"],
+        env={**environment, "PYTHONPATH": str(cached / "src")},
+        capture_output=True, text=True, check=False,
+    )
+    assert fresh_import.returncode == 0, fresh_import.stderr
     mcp = subprocess.run(
         [str(cached / "scripts" / "run-mcp.sh")],
         input=json.dumps(
