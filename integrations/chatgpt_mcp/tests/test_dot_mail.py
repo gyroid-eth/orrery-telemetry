@@ -398,6 +398,8 @@ def test_sync_reads_twenty_one_messages_without_loss_in_ascending_order(tmp_path
     second = store.read_inbox(since_id=20, limit=20)
     assert [m["message_id"] for m in second["messages"]] == [21]
     assert second["has_more"] is False
+    assert runtime.ack_calls == []
+    store.sync_inbox()
     assert sorted(runtime.ack_calls) == list(range(1, 22))
 
 
@@ -479,6 +481,9 @@ def test_out_of_scope_sender_is_quarantined_without_stopping_others(tmp_path):
         rows = db.execute(
             "SELECT message_id, quarantined FROM inbox_messages ORDER BY message_id").fetchall()
     assert rows == [(1, 0), (2, 1), (3, 1)]
+    assert broker.events == []
+    assert runtime.ack_calls == []
+    store.sync_inbox()
     assert [event_id for event_id, _ in broker.events] == [f"evt_mail_{INSTANCE[:8]}_1"]
     assert sorted(runtime.ack_calls) == [1, 2, 3]
 
@@ -560,3 +565,153 @@ def test_remote_machine_matching_is_case_insensitive_across_sync_and_filter(tmp_
     assert by_lower["messages"][0]["request_key"] == "case-key"
     by_upper = store.read_inbox(machine="PEER-A", limit=50)
     assert [m["message_id"] for m in by_upper["messages"]] == [1]
+
+
+def test_authority_pin_rejects_another_identity_or_project(tmp_path):
+    root, profile_path, profile, connection = _profile_files(tmp_path)
+    runtime = StubRuntime(profile, connection)
+    runtime.inbox = [make_message(1)]
+    store = _store(tmp_path, profile, connection, runtime)
+    store.read_inbox()
+    state = tmp_path / "state"
+    other_profile = {
+        "name": "OtherDot",
+        "agent_id": profile["agent_id"] + 1,
+        "project_key": profile["project_key"],
+        "connection": profile["connection"],
+        "lock_path": str(root / "other.lock"),
+    }
+    other_path = root / "other-binding.json"
+    write_binding_profile(other_path, **other_profile)
+    other_loaded = load_binding(other_path)
+    other_runtime = StubRuntime(other_loaded, connection)
+    with pytest.raises(ToolError) as exc:
+        DotMailStore(state, other_loaded, other_runtime, connection=connection)
+    assert exc.value.code == "dot_state_authority_mismatch"
+    other_project = {
+        "name": profile["name"],
+        "agent_id": profile["agent_id"],
+        "project_key": PROJECT + "-other",
+        "connection": profile["connection"],
+        "lock_path": str(root / "project.lock"),
+    }
+    other_project_path = root / "project-binding.json"
+    write_binding_profile(other_project_path, **other_project)
+    other_project_loaded = load_binding(other_project_path)
+    with pytest.raises(ToolError) as exc:
+        DotMailStore(state, other_project_loaded, StubRuntime(other_project_loaded, connection),
+                     connection=connection)
+    assert exc.value.code == "dot_state_authority_mismatch"
+
+
+def test_policy_shrink_hides_existing_rows_and_skips_event_dispatch(tmp_path):
+    root, profile_path, profile, connection = _profile_files(
+        tmp_path, policy={"allowed_recipients": ["AmberLake", "BlueLake"],
+                          "allowed_machines": None})
+    runtime = StubRuntime(profile, connection)
+    runtime.inbox = [
+        make_message(1, "AmberLake"),
+        make_message(2, "BlueLake"),
+        make_message(3, "AmberLake@peer-a"),
+    ]
+    store = _store(tmp_path, profile, connection, runtime)
+    first = store.read_inbox(limit=50)
+    assert [m["message_id"] for m in first["messages"]] == [1, 2]
+    shrunk_profile = {**profile, "scope_policy": {
+        "allowed_recipients": ["AmberLake"], "allowed_machines": None}}
+    broker = RecordingBroker()
+    restarted = _store(tmp_path, shrunk_profile, connection, runtime, event_broker=broker)
+    read = restarted.read_inbox(limit=50)
+    assert [m["message_id"] for m in read["messages"]] == [1]
+    assert restarted.read_inbox(message_id=2)["messages"] == []
+    assert broker.events == []
+    restarted.sync_inbox()
+    assert [event_id for event_id, _ in broker.events] == [f"evt_mail_{INSTANCE[:8]}_1"]
+    with sqlite3.connect(restarted.path) as db:
+        marker = db.execute(
+            "SELECT value FROM sync_meta WHERE key='outbox_last_enqueued_message_id'").fetchone()[0]
+    assert int(marker) == 2
+    restarted.sync_inbox()
+    assert len(broker.events) == 1
+
+
+def test_read_inbox_is_read_only_and_sync_recovers_outbox_and_acks(tmp_path):
+    root, profile_path, profile, connection = _profile_files(tmp_path)
+    runtime = StubRuntime(profile, connection)
+    runtime.inbox = [make_message(1), make_message(2)]
+    broker = RecordingBroker()
+    store = _store(tmp_path, profile, connection, runtime, event_broker=broker)
+    result = store.read_inbox(limit=50)
+    assert [m["message_id"] for m in result["messages"]] == [1, 2]
+    assert runtime.ack_calls == []
+    assert broker.events == []
+    counts = store.status_counts()
+    assert counts["ack_pending_count"] == 2
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT count(*) FROM outbox_records").fetchone()[0] == 2
+    summary = store.sync_inbox()
+    assert summary["fetched"] == 0
+    assert summary["ack_pending_count"] == 0
+    assert [event_id for event_id, _ in broker.events] == [
+        f"evt_mail_{INSTANCE[:8]}_1", f"evt_mail_{INSTANCE[:8]}_2"]
+    assert sorted(runtime.ack_calls) == [1, 2]
+    store.sync_inbox()
+    assert len(broker.events) == 2
+    assert sorted(runtime.ack_calls) == [1, 2]
+
+
+def test_acknowledged_false_response_keeps_pending_ack_visible(tmp_path):
+    root, profile_path, profile, connection = _profile_files(tmp_path)
+    runtime = StubRuntime(profile, connection)
+    runtime.inbox = [make_message(1)]
+    runtime.ack_acknowledged = False
+    store = _store(tmp_path, profile, connection, runtime)
+    store.sync_inbox()
+    assert runtime.ack_calls == [1]
+    assert store.status_counts()["ack_pending_count"] == 1
+    runtime.ack_acknowledged = True
+    store.sync_inbox()
+    assert runtime.ack_calls == [1, 1]
+    assert store.status_counts()["ack_pending_count"] == 0
+
+
+def test_remote_duplicate_machine_and_conflicting_agent_rows_fail_closed(tmp_path):
+    root, profile_path, profile, connection = _profile_files(tmp_path)
+    runtime = StubRuntime(profile, connection)
+    store = _store(tmp_path, profile, connection, runtime)
+
+    def snapshot(machines, agents):
+        return {"configured": True, "machines": machines, "agents": agents}
+
+    good_machine = {
+        "peer_id": "peer-a", "name": "peer-a", "isLocal": False,
+        "connection": {"state": "connected", "auth_state": "verified",
+                       "directory_stale": False, "directory_synced_at": 123},
+    }
+    duplicate_machines = snapshot([good_machine, dict(good_machine)],
+                                  [{"peer_id": "peer-a", "name": "AmberLake",
+                                    "agent_id": 9, "isLocal": False}])
+    store.dashboard = type("Dash", (), {"read": lambda self, path: duplicate_machines})()
+    with pytest.raises(ToolError) as exc:
+        store.send_message(_send_args(key="dup-machine", machine="peer-a", expected=9))
+    assert exc.value.code == "peer_unavailable_or_stale"
+
+    conflicting_rows = snapshot([good_machine], [
+        {"peer_id": "peer-a", "name": "AmberLake", "agent_id": 9, "isLocal": False},
+        {"peer_id": "peer-a", "name": "AmberLake", "agent_id": 10, "isLocal": False},
+    ])
+    store.dashboard = type("Dash", (), {"read": lambda self, path: conflicting_rows})()
+    with pytest.raises(ToolError) as exc:
+        store.send_message(_send_args(key="dup-agent", machine="peer-a", expected=9))
+    assert exc.value.code == "recipient_changed"
+
+    retired_duplicate = snapshot([good_machine], [
+        {"peer_id": "peer-a", "name": "AmberLake", "agent_id": 9, "isLocal": False},
+        {"peer_id": "peer-a", "name": "AmberLake", "agent_id": 9, "isLocal": False,
+         "retired": True},
+    ])
+    store.dashboard = type("Dash", (), {"read": lambda self, path: retired_duplicate})()
+    with pytest.raises(ToolError) as exc:
+        store.send_message(_send_args(key="retired-agent", machine="peer-a", expected=9))
+    assert exc.value.code == "recipient_unavailable"
+    assert runtime.sent == []

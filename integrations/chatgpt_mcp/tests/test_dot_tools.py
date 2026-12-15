@@ -137,7 +137,8 @@ def test_send_is_opt_in_and_direct_call_is_unknown_when_disabled(tmp_path):
         assert status["send_enabled"] is False
         extra = provider.status_extra()
         for key in ("binding", "send_enabled", "send_budget", "window_overflow",
-                    "gap_count", "quarantined_count", "last_persisted_message_id"):
+                    "gap_count", "quarantined_count", "last_persisted_message_id",
+                    "ack_pending_count"):
             assert key in extra
     finally:
         provider.close()
@@ -178,12 +179,18 @@ def test_read_inbox_and_event_broker_through_provider(tmp_path):
         assert [m["message_id"] for m in result["messages"]] == [1]
         assert result["has_more"] is True and result["next_since_id"] == 1
         assert result["untrusted_data"] is True
-        assert len(broker.events) == 2
+        assert broker.events == []
+        assert runtime.ack_calls == []
         second = provider.invoke("orrery_read_inbox", {"since_id": 1})
         assert [m["message_id"] for m in second["messages"]] == [2]
+        assert broker.events == []
         extra = provider.status_extra()
         assert extra["last_persisted_message_id"] == 2
+        assert extra["ack_pending_count"] == 2
         assert extra["window_overflow"] is False and extra["gap_count"] == 0
+        provider.store.sync_inbox()
+        assert len(broker.events) == 2
+        assert sorted(runtime.ack_calls) == [1, 2]
         with pytest.raises(ToolError) as exc:
             provider.invoke("orrery_read_inbox", {"limit": 51})
         assert exc.value.code == "invalid_arguments"
@@ -271,3 +278,45 @@ def test_list_agents_excludes_retired_and_orders_running_then_last_active(tmp_pa
         assert by_name["RemoteActive"]["category"] is None
     finally:
         provider.close()
+
+
+def test_fresh_or_global_config_with_binding_or_send_rejected_before_backend(tmp_path):
+    state = private_dir(tmp_path / "state")
+    dashboard = FakeDashboard()
+    fresh = Config("fresh", "http://127.0.0.1:1", 8792, state)
+    with mock.patch.object(dot_tools.DotRuntime, "open",
+                           side_effect=AssertionError("backend should not be reached")):
+        with pytest.raises(ToolError) as exc:
+            create_provider(fresh, dashboard, enable_send=True)
+        assert exc.value.code == "unsupported_scope_mode"
+        explicit = {"mode": "fresh", "binding_path": str(tmp_path / "binding.json"),
+                    "state_dir": str(state)}
+        with pytest.raises(ToolError) as exc:
+            create_provider(explicit, dashboard)
+        assert exc.value.code == "unsupported_scope_mode"
+        with pytest.raises(ToolError) as exc:
+            dot_tools.DotToolProvider(explicit, dashboard)
+        assert exc.value.code == "unsupported_scope_mode"
+
+
+def test_delivery_guard_revalidates_policy_and_stops_after_close(tmp_path):
+    broker = RecordingBroker()
+    provider, runtime, _ = _provider(tmp_path, enable_send=False, broker=broker)
+    guard = broker.delivery_guard
+    assert callable(guard)
+    try:
+        allowed_sub = {"event_data": {"machine": "local", "from": "AmberLake"}}
+        assert guard(allowed_sub) is True
+        from orrery_chatgpt_mcp.dot_binding import DotBindingError
+        runtime.verify_error = DotBindingError(
+            "credential_generation_changed", "credential generation changed")
+        assert guard(allowed_sub) is False
+        runtime.verify_error = None
+        provider.runtime.profile["scope_policy"] = {
+            "allowed_recipients": ["QuietBohr"], "allowed_machines": None}
+        assert guard(allowed_sub) is False
+        assert guard({"event_data": {"machine": "local", "from": "QuietBohr"}}) is True
+    finally:
+        provider.close()
+    assert broker.delivery_guard({"event_data": {"machine": "local", "from": "QuietBohr"}}) is False
+    assert broker.wake_calls >= 1

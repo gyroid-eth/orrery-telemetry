@@ -759,15 +759,6 @@ def retire_dot_identity(profile_path, *, client=None, remove_files: bool = True)
     return {"status": status, "name": profile["name"], "agent_id": profile["agent_id"]}
 
 
-# Compatibility aliases used by callers and tests.
-create_binding_profile = write_binding_profile
-save_binding_profile = write_binding_profile
-load_binding_profile = load_binding
-validate_binding = load_binding
-binding_at = load_binding
-connection_at = load_connection
-
-
 def _cli() -> int:
     parser = argparse.ArgumentParser(description="Owner-bound ORRERY Mail identity for OpenAI dots")
     sub = parser.add_subparsers(dest="cmd", required=True)

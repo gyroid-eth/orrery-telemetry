@@ -3,15 +3,13 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import re
 import time
 
 from .dot_binding import (
-    DotBindingError,
     DotRuntime,
     read_dashboard,
+    recipient_allowed,
     scope_policy,
-    send_limits,
 )
 from .dot_mail import DotMailStore, RECIPIENT_NAME, UNTRUSTED_NOTE, MACHINE_LABEL
 from .model import (
@@ -29,21 +27,14 @@ SCHEMA_MACHINE = {"type": "string", "pattern": "^" + MACHINE_LABEL.pattern + "$"
 _INTEGER = {"type": "integer"}
 
 
-def _config_value(config, names, default=None):
+def _config_value(config, name, default=None):
     if config is None:
         return default
     if isinstance(config, dict):
-        for name in names:
-            if name in config and config[name] is not None:
-                return config[name]
-        return default
-    for name in names:
-        value = getattr(config, name, None)
-        if value is not None:
-            return value
-    return default
-
-
+        value = config.get(name)
+        return value if value is not None else default
+    value = getattr(config, name, None)
+    return value if value is not None else default
 
 
 def _config_mode(config):
@@ -52,28 +43,21 @@ def _config_mode(config):
     return getattr(config, "mode", None)
 
 
+def _configured_state_dir(config):
+    state_dir = _config_value(config, "state_dir") or os.environ.get("ORRERY_DOT_STATE_DIR")
+    return Path(state_dir) if state_dir else None
+
+
 def _has_explicit_binding(config):
     if isinstance(config, (str, Path)):
         return True
-    value = _config_value(
-        config, ("binding_path", "dot_binding_path", "profile_path", "dot_profile",
-                 "binding", "dot_binding", "binding_profile", "profile"))
-    if value is not None:
+    if _config_value(config, "binding_path") is not None:
         return True
-    for env_name in ("ORRERY_DOT_BINDING_PATH", "ORRERY_DOT_BINDING",
-                     "ORRERY_DOT_PROFILE", "ORRERY_MCP_DOT_BINDING"):
-        if os.environ.get(env_name):
-            return True
-    state_dir = _config_value(config, ("dot_state_dir", "mail_state_dir", "state_dir", "state_root"))
-    if state_dir is None:
-        state_dir = os.environ.get("ORRERY_DOT_STATE_DIR")
-    if state_dir is not None:
-        candidate_dir = Path(state_dir)
-        if candidate_dir.is_absolute():
-            for name in ("dot-binding.json", "dot_binding.json", "binding.json"):
-                if (candidate_dir / name).exists():
-                    return True
-    return False
+    if os.environ.get("ORRERY_DOT_BINDING_PATH"):
+        return True
+    state_dir = _configured_state_dir(config)
+    return (state_dir is not None and state_dir.is_absolute()
+            and (state_dir / "dot-binding.json").exists())
 
 
 class _ReadOnlyFallbackProvider:
@@ -106,33 +90,13 @@ def _resolve_config(config):
         state_dir = binding_path.parent / "dot-state"
         remote_verifier = None
     else:
-        state_dir = _config_value(
-            config, ("dot_state_dir", "mail_state_dir", "state_dir", "state_root"))
-        if state_dir is None:
-            state_dir = os.environ.get("ORRERY_DOT_STATE_DIR")
-        if state_dir is not None:
-            state_dir = Path(state_dir)
-        binding_path = _config_value(
-            config, ("binding_path", "dot_binding_path", "profile_path", "dot_profile",
-                     "binding", "dot_binding", "binding_profile", "profile"))
-        if binding_path is None:
-            for env_name in ("ORRERY_DOT_BINDING_PATH", "ORRERY_DOT_BINDING",
-                             "ORRERY_DOT_PROFILE", "ORRERY_MCP_DOT_BINDING"):
-                if os.environ.get(env_name):
-                    binding_path = os.environ[env_name]
-                    break
+        state_dir = _configured_state_dir(config)
+        binding_path = _config_value(config, "binding_path") or os.environ.get("ORRERY_DOT_BINDING_PATH")
         if binding_path is not None:
             binding_path = Path(binding_path)
         elif state_dir is not None and state_dir.is_absolute():
-            for name in ("dot-binding.json", "dot_binding.json", "binding.json"):
-                candidate = state_dir / name
-                if candidate.exists():
-                    binding_path = candidate
-                    break
-            if binding_path is None:
-                binding_path = state_dir / "dot-binding.json"
-        remote_verifier = _config_value(
-            config, ("remote_recipient_verifier", "verify_remote_recipient", "remote_verifier"))
+            binding_path = state_dir / "dot-binding.json"
+        remote_verifier = _config_value(config, "remote_recipient_verifier")
     if binding_path is None:
         raise ToolError("dot_configuration_invalid", "an explicit dot binding profile is required")
     if not binding_path.is_absolute():
@@ -238,6 +202,8 @@ def _definitions(enable_send: bool) -> list[dict]:
 
 class DotToolProvider:
     def __init__(self, config, dashboard, *, enable_send: bool = False, event_broker=None):
+        if _config_mode(config) in ("fresh", "global"):
+            raise ToolError("unsupported_scope_mode", "fresh and global modes are not supported")
         binding_path, state_dir, verifier = _resolve_config(config)
         self.config = config
         self.dashboard = dashboard
@@ -255,6 +221,8 @@ class DotToolProvider:
         except BaseException:
             self.runtime.close()
             raise
+        if event_broker is not None:
+            event_broker.delivery_guard = self._delivery_guard
         self._definitions = _definitions(self.enable_send)
 
     def definitions(self) -> list[dict]:
@@ -270,6 +238,7 @@ class DotToolProvider:
             "gap_count": counts["gap_count"],
             "quarantined_count": counts["quarantined_count"],
             "last_persisted_message_id": counts["last_persisted_message_id"],
+            "ack_pending_count": counts["ack_pending_count"],
         }
 
     def invoke(self, name: str, args: dict) -> dict:
@@ -312,6 +281,7 @@ class DotToolProvider:
             "gap_count": extra["gap_count"],
             "quarantined_count": extra["quarantined_count"],
             "last_persisted_message_id": extra["last_persisted_message_id"],
+            "ack_pending_count": extra["ack_pending_count"],
             "note": NOTE,
         }
 
@@ -530,7 +500,6 @@ class DotToolProvider:
                 agent.get("machine") or "", agent.get("name") or "")
 
     def _scope_allowed(self, machine: str, name: str) -> bool:
-        from .dot_binding import recipient_allowed
         return recipient_allowed(self.runtime.profile, machine, name)
 
     def _validate_read_args(self, args: dict) -> dict:
@@ -565,14 +534,46 @@ class DotToolProvider:
         validated = self._validate_read_args(args)
         return self.store.read_inbox(**validated)
 
+    def _delivery_guard(self, sub_ctx) -> bool:
+        try:
+            closed = getattr(self.runtime, "_closed", None)
+            if closed is not None and closed.is_set():
+                return False
+            self.runtime.verify(dashboard=None)
+            if isinstance(sub_ctx, dict):
+                event_data = sub_ctx.get("event_data")
+                if isinstance(event_data, dict):
+                    machine = event_data.get("machine")
+                    sender = event_data.get("from")
+                    if not isinstance(machine, str) or not isinstance(sender, str):
+                        return False
+                    if not recipient_allowed(self.runtime.profile, machine, sender):
+                        return False
+            return True
+        except Exception:
+            return False
+
     def close(self) -> None:
         try:
-            self.store.close()
+            broker = self.event_broker
+            if broker is not None:
+                broker.delivery_guard = lambda _sub: False
+                wake = getattr(broker, "wake", None)
+                if callable(wake):
+                    wake()
         finally:
-            self.runtime.close()
+            try:
+                self.store.close()
+            finally:
+                self.runtime.close()
 
 
 def create_provider(config, dashboard, *, enable_send: bool = False, event_broker=None):
+    mode = _config_mode(config)
+    if mode in ("fresh", "global"):
+        if enable_send or _has_explicit_binding(config):
+            raise ToolError("unsupported_scope_mode", "fresh and global modes are not supported")
+        return _ReadOnlyFallbackProvider(config, dashboard)
     if not _has_explicit_binding(config):
         if enable_send:
             raise ToolError("dot_configuration_invalid",

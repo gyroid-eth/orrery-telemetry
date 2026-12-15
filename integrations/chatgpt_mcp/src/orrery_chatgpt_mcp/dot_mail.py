@@ -112,6 +112,47 @@ def _reply_kind(subject: str, body: str, matched: bool) -> str:
     return "final"
 
 
+def _policy_filter_clauses(profile: dict) -> tuple[list[str], list]:
+    policy = scope_policy(profile)
+    clauses: list[str] = []
+    params: list = []
+    machines = policy["allowed_machines"]
+    if machines is not None:
+        lowered = [entry.lower() for entry in machines]
+        if lowered:
+            clauses.append("LOWER(machine) IN (" + ",".join("?" for _ in lowered) + ")")
+            params.extend(lowered)
+        else:
+            clauses.append("0")
+    recipients = policy["allowed_recipients"]
+    if recipients is not None:
+        ors: list[str] = []
+        rparams: list = []
+        for raw in recipients:
+            entry = raw.strip()
+            if "@" in entry:
+                parts = entry.split("@")
+                if entry.startswith("@"):
+                    if len(parts) != 3 or not parts[1] or not parts[2]:
+                        continue
+                    entry_name, entry_machine = parts[1], parts[2]
+                elif len(parts) == 2:
+                    entry_name, entry_machine = parts[0], parts[1]
+                else:
+                    continue
+                ors.append("(sender = ? AND LOWER(machine) = LOWER(?))")
+                rparams.extend([entry_name, entry_machine])
+            else:
+                ors.append("(sender = ? AND LOWER(machine) = 'local')")
+                rparams.append(entry)
+        if ors:
+            clauses.append("(" + " OR ".join(ors) + ")")
+            params.extend(rparams)
+        else:
+            clauses.append("0")
+    return clauses, params
+
+
 def _check_send_text(value, max_bytes: int, *, multiline: bool, label: str) -> str:
     if not isinstance(value, str):
         raise ToolError("invalid_arguments", f"{label} must be a string")
@@ -169,6 +210,32 @@ class DotMailStore:
         _valid_private_file(self.path)
         self._create_schema()
 
+    def _authority_pin(self) -> dict:
+        return {
+            "server_instance_id": self.connection.get("expected_server_instance_id"),
+            "scope_mode": self.connection.get("scope_mode", "project"),
+            "project_key": self.profile["project_key"],
+            "agent_id": self.profile["agent_id"],
+            "name": self.profile["name"],
+        }
+
+    def _verify_authority(self, db: sqlite3.Connection) -> None:
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_meta'"
+        ).fetchone() is None:
+            return
+        raw = self._meta_get(db, "authority_pin", "")
+        if not raw:
+            return
+        try:
+            stored = json.loads(raw)
+        except ValueError:
+            raise ToolError("dot_state_authority_mismatch",
+                            "local dot state authority pin is invalid") from None
+        if stored != self._authority_pin():
+            raise ToolError("dot_state_authority_mismatch",
+                            "local dot state belongs to a different authority")
+
     def _now(self) -> float:
         value = self._clock() if self._clock is not None else time.time()
         if not isinstance(value, (int, float)) or isinstance(value, bool) or not (value > 0) or value == float("inf"):
@@ -188,6 +255,7 @@ class DotMailStore:
             try:
                 db.execute("PRAGMA synchronous=FULL")
                 db.execute("BEGIN IMMEDIATE")
+                self._verify_authority(db)
                 yield db
                 db.execute("COMMIT")
             except BaseException:
@@ -264,6 +332,18 @@ class DotMailStore:
             db.execute("CREATE INDEX IF NOT EXISTS inbox_thread_idx ON inbox_messages(thread_id, message_id)")
             db.execute("CREATE INDEX IF NOT EXISTS send_minute_idx ON send_intents(minute_bucket)")
             db.execute("CREATE INDEX IF NOT EXISTS send_day_idx ON send_intents(day_bucket)")
+            expected_pin = _canonical(self._authority_pin())
+            raw_pin = self._meta_get(db, "authority_pin", "")
+            if not raw_pin:
+                self._meta_set(db, "authority_pin", expected_pin)
+            else:
+                try:
+                    stored_pin = json.loads(raw_pin)
+                except ValueError:
+                    stored_pin = None
+                if stored_pin != self._authority_pin():
+                    raise ToolError("dot_state_authority_mismatch",
+                                    "local dot state belongs to a different authority")
 
     @staticmethod
     def _meta_get(db: sqlite3.Connection, key: str, default: str = "") -> str:
@@ -297,7 +377,7 @@ class DotMailStore:
             "received_at": received_at,
         }
 
-    def sync_inbox(self) -> dict:
+    def sync_inbox(self, *, ack: bool = True, emit_events: bool = True) -> dict:
         with self._lock:
             self._verify_not_closed()
             with self.transaction() as db:
@@ -385,10 +465,16 @@ class DotMailStore:
                 self._save_pending_acks(db, pending_acks)
             # The transaction above is the commit point. Only now may events be
             # handed off and Mail messages acknowledged.
-            self._dispatch_outbox()
-            ack_result = self._ack_pending()
+            if emit_events:
+                self._dispatch_outbox()
+            if ack:
+                ack_result = self._ack_pending()
+            else:
+                with self.transaction() as db:
+                    ack_result = (0, len(self._load_pending_acks(db)))
             with self.transaction() as db:
                 gap_count = db.execute("SELECT count(*) FROM inbox_gaps").fetchone()[0]
+                ack_pending_count = len(self._load_pending_acks(db))
             return {
                 "fetched": raw_count,
                 "new_messages": new_messages,
@@ -398,6 +484,7 @@ class DotMailStore:
                 "last_persisted_message_id": new_last,
                 "event_acked": ack_result[0],
                 "event_pending": ack_result[1],
+                "ack_pending_count": ack_pending_count,
             }
 
     def _verify_not_closed(self) -> None:
@@ -419,6 +506,10 @@ class DotMailStore:
     def _save_pending_acks(db: sqlite3.Connection, pending: set[int]) -> None:
         DotMailStore._meta_set(db, "pending_acks", json.dumps(sorted(pending)))
 
+    def _advance_outbox_marker(self, message_id: int) -> None:
+        with self.transaction() as db:
+            self._meta_set(db, "outbox_last_enqueued_message_id", str(message_id))
+
     def _dispatch_outbox(self) -> None:
         with self.transaction() as db:
             marker = int(self._meta_get(db, "outbox_last_enqueued_message_id", "0") or "0")
@@ -432,15 +523,21 @@ class DotMailStore:
                 payload = json.loads(payload_json)
             except ValueError:
                 break
-            if self.event_broker is None:
+            if not isinstance(payload, dict):
+                break
+            allowed = recipient_allowed(
+                self.profile, payload.get("machine"), payload.get("from"))
+            if not allowed:
+                self._advance_outbox_marker(message_id)
                 continue
+            if self.event_broker is None:
+                break
             event_id = f"evt_mail_{self._instance_short()}_{message_id}"
             try:
                 self.event_broker.enqueue_mail_event(payload, event_id=event_id)
             except Exception:
                 break
-            with self.transaction() as db:
-                self._meta_set(db, "outbox_last_enqueued_message_id", str(message_id))
+            self._advance_outbox_marker(message_id)
 
     def _ack_pending(self) -> tuple[int, int]:
         with self.transaction() as db:
@@ -450,8 +547,12 @@ class DotMailStore:
         acked = 0
         for message_id in sorted(pending):
             try:
-                self.runtime.acknowledge_message(message_id)
+                response = self.runtime.acknowledge_message(message_id)
             except Exception:
+                continue
+            if not (isinstance(response, dict)
+                    and response.get("acknowledged") is True
+                    and response.get("message_id") == message_id):
                 continue
             acked += 1
             with self.transaction() as db:
@@ -464,7 +565,7 @@ class DotMailStore:
 
     def read_inbox(self, *, since_id=None, message_id=None, thread_id=None,
                    machine=None, sender=None, limit: int = 20) -> dict:
-        self.sync_inbox()
+        self.sync_inbox(ack=False, emit_events=False)
         clauses = ["quarantined = 0"]
         params: list = []
         if message_id is not None:
@@ -482,6 +583,9 @@ class DotMailStore:
         if sender is not None:
             clauses.append("(sender = ? OR sender || '@' || machine = ?)")
             params.extend([sender, sender])
+        policy_clauses, policy_params = _policy_filter_clauses(self.profile)
+        clauses.extend(policy_clauses)
+        params.extend(policy_params)
         sql = (
             "SELECT message_id, sender, machine, sender_id, thread_id, subject, body_md, "
             "importance, created_ts, received_at, reply_kind, request_key "
@@ -645,21 +749,8 @@ class DotMailStore:
         verifier = self.remote_recipient_verifier
         if verifier is None:
             return None
-        import inspect
         try:
-            signature = inspect.signature(verifier)
-            positional = [
-                p for p in signature.parameters.values()
-                if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
-            ]
-            has_varargs = any(p.kind == p.VAR_POSITIONAL for p in signature.parameters.values())
-            if has_varargs or len(positional) >= 3:
-                return verifier(machine, name, expected)
-            if len(positional) == 2:
-                return verifier(machine, name)
-            if len(positional) == 1:
-                return verifier({"machine": machine, "name": name, "expected_agent_id": expected})
-            return verifier()
+            return verifier(machine, name, expected)
         except ToolError:
             raise
         except Exception:
@@ -674,43 +765,49 @@ class DotMailStore:
             raise ToolError("peer_unavailable_or_stale", "peer directory is unavailable")
         if snapshot.get("configured") is False:
             raise ToolError("peer_unavailable_or_stale", "peer directory is not configured")
-        matched = None
+        matches = []
         for entry in snapshot["machines"]:
             if not isinstance(entry, dict) or entry.get("isLocal") is True:
                 continue
             label = entry.get("peer_id") or entry.get("name")
             if isinstance(label, str) and label.lower() == machine.lower():
-                matched = entry
-                break
-        if matched is None:
+                matches.append(entry)
+        if not matches:
             raise ToolError("peer_unavailable_or_stale", "peer machine is not configured or not connected")
+        if len(matches) > 1:
+            raise ToolError("peer_unavailable_or_stale", "peer machine label is ambiguous in the directory")
+        matched = matches[0]
         connection = matched.get("connection")
         if (not isinstance(connection, dict) or connection.get("state") != "connected"
                 or connection.get("auth_state") != "verified"
                 or connection.get("directory_stale") is not False):
             raise ToolError("peer_unavailable_or_stale", "peer connection is not connected, verified, and fresh")
         # Best-effort conflict check against the display roster. The snapshot is
-        # not proof of identity, so a missing row is not treated as fatal.
+        # not proof of identity, so a missing row is not treated as fatal; any
+        # present conflicting or retired row fails closed.
         roster = snapshot.get("agents")
         if isinstance(roster, list):
+            rows = []
             for row in roster:
                 if not isinstance(row, dict):
                     continue
                 row_label = row.get("peer_id") or row.get("machine")
                 if (isinstance(row_label, str) and row_label.lower() == machine.lower()
                         and row.get("name") == name):
-                    if row.get("retired") is True or row.get("retired_at") or row.get("category") == "retired":
-                        raise ToolError("recipient_unavailable", "remote recipient is retired")
-                    raw_id = row.get("agent_id", row.get("mail_agent_id", row.get("id")))
-                    if isinstance(raw_id, str) and raw_id.isdigit():
-                        numeric_id = int(raw_id)
-                    elif type(raw_id) is int:
-                        numeric_id = raw_id
-                    else:
-                        numeric_id = None
-                    if expected is not None and numeric_id is not None and numeric_id != expected:
-                        raise ToolError("recipient_changed", "remote recipient name resolves to a different numeric ID")
-                    break
+                    rows.append(row)
+            numeric_ids: set[int] = set()
+            for row in rows:
+                if row.get("retired") is True or row.get("retired_at") or row.get("category") == "retired":
+                    raise ToolError("recipient_unavailable", "remote recipient is retired")
+                raw_id = row.get("agent_id", row.get("mail_agent_id", row.get("id")))
+                if isinstance(raw_id, str) and raw_id.isdigit():
+                    numeric_ids.add(int(raw_id))
+                elif type(raw_id) is int and raw_id > 0:
+                    numeric_ids.add(raw_id)
+            if expected is not None and any(value != expected for value in numeric_ids):
+                raise ToolError("recipient_changed", "remote recipient name resolves to a different numeric ID")
+            if expected is None and len(numeric_ids) > 1:
+                raise ToolError("recipient_changed", "remote recipient name resolves to conflicting numeric IDs")
         verified = self._invoke_verifier(machine, name, expected)
         if verified is not None:
             if isinstance(verified, dict):
@@ -979,11 +1076,13 @@ class DotMailStore:
             quarantined_count = db.execute(
                 "SELECT count(*) FROM inbox_messages WHERE quarantined = 1").fetchone()[0]
             last_persisted = int(self._meta_get(db, "last_persisted_message_id", "0") or "0")
+            ack_pending_count = len(self._load_pending_acks(db))
         return {
             "window_overflow": gap_count > 0,
             "gap_count": gap_count,
             "quarantined_count": quarantined_count,
             "last_persisted_message_id": last_persisted,
+            "ack_pending_count": ack_pending_count,
         }
 
     def close(self) -> None:

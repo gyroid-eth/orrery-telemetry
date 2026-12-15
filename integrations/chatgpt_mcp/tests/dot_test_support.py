@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import threading
 
 from orrery_chatgpt_mcp.model import DashboardError
 
@@ -81,7 +82,8 @@ class FakeMailClient:
         return []
 
     def acknowledge_message(self, *, project_key, agent_name, message_id, registration_token=None):
-        return {"status": "acknowledged"}
+        return {"message_id": message_id, "acknowledged": True,
+                "acknowledged_at": "2026-01-01T00:00:00Z", "read_at": "2026-01-01T00:00:00Z"}
 
     def send_message(self, **kwargs):
         self.send_calls.append(dict(kwargs))
@@ -101,7 +103,10 @@ class StubRuntime:
         self.verify_calls = []
         self.fetch_calls = []
         self.closed = False
+        self._closed = threading.Event()
         self.ack_error = None
+        self.ack_acknowledged = True
+        self.verify_error = None
         self.send_error = None
         self.send_results = []
         self.health = {"status": "ok", "server_instance_id": connection["expected_server_instance_id"],
@@ -110,6 +115,8 @@ class StubRuntime:
 
     def verify(self, *, dashboard=None):
         self.verify_calls.append(dashboard)
+        if self.verify_error is not None:
+            raise self.verify_error
         return {
             "health": self.health,
             "version": self.version or {"name": "orrery-telemetry", "version": "test", "api": 39,
@@ -157,7 +164,9 @@ class StubRuntime:
         self.ack_calls.append(message_id)
         if self.ack_error is not None:
             raise self.ack_error
-        return {"status": "acknowledged"}
+        return {"message_id": message_id, "acknowledged": self.ack_acknowledged,
+                "acknowledged_at": "2026-01-01T00:00:00Z" if self.ack_acknowledged else None,
+                "read_at": "2026-01-01T00:00:00Z" if self.ack_acknowledged else None}
 
     def send_message(self, **kwargs):
         self.sent.append(dict(kwargs))
@@ -173,6 +182,7 @@ class StubRuntime:
 
     def close(self):
         self.closed = True
+        self._closed.set()
 
 
 class FakeDashboard:
@@ -217,6 +227,11 @@ def make_message(message_id: int, sender: str = "AmberLake", *, subject: str = "
 class RecordingBroker:
     def __init__(self):
         self.events = []
+        self.delivery_guard = None
+        self.wake_calls = 0
+
+    def wake(self):
+        self.wake_calls += 1
 
     def enqueue_mail_event(self, payload, *, event_id=None):
         self.events.append((event_id, payload))
