@@ -180,7 +180,8 @@ class DotGateway:
                 if isinstance(extra, dict):
                     for key, value in extra.items():
                         body.setdefault(key, value)
-            body["event_sink"] = {"enabled": self.sink is not None}
+            body["event_sink"] = {"enabled": self.sink is not None,
+                                  "last_sync_error": self.sink.last_sync_error if self.sink else None}
             body["events"] = self.broker.status()
             body["paused"] = self.broker.is_paused()
         return {

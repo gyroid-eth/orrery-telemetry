@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from contextlib import closing
+import fcntl
 import json
 import os
 from pathlib import Path
+import select
 import socket
 import sqlite3
 import stat
@@ -53,6 +55,8 @@ class EventSink:
         self.generation = 0
         self.listener = None
         self.threads = []
+        self.lock_fd = self.bound_stat = self.stop_pair = None
+        self.last_sync_error = None
 
     def start(self):
         if len(os.fsencode(self.address)) >= 104:
@@ -61,6 +65,23 @@ class EventSink:
         directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         directory.mkdir(mode=0o700, exist_ok=True)
         _private_dir(directory, "unsafe_runtime")
+        self.lock_fd = os.open(directory / f".{self.name}.sink.lock",
+                               os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(self.lock_fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
+                raise ValueError("unsafe sink lock")
+            try:
+                fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("event sink already running") from None
+            self._publish(directory)
+        except BaseException:
+            self.close()
+            raise
+
+    def _publish(self, directory):
         if self.path.is_symlink() or os.path.realpath(self.path) != os.environ.get(MARKER):
             raise ValueError("unsafe sink manifest")
         if self.path.exists():
@@ -84,6 +105,8 @@ class EventSink:
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         listener.bind(str(self.address))
         self.listener = listener
+        self.bound_stat = self.address.lstat()
+        self.stop_pair = socket.socketpair()
         self.address.chmod(0o600)
         listener.listen(32)
         manifest = dict(self.store._authority_pin(), kind="orrery-persistent-runtime-v1",
@@ -97,6 +120,11 @@ class EventSink:
                 temp.flush()
                 os.fsync(temp.fileno())
                 os.replace(temp.name, self.path)
+                fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
             finally:
                 Path(temp.name).unlink(missing_ok=True)
         for target in (self._listen, self._sync):
@@ -108,18 +136,24 @@ class EventSink:
         with self.condition:
             self.stopped = True
             self.condition.notify_all()
-        if self.listener:
-            # Wake accept even on platforms where closing another thread's fd won't.
-            with socket.socket(socket.AF_UNIX) as wake:
-                try:
-                    wake.settimeout(0.2)
-                    wake.connect(str(self.address))
-                except OSError:
-                    pass
-            self.listener.close()
-            self.address.unlink(missing_ok=True)
+        if self.stop_pair:
+            self.stop_pair[1].close()
         for thread in self.threads:
             thread.join()
+        if self.stop_pair:
+            self.stop_pair[0].close()
+        try:
+            if self.listener:
+                self.listener.close()
+                if self.bound_stat and os.path.samestat(self.bound_stat, self.address.lstat()):
+                    self.address.unlink()
+                self.listener = None
+        except FileNotFoundError:
+            pass
+        finally:
+            if self.lock_fd is not None:
+                os.close(self.lock_fd)
+                self.lock_fd = None
 
     def _pending(self, mid=0):
         # sync_inbox holds store._lock across network calls. Use a separate FULL
@@ -144,6 +178,9 @@ class EventSink:
     def _listen(self):
         while not self.stopped:
             try:
+                ready, _, _ = select.select([self.listener, self.stop_pair[0]], [], [])
+                if self.stop_pair[0] in ready:
+                    return
                 client, _ = self.listener.accept()
                 with client:
                     deadline = time.monotonic() + 2
@@ -187,12 +224,18 @@ class EventSink:
                 with self.condition:
                     if self.condition.wait_for(lambda: self.stopped or seen != self.generation, delay):
                         break
+                error = "sync_failed"
                 try:
                     if startup or self._pending():
-                        self.store.sync_inbox(ack=True, emit_events=True)
+                        with self.store._lock:
+                            error = "verification_failed"
+                            self.store.runtime.verify(dashboard=None, check_http_health=True)
+                            error = "sync_failed"
+                            self.store.sync_inbox(ack=True, emit_events=True)
+                        self.last_sync_error = None
                         startup = False
                     if not self._pending():
                         break
                 except Exception:
-                    # Do not log Mail data. Retry only on this finite schedule.
+                    self.last_sync_error = error
                     continue

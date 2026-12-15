@@ -148,6 +148,22 @@ dot_binding.DotRuntime.open = staticmethod(opened)
         eventually(lambda: manifest.exists() or process.poll() is not None)
         assert process.poll() is None, process.communicate()
         assert environment_matches(process.pid, {MARKER: str(manifest)}) is True
+        # Separate binding lock, state and HTTP port, same watcher namespace.
+        address = manifest.with_suffix(".sock")
+        before = (manifest.stat().st_ino, manifest.read_bytes(), address.stat().st_ino)
+        other = private_dir(root / "second")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            second_port = sock.getsockname()[1]
+        pair(Config("legacy", "http://127.0.0.1:1", second_port, other, PROJECT))
+        write_binding_profile(other / "dot-binding.json", name="ProbeDot", agent_id=7,
+                              project_key=PROJECT, connection=str(root / "connection.json"),
+                              lock_path=str(other / "binding.lock"))
+        second = subprocess.run(process.args, capture_output=True, timeout=8,
+                                env=dict(env, ORRERY_MCP_PORT=str(second_port),
+                                         ORRERY_MCP_STATE_DIR=str(other)))
+        assert second.returncode == 2 and b"event sink already running" in second.stderr
+        assert before == (manifest.stat().st_ino, manifest.read_bytes(), address.stat().st_ino)
         assert deliver(root, 17) == 0
     finally:
         process.kill()
@@ -174,6 +190,18 @@ def test_manifest_fail_closed(root):
         manifest = json.loads(path.read_text())
         assert path.stat().st_mode & 0o777 == sink.address.stat().st_mode & 0o777 == 0o600
         assert deliver(root, oversized=True) == 20
+        alias = root / "alias"
+        os.link(path, alias)
+        assert deliver(root) == 20
+        alias.unlink()
+        path.parent.chmod(0o755)
+        assert deliver(root) == 20
+        path.parent.chmod(0o700)
+        moved = path.parent.rename(root / "moved")
+        path.parent.symlink_to(moved)
+        assert deliver(root) == 20
+        path.parent.unlink()
+        moved.rename(path.parent)
         path.chmod(0o644)
         assert deliver(root) == 20
         path.chmod(0o600)
@@ -319,3 +347,44 @@ def test_socket_length_rejected_before_publish(root, monkeypatch):
     with pytest.raises(ValueError, match="too long"):
         sink.start()
     assert not sink.path.exists()
+
+
+def test_sync_revalidates_after_start_and_on_retry(root, monkeypatch):
+    from orrery_chatgpt_mcp import dot_sink
+    from orrery_chatgpt_mcp.dot_binding import DotBindingError
+    monkeypatch.setattr(dot_sink, "RETRIES", (.02,))
+    sink = sink_for(root, RecordingBroker())
+    runtime = sink.store.runtime
+    try:
+        sink.start()
+        eventually(lambda: runtime.fetch_calls)
+        with sink.store._lock:
+            runtime.fetch_calls.clear()
+            runtime.inbox = [make_message(31)]
+            runtime.verify_error = DotBindingError("binding_mismatch", "private detail")
+        assert deliver(root, 31) == 0
+        eventually(lambda: len(runtime.verify_calls) >= 3)
+        assert runtime.verify_calls == [None] * 3
+        assert runtime.verify_health_flags == [True] * 3
+        assert sink.last_sync_error == "verification_failed"
+        assert runtime.fetch_calls == runtime.ack_calls == []
+        with sink.store.read_transaction() as db:
+            assert sink.store._meta_get(db, "pending_signal_id") == "31"
+        runtime.verify_error = None
+        assert deliver(root, 31) == 0
+        eventually(lambda: runtime.ack_calls == [31] and sink.last_sync_error is None)
+    finally:
+        sink.close()
+
+
+def test_close_leaves_replacement_socket_intact(root):
+    sink = sink_for(root)
+    sink.start()
+    with socket.socket(socket.AF_UNIX) as replacement:
+        try:
+            sink.address.unlink()
+            replacement.bind(str(sink.address))
+            identity = sink.address.lstat()
+        finally:
+            sink.close()
+        assert os.path.samestat(identity, sink.address.lstat())

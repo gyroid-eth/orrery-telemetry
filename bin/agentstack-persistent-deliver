@@ -55,8 +55,12 @@ def _private_json(path: Path, *, limit: int) -> dict[str, Any]:
     value = json.loads(raw)
     if not isinstance(value, dict):
         raise ValueError("object required")
-    if value.get("interaction") == "event-sink" and stat.S_IMODE(info.st_mode) != 0o600:
-        raise ValueError("unsafe sink manifest")
+    if value.get("interaction") == "event-sink":
+        parent = path.parent.lstat()
+        if (stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+                or not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid()
+                or stat.S_IMODE(parent.st_mode) != 0o700):
+            raise ValueError("unsafe sink manifest")
     return value
 
 
