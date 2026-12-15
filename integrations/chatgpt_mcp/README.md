@@ -12,3 +12,5 @@ Dashboard を API 82 に更新する前に、同梱 MCP アダプターを先に
 試験用fresh Mailへの追加指示は、別入口の[第2段階アダプター](FRESH_MESSAGES.md)で明示的に有効化できます。通常の入口は引き続き読み取り専用です。
 
 従来の Mail（project scope と instance scope）に送る場合は、[専用登録を使う送信アダプターの手順](BUNDLED_MESSAGES.md)を参照してください。
+
+OpenAI dots を司令塔にした Mail 連携の手動導入は [dot 司令塔ガイド](../../docs/dot-commander.md) を参照してください。
