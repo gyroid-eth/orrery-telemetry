@@ -79,6 +79,21 @@ def test_install_reports_codex_hook_review_in_the_launcher_context(tmp_path):
     assert "Open /hooks, review/approve the ORRERY hooks once" in result.stdout
 
 
+def test_install_hook_review_skips_a_temporary_child_home(tmp_path):
+    source = INSTALL.read_text(encoding="utf-8")
+    probe = re.search(r"^report_codex_hook_review\(\) \{\n.*?^\}", source, re.M | re.S).group()
+    codex_home = tmp_path / "runtime/child-agents/Child.codex-home"
+    codex_home.mkdir(parents=True)
+    env = dict(os.environ, CODEX_CONTEXT_AVAILABLE="1", CODEX_BIN_SETTING="/bin/bash",
+               CODEX_HOME=str(codex_home), CHILD_SHELL="/bin/bash", SCRIPT_DIR=str(tmp_path),
+               CODEX_CHILD_PATH_SETUP="export TEST_CODEX_LAUNCH_PATH=ready", PYTHON_BIN=sys.executable)
+    result = subprocess.run(["/bin/bash", "-c", probe + "\nreport_codex_hook_review"],
+                            env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+    assert result.stderr == ""
+
+
 def test_codex_helper_loads_from_the_checkout(tmp_path):
     # install.sh only ever runs from its own checkout (it copies
     # $REPO_ROOT/hooks to the install destination, never the reverse), so

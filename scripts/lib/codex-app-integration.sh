@@ -13,6 +13,7 @@ NO_SERVICE=false
 NO_PLUGIN=false
 REFRESH_PLUGIN_ONLY=false
 PLUGIN_ONLY=false
+PLUGIN_REGISTRATION_SKIPPED=false
 APPROVED_HOOK_PLAN=""
 SHARED_CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
 HOOK_TRUST=needs_review
@@ -383,10 +384,15 @@ PY
 
 build_marketplace() {
   plan "build local marketplace snapshot at $MARKETPLACE_ROOT"
-  [[ "$DRY_RUN" == true ]] && return
+  [[ "$DRY_RUN" == true ]] && return 0
+  local status=0
   "$PYTHON_BIN" "$SCRIPT_DIR/build-codex-app-marketplace.py" \
     "$INSTALL_DIR" "$MARKETPLACE_ROOT" \
-    --marketplace-name "$MARKETPLACE_NAME" >/dev/null
+    --marketplace-name "$MARKETPLACE_NAME" >/dev/null || status=$?
+  if [[ "$status" -eq 3 ]]; then
+    return 3
+  fi
+  [[ "$status" -eq 0 ]] || die "could not build marketplace snapshot"
   chmod +x \
     "$MARKETPLACE_ROOT/plugins/agentstack-codex-app/scripts/run-hook.sh" \
     "$MARKETPLACE_ROOT/plugins/agentstack-codex-app/scripts/record-codex-session-index.py" \
@@ -682,7 +688,12 @@ refresh_plugin_only() {
     return 0
   fi
 
-  build_marketplace
+  local build_status=0
+  build_marketplace || build_status=$?
+  if [[ "$build_status" -eq 3 ]]; then
+    return 0
+  fi
+  [[ "$build_status" -eq 0 ]] || die "could not build marketplace snapshot"
   plugin_add_and_verify refresh
   say "Plugin refresh complete: agentstack-codex-app@$MARKETPLACE_NAME -> $PLUGIN_SELECTED_PATH"
   record_hook_trust
@@ -707,7 +718,7 @@ refresh_plugin_only() {
 }
 
 plugin_only() {
-  local registry_state state reason
+  local registry_state state build_status=0
   [[ "$NO_PLUGIN" != true ]] || die "--plugin-only cannot be combined with --no-plugin"
   [[ "$INSTALL_DIR" == /* ]] || die "--install-dir must be an absolute path"
   [[ "$MARKETPLACE_NAME" =~ ^[a-z0-9-]+$ ]] || die "invalid marketplace name"
@@ -716,7 +727,6 @@ plugin_only() {
 
   registry_state="$(inspect_refresh_registry plugin-only)"
   state="${registry_state%%$'\t'*}"
-  reason="${registry_state#*$'\t'}"
   case "$state" in
     skip)
       say "Codex plugin: disabled; left unchanged (agentstack-codex-app@$MARKETPLACE_NAME). Enable it in Codex and review /hooks."
@@ -737,7 +747,11 @@ plugin_only() {
       say "DRY-RUN would install Codex plugin agentstack-codex-app@$MARKETPLACE_NAME."
       return 0
     fi
-    build_marketplace
+    build_marketplace || build_status=$?
+    if [[ "$build_status" -eq 3 ]]; then
+      return 0
+    fi
+    [[ "$build_status" -eq 0 ]] || die "could not build marketplace snapshot"
     install_plugin
     say "Codex plugin: installed (agentstack-codex-app@$MARKETPLACE_NAME)."
   else
@@ -747,7 +761,11 @@ plugin_only() {
     fi
     plan "rebuild installed marketplace $MARKETPLACE_ROOT"
     plan "refresh agentstack-codex-app@$MARKETPLACE_NAME through Codex CLI"
-    build_marketplace
+    build_marketplace || build_status=$?
+    if [[ "$build_status" -eq 3 ]]; then
+      return 0
+    fi
+    [[ "$build_status" -eq 0 ]] || die "could not build marketplace snapshot"
     plugin_add_and_verify refresh
     say "Codex plugin: refreshed (agentstack-codex-app@$MARKETPLACE_NAME)."
   fi
@@ -988,11 +1006,19 @@ main() {
   validate
   copy_payload
   write_env
-  build_marketplace
+  local build_status=0
+  build_marketplace || build_status=$?
+  if [[ "$build_status" -eq 3 ]]; then
+    PLUGIN_REGISTRATION_SKIPPED=true
+  elif [[ "$build_status" -ne 0 ]]; then
+    die "could not build marketplace snapshot"
+  fi
   render_plist
-  install_plugin
+  if [[ "$PLUGIN_REGISTRATION_SKIPPED" != true ]]; then
+    install_plugin
+  fi
   install_service
-  if [[ "$NO_PLUGIN" != true ]]; then
+  if [[ "$NO_PLUGIN" != true && "$PLUGIN_REGISTRATION_SKIPPED" != true ]]; then
     record_hook_trust
   fi
   write_manifest
@@ -1010,7 +1036,7 @@ main() {
         say "  AGENTSTACK_CODEX_APP_SELF_RESTART=1 nohup /bin/bash $RUNNER >> $RUNTIME_DIR/bridge.stdout.log 2>> $RUNTIME_DIR/bridge.stderr.log &"
         ;;
     esac
-    if [[ "$NO_PLUGIN" != true ]]; then
+    if [[ "$NO_PLUGIN" != true && "$PLUGIN_REGISTRATION_SKIPPED" != true ]]; then
       say_hook_approval_guidance
     fi
     say "Doctor: $INSTALL_DIR/bin/doctor-codex-app-integration"

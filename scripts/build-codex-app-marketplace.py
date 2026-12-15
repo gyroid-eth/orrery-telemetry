@@ -5,11 +5,38 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
+import sys
 from pathlib import Path
 
 
 PLUGIN_NAME = "agentstack-codex-app"
+
+
+class SymlinkPathError(RuntimeError):
+    pass
+
+
+def _absolute(path: Path) -> Path:
+    return Path(os.path.abspath(os.path.expanduser(os.fspath(path))))
+
+
+def reject_symlinked_destination(integration_root: Path, destination: Path) -> None:
+    root = _absolute(integration_root)
+    dest = _absolute(destination)
+    try:
+        relative = dest.relative_to(root)
+    except ValueError:
+        candidates = [dest]
+    else:
+        candidates = [
+            root.joinpath(*relative.parts[:index])
+            for index in range(len(relative.parts), -1, -1)
+        ]
+    for candidate in candidates:
+        if candidate.is_symlink():
+            raise SymlinkPathError(os.fspath(candidate))
 
 
 def parse_args() -> argparse.Namespace:
@@ -39,6 +66,9 @@ def build(
     destination: Path,
     marketplace_name: str,
 ) -> Path:
+    integration_root = integration_root.expanduser()
+    destination = destination.expanduser()
+    reject_symlinked_destination(integration_root, destination)
     integration_root = integration_root.resolve()
     destination = destination.resolve()
     plugin_source = integration_root / "plugin"
@@ -109,15 +139,20 @@ def build(
     return marketplace
 
 
-def main() -> None:
+def main() -> int:
     args = parse_args()
-    marketplace = build(
-        args.integration_root,
-        args.destination,
-        args.marketplace_name,
-    )
+    try:
+        marketplace = build(
+            args.integration_root,
+            args.destination,
+            args.marketplace_name,
+        )
+    except SymlinkPathError as exc:
+        print(f"warning: marketplace snapshot path is a symlink; not replaced: {exc}", file=sys.stderr)
+        return 3
     print(marketplace)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

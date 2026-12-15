@@ -225,6 +225,24 @@ def test_plugin_only_rejects_incomplete_payload(fixture):
     assert "installed plugin manifest is missing" in result.stderr
 
 
+def test_plugin_only_does_not_replace_through_a_symlinked_marketplace(fixture, tmp_path):
+    run, read_state, _, calls, integration, _ = fixture
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    keep = outside / "keep.txt"
+    keep.write_text("keep\n", encoding="utf-8")
+    (integration / "marketplace").symlink_to(outside, target_is_directory=True)
+    before = len(calls())
+    result = run()
+    assert result.returncode == 0, result.stderr
+    assert "symlink" in result.stderr
+    assert keep.read_text(encoding="utf-8") == "keep\n"
+    new_calls = calls()[before:]
+    assert not any(call[:2] == ["plugin", "add"] for call in new_calls)
+    assert not any(call[:3] == ["plugin", "marketplace", "add"] for call in new_calls)
+    assert read_state()["installed"] == []
+
+
 def _install_function_bash() -> str:
     source = INSTALL.read_text(encoding="utf-8")
     start = source.index("install_codex_plugin() {")
@@ -309,29 +327,89 @@ def test_install_function_warns_but_does_not_stop_the_install(tmp_path):
 
 
 def test_install_function_skips_without_codex_or_codex_home(tmp_path):
-    source = INSTALL.read_text(encoding="utf-8")
-    start = source.index("install_codex_plugin() {")
-    function = source[start:source.index("\n}\n", start) + 3]
-    script = (
-        "set -euo pipefail\n"
-        "say(){ printf '%s\\n' \"$*\"; }\n"
-        "warn(){ printf 'warning: %s\\n' \"$*\" >&2; }\n"
-        + function
-        + "\nTIER=tier1\nDRY_RUN=false\nPYTHON_BIN=\"$PYTHON_BIN\"\n"
-        + "SCRIPT_DIR=\"$SCRIPT_DIR\"\nINSTALL_DIR=\"$INSTALL_DIR\"\n"
-        + "CODEX_CONTEXT_AVAILABLE=1\nCODEX_BIN_SETTING=\"$CODEX_BIN_SETTING\"\n"
-        + "CODEX_HOME=\"$CODEX_HOME\"\nPROJECT_KEY=/project\n"
-        + "install_codex_plugin\n"
-    )
+    script = _install_function_bash()
     for codex_bin, codex_home in (("", str(tmp_path / "missing-home")),
                                   (sys.executable, str(tmp_path / "missing-home"))):
         result = subprocess.run(
             ["/bin/bash", "-c", script],
             env=dict(os.environ, PYTHON_BIN=sys.executable, SCRIPT_DIR=str(ROOT / "scripts"),
                      INSTALL_DIR=str(tmp_path / "install"), CODEX_BIN_SETTING=codex_bin,
-                     CODEX_HOME=codex_home),
+                     CODEX_HOME=codex_home, DRY_RUN="false"),
             capture_output=True, text=True, timeout=15, check=False,
         )
         assert result.returncode == 0, result.stderr
         assert result.stdout == ""
         assert not (tmp_path / "install").exists()
+
+
+def _core_install_fixture(tmp_path: Path, manifest: str | None = None):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    args_out = tmp_path / "args.txt"
+    fake = scripts / "install-codex-app-integration.sh"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        "printf 'called\\n' > \"$ARGS_OUT\"\n"
+        "printf '%s\\n' 'Codex plugin: installed (fake).'\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    codex = tmp_path / "codex"
+    codex.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    codex.chmod(0o755)
+    install = tmp_path / "install"
+    integration = install / "integrations/codex_app"
+    integration.mkdir(parents=True)
+    if manifest is not None:
+        (integration / "install-state.json").write_text(manifest, encoding="utf-8")
+    env = dict(os.environ, PYTHON_BIN=sys.executable, SCRIPT_DIR=str(scripts),
+               INSTALL_DIR=str(install), CODEX_BIN_SETTING=str(codex),
+               CODEX_HOME=str(codex_home), ARGS_OUT=str(args_out), DRY_RUN="false")
+    return env, args_out
+
+
+def test_install_function_respects_a_disabled_bridge_manifest(tmp_path):
+    env, args_out = _core_install_fixture(
+        tmp_path, json.dumps({"tool": "agentstack-codex-app",
+                              "plugin": {"enabled": False, "marketplace_name": "custom-market"}}))
+    result = subprocess.run(
+        ["/bin/bash", "-c", _install_function_bash()],
+        env=env, capture_output=True, text=True, timeout=15, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "disabled; left unchanged" in result.stdout
+    assert not args_out.exists()
+
+
+def test_install_function_skips_when_bridge_manifest_is_unreadable(tmp_path):
+    env, args_out = _core_install_fixture(tmp_path, "not json")
+    result = subprocess.run(
+        ["/bin/bash", "-c", _install_function_bash()],
+        env=env, capture_output=True, text=True, timeout=15, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "manifest could not be read" in result.stderr
+    assert not args_out.exists()
+
+
+@pytest.mark.parametrize("layout", ["child-path", "source-marker"])
+def test_install_function_skips_a_temporary_child_codex_home(tmp_path, layout):
+    env, args_out = _core_install_fixture(tmp_path)
+    if layout == "child-path":
+        child_home = tmp_path / "runtime/child-agents/Child.codex-home"
+        child_home.mkdir(parents=True)
+    else:
+        child_home = tmp_path / "generated-home"
+        child_home.mkdir()
+        (child_home / ".orrery-source-home").write_text(str(tmp_path / "codex-home") + "\n")
+    env["CODEX_HOME"] = str(child_home)
+    result = subprocess.run(
+        ["/bin/bash", "-c", _install_function_bash()],
+        env=env, capture_output=True, text=True, timeout=15, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "temporary child home" in result.stderr
+    assert "shared CODEX_HOME" in result.stderr
+    assert not args_out.exists()
