@@ -254,7 +254,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 INDEX_HTML = os.path.join(HERE, "index.html")
 THEME_ASSETS = {
     **{"/"+name:(os.path.join(HERE,name),"text/javascript; charset=utf-8" if name.endswith(".js") else "text/css; charset=utf-8") for name in ("global_ui.js","global_ui.css","mail_flow.js","mail_flow.css","local_model_makers.js","network_node.js","network_core.js","network_graph.css","runtime_node.js","operator_session.js","mail_controller.js","operation_controller.js")},
-    **{"/assets/"+name: (os.path.join(HERE,"assets",name), "image/svg+xml") for name in ("anthropic.svg","openai.svg","google.svg","orbit.svg","orbit-light.svg",*LOCAL_MAKER_ASSETS)},
+    **{"/assets/"+name: (os.path.join(HERE,"assets",name), "image/svg+xml") for name in ("anthropic.svg","openai.svg","google.svg","dot.svg","orbit.svg","orbit-light.svg",*LOCAL_MAKER_ASSETS)},
     "/theme_core.js": (os.path.join(HERE, "theme_core.js"), "text/javascript; charset=utf-8"),
     "/theme_controller.js": (
         os.path.join(HERE, "theme_controller.js"),
@@ -2258,6 +2258,112 @@ def _owned_private_json(path: pathlib.Path, *, limit: int = 1_048_576) -> dict:
     return value
 
 
+def _owned_private_dot_json(path: pathlib.Path, *, limit: int = 1_048_576) -> dict:
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(path, flags)
+    try:
+        info = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_nlink != 1
+        ):
+            raise ValueError("unsafe dot runtime manifest")
+        raw = os.read(descriptor, limit + 1)
+    finally:
+        os.close(descriptor)
+    if len(raw) > limit:
+        raise ValueError("dot runtime manifest too large")
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError("dot runtime manifest object required")
+    return value
+
+
+def _dot_bridge_manifests() -> list[tuple[str, pathlib.Path, dict]]:
+    """Validated event-sink runtime manifests under RUNTIME_DIR/persistent."""
+    project_key = _project_key()
+    if not project_key:
+        return []
+    directory = pathlib.Path(RUNTIME_DIR) / "persistent"
+    if directory.is_symlink():
+        return []
+    try:
+        entries = sorted(directory.glob("*.json"))
+    except OSError:
+        return []
+    if not entries:
+        return []
+    try:
+        with _db() as connection:
+            instance_row = connection.execute(
+                "SELECT instance_id FROM mail_instances WHERE id = 1"
+            ).fetchone()
+            agent_rows = connection.execute(
+                """
+                SELECT a.id, a.name
+                  FROM agents a
+                  JOIN projects p ON p.id = a.project_id
+                 WHERE p.human_key = ?
+                """,
+                (project_key,),
+            ).fetchall()
+    except (OSError, sqlite3.Error):
+        return []
+    if (
+        instance_row is None
+        or not isinstance(instance_row[0], str)
+        or not instance_row[0]
+    ):
+        return []
+    server_instance_id = instance_row[0]
+    valid_agents = {
+        (row[0], row[1])
+        for row in agent_rows
+        if type(row[0]) is int and isinstance(row[1], str)
+    }
+    manifests: list[tuple[str, pathlib.Path, dict]] = []
+    for path in entries:
+        try:
+            if path.is_symlink():
+                continue
+            value = _owned_private_dot_json(path)
+        except (OSError, RuntimeError, ValueError, TypeError, RecursionError):
+            continue
+        name = value.get("name")
+        saved_project = value.get("project_key")
+        project_matches = (
+            isinstance(saved_project, str)
+            and (_INSTANCE_SCOPE.project_matches(saved_project, project_key)
+                 if _INSTANCE_SCOPE is not None else saved_project == project_key)
+        )
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+", name)
+            or path.name != f"{name}.json"
+            or value.get("kind") != "orrery-persistent-runtime-v1"
+            or value.get("interaction") != "event-sink"
+            or value.get("bridge_contract") != "orrery-event-sink-v1"
+            or not project_matches
+            or value.get("server_instance_id") != server_instance_id
+        ):
+            continue
+        agent_id = value.get("agent_id")
+        pid = value.get("pid")
+        if (
+            type(agent_id) is not int
+            or (agent_id, name) not in valid_agents
+            or type(pid) is not int
+            or not 0 < pid < 2**31
+        ):
+            continue
+        manifests.append((name, path, value))
+    return manifests
+
+
 def _persistent_profiles() -> dict[str, list[dict]]:
     """Return validated persistent profiles for display and bridge liveness.
 
@@ -2439,6 +2545,7 @@ def _live_persistent_pids(pids: set[int]) -> set[int]:
 class _RunningPersistentBridge:
     agent_id: int
     pid: int
+    dot: bool = False
 
 
 def _verified_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, list[_RunningPersistentBridge]]:
@@ -2449,9 +2556,10 @@ def _verified_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, l
         ))
         for name, records in profiles.items()
     }
+    dot_manifests = _dot_bridge_manifests()
     live = _live_persistent_pids({
         manifest["pid"] for candidates in manifests.values() for _, manifest in candidates
-    })
+    } | {manifest["pid"] for _, _, manifest in dot_manifests})
     bridges: dict[str, list[_RunningPersistentBridge]] = defaultdict(list)
     for name, candidates in manifests.items():
         for path, manifest in candidates:
@@ -2461,6 +2569,12 @@ def _verified_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, l
                 "AGENTSTACK_PERSISTENT_RUNTIME_MANIFEST": str(path),
             }) is True:
                 bridges[name].append(_RunningPersistentBridge(manifest["agent_id"], pid))
+    for name, path, manifest in dot_manifests:
+        pid = manifest["pid"]
+        if pid in live and agent_process.environment_matches(pid, {
+            "ORRERY_DOT_RUNTIME_MANIFEST": os.path.realpath(path),
+        }) is True:
+            bridges[name].append(_RunningPersistentBridge(manifest["agent_id"], pid, dot=True))
     return dict(bridges)
 
 
@@ -4281,6 +4395,17 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                     row.update(category="agent", running=True)
                     if pane_row is None:
                         row["terminal"] = False
+                    if bridge.dot:
+                        row.update(
+                            provider="dot",
+                            effort_unavailable="unsupported",
+                            resume_capability="unsupported_provider",
+                            permission_resume_supported=False,
+                        )
+                        if _INSTANCE_SCOPE is not None:
+                            _add_mail_observation(row, r["id"], observed=True)
+                        else:
+                            row["observation"] = {"state": "observed", "reason": None}
                 if not row["running"] and notice:
                     row.update(notice[1])
                 if row["category"] in {"retired", "gone"} and pane_row is None and r["name"] not in codex_apps:
@@ -4659,6 +4784,15 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 reasons = dict.fromkeys(control["change_reason"] for control in controls.values() if control["change_reason"])
                 row.update(permission_resume_supported=False,
                            permission_resume_reason=" · ".join(reasons) or _PERMISSION_UNSUPPORTED)
+        if program == "orrery-dot":
+            row.update(provider="dot", resume_capability="unsupported_provider",
+                       permission_resume_supported=False)
+            if row.get("running") is True:
+                row.update(effort_unavailable="unsupported", terminal=False)
+                if _INSTANCE_SCOPE is not None:
+                    _add_mail_observation(row, row.get("mail_agent_id"), observed=True)
+                else:
+                    row["observation"] = {"state": "observed", "reason": None}
         return row
 
     def observe(row):
@@ -5722,6 +5856,12 @@ def graph_payload(days: float, show_all: bool) -> dict:
         row["resume_capability"] = _resume_capability_for_row(
             row["name"], row.get("program") or "", category=category
         )
+        if row.get("program") == "orrery-dot":
+            row["provider"] = "dot"
+            row["resume_capability"] = "unsupported_provider"
+            if row.get("running") is True:
+                row.update(effort_unavailable="unsupported", terminal=False,
+                           observation={"state": "observed", "reason": None})
         row.update(_claude_row_mail_fields(row, category=category, session_state=sessions.get(row["name"], {})))
     cutoff = None if show_all else (mx or now_real) - days * 86400
     local_children = [(name, stamp) for name, stamp in local_candidates
@@ -10969,6 +11109,8 @@ def _agent_model_fields(pane_model, registered_model, program, *, registered_dis
         label = re.sub(rf"[- ](?:{_AGY_MODEL_EFFORT})$", "", raw, flags=re.IGNORECASE)
         display = label.replace("-", " ").title()
     provider = "" if kind in harness_runtime.HARNESSES else expected or _provider_of(raw or registered_display or program)
+    if program == "orrery-dot":
+        provider = "dot"
     return {"model": display, "model_raw": raw, "provider": provider}
 
 # 稼働経過時間。work 中: スピナー行の先頭尺。
