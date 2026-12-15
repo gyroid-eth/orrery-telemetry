@@ -97,6 +97,14 @@ def parent_mail_recipient(parent: str) -> str:
     return f"@{parent}" if "@" in parent and not parent.startswith("@") else parent
 
 
+def _parent_address_matches(parent: str, recipient: object) -> bool:
+    """Whether a legacy Mail address names the parent, with or without leading @."""
+    if not isinstance(recipient, str) or not recipient:
+        return False
+    wanted = parent.removeprefix("@").casefold()
+    return not wanted or recipient.removeprefix("@").casefold() == wanted
+
+
 class FirstTurn:
     """The initial work after the launch prompt, fed one transcript row at a time."""
 
@@ -135,8 +143,9 @@ class FirstTurn:
                             and self.parent_agent_id in recipients)
                     else:
                         recipients=data.get("to")
-                        addressed = isinstance(recipients, list) and (
-                            not self.parent or parent_mail_recipient(self.parent) in recipients
+                        addressed = isinstance(recipients, list) and any(
+                            _parent_address_matches(self.parent, recipient)
+                            for recipient in recipients
                         )
                     if addressed:self.report_ids.add(str(block.get("id", "")))
         text = _content_text(content)
@@ -165,15 +174,13 @@ class FirstTurn:
         deliveries = value.get("deliveries")
         if not isinstance(deliveries, list):
             return False
-        parent = self.parent.removeprefix("@").casefold()
         for delivery in deliveries:
             payload = delivery.get("payload") if isinstance(delivery, dict) else None
             if not isinstance(payload, dict) or payload.get("error"):
                 continue
             recipients = payload.get("to")
             if isinstance(recipients, list) and any(
-                isinstance(recipient, str) and recipient
-                and (not parent or recipient.removeprefix("@").casefold() == parent)
+                _parent_address_matches(self.parent, recipient)
                 for recipient in recipients
             ):
                 return True
