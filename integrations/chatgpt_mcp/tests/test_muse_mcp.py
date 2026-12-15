@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import http.client
 import json
 from pathlib import Path
+import sys
 import threading
 
 import pytest
@@ -57,11 +58,8 @@ class _StubMuseProvider:
     read_only = True
     program = "orrery-muse"
 
-    def __init__(self, *, auth_mode: str = "bearer"):
-        self._auth_mode = auth_mode
-
     def definitions(self) -> list[dict]:
-        return _definitions(False, auth_mode=self._auth_mode)
+        return _definitions(False)
 
     def invoke(self, name: str, args: dict) -> dict:
         if name == "orrery_status":
@@ -98,7 +96,7 @@ def _running_gateway(
     gateway = DotGateway(
         config,
         dashboard=_FakeDashboard(),
-        tool_provider=provider if provider is not None else _StubMuseProvider(auth_mode=auth_mode),
+        tool_provider=provider if provider is not None else _StubMuseProvider(),
         events_enabled=events_enabled,
     )
     service = Server(("127.0.0.1", 0), dot_handler(gateway))
@@ -308,11 +306,26 @@ def test_cli_pair_and_events_disabled_preflight(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ORRERY_MCP_AUTH", "bearer")
     monkeypatch.setenv("ORRERY_MCP_DISABLE_EVENTS", "1")
 
+    # --show-token refuses non-interactive stdout without writing pairing.json.
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    assert dot_main(["pair", "--show-token"]) == 2
+    captured = capsys.readouterr()
+    assert "--show-token requires an interactive terminal" in captured.err
+    assert captured.out == ""
+    assert not (state / "pairing.json").exists()
+
     assert dot_main(["pair", "--show-url"]) == 0
     out = capsys.readouterr().out
     secret = read_secret(Config("legacy", "http://127.0.0.1:8770", 8794, state, PROJECT, auth_mode="bearer"))
     assert "http://127.0.0.1:8794/mcp" in out
     assert secret not in out
+
+    # --show-token works only when stdout is an interactive terminal.
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    assert dot_main(["pair", "--rotate", "--show-token"]) == 0
+    rotated_secret = read_secret(Config("legacy", "http://127.0.0.1:8770", 8794, state, PROJECT, auth_mode="bearer"))
+    assert rotated_secret != secret
+    assert rotated_secret in capsys.readouterr().out
 
     assert dot_main(["emit-test-event"]) == 2
     assert "events are disabled" in capsys.readouterr().err
@@ -320,6 +333,32 @@ def test_cli_pair_and_events_disabled_preflight(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ORRERY_MCP_AUTH", "pairing")
     assert dot_main(["pair", "--rotate", "--show-token"]) == 2
     assert "--show-token requires ORRERY_MCP_AUTH=bearer" in capsys.readouterr().err
+
+
+def test_tools_list_strips_noauth_for_fallback_provider_in_bearer_mode_only(tmp_path):
+    bearer_state = tmp_path / "bearer-state"
+    bearer_cfg = Config("legacy", "http://127.0.0.1:8770", 8794, bearer_state, PROJECT, auth_mode="bearer")
+    pair(bearer_cfg)
+    bearer_gw = DotGateway(bearer_cfg, dashboard=_FakeDashboard(), events_enabled=False)
+    try:
+        code, body = bearer_gw.rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        assert code == 200
+        tools = body["result"]["tools"]
+        assert tools and all("securitySchemes" not in tool for tool in tools)
+    finally:
+        bearer_gw.close()
+
+    pairing_state = tmp_path / "pairing-state"
+    pairing_cfg = Config("legacy", "http://127.0.0.1:8770", 8793, pairing_state, PROJECT, auth_mode="pairing")
+    pair(pairing_cfg)
+    pairing_gw = DotGateway(pairing_cfg, dashboard=_FakeDashboard(), events_enabled=False)
+    try:
+        code, body = pairing_gw.rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        assert code == 200
+        tools = body["result"]["tools"]
+        assert tools and all(tool.get("securitySchemes") == [{"type": "noauth"}] for tool in tools)
+    finally:
+        pairing_gw.close()
 
 
 def test_muse_binding_program_and_external_input_label(tmp_path):
