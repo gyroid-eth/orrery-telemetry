@@ -83,10 +83,9 @@ class ThinTests(unittest.TestCase):
     def rows(self, plan):
         return thin.read(Path(plan['config_dir']) / 'native.patch.json')
 
-    def test_go_profile_disables_the_deepseek_telemetry_extensions(self):
+    def go_document(self):
         from hooks.native_connections import git_workspace_pin
 
-        self.assertNotIn('session-log-deepseek', [row.get('id') for row in self.rows(thin.generate(self.doc))])
         workspace = (self.root / 'public').resolve()
         workspace.mkdir()
         subprocess.run(['git', 'init', '-q', str(workspace)], check=True)
@@ -105,8 +104,34 @@ class ThinTests(unittest.TestCase):
         (hooks / 'llm_secret_reader.py').write_text(
             'def validate_ref(ref): pass\ndef validate_environment(ref): pass\n'
             'def command(*args): return ["/fixture/reader"]\ndef context(): return {}\n')
-        plan = thin.generate({**self.doc, 'backend_id': 'opencode-go', 'cwd': str(workspace),
-                              'model': 'deepseek-v4.1-flash'})
+        return {**self.doc, 'backend_id': 'opencode-go', 'cwd': str(workspace),
+                'model': 'deepseek-v4.1-flash'}
+
+    def test_go_child_uses_keyless_search_only_without_a_search_selection(self):
+        doc = self.go_document()
+        def search(**overrides):
+            plan = thin.generate({**doc, **overrides})
+            rows = self.rows(plan)
+            provider = next((row['config']['searchProvider'] for row in rows if row.get('id') == 'web'), None)
+            plugin = next((item['config'] for row in rows for item in row.get('insert', [])
+                           if item['id'] == 'orrery-web-search'), None)
+            return provider, plugin
+
+        self.assertEqual(search(standalone=True), (None, None))
+        self.assertEqual(search(fresh_child=False), (None, None))
+        expected = ('orrery-exa-free', {'provider': 'exa-free'})
+        self.assertEqual(search(parent_agent='Parent'), expected)
+        self.assertEqual(search(fresh_child=True, resume_session_id='fixture-session'), expected)
+        self.assertFalse((self.state / 'web-search.json').exists())
+        manifest = thin.read(self.manifest)
+        manifest['web_search'] = {'provider': 'exa', 'searxng': {'url': 'https://example.invalid'}}
+        thin.save(self.manifest, manifest)
+        self.assertEqual(search(parent_agent='Parent')[0], 'orrery-exa')
+        self.assertEqual(search(parent_agent='Parent', web_search='searxng')[0], 'orrery-searxng')
+
+    def test_go_profile_disables_the_deepseek_telemetry_extensions(self):
+        self.assertNotIn('session-log-deepseek', [row.get('id') for row in self.rows(thin.generate(self.doc))])
+        plan = thin.generate(self.go_document())
         rows = {row['id']: row for row in self.rows(plan) if 'id' in row}
         self.assertIs(rows['session-log-deepseek']['config']['enabled'], False)
         self.assertIs(rows['plugin-package-inventory-deepseek']['config']['enabled'], False)

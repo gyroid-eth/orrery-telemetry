@@ -96,6 +96,7 @@ def plan(client, root, provider, settings, run, cwd, prompt, session_id, *, pers
         cwd=str(cwd), mcp_config=str(mcp), prompt_file=str(task), instructions_file=str(instructions),
         tools=selection_spec.get('tools', {'base':'default','tools':{}}), env=env)
     if provider == 'dsh' and (child or 'dsh_approval_mode' in selection_spec):
+        document['fresh_child'] = child
         document['dsh_approval_mode'] = api['native_connections'].resolve_dsh_approval_mode(
             selection_spec.get('dsh_approval_mode'))
     elif child:
