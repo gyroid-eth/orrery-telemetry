@@ -5810,28 +5810,6 @@ render_systemd_unit() {
   plan "render systemd user unit $unit"
   if [[ "$DRY_RUN" != true ]]; then
     mkdir -p "$dir"
-    local wsl_distro="${WSL_DISTRO_NAME:-}" wsl_root=""
-    if [[ -z "$wsl_distro" ]] && {
-      if declare -F dashboard_under_wsl >/dev/null 2>&1; then dashboard_under_wsl
-      else [[ -r /proc/version ]] && grep -qi microsoft /proc/version 2>/dev/null; fi
-    }; then
-      if wsl_root="$(wslpath -m / 2>/dev/null)"; then
-        wsl_root="${wsl_root//$'\r'/}"
-        wsl_root="${wsl_root//\\//}"
-      else
-        wsl_root=""
-      fi
-      if [[ "$wsl_root" =~ ^//wsl(\.localhost|\$)/([^/]+)/?$ ]]; then
-        wsl_distro="${BASH_REMATCH[2]}"
-      elif [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" == legacy && "${WSL_ANCHOR_SETTING:-1}" != 0 ]]; then
-        if declare -F warn >/dev/null 2>&1; then
-          warn "WSL: WSL_DISTRO_NAME is unset and wslpath -m / could not determine the distro name"
-        else
-          echo "warning: WSL: WSL_DISTRO_NAME is unset and wslpath -m / could not determine the distro name" >&2
-        fi
-      fi
-    fi
-    WSL_DISTRO_NAME="$wsl_distro" \
     AGENTSTACK_INSTALL_EXTRA_PROTECTED_ROOTS="${EXTRA_PROTECTED_ROOTS-}" \
     AGENTSTACK_INSTALL_CODEX_DEFAULT_MODEL="${CODEX_DEFAULT_MODEL_SETTING:-}" \
     AGENTSTACK_INSTALL_CODEX_DEFAULT_EFFORT="${CODEX_DEFAULT_EFFORT_SETTING:-}" \
