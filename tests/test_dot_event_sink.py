@@ -96,7 +96,8 @@ def test_accept_during_fetch_failure_and_blocked_webhook(root):
         broker.start()
         sink.start()
         assert started.wait(3)
-        runtime.inbox = [make_message(i) for i in (1, 2)]
+        runtime.inbox = [make_message(1, body="SECRET_BODY_DO_NOT_LEAK_12345",
+                                      thread_id="thread-1", importance="high"), make_message(2)]
         for mid in (2, 1, 2):
             assert deliver(root, mid) == 0
         assert sink._pending()
@@ -108,6 +109,16 @@ def test_accept_during_fetch_failure_and_blocked_webhook(root):
         assert len(runtime.fetch_calls) == 2
         webhook.set()
         assert callback.wait_for_event_requests(3)
+        raw = [request["body"] for request in callback.event_requests()]
+        assert all(b"SECRET_BODY_DO_NOT_LEAK_12345" not in body for body in raw)
+        events = [json.loads(body)["data"] for body in raw]
+        message = sink.store.read_inbox(message_id=1)["messages"][0]
+        assert message["body_md"] == "SECRET_BODY_DO_NOT_LEAK_12345"
+        assert next(item for item in events if item["message_id"] == 1) == {
+            "message_id": 1, "from": "AmberLake", "machine": "local", "subject": "subject",
+            "thread_id": "thread-1", "importance": "high", "received_at": message["received_at"],
+            "preview": "", "truncated": True,
+        }
     finally:
         release.set()
         webhook.set()
