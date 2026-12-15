@@ -68,6 +68,27 @@ def test_fail_closed_with_concurrent_retry_and_restart(tmp_path, monkeypatch):
     assert display.call_count == 6
 
 
+def test_local_display_without_pairing_uses_verified_owner_once(tmp_path, monkeypatch):
+    run = Mock(return_value=NS(returncode=0, stdout=b'{"status":"shown","ids":["a"]}'))
+    monkeypatch.setattr(stickers.subprocess, "run", run)
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
+    owner = NS(id=1, name="ExampleCurie")
+    url = f"sqlite:///{tmp_path / 'local.db'}"
+    def send(question="Publish?"):
+        return stickers.send(None, owner, "a", question, None, database_url=url)["status"]
+
+    assert send() == send() == "shown"
+    assert send("Different") == "id_conflict"
+    assert send("bad\nline") == "invalid"
+    assert run.call_count == 1
+    assert run.call_args.args[0] == [str(stickers.HELPER), "stickers"]
+    env = run.call_args.kwargs["env"]
+    assert set(env) == {"HOME", "PATH", "AGENT_NAME"} and env["AGENT_NAME"] == owner.name
+    assert json.loads(run.call_args.kwargs["input"])["items"] == [dict(id="a", text="Publish?", detail=None)]
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    assert send() == "unconfigured" and run.call_count == 1
+
+
 def test_helper_accepts_only_matching_ack_and_inherits_no_credentials(monkeypatch):
     monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
     run = Mock(return_value=NS(returncode=0, stdout=b'{"status":"shown","ids":["a"]}'))

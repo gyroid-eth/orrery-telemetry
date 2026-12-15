@@ -156,6 +156,11 @@ def render(provider, template, install, project, renderer=CURRENT_RENDERER, *, i
     return BEGIN[provider] + b'\n' + body + (b'' if body.endswith(b'\n') else b'\n') + END + b'\n'
 
 
+def before_stickers(template):
+    """Recognize the preceding managed block without accepting arbitrary edits."""
+    return template.replace(b'For non-sensitive user decisions/actions, ask in chat and via `send_sticker`.\n\n', b'', 1)
+
+
 def _without_identity_diagnostics(template):
     return re.sub(
         rb'^If [^\n]+\nan ORRERY hook can report this diagnostic:\n\n'
@@ -591,7 +596,8 @@ class Engine:
         candidates = sorted({self.project, self.legacy_project, str(path.parent), ''})
         templates = ([{'template_id': sha(template), 'template': template.decode(),
                        'renderer_id': CURRENT_RENDERER}
-                      for template in dict.fromkeys((self.template, self.project_template))]
+                      for template in dict.fromkeys((self.template, self.project_template,
+                                                     before_stickers(self.template), before_stickers(self.project_template)))]
                      if provider == self.provider else [])
         for item in self.catalog:
             if item['provider'] != provider:

@@ -42,6 +42,11 @@ def test_instance_selects_project_free_instruction_and_retains_legacy_provenance
                                       'canonical_project_key': env['AGENTSTACK_PROJECT_KEY']}))
     after = engine(env, provider)
     assert after.known(before.block, before.target)
+    for current in (before, after):
+        assert current.block.count(b'`send_sticker`') == 1
+        old = m.before_stickers(current.block)
+        assert b'send_sticker' not in old and current.known(old, current.target)
+        assert not current.known(old.replace(b'## Showing Files', b'## Edited'), current.target)
     assert b'# Applicability' in after.block and b'agentstack-protected-roots' in after.block
     assert b'project_key' not in after.block
     assert env['AGENTSTACK_PROJECT_KEY'].encode() not in after.block

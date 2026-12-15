@@ -84,6 +84,12 @@ def test_setup_writes_the_shared_block_and_keeps_other_servers(tmp_path):
     assert "managed: agentstack-gemini-setup" in block
     assert "# Applicability" in block and PROJECT in block
     before = target.read_bytes()
+    assert before.count(b"`send_sticker`") == 1
+    old = before.replace(b"For non-sensitive user decisions/actions, ask in chat and via `send_sticker`.\n\n", b"")
+    assert b"send_sticker" not in old
+    target.write_bytes(old)
+    assert _run(home, env).returncode == 0
+    assert target.read_bytes() == before
     assert _run(home, env, "--check-instructions").returncode == 0
     assert _run(home, env).returncode == 0
     assert target.read_bytes() == before

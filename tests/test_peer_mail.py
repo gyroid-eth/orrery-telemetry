@@ -720,7 +720,7 @@ def test_sticker_requires_active_owner_and_receiver_opt_in(mtls_pair, tmp_path, 
     assert _dispatch(proxy, "send_sticker", args) == {"status": "disabled"}
     if program == "codex":
         for field in ("question", "detail", "request_id"):
-            pasted = dict(args, **{field: "prefix-" + owner["registration_token"]})
+            pasted = dict(args, **{field: "x" + owner["registration_token"]})
             assert _dispatch(proxy, "send_sticker", pasted) == {"status": "invalid"}
     with pytest.raises(ProxyError):
         _dispatch(proxy, "send_sticker", dict(args, sender_name="Another"))

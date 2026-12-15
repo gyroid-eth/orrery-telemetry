@@ -7491,12 +7491,11 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         sender_name: str, sender_token: str, request_id: str, question: str, detail: str | None = None,
     ) -> dict[str, Any]:
         """Show one Reader question on the operator's designated Mac."""
-        if peer_mail_runtime is None:
-            return {"status": "unconfigured"}
         sender = await _peer_owner(project_key, sender_name, sender_token)
         if any(sender_token in field for field in (request_id, question, detail or "")):
             return {"status": "invalid"}
-        return await asyncio.to_thread(peer_stickers.send, peer_mail_runtime, sender, request_id, question, detail)
+        return await asyncio.to_thread(peer_stickers.send, peer_mail_runtime, sender, request_id, question, detail,
+                                       database_url=settings.database.url)
 
     @mcp.tool(name="spawn_peer_child")
     @_instrument_tool(
