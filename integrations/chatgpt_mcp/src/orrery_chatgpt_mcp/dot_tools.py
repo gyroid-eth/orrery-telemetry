@@ -7,6 +7,7 @@ import time
 
 from .dot_binding import (
     DotRuntime,
+    binding_program,
     read_dashboard,
     recipient_allowed,
     scope_policy,
@@ -113,19 +114,23 @@ def _resolve_config(config):
     return binding_path, state_dir, remote_verifier
 
 
-def _tool_annotations(*, read_only: bool, destructive: bool, idempotent: bool) -> dict:
-    return {
+def _tool_annotations(
+    *, read_only: bool, destructive: bool, idempotent: bool, auth_mode: str = "pairing"
+) -> dict:
+    meta: dict = {
         "annotations": {
             "readOnlyHint": read_only,
             "destructiveHint": destructive,
             "idempotentHint": idempotent,
             "openWorldHint": False,
         },
-        "securitySchemes": [{"type": "noauth"}],
     }
+    if auth_mode == "pairing":
+        meta["securitySchemes"] = [{"type": "noauth"}]
+    return meta
 
 
-def _definitions(enable_send: bool) -> list[dict]:
+def _definitions(enable_send: bool, *, auth_mode: str = "pairing") -> list[dict]:
     tools = [
         {
             "name": "orrery_status",
@@ -135,7 +140,7 @@ def _definitions(enable_send: bool) -> list[dict]:
                 "and remaining send budget without secrets. " + NOTE
             ),
             "inputSchema": _schema({}),
-            **_tool_annotations(read_only=True, destructive=False, idempotent=True),
+            **_tool_annotations(read_only=True, destructive=False, idempotent=True, auth_mode=auth_mode),
         },
         {
             "name": "orrery_list_agents",
@@ -149,7 +154,7 @@ def _definitions(enable_send: bool) -> list[dict]:
                 "machine": SCHEMA_MACHINE,
                 "running_only": {"type": "boolean", "default": False},
             }),
-            **_tool_annotations(read_only=True, destructive=False, idempotent=True),
+            **_tool_annotations(read_only=True, destructive=False, idempotent=True, auth_mode=auth_mode),
         },
         {
             "name": "orrery_read_inbox",
@@ -166,7 +171,7 @@ def _definitions(enable_send: bool) -> list[dict]:
                 "sender": {"type": "string"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
             }),
-            **_tool_annotations(read_only=True, destructive=False, idempotent=True),
+            **_tool_annotations(read_only=True, destructive=False, idempotent=True, auth_mode=auth_mode),
         },
     ]
     if enable_send:
@@ -200,13 +205,21 @@ def _definitions(enable_send: bool) -> list[dict]:
                 "importance": {"type": "string", "enum": ["low", "normal", "high", "urgent"]},
                 "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 128},
             }, ["subject", "body", "idempotency_key"]),
-            **_tool_annotations(read_only=False, destructive=True, idempotent=True),
+            **_tool_annotations(read_only=False, destructive=True, idempotent=True, auth_mode=auth_mode),
         })
     return tools
 
 
 class DotToolProvider:
-    def __init__(self, config, dashboard, *, enable_send: bool = False, event_broker=None):
+    def __init__(
+        self,
+        config,
+        dashboard,
+        *,
+        enable_send: bool = False,
+        event_broker=None,
+        auth_mode: str = "pairing",
+    ):
         _reject_unsupported_mode(config)
         binding_path, state_dir, verifier = _resolve_config(config)
         self.config = config
@@ -215,6 +228,7 @@ class DotToolProvider:
         self.read_only = not self.enable_send
         self.event_broker = event_broker
         self.runtime = DotRuntime.open(binding_path)
+        self.program = binding_program(self.runtime.profile)
         try:
             self.runtime.verify(dashboard=dashboard)
             self.store = DotMailStore(
@@ -227,7 +241,7 @@ class DotToolProvider:
             raise
         if event_broker is not None:
             event_broker.delivery_guard = self._delivery_guard
-        self._definitions = _definitions(self.enable_send)
+        self._definitions = _definitions(self.enable_send, auth_mode=auth_mode)
 
     def definitions(self) -> list[dict]:
         return [dict(item) for item in self._definitions]
@@ -587,4 +601,10 @@ def create_provider(config, dashboard, *, enable_send: bool = False, event_broke
             raise ToolError("dot_configuration_invalid",
                             "enable_send requires an explicit dot binding profile")
         return _ReadOnlyFallbackProvider(config, dashboard)
-    return DotToolProvider(config, dashboard, enable_send=enable_send, event_broker=event_broker)
+    return DotToolProvider(
+        config,
+        dashboard,
+        enable_send=enable_send,
+        event_broker=event_broker,
+        auth_mode=_config_value(config, "auth_mode", "pairing"),
+    )

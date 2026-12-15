@@ -254,7 +254,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 INDEX_HTML = os.path.join(HERE, "index.html")
 THEME_ASSETS = {
     **{"/"+name:(os.path.join(HERE,name),"text/javascript; charset=utf-8" if name.endswith(".js") else "text/css; charset=utf-8") for name in ("global_ui.js","global_ui.css","mail_flow.js","mail_flow.css","local_model_makers.js","network_node.js","network_core.js","network_graph.css","runtime_node.js","operator_session.js","mail_controller.js","operation_controller.js")},
-    **{"/assets/"+name: (os.path.join(HERE,"assets",name), "image/svg+xml") for name in ("anthropic.svg","openai.svg","google.svg","dot.svg","orbit.svg","orbit-light.svg",*LOCAL_MAKER_ASSETS)},
+    **{"/assets/"+name: (os.path.join(HERE,"assets",name), "image/svg+xml") for name in ("anthropic.svg","openai.svg","google.svg","dot.svg","muse.svg","orbit.svg","orbit-light.svg",*LOCAL_MAKER_ASSETS)},
     "/theme_core.js": (os.path.join(HERE, "theme_core.js"), "text/javascript; charset=utf-8"),
     "/theme_controller.js": (
         os.path.join(HERE, "theme_controller.js"),
@@ -2281,6 +2281,9 @@ def _owned_private_dot_json(path: pathlib.Path, *, limit: int = 1_048_576) -> di
     if not isinstance(value, dict):
         raise ValueError("dot runtime manifest object required")
     return value
+
+
+_EVENT_SINK_PROVIDERS = {"orrery-dot": "dot", "orrery-muse": "muse"}
 
 
 def _dot_bridge_manifests(exclude_paths: set[str] | None = None) -> list[tuple[str, pathlib.Path, dict]]:
@@ -4416,7 +4419,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                         row["terminal"] = False
                     if bridge.dot:
                         row.update(
-                            provider="dot",
+                            provider=_EVENT_SINK_PROVIDERS.get(row["program"], "dot"),
                             effort_unavailable="unsupported",
                             resume_capability="unsupported_provider",
                             permission_resume_supported=False,
@@ -4803,8 +4806,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 reasons = dict.fromkeys(control["change_reason"] for control in controls.values() if control["change_reason"])
                 row.update(permission_resume_supported=False,
                            permission_resume_reason=" · ".join(reasons) or _PERMISSION_UNSUPPORTED)
-        if program == "orrery-dot":
-            row.update(provider="dot", resume_capability="unsupported_provider",
+        sink_provider = _EVENT_SINK_PROVIDERS.get(program)
+        if sink_provider is not None:
+            row.update(provider=sink_provider, resume_capability="unsupported_provider",
                        permission_resume_supported=False)
             if row.get("running") is True:
                 row.update(effort_unavailable="unsupported", terminal=False)
@@ -5875,8 +5879,9 @@ def graph_payload(days: float, show_all: bool) -> dict:
         row["resume_capability"] = _resume_capability_for_row(
             row["name"], row.get("program") or "", category=category
         )
-        if row.get("program") == "orrery-dot":
-            row["provider"] = "dot"
+        sink_provider = _EVENT_SINK_PROVIDERS.get(row.get("program"))
+        if sink_provider is not None:
+            row["provider"] = sink_provider
             row["resume_capability"] = "unsupported_provider"
             if row.get("running") is True:
                 row.update(effort_unavailable="unsupported", terminal=False,
@@ -11128,8 +11133,9 @@ def _agent_model_fields(pane_model, registered_model, program, *, registered_dis
         label = re.sub(rf"[- ](?:{_AGY_MODEL_EFFORT})$", "", raw, flags=re.IGNORECASE)
         display = label.replace("-", " ").title()
     provider = "" if kind in harness_runtime.HARNESSES else expected or _provider_of(raw or registered_display or program)
-    if program == "orrery-dot":
-        provider = "dot"
+    sink_provider = _EVENT_SINK_PROVIDERS.get(program)
+    if sink_provider is not None:
+        provider = sink_provider
     return {"model": display, "model_raw": raw, "provider": provider}
 
 # 稼働経過時間。work 中: スピナー行の先頭尺。
