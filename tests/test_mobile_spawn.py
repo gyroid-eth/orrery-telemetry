@@ -866,3 +866,31 @@ def test_relay_returns_the_refusal_reason_before_the_desktop_is_asked(api):
                 expected = 'This machine does not take a name, role or tools for a remote launch.'
             assert request(port, 'POST', '/view/spawn', value) == (400, {'error': 'invalid_launch', 'reason': expected})
             assert not any(isinstance(call, tuple) for call in calls)
+
+
+def test_peer_child_options_require_verified_lineage():
+    offered = {'id': 'deepseek', 'models': [{'id': 'fixture-model'}],
+               'capabilities': {'standalone': True}, 'harnesses': [{'id': 'dsh', 'available': True}]}
+    submitted = []
+
+    def launch(values):
+        submitted.append(values)
+        return {'ok': True, 'child_name': 'FixtureChild'}
+
+    store = MobileSpawn(lambda: {**CATALOG, 'providers': [offered]}, launch, lambda _: {})
+    epoch = 'a' * 32
+    value = dict(payload(store.catalog(epoch, configurable=True)), harness='dsh', effort=None,
+                 computer=False, browser=False)
+    options = dict(worktree=True, worktree_base='HEAD~1', dsh_approval_mode='auto-review',
+                   task='検証' * 10000)
+    lineage = dict(parent='FixtureParent@peer-b', parent_id=17)
+    for key, item in options.items():
+        with pytest.raises(relay.mobile_spawn.SpawnError):
+            store.launch(epoch, {**value, key: item})
+    for invalid in (dict(worktree=1), dict(worktree_base=[]), dict(dsh_approval_mode=True)):
+        with pytest.raises(relay.mobile_spawn.SpawnError):
+            store.launch(epoch, {**value, **invalid}, **lineage)
+    assert not submitted
+    store.launch(epoch, {**value, **options}, **lineage)
+    assert {key: submitted[0][key] for key in options} == options
+    assert submitted[0]['parent_registration_id'] == 17

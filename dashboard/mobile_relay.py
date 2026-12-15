@@ -42,6 +42,8 @@ except ModuleNotFoundError:
     import mobile_usage
 
 HERE = Path(__file__).resolve().parent
+# Peer Mail replaces sender metadata with a qualified parent and one-use ticket.
+MAX_CHILD_HANDOFF_BYTES = 128 * 1024 + 1024
 MAX_UPSTREAM_BYTES = 4 * 1024 * 1024
 UPSTREAM_TIMEOUT = 2
 PORTRAIT_CACHE_CONTROL = "private, max-age=3600, stale-while-revalidate=604800"
@@ -655,7 +657,8 @@ class Handler(BaseHTTPRequestHandler):
                     limit=mobile_input.MAX_JSON_BYTES
             else:
                 operation=self.path.removeprefix('/view/terminal/')
-                limit=(64*1024 if self.path=='/view/conversation/path'
+                limit=(MAX_CHILD_HANDOFF_BYTES if self.path=='/view/spawn'
+                       else 64*1024 if self.path=='/view/conversation/path'
                        else mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES))
             if (len(lengths)!=1 or re.fullmatch(r'[0-9]{1,8}',lengths[0]) is None or not 0<int(lengths[0])<=limit
                     or self.headers.get_all('Content-Type',[])!=['application/json']
@@ -1093,6 +1096,8 @@ class Handler(BaseHTTPRequestHandler):
             if not spawn:
                 return value
             if set(value) != {'ticket', 'parent', 'parent_id', 'launch'}:
+                if size > mobile_input.MAX_JSON_BYTES:
+                    raise ValueError('invalid_launch')
                 return value, None, None
             # Only local Peer Mail holds a matching, short-lived handoff.
             # Hash the exact bytes, including the unpredictable ticket.
@@ -1157,7 +1162,7 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection=True
         if not self._admitted(write=True):
             self._send(403,{'error':'request_denied'});return
-        try:payload,parent,parent_id=self._request_json(mobile_input.MAX_JSON_BYTES,5,spawn=True)
+        try:payload,parent,parent_id=self._request_json(MAX_CHILD_HANDOFF_BYTES,5,spawn=True)
         except (OSError,ValueError):
             self._send(400,{'error':'invalid_launch'});return
         try:
