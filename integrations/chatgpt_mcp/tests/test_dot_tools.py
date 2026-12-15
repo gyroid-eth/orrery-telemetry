@@ -320,3 +320,47 @@ def test_delivery_guard_revalidates_policy_and_stops_after_close(tmp_path):
         provider.close()
     assert broker.delivery_guard({"event_data": {"machine": "local", "from": "QuietBohr"}}) is False
     assert broker.wake_calls >= 1
+
+
+def test_verify_avoids_dashboard_and_health_round_trips_where_not_needed(tmp_path):
+    provider, runtime, dashboard = _provider(tmp_path, enable_send=True)
+    try:
+        runtime.whois_rows["AmberLake"] = {
+            "id": 7, "name": "AmberLake", "project_id": 1, "program": "fixture", "retired_at": None}
+        runtime.inbox = [make_message(1, "AmberLake")]
+        runtime.verify_calls.clear()
+        runtime.verify_health_flags.clear()
+        provider.invoke("orrery_read_inbox", {})
+        assert runtime.verify_calls == [None]
+        assert runtime.verify_health_flags == [False]
+        provider.invoke("orrery_list_agents", {})
+        assert runtime.verify_calls[-1] is dashboard
+        assert runtime.verify_health_flags[-1] is False
+        provider.invoke("orrery_status", {})
+        assert runtime.verify_calls[-1] is dashboard
+        assert runtime.verify_health_flags[-1] is True
+        provider.invoke("orrery_send_message", {
+            "recipient_ref": {"machine": "local", "name": "AmberLake",
+                              "expected_agent_id": 7, "synced_at": 1},
+            "subject": "task", "body": "body", "idempotency_key": "read-path-key"})
+        assert runtime.verify_calls[-1] is dashboard
+        assert runtime.verify_health_flags[-1] is True
+        runtime.verify_calls.clear()
+        runtime.verify_health_flags.clear()
+        assert provider.store.event_broker is None
+    finally:
+        provider.close()
+
+
+def test_delivery_guard_omits_dashboard_and_health_round_trips(tmp_path):
+    broker = RecordingBroker()
+    provider, runtime, _ = _provider(tmp_path, enable_send=False, broker=broker)
+    try:
+        runtime.verify_calls.clear()
+        runtime.verify_health_flags.clear()
+        guard = broker.delivery_guard
+        assert guard({"event_data": {"machine": "local", "from": "AmberLake"}}) is True
+        assert runtime.verify_calls == [None]
+        assert runtime.verify_health_flags == [False]
+    finally:
+        provider.close()

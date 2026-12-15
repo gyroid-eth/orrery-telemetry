@@ -208,7 +208,27 @@ class DotMailStore:
             else:
                 os.close(fd)
         _valid_private_file(self.path)
+        self._precheck_authority()
+        self._enable_wal()
         self._create_schema()
+
+    def _precheck_authority(self) -> None:
+        with self._lock:
+            db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+            try:
+                db.execute("PRAGMA query_only=ON")
+                self._verify_authority(db)
+            finally:
+                db.close()
+
+    def _enable_wal(self) -> None:
+        with self._lock:
+            db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+            try:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("PRAGMA synchronous=NORMAL")
+            finally:
+                db.close()
 
     def _authority_pin(self) -> dict:
         return {
@@ -242,18 +262,21 @@ class DotMailStore:
             raise ToolError("dot_clock_invalid", "clock returned an invalid time")
         return float(value)
 
+    def _check_state_paths(self) -> None:
+        if self._closed:
+            raise ToolError("dot_state_closed", "dot state is closed")
+        if self.root != self.root.resolve() or self.path.resolve() != self.path:
+            raise ToolError("dot_state_changed", "state path changed")
+        _valid_private_dir(self.root)
+        _valid_private_file(self.path)
+
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            if self._closed:
-                raise ToolError("dot_state_closed", "dot state is closed")
-            if self.root != self.root.resolve() or self.path.resolve() != self.path:
-                raise ToolError("dot_state_changed", "state path changed")
-            _valid_private_dir(self.root)
-            _valid_private_file(self.path)
+            self._check_state_paths()
             db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
             try:
-                db.execute("PRAGMA synchronous=FULL")
+                db.execute("PRAGMA synchronous=NORMAL")
                 db.execute("BEGIN IMMEDIATE")
                 self._verify_authority(db)
                 yield db
@@ -262,6 +285,19 @@ class DotMailStore:
                 if db.in_transaction:
                     db.execute("ROLLBACK")
                 raise
+            finally:
+                db.close()
+
+    @contextmanager
+    def read_transaction(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            self._check_state_paths()
+            db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+            try:
+                db.execute("PRAGMA synchronous=NORMAL")
+                db.execute("PRAGMA query_only=ON")
+                self._verify_authority(db)
+                yield db
             finally:
                 db.close()
 
@@ -380,7 +416,7 @@ class DotMailStore:
     def sync_inbox(self, *, ack: bool = True, emit_events: bool = True) -> dict:
         with self._lock:
             self._verify_not_closed()
-            with self.transaction() as db:
+            with self.read_transaction() as db:
                 last = int(self._meta_get(db, "last_persisted_message_id", "0") or "0")
                 pending_acks = self._load_pending_acks(db)
             try:
@@ -403,66 +439,69 @@ class DotMailStore:
             received_at = datetime.fromtimestamp(now, timezone.utc).isoformat()
             new_messages = 0
             new_quarantined = 0
-            with self.transaction() as db:
-                current_last = int(self._meta_get(db, "last_persisted_message_id", "0") or "0")
-                if current_last != last:
-                    last = current_last
-                if window_overflow:
-                    db.execute(
-                        "INSERT INTO inbox_gaps(after_id, before_id, detected_at) VALUES(?, ?, ?)",
-                        (last, min_id, now),
-                    )
-                for message_id in ordered_ids:
-                    item = rows[message_id]
-                    sender_name, machine, parsed = _parse_sender(item.get("from"))
-                    quarantined = 0
-                    if not parsed or not recipient_allowed(self.profile, machine, sender_name):
-                        quarantined = 1
-                    thread_id = item.get("thread_id") if isinstance(item.get("thread_id"), str) else None
-                    subject = item.get("subject") if isinstance(item.get("subject"), str) else ""
-                    body = item.get("body_md") if isinstance(item.get("body_md"), str) else ""
-                    importance = item.get("importance") if isinstance(item.get("importance"), str) else "normal"
-                    created_ts = item.get("created_ts") if isinstance(item.get("created_ts"), str) else None
-                    sender_id = item.get("sender_id") if type(item.get("sender_id")) is int else None
-                    matched_key = None
-                    if thread_id is not None:
-                        match = db.execute(
-                            "SELECT idempotency_key FROM send_intents "
-                            "WHERE agent=? AND LOWER(machine)=LOWER(?) AND thread_id=? "
-                            "ORDER BY created_at DESC, idempotency_key ASC LIMIT 1",
-                            (sender_name, machine, thread_id),
-                        ).fetchone()
-                        if match:
-                            matched_key = match[0]
-                    reply_kind = _reply_kind(subject, body, matched_key is not None)
-                    cursor = db.execute(
-                        "INSERT OR IGNORE INTO inbox_messages("
-                        "message_id, sender, machine, sender_id, thread_id, subject, body_md, "
-                        "importance, created_ts, received_at, reply_kind, request_key, quarantined"
-                        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (message_id, sender_name, machine, sender_id, thread_id, subject, body,
-                         importance, created_ts, received_at, reply_kind, matched_key, quarantined),
-                    )
-                    if cursor.rowcount:
-                        new_messages += 1
-                        if quarantined:
-                            new_quarantined += 1
-                        else:
-                            payload = self._make_event(
-                                message_id, sender_name, machine, subject, body,
-                                thread_id, importance, received_at)
-                            db.execute(
-                                "INSERT OR IGNORE INTO outbox_records(message_id, payload_json, created_at) "
-                                "VALUES(?, ?, ?)",
-                                (message_id, _canonical(payload), now),
-                            )
-                    pending_acks.add(message_id)
-                if ordered_ids:
-                    new_last = max(last, max_id)
-                    self._meta_set(db, "last_persisted_message_id", str(new_last))
-                else:
-                    new_last = last
-                self._save_pending_acks(db, pending_acks)
+            if ordered_ids:
+                with self.transaction() as db:
+                    current_last = int(self._meta_get(db, "last_persisted_message_id", "0") or "0")
+                    if current_last != last:
+                        last = current_last
+                    if window_overflow:
+                        db.execute(
+                            "INSERT INTO inbox_gaps(after_id, before_id, detected_at) VALUES(?, ?, ?)",
+                            (last, min_id, now),
+                        )
+                    for message_id in ordered_ids:
+                        item = rows[message_id]
+                        sender_name, machine, parsed = _parse_sender(item.get("from"))
+                        quarantined = 0
+                        if not parsed or not recipient_allowed(self.profile, machine, sender_name):
+                            quarantined = 1
+                        thread_id = item.get("thread_id") if isinstance(item.get("thread_id"), str) else None
+                        subject = item.get("subject") if isinstance(item.get("subject"), str) else ""
+                        body = item.get("body_md") if isinstance(item.get("body_md"), str) else ""
+                        importance = item.get("importance") if isinstance(item.get("importance"), str) else "normal"
+                        created_ts = item.get("created_ts") if isinstance(item.get("created_ts"), str) else None
+                        sender_id = item.get("sender_id") if type(item.get("sender_id")) is int else None
+                        matched_key = None
+                        if thread_id is not None:
+                            match = db.execute(
+                                "SELECT idempotency_key FROM send_intents "
+                                "WHERE agent=? AND LOWER(machine)=LOWER(?) AND thread_id=? "
+                                "ORDER BY created_at DESC, idempotency_key ASC LIMIT 1",
+                                (sender_name, machine, thread_id),
+                            ).fetchone()
+                            if match:
+                                matched_key = match[0]
+                        reply_kind = _reply_kind(subject, body, matched_key is not None)
+                        cursor = db.execute(
+                            "INSERT OR IGNORE INTO inbox_messages("
+                            "message_id, sender, machine, sender_id, thread_id, subject, body_md, "
+                            "importance, created_ts, received_at, reply_kind, request_key, quarantined"
+                            ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (message_id, sender_name, machine, sender_id, thread_id, subject, body,
+                             importance, created_ts, received_at, reply_kind, matched_key, quarantined),
+                        )
+                        if cursor.rowcount:
+                            new_messages += 1
+                            if quarantined:
+                                new_quarantined += 1
+                            else:
+                                payload = self._make_event(
+                                    message_id, sender_name, machine, subject, body,
+                                    thread_id, importance, received_at)
+                                db.execute(
+                                    "INSERT OR IGNORE INTO outbox_records(message_id, payload_json, created_at) "
+                                    "VALUES(?, ?, ?)",
+                                    (message_id, _canonical(payload), now),
+                                )
+                        pending_acks.add(message_id)
+                    if ordered_ids:
+                        new_last = max(last, max_id)
+                        self._meta_set(db, "last_persisted_message_id", str(new_last))
+                    else:
+                        new_last = last
+                    self._save_pending_acks(db, pending_acks)
+            else:
+                new_last = last
             # The transaction above is the commit point. Only now may events be
             # handed off and Mail messages acknowledged.
             if emit_events:
@@ -470,9 +509,9 @@ class DotMailStore:
             if ack:
                 ack_result = self._ack_pending()
             else:
-                with self.transaction() as db:
+                with self.read_transaction() as db:
                     ack_result = (0, len(self._load_pending_acks(db)))
-            with self.transaction() as db:
+            with self.read_transaction() as db:
                 gap_count = db.execute("SELECT count(*) FROM inbox_gaps").fetchone()[0]
                 ack_pending_count = len(self._load_pending_acks(db))
             return {
@@ -506,62 +545,64 @@ class DotMailStore:
     def _save_pending_acks(db: sqlite3.Connection, pending: set[int]) -> None:
         DotMailStore._meta_set(db, "pending_acks", json.dumps(sorted(pending)))
 
-    def _advance_outbox_marker(self, message_id: int) -> None:
-        with self.transaction() as db:
-            self._meta_set(db, "outbox_last_enqueued_message_id", str(message_id))
-
     def _dispatch_outbox(self) -> None:
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             marker = int(self._meta_get(db, "outbox_last_enqueued_message_id", "0") or "0")
             rows = db.execute(
                 "SELECT message_id, payload_json FROM outbox_records "
                 "WHERE message_id > ? ORDER BY message_id ASC",
                 (marker,),
             ).fetchall()
-        for message_id, payload_json in rows:
-            try:
-                payload = json.loads(payload_json)
-            except ValueError:
-                break
-            if not isinstance(payload, dict):
-                break
-            allowed = recipient_allowed(
-                self.profile, payload.get("machine"), payload.get("from"))
-            if not allowed:
-                self._advance_outbox_marker(message_id)
-                continue
-            if self.event_broker is None:
-                break
-            event_id = f"evt_mail_{self._instance_short()}_{message_id}"
-            try:
-                self.event_broker.enqueue_mail_event(payload, event_id=event_id)
-            except Exception:
-                break
-            self._advance_outbox_marker(message_id)
+        last_marker = marker
+        try:
+            for message_id, payload_json in rows:
+                try:
+                    payload = json.loads(payload_json)
+                except ValueError:
+                    break
+                if not isinstance(payload, dict):
+                    break
+                allowed = recipient_allowed(
+                    self.profile, payload.get("machine"), payload.get("from"))
+                if not allowed:
+                    last_marker = message_id
+                    continue
+                if self.event_broker is None:
+                    break
+                event_id = f"evt_mail_{self._instance_short()}_{message_id}"
+                try:
+                    self.event_broker.enqueue_mail_event(payload, event_id=event_id)
+                except Exception:
+                    break
+                last_marker = message_id
+        finally:
+            if last_marker != marker:
+                with self.transaction() as db:
+                    self._meta_set(db, "outbox_last_enqueued_message_id", str(last_marker))
 
     def _ack_pending(self) -> tuple[int, int]:
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             pending = self._load_pending_acks(db)
         if not pending:
             return 0, 0
         acked = 0
-        for message_id in sorted(pending):
-            try:
-                response = self.runtime.acknowledge_message(message_id)
-            except Exception:
-                continue
-            if not (isinstance(response, dict)
-                    and response.get("acknowledged") is True
-                    and response.get("message_id") == message_id):
-                continue
-            acked += 1
+        remaining = set(pending)
+        try:
+            for message_id in sorted(pending):
+                try:
+                    response = self.runtime.acknowledge_message(message_id)
+                except Exception:
+                    continue
+                if not (isinstance(response, dict)
+                        and response.get("acknowledged") is True
+                        and response.get("message_id") == message_id):
+                    continue
+                acked += 1
+                remaining.discard(message_id)
+        finally:
             with self.transaction() as db:
-                current = self._load_pending_acks(db)
-                current.discard(message_id)
-                self._save_pending_acks(db, current)
-        with self.transaction() as db:
-            remaining = len(self._load_pending_acks(db))
-        return acked, remaining
+                self._save_pending_acks(db, remaining)
+        return acked, len(remaining)
 
     def read_inbox(self, *, since_id=None, message_id=None, thread_id=None,
                    machine=None, sender=None, limit: int = 20) -> dict:
@@ -593,7 +634,7 @@ class DotMailStore:
             + " ORDER BY message_id ASC LIMIT ?"
         )
         params.append(limit + 1)
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             rows = db.execute(sql, params).fetchall()
             gap_count = db.execute("SELECT count(*) FROM inbox_gaps").fetchone()[0]
             quarantined_count = db.execute(
@@ -910,7 +951,7 @@ class DotMailStore:
 
     def send_budget(self) -> dict:
         limits = send_limits(self.profile)
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             try:
                 high = float(self._meta_get(db, "send_clock_high_water", "0") or "0")
             except ValueError:
@@ -1071,7 +1112,7 @@ class DotMailStore:
             return public
 
     def status_counts(self) -> dict:
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             gap_count = db.execute("SELECT count(*) FROM inbox_gaps").fetchone()[0]
             quarantined_count = db.execute(
                 "SELECT count(*) FROM inbox_messages WHERE quarantined = 1").fetchone()[0]

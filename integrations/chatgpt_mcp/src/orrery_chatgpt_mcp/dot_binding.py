@@ -501,6 +501,10 @@ class DotRuntime:
         self._generation = None
         self._closed = threading.Event()
         self._ops = threading.RLock()
+        self._file_sigs = {
+            "binding": self._stat_sig(self.profile_path),
+            "connection": self._stat_sig(Path(self.profile["connection"])),
+        }
 
     @classmethod
     def open(cls, profile_path, *, client=None):
@@ -539,18 +543,38 @@ class DotRuntime:
         if self._closed.is_set():
             raise DotBindingError("binding_closed", "dot binding is closed")
 
-    def _reload_unchanged(self):
+    @staticmethod
+    def _stat_sig(path: Path):
         try:
-            if load_binding(self.profile_path) != self._initial_profile:
-                raise DotBindingError("binding_changed", "binding profile changed")
-            if load_connection(self.profile["connection"]) != self._initial_connection:
-                raise DotBindingError("binding_changed", "connection profile changed")
-        except DotBindingError:
-            raise
-        except Exception:
-            raise DotBindingError("binding_changed", "binding profile could not be re-read") from None
+            info = path.lstat()
+        except OSError:
+            return None
+        return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size,
+                info.st_mode, info.st_uid, info.st_nlink)
 
-    def _verify_mail(self):
+    def _reload_unchanged(self):
+        checks = (
+            ("binding", self.profile_path, load_binding, self._initial_profile),
+            ("connection", Path(self.profile["connection"]), load_connection, self._initial_connection),
+        )
+        for key, path, loader, initial in checks:
+            signature = self._stat_sig(path)
+            if signature is None:
+                code = "binding_changed" if key == "binding" else "connection_changed"
+                raise DotBindingError(code, f"{key} profile is unavailable")
+            if self._file_sigs.get(key) == signature:
+                continue
+            try:
+                loaded = loader(path)
+            except DotBindingError:
+                raise
+            except Exception:
+                raise DotBindingError("binding_changed", f"{key} profile could not be re-read") from None
+            if loaded != initial:
+                raise DotBindingError("binding_changed", f"{key} profile changed")
+            self._file_sigs[key] = signature
+
+    def _verify_mail(self, *, check_http_health: bool = True):
         self._active()
         self._reload_unchanged()
         inspected = _management_inspect(self.connection, self.profile)
@@ -573,6 +597,8 @@ class DotRuntime:
         if self._generation is not None and self._generation != generation:
             raise DotBindingError("credential_generation_changed", "Mail credential generation changed")
         self._generation = generation
+        if not check_http_health:
+            return None
         try:
             health = self.client._call_tool_object("health_check", {})
         except Exception:
@@ -616,9 +642,9 @@ class DotRuntime:
                 raise DotBindingError("dashboard_version_mismatch", "Dashboard Mail instance does not match")
         return version
 
-    def verify(self, *, dashboard=None):
+    def verify(self, *, dashboard=None, check_http_health: bool = True):
         with self._ops:
-            health = self._verify_mail()
+            health = self._verify_mail(check_http_health=check_http_health)
             version = self._verify_dashboard(dashboard)
             return {"health": health, "version": version, "binding": self.binding_summary()}
 

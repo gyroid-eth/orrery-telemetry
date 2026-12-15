@@ -249,7 +249,12 @@ class DotToolProvider:
             if name == "orrery_send_message" and not self.enable_send:
                 raise ToolError("unknown_tool", "send is disabled for this provider")
             raise ToolError("unknown_tool", "this adapter does not expose that tool")
-        verification = self.runtime.verify(dashboard=self.dashboard)
+        if name == "orrery_read_inbox":
+            verification = self.runtime.verify(dashboard=None, check_http_health=False)
+        elif name == "orrery_list_agents":
+            verification = self.runtime.verify(dashboard=self.dashboard, check_http_health=False)
+        else:
+            verification = self.runtime.verify(dashboard=self.dashboard, check_http_health=True)
         if name == "orrery_status":
             return self._status(verification)
         if name == "orrery_list_agents":
@@ -539,7 +544,7 @@ class DotToolProvider:
             closed = getattr(self.runtime, "_closed", None)
             if closed is not None and closed.is_set():
                 return False
-            self.runtime.verify(dashboard=None)
+            self.runtime.verify(dashboard=None, check_http_health=False)
             if isinstance(sub_ctx, dict):
                 event_data = sub_ctx.get("event_data")
                 if isinstance(event_data, dict):

@@ -1,6 +1,7 @@
 """Isolated tests for dot identity binding, local inbox authority, and sends."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -715,3 +716,71 @@ def test_remote_duplicate_machine_and_conflicting_agent_rows_fail_closed(tmp_pat
         store.send_message(_send_args(key="retired-agent", machine="peer-a", expected=9))
     assert exc.value.code == "recipient_unavailable"
     assert runtime.sent == []
+
+
+def test_sqlite_wal_and_batched_outbox_and_ack_commits(tmp_path):
+    root, profile_path, profile, connection = _profile_files(tmp_path)
+    runtime = StubRuntime(profile, connection)
+    runtime.inbox = [make_message(i) for i in range(1, 21)]
+    broker = RecordingBroker()
+    store = _store(tmp_path, profile, connection, runtime, event_broker=broker)
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+    calls = []
+    original = store.transaction
+
+    @contextmanager
+    def counted():
+        calls.append(1)
+        with original() as db:
+            yield db
+
+    store.transaction = counted
+    summary = store.sync_inbox()
+    assert summary["new_messages"] == 20
+    assert len(broker.events) == 20
+    assert sorted(runtime.ack_calls) == list(range(1, 21))
+    assert len(calls) == 3
+
+
+def test_profile_stat_cache_skips_reparse_and_detects_change(tmp_path, monkeypatch):
+    root, profile_path, profile, connection = _profile_files(tmp_path)
+    token = "c" * 40
+    inspected = {
+        "ok": True,
+        "server_instance_id": INSTANCE,
+        "project_key": PROJECT,
+        "agent_id": profile["agent_id"],
+        "name": profile["name"],
+        "retired": False,
+        "credential_fingerprint": credential_fingerprint(token),
+        "credential_generation": 0,
+    }
+    monkeypatch.setattr(dot_binding, "_management_inspect", lambda *_: dict(inspected))
+    runtime = DotRuntime(profile_path, profile, connection, token, FakeMailClient())
+    assert runtime.verify()["binding"]["name"] == profile["name"]
+
+    def fail_parse(path):
+        raise AssertionError("profile should not be reparsed when unchanged")
+
+    monkeypatch.setattr(dot_binding, "load_binding", fail_parse)
+    assert runtime.verify()["binding"]["name"] == profile["name"]
+    profile_path.write_text(profile_path.read_text() + "\n")
+    with pytest.raises(DotBindingError) as exc:
+        runtime.verify()
+    assert exc.value.code == "binding_changed"
+
+
+def test_read_only_queries_do_not_open_write_transactions(tmp_path):
+    root, profile_path, profile, connection = _profile_files(tmp_path)
+    runtime = StubRuntime(profile, connection)
+    store = _store(tmp_path, profile, connection, runtime)
+
+    def fail_write():
+        raise AssertionError("read query must not use BEGIN IMMEDIATE")
+
+    store.transaction = fail_write
+    assert store.send_budget()["per_minute"]["limit"] == 5
+    counts = store.status_counts()
+    assert counts["gap_count"] == 0 and counts["ack_pending_count"] == 0
+    assert store.read_inbox()["messages"] == []

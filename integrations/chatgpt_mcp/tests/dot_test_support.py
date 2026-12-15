@@ -101,6 +101,7 @@ class StubRuntime:
         self.whois_rows = {}
         self.ack_calls = []
         self.verify_calls = []
+        self.verify_health_flags = []
         self.fetch_calls = []
         self.closed = False
         self._closed = threading.Event()
@@ -113,8 +114,9 @@ class StubRuntime:
                        "scope_mode": connection.get("scope_mode", "project")}
         self.version = None
 
-    def verify(self, *, dashboard=None):
+    def verify(self, *, dashboard=None, check_http_health=True):
         self.verify_calls.append(dashboard)
+        self.verify_health_flags.append(check_http_health)
         if self.verify_error is not None:
             raise self.verify_error
         return {
