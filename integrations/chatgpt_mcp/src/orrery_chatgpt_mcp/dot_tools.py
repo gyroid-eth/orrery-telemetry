@@ -392,6 +392,7 @@ class DotToolProvider:
         running = row.get("running") if type(row.get("running")) is bool else None
         act_state = row.get("act_state") if isinstance(row.get("act_state"), str) else None
         stall = row.get("stall_reason_code") if isinstance(row.get("stall_reason_code"), str) else None
+        category = row.get("category") if isinstance(row.get("category"), str) else None
         return {
             "recipient_ref": {
                 "machine": machine,
@@ -408,6 +409,7 @@ class DotToolProvider:
             "stall_reason_code": stall,
             "role": role,
             "last_active": last_active,
+            "category": category,
         }
 
     def _list_agents(self, args: dict, version: dict) -> dict:
@@ -423,6 +425,8 @@ class DotToolProvider:
         now = int(time.time())
         agents = []
         for row in local_rows:
+            if self._is_retired(row):
+                continue
             raw_id = row.get("mail_agent_id")
             expected_id = raw_id if type(raw_id) is int and raw_id > 0 else None
             if not self._scope_allowed("local", row["name"]):
@@ -465,6 +469,8 @@ class DotToolProvider:
             for row in snapshot.get("agents") or []:
                 if not isinstance(row, dict) or row.get("isLocal") is True:
                     continue
+                if self._is_retired(row):
+                    continue
                 name = row.get("name")
                 if not isinstance(name, str) or AGENT_NAME.fullmatch(name) is None:
                     continue
@@ -493,6 +499,7 @@ class DotToolProvider:
         total = len(agents)
         if running_only:
             agents = [a for a in agents if a["running"] is True]
+        agents.sort(key=self._agent_sort_key)
         return {
             "count": len(agents),
             "total": total,
@@ -506,6 +513,21 @@ class DotToolProvider:
             "scope_policy": scope_policy(profile),
             "note": READ_NOTE,
         }
+
+    @staticmethod
+    def _is_retired(row: dict) -> bool:
+        return (row.get("category") == "retired" or row.get("retired") is True
+                or bool(row.get("retired_at")))
+
+    @staticmethod
+    def _agent_sort_key(agent: dict):
+        last_active = agent.get("last_active")
+        if isinstance(last_active, (int, float)) and not isinstance(last_active, bool):
+            active_key = -float(last_active)
+        else:
+            active_key = float("inf")
+        return (0 if agent.get("running") is True else 1, active_key,
+                agent.get("machine") or "", agent.get("name") or "")
 
     def _scope_allowed(self, machine: str, name: str) -> bool:
         from .dot_binding import recipient_allowed
@@ -551,6 +573,9 @@ class DotToolProvider:
 
 
 def create_provider(config, dashboard, *, enable_send: bool = False, event_broker=None):
-    if _config_mode(config) in ("fresh", "global") and not _has_explicit_binding(config):
+    if not _has_explicit_binding(config):
+        if enable_send:
+            raise ToolError("dot_configuration_invalid",
+                            "enable_send requires an explicit dot binding profile")
         return _ReadOnlyFallbackProvider(config, dashboard)
     return DotToolProvider(config, dashboard, enable_send=enable_send, event_broker=event_broker)

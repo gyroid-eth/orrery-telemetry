@@ -188,7 +188,7 @@ def _recipient_allowed(profile: dict, machine: str, name: str) -> bool:
                 continue
             if entry_name == name and entry_machine.lower() == machine.lower():
                 return True
-        elif entry == name:
+        elif entry == name and machine == "local":
             return True
     return False
 
@@ -408,7 +408,7 @@ def _agent_client(connection: dict, *, client=None):
     if client is not None:
         return client
     from agentstack_codex_app.agent_mail_client import AgentMailClient, HttpJsonRpcTransport
-    return AgentMailClient(HttpJsonRpcTransport(connection["mcp_url"], timeout=2, allow_redirects=False))
+    return AgentMailClient(HttpJsonRpcTransport(connection["mcp_url"], timeout=10, allow_redirects=False))
 
 
 def init_dot_identity(connection_path, *, project_key, name, journal_path, client=None):

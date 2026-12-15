@@ -348,7 +348,7 @@ class DotMailStore:
                     if thread_id is not None:
                         match = db.execute(
                             "SELECT idempotency_key FROM send_intents "
-                            "WHERE agent=? AND machine=? AND thread_id=? "
+                            "WHERE agent=? AND LOWER(machine)=LOWER(?) AND thread_id=? "
                             "ORDER BY created_at DESC, idempotency_key ASC LIMIT 1",
                             (sender_name, machine, thread_id),
                         ).fetchone()
@@ -477,7 +477,7 @@ class DotMailStore:
             clauses.append("thread_id = ?")
             params.append(thread_id)
         if machine is not None:
-            clauses.append("machine = ?")
+            clauses.append("LOWER(machine) = LOWER(?)")
             params.append(machine)
         if sender is not None:
             clauses.append("(sender = ? OR sender || '@' || machine = ?)")
@@ -600,6 +600,8 @@ class DotMailStore:
         if (not isinstance(key, str) or not 1 <= len(key) <= 128
                 or any(ord(c) < 32 or ord(c) == 127 for c in key)):
             raise ToolError("invalid_arguments", "idempotency_key must be 1 to 128 characters")
+        if recipient["machine"] == "local" and recipient["name"] == self.profile["name"]:
+            raise ToolError("recipient_not_allowed", "sending to the bound identity itself is not allowed")
         if not recipient_allowed(self.profile, recipient["machine"], recipient["name"]):
             raise ToolError("recipient_not_allowed", "recipient is outside the configured scope policy")
         limits = send_limits(self.profile)

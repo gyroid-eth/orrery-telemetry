@@ -17,6 +17,7 @@ from orrery_chatgpt_mcp.dot_binding import (
     init_dot_identity,
     load_binding,
     load_connection,
+    recipient_allowed,
     retire_dot_identity,
     write_binding_profile,
 )
@@ -505,3 +506,57 @@ def test_message_id_thread_filter_and_reply_kind_classification(tmp_path):
     one = store.read_inbox(message_id=1)
     assert [m["message_id"] for m in one["messages"]] == [1]
     assert one["messages"][0]["reply_kind"] == "progress"
+
+
+def test_bare_allowed_recipient_name_matches_local_only(tmp_path):
+    root, profile_path, profile, connection = _profile_files(
+        tmp_path, policy={"allowed_recipients": ["AmberLake"], "allowed_machines": None})
+    assert recipient_allowed(profile, "local", "AmberLake") is True
+    assert recipient_allowed(profile, "peer-a", "AmberLake") is False
+    runtime = StubRuntime(profile, connection)
+    store = _store(tmp_path, profile, connection, runtime)
+    with pytest.raises(ToolError) as exc:
+        store.send_message(_send_args(key="remote-bare", machine="peer-a", expected=9))
+    assert exc.value.code == "recipient_not_allowed"
+    assert runtime.sent == []
+
+
+def test_send_to_bound_identity_itself_is_rejected(tmp_path):
+    root, profile_path, profile, connection = _profile_files(tmp_path)
+    runtime = StubRuntime(profile, connection)
+    runtime.whois_rows[profile["name"]] = {
+        "id": profile["agent_id"], "name": profile["name"], "project_id": 1,
+        "program": "orrery-dot", "retired_at": None}
+    store = _store(tmp_path, profile, connection, runtime)
+    with pytest.raises(ToolError) as exc:
+        store.send_message(_send_args(agent=profile["name"], expected=profile["agent_id"]))
+    assert exc.value.code == "recipient_not_allowed"
+    assert runtime.sent == []
+
+
+def test_remote_machine_matching_is_case_insensitive_across_sync_and_filter(tmp_path):
+    root, profile_path, profile, connection = _profile_files(tmp_path)
+    runtime = StubRuntime(profile, connection)
+    store = _store(tmp_path, profile, connection, runtime)
+    snapshot = {
+        "configured": True,
+        "machines": [
+            {"peer_id": "peer-a", "name": "peer-a", "isLocal": False,
+             "connection": {"state": "connected", "auth_state": "verified",
+                            "directory_stale": False, "directory_synced_at": 123}},
+        ],
+        "agents": [{"peer_id": "peer-a", "name": "AmberLake", "agent_id": 9, "isLocal": False}],
+    }
+    store.dashboard = type("Dash", (), {"read": lambda self, path: snapshot})()
+    sent = store.send_message(_send_args(key="case-key", machine="PEER-A", expected=9,
+                                           thread_id="thread-case"))
+    assert sent["status"] == "accepted"
+    assert runtime.sent[-1]["to"] == ["@AmberLake@peer-a"]
+    runtime.inbox = [make_message(1, "AmberLake@PEER-A", subject="final: done",
+                                  thread_id="thread-case")]
+    by_lower = store.read_inbox(machine="peer-a", limit=50)
+    assert [m["message_id"] for m in by_lower["messages"]] == [1]
+    assert by_lower["messages"][0]["reply_kind"] == "final"
+    assert by_lower["messages"][0]["request_key"] == "case-key"
+    by_upper = store.read_inbox(machine="PEER-A", limit=50)
+    assert [m["message_id"] for m in by_upper["messages"]] == [1]

@@ -9,6 +9,7 @@ from orrery_chatgpt_mcp import dot_tools
 from orrery_chatgpt_mcp.dot_binding import load_binding, load_connection, write_binding_profile
 from orrery_chatgpt_mcp.dot_tools import create_provider
 from orrery_chatgpt_mcp.model import ToolError
+from orrery_chatgpt_mcp.server import Config
 from dot_test_support import (
     INSTANCE,
     PROJECT,
@@ -202,5 +203,71 @@ def test_remote_send_always_uses_peer_only_address(tmp_path):
         assert result["identity_guarantee"] == "precheck_only"
         assert runtime.sent[-1]["to"] == ["@AmberLake@peer-a"]
         assert runtime.sent[-1]["to"][0].count("@") == 2
+    finally:
+        provider.close()
+
+
+def test_unconfigured_legacy_binding_falls_back_or_fails_closed_for_send(tmp_path):
+    state = private_dir(tmp_path / "state")
+    legacy = Config("legacy", "http://127.0.0.1:1", 8792, state)
+    dashboard = FakeDashboard()
+    provider = create_provider(legacy, dashboard)
+    assert provider.read_only is True
+    assert [tool["name"] for tool in provider.definitions()] == [
+        "orrery_status", "orrery_list_agents", "orrery_get_agent"]
+    provider.close()
+    with pytest.raises(ToolError) as exc:
+        create_provider(legacy, dashboard, enable_send=True)
+    assert exc.value.code == "dot_configuration_invalid"
+    fresh = Config("fresh", "http://127.0.0.1:1", 8792, state)
+    fresh_provider = create_provider(fresh, dashboard)
+    assert fresh_provider.read_only is True
+    fresh_provider.close()
+
+
+def test_list_agents_excludes_retired_and_orders_running_then_last_active(tmp_path):
+    provider, runtime, dashboard = _provider(tmp_path)
+    try:
+        dashboard.roster = {
+            "history_days": 30,
+            "scope_mode": "project",
+            "project_key": PROJECT,
+            "agents": [
+                {"name": "OldRetired", "category": "retired", "project_key": PROJECT,
+                 "running": False, "last_active": 999},
+                {"name": "FlagRetired", "category": "agent", "retired": True,
+                 "project_key": PROJECT, "running": True, "last_active": 998},
+                {"name": "AtRetired", "category": "agent", "retired_at": "2026-01-01",
+                 "project_key": PROJECT, "running": True, "last_active": 997},
+                {"name": "IdleOld", "category": "agent", "project_key": PROJECT,
+                 "running": False, "last_active": 900},
+                {"name": "RunNew", "category": "agent", "project_key": PROJECT,
+                 "running": True, "last_active": 100},
+                {"name": "RunOld", "category": "agent", "project_key": PROJECT,
+                 "running": True, "last_active": 500},
+            ],
+        }
+        dashboard.peer_snapshot = {
+            "configured": True,
+            "machines": [
+                {"peer_id": "peer-a", "name": "peer-a", "isLocal": False,
+                 "connection": {"state": "connected", "auth_state": "verified",
+                                "directory_stale": False, "directory_synced_at": 456}},
+            ],
+            "agents": [
+                {"peer_id": "peer-a", "name": "RemoteActive", "agent_id": 9, "isLocal": False,
+                 "running": True, "act_state": "wait", "last_active": 50},
+                {"peer_id": "peer-a", "name": "RemoteRetired", "agent_id": 10, "isLocal": False,
+                 "running": True, "category": "retired", "last_active": 999},
+                {"peer_id": "peer-a", "name": "RemoteRetiredFlag", "agent_id": 11, "isLocal": False,
+                 "running": True, "retired": True, "last_active": 998},
+            ],
+        }
+        result = provider.invoke("orrery_list_agents", {})
+        assert [row["name"] for row in result["agents"]] == [
+            "RunOld", "RunNew", "RemoteActive", "IdleOld"]
+        by_name = {row["name"]: row for row in result["agents"]}
+        assert by_name["RunOld"]["category"] == "agent"
+        assert by_name["RemoteActive"]["category"] is None
     finally:
         provider.close()
