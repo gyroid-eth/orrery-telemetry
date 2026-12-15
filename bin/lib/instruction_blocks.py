@@ -158,7 +158,7 @@ def render(provider, template, install, project, renderer=CURRENT_RENDERER, *, i
 
 def before_stickers(template):
     """Recognize the preceding managed block without accepting arbitrary edits."""
-    return template.replace(b'Decisions/actions require chat. Try `send_sticker` if available. Continue on failure.\n\n', b'', 1)
+    return template.replace(b'Decisions/actions require chat. Try available `send_sticker` (non-sensitive). Continue on failure.\n\n', b'', 1)
 
 
 def _without_identity_diagnostics(template):
