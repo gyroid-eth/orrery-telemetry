@@ -634,6 +634,23 @@ def test_codex_browser_mail_only_keeps_other_servers_off_and_describes_itself():
     spec = _spec("mail-only", {"browser": True})
     assert "chrome-devtools MCP server" in child_tools.prompt_text(spec, "codex")
     assert "Claude in Chrome" in child_tools.prompt_text(spec, "claude")
+    assert "take_screenshot" in child_tools.prompt_text(spec, "codex")
+    assert "take_screenshot" not in child_tools.prompt_text(spec, "claude")
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex", "dsh", "hermes", "gemini"])
+@pytest.mark.parametrize("mode", ["temporary", "personal"])
+def test_devtools_screenshot_paths(provider, mode):
+    tools = {"browser_mode": mode}
+    if mode == "personal" and provider == "claude":
+        assert "take_screenshot" not in child_tools.prompt_text(_spec(None, tools), provider)
+        tools["personal_browser"] = "chrome"
+    prompt = child_tools.prompt_text(_spec(None, tools), provider)
+    assert "take_screenshot" in prompt and "omit filePath" in prompt
+    assert "require('os').tmpdir()" in prompt
+    assert "client-provided workspace roots" in prompt
+    assert "take_screenshot" not in child_tools.prompt_text(
+        _spec(None, {"browser_mode": "off"}), provider)
 
 
 def test_codex_all_needs_a_known_version():
