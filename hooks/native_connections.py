@@ -96,10 +96,7 @@ def resolve_connection(manifest, connection_id):
     if pins is not None or spec.get('model_source') == GO_MODEL_SOURCE:
         roots = spec.get('allowed_workspaces', [])
         if not isinstance(pins, dict) or set(pins) != set(roots) or not all(
-                isinstance(pin, dict) and set(pin) == {'root', 'git_common_dir'}
-                and all(isinstance(pair, list) and len(pair) == 2
-                        and all(type(value) is int and value >= 0 for value in pair)
-                        for pair in pin.values()) for pin in pins.values()):
+                _valid_workspace_pin(pin) for pin in pins.values()):
             raise ValueError('invalid_connection_workspaces')
     return kind, spec
 
@@ -123,18 +120,49 @@ def _git_workspace(path):
     return tuple(Path(line).resolve(strict=True) for line in lines)
 
 
-def _directory_id(path):
-    stat = path.stat()
-    return [stat.st_dev, stat.st_ino]
+def _valid_workspace_pin(pin):
+    if not isinstance(pin, dict):
+        return False
+    if set(pin) == {'root_inode', 'common_inode', 'common_path'}:
+        return (isinstance(pin['common_path'], str) and Path(pin['common_path']).is_absolute()
+                and all(type(n) is int and n >= 0 for n in (pin['root_inode'], pin['common_inode'])))
+    return (set(pin) == {'root', 'git_common_dir'}
+            and all(isinstance(pair, list) and len(pair) == 2
+                    and all(type(n) is int and n >= 0 for n in pair) for pair in pin.values()))
+
+
+def _workspace_pin(root, common):
+    return {'root_inode': root.stat().st_ino, 'common_inode': common.stat().st_ino,
+            'common_path': str(common)}
+
+
+def _matches_workspace_pin(root, common, pin):
+    if 'common_path' in pin:
+        return pin == _workspace_pin(root, common)
+    # Legacy primary checkouts used .git directories. Device numbers may
+    # change together at reboot. Keep exact matching for unusual layouts.
+    checkout, git_dir = root.stat(), common.stat()
+    root_dev, root_ino = pin['root']
+    git_dev, git_ino = pin['git_common_dir']
+    return (checkout.st_ino == root_ino and git_dir.st_ino == git_ino
+            and ((checkout.st_dev, git_dir.st_dev) == (root_dev, git_dev)
+                 or (root_dev == git_dev and checkout.st_dev == git_dir.st_dev
+                     and common == root / '.git')))
 
 
 def git_workspace_pin(path):
     """Make a manifest pin for a trusted primary Git checkout."""
     root = Path(path).resolve(strict=True)
     repository = _git_workspace(root)
-    if not repository or repository[0] != root or not (root / '.git').is_dir():
+    if not repository or repository[0] != root:
         raise ValueError('invalid_connection_workspaces')
-    return {'root': _directory_id(root), 'git_common_dir': _directory_id(repository[1])}
+    common = repository[1]
+    if not (root / '.git').is_dir():
+        # A separate primary Git directory is its own common directory.
+        git_dir = _git_output(root, 'rev-parse', '--absolute-git-dir').rstrip('\n')
+        if not Path(git_dir).is_absolute() or Path(git_dir).resolve(strict=True) != common:
+            raise ValueError('invalid_connection_workspaces')
+    return _workspace_pin(root, common)
 
 
 def require_workspace(manifest, connection_id, cwd):
@@ -162,8 +190,7 @@ def require_workspace(manifest, connection_id, cwd):
             repository = _git_workspace(root)
             if repository is None:
                 continue
-            if pin is not None and (repository[0] != root or _directory_id(root) != pin['root']
-                    or _directory_id(repository[1]) != pin['git_common_dir']):
+            if pin is not None and (repository[0] != root or not _matches_workspace_pin(root, repository[1], pin)):
                 continue
             workspace = workspace or _git_workspace(target)
             if target.is_relative_to(root) and workspace == repository:
