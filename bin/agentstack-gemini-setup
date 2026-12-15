@@ -116,7 +116,6 @@ import runpy
 import shlex
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 action, target_raw, interactive_path, blocks_path, json_flag, assume_yes_flag, plan_id_set_flag, expected_plan_id = sys.argv[1:9]
@@ -132,45 +131,14 @@ sys.path.insert(0, str(Path(interactive_path).resolve().parent))
 interactive = runpy.run_path(interactive_path)
 
 
-def _source():
+def _block():
     install = Path(os.environ.get("AGENTSTACK_HOME") or interactive_home)
     template_root = Path(os.environ.get("AGENTSTACK_TEMPLATE_HOME") or interactive_home)
     shared = (template_root / "codex" / "AGENTS.md").read_bytes()
-    return install, template_root, shared
-
-
-def _block():
-    install, template_root, shared = _source()
     instance = interactive["_instance_active"]()
     project = "" if instance else os.environ.get("AGENTSTACK_PROJECT_KEY", "")
     block = renderer["render"]("gemini", shared, str(install), project, instance=instance)
-    return install, template_root, shared, project, instance, block
-
-
-def _alternatives(install, shared):
-    try:
-        return interactive["_user_instruction_alternatives"]()
-    except FileNotFoundError:
-        projects = {os.environ.get("AGENTSTACK_PROJECT_KEY", ""),
-                    os.environ.get("AGENTSTACK_LEGACY_PROJECT_KEY", "")}
-        sources = {shared}
-        try:
-            catalog = json.loads((interactive_home / "bin/lib/instruction_templates.json").read_bytes())
-        except (OSError, ValueError):
-            catalog = []
-        for item in catalog:
-            if item.get("provider") == "codex" and isinstance(item.get("template"), str):
-                sources.add(item["template"].encode())
-        blocks = set()
-        for template in sources:
-            for instance in (False, True):
-                for project in projects:
-                    try:
-                        blocks.add(renderer["render"]("gemini", template, str(install),
-                                                      "" if instance else project, instance=instance))
-                    except Exception:
-                        continue
-        return blocks
+    return install, template_root, shared, project, block
 
 
 def _update_cmd(install, project):
@@ -183,103 +151,88 @@ def _update_cmd(install, project):
     return shlex.join(parts)
 
 
-def _inspect_finding(block, shared, install):
-    try:
-        _, original = renderer["snapshot"](path)
-    except FileNotFoundError:
-        original = None
-    except (Refused, OSError, ValueError) as exc:
-        return {"source_path": str(path), "kind": "unknown", "template_id": None,
-                "block_sha256": None, "reason": str(exc), "cleanup_argv": []}
-    data = original or b""
-    try:
-        span = renderer["parse"](data)
-    except Refused as exc:
-        return {"source_path": str(path), "kind": "malformed", "template_id": None,
-                "block_sha256": None, "reason": str(exc), "cleanup_argv": []}
-    if not span:
-        return {"source_path": str(path), "kind": "missing", "template_id": None,
-                "block_sha256": None, "reason": None, "cleanup_argv": []}
-    existing = data[span[0]:span[1]]
-    block_sha = renderer["sha"](existing)
-    if span[2] == "gemini" and existing == block:
-        return {"source_path": str(path), "kind": "current", "template_id": None,
-                "block_sha256": block_sha, "reason": None, "cleanup_argv": []}
-    if existing in _alternatives(install, shared):
-        return {"source_path": str(path), "kind": "legacy", "template_id": None,
-                "block_sha256": block_sha, "reason": None, "cleanup_argv": []}
-    return {"source_path": str(path), "kind": "edited", "template_id": None,
-            "block_sha256": block_sha,
-            "reason": "existing Antigravity instruction block differs from the managed declaration",
-            "cleanup_argv": []}
-
-
-def _build_plan():
-    install, template_root, shared, project, instance, block = _block()
-    entry, original = renderer["snapshot"](path)
-    original_bytes = original or b""
-    existing_block = renderer["block_bytes"](original_bytes)
-    if existing_block is not None and existing_block != block:
-        if existing_block not in _alternatives(install, shared):
-            raise Refused("INSTRUCTION_PLAN_CHANGED",
-                          "existing Antigravity instruction block differs from the managed declaration")
-    after = renderer["replace_block"](original_bytes, block)
-    before_sha = renderer["sha"](original) if original is not None else None
-    after_sha = renderer["sha"](after)
-    before_block_sha = renderer["sha"](existing_block) if existing_block else None
-    after_block_sha = renderer["sha"](block)
-    state = "current" if before_sha == after_sha else ("missing" if existing_block is None else "legacy")
-    target_entry = {
-        **entry,
-        "before_sha256": before_sha,
-        "after_sha256": after_sha,
-        "before_block_sha256": before_block_sha,
-        "after_block_sha256": after_block_sha,
-        "render_inputs": {
-            "install_home": str(install),
-            "project_key": project or None,
-            "renderer_id": renderer["CURRENT_RENDERER"],
-        },
+def _envelope(action_name, findings, *, stage=None, plan_id=None, plan=None, apply_argv=None, reason=None):
+    return {
+        "schema_version": 2,
+        "action": action_name,
+        "provider": "gemini",
+        "target_path": str(path),
+        "stage": stage,
+        "plan_id": plan_id,
+        "plan": plan,
+        "apply_argv": apply_argv or [],
+        "findings": findings,
+        "reason": reason,
+        "next_argv": [],
     }
+
+
+def _inspect(*, strict):
+    install, template_root, shared, project, block = _block()
+    entry, original = None, None
+    try:
+        entry, original = renderer["snapshot"](path)
+        data = original or b""
+        span = renderer["parse"](data)
+    except (Refused, OSError, ValueError) as exc:
+        if strict:
+            raise
+        kind = "malformed" if isinstance(exc, Refused) and "malformed" in str(exc) else "unknown"
+        return install, template_root, project, None, None, None, None, {
+            "source_path": str(path), "kind": kind, "template_id": None,
+            "block_sha256": None, "reason": str(exc), "cleanup_argv": [],
+        }, []
+    existing = data[span[0]:span[1]] if span else None
+    block_sha = renderer["sha"](existing) if existing is not None else None
+    reason = None
+    if span is None:
+        kind = "missing"
+    elif span[2] == "gemini" and existing == block:
+        kind = "current"
+    elif existing in interactive["_user_instruction_alternatives"]():
+        kind = "legacy"
+    else:
+        reason = "existing Antigravity instruction block differs from the managed declaration"
+        if strict:
+            raise Refused("INSTRUCTION_PLAN_CHANGED", reason)
+        kind = "edited"
+    finding = {
+        "source_path": str(path), "kind": kind, "template_id": None,
+        "block_sha256": block_sha, "reason": reason, "cleanup_argv": [],
+    }
+    if not strict:
+        return install, template_root, project, None, None, None, None, finding, []
+    updated = renderer["replace_block"](data, block)
+    before_sha = renderer["sha"](original) if original is not None else None
+    after_sha = renderer["sha"](updated)
     plan = {
         "provider": "gemini",
         "resolved_home": str(path.parent.resolve()),
-        "target": target_entry,
+        "target": {
+            **entry,
+            "before_sha256": before_sha,
+            "after_sha256": after_sha,
+            "before_block_sha256": block_sha,
+            "after_block_sha256": renderer["sha"](block),
+            "render_inputs": {
+                "install_home": str(install),
+                "project_key": project or None,
+                "renderer_id": renderer["CURRENT_RENDERER"],
+            },
+        },
         "template_sha256": renderer["sha"](shared),
     }
     plan_id = renderer["sha"](renderer["canonical"](plan))
-    findings = [{
-        "source_path": str(path),
-        "kind": state,
-        "template_id": None,
-        "block_sha256": before_block_sha,
-        "reason": None,
-        "cleanup_argv": [],
-    }]
     apply_argv = [str(install / "bin" / "agentstack-gemini-setup"), "--apply", "--plan-id", plan_id]
-    return install, template_root, project, block, original, after, plan, plan_id, findings, apply_argv
+    return install, template_root, project, updated, plan, plan_id, entry, finding, apply_argv
 
 
 try:
     if action == "check":
-        install, _, shared, project, _, block = _block()
-        finding = _inspect_finding(block, shared, install)
+        install, _, project, _, _, _, _, finding, _ = _inspect(strict=False)
         status = 0 if finding["kind"] == "current" else 1
-        result = {
-            "schema_version": 2,
-            "action": "check",
-            "provider": "gemini",
-            "target_path": str(path),
-            "stage": None,
-            "plan_id": None,
-            "plan": None,
-            "apply_argv": [],
-            "findings": [finding],
-            "reason": finding["reason"],
-            "next_argv": [],
-        }
         if as_json:
-            print(json.dumps(result, ensure_ascii=False))
+            print(json.dumps(_envelope("check", [finding], reason=finding["reason"]), ensure_ascii=False))
         elif finding["kind"] == "current":
             print(f"ok: Gemini AGENTS.md managed block in {path}; matches the installed template")
         elif finding["kind"] == "missing":
@@ -290,29 +243,15 @@ try:
             print(f"warn: Gemini AGENTS.md managed block could not be checked: {finding['reason']}")
         raise SystemExit(status)
 
-    install, template_root, project, block, original, updated, plan, plan_id, findings, apply_argv = _build_plan()
+    install, template_root, project, updated, plan, plan_id, entry, finding, apply_argv = _inspect(strict=True)
     if action == "plan":
-        result = {
-            "schema_version": 2,
-            "action": "plan",
-            "provider": "gemini",
-            "target_path": str(path),
-            "stage": None,
-            "plan_id": plan_id,
-            "plan": plan,
-            "apply_argv": apply_argv,
-            "findings": findings,
-            "reason": None,
-            "next_argv": [],
-        }
         if as_json:
-            print(json.dumps(result, ensure_ascii=False))
+            print(json.dumps(_envelope("plan", [finding], plan_id=plan_id, plan=plan, apply_argv=apply_argv), ensure_ascii=False))
         else:
-            kind = findings[0]["kind"]
-            if kind == "current":
+            if finding["kind"] == "current":
                 print(f"ok: Gemini AGENTS.md managed block in {path}; matches the installed template")
             else:
-                print(f"warn: Gemini AGENTS.md managed block in {path} ({kind}); update with: {_update_cmd(install, project)}")
+                print(f"warn: Gemini AGENTS.md managed block in {path} ({finding['kind']}); update with: {_update_cmd(install, project)}")
             print(f"plan_id: {plan_id}")
             print("next: " + shlex.join(apply_argv))
         raise SystemExit(0)
@@ -339,40 +278,14 @@ try:
                     print("agentstack-gemini-setup: skipped Gemini instruction update.", file=sys.stderr)
                 raise SystemExit(1)
         if target["before_sha256"] != target["after_sha256"]:
-            entry = {
-                "requested_path": target["requested_path"],
-                "resolved_path": target["resolved_path"],
-                "link_chain": target["link_chain"],
-                "metadata": target["metadata"],
-                "before_sha256": target["before_sha256"],
-            }
-            resolved = Path(target["resolved_path"])
-            backup = None
-            if original is not None and renderer["_drvfs_metadata"](resolved, resolved.lstat()) is not None:
-                parent = install / "runtime/instruction-backups"
-                renderer["private_dir"](parent)
-                with tempfile.NamedTemporaryFile(dir=parent, prefix="agy-", delete=False) as saved:
-                    saved.write(original)
-                    saved.flush()
-                    os.fsync(saved.fileno())
-                    backup = saved.name
-            renderer["atomic"](resolved, updated, entry=entry, backup=backup)
-        _, _, _, _, _, _, _, _, findings, _ = _build_plan()
-        result = {
-            "schema_version": 2,
-            "action": "apply",
-            "provider": "gemini",
-            "target_path": str(path),
-            "stage": "complete",
-            "plan_id": plan_id,
-            "plan": plan,
-            "apply_argv": apply_argv,
-            "findings": findings,
-            "reason": None,
-            "next_argv": [],
-        }
+            if template_root == interactive_home:
+                interactive["configure_user_instructions"](path, "install")
+            else:
+                entry["before_sha256"] = target["before_sha256"]
+                renderer["atomic"](Path(target["resolved_path"]), updated, entry=entry)
+        _, _, _, _, _, _, _, finding, _ = _inspect(strict=True)
         if as_json:
-            print(json.dumps(result, ensure_ascii=False))
+            print(json.dumps(_envelope("apply", [finding], stage="complete", plan_id=plan_id, plan=plan, apply_argv=apply_argv), ensure_ascii=False))
         else:
             print(f"ok: Gemini AGENTS.md managed block in {path}; matches the installed template")
             print("instruction migration: complete")
