@@ -134,10 +134,14 @@ def test_serve_exec_marker_crash_and_replay(root):
     pair(Config("legacy", "http://127.0.0.1:1", port, root, PROJECT))
     # Only the upstreams are stubbed. Execute the CLI, execve, listener and store.
     (root / "sitecustomize.py").write_text("""
+import socket
 import threading
 from pathlib import Path
 from dot_test_support import StubRuntime
 from orrery_chatgpt_mcp import model, dot_binding
+def _no_reverse_dns(*_args, **_kwargs):
+    raise AssertionError("dot_server startup must not call socket.getfqdn")
+socket.getfqdn = _no_reverse_dns
 model.snapshot = lambda *a, **kw: None
 def opened(path):
     profile = dot_binding.load_binding(path)

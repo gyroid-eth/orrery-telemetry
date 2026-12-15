@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 import secrets
+import socketserver
 import stat
 import sys
 from dataclasses import dataclass
@@ -308,6 +309,11 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 16
+
+    def server_bind(self):
+        # HTTPServer.server_bind calls socket.getfqdn(), which can stall on macOS.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def main(argv: list[str] | None = None) -> int:
