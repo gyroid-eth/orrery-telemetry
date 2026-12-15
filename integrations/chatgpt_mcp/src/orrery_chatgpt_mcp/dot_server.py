@@ -355,6 +355,9 @@ def handler(gateway: DotGateway):
             except (UnicodeError, ValueError):
                 self._send(400, _error(None, -32700, "parse error"))
                 return
+            if gateway.broker.is_paused():
+                self._send(503, {"error": "dot_paused"})
+                return
             code, response = gateway.rpc(request)
             self._send(code, response)
 
@@ -383,33 +386,30 @@ def _enabled_send(env: dict[str, str]) -> bool:
 def _emit_test_event(config: Config, args) -> int:
     broker = DotEventBroker(config.state_dir)
     event_id = "evt_test_" + secrets.token_hex(8)
-    try:
-        if broker.is_paused():
-            print(json.dumps({"error": "dot_paused"}))
-            return 2
-        body_text = args.body
-        received_at = (
-            datetime.now(timezone.utc)
-            .replace(microsecond=0)
-            .isoformat()
-            .replace("+00:00", "Z")
-        )
-        payload = {
-            "message_id": int(time.time() * 1000),
-            "from": args.sender,
-            "machine": args.machine,
-            "subject": args.subject,
-            "thread_id": None,
-            "importance": "normal",
-            "preview": body_text[:1000],
-            "truncated": len(body_text) > 1000,
-            "received_at": received_at,
-        }
-        # Synchronous single-shot delivery: never starts a second worker and
-        # never touches a running serve process's dot-wake.port.
-        result = broker.deliver_test_event(payload, event_id=event_id)
-    finally:
-        broker.cleanup_event(event_id)
+    if broker.is_paused():
+        print(json.dumps({"error": "dot_paused"}))
+        return 2
+    body_text = args.body
+    received_at = (
+        datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+    payload = {
+        "message_id": int(time.time() * 1000),
+        "from": args.sender,
+        "machine": args.machine,
+        "subject": args.subject,
+        "thread_id": None,
+        "importance": "normal",
+        "preview": body_text[:1000],
+        "truncated": len(body_text) > 1000,
+        "received_at": received_at,
+    }
+    # One-shot delivery: never starts a worker, touches dot-wake.port, or
+    # mutates subscriptions, meta, events, deliveries or rate_log.
+    result = broker.deliver_test_event(payload, event_id=event_id)
     output = {
         "event_id": result["event_id"],
         "delivered": result["delivered"],
@@ -500,7 +500,6 @@ def main(argv: list[str] | None = None) -> int:
         )
         gateway = DotGateway(config, enable_send=enable_send)
         try:
-            gateway.start()
             try:
                 service = Server(
                     ("127.0.0.1", config.port), handler(gateway)
@@ -513,6 +512,11 @@ def main(argv: list[str] | None = None) -> int:
                     "to a free loopback port, then use that port in the client "
                     "or tunnel URL."
                 ) from None
+            try:
+                gateway.start()
+            except BaseException:
+                service.server_close()
+                raise
             with service:
                 print(
                     f"dot MCP listening on 127.0.0.1:{config.port}", flush=True

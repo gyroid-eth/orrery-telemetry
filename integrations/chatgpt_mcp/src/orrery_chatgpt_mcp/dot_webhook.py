@@ -35,6 +35,13 @@ class WebhookError(Exception):
         super().__init__(reason)
 
 
+class WebhookPausedError(WebhookError):
+    """Raised before any socket write when a local pause/stop check fails."""
+
+    def __init__(self):
+        super().__init__("dot_paused", retryable=False)
+
+
 class WebhookSecretError(ValueError):
     pass
 
@@ -140,12 +147,7 @@ _BLOCKED_V6 = (
 )
 
 
-def _check_address(address, seen: set[str] | None = None) -> None:
-    seen = set() if seen is None else seen
-    key = str(address)
-    if key in seen:
-        return
-    seen.add(key)
+def _check_address(address) -> None:
     if (
         not address.is_global
         or address.is_multicast
@@ -162,17 +164,12 @@ def _check_address(address, seen: set[str] | None = None) -> None:
         return
     if any(address in network for network in _BLOCKED_V6):
         raise WebhookError("non_public_address")
-    embedded: list = []
-    if address.ipv4_mapped is not None:
-        embedded.append(address.ipv4_mapped)
-    if address.sixtofour is not None:
-        embedded.append(address.sixtofour)
-    if address.teredo is not None:
-        embedded.extend(address.teredo)
-    for item in embedded:
-        if not isinstance(item, (ipaddress.IPv4Address, ipaddress.IPv6Address)):
-            raise WebhookError("non_public_address")
-        _check_address(item, seen)
+    if (
+        address.ipv4_mapped is not None
+        or address.sixtofour is not None
+        or address.teredo is not None
+    ):
+        raise WebhookError("non_public_address")
 
 
 def _check_public(ip_text: str) -> str:
@@ -204,6 +201,8 @@ def parse_callback_url(url: Any) -> tuple[str, str, str, str, str]:
         raise WebhookError("invalid_url")
     if not parts.hostname:
         raise WebhookError("invalid_url")
+    if "%" in parts.hostname:
+        raise WebhookError("non_public_address")
     try:
         port = parts.port
     except ValueError:
@@ -224,6 +223,11 @@ def parse_callback_url(url: Any) -> tuple[str, str, str, str, str]:
     target = path + ("?" + parts.query if parts.query else "")
     host_header = f"[{host}]" if ":" in host else host
     return url, host, target, host_header, port
+
+
+def _check_allow_send(allow_send: Callable[[], bool] | None) -> None:
+    if allow_send is not None and not allow_send():
+        raise WebhookPausedError()
 
 
 class WebhookClient:
@@ -252,7 +256,12 @@ class WebhookClient:
         addresses: list[str] = []
         for info in infos:
             try:
-                ip_text = info[4][0]
+                sockaddr = info[4]
+                if len(sockaddr) >= 4 and sockaddr[3] != 0:
+                    raise WebhookError("non_public_address")
+                ip_text = sockaddr[0]
+            except WebhookError:
+                raise
             except (IndexError, TypeError):
                 raise WebhookError("non_public_address") from None
             address = _check_public(ip_text)
@@ -278,8 +287,10 @@ class WebhookClient:
         *,
         old_secret: str | None = None,
         timeout: float | None = None,
+        allow_send: Callable[[], bool] | None = None,
     ) -> WebhookResponse:
         target = self.validate_url(url)
+        _check_allow_send(allow_send)
         headers = build_headers(
             event_id, timestamp, body, secret, subscription_id, old_secret=old_secret
         )
@@ -287,6 +298,7 @@ class WebhookClient:
         request = self._build_request(target, headers, body)
         last_error: WebhookError | None = None
         for address in target.addresses:
+            _check_allow_send(allow_send)
             raw_socket: socket.socket | None = None
             tls_socket: socket.socket | None = None
             try:
@@ -297,6 +309,7 @@ class WebhookClient:
                 )
                 raw_socket = None
                 tls_socket.settimeout(limit)
+                _check_allow_send(allow_send)
                 tls_socket.sendall(request)
                 response = http.client.HTTPResponse(tls_socket)
                 try:

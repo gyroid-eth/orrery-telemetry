@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import hmac
 import json
@@ -27,6 +28,7 @@ from typing import Any, Callable, Iterator
 from .dot_webhook import (
     WebhookClient,
     WebhookError,
+    WebhookPausedError,
     WebhookSecretError,
     decode_secret,
 )
@@ -49,6 +51,9 @@ VERIFY_CACHE_SECONDS = 300.0
 IMPORTANCE_RANK = {"low": 0, "normal": 1, "high": 2, "urgent": 3}
 PAUSE_FILE = "paused.json"
 WAKE_FILE = "dot-wake.port"
+LOCK_FILE = "dot-events.lock"
+_ACTIVE_LOCKS: set[str] = set()
+_LOCK_GUARD = threading.Lock()
 
 EVENT_DEFINITION = {
     "name": EVENT_NAME,
@@ -460,6 +465,8 @@ class DotEventBroker:
         self._wake_thread: threading.Thread | None = None
         self._wake_port: int | None = None
         self._wake_token: str | None = None
+        self._lock_fd: int | None = None
+        self._lock_key: str | None = None
         self._verify_cache: dict[tuple[str, str, str], float] = {}
         self._initialize_database()
 
@@ -537,6 +544,65 @@ class DotEventBroker:
     def wake(self) -> None:
         with self._cond:
             self._cond.notify_all()
+
+    def _allow_send(self) -> bool:
+        return not (self._stop.is_set() or self.is_paused())
+
+    def _acquire_lock(self) -> None:
+        key = str(self.state_dir.resolve())
+        with _LOCK_GUARD:
+            if key in _ACTIVE_LOCKS:
+                raise EventError(
+                    -32000, "dot events broker is already running", reason="already_running"
+                )
+            _ACTIVE_LOCKS.add(key)
+        descriptor = None
+        try:
+            descriptor = os.open(
+                self.state_dir / LOCK_FILE,
+                os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
+                0o600,
+            )
+            info = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o077
+                or info.st_nlink != 1
+            ):
+                raise ValueError("dot lock state must be an owner-private regular file")
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise EventError(
+                    -32000, "dot events broker is already running", reason="already_running"
+                ) from None
+        except BaseException:
+            if descriptor is not None:
+                os.close(descriptor)
+            with _LOCK_GUARD:
+                _ACTIVE_LOCKS.discard(key)
+            raise
+        self._lock_fd = descriptor
+        self._lock_key = key
+
+    def _release_lock(self) -> None:
+        descriptor = self._lock_fd
+        key = self._lock_key
+        self._lock_fd = None
+        self._lock_key = None
+        if descriptor is not None:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        if key is not None:
+            with _LOCK_GUARD:
+                _ACTIVE_LOCKS.discard(key)
 
     # --------------------------------------------------------------- catalog
     def list_events(self, params: Any = None) -> dict:
@@ -682,8 +748,13 @@ class DotEventBroker:
                 body,
                 secret,
                 sub_id,
+                allow_send=self._allow_send,
             )
+        except WebhookPausedError:
+            raise EventError(-32015, "dot paused", reason="dot_paused") from None
         except WebhookError as exc:
+            if exc.reason == "dot_paused":
+                raise EventError(-32015, "dot paused", reason="dot_paused") from None
             raise EventError(
                 -32015, "callback verification failed", reason=exc.reason
             ) from None
@@ -766,9 +837,9 @@ class DotEventBroker:
     def deliver_test_event(
         self, payload: dict, *, event_id: str | None = None
     ) -> dict:
-        """Synchronously deliver one event without starting the worker or queue."""
+        """One-shot local test delivery that never mutates production state."""
         chosen, body, data = _prepare_event(payload, event_id)
-        if self.is_paused():
+        if not self._allow_send():
             return {
                 "event_id": chosen,
                 "processed": False,
@@ -777,19 +848,105 @@ class DotEventBroker:
                 "deliveries": [],
                 "error": "dot_paused",
             }
+        deliveries: list[dict] = []
         outcome = "done"
         for sub in self._matching_subscriptions(data):
-            if self._stop.is_set() or self.is_paused():
+            if not self._allow_send():
                 outcome = "paused"
                 break
-            if self._deliver_to_subscription(chosen, body, sub["id"]) == "paused":
+            if not self._guard_allows(sub, data):
+                deliveries.append(
+                    {
+                        "subscription_id": sub["id"],
+                        "attempts": 0,
+                        "status": "failed",
+                        "http_status": None,
+                        "last_error": "delivery_not_allowed",
+                    }
+                )
+                continue
+            if not self._allow_send():
                 outcome = "paused"
                 break
-        if outcome != "paused" and self._all_delivered(chosen):
-            self._clear_error()
-        result = self._result_from_deliveries(
-            chosen, processed=outcome != "paused"
+            old_secret = None
+            old_expires = sub.get("old_secret_expires_at")
+            if (
+                sub.get("old_secret")
+                and old_expires is not None
+                and old_expires > self._clock()
+            ):
+                old_secret = sub["old_secret"]
+            try:
+                response = self.webhook.post(
+                    sub["callback_url"],
+                    chosen,
+                    int(self._clock()),
+                    body,
+                    sub["secret"],
+                    sub["id"],
+                    old_secret=old_secret,
+                    allow_send=self._allow_send,
+                )
+            except WebhookPausedError:
+                outcome = "paused"
+                break
+            except WebhookError as exc:
+                if exc.reason == "dot_paused":
+                    outcome = "paused"
+                    break
+                deliveries.append(
+                    {
+                        "subscription_id": sub["id"],
+                        "attempts": 1,
+                        "status": "failed",
+                        "http_status": None,
+                        "last_error": exc.reason,
+                    }
+                )
+                continue
+            except Exception:
+                deliveries.append(
+                    {
+                        "subscription_id": sub["id"],
+                        "attempts": 1,
+                        "status": "failed",
+                        "http_status": None,
+                        "last_error": "delivery_failed",
+                    }
+                )
+                continue
+            status = response.status
+            if 200 <= status < 300:
+                deliveries.append(
+                    {
+                        "subscription_id": sub["id"],
+                        "attempts": 1,
+                        "status": "delivered",
+                        "http_status": status,
+                        "last_error": None,
+                    }
+                )
+            else:
+                deliveries.append(
+                    {
+                        "subscription_id": sub["id"],
+                        "attempts": 1,
+                        "status": "failed",
+                        "http_status": status,
+                        "last_error": f"http_{status}",
+                    }
+                )
+        delivered = bool(deliveries) and all(
+            item["status"] == "delivered" for item in deliveries
         )
+        http_status = deliveries[-1]["http_status"] if deliveries else None
+        result = {
+            "event_id": chosen,
+            "processed": outcome != "paused",
+            "delivered": delivered,
+            "http_status": http_status,
+            "deliveries": deliveries,
+        }
         if outcome == "paused":
             result["error"] = "dot_paused"
         return result
@@ -800,30 +957,60 @@ class DotEventBroker:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop.clear()
-            if self._wake_socket is None:
-                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                token = secrets.token_hex(16)
-                try:
-                    sock.bind(("127.0.0.1", 0))
-                    port = int(sock.getsockname()[1])
-                    _write_wake_target(self.state_dir, port, token)
-                except Exception:
-                    sock.close()
-                    raise
-                self._wake_socket = sock
-                self._wake_port = port
-                self._wake_token = token
-                self._wake_thread = threading.Thread(
-                    target=self._wake_run,
-                    args=(sock, token),
-                    name="orrery-dot-wake",
-                    daemon=True,
+            self._acquire_lock()
+            try:
+                if self._wake_socket is None:
+                    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    token = secrets.token_hex(16)
+                    try:
+                        sock.bind(("127.0.0.1", 0))
+                        port = int(sock.getsockname()[1])
+                        _write_wake_target(self.state_dir, port, token)
+                    except Exception:
+                        sock.close()
+                        raise
+                    self._wake_socket = sock
+                    self._wake_port = port
+                    self._wake_token = token
+                    self._wake_thread = threading.Thread(
+                        target=self._wake_run,
+                        args=(sock, token),
+                        name="orrery-dot-wake",
+                        daemon=True,
+                    )
+                    self._wake_thread.start()
+                self._thread = threading.Thread(
+                    target=self._run, name="orrery-dot-events", daemon=True
                 )
-                self._wake_thread.start()
-            self._thread = threading.Thread(
-                target=self._run, name="orrery-dot-events", daemon=True
-            )
-            self._thread.start()
+                self._thread.start()
+            except BaseException:
+                sock = self._wake_socket
+                port = self._wake_port
+                token = self._wake_token
+                self._wake_socket = None
+                self._wake_thread = None
+                self._wake_port = None
+                self._wake_token = None
+                if sock is not None:
+                    if port is not None and token is not None:
+                        try:
+                            sock.sendto(
+                                f"stop {token}".encode("ascii"), ("127.0.0.1", port)
+                            )
+                        except OSError:
+                            pass
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+                    if port is not None and token is not None:
+                        try:
+                            if _read_wake_target(self.state_dir) == (port, token):
+                                (self.state_dir / WAKE_FILE).unlink()
+                        except OSError:
+                            pass
+                self._release_lock()
+                raise
 
     def _wake_run(self, sock: socket.socket, token: str) -> None:
         expected = token.encode("ascii")
@@ -881,6 +1068,7 @@ class DotEventBroker:
                     (self.state_dir / WAKE_FILE).unlink()
             except OSError:
                 pass
+        self._release_lock()
 
     def _run(self) -> None:
         while True:
@@ -926,7 +1114,7 @@ class DotEventBroker:
         for sub in subscriptions:
             if self._stop.is_set() or self.is_paused():
                 return "paused"
-            outcome = self._deliver_to_subscription(event_id, body, sub["id"])
+            outcome = self._deliver_to_subscription(event_id, body, sub["id"], data)
             if outcome == "paused":
                 return "paused"
         if self._all_delivered(event_id):
@@ -976,6 +1164,14 @@ class DotEventBroker:
         with self.transaction() as db:
             row = db.execute("SELECT * FROM subscriptions WHERE id=?", (sub_id,)).fetchone()
         return dict(row) if row is not None else None
+
+    def _guard_allows(self, sub: dict, data: dict) -> bool:
+        if self.delivery_guard is None:
+            return True
+        try:
+            return bool(self.delivery_guard({**sub, "event_data": data}))
+        except Exception:
+            return False
 
     def _prepare_delivery(self, event_id: str, sub_id: str) -> dict:
         now = self._clock()
@@ -1067,7 +1263,7 @@ class DotEventBroker:
         fraction = secrets.randbelow(2001) / 1000.0 - 1.0
         return max(0.0, base + spread * fraction)
 
-    def _wait_retry(self, delay: float, sub_id: str) -> str:
+    def _wait_retry(self, delay: float, sub_id: str, data: dict) -> str:
         deadline = time.monotonic() + max(0.0, delay)
         with self._cond:
             while True:
@@ -1079,6 +1275,8 @@ class DotEventBroker:
                 now_clock = self._clock()
                 if now_clock >= sub["refresh_before"]:
                     return "expired"
+                if not self._guard_allows(sub, data):
+                    return "denied"
                 remaining_real = deadline - time.monotonic()
                 if remaining_real <= 0:
                     return "retry"
@@ -1092,6 +1290,7 @@ class DotEventBroker:
         event_id: str,
         sub_id: str,
         attempts: int,
+        data: dict,
         *,
         last_status: int | None,
         code: str,
@@ -1100,9 +1299,15 @@ class DotEventBroker:
         if attempts >= self.max_attempts:
             self._finish_delivery(event_id, sub_id, "failed", last_status, code)
             return "done"
-        outcome = self._wait_retry(self._retry_delay(attempts - 1), sub_id)
+        outcome = self._wait_retry(self._retry_delay(attempts - 1), sub_id, data)
         if outcome == "paused":
             return "paused"
+        if outcome == "denied":
+            self._finish_delivery(
+                event_id, sub_id, "failed", last_status, "delivery_not_allowed",
+                error_code="delivery_not_allowed",
+            )
+            return "done"
         if outcome in ("cancelled", "expired"):
             reason = "subscription_removed" if outcome == "cancelled" else "subscription_expired"
             self._finish_delivery(event_id, sub_id, "cancelled", last_status, reason)
@@ -1110,7 +1315,7 @@ class DotEventBroker:
         return "retry"
 
     def _deliver_to_subscription(
-        self, event_id: str, body: bytes, sub_id: str
+        self, event_id: str, body: bytes, sub_id: str, data: dict
     ) -> str:
         delivery = self._prepare_delivery(event_id, sub_id)
         if delivery["status"] in ("delivered", "failed", "cancelled", "rate_limited"):
@@ -1118,7 +1323,7 @@ class DotEventBroker:
         attempts = int(delivery["attempts"])
         last_timestamp = 0
         while True:
-            if self._stop.is_set() or self.is_paused():
+            if not self._allow_send():
                 return "paused"
             sub = self._load_subscription(sub_id)
             if sub is None:
@@ -1127,24 +1332,19 @@ class DotEventBroker:
             if sub["refresh_before"] <= self._clock():
                 self._finish_delivery(event_id, sub_id, "cancelled", None, "subscription_expired")
                 return "done"
-            if self.delivery_guard is not None:
-                try:
-                    allowed = bool(self.delivery_guard(dict(sub)))
-                except Exception:
-                    allowed = False
-                if not allowed:
-                    self._finish_delivery(
-                        event_id, sub_id, "failed", None, "delivery_not_allowed",
-                        error_code="delivery_not_allowed",
-                    )
-                    return "done"
+            if not self._guard_allows(sub, data):
+                self._finish_delivery(
+                    event_id, sub_id, "failed", None, "delivery_not_allowed",
+                    error_code="delivery_not_allowed",
+                )
+                return "done"
             if attempts >= self.max_attempts:
                 self._finish_delivery(
                     event_id, sub_id, "failed", delivery.get("last_status"),
                     delivery.get("last_error") or "max_attempts",
                 )
                 return "done"
-            if self.is_paused():
+            if not self._allow_send():
                 return "paused"
             attempts = self._reserve_attempt(event_id, sub_id)
             if attempts is None:
@@ -1153,7 +1353,7 @@ class DotEventBroker:
                     error_code="rate_limited",
                 )
                 return "done"
-            if self.is_paused():
+            if not self._allow_send():
                 return "paused"
             timestamp = max(int(self._clock()), last_timestamp + 1)
             last_timestamp = timestamp
@@ -1165,14 +1365,19 @@ class DotEventBroker:
                 response = self.webhook.post(
                     sub["callback_url"], event_id, timestamp, body,
                     sub["secret"], sub_id, old_secret=old_secret,
+                    allow_send=self._allow_send,
                 )
+            except WebhookPausedError:
+                return "paused"
             except WebhookError as exc:
+                if exc.reason == "dot_paused":
+                    return "paused"
                 code = exc.reason
                 if not exc.retryable:
                     self._finish_delivery(event_id, sub_id, "failed", None, code, error_code=code)
                     return "done"
                 outcome = self._retry_or_finish(
-                    event_id, sub_id, attempts, last_status=None, code=code
+                    event_id, sub_id, attempts, data, last_status=None, code=code
                 )
                 if outcome == "retry":
                     continue
@@ -1200,7 +1405,7 @@ class DotEventBroker:
             code = f"http_{status}"
             if status >= 500 or status in (408, 425, 429):
                 outcome = self._retry_or_finish(
-                    event_id, sub_id, attempts, last_status=status, code=code
+                    event_id, sub_id, attempts, data, last_status=status, code=code
                 )
                 if outcome == "retry":
                     continue

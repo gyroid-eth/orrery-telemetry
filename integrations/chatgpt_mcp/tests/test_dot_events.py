@@ -31,6 +31,7 @@ from orrery_chatgpt_mcp.dot_server import DotGateway, handler as dot_handler
 from orrery_chatgpt_mcp.dot_webhook import (
     WebhookClient,
     WebhookError,
+    WebhookPausedError,
     WebhookSecretError,
     decode_secret,
     parse_callback_url,
@@ -561,6 +562,9 @@ def test_ssrf_url_validation_and_resolution(stub_callback):
         "https://100.64.0.1/hook",
         "https://[::ffff:127.0.0.1]/hook",
         "https://[2002:7f00:1::]/hook",
+        "https://[2002:0808:0808::1]/hook",
+        "https://[2001:0000:4136:e378:8000:63bf:3fff:fdd2]/hook",
+        "https://[2606:4700:4700::1111%1]/hook",
         "https://callback.test:8443/hook",
         "https://user:pass@callback.test/hook",
         "https://callback.test/hook#fragment",
@@ -582,6 +586,18 @@ def test_ssrf_url_validation_and_resolution(stub_callback):
         with pytest.raises(WebhookError) as exc:
             transport.client.validate_url(CALLBACK_URL)
         assert exc.value.reason == "non_public_address"
+    transport.resolve_override = lambda host, port: [
+        (
+            socket.AF_INET6,
+            socket.SOCK_STREAM,
+            6,
+            "",
+            ("2606:4700:4700::1111", 443, 0, 1),
+        )
+    ]
+    with pytest.raises(WebhookError) as exc:
+        transport.client.validate_url(CALLBACK_URL)
+    assert exc.value.reason == "non_public_address"
     transport.resolve_override = lambda host, port: (
         address_info("93.184.216.34") + address_info("192.168.1.5")
     )
@@ -1288,6 +1304,315 @@ def test_private_state_rejects_links_and_loose_permissions(tmp_path):
     (state / "paused.json").chmod(0o644)
     with pytest.raises(ValueError):
         set_pause(state, False)
+
+
+def test_webhook_allow_send_checks_resolution_connect_and_sendall(
+    tmp_path, stub_callback
+):
+    transport = StubTransport(stub_callback)
+    body = b'{"ok":true}'
+    paused = {"value": False}
+
+    def resolver_pauses(host, port, **kwargs):
+        paused["value"] = True
+        return address_info("93.184.216.34")
+
+    transport.resolve_override = resolver_pauses
+    with pytest.raises(WebhookPausedError):
+        transport.client.post(
+            CALLBACK_URL,
+            "evt_allow_1",
+            123,
+            body,
+            SECRET_A,
+            "sub_x",
+            allow_send=lambda: not paused["value"],
+        )
+    assert transport.pinned == []
+    assert stub_callback.requests == []
+
+    # First address connection fails, then pause stops fallback to the next IP.
+    transport.resolve_override = None
+    transport.client.resolver = lambda host, port, **kwargs: (
+        address_info("93.184.216.34") + address_info("1.1.1.1")
+    )
+    attempts = {"count": 0}
+    state = {"paused": False}
+
+    def connect_once(address, timeout):
+        attempts["count"] += 1
+        state["paused"] = True
+        raise ConnectionError("first address refused")
+
+    transport.client.connect = connect_once
+    with pytest.raises(WebhookPausedError):
+        transport.client.post(
+            CALLBACK_URL,
+            "evt_allow_2",
+            123,
+            body,
+            SECRET_A,
+            "sub_x",
+            allow_send=lambda: not state["paused"],
+        )
+    assert attempts["count"] == 1
+
+    # Pause after TLS setup but before sendall prevents any socket write.
+    transport.client.resolver = lambda host, port, **kwargs: address_info(
+        "93.184.216.34"
+    )
+    transport.client.connect = lambda address, timeout: socket.create_connection(
+        ("127.0.0.1", stub_callback.port), timeout
+    )
+
+    class PauseOnWrap:
+        def wrap_socket(self, sock, server_hostname=None):
+            state["paused"] = True
+            return sock
+
+    transport.client.ssl_context = PauseOnWrap()
+    state["paused"] = False
+    before = len(stub_callback.requests)
+    with pytest.raises(WebhookPausedError):
+        transport.client.post(
+            CALLBACK_URL,
+            "evt_allow_3",
+            123,
+            body,
+            SECRET_A,
+            "sub_x",
+            allow_send=lambda: not state["paused"],
+        )
+    assert len(stub_callback.requests) == before
+
+
+def test_broker_pause_during_resolution_aborts_before_connect(
+    tmp_path, stub_callback
+):
+    state = tmp_path / "state"
+    transport = StubTransport(stub_callback)
+    broker = DotEventBroker(state, webhook_client=transport.client)
+    try:
+        broker.subscribe(subscribe_params())
+        broker.start()
+
+        def resolver_pauses(host, port, **kwargs):
+            set_pause(state, True)
+            return address_info("93.184.216.34")
+
+        transport.resolve_override = resolver_pauses
+        transport.pinned.clear()
+        event_id = "evt_mail_pause_resolve"
+        broker.enqueue_mail_event(mail_payload(83), event_id=event_id)
+        deadline = time.monotonic() + 2.0
+        while not dot_events.pause_state(state) and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert dot_events.pause_state(state)
+        time.sleep(0.05)
+        assert transport.pinned == []
+        assert stub_callback.event_requests() == []
+        assert broker.event_result(event_id)["processed"] is False
+        transport.resolve_override = None
+        set_pause(state, False)
+        assert broker.wait_for_event(event_id, timeout=3.0)
+        assert broker.event_result(event_id)["delivered"] is True
+        assert len(stub_callback.event_requests()) == 1
+    finally:
+        broker.close()
+
+
+def test_http_pause_after_body_read_rejects_before_rpc(
+    tmp_path, monkeypatch, stub_callback
+):
+    config = make_config(tmp_path)
+    pair(config)
+    dashboard = FakeDashboard()
+    with dot_http_server(config, dashboard=dashboard) as (port, secret, gateway):
+        real_loads = json.loads
+        triggered = {"done": False}
+
+        def pausing_loads(data):
+            parsed = real_loads(data)
+            if not triggered["done"]:
+                triggered["done"] = True
+                set_pause(config.state_dir, True)
+            return parsed
+
+        monkeypatch.setattr(dot_server.json, "loads", pausing_loads)
+        code, answer = request_http(
+            port,
+            secret,
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "orrery_status", "arguments": {}},
+            },
+        )
+        assert code == 503
+        assert answer == {"error": "dot_paused"}
+        assert triggered["done"] is True
+        assert dashboard.calls == []
+        set_pause(config.state_dir, False)
+
+
+def test_deliver_test_event_410_keeps_subscription_and_no_writes(
+    tmp_path, stub_callback
+):
+    state = tmp_path / "state"
+    transport = StubTransport(stub_callback)
+    broker = DotEventBroker(state, webhook_client=transport.client)
+    try:
+        broker.subscribe(subscribe_params())
+        stub_callback.responder = event_responder(410, b'{"error":"gone"}')
+        event_id = "evt_test_410"
+        result = broker.deliver_test_event(mail_payload(84), event_id=event_id)
+        assert result["delivered"] is False
+        assert result["processed"] is True
+        assert len(result["deliveries"]) == 1
+        assert result["deliveries"][0]["http_status"] == 410
+        status = broker.status()
+        assert status["subscriptions"] == {"total": 1, "active": 1}
+        assert status["subscription_state"] == "active"
+        assert status["last_event_error"] is None
+        assert len(stub_callback.event_requests()) == 1
+        db = sqlite3.connect(state / "dot-events.sqlite3")
+        try:
+            for table in ("events", "deliveries", "rate_log"):
+                count = db.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE event_id=?", (event_id,)
+                ).fetchone()[0]
+                assert count == 0
+            meta = db.execute(
+                "SELECT COUNT(*) FROM meta WHERE key='last_event_error'"
+            ).fetchone()[0]
+            assert meta == 0
+        finally:
+            db.close()
+    finally:
+        broker.close()
+
+
+def test_deliver_test_event_200_preserves_existing_error(tmp_path, stub_callback):
+    state = tmp_path / "state"
+    transport = StubTransport(stub_callback)
+    broker = DotEventBroker(
+        state,
+        webhook_client=transport.client,
+        retry_delays=(0.01, 0.01, 0.01, 0.01),
+        jitter=0.0,
+        max_attempts=1,
+    )
+    try:
+        broker.subscribe(subscribe_params())
+        stub_callback.responder = event_responder(500, b'{"error":"boom"}')
+        broker.start()
+        broker.enqueue_mail_event(mail_payload(85), event_id="evt_mail_fail")
+        assert broker.wait_for_event("evt_mail_fail", timeout=5.0)
+        assert broker.status()["last_event_error"] == "http_500"
+    finally:
+        broker.close()
+    broker2 = DotEventBroker(state, webhook_client=transport.client)
+    try:
+        stub_callback.responder = event_responder(200)
+        before = broker2.status()["subscriptions"]
+        event_id = "evt_test_ok"
+        result = broker2.deliver_test_event(mail_payload(86), event_id=event_id)
+        assert result["delivered"] is True
+        assert result["http_status"] == 200
+        status = broker2.status()
+        assert status["last_event_error"] == "http_500"
+        assert status["subscriptions"] == before == {"total": 1, "active": 1}
+        db = sqlite3.connect(state / "dot-events.sqlite3")
+        try:
+            for table in ("events", "deliveries", "rate_log"):
+                count = db.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE event_id=?", (event_id,)
+                ).fetchone()[0]
+                assert count == 0
+            meta = db.execute(
+                "SELECT value FROM meta WHERE key='last_event_error'"
+            ).fetchone()[0]
+            assert meta == "http_500"
+        finally:
+            db.close()
+    finally:
+        broker2.close()
+
+
+def test_wait_retry_rechecks_guard_and_passes_event_data(tmp_path, stub_callback):
+    state = tmp_path / "state"
+    transport = StubTransport(stub_callback)
+    seen = []
+    allowed = {"value": True}
+
+    def guard(sub):
+        seen.append(sub)
+        return allowed["value"]
+
+    broker = DotEventBroker(
+        state,
+        webhook_client=transport.client,
+        delivery_guard=guard,
+        retry_delays=(5.0, 5.0, 5.0, 5.0),
+        jitter=0.0,
+    )
+    stub_callback.responder = event_responder(500, b'{"error":"boom"}')
+    try:
+        broker.subscribe(subscribe_params())
+        broker.start()
+        event_id = "evt_mail_guard"
+        broker.enqueue_mail_event(mail_payload(87), event_id=event_id)
+        assert stub_callback.wait_for_event_requests(1, timeout=5.0)
+        assert seen
+        assert seen[-1]["event_data"]["message_id"] == 87
+        assert seen[-1]["event_data"]["machine"] == "machine-a"
+        allowed["value"] = False
+        started = time.monotonic()
+        broker.wake()
+        assert broker.wait_for_event(event_id, timeout=1.5)
+        assert time.monotonic() - started < 1.0
+        result = broker.event_result(event_id)
+        assert result["deliveries"][0]["status"] == "failed"
+        assert result["deliveries"][0]["last_error"] == "delivery_not_allowed"
+        assert len(stub_callback.event_requests()) == 1
+    finally:
+        broker.close()
+
+
+def test_start_refuses_second_broker_and_preserves_wake_port(
+    tmp_path, stub_callback
+):
+    state = tmp_path / "state"
+    transport = StubTransport(stub_callback)
+    broker1 = DotEventBroker(state, webhook_client=transport.client)
+    broker2 = DotEventBroker(state, webhook_client=transport.client)
+    try:
+        broker1.start()
+        wake_path = state / "dot-wake.port"
+        before = wake_path.read_bytes()
+        before_inode = wake_path.stat().st_ino
+        lock_path = state / "dot-events.lock"
+        assert lock_path.exists()
+        assert stat.S_IMODE(lock_path.stat().st_mode) == 0o600
+        with pytest.raises(EventError) as exc:
+            broker2.start()
+        assert exc.value.reason == "already_running"
+        assert wake_path.exists()
+        assert wake_path.read_bytes() == before
+        assert wake_path.stat().st_ino == before_inode
+        assert broker1._thread is not None and broker1._thread.is_alive()
+        assert broker2._thread is None
+    finally:
+        broker2.close()
+        broker1.close()
+    assert not (state / "dot-wake.port").exists()
+    broker3 = DotEventBroker(state, webhook_client=transport.client)
+    try:
+        broker3.start()
+        assert (state / "dot-wake.port").exists()
+    finally:
+        broker3.close()
 
 
 def test_meta_accepted_and_paused_subscribe_blocks_challenge(tmp_path, stub_callback):
