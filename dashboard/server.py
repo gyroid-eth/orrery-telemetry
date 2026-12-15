@@ -5997,7 +5997,9 @@ def _is_wsl() -> bool:
 
 
 def _wsl_distro() -> str:
-    return os.environ.get("WSL_DISTRO_NAME", "").strip()
+    if distro := os.environ.get("WSL_DISTRO_NAME", "").strip():
+        return distro
+    return _wsl_anchor_module().distro_name() if _is_wsl() else ""
 
 
 def _auto_terminal() -> str:
@@ -20202,17 +20204,22 @@ def wsl_anchor_page_lease(body: dict) -> dict:
 
 def _start_wsl_anchor() -> None:
     """Under WSL, hold the distro while agents work; let it stop afterwards."""
-    if not _is_wsl() or not _wsl_distro():
+    if not _is_wsl():
         return
     anchor = _wsl_anchor_module()
     if not anchor.enabled():
+        return
+    distro = _wsl_distro()
+    if not distro:
+        print("wsl-anchor: not started: WSL_DISTRO_NAME is unset and wslpath could not determine the distro name",
+              file=sys.stderr, flush=True)
         return
     directory = anchor.state_dir()
     script = os.path.join(HERE, "wsl_anchor.py")
     controller = anchor.Controller(
         _wsl_anchor_work,
         directory,
-        _wsl_distro(),
+        distro,
         lambda nonce: [sys.executable, script, "hold", str(directory), nonce],
     )
     _WSL_ANCHOR["controller"] = controller
