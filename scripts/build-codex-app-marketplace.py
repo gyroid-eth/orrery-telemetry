@@ -32,7 +32,6 @@ def write_mcp_launcher(plugin_destination: Path, integration_root: Path) -> None
     launcher.write_text(
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
-        "export PYTHONDONTWRITEBYTECODE=1\n"
         "if [[ -z \"${AGENTSTACK_CODEX_APP_INSTALL_DIR:-}\" ]]; then\n"
         f"  export AGENTSTACK_CODEX_APP_INSTALL_DIR={shlex.quote(str(integration_root))}\n"
         "fi\n"

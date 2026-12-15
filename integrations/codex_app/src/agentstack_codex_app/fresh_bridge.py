@@ -136,12 +136,6 @@ class LifecycleQueue(queue.Queue):
         return super().put(item,*args,**kwargs)
 
 
-
-
-
-
-
-
 def child_context(root,session_id,agent_id=None,*,need_transport=False):
     """Host CLI selector over the same observed App route as bootstrap."""
     app=AppContext()
