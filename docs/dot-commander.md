@@ -4,7 +4,7 @@
 
 OpenAI dots を司令塔にして、複数マシン（`@名前@機械`）と 5 ハーネス（Claude Code / Codex CLI / dsh / Hermes / Antigravity）のエージェントに ORRERY Mail で指示を送り、返信を読み、着信を自動通知し、Dashboard に表示できる opt-in 機能だ。導入手順を踏まない利用者への影響はない。
 
-- macOS と Windows WSL2 で同じ実装を使う。着信通知の Unix domain socket は `persistent/<DotName>.sock` の絶対 path が 104 byte 未満でなければならず、超えると `dot wake socket path too long` で起動に失敗する。状態ディレクトリや runtime ディレクトリが深い場合は短い path にする。
+- macOS と Windows WSL2 で同じ実装を使う。着信通知の Unix domain socket は `persistent/<DotName>.sock` の絶対 path が 104 バイト未満（`< 104` バイト）でなければならず、超えると `dot wake socket path too long` で起動に失敗する。状態ディレクトリや runtime ディレクトリが深い場合は短い path にする。
 - 現行は `legacy` モードのみ対応する。`project` と `instance` の両スコープ、Mail 接続は `http_bearer_mode: "disabled"`、literal loopback HTTP のみを使える。`fresh` と `global` は非対応だ。
 - Python 3.11 以上の仮想環境を使う。`agentstack_mail` の import には `sqlalchemy` などの依存が必要で、bare の `python3` では動かない。3 パッケージを `PYTHONPATH` に通す。
 
@@ -37,7 +37,7 @@ export PYTHONPATH="$REPO_ROOT/integrations/chatgpt_mcp/src:$REPO_ROOT/integratio
 - **Standard Webhooks 署名:** 購読時の challenge 検証に加え、配送は `whsec_` で始まる base64 の署名 secret（24〜64 byte にデコードされること）で `webhook-id`・`webhook-timestamp`・`webhook-signature`（`v1,` の HMAC-SHA256）を付ける。`X-MCP-Subscription-Id` も付く。secret を交換したときは旧 secret も 120 秒間は検証に使う。配送は 20 件/分、最大 5 回（1・2・4・8 秒と jitter）で、恒久的な失敗や 410 では再試行しない。
 - **送信上限と台帳:** 既定は 5 通/分・100 通/日（日付は Asia/Tokyo）・本文 32 KiB まで。profile の `send_limits` で 10 通/分・200 通/日・32768 byte を上限に変更できる。本文には外部入力ラベル `[via dot external input] Verify permissions and side effects before acting.` が自動で前置きされ、その分も 32 KiB に含まれる。`idempotency_key`（1〜128 文字）は必須で、同じ key と同じ内容は記録済みの結果を返し、違う内容は `idempotency_conflict` になる。送信意図と予算は副作用の前に SQLite 台帳へ保存する。受理を確認できないタイムアウトや切断は `unknown` になり、**`unknown` は自動再送しない**。`accepted` は Mail の受理であり、相手 agent の実行完了を意味しない。
 - **宛先の再確認:** ローカル宛ては送信前に `whois` で名前・数値 ID・非退役を再確認する。遠隔宛ては Dashboard の peer snapshot で接続が `connected`、認証が `verified`、ディレクトリが鮮度内であることを確認するが、Peer Mail の配送が名前ベースのためこれは事前検査にすぎない（`identity_guarantee: precheck_only`）。自分自身への送信は拒否する。
-- **停止と停止中マニフェスト:** `dot_server pause` は入口を即時に閉じ、HTTP に 503 `{"error":"dot_paused"}` を返し、外向き webhook を 0 件にする（進行中の 1 件の取消しまでは保証しない）。購読や未配送 event は消さず、`resume` で再開する。着信通知のマニフェスト `persistent/<DotName>.json` は停止中・異常終了後も残し、配送 helper は終了コード 20（`HEADLESS_DELIVERY_FAILED`）を返す。`mail-watcher` は `headless_reply_failed` として保持し、同名の tmux セッションへフォールバックしない。
+- **停止と停止中マニフェスト:** `dot_server pause` は一時停止状態にし、購読や未配送 event は消さずに**新規の外向き webhook 配送を停止する**。すでに送信したバイトは取り消せない。ローカルの `dot_sink` は pause 中も通知のローカル受領・SQLite 同期・ACK を継続し得るが、外向き webhook 配送だけを抑止する。pause 中の HTTP は `/healthz` が HTTP 200（`paused: true`）を返し、MCP POST エンドポイントが HTTP 503 `{"error":"dot_paused"}` を返す。`resume` で再開する。着信通知のマニフェスト `persistent/<DotName>.json` は `dot_server serve` が停止・異常終了しても残るため、その状態では配送 helper が終了コード 20（`HEADLESS_DELIVERY_FAILED`）を返し、`mail-watcher` は `headless_reply_failed` として保持して同名の tmux セッションへフォールバックしない。これは `pause` とは別の挙動だ。
 - **`spawn` は非公開:** dot アダプターが公開するツールは読み取り専用の 3 つ（`orrery_status`・`orrery_list_agents`・`orrery_get_agent`）、束縛後は `orrery_read_inbox` を含む読み取り系、送信を有効にしたときだけ `orrery_send_message` が加わる。`spawn` や端末操作・設定変更ツールはない。`ORRERY_MCP_ENABLE_SPAWN` と `ORRERY_MCP_ENABLE_MESSAGE` は 0 または未設定にする（非 0 は起動時に拒否される）。
 - **loopback と Host/Origin:** `serve` は literal loopback（`127.0.0.1`）だけで待ち受け、Host を固定し、`Origin` 付きリクエストと Transfer-Encoding を拒否する。秘密 URL は `/mcp/<secret>` で、`pair --show-url` を付けたときだけ端末画面に出す。チャット・Mail・ログへ書かない。
 
@@ -104,7 +104,7 @@ tmux -L dot-bridge new-session -d -s dot-bridge \
   --subject "<subject>" --body "<body>"
 ```
 
-出力の `delivered` が `true` なら届いている。これは一度きりのローカル試験で、購読や本番の event 状態を変えない。停止中は `error: dot_paused` を返す。
+出力の `delivered` が `true` なら届いている。これは一度きりのローカル試験で、購読や本番の event 状態を変えない。pause 中は `error: dot_paused` を返す。
 
 7. 停止と再開を確かめる。
 
@@ -113,7 +113,7 @@ tmux -L dot-bridge new-session -d -s dot-bridge \
 "$PY" -m orrery_chatgpt_mcp.dot_server resume
 ```
 
-`pause` 中は HTTP が 503 `{"error":"dot_paused"}` を返し、外向き配送は 0 件になる。`resume` で戻る。
+`pause` 中は `/healthz` が HTTP 200（`paused: true`）を返し、MCP POST エンドポイントが HTTP 503 `{"error":"dot_paused"}` を返す。新規の外向き webhook 配送は停止する（すでに送信したバイトは取り消せない）。`dot_sink` が有効な場合もローカル受領・SQLite 同期・ACK は継続し得るが、外向き webhook 配送だけを抑止する。`resume` で戻る。`pause` は `serve` を止めないため、`serve` 停止・異常終了による残存マニフェストの `exit 20` とは別だ。
 
 ### Step 2: 専用 identity 束縛と限定 1 宛先の送受信
 
@@ -148,7 +148,7 @@ chmod 700 "$STATE_DIR" "$STATE_DIR/runtime"
   --profile "$STATE_DIR/dot-binding.json"
 ```
 
-`init` は journal を保存してから正規の登録を 1 回だけ呼び、資格情報を `$STATE_DIR/runtime/agent_token_<dot-name>`（0600）へ保存する。receipt は非秘密の要約だ。**`creation_outcome_unknown` が出たら再試行しない。** journal を残したまま止まり、運用者が whois などで実 ID を確認する。journal を消したり別名で作り直したりしない。`creation_already_attempted` も再試行のサインなので止まる。
+`init` は journal（`$STATE_DIR/dot-create-journal.json`）を保存してから正規の登録を 1 回だけ呼び、資格情報を `$STATE_DIR/runtime/agent_token_<dot-name>`（0600）へ保存する。標準出力に返る receipt（`orrery-dot-created-v1`）は非秘密の要約だが、**journal には生の `registration_token` が記録される秘密ファイルだ**。receipt と混同せず、journal は共有・貼付せず、退役（`retire`）後も絶対に共有・貼付せず、撤去時に安全に削除する。**`creation_outcome_unknown` が出たら再試行しない。** 調査中は journal を消さずに残して止まり、運用者が whois などで実 ID を確認する。journal を消したり別名で作り直したりしない。`creation_already_attempted` も再試行のサインなので止まる。
 
 3. 生成された `$STATE_DIR/dot-binding.json`（0600 を維持）に、テスト宛先 1 体と `local` だけの `scope_policy` を追加する。
 
@@ -190,9 +190,9 @@ export ORRERY_DOT_BINDING_PATH="$STATE_DIR/dot-binding.json"
 export ORRERY_DOT_RUNTIME_DIR="${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runtime}"
 ```
 
-起動時に自分の環境へ `ORRERY_DOT_RUNTIME_MANIFEST=<manifest の realpath>` を載せるため 1 回だけ `execve` で再実行し、`persistent/<DotName>.json` と `persistent/<DotName>.sock`（0600）を自動で作る。手でマニフェストやソケットを書かない。`persistent` とファイルは所有者専用で、path が 104 byte を超えないことを確認する。lock ファイル `.<DotName>.sink.lock` は終了後も残り、異常終了時は socket も残ることがある。
+起動時に自分の環境へ `ORRERY_DOT_RUNTIME_MANIFEST=<manifest の realpath>` を載せるため 1 回だけ `execve` で再実行し、`persistent/<DotName>.json` と `persistent/<DotName>.sock`（0600）を自動で作る。手でマニフェストやソケットを書かない。`persistent` とファイルは所有者専用で、Unix socket path が 104 バイト未満（`< 104` バイト）であることを確認する。lock ファイル `.<DotName>.sink.lock` は終了後も残り、異常終了時は socket も残ることがある。
 
-2. 許可済みの宛先から Mail を 1 通送ってもらい、人手なしで OpenAI/ChatGPT へ `orrery.mail.received` が届くことを確認する。`mail-watcher` はシグナルを受けると `bin/agentstack-persistent-deliver` を呼び、helper はマニフェストで event-sink を確認して Unix socket へ通知 ID を送り、最大 2 秒で `accepted` を待つ。sink は通知 ID を即座に永続化して応答し、その後に受信箱の同期・ACK・webhook 配送を非同期で進める。tmux ペインは起動しない。許可外の送信者からの Mail は `quarantined=1` になり通知されないことを合わせて確認する。`orrery_status` で `event_sink.enabled`・`events.subscription_state`・`quarantined_count` を確認できる。
+2. 許可済みの宛先から Mail を 1 通送ってもらい、人手なしで OpenAI/ChatGPT へ `orrery.mail.received` が届くことを確認する。`mail-watcher` はシグナルを受けると `bin/agentstack-persistent-deliver` を呼び、helper はマニフェストで event-sink を確認して、通知 JSON オブジェクト（`message`）を `0600` の Unix socket へ渡し、最大 2 秒で応答を待つ。`dot_sink` は通知を受け取り、SQLite に最大 `message_id` を永続化してから `accepted` を返し、その後に受信箱の同期・ACK・webhook 配送を非同期で進める。tmux ペインは起動しない。許可外の送信者からの Mail は `quarantined=1` になり通知されないことを合わせて確認する。`orrery_status` で `event_sink.enabled`・`events.subscription_state`・`quarantined_count` を確認できる。
 
 3. Dashboard を開く。名簿・Planetarium・Lineage・cockpit の小地図に dot が 1 体の agent として出て、専用アイコン `dot.svg`（OpenAI dot）が表示される。Dashboard は `persistent/<DotName>.json` の名前・agent_id・project・server_instance_id・プロセス生存・環境の `ORRERY_DOT_RUNTIME_MANIFEST` を検証してから実行中として表示する。停止中や不正なマニフェストは実行中として扱わず、登録済みの行は `gone` などとして残る場合がある。任意の PNG を使うときは `AGENTSTACK_PORTRAITS_DIR` に `<DotName>.png` を置くか、`AGENTSTACK_CUSTOM_PORTRAITS` の JSON で `{"<DotName>": "<png-stem>"}` を対応付け、Dashboard を再起動して反映する。
 
@@ -200,17 +200,27 @@ dot は端末を持たない（`terminal=false`）。Dashboard から Exit で�
 
 ### エージェントに読ませて導入するプロンプト例
 
-次の文をエージェントに渡し、`<...>` を確認済みの値に置き換える。人手の境界を越える操作はエージェントに実行させず、人が引き受ける。
+次の文をエージェントに渡し、`<...>` を確認済みの値に置き換える。2 段階で進め、人の明示承認ゲートを越えるまで live の Mail 登録や `~/.agentstack` への書込みをさせない。
 
 ```text
-リポジトリ <checkout-root> と project <project-key> で、docs/dot-commander.md を読んで OpenAI dot 連携を手動導入して。
-条件:
-- 専用 STATE_DIR は $HOME/.config/orrery-dot（0700）。~/.agentstack 配下へは書かない。live のサービスとポート（8765/8770/8781/8791/18765）に触らない。
+リポジトリ <checkout-root> と project <project-key> で、docs/dot-commander.md を読んで OpenAI dot 連携を手動導入して。作業は Phase A → 人の承認ゲート → Phase B の順で進める。
+
+Phase A（隔離段階・Step 1 のみ）:
+- 専用 STATE_DIR は $HOME/.config/orrery-dot（0700）。~/.agentstack 配下へは書かない。live のサービス、live Mail、live のポート（8765/8770/8781/8791/18765）に触らない。live Mail への登録も行わない。
 - 待受は空きポート <port>、tmux は -L dot-bridge の隔離ソケットだけを使う。
-- 秘密 URL の表示、Secure MCP Tunnel の設定、ChatGPT Plugin の登録と Rescan、live enrollment の承認は人が行う。該当箇所で止めて、人が完了するのを待つ。秘密 URL・token・実 ID をチャットや Mail やログへ書かない。
-- Step 1 は pair → check → serve → 購読確認 → emit-test-event → pause/resume まで確認する。
-- Step 2 は $STATE_DIR/runtime（0700）と $STATE_DIR/dot-connection.json（0600、expected_server_instance_id を固定）を用意し、dot_binding init は人の承認後に 1 回だけ実行する。creation_outcome_unknown なら再試行せず停止して報告する。scope_policy は最初はテスト宛先 1 体と local だけにする。dot_binding check の後に ORRERY_MCP_ENABLE_SEND=1 と ORRERY_DOT_BINDING_PATH を設定して serve を再起動し、4 ツールと 1 通の送信・返信読取を確認する。
-- Step 3 は ORRERY_DOT_RUNTIME_DIR="${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runtime}" で serve を再起動し、persistent/<DotName>.json と .sock の自動生成、許可済み宛先からの自動通知、Dashboard の表示を確認する。
+- Step 1 のうち、隔離状態 dir の準備、pair、check、隔離 tmux での serve 起動までを行い、そこで一旦停止して報告する。秘密 URL は端末画面だけで確認し、チャットや Mail やログへ書かない。
+- Phase A では dot_binding init と ORRERY_DOT_RUNTIME_DIR の有効化を行わない。
+
+人の承認ゲート:
+- 人が Secure MCP Tunnel の設定と ChatGPT Plugin の登録・Rescan を行い、次の承認を与えるまで待つ。
+- 明示承認の対象は、接続先 Mail、scope_policy（最初はテスト宛先 1 体と local だけ）、書込み先（$ORRERY_DOT_RUNTIME_DIR として ~/.agentstack/runtime 配下の persistent/ にマニフェストを置くことを含む）、live enrollment の実行可否だ。
+- 明示承認を受けるまで ~/.agentstack 配下へ書かず、dot_binding init も実行しない。秘密 URL・token・実 ID をチャットや Mail やログへ書かない。
+
+Phase B（承認後の Step 2–3）:
+- 人の明示承認を受けた後だけ、Step 1 の購読確認・emit-test-event・pause/resume を確認する。
+- 承認済みの接続先 Mail で $STATE_DIR/runtime（0700）と $STATE_DIR/dot-connection.json（0600、expected_server_instance_id を固定）を用意し、dot_binding init を 1 回だけ実行する。creation_outcome_unknown なら再試行せず停止して報告する。dot-create-journal.json は registration_token を含む秘密なので共有・貼付せず、撤去時に安全に削除する。
+- scope_policy は承認された内容（最初はテスト宛先 1 体と local だけ）に設定する。dot_binding check の後に ORRERY_MCP_ENABLE_SEND=1 と ORRERY_DOT_BINDING_PATH を設定して serve を再起動し、4 ツールと 1 通の送信・返信読取を確認する。
+- 書込み先が承認済みなら、ORRERY_DOT_RUNTIME_DIR="${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runtime}" で serve を再起動し、persistent/<DotName>.json と .sock の自動生成、許可済み宛先からの自動通知、Dashboard の表示を確認する。
 - 実行したコマンド、確認結果、止まった箇所をそのまま報告する。未完了を完了と書かない。
 ```
 
@@ -218,14 +228,14 @@ dot は端末を持たない（`terminal=false`）。Dashboard から Exit で�
 
 ### 止め方と完全撤去
 
-- 即時に止める: `"$PY" -m orrery_chatgpt_mcp.dot_server pause`。全 HTTP 入口は 503 になり、外向き webhook は 0 件になる。`resume` で戻る。
+- 即時に止める: `"$PY" -m orrery_chatgpt_mcp.dot_server pause`。一時停止状態になり、`/healthz` は HTTP 200（`paused: true`）、MCP POST エンドポイントは HTTP 503 `{"error":"dot_paused"}` を返す。新規の外向き webhook 配送は停止する（すでに送信したバイトは取り消せない）。`dot_sink` はローカル受領・SQLite 同期・ACK を継続し得るが、外向き webhook 配送だけを抑止する。`resume` で戻る。残存マニフェストによる `exit 20` は `serve` が停止・異常終了している状態の挙動で、`pause` とは別だ。
 - 送信だけ止める: `ORRERY_MCP_ENABLE_SEND=0` にして `serve` を再起動する。読み取りと通知は残り、`orrery_send_message` は非公開になる。
 - 完全に撤去する順序:
   1. `serve` を Ctrl+C または隔離 tmux のセッション停止で止める。
   2. `"$PY" -m orrery_chatgpt_mcp.dot_binding retire --profile "$STATE_DIR/dot-binding.json"` で専用 identity を退役させる。token と binding profile と lock が消える（既に退役済みなら `already_retired`）。
   3. runtime ディレクトリの `persistent/<DotName>.json`・`persistent/<DotName>.sock`・`persistent/.<DotName>.sink.lock` を手動で削除する（停止中もマニフェストが残るため）。正確な `<DotName>` だけを対象にする。
   4. `tmux -L dot-bridge kill-server` で隔離ソケットのサーバーを止める。**`-L dot-bridge` を省いて `tmux kill-server` を実行しない。** 既定の tmux サーバーと無関係なセッションまで止まる。
-  5. 専用 `$STATE_DIR` が不要なら、pairing secret・作成 journal（`dot_binding retire` は消さない）・ローカル DB を含めて削除する。ChatGPT 側の Plugin 登録と Secure MCP Tunnel も人が削除・停止する。
+  5. 専用 `$STATE_DIR` が不要なら、pairing secret・作成 journal（`dot-create-journal.json` は生の `registration_token` を含む秘密で、`dot_binding retire` は消さない。退役後も共有・貼付せず、ここで安全に削除する）・ローカル DB を含めて削除する。ChatGPT 側の Plugin 登録と Secure MCP Tunnel も人が削除・停止する。
 
 ### 公式 URL
 

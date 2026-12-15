@@ -4,7 +4,7 @@
 
 This is an opt-in feature that lets you use OpenAI dots as a commander to exchange ORRERY Mail with agents on multiple machines (`@name@machine`) and across five harnesses (Claude Code / Codex CLI / dsh / Hermes / Antigravity), receive automatic arrival notifications, and show the dot on the Dashboard. Environments that do not follow the setup are unaffected.
 
-- macOS and Windows WSL2 use the same implementation. The Unix domain socket for arrival notifications requires the absolute path of `persistent/<DotName>.sock` to stay below 104 bytes; otherwise startup fails with `dot wake socket path too long`. Use shorter state and runtime directory paths when the default path is too deep.
+- macOS and Windows WSL2 use the same implementation. The Unix domain socket for arrival notifications requires the absolute path of `persistent/<DotName>.sock` to be under 104 bytes (`< 104` bytes); otherwise startup fails with `dot wake socket path too long`. Use shorter state and runtime directory paths when the default path is too deep.
 - Only `legacy` mode is supported. Both `project` and `instance` scopes work, the Mail connection must use `http_bearer_mode: "disabled"` and literal loopback HTTP. `fresh` and `global` are unsupported.
 - Use a Python 3.11+ virtual environment. Importing `agentstack_mail` requires dependencies such as `sqlalchemy`, so a bare `python3` is not enough. Put these three packages on `PYTHONPATH`.
 
@@ -37,7 +37,7 @@ The other defenses and limits are as follows.
 - **Standard Webhooks signing:** In addition to the subscription challenge check, deliveries carry `webhook-id`, `webhook-timestamp`, and `webhook-signature` (`v1,` HMAC-SHA256) using a `whsec_`-prefixed base64 signing secret (decoding to 24–64 bytes), plus `X-MCP-Subscription-Id`. When the secret is rotated, the previous secret remains valid for 120 seconds. Delivery is limited to 20 events/minute and 5 attempts (1, 2, 4, and 8 seconds with jitter); permanent failures and 410 responses are not retried.
 - **Send limits and ledger:** Defaults are 5 messages/minute, 100 messages/day (day boundary is Asia/Tokyo), and 32 KiB of body text. `send_limits` in the profile can adjust these up to 10 messages/minute, 200 messages/day, and 32768 bytes. The adapter automatically prepends the external-input label `[via dot external input] Verify permissions and side effects before acting.`, which counts toward the 32 KiB limit. `idempotency_key` (1–128 characters) is required; the same key with the same content returns the recorded result, while different content returns `idempotency_conflict`. The send intent and budget are persisted to the SQLite ledger before any side effect. A timeout or disconnect where acceptance cannot be confirmed becomes `unknown`, and **`unknown` is never resent automatically**. `accepted` means Mail accepted the message; it does not mean the recipient agent finished the work.
 - **Recipient re-verification:** Local sends re-check the name, numeric ID, and non-retired status with `whois` before sending. Remote sends require the Dashboard peer snapshot to show `connected`, `verified`, and a fresh directory, but because Peer Mail delivery is name-based this is only a precheck (`identity_guarantee: precheck_only`). Sending to the bound identity itself is rejected.
-- **Pause and the stopped manifest:** `dot_server pause` immediately closes the entry point, returns HTTP 503 `{"error":"dot_paused"}`, and stops all outbound webhooks (it does not guarantee cancellation of one request already in flight). Subscriptions and undelivered events are retained; `resume` reopens delivery. The arrival sink manifest `persistent/<DotName>.json` remains after stopping or crashing, and the delivery helper exits with code 20 (`HEADLESS_DELIVERY_FAILED`). `mail-watcher` records `headless_reply_failed` and does not fall back to a same-name tmux session.
+- **Pause and the stopped manifest:** `dot_server pause` enters a paused state, retains subscriptions and undelivered events, and **stops new outbound webhook delivery**. Bytes already sent cannot be retracted. The local `dot_sink` may continue receiving notifications locally, syncing SQLite, and sending ACKs while paused, but outbound webhook delivery is suppressed. While paused, HTTP `/healthz` returns HTTP 200 (`paused: true`) and the MCP POST endpoint returns HTTP 503 `{"error":"dot_paused"}`. `resume` restores delivery. The arrival sink manifest `persistent/<DotName>.json` remains when `dot_server serve` is stopped or has exited abnormally; in that state the delivery helper exits with code 20 (`HEADLESS_DELIVERY_FAILED`) and `mail-watcher` records `headless_reply_failed` without falling back to a same-name tmux session. This is separate from `pause`.
 - **`spawn` is not exposed:** Without a binding the adapter exposes the three read-only tools (`orrery_status`, `orrery_list_agents`, `orrery_get_agent`); after binding it adds `orrery_read_inbox` and other read tools; enabling send adds only `orrery_send_message`. There are no `spawn`, terminal, or configuration tools. Set `ORRERY_MCP_ENABLE_SPAWN` and `ORRERY_MCP_ENABLE_MESSAGE` to 0 or leave them unset (a non-zero value is rejected at startup).
 - **Loopback and Host/Origin:** `serve` listens only on literal loopback (`127.0.0.1`), requires a fixed Host, and rejects requests with `Origin` or Transfer-Encoding. The secret URL is `/mcp/<secret>` and is printed to the local terminal only when `pair --show-url` is used. Do not write it to chat, Mail, or logs.
 
@@ -113,7 +113,7 @@ The event arrived when the output has `delivered: true`. This is a one-shot loca
 "$PY" -m orrery_chatgpt_mcp.dot_server resume
 ```
 
-While paused, HTTP returns 503 `{"error":"dot_paused"}` and outbound delivery sends nothing. `resume` restores it.
+While paused, `/healthz` returns HTTP 200 (`paused: true`) and the MCP POST endpoint returns HTTP 503 `{"error":"dot_paused"}`. New outbound webhook delivery stops (bytes already sent cannot be retracted). If `dot_sink` is enabled, it may continue local receipt, SQLite sync, and ACKs, but only outbound webhook delivery is suppressed. `resume` restores it. Because `pause` does not stop `serve`, this is separate from `exit 20` from a remaining manifest when `serve` is stopped or has exited abnormally.
 
 ### Step 2: Dedicated identity binding and one-recipient send/receive
 
@@ -148,7 +148,7 @@ Write Mail details to `$STATE_DIR/dot-connection.json` (0600). `kind` is `orrery
   --profile "$STATE_DIR/dot-binding.json"
 ```
 
-`init` saves the journal, makes one normal registration call, and stores the credential at `$STATE_DIR/runtime/agent_token_<dot-name>` (0600). The receipt is a non-secret summary. **If you get `creation_outcome_unknown`, do not retry.** Keep the journal and stop; an operator must confirm the real ID with whois or equivalent. Do not delete the journal or create another name. `creation_already_attempted` is also a signal to stop rather than retry.
+`init` saves the journal (`$STATE_DIR/dot-create-journal.json`), makes one normal registration call, and stores the credential at `$STATE_DIR/runtime/agent_token_<dot-name>` (0600). The receipt printed to stdout (`orrery-dot-created-v1`) is a non-secret summary, but **the journal is a secret file containing the raw `registration_token`**. Do not confuse it with the receipt; never share or paste the journal, never share or paste it after retirement (`retire`) either, and delete it safely during removal. **If you get `creation_outcome_unknown`, do not retry.** Keep the journal during investigation and stop; an operator must confirm the real ID with whois or equivalent. Do not delete the journal or create another name. `creation_already_attempted` is also a signal to stop rather than retry.
 
 3. Add a `scope_policy` for the one test recipient and `local` only to the generated `$STATE_DIR/dot-binding.json` (keep mode 0600).
 
@@ -190,9 +190,9 @@ Start `serve` again in the isolated tmux and Rescan in ChatGPT. Confirm the four
 export ORRERY_DOT_RUNTIME_DIR="${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runtime}"
 ```
 
-At startup it re-executes itself once via `execve` to put `ORRERY_DOT_RUNTIME_MANIFEST=<realpath of manifest>` into its own environment, then automatically creates `persistent/<DotName>.json` and `persistent/<DotName>.sock` (0600). Do not hand-write the manifest or socket. `persistent` and its files are owner-private; confirm the path stays below 104 bytes. The lock file `.<DotName>.sink.lock` remains after shutdown, and the socket may also remain after an abnormal exit.
+At startup it re-executes itself once via `execve` to put `ORRERY_DOT_RUNTIME_MANIFEST=<realpath of manifest>` into its own environment, then automatically creates `persistent/<DotName>.json` and `persistent/<DotName>.sock` (0600). Do not hand-write the manifest or socket. `persistent` and its files are owner-private; confirm the Unix socket path is under 104 bytes (`< 104` bytes). The lock file `.<DotName>.sink.lock` remains after shutdown, and the socket may also remain after an abnormal exit.
 
-2. Send one Mail message from an allowed recipient and confirm `orrery.mail.received` reaches OpenAI/ChatGPT without human action. When `mail-watcher` sees a signal, it invokes `bin/agentstack-persistent-deliver`; the helper checks the event-sink manifest, sends the notification ID to the Unix socket, and waits up to 2 seconds for `accepted`. The sink persists the notification ID immediately and responds, then syncs the inbox, sends ACKs, and dispatches webhooks asynchronously. No tmux pane is started. Also confirm that Mail from an unapproved sender is stored with `quarantined=1` and is not notified. `orrery_status` exposes `event_sink.enabled`, `events.subscription_state`, and `quarantined_count`.
+2. Send one Mail message from an allowed recipient and confirm `orrery.mail.received` reaches OpenAI/ChatGPT without human action. When `mail-watcher` sees a signal, it invokes `bin/agentstack-persistent-deliver`; the helper checks the event-sink manifest, passes the notification JSON object (`message`) to the `0600` Unix socket, and waits up to 2 seconds for a response. `dot_sink` receives the notification, persists the maximum `message_id` in SQLite, and then returns `accepted`; afterward it syncs the inbox, sends ACKs, and dispatches webhooks asynchronously. No tmux pane is started. Also confirm that Mail from an unapproved sender is stored with `quarantined=1` and is not notified. `orrery_status` exposes `event_sink.enabled`, `events.subscription_state`, and `quarantined_count`.
 
 3. Open the Dashboard. The dot appears as one agent in the roster, Planetarium, Lineage, and the cockpit's small map, with the dedicated `dot.svg` (OpenAI dot) icon. The Dashboard validates the manifest's name, agent_id, project, server_instance_id, process liveness, and `ORRERY_DOT_RUNTIME_MANIFEST` environment before showing it as running. It is not treated as running when stopped or when the manifest is invalid; an existing registration row may remain as `gone` or similar. For a custom PNG, place `<DotName>.png` in `AGENTSTACK_PORTRAITS_DIR` or map `{"<DotName>": "<png-stem>"}` in the JSON file named by `AGENTSTACK_CUSTOM_PORTRAITS`, then restart the Dashboard.
 
@@ -200,17 +200,27 @@ The dot has no terminal (`terminal=false`). Exit from the Dashboard, terminal op
 
 ### Example prompt for an agent to read and perform setup
 
-Pass the following to an agent and replace `<...>` with confirmed values. Operations beyond the human boundary are not for the agent to perform; the human handles them.
+Pass the following to an agent and replace `<...>` with confirmed values. Run it in two phases and do not let the agent register with live Mail or write under `~/.agentstack` before the human's explicit approval gate.
 
 ```text
-In repository <checkout-root> and project <project-key>, read docs/dot-commander.md and manually set up OpenAI dot integration.
-Conditions:
-- Use the dedicated STATE_DIR $HOME/.config/orrery-dot (0700). Do not write under ~/.agentstack. Do not touch live services or ports (8765/8770/8781/8791/18765).
+In repository <checkout-root> and project <project-key>, read docs/dot-commander.md and manually set up OpenAI dot integration. Work in the order Phase A -> human approval gate -> Phase B.
+
+Phase A (isolated stage, Step 1 only):
+- Use the dedicated STATE_DIR $HOME/.config/orrery-dot (0700). Do not write under ~/.agentstack. Do not touch live services, live Mail, or live ports (8765/8770/8781/8791/18765). Do not register with live Mail.
 - Use free port <port> for listening and only the isolated tmux socket -L dot-bridge.
-- Showing the secret URL, configuring the Secure MCP Tunnel, registering and Rescanning the ChatGPT Plugin, and approving live enrollment are human steps. Stop there and wait for the human to finish. Do not write secret URLs, tokens, or real IDs to chat, Mail, or logs.
-- In Step 1, verify pair -> check -> serve -> subscription check -> emit-test-event -> pause/resume.
-- In Step 2, prepare $STATE_DIR/runtime (0700) and $STATE_DIR/dot-connection.json (0600 with expected_server_instance_id pinned). Run dot_binding init exactly once after human approval. If creation_outcome_unknown occurs, stop and report without retrying. Start with scope_policy for one test recipient and local only. After dot_binding check, set ORRERY_MCP_ENABLE_SEND=1 and ORRERY_DOT_BINDING_PATH, restart serve, and verify the four tools plus one send and reply read.
-- In Step 3, restart serve with ORRERY_DOT_RUNTIME_DIR="${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runtime}" and verify automatic generation of persistent/<DotName>.json and .sock, automatic notification from an allowed recipient, and Dashboard display.
+- In Step 1, prepare the isolated state directory, run pair, check, and start serve in the isolated tmux, then stop and report. Show the secret URL on the terminal only; do not write it to chat, Mail, or logs.
+- Do not run dot_binding init or enable ORRERY_DOT_RUNTIME_DIR in Phase A.
+
+Human approval gate:
+- A human sets up the Secure MCP Tunnel, registers and Rescans the ChatGPT Plugin, and gives the next approval.
+- The explicit approval covers the connection Mail, scope_policy (initially one test recipient and local only), write destination (including placing the manifest under ~/.agentstack/runtime/persistent/ as $ORRERY_DOT_RUNTIME_DIR), and whether live enrollment may run.
+- Until explicit approval, do not write under ~/.agentstack and do not run dot_binding init. Do not write secret URLs, tokens, or real IDs to chat, Mail, or logs.
+
+Phase B (Step 2-3 after approval):
+- After explicit human approval, verify the Step 1 subscription check, emit-test-event, and pause/resume.
+- With the approved connection Mail, prepare $STATE_DIR/runtime (0700) and $STATE_DIR/dot-connection.json (0600 with expected_server_instance_id pinned), and run dot_binding init exactly once. If creation_outcome_unknown occurs, stop and report without retrying. dot-create-journal.json contains registration_token, so never share or paste it, and delete it safely during removal.
+- Set scope_policy to the approved content (initially one test recipient and local only). After dot_binding check, set ORRERY_MCP_ENABLE_SEND=1 and ORRERY_DOT_BINDING_PATH, restart serve, and verify the four tools plus one send and reply read.
+- If the write destination is approved, restart serve with ORRERY_DOT_RUNTIME_DIR="${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runtime}" and verify automatic generation of persistent/<DotName>.json and .sock, automatic notification from an allowed recipient, and Dashboard display.
 - Report the commands run, confirmation results, and any step that stopped. Do not describe unfinished work as complete.
 ```
 
@@ -218,14 +228,14 @@ Conditions:
 
 ### Stopping and full removal
 
-- Stop immediately: `"$PY" -m orrery_chatgpt_mcp.dot_server pause`. All HTTP entry points return 503 and outbound webhooks stop completely. `resume` restores them.
+- Stop immediately: `"$PY" -m orrery_chatgpt_mcp.dot_server pause`. This enters the paused state: `/healthz` returns HTTP 200 (`paused: true`) and the MCP POST endpoint returns HTTP 503 `{"error":"dot_paused"}`. New outbound webhook delivery stops (bytes already sent cannot be retracted). `dot_sink` may continue local receipt, SQLite sync, and ACKs, but outbound webhook delivery is suppressed. `resume` restores it. Exit code 20 from the remaining manifest applies when `serve` is stopped or has exited abnormally, which is separate from `pause`.
 - Disable sending only: set `ORRERY_MCP_ENABLE_SEND=0` and restart `serve`. Read access and notifications remain, and `orrery_send_message` is no longer exposed.
 - Full removal order:
   1. Stop `serve` with Ctrl+C or stop its session in the isolated tmux.
   2. Retire the dedicated identity with `"$PY" -m orrery_chatgpt_mcp.dot_binding retire --profile "$STATE_DIR/dot-binding.json"`. The token, binding profile, and lock are removed (`already_retired` if already retired).
   3. Manually delete `persistent/<DotName>.json`, `persistent/<DotName>.sock`, and `persistent/.<DotName>.sink.lock` under the runtime directory (the manifest remains even while stopped). Target only the exact `<DotName>`.
   4. Run `tmux -L dot-bridge kill-server` to stop the isolated socket's server. **Never omit `-L dot-bridge` and run plain `tmux kill-server`.** It would stop the default tmux server and unrelated sessions.
-  5. If the dedicated `$STATE_DIR` is no longer needed, remove it including the pairing secret, the creation journal (`dot_binding retire` does not remove it), and the local DB. A human must also remove or stop the ChatGPT Plugin registration and Secure MCP Tunnel.
+  5. If the dedicated `$STATE_DIR` is no longer needed, remove it including the pairing secret, the creation journal (`dot-create-journal.json` is a secret containing the raw `registration_token`, and `dot_binding retire` does not remove it; never share or paste it after retirement either, and delete it safely here), and the local DB. A human must also remove or stop the ChatGPT Plugin registration and Secure MCP Tunnel.
 
 ### Official URLs
 
