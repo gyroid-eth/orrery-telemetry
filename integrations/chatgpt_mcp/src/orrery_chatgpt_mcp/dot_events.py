@@ -571,7 +571,12 @@ class DotEventBroker:
         sub = self._load_subscription(sub_id)
         if sub is None or sub["refresh_before"] <= self._clock():
             return False
-        return self._guard_allows(sub, data)
+        if not self._guard_allows(sub, data):
+            return False
+        sub = self._load_subscription(sub_id)
+        if sub is None or sub["refresh_before"] <= self._clock():
+            return False
+        return self._allow_send()
 
     def _old_secret_for(self, sub: dict) -> str | None:
         expires = sub.get("old_secret_expires_at")

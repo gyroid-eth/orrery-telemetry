@@ -1469,6 +1469,34 @@ def test_delivery_allow_send_rechecks_subscription_and_expiry(
         broker.close()
 
 
+def test_send_allowed_rechecks_after_guard(tmp_path, stub_callback):
+    state = tmp_path / "state"
+    transport = StubTransport(stub_callback)
+    mode = {"action": None}
+
+    def guard(sub):
+        if mode["action"] == "pause":
+            set_pause(state, True)
+        elif mode["action"] == "unsubscribe":
+            broker.unsubscribe(subscribe_params())
+        return True
+
+    broker = DotEventBroker(
+        state, webhook_client=transport.client, delivery_guard=guard
+    )
+    try:
+        result = broker.subscribe(subscribe_params())
+        sub_id = result["id"]
+        assert broker._send_allowed(sub_id, mail_payload(89)) is True
+        mode["action"] = "pause"
+        assert broker._send_allowed(sub_id, mail_payload(89)) is False
+        set_pause(state, False)
+        mode["action"] = "unsubscribe"
+        assert broker._send_allowed(sub_id, mail_payload(89)) is False
+    finally:
+        broker.close()
+
+
 def test_http_pause_after_body_read_rejects_before_rpc(
     tmp_path, monkeypatch, stub_callback
 ):
