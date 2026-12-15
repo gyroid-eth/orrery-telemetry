@@ -156,7 +156,10 @@ def test_real_payload_to_setup_builder_and_regular_fake_claude_launch(tmp_path):
             manifest = market / '.agents/plugins/marketplace.json'
             assert json.loads(manifest.read_text())['name'] == 'orrery-fresh'
             plugin = market / 'plugins/agentstack-codex-app'
-            assert (plugin / 'schemas/migrations/001_delivery_state.sql').is_file()
+            assert not (plugin / 'schemas').exists()
+            assert not (plugin / 'src/agentstack_codex_app/mcp_server.py').exists()
+            assert (plugin / 'src/agentstack_codex_app/hook_entry.py').is_file()
+            assert (plugin / 'src/agentstack_codex_app/fresh_bridge.py').is_file()
             assert (plugin / 'src/agentstack_codex_app/_global-client-loader.sh').read_bytes() == (install / 'bin/lib/global-client-loader.sh').read_bytes()
             binary = tmp_path / 'fake-claude'
             binary.write_text('#!' + sys.executable + '\n' + NATIVE);binary.chmod(0o700)

@@ -37349,7 +37349,8 @@ async function watchSpawnLaunch(name,dir,limitMs=SPAWN_WATCH_DEFAULT_MS,wslWarni
         '> '+name+' :: tmux session ready'+wslWarning,!!wslWarning,wslWarning?10000:undefined);
       setTimeout(()=>{ netTick(); },300);
     }else{
-      toast('✕ SPAWN FAILED','> '+name+' :: '+(j.error||'launcher failed')+' · task draft saved',true);
+      const failure=j.failure&&typeof j.failure.text==='string'?j.failure.text:'';
+      toast('✕ SPAWN FAILED','> '+name+' :: '+(failure||j.error||'launcher failed')+' · task draft saved',true);
     }
     return;
   }
@@ -38145,7 +38146,8 @@ async function submitSpawn(){
     btn.classList.remove('busy');
     SPM('newbtn').classList.remove('busy');
     if(!j.ok){
-      setSpawnStat('✕ '+(j.error||'spawn failed')+(j.hint?' · '+j.hint:'')+
+      const failure=j.failure&&typeof j.failure.text==='string'?j.failure.text:'';
+      setSpawnStat('✕ '+(failure||j.error||'spawn failed')+(j.hint?' · '+j.hint:'')+
         (draftSaved?' · task draft saved':' · task remains in this form'),'err');
       updateSpawnButton();
       return;

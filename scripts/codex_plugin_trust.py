@@ -180,19 +180,25 @@ def cached_hook_root(home: Path, plugin_id: str, hooks: list[dict]) -> Path:
 
 def check_hook_approval(binary: str, home: Path, cwd: Path, plugin_id: str | None,
                         plugin_root: Path | None = None) -> int:
-    """Return 20 for review required, 21 for an unverifiable approval state."""
+    """Return 20 review required, 21 unverifiable, 22 absent, 23 disabled."""
     import tomllib
     try:
         if plugin_id is None:
             try:
                 config = tomllib.loads((home / 'config.toml').read_text(encoding='utf-8'))
             except FileNotFoundError:
-                return 0
-            required = {key for key, plugin in config.get('plugins', {}).items()
-                        if key.startswith('agentstack-codex-app@') and isinstance(plugin, dict)
-                        and plugin.get('enabled', True) is not False}
+                print('ORRERY Codex plugin is not installed in this Codex home.')
+                return 22
+            found = {key: plugin for key, plugin in config.get('plugins', {}).items()
+                     if key.startswith('agentstack-codex-app@') and isinstance(plugin, dict)}
+            if not found:
+                print('ORRERY Codex plugin is not installed in this Codex home.')
+                return 22
+            required = {key for key, plugin in found.items()
+                        if plugin.get('enabled', True) is not False}
             if not required:
-                return 0
+                print('ORRERY Codex plugin is disabled in this Codex home.')
+                return 23
         else:
             required = {plugin_id}
         home, cwd = home.resolve(), cwd.resolve()

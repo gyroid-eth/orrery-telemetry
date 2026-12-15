@@ -1825,6 +1825,38 @@ def test_rendered_watcher_waits_for_the_server_verdict_deadline():
     assert limits["huge"] == 3600000
 
 
+def test_async_spawn_failure_toast_uses_the_public_failure_text():
+    if shutil.which("node") is None:
+        pytest.skip("node is required to run the dashboard watcher")
+    text = (pathlib.Path(server.__file__).parent / "index.html").read_text(encoding="utf-8")
+    match = re.search(r"\nasync function watchSpawnLaunch\(.*?\n\}", text, re.DOTALL)
+    assert match
+    harness = r"""
+let now=0;
+Date.now=()=>now;
+globalThis.setTimeout=(fn)=>{now+=1;Promise.resolve().then(fn);return 0;};
+let toastValue=null;
+const toast=(title,message,error)=>{toastValue={title,message,error};};
+const clearSpawnTaskDraft=()=>{};
+const netTick=()=>{};
+globalThis.fetch=async()=>({json:async()=>({
+  ok:true,state:'failed',error:'spawn launcher exited with status 1',
+  failure:{text:'The current ORRERY hooks need review. Open Codex /hooks.'},
+})});
+(async()=>{
+  await watchSpawnLaunch('FixtureAgent','/fixture',1);
+  process.stdout.write(JSON.stringify(toastValue));
+})().catch(error=>{console.error(error);process.exit(1);});
+"""
+    result = _REAL_RUN(["node", "-e", match.group(0) + "\n" + harness],
+                       capture_output=True, text=True, timeout=10, check=False)
+    assert result.returncode == 0, result.stderr
+    toast = json.loads(result.stdout)
+    assert toast["title"] == "✕ SPAWN FAILED"
+    assert "hooks need review" in toast["message"]
+    assert "spawn launcher exited" not in toast["message"]
+
+
 def test_new_agent_surfaces_wsl_hold_failure_with_the_launch():
     if shutil.which("node") is None:
         pytest.skip("node is required to run the NEW AGENT handler")

@@ -98,8 +98,10 @@ The installer keeps source and generated state separate:
 - runtime state stays under `~/.agentstack/runtime/codex-app/`;
 - `env.sh` is generated with mode `0600` and contains references, not bearer
   tokens;
-- the local marketplace snapshot contains a self-contained plugin cache bundle
-  with its Python source and schemas;
+- the local marketplace snapshot contains only the hook plugin cache bundle
+  (`hooks.json`, hook scripts, hook-runner Python modules, manifest and skill)
+  plus a thin MCP launcher; the MCP server, daemon, wake code and schemas stay
+  in the installed source tree and run from there;
 - on macOS the installer treats `launchctl bootstrap`/`enable`/`kickstart` as
   the capability probe; launchd uses `RunAtLoad` and `KeepAlive` when they
   succeed;
@@ -119,10 +121,11 @@ scripts/install-codex-app-integration.sh \
   --agent-mail-url http://127.0.0.1:18765/api/
 ```
 
-Core installation updates the deployed child-proxy/plugin source, but it does
-not opt users into the optional plugin or refresh Codex's existing local cache.
-After a core payload update, refresh an already-installed and enabled plugin
-against the parent/shared Codex home with:
+Core installation registers and refreshes the plugin when Codex is present;
+otherwise it leaves the plugin unregistered. Changing MCP/daemon source does
+not change the cached hook bundle or require `/hooks` reapproval. After core
+source changes update an already-installed enabled plugin, refresh it against
+the parent/shared Codex home with:
 
 ```sh
 CODEX_HOME="$HOME/.codex" \

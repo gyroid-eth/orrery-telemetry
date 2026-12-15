@@ -9771,9 +9771,9 @@ _CODEX_BINDING_REASONS = {
     "awaiting_hook": "Waiting for this run's history binding receipt.",
     "binding_missing": "This launch has no verified registration binding.",
     "hook_not_observed": (
-        "This run did not produce a verified history binding receipt. "
-        "Check that the AgentStack Codex plugin is installed and enabled, "
-        "review/approve its lifecycle hooks in Codex /hooks, then start a new "
+        "Either the ORRERY Codex plugin is not installed or enabled, or its "
+        "lifecycle hooks are not approved. Re-run the ORRERY installer if it "
+        "is missing, approve the hooks in Codex /hooks, then start a new "
         "Codex process."
     ),
     "no_transcript": "This run did not provide a usable transcript file.",
