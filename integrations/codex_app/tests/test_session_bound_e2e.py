@@ -149,6 +149,7 @@ def test_codex_app_session_start_reaches_agentstack_without_raw_agent_mail(
         "bootstrap",
         "fetch_inbox",
         "spawn_peer_child",
+        "send_sticker",
         "send_message",
         "reply_message",
         "acknowledge_message",

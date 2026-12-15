@@ -17,6 +17,7 @@ The active specifications and contracts to consult first when developing, integr
 | [ORRERY Mail extraction](agentstack-mail.en.md) | Bundled ORRERY Mail service (`18765`) architecture, `instance scope` (new) vs. `project scope` (legacy), and operation contract |
 | [Switch from project scope to instance scope](instance-scope-cutover.en.md) | User and resumable agent runbook for switching legacy `project scope` installs to `instance scope` with `agentstack-cutover` |
 | [Peer Mail (ORRERY Mail between computers)](peer-mail.en.md) | Connecting two computers with `agentstack-peer-mail pair` and `join` and sending mail between them, and the reference for mTLS with SHA-256 certificate pinning |
+| [OpenAI dot integration (dot commander)](dot-commander.en.md) | Opt-in OpenAI dots integration with ORRERY Mail: `scope_policy`, staged manual setup, teardown, and known limitations |
 | [ローカル HTTP の信頼境界 (Japanese)](local-http-security.md) | Local HTTP loopback binding, authentication, and trust boundaries |
 | [Shared boundary for tmux consumers](runtime-tmux.en.md) | Shared boundary between `tmux` sessions and telemetry consumers |
 | [Canonical bindings and notifications for deterministic daemons](daemon-agents.en.md) | Deterministic daemon registration bindings and notification contracts |

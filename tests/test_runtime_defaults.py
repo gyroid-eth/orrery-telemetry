@@ -1051,8 +1051,9 @@ def test_isolated_installer_migrates_annotations_and_matches_manifest_sample(tmp
         install_dir / "integrations/codex_app/src/agentstack_codex_app/mcp_server.py"
     ) in manifest["owned_files"]
     expected_skill_links = []
+    bundled_skills = sorted(path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md"))
     for prefix in (".claude/skills", ".codex/skills"):
-        for name in ("delegate", "log"):
+        for name in bundled_skills:
             link = home / prefix / name
             parent, info = link.parent.stat(), link.lstat()
             expected_skill_links.append({
@@ -1060,7 +1061,7 @@ def test_isolated_installer_migrates_annotations_and_matches_manifest_sample(tmp
                 "parent_id": [parent.st_dev, parent.st_ino],
                 "link_id": [info.st_dev, info.st_ino, info.st_ctime_ns],
             })
-    for name in ("delegate", "log"):
+    for name in bundled_skills:
         skill = home / ".gemini/config/skills" / name / "SKILL.md"
         assert not skill.parent.is_symlink() and not skill.is_symlink()
         assert skill.is_file() and skill.read_bytes() == (install_dir / "skills" / name / "SKILL.md").read_bytes()

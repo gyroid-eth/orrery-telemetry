@@ -86,7 +86,7 @@
     "reserve_files",
     "runtime_status"
   ],
-  "peer_published": ["spawn_peer_child"],
+  "peer_published": ["send_sticker", "spawn_peer_child"],
   "direct_local_published": [
     "show_files"
   ],

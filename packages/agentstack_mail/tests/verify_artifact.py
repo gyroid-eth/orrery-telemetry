@@ -25,7 +25,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 FULL_GIT_SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
 AUTHORIZATION_FIXTURE = "authorization-tools-v1.json"
 EXPECTED_AUTHORIZATION_FIXTURE_SHA256 = (
-    "6ad9a5cc0252dd3b3c04b15350d90f2dc80227159988f829ec1c825324a0e16b"
+    "29e7b3b471793de66d344a96de94dbfe9f8aac3ce6ff8b5a688f67a14010646f"
 )
 
 EXPECTED_BASELINES = {
@@ -1178,6 +1178,7 @@ REQUIRED_RUNTIME_MODULES = {
     "reservation_clients.py",
     "path_alias.py",
     "peer_mail.py",
+    "peer_stickers.py",
     "peer_mail_cli.py",
     "peer_mail_https.py",
     "peer_mail_pair.py",
@@ -1581,7 +1582,7 @@ def _assert_authorization_fixture(
     if fixture.get("default_principal_candidate") != "local-single-principal":
         raise SystemExit(f"{artifact} authorization default principal changed")
     if fixture.get("rule_status") != (
-        "current_loopback_retire_unretire_show_files_spawn_peer_child_boundary_other_rules_prospective_non_binding"
+        "current_loopback_retire_unretire_show_files_peer_boundary_other_rules_prospective_non_binding"
     ):
         raise SystemExit(f"{artifact} authorization rule status changed")
     if fixture.get("default_policy") != {
@@ -1985,7 +1986,7 @@ def _assert_expected_divergences_manifest(
         raise SystemExit(f"{artifact} compatibility fixture has duplicate tools")
     if direct_tools != ["show_files"] or set(direct_tools) & set(compatibility_names):
         raise SystemExit(f"{artifact} unexpected direct local tools")
-    if compatibility.get("peer_published") != ["spawn_peer_child"]:
+    if compatibility.get("peer_published") != ["send_sticker", "spawn_peer_child"]:
         raise SystemExit(f"{artifact} unexpected peer tools")
     published_names = sorted(compatibility_names + direct_tools + compatibility["peer_published"])
     live_by_name = {tool["name"]: tool for tool in live_tool_records}

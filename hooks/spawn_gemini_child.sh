@@ -432,6 +432,7 @@ cat > "$RUNNER_FILE" <<EOF
 #!/usr/bin/env bash
 set -uo pipefail
 unset NO_COLOR
+unset AGENTSTACK_AUTO_OPEN_CHILD
 cd $(printf '%q' "$WORKTREE_DIR") || exit 1
 export AGENT_NAME=$(printf '%q' "$CHILD_NAME")
 export PARENT_AGENT=$(printf '%q' "$PARENT_NAME")

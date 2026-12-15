@@ -156,6 +156,15 @@ def render(provider, template, install, project, renderer=CURRENT_RENDERER, *, i
     return BEGIN[provider] + b'\n' + body + (b'' if body.endswith(b'\n') else b'\n') + END + b'\n'
 
 
+def previous_sticker_templates(template):
+    """Reconstruct only the two earlier managed layouts, including the trial wording."""
+    intro = b'## Reading Notifications\n\n'
+    previous = template.replace(intro, intro + b'A mail notification injected into your session comes in three shapes. Read\nthe shape before deciding whether to call `fetch_inbox`:\n\n', 1)
+    section = b'## Asking the user\n\nWhen asking the user to choose or act, call `send_sticker` once if available (non-sensitive summary only). Always ask in chat, even on failure.\n\n'
+    return (previous.replace(section, b'', 1),
+            previous.replace(section, b'Decisions/actions require chat. Try available `send_sticker` (non-sensitive). Continue on failure.\n\n', 1))
+
+
 def _without_identity_diagnostics(template):
     return re.sub(
         rb'^If [^\n]+\nan ORRERY hook can report this diagnostic:\n\n'
@@ -591,7 +600,9 @@ class Engine:
         candidates = sorted({self.project, self.legacy_project, str(path.parent), ''})
         templates = ([{'template_id': sha(template), 'template': template.decode(),
                        'renderer_id': CURRENT_RENDERER}
-                      for template in dict.fromkeys((self.template, self.project_template))]
+                      for template in dict.fromkeys((self.template, self.project_template,
+                                                     *previous_sticker_templates(self.template),
+                                                     *previous_sticker_templates(self.project_template)))]
                      if provider == self.provider else [])
         for item in self.catalog:
             if item['provider'] != provider:

@@ -1149,6 +1149,7 @@ NARROW_TOOL_NAMES = frozenset({
     "fetch_inbox",
     "send_message",
     "spawn_peer_child",
+    "send_sticker",
     "reply_message",
     "acknowledge_message",
     "reserve_files",
@@ -1171,6 +1172,11 @@ TOOL_TABLE: dict[str, ToolSpec] = {
         "send_message", "send_message",
         {"project_key": "$project", "sender_name": "$self", "sender_token": "$token"},
         local="send_message", self_arg="sender_name",
+    ),
+    "send_sticker": ToolSpec(
+        "send_sticker", "send_sticker",
+        {"project_key": "$project", "sender_name": "$self", "sender_token": "$token"},
+        self_arg="sender_name",
     ),
     "spawn_peer_child": ToolSpec(
         "spawn_peer_child", "spawn_peer_child",
@@ -1384,6 +1390,16 @@ TOOL_DEFINITIONS = [
                 "subject_prefix": {"type": "string", "minLength": 1},
             },
             ["message_id", "body_md"],
+        ),
+    },
+    {
+        "name": "send_sticker",
+        "description": "When asking the user to choose or take action, show the same non-sensitive question on the designated Mac. Also ask in chat. For the sticker skill, put the non-sensitive answer in the question field. Use a stable request_id. Closing a sticker never answers it.",
+        "inputSchema": _schema(
+            {"request_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,48}$"},
+             "question": {"type": "string", "minLength": 1, "maxLength": 120},
+             "detail": {"type": "string", "minLength": 1, "maxLength": 240}},
+            ["request_id", "question"],
         ),
     },
     {

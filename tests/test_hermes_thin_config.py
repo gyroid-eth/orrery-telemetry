@@ -461,7 +461,7 @@ class ThinConfig(unittest.TestCase):
         self.save(product / 'install-state.json', {})
         plan = self.generate(product_root=str(product))
         records = {r['path']: r for r in config.SKILL_LINKS['records'](product, [])}
-        for name in ('delegate', 'log'):
+        for name in ('delegate', 'log', 'sticker'):
             with self.subTest(skill=name):
                 source = product / 'skills' / name
                 linked = Path(plan['env']['HERMES_HOME']) / 'skills' / name

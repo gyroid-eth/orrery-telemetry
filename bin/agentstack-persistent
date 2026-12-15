@@ -40,7 +40,7 @@ SENSITIVE_ENV = re.compile(r"(?:TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY)", re.I
 # hooks/child_resume.py:PARENTLESS_APPROVED_TOOLS.
 PARENTLESS_APPROVED_TOOLS = (
     "bootstrap", "runtime_status", "fetch_inbox", "whois", "send_message",
-    "reply_message", "acknowledge_message", "reserve_files",
+    "reply_message", "send_sticker", "acknowledge_message", "reserve_files",
     "renew_reservations", "release_reservations", "show_files",
     "ensure_project", "register_agent", "macro_start_session", "fetch_summary",
     "fetch_topic", "health_check", "list_contacts",

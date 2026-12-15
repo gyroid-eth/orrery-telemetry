@@ -659,6 +659,8 @@ class PeerMailConfig:
     machine_style: dict[str, Any] | None = None
     config_path: Path | None = None
     created_at: int | None = None
+    sticker_target: str | None = None
+    sticker_sources: frozenset[str] = frozenset()
 
 
 def _resolve_config_path(raw: Any, base_dir: Path, *, field: str) -> Path:
@@ -731,6 +733,12 @@ def load_peer_mail_config(path: str | Path) -> PeerMailConfig:
             cert_sha256=fp,
         )
 
+    target = data.get("sticker_target")
+    sources = data.get("sticker_sources", [])
+    if target is not None and (not isinstance(target, str) or target not in peers):
+        raise ValueError("sticker_target must name one paired computer")
+    if not isinstance(sources, list) or any(not isinstance(s, str) or s not in peers for s in sources):
+        raise ValueError("sticker_sources must list paired computers")
     created_at = _parse_created_at_epoch(data.get("created_at"))
     if created_at is None:
         try:
@@ -753,6 +761,8 @@ def load_peer_mail_config(path: str | Path) -> PeerMailConfig:
         machine_style=resolve_machine_style(self_label, data.get("machine_style")),
         config_path=cfg_path.resolve(),
         created_at=created_at,
+        sticker_target=target,
+        sticker_sources=frozenset(sources),
     )
 
 
@@ -791,6 +801,28 @@ class PeerDeliveryStore:
                     parent_id INTEGER NOT NULL CHECK(parent_id > 0)
                 )"""
             )
+
+    def sticker_receipt(self, key: tuple[str, int, str], digest: str, status: str | None = None) -> str:
+        """Claim before display. Never relaunch a request interrupted between display and ack."""
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("""CREATE TABLE IF NOT EXISTS peer_stickers (
+                peer TEXT, sender INTEGER, request TEXT, digest TEXT, status TEXT,
+                created INTEGER DEFAULT (unixepoch()), PRIMARY KEY (peer, sender, request))""")
+            if status:
+                conn.execute("UPDATE peer_stickers SET status=? WHERE peer=? AND sender=? AND request=? AND digest=?",
+                             (status, *key, digest))
+                return status
+            row = conn.execute("SELECT digest, status FROM peer_stickers WHERE peer=? AND sender=? AND request=?",
+                               key).fetchone()
+            if row:
+                return row[1] if row[0] == digest else "id_conflict"
+            conn.execute("CREATE INDEX IF NOT EXISTS peer_sticker_time ON peer_stickers(created)")
+            if conn.execute("SELECT count(*) FROM peer_stickers WHERE created > unixepoch()-60").fetchone()[0] >= 6:
+                return "rate_limited"
+            conn.execute("INSERT INTO peer_stickers(peer,sender,request,digest,status) VALUES(?,?,?,?,'unconfirmed')",
+                         (*key, digest))
+            return "claimed"
 
     def pin_parent(self, child_id: int, address: str, parent_id: int) -> None:
         with self._lock, closing(self._connect()) as conn, conn:
