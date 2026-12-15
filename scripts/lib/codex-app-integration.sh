@@ -12,6 +12,7 @@ DRY_RUN=false
 NO_SERVICE=false
 NO_PLUGIN=false
 REFRESH_PLUGIN_ONLY=false
+PLUGIN_ONLY=false
 APPROVED_HOOK_PLAN=""
 SHARED_CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
 HOOK_TRUST=needs_review
@@ -52,6 +53,8 @@ Options:
                             (the default outside macOS, where there is no launchd)
   --no-plugin               Build but do not register/install the Codex plugin
   --refresh-plugin-only     Refresh an existing enabled plugin without changing Bridge state
+  --plugin-only             Install/refresh only the local marketplace and plugin
+                            (no env.sh, launchctl, runtime or install-state)
   --install-dir PATH        Default: ~/.agentstack/integrations/codex_app
   --runtime-dir PATH        Default: ~/.agentstack/runtime/codex-app
   --project-key PATH        Required absolute project key
@@ -82,6 +85,7 @@ while [[ $# -gt 0 ]]; do
     --no-service) NO_SERVICE=true; shift ;;
     --no-plugin) NO_PLUGIN=true; shift ;;
     --refresh-plugin-only) REFRESH_PLUGIN_ONLY=true; shift ;;
+    --plugin-only) PLUGIN_ONLY=true; shift ;;
     --shared-codex-home) SHARED_CODEX_HOME="$2"; shift 2 ;;
     --approved-hook-plan) APPROVED_HOOK_PLAN="$2"; shift 2 ;;
     --install-dir) INSTALL_DIR="$2"; shift 2 ;;
@@ -390,12 +394,20 @@ build_marketplace() {
 }
 
 inspect_refresh_registry() {
+  local mode="${1:-refresh}"
   local plugin_id="agentstack-codex-app@$MARKETPLACE_NAME"
-  local registry_json registry_state
+  local registry_json marketplace_json="" registry_state
   if ! registry_json="$("$CODEX_BIN" plugin list --json)"; then
     die "could not read the Codex plugin registry"
   fi
+  if [[ "$mode" == "plugin-only" ]]; then
+    if ! marketplace_json="$("$CODEX_BIN" plugin marketplace list --json)"; then
+      die "could not read the Codex plugin marketplace registry"
+    fi
+  fi
   if ! registry_state="$(AGENTSTACK_REFRESH_REGISTRY_JSON="$registry_json" \
+    AGENTSTACK_REFRESH_MARKETPLACE_JSON="$marketplace_json" \
+    AGENTSTACK_REFRESH_MODE="$mode" \
     "$PYTHON_BIN" - "$plugin_id" "$MARKETPLACE_ROOT" <<'PY'
 import json
 import os
@@ -408,7 +420,25 @@ def fail(message: str) -> None:
     raise SystemExit(1)
 
 
+def reject(message: str) -> None:
+    if mode == "plugin-only":
+        print(f"foreign\t{message}")
+        raise SystemExit(0)
+    fail(message)
+
+
+def same_path(value, expected: pathlib.Path | None) -> bool:
+    if not isinstance(value, str) or not value or expected is None:
+        return False
+    try:
+        return pathlib.Path(value).expanduser().resolve(strict=True) == expected.resolve(strict=True)
+    except OSError:
+        return False
+
+
 plugin_id, expected_root_value = sys.argv[1:]
+mode = os.environ.get("AGENTSTACK_REFRESH_MODE", "refresh")
+marketplace_name = plugin_id.partition("@")[2]
 try:
     payload = json.loads(os.environ["AGENTSTACK_REFRESH_REGISTRY_JSON"])
 except (OSError, ValueError, json.JSONDecodeError) as exc:
@@ -416,11 +446,54 @@ except (OSError, ValueError, json.JSONDecodeError) as exc:
 installed = payload.get("installed")
 if not isinstance(installed, list):
     fail("registry output has no installed list")
+try:
+    expected_root = pathlib.Path(expected_root_value).expanduser().resolve(strict=True)
+except OSError:
+    expected_root = None
+
+
+def inspect_marketplace() -> None:
+    try:
+        market_payload = json.loads(os.environ.get("AGENTSTACK_REFRESH_MARKETPLACE_JSON", ""))
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        fail(f"invalid `codex plugin marketplace list --json` output: {exc}")
+    marketplaces = market_payload.get("marketplaces")
+    if not isinstance(marketplaces, list) or any(
+        not isinstance(item, dict) for item in marketplaces
+    ):
+        fail("marketplace registry output has no marketplaces list")
+    named = [item for item in marketplaces if item.get("name") == marketplace_name]
+    if len(named) > 1:
+        fail(f"registry contains duplicate entries for marketplace {marketplace_name}")
+    if not named:
+        return
+    entry = named[0]
+    source = entry.get("marketplaceSource")
+    if not isinstance(source, dict) or source.get("sourceType") != "local":
+        reject(f"marketplace {marketplace_name} is not local")
+    if not same_path(source.get("source"), expected_root):
+        reject(f"configured marketplace root differs for {marketplace_name}")
+    if entry.get("root") and not same_path(entry.get("root"), expected_root):
+        reject(f"configured marketplace root differs for {marketplace_name}")
+
+
 matches = [item for item in installed if isinstance(item, dict) and item.get("pluginId") == plugin_id]
 if len(matches) > 1:
     fail(f"registry contains duplicate entries for {plugin_id}")
 if not matches or matches[0].get("installed") is not True:
-    print("skip\tnot installed")
+    if mode != "plugin-only":
+        print("skip\tnot installed")
+        raise SystemExit(0)
+    others = [
+        item for item in installed
+        if isinstance(item, dict) and item.get("pluginId") != plugin_id
+        and item.get("name") == "agentstack-codex-app"
+    ]
+    if others:
+        print("foreign\tplugin with the same name is registered by another marketplace")
+        raise SystemExit(0)
+    inspect_marketplace()
+    print("install\t")
     raise SystemExit(0)
 item = matches[0]
 if item.get("enabled") is not True:
@@ -429,31 +502,36 @@ if item.get("enabled") is not True:
 
 marketplace = item.get("marketplaceSource")
 if not isinstance(marketplace, dict) or marketplace.get("sourceType") != "local":
-    fail(f"{plugin_id} is not installed from a local marketplace")
+    reject(f"{plugin_id} is not installed from a local marketplace")
 source = marketplace.get("source")
 if not isinstance(source, str) or not source:
-    fail(f"{plugin_id} has no local marketplace root")
+    reject(f"{plugin_id} has no local marketplace root")
 try:
-    expected_root = pathlib.Path(expected_root_value).expanduser().resolve(strict=True)
     actual_root = pathlib.Path(source).expanduser().resolve(strict=True)
 except OSError as exc:
-    fail(f"could not resolve the configured marketplace root: {exc}")
-if actual_root != expected_root:
-    fail(f"configured marketplace root is {actual_root}, expected {expected_root}")
+    reject(f"could not resolve the configured marketplace root: {exc}")
+    raise SystemExit(0)
+if expected_root is None or actual_root != expected_root:
+    reject(f"configured marketplace root is {actual_root}, expected {expected_root_value}")
 
 plugin_source = item.get("source")
-expected_source = (expected_root / "plugins" / "agentstack-codex-app").resolve(strict=True)
+try:
+    expected_source = (expected_root / "plugins" / "agentstack-codex-app").resolve(strict=True)
+except OSError as exc:
+    reject(f"could not resolve the expected plugin source: {exc}")
+    raise SystemExit(0)
 if not isinstance(plugin_source, dict) or plugin_source.get("source") != "local":
-    fail(f"{plugin_id} does not have a local plugin source")
+    reject(f"{plugin_id} does not have a local plugin source")
 source_path = plugin_source.get("path")
 if not isinstance(source_path, str) or not source_path:
-    fail(f"{plugin_id} has no plugin source path")
+    reject(f"{plugin_id} has no plugin source path")
 try:
     actual_source = pathlib.Path(source_path).expanduser().resolve(strict=True)
 except OSError as exc:
-    fail(f"could not resolve the configured plugin source: {exc}")
+    reject(f"could not resolve the configured plugin source: {exc}")
+    raise SystemExit(0)
 if actual_source != expected_source:
-    fail(f"configured plugin source is {actual_source}, expected {expected_source}")
+    reject(f"configured plugin source is {actual_source}, expected {expected_source}")
 print(f"ready\t{expected_root}")
 PY
   )"; then
@@ -567,8 +645,20 @@ print(installed)
 PY
 }
 
+plugin_add_and_verify() {
+  local action="${1:-install}" install_json selected_path
+  if ! install_json="$("$CODEX_BIN" plugin add \
+    "agentstack-codex-app@$MARKETPLACE_NAME" --json)"; then
+    die "Codex CLI could not $action agentstack-codex-app@$MARKETPLACE_NAME"
+  fi
+  if ! selected_path="$(verify_refreshed_plugin "$install_json")"; then
+    die "Codex CLI selected a payload that failed $action verification"
+  fi
+  PLUGIN_SELECTED_PATH="$selected_path"
+}
+
 refresh_plugin_only() {
-  local registry_state state reason install_json selected_path hook_cwd check_status=0
+  local registry_state state reason hook_cwd check_status=0
   [[ "$NO_PLUGIN" != true ]] || die "--refresh-plugin-only cannot be combined with --no-plugin"
   [[ "$INSTALL_DIR" == /* ]] || die "--install-dir must be an absolute path"
   [[ "$MARKETPLACE_NAME" =~ ^[a-z0-9-]+$ ]] || die "invalid marketplace name"
@@ -593,21 +683,14 @@ refresh_plugin_only() {
   fi
 
   build_marketplace
-  if ! install_json="$("$CODEX_BIN" plugin add \
-    "agentstack-codex-app@$MARKETPLACE_NAME" --json)"; then
-    die "Codex CLI could not refresh agentstack-codex-app@$MARKETPLACE_NAME"
-  fi
-  if ! selected_path="$(verify_refreshed_plugin "$install_json")"; then
-    die "Codex CLI selected a payload that failed refresh verification"
-  fi
-  PLUGIN_SELECTED_PATH="$selected_path"
-  say "Plugin refresh complete: agentstack-codex-app@$MARKETPLACE_NAME -> $selected_path"
+  plugin_add_and_verify refresh
+  say "Plugin refresh complete: agentstack-codex-app@$MARKETPLACE_NAME -> $PLUGIN_SELECTED_PATH"
   record_hook_trust
   hook_cwd="$PWD"
   [[ ! -d "$PROJECT_KEY" ]] || hook_cwd="$PROJECT_KEY"
   if "$PYTHON_BIN" -B "$SCRIPT_DIR/codex_plugin_trust.py" check \
       --codex-binary "$CODEX_BIN" --shared-codex-home "$SHARED_CODEX_HOME" \
-      --cwd "$hook_cwd" --plugin-id "agentstack-codex-app@$MARKETPLACE_NAME" --plugin-root "$selected_path"; then
+      --cwd "$hook_cwd" --plugin-id "agentstack-codex-app@$MARKETPLACE_NAME" --plugin-root "$PLUGIN_SELECTED_PATH"; then
     HOOK_TRUST=observed_current
   else
     check_status=$?
@@ -621,6 +704,53 @@ refresh_plugin_only() {
   say_hook_approval_guidance
   # A refresh can succeed while the next Codex child still needs attention.
   [[ "${ORRERY_UPDATE_REPORT_HOOK_STATUS:-0}" != 1 ]] || return "$check_status"
+}
+
+plugin_only() {
+  local registry_state state reason
+  [[ "$NO_PLUGIN" != true ]] || die "--plugin-only cannot be combined with --no-plugin"
+  [[ "$INSTALL_DIR" == /* ]] || die "--install-dir must be an absolute path"
+  [[ "$MARKETPLACE_NAME" =~ ^[a-z0-9-]+$ ]] || die "invalid marketplace name"
+  [[ -x "$PYTHON_BIN" ]] || die "python executable is not runnable: $PYTHON_BIN"
+  [[ -x "$CODEX_BIN" ]] || die "codex executable is not runnable: $CODEX_BIN"
+
+  registry_state="$(inspect_refresh_registry plugin-only)"
+  state="${registry_state%%$'\t'*}"
+  reason="${registry_state#*$'\t'}"
+  case "$state" in
+    skip)
+      say "Codex plugin: disabled; left unchanged (agentstack-codex-app@$MARKETPLACE_NAME). Enable it in Codex and review /hooks."
+      return 0
+      ;;
+    foreign)
+      say "Codex plugin: skipped (agentstack-codex-app@$MARKETPLACE_NAME is registered by another installation)."
+      return 0
+      ;;
+    install|ready) ;;
+    *) die "unexpected plugin registry state: $state" ;;
+  esac
+  if [[ "$DRY_RUN" != true ]]; then
+    validate_refresh_payload
+  fi
+  if [[ "$state" == "install" ]]; then
+    if [[ "$DRY_RUN" == true ]]; then
+      say "DRY-RUN would install Codex plugin agentstack-codex-app@$MARKETPLACE_NAME."
+      return 0
+    fi
+    build_marketplace
+    install_plugin
+    say "Codex plugin: installed (agentstack-codex-app@$MARKETPLACE_NAME)."
+  else
+    if [[ "$DRY_RUN" == true ]]; then
+      say "DRY-RUN would refresh Codex plugin agentstack-codex-app@$MARKETPLACE_NAME."
+      return 0
+    fi
+    plan "rebuild installed marketplace $MARKETPLACE_ROOT"
+    plan "refresh agentstack-codex-app@$MARKETPLACE_NAME through Codex CLI"
+    build_marketplace
+    plugin_add_and_verify refresh
+    say "Codex plugin: refreshed (agentstack-codex-app@$MARKETPLACE_NAME)."
+  fi
 }
 
 render_plist() {
@@ -650,7 +780,6 @@ PY
 }
 
 install_plugin() {
-  local install_json
   if [[ "$NO_PLUGIN" == true ]]; then
     plan "skip Codex marketplace/plugin registration"
     return
@@ -658,8 +787,7 @@ install_plugin() {
   plan "register marketplace $MARKETPLACE_NAME and install agentstack-codex-app"
   [[ "$DRY_RUN" == true ]] && return
   "$CODEX_BIN" plugin marketplace add "$MARKETPLACE_ROOT" --json >/dev/null
-  install_json="$("$CODEX_BIN" plugin add "agentstack-codex-app@$MARKETPLACE_NAME" --json)"
-  PLUGIN_SELECTED_PATH="$(verify_refreshed_plugin "$install_json")"
+  plugin_add_and_verify install
 }
 
 install_service() {
@@ -840,6 +968,13 @@ PY
 
 main() {
   resolve_codex_bin
+  if [[ "$PLUGIN_ONLY" == true && "$REFRESH_PLUGIN_ONLY" == true ]]; then
+    die "--plugin-only cannot be combined with --refresh-plugin-only"
+  fi
+  if [[ "$PLUGIN_ONLY" == true ]]; then
+    plugin_only
+    return
+  fi
   if [[ "$REFRESH_PLUGIN_ONLY" == true ]]; then
     refresh_plugin_only
     return

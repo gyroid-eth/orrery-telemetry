@@ -745,11 +745,11 @@ PYPLUGIN
       ;;
     disabled)
       echo "warn: Codex apply_patch reservation guard is disabled; edits may be unguarded. Enable the plugin and review /hooks."
-      echo "note: Codex history binding plugin installed but disabled ($plugin_id); Codex CLI history requires enabling it and reviewing its hooks in /hooks before a new process. Claude-only use is unaffected."
+      echo "note: Codex history binding plugin installed but disabled ($plugin_id); Codex children can start, but their Reader history stays hidden. Enable it in Codex, approve its hooks in /hooks, then start a new Codex process. Claude-only use is unaffected."
       ;;
     absent)
-      echo "warn: Codex apply_patch reservation guard is not installed; edits may be unguarded. Install the optional plugin and review /hooks."
-      echo "note: Codex history binding plugin is not installed in $codex_home; Codex CLI history requires this optional plugin; see https://github.com/gyroid-eth/orrery/blob/master/docs/codex-app.md for setup and /hooks approval. Claude-only use is unaffected."
+      echo "warn: Codex apply_patch reservation guard is not installed; edits may be unguarded. Re-run the ORRERY installer to install the core plugin, then review /hooks."
+      echo "note: Codex history binding plugin is not installed in $codex_home; Codex children can start, but their Reader history stays hidden. Re-run the ORRERY installer, approve the hooks in /hooks, then start a new Codex process. Claude-only use is unaffected."
       ;;
     *)
       echo "warn: Codex apply_patch reservation guard status is unknown; inspect the plugin and /hooks before relying on guarded edits."

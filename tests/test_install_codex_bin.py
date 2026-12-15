@@ -75,6 +75,8 @@ def test_install_reports_codex_hook_review_in_the_launcher_context(tmp_path):
                             env=env, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert "ORRERY Codex hook needs review in /hooks" in result.stdout
+    assert "Next: /bin/bash" in result.stdout
+    assert "Open /hooks, review/approve the ORRERY hooks once" in result.stdout
 
 
 def test_codex_helper_loads_from_the_checkout(tmp_path):

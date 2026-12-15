@@ -1456,6 +1456,15 @@ require_codex_hook_approval() {
     case "$status" in
         0) return 0 ;;
         20) launch_failure "code=codex_hook_review cli=Codex" ;;
+        21) launch_failure "code=codex_hook_status cli=Codex" ;;
+        22)
+            printf '%s\n' "warning: ORRERY Codex plugin is not installed in this child's Codex home; this child will start without ORRERY hooks, so its Reader history stays hidden. Re-run the ORRERY installer, then approve the hooks in /hooks." >&2
+            return 0
+            ;;
+        23)
+            printf '%s\n' "warning: ORRERY Codex plugin is disabled in this child's Codex home; this child will start without ORRERY hooks, so its Reader history stays hidden. Enable it in Codex and approve the hooks in /hooks." >&2
+            return 0
+            ;;
         *) launch_failure "code=codex_hook_status cli=Codex" ;;
     esac
     return 1

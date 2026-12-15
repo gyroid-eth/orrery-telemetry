@@ -1,6 +1,6 @@
 # Codex plugin 導入処理の再利用
 
-この変更は、本体 install に Codex の履歴・Resume を取り込む最初の準備段階です。専用 installer の処理を再利用できる単位へ分け、設定・所有情報と hook の信頼結果を記録します。本体 install/update/uninstall と cockpit の接続は後続の変更です。この段階だけで通常 install に plugin が自動導入されるとは説明しません。
+この変更は、本体 install に Codex の履歴・Resume を取り込む最初の準備段階でした。現在は本体 install/update も、Codex CLI と既存の Codex home がある環境では local marketplace と plugin を登録・更新します。本体 uninstall と cockpit の接続は後続の変更です。
 
 ## 呼び出す単位
 
