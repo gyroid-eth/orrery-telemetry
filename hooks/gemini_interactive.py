@@ -741,7 +741,7 @@ def _prompt_with_mcp_tools(prompt, *, managed_mail, parent, browser_mode):
     return "\n\n".join([*instructions, prompt])
 
 
-def terminal_settings(home, sandbox: bool | None):
+def terminal_settings(home, sandbox: bool | None, *, child_browser=False):
     try:
         configured = json.loads((home / ".gemini/antigravity-cli/settings.json").read_text())
     except (OSError, ValueError):
@@ -754,7 +754,10 @@ def terminal_settings(home, sandbox: bool | None):
     if sandbox is False:
         # Auto requires the terminal sandbox. Allow shell commands in
         # accept-edits mode while preserving higher-priority deny and ask rules.
-        allow = list(dict.fromkeys([*permissions.get("allow", ()), "command(*)"]))
+        grants = ["command(*)"]
+        if child_browser and all("execute_url(*)" not in permissions.get(key, ()) for key in ("deny", "ask")):
+            grants.append("execute_url(*)")
+        allow = list(dict.fromkeys([*permissions.get("allow", ()), *grants]))
         permissions = {**permissions, "allow": allow}
     settings = {}
     if sandbox is not None:
@@ -803,7 +806,12 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
     standalone = plan.get("standalone") is True
     sandbox = _terminal_sandbox(standalone)
     home = Path.home()
-    settings = terminal_settings(home, sandbox)
+    if selection is None:
+        selection = _tool_selection(plan)
+    if screen_mode is None:
+        screen_mode = child_tools.screen_mode(selection)
+    browser_rules = _managed_browser_approval_rules(home, cwd, config_dir, selection, screen_mode)
+    settings = terminal_settings(home, sandbox, child_browser=not standalone and bool(browser_rules))
     if steer_mode is not None:
         # Pass the observed delivery setting to agy itself so the launch uses
         # the same mode as the proof, even if settings.json changes at exec.
@@ -814,10 +822,6 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
         "command": shlex.join([plan["python"], str(Path(__file__).resolve()), "status"]),
     }
     permissions = settings["permissions"]
-    if selection is None:
-        selection = _tool_selection(plan)
-    if screen_mode is None:
-        screen_mode = child_tools.screen_mode(selection)
     screen_permissions = []
     if screen_mode in ("view", "control"):
         screen_policy = child_tools._screen_state()
@@ -832,8 +836,7 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
     managed_rules = mail_rules + screen_permissions
     if standalone:
         managed_rules = [rule for rule in managed_rules if rule not in explicit]
-    managed_rules.extend(rule for rule in _managed_browser_approval_rules(home, cwd, config_dir, selection, screen_mode)
-                         if rule not in explicit)
+    managed_rules.extend(rule for rule in browser_rules if rule not in explicit)
     settings["permissions"] = {**permissions, "allow": list(dict.fromkeys(
         [*permissions.get("allow", ()), *managed_rules]
     ))}
