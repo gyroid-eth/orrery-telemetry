@@ -2283,7 +2283,7 @@ def _owned_private_dot_json(path: pathlib.Path, *, limit: int = 1_048_576) -> di
     return value
 
 
-def _dot_bridge_manifests() -> list[tuple[str, pathlib.Path, dict]]:
+def _dot_bridge_manifests(exclude_paths: set[str] | None = None) -> list[tuple[str, pathlib.Path, dict]]:
     """Validated event-sink runtime manifests under RUNTIME_DIR/persistent."""
     project_key = _project_key()
     if not project_key:
@@ -2296,6 +2296,46 @@ def _dot_bridge_manifests() -> list[tuple[str, pathlib.Path, dict]]:
     except OSError:
         return []
     if not entries:
+        return []
+    candidates: list[tuple[str, pathlib.Path, dict]] = []
+    for path in entries:
+        try:
+            if path.is_symlink():
+                continue
+            if exclude_paths and os.path.realpath(path) in exclude_paths:
+                continue
+            value = _owned_private_dot_json(path)
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        name = value.get("name")
+        saved_project = value.get("project_key")
+        project_matches = (
+            isinstance(saved_project, str)
+            and (_INSTANCE_SCOPE.project_matches(saved_project, project_key)
+                 if _INSTANCE_SCOPE is not None else saved_project == project_key)
+        )
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+", name)
+            or path.name != f"{name}.json"
+            or value.get("kind") != "orrery-persistent-runtime-v1"
+            or value.get("interaction") != "event-sink"
+            or value.get("bridge_contract") != "orrery-event-sink-v1"
+            or not project_matches
+            or not isinstance(value.get("server_instance_id"), str)
+            or not value.get("server_instance_id")
+        ):
+            continue
+        agent_id = value.get("agent_id")
+        pid = value.get("pid")
+        if (
+            type(agent_id) is not int
+            or type(pid) is not int
+            or not 0 < pid < 2**31
+        ):
+            continue
+        candidates.append((name, path, value))
+    if not candidates:
         return []
     try:
         with _db() as connection:
@@ -2326,38 +2366,10 @@ def _dot_bridge_manifests() -> list[tuple[str, pathlib.Path, dict]]:
         if type(row[0]) is int and isinstance(row[1], str)
     }
     manifests: list[tuple[str, pathlib.Path, dict]] = []
-    for path in entries:
-        try:
-            if path.is_symlink():
-                continue
-            value = _owned_private_dot_json(path)
-        except (OSError, RuntimeError, ValueError, TypeError, RecursionError):
-            continue
-        name = value.get("name")
-        saved_project = value.get("project_key")
-        project_matches = (
-            isinstance(saved_project, str)
-            and (_INSTANCE_SCOPE.project_matches(saved_project, project_key)
-                 if _INSTANCE_SCOPE is not None else saved_project == project_key)
-        )
+    for name, path, value in candidates:
         if (
-            not isinstance(name, str)
-            or not re.fullmatch(r"[A-Za-z0-9_.-]+", name)
-            or path.name != f"{name}.json"
-            or value.get("kind") != "orrery-persistent-runtime-v1"
-            or value.get("interaction") != "event-sink"
-            or value.get("bridge_contract") != "orrery-event-sink-v1"
-            or not project_matches
-            or value.get("server_instance_id") != server_instance_id
-        ):
-            continue
-        agent_id = value.get("agent_id")
-        pid = value.get("pid")
-        if (
-            type(agent_id) is not int
-            or (agent_id, name) not in valid_agents
-            or type(pid) is not int
-            or not 0 < pid < 2**31
+            value.get("server_instance_id") != server_instance_id
+            or (value["agent_id"], name) not in valid_agents
         ):
             continue
         manifests.append((name, path, value))
@@ -2556,7 +2568,14 @@ def _verified_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, l
         ))
         for name, records in profiles.items()
     }
-    dot_manifests = _dot_bridge_manifests()
+    headless_paths = set()
+    for candidates in manifests.values():
+        for path, _manifest in candidates:
+            try:
+                headless_paths.add(os.path.realpath(path))
+            except (OSError, ValueError):
+                continue
+    dot_manifests = _dot_bridge_manifests(headless_paths)
     live = _live_persistent_pids({
         manifest["pid"] for candidates in manifests.values() for _, manifest in candidates
     } | {manifest["pid"] for _, _, manifest in dot_manifests})

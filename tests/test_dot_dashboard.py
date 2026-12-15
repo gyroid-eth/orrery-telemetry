@@ -212,13 +212,12 @@ def test_stopped_and_invalid_dot_manifests_fail_closed(dot_runtime):
 def test_dot_manifest_rejects_symlink_hardlink_wrong_owner_and_env(dot_runtime, monkeypatch):
     runtime, _ = dot_runtime
     manifest = _manifest_path(runtime)
+    real_uid = os.getuid()
     with _dot_process(runtime, manifest) as process:
         duplicate = manifest.with_name("DotBot-copy.json")
         os.link(manifest, duplicate)
         row = _deck_row()
         assert (row["category"], row["running"]) == ("gone", False)
-        duplicate.unlink()
-        os.link(manifest, duplicate)
         duplicate.unlink()
         # A symlink at the exact path is not followed.
         target = manifest.with_name("target.json")
@@ -228,15 +227,61 @@ def test_dot_manifest_rejects_symlink_hardlink_wrong_owner_and_env(dot_runtime, 
         manifest.unlink()
         target.rename(manifest)
         assert _deck_row()["running"] is True
-        monkeypatch.setattr(server.os, "getuid", lambda: os.getuid() + 1)
-        row = _deck_row()
-        assert (row["category"], row["running"]) == ("gone", False)
+        with monkeypatch.context() as mp:
+            mp.setattr(server.os, "getuid", lambda: real_uid + 1)
+            row = _deck_row()
+            assert (row["category"], row["running"]) == ("gone", False)
+        assert _deck_row()["running"] is True
 
     mismatch = _manifest_path(runtime)
     other = runtime / "other.json"
     with _dot_process(runtime, mismatch, env_manifest=other):
         row = _deck_row()
         assert (row["category"], row["running"]) == ("gone", False)
+
+
+def test_dot_scan_skips_db_when_only_normal_bridge_manifest_exists(dot_runtime, monkeypatch):
+    runtime, _ = dot_runtime
+    manifest = _manifest_path(runtime, "BridgeBot")
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps({
+        "kind": "orrery-persistent-runtime-v1",
+        "pid": os.getpid(),
+        "profile_path": "/fixture/profiles/BridgeBot.json",
+        "name": "BridgeBot",
+        "agent_id": 1,
+        "project_key": "/fixture/project",
+        "server_instance_id": "mail-instance-fixture",
+        "interaction": "headless",
+    }))
+    manifest.chmod(0o600)
+    calls = []
+
+    def probe_db():
+        calls.append(1)
+        raise AssertionError("dot DB query ran without a dot candidate")
+
+    monkeypatch.setattr(server, "_db", probe_db)
+    assert server._verified_persistent_bridges({}) == {}
+    assert calls == []
+
+
+def test_dot_exit_refuses_without_touching_tmux(dot_runtime, monkeypatch):
+    runtime, _ = dot_runtime
+    manifest = _manifest_path(runtime)
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("tmux touched")
+
+    monkeypatch.setattr(server, "_has_session", unexpected)
+    monkeypatch.setattr(server, "_tmux", unexpected)
+    monkeypatch.setattr(server, "_tmux_run", unexpected)
+    with _dot_process(runtime, manifest):
+        row = _deck_row()
+        assert (row["terminal"], row["provider"]) == (False, "dot")
+        result = server.do_exit("DotBot")
+    assert result["ok"] is False
+    assert result["category"] == "gone"
 
 
 def test_dot_assets_are_allowlisted_and_mobile_projection_keeps_dot():
