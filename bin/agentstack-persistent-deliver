@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deliver one Mail wake to a running persistent headless bridge.
+"""Deliver one Mail wake to a persistent headless bridge or event sink.
 
 Exit 10 means the manifest is absent or confirms a running interactive runtime,
 so the ordinary tmux delivery path may be considered. Exit 20 means the manifest
@@ -22,6 +22,7 @@ from typing import Any, Sequence
 
 SAFE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 CONTRACT = "orrery-mail-notification-reply-v1"
+SINK = "orrery-event-sink-v1"
 NO_HEADLESS_RUNTIME = 10
 HEADLESS_DELIVERY_FAILED = 20
 
@@ -36,7 +37,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _private_json(path: Path, *, limit: int) -> dict[str, Any]:
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | os.O_NONBLOCK
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     descriptor = os.open(path, flags)
@@ -54,11 +55,14 @@ def _private_json(path: Path, *, limit: int) -> dict[str, Any]:
     value = json.loads(raw)
     if not isinstance(value, dict):
         raise ValueError("object required")
+    if value.get("interaction") == "event-sink" and stat.S_IMODE(info.st_mode) != 0o600:
+        raise ValueError("unsafe sink manifest")
     return value
 
 
 def _signal_json(path: Path) -> dict[str, Any]:
-    raw = path.read_bytes()
+    with path.open("rb") as stream:
+        raw = stream.read(1_048_577)
     if len(raw) > 1_048_576:
         raise ValueError("signal too large")
     value = json.loads(raw)
@@ -72,7 +76,7 @@ def _running(pid: Any) -> bool:
         return False
     try:
         os.kill(pid, 0)
-    except OSError:
+    except (OSError, OverflowError):
         return False
     return True
 
@@ -84,10 +88,12 @@ def _remaining(deadline: float) -> float:
     return remaining
 
 
-def _connect(path: Path, deadline: float) -> socket.socket:
+def _connect(path: Path, deadline: float, sink: bool) -> socket.socket:
     info = path.lstat()
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
         raise ValueError("wake socket unsafe")
+    if sink and (not path.is_absolute() or stat.S_IMODE(info.st_mode) != 0o600):
+        raise ValueError("unsafe sink socket")
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.settimeout(_remaining(deadline))
     client.connect(str(path))
@@ -96,7 +102,7 @@ def _connect(path: Path, deadline: float) -> socket.socket:
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = _parser().parse_args(argv)
-    if SAFE_NAME.fullmatch(args.agent_name) is None or args.timeout <= 0 or args.timeout > 300:
+    if SAFE_NAME.fullmatch(args.agent_name) is None or not 0 < args.timeout <= 300:
         raise SystemExit(HEADLESS_DELIVERY_FAILED)
     runtime_dir = Path(args.runtime_dir).expanduser().absolute()
     manifest_path = runtime_dir / "persistent" / f"{args.agent_name}.json"
@@ -104,7 +110,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         manifest = _private_json(manifest_path, limit=65536)
     except FileNotFoundError:
         raise SystemExit(NO_HEADLESS_RUNTIME) from None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raise SystemExit(HEADLESS_DELIVERY_FAILED) from None
     expected = {
         "kind": "orrery-persistent-runtime-v1",
@@ -114,9 +120,18 @@ def main(argv: Sequence[str] | None = None) -> None:
     }
     if any(manifest.get(key) != value for key, value in expected.items()) or not _running(manifest.get("pid")):
         raise SystemExit(HEADLESS_DELIVERY_FAILED)
-    if manifest.get("interaction") == "interactive":
+    sink = manifest.get("interaction") == "event-sink"
+    contract = SINK if sink else CONTRACT
+    if sink and (type(manifest.get("agent_id")) is not int or manifest["agent_id"] <= 0
+                 or manifest["parentless"] is not True
+                 or not isinstance(manifest.get("server_instance_id"), str)
+                 or not manifest["server_instance_id"]
+                 or any(not isinstance(manifest.get(k), str) or not os.path.isabs(manifest[k])
+                        for k in ("state_dir", "project_key", "profile_path"))):
+        raise SystemExit(HEADLESS_DELIVERY_FAILED)
+    if manifest.get("interaction") == "interactive" and manifest.get("bridge_contract") != SINK:
         raise SystemExit(NO_HEADLESS_RUNTIME)
-    if manifest.get("interaction") != "headless" or manifest.get("bridge_contract") != CONTRACT:
+    if (not sink and manifest.get("interaction") != "headless") or manifest.get("bridge_contract") != contract:
         raise SystemExit(HEADLESS_DELIVERY_FAILED)
     wake_socket = manifest.get("wake_socket")
     if not isinstance(wake_socket, str) or not wake_socket:
@@ -127,9 +142,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         message_id = message.get("id")
         if not isinstance(message_id, (int, str)) or isinstance(message_id, bool):
             raise ValueError("message id invalid")
+        if sink and (type(message_id) is not int or not 0 < message_id < 2**63):
+            raise ValueError("sink id invalid")
         request = {
             "version": 1,
-            "contract": CONTRACT,
+            "contract": contract,
             "type": "mail-notification",
             "agent_name": args.agent_name,
             "message": message,
@@ -137,8 +154,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         payload = (json.dumps(request, sort_keys=True, separators=(",", ":")) + "\n").encode()
         if len(payload) > 1_048_576:
             raise ValueError("request too large")
-        deadline = time.monotonic() + args.timeout
-        with _connect(Path(wake_socket), deadline) as client:
+        deadline = time.monotonic() + (min(args.timeout, 2.0) if sink else args.timeout)
+        with _connect(Path(wake_socket), deadline, sink) as client:
             client.settimeout(_remaining(deadline))
             client.sendall(payload)
             chunks = bytearray()
@@ -155,12 +172,14 @@ def main(argv: Sequence[str] | None = None) -> None:
             raise ValueError("response invalid")
         if (
             response.get("version") != 1
-            or response.get("contract") != CONTRACT
-            or response.get("status") != "replied"
+            or response.get("contract") != contract
+            or response.get("status") != ("accepted" if sink else "replied")
+            or (sink and (type(response.get("message_id")) is not int
+                          or type(response.get("version")) is not int or chunks.count(b"\n") != 1))
             or response.get("message_id") != message_id
         ):
             raise ValueError("reply not confirmed")
-    except (OSError, ValueError, json.JSONDecodeError, socket.timeout):
+    except (OSError, ValueError, RecursionError, OverflowError):
         raise SystemExit(HEADLESS_DELIVERY_FAILED) from None
 
 
