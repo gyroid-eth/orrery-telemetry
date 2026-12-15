@@ -1553,9 +1553,25 @@ def check_user_instructions(path):
     return 1
 
 
+def _write_user_instructions_atomic(renderer, install, entry, original, updated):
+    target = Path(entry["resolved_path"])
+    entry["before_sha256"] = renderer["sha"](original) if original is not None else None
+    backup = None
+    if original is not None and renderer["_drvfs_metadata"](target, target.lstat()) is not None:
+        parent = install / "runtime/instruction-backups"
+        renderer["private_dir"](parent)
+        with tempfile.NamedTemporaryFile(dir=parent, prefix="agy-", delete=False) as saved:
+            saved.write(original)
+            saved.flush()
+            os.fsync(saved.fileno())
+            backup = saved.name
+    renderer["atomic"](target, updated, entry=entry, backup=backup)
+
+
 def configure_user_instructions(path, mode):
     if mode == "uninstall" and not path.is_file():
         return
+    install = Path(os.environ.get("AGENTSTACK_HOME") or _home())
     renderer, block = user_instructions_block()
     entry, original = renderer["snapshot"](path)
     original_bytes = original or b""
@@ -1573,18 +1589,7 @@ def configure_user_instructions(path, mode):
         return
     if updated == original_bytes:
         return
-    target = Path(entry["resolved_path"])
-    entry["before_sha256"] = renderer["sha"](original) if original is not None else None
-    backup = None
-    if original is not None and renderer["_drvfs_metadata"](target, target.lstat()) is not None:
-        parent = install / "runtime/instruction-backups"
-        renderer["private_dir"](parent)
-        with tempfile.NamedTemporaryFile(dir=parent, prefix="agy-", delete=False) as saved:
-            saved.write(original)
-            saved.flush()
-            os.fsync(saved.fileno())
-            backup = saved.name
-    renderer["atomic"](target, updated, entry=entry, backup=backup)
+    _write_user_instructions_atomic(renderer, install, entry, original, updated)
 
 
 def _hook_document(event, cwd, mode, inputs, *, reservation_target=None):

@@ -17,6 +17,9 @@
 #   agentstack-gemini-setup --print-entry  print only the managed entry and kept names
 #   agentstack-gemini-setup --print-instructions  print the managed block
 #   agentstack-gemini-setup --check-instructions  verify the managed block
+#   agentstack-gemini-setup --plan       preview the managed AGENTS.md update
+#   agentstack-gemini-setup --apply --plan-id ID  apply a verified AGENTS.md plan
+#   agentstack-gemini-setup --json       machine-readable output (--plan/--apply/--check-instructions)
 #   agentstack-gemini-setup --uninstall remove only what this script manages
 #   agentstack-gemini-setup --assume-yes apply without a prompt (managed install)
 set -euo pipefail
@@ -26,7 +29,13 @@ die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 1; }
 
 BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AGENTSTACK_HOME="${AGENTSTACK_HOME:-$HOME/.agentstack}"
+_ags_setup_project_set="${AGENTSTACK_PROJECT_KEY+x}"
+_ags_setup_project="${AGENTSTACK_PROJECT_KEY-}"
 [[ -f "$AGENTSTACK_HOME/env.sh" ]] && . "$AGENTSTACK_HOME/env.sh"
+if [[ "$_ags_setup_project_set" == x ]]; then
+  export AGENTSTACK_PROJECT_KEY="$_ags_setup_project"
+fi
+unset _ags_setup_project_set _ags_setup_project
 AGENTSTACK_HOME="${AGENTSTACK_HOME:-$HOME/.agentstack}"
 TARGET="${AGENTSTACK_GEMINI_MCP_CONFIG:-$HOME/.gemini/config/mcp_config.json}"
 SERVER_KEY="orrery-mail"
@@ -35,40 +44,300 @@ PYTHON_BIN="${AGENTSTACK_PYTHON:-python3}"
 HISTORY_HELPER="$AGENTSTACK_HOME/dashboard/agy_history.py"
 HISTORY_HOOKS="$(dirname "$TARGET")/hooks.json"
 GEMINI_INTERACTIVE="$AGENTSTACK_HOME/hooks/gemini_interactive.py"
+INSTRUCTION_BLOCKS="$AGENTSTACK_HOME/bin/lib/instruction_blocks.py"
+[[ -f "$INSTRUCTION_BLOCKS" ]] || INSTRUCTION_BLOCKS="$BIN_DIR/lib/instruction_blocks.py"
 
 mode="install"
+mode_set=false
+set_mode() {
+  if [[ "$mode_set" == true ]]; then
+    die "--$mode cannot be combined with --$1"
+  fi
+  mode="$1"
+  mode_set=true
+}
 instructions_only=false
 mcp_only=false
 assume_yes=false
+json_output=false
+plan_id=""
+plan_id_set=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --check) mode="check" ;;
-    --check-mcp) mode="check-mcp" ;;
-    --check-instructions) mode="check-instructions" ;;
-    --print) mode="print" ;;
-    --print-entry) mode="print-entry" ;;
-    --print-instructions) mode="print-instructions" ;;
-    --uninstall) mode="uninstall" ;;
+    --check) set_mode "check" ;;
+    --check-mcp) set_mode "check-mcp" ;;
+    --check-instructions) set_mode "check-instructions" ;;
+    --print) set_mode "print" ;;
+    --print-entry) set_mode "print-entry" ;;
+    --print-instructions) set_mode "print-instructions" ;;
+    --plan) set_mode "plan" ;;
+    --apply) set_mode "apply" ;;
+    --plan-id)
+      [[ $# -ge 2 ]] || die "--plan-id requires a value"
+      plan_id="$2"
+      plan_id_set=true
+      shift
+      ;;
+    --plan-id=*)
+      plan_id="${1#--plan-id=}"
+      plan_id_set=true
+      ;;
+    --json) json_output=true ;;
+    --uninstall) set_mode "uninstall" ;;
     --mcp) mcp_only=true ;;
     --instructions-only) instructions_only=true ;;
     --assume-yes) assume_yes=true ;;
-    *) die "unknown argument: $1 (use --check, --check-mcp, --print, --print-entry, --print-instructions, --check-instructions, --mcp, --instructions-only, or --uninstall)" ;;
+    *) die "unknown argument: $1 (use --check, --check-mcp, --print, --print-entry, --print-instructions, --check-instructions, --plan, --apply, --plan-id, --json, --mcp, --instructions-only, or --uninstall)" ;;
   esac
   shift
 done
 [[ "$mcp_only" != true || "$instructions_only" != true ]] || \
   die "--mcp and --instructions-only cannot be combined"
+if [[ "$mcp_only" == true && "$mode" != "install" ]]; then
+  die "--mcp cannot be combined with --$mode"
+fi
+if [[ "$instructions_only" == true && ( "$mode" == "plan" || "$mode" == "apply" ) ]]; then
+  die "--instructions-only cannot be combined with --$mode"
+fi
+if [[ "$plan_id_set" == true && "$mode" != "apply" ]]; then
+  die "--plan-id requires --apply"
+fi
+if [[ "$json_output" == true && "$mode" != "plan" && "$mode" != "apply" && "$mode" != "check-instructions" ]]; then
+  die "--json is only supported with --plan, --apply, or --check-instructions"
+fi
 
 command -v "$PYTHON_BIN" >/dev/null 2>&1 || [[ -x "$PYTHON_BIN" ]] || \
   die "selected Python is unavailable: $PYTHON_BIN"
-if [[ "$mode" == "print-instructions" || "$mode" == "check-instructions" ]]; then
+
+run_gemini_instruction_action() {
+  local action="$1"
   [[ -f "$GEMINI_INTERACTIVE" ]] || \
     die "managed instruction helper is not installed: $GEMINI_INTERACTIVE. Re-run the ORRERY installer."
-  if [[ "$mode" == "print-instructions" ]]; then
-    exec env AGENTSTACK_HOME="$AGENTSTACK_HOME" "$PYTHON_BIN" "$GEMINI_INTERACTIVE" print-user-instructions
+  [[ -f "$INSTRUCTION_BLOCKS" ]] || \
+    die "managed instruction engine is not installed: $INSTRUCTION_BLOCKS. Re-run the ORRERY installer."
+  export AGENTSTACK_HOME
+  if [[ "${AGENTSTACK_PROJECT_KEY+x}" == x ]]; then
+    export AGENTSTACK_PROJECT_KEY
   fi
-  exec env AGENTSTACK_HOME="$AGENTSTACK_HOME" "$PYTHON_BIN" "$GEMINI_INTERACTIVE" \
-    check-user-instructions "$(dirname "$TARGET")/AGENTS.md"
+  local py_script
+  py_script="$(cat <<'PY'
+import json
+import os
+import runpy
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+action, target_raw, interactive_path, blocks_path, json_flag, assume_yes_flag, plan_id_set_flag, expected_plan_id = sys.argv[1:9]
+as_json = json_flag == "true"
+assume_yes = assume_yes_flag == "true"
+plan_id_set = plan_id_set_flag == "true"
+path = Path(target_raw).expanduser().absolute()
+
+renderer = runpy.run_path(blocks_path)
+Refused = renderer["Refused"]
+interactive_home = Path(interactive_path).resolve().parents[1]
+sys.path.insert(0, str(Path(interactive_path).resolve().parent))
+interactive = runpy.run_path(interactive_path)
+
+
+def _block():
+    install = Path(os.environ.get("AGENTSTACK_HOME") or interactive_home)
+    template_root = Path(os.environ.get("AGENTSTACK_TEMPLATE_HOME") or interactive_home)
+    shared = (template_root / "codex" / "AGENTS.md").read_bytes()
+    instance = interactive["_instance_active"]()
+    project = "" if instance else os.environ.get("AGENTSTACK_PROJECT_KEY", "")
+    block = renderer["render"]("gemini", shared, str(install), project, instance=instance)
+    return install, template_root, shared, project, block
+
+
+def _update_cmd(install, project):
+    parts = ["env", f"AGENTSTACK_HOME={install}"]
+    if os.environ.get("AGENTSTACK_GEMINI_MCP_CONFIG"):
+        parts.append(f"AGENTSTACK_GEMINI_MCP_CONFIG={os.environ['AGENTSTACK_GEMINI_MCP_CONFIG']}")
+    if project:
+        parts.append(f"AGENTSTACK_PROJECT_KEY={project}")
+    parts.extend([str(install / "bin" / "agentstack-gemini-setup"), "--instructions-only"])
+    return shlex.join(parts)
+
+
+def _envelope(action_name, findings, *, stage=None, plan_id=None, plan=None, apply_argv=None, reason=None):
+    return {
+        "schema_version": 2,
+        "action": action_name,
+        "provider": "gemini",
+        "target_path": str(path),
+        "stage": stage,
+        "plan_id": plan_id,
+        "plan": plan,
+        "apply_argv": apply_argv or [],
+        "findings": findings,
+        "reason": reason,
+        "next_argv": [],
+    }
+
+
+def _inspect(*, strict):
+    install, _, shared, project, block = _block()
+    entry, original = None, None
+    try:
+        entry, original = renderer["snapshot"](path)
+        data = original or b""
+        span = renderer["parse"](data)
+    except (Refused, OSError, ValueError) as exc:
+        if strict:
+            raise
+        kind = "malformed" if isinstance(exc, Refused) and "malformed" in str(exc) else "unknown"
+        return install, project, block, None, None, None, None, None, {
+            "source_path": str(path), "kind": kind, "template_id": None,
+            "block_sha256": None, "reason": str(exc), "cleanup_argv": [],
+        }, []
+    existing = data[span[0]:span[1]] if span else None
+    block_sha = renderer["sha"](existing) if existing is not None else None
+    reason = None
+    if span is None:
+        kind = "missing"
+    elif span[2] == "gemini" and existing == block:
+        kind = "current"
+    elif existing in interactive["_user_instruction_alternatives"]():
+        kind = "legacy"
+    else:
+        reason = "existing Antigravity instruction block differs from the managed declaration"
+        if strict:
+            raise Refused("INSTRUCTION_PLAN_CHANGED", reason)
+        kind = "edited"
+    finding = {
+        "source_path": str(path), "kind": kind, "template_id": None,
+        "block_sha256": block_sha, "reason": reason, "cleanup_argv": [],
+    }
+    if not strict:
+        return install, project, block, None, None, None, None, None, finding, []
+    updated = renderer["replace_block"](data, block)
+    before_sha = renderer["sha"](original) if original is not None else None
+    after_sha = renderer["sha"](updated)
+    plan = {
+        "provider": "gemini",
+        "resolved_home": str(path.parent.resolve()),
+        "target": {
+            **entry,
+            "before_sha256": before_sha,
+            "after_sha256": after_sha,
+            "before_block_sha256": block_sha,
+            "after_block_sha256": renderer["sha"](block),
+            "render_inputs": {
+                "install_home": str(install),
+                "project_key": project or None,
+                "renderer_id": renderer["CURRENT_RENDERER"],
+            },
+        },
+        "template_sha256": renderer["sha"](shared),
+    }
+    plan_id = renderer["sha"](renderer["canonical"](plan))
+    apply_argv = [str(install / "bin" / "agentstack-gemini-setup"), "--apply", "--plan-id", plan_id]
+    return install, project, block, original, updated, plan, plan_id, entry, finding, apply_argv
+
+
+try:
+    if action == "check":
+        install, project, _, _, _, _, _, _, finding, _ = _inspect(strict=False)
+        status = 0 if finding["kind"] == "current" else 1
+        if as_json:
+            print(json.dumps(_envelope("check", [finding], reason=finding["reason"]), ensure_ascii=False))
+        elif finding["kind"] == "current":
+            print(f"ok: Gemini AGENTS.md managed block in {path}; matches the installed template")
+        elif finding["kind"] == "missing":
+            print(f"warn: Gemini AGENTS.md managed block not found in {path}; add it with: {_update_cmd(install, project)}")
+        elif finding["kind"] in ("legacy", "edited"):
+            print(f"warn: Gemini AGENTS.md managed block in {path} differs from the installed template; update with: {_update_cmd(install, project)}")
+        else:
+            print(f"warn: Gemini AGENTS.md managed block could not be checked: {finding['reason']}")
+        raise SystemExit(status)
+
+    install, project, block, original, updated, plan, plan_id, entry, finding, apply_argv = _inspect(strict=True)
+    if action == "plan":
+        if as_json:
+            print(json.dumps(_envelope("plan", [finding], plan_id=plan_id, plan=plan, apply_argv=apply_argv), ensure_ascii=False))
+        else:
+            if finding["kind"] == "current":
+                print(f"ok: Gemini AGENTS.md managed block in {path}; matches the installed template")
+            else:
+                print(f"warn: Gemini AGENTS.md managed block in {path} ({finding['kind']}); update with: {_update_cmd(install, project)}")
+            print(f"plan_id: {plan_id}")
+            print("next: " + shlex.join(apply_argv))
+        raise SystemExit(0)
+
+    if action == "apply":
+        if plan_id_set and expected_plan_id != plan_id:
+            raise Refused("INSTRUCTION_PLAN_CHANGED", "plan ID does not match current inputs")
+        target = plan["target"]
+        changes_existing = (
+            target["before_sha256"] is not None
+            and target["before_sha256"] != target["after_sha256"]
+        )
+        if changes_existing and not assume_yes:
+            if not sys.stdin.isatty():
+                raise Refused("ARGUMENTS_INVALID",
+                              "confirmation required; run in a terminal or explicitly choose --assume-yes")
+            print(f"Apply the managed Gemini instructions to {path}? Type yes to continue: ",
+                  end="", file=sys.stderr, flush=True)
+            if input().strip() != "yes":
+                if as_json:
+                    print(json.dumps({"reason": "INSTRUCTION_CONSENT_DECLINED",
+                                      "detail": "skipped Gemini instruction update"}))
+                else:
+                    print("agentstack-gemini-setup: skipped Gemini instruction update.", file=sys.stderr)
+                raise SystemExit(1)
+            now_install, _, now_shared, now_project, now_block = _block()
+            if (
+                str(now_install) != target["render_inputs"]["install_home"]
+                or (now_project or None) != target["render_inputs"]["project_key"]
+                or renderer["sha"](now_shared) != plan["template_sha256"]
+                or now_block != block
+            ):
+                raise Refused("INSTRUCTION_PLAN_CHANGED", "render inputs changed")
+        if target["before_sha256"] != target["after_sha256"]:
+            interactive["_write_user_instructions_atomic"](renderer, install, entry, original, updated)
+        renderer["verify"](target, target["after_sha256"], completed=True)
+        _, _, _, _, _, _, _, _, finding, _ = _inspect(strict=True)
+        if finding["kind"] != "current" or finding["block_sha256"] != target["after_block_sha256"]:
+            raise Refused("INSTRUCTION_PLAN_CHANGED", target["requested_path"])
+        if as_json:
+            print(json.dumps(_envelope("apply", [finding], stage="complete", plan_id=plan_id, plan=plan, apply_argv=apply_argv), ensure_ascii=False))
+        else:
+            print(f"ok: Gemini AGENTS.md managed block in {path}; matches the installed template")
+            print("instruction migration: complete")
+        raise SystemExit(0)
+except (Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+    reason = exc.reason if isinstance(exc, Refused) else "INSTRUCTION_DETECTION_UNKNOWN"
+    detail = exc.detail if isinstance(exc, Refused) else str(exc)
+    if as_json:
+        print(json.dumps({"reason": reason, "detail": detail}))
+    elif action == "check" and isinstance(exc, FileNotFoundError):
+        print(f"warn: Gemini AGENTS.md managed block could not be checked: {exc}")
+        raise SystemExit(1)
+    else:
+        print(f"{reason}: {detail}", file=sys.stderr)
+    raise SystemExit(2)
+PY
+)"
+  "$PYTHON_BIN" -c "$py_script" "$action" "$(dirname "$TARGET")/AGENTS.md" "$GEMINI_INTERACTIVE" "$INSTRUCTION_BLOCKS" \
+    "$json_output" "$assume_yes" "$plan_id_set" "$plan_id"
+}
+
+if [[ "$mode" == "print-instructions" ]]; then
+  [[ -f "$GEMINI_INTERACTIVE" ]] || \
+    die "managed instruction helper is not installed: $GEMINI_INTERACTIVE. Re-run the ORRERY installer."
+  exec env AGENTSTACK_HOME="$AGENTSTACK_HOME" "$PYTHON_BIN" "$GEMINI_INTERACTIVE" print-user-instructions
+fi
+
+if [[ "$mode" == "check-instructions" || "$mode" == "plan" || "$mode" == "apply" ]]; then
+  if [[ "$mode" == "check-instructions" ]]; then
+    run_gemini_instruction_action check
+  else
+    run_gemini_instruction_action "$mode"
+  fi
+  exit $?
 fi
 
 if [[ "$instructions_only" == true ]]; then
@@ -198,8 +467,8 @@ fi
 if [[ "$mode" == "check" || "$mode" == "check-mcp" ]]; then
   echo "$PROG: managed '$SERVER_KEY' is configured in $TARGET"
   if [[ "$mode" == "check" && -f "$GEMINI_INTERACTIVE" && -f "$AGENTSTACK_HOME/codex/AGENTS.md" ]]; then
-    exec env AGENTSTACK_HOME="$AGENTSTACK_HOME" "$PYTHON_BIN" "$GEMINI_INTERACTIVE" \
-      check-user-instructions "$(dirname "$TARGET")/AGENTS.md"
+    run_gemini_instruction_action check
+    exit $?
   fi
   exit 0
 fi
