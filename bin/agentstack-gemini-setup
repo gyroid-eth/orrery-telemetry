@@ -48,6 +48,14 @@ INSTRUCTION_BLOCKS="$AGENTSTACK_HOME/bin/lib/instruction_blocks.py"
 [[ -f "$INSTRUCTION_BLOCKS" ]] || INSTRUCTION_BLOCKS="$BIN_DIR/lib/instruction_blocks.py"
 
 mode="install"
+mode_set=false
+set_mode() {
+  if [[ "$mode_set" == true ]]; then
+    die "--$mode cannot be combined with --$1"
+  fi
+  mode="$1"
+  mode_set=true
+}
 instructions_only=false
 mcp_only=false
 assume_yes=false
@@ -56,14 +64,14 @@ plan_id=""
 plan_id_set=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --check) mode="check" ;;
-    --check-mcp) mode="check-mcp" ;;
-    --check-instructions) mode="check-instructions" ;;
-    --print) mode="print" ;;
-    --print-entry) mode="print-entry" ;;
-    --print-instructions) mode="print-instructions" ;;
-    --plan) mode="plan" ;;
-    --apply) mode="apply" ;;
+    --check) set_mode "check" ;;
+    --check-mcp) set_mode "check-mcp" ;;
+    --check-instructions) set_mode "check-instructions" ;;
+    --print) set_mode "print" ;;
+    --print-entry) set_mode "print-entry" ;;
+    --print-instructions) set_mode "print-instructions" ;;
+    --plan) set_mode "plan" ;;
+    --apply) set_mode "apply" ;;
     --plan-id)
       [[ $# -ge 2 ]] || die "--plan-id requires a value"
       plan_id="$2"
@@ -75,7 +83,7 @@ while [[ $# -gt 0 ]]; do
       plan_id_set=true
       ;;
     --json) json_output=true ;;
-    --uninstall) mode="uninstall" ;;
+    --uninstall) set_mode "uninstall" ;;
     --mcp) mcp_only=true ;;
     --instructions-only) instructions_only=true ;;
     --assume-yes) assume_yes=true ;;
@@ -85,8 +93,11 @@ while [[ $# -gt 0 ]]; do
 done
 [[ "$mcp_only" != true || "$instructions_only" != true ]] || \
   die "--mcp and --instructions-only cannot be combined"
-if [[ "$mcp_only" == true && ( "$mode" == "plan" || "$mode" == "apply" ) ]]; then
+if [[ "$mcp_only" == true && "$mode" != "install" ]]; then
   die "--mcp cannot be combined with --$mode"
+fi
+if [[ "$instructions_only" == true && ( "$mode" == "plan" || "$mode" == "apply" ) ]]; then
+  die "--instructions-only cannot be combined with --$mode"
 fi
 if [[ "$plan_id_set" == true && "$mode" != "apply" ]]; then
   die "--plan-id requires --apply"
@@ -168,7 +179,7 @@ def _envelope(action_name, findings, *, stage=None, plan_id=None, plan=None, app
 
 
 def _inspect(*, strict):
-    install, template_root, shared, project, block = _block()
+    install, _, shared, project, block = _block()
     entry, original = None, None
     try:
         entry, original = renderer["snapshot"](path)
@@ -178,7 +189,7 @@ def _inspect(*, strict):
         if strict:
             raise
         kind = "malformed" if isinstance(exc, Refused) and "malformed" in str(exc) else "unknown"
-        return install, template_root, project, None, None, None, None, {
+        return install, project, block, None, None, None, None, None, {
             "source_path": str(path), "kind": kind, "template_id": None,
             "block_sha256": None, "reason": str(exc), "cleanup_argv": [],
         }, []
@@ -201,7 +212,7 @@ def _inspect(*, strict):
         "block_sha256": block_sha, "reason": reason, "cleanup_argv": [],
     }
     if not strict:
-        return install, template_root, project, None, None, None, None, finding, []
+        return install, project, block, None, None, None, None, None, finding, []
     updated = renderer["replace_block"](data, block)
     before_sha = renderer["sha"](original) if original is not None else None
     after_sha = renderer["sha"](updated)
@@ -224,12 +235,12 @@ def _inspect(*, strict):
     }
     plan_id = renderer["sha"](renderer["canonical"](plan))
     apply_argv = [str(install / "bin" / "agentstack-gemini-setup"), "--apply", "--plan-id", plan_id]
-    return install, template_root, project, updated, plan, plan_id, entry, finding, apply_argv
+    return install, project, block, original, updated, plan, plan_id, entry, finding, apply_argv
 
 
 try:
     if action == "check":
-        install, _, project, _, _, _, _, finding, _ = _inspect(strict=False)
+        install, project, _, _, _, _, _, _, finding, _ = _inspect(strict=False)
         status = 0 if finding["kind"] == "current" else 1
         if as_json:
             print(json.dumps(_envelope("check", [finding], reason=finding["reason"]), ensure_ascii=False))
@@ -243,7 +254,7 @@ try:
             print(f"warn: Gemini AGENTS.md managed block could not be checked: {finding['reason']}")
         raise SystemExit(status)
 
-    install, template_root, project, updated, plan, plan_id, entry, finding, apply_argv = _inspect(strict=True)
+    install, project, block, original, updated, plan, plan_id, entry, finding, apply_argv = _inspect(strict=True)
     if action == "plan":
         if as_json:
             print(json.dumps(_envelope("plan", [finding], plan_id=plan_id, plan=plan, apply_argv=apply_argv), ensure_ascii=False))
@@ -277,13 +288,20 @@ try:
                 else:
                     print("agentstack-gemini-setup: skipped Gemini instruction update.", file=sys.stderr)
                 raise SystemExit(1)
+            now_install, _, now_shared, now_project, now_block = _block()
+            if (
+                str(now_install) != target["render_inputs"]["install_home"]
+                or (now_project or None) != target["render_inputs"]["project_key"]
+                or renderer["sha"](now_shared) != plan["template_sha256"]
+                or now_block != block
+            ):
+                raise Refused("INSTRUCTION_PLAN_CHANGED", "render inputs changed")
         if target["before_sha256"] != target["after_sha256"]:
-            if template_root == interactive_home:
-                interactive["configure_user_instructions"](path, "install")
-            else:
-                entry["before_sha256"] = target["before_sha256"]
-                renderer["atomic"](Path(target["resolved_path"]), updated, entry=entry)
-        _, _, _, _, _, _, _, finding, _ = _inspect(strict=True)
+            interactive["_write_user_instructions_atomic"](renderer, install, entry, original, updated)
+        renderer["verify"](target, target["after_sha256"], completed=True)
+        _, _, _, _, _, _, _, _, finding, _ = _inspect(strict=True)
+        if finding["kind"] != "current" or finding["block_sha256"] != target["after_block_sha256"]:
+            raise Refused("INSTRUCTION_PLAN_CHANGED", target["requested_path"])
         if as_json:
             print(json.dumps(_envelope("apply", [finding], stage="complete", plan_id=plan_id, plan=plan, apply_argv=apply_argv), ensure_ascii=False))
         else:

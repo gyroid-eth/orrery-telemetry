@@ -821,3 +821,119 @@ def test_report_lists_pending_harnesses_and_next_command_when_instructions_diffe
     assert "Pending instruction updates (Gemini;" in result.stdout
     assert "agentstack-gemini-setup --instructions-only" in result.stdout
     assert "--plan --json" in result.stdout and "--apply --plan-id" in result.stdout
+
+
+def _legacy_gemini_file(tmp_path, home):
+    import runpy
+
+    target = tmp_path / "userhome" / ".gemini" / "config" / "AGENTS.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    renderer = runpy.run_path(str(home / "bin" / "lib" / "instruction_blocks.py"))
+    catalog = json.loads((home / "bin" / "lib" / "instruction_templates.json").read_bytes())
+    old_codex = next(
+        item for item in catalog
+        if item["provider"] == "codex"
+        and item.get("renderer_id") == "literal-v3"
+        and isinstance(item.get("template"), str)
+    )
+    old_block = renderer["render"](
+        "gemini", old_codex["template"].encode(), str(home), PROJECT,
+    ).decode("utf-8")
+    initial = "# personal header\n" + old_block + "\n# personal footer\n"
+    target.write_text(initial, encoding="utf-8")
+    return target, initial
+
+
+@pytest.mark.parametrize("race", ["content", "symlink", "template"])
+def test_gemini_apply_refuses_changes_made_while_waiting_for_confirmation(tmp_path, race):
+    import pty
+    import select
+    import time
+
+    home = _installed_home(tmp_path)
+    env = _env(tmp_path, home)
+    target, initial = _legacy_gemini_file(tmp_path, home)
+    plan_id = json.loads(_run(home, env, "--plan", "--json").stdout)["plan_id"]
+
+    other = tmp_path / "userhome" / "other.md"
+    other.write_text("keep unrelated file untouched\n", encoding="utf-8")
+
+    master, slave = pty.openpty()
+    process = subprocess.Popen(
+        ["/bin/bash", str(home / "bin" / "agentstack-gemini-setup"),
+         "--apply", "--plan-id", plan_id],
+        stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+    )
+    os.close(slave)
+    seen = b""
+    deadline = time.monotonic() + 10
+    while b"Type yes to continue:" not in seen and time.monotonic() < deadline:
+        ready, _, _ = select.select([process.stderr], [], [], 0.2)
+        if ready:
+            seen += os.read(process.stderr.fileno(), 4096)
+    assert b"Type yes to continue:" in seen, seen
+
+    if race == "content":
+        target.write_text(initial + "# edited while waiting\n", encoding="utf-8")
+    elif race == "symlink":
+        target.unlink()
+        target.symlink_to(other)
+    else:
+        template = home / "codex" / "AGENTS.md"
+        template.write_text(template.read_text(encoding="utf-8") + "\n# template changed\n",
+                            encoding="utf-8")
+
+    os.write(master, b"yes\n")
+    stdout, stderr = process.communicate(timeout=10)
+    os.close(master)
+    combined = (seen + stderr + stdout).decode("utf-8", errors="replace")
+    assert process.returncode == 2
+    assert "INSTRUCTION_PLAN_CHANGED" in combined
+    assert other.read_text(encoding="utf-8") == "keep unrelated file untouched\n"
+    if race == "content":
+        assert target.read_text(encoding="utf-8") == initial + "# edited while waiting\n"
+    elif race == "template":
+        assert target.read_text(encoding="utf-8") == initial
+
+
+def test_gemini_apply_refuses_complete_if_post_write_verification_fails(tmp_path):
+    home = _installed_home(tmp_path)
+    env = _env(tmp_path, home)
+    target, initial = _legacy_gemini_file(tmp_path, home)
+    plan_id = json.loads(_run(home, env, "--plan", "--json").stdout)["plan_id"]
+
+    # Inject a faulty instruction_blocks wrapper whose atomic() leaves the old file intact.
+    blocks = home / "bin" / "lib" / "instruction_blocks.py"
+    blocks.write_text(
+        blocks.read_text(encoding="utf-8")
+        + "\n_orig_atomic = atomic\ndef atomic(*a, **kw):\n    return None\n",
+        encoding="utf-8",
+    )
+    res = _run(home, env, "--apply", "--plan-id", plan_id, "--assume-yes", "--json")
+    assert res.returncode == 2
+    doc = json.loads(res.stdout)
+    assert doc["reason"] == "INSTRUCTION_PLAN_CHANGED"
+    assert doc.get("stage") != "complete"
+    assert target.read_text(encoding="utf-8") == initial
+
+
+@pytest.mark.parametrize("args", [
+    ("--plan", "--uninstall", "--instructions-only"),
+    ("--apply", "--uninstall", "--instructions-only"),
+    ("--plan", "--apply"),
+    ("--plan", "--instructions-only"),
+    ("--apply", "--instructions-only"),
+    ("--plan", "--mcp"),
+    ("--apply", "--mcp"),
+])
+def test_gemini_setup_rejects_mixed_modes(tmp_path, args):
+    home = _installed_home(tmp_path)
+    env = _env(tmp_path, home)
+    assert _run(home, env).returncode == 0
+    target = tmp_path / "userhome" / ".gemini" / "config" / "AGENTS.md"
+    before = target.read_bytes()
+
+    res = _run(home, env, *args)
+    assert res.returncode != 0
+    assert "cannot be combined" in res.stderr
+    assert target.read_bytes() == before
