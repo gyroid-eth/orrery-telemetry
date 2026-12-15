@@ -1037,6 +1037,28 @@ def test_the_anchor_is_not_started_outside_wsl_or_when_off(monkeypatch):
     assert server._WSL_ANCHOR["controller"] is None
 
 
+def test_wsl_distro_falls_back_to_wslpath_and_logs_when_unavailable(monkeypatch, capsys):
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
+    monkeypatch.delenv("AGENTSTACK_WSL_ANCHOR", raising=False)
+    monkeypatch.setattr(server, "_is_wsl", lambda: True)
+    monkeypatch.setattr(server, "_wsl_anchor_module", lambda: wsl_anchor)
+    monkeypatch.setattr(wsl_anchor.shutil, "which", lambda name: "/usr/bin/wslpath" if name == "wslpath" else None)
+    monkeypatch.setattr(wsl_anchor.subprocess, "run",
+                        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, b"//wsl.localhost/Ubuntu/\n", b""))
+    assert server._wsl_distro() == "Ubuntu"
+
+    # A failed wslpath is not trusted, even when it printed a plausible path;
+    # output that is not UTF-8 gives no name instead of raising.
+    for code, out in ((1, b"//wsl.localhost/Fail/\n"), (0, b"\xff\xfe")):
+        monkeypatch.setattr(wsl_anchor.subprocess, "run",
+                            lambda argv, code=code, out=out, **kwargs: subprocess.CompletedProcess(argv, code, out, b""))
+        assert wsl_anchor.distro_name() == ""
+    monkeypatch.setitem(server._WSL_ANCHOR, "controller", None)
+    server._start_wsl_anchor()
+    assert server._WSL_ANCHOR["controller"] is None
+    assert "WSL_DISTRO_NAME" in capsys.readouterr().err
+
+
 # --- the header ------------------------------------------------------------------
 
 def _view(status: dict) -> dict:
@@ -1185,9 +1207,9 @@ def test_doctor_reports_the_anchor(tmp_path):
                                              "updated": now}).stdout
     assert "warn: WSL anchor: cannot keep WSL running for the agents: powershell.exe is not reachable" in out
     out = _doctor(tmp_path / "stale", status={"state": "holding", "updated": now - 600}).stdout
-    assert "warn: WSL anchor: status is" in out
+    assert "warn: WSL anchor: status is" in out and "WSL_DISTRO_NAME" in out
     out = _doctor(tmp_path / "none").stdout
-    assert "warn: WSL anchor: no status yet" in out
+    assert "warn: WSL anchor: no status yet" in out and "WSL_DISTRO_NAME" in out
     out = _doctor(tmp_path / "off", setting="0").stdout
     assert "note: WSL anchor is off" in out and "warn:" not in out
 

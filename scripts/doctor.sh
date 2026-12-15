@@ -1027,13 +1027,13 @@ import json, sys, time
 try:
     s = json.load(open(sys.argv[1], encoding="utf-8"))
 except (OSError, ValueError):
-    print("warn: WSL anchor: no status yet (" + sys.argv[1] + "); is the dashboard running? Keep an Ubuntu window open while agents work")
+    print("warn: WSL anchor: no status yet (" + sys.argv[1] + "); is the dashboard running with WSL_DISTRO_NAME? Keep an Ubuntu window open while agents work")
     raise SystemExit
 age = int(time.time() - float(s.get("updated") or 0))
 reasons = ", ".join(f"{k} {v}" for k, v in sorted((s.get("reasons") or {}).items())) or "nothing"
 state = s.get("state")
 if age > 60:
-    print(f"warn: WSL anchor: status is {age} s old; the dashboard is not updating it (is it running?)")
+    print(f"warn: WSL anchor: status is {age} s old; the dashboard is not updating it (dashboard stopped, or WSL_DISTRO_NAME is missing)")
 elif state == "starting":
     print("note: WSL anchor: starting a detached Windows client; keep an Ubuntu window open until holding is confirmed")
 elif state == "failed":

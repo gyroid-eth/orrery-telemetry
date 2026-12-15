@@ -225,6 +225,35 @@ def test_wsl_dashboard_unit_keeps_distro_and_anchor_setting(tmp_path):
     assert f'ExecStart=":{python}" "{dashboard / "service_runner.py"}"' in unit
 
 
+def test_wsl_dashboard_unit_resolves_distro_from_wslpath_when_env_unset(tmp_path):
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    wslpath = fake_bin / "wslpath"
+    wslpath.write_text('#!/bin/sh\n[ "$1" = "-m" ] && [ "$2" = "/" ] || exit 1\nprintf "//wsl.localhost/Ubuntu-24.04/\\n"\n')
+    wslpath.chmod(0o755)
+    windows_bin = tmp_path / "windows-bin"
+    windows_bin.mkdir()
+    (windows_bin / "wt.exe").write_text("#!/bin/sh\n")
+    (windows_bin / "wt.exe").chmod(0o755)
+    overrides = {"AGENTSTACK_RUNTIME_MODE": "legacy", "WSL_ANCHOR_SETTING": "1",
+                 "PATH": f"{fake_bin}:{windows_bin}:/usr/bin:/bin"}
+    _fresh_render(tmp_path, "fresh_environment_json", "render_systemd_unit",
+                  commands='dashboard_under_wsl() { return 0; }\nrender_systemd_unit 2>"$HOME/ok.err"\n',
+                  overrides=overrides)
+    unit = (tmp_path / ".config/systemd/user/org.orrery.test.normal.dashboard.service").read_text()
+    assert 'Environment="WSL_DISTRO_NAME=Ubuntu-24.04"' in unit
+    assert f'Environment="PATH=/usr/bin:/bin:{windows_bin}"' in unit
+    assert (tmp_path / "ok.err").read_text() == ""
+
+    wslpath.write_text('#!/bin/sh\nprintf "//wsl.localhost/Fail/\\n"\nexit 1\n')
+    _fresh_render(tmp_path, "fresh_environment_json", "render_systemd_unit",
+                  commands='dashboard_under_wsl() { return 0; }\nwarn() { printf "warning: %s\\n" "$*" >&2; }\nrender_systemd_unit 2>"$HOME/fail.err"\n',
+                  overrides=overrides)
+    unit = (tmp_path / ".config/systemd/user/org.orrery.test.normal.dashboard.service").read_text()
+    assert "WSL_DISTRO_NAME" not in unit
+    assert "WSL_DISTRO_NAME" in (tmp_path / "fail.err").read_text()
+
+
 def _fresh_render(tmp_path,*functions,commands='',overrides=None):
     import json,os,sys
     body='\n'.join(_installer_function(name) for name in functions)
