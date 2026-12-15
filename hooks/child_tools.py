@@ -2427,9 +2427,19 @@ def prompt_text(spec: dict, provider: str, standalone: bool = False) -> str:
         head += (" Every tool of " + ", ".join(spec["tools"]["approve_all"])
                  + " is approved, including tools that run arbitrary code on that "
                  "host: use only what the task needs.")
-    if provider == "codex" and ("browser" in spec["tools"] or mode == "personal"):
+    codex_browser = provider == "codex" and ("browser" in spec["tools"] or mode == "personal")
+    if codex_browser:
         head += (" Browser approves all known chrome-devtools tools, including "
                  "arbitrary JavaScript, saving host files and uploading local files.")
+    if (codex_browser or mode == "temporary" or spec["tools"].get("personal_browser")
+            or (mode == "personal" and provider != "claude")
+            or "chrome-devtools" in spec["tools"].get("mcp", ())):
+        head += (" For chrome-devtools take_screenshot, omit filePath to get the image "
+                 "inline or a temporary path for large images. "
+                 "To save a file, use a unique absolute filename under the MCP server's "
+                 "temporary directory (run `node -p \"require('os').tmpdir()\"` in the server's "
+                 "environment). Only that directory and client-provided workspace roots "
+                 "are allowed. Do not assume /tmp or the worktree is allowed.")
     return (head + " If a tool you need is missing, report it to " + report_to
             + " instead of working around it. This is an instruction, not a "
             "technical lock.")
