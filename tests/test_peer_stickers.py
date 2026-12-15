@@ -1,5 +1,6 @@
 """Real pinned TLS, a temporary receipt store, and no access to a live desktop."""
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 import json
@@ -13,6 +14,20 @@ from agentstack_mail.peer_mail_https import (
 
 def receiver(path):
     return NS(config=NS(sticker_sources={"lab.office", "linux"}), delivery_store=PeerDeliveryStore(path))
+
+
+def test_sticker_skill_answer_reaches_headline_once(tmp_path, monkeypatch):
+    skill = Path(__file__).resolve().parents[1] / "skills/sticker/SKILL.md"
+    args = json.loads(skill.read_text(encoding="utf-8").split("```json\n")[1].split("```")[0])
+    owner = NS(id=1, name="ExampleCurie")
+    url = f"sqlite:///{tmp_path / 'answers.db'}"
+    display = Mock(return_value="shown")
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
+    monkeypatch.setattr(stickers, "_display", display)
+    for _ in range(2):
+        assert stickers.send(None, owner, **args, database_url=url) == {"status": "shown"}
+    display.assert_called_once_with(dict(id=args["request_id"], text=args["question"],
+                                         detail=args["detail"]), agent=owner.name)
 
 
 def test_two_pinned_senders(tmp_path, monkeypatch):

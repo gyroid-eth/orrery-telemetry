@@ -7490,7 +7490,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         ctx: Context, *, project_key: PublishedScopeArgument = None,
         sender_name: str, sender_token: str, request_id: str, question: str, detail: str | None = None,
     ) -> dict[str, Any]:
-        """Show one Reader question on the operator's designated Mac."""
+        """Show one non-sensitive question or requested answer on the designated Mac."""
         sender = await _peer_owner(project_key, sender_name, sender_token)
         if any(sender_token in field for field in (request_id, question, detail or "")):
             return {"status": "invalid"}

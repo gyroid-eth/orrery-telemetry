@@ -117,7 +117,7 @@ class ThinTests(unittest.TestCase):
         thin.save(self.product / 'install-state.json', {})
         plan = thin.generate(self.doc)
         records = {r['path']: r for r in thin.SKILL_LINKS['records'](self.product, [])}
-        for name in ('delegate', 'log'):
+        for name in ('delegate', 'log', 'sticker'):
             with self.subTest(skill=name):
                 source = self.product / 'skills' / name
                 linked = Path(plan['env']['DSH_HOME']) / 'skills' / name

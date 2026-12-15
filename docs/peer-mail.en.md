@@ -340,7 +340,9 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
 
 ---
 
-### Show a question on this Mac
+### Show a question or answer on this Mac
+
+Ask `/sticker Does closing a sticker count as approval?` to get an answer on screen and in chat. Use `/sticker` in Claude Code, dsh, Hermes and Antigravity, or `$sticker` in Codex. Picking the `/sticker` suggestion in ORRERY inserts the right prefix. The headline gives the answer. Expand it for context. The answer stays in chat even if display fails.
 
 Update the Mac app and Mail, apply the managed instruction update, then start a new agent. The shared guidance for Claude Code, Codex, dsh, Hermes and Antigravity asks agents to leave decisions and manual steps in chat and call `send_sticker` with a non-sensitive summary. Without a paired destination, Mail uses the verified local sender on this Mac. Closing a sticker never answers the question. The conversation remains available if display fails.
 
