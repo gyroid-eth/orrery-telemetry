@@ -213,7 +213,9 @@ except Exception:
 print("ok")
 print(message.get("id") or "")
 print(message.get("from") or "unknown")
-print((message.get("subject") or "(no subject)")[:80])
+# A tab is echoed as four spaces by Claude and one by Codex. Render it
+# before pasting so a later scan can compare the exact notification again.
+print((message.get("subject") or "(no subject)")[:80].replace("\t", " "))
 print(message.get("importance") or "normal")
 print(int(st.st_mtime))
 # Use the same source-character limit as the server and proxy. Flatten after
@@ -221,7 +223,7 @@ print(int(st.st_mtime))
 body = message.get("body_snippet")
 body = body if isinstance(body, str) else ""
 body_limit = 2000
-print(body[:body_limit].replace("\r", " ").replace("\n", " ⏎ "))
+print(body[:body_limit].replace("\t", " ").replace("\r", " ").replace("\n", " ⏎ "))
 print("1" if message.get("body_truncated") or len(body) > body_limit else "0")
 print(f"{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}:{st.st_size}")
 print(notification_key(message, st))
