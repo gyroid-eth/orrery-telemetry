@@ -333,6 +333,24 @@ def test_combined_screen_and_browser_keep_mail_eager_and_browser_approvals(manag
     assert "mcp(orrery-mail/send_message)" in permissions
 
 
+@pytest.mark.parametrize("sandbox", [None, True, False])
+@pytest.mark.parametrize("child_browser", [False, True])
+def test_terminal_url_grant_requires_unsandboxed_child_browser(tmp_path, sandbox, child_browser):
+    settings = agy.terminal_settings(tmp_path, sandbox, child_browser=child_browser)
+    allow = settings["permissions"].get("allow", [])
+    assert ("execute_url(*)" in allow) == (sandbox is False and child_browser)
+    assert ("command(*)" in allow) == (sandbox is False)
+
+
+@pytest.mark.parametrize("rule", ["deny", "ask"])
+def test_terminal_url_grant_respects_explicit_wildcard(tmp_path, rule):
+    path = tmp_path / ".gemini/antigravity-cli/settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"permissions": {rule: ["execute_url(*)"]}}))
+    permissions = agy.terminal_settings(tmp_path, False, child_browser=True)["permissions"]
+    assert permissions == {rule: ["execute_url(*)"], "allow": ["command(*)"]}
+
+
 @pytest.mark.parametrize("mode", ["off", "temporary", "personal"])
 @pytest.mark.parametrize("resume", [False, True])
 def test_browser_approval_tracks_current_choice_and_preserves_explicit_rules(
@@ -343,7 +361,7 @@ def test_browser_approval_tracks_current_choice_and_preserves_explicit_rules(
     paths.mkdir(parents=True)
     settings = paths / "settings.json"
     deny = ["mcp(chrome-devtools/new_page)", "execute_url(example.com)"]
-    ask = ["mcp(chrome-devtools/take_screenshot)"]
+    ask = ["mcp(chrome-devtools/take_screenshot)", "execute_url(example.org)"]
     original = {"permissions": {"deny": deny, "ask": ask, "allow": ["read_file(.)"]}}
     settings.write_text(json.dumps(original))
     definition = {"command": "/fixture/npx", "args": ["-y", "chrome-devtools-mcp@latest", "--isolated"]}
@@ -364,7 +382,7 @@ def test_browser_approval_tracks_current_choice_and_preserves_explicit_rules(
         assert not browser_rules
     assert "mcp(chrome-devtools/*)" not in browser_rules
     assert deny[0] not in browser_rules and ask[0] not in browser_rules
-    assert not any(rule.startswith("execute_url(") for rule in permissions["allow"])
+    assert permissions["allow"].count("execute_url(*)") == int(mode != "off")
     assert permissions["deny"] == deny and permissions["ask"] == ask
     assert json.loads(settings.read_text()) == original
 
@@ -381,6 +399,7 @@ def test_foreign_chrome_server_is_not_approved_when_browser_is_on(managed, monke
     plan = {**state["gemini_launch"], "tools": ["browser-mode:temporary"]}
     args = agy.command(plan, cwd, prompt="First task")
     approvals = json.loads(args[args.index("--settings") + 1])["permissions"]["allow"]
+    assert "execute_url(*)" not in approvals
     assert not any(rule.startswith("mcp(chrome-devtools/") for rule in approvals)
 
 
@@ -940,7 +959,7 @@ def test_delegated_first_task_names_the_configured_mcp_tools(managed, monkeypatc
     monkeypatch.setattr(agy.subprocess, "run", launch)
     monkeypatch.setattr(agy, "_run_first_task", lambda argv, *, env, **kwargs: launch(argv, env=env).returncode)
     task = tmp_path / "handoff"
-    original = "Canonical task:\nReport the result.\n"
+    original = "検証" * 10000 + "Canonical task:\nReport the result.\n"
     child_resume._atomic_json(task, {"message": {"content": original}})
     assert agy.run(runtime, NAME, task_file=task) == 0
     [(flag, prompt)] = launches

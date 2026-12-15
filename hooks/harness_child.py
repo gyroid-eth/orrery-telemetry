@@ -655,6 +655,12 @@ def command(state_dir, name, *, tools=None, runtime_dir=None):
     # PATH stays in the pane's shell (ego_shell_environment), never in `env`:
     # an env PATH would overwrite the WSL ego shim and the pane's login PATH.
     invocation = shlex.join(['env', *[k+'='+v for k,v in env.items()], *plan['argv']])
+    # dsh takes the entire prompt as one argument. Keep large quoted plans
+    # out of tmux's command message, preserving argv and native exit status.
+    if len(invocation.encode()) > 8192:
+        script = Path(state_dir) / 'native-launch.sh'
+        child_resume._atomic_bytes(script, ('exec ' + invocation + '\n').encode())
+        invocation = shlex.join(['/bin/sh', str(script)])
     cleanup = shlex.join(['/bin/bash', str(ROOT / 'hooks/cleanup-child-agent.sh'), name])
     # Same lifetime and exit cleanup as native Codex; no ORRERY runtime wrapper.
     # Record native termination before slow/unreachable Mail cleanup can keep

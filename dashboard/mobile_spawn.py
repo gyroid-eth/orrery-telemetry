@@ -21,6 +21,7 @@ except ModuleNotFoundError:
 
 RECEIPT = re.compile(r'[a-f0-9]{32}\Z')
 MAX_TASK_CHARS = 4000
+PEER_CHILD_FIELDS = {'worktree', 'worktree_base', 'dsh_approval_mode'}
 CATALOG_TTL = 300
 RECEIPT_TTL = 1800
 CATALOG_LIMIT = 24
@@ -722,7 +723,13 @@ class MobileSpawn:
             if type(parent_id) is not int or parent_id <= 0:
                 raise SpawnError('invalid_launch', 400)
             identity = (parent, parent_id)
-        if (set(value) - {'browser', 'browser_mode', 'browser_auth', 'remember_directory', 'name'} != {'catalog','receipt','model','harness','directory','task','computer','effort','role'}
+        child_fields = PEER_CHILD_FIELDS.intersection(value) if identity else set()
+        if ('worktree' in child_fields and type(value['worktree']) is not bool
+                or 'worktree_base' in child_fields and not isinstance(value['worktree_base'], str)
+                or 'dsh_approval_mode' in child_fields and (
+                    value.get('harness') != 'dsh' or not isinstance(value['dsh_approval_mode'], str))):
+            raise SpawnError('invalid_launch', 400)
+        if (set(value) - child_fields - {'browser', 'browser_mode', 'browser_auth', 'remember_directory', 'name'} != {'catalog','receipt','model','harness','directory','task','computer','effort','role'}
                 or 'browser' in value and 'browser_mode' in value):
             raise SpawnError('invalid_launch', 400)
         browser = value.get('browser', False)
@@ -741,7 +748,7 @@ class MobileSpawn:
                 or not isinstance(catalog_id, str) or not RECEIPT.fullmatch(catalog_id)):
             raise SpawnError('invalid_launch', 400)
         task = value['task']
-        if (not isinstance(task, str) or not task.strip() or len(task) > MAX_TASK_CHARS
+        if (not isinstance(task, str) or not task.strip() or (identity is None and len(task) > MAX_TASK_CHARS)
                 or any(ord(char) < 32 and char not in '\n\t\r' or ord(char) == 127 for char in task)):
             raise SpawnError('invalid_task', 400)
         model_index, dir_index = value['model'], value['directory']
@@ -813,6 +820,8 @@ class MobileSpawn:
                                effort or route['default_effort'], computer, browser, configurable,
                                browser_mode=mode, browser_auth=auth, name=name)
             if parent is not None:
+                # The dashboard validates the selected revision and native approval mode.
+                options.update({key: value[key] for key in child_fields})
                 options.pop('standalone')
                 options['parent'] = parent
                 options['parent_registration_id'] = parent_id
