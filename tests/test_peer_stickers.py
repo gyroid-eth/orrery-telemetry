@@ -1,9 +1,16 @@
 """Real pinned TLS, a temporary receipt store, and no access to a live desktop."""
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
+import hashlib
+import hmac
 import json
+import socket
+import sqlite3
+import threading
+import time
 
 from agentstack_mail import peer_stickers as stickers
 from agentstack_mail.peer_mail import PeerDeliveryStore
@@ -84,6 +91,7 @@ def test_fail_closed_with_concurrent_retry_and_restart(tmp_path, monkeypatch):
 
 
 def test_local_display_without_pairing_uses_verified_owner_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTSTACK_HOME", str(tmp_path / "home"))
     run = Mock(return_value=NS(returncode=0, stdout=b'{"status":"shown","ids":["a"]}'))
     monkeypatch.setattr(stickers.subprocess, "run", run)
     monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
@@ -119,3 +127,230 @@ def test_helper_accepts_only_matching_ack_and_inherits_no_credentials(monkeypatc
     assert stickers._display(item) == "app_offline"
     run.side_effect = FileNotFoundError()
     assert stickers._display(item) == "helper_unavailable"
+
+
+class FakeBridge:
+    """A local display-only receiver; never touches a live backend."""
+
+    def __init__(self, responses=None, delay=0.0, port=0):
+        self.requests = []
+        self.responses = list(responses or [{"status": "shown"}])
+        self.delay = delay
+        self._lock = threading.Lock()
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length)
+                with outer._lock:
+                    outer.requests.append({
+                        "path": self.path, "headers": self.headers, "raw": raw,
+                        "body": json.loads(raw),
+                    })
+                    response = outer.responses[min(len(outer.requests) - 1, len(outer.responses) - 1)]
+                if outer.delay:
+                    time.sleep(outer.delay)
+                if isinstance(response, tuple):
+                    code, body = response
+                else:
+                    code, body = 200, json.dumps(response).encode()
+                try:
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(2)
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.server.server_address[1]}/telemetry/sticker/display"
+
+
+def install_bridge(tmp_path, monkeypatch, url, *, generation="gen-1", secret="ab" * 32, mode=0o600):
+    home = tmp_path / "home"
+    runtime = home / "runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("AGENTSTACK_HOME", str(home))
+    path = runtime / "sticker-bridge.json"
+    path.write_text(json.dumps({"version": 1, "generation": generation, "secret": secret, "url": url}),
+                    encoding="utf-8")
+    path.chmod(mode)
+    return path
+
+
+def mail_db(tmp_path, instance_id="inst-0001"):
+    path = tmp_path / "windows.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS mail_instances (id INTEGER PRIMARY KEY, instance_id TEXT NOT NULL)")
+        conn.execute("INSERT OR REPLACE INTO mail_instances VALUES (1, ?)", (instance_id,))
+    return path, f"sqlite:///{path}"
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def test_windows_bridge_missing_is_unconfigured_and_keeps_request_open(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    monkeypatch.setenv("AGENTSTACK_HOME", str(tmp_path / "home"))
+    owner = NS(id=7, name="Alpha")
+    db, url = mail_db(tmp_path)
+    assert stickers.send(None, owner, "r1", "Proceed?", None, database_url=url) == {"status": "unconfigured"}
+    with FakeBridge([{"status": "shown"}]) as bridge:
+        install_bridge(tmp_path, monkeypatch, bridge.url)
+        assert stickers.send(None, owner, "r1", "Proceed?", None, database_url=url) == {"status": "shown"}
+        assert len(bridge.requests) == 1
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM peer_stickers").fetchone()[0] == 1
+
+
+def test_windows_bridge_delivers_signed_once_and_reports_shown(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    owner = NS(id=7, name="Alpha")
+    db, url = mail_db(tmp_path)
+    with FakeBridge([{"status": "shown"}]) as bridge:
+        install_bridge(tmp_path, monkeypatch, bridge.url, generation="gen-1")
+        sent = stickers.send(None, owner, "r1", "A or B?", "Details", database_url=url)
+        assert sent == {"status": "shown"}
+        assert len(bridge.requests) == 1
+        request = bridge.requests[0]
+        assert request["path"] == "/telemetry/sticker/display"
+        assert request["headers"].get_content_type() == "application/json"
+        body = request["body"]
+        assert body.keys() == {"version", "generation", "nonce", "expires", "sender", "request",
+                              "question", "detail", "mac"}
+        assert body["version"] == 1 and body["generation"] == "gen-1"
+        assert body["sender"] == {"name": "Alpha", "id": 7, "instance": "inst-0001"}
+        assert (body["request"], body["question"], body["detail"]) == ("r1", "A or B?", "Details")
+        assert len(body["nonce"]) == 32 and int(body["nonce"], 16) >= 0
+        now = int(time.time())
+        assert now <= body["expires"] <= now + 6
+        mac_input = {k: v for k, v in body.items() if k != "mac"}
+        expected = hmac.new(bytes.fromhex("ab" * 32), canonical(mac_input), hashlib.sha256).hexdigest()
+        assert hmac.compare_digest(body["mac"], expected)
+
+        # Same request and content replays the stored receipt without a second POST.
+        assert stickers.send(None, owner, "r1", "A or B?", "Details", database_url=url) == {"status": "shown"}
+        assert stickers.send(None, owner, "r1", "Different?", "Details", database_url=url) == {"status": "id_conflict"}
+        assert len(bridge.requests) == 1
+
+        # A fresh request gets a fresh nonce and keeps the bridge's verdict.
+        assert stickers.send(None, owner, "r2", "Second?", None, database_url=url) == {"status": "shown"}
+        assert len(bridge.requests) == 2
+        assert bridge.requests[1]["body"]["nonce"] != body["nonce"]
+    with sqlite3.connect(db) as conn:
+        rows = conn.execute("SELECT request, status FROM peer_stickers ORDER BY request").fetchall()
+        assert rows == [("r1", "shown"), ("r2", "shown")]
+
+
+def test_windows_bridge_fails_closed_on_unsafe_descriptor(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    owner = NS(id=7, name="Alpha")
+    db, url = mail_db(tmp_path)
+    with FakeBridge([{"status": "shown"}]) as bridge:
+        path = install_bridge(tmp_path, monkeypatch, bridge.url)
+        target = path.with_name("target.json")
+        target.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+        target.chmod(0o600)
+        path.unlink()
+        path.symlink_to(target)
+        assert stickers.send(None, owner, "r1", "Q?", None, database_url=url) == {"status": "disabled"}
+
+        path.unlink()
+        install_bridge(tmp_path, monkeypatch, bridge.url, mode=0o644)
+        assert stickers.send(None, owner, "r1", "Q?", None, database_url=url) == {"status": "disabled"}
+
+        for desc in (
+            {"version": 1, "generation": "g", "secret": "ab" * 32,
+             "url": "http://192.0.2.1:1/telemetry/sticker/display"},
+            {"version": 1, "generation": "g", "secret": "ab" * 32, "url": "http://127.0.0.1:1/other"},
+            {"version": 2, "generation": "g", "secret": "ab" * 32, "url": bridge.url},
+            {"version": 1, "generation": "g", "secret": "ab" * 32, "url": bridge.url, "extra": 1},
+            {"version": 1, "generation": "g", "secret": "zz", "url": bridge.url},
+        ):
+            path.write_text(json.dumps(desc), encoding="utf-8")
+            path.chmod(0o600)
+            assert stickers.send(None, owner, "r1", "Q?", None, database_url=url) == {"status": "disabled"}
+        assert bridge.requests == []
+
+        # A rejected descriptor never consumed the request; a valid one can still show it.
+        install_bridge(tmp_path, monkeypatch, bridge.url)
+        assert stickers.send(None, owner, "r1", "Q?", None, database_url=url) == {"status": "shown"}
+        assert len(bridge.requests) == 1
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM peer_stickers").fetchone()[0] == 1
+
+
+def test_windows_bridge_passes_only_known_statuses_and_times_out(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    owner = NS(id=7, name="Alpha")
+    db, url = mail_db(tmp_path)
+    with FakeBridge([
+        {"status": "app_offline"},
+        {"status": "unconfirmed"},
+        {"status": "not-a-status"},
+        {"status": "shown", "extra": 1},
+        (500, b"{}"),
+    ]) as bridge:
+        install_bridge(tmp_path, monkeypatch, bridge.url)
+        results = [stickers.send(None, owner, f"r{n}", "Q?", None, database_url=url)["status"] for n in range(5)]
+        assert results == ["app_offline", "unconfirmed", "unconfirmed", "unconfirmed", "unconfirmed"]
+    # App gone while the descriptor remains: connect refusal is app_offline, never shown.
+    assert stickers.send(None, owner, "r9", "Q?", None, database_url=url) == {"status": "app_offline"}
+
+    slow_path = tmp_path / "timeout.db"
+    with sqlite3.connect(slow_path) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS mail_instances (id INTEGER PRIMARY KEY, instance_id TEXT NOT NULL)")
+        conn.execute("INSERT OR REPLACE INTO mail_instances VALUES (1, 'inst-0002')")
+    slow_url = f"sqlite:///{slow_path}"
+    with FakeBridge([{"status": "shown"}], delay=0.4) as slow:
+        (tmp_path / "home").joinpath("runtime", "sticker-bridge.json").write_text(
+            json.dumps({"version": 1, "generation": "gen-1", "secret": "ab" * 32, "url": slow.url}),
+            encoding="utf-8")
+        (tmp_path / "home").joinpath("runtime", "sticker-bridge.json").chmod(0o600)
+        monkeypatch.setattr(stickers, "BRIDGE_TIMEOUT", 0.1)
+        assert stickers.send(None, owner, "slow", "Q?", None, database_url=slow_url) == {"status": "unconfirmed"}
+
+    monkeypatch.setattr(stickers, "sys", NS(platform="freebsd"))
+    assert stickers.send(None, owner, "other", "Q?", None, database_url=slow_url) == {"status": "unconfigured"}
+
+
+def test_windows_bridge_connect_refused_returns_app_offline_and_keeps_receipt_free(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    owner = NS(id=7, name="Alpha")
+    db, url = mail_db(tmp_path)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    stale_url = f"http://127.0.0.1:{port}/telemetry/sticker/display"
+    install_bridge(tmp_path, monkeypatch, stale_url, generation="stale")
+
+    assert stickers.send(None, owner, "r1", "Proceed?", None, database_url=url) == {"status": "app_offline"}
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM peer_stickers").fetchone()[0] == 0
+
+    # When the app is back on the same endpoint, the same request id can still be shown once.
+    with FakeBridge([{"status": "shown"}], port=port) as bridge:
+        assert stickers.send(None, owner, "r1", "Proceed?", None, database_url=url) == {"status": "shown"}
+        assert stickers.send(None, owner, "r1", "Proceed?", None, database_url=url) == {"status": "shown"}
+        assert len(bridge.requests) == 1
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT request, status FROM peer_stickers").fetchall() == [("r1", "shown")]

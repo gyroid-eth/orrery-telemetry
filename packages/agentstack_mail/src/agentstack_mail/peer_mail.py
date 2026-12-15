@@ -824,6 +824,15 @@ class PeerDeliveryStore:
                          (*key, digest))
             return "claimed"
 
+    def sticker_release(self, key: tuple[str, int, str], digest: str) -> None:
+        """Release a claim whose request never reached the receiver."""
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute(
+                "DELETE FROM peer_stickers WHERE peer=? AND sender=? AND request=? "
+                "AND digest=? AND status='unconfirmed'",
+                (*key, digest),
+            )
+
     def pin_parent(self, child_id: int, address: str, parent_id: int) -> None:
         with self._lock, closing(self._connect()) as conn, conn:
             conn.execute("INSERT INTO peer_child_parents VALUES (?, ?, ?) ON CONFLICT(child_id) DO NOTHING",

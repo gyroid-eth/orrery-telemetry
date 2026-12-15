@@ -7,13 +7,20 @@ from __future__ import annotations
 
 from functools import lru_cache
 import hashlib
+import hmac
+import http.client
 import json
+import os
 from pathlib import Path
 import re
+import secrets
 import sqlite3
+import stat
 import subprocess
 import sys
+import time
 import unicodedata
+import urllib.parse
 
 from .peer_mail import LABEL_PATTERN, PeerDeliveryStore, PeerMailRuntime, sqlite_path_from_database_url
 from .peer_mail_https import PeerMailDeliveryError
@@ -22,6 +29,16 @@ KIND = "sticker-v1"
 HELPER = Path("/Applications/ORRERY.app/Contents/MacOS/orrery-annotate")
 RESULTS = {"shown", "unconfirmed", "id_conflict", "rate_limited", "disabled", "invalid",
            "mac_required", "helper_unavailable", "app_offline", "display_failed", "storage_unavailable"}
+# Local Windows delivery (WSL Mail -> same-PC ORRERY backend). The backend
+# publishes a per-connection key only while one verified Windows main is
+# connected, so an absent descriptor keeps the historical `unconfigured`.
+BRIDGE_VERSION = 1
+BRIDGE_ENDPOINT = "/telemetry/sticker/display"
+BRIDGE_FILE = "sticker-bridge.json"
+BRIDGE_TIMEOUT = 5.0
+BRIDGE_STATUSES = frozenset({"shown", "unconfirmed", "app_offline", "display_failed",
+                             "disabled", "invalid", "id_conflict", "rate_limited"})
+_BRIDGE_UNREACHABLE = object()
 
 
 def _plain(value, limit):
@@ -45,25 +62,225 @@ def _local_store(path: Path):
     return PeerDeliveryStore(path)
 
 
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _digest(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def _store_for(runtime, database_url):
+    if runtime:
+        return runtime.delivery_store
+    path = sqlite_path_from_database_url(database_url)
+    return _local_store(path) if path is not None else None
+
+
+def _bridge_path():
+    configured = os.environ.get("AGENTSTACK_HOME")
+    home = Path(os.path.expanduser(configured.strip())) if isinstance(configured, str) and configured.strip() \
+        else Path.home() / ".agentstack"
+    return home, home / "runtime" / BRIDGE_FILE
+
+
+def _valid_bridge(desc):
+    if not isinstance(desc, dict) or desc.keys() != {"version", "generation", "secret", "url"}:
+        return False
+    if type(desc["version"]) is not int or desc["version"] != BRIDGE_VERSION:
+        return False
+    if not isinstance(desc["generation"], str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", desc["generation"]):
+        return False
+    secret = desc["secret"]
+    if (not isinstance(secret, str) or len(secret) % 2 or not 32 <= len(secret) <= 128
+            or not re.fullmatch(r"[0-9a-fA-F]+", secret)):
+        return False
+    url = desc["url"]
+    if not isinstance(url, str) or len(url) > 256:
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return False
+    return (parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1"}
+            and not parsed.username and not parsed.password and not parsed.query and not parsed.fragment
+            and port is not None and 1 <= port <= 65535 and parsed.path == BRIDGE_ENDPOINT)
+
+
+def _load_bridge():
+    """Return ("ok", desc), ("missing", None), or ("invalid", None).
+
+    Only a regular, owner-only file owned by this user in a non-symlink
+    runtime directory is trusted. Everything else fails closed.
+    """
+    home, path = _bridge_path()
+    runtime = path.parent
+    try:
+        for directory in (home, runtime):
+            st = os.lstat(directory)
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+                return "invalid", None
+    except FileNotFoundError:
+        return "missing", None
+    except OSError:
+        return "invalid", None
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+    except FileNotFoundError:
+        return "missing", None
+    except OSError:
+        return "invalid", None
+    try:
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                or st.st_mode & 0o077 or st.st_size > 4096):
+            return "invalid", None
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            fd = None
+            raw = handle.read(4097)
+    except (OSError, UnicodeError):
+        return "invalid", None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    try:
+        desc = json.loads(raw)
+    except ValueError:
+        return "invalid", None
+    return ("ok", desc) if _valid_bridge(desc) else ("invalid", None)
+
+
+def _post_bridge(desc, data, instance):
+    secret = bytes.fromhex(desc["secret"])
+    payload = {
+        "version": BRIDGE_VERSION,
+        "generation": desc["generation"],
+        "nonce": secrets.token_hex(16),
+        "expires": int(time.time()) + 5,
+        "sender": {"name": data["sender"], "id": data["id"], "instance": instance},
+        "request": data["request"],
+        "question": data["question"],
+        "detail": data["detail"],
+    }
+    payload["mac"] = hmac.new(secret, _canonical(payload), hashlib.sha256).hexdigest()
+    body = _canonical(payload)
+    parsed = urllib.parse.urlsplit(desc["url"])
+    connection = None
+    try:
+        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=BRIDGE_TIMEOUT)
+        try:
+            connection.connect()
+        except TimeoutError:
+            return "unconfirmed"
+        except (OSError, http.client.HTTPException, ValueError):
+            return _BRIDGE_UNREACHABLE
+        try:
+            connection.request("POST", parsed.path, body=body, headers={
+                "Content-Type": "application/json",
+                "Content-Length": str(len(body)),
+                "Accept": "application/json",
+                "Connection": "close",
+            })
+            response = connection.getresponse()
+            raw = response.read(4097)
+            if response.status != 200 or len(raw) > 4096:
+                return "unconfirmed"
+        except (OSError, http.client.HTTPException, ValueError):
+            return "unconfirmed"
+    except (OSError, http.client.HTTPException, ValueError):
+        return "unconfirmed"
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except OSError:
+                pass
+    try:
+        result = json.loads(raw)
+    except (ValueError, UnicodeError):
+        return "unconfirmed"
+    if not isinstance(result, dict) or result.keys() != {"status"}:
+        return "unconfirmed"
+    status = result["status"]
+    return status if isinstance(status, str) and status in BRIDGE_STATUSES else "unconfirmed"
+
+
+def _bridge_instance(runtime, database_url):
+    path = getattr(runtime, "db_path", None) if runtime else None
+    if path is None:
+        path = sqlite_path_from_database_url(database_url)
+    if path is not None:
+        try:
+            connection = sqlite3.connect(str(path), timeout=1.0)
+            try:
+                row = connection.execute("SELECT instance_id FROM mail_instances WHERE id=1").fetchone()
+            finally:
+                connection.close()
+            if row and isinstance(row[0], str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", row[0]):
+                return row[0]
+        except sqlite3.Error:
+            pass
+    config = getattr(runtime, "config", None) if runtime else None
+    label = getattr(config, "self_label", None)
+    return label if isinstance(label, str) and label else "local"
+
+
+def _send_local_bridge(runtime, data, database_url):
+    kind, desc = _load_bridge()
+    if kind == "missing":
+        return {"status": "unconfigured"}
+    if kind != "ok":
+        return {"status": "disabled"}
+    try:
+        store = _store_for(runtime, database_url)
+    except (OSError, sqlite3.Error):
+        store = None
+    if store is None:
+        return {"status": "storage_unavailable"}
+    key = ("", data["id"], data["request"])
+    digest = _digest(data)
+    receipt = store.sticker_receipt
+    try:
+        status = receipt(key, digest)
+    except sqlite3.Error:
+        return {"status": "storage_unavailable"}
+    if status == "claimed":
+        outcome = _post_bridge(desc, data, _bridge_instance(runtime, database_url))
+        if outcome is _BRIDGE_UNREACHABLE:
+            try:
+                store.sticker_release(key, digest)
+            except sqlite3.Error:
+                return {"status": "unconfirmed"}
+            return {"status": "app_offline"}
+        status = outcome
+        try:
+            receipt(key, digest, status)
+        except sqlite3.Error:
+            status = "unconfirmed"
+    return {"status": status}
+
+
 def send(runtime: PeerMailRuntime | None, sender, request_id, question, detail, *, database_url=None):
     data = dict(kind=KIND, sender=sender.name, id=sender.id, request=request_id, question=question, detail=detail)
     if not _valid(data):
         return {"status": "invalid"}
     peer = runtime.config.sticker_target if runtime else None
     if not peer:
-        if sys.platform != "darwin":
-            return {"status": "unconfigured"}
-        try:
-            if runtime:
-                store = runtime.delivery_store
-            else:
-                path = sqlite_path_from_database_url(database_url)
-                if path is None:
-                    return {"status": "storage_unavailable"}
-                store = _local_store(path)
-        except (OSError, sqlite3.Error):
-            return {"status": "storage_unavailable"}
-        return _present(store, "", data)
+        if sys.platform == "darwin":
+            try:
+                store = _store_for(runtime, database_url)
+            except (OSError, sqlite3.Error):
+                store = None
+            if store is None:
+                return {"status": "storage_unavailable"}
+            return _present(store, "", data)
+        if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
+            return _send_local_bridge(runtime, data, database_url)
+        return {"status": "unconfigured"}
     try:
         result = runtime.client.deliver(peer, data)
     except PeerMailDeliveryError as exc:
