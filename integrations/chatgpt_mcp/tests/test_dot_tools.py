@@ -1,0 +1,366 @@
+"""Isolated tests for the dot MCP tool provider and recipient references."""
+from __future__ import annotations
+
+from unittest import mock
+
+import pytest
+
+from orrery_chatgpt_mcp import dot_tools
+from orrery_chatgpt_mcp.dot_binding import load_binding, load_connection, write_binding_profile
+from orrery_chatgpt_mcp.dot_tools import create_provider
+from orrery_chatgpt_mcp.model import ToolError
+from orrery_chatgpt_mcp.server import Config
+from dot_test_support import (
+    INSTANCE,
+    PROJECT,
+    FakeDashboard,
+    RecordingBroker,
+    StubRuntime,
+    connection_profile,
+    make_message,
+    private_dir,
+)
+
+
+def _provider(tmp_path, *, enable_send=False, peer_snapshot="default", broker=None):
+    root = private_dir(tmp_path / "root")
+    connection = connection_profile(root)
+    connection_path = root / "connection.json"
+    profile = {
+        "name": "DotCommander",
+        "agent_id": 7,
+        "project_key": PROJECT,
+        "connection": str(connection_path),
+        "lock_path": str(root / "binding.lock"),
+    }
+    profile_path = root / "binding.json"
+    write_binding_profile(profile_path, **profile)
+    loaded = load_binding(profile_path)
+    connection = load_connection(connection_path)
+    runtime = StubRuntime(loaded, connection)
+    if peer_snapshot == "default":
+        peer_snapshot = {
+            "configured": True,
+            "machines": [
+                {"peer_id": "local", "name": "local", "isLocal": True,
+                 "connection": {"state": "connected", "auth_state": "verified",
+                                "directory_stale": False, "directory_synced_at": 111}},
+                {"peer_id": "peer-a", "name": "peer-a", "isLocal": False,
+                 "connection": {"state": "connected", "auth_state": "verified",
+                                "directory_stale": False, "directory_synced_at": 456}},
+            ],
+            "agents": [
+                {"peer_id": "local", "name": "QuietBohr", "isLocal": True, "agent_id": 5},
+                {"peer_id": "peer-a", "name": "AmberLake", "agent_id": 9, "isLocal": False,
+                 "program": "claude-code", "model": "m3", "running": True, "act_state": "wait",
+                 "role": "helper", "last_active": 200},
+            ],
+        }
+    roster = {
+        "history_days": 30,
+        "scope_mode": "project",
+        "project_key": PROJECT,
+        "agents": [
+            {"name": "QuietBohr", "running": True, "category": "agent",
+             "project_key": PROJECT, "harness_kind": "codex", "model": "m2",
+             "act_state": "wait", "role": "worker", "last_active": 123, "mail_agent_id": 5},
+        ],
+    }
+    dashboard = FakeDashboard(roster=roster, peer_snapshot=peer_snapshot)
+    patcher = mock.patch.object(
+        dot_tools.DotRuntime, "open", classmethod(lambda cls, path, **kwargs: runtime))
+    patcher.start()
+    try:
+        provider = create_provider(
+            {"binding_path": str(profile_path), "state_dir": str(private_dir(tmp_path / "state"))},
+            dashboard, enable_send=enable_send, event_broker=broker)
+    finally:
+        patcher.stop()
+    return provider, runtime, dashboard
+
+
+def test_list_agents_integrates_local_and_peer_rows_with_recipient_refs(tmp_path):
+    provider, runtime, dashboard = _provider(tmp_path)
+    try:
+        result = provider.invoke("orrery_list_agents", {})
+        assert result["count"] == 2
+        by_name = {row["name"]: row for row in result["agents"]}
+        local = by_name["QuietBohr"]
+        assert local["machine"] == "local"
+        assert local["harness_kind"] == "codex"
+        assert local["recipient_ref"]["machine"] == "local"
+        assert local["recipient_ref"]["expected_agent_id"] == 5
+        assert type(local["recipient_ref"]["synced_at"]) is int
+        remote = by_name["AmberLake"]
+        assert remote["machine"] == "peer-a"
+        assert remote["stall_reason_code"] is None
+        assert remote["recipient_ref"] == {
+            "machine": "peer-a", "name": "AmberLake",
+            "expected_agent_id": 9, "synced_at": 456,
+        }
+        peer_machine = next(m for m in result["machines"] if m["machine"] == "peer-a")
+        assert peer_machine["connection"] == {
+            "state": "connected", "auth_state": "verified",
+            "directory_stale": False, "directory_synced_at": 456,
+        }
+        assert result["peer_error"] is None
+        filtered = provider.invoke("orrery_list_agents", {"machine": "peer-a", "running_only": True})
+        assert [row["name"] for row in filtered["agents"]] == ["AmberLake"]
+        assert len(runtime.verify_calls) == 3
+        assert "/api/agents?days=30" in dashboard.calls
+        assert "/api/peer-snapshot" in dashboard.calls
+    finally:
+        provider.close()
+
+
+def test_peer_directory_failure_keeps_local_agents_available(tmp_path):
+    provider, runtime, _ = _provider(tmp_path, peer_snapshot=RuntimeError("offline"))
+    try:
+        result = provider.invoke("orrery_list_agents", {})
+        assert [row["name"] for row in result["agents"]] == ["QuietBohr"]
+        assert result["peer_error"]["code"] == "peer_snapshot_unavailable"
+        assert result["peer_configured"] is False
+    finally:
+        provider.close()
+
+
+def test_send_is_opt_in_and_direct_call_is_unknown_when_disabled(tmp_path):
+    provider, runtime, _ = _provider(tmp_path, enable_send=False)
+    try:
+        names = [tool["name"] for tool in provider.definitions()]
+        assert names == ["orrery_status", "orrery_list_agents", "orrery_read_inbox"]
+        with pytest.raises(ToolError) as exc:
+            provider.invoke("orrery_send_message", {
+                "agent": "AmberLake", "subject": "s", "body": "b", "idempotency_key": "k"})
+        assert exc.value.code == "unknown_tool"
+        status = provider.invoke("orrery_status", {})
+        assert status["send_enabled"] is False
+        extra = provider.status_extra()
+        for key in ("binding", "send_enabled", "send_budget", "window_overflow",
+                    "gap_count", "quarantined_count", "last_persisted_message_id",
+                    "ack_pending_count"):
+            assert key in extra
+    finally:
+        provider.close()
+
+
+def test_enabled_send_uses_guarded_store_and_rechecks_recipient(tmp_path):
+    provider, runtime, _ = _provider(tmp_path, enable_send=True)
+    try:
+        names = [tool["name"] for tool in provider.definitions()]
+        assert names[-1] == "orrery_send_message"
+        runtime.whois_rows["AmberLake"] = {
+            "id": 7, "name": "AmberLake", "project_id": 1, "program": "fixture", "retired_at": None}
+        result = provider.invoke("orrery_send_message", {
+            "recipient_ref": {"machine": "local", "name": "AmberLake",
+                              "expected_agent_id": 7, "synced_at": 123},
+            "subject": "task", "body": "body", "idempotency_key": "key-1"})
+        assert result["status"] == "accepted"
+        assert runtime.sent[0]["to"] == ["AmberLake"]
+        runtime.whois_rows["AmberLake"] = {
+            "id": 8, "name": "AmberLake", "project_id": 1, "program": "fixture", "retired_at": None}
+        with pytest.raises(ToolError) as exc:
+            provider.invoke("orrery_send_message", {
+                "recipient_ref": {"machine": "local", "name": "AmberLake",
+                                  "expected_agent_id": 7, "synced_at": 123},
+                "subject": "task", "body": "body", "idempotency_key": "key-2"})
+        assert exc.value.code == "recipient_changed"
+        assert len(runtime.sent) == 1
+    finally:
+        provider.close()
+
+
+def test_read_inbox_and_event_broker_through_provider(tmp_path):
+    broker = RecordingBroker()
+    provider, runtime, _ = _provider(tmp_path, enable_send=False, broker=broker)
+    try:
+        runtime.inbox = [make_message(1, "AmberLake"), make_message(2, "QuietBohr")]
+        result = provider.invoke("orrery_read_inbox", {"limit": 1})
+        assert [m["message_id"] for m in result["messages"]] == [1]
+        assert result["has_more"] is True and result["next_since_id"] == 1
+        assert result["untrusted_data"] is True
+        assert broker.events == []
+        assert runtime.ack_calls == []
+        second = provider.invoke("orrery_read_inbox", {"since_id": 1})
+        assert [m["message_id"] for m in second["messages"]] == [2]
+        assert broker.events == []
+        extra = provider.status_extra()
+        assert extra["last_persisted_message_id"] == 2
+        assert extra["ack_pending_count"] == 2
+        assert extra["window_overflow"] is False and extra["gap_count"] == 0
+        provider.store.sync_inbox()
+        assert len(broker.events) == 2
+        assert sorted(runtime.ack_calls) == [1, 2]
+        with pytest.raises(ToolError) as exc:
+            provider.invoke("orrery_read_inbox", {"limit": 51})
+        assert exc.value.code == "invalid_arguments"
+    finally:
+        provider.close()
+        assert runtime.closed is True
+
+
+def test_remote_send_always_uses_peer_only_address(tmp_path):
+    provider, runtime, _ = _provider(tmp_path, enable_send=True)
+    try:
+        result = provider.invoke("orrery_send_message", {
+            "recipient_ref": {"machine": "peer-a", "name": "AmberLake",
+                              "expected_agent_id": 9, "synced_at": 456},
+            "subject": "task", "body": "body", "idempotency_key": "peer-key"})
+        assert result["status"] == "accepted"
+        assert result["identity_guarantee"] == "precheck_only"
+        assert runtime.sent[-1]["to"] == ["@AmberLake@peer-a"]
+        assert runtime.sent[-1]["to"][0].count("@") == 2
+    finally:
+        provider.close()
+
+
+def test_unconfigured_legacy_binding_falls_back_or_fails_closed_for_send(tmp_path):
+    state = private_dir(tmp_path / "state")
+    legacy = Config("legacy", "http://127.0.0.1:1", 8792, state)
+    dashboard = FakeDashboard()
+    provider = create_provider(legacy, dashboard)
+    assert provider.read_only is True
+    assert [tool["name"] for tool in provider.definitions()] == [
+        "orrery_status", "orrery_list_agents", "orrery_get_agent"]
+    provider.close()
+    with pytest.raises(ToolError) as exc:
+        create_provider(legacy, dashboard, enable_send=True)
+    assert exc.value.code == "dot_configuration_invalid"
+    fresh = Config("fresh", "http://127.0.0.1:1", 8792, state)
+    fresh_provider = create_provider(fresh, dashboard)
+    assert fresh_provider.read_only is True
+    fresh_provider.close()
+
+
+def test_list_agents_excludes_retired_and_orders_running_then_last_active(tmp_path):
+    provider, runtime, dashboard = _provider(tmp_path)
+    try:
+        dashboard.roster = {
+            "history_days": 30,
+            "scope_mode": "project",
+            "project_key": PROJECT,
+            "agents": [
+                {"name": "OldRetired", "category": "retired", "project_key": PROJECT,
+                 "running": False, "last_active": 999},
+                {"name": "FlagRetired", "category": "agent", "retired": True,
+                 "project_key": PROJECT, "running": True, "last_active": 998},
+                {"name": "AtRetired", "category": "agent", "retired_at": "2026-01-01",
+                 "project_key": PROJECT, "running": True, "last_active": 997},
+                {"name": "IdleOld", "category": "agent", "project_key": PROJECT,
+                 "running": False, "last_active": 900},
+                {"name": "RunNew", "category": "agent", "project_key": PROJECT,
+                 "running": True, "last_active": 100},
+                {"name": "RunOld", "category": "agent", "project_key": PROJECT,
+                 "running": True, "last_active": 500},
+            ],
+        }
+        dashboard.peer_snapshot = {
+            "configured": True,
+            "machines": [
+                {"peer_id": "peer-a", "name": "peer-a", "isLocal": False,
+                 "connection": {"state": "connected", "auth_state": "verified",
+                                "directory_stale": False, "directory_synced_at": 456}},
+            ],
+            "agents": [
+                {"peer_id": "peer-a", "name": "RemoteActive", "agent_id": 9, "isLocal": False,
+                 "running": True, "act_state": "wait", "last_active": 50},
+                {"peer_id": "peer-a", "name": "RemoteRetired", "agent_id": 10, "isLocal": False,
+                 "running": True, "category": "retired", "last_active": 999},
+                {"peer_id": "peer-a", "name": "RemoteRetiredFlag", "agent_id": 11, "isLocal": False,
+                 "running": True, "retired": True, "last_active": 998},
+            ],
+        }
+        result = provider.invoke("orrery_list_agents", {})
+        assert [row["name"] for row in result["agents"]] == [
+            "RunOld", "RunNew", "RemoteActive", "IdleOld"]
+        by_name = {row["name"]: row for row in result["agents"]}
+        assert by_name["RunOld"]["category"] == "agent"
+        assert by_name["RemoteActive"]["category"] is None
+    finally:
+        provider.close()
+
+
+def test_fresh_or_global_config_with_binding_or_send_rejected_before_backend(tmp_path):
+    state = private_dir(tmp_path / "state")
+    dashboard = FakeDashboard()
+    fresh = Config("fresh", "http://127.0.0.1:1", 8792, state)
+    with mock.patch.object(dot_tools.DotRuntime, "open",
+                           side_effect=AssertionError("backend should not be reached")):
+        with pytest.raises(ToolError) as exc:
+            create_provider(fresh, dashboard, enable_send=True)
+        assert exc.value.code == "unsupported_scope_mode"
+        explicit = {"mode": "fresh", "binding_path": str(tmp_path / "binding.json"),
+                    "state_dir": str(state)}
+        with pytest.raises(ToolError) as exc:
+            create_provider(explicit, dashboard)
+        assert exc.value.code == "unsupported_scope_mode"
+        with pytest.raises(ToolError) as exc:
+            dot_tools.DotToolProvider(explicit, dashboard)
+        assert exc.value.code == "unsupported_scope_mode"
+
+
+def test_delivery_guard_revalidates_policy_and_stops_after_close(tmp_path):
+    broker = RecordingBroker()
+    provider, runtime, _ = _provider(tmp_path, enable_send=False, broker=broker)
+    guard = broker.delivery_guard
+    assert callable(guard)
+    try:
+        allowed_sub = {"event_data": {"machine": "local", "from": "AmberLake"}}
+        assert guard(allowed_sub) is True
+        from orrery_chatgpt_mcp.dot_binding import DotBindingError
+        runtime.verify_error = DotBindingError(
+            "credential_generation_changed", "credential generation changed")
+        assert guard(allowed_sub) is False
+        runtime.verify_error = None
+        provider.runtime.profile["scope_policy"] = {
+            "allowed_recipients": ["QuietBohr"], "allowed_machines": None}
+        assert guard(allowed_sub) is False
+        assert guard({"event_data": {"machine": "local", "from": "QuietBohr"}}) is True
+    finally:
+        provider.close()
+    assert broker.delivery_guard({"event_data": {"machine": "local", "from": "QuietBohr"}}) is False
+    assert broker.wake_calls >= 1
+
+
+def test_verify_avoids_dashboard_and_health_round_trips_where_not_needed(tmp_path):
+    provider, runtime, dashboard = _provider(tmp_path, enable_send=True)
+    try:
+        runtime.whois_rows["AmberLake"] = {
+            "id": 7, "name": "AmberLake", "project_id": 1, "program": "fixture", "retired_at": None}
+        runtime.inbox = [make_message(1, "AmberLake")]
+        runtime.verify_calls.clear()
+        runtime.verify_health_flags.clear()
+        provider.invoke("orrery_read_inbox", {})
+        assert runtime.verify_calls == [None]
+        assert runtime.verify_health_flags == [True]
+        provider.invoke("orrery_list_agents", {})
+        assert runtime.verify_calls[-1] is dashboard
+        assert runtime.verify_health_flags[-1] is False
+        provider.invoke("orrery_status", {})
+        assert runtime.verify_calls[-1] is dashboard
+        assert runtime.verify_health_flags[-1] is True
+        provider.invoke("orrery_send_message", {
+            "recipient_ref": {"machine": "local", "name": "AmberLake",
+                              "expected_agent_id": 7, "synced_at": 1},
+            "subject": "task", "body": "body", "idempotency_key": "read-path-key"})
+        assert runtime.verify_calls[-1] is dashboard
+        assert runtime.verify_health_flags[-1] is True
+        runtime.verify_calls.clear()
+        runtime.verify_health_flags.clear()
+        assert provider.store.event_broker is None
+    finally:
+        provider.close()
+
+
+def test_delivery_guard_omits_dashboard_and_health_round_trips(tmp_path):
+    broker = RecordingBroker()
+    provider, runtime, _ = _provider(tmp_path, enable_send=False, broker=broker)
+    try:
+        runtime.verify_calls.clear()
+        runtime.verify_health_flags.clear()
+        guard = broker.delivery_guard
+        assert guard({"event_data": {"machine": "local", "from": "AmberLake"}}) is True
+        assert runtime.verify_calls == [None]
+        assert runtime.verify_health_flags == [False]
+    finally:
+        provider.close()
