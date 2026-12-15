@@ -208,7 +208,8 @@ In repository <checkout-root> and project <project-key>, read docs/dot-commander
 Phase A (isolated stage, Step 1 only):
 - Use the dedicated STATE_DIR $HOME/.config/orrery-dot (0700). Do not write under ~/.agentstack. Do not touch live services, live Mail, or live ports (8765/8770/8781/8791/18765). Do not register with live Mail.
 - Use free port <port> for listening and only the isolated tmux socket -L dot-bridge.
-- In Step 1, prepare the isolated state directory, run pair, check, and start serve in the isolated tmux, then stop and report. Show the secret URL on the terminal only; do not write it to chat, Mail, or logs.
+- Set ORRERY_MCP_DASHBOARD_URL to a confirmed isolated Dashboard. If no isolated Dashboard exists and a read-only GET connection to the running 127.0.0.1:8770 is required, stop after dot_server pair and wait for explicit human approval of the Dashboard URL before dot_server check / serve.
+- Only when an isolated Dashboard is confirmed, prepare the isolated state directory, run pair, check, and start serve in the isolated tmux as part of Step 1, then stop and report. Show the secret URL on the terminal only; do not write it to chat, Mail, or logs.
 - Do not run dot_binding init or enable ORRERY_DOT_RUNTIME_DIR in Phase A.
 
 Human approval gate:

@@ -208,7 +208,8 @@ dot は端末を持たない（`terminal=false`）。Dashboard から Exit で�
 Phase A（隔離段階・Step 1 のみ）:
 - 専用 STATE_DIR は $HOME/.config/orrery-dot（0700）。~/.agentstack 配下へは書かない。live のサービス、live Mail、live のポート（8765/8770/8781/8791/18765）に触らない。live Mail への登録も行わない。
 - 待受は空きポート <port>、tmux は -L dot-bridge の隔離ソケットだけを使う。
-- Step 1 のうち、隔離状態 dir の準備、pair、check、隔離 tmux での serve 起動までを行い、そこで一旦停止して報告する。秘密 URL は端末画面だけで確認し、チャットや Mail やログへ書かない。
+- ORRERY_MCP_DASHBOARD_URL には確認済みの隔離 Dashboard を指定する。隔離 Dashboard が無く、稼働中の 127.0.0.1:8770 への read-only GET 接続が必要になる場合は、dot_server pair までで停止し、dot_server check / serve の前に接続先 Dashboard URL について人の明示承認を待つ。
+- 隔離 Dashboard が確認済みのときだけ、Step 1 のうち、隔離状態 dir の準備、pair、check、隔離 tmux での serve 起動までを行い、そこで一旦停止して報告する。秘密 URL は端末画面だけで確認し、チャットや Mail やログへ書かない。
 - Phase A では dot_binding init と ORRERY_DOT_RUNTIME_DIR の有効化を行わない。
 
 人の承認ゲート:
