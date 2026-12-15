@@ -133,14 +133,56 @@ def verify_signature(
     return False
 
 
+_BLOCKED_V4 = (ipaddress.ip_network("100.64.0.0/10"),)
+_BLOCKED_V6 = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+)
+
+
+def _check_address(address, seen: set[str] | None = None) -> None:
+    seen = set() if seen is None else seen
+    key = str(address)
+    if key in seen:
+        return
+    seen.add(key)
+    if (
+        not address.is_global
+        or address.is_multicast
+        or address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_reserved
+        or address.is_unspecified
+    ):
+        raise WebhookError("non_public_address")
+    if isinstance(address, ipaddress.IPv4Address):
+        if any(address in network for network in _BLOCKED_V4):
+            raise WebhookError("non_public_address")
+        return
+    if any(address in network for network in _BLOCKED_V6):
+        raise WebhookError("non_public_address")
+    embedded: list = []
+    if address.ipv4_mapped is not None:
+        embedded.append(address.ipv4_mapped)
+    if address.sixtofour is not None:
+        embedded.append(address.sixtofour)
+    if address.teredo is not None:
+        embedded.extend(address.teredo)
+    for item in embedded:
+        if not isinstance(item, (ipaddress.IPv4Address, ipaddress.IPv6Address)):
+            raise WebhookError("non_public_address")
+        _check_address(item, seen)
+
+
 def _check_public(ip_text: str) -> str:
-    candidate = ip_text.split("%", 1)[0]
+    if not isinstance(ip_text, str) or "%" in ip_text:
+        raise WebhookError("non_public_address")
     try:
-        address = ipaddress.ip_address(candidate)
+        address = ipaddress.ip_address(ip_text)
     except ValueError:
         raise WebhookError("non_public_address") from None
-    if not address.is_global:
-        raise WebhookError("non_public_address")
+    _check_address(address)
     return str(address)
 
 

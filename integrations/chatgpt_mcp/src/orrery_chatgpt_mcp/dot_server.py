@@ -382,20 +382,18 @@ def _enabled_send(env: dict[str, str]) -> bool:
 
 def _emit_test_event(config: Config, args) -> int:
     broker = DotEventBroker(config.state_dir)
+    event_id = "evt_test_" + secrets.token_hex(8)
     try:
         if broker.is_paused():
             print(json.dumps({"error": "dot_paused"}))
             return 2
         body_text = args.body
-        preview = body_text[:1000]
-        truncated = len(body_text) > 1000
         received_at = (
             datetime.now(timezone.utc)
             .replace(microsecond=0)
             .isoformat()
             .replace("+00:00", "Z")
         )
-        event_id = "evt_test_" + secrets.token_hex(8)
         payload = {
             "message_id": int(time.time() * 1000),
             "from": args.sender,
@@ -403,30 +401,26 @@ def _emit_test_event(config: Config, args) -> int:
             "subject": args.subject,
             "thread_id": None,
             "importance": "normal",
-            "preview": preview,
-            "truncated": truncated,
+            "preview": body_text[:1000],
+            "truncated": len(body_text) > 1000,
             "received_at": received_at,
         }
-        broker.start()
-        try:
-            broker.enqueue_mail_event(payload, event_id=event_id)
-            broker.wait_for_event(event_id, timeout=60.0)
-            result = broker.event_result(event_id)
-        finally:
-            broker.close()
-            broker.cleanup_event(event_id)
-        output = {
-            "event_id": result["event_id"],
-            "delivered": result["delivered"],
-            "http_status": result["http_status"],
-            "processed": result["processed"],
-            "deliveries": result["deliveries"],
-        }
-        print(json.dumps(output, ensure_ascii=False))
-        return 0 if result["delivered"] else 1
-    except Exception:
-        broker.close()
-        raise
+        # Synchronous single-shot delivery: never starts a second worker and
+        # never touches a running serve process's dot-wake.port.
+        result = broker.deliver_test_event(payload, event_id=event_id)
+    finally:
+        broker.cleanup_event(event_id)
+    output = {
+        "event_id": result["event_id"],
+        "delivered": result["delivered"],
+        "http_status": result["http_status"],
+        "processed": result["processed"],
+        "deliveries": result["deliveries"],
+    }
+    if "error" in result:
+        output["error"] = result["error"]
+    print(json.dumps(output, ensure_ascii=False))
+    return 0 if result["delivered"] else 1
 
 
 def main(argv: list[str] | None = None) -> int:

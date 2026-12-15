@@ -554,6 +554,13 @@ def test_ssrf_url_validation_and_resolution(stub_callback):
         "https://10.0.0.1/hook",
         "https://169.254.169.254/hook",
         "https://[::1]/hook",
+        "https://224.0.0.1/hook",
+        "https://[ff0e::1]/hook",
+        "https://[64:ff9b::127.0.0.1]/hook",
+        "https://[64:ff9b:1::1]/hook",
+        "https://100.64.0.1/hook",
+        "https://[::ffff:127.0.0.1]/hook",
+        "https://[2002:7f00:1::]/hook",
         "https://callback.test:8443/hook",
         "https://user:pass@callback.test/hook",
         "https://callback.test/hook#fragment",
@@ -563,10 +570,18 @@ def test_ssrf_url_validation_and_resolution(stub_callback):
     for url in rejected:
         with pytest.raises(WebhookError):
             transport.client.validate_url(url)
-    transport.resolve_override = lambda host, port: address_info("10.0.0.5")
-    with pytest.raises(WebhookError) as exc:
-        transport.client.validate_url(CALLBACK_URL)
-    assert exc.value.reason == "non_public_address"
+    for ip in (
+        "10.0.0.5",
+        "224.0.0.1",
+        "ff0e::1",
+        "64:ff9b::127.0.0.1",
+        "fe80::1%lo0",
+        "100.64.0.1",
+    ):
+        transport.resolve_override = lambda host, port, value=ip: address_info(value)
+        with pytest.raises(WebhookError) as exc:
+            transport.client.validate_url(CALLBACK_URL)
+        assert exc.value.reason == "non_public_address"
     transport.resolve_override = lambda host, port: (
         address_info("93.184.216.34") + address_info("192.168.1.5")
     )
@@ -1275,6 +1290,135 @@ def test_private_state_rejects_links_and_loose_permissions(tmp_path):
         set_pause(state, False)
 
 
+def test_meta_accepted_and_paused_subscribe_blocks_challenge(tmp_path, stub_callback):
+    transport = StubTransport(stub_callback)
+    broker = DotEventBroker(tmp_path / "state", webhook_client=transport.client)
+    try:
+        with_meta = subscribe_params()
+        with_meta["_meta"] = {"progressToken": "cursor-1"}
+        result = broker.subscribe(with_meta)
+        assert result["id"].startswith("sub_")
+        assert len(stub_callback.verification_requests()) == 1
+        before = len(stub_callback.verification_requests())
+        set_pause(tmp_path / "state", True)
+        paused_params = subscribe_params()
+        paused_params["_meta"] = {"progressToken": "cursor-2"}
+        with pytest.raises(EventError) as exc:
+            broker.subscribe(paused_params)
+        assert exc.value.code == -32015
+        assert exc.value.reason == "dot_paused"
+        assert len(stub_callback.verification_requests()) == before
+        set_pause(tmp_path / "state", False)
+        unsubscribe = {
+            "name": EVENT_NAME,
+            "arguments": {},
+            "delivery": {"url": CALLBACK_URL},
+            "_meta": {"progressToken": "cursor-3"},
+        }
+        assert broker.unsubscribe(unsubscribe) == {}
+    finally:
+        broker.close()
+
+
+def test_wake_port_token_and_wrong_token_ignored(tmp_path, stub_callback):
+    state = tmp_path / "state"
+    transport = StubTransport(stub_callback)
+    broker = DotEventBroker(state, webhook_client=transport.client)
+    try:
+        broker.subscribe(subscribe_params())
+        broker.start()
+        wake_path = state / "dot-wake.port"
+        assert wake_path.exists()
+        assert stat.S_IMODE(wake_path.stat().st_mode) == 0o600
+        port_text, token = wake_path.read_text().strip().split()
+        port = int(port_text)
+        assert len(token) == 32
+        assert all(char in "0123456789abcdef" for char in token)
+        set_pause(state, True)
+        event_id = "evt_mail_wake_token"
+        broker.enqueue_mail_event(mail_payload(81), event_id=event_id)
+        assert not broker.wait_for_event(event_id, timeout=0.2)
+        # Remove the pause file without notifying, then send a wrong token.
+        (state / "paused.json").unlink()
+        wrong_token = "0" * 32 if token != "0" * 32 else "1" * 32
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as channel:
+            channel.sendto(
+                f"wake {wrong_token}".encode("ascii"), ("127.0.0.1", port)
+            )
+        assert not broker.wait_for_event(event_id, timeout=0.3)
+        set_pause(state, False)
+        assert broker.wait_for_event(event_id, timeout=3.0)
+        assert broker.event_result(event_id)["delivered"] is True
+    finally:
+        broker.close()
+    assert not (state / "dot-wake.port").exists()
+
+
+def test_emit_test_event_keeps_running_serve_wake_port(
+    tmp_path, monkeypatch, capsys, stub_callback
+):
+    config = make_config(tmp_path)
+    monkeypatch.setenv("ORRERY_MCP_MODE", "fresh")
+    monkeypatch.setenv("ORRERY_MCP_STATE_DIR", str(config.state_dir))
+    monkeypatch.setenv("ORRERY_MCP_PORT", str(config.port))
+    pair(config)
+    capsys.readouterr()
+    transport = StubTransport(stub_callback)
+    running = DotEventBroker(config.state_dir, webhook_client=transport.client)
+    try:
+        sub = running.subscribe(subscribe_params())
+        running.start()
+        wake_path = config.state_dir / "dot-wake.port"
+        before = wake_path.read_bytes()
+        before_inode = wake_path.stat().st_ino
+        monkeypatch.setattr(
+            dot_events, "WebhookClient", lambda *args, **kwargs: transport.client
+        )
+        assert (
+            dot_server.main(
+                [
+                    "emit-test-event",
+                    "--sender",
+                    "agent-one",
+                    "--machine",
+                    "machine-a",
+                    "--subject",
+                    "Spike",
+                    "--body",
+                    "hello",
+                ]
+            )
+            == 0
+        )
+        emit_output = json.loads(capsys.readouterr().out.strip())
+        assert emit_output["delivered"] is True
+        assert wake_path.exists()
+        assert wake_path.read_bytes() == before
+        assert wake_path.stat().st_ino == before_inode
+        assert running._thread is not None and running._thread.is_alive()
+        assert len(stub_callback.event_requests()) == 1
+        assert stub_callback.event_requests()[0]["headers"][
+            "x-mcp-subscription-id"
+        ] == sub["id"]
+        db = sqlite3.connect(config.state_dir / "dot-events.sqlite3")
+        try:
+            event_count = db.execute(
+                "SELECT COUNT(*) FROM events WHERE event_id=?",
+                (emit_output["event_id"],),
+            ).fetchone()[0]
+            delivery_count = db.execute(
+                "SELECT COUNT(*) FROM deliveries WHERE event_id=?",
+                (emit_output["event_id"],),
+            ).fetchone()[0]
+        finally:
+            db.close()
+        assert event_count == 0
+        assert delivery_count == 0
+    finally:
+        running.close()
+    assert not wake_path.exists()
+
+
 def test_secret_validation_rules():
     assert len(decode_secret(SECRET_A)) == 24
     with pytest.raises(WebhookSecretError):
@@ -1370,6 +1514,7 @@ def test_cli_pair_check_and_emit_test_event(tmp_path, monkeypatch, capsys, stub_
     assert emit_output["delivered"] is True
     assert emit_output["http_status"] == 200
     assert emit_output["event_id"].startswith("evt_test_")
+    assert not (config.state_dir / "dot-wake.port").exists()
     request_item = stub_callback.event_requests()[-1]
     envelope = json.loads(request_item["body"])
     assert req_id_matches(request_item)
