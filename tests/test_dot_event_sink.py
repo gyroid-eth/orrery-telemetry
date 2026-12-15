@@ -152,11 +152,13 @@ dot_binding.DotRuntime.open = staticmethod(opened)
                ORRERY_MCP_PROJECT_KEY=PROJECT, ORRERY_MCP_STATE_DIR=str(root),
                ORRERY_DOT_RUNTIME_DIR=str(root),
                PYTHONPATH=os.pathsep.join(map(str, (root, MCP / "src", MCP / "tests"))))
+    # Both CLI launches import the server twice across execve on busy CI runners.
+    startup_timeout = 30
     process = subprocess.Popen([sys.executable, "-m", "orrery_chatgpt_mcp.dot_server", "serve"],
                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     manifest = Path(os.environ[MARKER])
     try:
-        eventually(lambda: manifest.exists() or process.poll() is not None)
+        eventually(lambda: manifest.exists() or process.poll() is not None, seconds=startup_timeout)
         assert process.poll() is None, process.communicate()
         assert environment_matches(process.pid, {MARKER: str(manifest)}) is True
         # Separate binding lock, state and HTTP port, same watcher namespace.
@@ -170,7 +172,7 @@ dot_binding.DotRuntime.open = staticmethod(opened)
         write_binding_profile(other / "dot-binding.json", name="ProbeDot", agent_id=7,
                               project_key=PROJECT, connection=str(root / "connection.json"),
                               lock_path=str(other / "binding.lock"))
-        second = subprocess.run(process.args, capture_output=True, timeout=8,
+        second = subprocess.run(process.args, capture_output=True, timeout=startup_timeout,
                                 env=dict(env, ORRERY_MCP_PORT=str(second_port),
                                          ORRERY_MCP_STATE_DIR=str(other)))
         assert second.returncode == 2 and b"event sink already running" in second.stderr
