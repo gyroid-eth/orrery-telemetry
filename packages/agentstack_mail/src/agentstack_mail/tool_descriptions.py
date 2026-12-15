@@ -59,6 +59,7 @@ COMPACT_TOOL_DESCRIPTIONS = MappingProxyType(
             "arguments; safe to call anytime."
         ),
         "show_files": DIRECT_DESCRIPTION,
+        "send_sticker": "Show a non-sensitive question already left in Reader on the designated Mac. Keep request_id on retry. Closing a sticker never answers it.",
         "spawn_peer_child": (
             "Launch a child on a paired peer. launch = /view/spawn selection + receipt; "
             "omit parent."

@@ -324,7 +324,7 @@ def configure_proxy(home: Path, spec: dict) -> None:
     lines.extend(f'{key} = {quote(value)}' for key, value in values.items())
     # Keep in step with TOOL_DEFINITIONS in integrations/codex_app (eleven tools
     # since `reply_message`); tests/test_child_mcp_config.py pins the same list.
-    for tool in ('bootstrap', 'fetch_inbox', 'send_message', 'reply_message', 'acknowledge_message',
+    for tool in ('bootstrap', 'fetch_inbox', 'send_message', 'reply_message', 'send_sticker', 'acknowledge_message',
                  'reserve_files', 'renew_reservations', 'release_reservations', 'runtime_status',
                  'show_files', 'whois'):
         lines.extend([f'[mcp_servers.orrery-mail.tools.{tool}]', 'approval_mode = "approve"'])

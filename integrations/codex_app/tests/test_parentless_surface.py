@@ -157,7 +157,7 @@ def test_parentless_direct_binding_gets_the_claude_surface(tmp_path):
 
     names = _names(proxy)
     assert names == list(TOOL_TABLE)
-    assert len(names) == 29
+    assert len(names) == 30
     assert set(NARROW_TOOL_NAMES) <= set(names)
     # The proxy's reservation names stay; the equivalent upstream names are
     # not exposed a second time.
@@ -199,7 +199,7 @@ def test_parented_child_keeps_exactly_the_narrow_tools(tmp_path):
     proxy, _ = _proxy(tmp_path, standalone=False, parent="Blue-Lake")
 
     assert _names(proxy) == [tool["name"] for tool in TOOL_DEFINITIONS]
-    assert len(_names(proxy)) == 12
+    assert len(_names(proxy)) == 13
     with pytest.raises(ProxyError, match="allowlisted"):
         _dispatch(proxy, "ensure_project", {})
     with pytest.raises(ProxyError, match="allowlisted"):
@@ -227,8 +227,8 @@ def test_a_failed_schema_fetch_is_retried_on_the_next_list(tmp_path):
     proxy.bind_direct(
         agent_name=SELF, project_key=PROJECT, owner_token=TOKEN, standalone=True,
     )
-    assert len(proxy.tool_definitions()) == 12
-    assert len(proxy.tool_definitions()) == 29
+    assert len(proxy.tool_definitions()) == 13
+    assert len(proxy.tool_definitions()) == 30
 
 
 def test_standalone_flag_without_a_direct_binding_does_not_widen(tmp_path):

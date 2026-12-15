@@ -50,7 +50,7 @@ MCP_PROFILES = {"inherit", "orrery-only"}
 MAX_STATE_BYTES = 65536
 MAX_TOKEN_BYTES = 4096
 CHILD_PROXY_TOOLS = (
-    "bootstrap", "fetch_inbox", "send_message", "reply_message",
+    "bootstrap", "fetch_inbox", "send_message", "reply_message", "send_sticker",
     "acknowledge_message", "reserve_files", "renew_reservations",
     "release_reservations", "runtime_status", "show_files", "whois",
 )

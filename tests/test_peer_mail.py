@@ -339,6 +339,7 @@ def _start_pair(tmp_path_factory, peer_dashboards):
             {
                 "enabled": True,
                 "self_label": "peer-b",
+                "sticker_target": "peer-a",
                 "bind_ip": "127.0.0.1",
                 "https_port": https_b,
                 "tls_cert_path": cert_b["cert_path"],
@@ -701,6 +702,24 @@ def test_e2e_raw_claude_send_signal_and_reply(mtls_pair: tuple[_NodeHandle, _Nod
     assert inbox_a[0]["from"] == "RawClaudeB@peer-b"
     assert inbox_a[0]["body_md"] == "Reply from RawClaudeB"
     assert len(node_a.signals_for("RawClaudeA")) == 1
+
+
+@pytest.mark.parametrize("program", ["claude-code", "codex", "dsh", "hermes", "antigravity"])
+def test_sticker_requires_active_owner_and_receiver_opt_in(mtls_pair, tmp_path, program):
+    from agentstack_codex_app.mcp_server import _dispatch, ProxyError
+    _, source = mtls_pair
+    name = "TestSticker" + program.replace("-", "")
+    owner = source.register(name, program=program)
+    args = dict(request_id="decision-1", question="Choose a draft?")
+    ok, _ = source.call_raw("send_sticker", dict(args, project_key=source.project_key,
+                                                 sender_name=name, sender_token="wrong"))
+    assert not ok
+    proxy = AgentStackProxy(IdentityStore(tmp_path / "source"), SnapshotStore(tmp_path / "source.json"),
+                            AgentMailClient(HttpJsonRpcTransport(source.mcp_url)))
+    proxy.bind_direct(agent_name=name, project_key=source.project_key, owner_token=owner["registration_token"])
+    assert _dispatch(proxy, "send_sticker", args) == {"status": "disabled"}
+    with pytest.raises(ProxyError):
+        _dispatch(proxy, "send_sticker", dict(args, sender_name="Another"))
 
 
 def test_e2e_bound_proxy_claude_child_send_signal_and_reply(
