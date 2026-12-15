@@ -230,6 +230,44 @@ def test_orrery_only_stops_before_cli_when_profile_home_cannot_be_built(
     )
 
 
+def test_codex_child_without_installed_plugin_warns_and_starts(tmp_path):
+    env, workdir = _fake_launch_env(tmp_path, codex=True)
+    _enable_fake_codex_profile(tmp_path, env)
+    handoff = _codex_handoff(tmp_path, "NoPlugin")
+    result = subprocess.run(
+        ["/bin/bash", str(SPAWN), "--pre-registered", "NoPlugin",
+         "--child-token-file", str(handoff), "--codex", "--codex-mcp", "orrery-only",
+         "task", str(workdir)],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "plugin is not installed" in result.stderr
+    assert "Reader history stays hidden" in result.stderr and "/hooks" in result.stderr
+    assert "[launch-failure]" not in result.stderr
+    tmux_log = pathlib.Path(env["FAKE_TMUX_LOG"])
+    assert "new-session" in tmux_log.read_text(encoding="utf-8")
+
+
+def test_codex_child_with_disabled_plugin_warns_and_starts(tmp_path):
+    env, workdir = _fake_launch_env(tmp_path, codex=True)
+    _enable_fake_codex_profile(tmp_path, env)
+    with (pathlib.Path(env["CODEX_HOME"]) / "config.toml").open("a", encoding="utf-8") as config:
+        config.write('\n[plugins."agentstack-codex-app@agentstack-local"]\nenabled = false\n')
+    handoff = _codex_handoff(tmp_path, "DisabledPlugin")
+    result = subprocess.run(
+        ["/bin/bash", str(SPAWN), "--pre-registered", "DisabledPlugin",
+         "--child-token-file", str(handoff), "--codex", "--codex-mcp", "orrery-only",
+         "task", str(workdir)],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "plugin is disabled" in result.stderr
+    assert "Reader history stays hidden" in result.stderr and "/hooks" in result.stderr
+    assert "[launch-failure]" not in result.stderr
+    tmux_log = pathlib.Path(env["FAKE_TMUX_LOG"])
+    assert "new-session" in tmux_log.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize(("scenario", "failure"), [
     ("trusted", ""),
     ("modified", "codex_hook_review"),
@@ -318,20 +356,24 @@ elif sys.argv[1:] == ['app-server']:
         assert result.returncode == 0 and launched, result.stderr
 
 
-@pytest.mark.parametrize("config", [
-    None,
-    "",
-    '[plugins."agentstack-codex-app@agentstack-local"]\nenabled = false\n',
-    '[plugins."different@agentstack-local"]\nenabled = true\n',
+@pytest.mark.parametrize(("config", "expected", "message"), [
+    (None, 22, "not installed"),
+    ("", 22, "not installed"),
+    ('[plugins."agentstack-codex-app@agentstack-local"]\nenabled = false\n', 23, "disabled"),
+    ('[plugins."different@agentstack-local"]\nenabled = true\n', 22, "not installed"),
 ])
-def test_optional_hook_plugin_does_not_require_app_server(tmp_path, monkeypatch, config):
+def test_missing_or_disabled_plugin_does_not_require_app_server(
+    tmp_path, monkeypatch, capsys, config, expected, message,
+):
     from scripts import codex_plugin_trust
 
     if config is not None:
         (tmp_path / "config.toml").write_text(config)
     monkeypatch.setattr(codex_plugin_trust, "AppServer",
                         lambda *_args, **_kwargs: pytest.fail("optional plugin started a probe"))
-    assert codex_plugin_trust.check_hook_approval("/unused/codex", tmp_path, tmp_path, None) == 0
+    assert codex_plugin_trust.check_hook_approval(
+        "/unused/codex", tmp_path, tmp_path, None) == expected
+    assert message in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("prompt_path,approval_override,sandbox,full_access,expected_flags", [

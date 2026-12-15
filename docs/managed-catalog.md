@@ -43,7 +43,7 @@ manifest に `opencode-go` 接続を追加し、`kind: deepseek`、`label: OpenC
 
 初めて使うときは、OS の鍵置き場に鍵を入れ、manifest に接続を足し、New agent で選びます。macOS では `security add-generic-password -U -s opencode-go-api -a your-account -w` を実行し、末尾の `-w` が出す入力待ちに鍵を入れてください（値をコマンドや設定ファイルに書かない）。`allowed_workspaces` は公開リポジトリのルートだけにし、接続を足したら New agent で provider に OpenCode Go、model に既定の DeepSeek V4.1 Flash を選びます。
 
-`workspace_git_pins` には、確認済みの主 checkout ごとに、物理ルートをキー、`hooks.native_connections.git_workspace_pin(root)` の戻り値を値として指定します。この値は checkout と Git の共通ディレクトリを識別します。新たに clone し直した場合は、リポジトリを確認してから値を更新します。
+`workspace_git_pins` には、確認済みの主 checkout ごとに、物理ルートをキー、`hooks.native_connections.git_workspace_pin(root)` の戻り値を値として指定します。ルートと Git 共通ディレクトリの inode、共通ディレクトリの物理パスを記録します。再起動で変わりうるデバイス番号には依存しません。通常の同一ボリューム上の `.git` ディレクトリなら旧形式のままでも使えます。`git init --separate-git-dir` で作った主 checkout も登録できます。新たに clone し直した場合は、リポジトリを確認してから値を更新します。
 
 New agent は OpenCode Go のモデル一覧を取得し、`deepseek-v4.1-flash` を既定にします。鍵があれば契約先で利用可能な一覧を使い、鍵がまだ無ければ公開一覧を表示できます。起動には有料の会話モデルが必要で、dsh ではツール呼び出し非対応と明記されたモデルも選べません。起動時に契約先の一覧で確認し、dsh は Anthropic Messages、Hermes は OpenAI Chat Completions を使います。利用枠の取得も同じ鍵の参照を使います。[OpenCode Go モデル一覧](https://opencode.ai/docs/console/api/models/#inference-model-lists)
 
