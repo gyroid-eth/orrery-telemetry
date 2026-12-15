@@ -6209,7 +6209,8 @@ def _launch_claude_resume_tmux(tmux_args: list[str], title: str,
             launch_format += "|#{session_created}|#{pid}"
         staged[2:2] = ["-P", "-F", launch_format]
         wait_bin = shlex.quote(shutil.which("tmux") or "tmux")
-        staged[-1] = f"unset NO_COLOR; unset AGENTSTACK_AUTO_OPEN_CHILD; {wait_bin} wait-for {shlex.quote(channel)} || exit $?; " + staged[-1]
+        staged[-1] = (f"unset NO_COLOR; {wait_bin} wait-for {shlex.quote(channel)} || exit $?; "
+                      "unset AGENTSTACK_AUTO_OPEN_CHILD; " + staged[-1])
         creation_attempted = True
         result = subprocess.run(["env", "-u", "TMUX", "-u", "TMUX_PANE", "-u", "NO_COLOR", *staged],
                                 capture_output=True, text=True, timeout=8)
@@ -9485,8 +9486,8 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
         inner = exports + inner
     # Claude in Chrome defaults (possibly in the tmux server env) belong to
     # Claude children; a Codex child must not hand them on to its own spawns.
-    inner = 'unset AGENTSTACK_CLAUDE_CHILD_CHROME AGENTSTACK_CLAUDE_CHILD_CHROME_DEVICE; ' + inner
-    inner = 'unset NO_COLOR; unset AGENTSTACK_AUTO_OPEN_CHILD; ' + inner
+    inner = 'unset AGENTSTACK_CLAUDE_CHILD_CHROME AGENTSTACK_CLAUDE_CHILD_CHROME_DEVICE; unset AGENTSTACK_AUTO_OPEN_CHILD; ' + inner
+    inner = 'unset NO_COLOR; ' + inner
     tmux_environment = [
         argument
         for key, value in resume_environment.items()
