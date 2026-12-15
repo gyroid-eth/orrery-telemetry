@@ -119,7 +119,9 @@ def test_claude_resume_does_not_carry_observer_policy_for_update(
     monkeypatch.setenv("AGENTSTACK_AUTO_OPEN_CHILD", setting)
     result = server.do_resume(NAME, open_terminal=False)
     assert result["ok"], result
-    assert "AGENTSTACK_AUTO_OPEN_CHILD" not in repr(state['commands'])
+    rendered = repr(state['commands'])
+    assert "AGENTSTACK_AUTO_OPEN_CHILD=" not in rendered
+    assert "unset AGENTSTACK_AUTO_OPEN_CHILD" in rendered
 
 
 def test_explicit_detached_jump_bypasses_terminal_adapter_and_rechecks_material(tmux_resume, monkeypatch):

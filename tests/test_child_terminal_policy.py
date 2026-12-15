@@ -70,6 +70,7 @@ def test_automatic_open_is_default_on_and_focus_is_independent(
     log = tmp_path / "open.log"
     _fake_terminals(tmp_path / "bin", env, log)
     script = "\n".join([
+        f". {shlex.quote(str(ROOT / 'hooks/project-context.sh'))}",
         _assignment(SPAWN, "TERMINAL_SETTING"),
         _assignment(SPAWN, "AUTO_OPEN_CHILD"),
         "uname() { printf 'Darwin\\n'; }", "mac_app_exists() { return 0; }",
@@ -187,10 +188,15 @@ def _spawn_policy_child(tmp_path, codex, env):
 
 
 @pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("shell_value", [None, ""], ids=["unset", "empty"])
 @pytest.mark.parametrize("saved,opens", [("0", False), ("1", True)])
-def test_spawn_reads_saved_observer_policy_when_env_is_absent(tmp_path, codex, saved, opens):
+def test_spawn_reads_saved_observer_policy_when_env_is_unset_or_empty(
+    tmp_path, codex, shell_value, saved, opens,
+):
     env, _ = _fake_launch_env(tmp_path, codex=codex)
     env.pop("AGENTSTACK_AUTO_OPEN_CHILD", None)
+    if shell_value is not None:
+        env["AGENTSTACK_AUTO_OPEN_CHILD"] = shell_value
     install = Path(env["AGENTSTACK_HOME"])
     install.mkdir(parents=True, exist_ok=True)
     (install / "env.sh").write_text(f"export AGENTSTACK_AUTO_OPEN_CHILD={saved}\n")
@@ -360,4 +366,6 @@ def test_resumed_agent_does_not_hand_observer_policy_to_child_session(
         monkeypatch.setenv("AGENTSTACK_AUTO_OPEN_CHILD", setting)
     result, launched = _invoke_resume_entry(monkeypatch, tmp_path, project, runtime)
     assert result["ok"] is True, result
-    assert all("AGENTSTACK_AUTO_OPEN_CHILD" not in str(argument) for argument in launched[0])
+    rendered = " ".join(str(argument) for argument in launched[0])
+    assert "AGENTSTACK_AUTO_OPEN_CHILD=" not in rendered
+    assert "unset AGENTSTACK_AUTO_OPEN_CHILD" in rendered

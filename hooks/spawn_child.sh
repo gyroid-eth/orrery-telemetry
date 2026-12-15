@@ -131,7 +131,6 @@ HTTP_BEARER_MODE="${AGENTSTACK_MAIL_HTTP_BEARER_MODE:-auto}"
 CHILD_RESUME_RETENTION_DAYS="${AGENTSTACK_CHILD_RESUME_RETENTION_DAYS:-30}"
 PROJECT_KEY="${PROJECT_KEY:-${AGENTSTACK_PROJECT_KEY:-}}"
 TERMINAL_SETTING="${AGENTSTACK_TERMINAL:-auto}"
-AUTO_OPEN_CHILD="${AGENTSTACK_AUTO_OPEN_CHILD:-1}"
 AGENTSTACK_HOME_DIR="${AGENTSTACK_HOME:-}"
 if [[ -z "$AGENTSTACK_HOME_DIR" && -d "$HOOKS_DIR/.." ]]; then
     AGENTSTACK_HOME_DIR="$(cd "$HOOKS_DIR/.." && pwd)"
@@ -1406,11 +1405,7 @@ export AGENTSTACK_CHILD_SANDBOX="$(agentstack_resolve_setting AGENTSTACK_CHILD_S
 # wins; unset or invalid leaves the product default at workspace-write.
 export AGENTSTACK_DSH_APPROVAL_MODE="$(agentstack_resolve_setting AGENTSTACK_DSH_APPROVAL_MODE \
     "${AGENTSTACK_DSH_APPROVAL_MODE:-}" "" "${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}/env.sh")"
-# Saved policy applies when the launching shell has no explicit value.
-if [[ -z "${AGENTSTACK_AUTO_OPEN_CHILD+x}" ]]; then
-    AUTO_OPEN_CHILD="$(agentstack_resolve_setting AGENTSTACK_AUTO_OPEN_CHILD "" 1 \
-        "${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}/env.sh")"
-fi
+AUTO_OPEN_CHILD="$(agentstack_resolve_setting AGENTSTACK_AUTO_OPEN_CHILD "${AGENTSTACK_AUTO_OPEN_CHILD:-}" 1 "${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}/env.sh")"
 
 # A delegated child keeps its parent's Mail namespace, but its workspace is
 # always the directory it will actually launch in. Runtime roots from a parent
