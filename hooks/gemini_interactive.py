@@ -70,7 +70,7 @@ ACTIVITY = {"idle": "wait", "working": "work", "tool_use": "work",
             "reviewing": "ask"}
 CONVERSATION_UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 # Keep in step with the session-bound proxy exposed to Codex children.
-MAIL_TOOLS = ("bootstrap", "fetch_inbox", "send_message", "reply_message",
+MAIL_TOOLS = ("bootstrap", "fetch_inbox", "send_message", "reply_message", "send_sticker",
               "acknowledge_message", "reserve_files", "renew_reservations",
               "release_reservations", "runtime_status", "show_files", "whois")
 # Parentless launches get the wider Mail surface; children keep MAIL_TOOLS.
@@ -1494,7 +1494,7 @@ def _user_instruction_alternatives():
     install, renderer, shared = _user_instruction_source()
     projects = {os.environ.get("AGENTSTACK_PROJECT_KEY", ""),
                 os.environ.get("AGENTSTACK_LEGACY_PROJECT_KEY", "")}
-    sources = {shared}
+    sources = {shared, *renderer["previous_sticker_templates"](shared)}
     try:
         catalog = json.loads((_home() / "bin/lib/instruction_templates.json").read_bytes())
     except (OSError, ValueError):

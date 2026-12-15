@@ -360,6 +360,7 @@ def test_stdio_server_lists_only_allowlisted_tools_and_rejects_passthrough(tmp_p
         "fetch_inbox",
         "send_message",
         "spawn_peer_child",
+        "send_sticker",
         "reply_message",
         "acknowledge_message",
         "reserve_files",
@@ -459,7 +460,7 @@ def test_mcp_server_script_runs_directly_without_plugin_root_env(tmp_path):
     assert result.returncode == 0
     responses = [json.loads(line) for line in result.stdout.splitlines()]
     assert responses[0]["result"]["serverInfo"]["name"] == "agentstack"
-    assert len(responses[1]["result"]["tools"]) == 12
+    assert len(responses[1]["result"]["tools"]) == 13
     status = responses[2]["result"]["structuredContent"]
     assert status["external_id"] == "codex:session-example"
     assert "owner-secret" not in result.stdout
