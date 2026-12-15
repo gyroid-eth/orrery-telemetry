@@ -109,6 +109,19 @@ def test_jump_http_open_is_strict_boolean(monkeypatch, body, status, preference)
         thread.join(timeout=5)
 
 
+@pytest.mark.parametrize("setting", ["0", "1"])
+def test_claude_resume_does_not_carry_observer_policy_for_update(
+    tmux_resume, monkeypatch, setting,
+):
+    _, _, _, sessions, state = tmux_resume
+    sessions.clear()
+    state['expect_husk'] = False
+    monkeypatch.setenv("AGENTSTACK_AUTO_OPEN_CHILD", setting)
+    result = server.do_resume(NAME, open_terminal=False)
+    assert result["ok"], result
+    assert "AGENTSTACK_AUTO_OPEN_CHILD" not in repr(state['commands'])
+
+
 def test_explicit_detached_jump_bypasses_terminal_adapter_and_rechecks_material(tmux_resume, monkeypatch):
     _, _, calls, sessions, state = tmux_resume
     sessions.clear()

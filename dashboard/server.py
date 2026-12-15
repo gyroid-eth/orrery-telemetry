@@ -7270,7 +7270,6 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
     resume_environment = {
         "AGENT_NAME": session, "AGENTSTACK_RESERVED_IDENTITY": "1", "CLAUDECODE": "1",
         "AGENTSTACK_MAIL_DISABLED": "0", "AGENTSTACK_MAIL_DISABLED_REASON": "",
-        "AGENTSTACK_AUTO_OPEN_CHILD": _env_text("AGENTSTACK_AUTO_OPEN_CHILD", "1"),
         "AGENTSTACK_HOME": os.environ.get("AGENTSTACK_HOME") or os.path.dirname(HERE),
         "AGENTSTACK_RUNTIME_DIR": RUNTIME_DIR, "AGENTSTACK_HOOKS_DIR": HOOKS_DIR,
         "AGENTSTACK_PROJECT_KEY": registration["project_key"],
@@ -8084,7 +8083,6 @@ def _launch_claude_conversation(session: str, sid: str, path: str, cwd: str, rea
                 "AGENT_NAME": session, "CLAUDECODE": "1", "AGENTSTACK_RESERVED_IDENTITY": "1",
                 "AGENTSTACK_MAIL_DISABLED": "1", "AGENTSTACK_MAIL_DISABLED_REASON": reason,
                 "AGENTSTACK_RUNTIME_DIR": RUNTIME_DIR, "AGENTSTACK_PROJECT_KEY": registration["project_key"],
-                "AGENTSTACK_AUTO_OPEN_CHILD": _env_text("AGENTSTACK_AUTO_OPEN_CHILD", "1"),
             }
             notice = fields["mail_message"] + " Do not register, recover credentials, or use Mail from this conversation."
             if fields.get("mail_remedy"):
@@ -9470,7 +9468,6 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
         "AGENTSTACK_CHILD_RESUME_RETENTION_DAYS": _env_text(
             "AGENTSTACK_CHILD_RESUME_RETENTION_DAYS", "30"
         ),
-        "AGENTSTACK_AUTO_OPEN_CHILD": _env_text("AGENTSTACK_AUTO_OPEN_CHILD", "1"),
     }
     if launch_origin == "child":
         # The session env binds the pane to this child's Mail registration.

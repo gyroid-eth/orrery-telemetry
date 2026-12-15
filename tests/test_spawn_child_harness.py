@@ -80,6 +80,24 @@ def test_standard_preregistered_harness_reuses_binding_proxy_and_real_workdir(tm
     assert 'AGENTSTACK_CHILD_RESUME_RETENTION_DAYS=0' in Path(env['FAKE_TMUX_LOG']).read_text()
 
 
+@pytest.mark.parametrize('harness', ['dsh', 'hermes'])
+def test_harness_spawn_clears_observer_policy_from_child_session(tmp_path, harness):
+    env, work, token = fixture(tmp_path, harness=harness)
+    env['AGENTSTACK_AUTO_OPEN_CHILD'] = '1'
+    install = Path(env['AGENTSTACK_HOME'])
+    install.mkdir(parents=True, exist_ok=True)
+    (install / 'env.sh').write_text('export AGENTSTACK_AUTO_OPEN_CHILD=0\n')
+    result = subprocess.run(['/bin/bash', str(SPAWN), '--pre-registered', 'HarnessChild',
+        '--child-token-file', str(token), '--harness', harness, '--backend', 'strata',
+        '--model', 'formal-model', '--standalone', '', str(work)],
+        env=env, cwd=ROOT, text=True, capture_output=True, timeout=25)
+    assert result.returncode == 0, result.stderr
+    calls = Path(env['FAKE_TMUX_LOG']).read_text().replace('\x1c', ' ')
+    assert 'new-session' in calls
+    assert 'AGENTSTACK_AUTO_OPEN_CHILD=' not in calls
+    assert 'unset AGENTSTACK_AUTO_OPEN_CHILD' in calls
+
+
 def test_failed_harness_start_keeps_identity_and_handoff_when_cleanup_unconfirmed(tmp_path):
     env,work,token=fixture(tmp_path,gone=True)
     result=subprocess.run(['/bin/bash',str(SPAWN),'--pre-registered','HarnessChild','--child-token-file',str(token),
