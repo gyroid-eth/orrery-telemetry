@@ -624,6 +624,7 @@ cat > "$RUNNER_FILE" <<EOF
 #!/usr/bin/env bash
 set -uo pipefail
 unset NO_COLOR
+unset AGENTSTACK_AUTO_OPEN_CHILD
 _ags_note() {
   local note=$(printf '%q' "$LAUNCH_NOTE")
   if [[ -f "\$note" ]]; then

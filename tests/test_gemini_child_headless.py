@@ -137,6 +137,12 @@ def test_child_prompts_anchor_resources_to_the_worktree() -> None:
         assert f"If a declared resource is absent from this {location}" in text
 
 
+def test_child_runners_clear_observer_policy_from_child_session() -> None:
+    for path in (CHILD, PREREGISTERED):
+        text = path.read_text(encoding="utf-8")
+        assert "unset AGENTSTACK_AUTO_OPEN_CHILD" in text
+
+
 def test_child_runners_propagate_stream_validation_failure_to_parent_report() -> None:
     for path in (CHILD, PREREGISTERED):
         text = path.read_text(encoding="utf-8")

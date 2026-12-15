@@ -70,6 +70,7 @@ def test_automatic_open_is_default_on_and_focus_is_independent(
     log = tmp_path / "open.log"
     _fake_terminals(tmp_path / "bin", env, log)
     script = "\n".join([
+        f". {shlex.quote(str(ROOT / 'hooks/project-context.sh'))}",
         _assignment(SPAWN, "TERMINAL_SETTING"),
         _assignment(SPAWN, "AUTO_OPEN_CHILD"),
         "uname() { printf 'Darwin\\n'; }", "mac_app_exists() { return 0; }",
@@ -121,7 +122,7 @@ def test_a_name_that_is_not_a_plain_identifier_opens_nothing(tmp_path, adapter, 
 
 @pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
 @pytest.mark.parametrize("setting", [None, "0", "1"])
-def test_spawn_keeps_detached_session_and_propagates_observer_policy(
+def test_spawn_keeps_detached_session_and_clears_observer_policy(
     tmp_path, codex, setting,
 ):
     env, workdir = _fake_launch_env(tmp_path, codex=codex)
@@ -152,12 +153,83 @@ def test_spawn_keeps_detached_session_and_propagates_observer_policy(
     assert Path(env["FAKE_TMUX_ALIVE"]).exists()
     calls = Path(env["FAKE_TMUX_LOG"]).read_text().replace("\x1c", " ")
     assert f"new-session -d -s {child}" in calls
-    assert f"AGENTSTACK_AUTO_OPEN_CHILD={setting or '1'}" in calls
+    assert "AGENTSTACK_AUTO_OPEN_CHILD=" not in calls
+    assert "unset AGENTSTACK_AUTO_OPEN_CHILD" in calls
     if setting != "0":
         deadline = time.monotonic() + 3
         while not log.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
     assert log.exists() == (setting != "0")
+
+
+def _spawn_policy_child(tmp_path, codex, env):
+    env.update(AGENTSTACK_TERMINAL="ghostty", AGENTSTACK_PYTHON=sys.executable, FAKE_CODEX_START_RUNNING="1")
+    env["PATH"] = f"{Path(sys.executable).parent}:{env['PATH']}"
+    log = tmp_path / "open.log"
+    _fake_terminals(tmp_path / "terminal-bin", env, log)
+    child = "QuietCurie"
+    handoff = _codex_handoff(tmp_path, child)
+    if not codex:
+        binding = handoff.with_name(handoff.name + ".binding.json")
+        receipt = json.loads(binding.read_text())
+        receipt["program"] = "claude-code"
+        binding.write_text(json.dumps(receipt))
+    task = tmp_path / "task.md"
+    task.write_text("Report completion without changing files.")
+    args = ["/bin/bash", str(SPAWN), "--pre-registered", child,
+            "--child-token-file", str(handoff), "--embed-task", "--task-file", str(task)]
+    if codex:
+        args.append("--codex")
+    workdir = tmp_path / "workdir"
+    workdir.mkdir(exist_ok=True)
+    result = subprocess.run(args + ["ignored", str(workdir)], cwd=ROOT, env=env,
+                            text=True, capture_output=True, timeout=30)
+    return result, log, child
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("shell_value", [None, ""], ids=["unset", "empty"])
+@pytest.mark.parametrize("saved,opens", [("0", False), ("1", True)])
+def test_spawn_reads_saved_observer_policy_when_env_is_unset_or_empty(
+    tmp_path, codex, shell_value, saved, opens,
+):
+    env, _ = _fake_launch_env(tmp_path, codex=codex)
+    env.pop("AGENTSTACK_AUTO_OPEN_CHILD", None)
+    if shell_value is not None:
+        env["AGENTSTACK_AUTO_OPEN_CHILD"] = shell_value
+    install = Path(env["AGENTSTACK_HOME"])
+    install.mkdir(parents=True, exist_ok=True)
+    (install / "env.sh").write_text(f"export AGENTSTACK_AUTO_OPEN_CHILD={saved}\n")
+    result, log, child = _spawn_policy_child(tmp_path, codex, env)
+    assert result.returncode == 0, result.stderr
+    calls = Path(env["FAKE_TMUX_LOG"]).read_text().replace("\x1c", " ")
+    assert f"new-session -d -s {child}" in calls
+    assert "AGENTSTACK_AUTO_OPEN_CHILD=" not in calls
+    assert "unset AGENTSTACK_AUTO_OPEN_CHILD" in calls
+    if opens:
+        deadline = time.monotonic() + 3
+        while not log.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+    assert log.exists() is opens
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+def test_spawn_does_not_hand_observer_policy_to_child_session(tmp_path, codex):
+    env, _ = _fake_launch_env(tmp_path, codex=codex)
+    env["AGENTSTACK_AUTO_OPEN_CHILD"] = "1"
+    install = Path(env["AGENTSTACK_HOME"])
+    install.mkdir(parents=True, exist_ok=True)
+    (install / "env.sh").write_text("export AGENTSTACK_AUTO_OPEN_CHILD=0\n")
+    result, log, child = _spawn_policy_child(tmp_path, codex, env)
+    assert result.returncode == 0, result.stderr
+    calls = Path(env["FAKE_TMUX_LOG"]).read_text().replace("\x1c", " ")
+    assert f"new-session -d -s {child}" in calls
+    assert "AGENTSTACK_AUTO_OPEN_CHILD=" not in calls
+    assert "unset AGENTSTACK_AUTO_OPEN_CHILD" in calls
+    deadline = time.monotonic() + 3
+    while not log.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert log.exists()
 
 
 @pytest.mark.parametrize("setting", ["0", "1"])
@@ -280,7 +352,7 @@ def test_installer_writes_same_policy_for_shell_launchd_and_systemd(tmp_path, se
 
 
 @pytest.mark.parametrize("setting", [None, "0", "1"])
-def test_resumed_agent_keeps_observer_policy_for_its_children(
+def test_resumed_agent_does_not_hand_observer_policy_to_child_session(
     policy_env, monkeypatch, setting,
 ):
     from dashboard import server
@@ -294,4 +366,6 @@ def test_resumed_agent_keeps_observer_policy_for_its_children(
         monkeypatch.setenv("AGENTSTACK_AUTO_OPEN_CHILD", setting)
     result, launched = _invoke_resume_entry(monkeypatch, tmp_path, project, runtime)
     assert result["ok"] is True, result
-    assert f"AGENTSTACK_AUTO_OPEN_CHILD={setting or '1'}" in launched[0]
+    rendered = " ".join(str(argument) for argument in launched[0])
+    assert "AGENTSTACK_AUTO_OPEN_CHILD=" not in rendered
+    assert "unset AGENTSTACK_AUTO_OPEN_CHILD" in rendered
