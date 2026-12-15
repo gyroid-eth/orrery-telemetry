@@ -788,7 +788,7 @@ check_antigravity_skills() {
     gemini_skills="$("$PYTHON_BIN" -c 'import json, sys; print(json.load(open(sys.argv[1])).get("gemini_skills_dir", ""))' "$MANIFEST" 2>/dev/null || true)"
   fi
   gemini_skills="${gemini_skills:-$HOME/.gemini/config/skills}"
-  for skill in delegate log; do
+  for skill in delegate log sticker; do
     copy="$gemini_skills/$skill/SKILL.md"
     if [[ -L "$gemini_skills/$skill" || -L "$copy" || ! -f "$copy" || ! -r "$copy" ]] ||
        ! cmp -s "$INSTALL_DIR/skills/$skill/SKILL.md" "$copy"; then

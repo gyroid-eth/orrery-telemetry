@@ -3518,8 +3518,10 @@ run_managed_setup() {
     setup_home="$INSTALL_DIR"
   fi
 
-  say "$label managed setup dry-run:"
-  AGENTSTACK_HOME="$setup_home" AGENTSTACK_PYTHON="${PYTHON_BIN:-}" AGENTSTACK_TEMPLATE_HOME="$REPO_ROOT" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" "$script_path" "$preview_flag"
+  if [[ "$DRY_RUN" == true || "$ASSUME_YES" == "1" || -t 0 ]]; then
+    say "$label managed setup dry-run:"
+    AGENTSTACK_HOME="$setup_home" AGENTSTACK_PYTHON="${PYTHON_BIN:-}" AGENTSTACK_TEMPLATE_HOME="$REPO_ROOT" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" "$script_path" "$preview_flag"
+  fi
   if [[ "$DRY_RUN" == true ]]; then
     return
   fi
@@ -3560,7 +3562,7 @@ gemini_in_use() {
 
 report_managed_instructions() {
   local label spec script check_flag out status all_current=true
-  local -a lines=()
+  local -a lines=() pending_labels=() next_cmds=()
   local -a specs=(agentstack-codex-setup:--check agentstack-claude-setup:--check)
   if gemini_in_use; then
     specs+=(agentstack-gemini-setup:--check-instructions)
@@ -3571,7 +3573,23 @@ report_managed_instructions() {
     status=0
     out="$(AGENTSTACK_HOME="$INSTALL_DIR" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" \
       "$BIN_DIR/$script" "$check_flag" 2>&1)" || status=$?
-    [[ "$status" -eq 0 ]] || all_current=false
+    if [[ "$status" -ne 0 ]]; then
+      all_current=false
+      local cmd="" setup_label="" extra_arg=""
+      printf -v cmd 'AGENTSTACK_HOME=%q' "$INSTALL_DIR"
+      if [[ -n "${PROJECT_KEY:-}" ]]; then
+        printf -v cmd '%s AGENTSTACK_PROJECT_KEY=%q' "$cmd" "$PROJECT_KEY"
+      fi
+      case "$script" in
+        agentstack-codex-setup) setup_label="Codex" ;;
+        agentstack-claude-setup) setup_label="Claude" ;;
+        agentstack-gemini-setup) setup_label="Gemini"; extra_arg=" --instructions-only" ;;
+        *) setup_label="$script" ;;
+      esac
+      printf -v cmd 'env %s %q%s' "$cmd" "$BIN_DIR/$script" "$extra_arg"
+      pending_labels+=("$setup_label")
+      next_cmds+=("$cmd")
+    fi
     while IFS= read -r label; do
       [[ -n "$label" ]] && lines+=("$label")
     done <<MANAGED_CHECK
@@ -3584,9 +3602,17 @@ MANAGED_CHECK
     say "Managed instructions: current ($current match the installed templates)"
     return 0
   fi
+  local pending_joined="" item cmd
+  for item in "${pending_labels[@]}"; do
+    pending_joined+="${pending_joined:+, }$item"
+  done
   say "Runtime updated; managed instructions differ. Agents started now still read the old block:"
   for label in ${lines[@]+"${lines[@]}"}; do
     say "  $label"
+  done
+  say "Pending instruction updates ($pending_joined; dsh and Hermes update automatically at launch). Next 1-line command per harness (or inspect with --plan --json then --apply --plan-id <id>):"
+  for cmd in "${next_cmds[@]}"; do
+    say "  $cmd"
   done
 }
 

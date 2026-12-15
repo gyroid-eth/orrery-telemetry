@@ -1408,14 +1408,25 @@ def screen_command(pane):
     return ['capture-pane','-e','-p','-t',pane]
 
 
-def _stable_single_slash(before, view, text):
+def _single_slash(view, text):
     menu = view.command_menu
-    return (before == view and view.key_state is not None and menu is not None
+    return (view.key_state is not None and menu is not None
             and menu.complete and menu.candidates == (text,) and menu.selected_index == 0
             and text == view.draft == view.selected_command and SLASH_NAME.fullmatch(text) is not None
             and view.command_ends_at_cursor and view.allows_paste(text)
             and not (view.waiting or view.running or view.redrawing or view.scrolled or view.compacting
                      or view.dsh_clipped or view.bottom_clipped or view.draft_continues))
+
+
+def _stable_single_slash(before, view, text):
+    return before == view and _single_slash(view, text)
+
+
+def _resized_exit_picker(before, view):
+    # KEY_STATE fields 6 and 7 are the pane width and height.
+    return (view.editor == before.editor and view.selected and not view.mcp_preparing
+            and not view.codex_queue_hint and _single_slash(view, '/exit')
+            and view.key_state.split(':')[6:8] != before.key_state.split(':')[6:8])
 
 
 def _stable_exit_selection(before, view, text):
@@ -2000,6 +2011,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             latest=None
             draft_frame=None
             navigated = None
+            refused_exit = None
             menu_wait = SlashMenuWait(text)
 
             def remember_claude_paste(view):
@@ -2033,8 +2045,16 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                         return defer('unknown', 'completion_generation_unavailable')
                     if not picker_effect_matches(navigated, view):
                         return defer('unknown', 'completion_mismatch')
+                if refused_exit is not None:
+                    # The first Enter provably did not run. Keep the same lock
+                    # and require a resized, intact single-choice picker on
+                    # every frame. Never navigate or paste again on this path.
+                    if not _resized_exit_picker(refused_exit, view):
+                        return incomplete('screen_changed_before_key', view)
                 problem=completion_problem(view,text)
                 selection_key = picker_key(view, text, navigating=navigated is not None)
+                if refused_exit is not None and (selection_key or problem):
+                    return incomplete('screen_changed_before_key', view)
                 choice = ((view.editor, view.draft, view.selected_command)
                           if confirmed_draft(view) or problem == 'completion-mismatch' or selection_key else None)
                 if choice is not None and choice==previous:
@@ -2055,6 +2075,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                             return defer('unknown', 'completion_generation_unavailable')
                         if not picker_effect_matches(navigated, view):
                             return defer('unknown', 'completion_mismatch')
+                    if refused_exit is not None and prior_view != view:
+                        return incomplete('screen_changed_before_key', view)
                     confirmed = confirmed_draft(view)
                     if (view.editor, view.draft, view.selected_command) == choice:
                         if selection_key or mismatched_command(view, text):
@@ -2107,6 +2129,14 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                                 return incomplete('enter_failed', capture_input())
                             if (result.stdout or '').strip() == KEY_REFUSED:
                                 trace('submit', f'{key}:failed')
+                                if (discard_unsubmitted and text == '/exit' and not resuming
+                                        and refused_exit is None and key == 'C-m' and navigated is None
+                                        and view.selected and not view.mcp_preparing
+                                        and _stable_single_slash(prior_view, view, text)):
+                                    refused_exit = view
+                                    previous = None
+                                    time.sleep(POLL)
+                                    continue
                                 return incomplete('screen_changed_before_key', view)
                             trace('submit', f'{key}:sent')
                             # Exit reports delivery of Enter. A terminating editor
