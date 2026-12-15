@@ -265,36 +265,48 @@ class DotMailStore:
             finally:
                 db.close()
 
+    def _checked_pin(self, db: sqlite3.Connection) -> str:
+        tables = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        raw_pin = ""
+        if "sync_meta" in tables:
+            row = db.execute("SELECT value FROM sync_meta WHERE key='authority_pin'").fetchone()
+            raw_pin = row[0] if row else ""
+        if raw_pin:
+            try:
+                stored_pin = json.loads(raw_pin)
+            except ValueError:
+                stored_pin = None
+            if stored_pin != self._authority_pin():
+                raise ToolError("dot_state_authority_mismatch",
+                                "local dot state belongs to a different authority")
+        else:
+            for table in ("inbox_messages", "inbox_gaps", "outbox_records",
+                          "send_intents", "sync_meta"):
+                if table in tables and db.execute(
+                        f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
+                    raise ToolError(
+                        "dot_state_authority_mismatch",
+                        "existing unpinned dot mail database requires explicit migration")
+        return raw_pin
+
     def _initialize_database(self) -> None:
         with self._lock:
             db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
             try:
-                tables = {row[0] for row in db.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'")}
-                raw_pin = ""
-                if "sync_meta" in tables:
-                    row = db.execute(
-                        "SELECT value FROM sync_meta WHERE key='authority_pin'").fetchone()
-                    raw_pin = row[0] if row else ""
-                if raw_pin:
+                self._checked_pin(db)
+                deadline = time.monotonic() + 5
+                while True:
                     try:
-                        stored_pin = json.loads(raw_pin)
-                    except ValueError:
-                        stored_pin = None
-                    if stored_pin != self._authority_pin():
-                        raise ToolError("dot_state_authority_mismatch",
-                                        "local dot state belongs to a different authority")
-                else:
-                    for table in ("inbox_messages", "inbox_gaps", "outbox_records",
-                                  "send_intents", "sync_meta"):
-                        if table in tables and db.execute(
-                                f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
-                            raise ToolError(
-                                "dot_state_authority_mismatch",
-                                "existing unpinned dot mail database requires explicit migration")
-                db.execute("PRAGMA journal_mode=WAL")
+                        db.execute("PRAGMA journal_mode=WAL")
+                        break
+                    except sqlite3.OperationalError as exc:
+                        if "locked" not in str(exc).lower() or time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.01)
                 db.execute("PRAGMA synchronous=FULL")
                 db.execute("BEGIN IMMEDIATE")
+                raw_pin = self._checked_pin(db)
                 db.execute(
                     """CREATE TABLE IF NOT EXISTS inbox_messages(
                         message_id INTEGER PRIMARY KEY,
@@ -361,7 +373,14 @@ class DotMailStore:
                 db.execute("CREATE INDEX IF NOT EXISTS send_minute_idx ON send_intents(minute_bucket)")
                 db.execute("CREATE INDEX IF NOT EXISTS send_day_idx ON send_intents(day_bucket)")
                 if not raw_pin:
-                    self._meta_set(db, "authority_pin", _canonical(self._authority_pin()))
+                    try:
+                        db.execute(
+                            "INSERT INTO sync_meta(key, value) VALUES('authority_pin', ?)",
+                            (_canonical(self._authority_pin()),),
+                        )
+                    except sqlite3.IntegrityError:
+                        raise ToolError("dot_state_authority_mismatch",
+                                        "authority pin changed during initialization") from None
                 db.execute("COMMIT")
             except BaseException:
                 if db.in_transaction:

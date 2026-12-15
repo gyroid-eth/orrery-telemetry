@@ -1,11 +1,13 @@
 """Isolated tests for dot identity binding, local inbox authority, and sends."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import sqlite3
+import threading
 
 import pytest
 
@@ -778,3 +780,51 @@ def test_existing_unpinned_database_with_data_is_rejected(tmp_path):
     with sqlite3.connect(db_path) as check:
         assert check.execute(
             "SELECT count(*) FROM sync_meta WHERE key='authority_pin'").fetchone()[0] == 0
+
+
+def test_concurrent_empty_database_initialization_rejects_conflicting_identity(tmp_path):
+    root = private_dir(tmp_path / "root")
+    connection = connection_profile(root)
+    state = private_dir(tmp_path / "shared-state")
+    profile_a = {
+        "name": "DotAlpha", "agent_id": 11, "project_key": PROJECT,
+        "connection": str(root / "connection.json"),
+        "lock_path": str(root / "alpha.lock"),
+    }
+    profile_b = {
+        "name": "DotBeta", "agent_id": 12, "project_key": PROJECT,
+        "connection": str(root / "connection.json"),
+        "lock_path": str(root / "beta.lock"),
+    }
+    path_a = root / "alpha-binding.json"
+    path_b = root / "beta-binding.json"
+    write_binding_profile(path_a, **profile_a)
+    write_binding_profile(path_b, **profile_b)
+    loaded_a = load_binding(path_a)
+    loaded_b = load_binding(path_b)
+    barrier = threading.Barrier(2)
+
+    def open_store(loaded):
+        runtime = StubRuntime(loaded, connection)
+        barrier.wait()
+        return DotMailStore(state, loaded, runtime, connection=connection)
+
+    with ThreadPoolExecutor(2) as workers:
+        futures = [workers.submit(open_store, loaded_a), workers.submit(open_store, loaded_b)]
+        opened = []
+        errors = []
+        for future in futures:
+            try:
+                opened.append(future.result())
+            except ToolError as exc:
+                errors.append(exc.code)
+    try:
+        assert len(opened) == 1 and errors == ["dot_state_authority_mismatch"]
+        with sqlite3.connect(state / "dot-mail.sqlite3") as db:
+            pin = json.loads(db.execute(
+                "SELECT value FROM sync_meta WHERE key='authority_pin'").fetchone()[0])
+        assert pin["name"] == opened[0].profile["name"]
+        assert pin["agent_id"] == opened[0].profile["agent_id"]
+    finally:
+        for store in opened:
+            store.close()
