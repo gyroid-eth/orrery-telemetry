@@ -1421,6 +1421,54 @@ def test_broker_pause_during_resolution_aborts_before_connect(
         broker.close()
 
 
+def test_delivery_allow_send_rechecks_subscription_and_expiry(
+    tmp_path, stub_callback
+):
+    state = tmp_path / "state"
+    clock = FakeClock()
+    transport = StubTransport(stub_callback)
+    broker = DotEventBroker(state, clock=clock, webhook_client=transport.client)
+    try:
+        broker.subscribe(subscribe_params())
+        broker.start()
+        transport.pinned.clear()
+
+        def unsubscribes(host, port, **kwargs):
+            broker.unsubscribe(subscribe_params())
+            return address_info("93.184.216.34")
+
+        transport.resolve_override = unsubscribes
+        event_id = "evt_mail_unsubscribe_dns"
+        broker.enqueue_mail_event(mail_payload(91), event_id=event_id)
+        assert broker.wait_for_event(event_id, timeout=3.0)
+        result = broker.event_result(event_id)
+        assert result["deliveries"][0]["status"] == "cancelled"
+        assert result["deliveries"][0]["last_error"] == "subscription_removed"
+        assert stub_callback.event_requests() == []
+        assert transport.pinned == []
+        assert broker.status()["subscription_state"] == "none"
+
+        transport.resolve_override = None
+        broker.subscribe(subscribe_params(ttl_ms=1000))
+        transport.pinned.clear()
+
+        def expires(host, port, **kwargs):
+            clock.advance(2.0)
+            return address_info("93.184.216.34")
+
+        transport.resolve_override = expires
+        event_id2 = "evt_mail_expire_dns"
+        broker.enqueue_mail_event(mail_payload(92), event_id=event_id2)
+        assert broker.wait_for_event(event_id2, timeout=3.0)
+        result2 = broker.event_result(event_id2)
+        assert result2["deliveries"][0]["status"] == "cancelled"
+        assert result2["deliveries"][0]["last_error"] == "subscription_expired"
+        assert stub_callback.event_requests() == []
+        assert transport.pinned == []
+    finally:
+        broker.close()
+
+
 def test_http_pause_after_body_read_rejects_before_rpc(
     tmp_path, monkeypatch, stub_callback
 ):
@@ -1753,7 +1801,7 @@ def test_wal_mode_and_nonblocking_read_transactions(tmp_path, stub_callback):
             mode = db.execute("PRAGMA journal_mode").fetchone()[0]
             assert str(mode).lower() == "wal"
         with broker.read_transaction() as db:
-            assert db.execute("PRAGMA synchronous").fetchone()[0] == 1
+            assert db.execute("PRAGMA synchronous").fetchone()[0] == 2
         writer = sqlite3.connect(
             state / "dot-events.sqlite3", timeout=0.2, isolation_level=None
         )
