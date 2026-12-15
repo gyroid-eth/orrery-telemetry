@@ -89,15 +89,20 @@ test('OpenCode Go: anonymous Exa sends only the search and parses both MCP respo
   });
   let body;
   const search = () => provider.search({query: 'fixture', maxResults: 2}, signal);
-  for (body of [message, 'event: message\r\ndata: ' + message + '\r\n\r\n']) {
+  const progress = 'data: {"method":"notifications/progress"}\n\ndata: {"id":2,"error":{}}\n\n';
+  const mixed = JSON.stringify({id: 1, result: {content: [null, {type: 'text'}, ...content]}});
+  for (body of [message, 'event: message\r\ndata: ' + message + '\r\n\r\n', mixed,
+                progress + 'data: ' + message.replace(',"result"', ',\ndata: "result"') + '\n\n']) {
     assert.deepEqual((await search()).sources, [
       {title: 'First', url: 'https://example.invalid/1', snippet: 'Summary'},
       {title: 'https://example.invalid/2', url: 'https://example.invalid/2', snippet: 'More'},
     ]);
   }
-  body = JSON.stringify({result: {isError: true, content}});
-  await assert.rejects(search, /Exa MCP/);
+  for (body of ['null', progress, JSON.stringify({id: 1, result: {isError: true, content}}),
+                JSON.stringify({id: 1, result: {content: [null, {type: 'text'}, {type: 'text', text: 42}]}})]) {
+    await assert.rejects(search, /Exa MCP/);
+  }
   mock.mock.mockImplementation(async () => new Response('', {status: 429}));
   await assert.rejects(search, /HTTP 429/);
-  assert.equal(mock.mock.callCount(), 4);
+  assert.equal(mock.mock.callCount(), 9);
 });

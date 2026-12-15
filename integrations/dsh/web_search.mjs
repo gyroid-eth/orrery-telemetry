@@ -31,8 +31,7 @@ export class SearXNGProvider {
   }
 }
 
-// Exa's public MCP endpoint accepts a single stateless tools/call. The
-// response is one JSON-RPC message, either JSON or a server-sent event.
+// Exa can send progress events before the JSON-RPC reply.
 export class KeylessExaProvider {
   id = 'orrery-exa-free';
   available() { return true; }
@@ -45,24 +44,24 @@ export class KeylessExaProvider {
     });
     if (!response.ok) throw new Error('Exa MCP search failed: HTTP ' + response.status);
     const body = await response.text();
-    const message = JSON.parse(body.match(/^data: *(.*)$/m)?.[1] ?? body);
-    const result = message.result;
-    if (message.error || result?.isError || !Array.isArray(result?.content))
-      throw new Error('Exa MCP search failed');
-    const sources = [];
-    for (const item of result.content) {
-      if (item.type !== 'text') continue;
-      for (const block of item.text.split(/(?=^Title: )/m)) {
-        const match = /^Title: (.*)\r?\nURL: (https?:\/\/\S+)/.exec(block);
-        if (!match) continue;
-        const [, title, url] = match;
+    const events = /^data:/m.test(body) ? body.split(/\r?\n\r?\n/).map(event =>
+      event.match(/^data:.*$/gm)?.map(line => line.slice(5)).join('\n')) : [body];
+    for (const event of events) {
+      const {id, error, result} = JSON.parse(event?.trim() || 'null') ?? {};
+      if (id !== 1) continue;
+      if (error || result?.isError || !Array.isArray(result?.content)) break;
+      const text = result.content.map(item => item?.type === 'text' && typeof item.text === 'string' ? item.text : '').join('\n').trim();
+      const sources = [];
+      for (const block of text.split(/(?=^Title: )/m)) {
+        const [, title, url] = /^Title: (.*)\r?\nURL: (https?:\/\/\S+)/.exec(block) ?? [];
+        if (!url) continue;
         const snippet = block.split(/^(?:Highlights|Text):\s*/m)[1]?.trim().slice(0, 1200) || '';
         sources.push({title: title === 'N/A' ? url : title, url, snippet});
       }
+      if (!sources.length && !/^no results/i.test(text)) break;
+      return {sources, truncated: false};
     }
-    if (!sources.length && result.content.some(item => item.text && !/^no results/i.test(item.text)))
-      throw new Error('Exa MCP returned no recognizable search results');
-    return {sources, truncated: false};
+    throw new Error('Exa MCP search failed');
   }
 }
 
