@@ -624,6 +624,37 @@ def test_refresh_plugin_only_rejects_a_cache_payload_mismatch(tmp_path: Path) ->
     ]
 
 
+def test_dedicated_installer_fails_on_symlinked_marketplace_without_rewriting_manifest(
+    tmp_path: Path,
+):
+    home = _prepare_home(tmp_path)
+    environment = _environment(home)
+    install_dir = home / ".agentstack/integrations/codex_app"
+    install_dir.mkdir(parents=True)
+    outside = tmp_path / "outside-marketplace"
+    outside.mkdir()
+    keep = outside / "keep.txt"
+    keep.write_text("keep\n", encoding="utf-8")
+    (install_dir / "marketplace").symlink_to(outside, target_is_directory=True)
+    manifest = install_dir / "install-state.json"
+    manifest.write_text("sentinel manifest\n", encoding="utf-8")
+    codex_binary, codex_log = _fake_codex(tmp_path)
+    environment.update(
+        {
+            "AGENTSTACK_TEST_CODEX_LOG": str(codex_log),
+            "AGENTSTACK_TEST_PLUGIN_LIST": json.dumps({"installed": []}),
+            "AGENTSTACK_TEST_PLUGIN_ADD": "{}",
+        }
+    )
+    args = _install_args(home)
+    args[args.index("--codex-bin") + 1] = str(codex_binary)
+    result = subprocess.run(args, env=environment, capture_output=True, text=True, check=False)
+    assert result.returncode != 0
+    assert "marketplace path is a symlink" in result.stderr
+    assert manifest.read_text(encoding="utf-8") == "sentinel manifest\n"
+    assert keep.read_text(encoding="utf-8") == "keep\n"
+
+
 def test_installer_skip_git_check_is_explicit_and_persisted(tmp_path):
     home = _prepare_home(tmp_path)
     environment = _environment(home)

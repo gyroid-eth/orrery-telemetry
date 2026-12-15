@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shutil
 import sys
 from pathlib import Path
@@ -16,27 +15,6 @@ PLUGIN_NAME = "agentstack-codex-app"
 
 class SymlinkPathError(RuntimeError):
     pass
-
-
-def _absolute(path: Path) -> Path:
-    return Path(os.path.abspath(os.path.expanduser(os.fspath(path))))
-
-
-def reject_symlinked_destination(integration_root: Path, destination: Path) -> None:
-    root = _absolute(integration_root)
-    dest = _absolute(destination)
-    try:
-        relative = dest.relative_to(root)
-    except ValueError:
-        candidates = [dest]
-    else:
-        candidates = [
-            root.joinpath(*relative.parts[:index])
-            for index in range(len(relative.parts), -1, -1)
-        ]
-    for candidate in candidates:
-        if candidate.is_symlink():
-            raise SymlinkPathError(os.fspath(candidate))
 
 
 def parse_args() -> argparse.Namespace:
@@ -68,7 +46,9 @@ def build(
 ) -> Path:
     integration_root = integration_root.expanduser()
     destination = destination.expanduser()
-    reject_symlinked_destination(integration_root, destination)
+    for path in (integration_root, destination):
+        if path.is_symlink():
+            raise SymlinkPathError(str(path))
     integration_root = integration_root.resolve()
     destination = destination.resolve()
     plugin_source = integration_root / "plugin"

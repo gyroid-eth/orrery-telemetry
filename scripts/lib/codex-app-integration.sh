@@ -13,7 +13,6 @@ NO_SERVICE=false
 NO_PLUGIN=false
 REFRESH_PLUGIN_ONLY=false
 PLUGIN_ONLY=false
-PLUGIN_REGISTRATION_SKIPPED=false
 APPROVED_HOOK_PLAN=""
 SHARED_CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
 HOOK_TRUST=needs_review
@@ -691,7 +690,7 @@ refresh_plugin_only() {
   local build_status=0
   build_marketplace || build_status=$?
   if [[ "$build_status" -eq 3 ]]; then
-    return 0
+    die "could not refresh agentstack-codex-app@$MARKETPLACE_NAME: marketplace path is a symlink"
   fi
   [[ "$build_status" -eq 0 ]] || die "could not build marketplace snapshot"
   plugin_add_and_verify refresh
@@ -1009,16 +1008,16 @@ main() {
   local build_status=0
   build_marketplace || build_status=$?
   if [[ "$build_status" -eq 3 ]]; then
-    PLUGIN_REGISTRATION_SKIPPED=true
+    if [[ "$NO_PLUGIN" != true ]]; then
+      die "could not register agentstack-codex-app@$MARKETPLACE_NAME: marketplace path is a symlink"
+    fi
   elif [[ "$build_status" -ne 0 ]]; then
     die "could not build marketplace snapshot"
   fi
   render_plist
-  if [[ "$PLUGIN_REGISTRATION_SKIPPED" != true ]]; then
-    install_plugin
-  fi
+  install_plugin
   install_service
-  if [[ "$NO_PLUGIN" != true && "$PLUGIN_REGISTRATION_SKIPPED" != true ]]; then
+  if [[ "$NO_PLUGIN" != true ]]; then
     record_hook_trust
   fi
   write_manifest
@@ -1036,7 +1035,7 @@ main() {
         say "  AGENTSTACK_CODEX_APP_SELF_RESTART=1 nohup /bin/bash $RUNNER >> $RUNTIME_DIR/bridge.stdout.log 2>> $RUNTIME_DIR/bridge.stderr.log &"
         ;;
     esac
-    if [[ "$NO_PLUGIN" != true && "$PLUGIN_REGISTRATION_SKIPPED" != true ]]; then
+    if [[ "$NO_PLUGIN" != true ]]; then
       say_hook_approval_guidance
     fi
     say "Doctor: $INSTALL_DIR/bin/doctor-codex-app-integration"
