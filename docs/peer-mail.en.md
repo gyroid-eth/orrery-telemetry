@@ -344,6 +344,8 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
 
 Update the Mac app and Mail, apply the managed instruction update, then start a new agent. The shared guidance for Claude Code, Codex, dsh, Hermes and Antigravity asks agents to leave decisions and manual steps in chat and call `send_sticker` with a non-sensitive summary. Without a paired destination, Mail uses the verified local sender on this Mac. Closing a sticker never answers the question. The conversation remains available if display fails.
 
+Disabling Peer Mail (`enabled: false`) selects local display on Mac. Legacy Mail still supports viewing questions and opening Reader. Replies and attachments on local stickers require the [Mail cutover](instance-scope-cutover.en.md).
+
 ### Show a question on a paired Mac (optional)
 
 Both sides default to off. In the top level of the sending computer's `peer-mail.json`, set `"sticker_target": "desktop"`. On the receiving Mac, set `"sticker_sources": ["laptop", "linux"]`. Substitute the configured peer labels. Both Mail services read these settings at startup. Run a compatible ORRERY.app in Applications on the Mac.

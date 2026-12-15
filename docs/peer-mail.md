@@ -344,6 +344,8 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
 
 対応する Mac 版のアプリと Mail を更新し、管理対象の指示の更新を適用してからエージェントを新しく起動します。Claude Code、Codex、dsh、Hermes、Antigravity の共通指示では、利用者の判断や手作業が必要なときに会話に質問を残し、機密を含まない要点を `send_sticker` で出すよう求めます。表示先の指定がなければ、手元の Mac で確認済みの担当名を使います。閉じても回答にはなりません。画面に出せないときも会話で確認できます。
 
+Peer Mail が無効（`enabled: false`）のときは手元の Mac に表示します。旧 Mail でも質問の表示と Reader は使えます。手元の付箋からの返信と添付には [Mail の切り替え](instance-scope-cutover.md) が必要です。
+
 ### 質問を別の Mac に付箋で出す（任意）
 
 ペアを作っただけでは何も表示しません。信頼できる機械だけを使い、両側で対応版の Mail を用意します。送り側の `peer-mail.json` の最上位に `"sticker_target": "desktop"`、受け側には `"sticker_sources": ["laptop", "linux"]` を追加します。名前は各機械で登録した相手のラベルに置き換え、Mail の次回起動時に読み込みます。Mac では対応版の ORRERY.app をアプリケーションフォルダに置き、起動しておきます。
