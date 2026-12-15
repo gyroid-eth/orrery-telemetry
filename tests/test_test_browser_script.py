@@ -589,3 +589,29 @@ def test_stop_follows_a_slow_wrapper_that_locks_after_start(tool):
             except ProcessLookupError:
                 pass
         _stop_quietly(tool)
+
+
+
+
+def test_stop_retries_when_default_is_not_empty(tool):
+    profile = _state_dir(tool).parent / "profile.retry"
+    (profile / "Default").mkdir(parents=True)
+    state = _record_state(tool, 0, profile)
+    # Inject a late write just before the first rmdir, without a racing process.
+    shim = tool["tmp"] / "rm"
+    shim.write_text(
+        '#!/bin/sh\n'
+        'if [ "$1" = -rf ] && [ "$2" = "$PROFILE" ] && [ ! -f "$2/Default/late" ]; then\n'
+        '    echo late > "$2/Default/late"\n'
+        '    exec rmdir "$2/Default"\n'
+        'fi\n'
+        'exec /bin/rm "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    tool["env"].update(PROFILE=str(profile), PATH=f'{shim.parent}:{tool["env"]["PATH"]}')
+    stopped = _run(tool, "stop")
+    assert stopped.returncode == 0, stopped.stderr
+    assert not stopped.stderr
+    assert not profile.exists()
+    assert not state.exists()
