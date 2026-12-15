@@ -3581,28 +3581,10 @@ report_managed_instructions() {
         printf -v cmd '%s AGENTSTACK_PROJECT_KEY=%q' "$cmd" "$PROJECT_KEY"
       fi
       case "$script" in
-        agentstack-codex-setup)
-          setup_label="Codex"
-          if [[ -n "${CODEX_HOME:-}" ]]; then
-            printf -v cmd '%s CODEX_HOME=%q' "$cmd" "$CODEX_HOME"
-          fi
-          ;;
-        agentstack-claude-setup)
-          setup_label="Claude"
-          if [[ -n "${CLAUDE_CONFIG_DIR:-}" ]]; then
-            printf -v cmd '%s CLAUDE_CONFIG_DIR=%q' "$cmd" "$CLAUDE_CONFIG_DIR"
-          fi
-          ;;
-        agentstack-gemini-setup)
-          setup_label="Gemini"
-          if [[ -n "${AGENTSTACK_GEMINI_MCP_CONFIG:-}" ]]; then
-            printf -v cmd '%s AGENTSTACK_GEMINI_MCP_CONFIG=%q' "$cmd" "$AGENTSTACK_GEMINI_MCP_CONFIG"
-          fi
-          extra_arg=" --instructions-only"
-          ;;
-        *)
-          setup_label="$script"
-          ;;
+        agentstack-codex-setup) setup_label="Codex" ;;
+        agentstack-claude-setup) setup_label="Claude" ;;
+        agentstack-gemini-setup) setup_label="Gemini"; extra_arg=" --instructions-only" ;;
+        *) setup_label="$script" ;;
       esac
       printf -v cmd 'env %s %q%s' "$cmd" "$BIN_DIR/$script" "$extra_arg"
       pending_labels+=("$setup_label")
