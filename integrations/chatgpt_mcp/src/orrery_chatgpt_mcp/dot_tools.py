@@ -43,6 +43,11 @@ def _config_mode(config):
     return getattr(config, "mode", None)
 
 
+def _reject_unsupported_mode(config):
+    if _config_mode(config) in ("fresh", "global"):
+        raise ToolError("unsupported_scope_mode", "fresh and global modes are not supported")
+
+
 def _configured_state_dir(config):
     state_dir = _config_value(config, "state_dir") or os.environ.get("ORRERY_DOT_STATE_DIR")
     return Path(state_dir) if state_dir else None
@@ -202,8 +207,7 @@ def _definitions(enable_send: bool) -> list[dict]:
 
 class DotToolProvider:
     def __init__(self, config, dashboard, *, enable_send: bool = False, event_broker=None):
-        if _config_mode(config) in ("fresh", "global"):
-            raise ToolError("unsupported_scope_mode", "fresh and global modes are not supported")
+        _reject_unsupported_mode(config)
         binding_path, state_dir, verifier = _resolve_config(config)
         self.config = config
         self.dashboard = dashboard
@@ -250,7 +254,7 @@ class DotToolProvider:
                 raise ToolError("unknown_tool", "send is disabled for this provider")
             raise ToolError("unknown_tool", "this adapter does not expose that tool")
         if name == "orrery_read_inbox":
-            verification = self.runtime.verify(dashboard=None, check_http_health=False)
+            verification = self.runtime.verify(dashboard=None, check_http_health=True)
         elif name == "orrery_list_agents":
             verification = self.runtime.verify(dashboard=self.dashboard, check_http_health=False)
         else:
@@ -574,10 +578,9 @@ class DotToolProvider:
 
 
 def create_provider(config, dashboard, *, enable_send: bool = False, event_broker=None):
-    mode = _config_mode(config)
-    if mode in ("fresh", "global"):
+    if _config_mode(config) in ("fresh", "global"):
         if enable_send or _has_explicit_binding(config):
-            raise ToolError("unsupported_scope_mode", "fresh and global modes are not supported")
+            _reject_unsupported_mode(config)
         return _ReadOnlyFallbackProvider(config, dashboard)
     if not _has_explicit_binding(config):
         if enable_send:

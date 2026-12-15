@@ -20,6 +20,7 @@ from .dot_binding import (
     load_binding,
     read_dashboard,
     recipient_allowed,
+    recipient_policy_entries,
     scope_policy,
     send_limits,
 )
@@ -124,30 +125,13 @@ def _policy_filter_clauses(profile: dict) -> tuple[list[str], list]:
             params.extend(lowered)
         else:
             clauses.append("0")
-    recipients = policy["allowed_recipients"]
-    if recipients is not None:
-        ors: list[str] = []
-        rparams: list = []
-        for raw in recipients:
-            entry = raw.strip()
-            if "@" in entry:
-                parts = entry.split("@")
-                if entry.startswith("@"):
-                    if len(parts) != 3 or not parts[1] or not parts[2]:
-                        continue
-                    entry_name, entry_machine = parts[1], parts[2]
-                elif len(parts) == 2:
-                    entry_name, entry_machine = parts[0], parts[1]
-                else:
-                    continue
-                ors.append("(sender = ? AND LOWER(machine) = LOWER(?))")
-                rparams.extend([entry_name, entry_machine])
-            else:
-                ors.append("(sender = ? AND LOWER(machine) = 'local')")
-                rparams.append(entry)
-        if ors:
-            clauses.append("(" + " OR ".join(ors) + ")")
-            params.extend(rparams)
+    entries = recipient_policy_entries(profile)
+    if entries is not None:
+        if entries:
+            clauses.append("(" + " OR ".join(
+                "(sender = ? AND LOWER(machine) = LOWER(?))" for _ in entries) + ")")
+            for entry_name, entry_machine in entries:
+                params.extend([entry_name, entry_machine])
         else:
             clauses.append("0")
     return clauses, params
@@ -208,27 +192,7 @@ class DotMailStore:
             else:
                 os.close(fd)
         _valid_private_file(self.path)
-        self._precheck_authority()
-        self._enable_wal()
-        self._create_schema()
-
-    def _precheck_authority(self) -> None:
-        with self._lock:
-            db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
-            try:
-                db.execute("PRAGMA query_only=ON")
-                self._verify_authority(db)
-            finally:
-                db.close()
-
-    def _enable_wal(self) -> None:
-        with self._lock:
-            db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
-            try:
-                db.execute("PRAGMA journal_mode=WAL")
-                db.execute("PRAGMA synchronous=NORMAL")
-            finally:
-                db.close()
+        self._initialize_database()
 
     def _authority_pin(self) -> dict:
         return {
@@ -276,7 +240,7 @@ class DotMailStore:
             self._check_state_paths()
             db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
             try:
-                db.execute("PRAGMA synchronous=NORMAL")
+                db.execute("PRAGMA synchronous=FULL")
                 db.execute("BEGIN IMMEDIATE")
                 self._verify_authority(db)
                 yield db
@@ -301,85 +265,110 @@ class DotMailStore:
             finally:
                 db.close()
 
-    def _create_schema(self) -> None:
-        with self.transaction() as db:
-            db.execute(
-                """CREATE TABLE IF NOT EXISTS inbox_messages(
-                    message_id INTEGER PRIMARY KEY,
-                    sender TEXT NOT NULL,
-                    machine TEXT NOT NULL,
-                    sender_id INTEGER,
-                    thread_id TEXT,
-                    subject TEXT NOT NULL,
-                    body_md TEXT NOT NULL,
-                    importance TEXT,
-                    created_ts TEXT,
-                    received_at TEXT NOT NULL,
-                    reply_kind TEXT NOT NULL,
-                    request_key TEXT,
-                    quarantined INTEGER NOT NULL DEFAULT 0
-                )"""
-            )
-            db.execute(
-                """CREATE TABLE IF NOT EXISTS inbox_gaps(
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    after_id INTEGER NOT NULL,
-                    before_id INTEGER,
-                    detected_at REAL NOT NULL
-                )"""
-            )
-            db.execute(
-                """CREATE TABLE IF NOT EXISTS outbox_records(
-                    message_id INTEGER PRIMARY KEY,
-                    payload_json TEXT NOT NULL,
-                    created_at REAL NOT NULL
-                )"""
-            )
-            db.execute(
-                """CREATE TABLE IF NOT EXISTS send_intents(
-                    idempotency_key TEXT PRIMARY KEY,
-                    content_digest TEXT NOT NULL,
-                    route TEXT NOT NULL,
-                    machine TEXT NOT NULL,
-                    agent TEXT NOT NULL,
-                    expected_agent_id INTEGER,
-                    thread_id TEXT,
-                    subject TEXT NOT NULL,
-                    body_sha256 TEXT NOT NULL,
-                    body_md TEXT NOT NULL,
-                    importance TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    request_key TEXT NOT NULL,
-                    message_id INTEGER,
-                    identity_guarantee TEXT,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL,
-                    minute_bucket INTEGER NOT NULL,
-                    day_bucket TEXT NOT NULL,
-                    result_json TEXT
-                )"""
-            )
-            db.execute(
-                """CREATE TABLE IF NOT EXISTS sync_meta(
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                )"""
-            )
-            db.execute("CREATE INDEX IF NOT EXISTS inbox_thread_idx ON inbox_messages(thread_id, message_id)")
-            db.execute("CREATE INDEX IF NOT EXISTS send_minute_idx ON send_intents(minute_bucket)")
-            db.execute("CREATE INDEX IF NOT EXISTS send_day_idx ON send_intents(day_bucket)")
-            expected_pin = _canonical(self._authority_pin())
-            raw_pin = self._meta_get(db, "authority_pin", "")
-            if not raw_pin:
-                self._meta_set(db, "authority_pin", expected_pin)
-            else:
-                try:
-                    stored_pin = json.loads(raw_pin)
-                except ValueError:
-                    stored_pin = None
-                if stored_pin != self._authority_pin():
-                    raise ToolError("dot_state_authority_mismatch",
-                                    "local dot state belongs to a different authority")
+    def _initialize_database(self) -> None:
+        with self._lock:
+            db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+            try:
+                tables = {row[0] for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+                raw_pin = ""
+                if "sync_meta" in tables:
+                    row = db.execute(
+                        "SELECT value FROM sync_meta WHERE key='authority_pin'").fetchone()
+                    raw_pin = row[0] if row else ""
+                if raw_pin:
+                    try:
+                        stored_pin = json.loads(raw_pin)
+                    except ValueError:
+                        stored_pin = None
+                    if stored_pin != self._authority_pin():
+                        raise ToolError("dot_state_authority_mismatch",
+                                        "local dot state belongs to a different authority")
+                else:
+                    for table in ("inbox_messages", "inbox_gaps", "outbox_records",
+                                  "send_intents", "sync_meta"):
+                        if table in tables and db.execute(
+                                f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
+                            raise ToolError(
+                                "dot_state_authority_mismatch",
+                                "existing unpinned dot mail database requires explicit migration")
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("BEGIN IMMEDIATE")
+                db.execute(
+                    """CREATE TABLE IF NOT EXISTS inbox_messages(
+                        message_id INTEGER PRIMARY KEY,
+                        sender TEXT NOT NULL,
+                        machine TEXT NOT NULL,
+                        sender_id INTEGER,
+                        thread_id TEXT,
+                        subject TEXT NOT NULL,
+                        body_md TEXT NOT NULL,
+                        importance TEXT,
+                        created_ts TEXT,
+                        received_at TEXT NOT NULL,
+                        reply_kind TEXT NOT NULL,
+                        request_key TEXT,
+                        quarantined INTEGER NOT NULL DEFAULT 0
+                    )"""
+                )
+                db.execute(
+                    """CREATE TABLE IF NOT EXISTS inbox_gaps(
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        after_id INTEGER NOT NULL,
+                        before_id INTEGER,
+                        detected_at REAL NOT NULL
+                    )"""
+                )
+                db.execute(
+                    """CREATE TABLE IF NOT EXISTS outbox_records(
+                        message_id INTEGER PRIMARY KEY,
+                        payload_json TEXT NOT NULL,
+                        created_at REAL NOT NULL
+                    )"""
+                )
+                db.execute(
+                    """CREATE TABLE IF NOT EXISTS send_intents(
+                        idempotency_key TEXT PRIMARY KEY,
+                        content_digest TEXT NOT NULL,
+                        route TEXT NOT NULL,
+                        machine TEXT NOT NULL,
+                        agent TEXT NOT NULL,
+                        expected_agent_id INTEGER,
+                        thread_id TEXT,
+                        subject TEXT NOT NULL,
+                        body_sha256 TEXT NOT NULL,
+                        body_md TEXT NOT NULL,
+                        importance TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        request_key TEXT NOT NULL,
+                        message_id INTEGER,
+                        identity_guarantee TEXT,
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL,
+                        minute_bucket INTEGER NOT NULL,
+                        day_bucket TEXT NOT NULL,
+                        result_json TEXT
+                    )"""
+                )
+                db.execute(
+                    """CREATE TABLE IF NOT EXISTS sync_meta(
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    )"""
+                )
+                db.execute("CREATE INDEX IF NOT EXISTS inbox_thread_idx ON inbox_messages(thread_id, message_id)")
+                db.execute("CREATE INDEX IF NOT EXISTS send_minute_idx ON send_intents(minute_bucket)")
+                db.execute("CREATE INDEX IF NOT EXISTS send_day_idx ON send_intents(day_bucket)")
+                if not raw_pin:
+                    self._meta_set(db, "authority_pin", _canonical(self._authority_pin()))
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+            finally:
+                db.close()
 
     @staticmethod
     def _meta_get(db: sqlite3.Connection, key: str, default: str = "") -> str:
@@ -494,11 +483,8 @@ class DotMailStore:
                                     (message_id, _canonical(payload), now),
                                 )
                         pending_acks.add(message_id)
-                    if ordered_ids:
-                        new_last = max(last, max_id)
-                        self._meta_set(db, "last_persisted_message_id", str(new_last))
-                    else:
-                        new_last = last
+                    new_last = max(last, max_id)
+                    self._meta_set(db, "last_persisted_message_id", str(new_last))
                     self._save_pending_acks(db, pending_acks)
             else:
                 new_last = last
@@ -513,7 +499,7 @@ class DotMailStore:
                     ack_result = (0, len(self._load_pending_acks(db)))
             with self.read_transaction() as db:
                 gap_count = db.execute("SELECT count(*) FROM inbox_gaps").fetchone()[0]
-                ack_pending_count = len(self._load_pending_acks(db))
+            ack_pending_count = ack_result[1]
             return {
                 "fetched": raw_count,
                 "new_messages": new_messages,

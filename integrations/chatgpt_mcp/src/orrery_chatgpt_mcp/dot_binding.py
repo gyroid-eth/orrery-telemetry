@@ -168,29 +168,39 @@ def _recipient_allowed(profile: dict, machine: str, name: str) -> bool:
     policy = scope_policy(profile)
     machines = policy["allowed_machines"]
     if machines is not None:
-        allowed = {entry.lower() for entry in machines}
-        if machine.lower() not in allowed and not (machine == "local" and "local" in allowed):
+        if machine.lower() not in {entry.lower() for entry in machines}:
             return False
-    recipients = policy["allowed_recipients"]
+    recipients = recipient_policy_entries(profile)
     if recipients is None:
         return True
-    for entry in recipients:
-        entry = entry.strip()
-        if "@" in entry:
-            parts = entry.split("@")
-            if entry.startswith("@"):
-                if len(parts) != 3 or not parts[1] or not parts[2]:
-                    continue
-                entry_name, entry_machine = parts[1], parts[2]
-            elif len(parts) == 2:
-                entry_name, entry_machine = parts[0], parts[1]
-            else:
-                continue
-            if entry_name == name and entry_machine.lower() == machine.lower():
-                return True
-        elif entry == name and machine == "local":
-            return True
-    return False
+    return any(entry_name == name and entry_machine.lower() == machine.lower()
+               for entry_name, entry_machine in recipients)
+
+
+def _parse_recipient_entry(raw: str):
+    entry = raw.strip()
+    if "@" not in entry:
+        return entry, "local"
+    parts = entry.split("@")
+    if entry.startswith("@"):
+        if len(parts) != 3 or not parts[1] or not parts[2]:
+            return None
+        return parts[1], parts[2]
+    if len(parts) != 2:
+        return None
+    return parts[0], parts[1]
+
+
+def recipient_policy_entries(profile: dict):
+    recipients = scope_policy(profile)["allowed_recipients"]
+    if recipients is None:
+        return None
+    entries = []
+    for raw in recipients:
+        parsed = _parse_recipient_entry(raw)
+        if parsed is not None:
+            entries.append(parsed)
+    return entries
 
 
 def recipient_allowed(profile: dict, machine: str, name: str) -> bool:
@@ -501,10 +511,6 @@ class DotRuntime:
         self._generation = None
         self._closed = threading.Event()
         self._ops = threading.RLock()
-        self._file_sigs = {
-            "binding": self._stat_sig(self.profile_path),
-            "connection": self._stat_sig(Path(self.profile["connection"])),
-        }
 
     @classmethod
     def open(cls, profile_path, *, client=None):
@@ -543,36 +549,16 @@ class DotRuntime:
         if self._closed.is_set():
             raise DotBindingError("binding_closed", "dot binding is closed")
 
-    @staticmethod
-    def _stat_sig(path: Path):
-        try:
-            info = path.lstat()
-        except OSError:
-            return None
-        return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size,
-                info.st_mode, info.st_uid, info.st_nlink)
-
     def _reload_unchanged(self):
-        checks = (
-            ("binding", self.profile_path, load_binding, self._initial_profile),
-            ("connection", Path(self.profile["connection"]), load_connection, self._initial_connection),
-        )
-        for key, path, loader, initial in checks:
-            signature = self._stat_sig(path)
-            if signature is None:
-                code = "binding_changed" if key == "binding" else "connection_changed"
-                raise DotBindingError(code, f"{key} profile is unavailable")
-            if self._file_sigs.get(key) == signature:
-                continue
-            try:
-                loaded = loader(path)
-            except DotBindingError:
-                raise
-            except Exception:
-                raise DotBindingError("binding_changed", f"{key} profile could not be re-read") from None
-            if loaded != initial:
-                raise DotBindingError("binding_changed", f"{key} profile changed")
-            self._file_sigs[key] = signature
+        try:
+            if load_binding(self.profile_path) != self._initial_profile:
+                raise DotBindingError("binding_changed", "binding profile changed")
+            if load_connection(self.profile["connection"]) != self._initial_connection:
+                raise DotBindingError("binding_changed", "connection profile changed")
+        except DotBindingError:
+            raise
+        except Exception:
+            raise DotBindingError("binding_changed", "binding profile could not be re-read") from None
 
     def _verify_mail(self, *, check_http_health: bool = True):
         self._active()

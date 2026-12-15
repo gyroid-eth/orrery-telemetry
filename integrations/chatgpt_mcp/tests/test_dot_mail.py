@@ -743,34 +743,6 @@ def test_sqlite_wal_and_batched_outbox_and_ack_commits(tmp_path):
     assert len(calls) == 3
 
 
-def test_profile_stat_cache_skips_reparse_and_detects_change(tmp_path, monkeypatch):
-    root, profile_path, profile, connection = _profile_files(tmp_path)
-    token = "c" * 40
-    inspected = {
-        "ok": True,
-        "server_instance_id": INSTANCE,
-        "project_key": PROJECT,
-        "agent_id": profile["agent_id"],
-        "name": profile["name"],
-        "retired": False,
-        "credential_fingerprint": credential_fingerprint(token),
-        "credential_generation": 0,
-    }
-    monkeypatch.setattr(dot_binding, "_management_inspect", lambda *_: dict(inspected))
-    runtime = DotRuntime(profile_path, profile, connection, token, FakeMailClient())
-    assert runtime.verify()["binding"]["name"] == profile["name"]
-
-    def fail_parse(path):
-        raise AssertionError("profile should not be reparsed when unchanged")
-
-    monkeypatch.setattr(dot_binding, "load_binding", fail_parse)
-    assert runtime.verify()["binding"]["name"] == profile["name"]
-    profile_path.write_text(profile_path.read_text() + "\n")
-    with pytest.raises(DotBindingError) as exc:
-        runtime.verify()
-    assert exc.value.code == "binding_changed"
-
-
 def test_read_only_queries_do_not_open_write_transactions(tmp_path):
     root, profile_path, profile, connection = _profile_files(tmp_path)
     runtime = StubRuntime(profile, connection)
@@ -784,3 +756,25 @@ def test_read_only_queries_do_not_open_write_transactions(tmp_path):
     counts = store.status_counts()
     assert counts["gap_count"] == 0 and counts["ack_pending_count"] == 0
     assert store.read_inbox()["messages"] == []
+
+
+def test_existing_unpinned_database_with_data_is_rejected(tmp_path):
+    root, profile_path, profile, connection = _profile_files(tmp_path)
+    state = private_dir(tmp_path / "state")
+    db_path = state / "dot-mail.sqlite3"
+    db = sqlite3.connect(db_path)
+    try:
+        db.execute("CREATE TABLE sync_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execute("INSERT INTO sync_meta VALUES('last_persisted_message_id', '5')")
+        db.commit()
+    finally:
+        db.close()
+    db_path.chmod(0o600)
+    runtime = StubRuntime(profile, connection)
+    with pytest.raises(ToolError) as exc:
+        DotMailStore(state, profile, runtime, connection=connection)
+    assert exc.value.code == "dot_state_authority_mismatch"
+    assert "explicit migration" in str(exc.value)
+    with sqlite3.connect(db_path) as check:
+        assert check.execute(
+            "SELECT count(*) FROM sync_meta WHERE key='authority_pin'").fetchone()[0] == 0

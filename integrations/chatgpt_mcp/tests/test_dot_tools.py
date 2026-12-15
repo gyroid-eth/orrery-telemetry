@@ -332,7 +332,7 @@ def test_verify_avoids_dashboard_and_health_round_trips_where_not_needed(tmp_pat
         runtime.verify_health_flags.clear()
         provider.invoke("orrery_read_inbox", {})
         assert runtime.verify_calls == [None]
-        assert runtime.verify_health_flags == [False]
+        assert runtime.verify_health_flags == [True]
         provider.invoke("orrery_list_agents", {})
         assert runtime.verify_calls[-1] is dashboard
         assert runtime.verify_health_flags[-1] is False
