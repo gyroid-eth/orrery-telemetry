@@ -21,6 +21,7 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 INSTALLER = (ROOT / "scripts/install.sh").read_text(encoding="utf-8")
+BUNDLED_SKILLS = sorted(path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md"))
 
 
 def _function(name):
@@ -120,8 +121,8 @@ def test_install_reinstall_and_uninstall_codex_links(tmp_path, codex_home_name):
     _, install_dir = _install(home, codex_home=codex_home)
     manifest = _manifest(install_dir)
     expected = [_expected_record(skills_dir / name, install_dir / "skills" / name)
-                for name in ("delegate", "log")]
-    assert manifest["skill_links"][-2:] == expected
+                for name in BUNDLED_SKILLS]
+    assert manifest["skill_links"][-len(expected):] == expected
     for record in expected:
         link = pathlib.Path(record["path"])
         assert link.is_symlink() and str(link.resolve()) == record["target"]
@@ -196,7 +197,7 @@ def test_antigravity_migrates_owned_link_and_refreshes_copy(tmp_path):
     assert (path / "SKILL.md").read_text() == "old version"
     _install(home)
     assert "POST /api/spawn" in (path / "SKILL.md").read_text()
-    assert len(_manifest(install)["skill_copies"]) == 2
+    assert len(_manifest(install)["skill_copies"]) == len(BUNDLED_SKILLS)
     (path / "SKILL.md").write_text("personal")
     _install(home)
     _uninstall(home, install)
@@ -343,6 +344,8 @@ def test_doctor_warns_on_linked_or_changed_antigravity_skill(tmp_path):
     (skills / "delegate").symlink_to(install / "skills/delegate")
     (skills / "log/SKILL.md").write_text("personal")
     assert check().count("WARN Antigravity") == 2
+    (skills / "sticker/SKILL.md").unlink()
+    assert str(skills / "sticker/SKILL.md") in check()
     # Interrupted update: the old link remains, or SKILL.md was isolated.
     shutil.rmtree(skills / "log")
     (skills / "log").mkdir()
@@ -368,11 +371,10 @@ def test_uninstall_keeps_track_of_links_after_discovery_directories_change(tmp_p
 
     _install(home)
     updated = _manifest(install_dir)
-    expected = first_paths | {home / ".codex/skills" / name for name in ("delegate", "log")}
-    assert {pathlib.Path(row["path"]) for row in updated["skill_copies"]} == {
-        gemini_skills_dir / "delegate", home / ".gemini/config/skills/delegate",
-        home / ".gemini/config/skills/log",
-    }
+    expected = first_paths | {home / ".codex/skills" / name for name in BUNDLED_SKILLS}
+    copies = {directory / name for directory in (gemini_skills_dir, home / ".gemini/config/skills")
+              for name in BUNDLED_SKILLS} - {replaced}
+    assert {pathlib.Path(row["path"]) for row in updated["skill_copies"]} == copies
     paths = [pathlib.Path(row["path"]) for row in updated["skill_links"]]
     assert set(paths) == expected and len(paths) == len(expected)
     assert {str(path) for path in paths} <= set(updated["owned_files"])
@@ -382,7 +384,7 @@ def test_uninstall_keeps_track_of_links_after_discovery_directories_change(tmp_p
         assert path.is_symlink()
     _uninstall(home, install_dir)
     assert all(not path.is_symlink() for path in expected)
-    assert not (gemini_skills_dir / "delegate").exists()
+    assert all(not path.exists() for path in copies)
     assert replaced.is_symlink() and replaced.readlink() == tmp_path / "personal log"
 
 
