@@ -10,6 +10,30 @@
 
 ---
 
+## 2026.12.17
+
+### ライトモードでのプロバイダーロゴの表示
+
+macOS の WebKit でライトモードを使うと、Planetarium とミニマップのプロバイダーロゴが消える問題を修正しました。デモにも同じ修正を適用しました。
+
+### 動的 Local の Effort 選択と起動時のエラー表示
+
+動的 Local の New Agent で、dsh と Hermes が起動時に使える Effort を選べます。対象の Qwen4 では設定がなくても対応する段を選べ、起動できないときは Effort と接続先のどちらを見直すか分かります。
+
+### dsh の承認設定を同じ会話で変更
+
+dsh の承認設定を広げた場合も狭めた場合も、再開の確認に時間がかかるときは、名簿の更新時に同じ会話の再開を確認して変更を確定します。dsh・Hermes・Antigravity のブラウザやコンピュータ操作の権限変更にも対応します。
+
+API 83 では承認設定を変えて同じ会話を再開できます。権限拡大時だけローカル API に `permission.confirmed: true` が必要です。確認は cockpit 内で完結します。スマホや別の機械からは変更できません。Hermes は実際の制限を確認できないため表示のみです。新規 dsh は設定未指定時に Full access で起動し、OS ユーザーの権限で作業フォルダ外にも書き込めます。制限するには New Agent で Workspace を選んでください。保存済みの値と Hermes の既定は維持します。同梱の読み取り用 MCP アダプターも先に更新してください。
+
+### 子の起動時に正しい provider 名と Gemini の対象パスの指定例を表示
+
+`POST /api/spawn` で未知の provider を指定すると、候補の一覧を表示します。`antigravity` には `gemini` を案内し、Gemini の子の `resources` が不足または不正な場合は、指定例とパスの制約を表示します。
+
+### 付箋から手元の Mac で画像やファイルを確認できます
+
+Claude、Codex、dsh、Hermes、Antigravity の `send_sticker` に `file` と `color` を追加しました。手元の Mac では付箋から Finder でファイルを確認できます。別の機械にはパスを送らず、開けない理由を付箋に表示します。色は4色から選べ、Windows では詳細に色名が出ます。
+
 ## 2026.12.16
 
 ### OpenAI dot を ORRERY の agent として名簿とグラフに表示する
