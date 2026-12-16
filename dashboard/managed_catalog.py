@@ -18,6 +18,8 @@ CONNECTIONS = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'hooks/na
 GO_MODEL_SOURCE = CONNECTIONS['GO_MODEL_SOURCE']
 DISCOVERED_MODEL_SOURCES = ('server', GO_MODEL_SOURCE)
 declared_efforts = CONNECTIONS['declared_efforts']
+SPAWN_EFFORTS = frozenset({'none', 'off', 'minimal', 'low', 'medium', 'high',
+                           'xhigh', 'max', 'ultra'})
 
 # Existing launches predate discovery snapshots. These exact API model IDs
 # have documented effort controls on their respective connections.
@@ -120,8 +122,21 @@ def _read(file):
     return json.loads(Path(file).read_text())
 
 
+def local_spawn_efforts(spec, model):
+    """Use the same reviewed Local levels for discovery and static admission."""
+    levels, default = declared_efforts(spec, model)
+    if levels:
+        return levels, default, 'config'
+    overrides = spec.get('model_efforts')
+    if (isinstance(overrides, dict) and model in overrides) or spec.get('efforts'):
+        # An empty override or malformed declaration must not expand access.
+        return None, None, 'unknown'
+    levels, default = known_model_efforts(model)
+    return levels, default, 'harness' if levels else 'unknown'
+
+
 def declared_efforts_for(config_file, backend, model):
-    """Read a manifest and return one connection's declared levels for a model."""
+    """Read the launch levels without contacting a server."""
     if not config_file:
         return None, None
     try:
@@ -129,6 +144,8 @@ def declared_efforts_for(config_file, backend, model):
         _, spec = CONNECTIONS['resolve_connection'](manifest, backend)
     except (OSError, ValueError, KeyError, TypeError):
         return None, None
+    if spec.get('model_source') == 'server':
+        return local_spawn_efforts(spec, model)[:2]
     return declared_efforts(spec, model)
 
 
@@ -404,15 +421,14 @@ def discover_catalog(providers, config_file, *, mode):
                         'url_key': server_models.url_key(values[index]),
                         'model_state': model['model_state'], 'context': context,
                         'context_source': source, 'harnesses': harnesses}
-                    levels, default_effort = declared_efforts(config, model['id'])
-                    if not levels:
-                        levels, default_effort = known_model_efforts(model['id'])
-                        source = 'harness'
-                    else:
-                        source = 'config'
+                    levels, default_effort, source = local_spawn_efforts(config, model['id'])
                     if levels:
-                        row.update({'efforts': levels, 'default_effort': default_effort,
-                                    'effort_source': source})
+                        # Both thin generators validate the same launch vocabulary.
+                        levels = [level for level in levels if level in SPAWN_EFFORTS]
+                        row.update(efforts=levels, effort_source=source,
+                                   default_effort=default_effort if default_effort in levels else None)
+                        for harness in harnesses:
+                            harness.update({key: row[key] for key in UNKNOWN})
                     public['models'].append(row)
             public['model_error'] = None if public['models'] else 'model_discovery_failed'
         except (ValueError, OSError, ImportError, KeyError, TypeError, subprocess.SubprocessError) as error:

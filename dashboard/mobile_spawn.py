@@ -144,7 +144,8 @@ def _effort_policy(provider, model, harness):
     # through to the model, then to the connection's declared list.
     levels = harness.get('efforts') if 'efforts' in harness else None
     if levels is not None:
-        fallback = harness.get('default_effort')
+        # Local routes keep the runtime default when no effort was chosen.
+        fallback = None if model.get('url_index') is not None else harness.get('default_effort')
     elif 'efforts' in model and model['efforts'] is not None:
         levels = model['efforts']
         fallback = model.get('effort_default', fallback)

@@ -15253,6 +15253,8 @@ def _spawn_correction(payload: dict, result: dict) -> dict:
         return {"hint": "Use an existing absolute dir on the launch host. For scoped launches check GET /api/fs/dirs?mode=scope&path=… and use the returned path if allowed."}
     if code == "ego_profile_setup":
         return {"hint": "Check GET /api/spawn-names. Set tools.browser_auth to public (No sign-in) or login (Sign in). For login set tools.browser_profile to an authorized browser.login_profiles id."}
+    if code in ("server_url_changed", "url_selection_required"):
+        return {"hint": "Refresh the model from GET /api/spawn-names and copy url_index and url_key from the same row."}
     if code == "model_unavailable":
         if error == "unsupported harness":
             provider = str(payload.get("provider") or "claude").strip().lower()
@@ -15695,8 +15697,12 @@ def do_spawn(payload: dict) -> dict:
                     effort=effort or None, dsh_approval_mode=dsh_approval_mode)
             except (ValueError, OSError, TypeError, KeyError) as exc:
                 reason = str(exc)
-                if reason == 'invalid_effort':
-                    return {'ok': False, 'error': 'effort not supported for model and harness'}
+                if reason in ('invalid_effort', 'effort_not_declared'):
+                    return {'ok': False, 'error': 'effort not supported for model and harness',
+                            'error_code': reason}
+                if reason in ('server_url_changed', 'url_selection_required'):
+                    return {'ok': False, 'error': 'configured URL/model selection is unavailable',
+                            'error_code': 'spawn_pair_unavailable', 'launch_failure': {'code': reason}}
                 hint = _spawn_harness_setup_hint(harness, reason)
                 return {'ok': False, 'error': hint or 'configured URL/model selection is unavailable',
                         'error_code': 'spawn_pair_unavailable'}

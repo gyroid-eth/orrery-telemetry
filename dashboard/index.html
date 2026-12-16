@@ -37813,7 +37813,10 @@ function renderSpawnDshApproval(harness){
 }
 function spawnEffortInfo(provider){
   const model=spawnSelectedModel(provider),harness=spawnSelectedHarness(provider);
-  if(harness&&Object.hasOwn(harness,'efforts'))return {levels:harness.efforts,fallback:harness.default_effort,source:harness.effort_source};
+  if(harness&&Object.hasOwn(harness,'efforts'))return {
+    levels:harness.efforts,source:harness.effort_source,
+    // Dynamic Local inherits the runtime setting until a level is selected.
+    fallback:Number.isInteger(model.url_index)?null:harness.default_effort};
   const ownDefault=model&&Object.hasOwn(model,'effort_default');
   const modelDefault=ownDefault?model.effort_default:provider&&provider.defaultEffort;
   if(model&&Object.hasOwn(model,'efforts'))return {levels:model.efforts,fallback:modelDefault};

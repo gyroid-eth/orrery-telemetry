@@ -119,7 +119,7 @@ def dynamic_spawn_http(tmp_path, monkeypatch):
     ({'effort': 'high', 'url_key': '0' * 64}, 'spawn_pair_unavailable'),
     ({'effort': 'high', 'harness': 'codex-cli'}, 'unsupported_harness'),
 ])
-def test_dynamic_local_spawn_effort_http(dynamic_spawn_http, changes, error_code):
+def test_dynamic_local_spawn_effort_http(dynamic_spawn_http, changes, error_code, caplog):
     post, payload, _ = dynamic_spawn_http
     payload = {**payload, **changes}
 
@@ -130,6 +130,12 @@ def test_dynamic_local_spawn_effort_http(dynamic_spawn_http, changes, error_code
         assert result['error_code'] == error_code
         if error_code == 'spawn_pair_unavailable':
             assert 'url_index' in result['hint'] and 'url_key' in result['hint']
+            assert result['failure']['code'] == 'server_url_changed'
+        elif error_code == 'effort_not_declared':
+            assert result['failure']['code'] == error_code
+            assert 'Clear Effort' in result['failure']['text']
+            assert error_code not in result['failure']['text']
+            assert 'code=effort_not_declared' in caplog.text
         elif error_code == 'unsupported_harness':
             assert 'dsh' in result['hint'] and 'hermes' in result['hint']
     else:
@@ -142,6 +148,26 @@ def test_dynamic_local_spawn_effort_http(dynamic_spawn_http, changes, error_code
             assert args[args.index('--effort') + 1] == payload['effort']
         else:
             assert '--effort' not in args
+
+
+@pytest.mark.parametrize('harness', ['dsh', 'hermes'])
+def test_local_reviewed_model_and_unknown_admission(dynamic_spawn_http, harness):
+    post, payload, path = dynamic_spawn_http
+    data = json.loads(path.read_text())
+    spec = data['backends']['fixture-local']
+    spec.pop('efforts')
+    path.write_text(json.dumps(data))
+    payload.update(harness=harness, model='qwen4-35b-a3b')
+    for level in ('off', 'low', 'high', 'xhigh'):
+        status, result = post(dict(payload, effort=level))
+        assert status == 200 and result['effort'] == level
+    assert post(dict(payload, effort='max'))[1]['error_code'] == 'effort_not_declared'
+    assert post(dict(payload, model='unknown', effort='low'))[1]['error_code'] == 'effort_not_declared'
+    assert '--effort' not in post(dict(payload, model='unknown'))[1]['argv']
+    for override in ([], 'invalid', ['low']):
+        spec['model_efforts'][payload['model']] = override
+        path.write_text(json.dumps(data))
+        assert post(dict(payload, effort='high'))[1]['error_code'] == 'effort_not_declared'
 
 
 def test_dynamic_spawn_accepts_single_pass_catalog(dynamic_spawn_http, monkeypatch):
@@ -161,6 +187,7 @@ def test_dynamic_spawn_rejects_effort_disallowed_by_harness(dynamic_spawn_http):
 
     assert status == 400 and result['ok'] is False
     assert result['error'] == 'effort not supported for model and harness'
+    assert result['failure']['code'] == 'invalid_effort'
 
 
 def test_dynamic_spawn_rejects_unavailable_harness(dynamic_spawn_http):
