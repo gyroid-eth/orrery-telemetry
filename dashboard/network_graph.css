@@ -749,7 +749,9 @@ html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .p
 }
 
 html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .provider-logo {
-  filter: brightness(0);
+  /* WebKit ignores brightness(0) on SVG <image>. Keep the alpha channel
+     and zero RGB with an SVG filter shared by the graph and mini map. */
+  filter: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='black'%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0'/%3E%3C/filter%3E%3C/svg%3E#black");
 }
 
 html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .provider-logo[data-provider="opencode-go"] {
