@@ -15606,12 +15606,13 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
     return tuple(args), None
 
 
-def dynamic_effort_error(provider: str, model: str, effort: str, helper_model) -> dict | None:
+def dynamic_effort_error(provider: str, model: str, effort: str, helper_model, url_key=None) -> dict | None:
     """Admission for a dynamic model's effort, before any server is contacted."""
     if helper_model not in (None, "same"):
         return {"ok": False, "error": "dynamic model effort is unreported; helper must be same"}
     levels, _default = _standard_catalog_module().declared_efforts_for(
-        os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), provider, model)
+        os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), provider, model,
+        url_key if isinstance(url_key, str) else None)
     if effort and effort not in (levels or ()):
         return {"ok": False, "error": "effort not supported for model",
                 "error_code": "effort_not_declared"}
@@ -15802,7 +15803,7 @@ def do_spawn(payload: dict) -> dict:
         dynamic = connection.get('dynamic_models') is True
         dynamic_go = dynamic and connection.get('model_source') == 'opencode-go'
         if dynamic:
-            error = dynamic_effort_error(provider, model, effort, helper_model)
+            error = dynamic_effort_error(provider, model, effort, helper_model, payload.get('url_key'))
             if error:
                 return error
             try:

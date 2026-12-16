@@ -365,3 +365,50 @@ def test_pending_is_written_first_and_rolled_back_on_failure(tmp_path, monkeypat
         server._write_effort_state(str(tmp_path), 'max', 2)
     assert calls[0] == 'effort-pending.json'
     assert json.loads(target.read_text())['value'] == 'high'
+
+
+@pytest.mark.parametrize('settings,reasoning,expected', [
+    ({'efforts': False}, None, None),
+    ({'efforts': ''}, None, None),
+    ({'model_efforts': 'bad'}, None, None),
+    ({'efforts': []}, None, ['off', 'low', 'high', 'xhigh']),
+    ({}, {'supported': False}, None),
+    ({}, {'supported': True, 'effort': ['low']}, ['low']),
+    ({'efforts': ['low', 'high']}, {'supported': True, 'effort': ['low']}, ['low']),
+    ({}, {'supported': True, 'effort': 'bad'}, None),
+])
+def test_local_discovered_effort_admission(dynamic_spawn_http, monkeypatch, settings, reasoning, expected):
+    post, payload, path = dynamic_spawn_http
+    data = json.loads(path.read_text())
+    spec = data['backends'][payload['provider']]
+    spec.pop('efforts')
+    spec.update(settings)
+    path.write_text(json.dumps(data))
+    payload['model'] = 'qwen4-35b-a3b'
+    launcher = managed_catalog.thin_launcher()
+    api = launcher.native_server_models
+    raw = {'id': payload['model']}
+    if reasoning is not None:
+        raw['capabilities'] = {'reasoning': reasoning}
+    monkeypatch.setattr(api, 'read_key', lambda *_: 'fixture')
+    monkeypatch.setattr(api, 'model_payload', lambda *_: {'data': [raw]})
+    providers = managed_catalog.discover_catalog(server._spawn_catalog_providers(), str(path), mode='legacy')
+    model = providers[0]['models'][0]
+    assert [h['efforts'] for h in model['harnesses']] == [expected, expected]
+    assert post(payload)[0] == 200
+    assert post(dict(payload, effort='high'))[0] == (200 if 'high' in (expected or []) else 400)
+    if expected:
+        assert post(dict(payload, effort='low'))[0] == 200
+    if reasoning is not None:
+        with pytest.raises(ValueError, match='effort_not_declared'):
+            launcher.dynamic_prelaunch(dict(payload, manifest_file=str(path), backend_id=payload['provider'],
+                                           program='dsh', effort='high'))
+
+
+def test_reasoning_without_explicit_levels_preserves_known_efforts():
+    api = managed_catalog.thin_launcher().native_server_models
+    model = 'qwen4-35b-a3b'
+    for reasoning in (True, {}, {'supported': 'yes'}, {'supported': True}):
+        reported = api.model_efforts({'id': model, 'capabilities': {'reasoning': reasoning}})
+        assert reported is None
+        assert managed_catalog.local_spawn_efforts({}, model, reported)[:2] == managed_catalog.known_model_efforts(model)

@@ -33,23 +33,12 @@ _STRATA_QWEN_EFFORTS = ('none', 'low', 'medium', 'high')
 # Hermes' native vocabulary spells the disabled level `none`.
 # Abyss 1.3.261 lists the same model as qwen4-35b-a3b and still accepts the
 # earlier name.
-_QWEN4_MODELS = frozenset({'qwen4-35b-a3b', 'yasakani-qwen4-35b-a3b'})
-_QWEN4_EFFORTS = ('off', 'low', 'high', 'xhigh')
-_QWEN4_DEFAULT = 'high'
+_QWEN4_MODELS = CONNECTIONS['QWEN4_MODELS']
+known_model_efforts = CONNECTIONS['known_model_efforts']
+local_spawn_efforts = CONNECTIONS['local_spawn_efforts']
 _QWEN4_DSH_WIRE = ('off', 'low', 'high', 'xhigh')
 _NATIVE_WIRE_EFFORTS = {'dsh': ('off', 'low', 'high', 'max'),
                         'hermes': ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')}
-
-
-def known_model_efforts(model):
-    """Reviewed effort levels for a model whose endpoint reports none.
-
-    Only models with a checked native declaration belong here. Returning
-    (None, None) means unreported, never "no effort".
-    """
-    if model in _QWEN4_MODELS:
-        return list(_QWEN4_EFFORTS), _QWEN4_DEFAULT
-    return None, None
 
 
 def native_live_efforts(manifest, launch):
@@ -66,7 +55,10 @@ def native_live_efforts(manifest, launch):
         kind, spec = None, {}
     declared, default = declared_efforts(spec, model)
     reported = launch.get('server_efforts')
-    if reported is None:
+    if spec.get('model_source') == 'server':
+        reported, default, _ = local_spawn_efforts(spec, model, reported)
+        declared = None
+    elif reported is None:
         known_levels, known_default = known_model_efforts(model)
         if known_levels:
             reported = known_levels
@@ -122,20 +114,12 @@ def _read(file):
     return json.loads(Path(file).read_text())
 
 
-def local_spawn_efforts(spec, model):
-    """Use the same reviewed Local levels for discovery and static admission."""
-    levels, default = declared_efforts(spec, model)
-    if levels:
-        return levels, default, 'config'
-    overrides = spec.get('model_efforts')
-    if (isinstance(overrides, dict) and model in overrides) or spec.get('efforts'):
-        # An empty override or malformed declaration must not expand access.
-        return None, None, 'unknown'
-    levels, default = known_model_efforts(model)
-    return levels, default, 'harness' if levels else 'unknown'
+# POST is offline. Keep only server declarations from the latest successful
+# inventory per endpoint. The child checks the current response before launch.
+_server_efforts = {}
 
 
-def declared_efforts_for(config_file, backend, model):
+def declared_efforts_for(config_file, backend, model, url_key=None):
     """Read the launch levels without contacting a server."""
     if not config_file:
         return None, None
@@ -145,7 +129,8 @@ def declared_efforts_for(config_file, backend, model):
     except (OSError, ValueError, KeyError, TypeError):
         return None, None
     if spec.get('model_source') == 'server':
-        return local_spawn_efforts(spec, model)[:2]
+        reports = _server_efforts.get((str(config_file), backend, url_key), {})
+        return local_spawn_efforts(spec, model, reports.get(model))[:2]
     return declared_efforts(spec, model)
 
 
@@ -407,6 +392,10 @@ def discover_catalog(providers, config_file, *, mode):
             inventories = server_models.inventories(config, key)
             for inventory in inventories:
                 index = inventory['url_index']
+                url_key = server_models.url_key(values[index])
+                if not inventory['reason']:
+                    _server_efforts[str(config_file), provider['id'], url_key] = {
+                        m['id']: m['efforts'] for m in inventory['models'] if 'efforts' in m}
                 public['endpoints'].append({'url_index': index, 'reason': inventory['reason']})
                 for model in inventory['models']:
                     context, source = server_models.context(config, model)
@@ -418,10 +407,10 @@ def discover_catalog(providers, config_file, *, mode):
                         first['default'] = True
                     row = {'id': model['id'], 'label': model['id'],
                         'display_name': model['display_name'], 'url_index': index,
-                        'url_key': server_models.url_key(values[index]),
+                        'url_key': url_key,
                         'model_state': model['model_state'], 'context': context,
                         'context_source': source, 'harnesses': harnesses}
-                    levels, default_effort, source = local_spawn_efforts(config, model['id'])
+                    levels, default_effort, source = local_spawn_efforts(config, model['id'], model.get('efforts'))
                     if levels:
                         # Both thin generators validate the same launch vocabulary.
                         levels = [level for level in levels if level in SPAWN_EFFORTS]

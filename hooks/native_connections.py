@@ -234,6 +234,33 @@ def _effort_levels(value):
     return list(value)
 
 
+QWEN4_MODELS = frozenset({'qwen4-35b-a3b', 'yasakani-qwen4-35b-a3b'})
+
+
+def known_model_efforts(model):
+    if model in QWEN4_MODELS:
+        return ['off', 'low', 'high', 'xhigh'], 'high'
+    return None, None
+
+
+def local_spawn_efforts(spec, model, reported=None):
+    """Intersect explicit limits. Only an unconfigured, silent route gets a fallback."""
+    overrides = spec.get('model_efforts', {})
+    if not isinstance(overrides, dict):
+        return None, None, 'unknown'
+    levels, default = declared_efforts(spec, model)
+    # The settings editor writes [] for an unset connection-wide list.
+    if not levels and (model in overrides or spec.get('efforts', []) != []):
+        return None, None, 'unknown'
+    if reported is not None:
+        levels = reported if levels is None else [level for level in levels if level in reported]
+        return levels, default if default in levels else None, 'server'
+    if levels:
+        return levels, default, 'config'
+    levels, default = known_model_efforts(model)
+    return levels, default, 'harness' if levels else 'unknown'
+
+
 def declared_efforts(spec, model):
     """Return the levels and default declared for a model in the manifest."""
     if not isinstance(spec, dict) or not isinstance(model, str) or not model:
