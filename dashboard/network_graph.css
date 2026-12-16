@@ -753,6 +753,11 @@ html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .p
   filter: url(#orrery-provider-black);
 }
 
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .provider-local .provider-logo {
+  /* Preserve maker alpha without resolving an SVG filter on the image. */
+  filter: brightness(0);
+}
+
 html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .provider-logo[data-provider="opencode-go"] {
   filter: none;
 }
