@@ -141,6 +141,16 @@ function providerKeyFor(g){
   if((/deepseek/.test(model)||prog==='deepseek')&&window.AGENTSTACK_DSH_ENABLED===true)return 'deepseek';
   return '';
 }
+// Keep one filter per document, outside graph layers cleared during redraws.
+let providerDefs;
+function ensureProviderFilter(){
+  if(providerDefs || !document.body)return;
+  providerDefs=svgEl('svg',{width:0,height:0,'aria-hidden':'true',style:'position:absolute'});
+  const filter=svgEl('filter',{id:'orrery-provider-black'});
+  filter.appendChild(svgEl('feColorMatrix',{values:'0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0'}));
+  providerDefs.appendChild(svgEl('defs')).appendChild(filter);
+  document.body.appendChild(providerDefs);
+}
 function providerBadge(provider,x,y,size=14){
   const local=provider==='local'||provider.startsWith('local:');
   const maker=local?provider.split(':')[1]:provider;
@@ -156,6 +166,7 @@ function providerBadge(provider,x,y,size=14){
     badge.appendChild(svgEl('polygon',{class:'provider-seat provider-local-ring',points}));
   }else badge.appendChild(svgEl('circle',{class:'provider-seat',r:(size/2).toFixed(2)}));
   if(!ar)return badge;
+  ensureProviderFilter();
   const h=size*.58,w=h*ar;
   const image=svgEl('image',{class:'provider-logo','data-provider':maker,
     href:assetURL(maker==='opencode-go'?'opencode-go-dark':maker),
