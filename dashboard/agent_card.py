@@ -230,6 +230,10 @@ def permission_controls(row, browser_options=(), *, browser_unavailable=None,
             ("browser_use", browser if type(browser) is bool else None),
         )
     }
+    if row.get("harness_kind") == "dsh" and row.get("approval_mode"):
+        controls["approval_mode"] = dict(
+            value=row["approval_mode"], source="launch", action=action, can_change=bool(action),
+            change_reason=reason, options=["workspace-write", "auto-review", "danger-full-access"] if action else [])
     browser_control = controls["browser_use"]
     mode = row.get("browser_mode") if browser is True else "off" if browser is False else None
     browser_reason = row.get("browser_change_reason")

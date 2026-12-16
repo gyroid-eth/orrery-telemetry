@@ -218,7 +218,9 @@ def test_restart_with_computer_off_reports_off_on_linux(stopped, monkeypatch):
 def test_permission_resumes_same_conversation_with_explicit_browser_mode(stopped, monkeypatch, mode):
     _, record, provider, _ = stopped
     monkeypatch.setattr(server.chrome_readiness, "personal_browser_reason", lambda **_: ("", False))
-    monkeypatch.setattr(child_tools.shutil, "which", lambda name: "/usr/bin/npx" if name == "npx" else None)
+    # The WSL temporary browser checks all three executables at preflight.
+    binaries = {key: f"/usr/bin/{key}" for key in ("npx", "node", "chromium")}
+    monkeypatch.setattr(child_tools.shutil, "which", binaries.get)
     screen = {"server": "orrery-screen", "access": "read"}
     old = {"screen": screen, "mcp": ["reader"], "browser_mode": "off" if mode == "personal" else "temporary"}
     save_selection(record, provider, "mail-only", old)
