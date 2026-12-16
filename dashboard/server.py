@@ -58,7 +58,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs, urlencode
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 82
+API_GENERATION = 83
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -3654,6 +3654,8 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
                 cwd = cwd or agent_card.absolute_cwd(launch.get("cwd"))
                 model = agent_card.native_model_id(launch.get("model") or registration.get("model"))
                 effort, effort_extra = _native_effort_card(launch, state, effort, row.get("running"))
+                if hasattr(resume, "native_approval") and not state.get("tools_change_generation"):
+                    effort_extra["approval_mode"] = resume.native_approval(launch)
                 if kind == "dsh":
                     decode = _decode_dsh(state, row.get("history_session_id"))
                 try:
@@ -4155,7 +4157,7 @@ _PERMISSION_CONTROL_FIELDS = (
     "running", "category", "permission_managed_launch", "parent_state", "parentless", "standalone",
     "permission_resume_reason", "permission_resume_supported", "history_binding", "history_session_id",
     "resume_capability", "computer_use_source", "browser_use_source", "permission_source",
-    "computer_use_reason", "browser_use_reason", "browser_mode", "browser_change_reason",
+    "computer_use_reason", "browser_use_reason", "browser_mode", "browser_change_reason", "approval_mode",
 )
 
 
@@ -12517,12 +12519,53 @@ def _standalone_permission_block(registration, name):
     return ""
 
 
+# Trusted local clients confirm widening. The one-use review ties the stopped
+# resume to the live preflight, even after the original tmux pane is gone.
+_APPROVAL_REVIEWS = {}
+_APPROVAL_LOCK = threading.Lock()
+
+
+def _approval_review(session, state, document, permission, check_only):
+    mode = permission["approval_mode"]
+    previous = permission["previous_approval"]
+    target = (session, state["agent_id"], state["project_key"], state["program"],
+              state["harness_state_dir"], document.get("resume_attempt_at"),
+              document["cwd"], permission["history_session_id"], previous, mode)
+    with _APPROVAL_LOCK:
+        now = time.monotonic()
+        for key, (expires, _) in list(_APPROVAL_REVIEWS.items()):
+            if expires <= now:
+                del _APPROVAL_REVIEWS[key]
+        if not check_only:
+            if _APPROVAL_REVIEWS.pop(permission.get("review"), (0, None))[1] != target:
+                raise ValueError("Approval review expired or the session changed")
+            return {}
+        ticket = secrets.token_hex(32)
+        if len(_APPROVAL_REVIEWS) >= 64:
+            del _APPROVAL_REVIEWS[next(iter(_APPROVAL_REVIEWS))]
+        _APPROVAL_REVIEWS[ticket] = (time.monotonic() + 90, target)
+        return {"review": ticket}
+
+
 def _valid_permission_request(permission):
     """Validate the requested changes independently of the session's harness."""
     if not isinstance(permission, dict):
         return False
     if "adopt" in permission and permission["adopt"] is not True:
         return False
+    if "approval_mode" in permission:
+        sid = permission.get("history_session_id")
+        target = permission["approval_mode"]
+        widening = target == "danger-full-access" or (
+            target == "auto-review" and permission.get("previous_approval") == "workspace-write")
+        return (set(permission) - {"review", "confirmed"} == {"history_session_id", "approval_mode", "previous_approval"}
+                and (permission.get("confirmed") is True if widening else "confirmed" not in permission)
+                and isinstance(sid, str) and _PERMISSION_HISTORY_ID.fullmatch(sid) is not None
+                and permission["approval_mode"] in ("workspace-write", "auto-review", "danger-full-access")
+                and permission["previous_approval"] in ("workspace-write", "danger-full-access", "auto-review")
+                and permission["approval_mode"] != permission["previous_approval"]
+                and ("review" not in permission or isinstance(permission["review"], str)
+                     and re.fullmatch("[0-9a-f]{64}", permission["review"]) is not None))
     fields = set(permission) - {"history_session_id", "adopt", "personal_browser"}
     if fields not in ({"computer_use"}, {"browser_mode"}, {"browser_use"}, {"computer_use", "browser_mode"}):
         return False
@@ -13028,6 +13071,12 @@ def do_jump(session: str, *, open_terminal: bool | None = None,
             return {"ok": False, "error": "permission cannot be combined with base or tools"}
         if not _valid_permission_request(permission):
             return {"ok": False, "error": "permission requires a history_session_id and valid permission settings"}
+        if "approval_mode" in permission and (
+                FRESH_MODE or GLOBAL_MODE or open_terminal is not False
+                or (check_only is True and ("review" in permission or not isinstance(expected_start, str)
+                                            or expected_start == "stopped"))
+                or (check_only is not True and ("review" not in permission or expected_start != "stopped"))):
+            return {"ok": False, "error": "Approval changes need a verified live review and stopped resume"}
         requested = True
     audit = {"tools_change": "not_started"}
 
@@ -13039,6 +13088,8 @@ def do_jump(session: str, *, open_terminal: bool | None = None,
                      "reason": result.get("error") or result.get("warning"),
                      "tools_change": phase, "tools_change_cleared": audit.get("tools_change_cleared"),
                      "tools_change_reason": audit.get("tools_change_reason")}
+            if "approval_mode" in permission:
+                event.update(previous_approval=permission["previous_approval"], approval_mode=permission["approval_mode"])
             print("[orrery action] " + json.dumps(event), file=sys.stderr, flush=True)
         return result
 
@@ -13098,12 +13149,27 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
     selection = _child_tools_module()
     runtime = pathlib.Path(RUNTIME_DIR)
     browser_warning = ""
+    approval = permission and permission.get("approval_mode")
     if permission is not None:
         sid = permission["history_session_id"]
         current = sessions.get(session)
         if check_only and live and not current:
             return {"ok": False, "error": _PERMISSION_HISTORY_UNVERIFIED}
         program, provider, state, record, saved, cwd = _permission_resume_material(session, sid, live=current)
+        if approval:
+            if (provider != "dsh" or not hasattr(module, "native_approval")
+                    or check_only and not current):
+                raise ValueError("Approval change requires a managed dsh launch")
+            document = module.native_resume_input(runtime, state)
+            if approval == "auto-review":
+                if not document.get("manifest_file") or not document.get("model"):
+                    raise ValueError("Auto review requires a configured dsh launch")
+                _standard_catalog_module().thin_launcher().selection(
+                    document["manifest_file"], provider, document["backend_id"], document["model"],
+                    document.get("effort"), document.get("url_index"), document.get("server_url"),
+                    document.get("url_key"), approval)
+            if module.native_approval(document) != permission["previous_approval"]:
+                raise ValueError("The approval mode changed. Refresh to continue")
         old = {"base": saved["base"], "tools": saved["tools"]}
         adopt = state.get("permission_adoption") == sid and not os.path.lexists(
             runtime / "child-agents" / f"{session}.json")
@@ -13200,7 +13266,7 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
             # A restart with the current permission keeps the browser recorded
             # for this conversation. The launch planner rechecks that browser.
             permission = {**permission, "personal_browser": browser}
-        spec = selection.normalize(old["base"], selection.change_permission(
+        spec = selection.normalize(old["base"], old["tools"] if approval else selection.change_permission(
             old["tools"], permission, servers, managed_screen=wsl_agy))
         if not selected_browser and (browser := spec["tools"].get("personal_browser")):
             browser_warning = _check_managed_personal_browser(browser, match_preferences=False)["reason"]
@@ -13228,7 +13294,7 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
         if provider in harness_runtime.HARNESSES:
             document = module.native_resume_input(runtime, state)
             standalone = not state.get("parent_agent")
-            approval_mode = document.get("dsh_approval_mode")
+            approval_mode = approval or document.get("dsh_approval_mode")
         else:
             standalone = bool(state.get("codex_standalone") or state.get("gemini_launch", {}).get("standalone"))
             approval_mode = None
@@ -13255,6 +13321,8 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
             selection.check_screen_relay(spec, allow_cached=True)
         candidate = {"version": 1, "agent_id": state["agent_id"], "state_dir": state["harness_state_dir"],
                      "history_session_id": sid, "selection": spec}
+        if approval:
+            candidate.update(approval_mode=approval, previous_approval=permission["previous_approval"])
         profile = None
     elif provider == "codex":
         selection.codex_apply(config, spec)
@@ -13298,7 +13366,10 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
             if owner_parameters is None or "existing_agent_id" not in owner_parameters:
                 return {"ok": False, "error": "ORRERY Mail could not confirm existing-owner resume support"}
         return {"ok": True, "action": "validated",
+                **(_approval_review(session, state, document, permission, True) if approval else {}),
                 **({"warning": browser_warning} if browser_warning else {})}
+    if approval:
+        _approval_review(session, state, document, permission, False)
     generation = module.begin_tools_change(runtime, session, state, record, candidate, profile,
                                            **({"adopt": True} if adopt else {}))
     audit["tools_change"] = "pending"
@@ -14484,7 +14555,8 @@ def _spawn_picker_fields(has_native: bool) -> dict:
         "supports_browser_off": not FRESH_MODE,
         "supports_hermes_permission": not FRESH_MODE,
         "supports_efficient_file_io": not (FRESH_MODE or GLOBAL_MODE),
-        **(_spawn_browser_catalog() if not FRESH_MODE else {}),
+        **(_spawn_browser_catalog() if not FRESH_MODE else {
+            "dsh_approval_default": _standard_catalog_module().CONNECTIONS["resolve_dsh_approval_mode"]()}),
     }
 
 

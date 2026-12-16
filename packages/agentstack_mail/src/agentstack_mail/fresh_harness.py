@@ -97,8 +97,10 @@ def plan(client, root, provider, settings, run, cwd, prompt, session_id, *, pers
         tools=selection_spec.get('tools', {'base':'default','tools':{}}), env=env)
     if provider == 'dsh' and (child or 'dsh_approval_mode' in selection_spec):
         document['fresh_child'] = child
-        document['dsh_approval_mode'] = api['native_connections'].resolve_dsh_approval_mode(
-            selection_spec.get('dsh_approval_mode'))
+        mode = selection_spec.get('dsh_approval_mode')
+        if session_id is not None and mode is None:
+            mode = 'workspace-write'  # Legacy unpinned sessions predate the wider default.
+        document['dsh_approval_mode'] = api['native_connections'].resolve_dsh_approval_mode(mode)
     elif child:
         document['child_sandbox'] = os.environ.get('AGENTSTACK_CHILD_SANDBOX') == 'on'
     for key in ('effort','helper_model','web_search'):

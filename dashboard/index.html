@@ -32493,6 +32493,9 @@ function deckProviderLogo(agent,led){
 function bay(a,i){
   const led=a.running?'on':'';
   const chips=[];
+  const approval=new Map([['workspace-write','Workspace'],['auto-review','Auto review'],
+    ['danger-full-access','Full access'],['inherit','Profile · limits unverified'],['local','Local terminal · limits unverified']]).get(a.approval_mode);
+  if(approval)chips.push('<span class="chip" title="'+esc(a.approval_mode)+'">'+approval+'</span>');
   if(a.model) chips.push(`<span class="chip" title="${esc(a.model_raw||a.model)}">${esc(a.model)}</span>`);
   if(a.ctx_window) chips.push(`<span class="chip win" title="context window">◷ ${esc(a.ctx_window)}</span>`);
   if(+a.deliv>0) chips.push(`<span class="chip dv" title="output logs: ${+a.deliv}">¶ ${+a.deliv}</span>`);
@@ -37780,12 +37783,12 @@ function renderSpawnDshApproval(harness){
   field.hidden=harness!=='dsh';
   select.disabled=field.hidden;
   if(field.hidden)select.value='';
-  const full=select.value==='danger-full-access';
+  const full=spawnDshApprovalMode()==='danger-full-access';
   hint.classList.toggle('spm-approval-warning',full);
   hint.textContent=full
-    ? 'Full access disables the dsh sandbox and approval prompts. Tools run with your OS user permissions.'
+    ? (select.value?'':'Default: ')+ 'Full access disables the dsh sandbox and approval prompts. Tools run with your OS user permissions. Choose Workspace to restrict writes.'
     : select.value===''
-      ? "Use this machine's dsh default. Set AGENTSTACK_DSH_APPROVAL_MODE in env.sh to change it."
+      ? "This machine's dsh default: "+(spawnDshApprovalMode()==='auto-review'?'Auto review':'Workspace')+". Set AGENTSTACK_DSH_APPROVAL_MODE in env.sh to change it."
       : select.value==='auto-review'
         ? 'Run /permission auto in dsh to start review. Review adds model requests, and approved tools run without the dsh sandbox.'
         : 'Ask before granting access beyond the workspace.';

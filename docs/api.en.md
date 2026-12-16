@@ -117,7 +117,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":82}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":83}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -127,9 +127,9 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 - `scope_mode` (since API 62) reports the Mail scope of the standard Dashboard. **`instance`** (new, default for fresh installs) identifies a single Mail roster with `mail_instance_id`; **`project`** (legacy, preserved on existing installs) uses per-project namespaces. Clients can treat a missing `scope_mode` field on older responses as `project` (legacy). Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`.
 
-The ChatGPT read-only adapter supports standard API generations 37–50, 52, 53 and 55–82, and fresh generations 34–50, 52, 53 and 55–82. It checks the generation before reading the selected scope.
+The ChatGPT read-only adapter supports standard API generations 37–50, 52, 53 and 55–83, and fresh generations 34–50, 52, 53 and 55–83. It checks the generation before reading the selected scope.
 
-Before upgrading the Dashboard to API 82, update and restart the bundled MCP adapter. Older adapters that only support up to API 81 stop even read-only roster access on API 82.
+Before upgrading the Dashboard to API 83, update and restart the bundled MCP adapter. Older adapters that only support up to API 82 stop even read-only roster access on API 83.
 
 | Adapter and Dashboard | Result |
 |---|---|
@@ -851,6 +851,28 @@ Only basenames immediately under `dashboard/assets` are served. Allowed extensio
 
 ## POST `/api/jump`
 
+### Approval settings in API 83
+
+**New dsh agents default to Full access when no mode is configured.** Tools can write outside the workspace with your operating system permissions. Choose Workspace in New Agent or set `AGENTSTACK_DSH_APPROVAL_MODE=workspace-write` in env.sh to restrict writes. Existing conversations keep their saved mode. Older records without a mode resume in Workspace. Hermes defaults are unchanged.
+
+Current shows the recorded launch setting. It cannot track manual CLI changes. Use Session controls on the host of a running managed dsh agent. Mobile and peer cards cannot change approvals. For remote dsh launches, New Agent shows the target default when available and warns of possible Full access otherwise. Launch on the target to choose Workspace. Close any pending selection or approval first. Restart preserves the conversation ID but interrupts work and does not replay pending commands.
+
+1. Check `approval_mode` and `permission_controls.approval_mode` on `/api/agents`. Send `session`, `open:false`, `expected_start` (the current `session_action_revision`), `check_only:true` and `permission`. Include `history_session_id`, `previous_approval` (current mode) and `approval_mode` (target) in `permission`. dsh accepts Workspace, Auto review and Full access.
+2. Cockpit asks once with inline Confirm when switching to Full access or moving from Workspace to Auto review. Only these changes require `permission.confirmed: true` on both preflight and resume. Omit this field when narrowing access. The local API trusts its callers and cannot verify a human click. Mail content never counts as approval.
+3. After `action:validated`, retain the single-use `review`. Send `/api/exit` with the same conversation and launch proof. Once stopped, omit `check_only`, set `expected_start:"stopped"` and add `permission.review` within 90 seconds. On failure check the session state before resuming with the previous mode. The Dashboard action log records both modes and the result.
+
+| CLI | Launch default before → after | Approval changes in Session controls | Current value and alternatives |
+|---|---|---|---|
+| Claude Code | Child sandbox stays off. CLI controls approvals | Unavailable because sandbox and CLI approvals are separate | No single displayed value. Check the CLI and resume with updated launch settings |
+| Codex | Standalone stays in Workspace with CLI policy. Children keep Full access and never | Unavailable because sandbox and approval policy are independent | No single displayed value. Check the CLI and resume with the intended flags |
+| dsh | Workspace → Full access when unset | Workspace, Auto review, Full access | Saved choice on the card and selectable in New Agent. Confirm only when widening access. Check Auto activation in the CLI |
+| Hermes | Standalone keeps CLI defaults. Children keep the local terminal | Unavailable because the profile cannot establish actual write limits | Follows profile or Local terminal. Native approvals still apply |
+| Antigravity | Standalone keeps CLI defaults. Children keep accept-edits with sandbox off | Unavailable because mode and terminal settings are linked | No single displayed value. Check the CLI and resume with updated launch settings |
+
+This table covers sandbox and approvals. Computer use and Browser use retain their separate capability checks.
+
+### Standard resume
+
 API13: `/api/jump` accepts explicit `runtime_mode=global`, `client_config`, `client_name`, `prepare_only=true`, `open=false` for fixed-root resume preparation. `runtime_ready` remains false; legacy session input is unchanged.
 
 Request:
@@ -984,17 +1006,17 @@ On WSL in legacy instance mode, a launch requires an existing `dir` within `AGEN
 
 To start a standard child with the browser integration off, keep the default `base` and send `tools.browser_off: true` (`--tools no-browser` on the CLI). Built-in harness tools remain available. `GET /api/spawn-names` advertises this option with `supports_browser_off: true`.
 
-API 71 adds optional `dsh_approval_mode` to New Agent and `POST /api/spawn` for `harness: "dsh"`. Values outside the three below, including `null`, are rejected before launch. The field requires dsh. When a non-resume dsh launch omits the field, the machine-wide `AGENTSTACK_DSH_APPROVAL_MODE` applies if it is one of the three values; unset or invalid keeps `workspace-write`. An explicit per-spawn value always wins. Like `AGENTSTACK_CHILD_SANDBOX` and `AGENTSTACK_HERMES_PERMISSION`, this is one setting per machine, and the New Agent label is **Use setting**. Set it at install with `AGENTSTACK_DSH_APPROVAL_MODE=<mode> ./scripts/install.sh`; a reinstall keeps the env.sh value.
+API 71 adds optional `dsh_approval_mode` to New Agent and `POST /api/spawn` for `harness: "dsh"`. Values outside the three below, including `null`, are rejected before launch. The field requires dsh. When a non-resume dsh launch omits the field, the machine-wide `AGENTSTACK_DSH_APPROVAL_MODE` applies if it is one of the three values; unset selects `danger-full-access`, while invalid values use `workspace-write`. An explicit per-spawn value always wins. Like `AGENTSTACK_CHILD_SANDBOX` and `AGENTSTACK_HERMES_PERMISSION`, this is one setting per machine, and the New Agent label is **Use setting**. Set it at install with `AGENTSTACK_DSH_APPROVAL_MODE=<mode> ./scripts/install.sh`; a reinstall keeps the env.sh value.
 
-- `workspace-write` is the default. dsh asks for approval when a tool needs to widen its sandbox, for example to write outside the working directory.
+- `workspace-write` limits writes. dsh asks for approval when a tool needs to widen its sandbox, for example to write outside the working directory.
 - `auto-review` loads the experimental reviewer and starts in Workspace mode. Run `/permission auto` in dsh to activate it. The reviewer adds a model request per supported tool call. Approved calls execute without the dsh sandbox. A reviewer denial asks the operator for approval.
-- `danger-full-access` requires explicit selection. It disables the dsh sandbox and approval prompts. Tools run with the OS user's permissions.
+- `danger-full-access` is the default for new launches. It disables the dsh sandbox and approval prompts. Tools run with the OS user's permissions.
 
 Managed resume restores the saved launch choice. Auto review resumes active when the native session recorded Auto as its current preset. Otherwise it starts in Workspace mode. Run `/permission auto` again in a new session.
 
 For `harness: "hermes"`, New Agent and `POST /api/spawn` accept optional `hermes_permission`. When omitted, Hermes follows `AGENTSTACK_CHILD_SANDBOX` (default off = local terminal; the UI label is **Use setting**). Specifying `hermes_permission` for another harness or passing any value outside the two below (including `null`) is rejected before launch with `invalid_hermes_permission`.
 
-- `workspace-write` launches with `child_sandbox=true` (Hermes workspace terminal backend).
+- `workspace-write` launches with `child_sandbox=true` and follows the terminal profile. The profile may retain `terminal.backend=local`, so writes outside the workspace may still be possible.
 - `danger-full-access` launches with `child_sandbox=false`, `terminal.backend=local`, and `TERMINAL_ENV=local`.
 
 Managed resume preserves the saved `hermes_permission` without requiring environment variables. In **fresh** mode, `hermes_permission` is currently rejected with `FRESH_SPAWN_FIELDS_INVALID`, and `GET /api/spawn-names` advertises `supports_hermes_permission: false` (the UI hides the selector in Fresh).
@@ -1060,7 +1082,7 @@ Request:
 | `claude_chrome` | Claude only | Boolean. `true` adds `--chrome` to the child. Omitted or `false` means inherit (the user's Claude settings decide). The launcher's env defaults are not used. See [Claude in Chrome](https://github.com/gyroid-eth/orrery/blob/master/docs/en/delegation.md#claude-children-and-browser-control-claude-in-chrome) |
 | `claude_chrome_device` | Claude only | deviceId of the browser to use (`[A-Za-z0-9._:-]{1,128}`). Implies `claude_chrome: true`; combining it with `claude_chrome: false` is rejected |
 | `base` | Claude / Codex / dsh / Hermes | `"default"` (explicitly suppresses installer tool defaults) or `"mail-only"` (ORRERY Mail and only what `tools` selects). Since api 7 |
-| `dsh_approval_mode` | dsh only | `"workspace-write"` (default), `"auto-review"`, or `"danger-full-access"`. Omitted follows the machine's `AGENTSTACK_DSH_APPROVAL_MODE` (unset or invalid = `workspace-write`); an explicit value wins. Rejected for other harnesses or invalid values |
+| `dsh_approval_mode` | dsh only | `"workspace-write"`, `"auto-review"`, or `"danger-full-access"`. Omitted follows the machine's `AGENTSTACK_DSH_APPROVAL_MODE` (unset = `danger-full-access`, invalid = `workspace-write`); an explicit value wins. Rejected for other harnesses or invalid values |
 | `hermes_permission` | Hermes only | `"workspace-write"` or `"danger-full-access"`. Omitted follows `AGENTSTACK_CHILD_SANDBOX`. Rejected with `invalid_hermes_permission` for other harnesses or invalid values, and with `FRESH_SPAWN_FIELDS_INVALID` in fresh mode |
 | `tools` | Claude / Codex / dsh / Hermes | Object: `browser` (`true` for Claude/Codex, `{"device": "<deviceId>"}` with a Claude-only deviceId), `screen` (`"read"` / `"operate"` or `{"access": ..., "server": "<name>"}`; macOS uses `orrery-screen` when no server is specified), `mcp` (array of server names; no tool is approved), `approve_all` (servers in `mcp` whose every tool is approved; rejected for a version not in the table). Rejected when its deviceId differs from `claude_chrome_device`. Since api 7. See [Choosing the tools a child gets](https://github.com/gyroid-eth/orrery/blob/master/docs/en/delegation.md#choosing-the-tools-a-child-gets---base----tools) |
 

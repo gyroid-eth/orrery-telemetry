@@ -275,6 +275,7 @@ def test_hermes_permission_resume_confirms_loaded_id_in_its_new_terminal(monkeyp
 @pytest.mark.parametrize('parent', [None, 'FixtureParent'])
 @pytest.mark.parametrize(('key', 'launch_ok'), [
     ('browser_mode', True), ('browser_mode', False), ('computer_use', True),
+    ('approval_mode', True), ('approval_mode', False),
 ])
 def test_permission_restart_keeps_native_conversation_and_parent(tmp_path, monkeypatch, harness, parent, key, launch_ok):
     name, session_id = 'FirstAgent', 'owned-session'
@@ -284,10 +285,17 @@ def test_permission_restart_keeps_native_conversation_and_parent(tmp_path, monke
     expected = {'base': 'default', 'tools': {'browser_mode': 'off'}}
     if key == 'computer_use':
         monkeypatch.setattr(sys, 'platform', 'linux')
+        # Preserve the synthetic browser without probing a real desktop socket.
+        monkeypatch.setattr(server._child_tools_module(), '_windows_interop_environment',
+                            lambda: {'WSL_INTEROP': 'fixture'})
         selection['tools']['screen'] = {'server': 'orrery-screen', 'access': 'read'}
         expected['tools'] = {'browser_mode': 'personal', 'screen_off': True}
     if parent:
         state['parent_agent'] = parent
+    approval = key == 'approval_mode'
+    if approval:
+        selection['tools']['browser_mode'] = 'off'
+        expected = selection
     document.update(parent_agent=parent, tools=selection)
     resume._atomic_json(directory / 'input.json', document)
     state_path = runtime / 'child-agents' / (name + '.json')
@@ -305,10 +313,23 @@ def test_permission_restart_keeps_native_conversation_and_parent(tmp_path, monke
     history = lambda *args, **kw: {'history_binding': 'bound', 'history_session_id': session_id}
     monkeypatch.setattr(server, f'_{harness}_history_binding', history)
     permission = {'history_session_id': session_id, key: 'off'}
+    options = {}
+    if approval:
+        monkeypatch.setattr(server, '_expected_action_launch', lambda *a, **kw: True)
+        permission.update(confirmed=True, approval_mode='danger-full-access', previous_approval='workspace-write')
+        options.update(open_terminal=False, expected_start='a' * 64)
     record = resume.tools_record_path(runtime, name)
     assert not server.do_jump(name, permission={**permission, 'history_session_id': 'different'},
                               check_only=True)['ok']
-    assert server.do_jump(name, permission=permission, check_only=True)['action'] == 'validated'
+    checked = server.do_jump(name, permission=permission, check_only=True, **options)
+    if approval and harness == 'hermes':
+        assert not checked['ok'] and 'dsh' in checked['error']
+        assert not record.exists()
+        return
+    assert checked.get('action') == 'validated', checked
+    if approval:
+        permission['review'] = checked['review']
+        assert resume.native_approval(resume.native_resume_input(runtime, state)) == 'workspace-write'
     assert not record.exists()
     monkeypatch.setattr(server, '_do_exit', lambda *a, **kw: {'ok': kw['verified_program'] == harness})
     assert server.do_exit(name, history_session_id=session_id)['ok']
@@ -326,11 +347,19 @@ def test_permission_restart_keeps_native_conversation_and_parent(tmp_path, monke
         assert saved['tools'] == selection
         changed = resume.native_tools_selection(runtime, retained, saved)
         assert changed == expected
+        if approval:
+            assert resume.native_approval(saved) == 'danger-full-access'
         calls.append(expected_history_session_id)
         return {'ok': launch_ok, 'action': 'resumed' if launch_ok else 'failed'}
 
     monkeypatch.setattr(server, '_do_resume_native', resume_native)
-    answer = server.do_jump(name, open_terminal=False, permission=permission)
+    if approval:
+        options['expected_start'] = 'stopped'
+    answer = server.do_jump(name, permission=permission, **(options or {'open_terminal': False}))
+    if approval:
+        saved = resume.native_resume_input(runtime, state)
+        assert resume.native_approval(saved) == ('danger-full-access' if launch_ok else 'workspace-write'), answer
+        assert not server.do_jump(name, permission=permission, **options)['ok']
     assert answer['ok'] is launch_ok
     assert calls == [session_id]
     assert record.exists() is launch_ok

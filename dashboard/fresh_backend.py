@@ -288,11 +288,13 @@ class Backend:
             raise B1Error('FRESH_SPAWN_NAME_OCCUPIED')
         managed=None
         if spec.program in {'dsh','hermes'}:
-            from agentstack_mail.fresh_harness import selection
+            from agentstack_mail.fresh_harness import helper, selection
             selected=dict(manifest_file=str(Path(os.environ['AGENTSTACK_MANAGED_SPAWN_CONFIG']).resolve(strict=True)),
                           backend_id=spec.provider)
             for key in ('effort','helper_model','url_index','url_key','web_search','dsh_approval_mode'):
                 if key in payload:selected[key]=payload[key]
+            if spec.program == 'dsh' and 'dsh_approval_mode' not in selected:
+                selected['dsh_approval_mode'] = helper(self.root)['native_connections'].resolve_dsh_approval_mode()
             if spec.effort:selected['effort']=spec.effort
             _,_,pins=selection(self.root,spec.program,spec.model,selected)
             managed=dict(selection=selected,pins=pins)

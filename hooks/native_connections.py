@@ -22,7 +22,9 @@ RESERVED_IDS = frozenset({'claude', 'claude-code', 'claudecode', 'codex', 'codex
 _ID = re.compile(r'[a-z][a-z0-9_-]{0,63}\Z', re.ASCII)
 _EFFORT_LEVEL = re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
 _MISSING = object()
+# Auto review and legacy resume must always start restricted.
 DSH_DEFAULT_APPROVAL_MODE = 'workspace-write'
+DSH_NEW_APPROVAL_MODE = 'danger-full-access'
 DSH_APPROVAL_MODES = (DSH_DEFAULT_APPROVAL_MODE, 'auto-review', 'danger-full-access')
 DSH_AUTO_REVIEW_PACKAGE = '@deepseek-ai/dsh-experimental-auto-review'
 
@@ -43,14 +45,16 @@ def resolve_dsh_approval_mode(value=None, *, configured=None):
 
     ``configured`` is the AGENTSTACK_DSH_APPROVAL_MODE value the caller read
     from the environment or env.sh, the same way AGENTSTACK_CHILD_SANDBOX is
-    read for children. An explicit per-spawn choice wins; unset or invalid
-    machine values keep the product default.
+    read for children. An explicit per-spawn choice wins; an unset value uses the new launch default.
+    An invalid configured value stays restricted.
     """
     if value is not None:
         return validate_dsh_approval_mode(value)
     if configured is None:
         configured = os.environ.get('AGENTSTACK_DSH_APPROVAL_MODE', '')
     configured = configured.strip() if isinstance(configured, str) else ''
+    if not configured:
+        return DSH_NEW_APPROVAL_MODE
     return configured if configured in DSH_APPROVAL_MODES else DSH_DEFAULT_APPROVAL_MODE
 
 
