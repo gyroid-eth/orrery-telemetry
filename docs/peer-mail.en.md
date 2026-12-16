@@ -348,6 +348,8 @@ Update the Mac app and Mail, apply the managed instruction update, then start a 
 
 Disabling Peer Mail (`enabled: false`) selects local display on Mac. Legacy Mail still supports viewing questions and opening Reader. Replies and attachments on local stickers require the [Mail cutover](instance-scope-cutover.en.md).
 
+All five harnesses accept optional `file` and `color` on `send_sticker`. Use one absolute path (up to 1024 characters) per sticker and a separate `request_id` for each file. Choose only readable regular files safe to show the user. On the local Mac, the user can reveal the file in Finder. Unavailable files, remote displays and Windows get an explanation in the detail. Neither paths nor contents travel to another machine. Choose `coral`, `blue`, `gold` or `mint`. Windows shows the color name in the detail. Notices take priority within the 240-character limit and may shorten the end of the detail. Replies follow the verified sender.
+
 ### Show a question on a paired Mac (optional)
 
 Both sides default to off. In the top level of the sending computer's `peer-mail.json`, set `"sticker_target": "desktop"`. On the receiving Mac, set `"sticker_sources": ["laptop", "linux"]`. Substitute the configured peer labels. Both Mail services read these settings at startup. Run a compatible ORRERY.app in Applications on the Mac.

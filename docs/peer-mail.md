@@ -348,6 +348,8 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
 
 Peer Mail が無効（`enabled: false`）のときは手元の Mac に表示します。旧 Mail でも質問の表示と Reader は使えます。手元の付箋からの返信と添付には [Mail の切り替え](instance-scope-cutover.md) が必要です。
 
+5つのハーネスで `send_sticker` に任意の `file` と `color` を指定できます。利用者に見せてよい通常ファイルの絶対パス（1024字以内）を1枚に1個だけ指定します。複数なら別々の `request_id` を使います。手元の Mac では Finder で確認できます。読めない場合や、別の機械や Windows で表示する場合は、詳細に理由が出ます。ファイルの中身やパスを別の機械に送りません。色は `coral`、`blue`、`gold`、`mint` の4色です。Windows では色名が詳細に出ます。通知を含めて240字を超える場合は詳細の末尾を省略します。返信先は送信者の認証情報で決まります。
+
 ### 質問を別の Mac に付箋で出す（任意）
 
 ペアを作っただけでは何も表示しません。信頼できる機械だけを使い、両側で対応版の Mail を用意します。送り側の `peer-mail.json` の最上位に `"sticker_target": "desktop"`、受け側には `"sticker_sources": ["laptop", "linux"]` を追加します。名前は各機械で登録した相手のラベルに置き換え、Mail の次回起動時に読み込みます。Mac では対応版の ORRERY.app をアプリケーションフォルダに置き、起動しておきます。

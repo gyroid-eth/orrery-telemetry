@@ -1,7 +1,7 @@
 """A pinned Peer Mail server vouches for its own authenticated agent.
 
-There is no name, destination, file, command or navigation target in the
-model-facing question. Never parse a normal message as a display request.
+Only a local Mac sticker may carry a file. Never parse a normal message
+as a display request or accept a peer's path on the receiving machine.
 """
 from __future__ import annotations
 
@@ -24,8 +24,10 @@ import urllib.parse
 
 from .peer_mail import LABEL_PATTERN, PeerDeliveryStore, PeerMailRuntime, sqlite_path_from_database_url
 from .peer_mail_https import PeerMailDeliveryError
+from .show_files import result as show_files_result
 
 KIND = "sticker-v1"
+COLORS = ("coral", "blue", "gold", "mint")
 HELPER = Path("/Applications/ORRERY.app/Contents/MacOS/orrery-annotate")
 RESULTS = {"shown", "unconfirmed", "id_conflict", "rate_limited", "disabled", "invalid",
            "mac_required", "helper_unavailable", "app_offline", "display_failed", "storage_unavailable"}
@@ -48,7 +50,8 @@ def _plain(value, limit):
 
 
 def _valid(data):
-    return (data.keys() == {"kind", "sender", "id", "request", "question", "detail"}
+    return (data.keys() - {"color"} == {"kind", "sender", "id", "request", "question", "detail"}
+            and ("color" not in data or data["color"] in COLORS)
             and data["kind"] == KIND
             and isinstance(data["sender"], str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", data["sender"])
             and type(data["id"]) is int and 0 < data["id"] < 2**63
@@ -154,17 +157,21 @@ def _load_bridge():
     return ("ok", desc) if _valid_bridge(desc) else ("invalid", None)
 
 
-def _post_bridge(desc, data, instance):
+def _post_bridge(desc, data, sender, request):
     secret = bytes.fromhex(desc["secret"])
     payload = {
         "version": BRIDGE_VERSION,
         "generation": desc["generation"],
         "nonce": secrets.token_hex(16),
         "expires": int(time.time()) + 5,
-        "sender": {"name": data["sender"], "id": data["id"], "instance": instance},
-        "request": data["request"],
+        "sender": sender,
+        "request": request,
         "question": data["question"],
-        "detail": data["detail"],
+        "detail": _with_notice(
+            data["detail"],
+            "Windows stickers cannot open files." if "file" in data else "",
+            f"Color: {data['color']}." if "color" in data else "",
+        ),
     }
     payload["mac"] = hmac.new(secret, _canonical(payload), hashlib.sha256).hexdigest()
     body = _canonical(payload)
@@ -229,10 +236,10 @@ def _bridge_instance(runtime, database_url):
     return label if isinstance(label, str) and label else "local"
 
 
-def _send_local_bridge(runtime, data, database_url):
+def _send_bridge(runtime, data, database_url, *, peer):
     kind, desc = _load_bridge()
     if kind == "missing":
-        return {"status": "unconfigured"}
+        return {"status": "app_offline" if peer else "unconfigured"}
     if kind != "ok":
         return {"status": "disabled"}
     try:
@@ -241,7 +248,7 @@ def _send_local_bridge(runtime, data, database_url):
         store = None
     if store is None:
         return {"status": "storage_unavailable"}
-    key = ("", data["id"], data["request"])
+    key = (peer, data["id"], data["request"])
     digest = _digest(data)
     receipt = store.sticker_receipt
     try:
@@ -249,7 +256,13 @@ def _send_local_bridge(runtime, data, database_url):
     except sqlite3.Error:
         return {"status": "storage_unavailable"}
     if status == "claimed":
-        outcome = _post_bridge(desc, data, _bridge_instance(runtime, database_url))
+        if peer:
+            sender = dict(name=data["sender"], id=0, instance="", peer_label=peer)
+            request = "peer-" + hashlib.sha256(_canonical(key)).hexdigest()
+        else:
+            sender = dict(name=data["sender"], id=data["id"], instance=_bridge_instance(runtime, database_url))
+            request = data["request"]
+        outcome = _post_bridge(desc, data, sender, request)
         if outcome is _BRIDGE_UNREACHABLE:
             try:
                 store.sticker_release(key, digest)
@@ -264,11 +277,40 @@ def _send_local_bridge(runtime, data, database_url):
     return {"status": status}
 
 
-def send(runtime: PeerMailRuntime | None, sender, request_id, question, detail, *, database_url=None):
+def _with_notice(detail, *messages):
+    notice = " ".join(filter(None, messages))
+    if not notice or not detail:
+        return notice or detail
+    available = 240 - len(notice) - 1
+    if len(detail) > available:
+        detail = detail[:available - 1] + "…"
+    return notice + " " + detail
+
+
+def _local_path(path):
+    # Keep the local-only restrictions of the Mac helper, even on Linux.
+    if not _plain(path, 1024) or not path.startswith("/") or "://" in path:
+        return False
+    parts = path.split("/")[1:]
+    return (parts[0].lower() not in {"volumes", "network", "net"}
+            and not {"", ".", ".."}.intersection(parts))
+
+
+def send(runtime: PeerMailRuntime | None, sender, request_id, question, detail, *,
+         file=None, color=None, database_url=None):
     data = dict(kind=KIND, sender=sender.name, id=sender.id, request=request_id, question=question, detail=detail)
-    if not _valid(data):
+    if not _valid(data) or (file is not None and not _local_path(file)):
         return {"status": "invalid"}
+    if color is not None:
+        if color not in COLORS:
+            return {"status": "invalid", "reason": "Expected color: " + ", ".join(COLORS)}
+        data["color"] = color
     peer = runtime.config.sticker_target if runtime else None
+    if file is not None:
+        if peer:
+            data["detail"] = _with_notice(detail, "Remote stickers cannot open sender files.")
+        else:
+            data["file"] = file
     if not peer:
         if sys.platform == "darwin":
             try:
@@ -279,7 +321,7 @@ def send(runtime: PeerMailRuntime | None, sender, request_id, question, detail, 
                 return {"status": "storage_unavailable"}
             return _present(store, "", data)
         if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
-            return _send_local_bridge(runtime, data, database_url)
+            return _send_bridge(runtime, data, database_url, peer="")
         return {"status": "unconfigured"}
     try:
         result = runtime.client.deliver(peer, data)
@@ -320,17 +362,21 @@ def _display(item, *, agent=None):
 
 def receive(runtime: PeerMailRuntime, peer: str, data: dict):
     # peer is selected by the mTLS certificate pin, never a field in data.
+    if not isinstance(peer, str) or not peer:
+        return 200, {"status": "invalid"}
     if peer not in runtime.config.sticker_sources:
         return 200, {"status": "disabled"}
     if not LABEL_PATTERN.fullmatch(peer) or not _valid(data):
         return 200, {"status": "invalid"}
+    if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
+        return 200, _send_bridge(runtime, data, None, peer=peer)
     return 200, _present(runtime.delivery_store, peer, data)
 
 
 def _present(store, peer, data):
     # An empty peer is reserved for the locally authenticated owner.
     key = (peer, data["id"], data["request"])
-    digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    digest = _digest(data)
     receipt = store.sticker_receipt
     try:
         status = receipt(key, digest)
@@ -338,10 +384,18 @@ def _present(store, peer, data):
         return {"status": "storage_unavailable"}
     if status == "claimed":
         item = dict(id=data["request"], text=data["question"], detail=data["detail"])
+        if "color" in data:
+            item["color"] = data["color"]
         if peer:
             item["forwardedFrom"] = f"{data['sender']}@{peer}"
             status = _display(item)
         else:
+            if "file" in data:
+                path = data["file"]
+                if show_files_result([path], absolute_only=True)["present"]:
+                    item["file"] = path
+                else:
+                    item["detail"] = _with_notice(item["detail"], "Local file missing or unreadable.")
             status = _display(item, agent=data["sender"])
         try:
             receipt(key, digest, status)

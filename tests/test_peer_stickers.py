@@ -38,6 +38,7 @@ def test_sticker_skill_answer_reaches_headline_once(tmp_path, monkeypatch):
 
 
 def test_two_pinned_senders(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
     shown = []
     monkeypatch.setattr(stickers, "_display", lambda item: shown.append(item) or "shown")
     store = receiver(tmp_path / "test.db")
@@ -67,6 +68,7 @@ def test_two_pinned_senders(tmp_path, monkeypatch):
 
 
 def test_fail_closed_with_concurrent_retry_and_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
     display = Mock(return_value="shown")
     monkeypatch.setattr(stickers, "_display", display)
     db = tmp_path / "test.db"
@@ -127,6 +129,76 @@ def test_helper_accepts_only_matching_ack_and_inherits_no_credentials(monkeypatc
     assert stickers._display(item) == "app_offline"
     run.side_effect = FileNotFoundError()
     assert stickers._display(item) == "helper_unavailable"
+
+
+def test_verified_local_file_and_color_are_included_in_receipt(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
+    display = Mock(return_value="shown")
+    monkeypatch.setattr(stickers, "_display", display)
+    owner = NS(id=1, name="Alpha")
+    url = f"sqlite:///{tmp_path / 'local.db'}"
+    path = tmp_path / "draft.png"
+    path.write_bytes(b"draft")
+
+    def send(file, color="blue", request="a"):
+        return stickers.send(None, owner, request, "Review?", "Draft", database_url=url,
+                             file=str(file), color=color)["status"]
+
+    assert send(path) == "shown"
+    display.assert_called_once_with(dict(id="a", text="Review?", detail="Draft",
+                                         file=str(path), color="blue"), agent=owner.name)
+    link = tmp_path / "link.png"
+    link.symlink_to(path)
+    assert send(link) == send(path, "mint") == "id_conflict"
+    for index, unavailable in enumerate((link, tmp_path, tmp_path / "missing.png")):
+        assert send(unavailable, request=f"b{index}") == "shown"
+        item = display.call_args.args[0]
+        assert "file" not in item and item["detail"] == "Local file missing or unreadable. Draft"
+    path.unlink()
+    assert send(path) == "shown"
+    assert display.call_count == 4
+
+
+def test_path_rejections_and_peer_fallback_never_echo_or_probe(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
+    monkeypatch.setattr(stickers, "show_files_result", Mock(side_effect=AssertionError))
+    display = Mock(return_value="shown")
+    monkeypatch.setattr(stickers, "_display", display)
+    remote = receiver(tmp_path / "peer.db")
+    client = Mock()
+    client.deliver.side_effect = lambda _, data: stickers.receive(remote, "linux", data)[1]
+    runtime = NS(config=NS(sticker_target="desktop"), client=client)
+    owner = NS(id=1, name="Alpha")
+
+    def send(file):
+        return stickers.send(runtime, owner, "r", "Check?", "d" * 240, file=file, color="coral")
+
+    for path in ("", "relative", "~/local", "file:///draft", "//share/p", "/net/p",
+                 "/Volumes/p", "/Network/p", "/a/../b", "/./a", "/bad\n", "/bad\u202e", "/" + "a"*1024):
+        assert send(path) == {"status": "invalid"}
+    client.deliver.assert_not_called()
+    assert send("/work/private.png") == {"status": "shown"}
+    data = client.deliver.call_args.args[1]
+    assert "file" not in data and "private" not in json.dumps(data)
+    item = display.call_args.args[0]
+    assert "file" not in item and item["color"] == "coral"
+    assert len(item["detail"]) == 240 and item["detail"].startswith("Remote stickers cannot open")
+    for extra in (dict(file="/work/file"), dict(color="amber"), dict(reply="Other")):
+        assert stickers.receive(remote, "linux", dict(data, **extra))[1] == {"status": "invalid"}
+
+
+def test_windows_file_notice_and_color_stay_in_signed_detail(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    _, url = mail_db(tmp_path)
+    with FakeBridge([{"status": "shown"}]) as bridge:
+        install_bridge(tmp_path, monkeypatch, bridge.url)
+        assert stickers.send(None, NS(id=1, name="Alpha"), "a", "Review?", "Draft",
+                             file="/work/private.png", color="mint", database_url=url) == {"status": "shown"}
+        body = bridge.requests[0]["body"]
+        assert "file" not in body and "color" not in body and "private" not in json.dumps(body)
+        assert body["detail"] == "Windows stickers cannot open files. Color: mint. Draft"
+        mac = body.pop("mac")
+        assert mac == hmac.new(bytes.fromhex("ab" * 32), canonical(body), hashlib.sha256).hexdigest()
 
 
 def test_mac_display_keeps_seconds_and_windows_bridge_omits_it(monkeypatch, tmp_path):
@@ -374,3 +446,41 @@ def test_windows_bridge_connect_refused_returns_app_offline_and_keeps_receipt_fr
         assert len(bridge.requests) == 1
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT request, status FROM peer_stickers").fetchall() == [("r1", "shown")]
+
+
+def test_windows_peer_bridge_signs_verified_origin_and_scopes_retries(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    db, url = mail_db(tmp_path)
+    runtime = receiver(db)
+    data = dict(kind=stickers.KIND, sender="Alpha", id=7, request="r1", question="確認?", detail=None)
+    with FakeBridge([{"status": "shown"}, {"status": "invalid"}]) as bridge:
+        install_bridge(tmp_path, monkeypatch, bridge.url)
+        for label in ("", None, "bad label", "a" * 81):
+            runtime.config.sticker_sources.add(label)
+            assert stickers.receive(runtime, label, data)[1] == {"status": "invalid"}
+        for field in ("peer_label", "event", "reference", "reply", "file"):
+            assert stickers.receive(runtime, "linux", {**data, field: "lab.office"})[1] == {"status": "invalid"}
+        assert not bridge.requests
+        assert stickers.send(None, NS(name="Alpha", id=7), "r1", "確認?", None,
+                             database_url=url) == {"status": "shown"}
+        for _ in range(2):
+            assert stickers.receive(runtime, "linux", data)[1] == {"status": "invalid"}
+        assert len(bridge.requests) == 2
+        local, remote = [row["body"] for row in bridge.requests]
+        assert local["sender"] == dict(name="Alpha", id=7, instance="inst-0001")
+        assert remote["sender"] == dict(name="Alpha", id=0, instance="", peer_label="linux")
+        assert remote.keys() == local.keys()
+        assert remote["request"] != local["request"] and len(remote["request"]) <= 128
+        mac = remote.pop("mac")
+        secret = bytes.fromhex("ab" * 32)
+        assert mac == hmac.new(secret, canonical(remote), hashlib.sha256).hexdigest()
+        remote["sender"]["peer_label"] = "lab.office"
+        assert mac != hmac.new(secret, canonical(remote), hashlib.sha256).hexdigest()
+
+        # A fresh receipt store forces another POST for the same authenticated request.
+        other = receiver(tmp_path / "new.db")
+        for label in ("linux", "lab.office"):
+            assert stickers.receive(other, label, data)[1] == {"status": "invalid"}
+        retry, different = [row["body"] for row in bridge.requests[2:]]
+        assert retry["request"] == remote["request"] != different["request"]
+        assert retry["nonce"] != remote["nonce"]
