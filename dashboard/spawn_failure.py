@@ -27,6 +27,10 @@ TEXTS = {
     "launch_folder": ("settings", "The launch folder cannot be used. Choose another folder."),
     "agent_name": ("settings", "The agent name cannot be used. Choose another name."),
     "model_unavailable": ("settings", "The model or harness is not available. Choose another one."),
+    "effort_not_declared": ("settings", "This model does not list that effort. Clear Effort or choose another level."),
+    "invalid_effort": ("settings", "This harness cannot use that effort. Clear Effort or choose another level."),
+    "server_url_changed": ("settings", "The connection changed. Refresh and select the model again."),
+    "url_selection_required": ("settings", "The connection is missing. Refresh and select the model again."),
     "credential_item_missing": ("settings", "The keyring has no item for this connection. "
                                             "Add the credential, then try again."),
     "credential_keyring_locked": ("settings", "The ORRERY keyring is locked. In Ubuntu, open Passwords and Keys, "
@@ -159,7 +163,9 @@ _RESULT_ERROR_CODES = {
     "launch_directory": "launch_folder",
     "connection_workspace_not_allowed": "launch_folder",
     "spawn_pair_unavailable": "model_unavailable",
-    "url_selection_required": "model_unavailable",
+    "url_selection_required": "url_selection_required",
+    "effort_not_declared": "effort_not_declared",
+    "invalid_effort": "invalid_effort",
 }
 
 

@@ -16,17 +16,16 @@ import time
 from datetime import datetime, timezone
 
 try:
-    from .managed_catalog import CONNECTIONS, DISCOVERED_MODEL_SOURCES, declared_efforts
+    from .managed_catalog import CONNECTIONS, DISCOVERED_MODEL_SOURCES, SPAWN_EFFORTS, declared_efforts
 except ImportError:  # pragma: no cover - executable dashboard path
-    from managed_catalog import CONNECTIONS, DISCOVERED_MODEL_SOURCES, declared_efforts
+    from managed_catalog import CONNECTIONS, DISCOVERED_MODEL_SOURCES, SPAWN_EFFORTS, declared_efforts
 
 LEVEL = re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
 MODEL = re.compile(r'[^\0-\x20\x7f]{1,256}\Z')
 EFFORT_KEYS = ('efforts', 'default_effort', 'model_efforts', 'model_effort_defaults')
 # The levels the pinned servers document. A typo must fail here, not in a
 # launch after the user has left the settings screen.
-EFFORT_WORDS = frozenset({'none', 'off', 'minimal', 'low', 'medium', 'high',
-                          'xhigh', 'max', 'ultra'})
+EFFORT_WORDS = SPAWN_EFFORTS
 
 
 def _levels(value):

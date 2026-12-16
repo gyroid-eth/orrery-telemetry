@@ -188,6 +188,8 @@ class ThinConfig(unittest.TestCase):
         self.assertEqual(route['context_length'], 131072)
         self.assertEqual(overlay['model']['default'], 'new-wire-id')
         self.assertTrue(all(row['model'] == 'new-wire-id' for row in overlay['auxiliary'].values()))
+        argv = config.generate({**document, 'model': 'qwen4-35b-a3b', 'effort': 'off'})['argv']
+        self.assertEqual(argv[argv.index('--reasoning') + 1], 'none')
         self.manifest_data['backends']['strata']['context_override'] = 96000
         self.save(self.manifest, self.manifest_data)
         self.assertEqual(config.validate_input({**document, 'server_context': {}})['route']['context_length'], 96000)

@@ -429,6 +429,16 @@ class ThinTests(unittest.TestCase):
             'serverName': 'orrery-screen', 'transport': 'stdio', 'cwd': str(self.root), **definition,
         })
 
+    def test_dynamic_effort_reaches_route_and_tui(self):
+        manifest = thin.read(self.manifest)
+        manifest['backends']['strata'] = {'model_source': 'server', 'urls': ['https://fixture.invalid/v1']}
+        thin.save(self.manifest, manifest)
+        plan = thin.generate({**self.doc, 'model': 'qwen4-35b-a3b', 'url_index': 0,
+                              'server_url': 'https://fixture.invalid/v1', 'effort': 'xhigh'})
+        rows = {row.get('id'): row.get('config') for row in self.rows(plan)}
+        self.assertEqual(rows['agent-default-model']['reasoningEffort'], 'xhigh')
+        self.assertEqual(rows['dsh-tui']['effort'], 'xhigh')
+
     def test_dynamic_url_model_context_and_resume_pin_without_communication(self):
         manifest = thin.read(self.manifest)
         manifest['backends']['strata'] = {'model_source': 'server', 'urls': [
