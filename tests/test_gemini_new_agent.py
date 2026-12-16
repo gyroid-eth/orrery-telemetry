@@ -1407,13 +1407,14 @@ _UI_FUNCTIONS = (
     "normalizeSpawnProviders", "spawnModelTone", "renderSpawnProviders",
     "selectSpawnProvider", "renderSpawnModels", "selectSpawnModel",
     "spawnSelectedModel", "spawnSelectedHarness", "renderSpawnHarnesses",
-    "renderSpawnDshApproval",
+    "spawnDshApprovalMode", "renderSpawnDshApproval",
     "spawnEffortInfo", "resolveSpawnEffort", "spawnEffectiveEffort",
     "spawnModelEfforts", "renderSpawnEfforts", "paintSpawnEffortDefault", "renderSpawnEngineNote",
     "updateSpawnButton", "setSpawnDraftStatus", "setSpawnStat", "buildSpawnPayload",
 )
 
 _UI_HARNESS = r"""
+let spmBrowserCatalog=null;
 function renderSpawnBrowser() {}
 function spawnBrowserBlocked() { return false; }
 function spawnBrowserTools() { return {}; }
