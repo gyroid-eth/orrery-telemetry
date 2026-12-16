@@ -38,6 +38,7 @@ def test_sticker_skill_answer_reaches_headline_once(tmp_path, monkeypatch):
 
 
 def test_two_pinned_senders(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
     shown = []
     monkeypatch.setattr(stickers, "_display", lambda item: shown.append(item) or "shown")
     store = receiver(tmp_path / "test.db")
@@ -67,6 +68,7 @@ def test_two_pinned_senders(tmp_path, monkeypatch):
 
 
 def test_fail_closed_with_concurrent_retry_and_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
     display = Mock(return_value="shown")
     monkeypatch.setattr(stickers, "_display", display)
     db = tmp_path / "test.db"
@@ -158,6 +160,7 @@ def test_verified_local_file_and_color_are_included_in_receipt(tmp_path, monkeyp
 
 
 def test_path_rejections_and_peer_fallback_never_echo_or_probe(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
     monkeypatch.setattr(stickers, "show_files_result", Mock(side_effect=AssertionError))
     display = Mock(return_value="shown")
     monkeypatch.setattr(stickers, "_display", display)
@@ -443,3 +446,41 @@ def test_windows_bridge_connect_refused_returns_app_offline_and_keeps_receipt_fr
         assert len(bridge.requests) == 1
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT request, status FROM peer_stickers").fetchall() == [("r1", "shown")]
+
+
+def test_windows_peer_bridge_signs_verified_origin_and_scopes_retries(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    db, url = mail_db(tmp_path)
+    runtime = receiver(db)
+    data = dict(kind=stickers.KIND, sender="Alpha", id=7, request="r1", question="確認?", detail=None)
+    with FakeBridge([{"status": "shown"}, {"status": "invalid"}]) as bridge:
+        install_bridge(tmp_path, monkeypatch, bridge.url)
+        for label in ("", None, "bad label", "a" * 81):
+            runtime.config.sticker_sources.add(label)
+            assert stickers.receive(runtime, label, data)[1] == {"status": "invalid"}
+        for field in ("peer_label", "event", "reference", "reply", "file"):
+            assert stickers.receive(runtime, "linux", {**data, field: "lab.office"})[1] == {"status": "invalid"}
+        assert not bridge.requests
+        assert stickers.send(None, NS(name="Alpha", id=7), "r1", "確認?", None,
+                             database_url=url) == {"status": "shown"}
+        for _ in range(2):
+            assert stickers.receive(runtime, "linux", data)[1] == {"status": "invalid"}
+        assert len(bridge.requests) == 2
+        local, remote = [row["body"] for row in bridge.requests]
+        assert local["sender"] == dict(name="Alpha", id=7, instance="inst-0001")
+        assert remote["sender"] == dict(name="Alpha", id=0, instance="", peer_label="linux")
+        assert remote.keys() == local.keys()
+        assert remote["request"] != local["request"] and len(remote["request"]) <= 128
+        mac = remote.pop("mac")
+        secret = bytes.fromhex("ab" * 32)
+        assert mac == hmac.new(secret, canonical(remote), hashlib.sha256).hexdigest()
+        remote["sender"]["peer_label"] = "lab.office"
+        assert mac != hmac.new(secret, canonical(remote), hashlib.sha256).hexdigest()
+
+        # A fresh receipt store forces another POST for the same authenticated request.
+        other = receiver(tmp_path / "new.db")
+        for label in ("linux", "lab.office"):
+            assert stickers.receive(other, label, data)[1] == {"status": "invalid"}
+        retry, different = [row["body"] for row in bridge.requests[2:]]
+        assert retry["request"] == remote["request"] != different["request"]
+        assert retry["nonce"] != remote["nonce"]

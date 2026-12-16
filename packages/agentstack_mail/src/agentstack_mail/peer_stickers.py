@@ -157,15 +157,15 @@ def _load_bridge():
     return ("ok", desc) if _valid_bridge(desc) else ("invalid", None)
 
 
-def _post_bridge(desc, data, instance):
+def _post_bridge(desc, data, sender, request):
     secret = bytes.fromhex(desc["secret"])
     payload = {
         "version": BRIDGE_VERSION,
         "generation": desc["generation"],
         "nonce": secrets.token_hex(16),
         "expires": int(time.time()) + 5,
-        "sender": {"name": data["sender"], "id": data["id"], "instance": instance},
-        "request": data["request"],
+        "sender": sender,
+        "request": request,
         "question": data["question"],
         "detail": _with_notice(
             data["detail"],
@@ -236,10 +236,10 @@ def _bridge_instance(runtime, database_url):
     return label if isinstance(label, str) and label else "local"
 
 
-def _send_local_bridge(runtime, data, database_url):
+def _send_bridge(runtime, data, database_url, *, peer):
     kind, desc = _load_bridge()
     if kind == "missing":
-        return {"status": "unconfigured"}
+        return {"status": "app_offline" if peer else "unconfigured"}
     if kind != "ok":
         return {"status": "disabled"}
     try:
@@ -248,7 +248,7 @@ def _send_local_bridge(runtime, data, database_url):
         store = None
     if store is None:
         return {"status": "storage_unavailable"}
-    key = ("", data["id"], data["request"])
+    key = (peer, data["id"], data["request"])
     digest = _digest(data)
     receipt = store.sticker_receipt
     try:
@@ -256,7 +256,13 @@ def _send_local_bridge(runtime, data, database_url):
     except sqlite3.Error:
         return {"status": "storage_unavailable"}
     if status == "claimed":
-        outcome = _post_bridge(desc, data, _bridge_instance(runtime, database_url))
+        if peer:
+            sender = dict(name=data["sender"], id=0, instance="", peer_label=peer)
+            request = "peer-" + hashlib.sha256(_canonical(key)).hexdigest()
+        else:
+            sender = dict(name=data["sender"], id=data["id"], instance=_bridge_instance(runtime, database_url))
+            request = data["request"]
+        outcome = _post_bridge(desc, data, sender, request)
         if outcome is _BRIDGE_UNREACHABLE:
             try:
                 store.sticker_release(key, digest)
@@ -315,7 +321,7 @@ def send(runtime: PeerMailRuntime | None, sender, request_id, question, detail, 
                 return {"status": "storage_unavailable"}
             return _present(store, "", data)
         if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
-            return _send_local_bridge(runtime, data, database_url)
+            return _send_bridge(runtime, data, database_url, peer="")
         return {"status": "unconfigured"}
     try:
         result = runtime.client.deliver(peer, data)
@@ -356,10 +362,14 @@ def _display(item, *, agent=None):
 
 def receive(runtime: PeerMailRuntime, peer: str, data: dict):
     # peer is selected by the mTLS certificate pin, never a field in data.
+    if not isinstance(peer, str) or not peer:
+        return 200, {"status": "invalid"}
     if peer not in runtime.config.sticker_sources:
         return 200, {"status": "disabled"}
     if not LABEL_PATTERN.fullmatch(peer) or not _valid(data):
         return 200, {"status": "invalid"}
+    if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
+        return 200, _send_bridge(runtime, data, None, peer=peer)
     return 200, _present(runtime.delivery_store, peer, data)
 
 
