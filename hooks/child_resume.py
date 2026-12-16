@@ -268,7 +268,21 @@ def begin_tools_change(runtime: Path, name: str, validated: dict,
     return generation
 
 
-def finish_tools_change(runtime: Path, name: str, generation: str, *, commit: bool) -> None:
+def defer_tools_confirmation(runtime: Path, name: str, generation: str, sid: str, identity: str) -> None:
+    """Distinguish an unconfirmed live launch from a merely staged change."""
+    state_path, _, _, _, lock = _paths(runtime, name)
+    journal = _tools_journal(state_path)
+    with _AgentLock(lock, exclusive=True):
+        saved = json.loads(_read_private(journal, "tools change journal", 16384))
+        if (saved.get("phase") != "ready" or saved.get("generation") != generation
+                or _load_state(state_path).get("tools_change_generation") != generation):
+            raise ResumeStateError("identity_mismatch", "Tools change no longer owns this child")
+        saved["confirmation"] = {"sid": sid, "tmux": identity}
+        _atomic_json(journal, saved)
+
+
+def finish_tools_change(runtime: Path, name: str, generation: str, *, commit: bool,
+                        confirmation: dict | None = None) -> None:
     """Persist the decision, then perform idempotent recovery of that decision.
 
     A durable commit cannot later be undone by a rollback retry. A journal left
@@ -286,6 +300,10 @@ def finish_tools_change(runtime: Path, name: str, generation: str, *, commit: bo
             journal.unlink()
             return
         state = _load_state(state_path)
+        if confirmation is not None and (
+                not commit or phase != "ready" or saved.get("confirmation") != confirmation
+                or state.get("tools_change_generation") != generation):
+            raise ResumeStateError("identity_mismatch", "Pending resume changed during confirmation")
         if (saved.get("generation") != generation or phase not in {"prepared", "ready", "rollback", "commit"}
                 or state.get("tools_change_generation") not in (None, generation)
                 or saved.get("identity") != {key: state.get(key) for key in ("agent_id", "agent_name", "project_key", "program")}):

@@ -3275,7 +3275,6 @@ def _decode_dsh(state, session_id):
 def _card_child_state(directory: Path, name: str, registration: dict) -> dict:
     state = _card_private_mapping(directory / f"{name}.json")
     if (state.get("launch_origin") != "child"
-            or state.get("tools_change_generation")
             or os.path.lexists(directory / f".{name}.registration-pending.json")
             or os.path.lexists(directory / f".{name}.legacy-migration.json")):
         return {}
@@ -3283,6 +3282,10 @@ def _card_child_state(directory: Path, name: str, registration: dict) -> dict:
         _child_resume_module()._validate_identity(
             state, agent_name=name, agent_id=registration["agent_id"],
             project_key=registration["project_key"], program=registration["program"])
+        if state.get("tools_change_generation"):
+            if not _confirm_late_resume(directory, name, registration, state):
+                return {}
+            state.pop("tools_change_generation")
     except ValueError:
         return {}
     return state
@@ -8601,12 +8604,49 @@ def _resume_windows_interop(environment, tools, *, keep_interop=False):
             environment["WSL_INTEROP"] = interop
 
 
-def _await_native_permission_resume(session, program, sid, identity, generation, *, timeout=30):
+def _defer_permission_resume(module, session, generation, sid, launch):
+    if generation and hasattr(module, 'defer_tools_confirmation'):
+        try:
+            module.defer_tools_confirmation(Path(RUNTIME_DIR), session, generation, sid,
+                                            launch.get('tmux_identity', ''))
+        except (OSError, ValueError):
+            # An uncertain live launch must never enter startup rollback.
+            return
+
+
+def _confirm_late_resume(directory, name, registration, state):
+    program = state['program']
+    if program not in ('dsh', 'hermes', 'antigravity'):
+        return False
+    generation = state['tools_change_generation']
+    saved = _card_private_mapping(directory / f'.{name}.tools-change.json', limit=16384)
+    proof = saved.get('confirmation')
+    if (saved.get('phase') != 'ready' or saved.get('generation') != generation
+            or not isinstance(proof, dict)):
+        return False
+    sid, identity = proof.get('sid'), proof.get('tmux')
+    if not isinstance(sid, str) or not _PERMISSION_HISTORY_ID.fullmatch(sid) or not isinstance(identity, str):
+        return False
+    try:
+        if program == 'antigravity':
+            confirmed = _await_gemini_permission_resume(name, registration, sid, identity, generation, once=True)
+        else:
+            confirmed = _await_native_permission_resume(name, program, sid, identity, generation, once=True)
+        if not confirmed:
+            return False
+        _child_resume_module().finish_tools_change(directory.parent, name, generation, commit=True, confirmation=proof)
+        _invalidate_resume_capability_cache(name)
+        return True
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return False
+
+
+def _await_native_permission_resume(session, program, sid, identity, generation, *, timeout=30, once=False):
     if not re.fullmatch(r"\$\d+\|[1-9]\d*\|[1-9]\d*", identity):
         return False
     target, created, _pid = identity.split('|')
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    while once or time.monotonic() < deadline:
         observed = _tmux(['display-message', '-t', target, '-p',
                           '#{session_name}|#{session_id}|#{session_created}|#{pid}']).strip()
         if observed != f'{session}|{identity}':
@@ -8623,6 +8663,8 @@ def _await_native_permission_resume(session, program, sid, identity, generation,
                 if program == 'dsh' or re.search(rf'^\s*↻[^\n]*?\s{re.escape(sid)}(?:[ \t]|$)',
                                                  pane, re.MULTILINE):
                     return True
+        if once:
+            return False
         time.sleep(0.25)
     return False
 
@@ -8702,6 +8744,7 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
         if verify_resume and not _await_native_permission_resume(
                 session, program, document['resume_session_id'], launched.get('tmux_identity', ''), generation):
             if _child_session_live(session, module.boot_time()) is not False:
+                _defer_permission_resume(module, session, generation, document['resume_session_id'], launched)
                 return {'ok': False, 'error': 'Could not confirm the conversation resumed; check its terminal',
                         'resume_confirmation_pending': True}
             raise _ResumeCapabilityError('config_unrestorable', 'Native resume stopped before it was confirmed')
@@ -8781,13 +8824,13 @@ def _gemini_resume_material(session, *, live=None, allow_cached_screen=False, re
     return registration, state, helper, cwd, sid
 
 
-def _await_gemini_permission_resume(session, registration, sid, identity, generation, *, timeout=30):
+def _await_gemini_permission_resume(session, registration, sid, identity, generation, *, timeout=30, once=False):
     if not re.fullmatch(r"\$\d+\|[1-9]\d*\|[1-9]\d*", identity):
         return False
     target, created, pid = identity.split("|")
     launch = {"session_id": target, "created": int(created), "tmux_pid": int(pid)}
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    while once or time.monotonic() < deadline:
         observed = _tmux(["display-message", "-t", target, "-p",
                           "#{session_name}|#{session_id}|#{session_created}|#{pid}"]).strip()
         if observed != f"{session}|{identity}":
@@ -8800,6 +8843,8 @@ def _await_gemini_permission_resume(session, registration, sid, identity, genera
             if ready.get("ready") is True:
                 history = agy_history.binding(RUNTIME_DIR, session, registration, launch)
                 return history.get("history_binding") == "bound" and history.get("history_session_id") == sid
+        if once:
+            return False
         time.sleep(0.25)
     return False
 
@@ -8902,6 +8947,7 @@ def _do_resume_gemini(session, *, open_terminal=None, replace_husk=False, expect
         if verify_permission and not _await_gemini_permission_resume(
                 session, registration, sid, launched.get("tmux_identity", ""), generation):
             if _child_session_live(session, module.boot_time()) is not False:
+                _defer_permission_resume(module, session, generation, sid, launched)
                 return {"ok": False, "error": "Could not confirm the Antigravity conversation resumed; check its terminal",
                         "resume_confirmation_pending": True}
             raise _ResumeCapabilityError("config_unrestorable", "Antigravity stopped before resume was confirmed")

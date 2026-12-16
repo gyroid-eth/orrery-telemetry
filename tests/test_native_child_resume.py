@@ -276,6 +276,7 @@ def test_hermes_permission_resume_confirms_loaded_id_in_its_new_terminal(monkeyp
 @pytest.mark.parametrize(('key', 'launch_ok'), [
     ('browser_mode', True), ('browser_mode', False), ('computer_use', True),
     ('approval_mode', True), ('approval_mode', False),
+    ('approval_mode', 'late'), ('approval_mode', 'late-restrict'), ('browser_mode', 'late'),
 ])
 def test_permission_restart_keeps_native_conversation_and_parent(tmp_path, monkeypatch, harness, parent, key, launch_ok):
     name, session_id = 'FirstAgent', 'owned-session'
@@ -293,6 +294,13 @@ def test_permission_restart_keeps_native_conversation_and_parent(tmp_path, monke
     if parent:
         state['parent_agent'] = parent
     approval = key == 'approval_mode'
+    late = isinstance(launch_ok, str)
+    restrict = launch_ok == 'late-restrict'
+    old, new = 'workspace-write', 'danger-full-access'
+    if restrict:
+        old, new = new, old
+        if harness == 'dsh':
+            document['dsh_approval_mode'] = old
     if approval:
         selection['tools']['browser_mode'] = 'off'
         expected = selection
@@ -316,7 +324,9 @@ def test_permission_restart_keeps_native_conversation_and_parent(tmp_path, monke
     options = {}
     if approval:
         monkeypatch.setattr(server, '_expected_action_launch', lambda *a, **kw: True)
-        permission.update(confirmed=True, approval_mode='danger-full-access', previous_approval='workspace-write')
+        permission.update(approval_mode=new, previous_approval=old)
+        if not restrict:
+            permission['confirmed'] = True
         options.update(open_terminal=False, expected_start='a' * 64)
     record = resume.tools_record_path(runtime, name)
     assert not server.do_jump(name, permission={**permission, 'history_session_id': 'different'},
@@ -329,7 +339,7 @@ def test_permission_restart_keeps_native_conversation_and_parent(tmp_path, monke
     assert checked.get('action') == 'validated', checked
     if approval:
         permission['review'] = checked['review']
-        assert resume.native_approval(resume.native_resume_input(runtime, state)) == 'workspace-write'
+        assert resume.native_approval(resume.native_resume_input(runtime, state)) == old
     assert not record.exists()
     monkeypatch.setattr(server, '_do_exit', lambda *a, **kw: {'ok': kw['verified_program'] == harness})
     assert server.do_exit(name, history_session_id=session_id)['ok']
@@ -352,10 +362,60 @@ def test_permission_restart_keeps_native_conversation_and_parent(tmp_path, monke
         calls.append(expected_history_session_id)
         return {'ok': launch_ok, 'action': 'resumed' if launch_ok else 'failed'}
 
-    monkeypatch.setattr(server, '_do_resume_native', resume_native)
+    if late:
+        identity = observed = '$41|17|19'
+        pane = 'Starting...'
+        monkeypatch.setattr(server, '_tmux', lambda args: pane if args[0] == 'capture-pane' else f'{name}|{observed}')
+        monkeypatch.setattr(server._standard_catalog_module().thin_launcher(), 'prepare_resume', lambda *a, **kw: None)
+        monkeypatch.setattr(server, '_register_claude_resume', lambda *a: False)
+        monkeypatch.setattr(server, '_set_claude_mail_retired', lambda *a, **kw: None)
+
+        def launch(*args, **kwargs):
+            monkeypatch.setattr(server, '_child_session_live', lambda *a: True)
+            return dict(ok=True, tmux_identity=identity)
+
+        monkeypatch.setattr(server, '_launch_claude_resume_tmux', launch)
+        wait = server._await_native_permission_resume
+        monkeypatch.setattr(server, '_await_native_permission_resume', lambda *a, **kw: wait(*a, timeout=0.01, **kw))
+    else:
+        monkeypatch.setattr(server, '_do_resume_native', resume_native)
     if approval:
         options['expected_start'] = 'stopped'
     answer = server.do_jump(name, permission=permission, **(options or {'open_terminal': False}))
+    if late:
+        assert answer.get('resume_confirmation_pending'), answer
+        journal = resume._tools_journal(state_path)
+        assert json.loads(journal.read_text())['phase'] == 'ready'
+
+        def refresh():
+            row = dict(name=name, program=harness, running=True, transcript_path=str(directory / 'fixture.jsonl'), **history())
+            return server._agent_card_fields(row, {}, {}, state, ())
+
+        refresh()
+        assert journal.exists()
+        idle = Path(__file__).with_name('fixtures') / 'native_activity' / f'{harness}-idle.txt'
+        pane = '↻ resumed owned-session\n' + idle.read_text()
+        generation = resume._load_state(state_path)['tools_change_generation']
+        pending = json.loads(journal.read_text())
+        resume._atomic_json(journal, dict(pending, generation='0' * 32))
+        refresh()
+        assert journal.exists()
+        resume._atomic_json(journal, pending)
+        assert pending['generation'] == generation
+        observed = '$42|17|19'
+        refresh()
+        assert journal.exists()
+        observed = identity
+        session_id = 'other-session'
+        refresh()
+        assert journal.exists()
+        session_id = 'owned-session'
+        card = refresh()
+        assert not journal.exists()
+        assert 'tools_change_generation' not in resume._load_state(state_path)
+        if approval:
+            assert card['approval_mode'] == new
+        return
     if approval:
         saved = resume.native_resume_input(runtime, state)
         assert resume.native_approval(saved) == ('danger-full-access' if launch_ok else 'workspace-write'), answer
@@ -368,6 +428,26 @@ def test_permission_restart_keeps_native_conversation_and_parent(tmp_path, monke
         row = {'name': name, 'program': harness, 'running': True, 'transcript_path': str(directory / 'fixture.jsonl'),
                **history()}
         assert server._agent_card_fields(row, {}, {}, state, ())['computer_use'] == 'off'
+
+
+def test_late_antigravity_resume_requires_matching_startup_generation(tmp_path, monkeypatch):
+    name, sid, identity = 'FirstAgent', 'owned-session', '$41|17|19'
+    runtime, state, _, _ = child(tmp_path, name, 'antigravity', sid)
+    directory = runtime / 'child-agents'
+    generation = resume.begin_tools_change(runtime, name, state, resume.tools_record_path(runtime, name),
+                                           {'history_session_id': sid}, None)
+    resume.defer_tools_confirmation(runtime, name, generation, sid, identity)
+    monkeypatch.setattr(server, 'RUNTIME_DIR', str(runtime))
+    monkeypatch.setattr(server, '_child_resume_module', lambda: resume)
+    monkeypatch.setattr(server, '_tmux', lambda args: f'{name}|{identity}')
+    monkeypatch.setattr(server.agy_history, 'binding', lambda *a: dict(history_binding='bound', history_session_id=sid))
+    startup = directory / f'{name}.agy-status.startup'
+    receipt = dict(tmux=f'{name}|{identity}', conversation=sid, ready=True)
+    resume._atomic_json(startup, dict(receipt, generation='other'))
+    assert not server._card_child_state(directory, name, state)
+    resume._atomic_json(startup, dict(receipt, generation=generation))
+    assert server._card_child_state(directory, name, state) == state
+    assert not resume._tools_journal(directory / f'{name}.json').exists()
 
 
 def prepared_native(tmp_path, monkeypatch, harness='dsh'):
