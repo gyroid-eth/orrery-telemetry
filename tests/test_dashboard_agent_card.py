@@ -436,6 +436,7 @@ def test_card_uses_native_metadata_only_for_the_bound_launch(tmp_path, monkeypat
     registration = {"agent_id": 4, "project_key": "test", "program": "dsh"}
     card = server._agent_card_fields(row, {}, {"dsh_card_effort": "high"}, registration, ())
     assert card == {"cwd": str(tmp_path), "model_id": "local-model-v2", "effort": "high",
+                    "approval_mode": "workspace-write",
                     "harness_kind": "dsh", "ctx_window_tokens": 1000000, "computer_use": None,
                     "browser_use": True, "browser_use_source": "launch",
                     "permission_resume_supported": True, "permission_resume_reason": "",
