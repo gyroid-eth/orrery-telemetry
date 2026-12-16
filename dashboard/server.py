@@ -15667,7 +15667,10 @@ def do_spawn(payload: dict) -> dict:
     native = {"claude": ("claude-code", "claudecode"),
               "codex": ("codex-cli", "codex"), "gemini": ("gemini",)}
     connection = {}
-    is_native = provider in ("deepseek", "strata")
+    connection_harnesses = ("dsh", "hermes")
+    connection_defaults = ("deepseek", "strata")
+    is_native = provider in connection_defaults
+    catalog = ()
     if provider not in native:
         try:
             # New connection IDs are exact selectors, never aliases for a host.
@@ -15675,7 +15678,8 @@ def do_spawn(payload: dict) -> dict:
             connections['validate_id'](provider)
             if not is_native and raw_provider != provider:
                 raise ValueError('invalid_connection_id')
-            matches = [row for row in _spawn_catalog_providers() if row.get('id') == provider]
+            catalog = _spawn_catalog_providers()
+            matches = [row for row in catalog if row.get('id') == provider]
             if len(matches) == 1:
                 connection = matches[0]
                 kind_args = {'kind': connection['kind']} if 'kind' in connection else {}
@@ -15684,8 +15688,13 @@ def do_spawn(payload: dict) -> dict:
             elif len(matches) > 1:
                 raise ValueError('ambiguous_connection_configuration')
         except ValueError as exc:
+            if provider in connection_harnesses and str(exc) == "invalid_connection_id":
+                choices = ", ".join((*native, *connection_defaults))
+                return {"ok": False, "error": (
+                    f"{exc}: {provider} is a harness. Use one of: {choices}, "
+                    "or a connection ID from /api/spawn-names.")}
             return {'ok': False, 'error': str(exc)}
-    if ((is_native and harness not in ("dsh", "hermes"))
+    if ((is_native and harness not in connection_harnesses)
             or (not is_native and "harness" in payload
                 and harness not in native.get(provider, ()))):
         return {"ok": False, "error": "unsupported harness", "error_code": "unsupported_harness"}
@@ -15869,7 +15878,13 @@ def do_spawn(payload: dict) -> dict:
                           if hermes_permission else ()),
         )
     else:
-        return {"ok": False, "error": f"provider not allowed: {provider}"}
+        choices = dict.fromkeys((*native, *connection_defaults))
+        choices.update((row["id"], None) for row in catalog if row.get("id"))
+        choices.pop(provider, None)  # Gemini may have no runtime installed.
+        hint = f"Use one of: {', '.join(choices)}."
+        if provider == "antigravity":
+            hint += ' Antigravity is the Gemini harness. Use "provider": "gemini".'
+        return {"ok": False, "error": f"provider not allowed: {provider}. {hint}"}
     return spawn_with_launch_spec(payload, spec)
 
 

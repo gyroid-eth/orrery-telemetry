@@ -167,7 +167,9 @@ def test_explicit_allow_list_spawn_does_not_query_cli(monkeypatch, tmp_path):
     result = server.do_spawn({"parent":"Parent", "task":"audit", "dir":str(tmp_path),
                               "provider":"gemini", "model":"gemini-4-argon-high",
                               "effort":"high", "resources":"../invalid", "dry_run":True})
-    assert result == {"ok":False, "error":"resource must not contain parent traversal: ../invalid"}
+    assert result["ok"] is False
+    assert result["error"].startswith("resource must not contain parent traversal: ../invalid. ")
+    assert "repository-relative paths that exclude .git" in result["error"]
 
 
 @pytest.mark.parametrize("fresh_mode", [False, True])

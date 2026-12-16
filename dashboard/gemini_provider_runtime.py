@@ -54,6 +54,10 @@ _MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _GLOB_CHARS = frozenset("*?[")
 _MAX_RESOURCES = 64
+_RESOURCE_HINT = (
+    f'. Supply up to {_MAX_RESOURCES} repository-relative paths that exclude .git, '
+    'for example "resources": "docs/notes.md,src".'
+)
 _MAX_RESOURCE_LENGTH = 1024
 # Directory entries the symlink boundary walk may read for one launch.
 _MAX_BOUNDARY_ENTRIES = 200_000
@@ -668,7 +672,7 @@ def _preflight(base: Any, request: dict, resources: str) -> tuple[dict, str]:
     if resources:
         boundary = resource_boundary_error(resource_root, resources)
         if boundary:
-            return {}, boundary
+            return {}, boundary + _RESOURCE_HINT
     if not base._project_key():
         return {}, "AGENTSTACK_PROJECT_KEY or AGENTSTACK_VAULT is not configured"
     return context, ""
@@ -832,7 +836,7 @@ def _install_spawn(base: Any, integration: _Integration) -> None:
                     resources = payload.get("resources")
                     if not request["standalone"] and (resources is None or
                             isinstance(resources, str) and not resources.replace(",", "").strip()):
-                        return {"ok": False, "error": "effort and resources required for provider gemini",
+                        return {"ok": False, "error": "effort and resources required for provider gemini" + _RESOURCE_HINT,
                                 "missing": ["effort", "resources"]}
                     return {"ok": False, "error": "effort required for provider gemini"}
                 effort = "high"
@@ -856,7 +860,7 @@ def _install_spawn(base: Any, integration: _Integration) -> None:
             try:
                 resources = normalize_resources(payload.get("resources"))
             except ValueError as exc:
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": str(exc) + _RESOURCE_HINT}
         context, error = _preflight(base, request, resources)
         if error:
             return {"ok": False, "error": error}
