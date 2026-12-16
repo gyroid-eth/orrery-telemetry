@@ -55,7 +55,7 @@ _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _GLOB_CHARS = frozenset("*?[")
 _MAX_RESOURCES = 64
 _RESOURCE_HINT = (
-    f' Supply up to {_MAX_RESOURCES} repository-relative paths that exclude .git, '
+    f'. Supply up to {_MAX_RESOURCES} repository-relative paths that exclude .git, '
     'for example "resources": "docs/notes.md,src".'
 )
 _MAX_RESOURCE_LENGTH = 1024

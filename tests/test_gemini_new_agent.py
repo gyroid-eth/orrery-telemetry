@@ -505,7 +505,8 @@ def test_effort_policy_has_one_owner(monkeypatch, tmp_path):
         "parent": "Parent", "task": "work", "dir": str(tmp_path),
         "provider": "gemini", "model": "gemini-4-neon-high",
     })
-    assert result == {"ok": False, "error": "resources required for provider gemini" + gemini_runtime._RESOURCE_HINT}
+    assert result["ok"] is False
+    assert result["error"].startswith("resources required for provider gemini. ")
     assert '"resources": "docs/notes.md,src"' in result["error"]
 
 
@@ -564,7 +565,8 @@ def test_gemini_spawn_requires_declared_resources(tmp_path):
         "model": "gemini-4-neon-high",
         "effort": "high",
     })
-    assert result == {"ok": False, "error": "resources required for provider gemini" + gemini_runtime._RESOURCE_HINT}
+    assert result["ok"] is False
+    assert result["error"].startswith("resources required for provider gemini. ")
     assert '"resources": "docs/notes.md,src"' in result["error"]
 
 
@@ -1020,7 +1022,8 @@ def test_case_variant_globs_keep_safe_neighbours_allowed(tmp_path):
 ])
 def test_unsafe_resources_fail_before_registration(gemini_env, resources, error):
     result = server.do_spawn(_gemini_payload(gemini_env, resources=resources))
-    assert result == {"ok": False, "error": error + gemini_runtime._RESOURCE_HINT}
+    assert result["ok"] is False
+    assert result["error"].startswith(f"{error}. ")
     assert "64 repository-relative paths that exclude .git" in result["error"]
     assert gemini_env.launches.mcp_calls == []
     assert gemini_env.launches.launched == []
