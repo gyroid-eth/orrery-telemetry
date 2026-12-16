@@ -710,17 +710,33 @@ def test_sticker_requires_active_owner_and_receiver_opt_in(mtls_pair, tmp_path, 
     _, source = mtls_pair
     name = "TestSticker" + program.replace("-", "")
     owner = source.register(name, program=program)
-    args = dict(request_id="decision-1", question="Choose a draft?")
+    args = dict(request_id="decision-1", question="Choose a draft?", detail="First draft",
+                file="/work/draft.png", color="mint")
     ok, _ = source.call_raw("send_sticker", dict(args, project_key=source.project_key,
                                                  sender_name=name, sender_token="wrong"))
     assert not ok
     proxy = AgentStackProxy(IdentityStore(tmp_path / "source"), SnapshotStore(tmp_path / "source.json"),
                             AgentMailClient(HttpJsonRpcTransport(source.mcp_url)))
     proxy.bind_direct(agent_name=name, project_key=source.project_key, owner_token=owner["registration_token"])
+    schema = next(t["inputSchema"] for t in proxy.tool_definitions() if t["name"] == "send_sticker")
+    assert schema["additionalProperties"] is False
+    assert set(schema["required"]) == {"request_id", "question"}
+    assert schema["properties"].keys() == args.keys()
+    raw = proxy.agent_mail.tool_schemas()["send_sticker"]["inputSchema"]["properties"]
+    for key, prop in schema["properties"].items():
+        assert prop == raw[key].get("anyOf", [raw[key]])[0]
+    assert schema["properties"]["color"]["enum"] == ["coral", "blue", "gold", "mint"]
     assert _dispatch(proxy, "send_sticker", args) == {"status": "disabled"}
+    rejected = _dispatch(proxy, "send_sticker", dict(args, color="amber"))
+    assert rejected == {"status": "invalid", "reason": "Expected color: coral, blue, gold, mint"}
     if program == "codex":
-        for field in ("question", "detail", "request_id"):
-            pasted = dict(args, **{field: "x" + owner["registration_token"]})
+        ok, error = source.call_raw("send_sticker", dict(
+            args, project_key=source.project_key, sender_name=name,
+            sender_token=owner["registration_token"], file="private-relative-path"))
+        assert not ok and "private-relative-path" not in str(error)
+        for field in ("question", "detail", "request_id", "file", "color"):
+            prefix = "/" if field == "file" else "x"
+            pasted = dict(args, **{field: prefix + owner["registration_token"]})
             assert _dispatch(proxy, "send_sticker", pasted) == {"status": "invalid"}
     with pytest.raises(ProxyError):
         _dispatch(proxy, "send_sticker", dict(args, sender_name="Another"))

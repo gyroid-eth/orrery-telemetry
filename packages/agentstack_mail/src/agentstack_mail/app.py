@@ -7488,14 +7488,19 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
     )
     async def send_sticker(
         ctx: Context, *, project_key: PublishedScopeArgument = None,
-        sender_name: str, sender_token: str, request_id: str, question: str, detail: str | None = None,
+        sender_name: str, sender_token: str,
+        request_id: Annotated[str, Field(json_schema_extra={"pattern": "^[A-Za-z0-9_-]{1,48}$"})],
+        question: Annotated[str, Field(min_length=1, max_length=120)],
+        detail: Annotated[str | None, Field(min_length=1, max_length=240)] = None,
+        file: Annotated[str | None, Field(min_length=1, max_length=1024, pattern="^/[^/]")] = None,
+        color: Annotated[str, Field(json_schema_extra={"enum": list(peer_stickers.COLORS)})] | None = None,
     ) -> dict[str, Any]:
         """Show one non-sensitive question or requested answer on the designated Mac."""
         sender = await _peer_owner(project_key, sender_name, sender_token)
-        if any(sender_token in field for field in (request_id, question, detail or "")):
+        if any(sender_token in field for field in (request_id, question, detail or "", file or "", color or "")):
             return {"status": "invalid"}
         return await asyncio.to_thread(peer_stickers.send, peer_mail_runtime, sender, request_id, question, detail,
-                                       database_url=settings.database.url)
+                                       file=file, color=color, database_url=settings.database.url)
 
     @mcp.tool(name="spawn_peer_child")
     @_instrument_tool(
