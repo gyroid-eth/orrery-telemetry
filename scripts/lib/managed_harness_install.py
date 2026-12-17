@@ -397,6 +397,7 @@ def provision(repo, install, harness, choice='keep', node='', python=sys.executa
             (root / 'profiles').symlink_to(profiles, target_is_directory=True)
             details = (install_dsh(repo, root, node, cache, datadir=True) if harness == 'dsh'
                        else install_hermes(repo, root, python, cache))
+            details['managed_root'] = str(root)
             details['generation_receipt'] = str(root / OWNER)
             receipt = {'harness': harness, 'complete': True, 'details': details,
                        **{key: details[key] for key in ('variant', 'thin_config_contract') if key in details},
@@ -418,7 +419,12 @@ def provision(repo, install, harness, choice='keep', node='', python=sys.executa
         facts = capabilities.refresh_dsh_capabilities(repo, receipt['details'], capabilities_manifest)
         if facts['extraction_status'] != 'known':
             print('Managed dsh effort capabilities unknown; runtime defaults remain available.')
-    save(base / 'current.json', {'generation': root.name, **receipt['details']})
+    pointer = base / 'current.json'
+    old = read(pointer) if pointer.is_file() else {}
+    previous = old.get('generation')
+    if previous == root.name:
+        previous = old.get('previous_generation')
+    save(pointer, {'generation': root.name, **receipt['details'], 'previous_generation': previous})
     save(setting, {'enabled': True})
     key_store = 'Keychain' if sys.platform == 'darwin' else 'Secret Service'
     print(f'Managed {harness} installed; configure the backend and {key_store} reference separately (no key installed).')

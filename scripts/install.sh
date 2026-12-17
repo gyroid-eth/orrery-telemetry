@@ -6631,6 +6631,11 @@ manifest = {
 manifest["agent_mail"]["provider"] = "agentstack"
 manifest["agent_mail"]["state_root"] = "$NATIVE_MAIL_STATE_ROOT"
 manifest["agent_mail"]["candidate_venv"] = "$NATIVE_MAIL_VENV"
+old_mail = previous.get("agent_mail") or {}
+rollback = old_mail.get("candidate_venv")
+if rollback == manifest["agent_mail"]["candidate_venv"]:
+    rollback = old_mail.get("previous_candidate_venv") or (old_mail.get("update") or {}).get("previous_candidate_venv")
+manifest["agent_mail"]["previous_candidate_venv"] = rollback
 manifest["agent_mail"]["service_env"] = "$NATIVE_MAIL_ENV"
 manifest["agent_mail"]["deployment_metadata"] = "$NATIVE_MAIL_DEPLOYMENT"
 manifest["agent_mail"]["enroll_bin"] = "$NATIVE_MAIL_ENROLL_BIN"
