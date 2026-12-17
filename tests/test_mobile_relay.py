@@ -2203,7 +2203,8 @@ def test_push_roster_timeout_returns_503_and_push_js_explains_busy(tmp_path, mon
         release.set()
 
     source = (Path(__file__).parents[1] / 'dashboard/mobile/push.js').read_text(encoding='utf-8')
-    assert '25000' in source and 'This Mac is busy loading agents. Wait a moment and try again.' in source
+    assert "this mac" not in source.lower()
+    assert '25000' in source and 'This computer is busy loading agents. Wait a moment and try again.' in source
     node = shutil.which('node')
     if not node:
         return
@@ -2264,11 +2265,11 @@ const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(r =>
  const btn = ctx.OrreryMobilePush.button('Alpha');
  await settle();
  btn.onclick(); await settle();
- assert.equal(findMsg(sheet), 'This Mac is busy loading agents. Wait a moment and try again.');
+ assert.equal(findMsg(sheet), 'This computer is busy loading agents. Wait a moment and try again.');
  assert.ok(timeouts.includes(8000) && timeouts.includes(25000));
  mode = 'status_503';
  btn.onclick(); await settle();
- assert.equal(findMsg(sheet), 'This Mac is busy loading agents. Wait a moment and try again.');
+ assert.equal(findMsg(sheet), 'This computer is busy loading agents. Wait a moment and try again.');
  mode = 'cap_abort';
  btn.onclick(); await settle();
  assert.equal(findMsg(sheet), 'The request timed out. Try again.');

@@ -39,9 +39,9 @@ CAPABILITIES = {
     "effort": True,
     "effort_required": True,
     "mcp": True,
-    "resume": False,
+    "resume": True,
     "runtime": True,
-    "transcript": False,
+    "transcript": True,
     "resources_required": True,
 }
 _ADAPTER_NAME = "spawn_gemini_preregistered.sh"
