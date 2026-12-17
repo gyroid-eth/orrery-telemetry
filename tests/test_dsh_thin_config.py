@@ -316,6 +316,7 @@ class ThinTests(unittest.TestCase):
         (personal / 'skills/ego-browser').mkdir()
         ego = {'browser_mode': 'ego', 'browser_profile': 'public-id', 'browser_auth': 'public'}
         doc = dict(self.doc, program='dsh', project_key='fixture',
+                   runtime_dir=str(self.root.resolve()),
                    tools={'base': 'default', 'tools': dict(ego, screen={'server': 'orrery-screen', 'access': 'read'})})
         def relay(spec, *_):
             mode = child.child_tools.screen_mode(spec)
