@@ -2,6 +2,8 @@
 
 [日本語](cleanup-generations.md)
 
+Python 3.11 or later is required. If the system Python is older, specify a supported interpreter in both commands.
+
 On WSL or macOS, stop agents and services first. Run from the checkout while launches, updates and uninstall are suspended. Process checks are snapshots and cannot prevent new launches. Use only for single-user installs without mounts inside generations.
 
 ```sh

@@ -1,5 +1,8 @@
 """Offline cleanup of installer-owned generations. Stop launches and updates first."""
 import argparse
+from functools import lru_cache
+from inspect import signature
+import runpy
 import json
 import os
 from pathlib import Path
@@ -31,21 +34,22 @@ def read(path, private=False):
     return data
 
 
-def paths(value, cwd):
+def paths(value, cwd, *, argv=False):
     if isinstance(value, dict):
         for item in value.values():
-            yield from paths(item, cwd)
+            yield from paths(item, cwd, argv=argv)
     elif isinstance(value, (list, tuple)):
         for item in value:
-            yield from paths(item, cwd)
+            yield from paths(item, cwd, argv=argv)
     elif isinstance(value, str):
-        for token in {value, *value.split()}:
-            token = token.strip("'\"")
+        for token in ([value] if argv else {value, *value.split()}):
+            if not argv:
+                token = token.strip("'\"")
             if token.startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", token):
                 token = token.partition("=")[2]
             if not token or "://" in token:
                 continue
-            for part in token.split(":"):
+            for part in ([token] if argv else token.split(":")):
                 if not part:
                     continue
                 path = Path(part).expanduser() if part.startswith("~/") else Path(part)
@@ -63,6 +67,12 @@ def inspect(command):
     if result.stderr or not result.stdout.strip():
         raise ValueError(f"incomplete inventory from {command[0]}")
     return os.fsdecode(result.stdout)
+
+
+@lru_cache(maxsize=1)
+def process_reader():
+    # Load the checkout's exact argv reader even when invoked from another cwd.
+    return runpy.run_path(str(Path(__file__).resolve().parents[1] / "dashboard/agent_process.py"))
 
 
 def processes():
@@ -87,36 +97,26 @@ def process_paths(lsof_filter, ps_filter):
                 refs.add(Path(item[1:]).resolve())
     if not cwd:
         raise ValueError("missing process working directories")
-    listing = inspect(["ps", "-ww", *ps_filter, "-o", "pid=,command="])
+    reader = process_reader()
+    listing = inspect(["ps", *ps_filter, "-o", "pid=,stat="])
     for line in listing.splitlines():
-        pid, command = line.split(None, 1)
-        if pid == str(os.getpid()):
+        pid, status = line.split()
+        if pid == str(os.getpid()) or status.startswith("Z"):
             continue
-        directory = cwd.get(pid)
-        if sys.platform.startswith("linux"):
+        # KERN_PROCARGS2 on Darwin and /proc/PID/cmdline on Linux.
+        args = reader["argv"](int(pid))
+        if not args:
             try:
-                proc = Path("/proc") / pid
-                args = os.fsdecode((proc / "cmdline").read_bytes()).split("\0")
-                if not any(args):
-                    continue
-                try:
-                    directory = (proc / "cwd").resolve(strict=True)
-                except PermissionError:
-                    # A parenthesized process title is not a relative executable.
-                    if re.fullmatch(r"\([^/]+\)", args[0]):
-                        args = args[1:]
-            except FileNotFoundError:
-                if proc.exists():
-                    raise ValueError("unknown process cwd")
+                os.kill(int(pid), 0)
+            except ProcessLookupError:
                 continue
-        else:
-            if pid not in cwd:
-                try:
-                    os.kill(int(pid), 0)
-                except ProcessLookupError:
-                    continue
-            args = command
-        refs.update(paths(args, directory))
+            raise ValueError(f"cannot read argv for PID {pid}")
+        raw = reader["cwd"](int(pid))
+        directory = Path(raw).resolve(strict=True) if raw else cwd.get(pid)
+        if directory is None and re.fullmatch(r"\([^/]+\)", args[0]):
+            # A parenthesized process title is not a relative executable.
+            args = args[1:]
+        refs.update(paths(args, directory, argv=True))
     return refs
 
 
@@ -174,10 +174,9 @@ def targets(base, state, manual):
     return current.parent.name, Path(old).parent.name if old else manual, deployment
 
 
-def deployment_matches(metadata, candidate, state):
+def deployment_matches(metadata, candidate, state, data):
     mail = state["agent_mail"]
     service_env = metadata.with_name("service.env")
-    data = read(metadata, private=True)
     expected = {
         "kind": "orrery-mail-deployment-v1",
         "candidate_venv": str(candidate / "venv"),
@@ -207,15 +206,15 @@ def validate_pair(base, state, manual, roots):
         metadata = Path(state["agent_mail"]["deployment_metadata"])
         if (metadata.name != "deployment.json"
                 or state["agent_mail"]["service_env"] != str(metadata.with_name("service.env"))
-                or not deployment_matches(metadata, base / current, state)):
+                or not deployment_matches(metadata, base / current, state, record)):
             raise ValueError("current render mismatch")
         update = state["agent_mail"].get("update") or {}
         previous_env = update.get("previous_service_env")
         for other in metadata.parent.parent.glob("*/deployment.json"):
-            if previous_env and str(other.with_name("service.env")) != previous_env:
+            if other == metadata or (previous_env and str(other.with_name("service.env")) != previous_env):
                 continue
             try:
-                if deployment_matches(other, base / old, state):
+                if deployment_matches(other, base / old, state, read(other, private=True)):
                     break
             except (ValueError, OSError, RuntimeError):
                 continue
@@ -291,6 +290,9 @@ def save(path, state, updated, parent):
 
 
 def cleanup(install, apply=False, previous=None):
+    if (sys.version_info < (3, 11) or "dir_fd" not in signature(shutil.rmtree).parameters
+            or not getattr(shutil.rmtree, "avoids_symlink_attacks", False)):
+        raise ValueError("Python 3.11+ with symlink-safe rmtree(dir_fd=...) required")
     with directory(install) as parent:
         fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
         run(install, apply, previous, parent)
@@ -301,7 +303,7 @@ def run(install, apply, previous, parent):
     state = read(manifest)
     roots = state.get("managed_harness_roots", [])
     if (state.get("install_dir") != str(install) or state.get("tool") != "claude-agent-stack"
-            or not isinstance(roots, list) or not shutil.rmtree.avoids_symlink_attacks):
+            or not isinstance(roots, list)):
         raise ValueError("unsafe installation or platform")
     inventory = processes()
     for kind in ("hermes", "dsh", "mail"):

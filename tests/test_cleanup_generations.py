@@ -234,12 +234,13 @@ def test_untrusted_previous(install, fault):
 
 
 @pytest.mark.skipif(not shutil.which("lsof"), reason="requires lsof")
-def test_real_relative_alias(install):
+@pytest.mark.parametrize("alias", ["alias", "alias dir"])
+def test_real_relative_alias(install, alias):
     root = candidates(install)[2]
-    (install / "alias").symlink_to(root)
-    script = root / "serve.py"
+    (install / alias).symlink_to(root)
+    script = root / "venv/serve.py"
     script.write_text("import sys; print('ready', flush=True); sys.stdin.read()")
-    with subprocess.Popen([sys.executable, "alias/serve.py"], cwd=install,
+    with subprocess.Popen([sys.executable, f"{alias}/venv/serve.py"], cwd=install,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         try:
             assert child.stdout.readline() == b"ready\n"
@@ -267,3 +268,35 @@ def test_dsh_reinstall(install, monkeypatch):
     cleanup.cleanup(install, True)
     assert not (base / "first").exists()
     assert (base / "second").exists() and (base / "third").exists()
+
+def test_no_dir_fd_stops_before_move(install, monkeypatch):
+    def legacy_rmtree(path):
+        pytest.fail("unsafe deletion")
+
+    legacy_rmtree.avoids_symlink_attacks = True
+    monkeypatch.setattr(shutil, "rmtree", legacy_rmtree)
+    before = set(install.rglob("*"))
+    with pytest.raises(ValueError, match="dir_fd"):
+        cleanup.cleanup(install, True)
+    assert set(install.rglob("*")) == before
+
+
+def test_unreadable_live_argv(install, monkeypatch):
+    monkeypatch.setattr(cleanup, "process_reader", lambda: {"argv": lambda pid: None})
+    monkeypatch.setattr(cleanup, "inspect", lambda cmd: (
+        "p123\0fcwd\0n" + str(install) + "\0" if cmd[0] == "lsof" else "123 S\n"))
+    monkeypatch.setattr(os, "kill", lambda pid, signal: None)
+    with pytest.raises(ValueError, match="cannot read argv"):
+        cleanup.process_paths([], [])
+
+
+def test_darwin_argv_boundaries(install, monkeypatch):
+    reader = cleanup.process_reader()
+    raw = ((2).to_bytes(4, sys.byteorder) + b"/bin/python\0\0python\0"
+           b"alias dir/venv/serve.py\0IGNORED=secret\0")
+    monkeypatch.setitem(reader["_darwin_argv"].__globals__, "_darwin_process_args", lambda pid: raw)
+    args = reader["_darwin_argv"](123)
+    assert args == ["python", "alias dir/venv/serve.py"]
+    refs = set(cleanup.paths(args, install, argv=True))
+    assert install / "alias dir/venv/serve.py" in refs
+    assert install / "alias" not in refs
