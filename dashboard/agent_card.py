@@ -131,7 +131,7 @@ def _last_claude_turn(lines, session_id):
     return None, None, None
 
 
-def tool_permissions(spec, servers, *, chrome=False, isolated=False):
+def tool_permissions(spec, servers, *, chrome=False, isolated=False, native_servers_known=False):
     """Project the configured capability from known launch evidence."""
     tools = (spec or {}).get("tools", {})
     screen = tools.get("screen", {})
@@ -141,6 +141,10 @@ def tool_permissions(spec, servers, *, chrome=False, isolated=False):
     cua = servers.get("cua-driver")
     if screen.get("server") != "cua-driver" and _cua_control(cua):
         computer = "control"
+    # Native plans enumerate the selected servers even with default inheritance.
+    if (computer is None and native_servers_known and "orrery-screen" not in servers
+            and "cua-driver" not in servers and "cua-driver" not in tools.get("mcp", ())):
+        computer = "off"
     mode = tools.get("browser_mode")
     browser = None
     if tools.get("browser_off") is True:

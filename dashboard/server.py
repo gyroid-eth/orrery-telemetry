@@ -58,7 +58,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs, urlencode
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 83
+API_GENERATION = 84
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -3492,6 +3492,7 @@ def _session_context_fields(row, session, registration, provenance, *, include_o
 
 def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, screen_launch=None, process_tree=None,
                        rotation_evidence=None, include_decode=True, include_codex_cwd=True):
+    native_servers_known = False
     name, program = row["name"], row.get("program")
     channels = (program in {"claude", "claude-code"}
                 and _uses_claude_channels(session.get("pane_pid"), process_tree))
@@ -3678,10 +3679,12 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
                     servers = plan.get("servers", {})
                     isolated = plan.get("inherit") is False and bool(spec and spec["base"] == "mail-only")
                     managed_screen = _child_tools_module().screen_mode(spec) is not None
+                    native_servers_known = isinstance(servers, dict) and "servers" in plan
             else:
                 spec = None
         computer, browser = agent_card.tool_permissions(
-            spec, servers if isinstance(servers, dict) else {}, chrome=chrome, isolated=isolated)
+            spec, servers if isinstance(servers, dict) else {}, chrome=chrome, isolated=isolated,
+            native_servers_known=native_servers_known)
         if browser is None and codex_browser_off:
             browser = False
         if kind == "claude" and spec and spec.get("browser_disabled"):
@@ -3711,6 +3714,8 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
     observed = agent_card.antigravity_tool_permissions(None) if kind == "antigravity" else {}
     if spec is not None:
         selected = spec["tools"]
+        if kind == "hermes" and launch.get("hermes_permission") in ("workspace-write", "danger-full-access"):
+            observed["_hermes_permission"] = launch["hermes_permission"]
         if computer is not None:
             observed["computer_use_source"] = "relay" if managed_screen and row.get("running") else "launch"
         if browser is not None:
@@ -4506,9 +4511,10 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             return {}, {}, {}
 
     @functools.cache
-    def browser_controls(browser_kind, configured):
+    def browser_controls(browser_kind, configured, standalone, hermes_permission):
         catalog = browser_catalog() if configured else (None, {}, {})
-        options, unavailable = _browser_control_options(browser_kind, *catalog)
+        options, unavailable = _browser_control_options(
+            browser_kind, *catalog, standalone=standalone, hermes_permission=hermes_permission)
         return options, unavailable, json.dumps(unavailable, sort_keys=True)
 
     @functools.cache
@@ -4785,7 +4791,11 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                        permission_resume_reason=_resume_unavailable(row["resume_capability"])["error"])
         browser_kind = "claude-code" if row.get("harness_kind") == "claude" else row.get("harness_kind")
         browser_catalog_loaded |= bool(row["permission_resume_supported"])
-        browser_options, browser_unavailable, browser_version = browser_controls(browser_kind, browser_catalog_loaded)
+        hermes_permission = row.pop("_hermes_permission", None)
+        if browser_kind == "hermes":
+            hermes_permission = os.environ.get("AGENTSTACK_HERMES_PERMISSION") or hermes_permission
+        browser_options, browser_unavailable, browser_version = browser_controls(
+            browser_kind, browser_catalog_loaded, row.get("parent_state") == "top", hermes_permission)
         cwd = row.get("cwd")
         computer_unavailable, computer_version = computer_controls(
             row.get("harness_kind"), row.get("computer_use_source"), cwd if isinstance(cwd, str) else None)
@@ -4796,7 +4806,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
 
         if stopped is not None:
             inputs = (tuple(row.get(field) for field in _PERMISSION_CONTROL_FIELDS), browser_options,
-                      browser_version, computer_version)
+                      browser_version, computer_version, hermes_permission)
             controls = _FINISHED_PERMISSION_CONTROLS.get(stopped.key, lambda: inputs, read_controls)
         else:
             controls = read_controls()
@@ -8669,6 +8679,22 @@ def _await_native_permission_resume(session, program, sid, identity, generation,
     return False
 
 
+def _native_prepare_options(launcher, state, document, tools, *, child_sandbox, ego_resume):
+    """Check the same saved terminal policy before exit and before native resume."""
+    options = {'child_sandbox': child_sandbox}
+    try:
+        inspect.signature(launcher.prepare_resume).bind_partial(**options)
+    except (TypeError, ValueError):
+        # Dashboard-only updates can still resume non-ego launches with older hooks.
+        options = {}
+    if ego_resume:
+        check = getattr(launcher, 'check_ego_resume', None)
+        if not options or check is None:
+            raise ValueError('Update the installed hooks to resume a WSL2 ego lite launch.')
+        check({**document, 'parent_agent': state.get('parent_agent')}, tools, **options)
+    return options
+
+
 def _do_resume_native(session, program, *, open_terminal=None, replace_husk=False,
                       expected_history_session_id=None, confirmed_history=None, confirmed_husk=None):
     started = mail_changed = was_retired = False
@@ -8683,29 +8709,17 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
         tools = module.native_tools_selection(Path(RUNTIME_DIR), state, document)
         ego_resume = (tools['tools'].get('browser_mode') == 'ego'
                       and getattr(_resume_child_tools(), 'ego_on_wsl', _is_wsl)())
-        child_sandbox = _child_sandbox_mode()
         launcher = _standard_catalog_module().thin_launcher()
-        prepare_resume = launcher.prepare_resume
-        # A dashboard-only update can keep the previous launcher's signature.
-        prepare_options = {'child_sandbox': child_sandbox}
+        child_sandbox = _child_sandbox_mode()
         try:
-            inspect.signature(prepare_resume).bind_partial(**prepare_options)
-        except (TypeError, ValueError):
-            prepare_options = {}
-        if ego_resume:
-            check_ego_resume = getattr(launcher, 'check_ego_resume', None)
-            if not prepare_options or check_ego_resume is None:
-                raise _ResumeCapabilityError('config_unrestorable',
-                                             'Update the installed hooks to resume a WSL2 ego lite launch.')
-            try:
-                check_ego_resume(
-                    {**document, 'parent_agent': state.get('parent_agent')}, tools, child_sandbox=child_sandbox)
-            except (OSError, ValueError) as exc:
-                raise _ResumeCapabilityError('config_unrestorable', str(exc)) from None
+            prepare_options = _native_prepare_options(
+                launcher, state, document, tools, child_sandbox=child_sandbox, ego_resume=ego_resume)
+        except (OSError, ValueError) as exc:
+            raise _ResumeCapabilityError('config_unrestorable', str(exc)) from None
         module.begin_resume(Path(RUNTIME_DIR), session, agent_id=registration['agent_id'],
                             project_key=registration['project_key'], program=program)
         started = True
-        prepare_resume(Path(RUNTIME_DIR), session, **prepare_options)
+        launcher.prepare_resume(Path(RUNTIME_DIR), session, **prepare_options)
         # Reuse existing-owner authentication; never create a replacement identity.
         registration = {**registration, 'model': document['model']}
         was_retired = _register_claude_resume(session, registration, state['registration_token'])
@@ -12612,7 +12626,16 @@ def _valid_permission_request(permission):
                 and permission["approval_mode"] != permission["previous_approval"]
                 and ("review" not in permission or isinstance(permission["review"], str)
                      and re.fullmatch("[0-9a-f]{64}", permission["review"]) is not None))
-    fields = set(permission) - {"history_session_id", "adopt", "personal_browser"}
+    ego_fields = {"browser_auth", "browser_profile"} & permission.keys()
+    if ego_fields:
+        if permission.get("browser_mode") != "ego":
+            return False
+        try:
+            _child_tools_module().normalize_selection(tools={
+                "browser_mode": "ego", **{key: permission[key] for key in ego_fields}})
+        except ValueError:
+            return False
+    fields = set(permission) - {"history_session_id", "adopt", "personal_browser"} - ego_fields
     if fields not in ({"computer_use"}, {"browser_mode"}, {"browser_use"}, {"computer_use", "browser_mode"}):
         return False
     sid = permission.get("history_session_id")
@@ -13334,20 +13357,23 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
     elif tools is not _TOOLS_UNSET and (browser := spec["tools"].get("personal_browser")):
         _check_managed_personal_browser(browser)
     managed_ego = spec["tools"].get("browser_mode") == "ego" and selection.ego_on_wsl()
+    if permission and permission.get("browser_mode") == "ego":
+        # WSL check_ego_launch below already probes the live profile list.
+        spec["tools"] = _resolve_ego_profile(spec["tools"], selection, check_live=not managed_ego)
     if managed_ego:
         if FRESH_MODE or GLOBAL_MODE or adopt:
             raise ValueError("ego lite on WSL2 requires an existing managed legacy launch.")
         if provider in harness_runtime.HARNESSES:
             document = module.native_resume_input(runtime, state)
-            standalone = not state.get("parent_agent")
-            approval_mode = approval or document.get("dsh_approval_mode")
+            if approval:
+                document = {**document, "dsh_approval_mode": approval}
+            _native_prepare_options(_standard_catalog_module().thin_launcher(), state, document, spec,
+                                    child_sandbox=_child_sandbox_mode(), ego_resume=True)
         else:
             standalone = bool(state.get("codex_standalone") or state.get("gemini_launch", {}).get("standalone"))
-            approval_mode = None
-        sandbox = _ego_launch_sandboxes(
-            standalone=standalone, dsh_approval_mode=approval_mode).get(provider)
-        selection.check_ego_launch(spec, provider=provider, sandbox=sandbox,
-                                   standalone=standalone, managed_resume=True)
+            sandbox = _ego_launch_sandboxes(standalone=standalone).get(provider)
+            selection.check_ego_launch(spec, provider=provider, sandbox=sandbox,
+                                       standalone=standalone, managed_resume=True)
     if provider == "antigravity":
         agy = _gemini_interactive_module(str(Path(HOOKS_DIR) / "gemini_interactive.py"))
         # A check_only request is the display forecast; the same call without
@@ -14515,11 +14541,11 @@ def _permission_browser_catalog():
     tools = _child_tools_module()
     config = tools.native_codex_config(resume=_child_resume_module())
     unavailable = {}
-    modes = tools.launch_browser_modes(config, unavailable=unavailable, legacy_new_spawn=False)
-    if tools.ego_on_wsl():
-        unavailable["ego"] = {
-            "reason": "Choose an ego lite profile at launch. Supported managed resumes reuse the saved profile."
-        }
+    resume = tools.ego_on_wsl() and not (FRESH_MODE or GLOBAL_MODE)
+    modes = tools.launch_browser_modes(
+        config, unavailable=unavailable, legacy_new_spawn=False, managed_resume=resume,
+        # Keep app readiness shared. A saved Hermes policy can override either child default.
+        ego_sandboxes={**_ego_launch_sandboxes(standalone=False), "hermes": "local"} if resume else None)
     personal = _managed_personal_catalog(_browser_prefs()["personal_browser"], tools, modes, config)
     if personal:
         return modes, unavailable, personal["status_by_harness"]
@@ -14529,13 +14555,28 @@ def _permission_browser_catalog():
         harnesses, tools, config, allow_cached=True)
 
 
-def _browser_control_options(browser_kind, modes, unavailable, personal_status):
+def _browser_control_options(browser_kind, modes, unavailable, personal_status, *, standalone=False,
+                             hermes_permission=None):
     """Keep an unavailable personal browser out of the card's options."""
     options = tuple((modes or {}).get(browser_kind, ("off",)))
     reasons = dict(unavailable or {})
     ego = reasons.get("ego")
     if ego and "harness_reasons" in ego:
         reasons["ego"] = {"reason": ego["harness_reasons"].get(browser_kind, ego["reason"])}
+    if "ego" in options and (browser_kind == "hermes" or standalone and browser_kind == "antigravity"):
+        tools = _child_tools_module()
+        if tools.ego_on_wsl():
+            if browser_kind == "hermes" and not standalone:
+                sandbox = {"workspace-write": "inherit", "danger-full-access": "local"}.get(hermes_permission)
+                if sandbox is None:
+                    sandbox = "inherit" if _child_sandbox_mode() == "on" else "local"
+            else:
+                sandbox = _ego_launch_sandboxes(standalone=True)[browser_kind]
+            reason = tools.ego_harness_reason(browser_kind, sandbox=sandbox, standalone=standalone,
+                                              managed_resume=True)
+            if reason:
+                options = tuple(mode for mode in options if mode != "ego")
+                reasons["ego"] = {"reason": reason}
     status = (personal_status or {}).get(browser_kind)
     if status and "state" in status:
         if status["unavailable"]:
@@ -15489,6 +15530,42 @@ def _load_child_tools(path):
     return module
 
 
+def _resolve_ego_profile(tools, tools_module, *, check_live=True):
+    """Resolve a normalized ego choice against Settings and the installed profiles."""
+    prefs = _browser_prefs()
+    public = (prefs["public_profile"] or {}).get("id")
+    logins = [entry["id"] for entry in prefs["login_profiles"]]
+    profile, auth = tools.get("browser_profile"), tools.get("browser_auth")
+    if not profile:
+        if auth == "login":
+            if len(logins) > 1:
+                raise ValueError("ego_profile_required: choose one login profile with tools.browser_profile")
+            if not logins:
+                raise ValueError("ego_profile_required: configure one login profile in Settings")
+            profile = logins[0]
+        elif auth == "public":
+            if not public:
+                raise ValueError("ego_public_profile_required: set the public profile in Settings")
+            profile = public
+        else:
+            raise ValueError("ego_profile_required: choose No sign-in or Sign in")
+    if auth == "public" and profile != public:
+        raise ValueError("ego_profile_missing: that id is not the public profile")
+    if auth == "login" and profile not in logins:
+        raise ValueError("ego_profile_missing: that id is not a configured login profile")
+    if profile == public:
+        auth = auth or "public"
+    elif profile in logins:
+        auth = auth or "login"
+    else:
+        raise ValueError("ego_profile_missing: choose a profile configured in Settings")
+    if check_live:
+        live = {entry["id"] for entry in tools_module.browser_profiles(strict=True)}
+        if profile not in live:
+            raise ValueError("ego_profile_missing: that profile is no longer in ego lite")
+    return {**tools, "browser_profile": profile, "browser_auth": auth}
+
+
 def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
                       chrome_device: str, *, provider_id: str | None = None,
                       install_home: str | None = None) -> tuple[tuple[str, ...], str | None]:
@@ -15540,41 +15617,10 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
                                                      sandbox=sandbox, standalone=standalone)
             if reason:
                 return (), reason
-        prefs = _browser_prefs()
-        public = (prefs["public_profile"] or {}).get("id")
-        logins = [entry["id"] for entry in prefs["login_profiles"]]
-        profile, auth = tools.get("browser_profile"), tools.get("browser_auth")
-        go_provider = str(provider_id or provider).lower() in {"go", "opencode", "opencode-go"} or str(provider_id or provider).lower().startswith("opencode")
-        if not profile:
-            if auth == "login":
-                if len(logins) > 1:
-                    return (), "ego_profile_required: choose one login profile with tools.browser_profile"
-                if not logins:
-                    return (), "ego_profile_required: configure one login profile in Settings"
-                profile = logins[0]
-            elif auth == "public" or (auth is None and go_provider):
-                if not public:
-                    return (), "ego_public_profile_required: set the public profile in Settings"
-                profile = public
-            else:
-                return (), "ego_profile_required: choose No sign-in or Sign in"
-        if auth == "public" and profile != public:
-            return (), "ego_profile_missing: that id is not the public profile"
-        if auth == "login" and profile not in logins:
-            return (), "ego_profile_missing: that id is not a configured login profile"
-        if profile == public:
-            auth = auth or "public"
-        elif profile in logins:
-            auth = auth or "login"
-        else:
-            return (), "ego_profile_missing: choose a profile configured in Settings"
         try:
-            live = {entry["id"] for entry in tools_module.browser_profiles(strict=True)}
-        except tools_module.EgoError as exc:
+            tools = _resolve_ego_profile(tools, tools_module)
+        except ValueError as exc:
             return (), str(exc)
-        if profile not in live:
-            return (), "ego_profile_missing: that profile is no longer in ego lite"
-        tools = {**tools, "browser_profile": profile, "browser_auth": auth}
     if "browser" in tools:
         device = tools["browser"]["device"]
         args += ["--tools", "browser:" + device if device else "browser"]

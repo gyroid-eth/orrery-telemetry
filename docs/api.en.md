@@ -117,7 +117,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":83}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":84}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -127,9 +127,9 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 - `scope_mode` (since API 62) reports the Mail scope of the standard Dashboard. **`instance`** (new, default for fresh installs) identifies a single Mail roster with `mail_instance_id`; **`project`** (legacy, preserved on existing installs) uses per-project namespaces. Clients can treat a missing `scope_mode` field on older responses as `project` (legacy). Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`.
 
-The ChatGPT read-only adapter supports standard API generations 37–50, 52, 53 and 55–83, and fresh generations 34–50, 52, 53 and 55–83. It checks the generation before reading the selected scope.
+The ChatGPT read-only adapter supports standard API generations 37–50, 52, 53 and 55–84, and fresh generations 34–50, 52, 53 and 55–84. It checks the generation before reading the selected scope.
 
-Before upgrading the Dashboard to API 83, update and restart the bundled MCP adapter. Older adapters that only support up to API 82 stop even read-only roster access on API 83.
+Before upgrading the Dashboard to API 84, update and restart the bundled MCP adapter. Older adapters that only support up to API 83 stop even read-only roster access on API 84.
 
 | Adapter and Dashboard | Result |
 |---|---|
@@ -920,6 +920,8 @@ Claude Channels launches and registered persistent agents are ineligible for per
 For a running generated Claude Code agent, the guarded exit records its default selection when the live terminal confirms that no explicit launch marker was allocated.
 
 Before stopping a running agent, add `check_only:true` to the request. Use the roster's bound `history_session_id` and exactly one change. `computer_use` accepts `off`, `view` or `control`. Starting in API 54, `browser_mode` accepts `off`, `temporary` or `personal`. Existing clients can still send the boolean `browser_use`. A successful check returns `{"ok":true,"action":"validated"}` without changing the saved selection or Mail registration.
+
+In legacy API 84 and later, send `"browser_mode":"ego"` with `"browser_auth":"public"` or `"browser_auth":"login"` inside `permission`, optionally alongside `computer_use`. Include `browser_profile` when several login profiles exist. A profile ID alone also determines the sign-in choice. Settings and live profile checks match spawn. Omit both fields to restart an existing ego selection unchanged. WSL2 excludes Claude resume and adoption. For mobile input, place these fields beside `value: "ego"` for the `browser_mode` action, or beside `browser_mode` inside `value` for the `permissions` action.
 
 ```json
 {"session":"SampleAgent","open":false,"check_only":true,"permission":{"history_session_id":"01234567-1234-1234-1234-012345678901","browser_mode":"temporary"}}

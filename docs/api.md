@@ -118,7 +118,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":83}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":84}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -128,9 +128,9 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 - `scope_mode` は API 62 から通常 Dashboard が返す Mail のスコープです。**`instance`（新しい方式・新規 install の既定）** は `mail_instance_id` で識別する単一の Mail 台帳、**`project`（古い方式・既存環境で維持）** は従来の project 単位の台帳です。`scope_mode` が無い旧応答は `project`（古い方式）として扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。
 
-ChatGPT の読み取りアダプターは、通常（standard）の API 37–50、52、53、55–83 と、fresh の API 34–50、52、53、55–83 に対応します。API 世代を検証してから次の範囲で読みます。
+ChatGPT の読み取りアダプターは、通常（standard）の API 37–50、52、53、55–84 と、fresh の API 34–50、52、53、55–84 に対応します。API 世代を検証してから次の範囲で読みます。
 
-Dashboard を API 83 に更新する前に、同梱 MCP アダプターを先に更新し、再起動してください。API 82 までの旧アダプターは API 83 に接続すると、一覧の読み取りも停止します。
+Dashboard を API 84 に更新する前に、同梱 MCP アダプターを先に更新し、再起動してください。API 83 までの旧アダプターは API 84 に接続すると、一覧の読み取りも停止します。
 
 | アダプターと Dashboard | 結果 |
 |---|---|
@@ -933,6 +933,8 @@ Claude Channels で起動したエージェントと、登録済みの常駐エ�
 生成済みで稼働中の Claude Code は、端末に明示選択の起動マーカーがないことを確認してから、権限付きの終了時に既定を記録します。
 
 稼働中の対象には、まず `check_only:true` を付けてリクエストします。`history_binding: bound` の `history_session_id` と変更欄を一つ指定します。`computer_use` は `off`、`view`、`control`、API 54 の `browser_mode` は `off`、`temporary`、`personal` です。従来のクライアントは引き続き真偽値の `browser_use` を指定できます。この確認に成功すると、起動設定や Mail 登録を変更せずに `{"ok":true,"action":"validated"}` を返します。
+
+API 84 以降の legacy では、単独変更と一括変更のどちらでも、`permission` に `"browser_mode":"ego"` と `"browser_auth":"public"` または `"browser_auth":"login"` を指定できます。ログイン候補が複数ある場合は `browser_profile` に ID も指定します。ID だけでも認証種別を解決できます。設定と実在の照合は起動時と同じです。既存の ego を同じ設定で再起動する場合は両方省略できます。WSL2 の Claude 再開や新規の管理下への移行には使えません。モバイル入力の `browser_mode` アクションでは `value: "ego"` と同じ階層に、`permissions` では `value` 内の `browser_mode` と同じ階層に認証種別と ID を置きます。
 
 ```json
 {"session":"SampleAgent","open":false,"check_only":true,"permission":{"history_session_id":"01234567-1234-1234-1234-012345678901","browser_mode":"temporary"}}
