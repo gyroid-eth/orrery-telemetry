@@ -288,8 +288,8 @@ def personal_skills(document, facts, product_root):
         farm = state / 'dsh-agents-home'
     if farm is not None:
         # The launch plan includes resume overrides. The original tools can be stale.
-        selection = document.get('mcp_selection') or {}
-        if 'browser_mode' not in selection:
+        selection = document.get('mcp_selection')
+        if selection is None:
             spec = document.get('tools') or {}
             selection = spec.get('tools', spec)
         include_ego = selection.get('browser_mode') == 'ego'

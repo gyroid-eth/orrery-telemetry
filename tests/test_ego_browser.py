@@ -18,11 +18,21 @@ from types import SimpleNamespace
 
 import pytest
 
-from dashboard import server
+from dashboard import mobile_input, server
 from dashboard.mobile_spawn import MobileSpawn
 from hooks import child_tools, claude_chrome_policy, harness_child
 from _dashboard_http_fixture import dashboard_http_fixture, install_offline_quotas
 from test_mobile_relay import serving
+
+
+@pytest.mark.parametrize(("profile", "valid"), [
+    ("a", True), ("Profile 1", True), ("a" * 64, True), ("a" * 65, False), ("", False),
+    *[("a" + char + "b", False) for char in (",", "'", '"', "\\", "\x00", "\n", "\x1f")],
+])
+def test_profile_id_boundaries_match_across_inputs(profile, valid):
+    assert bool(child_tools.PROFILE_ID_RE.fullmatch(profile)) == valid
+    assert bool(server._browser_profile_entry({"id": profile})) == valid
+    assert mobile_input._valid_browser_choice("ego", {"browser_profile": profile}) == valid
 
 
 def test_ego_requires_mode_and_accepts_profile_id():
@@ -485,6 +495,23 @@ def test_wsl_catalog_distinguishes_standalone_and_parented_policies(wsl_ego, mon
     assert "managed local Hermes terminal backend" in ego["hermes_workspace_reason"]
     assert ego["dsh_full_access_reason"] == ""
     assert server._ego_launch_sandboxes(standalone=False, dsh_approval_mode="danger-full-access")["dsh"] == "danger-full-access"
+
+
+@pytest.mark.parametrize(("kind", "standalone_sandbox", "allowed"), [
+    ("hermes", "off", False), ("antigravity", "inherit", False),
+    ("antigravity", "on", False), ("antigravity", "off", True),
+])
+def test_wsl_permission_options_respect_top_level_policy(wsl_ego, monkeypatch, kind, standalone_sandbox, allowed):
+    monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
+    monkeypatch.setattr(server, "_child_sandbox_mode", lambda: "off")
+    monkeypatch.setattr(server.codex_models, "read_launcher_setting", lambda key, **_:
+                        standalone_sandbox if key == "AGENTSTACK_GEMINI_STANDALONE_SANDBOX" else None)
+    catalog = ({kind: ["off", "ego"]}, {}, {})
+    options, reasons = server._browser_control_options(kind, *catalog, standalone=True)
+    assert ("ego" in options) == allowed
+    if not allowed:
+        assert reasons["ego"]["reason"]
+    assert "ego" in server._browser_control_options(kind, *catalog)[0]
 
 
 def test_wsl_mobile_keeps_standalone_ego_policy_for_native_harnesses():
@@ -1131,3 +1158,41 @@ def test_wsl_gemini_headless_launcher_rejects_ego_before_registration(tmp_path, 
                             env=env, capture_output=True, text=True, timeout=10)
     assert result.returncode == 2
     assert "requires a managed interactive Antigravity launch" in result.stderr
+
+
+@pytest.mark.parametrize(("permission", "sandbox", "parent", "allowed"), [
+    ("workspace-write", "off", "Parent", False),
+    ("danger-full-access", "on", "Parent", True),
+    ("danger-full-access", "off", None, False),
+])
+def test_wsl_hermes_jump_checks_saved_permission_before_exit(
+        wsl_ego, tmp_path, monkeypatch, permission, sandbox, parent, allowed):
+    from hooks import child_resume
+
+    state = {"parent_agent": parent, "agent_id": 1, "harness_state_dir": str(tmp_path)}
+    document = {"program": "hermes", "hermes_permission": permission}
+    old = {"base": "default", "tools": {"browser_mode": "off"}}
+    monkeypatch.delenv("AGENTSTACK_HERMES_PERMISSION", raising=False)
+    monkeypatch.setenv("AGENTSTACK_CLAUDE_JSON", str(tmp_path / "absent"))
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "_child_resume_module", lambda: child_resume)
+    monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
+    monkeypatch.setattr(server, "_child_sandbox_mode", lambda: sandbox)
+    monkeypatch.setattr(server, "_standard_catalog_module", lambda: SimpleNamespace(thin_launcher=lambda: harness_child))
+    monkeypatch.setattr(server, "_child_session_live", lambda *_: True)
+    monkeypatch.setattr(server, "tmux_state", lambda: {"Worker": {"session_id": "$1"}})
+    monkeypatch.setattr(server, "_permission_resume_material", lambda *a, **kw:
+                        ("hermes", "hermes", state, None, old, str(tmp_path)))
+    monkeypatch.setattr(server, "_browser_prefs", lambda: {"public_profile": {"id": "public-id"}, "login_profiles": []})
+    monkeypatch.setattr(server, "_mcp_tool_parameters", lambda _: {"existing_agent_id"})
+    monkeypatch.setattr(child_resume, "native_resume_input", lambda *_: document)
+    monkeypatch.setattr(harness_child, "child_tools", child_tools)
+    monkeypatch.setattr(child_tools, "native_codex_config", lambda **_: {})
+    monkeypatch.setattr(child_tools, "_require_ego_binary", lambda: "fixture")
+    monkeypatch.setattr(child_tools, "_ego_profiles", lambda _: [{"id": "public-id"}])
+
+    result = server.do_jump("Worker", check_only=True, permission={
+        "history_session_id": "session-one", "browser_mode": "ego", "browser_auth": "public"})
+    assert result["ok"] is allowed, result
+    if not allowed:
+        assert "managed local Hermes" in result["error"]

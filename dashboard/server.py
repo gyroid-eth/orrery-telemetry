@@ -4509,9 +4509,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             return {}, {}, {}
 
     @functools.cache
-    def browser_controls(browser_kind, configured):
+    def browser_controls(browser_kind, configured, standalone):
         catalog = browser_catalog() if configured else (None, {}, {})
-        options, unavailable = _browser_control_options(browser_kind, *catalog)
+        options, unavailable = _browser_control_options(browser_kind, *catalog, standalone=standalone)
         return options, unavailable, json.dumps(unavailable, sort_keys=True)
 
     @functools.cache
@@ -4788,7 +4788,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                        permission_resume_reason=_resume_unavailable(row["resume_capability"])["error"])
         browser_kind = "claude-code" if row.get("harness_kind") == "claude" else row.get("harness_kind")
         browser_catalog_loaded |= bool(row["permission_resume_supported"])
-        browser_options, browser_unavailable, browser_version = browser_controls(browser_kind, browser_catalog_loaded)
+        browser_options, browser_unavailable, browser_version = browser_controls(
+            browser_kind, browser_catalog_loaded, row.get("parent_state") == "top")
         cwd = row.get("cwd")
         computer_unavailable, computer_version = computer_controls(
             row.get("harness_kind"), row.get("computer_use_source"), cwd if isinstance(cwd, str) else None)
@@ -8672,6 +8673,22 @@ def _await_native_permission_resume(session, program, sid, identity, generation,
     return False
 
 
+def _native_prepare_options(launcher, state, document, tools, *, child_sandbox, ego_resume):
+    """Check the same saved terminal policy before exit and before native resume."""
+    options = {'child_sandbox': child_sandbox}
+    try:
+        inspect.signature(launcher.prepare_resume).bind_partial(**options)
+    except (TypeError, ValueError):
+        # Dashboard-only updates can still resume non-ego launches with older hooks.
+        options = {}
+    if ego_resume:
+        check = getattr(launcher, 'check_ego_resume', None)
+        if not options or check is None:
+            raise ValueError('Update the installed hooks to resume a WSL2 ego lite launch.')
+        check({**document, 'parent_agent': state.get('parent_agent')}, tools, **options)
+    return options
+
+
 def _do_resume_native(session, program, *, open_terminal=None, replace_husk=False,
                       expected_history_session_id=None, confirmed_history=None, confirmed_husk=None):
     started = mail_changed = was_retired = False
@@ -8686,29 +8703,17 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
         tools = module.native_tools_selection(Path(RUNTIME_DIR), state, document)
         ego_resume = (tools['tools'].get('browser_mode') == 'ego'
                       and getattr(_resume_child_tools(), 'ego_on_wsl', _is_wsl)())
-        child_sandbox = _child_sandbox_mode()
         launcher = _standard_catalog_module().thin_launcher()
-        prepare_resume = launcher.prepare_resume
-        # A dashboard-only update can keep the previous launcher's signature.
-        prepare_options = {'child_sandbox': child_sandbox}
+        child_sandbox = _child_sandbox_mode()
         try:
-            inspect.signature(prepare_resume).bind_partial(**prepare_options)
-        except (TypeError, ValueError):
-            prepare_options = {}
-        if ego_resume:
-            check_ego_resume = getattr(launcher, 'check_ego_resume', None)
-            if not prepare_options or check_ego_resume is None:
-                raise _ResumeCapabilityError('config_unrestorable',
-                                             'Update the installed hooks to resume a WSL2 ego lite launch.')
-            try:
-                check_ego_resume(
-                    {**document, 'parent_agent': state.get('parent_agent')}, tools, child_sandbox=child_sandbox)
-            except (OSError, ValueError) as exc:
-                raise _ResumeCapabilityError('config_unrestorable', str(exc)) from None
+            prepare_options = _native_prepare_options(
+                launcher, state, document, tools, child_sandbox=child_sandbox, ego_resume=ego_resume)
+        except (OSError, ValueError) as exc:
+            raise _ResumeCapabilityError('config_unrestorable', str(exc)) from None
         module.begin_resume(Path(RUNTIME_DIR), session, agent_id=registration['agent_id'],
                             project_key=registration['project_key'], program=program)
         started = True
-        prepare_resume(Path(RUNTIME_DIR), session, **prepare_options)
+        launcher.prepare_resume(Path(RUNTIME_DIR), session, **prepare_options)
         # Reuse existing-owner authentication; never create a replacement identity.
         registration = {**registration, 'model': document['model']}
         was_retired = _register_claude_resume(session, registration, state['registration_token'])
@@ -13354,15 +13359,15 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
             raise ValueError("ego lite on WSL2 requires an existing managed legacy launch.")
         if provider in harness_runtime.HARNESSES:
             document = module.native_resume_input(runtime, state)
-            standalone = not state.get("parent_agent")
-            approval_mode = approval or document.get("dsh_approval_mode")
+            if approval:
+                document = {**document, "dsh_approval_mode": approval}
+            _native_prepare_options(_standard_catalog_module().thin_launcher(), state, document, spec,
+                                    child_sandbox=_child_sandbox_mode(), ego_resume=True)
         else:
             standalone = bool(state.get("codex_standalone") or state.get("gemini_launch", {}).get("standalone"))
-            approval_mode = None
-        sandbox = _ego_launch_sandboxes(
-            standalone=standalone, dsh_approval_mode=approval_mode).get(provider)
-        selection.check_ego_launch(spec, provider=provider, sandbox=sandbox,
-                                   standalone=standalone, managed_resume=True)
+            sandbox = _ego_launch_sandboxes(standalone=standalone).get(provider)
+            selection.check_ego_launch(spec, provider=provider, sandbox=sandbox,
+                                       standalone=standalone, managed_resume=True)
     if provider == "antigravity":
         agy = _gemini_interactive_module(str(Path(HOOKS_DIR) / "gemini_interactive.py"))
         # A check_only request is the display forecast; the same call without
@@ -14543,13 +14548,23 @@ def _permission_browser_catalog():
         harnesses, tools, config, allow_cached=True)
 
 
-def _browser_control_options(browser_kind, modes, unavailable, personal_status):
+def _browser_control_options(browser_kind, modes, unavailable, personal_status, *, standalone=False):
     """Keep an unavailable personal browser out of the card's options."""
     options = tuple((modes or {}).get(browser_kind, ("off",)))
     reasons = dict(unavailable or {})
     ego = reasons.get("ego")
     if ego and "harness_reasons" in ego:
         reasons["ego"] = {"reason": ego["harness_reasons"].get(browser_kind, ego["reason"])}
+    # The shared catalog uses child defaults. Top-level terminal policies can be stricter.
+    if standalone and browser_kind in {"hermes", "antigravity"} and "ego" in options:
+        tools = _child_tools_module()
+        if tools.ego_on_wsl():
+            sandbox = _ego_launch_sandboxes(standalone=True)[browser_kind]
+            reason = tools.ego_harness_reason(browser_kind, sandbox=sandbox, standalone=True,
+                                              managed_resume=True)
+            if reason:
+                options = tuple(mode for mode in options if mode != "ego")
+                reasons["ego"] = {"reason": reason}
     status = (personal_status or {}).get(browser_kind)
     if status and "state" in status:
         if status["unavailable"]:

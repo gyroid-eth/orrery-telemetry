@@ -302,9 +302,10 @@ class ThinTests(unittest.TestCase):
             self.assertFalse((farm / 'skills/ego-browser').exists())
             record = thin.read(self.state / 'personal-skills.json')
             self.assertEqual(record['agents_home'], str(farm))
-            plan = thin.generate({**self.doc, 'program': 'dsh',
-                                  'personal_skills_home': str(personal),
-                                  'tools': {'browser_mode': 'ego'}})
+            legacy = dict(self.doc, program='dsh', personal_skills_home=str(personal),
+                          tools={'browser_mode': 'ego'})
+            legacy.pop('mcp_selection')
+            plan = thin.generate(legacy)
             farm = Path(plan['env']['DSH_AGENTS_HOME'])
             self.assertTrue((farm / 'skills/ego-browser').is_symlink())
 
@@ -326,7 +327,7 @@ class ThinTests(unittest.TestCase):
                 patch.object(child.child_tools, 'ego_binary', return_value=None), \
                 patch.object(child.child_tools, 'native_codex_config', return_value={}), \
                 patch.dict(os.environ, {'AGENTSTACK_CLAUDE_JSON': str(self.root / 'absent')}):
-            for mode, override in [('view', None), ('off', {'browser_mode': 'off'}),
+            for mode, override in [('view', None), ('off', {}), ('off', {'browser_mode': 'off'}),
                                    ('control', dict(ego, screen={'server': 'orrery-screen', 'access': 'operate'}))]:
                 spec = None if override is None else {'base': 'default', 'tools': override}
                 child.generate_plan(doc, {'python': sys.executable}, tools=spec)
@@ -336,6 +337,7 @@ class ThinTests(unittest.TestCase):
                 self.assertEqual((farm / 'skills/ego-browser').is_symlink(), mode != 'off')
                 if mode == 'off':
                     self.assertNotIn('orrery-screen', servers)
+                    self.assertNotIn('public-id', Path(doc['instructions_file']).read_text())
                 else:
                     self.assertEqual(servers['orrery-screen']['args'], [mode])
                     self.assertIn('public-id', Path(doc['instructions_file']).read_text())
