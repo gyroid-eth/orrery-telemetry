@@ -40,10 +40,7 @@ AGY_STEER_STATE = "@orrery-agy-steer-state"
 AGY_STEER_CHECK_INTERVAL = .25
 AGY_STEER_RENEW_NS = 2_500_000_000
 AGY_STEER_OBSERVATION_NS = 5_000_000_000
-# An empty queue omits pending_input_count. With an unverified version, an
-# omitted field alone cannot establish that it reports pending input at all.
-AGY_STEER_STATUS_VERSIONS = ("1.5.21", "1.5.22", "1.5.27", "1.5.28")
-# Other versions get "v1:unsupported-version:<version>" in the same option. It
+# Unsupported versions get "v1:unsupported-version:<version>" in the same option. It
 # lets the host name the refusal and never authorizes a key. Only plain
 # version numbers are published, so the value stays one tmux argument.
 AGY_STEER_VERSION = re.compile(r"[0-9]{1,4}(?:\.[0-9]{1,6}){1,3}")
@@ -304,6 +301,12 @@ def _revoke_failed_steer_observation(env, path, observed_ns, observation=None):
         _withdraw_steer_proof(env)
 
 
+def _supports_agy_steer(version):
+    # Empty queues omit pending_input_count. Recheck that contract for each new minor.
+    match = isinstance(version, str) and re.fullmatch(r"1\.5\.([1-9][0-9]{1,5})", version)
+    return bool(match) and int(match[1]) >= 21
+
+
 def _observe_steer_status(env, payload):
     path = env.get("AGENTSTACK_GEMINI_STEER_READY")
     if not path:
@@ -312,11 +315,11 @@ def _observe_steer_status(env, payload):
     observed_ns = time.monotonic_ns()
     pending = payload.get("pending_input_count", 0)
     version = payload.get("version")
-    unsupported = (payload.get("product") == "antigravity" and isinstance(version, str)
-                   and version not in AGY_STEER_STATUS_VERSIONS
+    antigravity = payload.get("product") == "antigravity"
+    supported = antigravity and _supports_agy_steer(version)
+    unsupported = (antigravity and not supported and isinstance(version, str)
                    and AGY_STEER_VERSION.fullmatch(version) is not None)
-    ready = (payload.get("product") == "antigravity"
-             and version in AGY_STEER_STATUS_VERSIONS
+    ready = (supported
              and payload.get("agent_state") in ("working", "tool_use")
              and type(pending) is int and pending == 0
              and payload.get("tool_confirmation_pending", False) is False
