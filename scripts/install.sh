@@ -6379,6 +6379,10 @@ import sys
 
 out = pathlib.Path(sys.argv[1])
 manifest_path = pathlib.Path(sys.argv[22])
+import fcntl
+# Use a stable inode across atomic manifest replacements.
+manifest_lock = os.open(manifest_path.parent, os.O_RDONLY | os.O_DIRECTORY)
+fcntl.flock(manifest_lock, fcntl.LOCK_EX)
 service_kind = sys.argv[2]
 service_path = sys.argv[3]
 mail_service_kind = sys.argv[4]

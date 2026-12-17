@@ -6,48 +6,147 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
+import secrets
+import sys
+import fcntl
+from contextlib import contextmanager
 
 
-def read(path):
+def unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate record key")
+    return result
+
+
+def read(path, private=False):
     if path.resolve() != path or not path.is_file():
         raise ValueError(f"unsafe or missing record {path}")
-    data = json.loads(path.read_text())
+    info = path.stat()
+    if info.st_uid != os.getuid() or (private and info.st_mode & 0o077):
+        raise ValueError(f"unsafe record permissions {path}")
+    data = json.loads(path.read_text(), object_pairs_hook=unique)
     if not isinstance(data, dict):
         raise ValueError(f"invalid record {path}")
     return data
 
 
+def paths(value, cwd):
+    if isinstance(value, dict):
+        for item in value.values():
+            yield from paths(item, cwd)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from paths(item, cwd)
+    elif isinstance(value, str):
+        for token in {value, *value.split()}:
+            token = token.strip("'\"")
+            if token.startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", token):
+                token = token.partition("=")[2]
+            if not token or "://" in token:
+                continue
+            for part in token.split(":"):
+                if not part:
+                    continue
+                path = Path(part).expanduser() if part.startswith("~/") else Path(part)
+                if not path.is_absolute():
+                    if cwd is None:
+                        raise ValueError("unknown process working directory")
+                    path = cwd / path
+                # Keep the containing venv even if bin/python links outside it.
+                yield path.parent.resolve() / path.name
+                yield path.resolve()
+
+
+def inspect(command):
+    result = subprocess.run(command, capture_output=True, check=True, timeout=30)
+    if result.stderr or not result.stdout.strip():
+        raise ValueError(f"incomplete inventory from {command[0]}")
+    return os.fsdecode(result.stdout)
+
+
 def processes():
-    # Scripts may appear only in argv, mapped files and cwd only in lsof.
-    output = []
-    for command in (["ps", "-axww", "-o", "command="],
-                    ["lsof", "-nP", "-u", str(os.getuid()), "-Fn"]):
-        result = subprocess.run(command, capture_output=True, check=True, timeout=30)
-        if result.stderr or not result.stdout.strip():
-            raise ValueError(f"incomplete inventory from {command[0]}")
-        output.append(result.stdout)
-    return b"\n".join(output)
+    return process_paths(["-u", str(os.getuid())], ["-U", str(os.getuid())])
 
 
-def owned(root, roots, mail):
+def process_paths(lsof_filter, ps_filter):
+    listing = inspect(["lsof", "-nP", *lsof_filter, "-F0pfn"])
+    cwd = {}
+    refs = set()
+    pid = field = None
+    for item in listing.split("\0"):
+        item = item.lstrip("\n")
+        if item.startswith("p"):
+            pid = item[1:]
+        elif item.startswith("f"):
+            field = item[1:]
+        elif item.startswith("n") and pid:
+            if field == "cwd" and item.startswith("n/") and Path(item[1:]).is_dir():
+                cwd[pid] = Path(item[1:]).resolve(strict=True)
+            if item.startswith("n/"):
+                refs.add(Path(item[1:]).resolve())
+    if not cwd:
+        raise ValueError("missing process working directories")
+    listing = inspect(["ps", "-ww", *ps_filter, "-o", "pid=,command="])
+    for line in listing.splitlines():
+        pid, command = line.split(None, 1)
+        if pid == str(os.getpid()):
+            continue
+        directory = cwd.get(pid)
+        if sys.platform.startswith("linux"):
+            try:
+                proc = Path("/proc") / pid
+                args = os.fsdecode((proc / "cmdline").read_bytes()).split("\0")
+                if not any(args):
+                    continue
+                try:
+                    directory = (proc / "cwd").resolve(strict=True)
+                except PermissionError:
+                    # A parenthesized process title is not a relative executable.
+                    if re.fullmatch(r"\([^/]+\)", args[0]):
+                        args = args[1:]
+            except FileNotFoundError:
+                if proc.exists():
+                    raise ValueError("unknown process cwd")
+                continue
+        else:
+            if pid not in cwd:
+                try:
+                    os.kill(int(pid), 0)
+                except ProcessLookupError:
+                    continue
+            args = command
+        refs.update(paths(args, directory))
+    return refs
+
+
+def referenced(root, refs):
+    return any(path.is_relative_to(root) for path in refs)
+
+
+def owned(root, roots, mail, original=None):
+    original = original or root
     if root.resolve() != root or not root.is_dir() or root.is_mount():
         return False
     if mail:
         if not re.fullmatch("[0-9a-f]{40}", root.name) or set(root.iterdir()) != {root / "venv"}:
             return False
-        data = read(root / "venv/.orrery-venv-origin.json")
+        venv = root / "venv"
+        if (venv.resolve() != venv or not (venv / "pyvenv.cfg").is_file()
+                or not (venv / "bin/python").is_file()):
+            return False
+        data = read(venv / ".orrery-venv-origin.json", private=True)
         return (data.get("kind") == "orrery-mail-venv-origin-v1"
                 and data.get("managed_checkout_build") is True and data.get("source_id") == root.name)
     receipt = root / ".orrery-managed-install.json"
     data = read(receipt)
     details = data.get("details")
     profiles = root / "profiles"
-    return (str(root) in roots and data.get("complete") is True
-            and data.get("harness") == root.parent.name and isinstance(details, dict)
-            and details.get("managed_root") == str(root)
-            and details.get("generation_receipt") == str(receipt)
-            and profiles.is_symlink() and profiles.readlink() == root.parent / "profiles")
+    return (str(original) in roots and data.get("complete") is True
+            and data.get("harness") == original.parent.name and isinstance(details, dict)
+            and details.get("managed_root") == str(original)
+            and details.get("generation_receipt") == str(original / receipt.name)
+            and profiles.is_symlink() and profiles.readlink() == original.parent / "profiles")
 
 
 def targets(base, state, manual):
@@ -66,11 +165,7 @@ def targets(base, state, manual):
             or metadata.parent.parent != base.parent / "renders"
             or mail.get("deployment_identified") is not True):
         raise ValueError("unidentified deployment")
-    deployment = read(metadata)
-    if (deployment.get("kind") != "orrery-mail-deployment-v1"
-            or deployment.get("candidate_venv") != str(current)
-            or deployment.get("source_id") != current.parent.name):
-        raise ValueError("deployment mismatch")
+    deployment = read(metadata, private=True)
     update = mail.get("update") or {}
     old = mail.get("previous_candidate_venv") or update.get("previous_candidate_venv")
     if old and (Path(old).parent.parent != base or Path(old).name != "venv"
@@ -79,19 +174,129 @@ def targets(base, state, manual):
     return current.parent.name, Path(old).parent.name if old else manual, deployment
 
 
-def save(path, state):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w") as stream:
-        try:
-            json.dump(state, stream, ensure_ascii=False, indent=2)
+def deployment_matches(metadata, candidate, state):
+    mail = state["agent_mail"]
+    service_env = metadata.with_name("service.env")
+    data = read(metadata, private=True)
+    expected = {
+        "kind": "orrery-mail-deployment-v1",
+        "candidate_venv": str(candidate / "venv"),
+        "enroll_bin": str(candidate / "venv/bin/agentstack-enroll"),
+        "source_id": candidate.name,
+        "state_root": mail["state_root"],
+        "mcp_url": state["env"]["AGENTSTACK_MCP_URL"],
+        "service_env": str(service_env),
+    }
+    return (service_env.resolve() == service_env and service_env.is_file()
+            and service_env.stat().st_uid == os.getuid() and not service_env.stat().st_mode & 0o077
+            and all(value and data.get(key) == value for key, value in expected.items()))
+
+
+def validate_pair(base, state, manual, roots):
+    current, old, record = targets(base, state, manual)
+    mail = base.name == "candidates"
+    entries = set(base.iterdir())
+    if current == old or (manual is not None and manual != old):
+        raise ValueError("ambiguous previous generation")
+    for name in (current, old):
+        if (not name or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name)
+                or name == "profiles" or base / name not in entries
+                or not owned(base / name, roots, mail)):
+            raise ValueError("unverified current or previous generation")
+    if mail:
+        metadata = Path(state["agent_mail"]["deployment_metadata"])
+        if (metadata.name != "deployment.json"
+                or state["agent_mail"]["service_env"] != str(metadata.with_name("service.env"))
+                or not deployment_matches(metadata, base / current, state)):
+            raise ValueError("current render mismatch")
+        update = state["agent_mail"].get("update") or {}
+        previous_env = update.get("previous_service_env")
+        for other in metadata.parent.parent.glob("*/deployment.json"):
+            if previous_env and str(other.with_name("service.env")) != previous_env:
+                continue
+            try:
+                if deployment_matches(other, base / old, state):
+                    break
+            except (ValueError, OSError, RuntimeError):
+                continue
+        else:
+            raise ValueError("previous render not verified")
+    return current, old, record
+
+
+@contextmanager
+def directory(path, parent=None):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def check_identity(path, info):
+    if path.resolve() != path or not os.path.samestat(path.lstat(), info):
+        raise ValueError(f"directory changed: {path}")
+
+
+def discard(root, identity, parent_info, roots, mail, verify):
+    base = root.parent
+    name = ".cleanup-" + secrets.token_hex(16)
+    with directory(base) as parent:
+        if not os.path.samestat(os.fstat(parent), parent_info):
+            raise ValueError("parent changed")
+        os.mkdir(name, 0o700, dir_fd=parent)
+        with directory(name, parent) as staging:
+            stage_info = os.fstat(staging)
+            if stage_info.st_uid != os.getuid() or stage_info.st_mode & 0o077:
+                raise ValueError("unsafe staging directory")
+            check_identity(base, parent_info)
+            check_identity(root, identity)
+            os.rename(root.name, root.name, src_dir_fd=parent, dst_dir_fd=staging)
+            moved = base / name / root.name
+            # Leave an unexpected object untouched for manual recovery.
+            try:
+                check_identity(base, parent_info)
+                check_identity(moved.parent, stage_info)
+                check_identity(moved, identity)
+                verify()
+                check_identity(base, parent_info)
+                check_identity(moved.parent, stage_info)
+                check_identity(moved, identity)
+                if not owned(moved, roots, mail, original=root):
+                    raise ValueError("ownership changed")
+                shutil.rmtree(root.name, dir_fd=staging)
+            except Exception as error:
+                raise ValueError(f"cleanup interrupted at {moved}: {error}") from error
+        os.rmdir(name, dir_fd=parent)
+
+
+def save(path, state, updated, parent):
+    name = ".manifest-" + secrets.token_hex(16)
+    fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=parent)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            json.dump(updated, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-            os.replace(stream.name, path)
-        finally:
-            Path(stream.name).unlink(missing_ok=True)
+        check_identity(path.parent, os.fstat(parent))
+        if read(path) != state:
+            raise ValueError("manifest changed before publication")
+        os.replace(name, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+    finally:
+        try:
+            os.unlink(name, dir_fd=parent)
+        except FileNotFoundError:
+            pass
 
 
 def cleanup(install, apply=False, previous=None):
+    with directory(install) as parent:
+        fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run(install, apply, previous, parent)
+
+
+def run(install, apply, previous, parent):
     manifest = install / "install-state.json"
     state = read(manifest)
     roots = state.get("managed_harness_roots", [])
@@ -108,45 +313,46 @@ def cleanup(install, apply=False, previous=None):
         try:
             if base.resolve() != base or (base / "profiles").is_symlink():
                 raise ValueError("redirected base or profiles")
-            current, old, record = targets(base, state, manual)
-            if current == old or not all(
-                    name and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name)
-                    and name != "profiles" and (base / name).is_dir()
-                    and not (base / name).is_symlink() for name in (current, old)):
-                raise ValueError("current or distinct previous generation unknown")
+            parent_info = base.lstat()
+            current, old, record = validate_pair(base, state, manual, roots)
             entries = sorted(base.iterdir())
-            if base / current not in entries or base / old not in entries:
-                raise ValueError("generation spelling mismatch")
-            if mail and any((base / name / "venv").is_symlink() for name in (current, old)):
-                raise ValueError("redirected venv")
         except (ValueError, OSError, KeyError, TypeError, RuntimeError, AttributeError) as error:
             print("skip", kind, error)
             continue
-        references = json.dumps(({**state, "managed_harness_roots": []}, record), ensure_ascii=False)
+        references = set(paths(({**state, "managed_harness_roots": []}, record), install))
         for root in entries:
             if root.name in (current, old, manual, "profiles", "current.json"):
                 continue
             try:
+                identity = root.lstat()
                 proven = owned(root, roots, mail)
             except (ValueError, OSError, RuntimeError):
                 proven = False
-            if not proven or json.dumps(str(root), ensure_ascii=False)[1:-1] in references or os.fsencode(root) in inventory:
+            if not proven or referenced(root, references) or referenced(root, inventory):
                 print("skip", root)
                 continue
             if apply:
-                if (os.fsencode(root) in processes() or read(manifest) != state
-                        or targets(base, state, manual) != (current, old, record)
-                        or not owned(root, roots, mail)):
-                    raise ValueError("process or installation changed, stopping")
-                shutil.rmtree(root)
+                def verify():
+                    check_identity(install, os.fstat(parent))
+                    if (read(manifest) != state
+                            or referenced(root, paths(({**state, "managed_harness_roots": []}, record), install))
+                            or validate_pair(base, state, manual, roots) != (current, old, record)):
+                        raise ValueError("installation changed, stopping")
+
+                if referenced(root, processes()):
+                    raise ValueError("process inventory changed")
+                verify()
+                discard(root, identity, parent_info, roots, mail, verify)
                 if not mail:
-                    roots[:] = [name for name in roots if name != str(root)]
-                    save(manifest, state)
+                    roots = [name for name in roots if name != str(root)]
+                    updated = {**state, "managed_harness_roots": roots}
+                    save(manifest, state, updated, parent)
+                    state = updated
             print("removed" if apply else "would remove", root)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--install-dir", type=Path, default=Path.home() / ".agentstack")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true")
