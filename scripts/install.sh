@@ -6379,6 +6379,10 @@ import sys
 
 out = pathlib.Path(sys.argv[1])
 manifest_path = pathlib.Path(sys.argv[22])
+import fcntl
+# Use a stable inode across atomic manifest replacements.
+manifest_lock = os.open(manifest_path.parent, os.O_RDONLY | os.O_DIRECTORY)
+fcntl.flock(manifest_lock, fcntl.LOCK_EX)
 service_kind = sys.argv[2]
 service_path = sys.argv[3]
 mail_service_kind = sys.argv[4]
@@ -6631,6 +6635,11 @@ manifest = {
 manifest["agent_mail"]["provider"] = "agentstack"
 manifest["agent_mail"]["state_root"] = "$NATIVE_MAIL_STATE_ROOT"
 manifest["agent_mail"]["candidate_venv"] = "$NATIVE_MAIL_VENV"
+old_mail = previous.get("agent_mail") or {}
+rollback = old_mail.get("candidate_venv")
+if rollback == manifest["agent_mail"]["candidate_venv"]:
+    rollback = old_mail.get("previous_candidate_venv") or (old_mail.get("update") or {}).get("previous_candidate_venv")
+manifest["agent_mail"]["previous_candidate_venv"] = rollback
 manifest["agent_mail"]["service_env"] = "$NATIVE_MAIL_ENV"
 manifest["agent_mail"]["deployment_metadata"] = "$NATIVE_MAIL_DEPLOYMENT"
 manifest["agent_mail"]["enroll_bin"] = "$NATIVE_MAIL_ENROLL_BIN"

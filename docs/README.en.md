@@ -12,6 +12,7 @@ The active specifications and contracts to consult first when developing, integr
 
 | Document | Covers |
 | --- | --- |
+| [Remove old generations](cleanup-generations.en.md) | Inspect and remove managed harnesses and Mail candidates |
 | [API reference](api.en.md) | Dashboard HTTP API (`8770`) endpoints, response contracts, and API generation bump rules |
 | [Hooks and operational helpers](hooks.en.md) | Harness hooks, launchers, and operational helper scripts |
 | [ORRERY Mail extraction](agentstack-mail.en.md) | Bundled ORRERY Mail service (`18765`) architecture, `instance scope` (new) vs. `project scope` (legacy), and operation contract |

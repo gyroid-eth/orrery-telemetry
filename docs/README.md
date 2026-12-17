@@ -12,6 +12,7 @@
 
 | ドキュメント | 主な内容 |
 | --- | --- |
+| [旧世代を整理する](cleanup-generations.md) | 管理ハーネスと Mail 配備候補の確認と削除 |
 | [API reference](api.md) | Dashboard HTTP API（`8770`）のエンドポイント・応答契約・API 世代の更新ルール |
 | [Hooks と運用 helper](hooks.md) | 各ハーネス向けフック・ランチャー・運用補助スクリプトの仕様 |
 | [ORRERY Mail extraction](agentstack-mail.md) | 同梱 ORRERY Mail サーバー（`18765`）の構成・`instance scope`（新しい方式）と `project scope`（古い方式）・運用契約 |
