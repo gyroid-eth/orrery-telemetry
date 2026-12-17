@@ -30,9 +30,9 @@ function updateBells(name,value){
  });
 }
 function close(){if(panel){panel.close();panel.remove();panel=null;}agent='';}
-const BUSY_MSG='This Mac is busy loading agents. Wait a moment and try again.';
+const BUSY_MSG='This computer is busy loading agents. Wait a moment and try again.';
 const TIMEOUT_MSG='The request timed out. Try again.';
-const explain=code=>({device_limit:'This Mac already has eight phones. Remove an unused phone before adding this one.',agent_limit:'Too many agents selected. Turn off an unused agent first.',agent_unavailable:'This agent is no longer available.',subscription_invalid:'This browser subscription is out of date. Disable it on this phone and enable again.',roster_timeout:BUSY_MSG,roster_unavailable:BUSY_MSG,request_timeout:TIMEOUT_MSG}[code]||'Could not update notifications. Check the connection and try again.');
+const explain=code=>({device_limit:'This computer already has eight phones. Remove an unused phone before adding this one.',agent_limit:'Too many agents selected. Turn off an unused agent first.',agent_unavailable:'This agent is no longer available.',subscription_invalid:'This browser subscription is out of date. Disable it on this phone and enable again.',roster_timeout:BUSY_MSG,roster_unavailable:BUSY_MSG,request_timeout:TIMEOUT_MSG}[code]||'Could not update notifications. Check the connection and try again.');
 function draw(){
  if(!panel)return;panel.replaceChildren();
  const handle=make('div','push-handle'),head=make('div','push-head'),title=make('h2','','Agent notifications'),done=make('button','','Done');done.type='button';done.onclick=close;head.append(title,done);panel.append(handle,head,make('p','push-agent',agent));
@@ -45,7 +45,7 @@ function draw(){
   const row=make('label','push-row'),copy=make('span','push-copy'),input=make('input');input.type='checkbox';input.checked=hidden?false:current[key];input.disabled=busy||!current.enabled||hidden;input.dataset.setting=key;
   copy.append(make('strong','',label),make('small','',hidden?'Previews are hidden in Demo.':description));row.append(copy,input,make('span','push-switch'));input.onchange=()=>change(key,input.checked);panel.append(row);
  }
- panel.append(make('p','push-footnote','Previews are off by default. Notifications pause while this Mac sleeps.'));
+ panel.append(make('p','push-footnote','Previews are off by default. Notifications pause while this computer sleeps.'));
  if(sub){const off=make('button','push-disable','Disable on this phone');off.type='button';off.disabled=busy;off.onclick=disablePhone;panel.append(off);}
 }
 async function open(name){
@@ -54,7 +54,7 @@ async function open(name){
  try{
   if(!supported()){message='Use Android Chrome over HTTPS to enable notifications.';return;}
   const v=await state(name);if(panel!==own)return;available=v.available;current=v.state;sub=v.sub;updateBells(name,current);
-  message=!available?'Phone notifications have not been set up on this Mac.':Notification.permission==='denied'?'Notifications are blocked. Allow ORRERY in Chrome’s site settings.':'';
+  message=!available?'Phone notifications have not been set up on this computer.':Notification.permission==='denied'?'Notifications are blocked. Allow ORRERY in Chrome’s site settings.':'';
  }catch(e){message=e&&{roster_timeout:BUSY_MSG,roster_unavailable:BUSY_MSG,request_timeout:TIMEOUT_MSG}[e.message]||'Could not check notifications. Check the connection and try again.';}
  finally{if(panel===own){busy=false;draw();}}
 }
