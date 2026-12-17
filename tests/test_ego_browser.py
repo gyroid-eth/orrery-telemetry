@@ -1196,3 +1196,48 @@ def test_wsl_hermes_jump_checks_saved_permission_before_exit(
     assert result["ok"] is allowed, result
     if not allowed:
         assert "managed local Hermes" in result["error"]
+
+
+def test_wsl_hermes_cards_cache_options_by_saved_permission(wsl_ego, tmp_path, monkeypatch):
+    from hooks import child_resume
+    from test_chrome_readiness import _patch_running_codex
+    from test_native_child_resume import child
+
+    read_card = server._agent_card_fields
+    _patch_running_codex(monkeypatch)
+    session = server.tmux_state()["Worker"]
+    agent = server.agentmail_state()[0]["Worker"]
+    monkeypatch.delenv("AGENTSTACK_HERMES_PERMISSION", raising=False)
+    monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
+    monkeypatch.setattr(server, "_child_resume_module", lambda: child_resume)
+    monkeypatch.setattr(child_tools, "native_codex_config", lambda **_: {})
+    monkeypatch.setattr(child_tools, "ego_state", lambda home=None: {"state": "ready"})
+    monkeypatch.setattr(server, "_browser_prefs", lambda: {"personal_browser": "chrome"})
+    monkeypatch.setattr(server, "_managed_personal_catalog", lambda *_: None)
+    monkeypatch.setattr(server, "_personal_browser_status", lambda *a, **kw: {})
+    permissions = {"FirstAgent": "workspace-write", "SecondAgent": "danger-full-access"}
+    cards = {}
+    for name, permission in permissions.items():
+        runtime, state, document, event = child(tmp_path, name, "hermes")
+        monkeypatch.setattr(server, "RUNTIME_DIR", str(runtime))
+        state["parent_agent"] = "Parent"
+        document.update(parent_agent="Parent", hermes_permission=permission,
+                        tools={"base": "default", "tools": {"browser_mode": "off"}})
+        child_resume._atomic_json(runtime / "child-agents" / (name + ".json"), state)
+        child_resume._atomic_json(Path(document["state_dir"]) / "input.json", document)
+        history = dict(history_binding="bound", history_session_id=event["native_session_id"],
+                       transcript_path=str(tmp_path / "fixture.jsonl"))
+        row = dict(name=name, program="hermes", running=True, **history)
+        cards[name] = {**history, **read_card(row, {}, {}, state, ())}
+    monkeypatch.setattr(server, "tmux_state", lambda: {
+        name: dict(session, name=name, session_id=f"${i}") for i, name in enumerate(cards, 1)})
+    monkeypatch.setattr(server, "agentmail_state", lambda: ({name: agent for name in cards}, {}))
+    monkeypatch.setattr(server, "_agent_card_fields", lambda row, *a, **kw: cards[row["name"]])
+    for default in ("on", "off"):
+        monkeypatch.setattr(server, "_child_sandbox_mode", lambda: default)
+        rows = server.build_agents()
+        assert len(rows) == 2
+        for row in rows:
+            assert "_hermes_permission" not in row
+            control = row["permission_controls"]["browser_use"]
+            assert ("ego" in control["options"]) == (permissions[row["name"]] == "danger-full-access")

@@ -3714,6 +3714,8 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
     observed = agent_card.antigravity_tool_permissions(None) if kind == "antigravity" else {}
     if spec is not None:
         selected = spec["tools"]
+        if kind == "hermes" and launch.get("hermes_permission") in ("workspace-write", "danger-full-access"):
+            observed["_hermes_permission"] = launch["hermes_permission"]
         if computer is not None:
             observed["computer_use_source"] = "relay" if managed_screen and row.get("running") else "launch"
         if browser is not None:
@@ -4509,9 +4511,10 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             return {}, {}, {}
 
     @functools.cache
-    def browser_controls(browser_kind, configured, standalone):
+    def browser_controls(browser_kind, configured, standalone, hermes_permission):
         catalog = browser_catalog() if configured else (None, {}, {})
-        options, unavailable = _browser_control_options(browser_kind, *catalog, standalone=standalone)
+        options, unavailable = _browser_control_options(
+            browser_kind, *catalog, standalone=standalone, hermes_permission=hermes_permission)
         return options, unavailable, json.dumps(unavailable, sort_keys=True)
 
     @functools.cache
@@ -4788,8 +4791,11 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                        permission_resume_reason=_resume_unavailable(row["resume_capability"])["error"])
         browser_kind = "claude-code" if row.get("harness_kind") == "claude" else row.get("harness_kind")
         browser_catalog_loaded |= bool(row["permission_resume_supported"])
+        hermes_permission = row.pop("_hermes_permission", None)
+        if browser_kind == "hermes":
+            hermes_permission = os.environ.get("AGENTSTACK_HERMES_PERMISSION") or hermes_permission
         browser_options, browser_unavailable, browser_version = browser_controls(
-            browser_kind, browser_catalog_loaded, row.get("parent_state") == "top")
+            browser_kind, browser_catalog_loaded, row.get("parent_state") == "top", hermes_permission)
         cwd = row.get("cwd")
         computer_unavailable, computer_version = computer_controls(
             row.get("harness_kind"), row.get("computer_use_source"), cwd if isinstance(cwd, str) else None)
@@ -4800,7 +4806,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
 
         if stopped is not None:
             inputs = (tuple(row.get(field) for field in _PERMISSION_CONTROL_FIELDS), browser_options,
-                      browser_version, computer_version)
+                      browser_version, computer_version, hermes_permission)
             controls = _FINISHED_PERMISSION_CONTROLS.get(stopped.key, lambda: inputs, read_controls)
         else:
             controls = read_controls()
@@ -14538,7 +14544,8 @@ def _permission_browser_catalog():
     resume = tools.ego_on_wsl() and not (FRESH_MODE or GLOBAL_MODE)
     modes = tools.launch_browser_modes(
         config, unavailable=unavailable, legacy_new_spawn=False, managed_resume=resume,
-        ego_sandboxes=_ego_launch_sandboxes(standalone=False) if resume else None)
+        # Keep app readiness shared. A saved Hermes policy can override either child default.
+        ego_sandboxes={**_ego_launch_sandboxes(standalone=False), "hermes": "local"} if resume else None)
     personal = _managed_personal_catalog(_browser_prefs()["personal_browser"], tools, modes, config)
     if personal:
         return modes, unavailable, personal["status_by_harness"]
@@ -14548,19 +14555,24 @@ def _permission_browser_catalog():
         harnesses, tools, config, allow_cached=True)
 
 
-def _browser_control_options(browser_kind, modes, unavailable, personal_status, *, standalone=False):
+def _browser_control_options(browser_kind, modes, unavailable, personal_status, *, standalone=False,
+                             hermes_permission=None):
     """Keep an unavailable personal browser out of the card's options."""
     options = tuple((modes or {}).get(browser_kind, ("off",)))
     reasons = dict(unavailable or {})
     ego = reasons.get("ego")
     if ego and "harness_reasons" in ego:
         reasons["ego"] = {"reason": ego["harness_reasons"].get(browser_kind, ego["reason"])}
-    # The shared catalog uses child defaults. Top-level terminal policies can be stricter.
-    if standalone and browser_kind in {"hermes", "antigravity"} and "ego" in options:
+    if "ego" in options and (browser_kind == "hermes" or standalone and browser_kind == "antigravity"):
         tools = _child_tools_module()
         if tools.ego_on_wsl():
-            sandbox = _ego_launch_sandboxes(standalone=True)[browser_kind]
-            reason = tools.ego_harness_reason(browser_kind, sandbox=sandbox, standalone=True,
+            if browser_kind == "hermes" and not standalone:
+                sandbox = {"workspace-write": "inherit", "danger-full-access": "local"}.get(hermes_permission)
+                if sandbox is None:
+                    sandbox = "inherit" if _child_sandbox_mode() == "on" else "local"
+            else:
+                sandbox = _ego_launch_sandboxes(standalone=True)[browser_kind]
+            reason = tools.ego_harness_reason(browser_kind, sandbox=sandbox, standalone=standalone,
                                               managed_resume=True)
             if reason:
                 options = tuple(mode for mode in options if mode != "ego")
