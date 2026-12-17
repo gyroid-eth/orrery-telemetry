@@ -222,6 +222,11 @@ def test_stopped_reader_explains_unavailable_resume(phone):
     ('resume', {'ticket':'b'*32,'value':'control'}, False),
     ('exit', {'ticket':'b'*32,'name':'FixtureTuring'}, False),
     ('browser_mode', {'ticket':'b'*32,'value':'personal'}, True),
+    ('browser_mode', {'ticket':'b'*32,'value':'ego','browser_auth':'public'}, True),
+    ('browser_mode', {'ticket':'b'*32,'value':'off','browser_auth':'public'}, False),
+    ('browser_mode', {'ticket':'b'*32,'value':'ego','browser_profile':'a,b'}, False),
+    ('permissions', {'ticket':'b'*32,'value':{'computer_use':'view','browser_mode':'ego',
+                                             'browser_auth':'login','browser_profile':'Profile 1'}}, True),
     ('computer_use', {'ticket':'b'*32,'value':'personal'}, False),
     ('/api/jump', {'ticket':'b'*32}, False),
 ])

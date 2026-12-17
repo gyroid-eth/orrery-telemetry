@@ -75,6 +75,8 @@ legacy の Claude 子はインストール済みの Bash hook を継承します
 
 **instance scope** の Antigravity CLI では、利用者設定のフックが直接起動時の編集を確認します。対話型の管理起動では、利用者フックが起動記録と管理フックを照合し、同じ編集の確認と解放を管理フックに任せます。管理指示は Claude・Codex と同じ共通 block を `~/.gemini/config/AGENTS.md` に書き、project scope でも instance scope でも子を含む全 session がそこから読みます。workspace 側には同じ指示を重ねません。
 
+管理下の対話型 Antigravity CLI で Steer を使えるのは、1.5.21 以降の正式な 1.5.x です。1.6.0 以降は statusLine の入力待ち判定と送信操作を再確認するまで拒否します。
+
 Codex は有効かつ人がレビュー済みの ORRERY plugin hook を使い、予約は core の共通判定で確認します。
 
 ### tmux server の誤停止防止

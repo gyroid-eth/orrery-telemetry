@@ -43,6 +43,22 @@ def child(tmp_path, name, harness='dsh', native_id='session-one'):
 
 
 @pytest.mark.parametrize('harness', ['dsh', 'hermes'])
+def test_running_native_card_without_screen_is_off(tmp_path, monkeypatch, harness):
+    name = 'FirstAgent'
+    runtime, state, document, event = child(tmp_path, name, harness)
+    document.update(tools={'base': 'default', 'tools': {'browser_mode': 'off'}},
+                    mcp_selection={'servers': {}, 'inherit': True})
+    resume._atomic_json(Path(state['harness_state_dir']) / 'input.json', document)
+    monkeypatch.setattr(server, 'RUNTIME_DIR', str(runtime))
+    monkeypatch.setattr(server, '_child_resume_module', lambda: resume)
+    row = dict(name=name, program=harness, running=True, history_binding='bound',
+               history_session_id=event['native_session_id'], transcript_path=str(tmp_path / 'fixture.jsonl'))
+    card = server._agent_card_fields(row, {}, {}, state, ())
+    assert card['computer_use'] == 'off'
+    assert card['computer_use_source'] == 'launch'
+
+
+@pytest.mark.parametrize('harness', ['dsh', 'hermes'])
 def test_two_children_resume_only_their_own_id(tmp_path, harness):
     runtime, first, _, _ = child(tmp_path, 'FirstAgent', harness, 'first-native-id')
     _, second, _, _ = child(tmp_path, 'SecondAgent', harness, 'second-native-id')
@@ -275,7 +291,7 @@ def test_hermes_permission_resume_confirms_loaded_id_in_its_new_terminal(monkeyp
 @pytest.mark.parametrize('parent', [None, 'FixtureParent'])
 @pytest.mark.parametrize(('key', 'launch_ok'), [
     ('browser_mode', True), ('browser_mode', False), ('computer_use', True),
-    ('approval_mode', True), ('approval_mode', False),
+    ('approval_mode', True), ('approval_mode', False), ('ego', True),
     ('approval_mode', 'late'), ('approval_mode', 'late-restrict'), ('browser_mode', 'late'),
 ])
 def test_permission_restart_keeps_native_conversation_and_parent(tmp_path, monkeypatch, harness, parent, key, launch_ok):
@@ -321,6 +337,17 @@ def test_permission_restart_keeps_native_conversation_and_parent(tmp_path, monke
     history = lambda *args, **kw: {'history_binding': 'bound', 'history_session_id': session_id}
     monkeypatch.setattr(server, f'_{harness}_history_binding', history)
     permission = {'history_session_id': session_id, key: 'off'}
+    if key == 'ego':
+        monkeypatch.setattr(sys, 'platform', 'darwin')
+        monkeypatch.setattr(server, '_browser_prefs', lambda: {
+            'public_profile': {'id': 'public-id'}, 'login_profiles': []})
+        tools = server._child_tools_module()
+        monkeypatch.setattr(tools, 'browser_profiles', lambda *, strict: [{'id': 'public-id'}])
+        monkeypatch.setattr(tools, 'check_screen_relay', lambda *a, **kw: None)
+        permission = dict(history_session_id=session_id, browser_mode='ego',
+                          browser_auth='public', computer_use='control')
+        expected['tools'] = dict(browser_mode='ego', browser_auth='public', browser_profile='public-id',
+                                 screen={'server': 'orrery-screen', 'access': 'operate'})
     options = {}
     if approval:
         monkeypatch.setattr(server, '_expected_action_launch', lambda *a, **kw: True)
