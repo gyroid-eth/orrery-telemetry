@@ -320,14 +320,17 @@ def test_gc_retries_lock_once_under_guard(tmp_path: Path, monkeypatch: pytest.Mo
             if len(attempts) == 1:
                 raise storage.GitCommandError("git", 128, stderr="another git process")
 
+        monkeypatch.setattr(storage.time, "sleep", lambda _: None)
         monkeypatch.setattr(storage, "_run_archive_gc_auto", run)
         assert storage._check_archive_gc(tmp_path)["gc_checked"]
         assert attempts == [tmp_path, tmp_path]
         assert lock.exists()
 
 
+@pytest.mark.parametrize("reason, count", [("disk_full", 1), ("lock_conflict", 2)])
 def test_gc_failure_visible_without_extra(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    reason: str, count: int,
 ) -> None:
     settings = _settings(monkeypatch, tmp_path)
     root = Path(settings.storage.root)
@@ -339,26 +342,32 @@ def test_gc_failure_visible_without_extra(
 
         def fail(path: Path) -> None:
             attempts.append(path)
-            raise storage.GitCommandError("git", 128, stderr="No space left on device\nprivate-data" * 500)
+            error = (f"Unable to create '{path}/corrupt/index.lock': File exists"
+                     if reason == "lock_conflict" else "No space left on device")
+            raise storage.GitCommandError("git", 128, stderr=error + "\nprivate-data" * 500)
 
         async def exercise() -> None:
             task = asyncio.create_task(storage.run_archive_gc_maintenance(settings))
             try:
                 async with asyncio.timeout(5):
-                    while "archive.gc_failed" not in caplog.text:
+                    while caplog.text.count("archive.gc_failed") < count:
                         await asyncio.sleep(0.01)
             finally:
                 task.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await task
 
+        waits = []
+        monkeypatch.setattr(storage.time, "sleep", waits.append)
         monkeypatch.setattr(storage, "_run_archive_gc_auto", fail)
         asyncio.run(exercise())
-        assert len(attempts) == 1
-        message = next(m for m in caplog.messages if "archive.gc_failed" in m)
-        assert "type=GitCommandError reason=disk_full returncode=128" in message
-        assert "gc.log=True" in message and "index.lock=True" in message
-        assert "private-data" not in message and len(message) < 300
+        assert len(attempts) == count and waits == [1] * (count - 1)
+        messages = [m for m in caplog.messages if "archive.gc_failed" in m]
+        assert len(messages) == count
+        for message in messages:
+            assert f"type=GitCommandError reason={reason} returncode=128" in message
+            assert "gc.log=True" in message and "index.lock=True" in message
+            assert "private-data" not in message and str(root) not in message and len(message) < 300
         assert not (git_dir / storage._ARCHIVE_GC_MARKER_NAME).exists()
 
 
