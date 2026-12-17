@@ -350,13 +350,15 @@ def generate_plan(document, runner, *, tools=None, child_sandbox=None):
             document['hermes_permission'] = permission
             document['child_sandbox'] = permission == 'workspace-write'
     managed_ego = bool(document.get('project_key'))
-    if managed_ego and tools['tools'].get('browser_mode') == 'ego' and child_tools.ego_on_wsl():
+    ego = managed_ego and tools['tools'].get('browser_mode') == 'ego'
+    if ego and child_tools.ego_on_wsl():
         managed_resume = bool(document.get('resume_session_id'))
         reason = child_tools.ego_harness_reason(document['program'], sandbox=ego_sandbox(document),
                                                legacy_new_spawn=not managed_resume,
                                                managed_resume=managed_resume)
         if reason:
             raise child_tools.ToolsError(reason)
+    if ego:
         document['instructions_file'] = str(write_instructions(
             state_dir, document['project_key'], tools=tools, program=document['program']))
     managed_screen = None

@@ -467,9 +467,14 @@ def test_wsl_catalog_distinguishes_standalone_and_parented_policies(wsl_ego, mon
     monkeypatch.setattr(server.codex_models, "read_launcher_setting", lambda key, **_: None)
     monkeypatch.setattr(child_tools, "native_codex_config", lambda **_: {})
     monkeypatch.setattr(child_tools, "ego_state", lambda home=None: {"state": "ready"})
-    monkeypatch.setattr(server, "_browser_prefs", lambda: {"public_profile": None, "login_profiles": []})
+    monkeypatch.setattr(server, "_browser_prefs", lambda: {"personal_browser": "chrome",
+                                                          "public_profile": None, "login_profiles": []})
     monkeypatch.setattr(server, "_personal_browser_status", lambda *args, **kwargs: {})
 
+    modes, unavailable, _ = server._permission_browser_catalog()
+    assert "ego" in modes["dsh"] and "ego" in modes["codex"]
+    assert "ego" not in modes["claude-code"]
+    assert "Claude resume" in unavailable["ego"]["harness_reasons"]["claude-code"]
     ego = server._spawn_browser_catalog()["browser"]["ego"]
     # Standalone: Antigravity has no managed interactive launch and Hermes has
     # no parent, while Codex and dsh now follow the default sandbox.

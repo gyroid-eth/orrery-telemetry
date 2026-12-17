@@ -356,6 +356,17 @@ def test_permission_rejects_whole_selection_and_invalid_patch_values(monkeypatch
         assert not server.do_jump(NAME, **options)["ok"]
 
 
+@pytest.mark.parametrize("extra", [
+    {"browser_mode": "off", "browser_auth": "public"},
+    {"browser_mode": "personal", "browser_profile": "login-id"},
+    {"browser_mode": "ego", "browser_profile": "a,b"},
+    {"browser_mode": "ego", "browser_auth": "unknown"},
+    {"computer_use": "view", "browser_profile": "login-id"},
+])
+def test_permission_rejects_invalid_ego_fields(extra):
+    assert not server._valid_permission_request(dict(history_session_id=SID, **extra))
+
+
 def test_permission_request_accepts_bound_native_history_id():
     assert server._valid_permission_request({"history_session_id": "native-session.2", "browser_mode": "temporary"})
     assert server._valid_permission_request({"history_session_id": "native-session.2", "browser_mode": "ego"})
@@ -1116,3 +1127,33 @@ def test_empty_tmux_server_can_confirm_stop(tmp_path):
         return subprocess.CompletedProcess(args, 1, "", "no sessions\n")
 
     assert child_resume.child_session_live(tmp_path, NAME, boot=None, tmux_run=empty_tmux) is False
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_ego_permission_resolves_and_replaces_profile(stopped, monkeypatch, batch):
+    monkeypatch.setattr(child_tools, "ego_on_wsl", lambda: False)
+    _, record, provider, _ = stopped
+    monkeypatch.setattr(server, "_browser_prefs", lambda: {
+        "public_profile": {"id": "public-id"}, "login_profiles": [{"id": "login-id"}]})
+    monkeypatch.setattr(child_tools, "browser_profiles",
+                        lambda *, strict: [{"id": "public-id"}, {"id": "login-id"}])
+    monkeypatch.setattr(server, "do_resume", lambda *a, **kw: {"ok": True, "action": "resumed"})
+    save_selection(record, provider, "mail-only", {"browser_mode": "off"})
+    permission = dict(history_session_id=SID, browser_mode="ego", browser_auth="public")
+    if batch:
+        permission["computer_use"] = "view"
+    result = server.do_jump(NAME, permission=permission, open_terminal=False)
+    assert result["ok"], result
+    assert result["tools"]["browser_profile"] == "public-id"
+    assert ("screen" in result["tools"]) == batch
+    permission.pop("browser_auth")
+    permission["browser_profile"] = "login-id"
+    result = server.do_jump(NAME, permission=permission, open_terminal=False)
+    assert result["ok"], result
+    assert result["tools"]["browser_auth"] == "login"
+    assert json.loads(record.read_text())["tools"]["browser_profile"] == "login-id"
+    before = record.read_bytes()
+    permission["browser_auth"] = "public"
+    result = server.do_jump(NAME, permission=permission, open_terminal=False)
+    assert not result["ok"] and "ego_profile_missing" in result["error"]
+    assert record.read_bytes() == before

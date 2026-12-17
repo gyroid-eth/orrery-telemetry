@@ -287,7 +287,12 @@ def personal_skills(document, facts, product_root):
             raise ValueError('personal_skills_root_unavailable')
         farm = state / 'dsh-agents-home'
     if farm is not None:
-        include_ego = (document.get('tools') or {}).get('browser_mode') == 'ego'
+        # The launch plan includes resume overrides. The original tools can be stale.
+        selection = document.get('mcp_selection') or {}
+        if 'browser_mode' not in selection:
+            spec = document.get('tools') or {}
+            selection = spec.get('tools', spec)
+        include_ego = selection.get('browser_mode') == 'ego'
         source = Path(personal) / 'skills' if isinstance(personal, str) and Path(personal).is_absolute() else None
         if source is not None and not source.is_dir():
             source, reason = None, 'personal_skills_root_unavailable'

@@ -308,6 +308,38 @@ class ThinTests(unittest.TestCase):
             farm = Path(plan['env']['DSH_AGENTS_HOME'])
             self.assertTrue((farm / 'skills/ego-browser').is_symlink())
 
+    def test_ego_and_screen_use_the_current_launch_plan(self):
+        from hooks import harness_child as child
+
+        personal = self.personal_fixture()
+        (personal / 'skills/ego-browser').mkdir()
+        ego = {'browser_mode': 'ego', 'browser_profile': 'public-id', 'browser_auth': 'public'}
+        doc = dict(self.doc, program='dsh', project_key='fixture',
+                   tools={'base': 'default', 'tools': dict(ego, screen={'server': 'orrery-screen', 'access': 'read'})})
+        def relay(spec, *_):
+            mode = child.child_tools.screen_mode(spec)
+            return {'command': 'relay', 'args': [mode]} if mode else None
+
+        with patch.object(child, 'personal_skill_home', return_value=(str(personal), None)), \
+                patch.object(child.child_tools, 'screen_definition', relay), \
+                patch.object(child.child_tools, 'ego_on_wsl', return_value=False), \
+                patch.object(child.child_tools, 'ego_binary', return_value=None), \
+                patch.object(child.child_tools, 'native_codex_config', return_value={}), \
+                patch.dict(os.environ, {'AGENTSTACK_CLAUDE_JSON': str(self.root / 'absent')}):
+            for mode, override in [('view', None), ('off', {'browser_mode': 'off'}),
+                                   ('control', dict(ego, screen={'server': 'orrery-screen', 'access': 'operate'}))]:
+                spec = None if override is None else {'base': 'default', 'tools': override}
+                child.generate_plan(doc, {'python': sys.executable}, tools=spec)
+                servers = thin.read(self.state / 'selected-mcp.json')['mcpServers']
+                farm = Path(thin.read(self.state / 'personal-skills.json')['agents_home'])
+                self.assertEqual(farm, self.state / 'dsh-agents-home')
+                self.assertEqual((farm / 'skills/ego-browser').is_symlink(), mode != 'off')
+                if mode == 'off':
+                    self.assertNotIn('orrery-screen', servers)
+                else:
+                    self.assertEqual(servers['orrery-screen']['args'], [mode])
+                    self.assertIn('public-id', Path(doc['instructions_file']).read_text())
+
     def test_ego_farm_creation_failure_stops_the_launch(self):
         personal = self.personal_fixture()
         (self.state / 'dsh-agents-home').write_text('not a directory')

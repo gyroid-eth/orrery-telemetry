@@ -2083,9 +2083,12 @@ def change_permission(tools: dict, permission: dict, definitions: dict | None, *
         changed["browser_mode"] = permission["browser_mode"]
         if "personal_browser" in permission:
             changed["personal_browser"] = permission["personal_browser"]
-        if permission["browser_mode"] != "ego":
+        if permission["browser_mode"] != "ego" or {"browser_profile", "browser_auth"} & permission.keys():
             changed.pop("browser_profile", None)
             changed.pop("browser_auth", None)
+            for key in ("browser_profile", "browser_auth"):
+                if key in permission:
+                    changed[key] = permission[key]
         removed.update(name for name in mcp if _codex_chrome_server(name, definition(name)))
     elif permission.get("browser_use") is True:
         changed.pop("browser_off", None)
