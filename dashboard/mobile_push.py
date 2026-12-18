@@ -502,6 +502,9 @@ class PushService:
                 event = digest(["sticker", identity, row["key"], key])
                 if not self._fresh(observed) or self.stop.is_set():
                     return
+                with self.lock:
+                    if event in self.sent:
+                        continue
                 current = self.sticker_pending(row["key"]) if self.sticker_pending else None
                 if not current or current.get("status") != 200 or type(current.get("pending")) is not bool:
                     return

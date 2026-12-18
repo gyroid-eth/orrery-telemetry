@@ -16,6 +16,19 @@ from test_mobile_relay import Store, serving
 from test_mobile_push import env
 
 
+@pytest.fixture(autouse=True)
+def private_bridge_home(tmp_path, monkeypatch, request):
+    monkeypatch.setenv('AGENTSTACK_HOME', str(tmp_path/'stack'))
+    bridge = notes.Bridge
+
+    def create(*args, **kwargs):
+        instance = bridge(*args, **kwargs)
+        request.addfinalizer(instance.close)
+        return instance
+
+    monkeypatch.setattr(notes, 'Bridge', create)
+
+
 def operation(item):
     return dict(origin_instance=item['origin_instance'], key=item['key'], revision=item['revision'], operation_id=str(uuid.uuid4()))
 
@@ -113,9 +126,11 @@ def test_routes():
 
 
 @pytest.mark.parametrize('enabled',[True,False])
-def test_phone_boundary(enabled):
+def test_phone_boundary(enabled, tmp_path):
     cfg=relay.Config('owner@example.test','https://phone.example.ts.net',input_enabled=enabled,phone_policy_reviewed=True)
     srv=relay.make_server(cfg,store=Store(),test_port=0,demo_client=SimpleNamespace(status=lambda:{'on':True}))
+    assert srv.mobile_upstream.sticker_bridge is None
+    assert not (tmp_path/'stack/runtime/mobile-stickers').exists()
     calls=[]
     def source(action,**fields):
         calls.append((action,fields))
@@ -187,7 +202,6 @@ def test_keyset_and_generation(tmp_path,monkeypatch):
             client=authenticated(port,False)
             assert client.stickers('pending',key=request['key'])==dict(status=200,pending=True)
             assert client.stickers('pending',key='0'*32)==dict(status=200,pending=False)
-            client.sticker_bridge.close()
         assert notes.page(conn,summary=True)['items'][0]['name']==''
         conn.commit()
         def dismiss(project, name, request_id, resolution):
@@ -266,14 +280,12 @@ def test_pinned_peer_sticker_transport(tmp_path,monkeypatch):
         readonly=authenticated(port,False)
         denied=readonly.peer_relay('POST','node-b','/view/stickers/dismiss',body=b'{}')
         assert denied[0]==403
-        readonly.sticker_bridge.close()
         for method,tail in [('GET','?before=12'),('POST','/reply'),('POST','/dismiss')]:
             path='/view/stickers'+tail
             status,_,body,_,_=upstream.peer_relay(method,'node-b',path,body=b'{}' if method=='POST' else None)
             assert status==200 and json.loads(body)['path']==path
             assert 'x-orrery-stickers' not in stack['recorded'][-1]['headers']
     finally:
-        upstream.sticker_bridge.close()
         _teardown_bridge_stack(stack)
 
 
@@ -291,7 +303,6 @@ def test_summary_hitches_a_ride_on_roster(tmp_path, monkeypatch):
         assert client.stickers('list')==client.sticker_summary
         readonly=authenticated(port,False)
         assert readonly.stickers('dismiss',**operation(dict(key='a'*32,revision=1,origin_instance='b'*32)))['status']==403
-        readonly.sticker_bridge.close()
         from dashboard import mobile_settings
         settings=tmp_path/'settings.json'
         cfg=relay.Config('owner@example.test','https://phone.example.ts.net',upstream_port=port,
@@ -305,7 +316,6 @@ def test_summary_hitches_a_ride_on_roster(tmp_path, monkeypatch):
         assert managed.stickers('dismiss',**operation(dict(key='a'*32,revision=1,origin_instance='b'*32)))['status']==403
         managed.sticker_bridge.path.chmod(0o644)
         assert managed.stickers('list')['status']==403
-        managed.sticker_bridge.close()
         client.sticker_bridge.secret = uuid.uuid4().bytes
         assert client.stickers('list')['status']==403
         proof = authenticated(port)
@@ -317,8 +327,6 @@ def test_summary_hitches_a_ride_on_roster(tmp_path, monkeypatch):
                           'Content-Type':'application/json','X-Orrery-Stickers':header})
             assert conn.getresponse().status==403
             conn.close()
-        proof.sticker_bridge.close()
-        client.sticker_bridge.close()
         # A normal dashboard request does not acquire access to the bridge.
         con=http.client.HTTPConnection('localhost',port)
         con.request('POST',notes.PATH,'{}',{'Content-Type':'application/json'})
@@ -364,7 +372,8 @@ def test_demo_summary_never_reuses_plaintext():
 
 
 @pytest.mark.parametrize('outcome',['shown','unconfirmed'])
-def test_bridge_release_and_file_digest(tmp_path,monkeypatch,outcome):
+@pytest.mark.parametrize('route',['direct','absent','refused','mixed'])
+def test_bridge_release_and_file_digest(tmp_path,monkeypatch,outcome,route):
     path=tmp_path/'fixture.db'
     actor=SimpleNamespace(id=1,name='Example',project_id=1,credential_generation=1,
                           registration_token=uuid.uuid4().hex)
@@ -377,14 +386,35 @@ def test_bridge_release_and_file_digest(tmp_path,monkeypatch,outcome):
         conn.execute("INSERT INTO agents VALUES(1,'Example',1,1,?,NULL)",(actor.registration_token,))
     monkeypatch.setattr(peer_stickers.sys,'platform','linux')
     monkeypatch.setattr(peer_stickers,'_load_bridge',lambda:('ok',{}))
-    attempts=iter([peer_stickers._BRIDGE_UNREACHABLE,outcome])
+    runtime=None
+    if route!='direct':
+        targets=('@self','remote') if route=='mixed' else ('@self',)
+        runtime=SimpleNamespace(config=SimpleNamespace(sticker_targets=targets),
+                                delivery_store=peer_mail.PeerDeliveryStore(path))
+        if route=='mixed':
+            def deliver(peer,data,**kwargs):
+                return {'idle_seconds':None} if data==peer_stickers.PROBE else {'status':outcome}
+            runtime.client=SimpleNamespace(deliver=deliver)
+    ready={'idle_seconds':None}
+    screens=iter([{'status':'app_offline'},ready] if route=='absent' else [ready,ready])
+    monkeypatch.setattr(peer_stickers,'_screen',lambda:next(screens))
+    attempts=iter([outcome] if route=='absent' else [peer_stickers._BRIDGE_UNREACHABLE,outcome])
     monkeypatch.setattr(peer_stickers,'_post_bridge',lambda *args:next(attempts))
     def send(file='/example/one'):
-        return peer_stickers.send(None,actor,'example','Question',None,file=file,
+        return peer_stickers.send(runtime,actor,'example','Question',None,file=file,
                                   database_url='sqlite+aiosqlite:///'+str(path))
-    assert send()['status']=='app_offline'
-    assert send('/example/two')['code']==409
+    if route!='mixed':
+        assert send()['status']=='app_offline'
+        if runtime:
+            with sqlite3.connect(path) as conn:
+                assert conn.execute('SELECT status FROM sticker_routes').fetchone()==('unsent',)
+                assert conn.execute('SELECT display_status FROM sticker_requests').fetchone()==('unsent',)
     assert send()['status']==outcome
+    assert send('/example/two')['code']==409
+    if runtime:
+        with sqlite3.connect(path) as conn:
+            assert conn.execute('SELECT status FROM sticker_routes').fetchone()==(outcome,)
+            assert conn.execute('SELECT display_status FROM sticker_requests').fetchone()==(outcome,)
     assert send()['status']=='pending'
     with sqlite3.connect(path) as conn:
         assert '/example/' not in str(conn.execute('SELECT * FROM sticker_requests').fetchall())
@@ -416,3 +446,21 @@ assert.equal(rows().length,1);
 assert.deepStrictEqual([...drafts.values()],['b']);
 assert.deepStrictEqual([...operations.values()],['b']);
 """,str(script)],check=True)
+
+def test_push_recovery_skips_already_sent_lookup(env):
+    page=dict(status=200, revision=1, items=[])
+    env.service.sticker_summary=lambda:page
+    env.service.stickers=lambda:page
+    env.tick()
+    page.update(revision=3,items=[dict(key=k*32,revision=i,question='Example')
+                                  for k,i in [('a',3),('b',2)]])
+    checks=[]
+    def pending(key):
+        checks.append(key)
+        return dict(status=503 if len(checks)==2 else 200,pending=True)
+    env.service.sticker_pending=pending
+    env.tick()
+    assert env.service.sticker_revision==1
+    env.tick()
+    assert checks==['a'*32,'b'*32,'b'*32]
+    assert len(env.state['calls'])==2 and env.service.sticker_revision==3

@@ -438,8 +438,12 @@ def _display_routes(runtime, data, database_url):
     try:
         status = run(receipt, key, digest, outbound=True)
         if status == "claimed":
-            status = _route(runtime, data, database_url, targets, deadline, pool)
-            run(receipt, key, digest, status, outbound=True)
+            result = _route(runtime, data, database_url, targets, deadline, pool)
+            final = "unsent" if isinstance(result, _Unsent) else result["status"]
+            run(receipt, key, digest, final, outbound=True)
+            return result
+        if status == "route_limited":
+            return _Unsent(status="rate_limited")
     except (TimeoutError, sqlite3.Error):
         return {"status": "unconfirmed"}
     finally:
@@ -582,8 +586,8 @@ def _route(runtime, data, database_url, targets, deadline, pool):
         if time.monotonic() >= deadline:
             raise TimeoutError
         if not peer:
-            return _local(runtime, data, database_url, deadline)["status"]
-        return _remote(runtime, peer, data, deadline)["status"]
+            return _local(runtime, data, database_url, deadline)
+        return {"status": _remote(runtime, peer, data, deadline)["status"]}
 
     def batch(fn, peers):
         jobs = [pool.submit(fn, peer) for peer in peers]
@@ -592,23 +596,29 @@ def _route(runtime, data, database_url, targets, deadline, pool):
     screens = batch(lambda peer: _probe(runtime, peer, deadline), targets)
     active = {p: r["idle_seconds"] for p, r in zip(targets, screens) if "idle_seconds" in r}
     if not active:
-        return "disabled" if {"status": "disabled"} in screens else "app_offline"
+        return _Unsent(status="disabled" if {"status": "disabled"} in screens else "app_offline")
     outcomes = []
     if None not in active.values():
         best = min(active.values())
         winners = [p for p, idle in active.items() if idle == best]
         if len(winners) == 1:
-            status, = batch(display, winners)
-            if len(active) == 1 or status not in {"app_offline", "helper_unavailable", "display_failed",
-                                                  "mac_required", "unconfigured", "unconfirmed"}:
-                return status
+            result, = batch(display, winners)
+            if len(active) == 1 or result["status"] not in {
+                    "app_offline", "helper_unavailable", "display_failed",
+                    "mac_required", "unconfigured", "unconfirmed"}:
+                return result
             del active[winners[0]]
-            outcomes.append(status)
+            outcomes.append(result)
     outcomes.extend(batch(display, active))
+    # Only an explicit pre-send failure is safe. A peer's status string
+    # alone cannot attest that no bytes reached its desktop.
+    if all(isinstance(result, _Unsent) for result in outcomes):
+        return outcomes[0]
+    statuses = [result["status"] for result in outcomes]
     for status in ("id_conflict", "shown", "unconfirmed", "rate_limited"):
-        if status in outcomes:
-            return status
-    return outcomes[0]
+        if status in statuses:
+            return {"status": status}
+    return {"status": statuses[0]}
 
 
 def _display(item, *, agent=None, deadline=None):

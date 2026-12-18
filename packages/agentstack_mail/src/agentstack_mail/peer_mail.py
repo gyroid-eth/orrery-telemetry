@@ -833,12 +833,29 @@ class PeerDeliveryStore:
                 return status
             row = conn.execute(f"SELECT digest, status FROM {table} WHERE peer=? AND sender=? AND request=?",
                                key).fetchone()
-            if row:
-                return row[1] if row[0] == digest else "id_conflict"
+            if row and row[0] != digest:
+                return "id_conflict"
+            if row and not (outbound and row[1] == "unsent"):
+                return row[1]
             index = "sticker_routes_time" if outbound else "peer_sticker_time"
             conn.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {table}(created)")
-            if conn.execute(f"SELECT count(*) FROM {table} WHERE created > unixepoch()-60").fetchone()[0] >= 6:
-                return "rate_limited"
+            used = conn.execute(f"SELECT count(*) FROM {table} WHERE created > unixepoch()-60").fetchone()[0]
+            if outbound:
+                # Keep original receipts for deduplication. Count each retry
+                # against the same budget without replacing its first claim.
+                conn.execute("CREATE TABLE IF NOT EXISTS sticker_route_retries (created INTEGER)")
+                used += conn.execute(
+                    "SELECT count(*) FROM sticker_route_retries WHERE created > unixepoch()-60"
+                ).fetchone()[0]
+            if used >= 6:
+                # Distinguish a denied claim from a receiver's rate_limited receipt.
+                return "route_limited" if outbound else "rate_limited"
+            if row:
+                conn.execute("DELETE FROM sticker_route_retries WHERE created <= unixepoch()-60")
+                conn.execute("INSERT INTO sticker_route_retries VALUES(unixepoch())")
+                conn.execute("UPDATE sticker_routes SET status='unconfirmed' "
+                             "WHERE peer=? AND sender=? AND request=?", key)
+                return "claimed"
             conn.execute(f"INSERT INTO {table}(peer,sender,request,digest,status) VALUES(?,?,?,?,'unconfirmed')",
                          (*key, digest))
             return "claimed"

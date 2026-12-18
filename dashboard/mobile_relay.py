@@ -1516,11 +1516,12 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
     server.mobile_can_send=can_send if can_send is not None else lambda: config.input_enabled
     server.mobile_session_controls=session_controls
     upstream=server.mobile_upstream=Upstream(config.upstream_port)
-    try:
-        upstream.sticker_bridge = mobile_stickers.Bridge(config, settings_path)
-    except (OSError, ValueError):
-        # An unsafe or unavailable private directory disables stickers only.
-        pass
+    if store is None:
+        try:
+            upstream.sticker_bridge = mobile_stickers.Bridge(config, settings_path)
+        except (OSError, ValueError):
+            # An unsafe or unavailable private directory disables stickers only.
+            pass
     server.mobile_stickers=upstream.stickers if store is None and upstream.sticker_bridge else None
     server.mobile_store=store if store is not None else SnapshotStore(upstream)
     server.mobile_mail=mail_store if mail_store is not None else MobileMailStore(upstream)
