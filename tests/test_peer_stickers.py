@@ -639,7 +639,7 @@ def test_mac_bridge_signs_peer_only_and_preserves_local_finder(tmp_path, monkeyp
         desc = json.loads(path.read_text())
         expected = hmac.new(bytes.fromhex(desc["secret"]), canonical(body), hashlib.sha256).hexdigest()
         assert hmac.compare_digest(signature, expected)
-        assert body["sender"] == dict(name="Alpha", id=0, instance="", peer_label="linux")
+        assert body["sender"] == dict(name="Alpha", id=data["id"], instance="", peer_label="linux")
         assert body["detail"] == "Color: mint." and "file" not in body
         assert stickers.send(runtime, NS(id=7, name="Alpha"), "r1", "Review?", None,
                              file=str(draft)) == {"status": "shown"}
@@ -691,12 +691,14 @@ def test_windows_peer_bridge_signs_verified_origin_and_scopes_retries(tmp_path, 
         assert len(bridge.requests) == 2
         local, remote = [row["body"] for row in bridge.requests]
         assert local["sender"] == dict(name="Alpha", id=7, instance="inst-0001")
-        assert remote["sender"] == dict(name="Alpha", id=0, instance="", peer_label="linux")
+        assert remote["sender"] == dict(name="Alpha", id=data["id"], instance="", peer_label="linux")
         assert remote.keys() == local.keys()
         assert remote["request"] != local["request"] and len(remote["request"]) <= 128
         mac = remote.pop("mac")
         secret = bytes.fromhex("ab" * 32)
         assert mac == hmac.new(secret, canonical(remote), hashlib.sha256).hexdigest()
+        changed = dict(remote, sender=dict(remote["sender"], id=data["id"] + 1))
+        assert mac != hmac.new(secret, canonical(changed), hashlib.sha256).hexdigest()
         remote["sender"]["peer_label"] = "lab.office"
         assert mac != hmac.new(secret, canonical(remote), hashlib.sha256).hexdigest()
 

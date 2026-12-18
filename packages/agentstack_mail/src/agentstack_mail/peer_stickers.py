@@ -275,7 +275,8 @@ def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
         return {"status": "storage_unavailable"}
     if status == "claimed":
         if peer:
-            sender = dict(name=data["sender"], id=0, instance="", peer_label=peer)
+            # Bind replies to the registration attested by the pinned peer, even if the name is reused.
+            sender = dict(name=data["sender"], id=data["id"], instance="", peer_label=peer)
             request = "peer-" + hashlib.sha256(_canonical(key)).hexdigest()
         else:
             sender = dict(name=data["sender"], id=data["id"], instance=_bridge_instance(runtime, database_url))
