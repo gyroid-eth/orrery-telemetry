@@ -353,6 +353,19 @@ Set up an ORRERY Mail inbox check schedule using connector <connector-name>:
 2. Post-send watch: immediately after calling `orrery_send_message`, poll `orrery_read_inbox` every 2–3 minutes for up to 30 minutes using a separate per-`thread_id` cursor (`since_id`) so the standing check never misses messages, and stop the short-interval watch as soon as the reply arrives.
 ```
 
+- **段階 2: 汎用 Webhook / `MuseKnock` によるリアルタイム Push（opt-in）**
+  `ORRERY_MCP_DISABLE_EVENTS=1` のまま、`Code-Hex/MuseKnock`（`POST /v1/hooks/custom`）等の外部 Webhook 受信先へ着信メタデータだけをリアルタイム送信できる（既定 OFF）。
+  - 前提と安全上の注意:
+    - 自動到着 Push には **`ORRERY_DOT_RUNTIME_DIR`（`EventSink`）と実在する通常ファイルの binding の両方が必須**（手動の `orrery_read_inbox` は `emit_events=False` のため通知されない）。`dot_server check` は `notify_webhook.configured` と `notify_webhook.delivery_ready`（`ORRERY_DOT_RUNTIME_DIR`＋実在する通常ファイル binding の有無）を返し、`orrery_status` は稼働中の `notify_webhook.enabled`・`delivery_ready`・`last_error` を返す。
+    - 初回有効化時・送信先 URL 変更時・無効化後の再有効化時は、`sync_meta` に基準保留フラグを立て、最初の `sync_inbox()` 実行時に**すでに蓄積済みの `outbox_records` および停止中に Mail 側へ到着済み・ローカル未同期だったメッセージ**を `inbox_messages` へ保存して ACK しつつ、`outbox_last_enqueued_message_id` を最新まで進めて外送対象から除外する（**それ以降に届いた新着のみ**を Push する）。
+    - **ベストエフォート契約（正本は常に `orrery_read_inbox`）:** 別途の永続 Webhook キューは持たない。メモリ内キュー（上限 `256` 件）が満杯の間は `outbox_records` のカーソルを進めず次回同期で再投入するが、**`pause` 中・毎分 20 件の上限超過・メモリ投入後のプロセス停止／再起動・有限リトライ（`1/2/4/8` 秒）上限到達時は通知が欠落し得る**ため、取りこぼし防止の正本は常に `orrery_read_inbox` とする。
+    - **件名（`subject`）は外送されるメタデータに含まれるため、件名に秘密を書かないこと。**
+    - `MuseKnock` と連携する場合は、管理用の `MCP_ADMIN_TOKEN` とは別の専用 `HOOK_TOKEN` を発行してファイルへ保存すること。
+  - 設定（両方必須・片方のみや不正値は `ConfigurationError` で起動失敗）:
+    - `ORRERY_MCP_NOTIFY_WEBHOOK_URL`: 公開 HTTPS（443 番ポートのみ・SSRF 防御で非公開 IP とリダイレクトを拒否）URL。
+    - `ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE`: 所有者限定 `0600`・非 symlink・link 数 1 の通常ファイルのパス（Bearer トークンを格納。unit/plist/ログへ直書きしない）。
+  - 動作: `ORRERY_MCP_DISABLE_EVENTS=1` 時のみ有効化でき（`ORRERY_MCP_DISABLE_EVENTS=0` との併用は起動時拒否）、`DotMailStore` の `outbox_records`（`scope_policy` 適用済み）から**本文を含まないメタデータのみ**（`message_id`, `from`, `machine`, `subject`, `thread_id`, `importance`, `received_at`）を非同期送信する（`Content-Type: application/json`、`Authorization: Bearer <token>`、`X-Event-Type: orrery.mail.received`、`Idempotency-Key: <event_id>`、32 KiB 以下、毎分 20 件上限、`1/2/4/8` 秒リトライ・`400/401/403/410/413` 即打切り、`dot_server pause` で即時遮断）。起動後にトークンファイルが削除・権限変更されても `dot_server pause` / `resume` は常に成功する。`orrery_status` / `dot_server check` には `notify_webhook` の非秘密状態（`enabled`・`delivery_ready`・`last_error`）のみ表示され、URL とトークンは出力しない。
+
 ### エージェントに読ませて導入するプロンプト例
 
 次の文をエージェントに渡し、`<...>` を確認済みの値に置き換える。2 段階で進め、人の明示承認ゲートを越えるまで live の Mail 登録や `~/.agentstack` への書込みをさせない。

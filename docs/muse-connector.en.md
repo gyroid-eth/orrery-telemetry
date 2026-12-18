@@ -353,6 +353,19 @@ ORRERY Mail の着信確認スケジュールを設定してください（コ�
 2. 送信後の短期監視: `orrery_send_message` で送信した直後は、30 分間だけ 2〜3 分間隔で返信待ちの `orrery_read_inbox` を確認する。通常監視の取りこぼしを防ぐため、`thread_id` ごとに独立したカーソル（`since_id`）を使って確認し、対象スレッドへの返信が届いた時点で短期監視を終了する。
 ```
 
+- **Stage 2: Real-time push via generic webhook / `MuseKnock` (opt-in)**
+  While keeping `ORRERY_MCP_DISABLE_EVENTS=1`, you can push arrival metadata in real time to an external Bearer webhook receiver such as `Code-Hex/MuseKnock` (`POST /v1/hooks/custom`) (disabled by default).
+  - Prerequisites and operational notes:
+    - Automatic arrival pushes **require both `ORRERY_DOT_RUNTIME_DIR` (`EventSink`) and an existing regular binding file** (manual `orrery_read_inbox` runs with `emit_events=False` and does not push). `dot_server check` exposes `notify_webhook.configured` and `notify_webhook.delivery_ready` (checking `ORRERY_DOT_RUNTIME_DIR` plus an existing regular binding file), while `orrery_status` reports runtime `notify_webhook.enabled`, `delivery_ready`, and `last_error`.
+    - On first opt-in, when `ORRERY_MCP_NOTIFY_WEBHOOK_URL` changes, or upon re-enabling after being disabled, the initial `sync_inbox()` still persists and ACKs **both existing `outbox_records` and any Mail messages that arrived while stopped (not yet synced locally)**, advances `outbox_last_enqueued_message_id` past them, and pushes **only new arrivals afterward**.
+    - **Best-effort contract (`orrery_read_inbox` is always the source of truth):** No separate durable webhook queue is maintained. While the bounded in-memory queue (`256` items) is full, `outbox_records` does not advance so items are retried on subsequent syncs; however, **notifications can be dropped while `pause`d, above 20 attempts/minute, if the process stops/restarts after in-memory enqueueing, or when finite retries (`1/2/4/8` s) are exhausted**, so `orrery_read_inbox` remains the authoritative source of truth.
+    - **Do not put secrets in mail `subject` fields**, as subjects are included in outbound notification metadata.
+    - With `MuseKnock`, use a dedicated **`HOOK_TOKEN`** separate from your management **`MCP_ADMIN_TOKEN`**.
+  - Configuration (both required; setting only one or an invalid value fails closed with `ConfigurationError`):
+    - `ORRERY_MCP_NOTIFY_WEBHOOK_URL`: public HTTPS URL (port 443 only; SSRF checks reject non-public IPs and redirects).
+    - `ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE`: path to an owner-only (`0600`), non-symlink regular file (`nlink == 1`) holding the Bearer token (never embed tokens in unit/plist files or logs).
+  - Behavior: allowed only with `ORRERY_MCP_DISABLE_EVENTS=1` (rejected at startup if combined with `ORRERY_MCP_DISABLE_EVENTS=0`); asynchronously dispatches **metadata only without message bodies** (`message_id`, `from`, `machine`, `subject`, `thread_id`, `importance`, `received_at`) from `DotMailStore` `outbox_records` (with `scope_policy` enforced), sending `Content-Type: application/json`, `Authorization: Bearer <token>`, `X-Event-Type: orrery.mail.received`, and `Idempotency-Key: <event_id>` (`<= 32 KiB`, 20/min limit, `1/2/4/8` s retries, immediate stop on `400/401/403/410/413`, immediate stop on `dot_server pause`). `dot_server pause` and `resume` always succeed even if the token file is deleted or has altered permissions after startup. `orrery_status` and `dot_server check` expose only non-secret `notify_webhook` status (`enabled`, `delivery_ready`, `last_error`) and never print the URL or token.
+
 ### Example prompt for an agent to read and perform setup
 
 Pass the following to an agent and replace `<...>` with confirmed values. Run in two phases so live Mail enrollment and `~/.agentstack` writes wait for explicit human approval.

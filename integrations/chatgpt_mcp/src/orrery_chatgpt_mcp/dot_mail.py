@@ -198,6 +198,40 @@ class DotMailStore:
                 os.close(fd)
         _valid_private_file(self.path)
         self._initialize_database()
+        self._sync_notify_target_cursor()
+
+    def _sync_notify_target_cursor(self) -> None:
+        target = getattr(self.event_broker, "target_digest", None)
+        if not isinstance(target, str) or not target:
+            with self.transaction() as db:
+                if self._meta_get(db, "notify_webhook_target_sha256", ""):
+                    self._meta_set(db, "notify_webhook_target_sha256", "")
+                if self._meta_get(db, "notify_webhook_baseline_pending", "0") != "0":
+                    self._meta_set(db, "notify_webhook_baseline_pending", "0")
+            return
+        with self.transaction() as db:
+            stored = self._meta_get(db, "notify_webhook_target_sha256", "")
+            if stored != target:
+                marker = int(self._meta_get(db, "outbox_last_enqueued_message_id", "0") or "0")
+                max_outbox = db.execute(
+                    "SELECT COALESCE(MAX(message_id), 0) FROM outbox_records"
+                ).fetchone()[0]
+                if max_outbox > marker:
+                    self._meta_set(db, "outbox_last_enqueued_message_id", str(max_outbox))
+                self._meta_set(db, "notify_webhook_target_sha256", target)
+                self._meta_set(db, "notify_webhook_baseline_pending", "1")
+
+    def _advance_notify_baseline(self, db: sqlite3.Connection, new_last: int) -> None:
+        if self._meta_get(db, "notify_webhook_baseline_pending", "0") != "1":
+            return
+        marker = int(self._meta_get(db, "outbox_last_enqueued_message_id", "0") or "0")
+        max_outbox = db.execute(
+            "SELECT COALESCE(MAX(message_id), 0) FROM outbox_records"
+        ).fetchone()[0]
+        target_marker = max(marker, max_outbox, new_last)
+        if target_marker > marker:
+            self._meta_set(db, "outbox_last_enqueued_message_id", str(target_marker))
+        self._meta_set(db, "notify_webhook_baseline_pending", "0")
 
     def _authority_pin(self) -> dict:
         return {
@@ -431,6 +465,7 @@ class DotMailStore:
             with self.read_transaction() as db:
                 last = int(self._meta_get(db, "last_persisted_message_id", "0") or "0")
                 pending_acks = self._load_pending_acks(db)
+                baseline_pending = self._meta_get(db, "notify_webhook_baseline_pending", "0") == "1"
             try:
                 fetched = self.runtime.fetch_inbox(limit=MAX_SYNC_WINDOW, include_bodies=True, since_id=last)
             except DotBindingError:
@@ -509,8 +544,12 @@ class DotMailStore:
                     new_last = max(last, max_id)
                     self._meta_set(db, "last_persisted_message_id", str(new_last))
                     self._save_pending_acks(db, pending_acks)
+                    self._advance_notify_baseline(db, new_last)
             else:
                 new_last = last
+                if baseline_pending:
+                    with self.transaction() as db:
+                        self._advance_notify_baseline(db, new_last)
             # The transaction above is the commit point. Only now may events be
             # handed off and Mail messages acknowledged.
             if emit_events:
@@ -554,40 +593,59 @@ class DotMailStore:
     def _save_pending_acks(db: sqlite3.Connection, pending: set[int]) -> None:
         DotMailStore._meta_set(db, "pending_acks", json.dumps(sorted(pending)))
 
+    OUTBOX_BATCH_LIMIT = 64
+
     def _dispatch_outbox(self) -> None:
-        with self.read_transaction() as db:
-            marker = int(self._meta_get(db, "outbox_last_enqueued_message_id", "0") or "0")
-            rows = db.execute(
-                "SELECT message_id, payload_json FROM outbox_records "
-                "WHERE message_id > ? ORDER BY message_id ASC",
-                (marker,),
-            ).fetchall()
-        last_marker = marker
-        try:
-            for message_id, payload_json in rows:
-                try:
-                    payload = json.loads(payload_json)
-                except ValueError:
-                    break
-                if not isinstance(payload, dict):
-                    break
-                allowed = recipient_allowed(
-                    self.profile, payload.get("machine"), payload.get("from"))
-                if not allowed:
+        while True:
+            with self.read_transaction() as db:
+                marker = int(self._meta_get(db, "outbox_last_enqueued_message_id", "0") or "0")
+                rows = db.execute(
+                    "SELECT message_id, payload_json FROM outbox_records "
+                    "WHERE message_id > ? ORDER BY message_id ASC LIMIT ?",
+                    (marker, self.OUTBOX_BATCH_LIMIT),
+                ).fetchall()
+            if not rows:
+                return
+            last_marker = marker
+            stopped = False
+            try:
+                for message_id, payload_json in rows:
+                    try:
+                        payload = json.loads(payload_json)
+                    except ValueError:
+                        stopped = True
+                        break
+                    if not isinstance(payload, dict):
+                        stopped = True
+                        break
+                    allowed = recipient_allowed(
+                        self.profile, payload.get("machine"), payload.get("from"))
+                    if not allowed:
+                        last_marker = message_id
+                        continue
+                    if self.event_broker is None:
+                        stopped = True
+                        break
+                    event_id = f"evt_mail_{self._instance_short()}_{message_id}"
+                    try:
+                        result = self.event_broker.enqueue_mail_event(payload, event_id=event_id)
+                    except Exception:
+                        stopped = True
+                        break
+                    if (
+                        isinstance(result, dict)
+                        and result.get("queued") is False
+                        and not result.get("duplicate")
+                    ):
+                        stopped = True
+                        break
                     last_marker = message_id
-                    continue
-                if self.event_broker is None:
-                    break
-                event_id = f"evt_mail_{self._instance_short()}_{message_id}"
-                try:
-                    self.event_broker.enqueue_mail_event(payload, event_id=event_id)
-                except Exception:
-                    break
-                last_marker = message_id
-        finally:
-            if last_marker != marker:
-                with self.transaction() as db:
-                    self._meta_set(db, "outbox_last_enqueued_message_id", str(last_marker))
+            finally:
+                if last_marker != marker:
+                    with self.transaction() as db:
+                        self._meta_set(db, "outbox_last_enqueued_message_id", str(last_marker))
+            if stopped or len(rows) < self.OUTBOX_BATCH_LIMIT:
+                return
 
     def _ack_pending(self) -> tuple[int, int]:
         with self.read_transaction() as db:

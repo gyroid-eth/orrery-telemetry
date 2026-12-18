@@ -276,24 +276,17 @@ class WebhookClient:
         addresses = self.resolve_public(host)
         return CallbackTarget(raw, host, port, target, host_header, addresses)
 
-    def post(
+    def post_headers(
         self,
         url: str,
-        event_id: str,
-        timestamp: int,
+        headers: dict[str, str],
         body: bytes,
-        secret: str,
-        subscription_id: str,
         *,
-        old_secret: str | None = None,
         timeout: float | None = None,
         allow_send: Callable[[], bool] | None = None,
     ) -> WebhookResponse:
         target = self.validate_url(url)
         _check_allow_send(allow_send)
-        headers = build_headers(
-            event_id, timestamp, body, secret, subscription_id, old_secret=old_secret
-        )
         limit = self.timeout if timeout is None else timeout
         request = self._build_request(target, headers, body)
         last_error: WebhookError | None = None
@@ -301,6 +294,7 @@ class WebhookClient:
             _check_allow_send(allow_send)
             raw_socket: socket.socket | None = None
             tls_socket: socket.socket | None = None
+            sending = False
             try:
                 raw_socket = self.connect((address, target.port), limit)
                 raw_socket.settimeout(limit)
@@ -310,6 +304,7 @@ class WebhookClient:
                 raw_socket = None
                 tls_socket.settimeout(limit)
                 _check_allow_send(allow_send)
+                sending = True
                 tls_socket.sendall(request)
                 response = http.client.HTTPResponse(tls_socket)
                 try:
@@ -329,10 +324,16 @@ class WebhookClient:
                 raise WebhookError("tls_verification_failed") from None
             except (socket.timeout, TimeoutError):
                 last_error = WebhookError("timeout", retryable=True)
+                if sending:
+                    raise last_error from None
             except ssl.SSLError:
                 last_error = WebhookError("connection_failed", retryable=True)
+                if sending:
+                    raise last_error from None
             except (OSError, http.client.HTTPException):
                 last_error = WebhookError("connection_failed", retryable=True)
+                if sending:
+                    raise last_error from None
             finally:
                 if tls_socket is not None:
                     try:
@@ -345,6 +346,26 @@ class WebhookClient:
                     except OSError:
                         pass
         raise last_error or WebhookError("connection_failed", retryable=True)
+
+    def post(
+        self,
+        url: str,
+        event_id: str,
+        timestamp: int,
+        body: bytes,
+        secret: str,
+        subscription_id: str,
+        *,
+        old_secret: str | None = None,
+        timeout: float | None = None,
+        allow_send: Callable[[], bool] | None = None,
+    ) -> WebhookResponse:
+        headers = build_headers(
+            event_id, timestamp, body, secret, subscription_id, old_secret=old_secret
+        )
+        return self.post_headers(
+            url, headers, body, timeout=timeout, allow_send=allow_send
+        )
 
     @staticmethod
     def _build_request(
