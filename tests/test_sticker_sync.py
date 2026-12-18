@@ -67,8 +67,11 @@ def action(metadata, name="reply"):
     return dict(metadata, action=name, operation_id=str(uuid.uuid4()))
 
 
-@pytest.mark.asyncio
-async def test_http_callback_and_replay(tmp_path, desktop):
+def test_http_callback_and_replay(tmp_path, desktop):
+    asyncio.run(_http_callback_and_replay(tmp_path, desktop))
+
+
+async def _http_callback_and_replay(tmp_path, desktop):
     node = ledger(tmp_path/"origin.db", "source")
     assert send(node)["status"] == "shown"
     meta = desktop.requests[0]["body"]["sync"]
@@ -121,9 +124,12 @@ def test_concurrent_actions_and_retired_owner(tmp_path, desktop):
     assert sync.dispatch(None, node.db_path, action(meta))["code"] == 409
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["reply", "dismiss", "race"])
-async def test_phone_commit_closes_one_exact_key(tmp_path, monkeypatch, desktop, kind):
+def test_phone_commit_closes_one_exact_key(tmp_path, monkeypatch, desktop, kind):
+    asyncio.run(_phone_commit_closes_one_exact_key(tmp_path, monkeypatch, desktop, kind))
+
+
+async def _phone_commit_closes_one_exact_key(tmp_path, monkeypatch, desktop, kind):
     from fastmcp import Client
     path = tmp_path/"fixture.db"
     for k, v in dict(ENV_FILE=tmp_path/"missing", DATABASE_URL="sqlite+aiosqlite:///"+str(path),
@@ -460,9 +466,17 @@ def test_absolute_response_deadline_and_size():
     for data in (b"Content-Length: 4097\r\n\r\n", b"X: "+b"x"*8192+b"\r\n\r\n",
                  b"Transfer-Encoding: chunked\r\n\r\n1001\r\n"+b"x"*4097+b"\r\n0\r\n\r\n"):
         left, right = socket.socketpair()
-        with left, right, pytest.raises(OSError):
-            left.sendall(start_line+data)
-            sticker_response(right,time.monotonic()+1)
+        # A full response can exceed the macOS socketpair send buffer.
+        with left, right:
+            left.settimeout(2)
+            writer = threading.Thread(target=left.sendall, args=(start_line + data,), daemon=True)
+            writer.start()
+            try:
+                with pytest.raises(OSError):
+                    sticker_response(right, time.monotonic() + 1)
+            finally:
+                writer.join(timeout=3)
+                assert not writer.is_alive()
     left, right = socket.socketpair()
     stop = threading.Event()
 
