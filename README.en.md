@@ -58,6 +58,7 @@ ORRERY spans two repositories. [`gyroid-eth/orrery`](https://github.com/gyroid-e
 | **Start using ORRERY end to end** (recommended) | [Quick start and guides (ORRERY README)](https://github.com/gyroid-eth/orrery/blob/master/README.en.md#get-started) |
 | **Install and use Telemetry standalone** | [Install and use Telemetry on its own](https://github.com/gyroid-eth/orrery/blob/master/docs/en/getting-started.md) |
 | **Explore the HTTP API, hooks, and contracts** | [Developer documentation](docs/README.en.md) · [Dashboard API reference](docs/api.en.md) · [Hooks & helpers](docs/hooks.en.md) |
+| **Connect an external AI commander** (opt-in) | [OpenAI dot integration (dot commander)](docs/dot-commander.en.md) · [Meta Muse integration (Custom Connector)](docs/muse-connector.en.md) |
 | **Build, run tests, and contribute** | [Build, test, and contribute (CONTRIBUTING)](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) |
 | **Check licensing and bundled Mail provenance** | [License](LICENSE) · [Third-party components and bundled Mail provenance](docs/third-party.md) |
 
