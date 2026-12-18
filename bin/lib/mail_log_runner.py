@@ -23,6 +23,8 @@ from typing import BinaryIO
 
 _SHELL_BASENAMES = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 _MAIL_COMM_PREFIXES = ("python", "run-agentstack-", "agentstack-mail", "mail_log_runner")
+_DARWIN_KINFO_P_FLAG_OFFSET = 32
+_DARWIN_P_WEXIT = 0x2000
 _DARWIN_KINFO_P_STAT_OFFSET = 36
 _DARWIN_SZOMB = 5
 
@@ -268,11 +270,6 @@ def _parse_linux_stat_status(pid: int) -> tuple[str, tuple[int, int, int, str, s
         return "error", None
 
 
-def _parse_linux_stat(pid: int) -> tuple[int, int, int, str, str] | None:
-    status, parsed = _parse_linux_stat_status(pid)
-    return parsed if status == "ok" else None
-
-
 def _read_linux_cmdline_status(pid: int) -> tuple[str, list[str] | None]:
     try:
         raw_cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
@@ -305,7 +302,8 @@ def _darwin_process_start(pid: int) -> tuple[str, str | None]:
             return "gone", None
         if size.value <= _DARWIN_KINFO_P_STAT_OFFSET or size.value > buf_len:
             return "error", None
-        if buf.raw[_DARWIN_KINFO_P_STAT_OFFSET] == _DARWIN_SZOMB:
+        p_flag = struct.unpack_from("=i", buf.raw[:size.value], _DARWIN_KINFO_P_FLAG_OFFSET)[0]
+        if buf.raw[_DARWIN_KINFO_P_STAT_OFFSET] == _DARWIN_SZOMB or (p_flag & _DARWIN_P_WEXIT):
             return "gone", None
         tv_sec, tv_usec = struct.unpack_from("=qi", buf.raw[:size.value], 0)
         if tv_sec <= 0 and tv_usec <= 0:
@@ -313,6 +311,11 @@ def _darwin_process_start(pid: int) -> tuple[str, str | None]:
         return "ok", f"darwin:{tv_sec}.{tv_usec:06d}"
     except (OSError, struct.error, ValueError):
         return "error", None
+
+
+def _darwin_error_or_gone(pid: int) -> str:
+    start_status, _ = _darwin_process_start(pid)
+    return "gone" if start_status == "gone" else "error"
 
 
 def _darwin_arguments_status(pid: int) -> tuple[str, list[str] | None]:
@@ -328,10 +331,9 @@ def _darwin_arguments_status(pid: int) -> tuple[str, list[str] | None]:
             err = ctypes.get_errno()
             if err in {errno.ESRCH, errno.ENOENT}:
                 return "gone", None
-            start_status, _ = _darwin_process_start(pid)
-            return ("gone" if start_status == "gone" else "error"), None
+            return _darwin_error_or_gone(pid), None
         if not 4 < size.value <= limit:
-            return "error", None
+            return _darwin_error_or_gone(pid), None
         buf_len = size.value
         buffer = ctypes.create_string_buffer(buf_len)
         ctypes.set_errno(0)
@@ -339,24 +341,23 @@ def _darwin_arguments_status(pid: int) -> tuple[str, list[str] | None]:
             err = ctypes.get_errno()
             if err in {errno.ESRCH, errno.ENOENT}:
                 return "gone", None
-            start_status, _ = _darwin_process_start(pid)
-            return ("gone" if start_status == "gone" else "error"), None
+            return _darwin_error_or_gone(pid), None
         if not 4 < size.value <= buf_len:
-            return "error", None
+            return _darwin_error_or_gone(pid), None
         data = buffer.raw[:size.value]
         argc = struct.unpack_from("=i", data)[0]
         if argc <= 0 or argc > 4096:
-            return "error", None
+            return _darwin_error_or_gone(pid), None
         _, separator, rest = data[4:].partition(b"\0")
         if not separator:
-            return "error", None
+            return _darwin_error_or_gone(pid), None
         stripped = rest.lstrip(b"\0")
         parts = stripped.split(b"\0", argc)
         if len(parts) < argc + 1:
-            return "error", None
+            return _darwin_error_or_gone(pid), None
         return "ok", [part.decode("utf-8", "surrogateescape") for part in parts[:argc]]
     except (OSError, ValueError, OverflowError):
-        return "error", None
+        return _darwin_error_or_gone(pid), None
 
 
 def _darwin_arguments(pid: int) -> list[str] | None:
@@ -364,14 +365,13 @@ def _darwin_arguments(pid: int) -> list[str] | None:
     return argv if status == "ok" else None
 
 
-def _read_birth(pid: int) -> str | None:
+def _read_birth_status(pid: int) -> tuple[str, str | None]:
     if sys.platform == "linux" or Path("/proc").is_dir():
-        parsed = _parse_linux_stat(pid)
-        return parsed[3] if parsed is not None else None
+        status, parsed = _parse_linux_stat_status(pid)
+        return status, (parsed[3] if status == "ok" and parsed is not None else None)
     if sys.platform == "darwin":
-        status, birth = _darwin_process_start(pid)
-        return birth if status == "ok" else None
-    return None
+        return _darwin_process_start(pid)
+    return "error", None
 
 
 def _current_birth_cutoff() -> str | None:
@@ -387,17 +387,17 @@ def _current_birth_cutoff() -> str | None:
     return None
 
 
-def _read_identity(pid: int) -> tuple[str, tuple[int, str, list[str] | None] | None]:
+def _read_identity(pid: int, *, include_argv: bool = True) -> tuple[str, tuple[int, str, list[str] | None] | None]:
     """Return ('ok', (uid, birth, argv)) | ('gone', None) | ('error', None)."""
     if sys.platform == "linux" or Path("/proc").is_dir():
         entry = Path(f"/proc/{pid}")
         try:
             uid = entry.stat().st_uid
             raw_stat = (entry / "stat").read_bytes()
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             return "gone", None
-        except OSError:
-            return "error", None
+        except OSError as exc:
+            return ("gone" if exc.errno in {errno.ESRCH, errno.ENOENT} else "error"), None
         try:
             fields = raw_stat.rsplit(b") ", 1)[1].split()
             if fields[0] == b"Z":
@@ -405,9 +405,12 @@ def _read_identity(pid: int) -> tuple[str, tuple[int, str, list[str] | None] | N
             birth = f"linux:{fields[19].decode('ascii', 'ignore')}"
         except (ValueError, IndexError):
             return "error", None
+        if not include_argv:
+            return "ok", (uid, birth, None)
         arg_status, argv = _read_linux_cmdline_status(pid)
         if arg_status == "error":
-            return "error", None
+            stat_status, _ = _parse_linux_stat_status(pid)
+            return ("gone" if stat_status == "gone" else "error"), None
         return ("gone" if arg_status == "gone" else "ok"), (
             uid, birth, argv if arg_status == "ok" else None
         )
@@ -422,16 +425,16 @@ def _read_identity(pid: int) -> tuple[str, tuple[int, str, list[str] | None] | N
                 env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"},
             )
         except (OSError, subprocess.SubprocessError):
-            return "error", None
+            return _darwin_error_or_gone(pid), None
         if done.returncode != 0:
-            return ("gone" if not done.stdout.strip() else "error"), None
+            return _darwin_error_or_gone(pid), None
         parts = done.stdout.split()
-        if not parts:
-            return "gone", None
         if len(parts) < 2 or not parts[0].isdigit():
-            return "error", None
+            return _darwin_error_or_gone(pid), None
         if parts[1].startswith("Z"):
             return "gone", None
+        if not include_argv:
+            return "ok", (int(parts[0]), birth, None)
         arg_status, argv = _darwin_arguments_status(pid)
         if arg_status in {"gone", "error"}:
             return arg_status, None
@@ -514,10 +517,8 @@ def _process_snapshot(
         comm = parts[5].strip()
         try:
             sid = os.getsid(pid)
-        except ProcessLookupError:
-            continue
-        except OSError as exc:
-            if exc.errno == errno.ESRCH:
+        except (ProcessLookupError, OSError) as exc:
+            if isinstance(exc, ProcessLookupError) or exc.errno == errno.ESRCH or _darwin_error_or_gone(pid) == "gone":
                 continue
             if errors is not None and (pid in known_pids or _is_strict_candidate_comm(comm)):
                 errors[pid] = f"comm:{comm}"
@@ -852,8 +853,8 @@ def _open_pidfd(pid: int) -> tuple[str, int | None]:
             return "ok", os.pidfd_open(pid)
         except ProcessLookupError:
             return "gone", None
-        except OSError:
-            return "error", None
+        except OSError as exc:
+            return ("gone" if exc.errno in {errno.ESRCH, errno.ENOENT} else "error"), None
     return "error", None
 
 
@@ -871,7 +872,7 @@ def _acquire_handle(
         fd_status, fd = _open_pidfd(pid)
         if fd_status != "ok" or fd is None:
             return fd_status, None
-    id_status, ident = _read_identity(pid)
+    id_status, ident = _read_identity(pid, include_argv=expected_argv is not None)
     if id_status != "ok" or ident is None:
         if fd is not None:
             os.close(fd)
@@ -899,10 +900,10 @@ def _handle_status(handle: _TargetHandle) -> str:
     if sys.platform == "linux" or Path("/proc").is_dir():
         try:
             raw_stat = Path(f"/proc/{handle.pid}/stat").read_bytes()
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             return "gone"
-        except OSError:
-            return "unknown"
+        except OSError as exc:
+            return "gone" if exc.errno in {errno.ESRCH, errno.ENOENT} else "unknown"
         try:
             fields = raw_stat.rsplit(b") ", 1)[1].split()
             if fields[0] == b"Z":
@@ -923,7 +924,7 @@ def _handle_status(handle: _TargetHandle) -> str:
 
 def _safe_signal(handle: _TargetHandle, signum: int) -> str:
     """Verify birth/identity right before signaling; returns 'ok' | 'gone' | 'changed' | 'error'."""
-    id_status, ident = _read_identity(handle.pid)
+    id_status, ident = _read_identity(handle.pid, include_argv=handle.argv is not None)
     if id_status != "ok" or ident is None:
         return id_status
     uid, actual_birth, actual_argv = ident
@@ -969,39 +970,48 @@ def _collect_run_targets(
         if errors is not None:
             errors.append(leader_pid)
         return handles
+    def record_unverified_if_live(pid: int, existing_handle: _TargetHandle | None = None) -> None:
+        if errors is None or pid == os.getpid() or pid in errors:
+            return
+        if existing_handle is not None and _handle_status(existing_handle) == "gone":
+            return
+        if _read_identity(pid, include_argv=False)[0] == "gone":
+            return
+        errors.append(pid)
+
     leader_rec = records.get(leader_pid)
     if leader_rec is not None and leader_rec.birth != leader_birth:
         return handles
-    if leader_rec is None and leader_pid in enum_errors and errors is not None:
-        errors.append(leader_pid)
+    if leader_rec is None and leader_pid in enum_errors:
+        record_unverified_if_live(leader_pid, handles.get(leader_pid))
     for known_pid in list(handles):
-        if known_pid in enum_errors and errors is not None:
-            errors.append(known_pid)
+        if known_pid in enum_errors:
+            record_unverified_if_live(known_pid, handles.get(known_pid))
 
     candidates: dict[int, _ProcRecord] = {}
+    walk_errors: list[int] = []
     if leader_rec is not None:
         for rec in _walk_descendants(
             records,
             [leader_pid],
             restrict_cross_session=True,
-            unverified=errors,
+            unverified=walk_errors,
         ):
-            if rec.argv_error and rec.pid != os.getpid() and errors is not None:
-                errors.append(rec.pid)
             candidates[rec.pid] = rec
     for rec in records.values():
-        if rec.pid == os.getpid():
-            continue
-        if rec.sid == leader_pid and _birth_not_before(rec.birth, leader_birth):
+        if rec.pid != os.getpid() and rec.sid == leader_pid and _birth_not_before(rec.birth, leader_birth):
             if cutoff_birth is None or _birth_not_before(cutoff_birth, rec.birth):
-                if rec.argv_error and errors is not None:
-                    errors.append(rec.pid)
                 candidates[rec.pid] = rec
+    for err_pid in walk_errors:
+        record_unverified_if_live(err_pid, handles.get(err_pid))
     for err_pid, kind in enum_errors.items():
-        if err_pid not in candidates and err_pid != os.getpid() and err_pid != leader_pid and err_pid not in handles:
-            if (kind == "stat" or kind.startswith("comm:")) and errors is not None:
-                errors.append(err_pid)
+        if err_pid not in candidates and err_pid not in handles and err_pid not in {os.getpid(), leader_pid}:
+            if kind == "stat" or kind.startswith("comm:"):
+                record_unverified_if_live(err_pid)
     for rec in candidates.values():
+        if rec.argv_error:
+            record_unverified_if_live(rec.pid, handles.get(rec.pid))
+            continue
         if rec.pid in handles:
             continue
         status, handle = _acquire_handle(rec.pid, rec.birth, rec.argv)
@@ -1081,14 +1091,17 @@ def run(log: MailLog, command: list[str]) -> int:
                 return 0
             process = subprocess.Popen(command, stdout=subprocess.PIPE,
                                        stderr=subprocess.STDOUT, start_new_session=True)
-            leader_birth = _read_birth(process.pid) or ""
+            birth_status, raw_birth = _read_birth_status(process.pid)
+            leader_birth = raw_birth or ""
             if leader_birth:
                 acq_status, leader_handle = _acquire_handle(process.pid, leader_birth)
                 if acq_status == "ok" and leader_handle is not None:
                     handles[process.pid] = leader_handle
-                elif acq_status == "error":
-                    cleanup_error = True
-            elif process.poll() is None:
+                elif acq_status == "error" and process.poll() is None:
+                    recheck_status, _ = _read_birth_status(process.pid)
+                    if recheck_status != "gone":
+                        cleanup_error = True
+            elif birth_status != "gone" and process.poll() is None:
                 cleanup_error = True
             drain_deadline = None
             stop_sent = False
@@ -1142,7 +1155,8 @@ def run(log: MailLog, command: list[str]) -> int:
                     if deadline is None:
                         for h in list(handles.values()):
                             if _safe_signal(h, signal.SIGTERM) == "error":
-                                cleanup_error = True
+                                if not (h.pid == process.pid and process.poll() is not None) and _handle_status(h) != "gone":
+                                    cleanup_error = True
                         wait_budget = 15.0
                     else:
                         wait_budget = max(0.0, deadline - time.monotonic())
@@ -1156,7 +1170,8 @@ def run(log: MailLog, command: list[str]) -> int:
                     collect_into_handles(leader_exit_birth)
                 for h in reversed(list(handles.values())):
                     if _safe_signal(h, signal.SIGKILL) == "error":
-                        cleanup_error = True
+                        if not (h.pid == process.pid and process.poll() is not None) and _handle_status(h) != "gone":
+                            cleanup_error = True
                 if process.poll() is None:
                     try:
                         process.wait(timeout=3.0)
