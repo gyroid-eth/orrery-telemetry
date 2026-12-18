@@ -480,40 +480,41 @@ def test_cleanup_and_run_send_zero_signals_on_pid_reuse_or_unverified_identity(t
     sent: list[tuple[str, int, int]] = []
     real_close = os.close
     monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: records)
-    monkeypatch.setattr(runner_mod, "_open_pidfd", lambda pid: 777)
+    monkeypatch.setattr(runner_mod, "_open_pidfd", lambda pid: ("ok", 777))
     monkeypatch.setattr(os, "close", lambda fd: None if fd in {777, 778} else real_close(fd))
     monkeypatch.setattr(signal, "pidfd_send_signal", lambda fd, sig: sent.append(("pidfd", fd, sig)), raising=False)
     monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append(("kill", pid, sig)))
     monkeypatch.setattr(os, "killpg", lambda pgid, sig: sent.append(("killpg", pgid, sig)))
 
     # Case A: PID was reused between snapshot (birth linux:100) and verification (birth linux:999).
-    monkeypatch.setattr(runner_mod, "_read_identity", lambda pid: (os.getuid(), "linux:999", argv))
+    monkeypatch.setattr(runner_mod, "_read_identity", lambda pid: ("ok", (os.getuid(), "linux:999", argv)))
     rc = runner_mod.cleanup_managed_processes(service_root=service_root, runner=str(script))
     assert rc == 1
     assert sent == []
 
     # Case B: pidfd unavailable (fail-closed -> zero signals).
-    monkeypatch.setattr(runner_mod, "_open_pidfd", lambda _pid: None)
-    monkeypatch.setattr(runner_mod, "_read_identity", lambda pid: (os.getuid(), "linux:100", argv))
+    monkeypatch.setattr(runner_mod, "_open_pidfd", lambda _pid: ("error", None))
+    monkeypatch.setattr(runner_mod, "_read_identity", lambda pid: ("ok", (os.getuid(), "linux:100", argv)))
     rc = runner_mod.cleanup_managed_processes(service_root=service_root, runner=str(script))
     assert rc == 1
     assert sent == []
 
-    # Case C: _collect_run_targets rejects PID reuse and different-session unrelated descendants.
-    monkeypatch.setattr(runner_mod, "_open_pidfd", lambda _pid: 778)
+    # Case C: _collect_run_targets excludes reused leader_pid (tree & SID) and unrelated cross-session child.
+    monkeypatch.setattr(runner_mod, "_open_pidfd", lambda _pid: ("ok", 778))
     run_records = {
         5000: runner_mod._ProcRecord(5000, os.getpid(), 5000, 5000, "linux:100", "bash", argv),
-        5001: runner_mod._ProcRecord(5001, 5000, 5001, 5001, "linux:101", "editor", ["/usr/bin/editor"]),
+        5001: runner_mod._ProcRecord(5001, 5000, 5001, 5001, "linux:101", "python3", [sys.executable, "-c", "pass"]),
         5002: runner_mod._ProcRecord(5002, 1, 5000, 5000, "linux:102", "python3", [sys.executable, "-c", "pass"]),
     }
     monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: run_records)
     monkeypatch.setattr(
         runner_mod,
         "_read_identity",
-        lambda pid: (os.getuid(), "linux:999", run_records[pid].argv) if pid == 5000 else (os.getuid(), run_records[pid].birth, run_records[pid].argv),
+        lambda pid: ("ok", (os.getuid(), run_records[pid].birth, run_records[pid].argv)),
     )
     targets = runner_mod._collect_run_targets(5000, "linux:100", "linux:200")
-    assert [t.pid for t in targets] == [5002]
+    assert set(targets) == {5000, 5002}
+    assert 5001 not in targets
     assert sent == []
 
 
@@ -666,3 +667,163 @@ def test_stop_new_agent_mail_does_not_fallback_to_raw_kill_on_refusal(tmp_path):
         if dummy.poll() is None:
             dummy.kill()
             dummy.wait(timeout=5)
+
+
+def test_run_finally_sends_zero_signals_when_first_snapshot_already_sees_reused_leader(tmp_path, monkeypatch):
+    """Even when the very first snapshot sees leader_pid stably reused at a new birth, send 0 signals."""
+    runner_mod = _load_log_runner()
+    sent: list[tuple[str, int, int]] = []
+    real_close = os.close
+    monkeypatch.setattr(runner_mod, "_open_pidfd", lambda pid: ("ok", 779))
+    monkeypatch.setattr(os, "close", lambda fd: None if fd == 779 else real_close(fd))
+    monkeypatch.setattr(signal, "pidfd_send_signal", lambda fd, sig: sent.append(("pidfd", fd, sig)), raising=False)
+    monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append(("kill", pid, sig)))
+    monkeypatch.setattr(os, "killpg", lambda pgid, sig: sent.append(("killpg", pgid, sig)))
+
+    class FakePopen:
+        def __init__(self, *_a, **_kw):
+            self.pid = 6000
+            self.returncode = 0
+            r_fd, w_fd = os.pipe()
+            os.close(w_fd)
+            self.stdout = os.fdopen(r_fd, "rb", buffering=0)
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    birth_calls = {"n": 0}
+
+    def fake_birth(pid):
+        if pid == 6000 and birth_calls["n"] == 0:
+            birth_calls["n"] += 1
+            return "linux:100"
+        return "linux:200"
+
+    reused_records = {
+        6000: runner_mod._ProcRecord(6000, 1, 6000, 6000, "linux:200", "python3", [sys.executable, "-c", "pass"]),
+        6001: runner_mod._ProcRecord(6001, 6000, 6000, 6000, "linux:201", "python3", [sys.executable, "-c", "pass"]),
+    }
+
+    def fake_identity(pid):
+        rec = reused_records.get(pid)
+        if rec is not None:
+            return "ok", (os.getuid(), rec.birth, rec.argv)
+        return "ok", (os.getuid(), "linux:100", [sys.executable])
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(runner_mod, "_read_birth", fake_birth)
+    monkeypatch.setattr(runner_mod, "_read_identity", fake_identity)
+    monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: reused_records)
+
+    directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        log = runner_mod.MailLog(directory, "agentstack-mail.log")
+        assert runner_mod.run(log, [sys.executable, "-c", "pass"]) == 0
+    finally:
+        os.close(directory)
+    assert sent == []
+
+
+def test_cleanup_spares_unrelated_python_child_in_different_session_under_same_parent(tmp_path):
+    """An unrelated Python child spawned into its own session under the managed wrapper must not be killed."""
+    service_root = tmp_path / "home" / ".agentstack" / "mail-service"
+    render = service_root / "renders" / "r1"
+    render.mkdir(parents=True)
+    unrelated_pidfile = tmp_path / "unrelated-python.pid"
+    wrapper_pidfile = tmp_path / "wrapper.pid"
+    script = render / "run-agentstack-mail.sh"
+    script.write_text(
+        "\n".join([
+            "#!/bin/bash",
+            f"echo $$ > {shlex.quote(str(wrapper_pidfile))}",
+            f"{shlex.quote(sys.executable)} -c "
+            + shlex.quote(
+                f"import os, time; os.setsid(); open({str(unrelated_pidfile)!r}, 'w').write(str(os.getpid())); time.sleep(30)"
+            )
+            + " </dev/null >/dev/null 2>&1 &",
+            "sleep 30",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o700)
+
+    proc = subprocess.Popen(
+        ["/bin/bash", str(script)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+    unrelated_pid = 0
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (not unrelated_pidfile.exists() or not unrelated_pidfile.read_text().strip()):
+            time.sleep(0.05)
+        unrelated_pid = int(unrelated_pidfile.read_text().strip())
+        assert _pid_exists(unrelated_pid)
+
+        done = subprocess.run(
+            [
+                sys.executable, str(LOG_RUNNER), "--cleanup",
+                "--service-root", str(service_root),
+                "--runner", str(script),
+                "--include-service",
+            ],
+            env=_isolated_env(tmp_path),
+            capture_output=True, text=True, timeout=15,
+        )
+        assert done.returncode == 0, done.stderr
+        assert proc.poll() is not None, "managed wrapper was not stopped"
+        assert _pid_exists(unrelated_pid), "unrelated different-session Python child was killed"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        if unrelated_pid and _pid_exists(unrelated_pid):
+            os.kill(unrelated_pid, signal.SIGKILL)
+
+
+def test_cleanup_partial_acquire_error_nonzero_and_kern_procargs_strictness(tmp_path, monkeypatch):
+    runner_mod = _load_log_runner()
+    service_root = tmp_path / "mail-service"
+    render = service_root / "renders" / "r1"
+    render.mkdir(parents=True)
+    script = render / "run-agentstack-mail.sh"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    script.chmod(0o700)
+
+    argv = ["/bin/bash", str(script)]
+    records = {
+        7001: runner_mod._ProcRecord(7001, 1, 7001, 7001, "linux:100", "bash", argv),
+        7002: runner_mod._ProcRecord(7002, 1, 7002, 7002, "linux:101", "bash", argv),
+    }
+    monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: records)
+    monkeypatch.setattr(
+        runner_mod,
+        "_acquire_handle",
+        lambda pid, _b, _a=None: ("gone", None) if pid == 7001 else ("error", None),
+    )
+    # Even when one target is already gone, an unreadable/unverified target must fail non-zero.
+    assert runner_mod.cleanup_managed_processes(service_root=service_root, runner=str(script)) == 1
+
+    # Verify _darwin_arguments rejects missing trailing NUL on the argc-th argument.
+    import ctypes, struct
+
+    class FakeCDLL:
+        def __init__(self, payload: bytes):
+            self.payload = payload
+
+        def sysctl(self, _mib, _n, buf, size_ptr, _new, _newlen):
+            if buf is None:
+                size_ptr._obj.value = len(self.payload)
+                return 0
+            ctypes.memmove(buf, self.payload, len(self.payload))
+            size_ptr._obj.value = len(self.payload)
+            return 0
+
+    valid_payload = struct.pack("=i", 2) + b"/bin/bash\0\0arg0\0arg1\0"
+    truncated_payload = struct.pack("=i", 2) + b"/bin/bash\0\0arg0\0arg1"
+    monkeypatch.setattr(ctypes, "CDLL", lambda *_a, **_kw: FakeCDLL(valid_payload))
+    assert runner_mod._darwin_arguments(123) == ["arg0", "arg1"]
+    monkeypatch.setattr(ctypes, "CDLL", lambda *_a, **_kw: FakeCDLL(truncated_payload))
+    assert runner_mod._darwin_arguments(123) is None

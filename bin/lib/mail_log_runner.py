@@ -8,10 +8,10 @@ import errno
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-import errno
 import fcntl
 import os
 from pathlib import Path
+import select
 import selectors
 import signal
 import stat
@@ -267,21 +267,28 @@ def _read_linux_cmdline(pid: int) -> list[str] | None:
     return [part.decode("utf-8", "surrogateescape") for part in raw_cmd.split(b"\0")] or None
 
 
-def _darwin_process_start(pid: int) -> str | None:
-    """Return microsecond-precision kp_proc.p_starttime via sysctl KERN_PROC_PID."""
+def _darwin_process_start(pid: int) -> tuple[str, str | None]:
+    """Return ('ok', birth) | ('gone', None) | ('error', None) via KERN_PROC_PID."""
     try:
         libc = ctypes.CDLL("/usr/lib/libSystem.dylib", use_errno=True)
         mib = (ctypes.c_int * 4)(1, 14, 1, pid)  # CTL_KERN, KERN_PROC, KERN_PROC_PID
-        size = ctypes.c_size_t(1024)
-        buf = ctypes.create_string_buffer(size.value)
-        if libc.sysctl(mib, 4, buf, ctypes.byref(size), None, 0) != 0 or size.value < 16:
-            return None
+        buf_len = 1024
+        size = ctypes.c_size_t(buf_len)
+        buf = ctypes.create_string_buffer(buf_len)
+        ctypes.set_errno(0)
+        if libc.sysctl(mib, 4, buf, ctypes.byref(size), None, 0) != 0:
+            err = ctypes.get_errno()
+            return ("gone" if err in {errno.ESRCH, errno.ENOENT} else "error"), None
+        if size.value == 0:
+            return "gone", None
+        if size.value < 16 or size.value > buf_len:
+            return "error", None
         tv_sec, tv_usec = struct.unpack_from("=qi", buf.raw[:size.value], 0)
         if tv_sec <= 0 and tv_usec <= 0:
-            return None
-        return f"darwin:{tv_sec}.{tv_usec:06d}"
+            return "error", None
+        return "ok", f"darwin:{tv_sec}.{tv_usec:06d}"
     except (OSError, struct.error, ValueError):
-        return None
+        return "error", None
 
 
 def _darwin_arguments(pid: int) -> list[str] | None:
@@ -295,8 +302,11 @@ def _darwin_arguments(pid: int) -> list[str] | None:
             return None
         if not 4 < size.value <= limit:
             return None
-        buffer = ctypes.create_string_buffer(size.value)
+        buf_len = size.value
+        buffer = ctypes.create_string_buffer(buf_len)
         if sysctl(mib, len(mib), buffer, ctypes.byref(size), None, 0) != 0:
+            return None
+        if not 4 < size.value <= buf_len:
             return None
         data = buffer.raw[:size.value]
         argc = struct.unpack_from("=i", data)[0]
@@ -305,8 +315,9 @@ def _darwin_arguments(pid: int) -> list[str] | None:
         _, separator, rest = data[4:].partition(b"\0")
         if not separator:
             return None
-        parts = rest.lstrip(b"\0").split(b"\0", argc)
-        if len(parts) < argc:
+        stripped = rest.lstrip(b"\0")
+        parts = stripped.split(b"\0", argc)
+        if len(parts) < argc + 1:
             return None
         return [part.decode("utf-8", "surrogateescape") for part in parts[:argc]]
     except (OSError, ValueError, OverflowError):
@@ -318,7 +329,8 @@ def _read_birth(pid: int) -> str | None:
         parsed = _parse_linux_stat(pid)
         return parsed[3] if parsed is not None else None
     if sys.platform == "darwin":
-        return _darwin_process_start(pid)
+        status, birth = _darwin_process_start(pid)
+        return birth if status == "ok" else None
     return None
 
 
@@ -335,22 +347,29 @@ def _current_birth_cutoff() -> str | None:
     return None
 
 
-def _read_identity(pid: int) -> tuple[int, str, list[str] | None] | None:
-    """Return (uid, birth, argv) for live pid, or None if unavailable/zombie."""
+def _read_identity(pid: int) -> tuple[str, tuple[int, str, list[str] | None] | None]:
+    """Return ('ok', (uid, birth, argv)) | ('gone', None) | ('error', None)."""
     if sys.platform == "linux" or Path("/proc").is_dir():
         entry = Path(f"/proc/{pid}")
         try:
             uid = entry.stat().st_uid
+            raw_stat = (entry / "stat").read_bytes()
+        except FileNotFoundError:
+            return "gone", None
         except OSError:
-            return None
-        parsed = _parse_linux_stat(pid)
-        if parsed is None:
-            return None
-        return uid, parsed[3], _read_linux_cmdline(pid)
+            return "error", None
+        try:
+            fields = raw_stat.rsplit(b") ", 1)[1].split()
+            if fields[0] == b"Z":
+                return "gone", None
+            birth = f"linux:{fields[19].decode('ascii', 'ignore')}"
+        except (ValueError, IndexError):
+            return "error", None
+        return "ok", (uid, birth, _read_linux_cmdline(pid))
     if sys.platform == "darwin":
-        birth = _darwin_process_start(pid)
-        if birth is None:
-            return None
+        status, birth = _darwin_process_start(pid)
+        if status != "ok" or birth is None:
+            return status, None
         try:
             done = subprocess.run(
                 ["/bin/ps", "-p", str(pid), "-o", "uid=,state="],
@@ -358,14 +377,18 @@ def _read_identity(pid: int) -> tuple[int, str, list[str] | None] | None:
                 env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"},
             )
         except (OSError, subprocess.SubprocessError):
-            return None
+            return "error", None
         if done.returncode != 0:
-            return None
+            return ("gone" if not done.stdout.strip() else "error"), None
         parts = done.stdout.split()
-        if len(parts) < 2 or not parts[0].isdigit() or parts[1].startswith("Z"):
-            return None
-        return int(parts[0]), birth, _darwin_arguments(pid)
-    return None
+        if not parts:
+            return "gone", None
+        if len(parts) < 2 or not parts[0].isdigit():
+            return "error", None
+        if parts[1].startswith("Z"):
+            return "gone", None
+        return "ok", (int(parts[0]), birth, _darwin_arguments(pid))
+    return "error", None
 
 
 def _process_snapshot(*, with_candidate_argv: bool = False) -> dict[int, _ProcRecord] | None:
@@ -399,7 +422,7 @@ def _process_snapshot(*, with_candidate_argv: bool = False) -> dict[int, _ProcRe
         return None
     try:
         done = subprocess.run(
-            ["/bin/ps", "-ww", "-axo", "pid=,ppid=,pgid=,sess=,uid=,state=,comm="],
+            ["/bin/ps", "-ww", "-axo", "pid=,ppid=,pgid=,uid=,state=,comm="],
             capture_output=True, text=True, timeout=5,
             env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"},
         )
@@ -409,21 +432,25 @@ def _process_snapshot(*, with_candidate_argv: bool = False) -> dict[int, _ProcRe
         return None
     records = {}
     for line in done.stdout.splitlines():
-        parts = line.split(None, 6)
-        if len(parts) < 7:
+        parts = line.split(None, 5)
+        if len(parts) < 6:
             continue
-        if not all(p.isdigit() for p in parts[:5]):
+        if not all(p.isdigit() for p in parts[:4]):
             continue
-        if int(parts[4]) != uid or parts[5].startswith("Z"):
+        if int(parts[3]) != uid or parts[4].startswith("Z"):
             continue
         pid = int(parts[0])
-        birth = _darwin_process_start(pid)
-        if birth is None:
+        try:
+            sid = os.getsid(pid)
+        except OSError:
             continue
-        comm = parts[6].strip()
+        status, birth = _darwin_process_start(pid)
+        if status != "ok" or birth is None:
+            continue
+        comm = parts[5].strip()
         argv = _darwin_arguments(pid) if (with_candidate_argv and _is_candidate_comm(comm)) else None
         records[pid] = _ProcRecord(
-            pid=pid, ppid=int(parts[1]), pgid=int(parts[2]), sid=int(parts[3]),
+            pid=pid, ppid=int(parts[1]), pgid=int(parts[2]), sid=sid,
             birth=birth, comm=comm, argv=argv,
         )
     return records
@@ -447,120 +474,236 @@ def _birth_not_before(child_birth: str, parent_birth: str) -> bool:
     return False
 
 
+def _server_exec_from_service_argv(arguments: list[str] | None) -> str:
+    if not arguments:
+        return ""
+    for idx, arg in enumerate(arguments):
+        if arg == "--server-executable" and idx + 1 < len(arguments):
+            return arguments[idx + 1]
+        if arg.startswith("--server-executable="):
+            return arg.split("=", 1)[1]
+    return ""
+
+
+def _matches_server_executable(child_argv: list[str] | None, server_exec: str) -> bool:
+    if not child_argv or not server_exec or not os.path.isabs(server_exec):
+        return False
+    try:
+        expected_real = Path(os.path.realpath(server_exec))
+    except OSError:
+        return False
+    if os.path.isabs(child_argv[0]):
+        try:
+            if Path(os.path.realpath(child_argv[0])) == expected_real:
+                return True
+        except OSError:
+            pass
+    if _is_python_exe(child_argv[0]) and len(child_argv) >= 2 and os.path.isabs(child_argv[1]):
+        try:
+            if Path(os.path.realpath(child_argv[1])) == expected_real:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _is_managed_cross_session_child(
+    parent: _ProcRecord,
+    child: _ProcRecord,
+    *,
+    service_root: Path | None,
+    trusted_renders: Path | None,
+    exact_runner: Path | None,
+    exact_env: Path | None,
+    require_owned_env: bool,
+) -> bool:
+    """Only cross sessions for run-agentstack-mail.sh or verified Mail server executables."""
+    if not child.argv:
+        return False
+    if _is_log_runner_argv(parent.argv):
+        loop_path = _loop_script(child.argv)
+        if not loop_path:
+            return False
+        if service_root is not None:
+            return _owns_render_artifact(loop_path, "run-agentstack-mail.sh", service_root, trusted_renders, exact_runner)
+        return os.path.basename(loop_path) == "run-agentstack-mail.sh"
+    svc_env = _parse_foreground_env(parent.argv)
+    if not svc_env:
+        return False
+    if require_owned_env:
+        if service_root is None or not _owns_render_artifact(svc_env, "service.env", service_root, trusted_renders, exact_env):
+            return False
+    server_exec = _server_exec_from_service_argv(parent.argv)
+    return _matches_server_executable(child.argv, server_exec)
+
+
 def _walk_descendants(
     records: dict[int, _ProcRecord],
     roots: list[int],
     *,
     excluded: set[int] = frozenset(),  # type: ignore[assignment]
+    restrict_cross_session: bool = False,
+    service_root: Path | None = None,
+    trusted_renders: Path | None = None,
+    exact_runner: Path | None = None,
+    exact_env: Path | None = None,
+    require_owned_env: bool = False,
 ) -> list[_ProcRecord]:
     children_by_ppid: dict[int, list[_ProcRecord]] = {}
     for rec in records.values():
         children_by_ppid.setdefault(rec.ppid, []).append(rec)
     result: list[_ProcRecord] = []
     seen: set[int] = set()
-    queue = [records[pid] for pid in roots if pid in records and pid not in excluded]
+    queue: list[tuple[_ProcRecord, int]] = [
+        (records[pid], records[pid].sid) for pid in roots if pid in records and pid not in excluded
+    ]
     while queue:
-        cur = queue.pop(0)
+        cur, session_sid = queue.pop(0)
         if cur.pid in seen or cur.pid in excluded:
             continue
         seen.add(cur.pid)
         result.append(cur)
         for child in children_by_ppid.get(cur.pid, ()):
-            if _birth_not_before(child.birth, cur.birth):
-                queue.append(child)
+            if not _birth_not_before(child.birth, cur.birth):
+                continue
+            next_sid = session_sid
+            if restrict_cross_session and child.sid != session_sid:
+                if not _is_managed_cross_session_child(
+                    cur, child,
+                    service_root=service_root,
+                    trusted_renders=trusted_renders,
+                    exact_runner=exact_runner,
+                    exact_env=exact_env,
+                    require_owned_env=require_owned_env,
+                ):
+                    continue
+                next_sid = child.sid
+            queue.append((child, next_sid))
     return result
 
 
-def _open_pidfd(pid: int) -> int | None:
+def _open_pidfd(pid: int) -> tuple[str, int | None]:
     if sys.platform == "linux" and hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
         try:
-            return os.pidfd_open(pid)
+            return "ok", os.pidfd_open(pid)
+        except ProcessLookupError:
+            return "gone", None
         except OSError:
-            return None
-    return None
+            return "error", None
+    return "error", None
 
 
 def _acquire_handle(
     pid: int,
     expected_birth: str,
     expected_argv: list[str] | None = None,
-) -> _TargetHandle | None:
-    """Bind a fail-closed process handle after verifying identity and birth."""
+) -> tuple[str, _TargetHandle | None]:
+    """Bind a fail-closed handle: ('ok', handle) | ('gone', None) | ('changed', None) | ('error', None)."""
     if not expected_birth:
-        return None
+        return "error", None
     linux_mode = sys.platform == "linux" or Path("/proc").is_dir()
     fd: int | None = None
     if linux_mode:
-        fd = _open_pidfd(pid)
-        if fd is None:
-            return None
-    ident = _read_identity(pid)
-    if ident is None:
+        fd_status, fd = _open_pidfd(pid)
+        if fd_status != "ok" or fd is None:
+            return fd_status, None
+    id_status, ident = _read_identity(pid)
+    if id_status != "ok" or ident is None:
         if fd is not None:
             os.close(fd)
-        return None
+        return id_status, None
     uid, actual_birth, actual_argv = ident
     if uid != os.getuid() or actual_birth != expected_birth:
         if fd is not None:
             os.close(fd)
-        return None
+        return "changed", None
     if expected_argv is not None and actual_argv != expected_argv:
         if fd is not None:
             os.close(fd)
-        return None
-    return _TargetHandle(pid=pid, birth=expected_birth, argv=expected_argv, pidfd=fd)
+        return "changed", None
+    return "ok", _TargetHandle(pid=pid, birth=expected_birth, argv=expected_argv, pidfd=fd)
 
 
-def _handle_alive(handle: _TargetHandle) -> bool:
-    ident = _read_identity(handle.pid)
-    if ident is None:
-        return False
-    uid, actual_birth, _ = ident
-    return uid == os.getuid() and actual_birth == handle.birth
+def _handle_status(handle: _TargetHandle) -> str:
+    """Return 'alive' | 'gone' | 'unknown' without reading argv."""
+    if handle.pidfd is not None and (sys.platform == "linux" or Path("/proc").is_dir()):
+        try:
+            readable, _, _ = select.select([handle.pidfd], [], [], 0)
+            return "gone" if readable else "alive"
+        except (OSError, ValueError):
+            pass
+    if sys.platform == "linux" or Path("/proc").is_dir():
+        try:
+            raw_stat = Path(f"/proc/{handle.pid}/stat").read_bytes()
+        except FileNotFoundError:
+            return "gone"
+        except OSError:
+            return "unknown"
+        try:
+            fields = raw_stat.rsplit(b") ", 1)[1].split()
+            if fields[0] == b"Z":
+                return "gone"
+            actual = f"linux:{fields[19].decode('ascii', 'ignore')}"
+            return "alive" if actual == handle.birth else "gone"
+        except (ValueError, IndexError):
+            return "unknown"
+    if sys.platform == "darwin":
+        status, actual = _darwin_process_start(handle.pid)
+        if status == "gone":
+            return "gone"
+        if status == "error" or actual is None:
+            return "unknown"
+        return "alive" if actual == handle.birth else "gone"
+    return "unknown"
 
 
-def _safe_signal(handle: _TargetHandle, signum: int) -> bool:
-    """Signal only after re-verifying birth/identity; never raw kill by PID alone."""
-    ident = _read_identity(handle.pid)
-    if ident is None:
-        return False
+def _safe_signal(handle: _TargetHandle, signum: int) -> str:
+    """Verify birth/identity right before signaling; returns 'ok' | 'gone' | 'changed' | 'error'."""
+    id_status, ident = _read_identity(handle.pid)
+    if id_status != "ok" or ident is None:
+        return id_status
     uid, actual_birth, actual_argv = ident
     if uid != os.getuid() or actual_birth != handle.birth:
-        return False
+        return "changed"
     if handle.argv is not None and actual_argv != handle.argv:
-        return False
+        return "changed"
     if handle.pidfd is not None:
         try:
             signal.pidfd_send_signal(handle.pidfd, signum)
-            return True
+            return "ok"
         except ProcessLookupError:
-            return False
+            return "gone"
         except OSError:
-            return False
+            return "error"
     if sys.platform == "darwin":
         try:
             os.kill(handle.pid, signum)
-            return True
+            return "ok"
         except ProcessLookupError:
-            return False
+            return "gone"
         except OSError:
-            return False
-    return False
+            return "error"
+    return "error"
 
 
 def _collect_run_targets(
     leader_pid: int,
     leader_birth: str,
     cutoff_birth: str | None,
-) -> list[_TargetHandle]:
-    """Collect verified child/session targets belonging to this run() invocation."""
+    existing: dict[int, _TargetHandle] | None = None,
+) -> dict[int, _TargetHandle]:
+    """Collect verified child/session targets, preserving existing handles and excluding reused leader PIDs."""
+    handles: dict[int, _TargetHandle] = dict(existing or {})
     records = _process_snapshot(with_candidate_argv=True)
     if records is None:
-        return []
+        return handles
+    leader_rec = records.get(leader_pid)
+    if leader_rec is not None and leader_rec.birth != leader_birth:
+        return handles
+
     candidates: dict[int, _ProcRecord] = {}
-    for rec in _walk_descendants(records, [leader_pid]):
-        # Never cross into an unrelated session unless it is a direct Mail service/sleep descendant.
-        if rec.pid == leader_pid or rec.sid == leader_pid or _is_candidate_comm(rec.comm) or os.path.basename(rec.comm) == "sleep":
+    if leader_rec is not None:
+        for rec in _walk_descendants(records, [leader_pid], restrict_cross_session=True):
             candidates[rec.pid] = rec
     for rec in records.values():
         if rec.pid == os.getpid():
@@ -568,11 +711,12 @@ def _collect_run_targets(
         if rec.sid == leader_pid and _birth_not_before(rec.birth, leader_birth):
             if cutoff_birth is None or _birth_not_before(cutoff_birth, rec.birth):
                 candidates[rec.pid] = rec
-    handles: list[_TargetHandle] = []
     for rec in candidates.values():
-        handle = _acquire_handle(rec.pid, rec.birth, rec.argv)
-        if handle is not None:
-            handles.append(handle)
+        if rec.pid in handles:
+            continue
+        status, handle = _acquire_handle(rec.pid, rec.birth, rec.argv)
+        if status == "ok" and handle is not None:
+            handles[rec.pid] = handle
     return handles
 
 
@@ -608,7 +752,7 @@ def run(log: MailLog, command: list[str]) -> int:
 
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, stop)
-    handles: list[_TargetHandle] = []
+    handles: dict[int, _TargetHandle] = {}
     try:
         with log.open():
             if deadline is not None:
@@ -617,7 +761,9 @@ def run(log: MailLog, command: list[str]) -> int:
                                        stderr=subprocess.STDOUT, start_new_session=True)
             leader_birth = _read_birth(process.pid) or ""
             if leader_birth:
-                leader_handle = _acquire_handle(process.pid, leader_birth)
+                acq_status, leader_handle = _acquire_handle(process.pid, leader_birth)
+                if acq_status == "ok" and leader_handle is not None:
+                    handles[process.pid] = leader_handle
             if deadline is not None and leader_handle is not None:
                 _safe_signal(leader_handle, stop_signum or signal.SIGTERM)
             drain_deadline = None
@@ -631,9 +777,10 @@ def run(log: MailLog, command: list[str]) -> int:
                     if stop_signum is not None and not signalled_children:
                         signalled_children = True
                         if leader_birth:
-                            for h in _collect_run_targets(process.pid, leader_birth, None):
-                                _safe_signal(h, stop_signum)
-                                h.close()
+                            handles = _collect_run_targets(process.pid, leader_birth, None, handles)
+                            for pid, h in handles.items():
+                                if pid != process.pid:
+                                    _safe_signal(h, stop_signum)
                     now = time.monotonic()
                     if deadline is not None and now >= deadline:
                         return 1
@@ -663,14 +810,11 @@ def run(log: MailLog, command: list[str]) -> int:
     finally:
         try:
             if process is not None and leader_birth:
-                handles = _collect_run_targets(process.pid, leader_birth, leader_exit_birth)
+                handles = _collect_run_targets(process.pid, leader_birth, leader_exit_birth, handles)
                 if process.poll() is None:
                     if deadline is None:
-                        if leader_handle is not None:
-                            _safe_signal(leader_handle, signal.SIGTERM)
-                        for h in handles:
-                            if h.pid != process.pid:
-                                _safe_signal(h, signal.SIGTERM)
+                        for h in handles.values():
+                            _safe_signal(h, signal.SIGTERM)
                         wait_budget = 15.0
                     else:
                         wait_budget = max(0.0, deadline - time.monotonic())
@@ -678,18 +822,18 @@ def run(log: MailLog, command: list[str]) -> int:
                         process.wait(timeout=wait_budget)
                     except subprocess.TimeoutExpired:
                         pass
-                # Re-collect after wait only up to leader exit; never blind-killpg reaped PIDs.
                 if leader_exit_birth is None and process.poll() is not None:
                     leader_exit_birth = _current_birth_cutoff()
-                for h in handles:
-                    h.close()
-                handles = _collect_run_targets(process.pid, leader_birth, leader_exit_birth)
-                for h in reversed(handles):
+                handles = _collect_run_targets(process.pid, leader_birth, leader_exit_birth, handles)
+                for h in reversed(list(handles.values())):
                     _safe_signal(h, signal.SIGKILL)
                 if process.poll() is None:
-                    process.wait()
+                    try:
+                        process.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        pass
         finally:
-            for h in handles:
+            for h in handles.values():
                 h.close()
             if leader_handle is not None:
                 leader_handle.close()
@@ -718,7 +862,7 @@ def _loop_script(arguments: list[str] | None) -> str:
     return ""
 
 
-def _parse_foreground_env(arguments: list[str] | None, service_root: Path) -> str:
+def _parse_foreground_env(arguments: list[str] | None) -> str:
     """Detect direct or Linux-shebang agentstack-mail-service foreground invocations."""
     if not arguments or len(arguments) < 4:
         return ""
@@ -849,24 +993,39 @@ def cleanup_managed_processes(
             root_pids.append(pid)
             continue
         if include_service:
-            svc_env = _parse_foreground_env(rec.argv, trusted_root)
+            svc_env = _parse_foreground_env(rec.argv)
             if svc_env and _owns_render_artifact(svc_env, "service.env", trusted_root, trusted_renders, exact_env):
                 root_pids.append(pid)
 
     if not root_pids:
         return 0
 
-    tree_records = _walk_descendants(records, root_pids, excluded=excluded)
+    tree_records = _walk_descendants(
+        records,
+        root_pids,
+        excluded=excluded,
+        restrict_cross_session=True,
+        service_root=trusted_root,
+        trusted_renders=trusted_renders,
+        exact_runner=exact_runner,
+        exact_env=exact_env,
+        require_owned_env=True,
+    )
     handles: dict[int, _TargetHandle] = {}
     root_handles: list[_TargetHandle] = []
     sleep_handles: list[_TargetHandle] = []
     has_service_child = False
+    acquire_errors: list[int] = []
+    signal_errors: list[int] = []
     try:
         for rec in tree_records:
             if rec.pid in excluded:
                 continue
-            handle = _acquire_handle(rec.pid, rec.birth, rec.argv)
-            if handle is None:
+            acq_status, handle = _acquire_handle(rec.pid, rec.birth, rec.argv)
+            if acq_status == "gone":
+                continue
+            if acq_status != "ok" or handle is None:
+                acquire_errors.append(rec.pid)
                 continue
             handles[rec.pid] = handle
             if rec.pid in root_pids:
@@ -876,19 +1035,25 @@ def cleanup_managed_processes(
             if rec.comm.startswith("agentstack-mail") or (rec.argv and any("agentstack_mail" in a or "agentstack-mail" in a for a in rec.argv)):
                 has_service_child = True
 
-        if not root_handles and not handles:
-            print("Mail cleanup failed: could not verify target process identities", file=sys.stderr)
+        if acquire_errors and not handles:
+            print(f"Mail cleanup failed: could not verify target process identities: {acquire_errors}", file=sys.stderr)
             return 1
 
         for handle in root_handles:
-            _safe_signal(handle, signal.SIGTERM)
+            if _safe_signal(handle, signal.SIGTERM) in {"changed", "error"}:
+                signal_errors.append(handle.pid)
         for handle in sleep_handles:
-            _safe_signal(handle, signal.SIGTERM)
+            if _safe_signal(handle, signal.SIGTERM) in {"changed", "error"}:
+                signal_errors.append(handle.pid)
 
         grace = 12.0 if has_service_child else 3.0
         deadline = time.monotonic() + grace
         while time.monotonic() < deadline:
-            if not any(_handle_alive(h) for h in handles.values()):
+            statuses = {h.pid: _handle_status(h) for h in handles.values()}
+            if all(st == "gone" for st in statuses.values()):
+                if acquire_errors or signal_errors:
+                    print(f"Mail cleanup failed: unverified targets {acquire_errors + signal_errors}", file=sys.stderr)
+                    return 1
                 return 0
             time.sleep(0.05)
 
@@ -897,29 +1062,47 @@ def cleanup_managed_processes(
         if fresh is None:
             print("Mail cleanup failed: cannot re-enumerate processes before SIGKILL", file=sys.stderr)
             return 1
-        live_roots = [h.pid for h in root_handles if _handle_alive(h)]
-        for rec in _walk_descendants(fresh, live_roots, excluded=excluded):
+        live_roots = [h.pid for h in root_handles if _handle_status(h) == "alive"]
+        for rec in _walk_descendants(
+            fresh,
+            live_roots,
+            excluded=excluded,
+            restrict_cross_session=True,
+            service_root=trusted_root,
+            trusted_renders=trusted_renders,
+            exact_runner=exact_runner,
+            exact_env=exact_env,
+            require_owned_env=True,
+        ):
             if rec.pid not in handles:
-                extra = _acquire_handle(rec.pid, rec.birth, rec.argv)
-                if extra is not None:
+                acq_status, extra = _acquire_handle(rec.pid, rec.birth, rec.argv)
+                if acq_status == "ok" and extra is not None:
                     handles[rec.pid] = extra
+                elif acq_status in {"changed", "error"}:
+                    acquire_errors.append(rec.pid)
 
         for handle in root_handles:
-            _safe_signal(handle, signal.SIGKILL)
+            if _safe_signal(handle, signal.SIGKILL) in {"changed", "error"}:
+                signal_errors.append(handle.pid)
         root_set = {h.pid for h in root_handles}
         for pid, handle in list(handles.items()):
             if pid not in root_set:
-                _safe_signal(handle, signal.SIGKILL)
+                if _safe_signal(handle, signal.SIGKILL) in {"changed", "error"}:
+                    signal_errors.append(handle.pid)
 
         kill_deadline = time.monotonic() + 3.0
         while time.monotonic() < kill_deadline:
-            if not any(_handle_alive(h) for h in handles.values()):
+            statuses = {h.pid: _handle_status(h) for h in handles.values()}
+            if all(st == "gone" for st in statuses.values()):
+                if acquire_errors or signal_errors:
+                    print(f"Mail cleanup failed: unverified targets {acquire_errors + signal_errors}", file=sys.stderr)
+                    return 1
                 return 0
             time.sleep(0.05)
 
-        survivors = [h.pid for h in handles.values() if _handle_alive(h)]
-        if survivors:
-            print(f"Mail cleanup failed: managed processes survived SIGKILL: {survivors}", file=sys.stderr)
+        unverified = [h.pid for h in handles.values() if _handle_status(h) != "gone"]
+        if unverified or acquire_errors or signal_errors:
+            print(f"Mail cleanup failed: unresolved targets {unverified + acquire_errors + signal_errors}", file=sys.stderr)
             return 1
         return 0
     finally:
