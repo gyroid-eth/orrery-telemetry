@@ -20,6 +20,12 @@ from agentstack_mail.peer_mail_https import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolated_bridge_home(tmp_path, monkeypatch):
+    # Simulated Mac receivers must never discover a developer's running cockpit.
+    monkeypatch.setenv("AGENTSTACK_HOME", str(tmp_path / "home"))
+
+
 def receiver(path):
     return NS(config=NS(sticker_sources={"lab.office", "linux"}), delivery_store=PeerDeliveryStore(path))
 
@@ -610,6 +616,59 @@ def test_windows_bridge_connect_refused_returns_app_offline_and_keeps_receipt_fr
         assert len(bridge.requests) == 1
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT request, status FROM peer_stickers").fetchall() == [("r1", "shown")]
+
+
+def test_mac_bridge_signs_peer_only_and_preserves_local_finder(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
+    display = Mock(return_value="shown")
+    monkeypatch.setattr(stickers, "_display", display)
+    runtime = receiver(tmp_path / "mac.db")
+    runtime.config.sticker_targets = ()
+    runtime.config.sticker_target = None
+    data = dict(kind=stickers.KIND, sender="Alpha", id=7, request="r1", question="Review?", detail=None,
+                color="mint")
+    draft = tmp_path / "draft.txt"
+    draft.write_text("draft")
+    with FakeBridge() as bridge:
+        path = install_bridge(tmp_path, monkeypatch, bridge.url)
+        assert stickers.receive(runtime, "linux", dict(data, file=str(draft)))[1] == {"status": "invalid"}
+        assert stickers.receive(runtime, "linux", data)[1] == {"status": "shown"}
+        display.assert_not_called()
+        body = bridge.requests[0]["body"].copy()
+        signature = body.pop("mac")
+        desc = json.loads(path.read_text())
+        expected = hmac.new(bytes.fromhex(desc["secret"]), canonical(body), hashlib.sha256).hexdigest()
+        assert hmac.compare_digest(signature, expected)
+        assert body["sender"] == dict(name="Alpha", id=0, instance="", peer_label="linux")
+        assert body["detail"] == "Color: mint." and "file" not in body
+        assert stickers.send(runtime, NS(id=7, name="Alpha"), "r1", "Review?", None,
+                             file=str(draft)) == {"status": "shown"}
+        display.assert_called_once_with(dict(id="r1", text="Review?", detail=None, file=str(draft)), agent="Alpha")
+        assert len(bridge.requests) == 1
+        path.unlink()
+        # Losing the descriptor after a confirmed POST must not redisplay on retry.
+        assert stickers.receive(runtime, "linux", data)[1] == {"status": "shown"}
+        assert display.call_count == 1
+        assert stickers.receive(runtime, "linux", dict(data, request="r2"))[1] == {"status": "shown"}
+        assert display.call_count == 2
+        assert display.call_args.args[0]["forwardedFrom"] == "Alpha@linux"
+
+
+def test_mac_bridge_never_falls_back_on_invalid_or_failed_delivery(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
+    monkeypatch.setattr(stickers, "_present", Mock(side_effect=AssertionError))
+    runtime = receiver(tmp_path / "mac.db")
+    data = dict(kind=stickers.KIND, sender="Alpha", id=7, request="r1", question="Review?", detail=None)
+    with FakeBridge([{"status": "app_offline"}, (500, b"{}")]) as bridge:
+        path = install_bridge(tmp_path, monkeypatch, bridge.url, mode=0o644)
+        assert stickers.receive(runtime, "linux", data)[1] == {"status": "disabled"}
+        assert not bridge.requests
+        path.chmod(0o600)
+        for _ in range(2):
+            assert stickers.receive(runtime, "linux", data)[1] == {"status": "app_offline"}
+            assert stickers.receive(runtime, "linux", dict(data, request="r2"))[1] == {"status": "unconfirmed"}
+        assert len(bridge.requests) == 2
+    assert stickers.receive(runtime, "linux", dict(data, request="r3"))[1] == {"status": "app_offline"}
 
 
 def test_windows_peer_bridge_signs_verified_origin_and_scopes_retries(tmp_path, monkeypatch):

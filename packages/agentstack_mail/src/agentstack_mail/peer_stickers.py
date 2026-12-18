@@ -34,9 +34,8 @@ COLORS = ("coral", "blue", "gold", "mint")
 HELPER = Path("/Applications/ORRERY.app/Contents/MacOS/orrery-annotate")
 RESULTS = {"shown", "unconfirmed", "id_conflict", "rate_limited", "disabled", "invalid",
            "mac_required", "helper_unavailable", "app_offline", "display_failed", "storage_unavailable"}
-# Local Windows delivery (WSL Mail -> same-PC ORRERY backend). The backend
-# publishes a per-connection key only while one verified Windows main is
-# connected, so an absent descriptor keeps the historical `unconfigured`.
+# Same-machine cockpit bridge for Windows and authenticated peer stickers on Mac.
+# Local Mac stickers always use the native helper for Finder integration.
 BRIDGE_VERSION = 1
 BRIDGE_ENDPOINT = "/telemetry/sticker/display"
 BRIDGE_FILE = "sticker-bridge.json"
@@ -176,7 +175,7 @@ def _post_bridge(desc, data, sender, request, deadline=None):
         "question": data["question"],
         "detail": _with_notice(
             data["detail"],
-            "Windows stickers cannot open files." if "file" in data else "",
+            "Windows stickers cannot open files." if sys.platform != "darwin" and "file" in data else "",
             f"Color: {data['color']}." if "color" in data else "",
         ),
     }
@@ -254,6 +253,10 @@ def _bridge_instance(runtime, database_url):
 def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
     kind, desc = _load_bridge()
     if kind == "missing":
+        # Choose the legacy helper only before attempting a bridge POST. A failed
+        # acknowledgement does not prove that the cockpit skipped display.
+        if peer and sys.platform == "darwin":
+            return _present(runtime.delivery_store, peer, data)
         return {"status": "app_offline" if peer else "unconfigured"}
     if kind != "ok":
         return {"status": "disabled"}
@@ -566,7 +569,7 @@ def receive(runtime: PeerMailRuntime, peer: str, data: dict):
             return 200, _cached_screen(peer, int(time.monotonic())).copy()
     if not LABEL_PATTERN.fullmatch(peer) or not _valid(data):
         return 200, {"status": "invalid"}
-    if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
+    if sys.platform == "darwin" or (isinstance(sys.platform, str) and sys.platform.startswith("linux")):
         return 200, _send_bridge(runtime, data, None, peer=peer)
     return 200, _present(runtime.delivery_store, peer, data)
 
