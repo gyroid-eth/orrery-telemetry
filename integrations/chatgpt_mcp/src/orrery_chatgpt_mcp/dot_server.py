@@ -26,6 +26,7 @@ from .dot_events import (
     pause_state,
     set_pause,
 )
+from .dot_notify import NotifyWebhookConfig, NotifyWebhookSender
 from .model import (
     Dashboard,
     DashboardError,
@@ -122,21 +123,37 @@ class DotGateway:
         broker: DotEventBroker | None = None,
         enable_send: bool = False,
         events_enabled: bool = True,
+        notify_config: NotifyWebhookConfig | None = None,
+        notify_sender: Any = None,
     ):
         self.sink = None
         self.config = config
         self.dashboard = dashboard or Dashboard(config.dashboard_url)
         self.events_enabled = bool(events_enabled)
+        if self.events_enabled and (notify_config is not None or notify_sender is not None):
+            raise ConfigurationError(
+                "ORRERY_MCP_NOTIFY_WEBHOOK_* requires ORRERY_MCP_DISABLE_EVENTS=1"
+            )
         self.broker = (
             (broker if broker is not None else DotEventBroker(config.state_dir))
             if self.events_enabled
             else None
         )
+        self.notify_webhook = (
+            notify_sender
+            if notify_sender is not None
+            else (
+                NotifyWebhookSender(config.state_dir, notify_config)
+                if notify_config is not None
+                else None
+            )
+        )
         self.enable_send = enable_send
+        outbox_broker = self.broker if self.broker is not None else self.notify_webhook
         self.provider = (
             tool_provider
             if tool_provider is not None
-            else _default_provider(config, self.dashboard, self.broker, enable_send)
+            else _default_provider(config, self.dashboard, outbox_broker, enable_send)
         )
         self.read_only = bool(getattr(self.provider, "read_only", True))
         self.auth_mode = getattr(config, "auth_mode", "pairing")
@@ -161,6 +178,8 @@ class DotGateway:
     def start(self) -> None:
         if self.broker is not None:
             self.broker.start()
+        if self.notify_webhook is not None:
+            self.notify_webhook.start()
         if os.environ.get("ORRERY_DOT_RUNTIME_DIR") and hasattr(self.provider, "store"):
             from .dot_sink import EventSink
             self.sink = EventSink(self.provider.store)
@@ -172,6 +191,8 @@ class DotGateway:
                 self.sink.close()
             if self.broker is not None:
                 self.broker.close()
+            if self.notify_webhook is not None:
+                self.notify_webhook.close()
         finally:
             close = getattr(self.provider, "close", None)
             if close is not None:
@@ -262,6 +283,11 @@ class DotGateway:
                 "enabled": self.sink is not None,
                 "last_sync_error": self.sink.last_sync_error if self.sink else None,
             }
+            body["notify_webhook"] = (
+                self.notify_webhook.status()
+                if self.notify_webhook is not None
+                else {"enabled": False, "last_error": None}
+            )
             body["events"] = (
                 self.broker.status()
                 if self.broker is not None
@@ -569,6 +595,11 @@ def main(argv: list[str] | None = None) -> int:
             env, allowed_auth=("pairing", "bearer"), allow_extra_hosts=True
         )
         events_enabled = not _env_flag(env, "ORRERY_MCP_DISABLE_EVENTS")
+        notify_config = NotifyWebhookConfig.from_env(env)
+        if events_enabled and notify_config is not None:
+            raise ConfigurationError(
+                "ORRERY_MCP_NOTIFY_WEBHOOK_* requires ORRERY_MCP_DISABLE_EVENTS=1"
+            )
         if args.cmd == "pair":
             if args.show_token:
                 if config.auth_mode != "bearer":
@@ -622,6 +653,7 @@ def main(argv: list[str] | None = None) -> int:
                         "auth_mode": config.auth_mode,
                         "events": events_status,
                         "event_sink": {"configured": bool(os.environ.get("ORRERY_DOT_RUNTIME_DIR"))},
+                        "notify_webhook": {"configured": notify_config is not None},
                         "subscription_state": subscription_state,
                         "paused": paused,
                         "port": config.port,
@@ -644,7 +676,10 @@ def main(argv: list[str] | None = None) -> int:
             project_key=config.project_key,
         )
         gateway = DotGateway(
-            config, enable_send=enable_send, events_enabled=events_enabled
+            config,
+            enable_send=enable_send,
+            events_enabled=events_enabled,
+            notify_config=notify_config,
         )
         try:
             try:

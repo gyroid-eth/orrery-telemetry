@@ -353,6 +353,13 @@ Set up an ORRERY Mail inbox check schedule using connector <connector-name>:
 2. Post-send watch: immediately after calling `orrery_send_message`, poll `orrery_read_inbox` every 2–3 minutes for up to 30 minutes for a reply on that thread, and stop the short-interval watch as soon as the reply arrives.
 ```
 
+- **段階 2: 汎用 Webhook / `MuseKnock` によるリアルタイム Push（opt-in）**
+  `ORRERY_MCP_DISABLE_EVENTS=1` のまま、`Code-Hex/MuseKnock`（`POST /v1/hooks/custom`）等の外部 Webhook 受信先へ着信メタデータだけをリアルタイム送信できる（既定 OFF）。
+  - 設定（両方必須・片方のみや不正値は `ConfigurationError` で起動失敗）:
+    - `ORRERY_MCP_NOTIFY_WEBHOOK_URL`: 公開 HTTPS（443 番ポートのみ・SSRF 防御で非公開 IP とリダイレクトを拒否）URL。
+    - `ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE`: 所有者限定 `0600`・非 symlink 通常ファイルのパス（Bearer トークンを格納。unit/plist/ログへ直書きしない）。
+  - 動作: `ORRERY_MCP_DISABLE_EVENTS=1` 時のみ有効化でき（`ORRERY_MCP_DISABLE_EVENTS=0` との併用は起動時拒否）、`DotMailStore` の `outbox_records`（`scope_policy` 適用済み）から**本文を含まないメタデータのみ**（`message_id`, `from`, `machine`, `subject`, `thread_id`, `importance`, `received_at`）を非同期送信する（`Content-Type: application/json`、`Authorization: Bearer <token>`、`X-Event-Type: orrery.mail.received`、`Idempotency-Key: <event_id>`、32 KiB 以下、毎分 20 件上限、`1/2/4/8` 秒リトライ・`400/401/403/410/413` 即打切り、`dot_server pause` で即時遮断）。`orrery_status` / `dot_server check` には `notify_webhook` の非秘密状態のみ表示され、URL とトークンは出力しない。
+
 ### エージェントに読ませて導入するプロンプト例
 
 次の文をエージェントに渡し、`<...>` を確認済みの値に置き換える。2 段階で進め、人の明示承認ゲートを越えるまで live の Mail 登録や `~/.agentstack` への書込みをさせない。

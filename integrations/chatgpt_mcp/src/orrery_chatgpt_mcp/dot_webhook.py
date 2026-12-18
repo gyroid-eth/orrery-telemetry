@@ -276,24 +276,17 @@ class WebhookClient:
         addresses = self.resolve_public(host)
         return CallbackTarget(raw, host, port, target, host_header, addresses)
 
-    def post(
+    def post_headers(
         self,
         url: str,
-        event_id: str,
-        timestamp: int,
+        headers: dict[str, str],
         body: bytes,
-        secret: str,
-        subscription_id: str,
         *,
-        old_secret: str | None = None,
         timeout: float | None = None,
         allow_send: Callable[[], bool] | None = None,
     ) -> WebhookResponse:
         target = self.validate_url(url)
         _check_allow_send(allow_send)
-        headers = build_headers(
-            event_id, timestamp, body, secret, subscription_id, old_secret=old_secret
-        )
         limit = self.timeout if timeout is None else timeout
         request = self._build_request(target, headers, body)
         last_error: WebhookError | None = None
@@ -345,6 +338,26 @@ class WebhookClient:
                     except OSError:
                         pass
         raise last_error or WebhookError("connection_failed", retryable=True)
+
+    def post(
+        self,
+        url: str,
+        event_id: str,
+        timestamp: int,
+        body: bytes,
+        secret: str,
+        subscription_id: str,
+        *,
+        old_secret: str | None = None,
+        timeout: float | None = None,
+        allow_send: Callable[[], bool] | None = None,
+    ) -> WebhookResponse:
+        headers = build_headers(
+            event_id, timestamp, body, secret, subscription_id, old_secret=old_secret
+        )
+        return self.post_headers(
+            url, headers, body, timeout=timeout, allow_send=allow_send
+        )
 
     @staticmethod
     def _build_request(

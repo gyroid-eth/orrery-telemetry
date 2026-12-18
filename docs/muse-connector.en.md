@@ -353,6 +353,13 @@ ORRERY Mail の着信確認スケジュールを設定してください（コ�
 2. 送信後の短期監視: `orrery_send_message` で送信した直後は、30 分間だけ 2〜3 分間隔で返信待ちの `orrery_read_inbox` を確認し、対象スレッドへの返信が届いた時点で短期監視を終了する。
 ```
 
+- **Stage 2: Real-time push via generic webhook / `MuseKnock` (opt-in)**
+  While keeping `ORRERY_MCP_DISABLE_EVENTS=1`, you can push arrival metadata in real time to an external Bearer webhook receiver such as `Code-Hex/MuseKnock` (`POST /v1/hooks/custom`) (disabled by default).
+  - Configuration (both required; setting only one or an invalid value fails closed with `ConfigurationError`):
+    - `ORRERY_MCP_NOTIFY_WEBHOOK_URL`: public HTTPS URL (port 443 only; SSRF checks reject non-public IPs and redirects).
+    - `ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE`: path to an owner-private (`0600`), non-symlink regular file holding the Bearer token (never embed tokens in unit/plist files or logs).
+  - Behavior: allowed only with `ORRERY_MCP_DISABLE_EVENTS=1` (rejected at startup if combined with `ORRERY_MCP_DISABLE_EVENTS=0`); asynchronously dispatches **metadata only without message bodies** (`message_id`, `from`, `machine`, `subject`, `thread_id`, `importance`, `received_at`) from `DotMailStore` `outbox_records` (with `scope_policy` enforced), sending `Content-Type: application/json`, `Authorization: Bearer <token>`, `X-Event-Type: orrery.mail.received`, and `Idempotency-Key: <event_id>` (`<= 32 KiB`, 20/min limit, `1/2/4/8` s retries, immediate stop on `400/401/403/410/413`, immediate stop on `dot_server pause`). `orrery_status` and `dot_server check` expose only non-secret `notify_webhook` status and never print the URL or token.
+
 ### Example prompt for an agent to read and perform setup
 
 Pass the following to an agent and replace `<...>` with confirmed values. Run in two phases so live Mail enrollment and `~/.agentstack` writes wait for explicit human approval.
