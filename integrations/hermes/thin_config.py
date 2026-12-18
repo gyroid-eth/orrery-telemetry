@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import runpy
 import shlex
+import stat
 import sys
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -326,6 +327,35 @@ def child_home(document, facts=None):
     return profile
 
 
+def _personal_skills_available():
+    """Hermes walks external roots with followlinks=True. Admit only private trees."""
+    home = Path(os.environ.get('HOME', ''))
+    if not home.is_absolute() or '..' in home.parts:
+        return False
+    root = home / '.hermes' / 'skills'
+    uid = os.getuid()
+
+    def safe(path, directory):
+        info = path.lstat()
+        kind = stat.S_ISDIR if directory else stat.S_ISREG
+        return kind(info.st_mode) and info.st_uid == uid and not info.st_mode & 0o022
+
+    def fail(error):
+        raise error
+
+    try:
+        if home.resolve(strict=True) != home or not all(safe(p, True) for p in (home, root.parent, root)):
+            return False
+        for folder, dirs, files in os.walk(root, onerror=fail):
+            if not all(safe(Path(folder) / name, True) for name in dirs):
+                return False
+            if not all(safe(Path(folder) / name, False) for name in files):
+                return False
+        return True
+    except (OSError, RuntimeError):
+        return False
+
+
 def generate(document):
     facts = validate_input(document)
     telegram = document.get('telegram')
@@ -513,7 +543,7 @@ def generate(document):
         defaults = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(defaults)
         defaults.settle_unanswered(profile, state)
-        defaults.project_mcp(profile, raw_mcp)
+        defaults.project_mcp(profile, raw_mcp, personal_skills=_personal_skills_available())
         if browser:
             _save(browser_projection, {browser: mcp[browser]})
         if search:

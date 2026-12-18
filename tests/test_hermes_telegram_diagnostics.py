@@ -111,6 +111,7 @@ def test_configuration_and_reference_failure_do_not_read_keychain(host, monkeypa
 
 def test_real_generated_overlay_reaches_plugin_and_reader_with_gateway_home(host, monkeypatch):
     ctx, _, _ = host
+    owner_home = os.environ['HOME']
     fixture = thin_fixture.ThinConfig();fixture.setUp()
     try:
         hermes_tui.add_source_inputs(fixture.source)
@@ -128,6 +129,7 @@ def test_real_generated_overlay_reaches_plugin_and_reader_with_gateway_home(host
         (client / 'context.json').write_text('{}')
         selected = dict(token_ref=dict(REF), allow_from=[123, 456])
         plan = fixture.generate(fresh_client_dir=str(client), telegram=selected)
+        monkeypatch.setenv('HOME', owner_home)
         profile = Path(plan['profile_home'])
         # The host fixture's native API seam reads this actual generator output,
         # with home scope binding checked rather than mocking _configuration.
