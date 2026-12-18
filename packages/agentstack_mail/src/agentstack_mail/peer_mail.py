@@ -802,25 +802,29 @@ class PeerDeliveryStore:
                 )"""
             )
 
-    def sticker_receipt(self, key: tuple[str, int, str], digest: str, status: str | None = None) -> str:
+    def sticker_receipt(self, key: tuple[str, int, str], digest: str, status: str | None = None,
+                        *, outbound: bool = False) -> str:
         """Claim before display. Never relaunch a request interrupted between display and ack."""
+        # Count routing claims separately from actual displays on this machine.
+        table = "sticker_routes" if outbound else "peer_stickers"
         with self._lock, closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute("""CREATE TABLE IF NOT EXISTS peer_stickers (
+            conn.execute(f"""CREATE TABLE IF NOT EXISTS {table} (
                 peer TEXT, sender INTEGER, request TEXT, digest TEXT, status TEXT,
                 created INTEGER DEFAULT (unixepoch()), PRIMARY KEY (peer, sender, request))""")
             if status:
-                conn.execute("UPDATE peer_stickers SET status=? WHERE peer=? AND sender=? AND request=? AND digest=?",
+                conn.execute(f"UPDATE {table} SET status=? WHERE peer=? AND sender=? AND request=? AND digest=?",
                              (status, *key, digest))
                 return status
-            row = conn.execute("SELECT digest, status FROM peer_stickers WHERE peer=? AND sender=? AND request=?",
+            row = conn.execute(f"SELECT digest, status FROM {table} WHERE peer=? AND sender=? AND request=?",
                                key).fetchone()
             if row:
                 return row[1] if row[0] == digest else "id_conflict"
-            conn.execute("CREATE INDEX IF NOT EXISTS peer_sticker_time ON peer_stickers(created)")
-            if conn.execute("SELECT count(*) FROM peer_stickers WHERE created > unixepoch()-60").fetchone()[0] >= 6:
+            index = "sticker_routes_time" if outbound else "peer_sticker_time"
+            conn.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {table}(created)")
+            if conn.execute(f"SELECT count(*) FROM {table} WHERE created > unixepoch()-60").fetchone()[0] >= 6:
                 return "rate_limited"
-            conn.execute("INSERT INTO peer_stickers(peer,sender,request,digest,status) VALUES(?,?,?,?,'unconfirmed')",
+            conn.execute(f"INSERT INTO {table}(peer,sender,request,digest,status) VALUES(?,?,?,?,'unconfirmed')",
                          (*key, digest))
             return "claimed"
 

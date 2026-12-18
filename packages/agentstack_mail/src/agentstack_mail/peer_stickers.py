@@ -5,6 +5,9 @@ as a display request or accept a peer's path on the receiving machine.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import ctypes
+import math
 from functools import lru_cache
 import hashlib
 import hmac
@@ -305,30 +308,121 @@ def send(runtime: PeerMailRuntime | None, sender, request_id, question, detail, 
         if color not in COLORS:
             return {"status": "invalid", "reason": "Expected color: " + ", ".join(COLORS)}
         data["color"] = color
-    peer = runtime.config.sticker_target if runtime else None
     if file is not None:
-        if peer:
-            data["detail"] = _with_notice(detail, "Remote stickers cannot open sender files.")
-        else:
-            data["file"] = file
-    if not peer:
-        if sys.platform == "darwin":
-            try:
-                store = _store_for(runtime, database_url)
-            except (OSError, sqlite3.Error):
-                store = None
-            if store is None:
-                return {"status": "storage_unavailable"}
-            return _present(store, "", data)
-        if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
-            return _send_bridge(runtime, data, database_url, peer="")
-        return {"status": "unconfigured"}
+        data["file"] = file
+    if not runtime or not runtime.config.peers:
+        return _local(runtime, data, database_url)
+
+    # Claim before probing so a retry after a focus change cannot display twice.
+    key = ("", data["id"], request_id)
+    digest = _digest(data)
+    receipt = runtime.delivery_store.sticker_receipt
     try:
-        result = runtime.client.deliver(peer, data)
-    except PeerMailDeliveryError as exc:
-        return {"status": "unconfirmed", "reason": exc.code}
-    status = result.get("status")
-    return {"status": status if isinstance(status, str) and status in RESULTS else "unconfirmed"}
+        status = receipt(key, digest, outbound=True)
+        if status == "claimed":
+            status = _route(runtime, data, database_url)
+            receipt(key, digest, status, outbound=True)
+    except sqlite3.Error:
+        return {"status": "unconfirmed"}
+    return {"status": status}
+
+
+def _local(runtime, data, database_url):
+    if sys.platform == "darwin":
+        try:
+            store = _store_for(runtime, database_url)
+        except (OSError, sqlite3.Error):
+            store = None
+        if store is None:
+            return {"status": "storage_unavailable"}
+        return _present(store, "", data)
+    if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
+        return _send_bridge(runtime, data, database_url, peer="")
+    return {"status": "unconfigured"}
+
+
+PROBE = {"kind": KIND, "probe": "idle-v1"}
+
+
+def _seconds(value):
+    if type(value) in (int, float) and 0 <= value < 2**31 and math.isfinite(value):
+        return int(value)
+    return None
+
+
+def _screen():
+    if sys.platform == "darwin":
+        if not HELPER.is_file():
+            return {"status": "helper_unavailable"}
+        try:
+            graphics = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            idle = graphics.CGEventSourceSecondsSinceLastEventType
+            idle.argtypes = [ctypes.c_int32, ctypes.c_uint32]
+            idle.restype = ctypes.c_double
+            # Combined session state, any input event.
+            return {"idle_seconds": _seconds(idle(0, 0xffffffff))}
+        except (AttributeError, OSError):
+            return {"idle_seconds": None}
+    if sys.platform.startswith("linux"):
+        kind, _ = _load_bridge()
+        if kind == "ok":
+            return {"idle_seconds": None}
+        if kind == "invalid":
+            return {"status": "disabled"}
+    return {"status": "app_offline"}
+
+
+def _probe(runtime, peer):
+    if not peer:
+        return _screen()
+    try:
+        result = runtime.client.deliver(peer, PROBE, deadline=time.monotonic() + 0.8)
+    except PeerMailDeliveryError:
+        return {"status": "app_offline"}
+    # Older sticker-v1 receivers reject the probe before claiming a receipt.
+    if result == {"status": "invalid"}:
+        return {"idle_seconds": None}
+    if result.keys() == {"idle_seconds"}:
+        return {"idle_seconds": _seconds(result["idle_seconds"])}
+    return {"status": "disabled" if result == {"status": "disabled"} else "app_offline"}
+
+
+def _route(runtime, data, database_url):
+    remote = data.copy()
+    if remote.pop("file", None) is not None:
+        remote["detail"] = _with_notice(data["detail"], "Remote stickers cannot open sender files.")
+
+    def display(peer):
+        if not peer:
+            return _local(runtime, data, database_url)["status"]
+        try:
+            status = runtime.client.deliver(peer, remote).get("status")
+        except PeerMailDeliveryError:
+            return "unconfirmed"
+        return status if isinstance(status, str) and status in RESULTS else "unconfirmed"
+
+    peers = ["", *runtime.config.peers]
+    with ThreadPoolExecutor(max_workers=min(8, len(peers))) as pool:
+        screens = dict(zip(peers, pool.map(lambda peer: _probe(runtime, peer), peers)))
+        active = {p: r["idle_seconds"] for p, r in screens.items() if "idle_seconds" in r}
+        if not active:
+            return "disabled" if {"status": "disabled"} in screens.values() else "app_offline"
+        outcomes = []
+        if None not in active.values():
+            best = min(active.values())
+            winners = [p for p, idle in active.items() if idle == best]
+            if len(winners) == 1:
+                status = display(winners[0])
+                if len(active) == 1 or status not in {"app_offline", "helper_unavailable", "display_failed",
+                                                       "mac_required", "unconfigured", "unconfirmed"}:
+                    return status
+                del active[winners[0]]
+                outcomes.append(status)
+        outcomes.extend(pool.map(display, active))
+        for status in ("id_conflict", "shown", "unconfirmed", "rate_limited"):
+            if status in outcomes:
+                return status
+        return outcomes[0]
 
 
 def _display(item, *, agent=None):
@@ -366,6 +460,8 @@ def receive(runtime: PeerMailRuntime, peer: str, data: dict):
         return 200, {"status": "invalid"}
     if peer not in runtime.config.sticker_sources:
         return 200, {"status": "disabled"}
+    if data == PROBE and LABEL_PATTERN.fullmatch(peer):
+        return 200, _screen()
     if not LABEL_PATTERN.fullmatch(peer) or not _valid(data):
         return 200, {"status": "invalid"}
     if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
