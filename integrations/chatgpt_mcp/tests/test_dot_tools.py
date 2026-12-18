@@ -282,6 +282,45 @@ def test_list_agents_excludes_retired_and_orders_running_then_last_active(tmp_pa
         provider.close()
 
 
+@pytest.mark.parametrize("source", ["connection", "machine", "row"])
+def test_stale_peer_rows_only_in_history(tmp_path, source):
+    provider, _, dashboard = _provider(tmp_path)
+    try:
+        snapshot = dashboard.peer_snapshot
+        machine = snapshot["machines"][1]
+        peer = snapshot["agents"][1]
+        target = {"connection": machine["connection"], "machine": machine, "row": peer}[source]
+        target["directory_stale"] = True
+        snapshot["agents"].append(dict(peer, name="DotCommander", agent_id=None,
+                                       harness_kind="", program="orrery-dot"))
+        current = provider.invoke("orrery_list_agents", {})
+        assert current["total"] == current["summary"]["agents"]["running"] == 1
+        assert current["summary"]["bridges"]["total"] == 0
+        history = provider.invoke("orrery_list_agents", {"running_only": False, "query": "peer-a"})
+        assert history["total"] == 2
+        assert {a["entity_kind"] for a in history["agents"]} == {"agent", "bridge"}
+        assert all(a["running"] is None and not a["is_self"] for a in history["agents"])
+        assert history["summary"]["agents"]["running"] == history["summary"]["bridges"]["running"] == 0
+        assert peer["running"] is True
+    finally:
+        provider.close()
+
+
+@pytest.mark.parametrize("agent_id", [7, None])
+def test_ambiguous_project_identity_and_unknown_states(tmp_path, agent_id):
+    provider, _, dashboard = _provider(tmp_path)
+    try:
+        template = dashboard.roster["agents"][0]
+        dashboard.roster["agents"] = [
+            dict(template, name="DotCommander", mail_agent_id=agent_id, act_state=state)
+            for state in ("ask", "stalled")]
+        result = provider.invoke("orrery_list_agents", {"machine": "local"})
+        assert not any(a["is_self"] for a in result["agents"])
+        assert result["summary"]["agents"] == dict(total=2, running=2, working=0, waiting=0, unknown=2)
+    finally:
+        provider.close()
+
+
 def test_list_history_search_and_counts(tmp_path):
     provider, _, dashboard = _provider(tmp_path)
     try:

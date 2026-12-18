@@ -35,6 +35,8 @@ export PYTHONPATH="$REPO_ROOT/integrations/chatgpt_mcp/src:$REPO_ROOT/integratio
 
 `total` と `summary` は絞り込み後、任意の `limit`（1〜100）を適用する前の値で、`count` は返した行数。稼働エージェント数は `summary.agents.running` で確認する。内訳は `working`・`waiting`・`unknown` で、リレー（`entity_kind: "bridge"`）は `summary.bridges` に分ける。`self_identity` は認証済みの接続元を示す。`is_self` はローカルの ID 一致を優先し、project で ID がない行に限り名前でも照合する。
 
+稼働中の `ask`・`stalled`・空の状態は `unknown` に数える。ただし Dashboard が稼働中の peer の空状態を `wait` で補った場合、Dot では実際の待機と区別できず `waiting` に数える。peer のマシンまたは行に `directory_stale: true` があれば、`running: null` として現在の稼働数から外し、`running_only: false` で検索できる。
+
 その他の防御と制限は次のとおりだ。
 
 - **SSRF 防御:** 通知 webhook は HTTPS の 443 番ポートだけを使う。宛先は試行ごとに一度だけ名前解決し、解決したすべての IP が公衆 IP であることを確認する。私設・ループバック・リンクローカル・マルチキャスト・予約済み・未指定・CGNAT（`100.64.0.0/10`）・NAT64（`64:ff9b::/96`、`64:ff9b:1::/48`）・6to4・Teredo・IPv4-mapped・scope ID 付き IPv6 は拒否する。接続は検証済みの IP にピン留めし、TLS は元のホスト名で検証する。リダイレクトは追わない。

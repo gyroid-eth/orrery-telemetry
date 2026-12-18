@@ -337,6 +337,9 @@ class DotToolProvider:
         else:
             if "mail_instance_id" in body or body.get("project_key") != profile["project_key"]:
                 raise ToolError("dashboard_unavailable", "Dashboard roster project could not be verified")
+        categories = (*LEGACY_CATEGORIES, "idle")
+        if scope == "instance":
+            categories += ("unnamed",)
         rows = []
         for row in body["agents"]:
             if not isinstance(row, dict):
@@ -346,17 +349,14 @@ class DotToolProvider:
                     continue
                 if "project_key" not in row:
                     raise ToolError("dashboard_unavailable", "legacy row has no project scope contract")
-                if row["project_key"] != profile["project_key"] or row.get("category") not in (*LEGACY_CATEGORIES, "idle"):
+                if row["project_key"] != profile["project_key"]:
                     continue
-            else:
-                if row.get("category") not in (*LEGACY_CATEGORIES, "unnamed", "idle"):
-                    continue
-                if row.get("mail_agent_id") is None:
-                    name = row.get("name")
-                    if not isinstance(name, str) or AGENT_NAME.fullmatch(name) is None:
-                        continue
+            if row.get("category") not in categories:
+                continue
             name = row.get("name")
             if not isinstance(name, str) or AGENT_NAME.fullmatch(name) is None:
+                if scope == "instance" and row.get("mail_agent_id") is None:
+                    continue
                 raise ToolError("dashboard_unavailable", "invalid agent name in Dashboard roster")
             rows.append(row)
         if scope == "instance":
@@ -394,7 +394,8 @@ class DotToolProvider:
             "name": row["name"],
             "machine": machine,
             "is_self": False,
-            "entity_kind": "bridge" if row.get("provider") == "dot" or harness == "orrery-dot" else "agent",
+            "entity_kind": "bridge" if (row.get("provider") == "dot"
+                                        or "orrery-dot" in (harness, row.get("program"))) else "agent",
             "harness_kind": harness,
             "model": model,
             "running": running,
@@ -447,6 +448,7 @@ class DotToolProvider:
                 raise ValueError("snapshot is not an object")
             peer_configured = snapshot.get("configured") is True
             sync_by_machine = {}
+            stale_machines = set()
             for entry in snapshot.get("machines") or []:
                 if not isinstance(entry, dict):
                     continue
@@ -470,6 +472,8 @@ class DotToolProvider:
                     "connection": connection_view,
                 })
                 if not is_local:
+                    if connection_view["directory_stale"] is True or entry.get("directory_stale") is True:
+                        stale_machines.add(label.lower())
                     synced = connection_view["directory_synced_at"]
                     sync_by_machine[label.lower()] = synced if type(synced) is int else None
             for row in snapshot.get("agents") or []:
@@ -496,7 +500,10 @@ class DotToolProvider:
                     synced_at = raw_synced if type(raw_synced) is int else None
                 if not self._scope_allowed(label, name):
                     continue
-                agents.append(self._project_agent(row, label, expected_id=expected_id, synced_at=synced_at))
+                agent = self._project_agent(row, label, expected_id=expected_id, synced_at=synced_at)
+                if row.get("directory_stale") is True or label.lower() in stale_machines:
+                    agent["running"] = None
+                agents.append(agent)
         except Exception:
             peer_error = {"code": "peer_snapshot_unavailable",
                           "message": "Peer directory could not be read; local agents are still returned"}
@@ -533,7 +540,7 @@ class DotToolProvider:
 
     @staticmethod
     def _summary(rows: list[dict]) -> dict:
-        agents = dict(total=0, running=0, working=0, waiting=0, unknown=0)
+        agents = dict(total=0, working=0, waiting=0, unknown=0)
         bridges = dict(total=0, running=0, self_present=False)
         states = {"work": "working", "working": "working", "wait": "waiting", "waiting": "waiting"}
         for row in rows:
@@ -544,8 +551,8 @@ class DotToolProvider:
             else:
                 agents["total"] += 1
                 if row["running"] is True:
-                    agents["running"] += 1
                     agents[states.get(row["act_state"], "unknown")] += 1
+        agents["running"] = agents["working"] + agents["waiting"] + agents["unknown"]
         return {"agents": agents, "bridges": bridges}
 
     @staticmethod
