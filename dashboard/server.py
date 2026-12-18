@@ -14839,6 +14839,8 @@ def _mcp_call(method: str, args: dict, timeout: int = 15, *, require_sender_toke
         # This recovery guard must never be silently dropped for an older Mail.
         return {"ok": False, "error": "ORRERY Mail needs existing-owner authentication support",
                 "error_code": "existing_owner_authentication_unavailable"}
+    if "resolution" in args and (not allowed or "resolution" not in allowed):
+        return {"ok": False, "error": "sticker_reply_unavailable"}
     prepared = args if allowed is None else {
         key: value for key, value in args.items() if key in allowed
     }
@@ -17322,6 +17324,7 @@ _PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
     "/api/edge-messages",
     "/view/history",
     "/view/mail",
+    "/view/stickers",
     "/view/message",
     "/view/conversation",
     "/view/conversation/preview",
@@ -17355,6 +17358,8 @@ _PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
     "/view/terminal/queue",
     "/view/terminal/approve",
     "/view/terminal/answer",
+    "/view/stickers/reply",
+    "/view/stickers/dismiss",
     "/view/terminal/escape",
     "/view/terminal/session",
     "/view/spawn",
@@ -17538,6 +17543,9 @@ def _validate_peer_relay_target(method: str, raw_target: str) -> tuple[str, str]
     ):
         return None
     path, sep, query = raw_target.partition("?")
+    if path == "/view/stickers" and (method_upper != "GET" or
+            (sep and not re.fullmatch(r"before=[1-9][0-9]{0,17}", query))):
+        return None
     if "%" in path:
         return None
     if method_upper in {"GET", "HEAD"}:
@@ -18150,12 +18158,19 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
             "raw_style": cached_raw_style,
             "machine_style": cached_style,
             "machine_created_at": cached.get("machine_created_at"),
+            "stickers": cached.get("stickers"),
         }
     try:
         resp = _mtls_get_peer_agents(cfg, peer, _PEER_SNAPSHOT_TIMEOUT)
         raw_agents = resp.get("agents") if isinstance(resp, dict) else None
         if not isinstance(raw_agents, list):
             raise ValueError("invalid peer roster payload")
+        stats = resp.get("stickers")
+        if not isinstance(stats, dict) or not all(type(stats.get(k)) is int and 0 <= stats[k] < 2**53
+                                                  for k in ("revision", "count")):
+            stats = None
+        else:
+            stats = {"revision": stats["revision"], "count": stats["count"]}
         raw_edges = resp.get("peer_edges") if isinstance(resp.get("peer_edges"), list) else []
         validated_local_edges = _validate_remote_local_edges(peer["label"], resp.get("local_edges"))
         raw_style_in = resp.get("machine_style")
@@ -18251,7 +18266,7 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
                 "local_edges": list(validated_local_edges),
                 "raw_style": dict(raw_style) if raw_style is not None else None,
                 "machine_style": dict(effective_style),
-                "machine_created_at": advertised_created_at,
+                "machine_created_at": advertised_created_at, "stickers": stats,
             }
         return {
             "state": "connected",
@@ -18265,7 +18280,7 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
             "local_edges": list(validated_local_edges),
             "raw_style": dict(raw_style) if raw_style is not None else None,
             "machine_style": dict(effective_style),
-            "machine_created_at": advertised_created_at,
+            "machine_created_at": advertised_created_at, "stickers": stats,
         }
     except Exception as exc:
         auth = "failed" if (getattr(exc, "status", None) == 403 or isinstance(exc, ssl.SSLError)) else "unknown"
@@ -18530,6 +18545,8 @@ def _peer_snapshot_payload() -> dict:
         }
         if peer_color_overrides.get(lbl):
             peer_machine["color_override"] = True
+        if res.get("stickers"):
+            peer_machine["stickers"] = res["stickers"]
         machines.append(peer_machine)
         seen_remote: set[str] = set()
         for row in raw_remote:
@@ -18793,6 +18810,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b'{"ok":false,"error":"not_found"}', "application/json; charset=utf-8")
             return
         peer_label, relay_path, target = parsed
+        if relay_path.startswith("/view/stickers"):
+            try:
+                from dashboard import mobile_stickers
+            except ModuleNotFoundError:
+                import mobile_stickers
+            if not mobile_stickers.trusted(self):
+                self.close_connection = True
+                self._send(403, b'{"error":"request_denied"}', "application/json")
+                return
         machine_request = relay_path in _PEER_MACHINE_RESOURCE_PATHS
         if (machine_request or relay_path == "/api/agent-role") and not _is_loopback_client(self.client_address[0]):
             self.close_connection = True
@@ -19164,7 +19190,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code: int, body: bytes, ctype: str):
-        if self.command == "POST" and not self.path.startswith(_PEER_RELAY_PREFIX):
+        if self.command == "POST" and self.path != "/api/mobile-stickers" and not self.path.startswith(_PEER_RELAY_PREFIX):
             # Before the client can see the answer: its next GET must not be
             # served a roster computed before the operation.
             invalidate_display_reuse()
@@ -19399,6 +19425,12 @@ class Handler(BaseHTTPRequestHandler):
                     reuse, history_days, scope, rotation=rotation, startup=_turn_stall_startup),
             )
             if body is not None:
+                if DB_PATH and "X-Orrery-Stickers" in self.headers:
+                    try:
+                        from dashboard import mobile_stickers
+                    except ModuleNotFoundError:
+                        import mobile_stickers
+                    body = mobile_stickers.with_summary(self, body, _db)
                 self._send(200, body, "application/json; charset=utf-8")
         elif path == "/api/peer-snapshot":
             payload = _peer_snapshot_payload()
@@ -19662,12 +19694,19 @@ class Handler(BaseHTTPRequestHandler):
             self._do_post()
         finally:
             if (not self.path.startswith(_PEER_RELAY_PREFIX)
-                    and self.path.partition("?")[0] != "/api/agent-role"):
+                    and self.path.partition("?")[0] not in {"/api/agent-role", "/api/mobile-stickers"}):
                 # Local operations can reply without using _send.
                 invalidate_display_reuse()
 
     def _do_post(self):
         path = urlparse(self.path).path
+        if path == "/api/mobile-stickers":
+            try:
+                from dashboard import mobile_stickers
+            except ModuleNotFoundError:
+                import mobile_stickers
+            mobile_stickers.internal(self, DB_PATH, _db, _deliver_sticker)
+            return
         close_browser = path == machine_resources.CLOSE_PATH
         if close_browser and (FRESH_MODE or GLOBAL_MODE or not machine_resources.SUPPORTED):
             self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}', "application/json; charset=utf-8")
@@ -19930,6 +19969,18 @@ class Handler(BaseHTTPRequestHandler):
 # 知っているのは ORRERY Mail ではなくこちら側だから。自動では戻さない:
 # 黙って直すのは、今日一日で 4 つの形で踏んだ失敗そのものなので。
 # --------------------------------------------------------------------------- #
+def _deliver_sticker(project, name, request_id, resolution):
+    credential = _runtime_agent_token(name)
+    if not credential:
+        raise ValueError("sender_unavailable")
+    result = _mcp_call("send_sticker", dict(project_key=project, sender_name=name,
+        sender_token=credential, request_id=request_id, question="Resolve", resolution=resolution),
+        require_sender_token=True, timeout=8)
+    data = result.get("data")
+    return (result.get("ok") and isinstance(data, dict) and data.get("verified_sender") is True
+            and data.get("status") == "resolved")
+
+
 def _mail_web_url(path: str) -> str:
     """ORRERY Mail の web API を、設定済み endpoint と同じ host:port で叩く。
 

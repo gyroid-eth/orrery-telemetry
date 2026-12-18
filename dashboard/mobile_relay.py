@@ -27,7 +27,7 @@ try:
     from dashboard.mobile_projection import SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY, png_image, endpoint
     from dashboard import mobile_input
     from dashboard import mobile_history
-    from dashboard import mobile_push
+    from dashboard import mobile_push, mobile_stickers
     from dashboard import mobile_spawn
     from dashboard import mobile_usage
 except ModuleNotFoundError:
@@ -37,7 +37,7 @@ except ModuleNotFoundError:
     from mobile_projection import SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY, png_image, endpoint
     import mobile_input
     import mobile_history
-    import mobile_push
+    import mobile_push, mobile_stickers
     import mobile_spawn
     import mobile_usage
 
@@ -67,6 +67,7 @@ PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
     '/api/edge-messages',
     '/view/history',
     '/view/mail',
+    '/view/stickers',
     '/view/message',
     '/view/conversation',
     '/view/conversation/preview',
@@ -97,6 +98,8 @@ PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
     '/view/terminal/queue',
     '/view/terminal/approve',
     '/view/terminal/answer',
+    '/view/stickers/reply',
+    '/view/stickers/dismiss',
     '/view/terminal/escape',
     '/view/terminal/session',
     '/view/spawn',
@@ -135,6 +138,9 @@ def _validate_peer_relay_target(method, raw_target):
     ):
         return None
     path, sep, query = raw_target.partition('?')
+    if path == "/view/stickers" and (method_upper != "GET" or
+            (sep and not re.fullmatch(r"before=[1-9][0-9]{0,17}", query))):
+        return None
     if '%' in path:
         return None
     if method_upper in {'GET', 'HEAD'}:
@@ -219,14 +225,16 @@ class Upstream:
     def __init__(self, port, *, cockpit_reads=False):
         self.port = port
         self.cockpit_reads = cockpit_reads
+        self.sticker_summary = None
 
     def __call__(self, key, *, timeout=None):
-        if key == 'agents':
-            return json.loads(self._read('/api/agents', 'application/json', MAX_UPSTREAM_BYTES,
-                                         timeout=AGENTS_TIMEOUT if timeout is None else timeout))
-        if key == 'agents:live':
-            return json.loads(self._read('/api/agents?scope=live', 'application/json', MAX_UPSTREAM_BYTES,
-                                         timeout=AGENTS_TIMEOUT if timeout is None else timeout))
+        if key in {'agents','agents:live'}:
+            path = '/api/agents' if key == 'agents' else '/api/agents?scope=live'
+            data = json.loads(self._read(path, 'application/json', MAX_UPSTREAM_BYTES,
+                                        timeout=AGENTS_TIMEOUT if timeout is None else timeout))
+            if isinstance(data, dict):
+                self.sticker_summary = data.pop('stickers', None)
+            return data
         if key == 'graph':
             path = '/api/graph?all=1'
         elif key.startswith('mail:') and key[5:] in WINDOWS:
@@ -272,6 +280,16 @@ class Upstream:
         raw = mobile_input.decode_json(data, max_bytes=MAX_UPSTREAM_BYTES)
         return mobile_usage.project(raw, now=int(time.time()))
 
+    def stickers(self, action, **fields):
+        mobile_stickers.validate(action, fields)
+        raw = self._read(mobile_stickers.PATH, 'application/json', 512*1024,
+                         payload=dict(fields, action=action), timeout=10 if action=='reply' else 2,
+                         statuses=(200,400,409,503))
+        result = json.loads(raw)
+        if not isinstance(result, dict) or result.get('status') not in (200,400,409,503):
+            raise ValueError('sticker_response')
+        return result
+
     def peer_snapshot(self):
         data = self._read('/api/peer-snapshot', 'application/json', MAX_UPSTREAM_BYTES, timeout=9.0)
         return mobile_input.decode_json(data, max_bytes=MAX_UPSTREAM_BYTES)
@@ -298,6 +316,8 @@ class Upstream:
             timer.daemon = True
             timer.start()
             headers = {'Host': f'127.0.0.1:{self.port}', 'Connection': 'close'}
+            if target.partition('?')[0] in {'/view/stickers','/view/stickers/reply','/view/stickers/dismiss'}:
+                headers['X-Orrery-Stickers']='1'
             payload = None
             if method == 'POST':
                 payload = body if body is not None else b''
@@ -413,9 +433,13 @@ class Upstream:
             timer.start()
             types=(mime,) if isinstance(mime,str) else mime
             headers={'Host':f'127.0.0.1:{self.port}','Accept':', '.join(types),'Connection':'close'}
+            if path in ('/api/agents','/api/agents?scope=live'):
+                headers['X-Orrery-Stickers']='1'
             body=None
             if payload is not None:
                 headers['Content-Type']='application/json'
+                if path == mobile_stickers.PATH:
+                    headers['X-Orrery-Stickers']='1'
                 body=json.dumps(payload,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode()
             con.request('GET' if body is None else 'POST',path,body=body,headers=headers)
             response = con.getresponse()
@@ -509,6 +533,7 @@ def static_assets(root=HERE):
         '/reader-pane': (root/'mobile/index.html', 'text/html; charset=utf-8'),
         '/manifest.webmanifest': (root/'mobile/manifest.webmanifest', 'application/manifest+json; charset=utf-8'),
         '/mobile.css': (root/'mobile/mobile.css', 'text/css; charset=utf-8'),
+        '/stickers.js': (root/'mobile/stickers.js', 'text/javascript; charset=utf-8'),
         '/mobile.js': (root/'mobile/mobile.js', 'text/javascript; charset=utf-8'),
         '/mobile-session-controls.js': (root/'mobile/session_controls.js', 'text/javascript; charset=utf-8'),
         '/mobile-session-controls.css': (root/'mobile/session_controls.css', 'text/css; charset=utf-8'),
@@ -681,6 +706,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith(PEER_RELAY_PREFIX):
             self._peer_relay_get();return
         parts=urlsplit(self.path)
+        if parts.path == '/view/stickers':
+            if self.command != 'GET' or not re.fullmatch(r'/view/stickers(?:[?]before=[1-9][0-9]{0,17})?', self.path):
+                self._send(400, {'error':'invalid_query'})
+                return
+            self._stickers('list', before=int(parts.query.partition('=')[2] or 0))
+            return
         if parts.path in SPAWN_FOLDER_ROUTES or parts.path in {'/view/spawn','/view/spawn/status'}:
             self._spawn_get(parts);return
         if self.path=='/view/push':
@@ -701,7 +732,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=='/view/demo' or self.path in DemoClient.ASSETS:
             if self.command=='HEAD':self._send(200,b'');return
             try:
-                if self.path=='/view/demo':self._send(200,self.server.mobile_demo.status())
+                if self.path=='/view/demo':
+                    self.server.sticker_demo = None
+                    state = self.server.mobile_demo.status()
+                    self.server.sticker_demo = (time.monotonic(), state.get('on'))
+                    self._send(200,state)
                 else:self._send(200,self.server.mobile_demo.asset(self.path),'text/javascript; charset=utf-8')
             except (OSError,ValueError,TypeError):self._send(503,{'ok':False,'error':'demo_unavailable'})
             return
@@ -822,6 +857,9 @@ class Handler(BaseHTTPRequestHandler):
                 if payload.get('sources',{}).get('mail',{}).get('status')=='available':
                     self.server.mobile_mail.start_warm()
             payload['mail_cache']=self.server.mobile_mail.progress()
+            stats = getattr(self.server.mobile_upstream, 'sticker_summary', None)
+            if stats and payload['sources'].get('agents',{}).get('status') == 'available':
+                payload['stickers']=self._project_stickers(stats, summary=True)
             unavailable=all(x['status']=='unavailable' for x in payload['sources'].values())
             self._send(503 if unavailable else 200,payload);return
         if parts.path in {'/view/message','/view/mail'}:
@@ -930,6 +968,35 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self):self.do_GET()
 
+    def _project_stickers(self, page, *, summary=False):
+        result = dict(page, writable=bool(self.server.mobile_can_send()) and page.get("writable", True) is True)
+        if page.get('items'):
+            try:
+                if summary:
+                    # Reuse the existing Demo sync. Unknown or stale is private.
+                    cached = getattr(self.server, 'sticker_demo', None)
+                    mask = not cached or time.monotonic()-cached[0]>8 or cached[1] is not False
+                else:
+                    mask = self.server.mobile_demo.status().get('on') is not False
+            except (OSError, ValueError):
+                mask = True
+            if mask:
+                result['items']=[dict(row, name='', question='••••', detail='••••') for row in page['items']]
+        return result
+
+    def _sticker_page(self, action, **fields):
+        try:
+            if self.server.mobile_stickers:
+                page = self.server.mobile_stickers(action, **fields)
+                return self._project_stickers(page)
+        except (ValueError, OSError, TypeError, http.client.HTTPException):
+            pass
+        return {'status':503}
+
+    def _stickers(self, action, **fields):
+        result = self._sticker_page(action, **fields)
+        self._send(result['status'], result)
+
     def do_POST(self):
         if self.path.startswith(PEER_RELAY_PREFIX):
             self._peer_relay_post();return
@@ -937,6 +1004,20 @@ class Handler(BaseHTTPRequestHandler):
             self._document_post();return
         if self.path=='/view/conversation/path' and self.server.mobile_config.history_enabled:
             self._path_post();return
+        if self.path in {'/view/stickers/reply','/view/stickers/dismiss'}:
+            self.close_connection=True
+            if not self._admitted(write=True) or not self.server.mobile_can_send():
+                self._send(403, {'error':'request_denied'})
+                return
+            action=self.path.rsplit('/',1)[1]
+            try:
+                value=self._request_json(mobile_stickers.MAX_BYTES, 5)
+                mobile_stickers.validate(action, value)
+            except (OSError, ValueError):
+                self._send(400, {'error':'invalid_request'})
+                return
+            self._stickers(action, **value)
+            return
         if self.path=='/view/spawn':
             self._spawn_post();return
         if self.path in {'/view/push/key','/view/push/status','/view/push/save','/view/push/remove'}:
@@ -1225,6 +1306,14 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError, TypeError, TimeoutError):
             self._send(503, {'ok': False, 'error': 'peer_relay_unavailable'})
             return
+        if relay_path == '/view/stickers' and status == 200:
+            try:
+                page = self._project_stickers(mobile_input.decode_json(raw_resp,max_bytes=512*1024))
+                raw_resp = json.dumps(page, separators=(',', ':')).encode()
+                ctype = 'application/json'
+            except (ValueError, TypeError, AttributeError, KeyError):
+                self._send(503, {'error':'invalid_peer_stickers'})
+                return
         page = 'pane' if relay_path == '/reader-pane' else ('media' if relay_path == '/view/conversation/document-media' else None)
         length = int(head_len) if (method == 'HEAD' and head_len is not None) else len(raw_resp)
         self._send_headers(status, length, ctype, page=page, extra=extra_headers)
@@ -1281,7 +1370,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self.server.mobile_can_send():
                 self._no_method()
                 return
-        elif relay_path == '/view/spawn':
+        elif relay_path in {'/view/spawn','/view/stickers/reply','/view/stickers/dismiss'}:
             if not self.server.mobile_can_send():
                 self._no_method()
                 return
@@ -1428,6 +1517,7 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
     server.mobile_can_send=can_send if can_send is not None else lambda: config.input_enabled
     server.mobile_session_controls=session_controls
     upstream=server.mobile_upstream=Upstream(config.upstream_port)
+    server.mobile_stickers=upstream.stickers if store is None else None
     server.mobile_store=store if store is not None else SnapshotStore(upstream)
     server.mobile_mail=mail_store if mail_store is not None else MobileMailStore(upstream)
     server.mobile_root=Path(root)
@@ -1460,6 +1550,9 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
         lambda:mobile_push.project_roster(upstream('agents',timeout=PUSH_AGENTS_TIMEOUT)),
         lambda name:server.mobile_history.page(name),server.mobile_demo.status,enabled=config.push_enabled,
         live_roster=lambda:mobile_push.project_roster(upstream('agents:live',timeout=PUSH_AGENTS_TIMEOUT)))
+    if push_service is None and server.mobile_stickers:
+        server.mobile_push.stickers=lambda:upstream.stickers('list')
+        server.mobile_push.sticker_summary=lambda:upstream.sticker_summary
     server.mobile_push.start()
     return server
 

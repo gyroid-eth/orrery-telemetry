@@ -322,6 +322,65 @@ def send(runtime: PeerMailRuntime | None, sender, request_id, question, detail, 
         data["color"] = color
     if file is not None:
         data["file"] = file
+    # Only a persisted Agent returned by _peer_owner has a project and a
+    # credential generation. Transport-only probes never create phone notes.
+    if getattr(sender, "project_id", None) is None:
+        return _display_routes(runtime, data, database_url)
+    path = sqlite_path_from_database_url(database_url)
+    if path is None:
+        return {"status": "storage_unavailable"}
+    try:
+        state = _record_request(path, sender, data)
+    except (OSError, sqlite3.Error, ValueError):
+        return {"status": "storage_unavailable"}
+    if state == "id_conflict":
+        return {"status": state, "code": 409}
+    if state != "created":
+        return {"status": state}
+    result = _display_routes(runtime, data, database_url)
+    return dict(result, stored=True)
+
+
+def _record_request(path, sender, data):
+    from contextlib import closing
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=2)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        identity = db.execute("SELECT instance_id FROM mail_instances WHERE id=1").fetchone()
+        if not identity or not db.execute(
+                "SELECT 1 FROM agents WHERE id=? AND project_id=? AND name=? AND retired_at IS NULL "
+                "AND credential_generation=? AND registration_token=?",
+                (sender.id, sender.project_id, sender.name, sender.credential_generation,
+                 sender.registration_token)).fetchone():
+            raise ValueError("sender unavailable")
+        db.execute("""CREATE TABLE IF NOT EXISTS sticker_requests (
+            origin_instance TEXT NOT NULL, sender_id INTEGER NOT NULL, request_id TEXT NOT NULL,
+            generation INTEGER NOT NULL, sender_name TEXT NOT NULL, digest TEXT NOT NULL,
+            handle TEXT UNIQUE NOT NULL, revision INTEGER UNIQUE NOT NULL,
+            created INTEGER NOT NULL, question TEXT, detail TEXT, color TEXT,
+            state TEXT NOT NULL DEFAULT 'pending', operation_id TEXT UNIQUE, resolved INTEGER,
+            PRIMARY KEY(origin_instance,sender_id,request_id))""")
+        db.execute("CREATE INDEX IF NOT EXISTS sticker_time ON sticker_requests(created)")
+        db.execute("CREATE INDEX IF NOT EXISTS sticker_pending ON sticker_requests(state,revision)")
+        key = (identity[0], sender.id, data["request"])
+        prior = db.execute("SELECT digest,state,generation FROM sticker_requests "
+                           "WHERE origin_instance=? AND sender_id=? AND request_id=?", key).fetchone()
+        digest = _digest({k:v for k,v in data.items() if k != "file"})
+        if prior:
+            return prior[1] if prior[0] == digest and prior[2] == sender.credential_generation else "id_conflict"
+        if db.execute("SELECT count(*) FROM sticker_requests WHERE created>unixepoch()-60").fetchone()[0] >= 6:
+            return "rate_limited"
+        db.execute("""INSERT INTO sticker_requests
+            (origin_instance,sender_id,request_id,generation,sender_name,digest,handle,revision,
+             created,question,detail,color)
+            VALUES (?,?,?,?,?,?,?,(SELECT coalesce(max(revision),0)+1 FROM sticker_requests),
+                    unixepoch(),?,?,?)""",
+            (*key, sender.credential_generation, sender.name, digest, secrets.token_hex(16),
+             data["question"], data["detail"], data.get("color", "gold")))
+        return "created"
+
+
+def _display_routes(runtime, data, database_url):
+    request_id = data["request"]
     if not runtime or not runtime.config.sticker_targets:
         if runtime and runtime.config.sticker_target:
             return _remote(runtime, runtime.config.sticker_target, data, None)

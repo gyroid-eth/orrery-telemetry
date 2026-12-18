@@ -221,7 +221,7 @@ def _start_mail_node(
     signals_dir = node_root / "signals"
     archive_dir = node_root / "archive"
     home_dir.mkdir(parents=True, exist_ok=True)
-    signals_dir.mkdir(parents=True, exist_ok=True)
+    signals_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     db_path = node_root / "storage.sqlite3"
     log_path = node_root / "server.log"
 
@@ -306,8 +306,9 @@ def _start_pair(tmp_path_factory, peer_dashboards):
     root = tmp_path_factory.mktemp("peer_mail_pair")
     dir_a = root / "peer-a"
     dir_b = root / "peer-b"
-    dir_a.mkdir()
-    dir_b.mkdir()
+    # Signal delivery rejects group-writable ancestors even under a private temp root.
+    dir_a.mkdir(mode=0o700)
+    dir_b.mkdir(mode=0o700)
     mcp_a, https_a, mcp_b, https_b = _free_ports(4)
 
     cert_a = generate_self_signed_ip_cert(dir_a / "peer.pem", dir_a / "peer.key", bind_ip="127.0.0.1", common_name="peer-a")
@@ -705,7 +706,7 @@ def test_e2e_raw_claude_send_signal_and_reply(mtls_pair: tuple[_NodeHandle, _Nod
 
 
 @pytest.mark.parametrize("program", ["claude-code", "codex", "dsh", "hermes", "antigravity"])
-def test_sticker_requires_active_owner_and_receiver_opt_in(mtls_pair, tmp_path, program):
+def test_sticker_requires_active_owner_and_receiver_opt_in(mtls_pair, tmp_path, program, monkeypatch):
     from agentstack_codex_app.mcp_server import _dispatch, ProxyError
     _, source = mtls_pair
     name = "TestSticker" + program.replace("-", "")
@@ -726,7 +727,21 @@ def test_sticker_requires_active_owner_and_receiver_opt_in(mtls_pair, tmp_path, 
     for key, prop in schema["properties"].items():
         assert prop == raw[key].get("anyOf", [raw[key]])[0]
     assert schema["properties"]["color"]["enum"] == ["coral", "blue", "gold", "mint"]
-    assert _dispatch(proxy, "send_sticker", args) == {"status": "disabled"}
+    assert _dispatch(proxy, "send_sticker", args) == {"status": "disabled", "stored": True}
+    from dashboard import mobile_stickers, server
+    monkeypatch.setattr(server, "DB_PATH", str(source.db_path))
+    monkeypatch.setattr(server, "MCP_HTTP_URL", source.mcp_url)
+    monkeypatch.setattr(server, "MAIL_HTTP_BEARER_MODE", "disabled")
+    monkeypatch.setattr(server, "_runtime_agent_token", lambda n: owner["registration_token"] if n == name else "")
+    with server._db() as conn:
+        conn.row_factory = sqlite3.Row
+        item = next(r for r in mobile_stickers.page(conn)["items"] if r["name"] == name)
+    request = dict(key=item["key"], revision=item["revision"], operation_id=str(uuid.uuid4()), text="Second draft")
+    for _ in range(2):
+        assert mobile_stickers.resolve(server._db, "reply", request, server._deliver_sticker) == 200
+    assert source.signals_for(name)
+    inbox = source.call("fetch_inbox", dict(project_key=source.project_key, agent_name=name, include_bodies=True))
+    assert [row["body_md"] for row in inbox if row["subject"] == "Sticker reply · decision-1"] == ["Second draft"]
     rejected = _dispatch(proxy, "send_sticker", dict(args, color="amber"))
     assert rejected == {"status": "invalid", "reason": "Expected color: coral, blue, gold, mint"}
     if program == "codex":

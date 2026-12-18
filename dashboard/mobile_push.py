@@ -234,6 +234,9 @@ class PushService:
                  sender=publish, ready=dependency_ready, clock=time.time, live_roster=None):
         self.root, self.owner, self.origin = Path(root), owner, origin
         self.roster, self.history, self.demo = roster, history, demo
+        self.stickers = None
+        self.sticker_summary = None
+        self.sticker_revision = None
         self.live_roster = live_roster
         self.enabled, self.sender, self.ready, self.clock = enabled, sender, ready, clock
         self.lock = threading.RLock()
@@ -454,6 +457,7 @@ class PushService:
 
     def _reset(self):
         with self.lock:
+            self.sticker_revision = None
             self.previous.clear();self.pending.clear();self.last_tick=None
 
     def _fresh(self, observed):
@@ -463,6 +467,57 @@ class PushService:
         # Discard its snapshot; only the next fresh observation is a baseline.
         self._reset()
         return False
+
+    def _sticker_tick(self, observed):
+        if not self.stickers:
+            return
+        page = (self.sticker_summary or self.stickers)()
+        if not page or page.get("status") != 200:
+            return
+        previous, self.sticker_revision = self.sticker_revision, page["revision"]
+        if previous is None or previous >= self.sticker_revision:
+            return
+        with self.lock:
+            devices = [k for k, d in self.devices.items() if d["reply_needed"]]
+        if not devices or not any(item["revision"] > previous for item in page["items"]):
+            return
+        if self.sticker_summary:
+            page = self.stickers()
+        for row in page["items"]:
+            if row["revision"] <= previous:
+                continue
+            for key in devices:
+                # Handles are random per request on the originating Mail instance.
+                event = digest(["sticker", row["key"], key])
+                if not self._fresh(observed) or self.stop.is_set():
+                    return
+                current = self.stickers()
+                if not any(r["key"] == row["key"] for r in current.get("items", ())):
+                    break
+                demo = self._demo_state()
+                with self.lock:
+                    device = self.devices.get(key)
+                    if (not device or not device["reply_needed"] or event in self.sent
+                            or self.error or self.stop.is_set() or not demo or not self._fresh(observed)):
+                        continue
+                    payload = dict(kind="sticker", title="ORRERY", body="Reply needed", tag=event[:32])
+                    if device["previews"] and not demo["on"]:
+                        payload["body"] = preview(row["question"]) or payload["body"]
+                    sub = dict(device["subscription"])
+                try:
+                    self._read('vapid.pem')
+                    code = self.sender(sub, payload, self.root/"vapid.pem", "mailto:"+self.owner)
+                except (OSError, ValueError):
+                    continue
+                with self.lock:
+                    if code in (200, 201, 202):
+                        self.sent[event] = None
+                        while len(self.sent) > MAX_SENT:
+                            self.sent.popitem(last=False)
+                        self._save()
+                    elif code in (404, 410):
+                        self.devices.pop(key, None)
+                        self._save()
 
     def tick(self):
         # Never hold the settings lock while adapters/DNS/TLS wait. A slow
@@ -482,6 +537,11 @@ class PushService:
             except (OSError,ValueError,TypeError):
                 self._reset();return
             if not self._fresh(observed):return
+            try:
+                self._sticker_tick(observed)
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                # Notification delivery is best effort. Keep ordinary alerts independent.
+                pass
             latest={};reads=[]
             agents_slice = agents[:5000]
             unique = _unique_identities(agents_slice)

@@ -78,6 +78,7 @@ RELAY_ALLOWED_GET_PATHS = frozenset(
         "/api/edge-messages",
         "/view/history",
         "/view/mail",
+        "/view/stickers",
         "/view/message",
         "/view/conversation",
         "/view/conversation/preview",
@@ -113,6 +114,8 @@ RELAY_ALLOWED_POST_PATHS = frozenset(
         "/view/terminal/queue",
         "/view/terminal/approve",
         "/view/terminal/answer",
+        "/view/stickers/reply",
+        "/view/stickers/dismiss",
         "/view/terminal/escape",
         "/view/terminal/session",
         "/view/spawn",
@@ -151,6 +154,9 @@ def validate_relay_target(method: str, raw_target: str) -> tuple[str, str] | Non
     ):
         return None
     path, sep, query = raw_target.partition("?")
+    if path == "/view/stickers" and (method_upper != "GET" or
+            (sep and not re.fullmatch(r"before=[1-9][0-9]{0,17}", query))):
+        return None
     if "%" in path:
         return None
     if method_upper in {"GET", "HEAD"}:
@@ -1432,6 +1438,23 @@ class PeerMailRuntime:
     def _current_machine_style(self) -> dict[str, Any]:
         return self._current_machine_meta()[0]
 
+    def _sticker_counts(self):
+        # Only version/count metadata crosses the roster channel.
+        if not _load_local_mobile_relay_config():
+            return {}
+        from contextlib import closing
+        try:
+            uri = Path(self.db_path).resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=.2)) as db:
+                rev, count = db.execute("""SELECT (SELECT coalesce(max(revision),0) FROM sticker_requests),
+                    count(*) FROM sticker_requests s JOIN agents a ON a.id=s.sender_id
+                    JOIN mail_instances m ON m.id=1 AND m.instance_id=s.origin_instance
+                    WHERE s.state='pending' AND a.retired_at IS NULL AND a.name=s.sender_name
+                      AND a.credential_generation=s.generation AND a.registration_token IS NOT NULL""").fetchone()
+                return {"stickers": {"revision": rev, "count": count}}
+        except (sqlite3.Error, OSError, TypeError):
+            return {}
+
     def collect_local_roster(self) -> dict[str, Any]:
         agents, stale = self._collect_dashboard_agents_with_state()
         machine_style, machine_created_at = self._current_machine_meta()
@@ -1465,6 +1488,7 @@ class PeerMailRuntime:
             "machine_created_at": machine_created_at,
             "agents": agents,
             "roster_observed": True,
+            **self._sticker_counts(),
             "roster_stale": stale,
             "peer_edges": peer_edges,
             "local_edges": local_edges,
