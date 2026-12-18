@@ -1335,3 +1335,108 @@ def test_cleanup_skips_shebang_read_for_foreign_env_before_opening_fifo(tmp_path
         lambda _path: (_ for _ in ()).throw(AssertionError("should not read entry when env is foreign")),
     )
     assert runner_mod.cleanup_managed_processes(service_root=owned_root, include_service=True) == 0
+
+
+def test_run_short_lived_darwin_and_linux_teardown_races_preserve_zero_while_live_errors_fail(tmp_path, monkeypatch):
+    """Short-lived exiting processes in teardown transitions must not flip exit 0 to 1, while live errors fail."""
+    import ctypes
+    import errno
+    import struct
+
+    runner_mod = _load_log_runner()
+
+    # 1. Darwin P_WEXIT (0x2000) in KERN_PROC_PID reports gone, and KERN_PROCARGS2 size=0 during exit1 returns gone.
+    monkeypatch.setattr(runner_mod.sys, "platform", "darwin")
+    real_is_dir = Path.is_dir
+    monkeypatch.setattr(Path, "is_dir", lambda self: False if str(self) == "/proc" else real_is_dir(self))
+
+    def build_kinfo(tv_sec: int, tv_usec: int, p_flag: int, p_stat: int) -> bytes:
+        buf = bytearray(64)
+        struct.pack_into("=qi", buf, 0, tv_sec, tv_usec)
+        struct.pack_into("=i", buf, runner_mod._DARWIN_KINFO_P_FLAG_OFFSET, p_flag)
+        buf[runner_mod._DARWIN_KINFO_P_STAT_OFFSET] = p_stat
+        return bytes(buf)
+
+    kinfo_ref = {"data": build_kinfo(1700000000, 100, runner_mod._DARWIN_P_WEXIT, 2)}
+
+    class FakeCDLL:
+        def sysctl(self, mib, _n, buf, size_ptr, _new, _newlen):
+            if mib[1] == 14:  # KERN_PROC_PID
+                data = kinfo_ref["data"]
+                if buf is not None:
+                    ctypes.memmove(buf, data, len(data))
+                size_ptr._obj.value = len(data)
+                return 0
+            # KERN_PROCARGS2 returns size 0 during exit teardown.
+            size_ptr._obj.value = 0
+            return 0
+
+    monkeypatch.setattr(ctypes, "CDLL", lambda *_a, **_kw: FakeCDLL())
+    assert runner_mod._darwin_process_start(9100) == ("gone", None)
+    assert runner_mod._darwin_arguments_status(9100) == ("gone", None)
+    # Fail-closed invariant: if the process is still alive (not P_WEXIT/SZOMB), KERN_PROCARGS2 failure is "error".
+    kinfo_ref["data"] = build_kinfo(1700000000, 100, 0, 2)
+    assert runner_mod._darwin_arguments_status(9100) == ("error", None)
+
+    # 2. _read_identity(include_argv=False) skips KERN_PROCARGS2 when expected_argv is None;
+    #    /bin/ps failure while child enters P_WEXIT returns "gone".
+    called_args = {"n": 0}
+    monkeypatch.setattr(runner_mod, "_darwin_arguments_status", lambda _p: (called_args.__setitem__("n", called_args["n"] + 1) or ("error", None)))
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout=f"{os.getuid()} S\n", stderr=""))
+    assert runner_mod._read_target_identity(9100, include_argv=False) == ("ok", (os.getuid(), "darwin:1700000000.000100", None))
+    assert called_args["n"] == 0
+    kinfo_ref["data"] = build_kinfo(1700000000, 100, runner_mod._DARWIN_P_WEXIT, 2)
+    assert runner_mod._read_target_identity(9100, include_argv=True) == ("gone", None)
+
+    # 3. Linux ESRCH / ENOENT in _open_pidfd, _read_identity, _handle_status report gone cleanly.
+    monkeypatch.setattr(runner_mod.sys, "platform", "linux")
+    monkeypatch.setattr(Path, "is_dir", real_is_dir)
+    monkeypatch.setattr(os, "pidfd_open", lambda _pid: (_ for _ in ()).throw(OSError(errno.ESRCH, "no proc")), raising=False)
+    monkeypatch.setattr(signal, "pidfd_send_signal", lambda *_a: None, raising=False)
+    assert runner_mod._open_pidfd(9101) == ("gone", None)
+    assert runner_mod._handle_status(runner_mod._TargetHandle(9101, "linux:10", None)) == "gone"
+
+    # 4. run() preserves 0 on P_WEXIT/exit races at startup & finally argv_error="gone",
+    #    while live unverified processes still fail non-zero.
+    class FastPopen:
+        def __init__(self, *_a, **_kw):
+            self.pid = 9102
+            self.polls = 0
+            r_fd, w_fd = os.pipe()
+            os.close(w_fd)
+            self.stdout = os.fdopen(r_fd, "rb", buffering=0)
+
+        def poll(self):
+            self.polls += 1
+            return None if self.polls <= 2 else 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(subprocess, "Popen", FastPopen)
+    monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: {
+        9102: runner_mod._ProcRecord(9102, os.getpid(), 9102, 9102, "linux:10", "python3", None, argv_error=True),
+    })
+    monkeypatch.setattr(runner_mod, "_parse_linux_stat_status", lambda _p: ("gone", None))
+    directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        log = runner_mod.MailLog(directory, "agentstack-mail.log")
+        # Child exited mid-startup (_read_birth_status=="gone", poll was initially None): must preserve 0.
+        assert runner_mod.run(log, [sys.executable, "-c", "pass"]) == 0
+        # Live unreadable stat while child is alive (poll() is None at startup): must fail non-zero.
+        monkeypatch.setattr(runner_mod, "_parse_linux_stat_status", lambda _p: ("error", None))
+        assert runner_mod.run(log, [sys.executable, "-c", "pass"]) == 1
+    finally:
+        os.close(directory)
+
+
+def test_run_short_lived_real_command_stress_iteration(tmp_path):
+    """Repeated real executions of ultra-short-lived child commands must always return 0."""
+    env = _isolated_env(tmp_path)
+    log = tmp_path / "stress.log"
+    for i in range(15):
+        done = subprocess.run(
+            [sys.executable, str(LOG_RUNNER), str(log), sys.executable, "-c", f"print('tick-{i}')"],
+            env=env, capture_output=True, text=True, timeout=8,
+        )
+        assert done.returncode == 0, f"iteration {i} failed: {done.stderr}"
