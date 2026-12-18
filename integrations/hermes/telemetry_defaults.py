@@ -39,10 +39,14 @@ def _edits(text, node, fields):
             child = children[key]
             # Block sequences end at the next key, including its indentation
             # and any intervening comments. Stop at the last item instead.
+            replacement = json.dumps(value)
             end = child.end_mark.index
             if child.id == 'sequence' and not child.flow_style and child.value:
                 end = child.value[-1].end_mark.index
-            edits.append((child.start_mark.index, end, json.dumps(value)))
+                # Only block sequences may align with their mapping keys.
+                if child.start_mark.column <= node.start_mark.column:
+                    replacement = '  ' + replacement
+            edits.append((child.start_mark.index, end, replacement))
     if missing:
         if node.flow_style:
             end = node.end_mark.index - 1

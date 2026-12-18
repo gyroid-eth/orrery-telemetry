@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 import shutil
@@ -514,11 +515,13 @@ class ThinConfig(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         root = self.base / '.hermes/skills'
         root.parent.mkdir(mode=0o700)
-        for following in ('  disabled: [a]\n', 'mcp_servers: {}\n'):
-            with self.subTest(following=following):
+        for width, following in itertools.product((2, 4), ('  disabled: [a]\n', 'mcp_servers: {}\n')):
+            with self.subTest(width=width, following=following):
+                item = ' ' * width + '- '
+                prefix = 'skills:\n  external_dirs:\n' + item + 'custom'
                 suffix = '  # custom location\n# keep this line\n' + following
-                path.write_text('skills:\n  external_dirs:\n    - custom' + suffix)
-                root.mkdir(mode=0o700)
+                path.write_text(prefix + suffix)
+                root.mkdir(mode=0o700, exist_ok=True)
                 launch = {}
                 for present in (True, False):
                     if not present:
@@ -526,8 +529,7 @@ class ThinConfig(unittest.TestCase):
                         (self.profile / 'state.db').touch()
                         launch = dict(resume_session_id='session-exact-123',
                                       native_profile_env={'HERMES_HOME': str(self.profile)})
-                        path.write_text('skills:\n  external_dirs:\n    - custom\n'
-                                        '    - ${HOME}/.hermes/skills' + suffix)
+                        path.write_text(prefix + '\n' + item + '${HOME}/.hermes/skills' + suffix)
                     self.generate(**launch)
                     expected = ['custom'] + (['${HOME}/.hermes/skills'] if present else [])
                     self.assertEqual(config.read(path)['skills']['external_dirs'], expected)
