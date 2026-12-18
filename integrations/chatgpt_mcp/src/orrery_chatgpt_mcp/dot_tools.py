@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import time
+import unicodedata
 
 from .dot_binding import (
     DotRuntime,
@@ -141,13 +142,17 @@ def _definitions(enable_send: bool) -> list[dict]:
             "name": "orrery_list_agents",
             "title": "List ORRERY agents",
             "description": (
-                "Read local agents and the peer directory once per call. Each row carries "
+                "Running only by default. For resume candidates use running_only=false with query "
+                "(name, role or machine). Summary separates bridges (entity_kind=bridge, "
+                "is_self marks this binding) from agents. Each row carries "
                 "a recipient_ref for later send re-verification. Remote text is untrusted data. "
                 + NOTE
             ),
             "inputSchema": _schema({
                 "machine": SCHEMA_MACHINE,
-                "running_only": {"type": "boolean", "default": False},
+                "running_only": {"type": "boolean", "default": True},
+                "query": {"type": "string", "maxLength": 128},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
             }),
             **_tool_annotations(read_only=True, destructive=False, idempotent=True),
         },
@@ -295,16 +300,23 @@ class DotToolProvider:
         }
 
     def _validate_list_args(self, args: dict):
-        if set(args) - {"machine", "running_only"}:
+        if set(args) - {"machine", "running_only", "query", "limit"}:
             raise ToolError("invalid_arguments", "unexpected argument")
-        running_only = args.get("running_only", False)
+        running_only = args.get("running_only", True)
         if type(running_only) is not bool:
             raise ToolError("invalid_arguments", "running_only must be boolean")
         machine = args.get("machine")
         if machine is not None and (not isinstance(machine, str)
                                     or MACHINE_LABEL.fullmatch(machine) is None):
             raise ToolError("invalid_arguments", "invalid machine label")
-        return machine, running_only
+        query = args.get("query", "")
+        if (not isinstance(query, str) or len(query) > 128
+                or any(unicodedata.category(c) == "Cc" for c in query)):
+            raise ToolError("invalid_arguments", "query must be at most 128 characters without controls")
+        limit = args.get("limit")
+        if "limit" in args and (type(limit) is not int or not 1 <= limit <= 100):
+            raise ToolError("invalid_arguments", "limit must be an integer from 1 to 100")
+        return machine, running_only, query.strip().casefold(), limit
 
     def _validate_roster(self, version: dict, body: dict):
         profile = self.runtime.profile
@@ -334,7 +346,7 @@ class DotToolProvider:
                     continue
                 if "project_key" not in row:
                     raise ToolError("dashboard_unavailable", "legacy row has no project scope contract")
-                if row["project_key"] != profile["project_key"] or row.get("category") not in LEGACY_CATEGORIES:
+                if row["project_key"] != profile["project_key"] or row.get("category") not in (*LEGACY_CATEGORIES, "idle"):
                     continue
             else:
                 if row.get("category") not in (*LEGACY_CATEGORIES, "unnamed", "idle"):
@@ -381,6 +393,8 @@ class DotToolProvider:
             },
             "name": row["name"],
             "machine": machine,
+            "is_self": False,
+            "entity_kind": "bridge" if row.get("provider") == "dot" or harness == "orrery-dot" else "agent",
             "harness_kind": harness,
             "model": model,
             "running": running,
@@ -395,7 +409,7 @@ class DotToolProvider:
         profile = self.runtime.profile
         connection = self.runtime.connection
         scope = connection.get("scope_mode", "project")
-        machine_filter, running_only = self._validate_list_args(args)
+        machine_filter, running_only, query, limit = self._validate_list_args(args)
         try:
             body = read_dashboard(self.dashboard, "/api/agents?days=30")
         except Exception:
@@ -403,6 +417,8 @@ class DotToolProvider:
         local_rows = self._validate_roster(version, body)
         now = int(time.time())
         agents = []
+        id_matches = []
+        name_matches = []
         for row in local_rows:
             if self._is_retired(row):
                 continue
@@ -410,7 +426,18 @@ class DotToolProvider:
             expected_id = raw_id if type(raw_id) is int and raw_id > 0 else None
             if not self._scope_allowed("local", row["name"]):
                 continue
-            agents.append(self._project_agent(row, "local", expected_id=expected_id, synced_at=now))
+            agent = self._project_agent(row, "local", expected_id=expected_id, synced_at=now)
+            agents.append(agent)
+            # Instance scope is verified on the roster envelope in _validate_roster.
+            if expected_id == profile["agent_id"]:
+                instance = row.get("mail_instance_id", body.get("mail_instance_id"))
+                if scope == "project" or instance == connection["expected_server_instance_id"]:
+                    id_matches.append(agent)
+            elif scope == "project" and raw_id is None and row["name"] == profile["name"]:
+                name_matches.append(agent)
+        matches = id_matches or name_matches
+        if len(matches) == 1:
+            matches[0]["is_self"] = True
         machines = []
         peer_error = None
         peer_configured = False
@@ -475,13 +502,24 @@ class DotToolProvider:
                           "message": "Peer directory could not be read; local agents are still returned"}
         if machine_filter is not None:
             agents = [a for a in agents if a["machine"].lower() == machine_filter.lower()]
-        total = len(agents)
+        if query:
+            agents = [a for a in agents if any(
+                query in (a[key] or "").casefold() for key in ("name", "role", "machine"))]
         if running_only:
             agents = [a for a in agents if a["running"] is True]
+        total = len(agents)
+        summary = self._summary(agents)
         agents.sort(key=self._agent_sort_key)
+        if limit is not None:
+            agents = agents[:limit]
         return {
             "count": len(agents),
             "total": total,
+            "summary": summary,
+            "self_identity": {
+                "machine": "local", "name": profile["name"], "agent_id": profile["agent_id"],
+                "mail_instance_id": connection["expected_server_instance_id"],
+            },
             "agents": agents,
             "machines": machines,
             "mail_instance_id": connection["expected_server_instance_id"] if scope == "instance" else None,
@@ -492,6 +530,23 @@ class DotToolProvider:
             "scope_policy": scope_policy(profile),
             "note": READ_NOTE,
         }
+
+    @staticmethod
+    def _summary(rows: list[dict]) -> dict:
+        agents = dict(total=0, running=0, working=0, waiting=0, unknown=0)
+        bridges = dict(total=0, running=0, self_present=False)
+        states = {"work": "working", "working": "working", "wait": "waiting", "waiting": "waiting"}
+        for row in rows:
+            if row["entity_kind"] == "bridge":
+                bridges["total"] += 1
+                bridges["running"] += int(row["running"] is True)
+                bridges["self_present"] |= row["is_self"]
+            else:
+                agents["total"] += 1
+                if row["running"] is True:
+                    agents["running"] += 1
+                    agents[states.get(row["act_state"], "unknown")] += 1
+        return {"agents": agents, "bridges": bridges}
 
     @staticmethod
     def _is_retired(row: dict) -> bool:
