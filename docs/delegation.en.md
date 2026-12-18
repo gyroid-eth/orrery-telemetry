@@ -14,6 +14,12 @@ The Telemetry `delegate` skill uses [`POST /api/spawn`](api.en.md#post-apispawn)
 <a id="permission-matrix-across-the-five-harnesses"></a><a id="path-for-hermes-and-dsh-children"></a>
 
 <a id="personal-delegate"></a>
+## Personal skills in Hermes
+
+When creating or resuming a managed child profile, Hermes checks the launcher's `HOME/.hermes/skills` once. The child's private `HERMES_HOME` stays separate. Product skills in the child's local `skills/` take precedence over personal skills with the same name.
+
+The launching user must own `HOME`, `.hermes`, `skills` and everything under `skills`. Only regular files and directories without group or other write access qualify. A missing directory or a symlink anywhere in the tree skips automatic discovery. The launcher adds or removes only the literal `${HOME}/.hermes/skills` entry in `skills.external_dirs` in the child's `config.yaml`. Other explicitly configured locations remain unchanged and outside this check.
+
 ## Personal skills named delegate
 
 With updated managed instructions, Claude Code, Codex, dsh, Hermes and Antigravity read the installed `skills/delegate/SKILL.md` first. They check a personal entry only when the harness selects one. In Codex use `$delegate` or `/skills`.

@@ -24,6 +24,7 @@ class ThinConfig(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
+        self.home = self.base
         self.runtime = self.base / 'runtime'
         self.source = self.runtime / 'source'
         (self.source / 'hermes_cli').mkdir(parents=True)
@@ -65,7 +66,8 @@ class ThinConfig(unittest.TestCase):
         path.write_text(json.dumps(value))
 
     def generate(self, **overrides):
-        return config.generate({**self.document, **overrides})
+        with patch.dict(os.environ, {'HOME': str(self.home)}):
+            return config.generate({**self.document, **overrides})
 
     @property
     def profile(self):
@@ -481,8 +483,57 @@ class ThinConfig(unittest.TestCase):
             self.generate()
         self.assertEqual((path / 'SKILL.md').read_text(), 'user skill')
 
-    def test_personal_skills_leave_hermes_links_and_config_unchanged(self):
-        # Personal skills reach dsh only; Hermes keeps the product links.
+    def test_personal_skills_use_home_and_preserve_native_settings(self):
+        path = self.profile / 'config.yaml'
+        settings = {'external_dirs': ['custom'], 'disabled': ['sample']}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('skills:\n  disabled: [sample]  # keep\n  external_dirs: []\n')
+        self.generate()
+        self.assertIn('disabled: [sample]  # keep', path.read_text())
+        self.save(path, {'skills': settings})
+        root = self.base / '.hermes/skills'
+        root.parent.mkdir(mode=0o700)
+        root.mkdir(mode=0o700)
+        for name in ('notes', 'delegate'):
+            (root / name).mkdir(mode=0o700)
+            (root / name / 'SKILL.md').write_text(f'---\nname: {name}\n---\n')
+            (root / name / 'SKILL.md').chmod(0o600)
+        with patch.dict(os.environ, {'HOME': str(self.base), 'HERMES_HOME': str(self.profile)}):
+            self.generate()
+            before = path.read_bytes()
+            self.generate()
+            self.assertEqual(path.read_bytes(), before)
+            dirs = config.read(path)['skills']['external_dirs']
+            self.assertEqual([os.path.expandvars(d) for d in dirs], ['custom', str(root)])
+            self.assertEqual((self.profile / 'skills/delegate').resolve(), ROOT / 'skills/delegate')
+        self.home = self.runtime
+        with patch.dict(os.environ, {'HERMES_HOME': str(root.parent)}):
+            self.generate()
+            self.assertEqual(config.read(path)['skills'], settings)
+
+    def test_personal_skills_reject_unsafe_trees(self):
+        self.enterContext(patch.dict(os.environ, {'HOME': str(self.base)}))
+        root = self.base / '.hermes/skills'
+        root.parent.mkdir(mode=0o700)
+        root.mkdir(mode=0o700)
+        self.assertTrue(config._personal_skills_available())
+        with patch.object(os, 'getuid', return_value=os.getuid() + 1):
+            self.assertFalse(config._personal_skills_available())
+        root.chmod(0o777)
+        self.assertFalse(config._personal_skills_available())
+        root.chmod(0o700)
+        for path, target in ((root / 'alias', self.runtime), (root / 'SKILL.md', self.base / 'prompt'),
+                             (root, self.runtime)):
+            if path == root:
+                root.rmdir()
+            path.symlink_to(target)
+            self.assertFalse(config._personal_skills_available())
+            path.unlink()
+        self.assertFalse(config._personal_skills_available())
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(config._personal_skills_available())
+
+    def test_claude_skills_leave_hermes_links_and_config_unchanged(self):
         personal = self.base / 'claude-config'
         (personal / 'skills/delegate').mkdir(parents=True)
         (personal / 'skills/delegate/SKILL.md').write_text('---\nname: delegate\ndescription: personal\n---\n')

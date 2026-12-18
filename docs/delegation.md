@@ -14,6 +14,12 @@ Telemetry の `delegate` スキルは、すべてのハーネスで [`POST /api/
 <a id="5-ハーネスの権限対応表"></a><a id="hermes--dsh-の子の-path"></a>
 
 <a id="personal-delegate"></a>
+## Hermes の個人スキル
+
+管理下の Hermes は子プロファイルの生成・再開時に一度、起動元の `HOME` 配下の `.hermes/skills` を調べます。子専用の `HERMES_HOME` は参照元にしません。子の `skills/` にある製品スキルが同名の個人スキルより優先されます。
+
+`HOME`、`.hermes`、`skills` とその中身は実行ユーザーの所有で、グループや他のユーザーが書き込めない通常のディレクトリ・ファイルに限ります。リンクが含まれる場合や置き場がない場合は自動追加を見送ります。子の `config.yaml` の `skills.external_dirs` では `${HOME}/.hermes/skills` だけを自動で追加・削除します。別途指定した参照先はそのまま残り、この検査の対象外です。
+
 ## 同名の個人スキルを使う場合
 
 管理指示を更新した Claude Code、Codex、dsh、Hermes、Antigravity では、委任時にインストール先の `skills/delegate/SKILL.md` を先に読みます。同名の個人スキルを選択した場合だけ、そのファイルを確認します。Codex では `$delegate` または `/skills` を使います。

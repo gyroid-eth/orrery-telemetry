@@ -112,8 +112,8 @@ def settle_unanswered(profile, state):
     return True
 
 
-def project_mcp(profile, servers):
-    """Write only the selected private MCP section, preserving other YAML bytes.
+def project_mcp(profile, servers, *, personal_skills=None):
+    """Project native MCP and personal skill discovery, preserving other YAML bytes.
 
     The caller has already validated selection/deep-merge conflicts under its
     profile lock. Native startup reads raw config before discovery; its actual
@@ -128,11 +128,25 @@ def project_mcp(profile, servers):
     if (not isinstance(config, dict) or not isinstance(servers, dict)
             or ('mcp_servers' in config and not isinstance(config['mcp_servers'], dict))):
         raise ValueError('invalid_mcp_config')
-    expected = {**config, 'mcp_servers': servers}
+    fields = {'mcp_servers': servers}
+    expected = {**config, **fields}
+    # Hermes expands this exact entry against HOME, independently of HERMES_HOME.
+    # Keep a stable spelling so a resume can remove it after HOME changes.
+    managed = '${HOME}/.hermes/skills'
+    skills = config.get('skills', {})
+    if personal_skills is not None and isinstance(skills, dict):
+        dirs = skills.get('external_dirs', [])
+        if isinstance(dirs, list):
+            selected = [entry for entry in dirs if entry != managed]
+            if personal_skills:
+                selected.append(managed)
+            if selected != dirs:
+                fields['skills'] = {'external_dirs': selected}
+                expected['skills'] = {**skills, **fields['skills']}
     if config == expected:
         return False
     try:
-        edits = _edits(text, parser.compose(text), {'mcp_servers': servers})
+        edits = _edits(text, parser.compose(text), fields)
     except ValueError:
         raise ValueError('invalid_mcp_config') from None
     revised = text
