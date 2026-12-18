@@ -449,3 +449,220 @@ wait "$child"
     assert not remaining
     assert not (runtime / "agentstack-mail.pid").exists()
     assert (tmp_path / "stopped").is_file()
+
+
+def _load_log_runner():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("mail_log_runner_mod", LOG_RUNNER)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["mail_log_runner_mod"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_cleanup_and_run_send_zero_signals_on_pid_reuse_or_unverified_identity(tmp_path, monkeypatch):
+    runner_mod = _load_log_runner()
+    service_root = tmp_path / "mail-service"
+    render = service_root / "renders" / "r1"
+    render.mkdir(parents=True)
+    script = render / "run-agentstack-mail.sh"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    script.chmod(0o700)
+
+    argv = ["/bin/bash", str(script)]
+    target_pid = 424242
+    records = {
+        os.getpid(): runner_mod._ProcRecord(os.getpid(), os.getppid(), os.getpgrp(), os.getsid(0), "linux:1", "python3", [sys.executable]),
+        target_pid: runner_mod._ProcRecord(target_pid, 1, target_pid, target_pid, "linux:100", "bash", argv),
+    }
+    sent: list[tuple[str, int, int]] = []
+    real_close = os.close
+    monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: records)
+    monkeypatch.setattr(runner_mod, "_open_pidfd", lambda pid: 777)
+    monkeypatch.setattr(os, "close", lambda fd: None if fd in {777, 778} else real_close(fd))
+    monkeypatch.setattr(signal, "pidfd_send_signal", lambda fd, sig: sent.append(("pidfd", fd, sig)), raising=False)
+    monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append(("kill", pid, sig)))
+    monkeypatch.setattr(os, "killpg", lambda pgid, sig: sent.append(("killpg", pgid, sig)))
+
+    # Case A: PID was reused between snapshot (birth linux:100) and verification (birth linux:999).
+    monkeypatch.setattr(runner_mod, "_read_identity", lambda pid: (os.getuid(), "linux:999", argv))
+    rc = runner_mod.cleanup_managed_processes(service_root=service_root, runner=str(script))
+    assert rc == 1
+    assert sent == []
+
+    # Case B: pidfd unavailable (fail-closed -> zero signals).
+    monkeypatch.setattr(runner_mod, "_open_pidfd", lambda _pid: None)
+    monkeypatch.setattr(runner_mod, "_read_identity", lambda pid: (os.getuid(), "linux:100", argv))
+    rc = runner_mod.cleanup_managed_processes(service_root=service_root, runner=str(script))
+    assert rc == 1
+    assert sent == []
+
+    # Case C: _collect_run_targets rejects PID reuse and different-session unrelated descendants.
+    monkeypatch.setattr(runner_mod, "_open_pidfd", lambda _pid: 778)
+    run_records = {
+        5000: runner_mod._ProcRecord(5000, os.getpid(), 5000, 5000, "linux:100", "bash", argv),
+        5001: runner_mod._ProcRecord(5001, 5000, 5001, 5001, "linux:101", "editor", ["/usr/bin/editor"]),
+        5002: runner_mod._ProcRecord(5002, 1, 5000, 5000, "linux:102", "python3", [sys.executable, "-c", "pass"]),
+    }
+    monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: run_records)
+    monkeypatch.setattr(
+        runner_mod,
+        "_read_identity",
+        lambda pid: (os.getuid(), "linux:999", run_records[pid].argv) if pid == 5000 else (os.getuid(), run_records[pid].birth, run_records[pid].argv),
+    )
+    targets = runner_mod._collect_run_targets(5000, "linux:100", "linux:200")
+    assert [t.pid for t in targets] == [5002]
+    assert sent == []
+
+
+def test_cleanup_refuses_symlink_escape_to_foreign_home_and_unrelated_session(tmp_path):
+    service_root = tmp_path / "home" / ".agentstack" / "mail-service"
+    (service_root / "renders").mkdir(parents=True)
+    foreign_root = tmp_path / "foreign" / ".agentstack" / "mail-service"
+    foreign_render = foreign_root / "renders" / "f1"
+    foreign_render.mkdir(parents=True)
+    foreign_runner = foreign_render / "run-agentstack-mail.sh"
+    foreign_runner.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+    foreign_runner.chmod(0o700)
+
+    # Symlink traps inside service_root pointing out to foreign_root.
+    escape_dir = service_root / "renders" / "escape_dir"
+    escape_dir.symlink_to(foreign_render)
+    escape_file_dir = service_root / "renders" / "escape_file"
+    escape_file_dir.mkdir()
+    escape_file = escape_file_dir / "run-agentstack-mail.sh"
+    escape_file.symlink_to(foreign_runner)
+
+    proc = subprocess.Popen(
+        ["/bin/bash", str(foreign_runner)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    unrelated_session = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        time.sleep(0.2)
+        for runner_arg in (str(escape_dir / "run-agentstack-mail.sh"), str(escape_file)):
+            done = subprocess.run(
+                [
+                    sys.executable, str(LOG_RUNNER), "--cleanup",
+                    "--service-root", str(service_root),
+                    "--runner", runner_arg,
+                    "--include-service",
+                ],
+                env=_isolated_env(tmp_path),
+                capture_output=True, text=True, timeout=15,
+            )
+            assert done.returncode == 0, done.stderr
+            assert proc.poll() is None, "symlink escape stopped a foreign Mail runner"
+            assert unrelated_session.poll() is None
+    finally:
+        for p in (proc, unrelated_session):
+            if p.poll() is None:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.wait(timeout=5)
+
+
+def test_cleanup_detects_wrapperless_shebang_agentstack_mail_service_only_for_owned_env(tmp_path):
+    service_root = tmp_path / "home" / ".agentstack" / "mail-service"
+    venv_bin = service_root / "candidates" / "c1" / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    py_link = venv_bin / "python"
+    py_link.symlink_to(sys.executable)
+    entry = venv_bin / "agentstack-mail-service"
+    entry.write_text(
+        f"#!{py_link}\nimport signal, time\nsignal.signal(signal.SIGTERM, lambda *_: exit(0))\ntime.sleep(30)\n",
+        encoding="utf-8",
+    )
+    entry.chmod(0o700)
+
+    owned_render = service_root / "renders" / "r1"
+    owned_render.mkdir(parents=True)
+    owned_env = owned_render / "service.env"
+    owned_env.write_text("AGENTSTACK_MAIL_HTTP_PORT=0\n", encoding="utf-8")
+
+    foreign_render = tmp_path / "other" / "mail-service" / "renders" / "r2"
+    foreign_render.mkdir(parents=True)
+    foreign_env = foreign_render / "service.env"
+    foreign_env.write_text("AGENTSTACK_MAIL_HTTP_PORT=0\n", encoding="utf-8")
+
+    owned_proc = subprocess.Popen(
+        [str(entry), "foreground", "--env-file", str(owned_env)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+    foreign_proc = subprocess.Popen(
+        [str(entry), "foreground", "--env-file", str(foreign_env)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+    try:
+        time.sleep(0.3)
+        assert owned_proc.poll() is None and foreign_proc.poll() is None
+        done = subprocess.run(
+            [
+                sys.executable, str(LOG_RUNNER), "--cleanup",
+                "--service-root", str(service_root),
+                "--include-service",
+            ],
+            env=_isolated_env(tmp_path),
+            capture_output=True, text=True, timeout=20,
+        )
+        assert done.returncode == 0, done.stderr
+        assert owned_proc.poll() is not None, "wrapper-less shebang service was not stopped"
+        assert foreign_proc.poll() is None, "foreign service.env process was stopped"
+    finally:
+        for p in (owned_proc, foreign_proc):
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=5)
+
+
+def test_cleanup_returns_nonzero_when_enumeration_fails_and_setsid_checks_leader(tmp_path, monkeypatch):
+    runner_mod = _load_log_runner()
+    monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: None)
+    assert runner_mod.cleanup_managed_processes(service_root=tmp_path) == 1
+
+    log = tmp_path / "mail.log"
+    monkeypatch.setattr(sys, "argv", [str(LOG_RUNNER), str(log), sys.executable, "-c", "pass"])
+    monkeypatch.setattr(os, "setsid", lambda: (_ for _ in ()).throw(PermissionError("denied")))
+    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid() + 1)
+    assert runner_mod.main() == 1
+
+
+def test_stop_new_agent_mail_does_not_fallback_to_raw_kill_on_refusal(tmp_path):
+    dummy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        (bindir / "agentstack-mailctl").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (bindir / "agentstack-mailctl").chmod(0o755)
+        pidfile = tmp_path / "agentstack-mail.pid"
+        pidfile.write_text(f"{dummy.pid}\n/foreign/run-agentstack-mail.sh\n", encoding="utf-8")
+        script = "\n".join([
+            "set -u",
+            f"BIN_DIR={shlex.quote(str(bindir))}",
+            f"AGENT_MAIL_PIDFILE={shlex.quote(str(pidfile))}",
+            "NATIVE_MAIL_ENV=/tmp/env",
+            "NATIVE_MAIL_RUNNER=/tmp/run-agentstack-mail.sh",
+            f"NATIVE_MAIL_SERVICE_ROOT={shlex.quote(str(tmp_path))}",
+            "native_mailctl() { return 1; }",
+            _installer_function("stop_new_agent_mail"),
+            "stop_new_agent_mail",
+        ])
+        done = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=10)
+        assert done.returncode == 1
+        assert dummy.poll() is None, "stop_new_agent_mail fell back to raw kill after refusal"
+        assert pidfile.exists()
+    finally:
+        if dummy.poll() is None:
+            dummy.kill()
+            dummy.wait(timeout=5)

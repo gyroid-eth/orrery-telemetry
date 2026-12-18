@@ -3829,18 +3829,14 @@ PY
 
 stop_new_agent_mail() {
   if [[ -n "${NATIVE_MAIL_ENV:-}" && -n "${NATIVE_MAIL_RUNNER:-}" && -x "${BIN_DIR:-}/agentstack-mailctl" ]]; then
-    native_mailctl "$NATIVE_MAIL_ENV" "$NATIVE_MAIL_RUNNER" stop >/dev/null 2>&1 && return 0
-  fi
-  local pid
-  pid="$(sed -n '1p' "$AGENT_MAIL_PIDFILE" 2>/dev/null || true)"
-  if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
-    kill "$pid" 2>/dev/null || true
+    native_mailctl "$NATIVE_MAIL_ENV" "$NATIVE_MAIL_RUNNER" stop || return $?
+    return 0
   fi
   if [[ -n "${NATIVE_MAIL_SERVICE_ROOT:-}" && -f "${BIN_DIR:-}/lib/mail_log_runner.py" ]]; then
-    "$PYTHON_BIN" "$BIN_DIR/lib/mail_log_runner.py" --cleanup \
-      --service-root "$NATIVE_MAIL_SERVICE_ROOT" \
-      ${NATIVE_MAIL_RUNNER:+--runner "$NATIVE_MAIL_RUNNER"} \
-      --include-service >/dev/null 2>&1 || true
+    local cleanup_args=(--cleanup --service-root "$NATIVE_MAIL_SERVICE_ROOT")
+    [[ -z "${NATIVE_MAIL_RUNNER:-}" ]] || cleanup_args+=(--runner "$NATIVE_MAIL_RUNNER")
+    [[ "$(uname -s)" == "Darwin" ]] && command -v launchctl >/dev/null 2>&1 || cleanup_args+=(--include-service)
+    "$PYTHON_BIN" "$BIN_DIR/lib/mail_log_runner.py" "${cleanup_args[@]}" || return $?
   fi
   rm -f "$AGENT_MAIL_PIDFILE"
 }
@@ -4265,8 +4261,8 @@ payload = "\n".join([
     "  exit 0",
     "}",
     "trap stop_runner TERM INT",
-    "while [[ \"$stopping\" == 0 ]]; do",
-    f"  {shlex.join(command)} &",
+    "run_step() {",
+    "  \"$@\" &",
     "  child_pid=$!",
     "  if [[ \"$stopping\" != 0 ]]; then",
     "    kill \"$child_pid\" 2>/dev/null || true",
@@ -4276,15 +4272,10 @@ payload = "\n".join([
     "  wait \"$child_pid\" || true",
     "  child_pid=''",
     "  [[ \"$stopping\" == 0 ]] || exit 0",
-    "  sleep 5 &",
-    "  child_pid=$!",
-    "  if [[ \"$stopping\" != 0 ]]; then",
-    "    kill \"$child_pid\" 2>/dev/null || true",
-    "    wait \"$child_pid\" 2>/dev/null || true",
-    "    exit 0",
-    "  fi",
-    "  wait \"$child_pid\" || true",
-    "  child_pid=''",
+    "}",
+    "while [[ \"$stopping\" == 0 ]]; do",
+    f"  run_step {shlex.join(command)}",
+    "  run_step sleep 5",
     "done",
     "",
 ])
