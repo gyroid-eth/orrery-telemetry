@@ -818,7 +818,8 @@ class PeerDeliveryStore:
             )
 
     def sticker_receipt(self, key: tuple[str, int, str], digest: str, status: str | None = None,
-                        *, outbound: bool = False) -> str:
+                        *, outbound: bool = False,
+                        route: Callable[[sqlite3.Connection, bool], bool] | None = None) -> str:
         """Claim before display. Never relaunch a request interrupted between display and ack."""
         # Count routing claims separately from actual displays on this machine.
         table = "sticker_routes" if outbound else "peer_stickers"
@@ -836,6 +837,8 @@ class PeerDeliveryStore:
             if row and row[0] != digest:
                 return "id_conflict"
             if row and not (outbound and row[1] == "unsent"):
+                if route and not route(conn, False):
+                    return "id_conflict"
                 return row[1]
             index = "sticker_routes_time" if outbound else "peer_sticker_time"
             conn.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {table}(created)")
@@ -856,6 +859,10 @@ class PeerDeliveryStore:
                 conn.execute("UPDATE sticker_routes SET status='unconfirmed' "
                              "WHERE peer=? AND sender=? AND request=?", key)
                 return "claimed"
+            # A route may be created only after admission. Both writes roll
+            # back together if the subsequent receipt insert fails.
+            if route and not route(conn, True):
+                return "id_conflict"
             conn.execute(f"INSERT INTO {table}(peer,sender,request,digest,status) VALUES(?,?,?,?,'unconfirmed')",
                          (*key, digest))
             return "claimed"
@@ -863,11 +870,15 @@ class PeerDeliveryStore:
     def sticker_release(self, key: tuple[str, int, str], digest: str) -> None:
         """Release a claim whose request never reached the receiver."""
         with self._lock, closing(self._connect()) as conn, conn:
-            conn.execute(
+            removed = conn.execute(
                 "DELETE FROM peer_stickers WHERE peer=? AND sender=? AND request=? "
                 "AND digest=? AND status='unconfirmed'",
                 (*key, digest),
             )
+            if removed.rowcount and conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='sticker_sync_routes'").fetchone():
+                conn.execute("DELETE FROM sticker_sync_routes WHERE peer=? AND sender_id=? AND request_id=? "
+                             "AND inbound=?", (*key, int(bool(key[0]))))
 
     def pin_parent(self, child_id: int, address: str, parent_id: int) -> None:
         with self._lock, closing(self._connect()) as conn, conn:

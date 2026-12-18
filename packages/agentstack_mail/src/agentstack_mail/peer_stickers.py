@@ -27,7 +27,7 @@ import urllib.parse
 
 from . import sticker_sync
 from .peer_mail import LABEL_PATTERN, PeerDeliveryStore, PeerMailRuntime, sqlite_path_from_database_url
-from .peer_mail_https import PeerMailDeliveryError
+from .peer_mail_https import PeerMailDeliveryError, sticker_response
 from .show_files import result as show_files_result
 
 KIND = "sticker-v1"
@@ -137,14 +137,14 @@ def _load_bridge():
     try:
         for directory in (home, runtime):
             st = os.lstat(directory)
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
                 return "invalid", None
     except FileNotFoundError:
         return "missing", None
     except OSError:
         return "invalid", None
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
     except FileNotFoundError:
         return "missing", None
     except OSError:
@@ -225,9 +225,12 @@ def _signed_post(desc, payload, deadline):
                 "Accept": "application/json",
                 "Connection": "close",
             })
-            response = connection.getresponse()
-            raw = response.read(4097)
-            if response.status != 200 or len(raw) > 4096:
+            if payload.get("action") == "close":
+                code, raw = sticker_response(connection.sock, deadline)
+            else:
+                response = connection.getresponse()
+                code, raw = response.status, response.read(4097)
+            if code != 200 or len(raw) > 4096:
                 return "unconfirmed"
         except (OSError, http.client.HTTPException, ValueError):
             return "unconfirmed"
@@ -275,11 +278,21 @@ class _Unsent(dict):
     """The local bridge provably received no bytes."""
 
 
-def _display_metadata(store, peer, data, desc):
-    if desc.get("sync") != 1 or not (isinstance(data, _Origin) or "sync" in data):
-        return data
-    metadata = sticker_sync.bind(store.db_path, peer, data, data.get("sync"))
-    return dict(data, sync=metadata) if metadata else None
+def _claim(store, key, digest, data, runtime, enabled):
+    if not enabled or not (isinstance(data, _Origin) or "sync" in data):
+        if "sync" in data:
+            data = {k: v for k, v in data.items() if k != "sync"}
+        return store.sticker_receipt(key, digest), data
+    display = dict(data)
+
+    def route(db, claim):
+        metadata = sticker_sync.bind_receipt(db, key[0], data, runtime, claim=claim)
+        if not metadata:
+            return False
+        display["sync"] = metadata
+        return True
+
+    return store.sticker_receipt(key, digest, route=route), display
 
 
 def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
@@ -294,17 +307,11 @@ def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
         store = None
     if store is None:
         return {"status": "storage_unavailable"}
-    try:
-        data = _display_metadata(store, peer, data, desc)
-    except (sqlite3.Error, OSError):
-        return {"status": "storage_unavailable"}
-    if data is None:
-        return {"status": "id_conflict"}
     key = (peer, data["id"], data["request"])
     digest = _digest(data)
     receipt = store.sticker_receipt
     try:
-        status = receipt(key, digest)
+        status, data = _claim(store, key, digest, data, runtime, desc.get("sync") == 1)
     except sqlite3.Error:
         return {"status": "storage_unavailable"}
     if status == "claimed":
@@ -312,7 +319,8 @@ def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
             sender = dict(name=data["sender"], id=0, instance="", peer_label=peer)
             request = "peer-" + hashlib.sha256(_canonical(key)).hexdigest()
         else:
-            sender = dict(name=data["sender"], id=data["id"], instance=_bridge_instance(runtime, database_url))
+            identity = data["sync"]["key"]["origin_instance"] if "sync" in data else _bridge_instance(runtime, database_url)
+            sender = dict(name=data["sender"], id=data["id"], instance=identity)
             request = data["request"]
         outcome = _post_bridge(desc, data, sender, request, deadline)
         if outcome is _BRIDGE_UNREACHABLE:
@@ -488,7 +496,7 @@ def _remote(runtime, peer, data, deadline):
     remote = data.copy()
     if isinstance(data, _Origin):
         try:
-            remote["sync"] = sticker_sync.bind(data.path, peer, data)
+            remote["sync"] = sticker_sync.bind(data.path, peer, data, runtime)
         except (sqlite3.Error, OSError):
             return {"status": "storage_unavailable"}
         if not remote["sync"]:
@@ -514,7 +522,7 @@ def _local(runtime, data, database_url, deadline=None):
             store = None
         if store is None:
             return {"status": "storage_unavailable"}
-        return _present(store, "", data, deadline)
+        return _present(store, "", data, deadline, runtime=runtime)
     if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
         return _send_bridge(runtime, data, database_url, peer="", deadline=deadline)
     return {"status": "unconfigured"}
@@ -720,27 +728,20 @@ def receive(runtime: PeerMailRuntime, peer: str, data: dict):
         return 200, {"status": "invalid"}
     if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
         return 200, _send_bridge(runtime, data, None, peer=peer)
-    return 200, _present(runtime.delivery_store, peer, data)
+    return 200, _present(runtime.delivery_store, peer, data, runtime=runtime)
 
 
-def _present(store, peer, data, deadline=None):
+def _present(store, peer, data, deadline=None, *, runtime=None):
+    enabled = False
     if isinstance(data, _Origin) or "sync" in data:
         kind, desc = _load_bridge()
-        if kind == "ok" and desc.get("sync") == 1:
-            try:
-                data = _display_metadata(store, peer, data, desc)
-            except (sqlite3.Error, OSError):
-                return {"status": "storage_unavailable"}
-            if data is None:
-                return {"status": "id_conflict"}
-        else:
-            data = {k: v for k, v in data.items() if k != "sync"}
+        enabled = kind == "ok" and desc.get("sync") == 1
     # An empty peer is reserved for the locally authenticated owner.
     key = (peer, data["id"], data["request"])
     digest = _digest(data)
     receipt = store.sticker_receipt
     try:
-        status = receipt(key, digest)
+        status, data = _claim(store, key, digest, data, runtime, enabled)
     except sqlite3.Error:
         return {"status": "storage_unavailable"}
     if status == "claimed":

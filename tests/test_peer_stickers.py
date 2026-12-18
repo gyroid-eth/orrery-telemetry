@@ -443,7 +443,8 @@ class FakeBridge:
 def install_bridge(tmp_path, monkeypatch, url, *, generation="gen-1", secret="ab" * 32, mode=0o600):
     home = tmp_path / "home"
     runtime = home / "runtime"
-    runtime.mkdir(parents=True, exist_ok=True)
+    home.mkdir(mode=0o700, exist_ok=True)
+    runtime.mkdir(mode=0o700, exist_ok=True)
     monkeypatch.setenv("AGENTSTACK_HOME", str(home))
     path = runtime / "sticker-bridge.json"
     path.write_text(json.dumps({"version": 1, "generation": generation, "secret": secret, "url": url}),

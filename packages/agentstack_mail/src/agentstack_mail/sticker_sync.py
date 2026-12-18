@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing
 import hashlib
 import hmac
@@ -18,13 +18,15 @@ from .local_http import request_from_own_page
 from .peer_mail import sqlite_path_from_database_url
 from .peer_mail_https import PeerMailDeliveryError
 
+CLOSE_TIMEOUT = 1.0
+CLOSE_FOREGROUND_WAIT = 0.1
 PATH = "/telemetry/sticker/sync"
 KIND = "sticker-sync-v1"
 KEY = ("origin_instance", "sender_id", "request_id")
 WHERE = "origin_instance=? AND sender_id=? AND request_id=?"
 SCHEMA = """CREATE TABLE IF NOT EXISTS sticker_sync_routes (
     origin_instance TEXT, sender_id INTEGER, request_id TEXT, revision INTEGER,
-    peer TEXT, inbound INTEGER, PRIMARY KEY(origin_instance,sender_id,request_id,peer))"""
+    peer TEXT, inbound INTEGER, pin TEXT, PRIMARY KEY(origin_instance,sender_id,request_id,peer))"""
 
 
 def valid_key(key):
@@ -44,43 +46,71 @@ def _db(path):
     return sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=1)
 
 
-def bind(path, peer, data, incoming=None):
-    """Pin the exact target before sending. Never accept a caller-selected return address."""
+def _pin(runtime, peer):
+    if not peer:
+        return ""
+    endpoint = getattr(runtime.config, "peers", {}).get(peer) if runtime else None
+    value = endpoint.cert_sha256 if endpoint else None
+    return value if isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) else None
+
+
+def bind(path, peer, data, runtime):
+    """Record an outbound peer target before the display POST."""
     with closing(_db(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        identity = db.execute("SELECT instance_id FROM mail_instances WHERE id=1").fetchone()
-        if incoming is None:
-            if not identity:
-                return None
-            key = dict(zip(KEY, (identity[0], data["id"], data["request"])))
-            row = db.execute("SELECT revision FROM sticker_requests WHERE " + WHERE +
-                             " AND state='pending' AND sender_name=?", (*_values(key), data["sender"])).fetchone()
-            if not row:
-                return None
-            revision = row[0]
-        else:
-            if not isinstance(incoming, dict) or set(incoming) != {"key", "revision"}:
-                return None
-            key, revision = incoming["key"], incoming["revision"]
-            if (not valid_key(key) or not peer or key["sender_id"] != data["id"]
-                    or key["request_id"] != data["request"] or type(revision) is not int
-                    or not 0 < revision < 2**63 or not identity or identity[0] == key["origin_instance"]):
-                return None
-        db.execute(SCHEMA)
-        existing = db.execute("SELECT peer,revision,inbound FROM sticker_sync_routes WHERE " + WHERE,
-                              _values(key)).fetchall()
-        if any(rev != revision or inbound != bool(incoming) or (inbound and label != peer)
-               for label, rev, inbound in existing):
+        return bind_receipt(db, peer, data, runtime, claim=True)
+
+
+def bind_receipt(db, peer, data, runtime, *, claim):
+    """Use the receipt transaction. Replays only verify the existing binding."""
+    pin = _pin(runtime, peer)
+    if pin is None:
+        return None
+    incoming = data.get("sync")
+    identity = db.execute("SELECT instance_id FROM mail_instances WHERE id=1").fetchone()
+    if not identity:
+        return None
+    if incoming is None:
+        key = dict(zip(KEY, (identity[0], data["id"], data["request"])))
+        row = db.execute("SELECT revision FROM sticker_requests WHERE " + WHERE +
+                         " AND state='pending' AND sender_name=?", (*_values(key), data["sender"])).fetchone()
+        if not row:
             return None
-        db.execute("INSERT OR IGNORE INTO sticker_sync_routes VALUES(?,?,?,?,?,?)",
-                   (*_values(key), revision, peer, int(incoming is not None)))
-        return dict(key=key, revision=revision)
+        revision = row[0]
+    else:
+        if not isinstance(incoming, dict) or set(incoming) != {"key", "revision"}:
+            return None
+        key, revision = incoming["key"], incoming["revision"]
+        if (not valid_key(key) or not peer or key["sender_id"] != data["id"]
+                or key["request_id"] != data["request"] or type(revision) is not int
+                or not 0 < revision < 2**63 or identity[0] == key["origin_instance"]):
+            return None
+    db.execute(SCHEMA)
+    if "pin" not in {r[1] for r in db.execute("PRAGMA table_info(sticker_sync_routes)")}:
+        # Legacy peer labels provide no proof of certificate continuity.
+        db.execute("ALTER TABLE sticker_sync_routes ADD COLUMN pin TEXT")
+    existing = db.execute("SELECT peer,revision,inbound,pin FROM sticker_sync_routes WHERE " + WHERE,
+                          _values(key)).fetchall()
+    found = False
+    for label, rev, inbound, saved in existing:
+        if rev != revision or inbound != bool(incoming) or (inbound and label != peer):
+            return None
+        if label == peer:
+            if peer and saved != pin:
+                return None
+            found = True
+    if not found:
+        if not claim:
+            return None
+        db.execute("INSERT INTO sticker_sync_routes VALUES(?,?,?,?,?,?,?)",
+                   (*_values(key), revision, peer, int(incoming is not None), pin))
+    return dict(key=key, revision=revision)
 
 
-def _allowed(runtime, peer, inbound):
+def _allowed(runtime, peer, inbound, pin):
     if not peer:
         return not inbound
-    if not runtime:
+    if not runtime or not pin or pin != _pin(runtime, peer):
         return False
     cfg = runtime.config
     if inbound:
@@ -120,19 +150,25 @@ def _close(key, deadline):
 def _notify(runtime, key, targets, exclude=None):
     """Best-effort invalidation after commit. Reconciliation covers lost events."""
     try:
-        deadline = time.monotonic() + 1
+        deadline = time.monotonic() + CLOSE_TIMEOUT
 
         def send(peer):
+            if time.monotonic() >= deadline:
+                return
             if peer:
                 return _forward(runtime, peer, dict(action="close", key=key), deadline)
             return _close(key, deadline)
 
-        destinations = [peer for peer in targets if peer != exclude and _allowed(runtime, peer, False)]
-        if len(destinations) == 1:
-            send(destinations[0])
-        elif destinations:
-            with ThreadPoolExecutor(max_workers=min(8, len(destinations))) as pool:
-                list(pool.map(send, destinations))
+        destinations = [peer for peer, pin in targets
+                        if peer != exclude and _allowed(runtime, peer, False, pin)]
+        if destinations:
+            pool = ThreadPoolExecutor(max_workers=min(8, len(destinations)))
+            try:
+                jobs = [pool.submit(send, peer) for peer in destinations]
+                # A committed action need not wait for a stalled display.
+                wait(jobs, timeout=max(0, min(CLOSE_FOREGROUND_WAIT, deadline - time.monotonic())))
+            finally:
+                pool.shutdown(wait=False)
     except (OSError, sqlite3.Error, ValueError, RuntimeError):
         pass
 
@@ -143,13 +179,15 @@ def phone_commit(runtime, url, handle):
         return
     try:
         with closing(_db(path)) as db:
-            rows = db.execute("""SELECT r.origin_instance,r.sender_id,r.request_id,r.peer
+            db.row_factory = sqlite3.Row
+            rows = db.execute("""SELECT r.*
                 FROM sticker_requests s JOIN sticker_sync_routes r
                 USING (origin_instance,sender_id,request_id)
                 WHERE s.handle=? AND s.state IN ('replied','dismissed') AND r.inbound=0""",
                 (handle,)).fetchall()
         if rows:
-            _notify(runtime, dict(zip(KEY, rows[0][:3])), [row[3] for row in rows])
+            _notify(runtime, {k: rows[0][k] for k in KEY},
+                    [(row["peer"], dict(row).get("pin")) for row in rows])
     except (OSError, sqlite3.Error):
         pass
 
@@ -212,9 +250,10 @@ def dispatch(runtime, path, message, peer=""):
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='sticker_sync_routes'").fetchone():
                 return {"code": 403}
-            route = db.execute("SELECT peer,inbound FROM sticker_sync_routes WHERE " + WHERE +
+            route = db.execute("SELECT * FROM sticker_sync_routes WHERE " + WHERE +
                                " AND (peer=? OR (inbound=1 AND ?=''))", (*_values(key), peer, peer)).fetchone()
-            if not route or not _allowed(runtime, route["peer"], route["inbound"]):
+            if not route or not _allowed(runtime, route["peer"], route["inbound"],
+                                         dict(route).get("pin")):
                 return {"code": 403}
             if route["inbound"]:
                 if peer and action != "close":
@@ -224,11 +263,11 @@ def dispatch(runtime, path, message, peer=""):
                     return {"code": 403}
                 result, changed = _resolve(db, key, message)
                 if changed:
-                    targets = [row[0] for row in db.execute(
-                        "SELECT peer FROM sticker_sync_routes WHERE " + WHERE + " AND inbound=0", _values(key))]
+                    targets = [(row["peer"], dict(row).get("pin")) for row in db.execute(
+                        "SELECT * FROM sticker_sync_routes WHERE " + WHERE + " AND inbound=0", _values(key))]
         if route["inbound"]:
             if peer:
-                return _close(key, time.monotonic() + 1)
+                return _close(key, time.monotonic() + CLOSE_TIMEOUT)
             return _forward(runtime, route["peer"], message, time.monotonic() + 3)
         if changed:
             _notify(runtime, key, targets, exclude=peer)

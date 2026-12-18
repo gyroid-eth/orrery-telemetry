@@ -4,6 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import hmac
 import json
+import os
+import threading
 import secrets
 import socket
 import sqlite3
@@ -35,7 +37,7 @@ def ledger(path, label):
         conn.execute("INSERT INTO mail_instances VALUES(1,?)", (label,))
         conn.execute("INSERT INTO agents VALUES(7,'Example',1,1,?,NULL)", (actor.registration_token,))
     return NS(db_path=path, delivery_store=PeerDeliveryStore(path), actor=actor,
-              url=f"sqlite:///{path}", config=NS(sticker_sources=set(), sticker_target=None, sticker_targets=()))
+              url=f"sqlite:///{path}", config=NS(peers={}, sticker_sources=set(), sticker_target=None, sticker_targets=()))
 
 
 @pytest.fixture
@@ -196,6 +198,8 @@ def pair(tmp_path):
         def deliver(label, data):
             if data.get("kind") == sync.KIND:
                 node.events.append((label,data.copy()))
+                if getattr(node, "oversize", False):
+                    return 200, dict(code=200, state="pending", padding="x"*5000)
                 data.pop("kind")
                 return 200, sync.dispatch(node,node.db_path,data,label)
             return stickers.receive(node,label,data)
@@ -210,6 +214,7 @@ def pair(tmp_path):
                 peers=[endpoint(other)], on_deliver=receiver(node)))
             node.url_tls = server.base_url
         for node, other in ((source,target),(target,source)):
+            node.config.peers[other.name] = endpoint(other)
             node.client = PeerMailHttpsClient(cert_path=node.cert["cert_path"], key_path=node.cert["key_path"],
                                               peers=[endpoint(other)])
         yield source, target
@@ -285,6 +290,7 @@ def test_legacy_display_fallback(tmp_path,desktop):
     assert sync.authenticated(None,node.db_path,b"{}")["code"]==403
     peer=ledger(tmp_path/"origin.db","other")
     peer.config.sticker_target="legacy"
+    peer.config.peers["legacy"] = NS(cert_sha256=secrets.token_hex(32))
     attempts=[]
     def deliver(label,data,**kwargs):
         attempts.append(data.copy())
@@ -319,7 +325,8 @@ def test_protocol_over_isolated_mail_pair(tmp_path_factory, monkeypatch, desktop
             path = root/"peer-mail.json"
             path.write_text(json.dumps(dict(json.loads(path.read_text()), sticker_sources=["peer-b"])))
             directory = root/"home"/".agentstack"/"runtime"
-            directory.mkdir(parents=True)
+            directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            directory.mkdir(mode=0o700)
             descriptor = directory/"sticker-bridge.json"
             descriptor.write_text(json.dumps(desktop.desc))
             descriptor.chmod(0o600)
@@ -345,6 +352,7 @@ def test_protocol_over_isolated_mail_pair(tmp_path_factory, monkeypatch, desktop
 def test_fanout_excludes_reporting_screen_and_unselected_peer(tmp_path, desktop):
     node = ledger(tmp_path/"source.db", "source")
     node.config.sticker_targets = ("@self", "east", "west", "sleeping")
+    node.config.peers = {k: NS(cert_sha256=secrets.token_hex(32)) for k in ("east", "west", "sleeping")}
     events = []
 
     def deliver(label, payload, **kwargs):
@@ -364,3 +372,186 @@ def test_fanout_excludes_reporting_screen_and_unselected_peer(tmp_path, desktop)
         assert sync.dispatch(node, node.db_path, value, "east") == {"code": 200, "state": "dismissed"}
     assert events == [("west", dict(kind=sync.KIND, action="close", key=meta["key"]))]
     assert [request["body"].get("action") for request in desktop.requests] == [None, "close"]
+
+def inbound(index):
+    key = dict(origin_instance="source", sender_id=7, request_id=str(index))
+    return dict(kind=stickers.KIND, sender="Example", id=7, request=str(index),
+                question="Sample", detail=None, sync=dict(key=key, revision=index))
+
+
+def test_routes_only_for_admitted_receipts(tmp_path, desktop):
+    node = ledger(tmp_path/"target.db", "target")
+    node.config.sticker_sources = {"source"}
+    node.config.peers["source"] = NS(cert_sha256=secrets.token_hex(32))
+
+    def receive(data):
+        return stickers.receive(node, "source", data)[1]["status"]
+
+    original = inbound(1)
+    assert receive(original) == receive(original) == "shown"
+    for change in (dict(origin_instance="different"), dict(origin_instance="target")):
+        altered = inbound(1)
+        altered["sync"]["key"].update(change)
+        assert receive(altered) == "id_conflict"
+    assert receive(dict(original, sync=dict(original["sync"], revision=2))) == "id_conflict"
+    assert receive(dict(original, question="Other")) == "id_conflict"
+    for i in range(2,7):
+        receive(inbound(i))
+    assert receive(inbound(7)) == "rate_limited"
+    assert len(desktop.requests) == 6
+    with sqlite3.connect(node.db_path) as conn:
+        assert conn.execute("SELECT count(*) FROM peer_stickers").fetchone() == (6,)
+        assert conn.execute("SELECT origin_instance,revision FROM sticker_sync_routes ORDER BY revision").fetchall() == [
+            ("source", i) for i in range(1,7)]
+        conn.execute("UPDATE peer_stickers SET created=0")
+        conn.execute("""CREATE TRIGGER refuse_claim BEFORE INSERT ON peer_stickers
+                     BEGIN SELECT RAISE(ABORT, 'fixture'); END""")
+    assert receive(inbound(8)) == "storage_unavailable"
+    with sqlite3.connect(node.db_path) as conn:
+        assert conn.execute("SELECT count(*) FROM sticker_sync_routes").fetchone() == (6,)
+
+
+def test_repaired_peer_label_cannot_reuse_route(pair, desktop):
+    source, target = pair
+    assert send(source, source)["status"] == "shown"
+    meta = desktop.requests[0]["body"]["sync"]
+    check = dict(action="check", key=meta["key"])
+    source.oversize = True
+    assert sync.dispatch(target, target.db_path, check) == {"code": 503}
+    source.oversize = False
+    new = NS(cert_sha256=secrets.token_hex(32))
+    target.config.peers["source"] = new
+    assert sync.dispatch(target, target.db_path, check) == {"code": 403}
+    assert sync.dispatch(target, target.db_path, dict(check,action="close"),"source") == {"code": 403}
+    source.config.peers["target"] = new
+    for message in (check, action(meta), action(meta, "dismiss")):
+        assert sync.dispatch(source, source.db_path, message, "target") == {"code": 403}
+    with sqlite3.connect(source.db_path) as conn:
+        handle, = conn.execute("SELECT handle FROM sticker_requests").fetchone()
+        conn.execute("UPDATE sticker_requests SET state='dismissed', revision=2")
+    sync.phone_commit(source, source.url, handle)
+    assert not target.events and len(desktop.requests) == 1
+
+
+def test_fifo_and_writable_parents_are_rejected(desktop):
+    for directory in (desktop.path.parent, desktop.path.parent.parent):
+        directory.chmod(0o720)
+        assert stickers._load_bridge()[0] == "invalid"
+        directory.chmod(0o700)
+    desktop.path.unlink()
+    os.mkfifo(desktop.path, mode=0o600)
+    start = time.monotonic()
+    assert stickers._load_bridge()[0] == "invalid"
+    assert time.monotonic()-start < .5
+
+
+def test_absolute_response_deadline_and_size():
+    from agentstack_mail.peer_mail_https import sticker_response
+    start_line = b"HTTP/1.1 200 OK\r\n"
+    for data in (b"Content-Length: 4097\r\n\r\n", b"X: "+b"x"*8192+b"\r\n\r\n",
+                 b"Transfer-Encoding: chunked\r\n\r\n1001\r\n"+b"x"*4097+b"\r\n0\r\n\r\n"):
+        left, right = socket.socketpair()
+        with left, right, pytest.raises(OSError):
+            left.sendall(start_line+data)
+            sticker_response(right,time.monotonic()+1)
+    left, right = socket.socketpair()
+    stop = threading.Event()
+
+    def trickle():
+        while not stop.wait(.02):
+            left.sendall(b"x")
+
+    with left, right, ThreadPoolExecutor(max_workers=1) as pool:
+        left.sendall(start_line+b"Content-Length: 100\r\n\r\n")
+        job = pool.submit(trickle)
+        start = time.monotonic()
+        try:
+            with pytest.raises(TimeoutError):
+                sticker_response(right,start+.15)
+        finally:
+            stop.set()
+            job.result(timeout=1)
+        assert time.monotonic()-start < .6
+
+
+def test_committed_action_never_joins_stalled_targets(tmp_path, desktop, monkeypatch):
+    node = ledger(tmp_path/"origin.db", "origin")
+    node.config.sticker_targets = ("@self","east","west")
+    node.config.peers = {p:NS(cert_sha256=secrets.token_hex(32)) for p in ("east","west")}
+    stop = threading.Event()
+    calls = []
+
+    def deliver(label, payload, **kw):
+        if payload == stickers.PROBE:
+            return {"idle_seconds": None}
+        if payload["kind"] == stickers.KIND:
+            return {"status": "shown"}
+        calls.append(label)
+        stop.wait(2)
+        return {"code": 503}
+
+    node.client = NS(deliver=deliver)
+    assert send(node,node)["status"] == "shown"
+    meta = desktop.requests[0]["body"]["sync"]
+    monkeypatch.setattr(sync, "CLOSE_TIMEOUT", 1.0)
+    start = time.monotonic()
+    try:
+        result = sync.dispatch(node,node.db_path,action(meta,"dismiss"))
+        assert result == {"code": 200, "state": "dismissed"}
+        assert time.monotonic()-start < .6
+        assert sorted(calls) == ["east","west"]
+        with sqlite3.connect(node.db_path) as conn:
+            assert conn.execute("SELECT state FROM sticker_requests").fetchone() == ("dismissed",)
+    finally:
+        stop.set()
+
+def test_local_close_does_not_block_committed_result(tmp_path, desktop, monkeypatch):
+    node = ledger(tmp_path/"local.db", "local")
+    assert send(node)["status"] == "shown"
+    with sqlite3.connect(node.db_path) as conn:
+        handle, = conn.execute("SELECT handle FROM sticker_requests").fetchone()
+        conn.execute("UPDATE sticker_requests SET state='dismissed', revision=2")
+    with FakeBridge([{"status": "closed"}], delay=.8) as stalled:
+        desktop.path.write_text(json.dumps(dict(desktop.desc, url=stalled.url)))
+        monkeypatch.setattr(sync, "CLOSE_TIMEOUT", .25)
+        start = time.monotonic()
+        sync.phone_commit(node, node.url, handle)
+        assert time.monotonic()-start < .5
+        assert len(stalled.requests) == 1
+    assert send(node) == {"status": "dismissed"}
+
+
+def test_legacy_peer_route_cannot_acquire_current_pin(pair, desktop):
+    source, target = pair
+    assert send(source,source)["status"] == "shown"
+    meta = desktop.requests[0]["body"]["sync"]
+    for node in (source, target):
+        with sqlite3.connect(node.db_path) as conn:
+            conn.execute("ALTER TABLE sticker_sync_routes DROP COLUMN pin")
+    assert sync.dispatch(source,source.db_path,action(meta),"target")["code"] == 403
+    assert sync.dispatch(target,target.db_path,action(meta))["code"] == 403
+    assert sync.bind(source.db_path, "target", dict(id=7, request="one", sender="Example"), source) is None
+
+def test_preconnect_release_removes_route_in_receipt_transaction(tmp_path, desktop, monkeypatch):
+    node = ledger(tmp_path/"receiver.db", "receiver")
+    node.config.sticker_sources = {"source"}
+    node.config.peers["source"] = NS(cert_sha256=secrets.token_hex(32))
+    connect = node.delivery_store._connect
+    transactions = []
+
+    def traced():
+        conn = connect()
+        conn.set_trace_callback(transactions.append)
+        return conn
+
+    monkeypatch.setattr(node.delivery_store, "_connect", traced)
+    with monkeypatch.context() as patch:
+        patch.setattr(stickers, "_post_bridge", lambda *a: stickers._BRIDGE_UNREACHABLE)
+        assert stickers.receive(node, "source", inbound(1))[1] == {"status": "app_offline"}
+    with sqlite3.connect(node.db_path) as conn:
+        for table in ("sticker_sync_routes", "peer_stickers"):
+            assert not conn.execute(f"SELECT 1 FROM {table}").fetchone()
+    first_commit = transactions.index("COMMIT")
+    assert any("INSERT INTO sticker_sync_routes" in sql for sql in transactions[:first_commit])
+    assert any("INSERT INTO peer_stickers" in sql for sql in transactions[:first_commit])
+    assert stickers.receive(node, "source", inbound(1))[1] == {"status": "shown"}

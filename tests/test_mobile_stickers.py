@@ -376,7 +376,8 @@ def test_bridge_release_and_file_digest(tmp_path,monkeypatch,outcome,route):
     runtime=None
     if route!='direct':
         targets=('@self','remote') if route=='mixed' else ('@self',)
-        runtime=SimpleNamespace(config=SimpleNamespace(sticker_targets=targets),
+        runtime=SimpleNamespace(config=SimpleNamespace(sticker_targets=targets,
+                peers={"remote": SimpleNamespace(cert_sha256=uuid.uuid4().hex*2)}),
                                 delivery_store=peer_mail.PeerDeliveryStore(path))
         if route=='mixed':
             def deliver(peer,data,**kwargs):
