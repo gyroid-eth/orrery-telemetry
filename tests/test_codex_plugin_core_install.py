@@ -5,8 +5,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -41,7 +43,18 @@ elif len(args) >= 4 and args[:3] == ["plugin", "marketplace", "add"]:
     state_path.write_text(json.dumps(state), encoding="utf-8")
     print(json.dumps({"marketplaceName": name, "installedRoot": str(root), "alreadyAdded": False}))
 elif args[:2] == ["plugin", "list"]:
-    print(json.dumps({"installed": state.get("installed", [])}))
+    if state.get("legacy") and "-m" in args:
+        raise SystemExit(2)
+    if state.get("stall"):
+        import time
+        time.sleep(60)
+    if state.get("bad_shape"):
+        print('{"installed": {}}')
+        raise SystemExit(0)
+    installed = state.get("installed", [])
+    if "-m" in args:
+        installed = [p for p in installed if p["pluginId"].endswith("@" + args[3])]
+    print(json.dumps({"installed": installed}))
 elif len(args) >= 3 and args[:2] == ["plugin", "add"]:
     plugin_id = args[2]
     name, _, marketplace = plugin_id.partition("@")
@@ -112,6 +125,110 @@ def fixture(tmp_path: Path):
         return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 
     return run, read_state, write_state, calls, integration, codex_home
+
+
+def test_scoped_registry_and_legacy_fallback(fixture):
+    run, _, write_state, calls, _, _ = fixture
+    scoped = ["plugin", "list", "-m", "custom-market", "--json"]
+    for legacy in (False, True):
+        write_state({"legacy": legacy})
+        before = len(calls())
+        result = run("--dry-run", "--marketplace-name", "custom-market")
+        assert result.returncode == 0, result.stderr
+        listings = [c for c in calls()[before:] if c[:2] == ["plugin", "list"]]
+        assert listings == [scoped] + ([["plugin", "list", "--json"]] if legacy else [])
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_legacy_listing_covers_all_registered_markets(fixture, foreign):
+    run, _, write_state, calls, _, _ = fixture
+    write_state({"legacy": True, "marketplaces": [{"name": "one"}, {"name": "two"}],
+                 "installed": [{"pluginId": "agentstack-codex-app@two"}] if foreign else []})
+    result = run("--dry-run")
+    assert result.returncode == 0, result.stderr
+    assert ("skipped" if foreign else "would install") in result.stdout
+    assert [c for c in calls() if c[:2] == ["plugin", "list"]] == [
+        ["plugin", "list", "-m", "agentstack-local", "--json"], ["plugin", "list", "--json"]]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX process groups")
+@pytest.mark.parametrize("signum", [0, signal.SIGINT, signal.SIGTERM])
+def test_plugin_cli_interrupt_stops_launcher_and_grandchild(tmp_path, signum):
+    import fcntl
+
+    cli = tmp_path / "launcher.py"
+    cli.write_text("""
+import fcntl, os, sys, time
+from pathlib import Path
+root = Path(__file__).parent
+marker = (root / "launcher").open("w")
+fcntl.flock(marker, fcntl.LOCK_EX)
+child = os.fork()
+role = "launcher" if child else "grandchild"
+if not child:
+    marker.close()
+    marker = (root / role).open("w")
+    fcntl.flock(marker, fcntl.LOCK_EX)
+    if int(sys.argv[2]):
+        os.kill(int(sys.argv[1]), int(sys.argv[2]))
+time.sleep(0.5)
+(root / (role + ".late")).touch()
+if child:
+    os.waitpid(child, 0)
+""")
+    driver = """
+import os, sys
+from scripts.codex_plugin_ownership import run_cli
+run_cli([sys.executable, sys.argv[1], str(os.getpid()), sys.argv[2]], sys.argv[3], timeout=4)
+"""
+    result = subprocess.run([sys.executable, "-c", driver, str(cli), str(int(signum)), str(tmp_path)],
+                            cwd=ROOT, capture_output=True, timeout=6)
+    assert result.returncode == -signum, result.stderr
+    if signum:
+        time.sleep(0.6)
+    for role in ("launcher", "grandchild"):
+        with (tmp_path / role).open("r+") as marker:
+            fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert (tmp_path / (role + ".late")).exists() is (not signum)
+
+
+def test_scoped_absence_does_not_replace_other_registration(fixture):
+    run, _, write_state, calls, _, _ = fixture
+    write_state({"marketplaces": [{"name": "other"}],
+                 "installed": [{"pluginId": "agentstack-codex-app@other"}]})
+    result = run()
+    assert result.returncode == 0 and "skipped" in result.stdout
+    assert [c for c in calls() if c[:2] == ["plugin", "list"]] == [
+        ["plugin", "list", "-m", name, "--json"] for name in ("agentstack-local", "other")]
+    assert not any("add" in c for c in calls())
+
+
+def test_unknown_registry_shape_never_means_absent(fixture):
+    run, _, write_state, calls, _, _ = fixture
+    write_state({"bad_shape": True})
+    result = run()
+    assert result.returncode != 0 and "invalid Codex installed plugin list" in result.stderr
+    assert not any("add" in c for c in calls())
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_stalled_plugin_list_warns_and_stops_before_writes(fixture, tmp_path, legacy):
+    _, _, write_state, calls, integration, codex_home = fixture
+    write_state({"stall": True, "legacy": legacy})
+    result = subprocess.run(
+        ["/bin/bash", "-c", _install_function_bash()],
+        env=dict(os.environ, HOME=str(codex_home.parent), CODEX_HOME=str(codex_home),
+                 PYTHON_BIN=sys.executable, SCRIPT_DIR=str(INSTALL.parent),
+                 INSTALL_DIR=str(integration.parents[1]), CODEX_BIN_SETTING=str(tmp_path / "bin/codex"),
+                 ORRERY_TEST_STATE=str(tmp_path / "state.json"), ORRERY_TEST_LOG=str(tmp_path / "codex.log"),
+                 DRY_RUN="true" if legacy else "false"),
+        capture_output=True, text=True, timeout=12, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "timed out" in result.stderr and "warning: Codex plugin was not installed" in result.stderr
+    scoped = ["plugin", "list", "-m", "agentstack-local", "--json"]
+    assert [c for c in calls() if c[0] == "plugin"] == [scoped] + ([["plugin", "list", "--json"]] if legacy else [])
+    assert not (integration / "marketplace").exists()
 
 
 def test_plugin_only_first_install_uses_the_shared_registration_path(fixture):

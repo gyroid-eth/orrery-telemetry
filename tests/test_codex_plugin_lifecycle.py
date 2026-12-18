@@ -557,7 +557,7 @@ def test_remove_registration_failure_retains_payload_and_runtime(tmp_path):
     result = subprocess.run([str(ROOT/'scripts/uninstall-codex-app-integration.sh'), '--install-dir', str(install)],
                             env=dict(os.environ, HOME=str(tmp_path)), capture_output=True, text=True)
     assert result.returncode != 0
-    assert calls.read_text() == 'plugin list --json\n'
+    assert calls.read_text() == 'plugin list -m agentstack-local --json\n'
     assert (install/'install-state.json').exists() and runtime.exists()
 
 
@@ -569,7 +569,7 @@ def test_registration_only_removal_targets_saved_home_and_keeps_proxy(tmp_path):
     assert (install/'run-mcp.sh').read_text() == 'core proxy' and runtime.exists()
     calls = [json.loads(line) for line in log_path.read_text().splitlines()]
     assert {call['home'] for call in calls} == {str(tmp_path/'shared-home')}
-    assert calls[0]['argv'] == ['plugin', 'list', '--json']
+    assert calls[0]['argv'] == ['plugin', 'list', '-m', 'agentstack-local', '--json']
     assert calls[1]['argv'] == ['plugin', 'marketplace', 'list', '--json']
     assert json.loads(state_path.read_text())['installed'] == []
     assert json.loads((install/'install-state.json').read_text())['plugin']['enabled'] is False

@@ -124,7 +124,7 @@ def _prepare_home(tmp_path: Path) -> Path:
 
 def _plugin_list(home: Path) -> dict:
     result = subprocess.run(
-        ["codex", "plugin", "list", "--json"],
+        ["codex", "plugin", "list", "-m", "agentstack-local", "--json"],
         env=_environment(home),
         capture_output=True,
         text=True,
@@ -215,7 +215,7 @@ def _fake_codex(tmp_path: Path) -> tuple[Path, Path]:
         "log = pathlib.Path(os.environ['AGENTSTACK_TEST_CODEX_LOG'])\n"
         "with log.open('a', encoding='utf-8') as handle:\n"
         "    handle.write(' '.join(sys.argv[1:]) + '\\n')\n"
-        "if sys.argv[1:] == ['plugin', 'list', '--json']:\n"
+        "if sys.argv[1:] == ['plugin', 'list', '-m', 'agentstack-local', '--json']:\n"
         "    print(os.environ['AGENTSTACK_TEST_PLUGIN_LIST'])\n"
         "    raise SystemExit(0)\n"
         "if len(sys.argv) >= 4 and sys.argv[1:4] == ['plugin', 'marketplace', 'add']:\n"
@@ -502,7 +502,7 @@ def test_refresh_plugin_only_skips_absent_or_disabled_without_writes(
     assert result.returncode == 0, result.stderr
     assert f"Plugin refresh skipped: {PLUGIN_ID} is {reason}." in result.stdout
     assert sentinel.read_text(encoding="utf-8") == "unchanged\n"
-    assert codex_log.read_text(encoding="utf-8").splitlines() == ["plugin list --json"]
+    assert codex_log.read_text(encoding="utf-8").splitlines() == ["plugin list -m agentstack-local --json"]
     assert not (install_dir / "marketplace").exists()
 
 
@@ -549,7 +549,7 @@ def test_refresh_plugin_only_rejects_a_different_local_marketplace_root(
 
     assert result.returncode != 0
     assert "configured marketplace root" in result.stderr
-    assert codex_log.read_text(encoding="utf-8").splitlines() == ["plugin list --json"]
+    assert codex_log.read_text(encoding="utf-8").splitlines() == ["plugin list -m agentstack-local --json"]
 
 
 def test_refresh_plugin_only_rejects_a_cache_payload_mismatch(tmp_path: Path) -> None:
@@ -619,7 +619,7 @@ def test_refresh_plugin_only_rejects_a_cache_payload_mismatch(tmp_path: Path) ->
     assert result.returncode != 0
     assert "selected scripts/run-hook.sh does not match" in result.stderr
     assert codex_log.read_text(encoding="utf-8").splitlines() == [
-        "plugin list --json",
+        "plugin list -m agentstack-local --json",
         f"plugin add {PLUGIN_ID} --json",
     ]
 
