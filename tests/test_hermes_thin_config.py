@@ -24,7 +24,7 @@ class ThinConfig(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
-        self.home = self.base
+        self.enterContext(patch.dict(os.environ, {'HOME': str(self.base)}))
         self.runtime = self.base / 'runtime'
         self.source = self.runtime / 'source'
         (self.source / 'hermes_cli').mkdir(parents=True)
@@ -66,8 +66,7 @@ class ThinConfig(unittest.TestCase):
         path.write_text(json.dumps(value))
 
     def generate(self, **overrides):
-        with patch.dict(os.environ, {'HOME': str(self.home)}):
-            return config.generate({**self.document, **overrides})
+        return config.generate({**self.document, **overrides})
 
     @property
     def profile(self):
@@ -498,7 +497,7 @@ class ThinConfig(unittest.TestCase):
             (root / name).mkdir(mode=0o700)
             (root / name / 'SKILL.md').write_text(f'---\nname: {name}\n---\n')
             (root / name / 'SKILL.md').chmod(0o600)
-        with patch.dict(os.environ, {'HOME': str(self.base), 'HERMES_HOME': str(self.profile)}):
+        with patch.dict(os.environ, {'HERMES_HOME': str(self.profile)}):
             self.generate()
             before = path.read_bytes()
             self.generate()
@@ -506,20 +505,50 @@ class ThinConfig(unittest.TestCase):
             dirs = config.read(path)['skills']['external_dirs']
             self.assertEqual([os.path.expandvars(d) for d in dirs], ['custom', str(root)])
             self.assertEqual((self.profile / 'skills/delegate').resolve(), ROOT / 'skills/delegate')
-        self.home = self.runtime
-        with patch.dict(os.environ, {'HERMES_HOME': str(root.parent)}):
+        with patch.dict(os.environ, {'HOME': str(self.runtime), 'HERMES_HOME': str(root.parent)}):
             self.generate()
             self.assertEqual(config.read(path)['skills'], settings)
 
+    def test_block_external_dirs_preserve_following_yaml(self):
+        path = self.profile / 'config.yaml'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        root = self.base / '.hermes/skills'
+        root.parent.mkdir(mode=0o700)
+        for following in ('  disabled: [a]\n', 'mcp_servers: {}\n'):
+            with self.subTest(following=following):
+                suffix = '  # custom location\n# keep this line\n' + following
+                path.write_text('skills:\n  external_dirs:\n    - custom' + suffix)
+                root.mkdir(mode=0o700)
+                launch = {}
+                for present in (True, False):
+                    if not present:
+                        root.rmdir()
+                        (self.profile / 'state.db').touch()
+                        launch = dict(resume_session_id='session-exact-123',
+                                      native_profile_env={'HERMES_HOME': str(self.profile)})
+                        path.write_text('skills:\n  external_dirs:\n    - custom\n'
+                                        '    - ${HOME}/.hermes/skills' + suffix)
+                    self.generate(**launch)
+                    expected = ['custom'] + (['${HOME}/.hermes/skills'] if present else [])
+                    self.assertEqual(config.read(path)['skills']['external_dirs'], expected)
+                    before = path.read_text()
+                    self.assertIn(suffix.split('{}')[0], before)
+                    self.generate(**launch)
+                    self.assertEqual(path.read_text(), before)
+
     def test_personal_skills_reject_unsafe_trees(self):
-        self.enterContext(patch.dict(os.environ, {'HOME': str(self.base)}))
         root = self.base / '.hermes/skills'
         root.parent.mkdir(mode=0o700)
         root.mkdir(mode=0o700)
         self.assertTrue(config._personal_skills_available())
         with patch.object(os, 'getuid', return_value=os.getuid() + 1):
             self.assertFalse(config._personal_skills_available())
-        root.chmod(0o777)
+        skill = root / 'SKILL.md'
+        skill.touch()
+        skill.chmod(0o664)
+        self.assertFalse(config._personal_skills_available())
+        skill.unlink()
+        root.chmod(0o775)
         self.assertFalse(config._personal_skills_available())
         root.chmod(0o700)
         for path, target in ((root / 'alias', self.runtime), (root / 'SKILL.md', self.base / 'prompt'),

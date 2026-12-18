@@ -37,7 +37,12 @@ def _edits(text, node, fields):
             edits.extend(_edits(text, children[key], value))
         else:
             child = children[key]
-            edits.append((child.start_mark.index, child.end_mark.index, json.dumps(value)))
+            # Block sequences end at the next key, including its indentation
+            # and any intervening comments. Stop at the last item instead.
+            end = child.end_mark.index
+            if child.id == 'sequence' and not child.flow_style and child.value:
+                end = child.value[-1].end_mark.index
+            edits.append((child.start_mark.index, end, json.dumps(value)))
     if missing:
         if node.flow_style:
             end = node.end_mark.index - 1
