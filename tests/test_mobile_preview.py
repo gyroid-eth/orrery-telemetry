@@ -24,9 +24,11 @@ SECRET = '/Users/someone/private/notes.md'
 SIDE = getattr(history, 'MAX_PREVIEW_SIDE', 8192)
 
 
+def chunk(kind, data):
+    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+
+
 def png(width=3, height=2, extra=()):
-    def chunk(kind, data):
-        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
     raw = b''.join(b'\0' + b'\x10\x20\x30\xff' * width for _ in range(height))
     return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0))
             + b''.join(chunk(k, d) for k, d in extra)
@@ -95,7 +97,7 @@ def test_preview_calls_the_fixed_cockpit_route_for_a_mobile_rendition():
 def test_html_navigation_is_full_length_sandboxed_and_owner_authenticated():
     import http.client
 
-    document = '<!doctype html><h1>Local example</h1><!--' + 'x' * (185 * 1024) + '-->'
+    document = '<!doctype html><h1>Local example</h1><!--' + 'x' * (3584 * 1024) + '-->'
     def reply(query):
         if 'ref' not in query:
             return 200, dict(ok=True, events=[event(1, references=[
@@ -123,6 +125,43 @@ def test_html_navigation_is_full_length_sandboxed_and_owner_authenticated():
             assert response.read().decode() == document
         finally:
             con.close()
+
+
+def test_html_limit_counts_utf8_bytes_after_json_unescaping():
+    document = '"' * (8 * 1024 * 1024 - 2) + 'é'
+    with fake_cockpit(lambda ref: (200, dict(ok=True, kind='html', mime='text/html', text=document))) as port:
+        client = history.HistoryClient(port)
+        ref = chip_ref(client.page('Vega'))
+        assert client.preview('Vega', ref, html=True) == document.encode()
+        document += 'x'
+        with pytest.raises(history.HistoryUnavailable) as error:
+            client.preview('Vega', ref, html=True)
+        assert error.value.code == 'preview_too_large'
+
+
+def test_html_at_sixfold_json_escape_limit():
+    document = '\x7f' * (8 * 1024 * 1024)
+    with fake_cockpit(lambda ref: (200, dict(ok=True, kind='html', mime='text/html', text=document))) as port:
+        client = history.HistoryClient(port)
+        assert client.preview('Vega', chip_ref(client.page('Vega')), html=True) == document.encode()
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_direct_image_path_requests_mobile_rendition(legacy):
+    bodies = []
+
+    def post(body):
+        bodies.append(body)
+        if legacy and 'name' in body:
+            return 400, {'error': 'invalid_query'}
+        return 200, image()
+
+    with fake_cockpit(None) as port:
+        Cockpit.post_reply = staticmethod(post)
+        assert history.HistoryClient(port).path('Vega', '/fixture/chart.png')['data'] == image()['data']
+    route = '/telemetry/conversation/path-image'
+    assert [path for path, _ in Cockpit.requests] == [route + '?mobile=1'] + ([route] if legacy else [])
+    assert bodies == [dict(name='Vega', path='/fixture/chart.png')] + ([dict(path='/fixture/chart.png')] if legacy else [])
 
 
 def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
@@ -437,6 +476,98 @@ def test_phone_shows_a_text_preview_as_text_and_closes_it():
       assert.equal(panel(root),undefined);
       C.unmount();
     ''')
+
+
+def apng(side, frames=2, sequence=2, offset=0):
+    def control(seq, x):
+        return chunk(b'fcTL', struct.pack('>IIIIIHHBB', seq, side, side, x, 0, 1, 10, 0, 0))
+
+    def pixels(color):
+        return zlib.compress((b'\0' + color * side) * side, level=0)
+
+    return (png(side, side)[:33] + chunk(b'acTL', struct.pack('>II', frames, 0))
+            + control(0, 0) + chunk(b'IDAT', pixels(b'\xff\0\0\xff'))
+            + control(1, offset) + chunk(b'fdAT', struct.pack('>I', sequence) + pixels(b'\0\xff\0\xff'))
+            + chunk(b'IEND', b''))
+
+
+@pytest.mark.parametrize('bad', [apng(2, frames=3), apng(2, sequence=4), apng(2, offset=1)])
+def test_invalid_animation_is_refused(bad):
+    with pytest.raises(history.HistoryUnavailable):
+        history.png_size(bad)
+
+
+def delta_animation(width, height, frames, *, first=True, later=True):
+    def control(seq, w, h):
+        return chunk(b'fcTL', struct.pack('>IIIIIHHBB', seq, w, h, 0, 0, 1, 10, 0, 0))
+
+    parts = [history.PNG_SIGNATURE, chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)),
+             chunk(b'acTL', struct.pack('>II', frames, 0)), control(0, width, height), chunk(b'IDAT', b'')]
+    if first:
+        parts.append(chunk(b'IDAT', zlib.compress(bytes((4 * width + 1) * height))))
+    for n in range(frames - 1):
+        seq = 1 + n * 3
+        parts.extend([control(seq, 1, 1), chunk(b'fdAT', struct.pack('>I', seq + 1))])
+        if later:
+            parts.append(chunk(b'fdAT', struct.pack('>I', seq + 2) + zlib.compress(bytes(5))))
+    return b''.join(parts) + chunk(b'IEND', b'')
+
+
+@pytest.mark.parametrize('w,h,count', [(1, 1, 299), (1, 1, 300), (2000, 3999, 2), (2000, 4000, 2)])
+def test_animation_limits_allow_split_data(w, h, count):
+    assert history.png_size(delta_animation(w, h, count)) == (w, h)
+
+
+@pytest.mark.parametrize('w,h,count', [(1, 1, 301), (2000, 4001, 2), (2000, 2667, 3)])
+def test_animation_limits_charge_full_canvas_for_deltas(w, h, count):
+    with pytest.raises(history.HistoryUnavailable) as error:
+        history.png_size(delta_animation(w, h, count))
+    assert error.value.code == 'preview_too_large'
+
+
+def test_animation_rejects_empty_frames_bad_crc_order_and_metadata():
+    data = apng(2)
+    damaged = bytearray(data)
+    damaged[damaged.index(b'fdAT') + 8] ^= 1
+    for bad in (delta_animation(2, 2, 2, first=False), delta_animation(2, 2, 2, later=False),
+                apng(2, frames=0), apng(2, frames=1), bytes(damaged),
+                data[:33] + data[53:91] + data[33:53] + data[91:],  # fcTL before acTL
+                data[:-12] + chunk(b'tEXt', b'Comment\0hidden') + data[-12:],
+                png()[:33] + chunk(b'IDAT', b'') + png()[-12:]):
+        with pytest.raises(history.HistoryUnavailable):
+            history.png_size(bad)
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_thumbnail_rejects_animation_before_pillow(legacy, monkeypatch):
+    client = history.HistoryClient(1)
+    ref = client._issue_ref('Vega', COCKPIT_REF)
+
+    def get_preview(route, **kwargs):
+        if legacy and 'mobile=1' in route:
+            return 400, {'error': 'invalid_query'}
+        return 200, image(apng(2), width=2, height=2)
+
+    monkeypatch.setattr(client, '_get', get_preview)
+    with pytest.raises(history.HistoryUnavailable) as error:
+        client.preview('Vega', ref, thumbnail=True)
+    assert error.value.code == 'preview_type_denied'
+
+
+def test_large_animation_reaches_phone_unchanged():
+    data = apng(720)
+    assert 3 * 1024 * 1024 < len(data) <= 4 * 1024 * 1024
+    answer = preview_of((200, image(data, width=720, height=720)))
+    assert base64.b64decode(answer['data']) == data
+    phone(r'''
+      const answer=%s;
+      reply=async url=>url.startsWith('/view/conversation/preview?')?{body:answer}:withFile([{label:'chart.png',kind:'image',ref:REF}]);
+      const root=C.mount('Vega');body.append(root);await settle();
+      await chip(root).onclick();await settle();
+      const img=panel(root).all().find(e=>e.tagName==='IMG');
+      assert.equal(img.src,'data:image/png;base64,'+answer.data);
+      C.unmount();
+    ''' % json.dumps(answer))
 
 
 def test_phone_keeps_checked_png_in_background_and_clears_it_on_close():
