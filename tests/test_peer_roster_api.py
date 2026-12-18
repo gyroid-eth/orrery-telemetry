@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import contextlib, http.client, json, socket, sqlite3, ssl, sys, threading, time, urllib.request
+import concurrent.futures, contextlib, http.client, json, socket, sqlite3, ssl, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -1029,32 +1029,29 @@ def test_peer_snapshot_overall_deadline_caps_many_unresponsive_peers_and_invalid
     monkeypatch.setattr(server, "_PEER_SNAPSHOT_OVERALL_TIMEOUT", 0.4)
     release = threading.Event()
     calls: list[str] = []
-    inflight_lock = threading.Lock()
-    inflight_workers = {"n": 0}
-    all_workers_done = threading.Event()
-    all_workers_done.set()
+    submitted_futures: list[concurrent.futures.Future] = []
+    real_executor_cls = server.ThreadPoolExecutor
+
+    class RecordingExecutor(real_executor_cls):
+        def submit(self, fn, /, *args, **kwargs):
+            fut = super().submit(fn, *args, **kwargs)
+            submitted_futures.append(fut)
+            return fut
+
+    monkeypatch.setattr(server, "ThreadPoolExecutor", RecordingExecutor)
 
     def fake_agents(_cfg, peer, timeout):
-        with inflight_lock:
-            inflight_workers["n"] += 1
-            all_workers_done.clear()
-        try:
-            calls.append(peer["label"])
-            if peer["label"] == "zzz-peer-awake":
-                return {
-                    "machine_label": "zzz-peer-awake",
-                    "roster_observed": True,
-                    "roster_stale": False,
-                    "agents": [{"id": "10", "name": "AwakeWorker", "category": "agent", "program": "codex", "running": True, "act_state": "work", "presence_observed": True}],
-                    "peer_edges": [],
-                }
-            release.wait(timeout=2.0)
-            raise TimeoutError("slow sleep")
-        finally:
-            with inflight_lock:
-                inflight_workers["n"] -= 1
-                if inflight_workers["n"] == 0:
-                    all_workers_done.set()
+        calls.append(peer["label"])
+        if peer["label"] == "zzz-peer-awake":
+            return {
+                "machine_label": "zzz-peer-awake",
+                "roster_observed": True,
+                "roster_stale": False,
+                "agents": [{"id": "10", "name": "AwakeWorker", "category": "agent", "program": "codex", "running": True, "act_state": "work", "presence_observed": True}],
+                "peer_edges": [],
+            }
+        release.wait(timeout=2.0)
+        raise TimeoutError("slow sleep")
 
     monkeypatch.setattr(server, "_mtls_get_peer_agents", fake_agents)
     awake_key = server._peer_cache_key(cfg, peers_cfg["zzz-peer-awake"])
@@ -1084,17 +1081,23 @@ def test_peer_snapshot_overall_deadline_caps_many_unresponsive_peers_and_invalid
 
         # Let sleeping peers finish and enter cooldown; zzz-peer-awake was never negative-cached so next call succeeds immediately
         release.set()
-        assert all_workers_done.wait(timeout=3.0)
+        pending_futs = [f for f in submitted_futures if not f.done()]
+        if pending_futs:
+            _, not_done_futs = concurrent.futures.wait(pending_futs, timeout=3.0)
+            assert not not_done_futs
+        assert all(f.done() for f in submitted_futures)
         assert awake_key not in server._PEER_SNAPSHOT_CACHE
         snap_recovered = server._peer_snapshot_payload()
         assert "AwakeWorker" in {a["name"] for a in snap_recovered["agents"]}
     finally:
         release.set()
-        all_workers_done.wait(timeout=3.0)
+        pending_futs = [f for f in submitted_futures if not f.done()]
+        if pending_futs:
+            concurrent.futures.wait(pending_futs, timeout=3.0)
+        server._PEER_SNAPSHOT_CACHE.clear()
+        server._PEER_LAST_LIVE_ROSTER.clear()
 
     # Updating local client cert invalidates failure cache even with identical peer pin
-    server._PEER_SNAPSHOT_CACHE.clear()
-    server._PEER_LAST_LIVE_ROSTER.clear()
     probe_state = {"ok": False, "calls": 0}
     single_peer = peers_cfg["zzz-peer-awake"]
 
@@ -1156,16 +1159,20 @@ def test_single_peer_dns_stall_and_pre_tls_deadline(
     monkeypatch.setattr(server, "_PEER_SNAPSHOT_OVERALL_TIMEOUT", 0.35)
 
     dns_release = threading.Event()
-    dns_done = threading.Event()
-    dns_done.set()
+    dns_futures: list[concurrent.futures.Future] = []
+    real_executor_cls = server.ThreadPoolExecutor
+
+    class RecordingDnsExecutor(real_executor_cls):
+        def submit(self, fn, /, *args, **kwargs):
+            fut = super().submit(fn, *args, **kwargs)
+            dns_futures.append(fut)
+            return fut
+
+    monkeypatch.setattr(server, "ThreadPoolExecutor", RecordingDnsExecutor)
 
     def slow_getaddrinfo(*_args, **_kwargs):
-        dns_done.clear()
-        try:
-            dns_release.wait(timeout=3.0)
-            raise OSError("dns stalled")
-        finally:
-            dns_done.set()
+        dns_release.wait(timeout=3.0)
+        raise OSError("dns stalled")
 
     monkeypatch.setattr(server.socket, "getaddrinfo", slow_getaddrinfo)
     try:
@@ -1179,7 +1186,11 @@ def test_single_peer_dns_stall_and_pre_tls_deadline(
         assert server._peer_cache_key(cfg, cfg["peers"]["peer-dns-stall"]) not in server._PEER_SNAPSHOT_CACHE
     finally:
         dns_release.set()
-        dns_done.wait(timeout=3.0)
+        pending_dns = [f for f in dns_futures if not f.done()]
+        if pending_dns:
+            concurrent.futures.wait(pending_dns, timeout=3.0)
+        server._PEER_SNAPSHOT_CACHE.clear()
+        server._PEER_LAST_LIVE_ROSTER.clear()
 
     # Deadline starts before TLS setup: slow load_cert_chain exhausts budget before connect()
     class SlowContext:

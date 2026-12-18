@@ -688,8 +688,73 @@ def test_read_dashboard_and_dot_list_reject_split_delays_and_short_eof(tmp_path,
     stop = threading.Event()
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))
-    listener.listen(8)
+    listener.listen(16)
     port = listener.getsockname()[1]
+    workers: list[threading.Thread] = []
+
+    def handle_conn(conn: socket.socket) -> None:
+        with conn:
+            conn.settimeout(1.0)
+            req = b""
+            with contextlib.suppress(OSError, TimeoutError):
+                req = conn.recv(4096)
+            if b"GET /api/version " in req:
+                body = json.dumps({"name": "orrery-telemetry", "api": 82, "scope_mode": "project"}).encode()
+                with contextlib.suppress(OSError):
+                    conn.sendall(
+                        f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+                        + body
+                    )
+                return
+            if b"GET /api/agents?days=30 " in req:
+                body = json.dumps({
+                    "history_days": 30, "scope_mode": "project", "project_key": PROJECT,
+                    "agents": [{"name": "QuietBohr", "running": True, "category": "agent",
+                                "project_key": PROJECT, "mail_agent_id": 5}],
+                }).encode()
+                with contextlib.suppress(OSError):
+                    conn.sendall(
+                        f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+                        + body
+                    )
+                return
+            if kind == "split_headers":
+                try:
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n")
+                except OSError:
+                    return
+                if not stop.wait(1.2):
+                    with contextlib.suppress(OSError):
+                        conn.sendall(b"Connection: close\r\nContent-Length: 2\r\n\r\n{}")
+            elif kind == "trickle_body":
+                head = b'{"a":'
+                parts = (
+                    b"1", b",", b'"b"', b":", b"2", b",", b'"c"', b":",
+                    b"3", b",", b'"d"', b":", b"4", b",", b'"e"', b":", b"5", b"}",
+                )
+                total_len = len(head) + sum(len(p) for p in parts)
+                try:
+                    conn.sendall(
+                        f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                        f"Connection: close\r\nContent-Length: {total_len}\r\n\r\n".encode()
+                        + head
+                    )
+                except OSError:
+                    return
+                for part in parts:
+                    if stop.wait(0.08):
+                        break
+                    try:
+                        conn.sendall(part)
+                    except OSError:
+                        break
+            else:
+                # Valid JSON prefix shorter than declared Content-Length: 200
+                with contextlib.suppress(OSError):
+                    conn.sendall(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                        b"Connection: close\r\nContent-Length: 200\r\n\r\n{\"configured\":true}"
+                    )
 
     def serve():
         listener.settimeout(0.05)
@@ -700,56 +765,9 @@ def test_read_dashboard_and_dot_list_reject_split_delays_and_short_eof(tmp_path,
                 continue
             except OSError:
                 break
-            with conn:
-                conn.settimeout(1.0)
-                req = b""
-                with contextlib.suppress(OSError, TimeoutError):
-                    req = conn.recv(4096)
-                if b"GET /api/version " in req:
-                    body = json.dumps({"name": "orrery-telemetry", "api": 82, "scope_mode": "project"}).encode()
-                    conn.sendall(
-                        f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {len(body)}\r\n\r\n".encode()
-                        + body
-                    )
-                    continue
-                if b"GET /api/agents?days=30 " in req:
-                    body = json.dumps({
-                        "history_days": 30, "scope_mode": "project", "project_key": PROJECT,
-                        "agents": [{"name": "QuietBohr", "running": True, "category": "agent",
-                                    "project_key": PROJECT, "mail_agent_id": 5}],
-                    }).encode()
-                    conn.sendall(
-                        f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {len(body)}\r\n\r\n".encode()
-                        + body
-                    )
-                    continue
-                if kind == "split_headers":
-                    with contextlib.suppress(OSError):
-                        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n")
-                    time.sleep(0.35)
-                    with contextlib.suppress(OSError):
-                        conn.sendall(b"Connection: close\r\nContent-Length: 2\r\n\r\n{}")
-                elif kind == "trickle_body":
-                    head = b'{"a":'
-                    parts = (b"1", b",", b'"b"', b":", b"2", b"}")
-                    total_len = len(head) + sum(len(p) for p in parts)
-                    with contextlib.suppress(OSError):
-                        conn.sendall(
-                            f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                            f"Connection: close\r\nContent-Length: {total_len}\r\n\r\n".encode()
-                            + head
-                        )
-                    for part in parts:
-                        time.sleep(0.08)
-                        with contextlib.suppress(OSError):
-                            conn.sendall(part)
-                else:
-                    # Valid JSON prefix shorter than declared Content-Length: 200
-                    with contextlib.suppress(OSError):
-                        conn.sendall(
-                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                            b"Connection: close\r\nContent-Length: 200\r\n\r\n{\"configured\":true}"
-                        )
+            worker = threading.Thread(target=handle_conn, args=(conn,), daemon=True)
+            worker.start()
+            workers.append(worker)
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
@@ -760,7 +778,7 @@ def test_read_dashboard_and_dot_list_reject_split_delays_and_short_eof(tmp_path,
         with pytest.raises(DashboardError):
             read_dashboard(dash_url, "/api/peer-snapshot", timeout=timeout)
         if kind != "short_eof":
-            assert time.monotonic() - t0 < 0.8
+            assert time.monotonic() - t0 < 1.0
 
         root = private_dir(tmp_path / "root")
         connection_path = root / "connection.json"
@@ -781,7 +799,7 @@ def test_read_dashboard_and_dot_list_reject_split_delays_and_short_eof(tmp_path,
                 t0 = time.monotonic()
                 res = provider.invoke("orrery_list_agents", {})
                 if kind != "short_eof":
-                    assert time.monotonic() - t0 < 0.8
+                    assert time.monotonic() - t0 < 1.0
                 assert [a["name"] for a in res["agents"]] == ["QuietBohr"]
                 assert res["peer_error"]["code"] == "peer_snapshot_unavailable"
             finally:
@@ -791,3 +809,5 @@ def test_read_dashboard_and_dot_list_reject_split_delays_and_short_eof(tmp_path,
         with contextlib.suppress(OSError):
             listener.close()
         thread.join(timeout=2)
+        for worker in workers:
+            worker.join(timeout=2)

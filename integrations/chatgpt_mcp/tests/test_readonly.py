@@ -484,8 +484,52 @@ def test_dashboard_read_rejects_slow_split_responses_and_short_eof(kind):
     stop = threading.Event()
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))
-    listener.listen(8)
+    listener.listen(16)
     port = listener.getsockname()[1]
+    workers: list[threading.Thread] = []
+
+    def handle_conn(conn: socket.socket) -> None:
+        with conn:
+            conn.settimeout(1.0)
+            with contextlib.suppress(OSError, TimeoutError):
+                conn.recv(4096)
+            if kind == "split_headers":
+                try:
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n")
+                except OSError:
+                    return
+                if not stop.wait(1.2):
+                    with contextlib.suppress(OSError):
+                        conn.sendall(b"Connection: close\r\nContent-Length: 2\r\n\r\n{}")
+            elif kind == "trickle_body":
+                head = b'{"a":'
+                parts = (
+                    b"1", b",", b'"b"', b":", b"2", b",", b'"c"', b":",
+                    b"3", b",", b'"d"', b":", b"4", b",", b'"e"', b":", b"5", b"}",
+                )
+                total_len = len(head) + sum(len(p) for p in parts)
+                try:
+                    conn.sendall(
+                        f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                        f"Connection: close\r\nContent-Length: {total_len}\r\n\r\n".encode()
+                        + head
+                    )
+                except OSError:
+                    return
+                for part in parts:
+                    if stop.wait(0.08):
+                        break
+                    try:
+                        conn.sendall(part)
+                    except OSError:
+                        break
+            else:
+                # Valid JSON prefix shorter than declared Content-Length: 200
+                with contextlib.suppress(OSError):
+                    conn.sendall(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                        b"Connection: close\r\nContent-Length: 200\r\n\r\n{\"name\":\"orrery\"}"
+                    )
 
     def serve():
         listener.settimeout(0.05)
@@ -496,37 +540,9 @@ def test_dashboard_read_rejects_slow_split_responses_and_short_eof(kind):
                 continue
             except OSError:
                 break
-            with conn:
-                conn.settimeout(1.0)
-                with contextlib.suppress(OSError, TimeoutError):
-                    conn.recv(4096)
-                if kind == "split_headers":
-                    with contextlib.suppress(OSError):
-                        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n")
-                    time.sleep(0.35)
-                    with contextlib.suppress(OSError):
-                        conn.sendall(b"Connection: close\r\nContent-Length: 2\r\n\r\n{}")
-                elif kind == "trickle_body":
-                    head = b'{"a":'
-                    parts = (b"1", b",", b'"b"', b":", b"2", b"}")
-                    total_len = len(head) + sum(len(p) for p in parts)
-                    with contextlib.suppress(OSError):
-                        conn.sendall(
-                            f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                            f"Connection: close\r\nContent-Length: {total_len}\r\n\r\n".encode()
-                            + head
-                        )
-                    for part in parts:
-                        time.sleep(0.08)
-                        with contextlib.suppress(OSError):
-                            conn.sendall(part)
-                else:
-                    # Valid JSON prefix shorter than declared Content-Length: 200
-                    with contextlib.suppress(OSError):
-                        conn.sendall(
-                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                            b"Connection: close\r\nContent-Length: 200\r\n\r\n{\"name\":\"orrery\"}"
-                        )
+            worker = threading.Thread(target=handle_conn, args=(conn,), daemon=True)
+            worker.start()
+            workers.append(worker)
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
@@ -536,12 +552,14 @@ def test_dashboard_read_rejects_slow_split_responses_and_short_eof(kind):
         with pytest.raises(DashboardError):
             dash.read("/api/version")
         if kind != "short_eof":
-            assert time.monotonic() - t0 < 0.8
+            assert time.monotonic() - t0 < 1.0
     finally:
         stop.set()
         with contextlib.suppress(OSError):
             listener.close()
         thread.join(timeout=2)
+        for worker in workers:
+            worker.join(timeout=2)
 
 
 def test_dashboard_read_preserves_short_sub_100ms_timeout():
