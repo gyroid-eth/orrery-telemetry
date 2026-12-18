@@ -70,6 +70,8 @@ MAX_DOCUMENT_TEXT = 4 * 128 * 1024
 MAX_PREVIEW_PNG = 4 * 1024 * 1024
 MAX_PREVIEW_SIDE = 8192
 MAX_PREVIEW_PIXELS = 8_000_000
+MAX_ANIMATION_FRAMES = 300
+MAX_ANIMATION_PIXELS = 16_000_000
 # Base64 of the largest accepted PNG plus a small JSON envelope.
 MAX_PREVIEW_UPSTREAM = MAX_PREVIEW_PNG * 4 // 3 + 64 * 1024
 MAX_DIFF_LINES = 400
@@ -472,6 +474,7 @@ def png_size(data):
     at = 8
     width = height = frames = controls = sequence = 0
     previous = None
+    has_data = False
     while at < len(data):
         if at + 12 > len(data):
             raise HistoryUnavailable('preview_unavailable')
@@ -488,7 +491,13 @@ def png_size(data):
             frames = struct.unpack_from('>I', data, at + 8)[0]
             if not frames:
                 raise HistoryUnavailable('preview_unavailable')
+            # Even a small delta frame may require a full composited canvas.
+            if frames > MAX_ANIMATION_FRAMES or frames * width * height > MAX_ANIMATION_PIXELS:
+                raise HistoryUnavailable('preview_too_large')
         elif kind == b'fcTL' and previous in (b'acTL', b'IDAT', b'fdAT') and frames and size == 26:
+            if controls >= frames or (controls and not has_data):
+                raise HistoryUnavailable('preview_unavailable')
+            has_data = False
             seq, w, h, x, y, _, _, dispose, blend = struct.unpack_from('>IIIIIHHBB', data, at + 8)
             if (seq != sequence or not w or not h or x + w > width or y + h > height
                     or (not controls and (w, h) != (width, height)) or dispose > 2 or blend > 1):
@@ -496,12 +505,13 @@ def png_size(data):
             controls += 1
             sequence += 1
         elif kind == b'IDAT' and (previous in (b'IHDR', b'IDAT') or (previous == b'fcTL' and controls == 1)):
-            pass
+            has_data |= size > 0
         elif kind == b'fdAT' and previous in (b'fcTL', b'fdAT') and controls > 1 and size >= 4:
             if struct.unpack_from('>I', data, at + 8)[0] != sequence:
                 raise HistoryUnavailable('preview_unavailable')
             sequence += 1
-        elif (kind == b'IEND' and not size and end == len(data)
+            has_data |= size > 4
+        elif (kind == b'IEND' and has_data and not size and end == len(data)
               and previous in (b'IDAT', b'fdAT') and controls == frames):
             return width, height
         else:
@@ -542,10 +552,16 @@ def project_preview(raw, *, text_limit=MAX_PREVIEW_TEXT):
             'data': base64.b64encode(decoded).decode('ascii'), 'notice': notice}
 
 
-def thumbnail_preview(preview):
+def thumbnail_preview(preview, *, resize=True):
     """Shrink only an already checked PNG; the upstream reference still grants it."""
     if preview.get('kind') != 'image':
         raise HistoryUnavailable('preview_type_denied')
+    # png_size accepts acTL only immediately after the 33-byte signature + IHDR.
+    # Inspect just the prefix, including when Pillow is unavailable.
+    if base64.b64decode(preview['data'][:56])[37:41] == b'acTL':
+        raise HistoryUnavailable('preview_type_denied')
+    if not resize:
+        return preview
     try:
         from PIL import Image
     except ImportError:
@@ -654,13 +670,11 @@ class HistoryClient:
             raise HistoryUnavailable('preview_path_denied')
         route = '/telemetry/conversation/path-image'
         limits = dict(limit=MAX_PREVIEW_UPSTREAM, too_large='preview_too_large')
-        if value.lower().endswith(('.md', '.markdown')):
-            status, raw = self._get(route + '?mobile=1', body={'name': name, 'path': value}, **limits)
-            # Old bridges only issue desktop grants. Keep their text preview
-            # without advertising a document ID that phone requests cannot use.
-            if status != 400 or not isinstance(raw, dict) or raw.get('error') != 'invalid_query':
-                self._require_preview(status, raw)
-                return self._project_file(name, raw)
+        status, raw = self._get(route + '?mobile=1', body={'name': name, 'path': value}, **limits)
+        # Only retry an unsupported query. Desktop grants cannot be used on mobile.
+        if status != 400 or not isinstance(raw, dict) or raw.get('error') != 'invalid_query':
+            self._require_preview(status, raw)
+            return self._project_file(name, raw)
         status, raw = self._get(route, body={'path': value}, **limits)
         self._require_preview(status, raw)
         return self._project_file(name, raw, issue_document=False)
@@ -691,9 +705,7 @@ class HistoryClient:
                 raise HistoryUnavailable('preview_too_large')
             return body
         preview = self._project_file(name, raw, documents=not thumbnail and not legacy)
-        if thumbnail and preview['kind'] != 'image':
-            raise HistoryUnavailable('preview_type_denied')
-        return thumbnail_preview(preview) if thumbnail and legacy else preview
+        return thumbnail_preview(preview, resize=legacy) if thumbnail else preview
 
     @staticmethod
     def _require_preview(status, raw):
