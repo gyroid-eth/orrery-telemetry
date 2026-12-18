@@ -81,6 +81,20 @@ legacy の Claude 子はインストール済みの Bash hook を継承します
 
 Codex は有効かつ人がレビュー済みの ORRERY plugin hook を使い、予約は core の共通判定で確認します。
 
+### 共有フォルダで起動した子の作業範囲
+
+親がいる子を `worktree: false`、`AGENTSTACK_CHILD_SANDBOX=off` で起動した場合、次の設定では起動ディレクトリの外という理由だけで ORRERY が編集やコマンド実行を拒否することはありません。各製品の承認設定と保護対象の予約チェックは引き続き適用されます。
+
+| ハーネス | 適用される設定 |
+| --- | --- |
+| Claude Code | `sandbox.enabled=false` |
+| Codex | `--sandbox danger-full-access` |
+| dsh | 新規起動の既定は `danger-full-access`。個別の承認モードが優先されます。 |
+| Hermes | `TERMINAL_ENV=local`。個別に Workspace を選んだ場合はその制限が優先されます。 |
+| Antigravity CLI（対話型） | 編集先と `run_command` の `Cwd` に外部パスを指定できます。 |
+
+Antigravity では `worktree` が未指定または true の子と、サンドボックスが有効な子は起動ディレクトリ内に限ります。共有子でも、インストール先・ランタイム・Git 管理領域や管理用設定ファイルの保護と、鍵の読み取り検査は継続します。
+
 ### tmux server の誤停止防止
 
 管理起動のシェルツールは、`-L` または `-S` を指定しない `tmux kill-server` を実行前に拒否します。子のシェルが `TMUX` を継承している場合、`TMUX_TMPDIR` を設定しても共有 server が選ばれることがあります。隔離した server の作成と停止には、同じ `tmux -L <名前>` を使ってください。シェルで連結したコマンドも判定し、検索語や commit message 内の文字列は通します。

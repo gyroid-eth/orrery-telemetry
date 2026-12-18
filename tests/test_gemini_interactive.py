@@ -1,5 +1,6 @@
 """Managed Antigravity child handoff, permissions, roster and resume."""
 
+import io
 import json
 import re
 import subprocess
@@ -453,6 +454,91 @@ GUARD_CHECKS = (
     "check-agent-registered.sh",
     "check-file-reservation.sh",
 )
+
+
+@pytest.mark.parametrize("managed", ["shared"], indirect=True)
+@pytest.mark.parametrize("sandbox", ["off", "on"])
+@pytest.mark.parametrize("instance", [False, True])
+def test_shared_child_guard_uses_launch_plan(managed, monkeypatch, capsys, sandbox, instance):
+    runtime, cwd, state = managed
+    assert state["gemini_launch"]["worktree"] is False
+    monkeypatch.setenv("AGENTSTACK_RUNTIME_DIR", str(runtime))
+    monkeypatch.setenv("AGENTSTACK_PROJECT_KEY", PROJECT)
+    monkeypatch.setenv("AGENT_NAME", NAME)
+    monkeypatch.setenv("AGENTSTACK_CHILD_SANDBOX", sandbox)
+    monkeypatch.setattr(agy, "_instance_active", lambda: instance)
+    monkeypatch.setattr(sys, "argv", ["agy", "guard"])
+    calls = []
+
+    def hook(argv, **kw):
+        calls.append((Path(argv[-1]).name, json.loads(kw["input"])))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(agy.subprocess, "run", hook)
+
+    def invoke(name, **args):
+        event = {"conversationId": SID, "toolCall": {"name": name, "args": args}}
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(event).encode())))
+        assert agy.main() == 0
+        return json.loads(capsys.readouterr().out)
+
+    outside = cwd.parent / "sibling"
+    outside.mkdir()
+    edit = invoke("replace_file_content", TargetFile="../sibling/file")
+    shell = invoke("run_command", Cwd=str(outside), CommandLine="printf OK")
+    if sandbox == "on":
+        assert edit["decision"] == shell["decision"] == "deny"
+        assert not calls
+    else:
+        assert edit == {"decision": "allow"}
+        assert shell == {"decision": "allow", "overwrite": {"Cwd": str(outside)}}
+        assert [name for name, _ in calls] == [*GUARD_CHECKS, *GUARD_CHECKS[:2]]
+        assert calls[2][1]["tool_input"]["file_path"] == str(outside / "file")
+        assert calls[-1][1]["cwd"] == str(outside)
+
+
+@pytest.mark.parametrize("worktree", [True, None, 0, "false"])
+def test_external_paths_require_explicit_false(tmp_path, worktree):
+    cwd = tmp_path / "child"
+    for name, args in [("replace_file_content", {"TargetFile": "../file"}),
+                       ("run_command", {"Cwd": "..", "CommandLine": "printf OK"})]:
+        event = {"toolCall": {"name": name, "args": args}}
+        assert agy.guard(event, cwd, runtime=tmp_path / "runtime", worktree=worktree)["decision"] == "deny"
+
+
+def test_shared_child_keeps_path_and_hook_denials(tmp_path, monkeypatch):
+    cwd = tmp_path / "child"
+    cwd.mkdir()
+    runtime = tmp_path / "runtime"
+    monkeypatch.setenv("AGENTSTACK_HOME", str(tmp_path / "install"))
+    monkeypatch.setenv("AGENTSTACK_CHILD_SANDBOX", "off")
+    (cwd / "alias").symlink_to(runtime, target_is_directory=True)
+    calls = []
+
+    def hook(argv, **kw):
+        calls.append(Path(argv[-1]).name)
+        return SimpleNamespace(returncode=2 if calls[-1] == refused else 0)
+
+    monkeypatch.setattr(agy.subprocess, "run", hook)
+
+    def denied(name, **args):
+        event = {"toolCall": {"name": name, "args": args}}
+        assert agy.guard(event, cwd, runtime=runtime, worktree=False)["decision"] == "deny"
+
+    refused = None
+    for path in ("../install", "../runtime", "alias", "../repo/.git"):
+        denied("replace_file_content", TargetFile=path + "/file")
+        denied("run_command", Cwd=path, CommandLine="printf OK")
+    for base in ("", "../repo/"):
+        for path in (".agents/hooks.json", ".agents/mcp_config.json", str(agy.TOOL_REFUSAL_RULE)):
+            denied("replace_file_content", TargetFile=base + path)
+    assert not calls
+    for refused in GUARD_CHECKS:
+        denied("replace_file_content", TargetFile="../file")
+        assert calls[-1] == refused
+    refused = GUARD_CHECKS[0]
+    denied("run_command", Cwd="..", CommandLine="printf OK")
+    assert calls[-1] == refused
 
 
 @pytest.mark.parametrize("timed_out_hook", GUARD_CHECKS)

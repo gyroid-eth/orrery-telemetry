@@ -1633,13 +1633,25 @@ def user_guard(event, cwd, *, post=False):
     return _run_guard_hooks([hook], payload, cwd)
 
 
-def guard(event, cwd, *, runtime, instance=False, standalone=False, post=False):
+def guard(event, cwd, *, runtime, instance=False, standalone=False, worktree=True, post=False):
     tool = event["toolCall"]
     name, args = tool["name"], tool["args"]
     inputs = {}
     overwrite = None
     reservation_target = None
     protected = _workspace_protected_roots(cwd, runtime)
+    shared = not standalone and worktree is False and not _terminal_sandbox(False)
+
+    def blocked_location(path):
+        if any(path.is_relative_to(root) for root in protected):
+            return True
+        if standalone or path.is_relative_to(cwd):
+            return False
+        # The installation exception for a selected worktree ends at its boundary.
+        install = Path(os.environ.get("AGENTSTACK_HOME") or _home()).resolve()
+        return (not shared or path.is_relative_to(install)
+                or any(part.casefold() == ".git" for part in path.parts))
+
     if post and (name not in WRITE_TOOLS or event.get("error") not in (None, "", False)):
         return {"decision": "allow"}
     if name in WRITE_TOOLS:
@@ -1648,10 +1660,11 @@ def guard(event, cwd, *, runtime, instance=False, standalone=False, post=False):
         inside = target.is_relative_to(cwd)
         parts = target.relative_to(cwd).parts if inside else target.parts
         if not post and (args.get("IsArtifact") or (instance and args.get("ArtifactMetadata"))
-                or (not standalone and not inside)
-                or any(target.is_relative_to(root) for root in protected)
+                or blocked_location(target)
+                or (shared and not inside and any(target.match(pattern) for pattern in (
+                    ".agents/hooks.json", ".agents/mcp_config.json", TOOL_REFUSAL_RULE)))
                 or any(part.casefold() == ".git" for part in parts)
-                    or target == (cwd / TOOL_REFUSAL_RULE).resolve()
+                or target == (cwd / TOOL_REFUSAL_RULE).resolve()
                 or target in {(cwd / ".agents" / filename).resolve()
                               for filename in ("hooks.json", "mcp_config.json")}):
             return {"decision": "deny", "reason": "Edit files only in the child worktree"}
@@ -1660,7 +1673,7 @@ def guard(event, cwd, *, runtime, instance=False, standalone=False, post=False):
             reservation_target = args[path_key]
     elif name == "run_command":
         workdir = (cwd / Path(args.get("Cwd") or cwd)).resolve()
-        if (not standalone and not workdir.is_relative_to(cwd)) or any(workdir.is_relative_to(root) for root in protected):
+        if blocked_location(workdir):
             return {"decision": "deny", "reason": "Run the command inside the child worktree"}
         if args.get("BypassSandbox") and os.environ.get("AGENTSTACK_CHILD_SANDBOX") == "on":
             return {"decision": "deny", "reason": "Use a sandboxed command inside the child worktree"}
@@ -1812,6 +1825,7 @@ def main():
                                                 project_key=os.environ["AGENTSTACK_PROJECT_KEY"])
                 plan = state["gemini_launch"]
                 decision = guard(event, Path(plan["cwd"]), runtime=runtime, post=post,
+                                 worktree=plan.get("worktree"),
                                  instance=active, standalone=active and plan.get("standalone") is True)
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
             decision = {"decision": "deny", "reason": "ORRERY could not check the child worktree"}

@@ -76,6 +76,20 @@ When the terminal sandbox is disabled, managed Antigravity children receive `exe
 
 Codex uses the enabled and human-reviewed ORRERY plugin hooks, and reservations go through the shared core check.
 
+### Child access from a shared folder
+
+For parented children launched with `worktree: false` and `AGENTSTACK_CHILD_SANDBOX=off`, ORRERY allows edits and command working directories outside the launch directory under the settings below. Native approval rules and reservation checks for protected roots still apply.
+
+| Harness | Effective setting |
+| --- | --- |
+| Claude Code | `sandbox.enabled=false` |
+| Codex | `--sandbox danger-full-access` |
+| dsh | New launches default to `danger-full-access`. A separate approval mode takes precedence. |
+| Hermes | `TERMINAL_ENV=local`. An explicit Workspace selection takes precedence. |
+| Interactive Antigravity CLI | Edit targets and the `Cwd` of `run_command` can use external paths. |
+
+Antigravity keeps these paths inside the launch directory for sandboxed children and children with a missing or true `worktree` flag. Shared children retain checks for installation and runtime paths, Git metadata, managed configuration files and key reads.
+
 ### Preventing accidental tmux server shutdown
 
 Managed shell tools refuse `tmux kill-server` without `-L` or `-S`. Setting `TMUX_TMPDIR` can still select the shared server when the child shell inherits `TMUX`. Use the same `tmux -L <name>` to start and stop an isolated server. The guard checks commands in shell chains and allows text in search patterns and commit messages.
