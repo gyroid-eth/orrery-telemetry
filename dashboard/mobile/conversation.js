@@ -483,7 +483,9 @@ SOFTWARE.
 (()=>{'use strict';
 const make=(t,c,txt)=>{const e=document.createElement(t);if(c)e.className=c;if(txt!==undefined)e.textContent=txt;return e;};
 const MAX_BYTES=768*1024,MAX_KEPT=200,POLL=5000;
-const MAX_PREVIEW_BYTES=6*1024*1024,MAX_SIDE=8192,MAX_PIXELS=8000000,REF=/^[a-f0-9]{32}$/,BASE64=/^(?:[A-Za-z0-9+/]{4})+(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const MAX_PREVIEW_BYTES=6*1024*1024,MAX_SIDE=8192,MAX_PIXELS=8000000,REF=/^[a-f0-9]{32}$/;
+// Repeating a capture group per quartet can exhaust the regexp stack on large PNGs.
+const BASE64=/^[A-Za-z0-9+/]+={0,2}$/;
 let capability=null,gen=0,timer=0,name='',baseName='',relayPrefix='',machineSlug='',root=null,list=null,status=null,olderButton=null,retryButton=null;
 /* Longer than the relay's 15-second wait for cockpit, so its own answer arrives first. */
 const WAIT=20000;
@@ -1249,7 +1251,7 @@ async function loadThumbnail(item){
 /* Checked again here: a PNG data URL from strict base64 within the relay's
    side and pixel limits. */
 function pngSource(v){
- return v&&v.kind==='image'&&(v.mime===undefined||v.mime==='image/png')&&typeof v.data==='string'&&v.data.length<=MAX_PREVIEW_BYTES&&BASE64.test(v.data)&&v.data.startsWith('iVBORw0KGgo')
+ return v&&v.kind==='image'&&(v.mime===undefined||v.mime==='image/png')&&typeof v.data==='string'&&v.data.length<=MAX_PREVIEW_BYTES&&v.data.length%4===0&&BASE64.test(v.data)&&v.data.startsWith('iVBORw0KGgo')
   &&Number.isInteger(v.width)&&Number.isInteger(v.height)&&v.width>0&&v.height>0&&v.width<=MAX_SIDE&&v.height<=MAX_SIDE&&v.width*v.height<=MAX_PIXELS
   ?'data:image/png;base64,'+v.data:null;
 }
