@@ -430,6 +430,17 @@ def test_dashboard_origins_follow_setting_precedence_and_safe_env_writer(tmp_pat
     assert loaded.stdout == chosen[variable]
 
 
+def test_temporary_browser_override_survives_reinstall_as_a_literal_path(tmp_path):
+    home, chosen = _previous_install(tmp_path)
+    key = "AGENTSTACK_TEMPORARY_BROWSER_EXECUTABLE"
+    variable = "TEMPORARY_BROWSER_EXECUTABLE"
+    executable = "/Applications/Browser's App/Contents/MacOS/Browser"
+    _write_env_sh_like_the_installer(home, {**chosen, variable: executable})
+    assert _resolve_like_the_installer(home, variable) == [executable]
+    assert _resolve_like_the_installer(home, variable, env={key: "/usr/bin/chromium"}) == ["/usr/bin/chromium"]
+    assert _resolve_like_the_installer(home, variable, env={key: ""}) == [""]
+
+
 @pytest.mark.parametrize("dry_run", [True, False])
 @pytest.mark.parametrize("value", ["https://*.example", "https://example/path", "https://example\nhttp://other.example",
                                     'https://example";raise SystemExit(0);#', "http://$(touch marker)"])
@@ -924,6 +935,40 @@ def _load_env(home: pathlib.Path, lib: pathlib.Path, script: str, **extra: str) 
     )
     assert result.returncode == 0, result.stderr
     return result.stdout.splitlines()
+
+
+@pytest.mark.parametrize("choice", ["installed", "explicit", "auto"])
+def test_temporary_browser_override_survives_launcher_loading(tmp_path, choice):
+    home = _home_with_installed_env(tmp_path)
+    key = "AGENTSTACK_TEMPORARY_BROWSER_EXECUTABLE"
+    browser_bin = tmp_path / "browsers"
+    browser_bin.mkdir()
+    browsers = {
+        "installed": browser_bin / "Browser's Installed App",
+        "explicit": browser_bin / "Explicit Browser",
+        "auto": browser_bin / "chromium",
+    }
+    for path in browsers.values():
+        path.touch()
+        path.chmod(0o700)
+    with (home / ".agentstack" / "env.sh").open("a", encoding="utf-8") as env_file:
+        env_file.write(f"export {key}={shlex.quote(str(browsers['installed']))}\n")
+    launcher_env = {"installed": {}, "explicit": {key: str(browsers["explicit"])}, "auto": {key: ""}}
+    lines = _load_env(
+        home,
+        LAUNCH_LIB,
+        "ags_load_env\n"
+        f"PATH={shlex.quote(str(browser_bin))} {shlex.quote(sys.executable)} - <<'PY'\n"
+        "import sys\n"
+        "from hooks import child_tools\n"
+        "sys.platform = 'linux'\n"
+        "child_tools.running_in_wsl = lambda: False\n"
+        "print(child_tools.temporary_browser_selection().executable)\n"
+        "PY\n",
+        PYTHONPATH=str(ROOT),
+        **launcher_env[choice],
+    )
+    assert lines == [str(browsers[choice])]
 
 
 def test_contributor_repro_explicit_project_key_survives_ags_load_env(tmp_path):
