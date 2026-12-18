@@ -1,14 +1,20 @@
 """Isolated tests for the dot MCP tool provider and recipient references."""
 from __future__ import annotations
 
+import contextlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import socket
+import threading
+import time
 from unittest import mock
 
 import pytest
 
 from orrery_chatgpt_mcp import dot_tools
-from orrery_chatgpt_mcp.dot_binding import load_binding, load_connection, write_binding_profile
+from orrery_chatgpt_mcp.dot_binding import load_binding, load_connection, read_dashboard, write_binding_profile
 from orrery_chatgpt_mcp.dot_tools import create_provider
-from orrery_chatgpt_mcp.model import ToolError
+from orrery_chatgpt_mcp.model import Dashboard, DashboardError, ToolError
 from orrery_chatgpt_mcp.server import Config
 from dot_test_support import (
     INSTANCE,
@@ -538,3 +544,270 @@ def test_list_muse_bridge_identity_running_only_and_history_search(tmp_path):
         assert history["summary"]["bridges"] == dict(total=1, running=0, self_present=False)
     finally:
         provider.close()
+
+
+def test_list_agents_keeps_awake_peer_exposes_stale_metadata_and_blocks_stale_send(tmp_path):
+    provider, runtime, dashboard = _provider(tmp_path, enable_send=True)
+    try:
+        dashboard.peer_snapshot = {
+            "configured": True,
+            "machines": [
+                {"peer_id": "local", "name": "local", "isLocal": True,
+                 "connection": {"state": "connected", "auth_state": "verified",
+                                "directory_stale": False, "directory_synced_at": 111,
+                                "stale": False, "last_seen_ts": 111, "offline_since": None}},
+                {"peer_id": "peer-awake", "name": "peer-awake", "isLocal": False,
+                 "connection": {"state": "connected", "auth_state": "verified",
+                                "directory_stale": False, "directory_synced_at": 500,
+                                "stale": False, "last_seen_ts": 500, "offline_since": None}},
+                {"peer_id": "peer-sleep", "name": "peer-sleep", "isLocal": False,
+                 "connection": {"state": "degraded", "auth_state": "verified",
+                                "directory_stale": True, "directory_synced_at": 300,
+                                "stale": True, "last_seen_ts": 300, "offline_since": 450,
+                                "next_retry_at": 465}},
+            ],
+            "agents": [
+                {"peer_id": "local", "name": "QuietBohr", "isLocal": True, "agent_id": 5},
+                {"peer_id": "peer-awake", "name": "AwakeWorker", "agent_id": 9, "isLocal": False,
+                 "program": "claude-code", "running": True, "act_state": "work",
+                 "directory_stale": False, "stale": False, "last_seen_ts": 500, "offline_since": None},
+                {"peer_id": "peer-sleep", "name": "SleepWorker", "agent_id": 11, "isLocal": False,
+                 "program": "codex", "running": False, "act_state": "unknown",
+                 "directory_stale": True, "stale": True, "last_seen_ts": 300, "offline_since": 450},
+            ],
+        }
+
+        # running_only=True returns local + awake peer agents, and exposes degraded metadata on machines
+        live = provider.invoke("orrery_list_agents", {})
+        assert live["peer_error"] is None
+        assert live["peer_configured"] is True
+        assert {(a["machine"], a["name"]) for a in live["agents"]} == {
+            ("local", "QuietBohr"), ("peer-awake", "AwakeWorker"),
+        }
+        sleep_machine = next(m for m in live["machines"] if m["peer_id"] == "peer-sleep")
+        assert sleep_machine["connection"]["state"] == "degraded"
+        assert sleep_machine["connection"]["stale"] is True
+        assert sleep_machine["connection"]["last_seen_ts"] == 300
+        assert sleep_machine["connection"]["offline_since"] == 450
+
+        # running_only=False surfaces the sleeping peer's last-observed agent clearly marked stale
+        all_rows = provider.invoke("orrery_list_agents", {"running_only": False})
+        sleep_row = next(a for a in all_rows["agents"] if a["name"] == "SleepWorker")
+        assert sleep_row["running"] is None
+        assert sleep_row["act_state"] == "unknown"
+        assert sleep_row["stale"] is True
+        assert sleep_row["last_seen_ts"] == 300
+        assert sleep_row["offline_since"] == 450
+
+        # Sending to stale sleeping peer fails closed; sending to awake peer succeeds
+        with pytest.raises(ToolError) as exc:
+            provider.invoke("orrery_send_message", {
+                "recipient_ref": sleep_row["recipient_ref"],
+                "subject": "hi", "body": "wake up", "idempotency_key": "stale-send-1",
+            })
+        assert exc.value.code == "peer_unavailable_or_stale"
+
+        awake_row = next(a for a in live["agents"] if a["name"] == "AwakeWorker")
+        sent = provider.invoke("orrery_send_message", {
+            "recipient_ref": awake_row["recipient_ref"],
+            "subject": "hi", "body": "task", "idempotency_key": "awake-send-1",
+        })
+        assert sent["status"] == "accepted"
+        assert runtime.sent[-1]["to"] == ["@AwakeWorker@peer-awake"]
+    finally:
+        provider.close()
+
+
+def test_list_agents_bounds_slow_peer_snapshot_below_dashboard_default_timeout(tmp_path, monkeypatch):
+    root = private_dir(tmp_path / "root")
+    connection_path = root / "connection.json"
+    connection_profile(root)
+    profile_path = root / "binding.json"
+    write_binding_profile(
+        profile_path, name="DotCommander", agent_id=7, project_key=PROJECT,
+        connection=str(connection_path), lock_path=str(root / "binding.lock"),
+    )
+    runtime = StubRuntime(load_binding(profile_path), load_connection(connection_path))
+    release = threading.Event()
+
+    class SlowSnapshotHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_GET(self):
+            if self.path == "/api/version":
+                body = json.dumps({"name": "orrery-telemetry", "api": 82, "scope_mode": "project"}).encode()
+            elif self.path == "/api/agents?days=30":
+                body = json.dumps({
+                    "history_days": 30, "scope_mode": "project", "project_key": PROJECT,
+                    "agents": [{"name": "QuietBohr", "running": True, "category": "agent",
+                                "project_key": PROJECT, "mail_agent_id": 5}],
+                }).encode()
+            elif self.path == "/api/peer-snapshot":
+                release.wait(timeout=5.0)
+                body = json.dumps({"configured": True, "machines": [], "agents": []}).encode()
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), SlowSnapshotHandler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    monkeypatch.setattr(dot_tools, "_PEER_SNAPSHOT_READ_TIMEOUT", 0.3)
+    try:
+        with mock.patch.object(dot_tools.DotRuntime, "open", classmethod(lambda cls, path, **kw: runtime)):
+            provider = create_provider(
+                {"binding_path": str(profile_path), "state_dir": str(private_dir(tmp_path / "state"))},
+                Dashboard(f"http://127.0.0.1:{httpd.server_port}", timeout=5.0),
+            )
+            try:
+                t0 = time.monotonic()
+                res = provider.invoke("orrery_list_agents", {})
+                dt = time.monotonic() - t0
+                assert dt < 1.5
+                assert [a["name"] for a in res["agents"]] == ["QuietBohr"]
+                assert res["peer_error"]["code"] == "peer_snapshot_unavailable"
+            finally:
+                provider.close()
+    finally:
+        release.set()
+        httpd.shutdown()
+        httpd.server_close()
+
+
+@pytest.mark.parametrize("kind", ["split_headers", "trickle_body", "short_eof"])
+def test_read_dashboard_and_dot_list_reject_split_delays_and_short_eof(tmp_path, monkeypatch, kind):
+    stop = threading.Event()
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(16)
+    port = listener.getsockname()[1]
+    workers: list[threading.Thread] = []
+
+    def handle_conn(conn: socket.socket) -> None:
+        with conn:
+            conn.settimeout(1.0)
+            req = b""
+            with contextlib.suppress(OSError, TimeoutError):
+                req = conn.recv(4096)
+            if b"GET /api/version " in req:
+                body = json.dumps({"name": "orrery-telemetry", "api": 82, "scope_mode": "project"}).encode()
+                with contextlib.suppress(OSError):
+                    conn.sendall(
+                        f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+                        + body
+                    )
+                return
+            if b"GET /api/agents?days=30 " in req:
+                body = json.dumps({
+                    "history_days": 30, "scope_mode": "project", "project_key": PROJECT,
+                    "agents": [{"name": "QuietBohr", "running": True, "category": "agent",
+                                "project_key": PROJECT, "mail_agent_id": 5}],
+                }).encode()
+                with contextlib.suppress(OSError):
+                    conn.sendall(
+                        f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+                        + body
+                    )
+                return
+            if kind == "split_headers":
+                try:
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n")
+                except OSError:
+                    return
+                if not stop.wait(1.2):
+                    with contextlib.suppress(OSError):
+                        conn.sendall(b"Connection: close\r\nContent-Length: 2\r\n\r\n{}")
+            elif kind == "trickle_body":
+                head = b'{"a":'
+                parts = (
+                    b"1", b",", b'"b"', b":", b"2", b",", b'"c"', b":",
+                    b"3", b",", b'"d"', b":", b"4", b",", b'"e"', b":", b"5", b"}",
+                )
+                total_len = len(head) + sum(len(p) for p in parts)
+                try:
+                    conn.sendall(
+                        f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                        f"Connection: close\r\nContent-Length: {total_len}\r\n\r\n".encode()
+                        + head
+                    )
+                except OSError:
+                    return
+                for part in parts:
+                    if stop.wait(0.08):
+                        break
+                    try:
+                        conn.sendall(part)
+                    except OSError:
+                        break
+            else:
+                # Valid JSON prefix shorter than declared Content-Length: 200
+                with contextlib.suppress(OSError):
+                    conn.sendall(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                        b"Connection: close\r\nContent-Length: 200\r\n\r\n{\"configured\":true}"
+                    )
+
+    def serve():
+        listener.settimeout(0.05)
+        while not stop.is_set():
+            try:
+                conn, _ = listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            worker = threading.Thread(target=handle_conn, args=(conn,), daemon=True)
+            worker.start()
+            workers.append(worker)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        dash_url = f"http://127.0.0.1:{port}"
+        timeout = 0.25 if kind != "short_eof" else 1.0
+        t0 = time.monotonic()
+        with pytest.raises(DashboardError):
+            read_dashboard(dash_url, "/api/peer-snapshot", timeout=timeout)
+        if kind != "short_eof":
+            assert time.monotonic() - t0 < 1.0
+
+        root = private_dir(tmp_path / "root")
+        connection_path = root / "connection.json"
+        connection_profile(root)
+        profile_path = root / "binding.json"
+        write_binding_profile(
+            profile_path, name="DotCommander", agent_id=7, project_key=PROJECT,
+            connection=str(connection_path), lock_path=str(root / "binding.lock"),
+        )
+        runtime = StubRuntime(load_binding(profile_path), load_connection(connection_path))
+        monkeypatch.setattr(dot_tools, "_PEER_SNAPSHOT_READ_TIMEOUT", 0.25 if kind != "short_eof" else 1.0)
+        with mock.patch.object(dot_tools.DotRuntime, "open", classmethod(lambda cls, path, **kw: runtime)):
+            provider = create_provider(
+                {"binding_path": str(profile_path), "state_dir": str(private_dir(tmp_path / "state"))},
+                Dashboard(dash_url, timeout=5.0),
+            )
+            try:
+                t0 = time.monotonic()
+                res = provider.invoke("orrery_list_agents", {})
+                if kind != "short_eof":
+                    assert time.monotonic() - t0 < 1.0
+                assert [a["name"] for a in res["agents"]] == ["QuietBohr"]
+                assert res["peer_error"]["code"] == "peer_snapshot_unavailable"
+            finally:
+                provider.close()
+    finally:
+        stop.set()
+        with contextlib.suppress(OSError):
+            listener.close()
+        thread.join(timeout=2)
+        for worker in workers:
+            worker.join(timeout=2)
