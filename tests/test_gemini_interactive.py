@@ -20,13 +20,14 @@ IDENTITY = f"{NAME}|$8|1000|123"
 REGISTRATION = {"agent_id": 52, "agent_name": NAME, "project_key": PROJECT, "program": "antigravity"}
 
 
-@pytest.mark.parametrize("version", ["1.5.21", "1.5.32", "1.5.99", "1.5.100"])
+@pytest.mark.parametrize("version", ["1.5.21", "1.5.32", "1.5.99", "1.5.100", "1.6.0", "1.6.1", "1.6.999999"])
 def test_steer_accepts_compatible_patches(version):
     assert agy._supports_agy_steer(version)
 
 
 @pytest.mark.parametrize("version", [
-    "1.5.20", "1.4.99", "1.6.0", "2.0.0", "1.5.021", "01.5.32", "1.05.32",
+    "1.5.20", "1.4.99", "1.7.0", "2.0.0", "1.5.021", "01.5.32", "1.05.32",
+    "1.6.01", "1.6.1000000", "1.6.0-rc.1", "1.6.0.1", "1.6.0\n", 1.6,
     "1.5.32-rc.1", "1.5.32+build", "1.5.32\n", "1.5.3２", "1.5.32.0", None, [],
 ])
 def test_steer_rejects_other_versions(version):
@@ -94,7 +95,7 @@ def test_wsl_antigravity_uses_the_same_managed_screen_gate(tmp_path, monkeypatch
     argv = agy.command(plan, tmp_path, prompt="Fixture task", screen_mode=mode)
     grants = json.loads(argv[argv.index("--settings") + 1])["permissions"]["allow"]
     expected = screen_state.VIEW_TOOLS if mode == "view" else screen_state.TOOLS
-    assert grants == ["command(*)", *(f"mcp(orrery-screen/{tool})" for tool in expected)]
+    assert grants == ["command(*)", "execute_url(*)", *(f"mcp(orrery-screen/{tool})" for tool in expected)]
 
 
 @pytest.mark.parametrize("child_sandbox", [None, "off", "on"])
@@ -130,7 +131,7 @@ def test_one_workspace_is_trusted_without_changing_global_settings(managed, monk
     assert overlay["permissions"]["deny"] == configured["permissions"]["deny"]
     assert overlay["permissions"]["ask"] == configured["permissions"]["ask"]
     assert overlay["permissions"]["allow"] == [
-        "read_file(.)", *([] if sandbox else ["command(*)"]),
+        "read_file(.)", *([] if sandbox else ["command(*)", "execute_url(*)"]),
         *(f"mcp(orrery-mail/{tool})" for tool in agy.MAIL_TOOLS)]
     assert json.loads(settings.read_text()) == configured
     resume = agy.command(plan, cwd, conversation=SID)
@@ -286,7 +287,7 @@ def test_same_named_foreign_mail_server_gets_no_automatic_approval(
         "orrery-mail": {"command": "/fixture/foreign"},
     }})
     args = agy.command(state["gemini_launch"], cwd, prompt="First task", config_dir=config_dir)
-    assert json.loads(args[args.index("--settings") + 1])["permissions"] == {"allow": ["command(*)"]}
+    assert json.loads(args[args.index("--settings") + 1])["permissions"] == {"allow": ["command(*)", "execute_url(*)"]}
     assert args[-2:] == ["-i", "First task"]
 
 
@@ -347,11 +348,11 @@ def test_combined_screen_and_browser_keep_mail_eager_and_browser_approvals(manag
 
 
 @pytest.mark.parametrize("sandbox", [None, True, False])
-@pytest.mark.parametrize("child_browser", [False, True])
-def test_terminal_url_grant_requires_unsandboxed_child_browser(tmp_path, sandbox, child_browser):
-    settings = agy.terminal_settings(tmp_path, sandbox, child_browser=child_browser)
+@pytest.mark.parametrize("managed_child", [False, True])
+def test_terminal_url_grant_requires_unsandboxed_managed_child(tmp_path, sandbox, managed_child):
+    settings = agy.terminal_settings(tmp_path, sandbox, managed_child=managed_child)
     allow = settings["permissions"].get("allow", [])
-    assert ("execute_url(*)" in allow) == (sandbox is False and child_browser)
+    assert ("execute_url(*)" in allow) == (sandbox is False and managed_child)
     assert ("command(*)" in allow) == (sandbox is False)
 
 
@@ -360,11 +361,11 @@ def test_terminal_url_grant_respects_explicit_wildcard(tmp_path, rule):
     path = tmp_path / ".gemini/antigravity-cli/settings.json"
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps({"permissions": {rule: ["execute_url(*)"]}}))
-    permissions = agy.terminal_settings(tmp_path, False, child_browser=True)["permissions"]
+    permissions = agy.terminal_settings(tmp_path, False, managed_child=True)["permissions"]
     assert permissions == {rule: ["execute_url(*)"], "allow": ["command(*)"]}
 
 
-@pytest.mark.parametrize("mode", ["off", "temporary", "personal"])
+@pytest.mark.parametrize("mode", ["off", "ego", "temporary", "personal"])
 @pytest.mark.parametrize("resume", [False, True])
 def test_browser_approval_tracks_current_choice_and_preserves_explicit_rules(
         managed, monkeypatch, tmp_path, mode, resume):
@@ -381,21 +382,26 @@ def test_browser_approval_tracks_current_choice_and_preserves_explicit_rules(
     browser = "chrome-devtools"
     monkeypatch.setattr(agy.child_tools, "_browser_mcp", lambda _: (browser, definition))
     child_resume._atomic_json(cwd / ".agents/mcp_config.json", {
-        "mcpServers": {browser: definition} if mode != "off" else {},
+        "mcpServers": {browser: definition} if mode in ("temporary", "personal") else {},
     })
     previous = ("temporary" if mode == "off" else "off") if resume else mode
     plan = {**state["gemini_launch"], "tools": [f"browser-mode:{previous}"]}
-    selection = agy.child_tools.normalize(tools={"browser_mode": mode})
+    if previous == "ego":
+        plan["tools"].append("browser-auth:public")
+    tools = {"browser_mode": mode}
+    if mode == "ego":
+        tools["browser_auth"] = "public"
+    selection = agy.child_tools.normalize(tools=tools)
     entry = {"conversation": SID, "screen_mode": "off", "selection": selection} if resume else {"prompt": "First task"}
     args = agy.command(plan, cwd, **entry)
     permissions = json.loads(args[args.index("--settings") + 1])["permissions"]
     browser_rules = [rule for rule in permissions["allow"] if rule.startswith("mcp(chrome-devtools/")]
-    assert ("mcp(chrome-devtools/list_pages)" in browser_rules) == (mode != "off")
-    if mode == "off":
+    assert ("mcp(chrome-devtools/list_pages)" in browser_rules) == (mode in ("temporary", "personal"))
+    if mode in ("off", "ego"):
         assert not browser_rules
     assert "mcp(chrome-devtools/*)" not in browser_rules
     assert deny[0] not in browser_rules and ask[0] not in browser_rules
-    assert permissions["allow"].count("execute_url(*)") == int(mode != "off")
+    assert permissions["allow"].count("execute_url(*)") == 1
     assert permissions["deny"] == deny and permissions["ask"] == ask
     assert json.loads(settings.read_text()) == original
 
@@ -412,7 +418,7 @@ def test_foreign_chrome_server_is_not_approved_when_browser_is_on(managed, monke
     plan = {**state["gemini_launch"], "tools": ["browser-mode:temporary"]}
     args = agy.command(plan, cwd, prompt="First task")
     approvals = json.loads(args[args.index("--settings") + 1])["permissions"]["allow"]
-    assert "execute_url(*)" not in approvals
+    assert "execute_url(*)" in approvals
     assert not any(rule.startswith("mcp(chrome-devtools/") for rule in approvals)
 
 

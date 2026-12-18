@@ -120,7 +120,7 @@ def prepared_steer(tmp_path, proof_pane):
 
 @pytest.mark.parametrize('raw', [None, '{}', '{"queuedMessages":"queue"}',
                                  '{"queuedMessages":"send-immediately"}'])
-@pytest.mark.parametrize('version', ['1.5.21', '1.5.22', '1.5.27', '1.5.28', '1.5.29', '1.5.32'])
+@pytest.mark.parametrize('version', ['1.5.21', '1.5.22', '1.5.27', '1.5.28', '1.5.29', '1.5.32', '1.6.0'])
 def test_live_proof_renews_and_is_removed_on_exit(prepared_steer, monkeypatch, raw, version):
     command, env, settings = prepared_steer
     if raw is not None:
@@ -255,7 +255,7 @@ def test_status_changes_withdraw_proof_and_clear_live_observation(prepared_steer
     assert command('show-options', '-pqv', '-t', pane, agy.AGY_STEER_STATE) == marker
 
 
-@pytest.mark.parametrize('version', ['1.5.20', '1.6.0', '2.0', '10.1.2.3'])
+@pytest.mark.parametrize('version', ['1.5.20', '1.7.0', '2.0', '10.1.2.3'])
 def test_unsupported_version_names_the_refusal_without_a_proof(prepared_steer, monkeypatch, version):
     command, env, settings = prepared_steer
     launch = agy._steer_settings(settings.parents[2], env)
@@ -302,8 +302,8 @@ def test_unsupported_marker_publishes_only_a_plain_antigravity_version(prepared_
 def test_unsupported_marker_is_withdrawn_without_an_observation(proof_pane):
     command, env = proof_pane
     pane = env['TMUX_PANE']
-    agy._set_steer_proof(env, 'v1:unsupported-version:1.6.0')
-    agy._observe_steer_status(env, {'product': 'antigravity', 'version': '1.6.0', 'agent_state': 'working'})
+    agy._set_steer_proof(env, 'v1:unsupported-version:1.7.0')
+    agy._observe_steer_status(env, {'product': 'antigravity', 'version': '1.7.0', 'agent_state': 'working'})
     assert command('show-options', '-pqv', '-t', pane, agy.AGY_STEER_STATE) == ''
 
 

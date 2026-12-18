@@ -303,8 +303,8 @@ def _revoke_failed_steer_observation(env, path, observed_ns, observation=None):
 
 def _supports_agy_steer(version):
     # Empty queues omit pending_input_count. Recheck that contract for each new minor.
-    match = isinstance(version, str) and re.fullmatch(r"1\.5\.([1-9][0-9]{1,5})", version)
-    return bool(match) and int(match[1]) >= 21
+    match = isinstance(version, str) and re.fullmatch(r"1\.([56])\.(0|[1-9][0-9]{0,5})", version)
+    return bool(match) and (match[1] == "6" or int(match[2]) >= 21)
 
 
 def _observe_steer_status(env, payload):
@@ -744,7 +744,7 @@ def _prompt_with_mcp_tools(prompt, *, managed_mail, parent, browser_mode):
     return "\n\n".join([*instructions, prompt])
 
 
-def terminal_settings(home, sandbox: bool | None, *, child_browser=False):
+def terminal_settings(home, sandbox: bool | None, *, managed_child=False):
     try:
         configured = json.loads((home / ".gemini/antigravity-cli/settings.json").read_text())
     except (OSError, ValueError):
@@ -758,7 +758,7 @@ def terminal_settings(home, sandbox: bool | None, *, child_browser=False):
         # Auto requires the terminal sandbox. Allow shell commands in
         # accept-edits mode while preserving higher-priority deny and ask rules.
         grants = ["command(*)"]
-        if child_browser and all("execute_url(*)" not in permissions.get(key, ()) for key in ("deny", "ask")):
+        if managed_child and all("execute_url(*)" not in permissions.get(key, ()) for key in ("deny", "ask")):
             grants.append("execute_url(*)")
         allow = list(dict.fromkeys([*permissions.get("allow", ()), *grants]))
         permissions = {**permissions, "allow": allow}
@@ -814,7 +814,7 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
     if screen_mode is None:
         screen_mode = child_tools.screen_mode(selection)
     browser_rules = _managed_browser_approval_rules(home, cwd, config_dir, selection, screen_mode)
-    settings = terminal_settings(home, sandbox, child_browser=not standalone and bool(browser_rules))
+    settings = terminal_settings(home, sandbox, managed_child=not standalone)
     if steer_mode is not None:
         # Pass the observed delivery setting to agy itself so the launch uses
         # the same mode as the proof, even if settings.json changes at exec.

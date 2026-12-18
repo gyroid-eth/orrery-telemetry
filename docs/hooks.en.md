@@ -70,7 +70,9 @@ Legacy Claude children inherit the installed Bash hook. Legacy Antigravity insta
 
 In **instance scope**, Antigravity CLI uses user-level hooks for direct launches. For an interactive managed launch, the user hooks verify the launch record and the managed hooks before deferring the check and release to those hooks. The same common block that Claude and Codex receive is written to `~/.gemini/config/AGENTS.md` in both project and instance scope, and every session, including children, reads it there. The workspace does not carry a second copy.
 
-Managed interactive Antigravity CLI sessions support Steer on stable 1.5.x releases starting with 1.5.21. Versions 1.6.0 and later remain blocked pending verification of statusLine queue reporting and send behavior.
+Managed interactive Antigravity CLI sessions support Steer on stable 1.5.x releases starting with 1.5.21 and on stable 1.6.x releases. Versions 1.7.0 and later remain blocked pending verification of statusLine queue reporting and send behavior.
+
+When the terminal sandbox is disabled, managed Antigravity children receive `execute_url(*)` for built-in URL fetching at launch and resume, even with `browser_mode` set to `ego` or `off`. The launcher skips this grant if the same rule appears in `permissions.deny` or `permissions.ask`. Standalone launches and Chrome DevTools MCP permissions are unchanged.
 
 Codex uses the enabled and human-reviewed ORRERY plugin hooks, and reservations go through the shared core check.
 
