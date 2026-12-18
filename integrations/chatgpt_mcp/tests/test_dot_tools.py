@@ -730,12 +730,16 @@ def test_read_dashboard_and_dot_list_reject_split_delays_and_short_eof(tmp_path,
                     with contextlib.suppress(OSError):
                         conn.sendall(b"Connection: close\r\nContent-Length: 2\r\n\r\n{}")
                 elif kind == "trickle_body":
+                    head = b'{"a":'
+                    parts = (b"1", b",", b'"b"', b":", b"2", b"}")
+                    total_len = len(head) + sum(len(p) for p in parts)
                     with contextlib.suppress(OSError):
                         conn.sendall(
-                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                            b"Connection: close\r\nContent-Length: 12\r\n\r\n{\"a\":"
+                            f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                            f"Connection: close\r\nContent-Length: {total_len}\r\n\r\n".encode()
+                            + head
                         )
-                    for part in (b"1", b",", b"\"b\"", b":", b"2", b"}"):
+                    for part in parts:
                         time.sleep(0.08)
                         with contextlib.suppress(OSError):
                             conn.sendall(part)
