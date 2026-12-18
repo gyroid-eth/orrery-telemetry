@@ -7495,7 +7495,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         file: Annotated[str | None, Field(min_length=1, max_length=1024, pattern="^/[^/]")] = None,
         color: Annotated[str, Field(json_schema_extra={"enum": list(peer_stickers.COLORS)})] | None = None,
     ) -> dict[str, Any]:
-        """Show one non-sensitive question or requested answer on the designated Mac."""
+        """Show one non-sensitive question or requested answer on one or more configured screens."""
         sender = await _peer_owner(project_key, sender_name, sender_token)
         if any(sender_token in field for field in (request_id, question, detail or "", file or "", color or "")):
             return {"status": "invalid"}

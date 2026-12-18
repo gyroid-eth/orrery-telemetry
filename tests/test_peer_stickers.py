@@ -11,9 +11,10 @@ import socket
 import sqlite3
 import threading
 import time
+import pytest
 
 from agentstack_mail import peer_stickers as stickers
-from agentstack_mail.peer_mail import PeerDeliveryStore
+from agentstack_mail.peer_mail import PeerDeliveryStore, load_peer_mail_config
 from agentstack_mail.peer_mail_https import (
     PeerEndpoint, PeerMailHttpsClient, PeerMailHttpsServer, generate_self_signed_ip_cert,
 )
@@ -21,6 +22,164 @@ from agentstack_mail.peer_mail_https import (
 
 def receiver(path):
     return NS(config=NS(sticker_sources={"lab.office", "linux"}), delivery_store=PeerDeliveryStore(path))
+
+
+@pytest.mark.parametrize("idle, expected", [
+    (0, {"remote"}), (5, {"local"}), (2, {"local", "remote", "other"}),
+    (None, {"local", "remote", "other"}), (False, {"local", "remote", "other"}),
+    ("legacy", {"local", "remote", "other"}), ("offline", {"local"}),
+])
+def test_active_screen_and_retry(tmp_path, monkeypatch, idle, expected):
+    shown = []
+    def deliver(peer, data, **kwargs):
+        assert peer != "excluded"
+        if data == stickers.PROBE:
+            assert "deadline" in kwargs
+            if peer == "other":
+                return {"idle_seconds": 12}
+            if idle == "legacy":
+                return {"status": "invalid"}
+            if idle == "offline":
+                raise stickers.PeerMailDeliveryError("offline", "offline")
+            return {"idle_seconds": idle}
+        assert "file" not in data and data["sender"] == "Alpha"
+        shown.append(peer)
+        return {"status": "shown"}
+
+    monkeypatch.setattr(stickers, "_screen", lambda: {"idle_seconds": 2})
+    monkeypatch.setattr(stickers, "_local", lambda *args: shown.append("local") or {"status": "shown"})
+    runtime = receiver(tmp_path / "sender.db")
+    runtime.config.peers = ["remote", "other", "excluded"]
+    runtime.config.sticker_targets = ("@self", "remote", "other")
+    runtime.client = NS(deliver=deliver)
+    args = (runtime, NS(id=1, name="Alpha"), "one", "Proceed?", None)
+    assert stickers.send(*args) == {"status": "shown"}
+    monkeypatch.setattr(stickers, "_screen", Mock(side_effect=AssertionError))
+    assert stickers.send(*args) == {"status": "shown"}
+    assert sorted(shown) == sorted(expected)
+
+
+def test_targets_are_explicit_and_unambiguous(tmp_path):
+    ip = socket.gethostbyname("localhost")
+    cert = generate_self_signed_ip_cert(tmp_path / "a.crt", tmp_path / "a.key", bind_ip=ip)
+    config = dict(self_label="sender", bind_ip=ip, https_port=0, tls_cert_path=cert["cert_path"],
+                  tls_key_path=cert["key_path"], peers={"desktop": dict(base_url=f"https://{ip}",
+                                                                       ca_cert_path=cert["cert_path"])})
+    path = tmp_path / "peer-mail.json"
+
+    def load(**fields):
+        path.write_text(json.dumps(dict(config, **fields)), encoding="utf-8")
+        return load_peer_mail_config(path)
+
+    assert load().sticker_targets == ()
+    assert load(sticker_targets=["@self", "desktop"]).sticker_targets == ("@self", "desktop")
+    for invalid in ([], None, "desktop", ["unknown"], ["desktop", "desktop"], [1]):
+        with pytest.raises(ValueError, match="sticker_targets"):
+            load(sticker_targets=invalid)
+    with pytest.raises(ValueError, match="sticker_targets"):
+        load(sticker_targets=["@self"], sticker_target="desktop")
+
+
+def test_legacy_routes_do_not_probe_or_start_workers(monkeypatch):
+    monkeypatch.setattr(stickers, "ThreadPoolExecutor", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(stickers, "_local", Mock(return_value={"status": "shown"}))
+    runtime = NS(config=NS(sticker_targets=(), sticker_target=None, peers=["desktop", "excluded"]), client=Mock())
+    args = (runtime, NS(id=1, name="Alpha"), "one", "Proceed?", None)
+    assert stickers.send(*args)["status"] == "shown"
+    runtime.client.deliver.assert_not_called()
+    runtime.config.sticker_target = "desktop"
+    runtime.client.deliver.return_value = {"status": "shown"}
+    assert stickers.send(*args)["status"] == "shown"
+    runtime.client.deliver.assert_called_once()
+    peer, data = runtime.client.deliver.call_args.args
+    assert peer == "desktop" and data["question"] == "Proceed?"
+
+
+def test_outbound_limit_precedes_probe(tmp_path):
+    runtime = receiver(tmp_path / "sender.db")
+    runtime.config.sticker_targets = ("remote",)
+    runtime.client = Mock()
+    runtime.client.deliver.side_effect = [{"idle_seconds": 0}, {"status": "shown"}] * 6
+    for n in range(7):
+        result = stickers.send(runtime, NS(id=1, name="Alpha"), str(n), "Proceed?", None)
+        assert result["status"] == ("shown" if n < 6 else "rate_limited")
+    assert runtime.client.deliver.call_count == 12
+
+
+def test_deadline_does_not_wait_or_launch_fallback(tmp_path, monkeypatch):
+    runtime = receiver(tmp_path / "sender.db")
+    runtime.config.sticker_targets = ("@self", "remote")
+    monkeypatch.setattr(stickers, "ROUTE_TIMEOUT", 0.2)
+    monkeypatch.setattr(stickers, "_screen", lambda: {"idle_seconds": 4})
+    local = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(stickers, "_local", local)
+    release = threading.Event()
+    finished = threading.Event()
+    deadlines = []
+
+    def deliver(peer, data, *, deadline):
+        deadlines.append(deadline)
+        if data == stickers.PROBE:
+            return {"idle_seconds": 0}
+        release.wait(2)
+        finished.set()
+        return {"status": "app_offline"}
+
+    runtime.client = NS(deliver=deliver)
+    try:
+        result = stickers.send(runtime, NS(id=1, name="Alpha"), "one", "Proceed?", None)
+        assert result == {"status": "unconfirmed"} and not finished.is_set()
+        assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
+    finally:
+        release.set()
+    assert finished.wait(1)
+    local.assert_not_called()
+
+
+def test_mac_visibility_and_unknown_input(monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
+    monkeypatch.setattr(stickers, "HELPER", Mock())
+    monkeypatch.setattr(stickers, "_app_socket", lambda: True)
+    graphics = Mock()
+    graphics.CGDisplayIsActive.return_value = 0
+    monkeypatch.setattr(stickers, "ctypes", NS(CDLL=lambda path: graphics, c_void_p=None, c_uint32=None,
+                                             c_int32=None, c_double=None))
+    assert stickers._screen() == {"status": "app_offline"}
+    graphics.CGDisplayIsActive.return_value = 1
+    graphics.CGDisplayIsAsleep.return_value = 1
+    assert stickers._screen() == {"status": "app_offline"}
+    monkeypatch.setattr(stickers, "_console_visible", lambda graphics: True)
+    graphics.CGEventSourceSecondsSinceLastEventType.return_value = float("nan")
+    assert stickers._screen() == {"idle_seconds": None}
+
+
+def test_winner_disappears_after_probe(tmp_path, monkeypatch):
+    runtime = receiver(tmp_path / "sender.db")
+    runtime.config.peers = ["remote", "excluded"]
+    runtime.config.sticker_targets = ("@self", "remote")
+    runtime.client = Mock()
+    runtime.client.deliver.side_effect = [{"idle_seconds": 0}, {"status": "app_offline"}]
+    monkeypatch.setattr(stickers, "_screen", lambda: {"idle_seconds": 3})
+    local = Mock(return_value={"status": "shown"})
+    monkeypatch.setattr(stickers, "_local", local)
+    assert stickers.send(runtime, NS(id=1, name="Alpha"), "one", "Proceed?", None) == {"status": "shown"}
+    local.assert_called_once()
+    assert [call.args[0] for call in runtime.client.deliver.call_args_list] == ["remote", "remote"]
+
+
+def test_probe_requires_permission_and_exact_shape(tmp_path, monkeypatch):
+    runtime = receiver(tmp_path / "screen.db")
+    stickers._cached_screen.cache_clear()
+    monkeypatch.setattr(stickers, "time", NS(monotonic=lambda: 42.5))
+    screen = Mock(return_value={"idle_seconds": 3})
+    monkeypatch.setattr(stickers, "_screen", screen)
+    assert stickers.receive(runtime, "other", stickers.PROBE)[1] == {"status": "disabled"}
+    assert stickers.receive(runtime, "linux", dict(stickers.PROBE, file="x"))[1] == {"status": "invalid"}
+    screen.assert_not_called()
+    assert stickers.receive(runtime, "linux", stickers.PROBE)[1] == {"idle_seconds": 3}
+    assert stickers.receive(runtime, "linux", stickers.PROBE)[1] == {"idle_seconds": 3}
+    screen.assert_called_once()
+    stickers._cached_screen.cache_clear()
 
 
 def test_sticker_skill_answer_reaches_headline_once(tmp_path, monkeypatch):
@@ -38,6 +197,8 @@ def test_sticker_skill_answer_reaches_headline_once(tmp_path, monkeypatch):
 
 
 def test_two_pinned_senders(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "_screen", lambda: {"idle_seconds": 1})
+    monkeypatch.setattr(stickers, "_local", lambda *args: {"status": "app_offline"})
     monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
     shown = []
     monkeypatch.setattr(stickers, "_display", lambda item: shown.append(item) or "shown")
@@ -58,7 +219,8 @@ def test_two_pinned_senders(tmp_path, monkeypatch):
         for label, c in sources.items():
             client = PeerMailHttpsClient(cert_path=c["cert_path"], key_path=c["key_path"],
                                          peers=[endpoint("desktop", mac, server.base_url)])
-            runtime = NS(config=NS(sticker_target="desktop"), client=client)
+            runtime = NS(config=NS(sticker_targets=("@self", "desktop")), client=client,
+                         delivery_store=PeerDeliveryStore(tmp_path / (label + ".db")))
             def send(question):
                 return stickers.send(runtime, NS(id=12, name="ExampleCurie"), "r1", question, "Details")
             assert send("A or B?") == send("A or B?") == {"status": "shown"}
@@ -166,8 +328,10 @@ def test_path_rejections_and_peer_fallback_never_echo_or_probe(tmp_path, monkeyp
     monkeypatch.setattr(stickers, "_display", display)
     remote = receiver(tmp_path / "peer.db")
     client = Mock()
-    client.deliver.side_effect = lambda _, data: stickers.receive(remote, "linux", data)[1]
-    runtime = NS(config=NS(sticker_target="desktop"), client=client)
+    client.deliver.side_effect = lambda _, data, **kw: (
+        {"idle_seconds": 0} if data == stickers.PROBE else stickers.receive(remote, "linux", data)[1])
+    monkeypatch.setattr(stickers, "_screen", lambda: {"idle_seconds": 10})
+    runtime = NS(config=NS(sticker_targets=("@self", "desktop")), client=client, delivery_store=PeerDeliveryStore(tmp_path / "local.db"))
     owner = NS(id=1, name="Alpha")
 
     def send(file):

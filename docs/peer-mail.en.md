@@ -350,9 +350,13 @@ Disabling Peer Mail (`enabled: false`) selects local display on Mac. Legacy Mail
 
 All five harnesses accept optional `file` and `color` on `send_sticker`. Use one absolute path (up to 1024 characters) per sticker and a separate `request_id` for each file. Choose only readable regular files safe to show the user. On the local Mac, the user can reveal the file in Finder. Unavailable files, remote displays and Windows get an explanation in the detail. Neither paths nor contents travel to another machine. Choose `coral`, `blue`, `gold` or `mint`. Windows shows the color name in the detail. Notices take priority within the 240-character limit and may shorten the end of the detail. Replies follow the verified sender.
 
-### Show a question on a paired Mac (optional)
+### Show a sticker on the last active screen
 
-Both sides default to off. In the top level of the sending computer's `peer-mail.json`, set `"sticker_target": "desktop"`. On the receiving Mac, set `"sticker_sources": ["laptop", "linux"]`. Substitute the configured peer labels. Both Mail services read these settings at startup. Run a compatible ORRERY.app in Applications on the Mac.
+On each receiver, set the top-level `sticker_sources` in `peer-mail.json` to trusted paired labels only, for example `"sticker_sources": ["laptop", "linux"]`. Restart Mail. Missing or empty lists deny both idle queries and display. Configure both ends for two-way use. On Mac, run a compatible ORRERY.app in Applications.
+
+With no destination configured, Mail displays locally. A legacy `"sticker_target": "desktop"` sends directly to that peer. Neither mode queries activity. To opt into automatic selection, replace the single target with `"sticker_targets": ["@self", "desktop"]` and restart Mail. Include `@self` for the local screen. Only listed screens can receive probes or questions. Empty lists, duplicates, unknown labels and combining both settings are configuration errors.
+
+Mail checks candidates in parallel only for new requests. Macs with locked or inactive sessions, sleeping displays or no app socket are excluded. The shortest idle time wins. Ties and unknown activity (including older receivers and Windows) send to all reachable candidates. If the selected screen goes offline, Mail tries the remaining candidates. Automatic routing allows six new requests per minute per sender machine and has an eight-second overall budget. Demo mode masks the display and keeps delivery enabled. For remote stickers, reply in the original Reader. Dismissals are independent.
 
 When asking for a decision or action, also leave the question in Reader even if display fails. From the bound proxy call `send_sticker` with e.g. `{"request_id":"plan-1","question":"Publish the draft?","detail":"Review the diagram first."}`. Use only non-sensitive single lines (120 characters for the question, 240 for optional detail). Use 1–48 ASCII letters, digits, underscores or hyphens for the ID. The Mac allows six new requests per minute across peers. Reusing a registration and ID returns the recorded outcome or `id_conflict` if the content changed.
 
