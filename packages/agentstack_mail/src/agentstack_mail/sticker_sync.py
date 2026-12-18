@@ -9,7 +9,6 @@ import hmac
 from ipaddress import ip_address
 import json
 import re
-import secrets
 import sqlite3
 import time
 import uuid
@@ -141,10 +140,8 @@ def _close(key, deadline):
     kind, desc = stickers._load_bridge()
     if kind != "ok" or desc.get("sync") != 1:
         return {"code": 503}
-    payload = dict(version=1, generation=desc["generation"], nonce=secrets.token_hex(16),
-                   expires=int(time.time()) + 5, kind=KIND, action="close", key=key)
-    result = stickers._signed_post(desc, payload, deadline)
-    return {"code": 200 if result == "closed" else 503}
+    result = stickers._bridge_exchange(desc, dict(kind=KIND, action="close", key=key), deadline)
+    return {"code": 200 if result == {"status": "closed"} else 503}
 
 
 def _notify(runtime, key, targets, exclude=None):

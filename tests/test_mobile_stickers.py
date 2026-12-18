@@ -385,7 +385,7 @@ def test_bridge_release_and_file_digest(tmp_path,monkeypatch,outcome,route):
             runtime.client=SimpleNamespace(deliver=deliver)
     ready={'idle_seconds':None}
     screens=iter([{'status':'app_offline'},ready] if route=='absent' else [ready,ready])
-    monkeypatch.setattr(peer_stickers,'_screen',lambda:next(screens))
+    monkeypatch.setattr(peer_stickers,'_screen',lambda deadline=None:next(screens))
     attempts=iter([outcome] if route=='absent' else [peer_stickers._BRIDGE_UNREACHABLE,outcome])
     monkeypatch.setattr(peer_stickers,'_post_bridge',lambda *args:next(attempts))
     def send(file='/example/one'):

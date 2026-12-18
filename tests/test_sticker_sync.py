@@ -48,7 +48,7 @@ def desktop(tmp_path, monkeypatch):
         path = install_bridge(tmp_path, monkeypatch, bridge.url, secret=secrets.token_hex(32))
         desc = dict(json.loads(path.read_text()), sync=1)
         path.write_text(json.dumps(desc))
-        yield NS(path=path, desc=desc, requests=bridge.requests)
+        yield NS(path=path, desc=desc, requests=bridge.requests, responses=bridge.responses)
 
 
 def signed(desktop, **fields):
@@ -221,10 +221,17 @@ def pair(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["reply", "dismiss"])
-def test_pinned_desktop_to_source(pair, desktop, kind):
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_pinned_desktop_to_source(pair, desktop, kind, platform, monkeypatch):
     source, target = pair
+    monkeypatch.setattr(stickers, "sys", NS(platform=platform))
     assert send(source, source)["status"] == "shown"
-    meta = desktop.requests[0]["body"]["sync"]
+    display = desktop.requests[0]["body"].copy()
+    signature = display.pop("mac")
+    assert signature == hmac.digest(bytes.fromhex(desktop.desc["secret"]),
+                                    stickers._canonical(display), "sha256").hex()
+    assert display["sender"]["id"] == source.actor.id
+    meta = display["sync"]
     assert meta["key"] == dict(origin_instance="source",sender_id=7,request_id="one")
     value = action(meta,kind)
     assert sync.dispatch(source,source.db_path,value,"other")["code"] == 403
@@ -351,6 +358,7 @@ def test_protocol_over_isolated_mail_pair(tmp_path_factory, monkeypatch, desktop
 
 def test_fanout_excludes_reporting_screen_and_unselected_peer(tmp_path, desktop):
     node = ledger(tmp_path/"source.db", "source")
+    desktop.responses.insert(0, {"idle_seconds": None})
     node.config.sticker_targets = ("@self", "east", "west", "sleeping")
     node.config.peers = {k: NS(cert_sha256=secrets.token_hex(32)) for k in ("east", "west", "sleeping")}
     events = []
@@ -365,13 +373,14 @@ def test_fanout_excludes_reporting_screen_and_unselected_peer(tmp_path, desktop)
 
     node.client = NS(deliver=deliver)
     assert send(node, node)["status"] == "shown"
-    meta = desktop.requests[0]["body"]["sync"]
+    assert desktop.requests[0]["body"]["kind"] == "sticker-probe-v1"
+    meta = desktop.requests[1]["body"]["sync"]
     value = action(meta, "dismiss")
     assert sync.dispatch(node, node.db_path, value, "sleeping") == {"code": 403}
     for _ in range(2):
         assert sync.dispatch(node, node.db_path, value, "east") == {"code": 200, "state": "dismissed"}
     assert events == [("west", dict(kind=sync.KIND, action="close", key=meta["key"]))]
-    assert [request["body"].get("action") for request in desktop.requests] == [None, "close"]
+    assert [request["body"].get("action") for request in desktop.requests] == [None, None, "close"]
 
 def inbound(index):
     key = dict(origin_instance="source", sender_id=7, request_id=str(index))
@@ -476,6 +485,7 @@ def test_absolute_response_deadline_and_size():
 
 def test_committed_action_never_joins_stalled_targets(tmp_path, desktop, monkeypatch):
     node = ledger(tmp_path/"origin.db", "origin")
+    desktop.responses.insert(0, {"idle_seconds": None})
     node.config.sticker_targets = ("@self","east","west")
     node.config.peers = {p:NS(cert_sha256=secrets.token_hex(32)) for p in ("east","west")}
     stop = threading.Event()
@@ -492,7 +502,7 @@ def test_committed_action_never_joins_stalled_targets(tmp_path, desktop, monkeyp
 
     node.client = NS(deliver=deliver)
     assert send(node,node)["status"] == "shown"
-    meta = desktop.requests[0]["body"]["sync"]
+    meta = desktop.requests[1]["body"]["sync"]
     monkeypatch.setattr(sync, "CLOSE_TIMEOUT", 1.0)
     start = time.monotonic()
     try:

@@ -1246,7 +1246,7 @@ class PeerMailRuntime:
         )
         self._handler_lock = threading.Lock()
         self._roster_cache_lock = threading.Lock()
-        self._roster_cache: tuple[float, list[dict[str, Any]]] | None = None
+        self._roster_cache: tuple[float, list[dict[str, Any]], str | None] | None = None
         self._style_lock = threading.Lock()
         self._style_cache: tuple[str, tuple[int, int, int], dict[str, Any], int | None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -1328,22 +1328,36 @@ class PeerMailRuntime:
             port = 8770
         return f"http://127.0.0.1:{port}/api/agents?scope=live"
 
-    def _collect_dashboard_agents_with_state(self) -> tuple[list[dict[str, Any]] | None, bool]:
+    def _roster_instance_id(self, dashboard: dict[str, Any]) -> str | None:
+        # Bind the roster to this Mail database, never to a value supplied by an agent.
+        try:
+            uri = self.db_path.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=0.2)) as conn:
+                row = conn.execute("SELECT instance_id FROM mail_instances WHERE id=1").fetchone()
+        except (OSError, sqlite3.Error):
+            return None
+        if not row or not isinstance(row[0], str) or not re.fullmatch(r"[0-9a-f]{32}", row[0]):
+            return None
+        if dashboard.get("mail_instance_id", row[0]) != row[0]:
+            return None
+        return row[0]
+
+    def _collect_dashboard_agents_with_state(self) -> tuple[list[dict[str, Any]] | None, bool, str | None]:
         with self._roster_cache_lock:
             cached = self._roster_cache
         if cached is not None and (time.monotonic() - cached[0]) < self._DASHBOARD_ROSTER_TTL:
-            return list(cached[1]), False
+            return list(cached[1]), False, cached[2]
         url = self._dashboard_agents_url()
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
             with opener.open(url, timeout=self._DASHBOARD_ROSTER_TIMEOUT) as resp:
                 if int(getattr(resp, "status", 0)) != 200:
-                    return (list(cached[1]), True) if cached is not None else (None, True)
+                    return (list(cached[1]) if cached is not None else None), True, None
                 data = json.loads(resp.read().decode("utf-8"))
         except Exception:
-            return (list(cached[1]), True) if cached is not None else (None, True)
+            return (list(cached[1]) if cached is not None else None), True, None
         if not isinstance(data, dict) or not isinstance(data.get("agents"), list):
-            return (list(cached[1]), True) if cached is not None else (None, True)
+            return (list(cached[1]) if cached is not None else None), True, None
 
         agents: list[dict[str, Any]] = []
         seen: set[str] = set()
@@ -1400,9 +1414,10 @@ class PeerMailRuntime:
                 }
             )
             agents.append(cleaned)
+        instance_id = self._roster_instance_id(data)
         with self._roster_cache_lock:
-            self._roster_cache = (time.monotonic(), list(agents))
-        return agents, False
+            self._roster_cache = (time.monotonic(), list(agents), instance_id)
+        return agents, False, instance_id
 
     def _collect_dashboard_agents(self) -> list[dict[str, Any]] | None:
         return self._collect_dashboard_agents_with_state()[0]
@@ -1486,7 +1501,7 @@ class PeerMailRuntime:
             return {}
 
     def collect_local_roster(self) -> dict[str, Any]:
-        agents, stale = self._collect_dashboard_agents_with_state()
+        agents, stale, instance_id = self._collect_dashboard_agents_with_state()
         machine_style, machine_created_at = self._current_machine_meta()
         peer_edges = collect_inbound_peer_edges(self.db_path, self.known_labels, limit=50)
         if agents is None:
@@ -1517,6 +1532,7 @@ class PeerMailRuntime:
             "machine_style": machine_style,
             "machine_created_at": machine_created_at,
             "agents": agents,
+            **({"mail_instance_id": instance_id} if instance_id else {}),
             "roster_observed": True,
             **self._sticker_counts(),
             "roster_stale": stale,

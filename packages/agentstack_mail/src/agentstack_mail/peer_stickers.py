@@ -5,13 +5,14 @@ as a display request or accept a peer's path on the receiving machine.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 import ctypes
 import threading
 from functools import lru_cache
 import hashlib
 import hmac
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -35,9 +36,8 @@ COLORS = ("coral", "blue", "gold", "mint")
 HELPER = Path("/Applications/ORRERY.app/Contents/MacOS/orrery-annotate")
 RESULTS = {"shown", "unconfirmed", "id_conflict", "rate_limited", "disabled", "invalid",
            "mac_required", "helper_unavailable", "app_offline", "display_failed", "storage_unavailable"}
-# Local Windows delivery (WSL Mail -> same-PC ORRERY backend). The backend
-# publishes a per-connection key only while one verified Windows main is
-# connected, so an absent descriptor keeps the historical `unconfigured`.
+# Same-machine cockpit bridge for Windows and authenticated peer stickers on Mac.
+# Local Mac stickers always use the native helper for Finder integration.
 BRIDGE_VERSION = 1
 BRIDGE_ENDPOINT = "/telemetry/sticker/display"
 BRIDGE_FILE = "sticker-bridge.json"
@@ -137,14 +137,16 @@ def _load_bridge():
     try:
         for directory in (home, runtime):
             st = os.lstat(directory)
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
+            if (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid()
+                    or st.st_mode & 0o022):
                 return "invalid", None
     except FileNotFoundError:
         return "missing", None
     except OSError:
         return "invalid", None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
         return "missing", None
     except OSError:
@@ -177,11 +179,7 @@ def _remaining(deadline, limit):
 
 
 def _post_bridge(desc, data, sender, request, deadline=None):
-    payload = {
-        "version": BRIDGE_VERSION,
-        "generation": desc["generation"],
-        "nonce": secrets.token_hex(16),
-        "expires": int(time.time()) + 5,
+    fields = {
         "sender": sender,
         "request": request,
         "question": data["question"],
@@ -192,20 +190,79 @@ def _post_bridge(desc, data, sender, request, deadline=None):
         ),
     }
     if desc.get("sync") == 1 and "sync" in data:
-        payload["sync"] = data["sync"]
-    return _signed_post(desc, payload, deadline)
+        fields["sync"] = data["sync"]
+    result = _bridge_exchange(desc, fields, deadline)
+    if result is _BRIDGE_UNREACHABLE:
+        return result
+    if not isinstance(result, dict) or result.keys() != {"status"}:
+        return "unconfirmed"
+    status = result["status"]
+    return status if isinstance(status, str) and status in BRIDGE_STATUSES else "unconfirmed"
 
 
-def _signed_post(desc, payload, deadline):
+def _bridge_probe(desc, deadline):
+    end = time.monotonic() + 0.8
+    if deadline is not None:
+        end = min(deadline, end)
+    result = _bridge_exchange(desc, {"kind": "sticker-probe-v1"}, end)
+    if result == {"status": "invalid"}:
+        return {"idle_seconds": None}  # Legacy display-only backend.
+    if result == {"status": "disabled"}:
+        return result
+    if isinstance(result, dict) and result.keys() == {"idle_seconds"}:
+        idle = result["idle_seconds"]
+        if idle is None or (type(idle) in (int, float) and 0 <= idle <= 4294967.295):
+            return {"idle_seconds": _seconds(idle)}
+    # A timeout or malformed reply cannot establish that the screen is visible.
+    return {"status": "app_offline"}
+
+
+def _bridge_timeout(deadline):
+    remaining = _remaining(deadline, BRIDGE_TIMEOUT)
+    if remaining <= 0:
+        raise TimeoutError
+    return remaining
+
+
+class _DeadlineReader(io.RawIOBase):
+    """Refresh the socket budget even within a fragmented HTTP header or body."""
+
+    def __init__(self, sock, deadline):
+        self.sock = sock
+        self.deadline = deadline
+        self.stream = sock.makefile("rb", buffering=0)
+
+    def makefile(self, mode):
+        # HTTPResponse owns this reader after HTTPConnection closes its socket.
+        return io.BufferedReader(self)
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self.sock.settimeout(_bridge_timeout(self.deadline))
+        return self.stream.readinto(buffer)
+
+    def close(self):
+        self.stream.close()
+        super().close()
+
+
+def _bridge_exchange(desc, fields, deadline):
     secret = bytes.fromhex(desc["secret"])
+    payload = {
+        "version": BRIDGE_VERSION,
+        "generation": desc["generation"],
+        "nonce": secrets.token_hex(16),
+        "expires": int(time.time()) + 5,
+        **fields,
+    }
     payload["mac"] = hmac.new(secret, _canonical(payload), hashlib.sha256).hexdigest()
     body = _canonical(payload)
     parsed = urllib.parse.urlsplit(desc["url"])
     connection = None
     try:
-        timeout = _remaining(deadline, BRIDGE_TIMEOUT)
-        if timeout <= 0:
-            return "unconfirmed"
+        timeout = _bridge_timeout(deadline)
         connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=timeout)
         try:
             connection.connect()
@@ -215,21 +272,22 @@ def _signed_post(desc, payload, deadline):
             return _BRIDGE_UNREACHABLE
         try:
             if deadline is not None:
-                timeout = _remaining(deadline, BRIDGE_TIMEOUT)
-                if timeout <= 0:
-                    return "unconfirmed"
-                connection.sock.settimeout(timeout)
+                connection.response_class = lambda sock, **kwargs: http.client.HTTPResponse(
+                    _DeadlineReader(sock, deadline), **kwargs)
+                connection.sock.settimeout(_bridge_timeout(deadline))
             connection.request("POST", parsed.path, body=body, headers={
                 "Content-Type": "application/json",
                 "Content-Length": str(len(body)),
                 "Accept": "application/json",
                 "Connection": "close",
             })
-            if payload.get("action") == "close":
+            if fields.get("action") == "close":
                 code, raw = sticker_response(connection.sock, deadline)
             else:
-                response = connection.getresponse()
-                code, raw = response.status, response.read(4097)
+                with connection.getresponse() as response:
+                    code, raw = response.status, response.read(4097)
+            if deadline is not None and time.monotonic() >= deadline:
+                return "unconfirmed"
             if code != 200 or len(raw) > 4096:
                 return "unconfirmed"
         except (OSError, http.client.HTTPException, ValueError):
@@ -244,14 +302,9 @@ def _signed_post(desc, payload, deadline):
                 pass
     try:
         result = json.loads(raw)
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, RecursionError):
         return "unconfirmed"
-    if not isinstance(result, dict) or result.keys() != {"status"}:
-        return "unconfirmed"
-    status = result["status"]
-    if payload.get("action") == "close":
-        return "closed" if status == "closed" else "unconfirmed"
-    return status if isinstance(status, str) and status in BRIDGE_STATUSES else "unconfirmed"
+    return result
 
 
 def _bridge_instance(runtime, database_url):
@@ -298,6 +351,9 @@ def _claim(store, key, digest, data, runtime, enabled):
 def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
     kind, desc = _load_bridge()
     if kind == "missing":
+        # A legacy Mac helper is safe only before attempting a bridge POST.
+        if peer and sys.platform == "darwin":
+            return _present(runtime.delivery_store, peer, data, runtime=runtime)
         return _Unsent(status="app_offline" if peer else "unconfigured")
     if kind != "ok":
         return {"status": "disabled"}
@@ -316,7 +372,8 @@ def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
         return {"status": "storage_unavailable"}
     if status == "claimed":
         if peer:
-            sender = dict(name=data["sender"], id=0, instance="", peer_label=peer)
+            # Bind replies to the registration attested by the pinned peer, even if the name is reused.
+            sender = dict(name=data["sender"], id=data["id"], instance="", peer_label=peer)
             request = "peer-" + hashlib.sha256(_canonical(key)).hexdigest()
         else:
             identity = data["sync"]["key"]["origin_instance"] if "sync" in data else _bridge_instance(runtime, database_url)
@@ -588,7 +645,7 @@ def _app_socket():
     return False
 
 
-def _screen():
+def _screen(deadline=None):
     if sys.platform == "darwin":
         try:
             if not HELPER.is_file() or not _app_socket():
@@ -607,9 +664,9 @@ def _screen():
         except (AttributeError, OSError):
             return {"idle_seconds": None}
     if sys.platform.startswith("linux"):
-        kind, _ = _load_bridge()
+        kind, desc = _load_bridge()
         if kind == "ok":
-            return {"idle_seconds": None}
+            return _bridge_probe(desc, deadline)
         if kind == "invalid":
             return {"status": "disabled"}
     return {"status": "app_offline"}
@@ -620,7 +677,7 @@ def _probe(runtime, peer, deadline):
     if now >= deadline:
         raise TimeoutError
     if not peer:
-        return _screen()
+        return _screen(deadline)
     try:
         result = runtime.client.deliver(peer, PROBE, deadline=min(deadline, now + 0.8))
     except PeerMailDeliveryError:
@@ -657,7 +714,7 @@ def _route(runtime, data, database_url, targets, deadline, pool):
             result, = batch(display, winners)
             if len(active) == 1 or result["status"] not in {
                     "app_offline", "helper_unavailable", "display_failed",
-                    "mac_required", "unconfigured", "unconfirmed"}:
+                    "mac_required", "unconfigured"}:
                 return result
             del active[winners[0]]
             outcomes.append(result)
@@ -710,7 +767,27 @@ _probe_lock = threading.Lock()
 
 @lru_cache(maxsize=64)
 def _cached_screen(peer, second):
-    return _screen()
+    return Future()
+
+
+def _receive_probe(peer):
+    now = time.monotonic()
+    deadline = now + 0.8
+    with _probe_lock:
+        future = _cached_screen(peer, int(now))
+        owner = not future.running() and not future.done()
+        if owner:
+            future.set_running_or_notify_cancel()
+    if owner:
+        result = {"status": "app_offline"}
+        try:
+            result = _screen(deadline)
+        finally:
+            future.set_result(result)
+    try:
+        return future.result(timeout=max(0, deadline - time.monotonic())).copy()
+    except TimeoutError:
+        return {"status": "app_offline"}
 
 
 def receive(runtime: PeerMailRuntime, peer: str, data: dict):
@@ -720,13 +797,12 @@ def receive(runtime: PeerMailRuntime, peer: str, data: dict):
     if peer not in runtime.config.sticker_sources:
         return 200, {"status": "disabled"}
     if data == PROBE and LABEL_PATTERN.fullmatch(peer):
-        with _probe_lock:
-            return 200, _cached_screen(peer, int(time.monotonic())).copy()
+        return 200, _receive_probe(peer)
     if not LABEL_PATTERN.fullmatch(peer) or not _valid({k: v for k, v in data.items() if k != "sync"}):
         return 200, {"status": "invalid"}
     if "sync" in data and not isinstance(data["sync"], dict):
         return 200, {"status": "invalid"}
-    if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
+    if sys.platform == "darwin" or (isinstance(sys.platform, str) and sys.platform.startswith("linux")):
         return 200, _send_bridge(runtime, data, None, peer=peer)
     return 200, _present(runtime.delivery_store, peer, data, runtime=runtime)
 
