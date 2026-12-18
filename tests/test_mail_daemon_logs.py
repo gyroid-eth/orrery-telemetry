@@ -464,6 +464,7 @@ def _load_log_runner():
 
 def test_cleanup_and_run_send_zero_signals_on_pid_reuse_or_unverified_identity(tmp_path, monkeypatch):
     runner_mod = _load_log_runner()
+    monkeypatch.setattr(runner_mod.sys, "platform", "linux")
     service_root = tmp_path / "mail-service"
     render = service_root / "renders" / "r1"
     render.mkdir(parents=True)
@@ -1177,3 +1178,83 @@ def test_darwin_kinfo_szomb_is_immediately_gone(monkeypatch):
     assert runner_mod._darwin_process_start(9123) == ("gone", None)
     assert runner_mod._handle_status(handle) == "gone"
     assert runner_mod._wait_handles_gone([handle], 1.0, poll_interval=0.2) is True
+
+
+def test_macos_framework_python_argv0_matching_and_negative_controls(tmp_path):
+    """Framework Python argv[0] rewrites still verify managed venvs while rejecting other versions/scripts."""
+    runner_mod = _load_log_runner()
+    fw312 = tmp_path / "Library" / "Frameworks" / "Python.framework" / "Versions" / "3.12"
+    fw312_bin = fw312 / "bin" / "python3"
+    fw312_app = fw312 / "Resources" / "Python.app" / "Contents" / "MacOS" / "Python"
+    fw311 = tmp_path / "Library" / "Frameworks" / "Python.framework" / "Versions" / "3.11"
+    fw311_bin = fw311 / "bin" / "python3"
+    fw311_app = fw311 / "Resources" / "Python.app" / "Contents" / "MacOS" / "Python"
+    for p in (fw312_bin, fw312_app, fw311_bin, fw311_app):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("", encoding="utf-8")
+
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    venv_py = venv_bin / "python3"
+    venv_py.symlink_to(fw312_bin)
+    entry = venv_bin / "agentstack-mail-service"
+    entry.write_text(f"#!{venv_py}\n", encoding="utf-8")
+
+    other_bin = tmp_path / "other_venv" / "bin"
+    other_bin.mkdir(parents=True)
+    other_py = other_bin / "python3"
+    other_py.symlink_to(fw311_bin)
+    other_entry = other_bin / "agentstack-mail-service"
+    other_entry.write_text(f"#!{other_py}\n", encoding="utf-8")
+
+    escaped_entry = tmp_path / "escaped" / "agentstack-mail-service"
+    escaped_entry.parent.mkdir(parents=True)
+    escaped_entry.write_text(f"#!{fw312_bin}\n", encoding="utf-8")
+
+    env_file = tmp_path / "service.env"
+    fresh_cfg = tmp_path / "fresh.json"
+    other_cfg = tmp_path / "other.json"
+    for f in (env_file, fresh_cfg, other_cfg):
+        f.write_text("", encoding="utf-8")
+
+    # _parse_foreground_options accepts matching 3.12 Python.app argv[0] and rejects 3.11 / escaped shebangs.
+    opts = runner_mod._parse_foreground_options([
+        str(fw312_app), str(entry), "foreground",
+        "--env-file", str(env_file),
+        "--server-executable", str(venv_py),
+        "--fresh-config", str(fresh_cfg),
+        "--fresh-port", "19876",
+    ])
+    assert opts == (str(env_file), str(venv_py), str(fresh_cfg), "19876")
+    assert runner_mod._parse_foreground_options([
+        str(fw311_app), str(entry), "foreground", "--env-file", str(env_file),
+    ]) is None
+    assert runner_mod._parse_foreground_options([
+        str(fw312_app), str(other_entry), "foreground", "--env-file", str(env_file),
+    ]) is None
+    assert runner_mod._parse_foreground_options([
+        str(fw312_app), str(escaped_entry), "foreground", "--env-file", str(env_file),
+    ]) is None
+
+    # _matches_same_venv_python and _matches_fresh_server accept matching 3.12 Python.app + exact fresh args,
+    # while rejecting unrelated scripts or mismatched versions/config/port.
+    assert runner_mod._matches_same_venv_python(str(fw312_app), str(venv_py)) is True
+    assert runner_mod._matches_same_venv_python(str(fw311_app), str(venv_py)) is False
+    assert runner_mod._matches_same_venv_python("/usr/bin/python3", str(venv_py)) is False
+
+    assert runner_mod._matches_fresh_server(
+        [str(fw312_app), "-m", "agentstack_mail.fresh_cli", "serve", "--config", str(fresh_cfg), "--port", "19876"],
+        str(venv_py), str(fresh_cfg), "19876",
+    ) is True
+    assert runner_mod._matches_fresh_server(
+        [str(fw312_app), "-c", "import time; time.sleep(30)"],
+        str(venv_py), str(fresh_cfg), "19876",
+    ) is False
+    assert runner_mod._matches_fresh_server(
+        [str(fw312_app), "-m", "agentstack_mail.fresh_cli", "serve", "--config", str(other_cfg), "--port", "19876"],
+        str(venv_py), str(fresh_cfg), "19876",
+    ) is False
+    assert runner_mod._matches_fresh_server(
+        [str(fw311_app), "-m", "agentstack_mail.fresh_cli", "serve", "--config", str(fresh_cfg), "--port", "19876"],
+        str(venv_py), str(fresh_cfg), "19876",
+    ) is False

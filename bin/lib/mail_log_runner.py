@@ -561,19 +561,78 @@ def _birth_not_before(child_birth: str, parent_birth: str) -> bool:
     return False
 
 
+def _framework_version_root(executable: str) -> Path | None:
+    """Return the resolved '.../Python.framework/Versions/<ver>' prefix, if any."""
+    if not executable or not os.path.isabs(executable):
+        return None
+    try:
+        resolved = Path(os.path.realpath(executable))
+    except OSError:
+        return None
+    parts = resolved.parts
+    for idx in range(len(parts) - 2):
+        if parts[idx] == "Python.framework" and parts[idx + 1] == "Versions" and parts[idx + 2]:
+            return Path(*parts[: idx + 3])
+    return None
+
+
+def _shebang_interpreter(entry: Path) -> str:
+    try:
+        with entry.open("rb") as fh:
+            first_line = fh.readline(256)
+    except OSError:
+        return ""
+    if not first_line.startswith(b"#!"):
+        return ""
+    tokens = first_line[2:].decode("utf-8", "surrogateescape").strip().split()
+    return tokens[0] if tokens else ""
+
+
+def _entry_matches_interpreter(py_exec: str, entry: str) -> bool:
+    if not (_is_python_exe(py_exec) and os.path.isabs(entry)):
+        return False
+    try:
+        py_dir = Path(os.path.abspath(py_exec)).parent
+        entry_path = Path(os.path.abspath(entry))
+        entry_dir = entry_path.parent
+        entry_real_dir = Path(os.path.realpath(entry)).parent
+    except OSError:
+        return False
+    if py_dir in {entry_dir, entry_real_dir}:
+        return True
+    if "/Python.framework/" not in py_exec:
+        return False
+    fw_root = _framework_version_root(py_exec)
+    if fw_root is None:
+        return False
+    shebang = _shebang_interpreter(entry_path)
+    if shebang:
+        if not (os.path.isabs(shebang) and _is_python_exe(shebang)):
+            return False
+        try:
+            shebang_dir = Path(os.path.abspath(shebang)).parent
+        except OSError:
+            return False
+        if shebang_dir not in {entry_dir, entry_real_dir}:
+            return False
+        return _framework_version_root(shebang) == fw_root
+    for search_dir in (entry_dir, entry_real_dir):
+        try:
+            candidates = list(search_dir.iterdir())
+        except OSError:
+            continue
+        for candidate in candidates:
+            if _is_python_exe(candidate.name) and _framework_version_root(str(candidate)) == fw_root:
+                return True
+    return False
+
+
 def _parse_foreground_options(arguments: list[str] | None) -> tuple[str, str, str, str] | None:
     """Return (env_file, server_executable, fresh_config, fresh_port) for foreground invocations."""
     if not arguments or len(arguments) < 4:
         return None
     if _is_python_exe(arguments[0]) and os.path.isabs(arguments[1]) and os.path.basename(arguments[1]) == "agentstack-mail-service":
-        entry = arguments[1]
-        try:
-            py_dir = Path(os.path.abspath(arguments[0])).parent
-            entry_dir = Path(os.path.abspath(entry)).parent
-            entry_real_dir = Path(os.path.realpath(entry)).parent
-        except OSError:
-            return None
-        if py_dir not in {entry_dir, entry_real_dir}:
+        if not _entry_matches_interpreter(arguments[0], arguments[1]):
             return None
         rest = arguments[2:]
     elif os.path.isabs(arguments[0]) and os.path.basename(arguments[0]) == "agentstack-mail-service":
@@ -618,7 +677,13 @@ def _matches_same_venv_python(child_exec: str, server_exec: str) -> bool:
         server_dir = Path(os.path.realpath(os.path.dirname(server_exec)))
     except OSError:
         return False
-    return child_dir == server_dir and os.path.basename(child_exec) == os.path.basename(server_exec)
+    if child_dir == server_dir and os.path.basename(child_exec) == os.path.basename(server_exec):
+        return True
+    if "/Python.framework/" in child_exec:
+        fw_root = _framework_version_root(child_exec)
+        if fw_root is not None and _framework_version_root(server_exec) == fw_root:
+            return True
+    return False
 
 
 def _matches_fresh_server(
@@ -679,10 +744,7 @@ def _matches_server_executable(child_argv: list[str] | None, server_exec: str) -
             pass
     if _is_python_exe(child_argv[0]) and len(child_argv) >= 2 and os.path.isabs(child_argv[1]):
         try:
-            py_dir = Path(os.path.abspath(child_argv[0])).parent
-            entry_dir = Path(os.path.abspath(child_argv[1])).parent
-            entry_real_dir = expected_real.parent
-            if py_dir in {entry_dir, entry_real_dir} and Path(os.path.realpath(child_argv[1])) == expected_real:
+            if _entry_matches_interpreter(child_argv[0], child_argv[1]) and Path(os.path.realpath(child_argv[1])) == expected_real:
                 return True
         except OSError:
             pass
