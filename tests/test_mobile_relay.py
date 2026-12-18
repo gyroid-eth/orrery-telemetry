@@ -610,6 +610,16 @@ def snapshot_reader(read_agents):
             yield port, server.mobile_store
 
 
+def test_relay_without_store_uses_private_bridge_home(tmp_path):
+    config = relay.Config('owner@example.test', 'https://viewer.example.ts.net')
+    server = relay.make_server(config, test_port=0)
+    with server:
+        key = server.mobile_upstream.sticker_bridge.path
+        assert key.parent == tmp_path / 'stack' / 'runtime' / 'mobile-stickers'
+        assert key.is_file()
+    assert not key.exists()
+
+
 def test_slow_agents_read_produces_an_available_snapshot():
     def read_agents():
         time.sleep(relay.UPSTREAM_TIMEOUT + .2)

@@ -879,3 +879,24 @@ def test_windows_peer_bridge_signs_verified_origin_and_scopes_retries(tmp_path, 
         retry, different = [row["body"] for row in bridge.requests[2:]]
         assert retry["request"] == remote["request"] != different["request"]
         assert retry["nonce"] != remote["nonce"]
+
+def test_unsent_routes_share_outbound_limit(tmp_path, monkeypatch):
+    runtime = receiver(tmp_path / "routes.db")
+    runtime.config.sticker_targets = ("@self",)
+    probe = Mock(return_value={"status": "app_offline"})
+    monkeypatch.setattr(stickers, "_screen", probe)
+    args = (runtime, NS(id=1, name="Alpha"), "retry", "Proceed?", None)
+    for _ in range(6):
+        assert stickers.send(*args)["status"] == "app_offline"
+    assert stickers.send(*args)["status"] == "rate_limited"
+    assert stickers.send(runtime, args[1], "other", "Proceed?", None)["status"] == "rate_limited"
+    assert probe.call_count == 6
+    with sqlite3.connect(tmp_path / "routes.db") as conn:
+        conn.execute("UPDATE sticker_route_retries SET created=0")
+    probe.return_value = {"idle_seconds": None}
+    display = Mock(return_value={"status": "shown"})
+    monkeypatch.setattr(stickers, "_local", display)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: stickers.send(*args)["status"], range(2)))
+    assert "shown" in results and set(results) <= {"shown", "unconfirmed"}
+    display.assert_called_once()

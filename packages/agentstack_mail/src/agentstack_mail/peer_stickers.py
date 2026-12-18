@@ -26,8 +26,9 @@ import time
 import unicodedata
 import urllib.parse
 
+from . import sticker_sync
 from .peer_mail import LABEL_PATTERN, PeerDeliveryStore, PeerMailRuntime, sqlite_path_from_database_url
-from .peer_mail_https import PeerMailDeliveryError
+from .peer_mail_https import PeerMailDeliveryError, sticker_response
 from .show_files import result as show_files_result
 
 KIND = "sticker-v1"
@@ -72,7 +73,16 @@ def _canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
+class _Origin(dict):
+    """Local marker that cannot be supplied through a peer JSON field."""
+    def __init__(self, data, path):
+        super().__init__(data)
+        self.path = path
+
+
 def _digest(data):
+    if "sync" in data:
+        data = {k: v for k, v in data.items() if k != "sync"}
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
@@ -91,7 +101,9 @@ def _bridge_path():
 
 
 def _valid_bridge(desc):
-    if not isinstance(desc, dict) or desc.keys() != {"version", "generation", "secret", "url"}:
+    if not isinstance(desc, dict) or desc.keys() - {"sync"} != {"version", "generation", "secret", "url"}:
+        return False
+    if "sync" in desc and (type(desc["sync"]) is not int or desc["sync"] != 1):
         return False
     if type(desc["version"]) is not int or desc["version"] != BRIDGE_VERSION:
         return False
@@ -167,7 +179,7 @@ def _remaining(deadline, limit):
 
 
 def _post_bridge(desc, data, sender, request, deadline=None):
-    result = _bridge_exchange(desc, {
+    fields = {
         "sender": sender,
         "request": request,
         "question": data["question"],
@@ -176,7 +188,10 @@ def _post_bridge(desc, data, sender, request, deadline=None):
             "Windows stickers cannot open files." if "file" in data else "",
             f"Color: {data['color']}." if "color" in data else "",
         ),
-    }, deadline)
+    }
+    if desc.get("sync") == 1 and "sync" in data:
+        fields["sync"] = data["sync"]
+    result = _bridge_exchange(desc, fields, deadline)
     if result is _BRIDGE_UNREACHABLE:
         return result
     if not isinstance(result, dict) or result.keys() != {"status"}:
@@ -266,11 +281,14 @@ def _bridge_exchange(desc, fields, deadline):
                 "Accept": "application/json",
                 "Connection": "close",
             })
-            with connection.getresponse() as response:
-                raw = response.read(4097)
+            if fields.get("action") == "close":
+                code, raw = sticker_response(connection.sock, deadline)
+            else:
+                with connection.getresponse() as response:
+                    code, raw = response.status, response.read(4097)
             if deadline is not None and time.monotonic() >= deadline:
                 return "unconfirmed"
-            if response.status != 200 or len(raw) > 4096:
+            if code != 200 or len(raw) > 4096:
                 return "unconfirmed"
         except (OSError, http.client.HTTPException, ValueError):
             return "unconfirmed"
@@ -309,14 +327,34 @@ def _bridge_instance(runtime, database_url):
     return label if isinstance(label, str) and label else "local"
 
 
+class _Unsent(dict):
+    """The local bridge provably received no bytes."""
+
+
+def _claim(store, key, digest, data, runtime, enabled):
+    if not enabled or not (isinstance(data, _Origin) or "sync" in data):
+        if "sync" in data:
+            data = {k: v for k, v in data.items() if k != "sync"}
+        return store.sticker_receipt(key, digest), data
+    display = dict(data)
+
+    def route(db, claim):
+        metadata = sticker_sync.bind_receipt(db, key[0], data, runtime, claim=claim)
+        if not metadata:
+            return False
+        display["sync"] = metadata
+        return True
+
+    return store.sticker_receipt(key, digest, route=route), display
+
+
 def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
     kind, desc = _load_bridge()
     if kind == "missing":
-        # Choose the legacy helper only before attempting a bridge POST. A failed
-        # acknowledgement does not prove that the cockpit skipped display.
+        # A legacy Mac helper is safe only before attempting a bridge POST.
         if peer and sys.platform == "darwin":
-            return _present(runtime.delivery_store, peer, data)
-        return {"status": "app_offline" if peer else "unconfigured"}
+            return _present(runtime.delivery_store, peer, data, runtime=runtime)
+        return _Unsent(status="app_offline" if peer else "unconfigured")
     if kind != "ok":
         return {"status": "disabled"}
     try:
@@ -329,7 +367,7 @@ def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
     digest = _digest(data)
     receipt = store.sticker_receipt
     try:
-        status = receipt(key, digest)
+        status, data = _claim(store, key, digest, data, runtime, desc.get("sync") == 1)
     except sqlite3.Error:
         return {"status": "storage_unavailable"}
     if status == "claimed":
@@ -338,7 +376,8 @@ def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
             sender = dict(name=data["sender"], id=data["id"], instance="", peer_label=peer)
             request = "peer-" + hashlib.sha256(_canonical(key)).hexdigest()
         else:
-            sender = dict(name=data["sender"], id=data["id"], instance=_bridge_instance(runtime, database_url))
+            identity = data["sync"]["key"]["origin_instance"] if "sync" in data else _bridge_instance(runtime, database_url)
+            sender = dict(name=data["sender"], id=data["id"], instance=identity)
             request = data["request"]
         outcome = _post_bridge(desc, data, sender, request, deadline)
         if outcome is _BRIDGE_UNREACHABLE:
@@ -346,7 +385,7 @@ def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
                 store.sticker_release(key, digest)
             except sqlite3.Error:
                 return {"status": "unconfirmed"}
-            return {"status": "app_offline"}
+            return _Unsent(status="app_offline")
         status = outcome
         try:
             receipt(key, digest, status)
@@ -385,6 +424,98 @@ def send(runtime: PeerMailRuntime | None, sender, request_id, question, detail, 
         data["color"] = color
     if file is not None:
         data["file"] = file
+    # Only a persisted Agent returned by _peer_owner has a project and a
+    # credential generation. Transport-only probes never create phone notes.
+    if getattr(sender, "project_id", None) is None:
+        return _display_routes(runtime, data, database_url)
+    path = sqlite_path_from_database_url(database_url)
+    if path is None:
+        return {"status": "storage_unavailable"}
+    try:
+        state = _record_request(path, sender, data)
+    except (OSError, sqlite3.Error, ValueError):
+        return {"status": "storage_unavailable"}
+    if state == "id_conflict":
+        return {"status": state, "code": 409}
+    if state != "created":
+        return {"status": state}
+    result = _display_routes(runtime, _Origin(data, path), database_url)
+    if isinstance(result, _Unsent) or result.get("status") == "shown":
+        from contextlib import closing
+        try:
+            with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=rw", uri=True, timeout=2)) as db, db:
+                db.execute("""UPDATE sticker_requests SET display_status=?
+                    WHERE origin_instance=(SELECT instance_id FROM mail_instances WHERE id=1)
+                    AND sender_id=? AND request_id=? AND digest=? AND state='pending'""",
+                    ("unsent" if isinstance(result, _Unsent) else "shown",
+                     sender.id, request_id, _digest(data)))
+        except sqlite3.Error:
+            pass  # A lost receipt stays unconfirmed and cannot trigger another display.
+    return dict(result, stored=True)
+
+
+LEDGER_COLUMNS = {
+    "operation_revision": "INTEGER", "operation_digest": "TEXT",
+    "display_status": "TEXT NOT NULL DEFAULT 'unconfirmed'",
+}
+
+
+def ledger_migrations(columns):
+    for name, definition in LEDGER_COLUMNS.items():
+        if name not in columns:
+            yield f"ALTER TABLE sticker_requests ADD COLUMN {name} {definition}"
+
+
+
+def _record_request(path, sender, data):
+    from contextlib import closing
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=2)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        identity = db.execute("SELECT instance_id FROM mail_instances WHERE id=1").fetchone()
+        if not identity or not db.execute(
+                "SELECT 1 FROM agents WHERE id=? AND project_id=? AND name=? AND retired_at IS NULL "
+                "AND credential_generation=? AND registration_token=?",
+                (sender.id, sender.project_id, sender.name, sender.credential_generation,
+                 sender.registration_token)).fetchone():
+            raise ValueError("sender unavailable")
+        db.execute("""CREATE TABLE IF NOT EXISTS sticker_requests (
+            origin_instance TEXT NOT NULL, sender_id INTEGER NOT NULL, request_id TEXT NOT NULL,
+            generation INTEGER NOT NULL, sender_name TEXT NOT NULL, digest TEXT NOT NULL,
+            handle TEXT UNIQUE NOT NULL, revision INTEGER UNIQUE NOT NULL,
+            created INTEGER NOT NULL, question TEXT, detail TEXT, color TEXT,
+            state TEXT NOT NULL DEFAULT 'pending', operation_id TEXT UNIQUE, resolved INTEGER,
+            PRIMARY KEY(origin_instance,sender_id,request_id))""")
+        columns = {r[1] for r in db.execute("PRAGMA table_info(sticker_requests)")}
+        for statement in ledger_migrations(columns):
+            db.execute(statement)
+        db.execute("CREATE INDEX IF NOT EXISTS sticker_time ON sticker_requests(created)")
+        db.execute("CREATE INDEX IF NOT EXISTS sticker_pending ON sticker_requests(state,revision)")
+        key = (identity[0], sender.id, data["request"])
+        prior = db.execute("SELECT digest,state,generation,display_status FROM sticker_requests "
+                           "WHERE origin_instance=? AND sender_id=? AND request_id=?", key).fetchone()
+        digest = _digest(data)
+        if prior:
+            if prior[0] != digest or prior[2] != sender.credential_generation:
+                return "id_conflict"
+            if prior[1] != "pending" or prior[3] != "unsent":
+                return prior[1]
+            db.execute("""UPDATE sticker_requests SET display_status='unconfirmed'
+                          WHERE origin_instance=? AND sender_id=? AND request_id=?""", key)
+            return "created"
+        if db.execute("SELECT count(*) FROM sticker_requests WHERE created>unixepoch()-60").fetchone()[0] >= 6:
+            return "rate_limited"
+        db.execute("""INSERT INTO sticker_requests
+            (origin_instance,sender_id,request_id,generation,sender_name,digest,handle,revision,
+             created,question,detail,color)
+            VALUES (?,?,?,?,?,?,?,(SELECT coalesce(max(revision),0)+1 FROM sticker_requests),
+                    unixepoch(),?,?,?)""",
+            (*key, sender.credential_generation, sender.name, digest, secrets.token_hex(16),
+             data["question"], data["detail"], data.get("color", "gold")))
+        return "created"
+
+
+def _display_routes(runtime, data, database_url):
+    request_id = data["request"]
     if not runtime or not runtime.config.sticker_targets:
         if runtime and runtime.config.sticker_target:
             return _remote(runtime, runtime.config.sticker_target, data, None)
@@ -405,8 +536,12 @@ def send(runtime: PeerMailRuntime | None, sender, request_id, question, detail, 
     try:
         status = run(receipt, key, digest, outbound=True)
         if status == "claimed":
-            status = _route(runtime, data, database_url, targets, deadline, pool)
-            run(receipt, key, digest, status, outbound=True)
+            result = _route(runtime, data, database_url, targets, deadline, pool)
+            final = "unsent" if isinstance(result, _Unsent) else result["status"]
+            run(receipt, key, digest, final, outbound=True)
+            return result
+        if status == "route_limited":
+            return _Unsent(status="rate_limited")
     except (TimeoutError, sqlite3.Error):
         return {"status": "unconfirmed"}
     finally:
@@ -416,10 +551,21 @@ def send(runtime: PeerMailRuntime | None, sender, request_id, question, detail, 
 
 def _remote(runtime, peer, data, deadline):
     remote = data.copy()
+    if isinstance(data, _Origin):
+        try:
+            remote["sync"] = sticker_sync.bind(data.path, peer, data, runtime)
+        except (sqlite3.Error, OSError):
+            return {"status": "storage_unavailable"}
+        if not remote["sync"]:
+            return {"status": "id_conflict"}
     if remote.pop("file", None) is not None:
         remote["detail"] = _with_notice(data["detail"], "Remote stickers cannot open sender files.")
     try:
         status = runtime.client.deliver(peer, remote, deadline=deadline).get("status")
+        # Legacy receivers reject extra fields before claiming a receipt.
+        if status == "invalid" and "sync" in remote:
+            remote.pop("sync")
+            status = runtime.client.deliver(peer, remote, deadline=deadline).get("status")
     except PeerMailDeliveryError as exc:
         return {"status": "unconfirmed", "reason": exc.code}
     return {"status": status if isinstance(status, str) and status in RESULTS else "unconfirmed"}
@@ -433,7 +579,7 @@ def _local(runtime, data, database_url, deadline=None):
             store = None
         if store is None:
             return {"status": "storage_unavailable"}
-        return _present(store, "", data, deadline)
+        return _present(store, "", data, deadline, runtime=runtime)
     if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
         return _send_bridge(runtime, data, database_url, peer="", deadline=deadline)
     return {"status": "unconfigured"}
@@ -549,8 +695,8 @@ def _route(runtime, data, database_url, targets, deadline, pool):
         if time.monotonic() >= deadline:
             raise TimeoutError
         if not peer:
-            return _local(runtime, data, database_url, deadline)["status"]
-        return _remote(runtime, peer, data, deadline)["status"]
+            return _local(runtime, data, database_url, deadline)
+        return {"status": _remote(runtime, peer, data, deadline)["status"]}
 
     def batch(fn, peers):
         jobs = [pool.submit(fn, peer) for peer in peers]
@@ -559,23 +705,29 @@ def _route(runtime, data, database_url, targets, deadline, pool):
     screens = batch(lambda peer: _probe(runtime, peer, deadline), targets)
     active = {p: r["idle_seconds"] for p, r in zip(targets, screens) if "idle_seconds" in r}
     if not active:
-        return "disabled" if {"status": "disabled"} in screens else "app_offline"
+        return _Unsent(status="disabled" if {"status": "disabled"} in screens else "app_offline")
     outcomes = []
     if None not in active.values():
         best = min(active.values())
         winners = [p for p, idle in active.items() if idle == best]
         if len(winners) == 1:
-            status, = batch(display, winners)
-            if len(active) == 1 or status not in {"app_offline", "helper_unavailable", "display_failed",
-                                                  "mac_required", "unconfigured"}:
-                return status
+            result, = batch(display, winners)
+            if len(active) == 1 or result["status"] not in {
+                    "app_offline", "helper_unavailable", "display_failed",
+                    "mac_required", "unconfigured"}:
+                return result
             del active[winners[0]]
-            outcomes.append(status)
+            outcomes.append(result)
     outcomes.extend(batch(display, active))
+    # Only an explicit pre-send failure is safe. A peer's status string
+    # alone cannot attest that no bytes reached its desktop.
+    if all(isinstance(result, _Unsent) for result in outcomes):
+        return outcomes[0]
+    statuses = [result["status"] for result in outcomes]
     for status in ("id_conflict", "shown", "unconfirmed", "rate_limited"):
-        if status in outcomes:
-            return status
-    return outcomes[0]
+        if status in statuses:
+            return {"status": status}
+    return {"status": statuses[0]}
 
 
 def _display(item, *, agent=None, deadline=None):
@@ -646,24 +798,32 @@ def receive(runtime: PeerMailRuntime, peer: str, data: dict):
         return 200, {"status": "disabled"}
     if data == PROBE and LABEL_PATTERN.fullmatch(peer):
         return 200, _receive_probe(peer)
-    if not LABEL_PATTERN.fullmatch(peer) or not _valid(data):
+    if not LABEL_PATTERN.fullmatch(peer) or not _valid({k: v for k, v in data.items() if k != "sync"}):
+        return 200, {"status": "invalid"}
+    if "sync" in data and not isinstance(data["sync"], dict):
         return 200, {"status": "invalid"}
     if sys.platform == "darwin" or (isinstance(sys.platform, str) and sys.platform.startswith("linux")):
         return 200, _send_bridge(runtime, data, None, peer=peer)
-    return 200, _present(runtime.delivery_store, peer, data)
+    return 200, _present(runtime.delivery_store, peer, data, runtime=runtime)
 
 
-def _present(store, peer, data, deadline=None):
+def _present(store, peer, data, deadline=None, *, runtime=None):
+    enabled = False
+    if isinstance(data, _Origin) or "sync" in data:
+        kind, desc = _load_bridge()
+        enabled = kind == "ok" and desc.get("sync") == 1
     # An empty peer is reserved for the locally authenticated owner.
     key = (peer, data["id"], data["request"])
     digest = _digest(data)
     receipt = store.sticker_receipt
     try:
-        status = receipt(key, digest)
+        status, data = _claim(store, key, digest, data, runtime, enabled)
     except sqlite3.Error:
         return {"status": "storage_unavailable"}
     if status == "claimed":
         item = dict(id=data["request"], text=data["question"], detail=data["detail"])
+        if "sync" in data:
+            item["sync"] = data["sync"]
         if "color" in data:
             item["color"] = data["color"]
         if peer:

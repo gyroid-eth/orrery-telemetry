@@ -1179,6 +1179,7 @@ REQUIRED_RUNTIME_MODULES = {
     "path_alias.py",
     "peer_mail.py",
     "peer_stickers.py",
+    "sticker_sync.py",
     "peer_mail_cli.py",
     "peer_mail_https.py",
     "peer_mail_pair.py",
