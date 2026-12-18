@@ -58,6 +58,7 @@ ORRERY は 2 つの repository で構成されています。[`gyroid-eth/orrery
 | **ORRERY を丸ごと使い始めたい**（推奨） | [クイックスタートと使い方（ORRERY README）](https://github.com/gyroid-eth/orrery/blob/master/README.md#始める) |
 | **Telemetry 単体で導入・確認したい** | [Telemetry 単体の導入と使い方](https://github.com/gyroid-eth/orrery/blob/master/docs/getting-started.md) |
 | **HTTP API・フック・内部契約を調べたい** | [開発者向け文書](docs/README.md) · [Dashboard API リファレンス](docs/api.md) · [Hooks と運用 helper](docs/hooks.md) |
+| **外部 AI を司令塔としてつなぎたい**（任意導入） | [OpenAI dot 連携（dot 司令塔）](docs/dot-commander.md) · [Meta Muse 連携（Custom Connector）](docs/muse-connector.md) |
 | **開発に参加・テストを実行したい** | [開発と試験（CONTRIBUTING）](CONTRIBUTING.md) · [変更履歴（CHANGELOG）](CHANGELOG.md) |
 | **ライセンスと同梱コンポーネントの来歴を確認したい** | [ライセンス（LICENSE）](LICENSE) · [第三者コンポーネントと同梱 Mail の来歴](docs/third-party.md) |
 
