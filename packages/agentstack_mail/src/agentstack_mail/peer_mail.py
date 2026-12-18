@@ -1046,7 +1046,7 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
                         return
 
                 req_headers: dict[str, str] = {}
-                for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer"):
+                for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer", "X-ORRERY-Mobile-Instance-Identity"):
                     val = _sanitize_header_value(self.headers.get(hdr))
                     if val is not None:
                         req_headers[hdr] = val
@@ -1640,7 +1640,7 @@ class PeerMailRuntime:
             headers["Content-Length"] = str(len(payload))
         else:
             payload = None
-        for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer"):
+        for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer", "X-ORRERY-Mobile-Instance-Identity"):
             val = _sanitize_header_value(req_headers.get(hdr))
             if val is not None:
                 headers[hdr] = val

@@ -17949,7 +17949,7 @@ def _mtls_peer_relay(
             headers["Content-Length"] = str(len(payload))
         else:
             payload = None
-        for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer"):
+        for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer", "X-ORRERY-Mobile-Instance-Identity"):
             val = _sanitize_peer_relay_header(req_headers.get(hdr))
             if val is not None:
                 headers[hdr] = val
@@ -19281,7 +19281,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
         req_headers: dict[str, str] = {}
-        for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer"):
+        for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer", "X-ORRERY-Mobile-Instance-Identity"):
             val = _sanitize_peer_relay_header(self.headers.get(hdr))
             if val is not None:
                 req_headers[hdr] = val

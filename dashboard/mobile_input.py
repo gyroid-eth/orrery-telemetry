@@ -28,9 +28,12 @@ except ImportError:
 
 CONTRACT='orrery-mobile-pane-v1'
 STEER_HEADER='X-ORRERY-Mobile-Steer'
+INSTANCE_IDENTITY_HEADER='X-ORRERY-Mobile-Instance-Identity'
 RECEIPT_HEADER='X-ORRERY-Mobile-Receipt'
 RECEIPT_OPERATIONS=frozenset({'commit','cancel','status'})
 STEER_OPERATIONS=frozenset({'capability','prepare','commit','status','cancel'})
+INSTANCE_IDENTITY_OPERATIONS=frozenset({'capability','targets','preview','prepare','commit','cancel',
+                                        'status','keys','interrupt','image','file','queue'})
 MAX_JSON_BYTES=16384
 MAX_IMAGE_BYTES=10*1024*1024
 MAX_IMAGE_JSON=4*((MAX_IMAGE_BYTES+2)//3)+MAX_JSON_BYTES
@@ -91,7 +94,8 @@ def _valid_browser_choice(mode, options):
                  and re.fullmatch(r"""[^,"'\\\x00-\x1f]{1,64}""", profile) is not None))
 
 
-def request_fields(operation,payload,*,fresh=None,steer=False):
+def request_fields(operation,payload,*,fresh=None,steer=False,instance_identity=False):
+    if instance_identity and operation not in INSTANCE_IDENTITY_OPERATIONS:return False
     fields=set() if operation=='capability' else OPERATIONS.get(operation)
     if fields is None or not isinstance(payload,dict):return False
     fields=set(fields)
@@ -133,7 +137,7 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
                     or value['computer_use'] not in ('off','view','control')
                     or not _valid_browser_choice(value['browser_mode'], value)):return False
     if operation=='targets' and ('mail_instance_id' in payload or 'mail_agent_id' in payload):
-        if fresh is False:return False
+        if fresh is False and not instance_identity:return False
         fields|={'mail_instance_id','mail_agent_id'}
         if (not _matches(MAIL_INSTANCE_ID,payload.get('mail_instance_id')) or type(payload.get('mail_agent_id')) is not int
                 or payload['mail_agent_id']<=0):return False
@@ -316,11 +320,32 @@ class InputClient:
         if type(port) is not int or not 1<=port<=65535: raise ValueError('input_port')
         self.port=port; self.owner=owner; self.reader_epoch=secrets.token_hex(16)
         self.fresh=False
+        self.instance_identity=False
         self.managed_send=managed_send
         self.legacy_preview={}
+        self.identity_targets={}
+        self.identity_intents={}
         self.clock=time.monotonic
 
-    def _send_request(self,operation,payload,*,steer,preview_header):
+    def _prune_identity(self,epoch):
+        for store in (self.identity_targets,self.identity_intents):
+            for key in [k for k in store if k[0]!=epoch]:
+                del store[key]
+
+    def _remember_identity(self,store,epoch,key,ref):
+        self._prune_identity(epoch)
+        store.pop((epoch,key),None)
+        while len(store)>=256:
+            store.pop(next(iter(store)))
+        store[(epoch,key)]={'mail_instance_id':ref['mail_instance_id'],'mail_agent_id':ref['mail_agent_id']}
+
+    def _checked_target(self,value,*,expect_ref=None):
+        target=_public_target(value,fresh=self.fresh or expect_ref is not None)
+        if expect_ref is not None and any(target[k]!=expect_ref[k] for k in ('mail_instance_id','mail_agent_id')):
+            raise InputUnavailable('input_response_invalid')
+        return target
+
+    def _send_request(self,operation,payload,*,steer,preview_header,instance_identity=False):
         request=dict(payload,contract=CONTRACT,owner=self.owner,reader_epoch=self.reader_epoch)
         name=request.pop('label',None)
         try:
@@ -330,15 +355,28 @@ class InputClient:
         if len(data)>ATTACHMENT_JSON_LIMITS.get(operation,MAX_JSON_BYTES): raise InputUnavailable('input_request_invalid')
         options={'attachment_label':label} if label else {}
         if steer:options['steer']=True
+        if instance_identity:options['instance_identity']=True
         if preview_header:return self._post(operation,data,**options)
         return self._post(operation,data,preview_header=False,**options)
 
-    def call(self,operation,payload=None,*,steer=False):
+    def call(self,operation,payload=None,*,steer=False,instance_identity=None):
         payload={} if payload is None else payload
         fresh=self.fresh
+        allow_identity=(not fresh) and self.instance_identity
         if ((steer and operation not in STEER_OPERATIONS)
-                or not request_fields(operation,payload,fresh=fresh,steer=steer)):
+                or (instance_identity and operation not in INSTANCE_IDENTITY_OPERATIONS)
+                or not request_fields(operation,payload,fresh=fresh,steer=steer,instance_identity=allow_identity)):
             raise InputUnavailable('input_request_invalid')
+        bound_ref=None
+        if not fresh and self.instance_identity:
+            if operation in {'preview','prepare','image','file','keys','interrupt','queue'} and 'choice' in payload:
+                bound_ref=self.identity_targets.get((payload['epoch'],payload['choice']))
+            elif operation in {'commit','cancel','status'}:
+                bound_ref=self.identity_intents.get((payload['epoch'],payload['intent']))
+        send_identity=(not fresh and self.instance_identity and operation!='capability'
+                       and (bool(instance_identity)
+                            or (operation=='targets' and 'mail_instance_id' in payload)
+                            or bound_ref is not None))
         legacy_at=self.legacy_preview.get(payload.get('choice'))
         legacy=(operation=='preview' and legacy_at is not None
                 and self.clock()-legacy_at<LEGACY_PREVIEW_SECONDS)
@@ -346,19 +384,19 @@ class InputClient:
             del self.legacy_preview[payload['choice']]
         if legacy:
             payload={'epoch':payload['epoch'],'choice':payload['choice']}
-            if not request_fields(operation,payload,fresh=fresh,steer=steer):
+            if not request_fields(operation,payload,fresh=fresh,steer=steer,instance_identity=allow_identity):
                 raise InputUnavailable('input_request_invalid')
         try:
-            value=self._send_request(operation,payload,steer=steer,preview_header=not legacy)
+            value=self._send_request(operation,payload,steer=steer,preview_header=not legacy,instance_identity=send_identity)
         except InputUnavailable as error:
             if (operation!='preview' or legacy or error.status!=403
                     or error.code!='input_request_denied'):raise
             # Only a bridge that rejects the expanded header has clearly told us
             # it predates this shape. A busy or transient failure is retried.
             legacy_payload={'epoch':payload['epoch'],'choice':payload['choice']}
-            if not request_fields(operation,legacy_payload,fresh=fresh,steer=steer):
+            if not request_fields(operation,legacy_payload,fresh=fresh,steer=steer,instance_identity=allow_identity):
                 raise InputUnavailable('input_request_invalid')
-            value=self._send_request(operation,legacy_payload,steer=steer,preview_header=False)
+            value=self._send_request(operation,legacy_payload,steer=steer,preview_header=False,instance_identity=send_identity)
             payload=legacy_payload
             self.legacy_preview[payload['choice']]=self.clock()
             legacy=True
@@ -366,16 +404,24 @@ class InputClient:
             raise InputUnavailable('input_capability_incompatible')
         if operation=='capability':
             required={'contract','api','epoch','enabled','supported','ack'}
-            optional={'session_controls','session_resume','viewport'}|({'steer'} if steer else set())
+            optional={'session_controls','session_resume','viewport','instance_identity'}|({'steer'} if steer else set())
             if (not required<=set(value)<=required|optional or type(value['api']) is not int
                     or (value['api'],value['supported']) not in {(31,'legacy-managed-pane'),(34,'fresh-managed-pane')}
                     or type(value['enabled']) is not bool or value['ack']!='tmux-command-accepted'
                     or 'session_controls' in value and value['session_controls'] is not True
                     or 'session_resume' in value and (value['session_resume'] is not True or value.get('session_controls') is not True)
                     or 'steer' in value and value['steer'] is not True
-                    or 'viewport' in value and value['viewport'] is not True):
+                    or 'viewport' in value and value['viewport'] is not True
+                    or 'instance_identity' in value and (value['instance_identity'] is not True or (value['api'],value['supported'])!=(31,'legacy-managed-pane'))):
                 raise InputUnavailable('input_capability_incompatible')
+            previous_fresh=self.fresh
             self.fresh=value['api']==34
+            self.instance_identity=(not self.fresh and value.get('instance_identity') is True)
+            if self.fresh!=previous_fresh or not self.instance_identity:
+                self.identity_targets.clear()
+                self.identity_intents.clear()
+            else:
+                self._prune_identity(value['epoch'])
             return value
         if value['epoch']!=payload['epoch']: raise InputUnavailable('input_epoch_changed')
         if operation=='queue':
@@ -390,10 +436,18 @@ class InputClient:
         if operation=='targets':
             if (set(value)!={'contract','epoch','targets','truncated'} or not isinstance(value['targets'],list)
                     or len(value['targets'])>128 or type(value['truncated']) is not bool):raise InputUnavailable('input_response_invalid')
-            targets=[_public_target(v,proof=False,fresh=fresh) for v in value['targets']]
+            strict='mail_instance_id' in payload
+            targets=[_public_target(v,proof=False,fresh=fresh or strict) for v in value['targets']]
             if len({t['choice'] for t in targets})!=len(targets) or any(t['name']!=payload['name'] for t in targets):raise InputUnavailable('input_response_invalid')
-            if 'mail_instance_id' in payload and any(any(t[k]!=payload[k] for k in ('mail_instance_id','mail_agent_id')) for t in targets):
+            if strict and any(any(t[k]!=payload[k] for k in ('mail_instance_id','mail_agent_id')) for t in targets):
                 raise InputUnavailable('input_response_invalid')
+            if not fresh:
+                if strict:
+                    for t in targets:
+                        self._remember_identity(self.identity_targets,value['epoch'],t['choice'],t)
+                else:
+                    for t in targets:
+                        self.identity_targets.pop((value['epoch'],t['choice']),None)
             value['targets']=targets;return value
         if operation=='preview':
             expected={'contract','epoch','target','text','truncated','controls_removed','observed_at','max_lines','max_bytes'}
@@ -410,7 +464,7 @@ class InputClient:
                 _checked_approval(value['approval'])
                 expected.add('approval')
             if set(value)!=expected:raise InputUnavailable('input_response_invalid')
-            value['target']=_public_target(value['target'],fresh=fresh)
+            value['target']=self._checked_target(value['target'],expect_ref=bound_ref)
             lines,size=value['max_lines'],value['max_bytes']
             if (type(lines) is not int or not 1<=lines<=MAX_PREVIEW_LINES
                     or type(size) is not int or not 1<=size<=MAX_PREVIEW_BYTES):raise InputUnavailable('input_response_invalid')
@@ -431,7 +485,7 @@ class InputClient:
             upload=payload[operation] is not None
             if set(value)!={'contract','epoch','target','enabled'}|({'path'} if upload else set()):
                 raise InputUnavailable('input_response_invalid')
-            value['target']=_public_target(value['target'],fresh=fresh)
+            value['target']=self._checked_target(value['target'],expect_ref=bound_ref)
             if (type(value['enabled']) is not bool or value['target']['choice']!=payload['choice']
                     or value['target']['revision']!=payload['revision']):raise InputUnavailable('input_response_invalid')
             if upload:
@@ -446,7 +500,7 @@ class InputClient:
             return value
         if operation=='keys':
             if set(value)!={'contract','epoch','target','state','key'}:raise InputUnavailable('input_response_invalid')
-            value['target']=_public_target(value['target'],fresh=fresh)
+            value['target']=self._checked_target(value['target'],expect_ref=bound_ref)
             if (value['state'] not in {'accepted','refused','unknown'} or value['key']!=payload['key']
                     or value['target']['choice']!=payload['choice']
                     or value['target']['revision']!=payload['revision']):
@@ -454,7 +508,7 @@ class InputClient:
             return value
         if operation=='interrupt':
             if set(value)!={'contract','epoch','target','state'}:raise InputUnavailable('input_response_invalid')
-            value['target']=_public_target(value['target'],fresh=fresh)
+            value['target']=self._checked_target(value['target'],expect_ref=bound_ref)
             if (not isinstance(value['state'],str) or value['state'] not in {'accepted','refused','unknown'}
                     or value['target']['choice']!=payload['choice']
                     or value['target']['revision']!=payload['revision']):
@@ -469,7 +523,7 @@ class InputClient:
                 and _matches(RECEIPT_ERROR,value.get('error'))):
             expected.add('error')
         if set(value)!=expected:raise InputUnavailable('input_response_invalid')
-        value['target']=_public_target(value['target'],fresh=fresh)
+        value['target']=self._checked_target(value['target'],expect_ref=bound_ref)
         if (not _matches(HEX,value['intent']) or value['state'] not in ('prepared','pending','accepted','refused','drafted','unknown','cancelled','expired')
                 or operation!='prepare' and value['intent']!=payload['intent']):raise InputUnavailable('input_response_invalid')
         if operation=='prepare':
@@ -477,9 +531,11 @@ class InputClient:
                     or value['target']['revision']!=payload['revision'] or not _matches(HEX,value['confirmation'])
                     or type(value['expires_in']) is not int or value['expires_in']!=30 or value['state']!='prepared'):
                 raise InputUnavailable('input_response_invalid')
+            if not fresh and bound_ref is not None:
+                self._remember_identity(self.identity_intents,value['epoch'],value['intent'],bound_ref)
         return value
 
-    def _post(self,operation,data,*,attachment_label=None,steer=False,preview_header=True):
+    def _post(self,operation,data,*,attachment_label=None,steer=False,preview_header=True,instance_identity=False):
         # Every operation has one fixed path. This is not the cockpit proxy or
         # terminal WebSocket. No redirects, environment proxy or auto-retry.
         timeout=235 if operation=='session' else 25 if operation in ATTACHMENT_JSON_LIMITS else 7
@@ -494,10 +550,11 @@ class InputClient:
             timer=threading.Timer(max(.001,deadline-time.monotonic()),expire); timer.daemon=True; timer.start()
             headers={'X-ORRERY-Mobile-Preview':f'{MAX_PREVIEW_LINES}/{MAX_PREVIEW_BYTES}'} if operation=='preview' and preview_header else {}
             if steer:headers[STEER_HEADER]='1'
+            if instance_identity and operation in INSTANCE_IDENTITY_OPERATIONS:headers[INSTANCE_IDENTITY_HEADER]='1'
             if operation in RECEIPT_OPERATIONS:headers[RECEIPT_HEADER]='1'
             if operation=='capability':
                 headers.update({'X-ORRERY-Mobile-Session-Controls':'1','X-ORRERY-Mobile-Session-Resume':'1',
-                                'X-ORRERY-Mobile-Viewport':'1'})
+                                'X-ORRERY-Mobile-Viewport':'1',INSTANCE_IDENTITY_HEADER:'1'})
             if operation=='session':headers['X-ORRERY-Mobile-Permission-Batch']='1'
             if operation=='session' and self.managed_send:headers['X-ORRERY-Mobile-Managed-Send']='1'
             if attachment_label:headers['X-ORRERY-Attachment-Label']=attachment_label

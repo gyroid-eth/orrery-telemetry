@@ -232,6 +232,7 @@ def test_mobile_peer_relay_forwards_allowlisted_routes_and_preserves_binary_rang
                 "path": self.path,
                 "steer": self.headers.get("X-Orrery-Steer"),
                 "mobile_steer": self.headers.get("X-ORRERY-Mobile-Steer"),
+                "mobile_instance_identity": self.headers.get("X-ORRERY-Mobile-Instance-Identity"),
                 "echo": json.loads(body.decode("utf-8")) if body else None,
             }).encode("utf-8")
             self.send_response(200)
@@ -311,18 +312,23 @@ def test_mobile_peer_relay_forwards_allowlisted_routes_and_preserves_binary_rang
                 f"/view/conversation/detail?name=RemoteWorker&ref={'b' * 32}",
                 "/view/terminal",
             ):
-                hdr_in = {"X-ORRERY-Mobile-Steer": "1"} if tail == "/view/terminal" else None
+                hdr_in = {"X-ORRERY-Mobile-Steer": "1", "X-ORRERY-Mobile-Instance-Identity": "1"} if tail == "/view/terminal" else None
                 st, _, raw = _mobile_req(port, f"/view/peer-relay/host-b{tail}", headers=hdr_in)
                 assert st == 200
                 data = json.loads(raw.decode("utf-8"))
                 assert data["path"] == f"/api/peer-relay/host-b{tail}"
                 if tail == "/view/terminal":
                     assert data["mobile_steer"] == "1"
+                    assert data["mobile_instance_identity"] == "1"
+
+            # Invalid X-ORRERY-Mobile-Instance-Identity header on peer-relay fails closed before upstream.
+            st, _, _ = _mobile_req(port, "/view/peer-relay/host-b/view/terminal", headers={"X-ORRERY-Mobile-Instance-Identity": "0"})
+            assert st == 400
 
             # POST allowlisted terminal & document routes including steer/attachments
             for tail, extra in (
                 ("/view/conversation/document", {}),
-                ("/view/terminal/targets", {}),
+                ("/view/terminal/targets", {"X-ORRERY-Mobile-Instance-Identity": "1"}),
                 ("/view/terminal/preview", {}),
                 ("/view/terminal/prepare", {"X-ORRERY-Mobile-Steer": "1"}),
                 ("/view/terminal/commit", {"X-ORRERY-Mobile-Steer": "1"}),
@@ -351,6 +357,8 @@ def test_mobile_peer_relay_forwards_allowlisted_routes_and_preserves_binary_rang
                 if "X-Orrery-Steer" in extra:
                     assert data["steer"] == "1"
                     assert data["mobile_steer"] == "1"
+                if "X-ORRERY-Mobile-Instance-Identity" in extra:
+                    assert data["mobile_instance_identity"] == "1"
 
             # Origin / owner headers were stripped before hitting loopback server.py
             for _, _, hdrs_sent, _ in recorded:

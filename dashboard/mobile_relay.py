@@ -746,12 +746,20 @@ class Handler(BaseHTTPRequestHandler):
             steer=self.headers.get_all(mobile_input.STEER_HEADER,[])
             if steer and steer!=['1']:
                 self._send(400,{'error':'input_request_invalid'});return
+            instance_identity=self.headers.get_all(mobile_input.INSTANCE_IDENTITY_HEADER,[])
+            if instance_identity and instance_identity!=['1']:
+                self._send(400,{'error':'input_request_invalid'});return
             if not self.server.mobile_can_send():
                 self._send(200,{'contract':mobile_input.CONTRACT,'enabled':False});return
             try:
-                capability=self.server.mobile_input.call('capability',steer=True) if steer else self.server.mobile_input.call('capability')
+                options={}
+                if steer:options['steer']=True
+                if instance_identity:options['instance_identity']=True
+                capability=self.server.mobile_input.call('capability',**options)
                 if not self.server.mobile_session_controls:
                     capability={key:value for key,value in capability.items() if key not in {'session_controls','session_resume'}}
+                if not instance_identity and 'instance_identity' in capability:
+                    capability={key:value for key,value in capability.items() if key!='instance_identity'}
                 self._send(200,capability)
             except Exception:self._send(503,{'error':'input_unavailable','enabled':False})
             return
@@ -1030,14 +1038,20 @@ class Handler(BaseHTTPRequestHandler):
             steer=self.headers.get_all(mobile_input.STEER_HEADER,[])
             if steer and (steer!=['1'] or operation not in mobile_input.STEER_OPERATIONS):
                 raise ValueError('input_header_invalid')
+            instance_identity=self.headers.get_all(mobile_input.INSTANCE_IDENTITY_HEADER,[])
+            if instance_identity and (instance_identity!=['1'] or operation not in mobile_input.INSTANCE_IDENTITY_OPERATIONS):
+                raise ValueError('input_header_invalid')
             timeout={'file':60,'image':20}.get(operation,5)
             payload=self._request_json(mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES),timeout)
-            if not mobile_input.request_fields(operation,payload,steer=bool(steer)):raise ValueError('input_json_invalid')
+            fresh=getattr(self.server.mobile_input,'fresh',None)
+            if not mobile_input.request_fields(operation,payload,fresh=fresh,steer=bool(steer),instance_identity=bool(instance_identity)):raise ValueError('input_json_invalid')
         except (ValueError,OSError):
             self._send(400,{'error':'input_request_invalid'});return
         try:
-            result=(self.server.mobile_input.call(operation,payload,steer=True) if steer
-                    else self.server.mobile_input.call(operation,payload))
+            options={}
+            if steer:options['steer']=True
+            if instance_identity:options['instance_identity']=True
+            result=self.server.mobile_input.call(operation,payload,**options)
             self._send(200,result,utf8=operation in {'preview','session'})
         except Exception as error:
             # A lost response cannot establish whether a commit reached tmux.
@@ -1270,14 +1284,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _peer_relay_headers(self, method, relay_path):
         req_headers = {}
-        for hdr in ('X-Orrery-Steer', mobile_input.STEER_HEADER):
+        for hdr in ('X-Orrery-Steer', mobile_input.STEER_HEADER, mobile_input.INSTANCE_IDENTITY_HEADER):
             vals = self.headers.get_all(hdr, [])
             if len(vals) > 1:
                 self._send(400, {'ok': False, 'error': 'invalid_request'})
                 return None
             if vals:
                 clean = _sanitize_peer_relay_header(vals[0])
-                if clean is None or (hdr == mobile_input.STEER_HEADER and clean != '1'):
+                if clean is None or (hdr in {mobile_input.STEER_HEADER, mobile_input.INSTANCE_IDENTITY_HEADER} and clean != '1'):
                     self._send(400, {'ok': False, 'error': 'invalid_request'})
                     return None
                 req_headers[hdr] = clean

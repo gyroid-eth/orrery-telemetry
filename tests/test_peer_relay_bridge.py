@@ -135,6 +135,7 @@ def _start_mock_mobile_relay(
                 "path": self.path,
                 "steer": self.headers.get("X-Orrery-Steer"),
                 "mobile_steer": self.headers.get("X-ORRERY-Mobile-Steer"),
+                "mobile_instance_identity": self.headers.get("X-ORRERY-Mobile-Instance-Identity"),
             }
             self._send_bytes(200, "application/json; charset=utf-8", json.dumps(payload).encode("utf-8"))
 
@@ -166,6 +167,7 @@ def _start_mock_mobile_relay(
                 "echo": parsed,
                 "steer": self.headers.get("X-Orrery-Steer"),
                 "mobile_steer": self.headers.get("X-ORRERY-Mobile-Steer"),
+                "mobile_instance_identity": self.headers.get("X-ORRERY-Mobile-Instance-Identity"),
             }
             self._send_bytes(200, "application/json; charset=utf-8", json.dumps(reply).encode("utf-8"))
 
@@ -410,8 +412,19 @@ def test_peer_relay_end_to_end_get_head_and_post(tmp_path: Path, monkeypatch: py
         assert hdrs.get("content-range") == "bytes 0-3/10"
         assert raw == b"DATA"
 
+        # GET /view/terminal forwards X-ORRERY-Mobile-Instance-Identity across mTLS bridge.
+        st, hdrs, raw = _http_req(
+            dash_port,
+            "GET",
+            "/api/peer-relay/node-b/view/terminal",
+            headers={"X-ORRERY-Mobile-Instance-Identity": "1"},
+        )
+        assert st == 200
+        assert json.loads(raw.decode("utf-8"))["mobile_instance_identity"] == "1"
+
         # POST allowlisted terminal endpoints including X-Orrery-Steer
         post_cases = [
+            ("/view/terminal/targets", {"epoch": "a" * 32, "name": "LiveWorker"}, {"X-ORRERY-Mobile-Instance-Identity": "1"}),
             ("/view/terminal/preview", {"epoch": "a" * 32, "choice": "b" * 64}, {}),
             ("/view/terminal/queue", {"epoch": "a" * 32, "action": "capability"}, {}),
             ("/view/terminal/queue", {"epoch": "a" * 32, "action": "promote", "choice": "b" * 64,
@@ -437,6 +450,8 @@ def test_peer_relay_end_to_end_get_head_and_post(tmp_path: Path, monkeypatch: py
             if "X-Orrery-Steer" in extra_hdrs:
                 assert resp_json["steer"] == "1"
                 assert resp_json["mobile_steer"] == "1"
+            if "X-ORRERY-Mobile-Instance-Identity" in extra_hdrs:
+                assert resp_json["mobile_instance_identity"] == "1"
     finally:
         _teardown_bridge_stack(stack)
 
