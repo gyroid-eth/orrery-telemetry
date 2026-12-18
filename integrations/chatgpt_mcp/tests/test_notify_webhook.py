@@ -90,6 +90,7 @@ def test_notify_config_default_off_and_fail_closed_validation(tmp_path):
     assert cfg is not None
     assert cfg.url == valid_url
     assert cfg.token == "secret-notify-token-12345"
+    assert valid_url not in repr(cfg)
     assert "secret-notify-token-12345" not in repr(cfg)
 
     # One-sided or empty configuration fails closed.
@@ -137,12 +138,13 @@ def test_notify_config_default_off_and_fail_closed_validation(tmp_path):
             "ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE": str(sym),
         })
 
-    open_perm = _write_token_file(tmp_path / "open.token", mode=0o644)
-    with pytest.raises(ConfigurationError):
-        NotifyWebhookConfig.from_env({
-            "ORRERY_MCP_NOTIFY_WEBHOOK_URL": valid_url,
-            "ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE": str(open_perm),
-        })
+    for bad_mode in (0o644, 0o700, 0o400):
+        bad_perm = _write_token_file(tmp_path / f"perm_{bad_mode:o}.token", mode=bad_mode)
+        with pytest.raises(ConfigurationError):
+            NotifyWebhookConfig.from_env({
+                "ORRERY_MCP_NOTIFY_WEBHOOK_URL": valid_url,
+                "ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE": str(bad_perm),
+            })
 
     linked_src = _write_token_file(tmp_path / "linked_src.token")
     os.link(linked_src, tmp_path / "linked_dst.token")
@@ -205,9 +207,15 @@ def test_notify_webhook_requires_disable_events_and_cli_check_redacts_secrets(tm
     assert dot_main(["check"]) == 0
     out = capsys.readouterr().out
     parsed = json.loads(out)
-    assert parsed["notify_webhook"] == {"configured": True}
+    assert parsed["notify_webhook"] == {"configured": True, "delivery_ready": False}
     assert url not in out
     assert "tok-super-secret-xyz" not in out
+
+    monkeypatch.setenv("ORRERY_DOT_RUNTIME_DIR", str(tmp_path / "rt"))
+    monkeypatch.setenv("ORRERY_DOT_BINDING_PATH", str(tmp_path / "binding.json"))
+    assert dot_main(["check"]) == 0
+    parsed_ready = json.loads(capsys.readouterr().out)
+    assert parsed_ready["notify_webhook"] == {"configured": True, "delivery_ready": True}
 
 
 def test_notify_webhook_delivery_headers_metadata_only_and_32kib_cap(tmp_path):
@@ -538,10 +546,308 @@ def test_notify_webhook_end_to_end_with_event_sink_and_gateway(monkeypatch):
             status = rpc_body["result"]["structuredContent"]
             assert status["events"] == {"enabled": False}
             assert status["event_sink"] == {"enabled": True, "last_sync_error": None}
-            assert status["notify_webhook"] == {"enabled": True, "last_error": None}
+            assert status["notify_webhook"] == {
+                "enabled": True,
+                "delivery_ready": True,
+                "last_error": None,
+            }
             status_dump = json.dumps(status)
             assert "hooks.example.test" not in status_dump
             assert "tok-e2e-secret-000" not in status_dump
         finally:
             gateway.close()
             callback.close()
+
+
+def test_pause_and_resume_succeed_even_when_notify_token_file_invalid_or_missing(tmp_path, monkeypatch):
+    from orrery_chatgpt_mcp.dot_events import pause_state
+
+    state = private_dir(tmp_path / "state")
+    bad_perm = _write_token_file(tmp_path / "bad.token", "tok-abc", mode=0o644)
+    monkeypatch.setenv("ORRERY_MCP_MODE", "legacy")
+    monkeypatch.setenv("ORRERY_MCP_PROJECT_KEY", PROJECT)
+    monkeypatch.setenv("ORRERY_MCP_STATE_DIR", str(state))
+    monkeypatch.setenv("ORRERY_MCP_PORT", "8794")
+    monkeypatch.setenv("ORRERY_MCP_AUTH", "bearer")
+    monkeypatch.setenv("ORRERY_MCP_DISABLE_EVENTS", "1")
+    monkeypatch.setenv("ORRERY_MCP_NOTIFY_WEBHOOK_URL", "https://hooks.example.test/v1/hooks/custom")
+
+    # Missing token file still allows pause/resume.
+    monkeypatch.setenv("ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE", str(tmp_path / "deleted.token"))
+    assert dot_main(["pause"]) == 0
+    assert pause_state(state) is True
+
+    # Invalid permissions (0644) still allow resume/pause.
+    monkeypatch.setenv("ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE", str(bad_perm))
+    assert dot_main(["resume"]) == 0
+    assert pause_state(state) is False
+
+
+def test_notify_webhook_skips_historical_outbox_on_first_opt_in_and_url_change(tmp_path):
+    conn_dir = private_dir(tmp_path / "conn")
+    connection = connection_profile(conn_dir)
+    conn_path = conn_dir / "connection.json"
+    profile_dir = private_dir(tmp_path / "profile")
+    profile_path = profile_dir / "dot-binding.json"
+    profile = write_binding_profile(
+        profile_path,
+        name="MuseBot",
+        agent_id=7,
+        project_key=PROJECT,
+        connection=str(conn_path),
+        lock_path=str(profile_dir / "muse.lock"),
+        scope_policy={"allowed_machines": ["local"], "allowed_recipients": ["AmberLake"]},
+        program="orrery-muse",
+    )
+    dot_state = private_dir(tmp_path / "dot-state")
+    mcp_state = private_dir(tmp_path / "mcp-state")
+
+    # Phase 1: Events disabled, no notify webhook -> outbox_records accumulates 1, 2.
+    rt1 = StubRuntime(load_binding(profile_path), connection)
+    rt1.inbox = [make_message(1, "AmberLake"), make_message(2, "AmberLake")]
+    s1 = DotMailStore(dot_state, profile, rt1, connection=connection, event_broker=None)
+    s1.sync_inbox(ack=True, emit_events=False)
+    s1.close()
+
+    # Phase 2: First opt-in to URL A -> 1, 2 skipped; only new message 3 pushed.
+    cb_a = StubCallback()
+    tr_a = StubTransport(cb_a)
+    sender_a = NotifyWebhookSender(
+        mcp_state,
+        NotifyWebhookConfig(url="https://hooks-a.example.test/v1/hooks/custom", token="tok-a"),
+        webhook_client=tr_a.client,
+        retry_delays=(0.01,),
+    )
+    sender_a.start()
+    rt2 = StubRuntime(load_binding(profile_path), connection)
+    rt2.inbox = [make_message(3, "AmberLake")]
+    s2 = DotMailStore(dot_state, profile, rt2, connection=connection, event_broker=sender_a)
+    try:
+        s2.sync_inbox(ack=True, emit_events=True)
+        assert cb_a.wait_for_event_requests(1)
+        time.sleep(0.05)
+        assert [json.loads(r["body"])["message_id"] for r in cb_a.event_requests()] == [3]
+
+        # Phase 3: Manual read_inbox persists message 4 without dispatch; same URL A restart delivers 4.
+        rt2.inbox = [make_message(4, "AmberLake")]
+        s2.read_inbox()
+    finally:
+        s2.close()
+        sender_a.close()
+
+    cb_a2 = StubCallback()
+    tr_a2 = StubTransport(cb_a2)
+    sender_a2 = NotifyWebhookSender(
+        mcp_state,
+        NotifyWebhookConfig(url="https://hooks-a.example.test/v1/hooks/custom", token="tok-a"),
+        webhook_client=tr_a2.client,
+        retry_delays=(0.01,),
+    )
+    sender_a2.start()
+    rt3 = StubRuntime(load_binding(profile_path), connection)
+    s3 = DotMailStore(dot_state, profile, rt3, connection=connection, event_broker=sender_a2)
+    try:
+        s3.sync_inbox(ack=True, emit_events=True)
+        assert cb_a2.wait_for_event_requests(1)
+        assert [json.loads(r["body"])["message_id"] for r in cb_a2.event_requests()] == [4]
+        # Add message 5 to outbox_records without dispatching yet.
+        rt3.inbox = [make_message(5, "AmberLake")]
+        s3.read_inbox()
+    finally:
+        s3.close()
+        sender_a2.close()
+        cb_a.close()
+        cb_a2.close()
+
+    # Phase 4: Change destination URL to URL B -> message 5 skipped; only new message 6 delivered.
+    cb_b = StubCallback()
+    tr_b = StubTransport(cb_b)
+    sender_b = NotifyWebhookSender(
+        mcp_state,
+        NotifyWebhookConfig(url="https://hooks-b.example.test/v1/hooks/custom", token="tok-b"),
+        webhook_client=tr_b.client,
+        retry_delays=(0.01,),
+    )
+    sender_b.start()
+    rt4 = StubRuntime(load_binding(profile_path), connection)
+    rt4.inbox = [make_message(6, "AmberLake")]
+    s4 = DotMailStore(dot_state, profile, rt4, connection=connection, event_broker=sender_b)
+    try:
+        s4.sync_inbox(ack=True, emit_events=True)
+        assert cb_b.wait_for_event_requests(1)
+        time.sleep(0.05)
+        assert [json.loads(r["body"])["message_id"] for r in cb_b.event_requests()] == [6]
+    finally:
+        s4.close()
+        sender_b.close()
+        cb_b.close()
+
+
+def test_notify_webhook_bounded_queue_and_batch_dispatch_preserves_cursor(tmp_path, monkeypatch):
+    conn_dir = private_dir(tmp_path / "conn")
+    connection = connection_profile(conn_dir)
+    conn_path = conn_dir / "connection.json"
+    profile_dir = private_dir(tmp_path / "profile")
+    profile_path = profile_dir / "dot-binding.json"
+    profile = write_binding_profile(
+        profile_path,
+        name="MuseBot",
+        agent_id=7,
+        project_key=PROJECT,
+        connection=str(conn_path),
+        lock_path=str(profile_dir / "muse.lock"),
+        scope_policy={"allowed_machines": ["local"], "allowed_recipients": ["AmberLake"]},
+        program="orrery-muse",
+    )
+    state = private_dir(tmp_path / "mcp-state")
+    callback = StubCallback()
+    transport = StubTransport(callback)
+    sender = NotifyWebhookSender(
+        state,
+        NotifyWebhookConfig(url="https://hooks.example.test/v1/hooks/custom", token="tok-q"),
+        webhook_client=transport.client,
+        retry_delays=(0.01,),
+        max_queue=3,
+    )
+    monkeypatch.setattr(DotMailStore, "OUTBOX_BATCH_LIMIT", 2)
+
+    rt = StubRuntime(load_binding(profile_path), connection)
+    rt.inbox = [make_message(i, "AmberLake", subject=f"S{i}") for i in range(1, 6)]
+    store = DotMailStore(private_dir(tmp_path / "dot-state"), profile, rt, connection=connection, event_broker=sender)
+    try:
+        # Queue is not started yet -> max_queue=3 accepts 1..3 and leaves 4..5 in outbox_records.
+        store.sync_inbox(ack=True, emit_events=True)
+        assert len(sender._queue) == 3
+        assert sender._queue[0][2] == {"from": "AmberLake", "machine": "local"}
+        with store.read_transaction() as db:
+            assert store._meta_get(db, "outbox_last_enqueued_message_id") == "3"
+
+        sender.start()
+        assert callback.wait_for_event_requests(3)
+        store.sync_inbox(ack=True, emit_events=True)
+        assert callback.wait_for_event_requests(5)
+        with store.read_transaction() as db:
+            assert store._meta_get(db, "outbox_last_enqueued_message_id") == "5"
+    finally:
+        store.close()
+        sender.close()
+        callback.close()
+
+
+def test_notify_webhook_retry_backoff_not_shortened_by_new_arrival(tmp_path):
+    state = private_dir(tmp_path / "state")
+    callback = StubCallback()
+    timestamps = []
+    attempts = {"evt1": 0}
+
+    def responder(req):
+        body = json.loads(req["body"].decode("utf-8"))
+        timestamps.append((body["event_id"], time.monotonic()))
+        if body["event_id"] == "evt_backoff_1":
+            attempts["evt1"] += 1
+            if attempts["evt1"] == 1:
+                return 500, {"error": "retry"}, {}
+        return 200, {"ok": True}, {}
+
+    callback.responder = responder
+    transport = StubTransport(callback)
+    sender = NotifyWebhookSender(
+        state,
+        NotifyWebhookConfig(url="https://hooks.example.test/v1/hooks/custom", token="tok-backoff"),
+        webhook_client=transport.client,
+        retry_delays=(0.35,),
+    )
+    sender.start()
+    try:
+        sender.enqueue_mail_event(_event_payload(mid=1), event_id="evt_backoff_1")
+        _wait_until(lambda: len(timestamps) >= 1)
+        # Enqueue another item while evt_backoff_1 is sleeping its 0.35s backoff.
+        sender.enqueue_mail_event(_event_payload(mid=2), event_id="evt_backoff_2")
+        assert callback.wait_for_event_requests(3)
+        evt1_times = [ts for eid, ts in timestamps if eid == "evt_backoff_1"]
+        assert len(evt1_times) == 2
+        assert evt1_times[1] - evt1_times[0] >= 0.30
+    finally:
+        sender.close()
+        callback.close()
+
+
+def test_webhook_client_does_not_double_post_across_multiple_ips_after_sendall():
+    calls = {"connect": 0, "sendall": 0}
+
+    class _FakeTLS:
+        def settimeout(self, _timeout):
+            return None
+
+        def sendall(self, _data):
+            calls["sendall"] += 1
+
+        def makefile(self, *_args, **_kwargs):
+            raise TimeoutError("timed out reading response")
+
+        def close(self):
+            return None
+
+    class _FakeRaw:
+        def settimeout(self, _timeout):
+            return None
+
+        def close(self):
+            return None
+
+    class _FakeSSL:
+        def wrap_socket(self, _raw, server_hostname=None):
+            return _FakeTLS()
+
+    def connect(_addr, _timeout):
+        calls["connect"] += 1
+        return _FakeRaw()
+
+    client = WebhookClient(
+        resolver=lambda _host, _port, type=None: [
+            (2, 1, 6, "", ("93.184.216.34", 443)),
+            (2, 1, 6, "", ("93.184.216.35", 443)),
+        ],
+        ssl_context=_FakeSSL(),
+        connect=connect,
+    )
+    from orrery_chatgpt_mcp.dot_webhook import WebhookError
+
+    with pytest.raises(WebhookError, match="timeout"):
+        client.post_headers(
+            "https://hooks.example.test/v1/hooks/custom",
+            {"Content-Type": "application/json"},
+            b"{}",
+        )
+    assert calls == {"connect": 1, "sendall": 1}
+
+
+def test_notify_webhook_delivery_guard_exception_fails_closed_without_crashing_worker(tmp_path):
+    state = private_dir(tmp_path / "state")
+    callback = StubCallback()
+    transport = StubTransport(callback)
+    sender = NotifyWebhookSender(
+        state,
+        NotifyWebhookConfig(url="https://hooks.example.test/v1/hooks/custom", token="tok-guard"),
+        webhook_client=transport.client,
+        retry_delays=(0.01,),
+    )
+
+    def guard(ctx):
+        if ctx["event_data"]["from"] == "Boom":
+            raise RuntimeError("guard error")
+        return True
+
+    sender.delivery_guard = guard
+    sender.start()
+    try:
+        sender.enqueue_mail_event(_event_payload(mid=1, sender="Boom"), event_id="evt_boom_1")
+        sender.enqueue_mail_event(_event_payload(mid=2, sender="Good"), event_id="evt_good_2")
+        assert callback.wait_for_event_requests(1)
+        _wait_until(lambda: sender.status()["last_error"] is None)
+        reqs = callback.event_requests()
+        assert len(reqs) == 1
+        assert json.loads(reqs[0]["body"])["from"] == "Good"
+    finally:
+        sender.close()
+        callback.close()

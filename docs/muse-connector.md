@@ -355,10 +355,16 @@ Set up an ORRERY Mail inbox check schedule using connector <connector-name>:
 
 - **段階 2: 汎用 Webhook / `MuseKnock` によるリアルタイム Push（opt-in）**
   `ORRERY_MCP_DISABLE_EVENTS=1` のまま、`Code-Hex/MuseKnock`（`POST /v1/hooks/custom`）等の外部 Webhook 受信先へ着信メタデータだけをリアルタイム送信できる（既定 OFF）。
+  - 前提と安全上の注意:
+    - 自動到着 Push には **`ORRERY_DOT_RUNTIME_DIR`（`EventSink`）と binding の両方が必須**（手動の `orrery_read_inbox` は `emit_events=False` のため通知されない）。`orrery_status` の `notify_webhook.delivery_ready` と `dot_server check` で事前確認できる。
+    - 初回有効化時または送信先 URL を変更した起動時は、それ以前に蓄積した古い `outbox_records` を一括外送しないようカーソルを最大 `message_id` まで進め、**以後の新着のみ**を送る。
+    - メモリ内キュー（上限 `256` 件）が満杯の間は `outbox_records` のカーソルを進めず、次回同期で順序どおり再投入する。
+    - **件名（`subject`）は外送されるメタデータに含まれるため、件名に秘密を書かないこと。**
+    - `MuseKnock` と連携する場合は、管理用の `MCP_ADMIN_TOKEN` とは別の専用 `HOOK_TOKEN` を発行してファイルへ保存すること。
   - 設定（両方必須・片方のみや不正値は `ConfigurationError` で起動失敗）:
     - `ORRERY_MCP_NOTIFY_WEBHOOK_URL`: 公開 HTTPS（443 番ポートのみ・SSRF 防御で非公開 IP とリダイレクトを拒否）URL。
-    - `ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE`: 所有者限定 `0600`・非 symlink 通常ファイルのパス（Bearer トークンを格納。unit/plist/ログへ直書きしない）。
-  - 動作: `ORRERY_MCP_DISABLE_EVENTS=1` 時のみ有効化でき（`ORRERY_MCP_DISABLE_EVENTS=0` との併用は起動時拒否）、`DotMailStore` の `outbox_records`（`scope_policy` 適用済み）から**本文を含まないメタデータのみ**（`message_id`, `from`, `machine`, `subject`, `thread_id`, `importance`, `received_at`）を非同期送信する（`Content-Type: application/json`、`Authorization: Bearer <token>`、`X-Event-Type: orrery.mail.received`、`Idempotency-Key: <event_id>`、32 KiB 以下、毎分 20 件上限、`1/2/4/8` 秒リトライ・`400/401/403/410/413` 即打切り、`dot_server pause` で即時遮断）。`orrery_status` / `dot_server check` には `notify_webhook` の非秘密状態のみ表示され、URL とトークンは出力しない。
+    - `ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE`: 所有者限定 `0600`・非 symlink・link 数 1 の通常ファイルのパス（Bearer トークンを格納。unit/plist/ログへ直書きしない）。
+  - 動作: `ORRERY_MCP_DISABLE_EVENTS=1` 時のみ有効化でき（`ORRERY_MCP_DISABLE_EVENTS=0` との併用は起動時拒否）、`DotMailStore` の `outbox_records`（`scope_policy` 適用済み）から**本文を含まないメタデータのみ**（`message_id`, `from`, `machine`, `subject`, `thread_id`, `importance`, `received_at`）を非同期送信する（`Content-Type: application/json`、`Authorization: Bearer <token>`、`X-Event-Type: orrery.mail.received`、`Idempotency-Key: <event_id>`、32 KiB 以下、毎分 20 件上限、`1/2/4/8` 秒リトライ・`400/401/403/410/413` 即打切り、`dot_server pause` で即時遮断）。起動後にトークンファイルが削除・権限変更されても `dot_server pause` / `resume` は常に成功する。`orrery_status` / `dot_server check` には `notify_webhook` の非秘密状態（`enabled`・`delivery_ready`・`last_error`）のみ表示され、URL とトークンは出力しない。
 
 ### エージェントに読ませて導入するプロンプト例
 

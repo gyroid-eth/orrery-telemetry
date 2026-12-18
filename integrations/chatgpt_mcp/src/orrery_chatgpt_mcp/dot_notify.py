@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -30,6 +31,7 @@ from .server import ConfigurationError
 
 MAX_NOTIFY_BODY_BYTES = 32 * 1024
 MAX_TOKEN_FILE_BYTES = 4096
+MAX_QUEUE = 256
 _MAX_SEEN_IDS = 4096
 
 
@@ -46,11 +48,11 @@ def _read_bearer_token_file(raw_path: str) -> str:
         if (
             not stat.S_ISREG(info.st_mode)
             or info.st_uid != os.getuid()
-            or (info.st_mode & 0o077)
+            or stat.S_IMODE(info.st_mode) != 0o600
             or info.st_nlink != 1
         ):
             raise ConfigurationError(
-                "notify webhook token file must be an owner-private regular file without links"
+                "notify webhook token file must be an owner-only (0600) regular file without links"
             )
         with os.fdopen(fd, "rb") as handle:
             fd = -1
@@ -74,8 +76,11 @@ def _read_bearer_token_file(raw_path: str) -> str:
 class NotifyWebhookConfig:
     """Validated opt-in webhook destination and Bearer token (redacted from repr)."""
 
-    url: str
+    url: str = field(repr=False)
     token: str = field(repr=False)
+
+    def target_digest(self) -> str:
+        return hashlib.sha256(self.url.encode("utf-8")).hexdigest()
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "NotifyWebhookConfig | None":
@@ -120,7 +125,9 @@ def _encode_notify_body(event_id: str, data: dict, subject: str) -> bytes:
     return json.dumps(body_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def _prepare_notify_event(payload: dict, event_id: str | None) -> tuple[str, bytes, dict]:
+def _prepare_notify_event(
+    payload: dict, event_id: str | None
+) -> tuple[str, bytes, dict[str, str]]:
     data = _normalize_payload(payload)
     chosen = _validate_event_id(
         event_id if event_id is not None else f"evt_mail_{data['message_id']}"
@@ -138,7 +145,8 @@ def _prepare_notify_event(payload: dict, event_id: str | None) -> tuple[str, byt
         body = _encode_notify_body(chosen, data, subject[:lo])
         if len(body) > MAX_NOTIFY_BODY_BYTES:
             raise ValueError("notify payload exceeds 32 KiB")
-    return chosen, body, data
+    guard_data = {"from": data["from"], "machine": data["machine"]}
+    return chosen, body, guard_data
 
 
 class NotifyWebhookSender:
@@ -152,17 +160,20 @@ class NotifyWebhookSender:
         webhook_client: WebhookClient | None = None,
         retry_delays: tuple[float, ...] = DEFAULT_RETRY_DELAYS,
         rate_limit: int = RATE_LIMIT_PER_MINUTE,
+        max_queue: int = MAX_QUEUE,
         clock: Callable[[], float] | None = None,
     ):
         self.state_dir = Path(state_dir)
         self.config = config
+        self.target_digest = config.target_digest()
         self.webhook = webhook_client or WebhookClient()
         self.retry_delays = tuple(retry_delays)
         self.rate_limit = rate_limit
+        self.max_queue = max(1, int(max_queue))
         self._mono = clock or time.monotonic
         self.delivery_guard: Callable[[dict], bool] | None = None
         self._cond = threading.Condition()
-        self._queue: deque[tuple[str, bytes, dict]] = deque()
+        self._queue: deque[tuple[str, bytes, dict[str, str]]] = deque()
         self._seen_order: deque[str] = deque()
         self._seen: set[str] = set()
         self._attempt_times: deque[float] = deque()
@@ -200,15 +211,17 @@ class NotifyWebhookSender:
     def enqueue_mail_event(
         self, payload: dict, *, event_id: str | None = None
     ) -> dict[str, object]:
-        chosen, body, data = _prepare_notify_event(payload, event_id)
+        chosen, body, guard_data = _prepare_notify_event(payload, event_id)
         with self._cond:
             if chosen in self._seen:
                 return {"event_id": chosen, "queued": False, "duplicate": True}
+            if len(self._queue) >= self.max_queue:
+                raise RuntimeError("notify_queue_full")
             self._seen.add(chosen)
             self._seen_order.append(chosen)
             if len(self._seen_order) > _MAX_SEEN_IDS:
                 self._seen.discard(self._seen_order.popleft())
-            self._queue.append((chosen, body, data))
+            self._queue.append((chosen, body, guard_data))
             self._cond.notify_all()
         return {"event_id": chosen, "queued": True, "duplicate": False}
 
@@ -216,12 +229,16 @@ class NotifyWebhookSender:
         with self._cond:
             self._last_error = code
 
-    def _allow_send(self, data: dict) -> bool:
+    def _allow_send(self, guard_data: dict[str, str]) -> bool:
         if self._stop.is_set() or pause_state(self.state_dir):
             return False
         guard = self.delivery_guard
-        if guard is not None and not guard({"event_data": data}):
-            return False
+        if guard is not None:
+            try:
+                if not guard({"event_data": guard_data}):
+                    return False
+            except Exception:
+                return False
         return True
 
     def _consume_rate_slot(self) -> bool:
@@ -233,7 +250,7 @@ class NotifyWebhookSender:
         self._attempt_times.append(now)
         return True
 
-    def _deliver_one(self, event_id: str, body: bytes, data: dict) -> None:
+    def _deliver_one(self, event_id: str, body: bytes, guard_data: dict[str, str]) -> None:
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.config.token}",
@@ -241,12 +258,11 @@ class NotifyWebhookSender:
             "Idempotency-Key": event_id,
         }
         for delay in (0.0, *self.retry_delays):
-            if delay > 0:
-                with self._cond:
-                    self._cond.wait(timeout=delay)
+            if delay > 0 and self._stop.wait(timeout=delay):
+                return
             if self._stop.is_set():
                 return
-            if not self._allow_send(data):
+            if not self._allow_send(guard_data):
                 self._set_error("dot_paused" if pause_state(self.state_dir) else "delivery_not_allowed")
                 return
             if not self._consume_rate_slot():
@@ -257,7 +273,7 @@ class NotifyWebhookSender:
                     self.config.url,
                     headers,
                     body,
-                    allow_send=lambda: self._allow_send(data),
+                    allow_send=lambda: self._allow_send(guard_data),
                 )
             except WebhookPausedError:
                 self._set_error("dot_paused" if pause_state(self.state_dir) else "delivery_not_allowed")
@@ -286,5 +302,5 @@ class NotifyWebhookSender:
                     self._cond.wait()
                 if self._stop.is_set():
                     return
-                event_id, body, data = self._queue.popleft()
-            self._deliver_one(event_id, body, data)
+                event_id, body, guard_data = self._queue.popleft()
+            self._deliver_one(event_id, body, guard_data)

@@ -294,6 +294,7 @@ class WebhookClient:
             _check_allow_send(allow_send)
             raw_socket: socket.socket | None = None
             tls_socket: socket.socket | None = None
+            sending = False
             try:
                 raw_socket = self.connect((address, target.port), limit)
                 raw_socket.settimeout(limit)
@@ -303,6 +304,7 @@ class WebhookClient:
                 raw_socket = None
                 tls_socket.settimeout(limit)
                 _check_allow_send(allow_send)
+                sending = True
                 tls_socket.sendall(request)
                 response = http.client.HTTPResponse(tls_socket)
                 try:
@@ -322,10 +324,16 @@ class WebhookClient:
                 raise WebhookError("tls_verification_failed") from None
             except (socket.timeout, TimeoutError):
                 last_error = WebhookError("timeout", retryable=True)
+                if sending:
+                    raise last_error from None
             except ssl.SSLError:
                 last_error = WebhookError("connection_failed", retryable=True)
+                if sending:
+                    raise last_error from None
             except (OSError, http.client.HTTPException):
                 last_error = WebhookError("connection_failed", retryable=True)
+                if sending:
+                    raise last_error from None
             finally:
                 if tls_socket is not None:
                     try:
