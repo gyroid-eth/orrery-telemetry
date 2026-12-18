@@ -641,15 +641,29 @@ wait_for_runner() {
 
 wait_for_stop() {
   local pid="$1"
-  local attempts=0
-  while [[ "$attempts" -lt 150 ]]; do
+  local deadline=$((SECONDS + 20))
+  while :; do
     if ! pid_running "$pid" && ! endpoint_port_open; then
       return 0
     fi
+    [[ "$SECONDS" -lt "$deadline" ]] || return 1
     sleep 0.1
-    attempts=$((attempts + 1))
   done
-  return 1
+}
+
+cleanup_managed_mail() {
+  local keep_pid="${1:-}"
+  local log_runner="${_ags_bin:-}/lib/mail_log_runner.py"
+  [[ -n "${_ags_bin:-}" && -f "$log_runner" ]] || return 0
+  local cleanup_args=(
+    --cleanup
+    --service-root "$MAIL_SERVICE_ROOT"
+    --runner "$MAIL_RUNNER"
+  )
+  [[ -z "$keep_pid" ]] || cleanup_args+=(--keep-pid "$keep_pid")
+  launchd_available || cleanup_args+=(--include-service)
+  "$PYTHON_BIN" "$log_runner" "${cleanup_args[@]}" || \
+    die "failed to clean up stale ORRERY Mail processes"
 }
 
 start_service() {
@@ -721,6 +735,7 @@ start_service() {
   [[ -f "$MAIL_RUNNER" ]] || die "rendered service runner is missing: $MAIL_RUNNER"
   pid="$(read_pid)"
   if pid_running "$pid" && pid_is_managed_runner "$pid"; then
+    ! declare -F cleanup_managed_mail >/dev/null 2>&1 || cleanup_managed_mail "$pid"
     if ! health_ok; then
       # A start that ran out of grace leaves its runner alive on purpose, and
       # this is the start (the timer's or the operator's) that finds it. Do not
@@ -755,6 +770,7 @@ start_service() {
   if [[ -n "$pid" ]]; then
     rm -f "$PIDFILE" || die "could not remove the stale pidfile: $PIDFILE"
   fi
+  ! declare -F cleanup_managed_mail >/dev/null 2>&1 || cleanup_managed_mail
   case "$(launchd_state)" in
     foreign)
       die "launchd job $MAIL_LAUNCHD_LABEL became loaded and is not this service; refusing to start a second server"
@@ -878,6 +894,7 @@ stop_service() {
       # silence would leave the operator thinking mail is simply stopped.
       say "note: launchd job $MAIL_LAUNCHD_LABEL is loaded but is not this service; leaving it alone"
     fi
+    ! declare -F cleanup_managed_mail >/dev/null 2>&1 || cleanup_managed_mail
     if endpoint_port_open; then
       die "the endpoint is still occupied without a live managed pid; refusing to stop an unknown process"
     fi
@@ -892,9 +909,10 @@ stop_service() {
     if pid_running "$pid" && pid_is_managed_runner "$pid"; then
       kill -KILL "$pid" 2>/dev/null || true
     fi
-    wait_for_stop "$pid" || \
-      die "managed runner stopped but the configured endpoint remains occupied"
   fi
+  ! declare -F cleanup_managed_mail >/dev/null 2>&1 || cleanup_managed_mail
+  wait_for_stop "$pid" || \
+    die "managed runner stopped but the configured endpoint remains occupied"
   rm -f "$PIDFILE"
   say "ORRERY Mail stopped"
 }
