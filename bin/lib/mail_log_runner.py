@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import errno
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 import fcntl
@@ -23,6 +23,8 @@ from typing import BinaryIO
 
 _SHELL_BASENAMES = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 _MAIL_COMM_PREFIXES = ("python", "run-agentstack-", "agentstack-mail", "mail_log_runner")
+_DARWIN_KINFO_P_STAT_OFFSET = 36
+_DARWIN_SZOMB = 5
 
 
 def _limit(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -287,11 +289,6 @@ def _read_linux_cmdline_status(pid: int) -> tuple[str, list[str] | None]:
     return ("ok", parts) if parts else ("empty", None)
 
 
-def _read_linux_cmdline(pid: int) -> list[str] | None:
-    status, argv = _read_linux_cmdline_status(pid)
-    return argv if status == "ok" else None
-
-
 def _darwin_process_start(pid: int) -> tuple[str, str | None]:
     """Return ('ok', birth) | ('gone', None) | ('error', None) via KERN_PROC_PID."""
     try:
@@ -306,8 +303,10 @@ def _darwin_process_start(pid: int) -> tuple[str, str | None]:
             return ("gone" if err in {errno.ESRCH, errno.ENOENT} else "error"), None
         if size.value == 0:
             return "gone", None
-        if size.value < 16 or size.value > buf_len:
+        if size.value <= _DARWIN_KINFO_P_STAT_OFFSET or size.value > buf_len:
             return "error", None
+        if buf.raw[_DARWIN_KINFO_P_STAT_OFFSET] == _DARWIN_SZOMB:
+            return "gone", None
         tv_sec, tv_usec = struct.unpack_from("=qi", buf.raw[:size.value], 0)
         if tv_sec <= 0 and tv_usec <= 0:
             return "error", None
@@ -942,6 +941,24 @@ def _collect_run_targets(
     return handles
 
 
+def _wait_handles_gone(
+    handles: Iterable[_TargetHandle],
+    timeout_s: float,
+    poll_interval: float = 0.05,
+) -> bool:
+    handle_list = list(handles)
+    if not handle_list:
+        return True
+    deadline = time.monotonic() + timeout_s
+    while True:
+        if all(_handle_status(h) == "gone" for h in handle_list):
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(poll_interval, remaining))
+
+
 def run(log: MailLog, command: list[str]) -> int:
     """Forward stop signals, drain both streams, and reap the runner."""
     process: subprocess.Popen[bytes] | None = None
@@ -1076,13 +1093,8 @@ def run(log: MailLog, command: list[str]) -> int:
                         cleanup_error = True
                 if process.poll() is None:
                     cleanup_error = True
-                for h in handles.values():
-                    if _handle_status(h) != "gone":
-                        kill_wait = time.monotonic() + 0.5
-                        while time.monotonic() < kill_wait and _handle_status(h) != "gone":
-                            time.sleep(0.02)
-                        if _handle_status(h) != "gone":
-                            cleanup_error = True
+                if not _wait_handles_gone(handles.values(), 0.5, 0.02):
+                    cleanup_error = True
         finally:
             for h in handles.values():
                 h.close()
@@ -1269,14 +1281,6 @@ def cleanup_managed_processes(
     signal_errors: list[int] = []
     tree_records = walk_owned(records, root_pids, acquire_errors)
 
-    def wait_until_gone(timeout_s: float) -> bool:
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            if all(_handle_status(h) == "gone" for h in handles.values()):
-                return True
-            time.sleep(0.05)
-        return all(_handle_status(h) == "gone" for h in handles.values())
-
     try:
         for rec in tree_records:
             if rec.pid in excluded:
@@ -1310,7 +1314,7 @@ def cleanup_managed_processes(
                 signal_errors.append(handle.pid)
 
         grace = 12.0 if has_service_child else 3.0
-        if wait_until_gone(grace):
+        if _wait_handles_gone(handles.values(), grace):
             if acquire_errors or signal_errors:
                 print(f"Mail cleanup failed: unverified targets {acquire_errors + signal_errors}", file=sys.stderr)
                 return 1
@@ -1346,7 +1350,7 @@ def cleanup_managed_processes(
                 if _safe_signal(handle, signal.SIGKILL) in {"changed", "error"}:
                     signal_errors.append(handle.pid)
 
-        wait_until_gone(3.0)
+        _wait_handles_gone(handles.values(), 3.0)
         unverified = [h.pid for h in handles.values() if _handle_status(h) != "gone"]
         if unverified or acquire_errors or signal_errors:
             print(f"Mail cleanup failed: unresolved targets {unverified + acquire_errors + signal_errors}", file=sys.stderr)

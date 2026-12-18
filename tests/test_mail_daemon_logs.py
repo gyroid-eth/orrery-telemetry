@@ -894,11 +894,10 @@ def test_darwin_run_stop_sends_sigterm_to_leader_once_with_zero_restarts(tmp_pat
         fake_popen_ref["inst"] = inst
         return inst
 
-    real_signal = signal.signal
-
     def fake_signal(sig, fn):
+        prev = handlers.get(sig, signal.SIG_DFL)
         handlers[sig] = fn
-        return real_signal(sig, fn)
+        return prev
 
     class FakeSelector:
         def __init__(self):
@@ -948,8 +947,6 @@ def test_darwin_run_stop_sends_sigterm_to_leader_once_with_zero_restarts(tmp_pat
         log = runner_mod.MailLog(directory, "agentstack-mail.log")
         assert runner_mod.run(log, ["/bin/bash", "/tmp/run-agentstack-mail.sh"]) == 0
     finally:
-        for sig, prev in ((signal.SIGTERM, signal.SIG_DFL), (signal.SIGINT, signal.SIG_DFL)):
-            real_signal(sig, prev)
         os.close(directory)
         try:
             os.close(w_fd)
@@ -1143,3 +1140,40 @@ def test_enumeration_and_run_errors_vs_esrch_and_unrelated_python(tmp_path, monk
         assert runner_mod.run(log, ["/bin/true"]) == 0
     finally:
         os.close(directory)
+
+
+def test_darwin_kinfo_szomb_is_immediately_gone(monkeypatch):
+    """Unreaped Darwin SZOMB with matching birth must immediately report gone without timing out."""
+    import ctypes
+    import struct
+
+    runner_mod = _load_log_runner()
+    monkeypatch.setattr(runner_mod.sys, "platform", "darwin")
+    real_is_dir = Path.is_dir
+    monkeypatch.setattr(Path, "is_dir", lambda self: False if str(self) == "/proc" else real_is_dir(self))
+
+    def build_kinfo(tv_sec: int, tv_usec: int, p_stat: int) -> bytes:
+        buf = bytearray(64)
+        struct.pack_into("=qi", buf, 0, tv_sec, tv_usec)
+        buf[runner_mod._DARWIN_KINFO_P_STAT_OFFSET] = p_stat
+        return bytes(buf)
+
+    payload_ref = {"data": build_kinfo(1700000000, 123456, 2)}  # SRUN
+
+    class FakeCDLL:
+        def sysctl(self, _mib, _n, buf, size_ptr, _new, _newlen):
+            data = payload_ref["data"]
+            ctypes.memmove(buf, data, len(data))
+            size_ptr._obj.value = len(data)
+            return 0
+
+    monkeypatch.setattr(ctypes, "CDLL", lambda *_a, **_kw: FakeCDLL())
+    handle = runner_mod._TargetHandle(pid=9123, birth="darwin:1700000000.123456", argv=None)
+    assert runner_mod._darwin_process_start(9123) == ("ok", "darwin:1700000000.123456")
+    assert runner_mod._handle_status(handle) == "alive"
+
+    # Same birth time, now transitioned to SZOMB (5): must report gone immediately.
+    payload_ref["data"] = build_kinfo(1700000000, 123456, 5)
+    assert runner_mod._darwin_process_start(9123) == ("gone", None)
+    assert runner_mod._handle_status(handle) == "gone"
+    assert runner_mod._wait_handles_gone([handle], 1.0, poll_interval=0.2) is True
