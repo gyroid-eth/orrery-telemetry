@@ -26,6 +26,7 @@ from datetime import datetime
 import re
 import secrets
 import socket
+import struct
 import threading
 import time
 from urllib.parse import urlencode
@@ -60,7 +61,9 @@ UPSTREAM_TIMEOUT = 15
 MAX_REFS = 1024
 MAX_DOCUMENT_REFS = 256
 MAX_PREVIEW_TEXT = 32 * 1024
-MAX_HTML_BYTES = 1024 * 1024
+MAX_HTML_BYTES = 8 * 1024 * 1024
+# Only HTML navigation can need six JSON escape bytes per input byte.
+MAX_HTML_UPSTREAM = 6 * MAX_HTML_BYTES + 64 * 1024
 # Cockpit limits Markdown to 128 * 1024 Unicode code points. Allow those bytes
 # here so that relative links can reach headings after the text preview cap.
 MAX_DOCUMENT_TEXT = 4 * 128 * 1024
@@ -463,12 +466,12 @@ def project_command(raw):
 
 
 def png_size(data):
-    """(width, height) of a plain PNG: IHDR, then IDAT chunks, then IEND, each
-    with a valid CRC and nothing after. Text, EXIF, ICC and animation chunks
-    are refused rather than stripped."""
+    """Check the bridge's PNG/APNG chunk stream without decoding pixels."""
     if not isinstance(data, bytes) or data[:8] != PNG_SIGNATURE:
         raise HistoryUnavailable('preview_unavailable')
-    kinds, at = [], 8
+    at = 8
+    width = height = frames = controls = sequence = 0
+    previous = None
     while at < len(data):
         if at + 12 > len(data):
             raise HistoryUnavailable('preview_unavailable')
@@ -477,19 +480,35 @@ def png_size(data):
         kind = data[at + 4:at + 8]
         if end > len(data) or zlib.crc32(data[at + 4:end - 4]) != int.from_bytes(data[end - 4:end], 'big'):
             raise HistoryUnavailable('preview_unavailable')
-        kinds.append(kind)
-        if kind == b'IHDR' and size != 13:
+        if at == 8 and kind == b'IHDR' and size == 13:
+            width, height = struct.unpack_from('>II', data, at + 8)
+            if not width or not height:
+                raise HistoryUnavailable('preview_unavailable')
+        elif kind == b'acTL' and previous == b'IHDR' and size == 8:
+            frames = struct.unpack_from('>I', data, at + 8)[0]
+            if not frames:
+                raise HistoryUnavailable('preview_unavailable')
+        elif kind == b'fcTL' and previous in (b'acTL', b'IDAT', b'fdAT') and frames and size == 26:
+            seq, w, h, x, y, _, _, dispose, blend = struct.unpack_from('>IIIIIHHBB', data, at + 8)
+            if (seq != sequence or not w or not h or x + w > width or y + h > height
+                    or (not controls and (w, h) != (width, height)) or dispose > 2 or blend > 1):
+                raise HistoryUnavailable('preview_unavailable')
+            controls += 1
+            sequence += 1
+        elif kind == b'IDAT' and (previous in (b'IHDR', b'IDAT') or (previous == b'fcTL' and controls == 1)):
+            pass
+        elif kind == b'fdAT' and previous in (b'fcTL', b'fdAT') and controls > 1 and size >= 4:
+            if struct.unpack_from('>I', data, at + 8)[0] != sequence:
+                raise HistoryUnavailable('preview_unavailable')
+            sequence += 1
+        elif (kind == b'IEND' and not size and end == len(data)
+              and previous in (b'IDAT', b'fdAT') and controls == frames):
+            return width, height
+        else:
             raise HistoryUnavailable('preview_unavailable')
+        previous = kind
         at = end
-        if kind == b'IEND':
-            break
-    if (at != len(data) or len(kinds) < 3 or kinds[0] != b'IHDR' or kinds[-1] != b'IEND'
-            or set(kinds[1:-1]) != {b'IDAT'}):
-        raise HistoryUnavailable('preview_unavailable')
-    width, height = int.from_bytes(data[16:20], 'big'), int.from_bytes(data[20:24], 'big')
-    if not width or not height:
-        raise HistoryUnavailable('preview_unavailable')
-    return width, height
+    raise HistoryUnavailable('preview_unavailable')
 
 
 def project_preview(raw, *, text_limit=MAX_PREVIEW_TEXT):
@@ -655,8 +674,9 @@ class HistoryClient:
             query['thumbnail'] = '1'
         if html:
             query['html'] = '1'
+        limit = MAX_HTML_UPSTREAM if html else MAX_PREVIEW_UPSTREAM
         status, raw = self._get(route + urlencode(query),
-                                limit=MAX_PREVIEW_UPSTREAM, too_large='preview_too_large')
+                                limit=limit, too_large='preview_too_large')
         legacy = status == 400 and isinstance(raw, dict) and raw.get('error') == 'invalid_query'
         if legacy and not html:
             # Older bridge versions only accept the reference here.
