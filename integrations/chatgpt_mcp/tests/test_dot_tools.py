@@ -484,3 +484,57 @@ def test_delivery_guard_omits_dashboard_and_health_round_trips(tmp_path):
         assert runtime.verify_health_flags == [False]
     finally:
         provider.close()
+
+
+def test_list_muse_bridge_identity_running_only_and_history_search(tmp_path):
+    provider, runtime, dashboard = _provider(tmp_path)
+    try:
+        runtime.profile["program"] = "orrery-muse"
+        rows = dashboard.roster["agents"]
+        rows.extend([
+            dict(
+                rows[0],
+                name="MuseBridge",
+                mail_agent_id=7,
+                provider="muse",
+                harness_kind="orrery-muse",
+                program="orrery-muse",
+                act_state=None,
+            ),
+            dict(
+                rows[0],
+                name="MusePast",
+                category="gone",
+                mail_agent_id=None,
+                provider="",
+                harness_kind="",
+                program="orrery-muse",
+                running=False,
+                role="Muse Liaison",
+                act_state=None,
+            ),
+        ])
+        dashboard.peer_snapshot["agents"][1].update(
+            name="MusePeer", agent_id=12, provider="muse", program="orrery-muse"
+        )
+
+        current = provider.invoke("orrery_list_agents", {})
+        assert current["summary"]["bridges"] == dict(total=2, running=2, self_present=True)
+        assert current["summary"]["agents"] == dict(total=1, running=1, working=0, waiting=1, unknown=0)
+        by_name = {(row["machine"], row["name"]): row for row in current["agents"]}
+        assert ("local", "MusePast") not in by_name
+        assert by_name[("local", "MuseBridge")]["entity_kind"] == "bridge"
+        assert by_name[("local", "MuseBridge")]["is_self"] is True
+        assert by_name[("peer-a", "MusePeer")]["entity_kind"] == "bridge"
+        assert by_name[("peer-a", "MusePeer")]["is_self"] is False
+
+        history = provider.invoke(
+            "orrery_list_agents", {"running_only": False, "query": "liaison"}
+        )
+        assert history["total"] == 1
+        assert history["agents"][0]["name"] == "MusePast"
+        assert history["agents"][0]["entity_kind"] == "bridge"
+        assert history["agents"][0]["is_self"] is False
+        assert history["summary"]["bridges"] == dict(total=1, running=0, self_present=False)
+    finally:
+        provider.close()

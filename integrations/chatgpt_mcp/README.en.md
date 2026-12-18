@@ -12,3 +12,7 @@ Before upgrading the Dashboard to API 84, update and restart the bundled MCP ada
 For instructions to a test fresh Mail instance, see the separate [phase-two adapter](FRESH_MESSAGES.en.md). The original entrypoint remains read-only.
 
 To send to bundled Mail in project or instance scope, see [Send MCP instructions to bundled ORRERY Mail](BUNDLED_MESSAGES.en.md).
+
+For manual setup of OpenAI dot integration, see the [dot commander guide](../../docs/dot-commander.en.md).
+
+For manual setup of Meta Muse Custom Connector integration, see the [Meta Muse integration guide](../../docs/muse-connector.en.md).
