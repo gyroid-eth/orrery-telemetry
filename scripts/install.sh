@@ -3828,10 +3828,19 @@ PY
 }
 
 stop_new_agent_mail() {
+  if [[ -n "${NATIVE_MAIL_ENV:-}" && -n "${NATIVE_MAIL_RUNNER:-}" && -x "${BIN_DIR:-}/agentstack-mailctl" ]]; then
+    native_mailctl "$NATIVE_MAIL_ENV" "$NATIVE_MAIL_RUNNER" stop >/dev/null 2>&1 && return 0
+  fi
   local pid
   pid="$(sed -n '1p' "$AGENT_MAIL_PIDFILE" 2>/dev/null || true)"
   if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
     kill "$pid" 2>/dev/null || true
+  fi
+  if [[ -n "${NATIVE_MAIL_SERVICE_ROOT:-}" && -f "${BIN_DIR:-}/lib/mail_log_runner.py" ]]; then
+    "$PYTHON_BIN" "$BIN_DIR/lib/mail_log_runner.py" --cleanup \
+      --service-root "$NATIVE_MAIL_SERVICE_ROOT" \
+      ${NATIVE_MAIL_RUNNER:+--runner "$NATIVE_MAIL_RUNNER"} \
+      --include-service >/dev/null 2>&1 || true
   fi
   rm -f "$AGENT_MAIL_PIDFILE"
 }
@@ -4069,6 +4078,7 @@ initialize_native_mail_state() {
     "$NATIVE_MAIL_VENV/bin/agentstack-mail" &
   bootstrap_pid=$!
   while ! mcp_endpoint_listening && [[ "$attempts" -lt 150 ]]; do
+    kill -0 "$bootstrap_pid" 2>/dev/null || mcp_endpoint_listening || break
     sleep 0.2
     attempts=$((attempts + 1))
   done
@@ -4244,8 +4254,10 @@ payload = "\n".join([
     # `signals`; the fd-relative writer enforces 0700/0600 as well.
     "umask 077",
     "child_pid=''",
+    "stopping=0",
     "stop_runner() {",
-    "  trap - TERM INT",
+    "  stopping=1",
+    "  trap '' TERM INT",
     "  if [[ \"$child_pid\" =~ ^[0-9]+$ ]] && kill -0 \"$child_pid\" 2>/dev/null; then",
     "    kill \"$child_pid\" 2>/dev/null || true",
     "    wait \"$child_pid\" 2>/dev/null || true",
@@ -4253,12 +4265,26 @@ payload = "\n".join([
     "  exit 0",
     "}",
     "trap stop_runner TERM INT",
-    "while true; do",
+    "while [[ \"$stopping\" == 0 ]]; do",
     f"  {shlex.join(command)} &",
     "  child_pid=$!",
+    "  if [[ \"$stopping\" != 0 ]]; then",
+    "    kill \"$child_pid\" 2>/dev/null || true",
+    "    wait \"$child_pid\" 2>/dev/null || true",
+    "    exit 0",
+    "  fi",
     "  wait \"$child_pid\" || true",
     "  child_pid=''",
-    "  sleep 5",
+    "  [[ \"$stopping\" == 0 ]] || exit 0",
+    "  sleep 5 &",
+    "  child_pid=$!",
+    "  if [[ \"$stopping\" != 0 ]]; then",
+    "    kill \"$child_pid\" 2>/dev/null || true",
+    "    wait \"$child_pid\" 2>/dev/null || true",
+    "    exit 0",
+    "  fi",
+    "  wait \"$child_pid\" || true",
+    "  child_pid=''",
     "done",
     "",
 ])

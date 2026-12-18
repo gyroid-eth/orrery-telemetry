@@ -641,15 +641,14 @@ wait_for_runner() {
 
 wait_for_stop() {
   local pid="$1"
-  local attempts=0
-  while [[ "$attempts" -lt 150 ]]; do
+  local deadline=$((SECONDS + 20))
+  while :; do
     if ! pid_running "$pid" && ! endpoint_port_open; then
       return 0
     fi
+    [[ "$SECONDS" -lt "$deadline" ]] || return 1
     sleep 0.1
-    attempts=$((attempts + 1))
   done
-  return 1
 }
 
 start_service() {
@@ -721,6 +720,14 @@ start_service() {
   [[ -f "$MAIL_RUNNER" ]] || die "rendered service runner is missing: $MAIL_RUNNER"
   pid="$(read_pid)"
   if pid_running "$pid" && pid_is_managed_runner "$pid"; then
+    local log_runner="${_ags_bin:-}/lib/mail_log_runner.py"
+    if [[ -n "${_ags_bin:-}" && -f "$log_runner" ]]; then
+      "$PYTHON_BIN" "$log_runner" --cleanup \
+        --service-root "$MAIL_SERVICE_ROOT" \
+        --runner "$MAIL_RUNNER" \
+        --logfile "$LOGFILE" \
+        --keep-pid "$pid" >/dev/null 2>&1 || true
+    fi
     if ! health_ok; then
       # A start that ran out of grace leaves its runner alive on purpose, and
       # this is the start (the timer's or the operator's) that finds it. Do not
@@ -754,6 +761,17 @@ start_service() {
   fi
   if [[ -n "$pid" ]]; then
     rm -f "$PIDFILE" || die "could not remove the stale pidfile: $PIDFILE"
+  fi
+  local log_runner="${_ags_bin:-}/lib/mail_log_runner.py"
+  if [[ -n "${_ags_bin:-}" && -f "$log_runner" ]]; then
+    local cleanup_args=(
+      --cleanup
+      --service-root "$MAIL_SERVICE_ROOT"
+      --runner "$MAIL_RUNNER"
+      --logfile "$LOGFILE"
+    )
+    [[ "$(launchd_state)" != "absent" ]] || cleanup_args+=(--include-service)
+    "$PYTHON_BIN" "$log_runner" "${cleanup_args[@]}" >/dev/null 2>&1 || true
   fi
   case "$(launchd_state)" in
     foreign)
@@ -878,6 +896,17 @@ stop_service() {
       # silence would leave the operator thinking mail is simply stopped.
       say "note: launchd job $MAIL_LAUNCHD_LABEL is loaded but is not this service; leaving it alone"
     fi
+    local log_runner="${_ags_bin:-}/lib/mail_log_runner.py"
+    if [[ -n "${_ags_bin:-}" && -f "$log_runner" ]]; then
+      local cleanup_args=(
+        --cleanup
+        --service-root "$MAIL_SERVICE_ROOT"
+        --runner "$MAIL_RUNNER"
+        --logfile "$LOGFILE"
+      )
+      [[ "$(launchd_state)" != "absent" ]] || cleanup_args+=(--include-service)
+      "$PYTHON_BIN" "$log_runner" "${cleanup_args[@]}" >/dev/null 2>&1 || true
+    fi
     if endpoint_port_open; then
       die "the endpoint is still occupied without a live managed pid; refusing to stop an unknown process"
     fi
@@ -892,9 +921,20 @@ stop_service() {
     if pid_running "$pid" && pid_is_managed_runner "$pid"; then
       kill -KILL "$pid" 2>/dev/null || true
     fi
-    wait_for_stop "$pid" || \
-      die "managed runner stopped but the configured endpoint remains occupied"
   fi
+  local log_runner="${_ags_bin:-}/lib/mail_log_runner.py"
+  if [[ -n "${_ags_bin:-}" && -f "$log_runner" ]]; then
+    local cleanup_args=(
+      --cleanup
+      --service-root "$MAIL_SERVICE_ROOT"
+      --runner "$MAIL_RUNNER"
+      --logfile "$LOGFILE"
+    )
+    [[ "$(launchd_state)" != "absent" ]] || cleanup_args+=(--include-service)
+    "$PYTHON_BIN" "$log_runner" "${cleanup_args[@]}" >/dev/null 2>&1 || true
+  fi
+  wait_for_stop "$pid" || \
+    die "managed runner stopped but the configured endpoint remains occupied"
   rm -f "$PIDFILE"
   say "ORRERY Mail stopped"
 }
