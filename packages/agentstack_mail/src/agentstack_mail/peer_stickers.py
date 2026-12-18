@@ -124,14 +124,16 @@ def _load_bridge():
     try:
         for directory in (home, runtime):
             st = os.lstat(directory)
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+            if (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid()
+                    or st.st_mode & 0o022):
                 return "invalid", None
     except FileNotFoundError:
         return "missing", None
     except OSError:
         return "invalid", None
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
         return "missing", None
     except OSError:
@@ -175,7 +177,7 @@ def _post_bridge(desc, data, sender, request, deadline=None):
         "question": data["question"],
         "detail": _with_notice(
             data["detail"],
-            "Windows stickers cannot open files." if sys.platform != "darwin" and "file" in data else "",
+            "Windows stickers cannot open files." if "file" in data else "",
             f"Color: {data['color']}." if "color" in data else "",
         ),
     }

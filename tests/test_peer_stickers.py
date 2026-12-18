@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import hashlib
 import hmac
 import json
+import os
 import socket
 import sqlite3
 import threading
@@ -450,6 +451,8 @@ def install_bridge(tmp_path, monkeypatch, url, *, generation="gen-1", secret="ab
     home = tmp_path / "home"
     runtime = home / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
+    home.chmod(0o700)
+    runtime.chmod(0o700)
     monkeypatch.setenv("AGENTSTACK_HOME", str(home))
     path = runtime / "sticker-bridge.json"
     path.write_text(json.dumps({"version": 1, "generation": generation, "secret": secret, "url": url}),
@@ -521,6 +524,37 @@ def test_windows_bridge_delivers_signed_once_and_reports_shown(tmp_path, monkeyp
     with sqlite3.connect(db) as conn:
         rows = conn.execute("SELECT request, status FROM peer_stickers ORDER BY request").fetchall()
         assert rows == [("r1", "shown"), ("r2", "shown")]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX FIFOs")
+def test_bridge_rejects_fifo_without_waiting_for_writer(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
+    runtime = receiver(tmp_path / "receiver.db")
+    path = install_bridge(tmp_path, monkeypatch, "unused")
+    path.unlink()
+    os.mkfifo(path, 0o600)
+    real_open = os.open
+
+    def checked_open(name, flags, *args, **kwargs):
+        if name == path:
+            # Fail immediately instead of hanging the test if the flag regresses.
+            assert flags & os.O_NONBLOCK
+        return real_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", checked_open)
+    data = dict(kind=stickers.KIND, sender="Alpha", id=7, request="r1", question="Review?", detail=None)
+    assert stickers.receive(runtime, "linux", data)[1] == {"status": "disabled"}
+
+
+@pytest.mark.parametrize("level", [0, 1], ids=["runtime", "home"])
+@pytest.mark.parametrize("mode", [0o720, 0o702], ids=["group", "other"])
+def test_bridge_rejects_writable_directories(tmp_path, monkeypatch, level, mode):
+    path = install_bridge(tmp_path, monkeypatch, "unused")
+    path.unlink()
+    assert stickers._load_bridge() == ("missing", None)
+    path.parents[level].chmod(mode)
+    # An unsafe directory must not enable the missing-descriptor fallback.
+    assert stickers._load_bridge() == ("invalid", None)
 
 
 def test_windows_bridge_fails_closed_on_unsafe_descriptor(tmp_path, monkeypatch):

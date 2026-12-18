@@ -352,6 +352,8 @@ All five harnesses accept optional `file` and `color` on `send_sticker`. Use one
 
 ### Show a sticker on the last active screen
 
+On each receiver, first update the ORRERY app to a version that accepts positive sender IDs and restart it. Then update Mail (`orrery-telemetry`). If you update Mail first, the older bridge returns `invalid` and the sticker does not appear.
+
 On each receiver, set the top-level `sticker_sources` in `peer-mail.json` to trusted paired labels only, for example `"sticker_sources": ["laptop", "linux"]`. Restart Mail. Missing or empty lists deny both idle queries and display. Configure both ends for two-way use. On Mac, run a compatible ORRERY.app in Applications.
 
 With no destination configured, Mail displays locally. A legacy `"sticker_target": "desktop"` sends directly to that peer. Neither mode queries activity. To opt into automatic selection, replace the single target with `"sticker_targets": ["@self", "desktop"]` and restart Mail. Include `@self` for the local screen. Only listed screens can receive probes or questions. Empty lists, duplicates, unknown labels and combining both settings are configuration errors.
