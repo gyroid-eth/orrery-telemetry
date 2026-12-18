@@ -16,19 +16,6 @@ from test_mobile_relay import Store, serving
 from test_mobile_push import env
 
 
-@pytest.fixture(autouse=True)
-def private_bridge_home(tmp_path, monkeypatch, request):
-    monkeypatch.setenv('AGENTSTACK_HOME', str(tmp_path/'stack'))
-    bridge = notes.Bridge
-
-    def create(*args, **kwargs):
-        instance = bridge(*args, **kwargs)
-        request.addfinalizer(instance.close)
-        return instance
-
-    monkeypatch.setattr(notes, 'Bridge', create)
-
-
 def operation(item):
     return dict(origin_instance=item['origin_instance'], key=item['key'], revision=item['revision'], operation_id=str(uuid.uuid4()))
 
