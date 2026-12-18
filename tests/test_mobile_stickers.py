@@ -20,8 +20,11 @@ def operation(item):
     return dict(origin_instance=item['origin_instance'], key=item['key'], revision=item['revision'], operation_id=str(uuid.uuid4()))
 
 
-@pytest.mark.asyncio
-async def test_real_mail(tmp_path, monkeypatch):
+def test_real_mail(tmp_path, monkeypatch):
+    asyncio.run(_real_mail(tmp_path, monkeypatch))
+
+
+async def _real_mail(tmp_path, monkeypatch):
     from fastmcp import Client
     path = tmp_path / 'fixture.db'
     project = str(tmp_path / 'example')
