@@ -271,11 +271,131 @@ def test_list_agents_excludes_retired_and_orders_running_then_last_active(tmp_pa
             ],
         }
         result = provider.invoke("orrery_list_agents", {})
+        assert result["count"] == result["total"] == 3
+        result = provider.invoke("orrery_list_agents", {"running_only": False})
         assert [row["name"] for row in result["agents"]] == [
             "RunOld", "RunNew", "RemoteActive", "IdleOld"]
         by_name = {row["name"]: row for row in result["agents"]}
         assert by_name["RunOld"]["category"] == "agent"
         assert by_name["RemoteActive"]["category"] is None
+    finally:
+        provider.close()
+
+
+@pytest.mark.parametrize("source", ["connection", "machine", "row"])
+def test_stale_peer_rows_only_in_history(tmp_path, source):
+    provider, _, dashboard = _provider(tmp_path)
+    try:
+        snapshot = dashboard.peer_snapshot
+        machine = snapshot["machines"][1]
+        peer = snapshot["agents"][1]
+        target = {"connection": machine["connection"], "machine": machine, "row": peer}[source]
+        target["directory_stale"] = True
+        snapshot["agents"].append(dict(peer, name="DotCommander", agent_id=None,
+                                       harness_kind="", program="orrery-dot"))
+        current = provider.invoke("orrery_list_agents", {})
+        assert current["total"] == current["summary"]["agents"]["running"] == 1
+        assert current["summary"]["bridges"]["total"] == 0
+        history = provider.invoke("orrery_list_agents", {"running_only": False, "query": "peer-a"})
+        assert history["total"] == 2
+        assert {a["entity_kind"] for a in history["agents"]} == {"agent", "bridge"}
+        assert all(a["running"] is None and not a["is_self"] for a in history["agents"])
+        assert history["summary"]["agents"]["running"] == history["summary"]["bridges"]["running"] == 0
+        assert peer["running"] is True
+    finally:
+        provider.close()
+
+
+@pytest.mark.parametrize("agent_id", [7, None])
+def test_ambiguous_project_identity_and_unknown_states(tmp_path, agent_id):
+    provider, _, dashboard = _provider(tmp_path)
+    try:
+        template = dashboard.roster["agents"][0]
+        dashboard.roster["agents"] = [
+            dict(template, name="DotCommander", mail_agent_id=agent_id, act_state=state)
+            for state in ("ask", "stalled")]
+        result = provider.invoke("orrery_list_agents", {"machine": "local"})
+        assert not any(a["is_self"] for a in result["agents"])
+        assert result["summary"]["agents"] == dict(total=2, running=2, working=0, waiting=0, unknown=2)
+    finally:
+        provider.close()
+
+
+def test_list_history_search_and_counts(tmp_path):
+    provider, _, dashboard = _provider(tmp_path)
+    try:
+        for category in ("idle", "gone"):
+            dashboard.roster["agents"].append(dict(
+                name="Past" + category, category=category, project_key=PROJECT,
+                running=False, role="Reviewer", act_state="wait"))
+        invoke = provider.invoke
+        assert invoke("orrery_list_agents", {"query": "past"})["total"] == 0
+        result = invoke("orrery_list_agents", {"running_only": False, "query": " ReViE ", "limit": 1})
+        assert result["total"] == 2 and result["count"] == 1
+        assert result["summary"]["agents"] == dict(total=2, running=0, working=0, waiting=0, unknown=0)
+        assert invoke("orrery_list_agents", {"query": "PEER-A"})["count"] == 1
+        assert invoke("orrery_list_agents", {"query": "BOHR"})["count"] == 1
+    finally:
+        provider.close()
+
+
+def test_list_bridge_identity_before_limit(tmp_path):
+    provider, _, dashboard = _provider(tmp_path)
+    try:
+        rows = dashboard.roster["agents"]
+        rows.extend([
+            dict(rows[0], name="Renamed", mail_agent_id=7, provider="dot", act_state=None),
+            dict(rows[0], name="DotCommander", mail_agent_id=None, act_state="work"),
+            dict(rows[0], name="Other", mail_agent_id=8, act_state=None),
+        ])
+        dashboard.peer_snapshot["agents"][1].update(
+            name="DotCommander", agent_id=7, program="orrery-dot")
+        result = provider.invoke("orrery_list_agents", {})
+        assert result["self_identity"] == dict(machine="local", name="DotCommander",
+                                               agent_id=7, mail_instance_id=INSTANCE)
+        assert [a["name"] for a in result["agents"] if a["is_self"]] == ["Renamed"]
+        assert result["summary"]["agents"] == dict(total=3, running=3, working=1, waiting=1, unknown=1)
+        assert result["summary"]["bridges"] == dict(total=2, running=2, self_present=True)
+        limited = provider.invoke("orrery_list_agents", {"limit": 1})
+        assert limited["summary"] == result["summary"]
+        assert limited["agents"][0]["entity_kind"] == "bridge"
+        assert not limited["agents"][0]["is_self"]
+    finally:
+        provider.close()
+
+
+@pytest.mark.parametrize("scope, agent_id, expected", [
+    ("project", None, True), ("project", 8, False), ("project", 0, False),
+    ("instance", None, False), ("instance", 7, True),
+])
+def test_list_local_identity(tmp_path, scope, agent_id, expected):
+    provider, runtime, dashboard = _provider(tmp_path)
+    try:
+        if scope == "instance":
+            runtime.connection["scope_mode"] = scope
+            runtime.version = {"mail_instance_id": INSTANCE}
+            dashboard.roster.update(scope_mode=scope, mail_instance_id=INSTANCE)
+        row = dashboard.roster["agents"][0]
+        row.update(name="DotCommander", mail_agent_id=agent_id, provider="dot")
+        result = provider.invoke("orrery_list_agents", {"machine": "local"})
+        assert result["agents"][0]["is_self"] is expected
+        if scope == "instance":
+            row["mail_instance_id"] = "different"
+            assert not provider.invoke("orrery_list_agents", {"machine": "local"})["agents"][0]["is_self"]
+    finally:
+        provider.close()
+
+
+@pytest.mark.parametrize("args", [
+    {"limit": x} for x in (0, 101, True, None, 1.5)
+] + [{"query": x} for x in (None, 1, "a" * 129, "\n", "a\x7f", "\x85")])
+def test_list_invalid_filters(tmp_path, args):
+    provider, _, dashboard = _provider(tmp_path)
+    try:
+        with pytest.raises(ToolError) as error:
+            provider.invoke("orrery_list_agents", args)
+        assert error.value.code == "invalid_arguments"
+        assert "/api/agents?days=30" not in dashboard.calls
     finally:
         provider.close()
 
