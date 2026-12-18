@@ -165,12 +165,7 @@ def _remaining(deadline, limit):
 
 
 def _post_bridge(desc, data, sender, request, deadline=None):
-    secret = bytes.fromhex(desc["secret"])
-    payload = {
-        "version": BRIDGE_VERSION,
-        "generation": desc["generation"],
-        "nonce": secrets.token_hex(16),
-        "expires": int(time.time()) + 5,
+    result = _bridge_exchange(desc, {
         "sender": sender,
         "request": request,
         "question": data["question"],
@@ -179,6 +174,40 @@ def _post_bridge(desc, data, sender, request, deadline=None):
             "Windows stickers cannot open files." if "file" in data else "",
             f"Color: {data['color']}." if "color" in data else "",
         ),
+    }, deadline)
+    if result is _BRIDGE_UNREACHABLE:
+        return result
+    if not isinstance(result, dict) or result.keys() != {"status"}:
+        return "unconfirmed"
+    status = result["status"]
+    return status if isinstance(status, str) and status in BRIDGE_STATUSES else "unconfirmed"
+
+
+def _bridge_probe(desc, deadline):
+    end = time.monotonic() + 0.8
+    if deadline is not None:
+        end = min(deadline, end)
+    result = _bridge_exchange(desc, {"kind": "sticker-probe-v1"}, end)
+    if result == {"status": "invalid"}:
+        return {"idle_seconds": None}  # Legacy display-only backend.
+    if result == {"status": "disabled"}:
+        return result
+    if isinstance(result, dict) and result.keys() == {"idle_seconds"}:
+        idle = _seconds(result["idle_seconds"])
+        if idle is not None or result["idle_seconds"] is None:
+            return {"idle_seconds": idle}
+    # A timeout or malformed reply cannot establish that the screen is visible.
+    return {"status": "app_offline"}
+
+
+def _bridge_exchange(desc, fields, deadline):
+    secret = bytes.fromhex(desc["secret"])
+    payload = {
+        "version": BRIDGE_VERSION,
+        "generation": desc["generation"],
+        "nonce": secrets.token_hex(16),
+        "expires": int(time.time()) + 5,
+        **fields,
     }
     payload["mac"] = hmac.new(secret, _canonical(payload), hashlib.sha256).hexdigest()
     body = _canonical(payload)
@@ -201,14 +230,21 @@ def _post_bridge(desc, data, sender, request, deadline=None):
                 if timeout <= 0:
                     return "unconfirmed"
                 connection.sock.settimeout(timeout)
+            sock = connection.sock
             connection.request("POST", parsed.path, body=body, headers={
                 "Content-Type": "application/json",
                 "Content-Length": str(len(body)),
                 "Accept": "application/json",
                 "Connection": "close",
             })
+            if deadline is not None:
+                sock.settimeout(max(0, _remaining(deadline, BRIDGE_TIMEOUT)))
             response = connection.getresponse()
+            if deadline is not None:
+                sock.settimeout(max(0, _remaining(deadline, BRIDGE_TIMEOUT)))
             raw = response.read(4097)
+            if deadline is not None and time.monotonic() >= deadline:
+                return "unconfirmed"
             if response.status != 200 or len(raw) > 4096:
                 return "unconfirmed"
         except (OSError, http.client.HTTPException, ValueError):
@@ -223,12 +259,9 @@ def _post_bridge(desc, data, sender, request, deadline=None):
                 pass
     try:
         result = json.loads(raw)
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, RecursionError):
         return "unconfirmed"
-    if not isinstance(result, dict) or result.keys() != {"status"}:
-        return "unconfirmed"
-    status = result["status"]
-    return status if isinstance(status, str) and status in BRIDGE_STATUSES else "unconfirmed"
+    return result
 
 
 def _bridge_instance(runtime, database_url):
@@ -436,7 +469,7 @@ def _app_socket():
     return False
 
 
-def _screen():
+def _screen(deadline=None):
     if sys.platform == "darwin":
         try:
             if not HELPER.is_file() or not _app_socket():
@@ -455,9 +488,9 @@ def _screen():
         except (AttributeError, OSError):
             return {"idle_seconds": None}
     if sys.platform.startswith("linux"):
-        kind, _ = _load_bridge()
+        kind, desc = _load_bridge()
         if kind == "ok":
-            return {"idle_seconds": None}
+            return _bridge_probe(desc, deadline)
         if kind == "invalid":
             return {"status": "disabled"}
     return {"status": "app_offline"}
@@ -468,7 +501,7 @@ def _probe(runtime, peer, deadline):
     if now >= deadline:
         raise TimeoutError
     if not peer:
-        return _screen()
+        return _screen(deadline)
     try:
         result = runtime.client.deliver(peer, PROBE, deadline=min(deadline, now + 0.8))
     except PeerMailDeliveryError:
