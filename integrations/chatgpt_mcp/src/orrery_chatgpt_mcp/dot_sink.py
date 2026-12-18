@@ -171,9 +171,18 @@ class EventSink:
             # A manual read may have advanced the cursor without dispatch or ACK.
             cursor = int(self.store._meta_get(db, "last_persisted_message_id", "0"))
             sent = int(self.store._meta_get(db, "outbox_last_enqueued_message_id", "0"))
-            return (pending > cursor or bool(self.store._load_pending_acks(db))
-                    or db.execute("SELECT 1 FROM outbox_records WHERE message_id > ? LIMIT 1",
-                                  (sent,)).fetchone() is not None)
+            has_unsent = (
+                self.store.event_broker is not None
+                and db.execute(
+                    "SELECT 1 FROM outbox_records WHERE message_id > ? LIMIT 1",
+                    (sent,),
+                ).fetchone() is not None
+            )
+            return (
+                pending > cursor
+                or bool(self.store._load_pending_acks(db))
+                or has_unsent
+            )
 
     def _listen(self):
         while not self.stopped:
@@ -231,7 +240,10 @@ class EventSink:
                             error = "verification_failed"
                             self.store.runtime.verify(dashboard=None, check_http_health=True)
                             error = "sync_failed"
-                            self.store.sync_inbox(ack=True, emit_events=True)
+                            self.store.sync_inbox(
+                                ack=True,
+                                emit_events=self.store.event_broker is not None,
+                            )
                         self.last_sync_error = None
                         startup = False
                     if not self._pending():

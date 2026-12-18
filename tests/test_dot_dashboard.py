@@ -385,3 +385,106 @@ def test_dot_portrait_overlay_serves_http_and_mobile(dot_runtime, monkeypatch, t
         httpd.server_close()
         worker.join(3)
         assert not worker.is_alive()
+
+
+def test_live_muse_is_promoted_in_roster_and_graph_as_muse(dot_runtime, monkeypatch):
+    runtime, database = dot_runtime
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            """
+            INSERT INTO agents VALUES (
+                2, 1, 'MuseBot', 'deterministic', 'orrery-muse', 'muse',
+                datetime('now'), datetime('now'), NULL
+            )
+            """
+        )
+    manifest = _manifest_path(runtime, "MuseBot")
+    node = {"name": "MuseBot", "program": "orrery-muse", "model": "deterministic",
+            "last_active": 1, "_mail_agent_id": 2, "retired": False}
+    monkeypatch.setattr(server, "_raw_graph",
+                        lambda **_kw: {"nodes": [node], "edges": [], "spawn": []})
+    with _dot_process(runtime, manifest) as process:
+        _write_manifest(manifest, name="MuseBot", agent_id=2, pid=process.pid, program="orrery-muse")
+        deck = _deck_row("MuseBot")
+        assert deck["category"] == "agent"
+        assert deck["running"] is True
+        assert deck["terminal"] is False
+        assert deck["provider"] == "muse"
+        assert deck["observation"]["state"] == "observed"
+        assert deck["effort_unavailable"] == "unsupported"
+        assert deck["resume_capability"] == "unsupported_provider"
+        assert deck["permission_resume_supported"] is False
+
+        net = next(row for row in server.graph_payload(1, False)["nodes"]
+                   if row["name"] == "MuseBot")
+        assert net["present"] is True
+        assert net["running"] is True
+        assert net["attached"] is False
+        assert net["state"] == "run"
+        assert net["terminal"] is False
+        assert net["provider"] == "muse"
+        assert net["resume_capability"] == "unsupported_provider"
+
+
+def test_muse_assets_mobile_projection_and_network_node_render():
+    svg = (ROOT / "dashboard" / "assets" / "muse.svg").read_bytes()
+    assert len(svg) < 500
+    assert b'viewBox="0 0 16 16"' in svg
+    assert b"#ece2cc" in svg
+    assert b'aria-label="Meta Muse"' in svg and b"<title>Meta Muse</title>" in svg
+    assert b"<text" not in svg
+    assert server.THEME_ASSETS["/assets/muse.svg"][0].endswith("dashboard/assets/muse.svg")
+    assert server.is_public_static("/assets/muse.svg") is True
+    relay_assets = mobile_relay.static_assets(ROOT / "dashboard")
+    assert Path(relay_assets["/assets/muse.svg"][0]).read_bytes() == svg
+
+    for provider, program in (("muse", "orrery-muse"), ("", "orrery-muse")):
+        projected = mobile_projection.project_agent({
+            "name": "MuseBot", "provider": provider, "program": program,
+            "model": "deterministic", "running": True, "state": "run",
+        })
+        assert projected["provider"] == "muse"
+        assert projected["state"] == "run"
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is unavailable")
+    html = (ROOT / "dashboard" / "index.html").read_text(encoding="utf-8")
+    script = HARNESS + LOCAL_MAKERS_JS + (ROOT / "dashboard" / "network_node.js").read_text() + """
+const api=window.OrreryNetworkNode;
+const rows=[
+  {provider:'muse', model:'deterministic'},
+  {program:'orrery-muse', model:'deterministic'},
+];
+const result=rows.map(g=>({
+  key:api.providerKeyFor(g),
+  tree:snapshot(api.render('MuseBot',{...g,state:'run',running:true},{avatar:()=>null})),
+}));
+process.stdout.write(JSON.stringify(result));
+"""
+    rendered = subprocess.run([node, "-e", script], capture_output=True, text=True,
+                              check=True, timeout=10)
+    trees = json.loads(rendered.stdout)
+    for row in trees:
+        assert row["key"] == "muse"
+        text = json.dumps(row["tree"])
+        assert "/assets/muse.svg?v=0" in text
+        assert '"data-provider": "muse"' in text
+        assert '"title": "Meta Muse"' in text
+        assert '"aria-label": "Meta Muse"' in text
+
+    logo_map = re.search(r"^const USAGE_LOGO=.*?;", html, re.M).group(0)
+    deck = re.search(r"^function deckProviderLogo\(.*?^}", html, re.M | re.S).group(0)
+    deck_script = """
+global.window={};
+function providerKeyFor(a){return a.provider;}
+function providerBadge(){return {outerHTML:''};}
+function assetURL(p){return '/assets/'+p+'.svg';}
+""" + logo_map + deck + """
+process.stdout.write(JSON.stringify(deckProviderLogo({provider:'muse'},'on')));
+"""
+    result = subprocess.run([node, "-e", deck_script], capture_output=True, text=True,
+                            check=True, timeout=10)
+    badge = json.loads(result.stdout)
+    assert "/assets/muse.svg" in badge and "Meta Muse" in badge
+    assert 'aria-label="Meta Muse"' in badge

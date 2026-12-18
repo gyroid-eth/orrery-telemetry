@@ -190,14 +190,14 @@ def project_agent(row, *, retain_decode_at=False):
     provider = str(row.get('provider') or '').lower()
     aliases = {'claude': 'anthropic', 'claude-code': 'anthropic', 'codex': 'openai',
                'codex-cli': 'openai', 'dsh': 'deepseek', 'gemini': 'google',
-               'orrery-dot': 'dot'}
+               'orrery-dot': 'dot', 'orrery-muse': 'muse'}
     provider = aliases.get(provider, provider)
     locality = 'local' if row.get('locality') == 'local' or provider in {'strata', 'local'} else None
     if locality:
         provider = 'local'
-    if provider not in {'anthropic', 'openai', 'deepseek', 'google', 'local', 'opencode-go', 'dot'}:
+    if provider not in {'anthropic', 'openai', 'deepseek', 'google', 'local', 'opencode-go', 'dot', 'muse'}:
         program = aliases.get(str(row.get('program') or '').lower(), '')
-        provider = program if program in {'anthropic', 'openai', 'google', 'dot'} else ''
+        provider = program if program in {'anthropic', 'openai', 'google', 'dot', 'muse'} else ''
     model = row.get('model_raw') or row.get('model') or ''
     if not isinstance(model, str) or len(model) > 120 or not MODEL.fullmatch(model):
         model = ''

@@ -28,6 +28,23 @@ class ConfigurationError(ValueError):
     pass
 
 
+def _parse_allowed_hosts(raw: str | None) -> tuple[str, ...]:
+    if raw is None or not raw.strip():
+        return ()
+    hosts: list[str] = []
+    for part in raw.split(","):
+        host = part.strip().lower()
+        if (
+            not host
+            or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in host)
+            or any(c in host for c in "*/?#@\\")
+        ):
+            raise ConfigurationError("invalid ORRERY_MCP_ALLOWED_HOSTS")
+        if host not in hosts:
+            hosts.append(host)
+    return tuple(hosts)
+
+
 @dataclass(frozen=True)
 class Config:
     mode: str
@@ -35,9 +52,17 @@ class Config:
     port: int
     state_dir: Path
     project_key: str | None = None
+    auth_mode: str = "pairing"
+    allowed_hosts: tuple[str, ...] = ()
 
     @classmethod
-    def from_env(cls, values: Mapping[str, str] | None = None) -> "Config":
+    def from_env(
+        cls,
+        values: Mapping[str, str] | None = None,
+        *,
+        allowed_auth: tuple[str, ...] = ("pairing",),
+        allow_extra_hosts: bool = False,
+    ) -> "Config":
         env = dict(os.environ if values is None else values)
         mode = env.get("ORRERY_MCP_MODE")
         if mode not in ("fresh", "legacy"):
@@ -50,8 +75,15 @@ class Config:
         for opt in ("ORRERY_MCP_ENABLE_SPAWN", "ORRERY_MCP_ENABLE_MESSAGE"):
             if env.get(opt, "0").lower() not in ("0", "false"):
                 raise ConfigurationError(opt + " is unsupported in the read-only adapter")
-        if env.get("ORRERY_MCP_AUTH", "pairing") != "pairing":
-            raise ConfigurationError("this adapter supports pairing only")
+        auth_mode = env.get("ORRERY_MCP_AUTH", "pairing")
+        if auth_mode not in allowed_auth:
+            if allowed_auth == ("pairing",):
+                raise ConfigurationError("this adapter supports pairing only")
+            raise ConfigurationError("unsupported ORRERY_MCP_AUTH mode")
+        raw_hosts = env.get("ORRERY_MCP_ALLOWED_HOSTS")
+        if raw_hosts and not allow_extra_hosts:
+            raise ConfigurationError("ORRERY_MCP_ALLOWED_HOSTS is unsupported in this adapter")
+        allowed_hosts = _parse_allowed_hosts(raw_hosts) if allow_extra_hosts else ()
         try:
             port = int(env.get("ORRERY_MCP_PORT", str(DEFAULT_PORT)))
         except ValueError:
@@ -66,7 +98,7 @@ class Config:
         state = Path(env.get("ORRERY_MCP_STATE_DIR", str(Path.home() / ".config" / "orrery-mcp-readonly")))
         if not state.is_absolute():
             raise ConfigurationError("state directory must be absolute")
-        return cls(mode, url, port, state, project_key)
+        return cls(mode, url, port, state, project_key, auth_mode, allowed_hosts)
 
 
 def _file(config: Config) -> Path:

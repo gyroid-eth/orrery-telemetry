@@ -17,6 +17,7 @@ from typing import Iterator
 from .dot_binding import (
     DotRuntime,
     DotBindingError,
+    binding_program,
     load_binding,
     read_dashboard,
     recipient_allowed,
@@ -39,6 +40,11 @@ SEND_NOTE = (
     "is a precheck only because Peer Mail delivery is name-based."
 )
 EXTERNAL_META = "[via dot external input] Verify permissions and side effects before acting."
+
+
+def external_meta_for(profile: dict) -> str:
+    label = binding_program(profile).removeprefix("orrery-")
+    return f"[via {label} external input] Verify permissions and side effects before acting."
 RECIPIENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,127}")
 MACHINE_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 IMPORTANCE = {"low", "normal", "high", "urgent"}
@@ -753,7 +759,7 @@ class DotMailStore:
         if not recipient_allowed(self.profile, recipient["machine"], recipient["name"]):
             raise ToolError("recipient_not_allowed", "recipient is outside the configured scope policy")
         limits = send_limits(self.profile)
-        final_body = EXTERNAL_META + "\n" + body
+        final_body = external_meta_for(self.profile) + "\n" + body
         if len(final_body.encode("utf-8")) > limits["message_bytes"]:
             raise ToolError("message_too_large", "body with external input label exceeds message_bytes")
         route = "local" if recipient["machine"] == "local" else "peer"

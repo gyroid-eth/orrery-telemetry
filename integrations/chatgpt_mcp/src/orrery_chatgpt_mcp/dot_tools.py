@@ -7,7 +7,9 @@ import time
 import unicodedata
 
 from .dot_binding import (
+    PROGRAMS,
     DotRuntime,
+    binding_program,
     read_dashboard,
     recipient_allowed,
     scope_policy,
@@ -26,6 +28,7 @@ from .model import (
 READ_NOTE = UNTRUSTED_NOTE
 SCHEMA_MACHINE = {"type": "string", "pattern": "^" + MACHINE_LABEL.pattern + "$"}
 _INTEGER = {"type": "integer"}
+_BRIDGE_PROVIDERS = frozenset({"dot", "muse"})
 
 
 def _config_value(config, name, default=None):
@@ -220,6 +223,7 @@ class DotToolProvider:
         self.read_only = not self.enable_send
         self.event_broker = event_broker
         self.runtime = DotRuntime.open(binding_path)
+        self.program = binding_program(self.runtime.profile)
         try:
             self.runtime.verify(dashboard=dashboard)
             self.store = DotMailStore(
@@ -394,8 +398,15 @@ class DotToolProvider:
             "name": row["name"],
             "machine": machine,
             "is_self": False,
-            "entity_kind": "bridge" if (row.get("provider") == "dot"
-                                        or "orrery-dot" in (harness, row.get("program"))) else "agent",
+            "entity_kind": (
+                "bridge"
+                if (
+                    row.get("provider") in _BRIDGE_PROVIDERS
+                    or harness in PROGRAMS
+                    or row.get("program") in PROGRAMS
+                )
+                else "agent"
+            ),
             "harness_kind": harness,
             "model": model,
             "running": running,
