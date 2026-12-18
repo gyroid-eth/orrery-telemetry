@@ -2371,3 +2371,21 @@ def test_push_tick_uses_live_scope_and_matches_running_agents(tmp_path, monkeypa
                 assert len(sent) == 1 and sent[0][1]['agent'] == 'Alpha'
     finally:
         backend.server_close()
+
+
+@pytest.mark.parametrize("instance", ["ab" * 16, "12345678-9abc-4def-8123-456789abcdef", "12345678-9ABC-4DEF-8123-456789ABCDEF", "a" * 36, "a" * 32 + "\n"])
+def test_mobile_input_mail_identity(instance):
+    from dashboard.mobile_input import InputUnavailable, _public_target, request_fields
+
+    valid = instance in ("ab" * 16, "12345678-9abc-4def-8123-456789abcdef")
+    ref = dict(name="QuietBohr", mail_agent_id=7, mail_instance_id=instance)
+    payload = dict(ref, epoch="a" * 32)
+    assert request_fields("targets", payload, fresh=True) is valid
+    assert request_fields("session", dict(payload, action="view")) is valid
+    assert not request_fields("session", dict(payload, action="view", epoch="12345678-9abc-4def-8123-456789abcdef"))
+    target = dict(ref, pane_label="sample", choice="a" * 64, revision="b" * 64)
+    if valid:
+        assert _public_target(target, fresh=True) == target
+    else:
+        with pytest.raises(InputUnavailable):
+            _public_target(target, fresh=True)

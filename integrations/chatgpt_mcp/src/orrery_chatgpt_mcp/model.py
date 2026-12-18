@@ -18,8 +18,8 @@ SUPPORTED_APIS = {
 }
 LEGACY_CATEGORIES = ("agent", "finished", "gone", "retired")
 LEGACY_ROSTER_PATH = "/api/agents?days=30"
-MAIL_INSTANCE = re.compile(r"[a-f0-9]{32}")
 LEGACY_MAIL_INSTANCE = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+MAIL_INSTANCE = re.compile(r"(?:[a-f0-9]{32}|" + LEGACY_MAIL_INSTANCE.pattern + ")")
 
 
 class DashboardError(ValueError):
@@ -155,7 +155,7 @@ def snapshot(dashboard: Dashboard, expected_mode: str, *, project_key: str | Non
             if project_key is not None:
                 raise DashboardError("instance scope requires unsetting ORRERY_MCP_PROJECT_KEY")
             instance = version.get("mail_instance_id")
-            if not isinstance(instance, str) or not (MAIL_INSTANCE.fullmatch(instance) or LEGACY_MAIL_INSTANCE.fullmatch(instance)):
+            if not isinstance(instance, str) or not MAIL_INSTANCE.fullmatch(instance):
                 raise DashboardError("instance scope requires a valid Mail instance ID")
         else:
             raise DashboardError("unrecognized dashboard scope_mode")
