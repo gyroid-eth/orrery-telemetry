@@ -14,23 +14,61 @@ class OwnershipUnknown(RuntimeError):
     pass
 
 
-def cli_json(binary, home, arguments):
-    response = subprocess.run([binary, *arguments],
-                              env=dict(os.environ, CODEX_HOME=str(home)),
-                              capture_output=True, text=True, check=True, timeout=20)
-    value = json.loads(response.stdout)
+def run_cli(argv, home, *, timeout):
+    """Bound the command and launcher children that inherit its output pipes."""
+    env = dict(os.environ, CODEX_HOME=str(home))
+    with subprocess.Popen(argv, env=env, start_new_session=True,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            output, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise OwnershipUnknown(f'{Path(argv[0]).name} command timed out') from None
+        if proc.returncode:
+            raise subprocess.CalledProcessError(proc.returncode, proc.args)
+        return output
+
+
+def cli_json(binary, home, arguments, *, deadline):
+    def query(args):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise OwnershipUnknown('Codex plugin command timed out')
+        return run_cli([binary, 'plugin', *args], home, timeout=remaining)
+
+    try:
+        output = query(arguments)
+    except subprocess.CalledProcessError as exc:
+        # Older CLIs reject -m with a usage error. Do not retry a timeout.
+        if exc.returncode != 2 or arguments[:2] != ['list', '-m']:
+            raise
+        output = query(['list', '--json'])
+    value = json.loads(output)
     if not isinstance(value, dict):
         raise OwnershipUnknown('registry response is not an object')
     return value
 
 
-def registry_snapshot(binary, home):
-    plugins = cli_json(binary, home, ['plugin', 'list', '--json']).get('installed')
-    markets = cli_json(binary, home, ['plugin', 'marketplace', 'list', '--json']).get('marketplaces')
-    if not isinstance(plugins, list) or not isinstance(markets, list):
-        raise OwnershipUnknown('current registry is unavailable')
-    if any(not isinstance(item, dict) for item in plugins + markets):
-        raise OwnershipUnknown('current registry entries are invalid')
+def plugin_list(binary, home, name, *, deadline=None):
+    if deadline is None:
+        deadline = time.monotonic() + 5
+    plugins = cli_json(binary, home, ['list', '-m', name, '--json'], deadline=deadline).get('installed')
+    if not isinstance(plugins, list) or any(not isinstance(p, dict) or not isinstance(p.get('pluginId'), str)
+                                            for p in plugins):
+        raise OwnershipUnknown('invalid Codex installed plugin list')
+    return plugins
+
+
+def registry_snapshot(binary, home, name, *, deadline=None):
+    if deadline is None:
+        deadline = time.monotonic() + 5
+    plugins = plugin_list(binary, home, name, deadline=deadline)
+    markets = cli_json(binary, home, ['marketplace', 'list', '--json'], deadline=deadline).get('marketplaces')
+    if not isinstance(markets, list) or any(not isinstance(m, dict) for m in markets):
+        raise OwnershipUnknown('invalid Codex marketplace list')
     return plugins, markets
 
 
