@@ -5,8 +5,11 @@ from contextlib import contextmanager
 import http.client
 import json
 from pathlib import Path
+import sqlite3
 import sys
+import tempfile
 import threading
+import time
 
 import pytest
 
@@ -16,6 +19,7 @@ from dot_test_support import (
     PROJECT,
     StubRuntime,
     connection_profile,
+    make_message,
     private_dir,
     private_json,
 )
@@ -27,6 +31,7 @@ from orrery_chatgpt_mcp.dot_binding import (
     write_binding_profile,
 )
 from orrery_chatgpt_mcp.dot_mail import DotMailStore, EXTERNAL_META
+from orrery_chatgpt_mcp import dot_sink
 from orrery_chatgpt_mcp.dot_events import set_pause
 from orrery_chatgpt_mcp.dot_server import DotGateway, handler as dot_handler, main as dot_main
 from orrery_chatgpt_mcp.dot_tools import _definitions
@@ -454,3 +459,74 @@ def test_muse_binding_program_and_external_input_label(tmp_path):
         assert dot_runtime.sent[0]["body_md"].startswith(EXTERNAL_META + "\n")
     finally:
         dot_store.close()
+
+
+def test_events_disabled_with_dot_runtime_dir_does_not_retry_outbox(monkeypatch):
+    monkeypatch.setattr(dot_sink, "RETRIES", (0.01,) * 4)
+    with tempfile.TemporaryDirectory(dir=Path("/tmp").resolve()) as directory:
+        root = Path(directory)
+        monkeypatch.setenv("ORRERY_DOT_RUNTIME_DIR", directory)
+        monkeypatch.setenv(dot_sink.MARKER, str(root / "persistent/MuseBot.json"))
+
+        connection = connection_profile(root)
+        conn_path = root / "connection.json"
+        profile_dir = private_dir(root / "profile")
+        profile_path = profile_dir / "dot-binding.json"
+        profile = write_binding_profile(
+            profile_path,
+            name="MuseBot",
+            agent_id=7,
+            project_key=PROJECT,
+            connection=str(conn_path),
+            lock_path=str(profile_dir / "muse.lock"),
+            scope_policy={"allowed_machines": ["local"], "allowed_recipients": ["AmberLake"]},
+            program="orrery-muse",
+        )
+        runtime = StubRuntime(load_binding(profile_path), connection)
+        runtime.profile_path = profile_path
+        runtime.inbox = [make_message(1, "AmberLake")]
+        store = DotMailStore(
+            private_dir(root / "dot-state"),
+            profile,
+            runtime,
+            connection=connection,
+            event_broker=None,
+        )
+
+        class _StoreMuseProvider(_StubMuseProvider):
+            def __init__(self, bound_store):
+                self.store = bound_store
+
+            def close(self) -> None:
+                self.store.close()
+
+        state = private_dir(root / "mcp-state")
+        cfg = Config("legacy", "http://127.0.0.1:8770", 8794, state, PROJECT, auth_mode="bearer")
+        pair(cfg)
+        gateway = DotGateway(
+            cfg,
+            dashboard=_FakeDashboard(),
+            tool_provider=_StoreMuseProvider(store),
+            events_enabled=False,
+        )
+        try:
+            gateway.start()
+            assert gateway.sink is not None
+            deadline = time.monotonic() + 5
+            while not (runtime.ack_calls == [1] and not gateway.sink._pending()):
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            time.sleep(0.1)
+            assert len(runtime.fetch_calls) == 1
+            with sqlite3.connect(store.path) as db:
+                assert db.execute("SELECT count(*) FROM outbox_records").fetchone()[0] == 1
+                assert store._meta_get(db, "outbox_last_enqueued_message_id", "0") == "0"
+            code, body = gateway.rpc(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "orrery_status"}}
+            )
+            assert code == 200
+            status = body["result"]["structuredContent"]
+            assert status["events"] == {"enabled": False}
+            assert status["event_sink"] == {"enabled": True, "last_sync_error": None}
+        finally:
+            gateway.close()

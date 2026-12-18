@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -405,3 +406,23 @@ def test_close_leaves_replacement_socket_intact(root):
         finally:
             sink.close()
         assert os.path.samestat(identity, sink.address.lstat())
+
+
+def test_events_disabled_sink_does_not_retry_outbox(root, monkeypatch):
+    from orrery_chatgpt_mcp import dot_sink
+    monkeypatch.setattr(dot_sink, "RETRIES", (.01,) * 4)
+    sink = sink_for(root, broker=None)
+    runtime = sink.store.runtime
+    try:
+        sink.start()
+        eventually(lambda: len(runtime.fetch_calls) == 1)
+        runtime.inbox = [make_message(5)]
+        assert deliver(root, 5) == 0
+        eventually(lambda: runtime.ack_calls == [5] and not sink._pending())
+        time.sleep(.1)
+        assert len(runtime.fetch_calls) == 2
+        with sqlite3.connect(sink.store.path) as db:
+            assert db.execute("SELECT count(*) FROM outbox_records").fetchone()[0] == 1
+            assert sink.store._meta_get(db, "outbox_last_enqueued_message_id", "0") == "0"
+    finally:
+        sink.close()
