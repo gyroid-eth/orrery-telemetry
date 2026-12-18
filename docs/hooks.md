@@ -75,9 +75,25 @@ legacy の Claude 子はインストール済みの Bash hook を継承します
 
 **instance scope** の Antigravity CLI では、利用者設定のフックが直接起動時の編集を確認します。対話型の管理起動では、利用者フックが起動記録と管理フックを照合し、同じ編集の確認と解放を管理フックに任せます。管理指示は Claude・Codex と同じ共通 block を `~/.gemini/config/AGENTS.md` に書き、project scope でも instance scope でも子を含む全 session がそこから読みます。workspace 側には同じ指示を重ねません。
 
-管理下の対話型 Antigravity CLI で Steer を使えるのは、1.5.21 以降の正式な 1.5.x です。1.6.0 以降は statusLine の入力待ち判定と送信操作を再確認するまで拒否します。
+管理下の対話型 Antigravity CLI で Steer を使えるのは、1.5.21 以降の 1.5.x と 1.6.x の正式版です。1.7.0 以降は statusLine の入力待ち判定と送信操作を再確認するまで拒否します。
+
+管理下の Antigravity 子エージェントで端末サンドボックスが無効の場合、起動・再開時に組み込みの URL 取得に `execute_url(*)` を許可します。`browser_mode` が `ego` や `off` の場合も対象です。`permissions.deny` または `permissions.ask` に同じ規則があれば追加しません。単独起動と Chrome DevTools MCP の許可条件は変わりません。
 
 Codex は有効かつ人がレビュー済みの ORRERY plugin hook を使い、予約は core の共通判定で確認します。
+
+### 共有フォルダで起動した子の作業範囲
+
+親がいる子を `worktree: false`、`AGENTSTACK_CHILD_SANDBOX=off` で起動した場合、次の設定では起動ディレクトリの外という理由だけで ORRERY が編集やコマンド実行を拒否することはありません。各製品の承認設定と保護対象の予約チェックは引き続き適用されます。
+
+| ハーネス | 適用される設定 |
+| --- | --- |
+| Claude Code | `sandbox.enabled=false` |
+| Codex | `--sandbox danger-full-access` |
+| dsh | 新規起動の既定は `danger-full-access`。個別の承認モードが優先されます。 |
+| Hermes | `TERMINAL_ENV=local`。個別に Workspace を選んだ場合はその制限が優先されます。 |
+| Antigravity CLI（対話型） | 編集ツールの対象と `run_command` 開始時の `Cwd` に外部パスを指定できます。 |
+
+Antigravity では `worktree` が未指定または true の子と、サンドボックスが有効な子はこの2つのパスを起動ディレクトリ内に限ります。このパス検査はコマンド開始後のディレクトリ移動を制限しません。共有子でも、インストール先・ランタイム・Git 管理領域や管理用設定ファイルの保護と、鍵の読み取り検査は継続します。
 
 ### tmux server の誤停止防止
 
