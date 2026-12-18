@@ -159,7 +159,7 @@ def test_codex_home_config_marks_standalone_and_keeps_child_approvals(tmp_path, 
     assert standalone["env"]["AGENTSTACK_PROXY_STANDALONE"] == "1"
     tools = standalone["tools"]
     assert "ensure_project" in tools and "register_agent" in tools
-    assert len(tools) == 23
+    assert len(tools) == 24
     # Exposed by the proxy but prompt-only, as for a Claude top-level.
     assert not {
         "macro_contact_handshake", "search_messages", "summarize_thread",
@@ -169,7 +169,7 @@ def test_codex_home_config_marks_standalone_and_keeps_child_approvals(tmp_path, 
     child = build(False)["mcp_servers"]["orrery-mail"]
     assert "AGENTSTACK_PROXY_STANDALONE" not in child["env"]
     assert set(child["tools"]) == {
-        "bootstrap", "fetch_inbox", "send_message", "reply_message",
+        "bootstrap", "fetch_inbox", "send_message", "reply_message", "send_sticker",
         "acknowledge_message", "reserve_files", "renew_reservations",
         "release_reservations", "runtime_status", "show_files", "whois",
     }
@@ -230,23 +230,23 @@ def test_resume_state_needs_an_explicit_standalone_flag(tmp_path, monkeypatch):
 
 def test_gemini_standalone_approval_list_is_wider_than_a_childs(tmp_path):
     gemini = _load("gemini_interactive", HOOKS / "gemini_interactive.py")
-    assert len(gemini.MAIL_TOOLS) == 11
-    assert len(gemini.PARENTLESS_MAIL_TOOLS) == 28
-    assert len(gemini.PARENTLESS_MAIL_APPROVED_TOOLS) == 23
+    assert len(gemini.MAIL_TOOLS) == 12
+    assert len(gemini.PARENTLESS_MAIL_TOOLS) == 29
+    assert len(gemini.PARENTLESS_MAIL_APPROVED_TOOLS) == 24
     assert set(gemini.MAIL_TOOLS) < set(gemini.PARENTLESS_MAIL_TOOLS)
 
     base = {"mcpServers": {"orrery-mail": {"command": "x", "args": []}}}
     child = json.loads(json.dumps(base))
     gemini._eager_managed_servers(child, {}, "off")
-    assert len(child["mcpServers"]["orrery-mail"]["tools"]) == 11
+    assert len(child["mcpServers"]["orrery-mail"]["tools"]) == 12
     wide = json.loads(json.dumps(base))
     gemini._eager_managed_servers(wide, {}, "off", standalone=True)
-    assert len(wide["mcpServers"]["orrery-mail"]["tools"]) == 23
+    assert len(wide["mcpServers"]["orrery-mail"]["tools"]) == 24
 
 
 def test_persistent_proxy_is_explicitly_parentless(tmp_path, monkeypatch):
     persistent = _load("agentstack_persistent", ROOT / "bin" / "agentstack-persistent")
-    assert len(persistent.PARENTLESS_APPROVED_TOOLS) == 23
+    assert len(persistent.PARENTLESS_APPROVED_TOOLS) == 24
     assert "retire_agent" not in persistent.PARENTLESS_APPROVED_TOOLS
     assert "macro_contact_handshake" not in persistent.PARENTLESS_APPROVED_TOOLS
     runner = _runner(tmp_path)

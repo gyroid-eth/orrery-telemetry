@@ -18,6 +18,8 @@ CONNECTIONS = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'hooks/na
 GO_MODEL_SOURCE = CONNECTIONS['GO_MODEL_SOURCE']
 DISCOVERED_MODEL_SOURCES = ('server', GO_MODEL_SOURCE)
 declared_efforts = CONNECTIONS['declared_efforts']
+SPAWN_EFFORTS = frozenset({'none', 'off', 'minimal', 'low', 'medium', 'high',
+                           'xhigh', 'max', 'ultra'})
 
 # Existing launches predate discovery snapshots. These exact API model IDs
 # have documented effort controls on their respective connections.
@@ -31,23 +33,12 @@ _STRATA_QWEN_EFFORTS = ('none', 'low', 'medium', 'high')
 # Hermes' native vocabulary spells the disabled level `none`.
 # Abyss 1.3.261 lists the same model as qwen4-35b-a3b and still accepts the
 # earlier name.
-_QWEN4_MODELS = frozenset({'qwen4-35b-a3b', 'yasakani-qwen4-35b-a3b'})
-_QWEN4_EFFORTS = ('off', 'low', 'high', 'xhigh')
-_QWEN4_DEFAULT = 'high'
+_QWEN4_MODELS = CONNECTIONS['QWEN4_MODELS']
+known_model_efforts = CONNECTIONS['known_model_efforts']
+local_spawn_efforts = CONNECTIONS['local_spawn_efforts']
 _QWEN4_DSH_WIRE = ('off', 'low', 'high', 'xhigh')
 _NATIVE_WIRE_EFFORTS = {'dsh': ('off', 'low', 'high', 'max'),
                         'hermes': ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')}
-
-
-def known_model_efforts(model):
-    """Reviewed effort levels for a model whose endpoint reports none.
-
-    Only models with a checked native declaration belong here. Returning
-    (None, None) means unreported, never "no effort".
-    """
-    if model in _QWEN4_MODELS:
-        return list(_QWEN4_EFFORTS), _QWEN4_DEFAULT
-    return None, None
 
 
 def native_live_efforts(manifest, launch):
@@ -64,7 +55,10 @@ def native_live_efforts(manifest, launch):
         kind, spec = None, {}
     declared, default = declared_efforts(spec, model)
     reported = launch.get('server_efforts')
-    if reported is None:
+    if spec.get('model_source') == 'server':
+        reported, default, _ = local_spawn_efforts(spec, model, reported)
+        declared = None
+    elif reported is None:
         known_levels, known_default = known_model_efforts(model)
         if known_levels:
             reported = known_levels
@@ -120,8 +114,13 @@ def _read(file):
     return json.loads(Path(file).read_text())
 
 
-def declared_efforts_for(config_file, backend, model):
-    """Read a manifest and return one connection's declared levels for a model."""
+# POST is offline. Keep only server declarations from the latest successful
+# inventory per endpoint. The child checks the current response before launch.
+_server_efforts = {}
+
+
+def declared_efforts_for(config_file, backend, model, url_key=None):
+    """Read the launch levels without contacting a server."""
     if not config_file:
         return None, None
     try:
@@ -129,6 +128,9 @@ def declared_efforts_for(config_file, backend, model):
         _, spec = CONNECTIONS['resolve_connection'](manifest, backend)
     except (OSError, ValueError, KeyError, TypeError):
         return None, None
+    if spec.get('model_source') == 'server':
+        reports = _server_efforts.get((str(config_file), backend, url_key), {})
+        return local_spawn_efforts(spec, model, reports.get(model))[:2]
     return declared_efforts(spec, model)
 
 
@@ -390,6 +392,10 @@ def discover_catalog(providers, config_file, *, mode):
             inventories = server_models.inventories(config, key)
             for inventory in inventories:
                 index = inventory['url_index']
+                url_key = server_models.url_key(values[index])
+                if not inventory['reason']:
+                    _server_efforts[str(config_file), provider['id'], url_key] = {
+                        m['id']: m['efforts'] for m in inventory['models'] if 'efforts' in m}
                 public['endpoints'].append({'url_index': index, 'reason': inventory['reason']})
                 for model in inventory['models']:
                     context, source = server_models.context(config, model)
@@ -401,18 +407,17 @@ def discover_catalog(providers, config_file, *, mode):
                         first['default'] = True
                     row = {'id': model['id'], 'label': model['id'],
                         'display_name': model['display_name'], 'url_index': index,
-                        'url_key': server_models.url_key(values[index]),
+                        'url_key': url_key,
                         'model_state': model['model_state'], 'context': context,
                         'context_source': source, 'harnesses': harnesses}
-                    levels, default_effort = declared_efforts(config, model['id'])
-                    if not levels:
-                        levels, default_effort = known_model_efforts(model['id'])
-                        source = 'harness'
-                    else:
-                        source = 'config'
+                    levels, default_effort, source = local_spawn_efforts(config, model['id'], model.get('efforts'))
                     if levels:
-                        row.update({'efforts': levels, 'default_effort': default_effort,
-                                    'effort_source': source})
+                        # Both thin generators validate the same launch vocabulary.
+                        levels = [level for level in levels if level in SPAWN_EFFORTS]
+                        row.update(efforts=levels, effort_source=source,
+                                   default_effort=default_effort if default_effort in levels else None)
+                        for harness in harnesses:
+                            harness.update({key: row[key] for key in UNKNOWN})
                     public['models'].append(row)
             public['model_error'] = None if public['models'] else 'model_discovery_failed'
         except (ValueError, OSError, ImportError, KeyError, TypeError, subprocess.SubprocessError) as error:

@@ -70,6 +70,37 @@ def enabled() -> bool:
     return os.environ.get("AGENTSTACK_WSL_ANCHOR", "1").strip() != "0"
 
 
+def distro_from_wslpath(output: str) -> str:
+    """Extract the WSL distro name from `wslpath -m /` output."""
+    text = output.strip().replace("\\", "/")
+    for prefix in ("//wsl.localhost/", "//wsl$/"):
+        if text.startswith(prefix):
+            distro = text[len(prefix):].split("/", 1)[0].strip()
+            if distro and not any(ch in distro for ch in "\0\r\n"):
+                return distro
+    return ""
+
+
+def distro_name(environ=None) -> str:
+    """Return the active WSL distro name from env or `wslpath -m /`."""
+    env = os.environ if environ is None else environ
+    if distro := (env.get("WSL_DISTRO_NAME") or "").strip():
+        return distro
+    wslpath = shutil.which("wslpath")
+    if not wslpath:
+        return ""
+    try:
+        done = subprocess.run(
+            [wslpath, "-m", "/"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2,
+            stdin=subprocess.DEVNULL,
+        )
+        output = done.stdout.decode("utf-8") if done.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return ""
+    return distro_from_wslpath(output)
+
+
 def state_dir() -> pathlib.Path:
     runtime = os.environ.get("AGENTSTACK_RUNTIME_DIR") or os.path.join(
         os.environ.get("AGENTSTACK_HOME") or os.path.expanduser("~/.agentstack"), "runtime"

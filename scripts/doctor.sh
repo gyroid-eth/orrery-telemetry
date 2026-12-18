@@ -745,11 +745,11 @@ PYPLUGIN
       ;;
     disabled)
       echo "warn: Codex apply_patch reservation guard is disabled; edits may be unguarded. Enable the plugin and review /hooks."
-      echo "note: Codex history binding plugin installed but disabled ($plugin_id); Codex CLI history requires enabling it and reviewing its hooks in /hooks before a new process. Claude-only use is unaffected."
+      echo "note: Codex history binding plugin installed but disabled ($plugin_id); Codex children can start, but their Reader history stays hidden. Enable it in Codex, approve its hooks in /hooks, then start a new Codex process. Claude-only use is unaffected."
       ;;
     absent)
-      echo "warn: Codex apply_patch reservation guard is not installed; edits may be unguarded. Install the optional plugin and review /hooks."
-      echo "note: Codex history binding plugin is not installed in $codex_home; Codex CLI history requires this optional plugin; see https://github.com/gyroid-eth/orrery/blob/master/docs/codex-app.md for setup and /hooks approval. Claude-only use is unaffected."
+      echo "warn: Codex apply_patch reservation guard is not installed; edits may be unguarded. Re-run the ORRERY installer to install the core plugin, then review /hooks."
+      echo "note: Codex history binding plugin is not installed in $codex_home; Codex children can start, but their Reader history stays hidden. Re-run the ORRERY installer, approve the hooks in /hooks, then start a new Codex process. Claude-only use is unaffected."
       ;;
     *)
       echo "warn: Codex apply_patch reservation guard status is unknown; inspect the plugin and /hooks before relying on guarded edits."
@@ -788,7 +788,7 @@ check_antigravity_skills() {
     gemini_skills="$("$PYTHON_BIN" -c 'import json, sys; print(json.load(open(sys.argv[1])).get("gemini_skills_dir", ""))' "$MANIFEST" 2>/dev/null || true)"
   fi
   gemini_skills="${gemini_skills:-$HOME/.gemini/config/skills}"
-  for skill in delegate log; do
+  for skill in delegate log sticker; do
     copy="$gemini_skills/$skill/SKILL.md"
     if [[ -L "$gemini_skills/$skill" || -L "$copy" || ! -f "$copy" || ! -r "$copy" ]] ||
        ! cmp -s "$INSTALL_DIR/skills/$skill/SKILL.md" "$copy"; then
@@ -1027,13 +1027,13 @@ import json, sys, time
 try:
     s = json.load(open(sys.argv[1], encoding="utf-8"))
 except (OSError, ValueError):
-    print("warn: WSL anchor: no status yet (" + sys.argv[1] + "); is the dashboard running? Keep an Ubuntu window open while agents work")
+    print("warn: WSL anchor: no status yet (" + sys.argv[1] + "); is the dashboard running with WSL_DISTRO_NAME? Keep an Ubuntu window open while agents work")
     raise SystemExit
 age = int(time.time() - float(s.get("updated") or 0))
 reasons = ", ".join(f"{k} {v}" for k, v in sorted((s.get("reasons") or {}).items())) or "nothing"
 state = s.get("state")
 if age > 60:
-    print(f"warn: WSL anchor: status is {age} s old; the dashboard is not updating it (is it running?)")
+    print(f"warn: WSL anchor: status is {age} s old; the dashboard is not updating it (dashboard stopped, or WSL_DISTRO_NAME is missing)")
 elif state == "starting":
     print("note: WSL anchor: starting a detached Windows client; keep an Ubuntu window open until holding is confirmed")
 elif state == "failed":

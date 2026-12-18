@@ -119,7 +119,7 @@ def dynamic_spawn_http(tmp_path, monkeypatch):
     ({'effort': 'high', 'url_key': '0' * 64}, 'spawn_pair_unavailable'),
     ({'effort': 'high', 'harness': 'codex-cli'}, 'unsupported_harness'),
 ])
-def test_dynamic_local_spawn_effort_http(dynamic_spawn_http, changes, error_code):
+def test_dynamic_local_spawn_effort_http(dynamic_spawn_http, changes, error_code, caplog):
     post, payload, _ = dynamic_spawn_http
     payload = {**payload, **changes}
 
@@ -130,6 +130,12 @@ def test_dynamic_local_spawn_effort_http(dynamic_spawn_http, changes, error_code
         assert result['error_code'] == error_code
         if error_code == 'spawn_pair_unavailable':
             assert 'url_index' in result['hint'] and 'url_key' in result['hint']
+            assert result['failure']['code'] == 'server_url_changed'
+        elif error_code == 'effort_not_declared':
+            assert result['failure']['code'] == error_code
+            assert 'Clear Effort' in result['failure']['text']
+            assert error_code not in result['failure']['text']
+            assert 'code=effort_not_declared' in caplog.text
         elif error_code == 'unsupported_harness':
             assert 'dsh' in result['hint'] and 'hermes' in result['hint']
     else:
@@ -142,6 +148,26 @@ def test_dynamic_local_spawn_effort_http(dynamic_spawn_http, changes, error_code
             assert args[args.index('--effort') + 1] == payload['effort']
         else:
             assert '--effort' not in args
+
+
+@pytest.mark.parametrize('harness', ['dsh', 'hermes'])
+def test_local_reviewed_model_and_unknown_admission(dynamic_spawn_http, harness):
+    post, payload, path = dynamic_spawn_http
+    data = json.loads(path.read_text())
+    spec = data['backends']['fixture-local']
+    spec.pop('efforts')
+    path.write_text(json.dumps(data))
+    payload.update(harness=harness, model='qwen4-35b-a3b')
+    for level in ('off', 'low', 'high', 'xhigh'):
+        status, result = post(dict(payload, effort=level))
+        assert status == 200 and result['effort'] == level
+    assert post(dict(payload, effort='max'))[1]['error_code'] == 'effort_not_declared'
+    assert post(dict(payload, model='unknown', effort='low'))[1]['error_code'] == 'effort_not_declared'
+    assert '--effort' not in post(dict(payload, model='unknown'))[1]['argv']
+    for override in ([], 'invalid', ['low']):
+        spec['model_efforts'][payload['model']] = override
+        path.write_text(json.dumps(data))
+        assert post(dict(payload, effort='high'))[1]['error_code'] == 'effort_not_declared'
 
 
 def test_dynamic_spawn_accepts_single_pass_catalog(dynamic_spawn_http, monkeypatch):
@@ -161,6 +187,7 @@ def test_dynamic_spawn_rejects_effort_disallowed_by_harness(dynamic_spawn_http):
 
     assert status == 400 and result['ok'] is False
     assert result['error'] == 'effort not supported for model and harness'
+    assert result['failure']['code'] == 'invalid_effort'
 
 
 def test_dynamic_spawn_rejects_unavailable_harness(dynamic_spawn_http):
@@ -338,3 +365,50 @@ def test_pending_is_written_first_and_rolled_back_on_failure(tmp_path, monkeypat
         server._write_effort_state(str(tmp_path), 'max', 2)
     assert calls[0] == 'effort-pending.json'
     assert json.loads(target.read_text())['value'] == 'high'
+
+
+@pytest.mark.parametrize('settings,reasoning,expected', [
+    ({'efforts': False}, None, None),
+    ({'efforts': ''}, None, None),
+    ({'model_efforts': 'bad'}, None, None),
+    ({'efforts': []}, None, ['off', 'low', 'high', 'xhigh']),
+    ({}, {'supported': False}, None),
+    ({}, {'supported': True, 'effort': ['low']}, ['low']),
+    ({'efforts': ['low', 'high']}, {'supported': True, 'effort': ['low']}, ['low']),
+    ({}, {'supported': True, 'effort': 'bad'}, None),
+])
+def test_local_discovered_effort_admission(dynamic_spawn_http, monkeypatch, settings, reasoning, expected):
+    post, payload, path = dynamic_spawn_http
+    data = json.loads(path.read_text())
+    spec = data['backends'][payload['provider']]
+    spec.pop('efforts')
+    spec.update(settings)
+    path.write_text(json.dumps(data))
+    payload['model'] = 'qwen4-35b-a3b'
+    launcher = managed_catalog.thin_launcher()
+    api = launcher.native_server_models
+    raw = {'id': payload['model']}
+    if reasoning is not None:
+        raw['capabilities'] = {'reasoning': reasoning}
+    monkeypatch.setattr(api, 'read_key', lambda *_: 'fixture')
+    monkeypatch.setattr(api, 'model_payload', lambda *_: {'data': [raw]})
+    providers = managed_catalog.discover_catalog(server._spawn_catalog_providers(), str(path), mode='legacy')
+    model = providers[0]['models'][0]
+    assert [h['efforts'] for h in model['harnesses']] == [expected, expected]
+    assert post(payload)[0] == 200
+    assert post(dict(payload, effort='high'))[0] == (200 if 'high' in (expected or []) else 400)
+    if expected:
+        assert post(dict(payload, effort='low'))[0] == 200
+    if reasoning is not None:
+        with pytest.raises(ValueError, match='effort_not_declared'):
+            launcher.dynamic_prelaunch(dict(payload, manifest_file=str(path), backend_id=payload['provider'],
+                                           program='dsh', effort='high'))
+
+
+def test_reasoning_without_explicit_levels_preserves_known_efforts():
+    api = managed_catalog.thin_launcher().native_server_models
+    model = 'qwen4-35b-a3b'
+    for reasoning in (True, {}, {'supported': 'yes'}, {'supported': True}):
+        reported = api.model_efforts({'id': model, 'capabilities': {'reasoning': reasoning}})
+        assert reported is None
+        assert managed_catalog.local_spawn_efforts({}, model, reported)[:2] == managed_catalog.known_model_efforts(model)

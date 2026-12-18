@@ -749,6 +749,12 @@ html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .p
 }
 
 html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .provider-logo {
+  /* WKWebView can drop SVG images when the filter uses a data URL. */
+  filter: url(#orrery-provider-black);
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .provider-local .provider-logo {
+  /* Preserve maker alpha without resolving an SVG filter on the image. */
   filter: brightness(0);
 }
 

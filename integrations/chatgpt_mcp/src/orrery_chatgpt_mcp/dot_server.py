@@ -14,6 +14,11 @@ import time
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 
+# An execve of python -m replays sys.argv[0] as a script path.
+if __name__ == "__main__" and not __package__ and os.environ.get("ORRERY_DOT_REEXEC"):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    __package__ = "orrery_chatgpt_mcp"
+
 from . import __version__
 from .dot_events import (
     DotEventBroker,
@@ -111,6 +116,7 @@ class DotGateway:
         enable_send: bool = False,
         events_enabled: bool = True,
     ):
+        self.sink = None
         self.config = config
         self.dashboard = dashboard or Dashboard(config.dashboard_url)
         self.events_enabled = bool(events_enabled)
@@ -145,9 +151,15 @@ class DotGateway:
     def start(self) -> None:
         if self.broker is not None:
             self.broker.start()
+        if os.environ.get("ORRERY_DOT_RUNTIME_DIR") and hasattr(self.provider, "store"):
+            from .dot_sink import EventSink
+            self.sink = EventSink(self.provider.store)
+            self.sink.start()
 
     def close(self) -> None:
         try:
+            if self.sink:
+                self.sink.close()
             if self.broker is not None:
                 self.broker.close()
         finally:
@@ -236,6 +248,10 @@ class DotGateway:
                 if isinstance(extra, dict):
                     for key, value in extra.items():
                         body.setdefault(key, value)
+            body["event_sink"] = {
+                "enabled": self.sink is not None,
+                "last_sync_error": self.sink.last_sync_error if self.sink else None,
+            }
             body["events"] = (
                 self.broker.status()
                 if self.broker is not None
@@ -604,6 +620,7 @@ def main(argv: list[str] | None = None) -> int:
                         "dashboard": {"reachable": True},
                         "auth_mode": config.auth_mode,
                         "events": events_status,
+                        "event_sink": {"configured": bool(os.environ.get("ORRERY_DOT_RUNTIME_DIR"))},
                         "subscription_state": subscription_state,
                         "paused": paused,
                         "port": config.port,
@@ -616,6 +633,9 @@ def main(argv: list[str] | None = None) -> int:
             if not events_enabled:
                 raise ConfigurationError("events are disabled")
             return _emit_test_event(config, args)
+        if env.get("ORRERY_DOT_RUNTIME_DIR"):
+            from .dot_sink import prepare
+            prepare(config)
         enable_send = _enabled_send(env)
         snapshot(
             Dashboard(config.dashboard_url),

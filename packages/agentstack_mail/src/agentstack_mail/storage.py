@@ -2408,6 +2408,51 @@ def _archive_gc_due(root: Path, *, now: float | None = None) -> bool:
     return current - last_check >= _ARCHIVE_GC_INTERVAL_SECONDS
 
 
+def _gc_failure_reason(exc: Exception) -> str:
+    # Git stderr can include arbitrary hook output, paths and credentials.
+    # Emit only known diagnostic fragments, never the command or raw stderr.
+    if isinstance(exc, OSError) and exc.errno is not None:
+        return errno.errorcode.get(exc.errno, "os_error")
+    if not isinstance(exc, GitCommandError):
+        return "maintenance_error"
+    error = str(exc.stderr or "").lower()
+    for fragment, reason in (
+        ("permission denied", "permission_denied"),
+        ("no space left", "disk_full"),
+        ("read-only file system", "read_only"),
+        ("cannot allocate memory", "out_of_memory"),
+        ("out of memory", "out_of_memory"),
+        ("died of signal 9", "killed"),
+        ("too many open files", "too_many_open_files"),
+        (".lock': file exists", "lock_conflict"),
+        ("corrupt", "corrupt_object"),
+        ("bad object", "bad_object"),
+        ("cannot lock ref", "lock_conflict"),
+        ("another git process", "lock_conflict"),
+        ("gc.log", "gc_log"),
+        ("too many unreachable loose objects", "unreachable_objects"),
+        ("failed to run repack", "repack_failed"),
+    ):
+        if fragment in error:
+            return reason
+    return "git_error"
+
+
+def _gc_diagnostic(root: Path, exc: Exception) -> str:
+    status = exc.status if isinstance(exc, GitCommandError) else None
+    details = [
+        f"type={type(exc).__name__}", f"reason={_gc_failure_reason(exc)}",
+        f"returncode={status if isinstance(status, int) else 'unknown'}",
+    ]
+    for name in ("index.lock", "HEAD.lock", "packed-refs.lock", "gc.pid.lock", "gc.pid", "gc.log"):
+        try:
+            present = str((root / ".git" / name).exists())
+        except OSError:
+            present = "unknown"
+        details.append(f"{name}={present}")
+    return " ".join(details)
+
+
 def _run_archive_gc_auto(root: Path) -> None:
     """Run Git's threshold-gated gc synchronously, without detaching."""
 
@@ -2423,10 +2468,14 @@ def _run_archive_gc_auto(root: Path) -> None:
                 str(git_root),
                 "-c",
                 "gc.autoDetach=false",
+                # Bound delta-search concurrency on memory-constrained hosts.
+                "-c",
+                "pack.threads=1",
                 "gc",
                 "--auto",
                 "--quiet",
-            ]
+            ],
+            env={"LC_ALL": "C"},
         )
 
 
@@ -2459,7 +2508,16 @@ def _check_archive_gc(root: Path) -> dict[str, Any]:
             # The marker may have changed after the fast-path check.
             summary["gc_due"] = _archive_gc_due(root)
             if summary["gc_due"]:
-                _run_archive_gc_auto(root)
+                try:
+                    _run_archive_gc_auto(root)
+                except GitCommandError as exc:
+                    if _gc_failure_reason(exc) != "lock_conflict":
+                        raise
+                    # Only the daemon worker waits. Keep the GC guard, leave
+                    # Git's locks alone and give a concurrent writer one turn.
+                    _logger.warning("archive.gc_failed retry=1 %s", _gc_diagnostic(root, exc))
+                    time.sleep(1)
+                    _run_archive_gc_auto(root)
                 _record_archive_gc_check(root)
                 summary["gc_checked"] = True
     except Timeout:
@@ -2467,7 +2525,7 @@ def _check_archive_gc(root: Path) -> dict[str, Any]:
         # start a second one; it owns the success marker.
         pass
     except Exception as exc:
-        summary["gc_error"] = str(exc)
+        summary["gc_error"] = _gc_diagnostic(root, exc)
     return summary
 
 
@@ -2637,16 +2695,13 @@ async def run_archive_gc_maintenance(
                     _logger.info("archive.gc_checked", extra={"path": str(root)})
                 elif summary.get("gc_error"):
                     _logger.warning(
-                        "archive.gc_failed",
-                        extra={"path": str(root), "error": summary["gc_error"]},
+                        "archive.gc_failed %s", summary["gc_error"],
                     )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             # Archive maintenance must never stop Mail from serving.
-            _logger.warning(
-                "archive.gc_failed", extra={"path": str(root), "error": str(exc)}
-            )
+            _logger.warning("archive.gc_failed %s", _gc_diagnostic(root, exc))
         await asyncio.sleep(interval)
 
 

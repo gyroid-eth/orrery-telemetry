@@ -383,7 +383,7 @@ def test_initialize_and_events_list_over_http(tmp_path):
             "truncated",
             "received_at",
         }
-        assert payload_props["preview"]["maxLength"] == 1000
+        assert payload_props["preview"]["maxLength"] == 0
         assert "null" in payload_props["thread_id"]["type"]
         assert event["payloadSchema"]["additionalProperties"] is False
         code, answer = request_http(
@@ -707,7 +707,7 @@ def test_standard_webhooks_signature_and_payload_shape(tmp_path, stub_callback):
     try:
         sub = broker.subscribe(subscribe_params())
         broker.start()
-        long_preview = "p" * 1200
+        long_preview = "SECRET_BODY_DO_NOT_LEAK_12345" + "p" * 1200
         event_id = broker.enqueue_mail_event(
             mail_payload(7, preview=long_preview, truncated=False)
         )["event_id"]
@@ -751,7 +751,8 @@ def test_standard_webhooks_signature_and_payload_shape(tmp_path, stub_callback):
             "truncated",
             "received_at",
         }
-        assert len(envelope["data"]["preview"]) == 1000
+        assert b"SECRET_BODY_DO_NOT_LEAK_12345" not in body
+        assert envelope["data"] == mail_payload(7, preview="", truncated=True)
         assert envelope["data"]["truncated"] is True
         assert len(body) <= 64 * 1024
         # Notifications are pure data; no instruction payload is injected.
@@ -1934,7 +1935,7 @@ def test_cli_pair_check_and_emit_test_event(tmp_path, monkeypatch, capsys, stub_
                 "--subject",
                 "Spike",
                 "--body",
-                "b" * 1200,
+                "SECRET_BODY_DO_NOT_LEAK_12345",
             ]
         )
         == 0
@@ -1947,7 +1948,8 @@ def test_cli_pair_check_and_emit_test_event(tmp_path, monkeypatch, capsys, stub_
     request_item = stub_callback.event_requests()[-1]
     envelope = json.loads(request_item["body"])
     assert req_id_matches(request_item)
-    assert len(envelope["data"]["preview"]) == 1000
+    assert b"SECRET_BODY_DO_NOT_LEAK_12345" not in request_item["body"]
+    assert envelope["data"]["preview"] == ""
     assert envelope["data"]["truncated"] is True
     assert request_item["headers"]["x-mcp-subscription-id"] == sub["id"]
     # The dummy event is cleaned from the local operational event store.
@@ -1970,3 +1972,22 @@ def test_cli_pair_check_and_emit_test_event(tmp_path, monkeypatch, capsys, stub_
 def req_id_matches(request_item):
     envelope = json.loads(request_item["body"].decode("utf-8"))
     return request_item["headers"]["webhook-id"] == envelope["eventId"]
+
+
+def test_legacy_queued_webhook_is_redacted_before_signing(tmp_path, stub_callback):
+    broker = DotEventBroker(tmp_path / "state", webhook_client=StubTransport(stub_callback).client)
+    try:
+        broker.subscribe(subscribe_params())
+        data = mail_payload(81, preview="SECRET_BODY_DO_NOT_LEAK_12345", thread_id="thread-81")
+        legacy = {"eventId": "evt_mail_81", "name": EVENT_NAME, "cursor": None,
+                  "timestamp": data["received_at"], "data": data}
+        with broker.transaction() as db:
+            db.execute("INSERT INTO events(event_id, body, data_json, created_at) VALUES (?,?,?,?)",
+                       (legacy["eventId"], json.dumps(legacy).encode(), json.dumps(data), time.time()))
+        broker.start()
+        assert broker.wait_for_event(legacy["eventId"], timeout=5)
+        raw = stub_callback.event_requests()[0]["body"]
+        assert b"SECRET_BODY_DO_NOT_LEAK_12345" not in raw
+        assert json.loads(raw) == dict(legacy, data=dict(data, preview="", truncated=True))
+    finally:
+        broker.close()

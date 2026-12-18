@@ -142,7 +142,7 @@ class ThinTests(unittest.TestCase):
         thin.save(self.product / 'install-state.json', {})
         plan = thin.generate(self.doc)
         records = {r['path']: r for r in thin.SKILL_LINKS['records'](self.product, [])}
-        for name in ('delegate', 'log'):
+        for name in ('delegate', 'log', 'sticker'):
             with self.subTest(skill=name):
                 source = self.product / 'skills' / name
                 linked = Path(plan['env']['DSH_HOME']) / 'skills' / name
@@ -302,11 +302,46 @@ class ThinTests(unittest.TestCase):
             self.assertFalse((farm / 'skills/ego-browser').exists())
             record = thin.read(self.state / 'personal-skills.json')
             self.assertEqual(record['agents_home'], str(farm))
-            plan = thin.generate({**self.doc, 'program': 'dsh',
-                                  'personal_skills_home': str(personal),
-                                  'tools': {'browser_mode': 'ego'}})
+            legacy = dict(self.doc, program='dsh', personal_skills_home=str(personal),
+                          tools={'browser_mode': 'ego'})
+            legacy.pop('mcp_selection')
+            plan = thin.generate(legacy)
             farm = Path(plan['env']['DSH_AGENTS_HOME'])
             self.assertTrue((farm / 'skills/ego-browser').is_symlink())
+
+    def test_ego_and_screen_use_the_current_launch_plan(self):
+        from hooks import harness_child as child
+
+        personal = self.personal_fixture()
+        (personal / 'skills/ego-browser').mkdir()
+        ego = {'browser_mode': 'ego', 'browser_profile': 'public-id', 'browser_auth': 'public'}
+        doc = dict(self.doc, program='dsh', project_key='fixture',
+                   runtime_dir=str(self.root.resolve()),
+                   tools={'base': 'default', 'tools': dict(ego, screen={'server': 'orrery-screen', 'access': 'read'})})
+        def relay(spec, *_):
+            mode = child.child_tools.screen_mode(spec)
+            return {'command': 'relay', 'args': [mode]} if mode else None
+
+        with patch.object(child, 'personal_skill_home', return_value=(str(personal), None)), \
+                patch.object(child.child_tools, 'screen_definition', relay), \
+                patch.object(child.child_tools, 'ego_on_wsl', return_value=False), \
+                patch.object(child.child_tools, 'ego_binary', return_value=None), \
+                patch.object(child.child_tools, 'native_codex_config', return_value={}), \
+                patch.dict(os.environ, {'AGENTSTACK_CLAUDE_JSON': str(self.root / 'absent')}):
+            for mode, override in [('view', None), ('off', {}), ('off', {'browser_mode': 'off'}),
+                                   ('control', dict(ego, screen={'server': 'orrery-screen', 'access': 'operate'}))]:
+                spec = None if override is None else {'base': 'default', 'tools': override}
+                child.generate_plan(doc, {'python': sys.executable}, tools=spec)
+                servers = thin.read(self.state / 'selected-mcp.json')['mcpServers']
+                farm = Path(thin.read(self.state / 'personal-skills.json')['agents_home'])
+                self.assertEqual(farm, self.state / 'dsh-agents-home')
+                self.assertEqual((farm / 'skills/ego-browser').is_symlink(), mode != 'off')
+                if mode == 'off':
+                    self.assertNotIn('orrery-screen', servers)
+                    self.assertNotIn('public-id', Path(doc['instructions_file']).read_text())
+                else:
+                    self.assertEqual(servers['orrery-screen']['args'], [mode])
+                    self.assertIn('public-id', Path(doc['instructions_file']).read_text())
 
     def test_ego_farm_creation_failure_stops_the_launch(self):
         personal = self.personal_fixture()
@@ -428,6 +463,16 @@ class ThinTests(unittest.TestCase):
         self.assertEqual(clients['orrery-screen'], {
             'serverName': 'orrery-screen', 'transport': 'stdio', 'cwd': str(self.root), **definition,
         })
+
+    def test_dynamic_effort_reaches_route_and_tui(self):
+        manifest = thin.read(self.manifest)
+        manifest['backends']['strata'] = {'model_source': 'server', 'urls': ['https://fixture.invalid/v1']}
+        thin.save(self.manifest, manifest)
+        plan = thin.generate({**self.doc, 'model': 'qwen4-35b-a3b', 'url_index': 0,
+                              'server_url': 'https://fixture.invalid/v1', 'effort': 'xhigh'})
+        rows = {row.get('id'): row.get('config') for row in self.rows(plan)}
+        self.assertEqual(rows['agent-default-model']['reasoningEffort'], 'xhigh')
+        self.assertEqual(rows['dsh-tui']['effort'], 'xhigh')
 
     def test_dynamic_url_model_context_and_resume_pin_without_communication(self):
         manifest = thin.read(self.manifest)

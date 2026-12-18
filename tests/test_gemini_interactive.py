@@ -20,6 +20,19 @@ IDENTITY = f"{NAME}|$8|1000|123"
 REGISTRATION = {"agent_id": 52, "agent_name": NAME, "project_key": PROJECT, "program": "antigravity"}
 
 
+@pytest.mark.parametrize("version", ["1.5.21", "1.5.32", "1.5.99", "1.5.100"])
+def test_steer_accepts_compatible_patches(version):
+    assert agy._supports_agy_steer(version)
+
+
+@pytest.mark.parametrize("version", [
+    "1.5.20", "1.4.99", "1.6.0", "2.0.0", "1.5.021", "01.5.32", "1.05.32",
+    "1.5.32-rc.1", "1.5.32+build", "1.5.32\n", "1.5.3２", "1.5.32.0", None, [],
+])
+def test_steer_rejects_other_versions(version):
+    assert not agy._supports_agy_steer(version)
+
+
 @pytest.fixture
 def managed(tmp_path, monkeypatch, request):
     mode = getattr(request, "param", False)

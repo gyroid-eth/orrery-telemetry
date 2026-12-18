@@ -191,7 +191,7 @@ def test_top_level_approves_the_parentless_mail_tools(tmp_path) -> None:
     argv, _ = _top_level_dry_run(tmp_path)
     settings = json.loads(argv[argv.index("--settings") + 1])
     for tool in (
-        "bootstrap", "fetch_inbox", "send_message", "reply_message",
+        "bootstrap", "fetch_inbox", "send_message", "reply_message", "send_sticker",
         "acknowledge_message", "reserve_files", "renew_reservations",
         "release_reservations", "runtime_status", "show_files", "whois",
         "mark_message_read", "request_contact",

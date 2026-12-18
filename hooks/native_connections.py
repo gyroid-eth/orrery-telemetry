@@ -22,7 +22,9 @@ RESERVED_IDS = frozenset({'claude', 'claude-code', 'claudecode', 'codex', 'codex
 _ID = re.compile(r'[a-z][a-z0-9_-]{0,63}\Z', re.ASCII)
 _EFFORT_LEVEL = re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
 _MISSING = object()
+# Auto review and legacy resume must always start restricted.
 DSH_DEFAULT_APPROVAL_MODE = 'workspace-write'
+DSH_NEW_APPROVAL_MODE = 'danger-full-access'
 DSH_APPROVAL_MODES = (DSH_DEFAULT_APPROVAL_MODE, 'auto-review', 'danger-full-access')
 DSH_AUTO_REVIEW_PACKAGE = '@deepseek-ai/dsh-experimental-auto-review'
 
@@ -43,14 +45,16 @@ def resolve_dsh_approval_mode(value=None, *, configured=None):
 
     ``configured`` is the AGENTSTACK_DSH_APPROVAL_MODE value the caller read
     from the environment or env.sh, the same way AGENTSTACK_CHILD_SANDBOX is
-    read for children. An explicit per-spawn choice wins; unset or invalid
-    machine values keep the product default.
+    read for children. An explicit per-spawn choice wins; an unset value uses the new launch default.
+    An invalid configured value stays restricted.
     """
     if value is not None:
         return validate_dsh_approval_mode(value)
     if configured is None:
         configured = os.environ.get('AGENTSTACK_DSH_APPROVAL_MODE', '')
     configured = configured.strip() if isinstance(configured, str) else ''
+    if not configured:
+        return DSH_NEW_APPROVAL_MODE
     return configured if configured in DSH_APPROVAL_MODES else DSH_DEFAULT_APPROVAL_MODE
 
 
@@ -96,10 +100,7 @@ def resolve_connection(manifest, connection_id):
     if pins is not None or spec.get('model_source') == GO_MODEL_SOURCE:
         roots = spec.get('allowed_workspaces', [])
         if not isinstance(pins, dict) or set(pins) != set(roots) or not all(
-                isinstance(pin, dict) and set(pin) == {'root', 'git_common_dir'}
-                and all(isinstance(pair, list) and len(pair) == 2
-                        and all(type(value) is int and value >= 0 for value in pair)
-                        for pair in pin.values()) for pin in pins.values()):
+                _valid_workspace_pin(pin) for pin in pins.values()):
             raise ValueError('invalid_connection_workspaces')
     return kind, spec
 
@@ -123,18 +124,49 @@ def _git_workspace(path):
     return tuple(Path(line).resolve(strict=True) for line in lines)
 
 
-def _directory_id(path):
-    stat = path.stat()
-    return [stat.st_dev, stat.st_ino]
+def _valid_workspace_pin(pin):
+    if not isinstance(pin, dict):
+        return False
+    if set(pin) == {'root_inode', 'common_inode', 'common_path'}:
+        return (isinstance(pin['common_path'], str) and Path(pin['common_path']).is_absolute()
+                and all(type(n) is int and n >= 0 for n in (pin['root_inode'], pin['common_inode'])))
+    return (set(pin) == {'root', 'git_common_dir'}
+            and all(isinstance(pair, list) and len(pair) == 2
+                    and all(type(n) is int and n >= 0 for n in pair) for pair in pin.values()))
+
+
+def _workspace_pin(root, common):
+    return {'root_inode': root.stat().st_ino, 'common_inode': common.stat().st_ino,
+            'common_path': str(common)}
+
+
+def _matches_workspace_pin(root, common, pin):
+    if 'common_path' in pin:
+        return pin == _workspace_pin(root, common)
+    # Legacy primary checkouts used .git directories. Device numbers may
+    # change together at reboot. Keep exact matching for unusual layouts.
+    checkout, git_dir = root.stat(), common.stat()
+    root_dev, root_ino = pin['root']
+    git_dev, git_ino = pin['git_common_dir']
+    return (checkout.st_ino == root_ino and git_dir.st_ino == git_ino
+            and ((checkout.st_dev, git_dir.st_dev) == (root_dev, git_dev)
+                 or (root_dev == git_dev and checkout.st_dev == git_dir.st_dev
+                     and common == root / '.git')))
 
 
 def git_workspace_pin(path):
     """Make a manifest pin for a trusted primary Git checkout."""
     root = Path(path).resolve(strict=True)
     repository = _git_workspace(root)
-    if not repository or repository[0] != root or not (root / '.git').is_dir():
+    if not repository or repository[0] != root:
         raise ValueError('invalid_connection_workspaces')
-    return {'root': _directory_id(root), 'git_common_dir': _directory_id(repository[1])}
+    common = repository[1]
+    if not (root / '.git').is_dir():
+        # A separate primary Git directory is its own common directory.
+        git_dir = _git_output(root, 'rev-parse', '--absolute-git-dir').rstrip('\n')
+        if not Path(git_dir).is_absolute() or Path(git_dir).resolve(strict=True) != common:
+            raise ValueError('invalid_connection_workspaces')
+    return _workspace_pin(root, common)
 
 
 def require_workspace(manifest, connection_id, cwd):
@@ -162,8 +194,7 @@ def require_workspace(manifest, connection_id, cwd):
             repository = _git_workspace(root)
             if repository is None:
                 continue
-            if pin is not None and (repository[0] != root or _directory_id(root) != pin['root']
-                    or _directory_id(repository[1]) != pin['git_common_dir']):
+            if pin is not None and (repository[0] != root or not _matches_workspace_pin(root, repository[1], pin)):
                 continue
             workspace = workspace or _git_workspace(target)
             if target.is_relative_to(root) and workspace == repository:
@@ -201,6 +232,33 @@ def _effort_levels(value):
     if len(set(value)) != len(value):
         return None
     return list(value)
+
+
+QWEN4_MODELS = frozenset({'qwen4-35b-a3b', 'yasakani-qwen4-35b-a3b'})
+
+
+def known_model_efforts(model):
+    if model in QWEN4_MODELS:
+        return ['off', 'low', 'high', 'xhigh'], 'high'
+    return None, None
+
+
+def local_spawn_efforts(spec, model, reported=None):
+    """Intersect explicit limits. Only an unconfigured, silent route gets a fallback."""
+    overrides = spec.get('model_efforts', {})
+    if not isinstance(overrides, dict):
+        return None, None, 'unknown'
+    levels, default = declared_efforts(spec, model)
+    # The settings editor writes [] for an unset connection-wide list.
+    if not levels and (model in overrides or spec.get('efforts', []) != []):
+        return None, None, 'unknown'
+    if reported is not None:
+        levels = reported if levels is None else [level for level in levels if level in reported]
+        return levels, default if default in levels else None, 'server'
+    if levels:
+        return levels, default, 'config'
+    levels, default = known_model_efforts(model)
+    return levels, default, 'harness' if levels else 'unknown'
 
 
 def declared_efforts(spec, model):

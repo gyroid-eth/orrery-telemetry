@@ -32494,6 +32494,9 @@ function deckProviderLogo(agent,led){
 function bay(a,i){
   const led=a.running?'on':'';
   const chips=[];
+  const approval=new Map([['workspace-write','Workspace'],['auto-review','Auto review'],
+    ['danger-full-access','Full access'],['inherit','Profile · limits unverified'],['local','Local terminal · limits unverified']]).get(a.approval_mode);
+  if(approval)chips.push('<span class="chip" title="'+esc(a.approval_mode)+'">'+approval+'</span>');
   if(a.model) chips.push(`<span class="chip" title="${esc(a.model_raw||a.model)}">${esc(a.model)}</span>`);
   if(a.ctx_window) chips.push(`<span class="chip win" title="context window">◷ ${esc(a.ctx_window)}</span>`);
   if(+a.deliv>0) chips.push(`<span class="chip dv" title="output logs: ${+a.deliv}">¶ ${+a.deliv}</span>`);
@@ -37350,7 +37353,8 @@ async function watchSpawnLaunch(name,dir,limitMs=SPAWN_WATCH_DEFAULT_MS,wslWarni
         '> '+name+' :: tmux session ready'+wslWarning,!!wslWarning,wslWarning?10000:undefined);
       setTimeout(()=>{ netTick(); },300);
     }else{
-      toast('✕ SPAWN FAILED','> '+name+' :: '+(j.error||'launcher failed')+' · task draft saved',true);
+      const failure=j.failure&&typeof j.failure.text==='string'?j.failure.text:'';
+      toast('✕ SPAWN FAILED','> '+name+' :: '+(failure||j.error||'launcher failed')+' · task draft saved',true);
     }
     return;
   }
@@ -37780,12 +37784,12 @@ function renderSpawnDshApproval(harness){
   field.hidden=harness!=='dsh';
   select.disabled=field.hidden;
   if(field.hidden)select.value='';
-  const full=select.value==='danger-full-access';
+  const full=spawnDshApprovalMode()==='danger-full-access';
   hint.classList.toggle('spm-approval-warning',full);
   hint.textContent=full
-    ? 'Full access disables the dsh sandbox and approval prompts. Tools run with your OS user permissions.'
+    ? (select.value?'':'Default: ')+ 'Full access disables the dsh sandbox and approval prompts. Tools run with your OS user permissions. Choose Workspace to restrict writes.'
     : select.value===''
-      ? "Use this machine's dsh default. Set AGENTSTACK_DSH_APPROVAL_MODE in env.sh to change it."
+      ? "This machine's dsh default: "+(spawnDshApprovalMode()==='auto-review'?'Auto review':'Workspace')+". Set AGENTSTACK_DSH_APPROVAL_MODE in env.sh to change it."
       : select.value==='auto-review'
         ? 'Run /permission auto in dsh to start review. Review adds model requests, and approved tools run without the dsh sandbox.'
         : 'Ask before granting access beyond the workspace.';
@@ -37813,7 +37817,10 @@ function renderSpawnDshApproval(harness){
 }
 function spawnEffortInfo(provider){
   const model=spawnSelectedModel(provider),harness=spawnSelectedHarness(provider);
-  if(harness&&Object.hasOwn(harness,'efforts'))return {levels:harness.efforts,fallback:harness.default_effort,source:harness.effort_source};
+  if(harness&&Object.hasOwn(harness,'efforts'))return {
+    levels:harness.efforts,source:harness.effort_source,
+    // Dynamic Local inherits the runtime setting until a level is selected.
+    fallback:Number.isInteger(model.url_index)?null:harness.default_effort};
   const ownDefault=model&&Object.hasOwn(model,'effort_default');
   const modelDefault=ownDefault?model.effort_default:provider&&provider.defaultEffort;
   if(model&&Object.hasOwn(model,'efforts'))return {levels:model.efforts,fallback:modelDefault};
@@ -38146,7 +38153,8 @@ async function submitSpawn(){
     btn.classList.remove('busy');
     SPM('newbtn').classList.remove('busy');
     if(!j.ok){
-      setSpawnStat('✕ '+(j.error||'spawn failed')+(j.hint?' · '+j.hint:'')+
+      const failure=j.failure&&typeof j.failure.text==='string'?j.failure.text:'';
+      setSpawnStat('✕ '+(failure||j.error||'spawn failed')+(j.hint?' · '+j.hint:'')+
         (draftSaved?' · task draft saved':' · task remains in this form'),'err');
       updateSpawnButton();
       return;

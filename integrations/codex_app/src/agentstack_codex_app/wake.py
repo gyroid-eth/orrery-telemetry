@@ -49,6 +49,7 @@ AGENTSTACK_PROXY_TOOLS = (
     "spawn_peer_child",
     "send_message",
     "reply_message",
+    "send_sticker",
     "acknowledge_message",
     "reserve_files",
     "renew_reservations",

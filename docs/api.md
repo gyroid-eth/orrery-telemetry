@@ -118,7 +118,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":82}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":84}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -128,9 +128,9 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 - `scope_mode` は API 62 から通常 Dashboard が返す Mail のスコープです。**`instance`（新しい方式・新規 install の既定）** は `mail_instance_id` で識別する単一の Mail 台帳、**`project`（古い方式・既存環境で維持）** は従来の project 単位の台帳です。`scope_mode` が無い旧応答は `project`（古い方式）として扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。
 
-ChatGPT の読み取りアダプターは、通常（standard）の API 37–50、52、53、55–82 と、fresh の API 34–50、52、53、55–82 に対応します。API 世代を検証してから次の範囲で読みます。
+ChatGPT の読み取りアダプターは、通常（standard）の API 37–50、52、53、55–84 と、fresh の API 34–50、52、53、55–84 に対応します。API 世代を検証してから次の範囲で読みます。
 
-Dashboard を API 82 に更新する前に、同梱 MCP アダプターを先に更新し、再起動してください。API 81 までの旧アダプターは API 82 に接続すると、一覧の読み取りも停止します。
+Dashboard を API 84 に更新する前に、同梱 MCP アダプターを先に更新し、再起動してください。API 83 までの旧アダプターは API 84 に接続すると、一覧の読み取りも停止します。
 
 | アダプターと Dashboard | 結果 |
 |---|---|
@@ -864,6 +864,28 @@ overlay、高解像度 bundle、64px bundle の順で PNG を探します。安�
 
 ## POST `/api/jump`
 
+### API 83 の承認設定
+
+**新しい dsh は設定がなければ Full access で起動します。** OS ユーザーの権限で作業フォルダ外にも書き込めます。制限するには New Agent で Workspace を選ぶか、env.sh に `AGENTSTACK_DSH_APPROVAL_MODE=workspace-write` を設定します。既存の会話は保存値を維持し、古い記録に値がなければ Workspace を使います。Hermes の既定は変わりません。
+
+Session controls の Current は起動時に記録した値です。CLI 内の手動変更は追跡しません。対象機の管理下にある実行中の dsh でのみ変更できます。スマホや別の機械からは変更できません。別の機械での New Agent は対象機の既定を表示し、取得できない場合は Full access の可能性を案内します。Workspace を選ぶには対象機で起動してください。承認・選択画面は先に利用者が閉じてください。再開は同じ会話 ID を使いますが、実行中の処理は中断され、保留中のコマンドは自動実行されません。
+
+1. `/api/agents` の `approval_mode` と `permission_controls.approval_mode` を確認します。変更できるときは `session`、`open:false`、`expected_start`（現在の `session_action_revision`）、`check_only:true` と `permission` を送ります。`permission` には `history_session_id`、`previous_approval`（現在値）、`approval_mode`（変更先）を指定します。dsh は Workspace、Auto review、Full access を選べます。
+2. Full access への変更と Workspace から Auto review への変更は、cockpit 内の Confirm で一度だけ確認します。API はこの場合だけ事前検証・再開の両方で `permission.confirmed: true` を必須とし、縮小時はこの項目を省きます。ローカル API は呼び出し元を信頼し、クリックの有無は検証しません。Mail 本文は承認になりません。
+3. `action:validated` と一回限りの `review` を受け取ったら、同じ会話と起動世代を指定して `/api/exit` を実行します。停止後は `check_only` を外し、`expected_start:"stopped"` に変え、`permission.review` に取得値を入れて再送します。期限は90秒です。失敗時は状態を再確認し、停止中なら元の設定で再開してください。変更前後と結果は Dashboard の操作ログに残ります。
+
+| CLI | 起動時の既定（変更前 → 変更後） | Session controls での承認変更 | 現在値と代替手段 |
+|---|---|---|---|
+| Claude Code | 子の sandbox はオフのまま。承認は CLI 設定 | 不可。sandbox と CLI の承認は別設定 | 共通の現在値なし。CLI で確認し、必要なら起動設定を変えて会話を再開 |
+| Codex | 単独は Workspace と CLI 設定、子は Full access と never のまま | 不可。sandbox と承認ポリシーが独立 | 共通の現在値なし。CLI で確認し、起動オプションを指定して再開 |
+| dsh | 未設定時は Workspace → Full access | Workspace、Auto review、Full access | 保存値を表示。拡大時だけ Confirm。New Agent でも選択可能。Auto review の有効化は CLI で確認 |
+| Hermes | 親なしは CLI 既定、親ありはローカル端末のまま | 未対応。プロファイルから実際の書き込み制限を確認できないため | プロファイルに従うかローカル端末かを表示。Hermes 自身の承認は別途適用 |
+| Antigravity | 単独は CLI 既定、子は sandbox オフで accept-edits のまま | 不可。実行モードと端末設定が連動 | 共通の現在値なし。CLI 側で確認し、起動設定を変えて再開 |
+
+表は承認と sandbox が対象です。Computer use と Browser use は従来どおり、それぞれの対応状況に従います。
+
+### 通常の再開
+
 API13: `/api/jump` は明示 `runtime_mode=global`・`client_config`・`client_name`・`prepare_only=true`・`open=false` で固定 root の再開準備を受け取ります。返り値の runtime_ready は false、旧 session 入力は不変です。
 
 request:
@@ -911,6 +933,8 @@ Claude Channels で起動したエージェントと、登録済みの常駐エ�
 生成済みで稼働中の Claude Code は、端末に明示選択の起動マーカーがないことを確認してから、権限付きの終了時に既定を記録します。
 
 稼働中の対象には、まず `check_only:true` を付けてリクエストします。`history_binding: bound` の `history_session_id` と変更欄を一つ指定します。`computer_use` は `off`、`view`、`control`、API 54 の `browser_mode` は `off`、`temporary`、`personal` です。従来のクライアントは引き続き真偽値の `browser_use` を指定できます。この確認に成功すると、起動設定や Mail 登録を変更せずに `{"ok":true,"action":"validated"}` を返します。
+
+API 84 以降の legacy では、単独変更と一括変更のどちらでも、`permission` に `"browser_mode":"ego"` と `"browser_auth":"public"` または `"browser_auth":"login"` を指定できます。ログイン候補が複数ある場合は `browser_profile` に ID も指定します。ID だけでも認証種別を解決できます。設定と実在の照合は起動時と同じです。既存の ego を同じ設定で再起動する場合は両方省略できます。WSL2 の Claude 再開や新規の管理下への移行には使えません。モバイル入力の `browser_mode` アクションでは `value: "ego"` と同じ階層に、`permissions` では `value` 内の `browser_mode` と同じ階層に認証種別と ID を置きます。
 
 ```json
 {"session":"SampleAgent","open":false,"check_only":true,"permission":{"history_session_id":"01234567-1234-1234-1234-012345678901","browser_mode":"temporary"}}
@@ -997,17 +1021,17 @@ WSL の legacy instance モードでは、`dir` が `AGENTSTACK_SPAWN_ROOTS` 内
 
 通常起動の Browser を外すには、既定の `base` のまま `tools.browser_off: true`（CLI の `--tools no-browser`）を指定します。ハーネスの標準の道具は使えます。`GET /api/spawn-names` の `supports_browser_off: true` で対応を確認できます。
 
-API 71 では、New Agent または `POST /api/spawn` で `harness: "dsh"` を選ぶと、`dsh_approval_mode` を指定できます。値は次の3つです。ほかのハーネスでの指定や、`null` を含む不正な値は起動前に拒否します。resume 以外の dsh 起動でこのフィールドを省略したときは、マシンごとの `AGENTSTACK_DSH_APPROVAL_MODE` が3つの値のいずれかならそれを使い、未設定・不正なら `workspace-write` です。起動ごとに明示した値が常に優先します。`AGENTSTACK_CHILD_SANDBOX` や `AGENTSTACK_HERMES_PERMISSION` と同じく、マシンごとに1つの設定で、New Agent の表示は **Use setting** です。インストール時は `AGENTSTACK_DSH_APPROVAL_MODE=<mode> ./scripts/install.sh` で設定でき、env.sh の値は再インストールでも保持されます。
+API 71 では、New Agent または `POST /api/spawn` で `harness: "dsh"` を選ぶと、`dsh_approval_mode` を指定できます。値は次の3つです。ほかのハーネスでの指定や、`null` を含む不正な値は起動前に拒否します。resume 以外の dsh 起動でこのフィールドを省略したときは、マシンごとの `AGENTSTACK_DSH_APPROVAL_MODE` が3つの値のいずれかならそれを使い、未設定なら `danger-full-access`、不正なら `workspace-write` です。起動ごとに明示した値が常に優先します。`AGENTSTACK_CHILD_SANDBOX` や `AGENTSTACK_HERMES_PERMISSION` と同じく、マシンごとに1つの設定で、New Agent の表示は **Use setting** です。インストール時は `AGENTSTACK_DSH_APPROVAL_MODE=<mode> ./scripts/install.sh` で設定でき、env.sh の値は再インストールでも保持されます。
 
-- `workspace-write`（既定）は作業フォルダ外への書き込みなど、sandbox の拡張が必要な操作に承認を求めます。
+- `workspace-write`は作業フォルダ外への書き込みなど、sandbox の拡張が必要な操作に承認を求めます。
 - `auto-review` は実験的な reviewer を読み込み、Workspace で開始します。dsh 内で `/permission auto` を実行すると、対象 tool 呼び出しごとにモデルへのリクエストを追加します。許可された操作は dsh の sandbox なしで実行され、reviewer が拒否した操作は人に承認を求めます。
-- `danger-full-access` は明示指定時に dsh の sandbox と承認プロンプトを外します。操作は OS ユーザーの権限で実行されます。
+- `danger-full-access` （新規起動の既定）は dsh の sandbox と承認プロンプトを外します。操作は OS ユーザーの権限で実行されます。
 
 managed resume では保存した起動モードを復元します。Auto review は native 履歴に Auto が記録されていればそのセッションで復元し、それ以外は Workspace から開始します。新しいセッションでは改めて `/permission auto` を実行します。
 
 `harness: "hermes"` では任意フィールド `hermes_permission` を指定できます。値は次の 2 つです。省略時は `AGENTSTACK_CHILD_SANDBOX` の設定に従います（既定は off = ローカル端末、New Agent の表示は「Use setting」）。ほかのハーネスでの指定や、`null` を含む不正な値は起動前に `invalid_hermes_permission` で拒否します。
 
-- `workspace-write` は `child_sandbox=true`（Hermes の workspace terminal backend）で起動します。
+- `workspace-write` は `child_sandbox=true` で起動し、端末はプロファイルに従います。`terminal.backend=local` が残る場合があり、作業フォルダ外への書き込みを制限できるとは限りません。
 - `danger-full-access` は `child_sandbox=false`、`terminal.backend=local`、`TERMINAL_ENV=local` で起動します。
 
 managed resume でも保存した `hermes_permission` を環境変数なしで維持します。fresh モードでは現状 `hermes_permission` を `FRESH_SPAWN_FIELDS_INVALID` で拒否し、`GET /api/spawn-names` の `supports_hermes_permission` は `false` を返します（UI でも Fresh では選択肢を隠します）。
@@ -1073,7 +1097,7 @@ request:
 | `claude_chrome` | Claude only | boolean。`true` で child に `--chrome` を付ける。省略・`false` は inherit（利用者の Claude 設定に従う）。launcher の env 既定は使わない。[Claude in Chrome](https://github.com/gyroid-eth/orrery/blob/master/docs/delegation.md#claude-child-とブラウザ操作claude-in-chrome) |
 | `claude_chrome_device` | Claude only | 使うブラウザーの deviceId（`[A-Za-z0-9._:-]{1,128}`）。指定すると `claude_chrome: true` と同じ。`claude_chrome: false` との併用は拒否 |
 | `base` | Claude / Codex / dsh / Hermes | `"default"`（明示すると installer の道具の既定を適用しない）または `"mail-only"`（ORRERY Mail と `tools` で選んだものだけ）。api 7 から |
-| `dsh_approval_mode` | dsh only | `"workspace-write"`（既定）、`"auto-review"`、または `"danger-full-access"`。省略時はマシンごとの `AGENTSTACK_DSH_APPROVAL_MODE`（未設定・不正なら `workspace-write`）に従い、明示値が優先。他ハーネスや不正値は拒否 |
+| `dsh_approval_mode` | dsh only | `"workspace-write"`、`"auto-review"`、または `"danger-full-access"`。省略時はマシンごとの `AGENTSTACK_DSH_APPROVAL_MODE`（未設定なら `danger-full-access`、不正なら `workspace-write`）に従い、明示値が優先。他ハーネスや不正値は拒否 |
 | `hermes_permission` | Hermes only | `"workspace-write"` または `"danger-full-access"`。省略時は `AGENTSTACK_CHILD_SANDBOX` に従う。他ハーネスや不正値は `invalid_hermes_permission`、fresh モードでは `FRESH_SPAWN_FIELDS_INVALID` で拒否 |
 | `tools` | Claude / Codex / dsh / Hermes | object。`browser`（`true` は Claude/Codex、`{"device": "<deviceId>"}` の deviceId は Claude only）、`screen`（`"read"` / `"operate"` または `{"access": ..., "server": "<name>"}`。macOS で server を省くと `orrery-screen`）、`mcp`（server 名の配列。tool は承認しない）、`approve_all`（`mcp` のうち全 tool を承認する server。表に無い版は拒否）。`claude_chrome_device` と deviceId が食い違えば拒否。api 7 から。[子に渡す道具を選ぶ](https://github.com/gyroid-eth/orrery/blob/master/docs/delegation.md#子に渡す道具を選ぶ--base----tools) |
 
@@ -1136,7 +1160,7 @@ Codex のモデル省略または `sol` で既定を変更した場合、preview
 
 `standalone: true` では `parent` を空に固定し、`PARENT_AGENT` を subprocess environment から削除します。synthetic self-mail は作らず、task の先頭4000文字を launcher へ直接渡します。通常 child は parent を sender とする inbox message と、parent 自身への BCC の audit trail を作り（BCC には通知が出ないので、parent が自分の依頼で起こされない）、登録 summary / launcher prompt は先頭80文字です。Antigravity の依頼は別に task Mail を作らず、専用 launcher が CLI へ渡します。
 
-macOS と WSL の `gemini` は `/api/spawn-names` に `capabilities.standalone: true` と `capabilities.worktree_required: false` を返します。親付きの起動には `resources` が必要です。カンマ区切りの文字列または文字列の配列を指定します。配列内のカンマも区切りとして扱います。`worktree` を省略すると worktree を作成します。`worktree: false` では `dir` を作業フォルダとし、そのフォルダに対して resources を検証・予約します。管理下の MCP と hooks は子専用の起動用フォルダから読み込みます。`worktree_base` と Git は worktree を作成するときに使います。
+macOS と WSL の `gemini` は `/api/spawn-names` に `capabilities.standalone: true` と `capabilities.worktree_required: false` を返します。親付きの起動には `"provider": "gemini"` と `resources` が必要です。リポジトリ内の相対パスを最大 64 件指定し、`.git` を含む範囲は除いてください（例 `"resources": "docs/notes.md,src"`）。カンマ区切りの文字列または文字列の配列を指定します。配列内のカンマも区切りとして扱います。`worktree` を省略すると worktree を作成します。`worktree: false` では `dir` を作業フォルダとし、そのフォルダに対して resources を検証・予約します。管理下の MCP と hooks は子専用の起動用フォルダから読み込みます。`worktree_base` と Git は worktree を作成するときに使います。
 
 親なしの `gemini` は起動・再開時に、既定で Antigravity 自身のモードと端末サンドボックス設定を引き継ぎます。上書きする場合は Dashboard 側で設定します。[Dashboard の親なし起動で使う権限](https://github.com/gyroid-eth/orrery/blob/master/docs/antigravity.md#dashboard-new-agent)
 

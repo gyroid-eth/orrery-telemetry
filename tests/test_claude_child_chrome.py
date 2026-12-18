@@ -267,6 +267,13 @@ def test_default_spawn_preserves_pre_chrome_launch_and_prompt_with_child_setting
             # The old launcher pasted the prompt: it is the load-buffer content.
             _, _, rest = log.partition("\034load-buffer\034")
             prompts[label] = rest.split("\035\n", 1)[1].split("CALL", 1)[0]
+            # #1124 stopped handing this launcher policy to child sessions.
+            removed = 0
+            for index in range(len(launch) - 1, 0, -1):
+                if launch[index] == "AGENTSTACK_AUTO_OPEN_CHILD=1" and launch[index - 1] == "-e":
+                    del launch[index - 1:index + 1]
+                    removed += 1
+            assert removed == 1
         else:
             shell, option, raw_inner = shlex.split(launch[-1])
             settings_flags = ' ' + shlex.join(_expected_child_settings_flags())

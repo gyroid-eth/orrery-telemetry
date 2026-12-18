@@ -12,11 +12,13 @@
 
 | ドキュメント | 主な内容 |
 | --- | --- |
+| [旧世代を整理する](cleanup-generations.md) | 管理ハーネスと Mail 配備候補の確認と削除 |
 | [API reference](api.md) | Dashboard HTTP API（`8770`）のエンドポイント・応答契約・API 世代の更新ルール |
 | [Hooks と運用 helper](hooks.md) | 各ハーネス向けフック・ランチャー・運用補助スクリプトの仕様 |
 | [ORRERY Mail extraction](agentstack-mail.md) | 同梱 ORRERY Mail サーバー（`18765`）の構成・`instance scope`（新しい方式）と `project scope`（古い方式）・運用契約 |
 | [project scope → instance scope の切り替え](instance-scope-cutover.md) | 既存の `project scope`（古い方式）環境を `agentstack-cutover` で `instance scope`（新しい方式）へ切り替える手順・agent 向け中断復旧 |
 | [Peer Mail（コンピューター間の ORRERY Mail）](peer-mail.md) | `agentstack-peer-mail pair` と `join` で 2 台のコンピューターをつないで Mail を送る手順と、mTLS＋証明書 SHA-256 ピン留めの仕様 |
+| [OpenAI dot 連携（dot 司令塔）](dot-commander.md) | OpenAI dots を司令塔にした ORRERY Mail 連携の opt-in 機能・`scope_policy`・段階別手動導入・撤去・既知の制約 |
 | [ローカル HTTP の信頼境界](local-http-security.md) | loopback 待ち受け・認証・アクセス境界のセキュリティ契約 |
 | [tmux consumer の共有境界](runtime-tmux.md) | `tmux` セッションと観測コンシューマー間の共有仕様 |
 | [決定的 daemon の正規 binding と通知](daemon-agents.md) | 常駐デーモンの正規登録バインディングと通知契約 |

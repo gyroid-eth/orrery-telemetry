@@ -408,6 +408,14 @@ def test_card_rejects_global_tmux_parent_and_reuses_the_local_check(monkeypatch)
     assert calls == [["show-environment", "-t", "=Worker", "PARENT_AGENT"]]
 
 
+def test_native_off_requires_a_known_plan_without_a_screen_server():
+    spec = {"base": "default", "tools": {}}
+    assert agent_card.tool_permissions(spec, {}) == (None, None)
+    assert agent_card.tool_permissions(spec, {}, native_servers_known=True) == ("off", None)
+    for name in ("cua-driver", "orrery-screen"):
+        assert agent_card.tool_permissions(spec, {name: {}}, native_servers_known=True) == (None, None)
+
+
 def test_card_uses_native_metadata_only_for_the_bound_launch(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
     children = tmp_path / "child-agents"
@@ -436,7 +444,8 @@ def test_card_uses_native_metadata_only_for_the_bound_launch(tmp_path, monkeypat
     registration = {"agent_id": 4, "project_key": "test", "program": "dsh"}
     card = server._agent_card_fields(row, {}, {"dsh_card_effort": "high"}, registration, ())
     assert card == {"cwd": str(tmp_path), "model_id": "local-model-v2", "effort": "high",
-                    "harness_kind": "dsh", "ctx_window_tokens": 1000000, "computer_use": None,
+                    "approval_mode": "workspace-write",
+                    "harness_kind": "dsh", "ctx_window_tokens": 1000000, "computer_use": "off", "computer_use_source": "launch",
                     "browser_use": True, "browser_use_source": "launch",
                     "permission_resume_supported": True, "permission_resume_reason": "",
                     "parent_state": "child", "parent_agent": "Parent"}

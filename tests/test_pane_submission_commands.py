@@ -127,8 +127,11 @@ def test_dsh_exit_picker_ignores_stale_text_outside_the_box():
     assert submission['completion_problem'](view, '/exit', operator=True) == 'completion-mismatch'
 
 
-@pytest.mark.parametrize('guard_changed', [False, True])
-def test_dsh_exit_enter_is_sent_only_with_current_picker_generation(tmp_path, monkeypatch, guard_changed):
+@pytest.mark.parametrize('race, attempts, accepted', [
+    ('none', 1, True), ('unchanged', 1, False), ('resize', 2, True),
+    ('changed-choice', 1, False), ('twice', 2, False), ('unknown', 1, False),
+])
+def test_dsh_exit_enter_is_sent_only_with_current_picker_generation(tmp_path, monkeypatch, race, attempts, accepted):
     """The first attempt pastes /exit, confirms the boxed picker, and sends Enter."""
     runtime = runpy.run_path(str(ROOT / 'bin/lib/runtime_tmux.py'))
     submission = runtime['module_api']('pane_submission')
@@ -144,6 +147,7 @@ def test_dsh_exit_enter_is_sent_only_with_current_picker_generation(tmp_path, mo
     empty_metadata = (f"{FIXTURE_SOCKET}\t1138\t{pane}\t19281\t18"
                       f"\t0\t6\t1\tdsh")
     state = {'pasted': False, 'entered': False}
+    keys = []
 
     def command(*args, **kwargs):
         if args[0] == 'display-message':
@@ -152,11 +156,19 @@ def test_dsh_exit_enter_is_sent_only_with_current_picker_generation(tmp_path, mo
                 metadata, screen = picker_metadata, with_picker
             else:
                 metadata, screen = empty_metadata, empty
-            return subprocess.CompletedProcess(args, 0, capture_reply(args, metadata, screen), '')
+            resized = keys and race in ('resize', 'twice', 'changed-choice')
+            if resized and race == 'changed-choice':
+                screen = [line.replace('❯ exit', '❯ exi') for line in screen]
+            reply = capture_reply(args, metadata, screen, width=121 if resized else 120)
+            return subprocess.CompletedProcess(args, 0, reply, '')
         if args[0] == 'paste-buffer':
+            assert not state['pasted']
             state['pasted'] = True
         elif args[0] == 'if-shell' and effect_key(args) == 'C-m':
-            if guard_changed:
+            keys.append(args[4])
+            if race == 'unknown':
+                return subprocess.CompletedProcess(args, 1, '', '')
+            if race != 'none' and (len(keys) == 1 or race == 'twice'):
                 return subprocess.CompletedProcess(args, 0, submission['KEY_REFUSED'] + '\n', '')
             state['entered'] = True
         return subprocess.CompletedProcess(args, 0, '', '')
@@ -168,11 +180,17 @@ def test_dsh_exit_enter_is_sent_only_with_current_picker_generation(tmp_path, mo
     error, interrupted = runtime['submit_terminal_exit'](
         command, lambda: True, pane, on_refusal=lambda reason, frame: reasons.append((reason, frame)))
     assert not interrupted and state['pasted']
-    assert state['entered'] is not guard_changed
-    if guard_changed:
+    assert len(keys) == attempts
+    if attempts == 2:
+        assert keys[0] != keys[1]
+    assert state['entered'] is accepted
+    if not accepted:
         assert error == runtime['EXIT_COMMAND_UNCONFIRMED']
         (reason, captured), = reasons
-        assert reason == 'screen_changed_before_key'
+        assert reason == ('enter_failed' if race == 'unknown' else 'screen_changed_before_key')
+        if race in ('changed-choice', 'twice'):
+            assert captured['width'] == 121
+            return
         assert captured['ansi'].splitlines() == with_picker
         assert captured['width'] == 120 and captured['cursor_y'] == int(meta['cursor_y'])
     else:

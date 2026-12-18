@@ -244,9 +244,15 @@ spmProviders=normalizeSpawnProviders({providers:[{id:'local-workstation',kind:'s
  models:[0,1,2].map(url_index=>({id:'same-wire-model',display_name:'Readable model',url_index,url_key:String(url_index).repeat(64),
   harnesses:[{id:'hermes',available:true,efforts:null,effort_source:'unknown'}]}))}]});
 const p=spmProviders[0];
-console.log(JSON.stringify({payload:buildSpawnPayload(),keys:SpawnPicker.entries({providers:spmProviders}).map(e=>e.key),
+const before=buildSpawnPayload();
+Object.assign(spawnSelectedModel(p).harnesses[0],{efforts:['low','high'],default_effort:'high',effort_source:'config'});
+const payload=buildSpawnPayload();
+spmSelectedEffort='low';spmEffortExplicit=true;
+console.log(JSON.stringify({before,payload,explicit:buildSpawnPayload(),keys:SpawnPicker.entries({providers:spmProviders}).map(e=>e.key),
  selected:spawnSelectedModel(p)}));
 ''')
+    assert result['before']==result['payload']
+    assert result['explicit']['effort']=='low'
     assert result['payload']['provider']=='local-workstation'
     assert result['payload']['model']=='same-wire-model' and result['payload']['url_index']==2
     assert result['payload']['url_key']=='2'*64

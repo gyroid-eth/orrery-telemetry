@@ -75,6 +75,21 @@ def plain_steer_text(value):
             and len(value.encode('utf-8'))<=4096)
 
 
+_EGO_FIELDS = {'browser_auth', 'browser_profile'}
+
+
+def _valid_browser_choice(mode, options):
+    if mode not in BROWSER_MODES:
+        return False
+    if not _EGO_FIELDS.intersection(options):
+        return True
+    profile = options.get('browser_profile')
+    return (mode == 'ego'
+            and ('browser_auth' not in options or options['browser_auth'] in ('public', 'login'))
+            and ('browser_profile' not in options or isinstance(profile, str)
+                 and re.fullmatch(r"""[^,"'\\\x00-\x1f]{1,64}""", profile) is not None))
+
+
 def request_fields(operation,payload,*,fresh=None,steer=False):
     fields=set() if operation=='capability' else OPERATIONS.get(operation)
     if fields is None or not isinstance(payload,dict):return False
@@ -105,15 +120,17 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
                         or payload['mail_agent_id']<=0):return False
         elif not _matches(EPOCH,payload.get('ticket')):return False
         if action=='computer_use' and payload.get('value') not in ('off','view','control'):return False
-        if action=='browser_mode' and payload.get('value') not in BROWSER_MODES:return False
+        if action=='browser_mode':
+            if not _valid_browser_choice(payload.get('value'), payload):return False
+            fields |= _EGO_FIELDS.intersection(payload)
         if action=='effort':
             value=payload.get('value')
             if value is not None and (not isinstance(value,str) or not _matches(EFFORT,value)):return False
         if action=='permissions':
             value=payload.get('value')
-            if (not isinstance(value,dict) or set(value)!={'computer_use','browser_mode'}
+            if (not isinstance(value,dict) or set(value)-_EGO_FIELDS!={'computer_use','browser_mode'}
                     or value['computer_use'] not in ('off','view','control')
-                    or value['browser_mode'] not in BROWSER_MODES):return False
+                    or not _valid_browser_choice(value['browser_mode'], value)):return False
     if operation=='targets' and ('mail_instance_id' in payload or 'mail_agent_id' in payload):
         if fresh is False:return False
         fields|={'mail_instance_id','mail_agent_id'}

@@ -117,6 +117,7 @@ from .storage import (
     write_file_reservation_records,
     write_message_bundle,
 )
+from . import peer_stickers
 from .peer_mail import (
     AGENT_NAME_PATTERN as _PEER_AGENT_NAME_PATTERN,
     VALID_IMPORTANCE as _PEER_VALID_IMPORTANCE,
@@ -628,7 +629,9 @@ def _instrument_tool(
 
             if log_enabled:
                 try:
-                    clean_kwargs = redact_tool_arguments(bound.arguments)
+                    # A pasted credential can be in any sticker field, even
+                    # before the caller is authenticated. Log no draft data.
+                    clean_kwargs = {} if tool_name == "send_sticker" else redact_tool_arguments(bound.arguments)
                     log_ctx = rich_logger.ToolCallContext(
                         tool_name=tool_name,
                         args=[],
@@ -6002,6 +6005,8 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             peer_label: str,
             payload: dict[str, Any],
         ) -> tuple[int, dict[str, Any]]:
+            if payload.get("kind") == peer_stickers.KIND:
+                return await asyncio.to_thread(peer_stickers.receive, peer_mail_runtime, peer_label, payload)
             delivery_id = payload.get("delivery_id")
             if not isinstance(delivery_id, str) or not delivery_id.strip() or len(delivery_id.strip()) > 128:
                 return 400, {"error": "INVALID_ARGUMENT", "message": "delivery_id must be a non-empty string (<=128 chars)."}
@@ -7467,6 +7472,36 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             "expired_at": _iso(now),
         }
 
+    async def _peer_owner(project_key: str | None, name: str, token: str) -> Agent:
+        sender = await _get_agent(await _get_project_by_identifier(project_key), name)
+        if (not sender.id or sender.retired_at or sender.program == "peer-mail"
+                or not _PEER_AGENT_NAME_PATTERN.fullmatch(sender.name)
+                or not sender.registration_token or not token.strip()
+                or not hmac.compare_digest(token.encode(), sender.registration_token.encode())):
+            raise ValueError("Peer operation requires an active verified sender")
+        return sender
+
+    @mcp.tool(name="send_sticker")
+    @_instrument_tool(
+        "send_sticker", cluster=CLUSTER_MESSAGING, capabilities={"messaging", "write"},
+        project_arg="project_key", agent_arg="sender_name",
+    )
+    async def send_sticker(
+        ctx: Context, *, project_key: PublishedScopeArgument = None,
+        sender_name: str, sender_token: str,
+        request_id: Annotated[str, Field(json_schema_extra={"pattern": "^[A-Za-z0-9_-]{1,48}$"})],
+        question: Annotated[str, Field(min_length=1, max_length=120)],
+        detail: Annotated[str | None, Field(min_length=1, max_length=240)] = None,
+        file: Annotated[str | None, Field(min_length=1, max_length=1024, pattern="^/[^/]")] = None,
+        color: Annotated[str, Field(json_schema_extra={"enum": list(peer_stickers.COLORS)})] | None = None,
+    ) -> dict[str, Any]:
+        """Show one non-sensitive question or requested answer on the designated Mac."""
+        sender = await _peer_owner(project_key, sender_name, sender_token)
+        if any(sender_token in field for field in (request_id, question, detail or "", file or "", color or "")):
+            return {"status": "invalid"}
+        return await asyncio.to_thread(peer_stickers.send, peer_mail_runtime, sender, request_id, question, detail,
+                                       file=file, color=color, database_url=settings.database.url)
+
     @mcp.tool(name="spawn_peer_child")
     @_instrument_tool(
         "spawn_peer_child", cluster=CLUSTER_MESSAGING, capabilities={"messaging", "write"},
@@ -7479,13 +7514,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         """Submit a /view/spawn catalog selection and receipt as the authenticated parent."""
         if peer_mail_runtime is None:
             raise ValueError("Peer Mail is not configured")
-        project = await _get_project_by_identifier(project_key)
-        sender = await _get_agent(project, sender_name)
-        if (not sender.id or sender.retired_at or sender.program == "peer-mail"
-                or not _PEER_AGENT_NAME_PATTERN.fullmatch(sender.name)
-                or not sender.registration_token or not sender_token.strip()
-                or not hmac.compare_digest(sender_token.encode(), sender.registration_token.encode())):
-            raise ValueError("Peer spawn requires an active verified sender")
+        sender = await _peer_owner(project_key, sender_name, sender_token)
         return await asyncio.to_thread(peer_mail_runtime.spawn_child, peer, sender.name, sender.id, launch)
 
     @mcp.tool(name="send_message")

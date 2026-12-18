@@ -1295,7 +1295,8 @@ def serve() -> None:
     """Build the configured Bridge and serve until interrupted."""
 
     if 'AGENTSTACK_FRESH_CLIENT_CONTEXT' in os.environ or os.environ.get('AGENTSTACK_RUNTIME_MODE')=='fresh':
-        from .fresh_bridge import selected, AppContext, FreshBridge
+        from .fresh_bridge import selected, AppContext
+        from .fresh_bridge_daemon import FreshBridge
         selected()  # Fail closed before legacy/global imports.
         FreshBridge(AppContext(create=True)).serve_forever()
         return

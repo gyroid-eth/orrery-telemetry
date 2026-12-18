@@ -1149,6 +1149,7 @@ NARROW_TOOL_NAMES = frozenset({
     "fetch_inbox",
     "send_message",
     "spawn_peer_child",
+    "send_sticker",
     "reply_message",
     "acknowledge_message",
     "reserve_files",
@@ -1171,6 +1172,11 @@ TOOL_TABLE: dict[str, ToolSpec] = {
         "send_message", "send_message",
         {"project_key": "$project", "sender_name": "$self", "sender_token": "$token"},
         local="send_message", self_arg="sender_name",
+    ),
+    "send_sticker": ToolSpec(
+        "send_sticker", "send_sticker",
+        {"project_key": "$project", "sender_name": "$self", "sender_token": "$token"},
+        self_arg="sender_name",
     ),
     "spawn_peer_child": ToolSpec(
         "spawn_peer_child", "spawn_peer_child",
@@ -1384,6 +1390,18 @@ TOOL_DEFINITIONS = [
                 "subject_prefix": {"type": "string", "minLength": 1},
             },
             ["message_id", "body_md"],
+        ),
+    },
+    {
+        "name": "send_sticker",
+        "description": "Show a non-sensitive question or sticker answer. Also ask in chat. Use a stable request_id per file. Only attach a safe, readable absolute path. Local Mac reveals it in Finder. Other displays explain why it cannot open. Replies use the verified sender. Closing never answers.",
+        "inputSchema": _schema(
+            {"request_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,48}$"},
+             "question": {"type": "string", "minLength": 1, "maxLength": 120},
+             "detail": {"type": "string", "minLength": 1, "maxLength": 240},
+             "file": {"type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^/[^/]"},
+             "color": {"type": "string", "enum": ["coral", "blue", "gold", "mint"]}},
+            ["request_id", "question"],
         ),
     },
     {

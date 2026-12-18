@@ -186,6 +186,22 @@ find_browser() {
     die "no Chrome/Chromium found; set ORRERY_TEST_BROWSER_BIN"
 }
 
+remove_profile() {
+    case "$1" in
+        "$STATE_ROOT"/profile.*) ;;
+        *) return 0 ;;
+    esac
+    # Chrome helpers can still be flushing into Default/ briefly after the
+    # main PID exits, racing with rm -rf; retry before surfacing the failure.
+    count=0
+    while [ "$count" -lt 50 ]; do
+        rm -rf "$1" 2>/dev/null && return 0
+        sleep 0.1
+        count=$((count + 1))
+    done
+    rm -rf "$1"
+}
+
 stop_browser() {
     if [ ! -d "$STATE" ]; then
         return 0
@@ -228,9 +244,7 @@ stop_browser() {
             stop_pid "$wpid"
         fi
     fi
-    case "$profile" in
-        "$STATE_ROOT"/profile.*) rm -rf "$profile" ;;
-    esac
+    remove_profile "$profile"
     rm -f "$PID_FILE" "$PORT_FILE" "$PROFILE_FILE" "$BIN_FILE" "$LOG_FILE" \
         "$START_FILE" "$WRAPPER_PID_FILE" "$WRAPPER_START_FILE"
     rmdir "$STATE" 2>/dev/null || :

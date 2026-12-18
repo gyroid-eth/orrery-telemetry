@@ -50,7 +50,7 @@ MCP_PROFILES = {"inherit", "orrery-only"}
 MAX_STATE_BYTES = 65536
 MAX_TOKEN_BYTES = 4096
 CHILD_PROXY_TOOLS = (
-    "bootstrap", "fetch_inbox", "send_message", "reply_message",
+    "bootstrap", "fetch_inbox", "send_message", "reply_message", "send_sticker",
     "acknowledge_message", "reserve_files", "renew_reservations",
     "release_reservations", "runtime_status", "show_files", "whois",
 )
@@ -184,6 +184,19 @@ def _file_identity(path: Path) -> list[int] | None:
         return None
 
 
+def native_approval(document):
+    if document['program'] == 'dsh':
+        return document.get('dsh_approval_mode', 'workspace-write')
+    if document['program'] == 'hermes':
+        return 'local' if document.get('child_sandbox') is False else 'inherit'
+    raise ValueError('No native approval setting')
+
+
+def _approval_input(runtime, state, sid):
+    document = native_resume_input(runtime, state, approval_sid=sid)
+    return Path(document['state_dir']) / 'input.json', document
+
+
 def begin_tools_change(runtime: Path, name: str, validated: dict,
                        record: Path, candidate: dict, profile: str | None, *, adopt=False) -> str:
     """Write intent before staging; recovery never reads generated config."""
@@ -221,6 +234,17 @@ def begin_tools_change(runtime: Path, name: str, validated: dict,
                      "candidate_sha256": hashlib.sha256(raw_candidate).hexdigest(),
                      "generated": {path.name: _file_identity(path) for path in (home, mcp)},
                      "phase": "prepared"}
+            if 'approval_mode' in candidate:
+                mode = candidate['approval_mode']
+                if mode not in ('workspace-write', 'auto-review', 'danger-full-access'):
+                    raise ValueError('Invalid approval mode')
+                sid = candidate['history_session_id']
+                source, document = _approval_input(runtime, state, sid)
+                if native_approval(document) != candidate['previous_approval']:
+                    raise ValueError('Approval mode changed before restart')
+                saved['approval_sid'] = sid
+                saved['old_approval'] = document.get('dsh_approval_mode')
+                document['dsh_approval_mode'] = mode
             if adopt:
                 saved["adopted"] = True
             _atomic_json(journal, saved)
@@ -233,6 +257,8 @@ def begin_tools_change(runtime: Path, name: str, validated: dict,
                 if saved["generated"][path.name] is not None:
                     os.replace(path, path.with_name(f".{path.name}.tools-{generation}"))
             _atomic_json(record, candidate)
+            if 'old_approval' in saved:
+                _atomic_json(source, document)
             saved["phase"] = "ready"
             _atomic_json(journal, saved)
     except Exception:
@@ -242,7 +268,21 @@ def begin_tools_change(runtime: Path, name: str, validated: dict,
     return generation
 
 
-def finish_tools_change(runtime: Path, name: str, generation: str, *, commit: bool) -> None:
+def defer_tools_confirmation(runtime: Path, name: str, generation: str, sid: str, identity: str) -> None:
+    """Distinguish an unconfirmed live launch from a merely staged change."""
+    state_path, _, _, _, lock = _paths(runtime, name)
+    journal = _tools_journal(state_path)
+    with _AgentLock(lock, exclusive=True):
+        saved = json.loads(_read_private(journal, "tools change journal", 16384))
+        if (saved.get("phase") != "ready" or saved.get("generation") != generation
+                or _load_state(state_path).get("tools_change_generation") != generation):
+            raise ResumeStateError("identity_mismatch", "Tools change no longer owns this child")
+        saved["confirmation"] = {"sid": sid, "tmux": identity}
+        _atomic_json(journal, saved)
+
+
+def finish_tools_change(runtime: Path, name: str, generation: str, *, commit: bool,
+                        confirmation: dict | None = None) -> None:
     """Persist the decision, then perform idempotent recovery of that decision.
 
     A durable commit cannot later be undone by a rollback retry. A journal left
@@ -260,6 +300,10 @@ def finish_tools_change(runtime: Path, name: str, generation: str, *, commit: bo
             journal.unlink()
             return
         state = _load_state(state_path)
+        if confirmation is not None and (
+                not commit or phase != "ready" or saved.get("confirmation") != confirmation
+                or state.get("tools_change_generation") != generation):
+            raise ResumeStateError("identity_mismatch", "Pending resume changed during confirmation")
         if (saved.get("generation") != generation or phase not in {"prepared", "ready", "rollback", "commit"}
                 or state.get("tools_change_generation") not in (None, generation)
                 or saved.get("identity") != {key: state.get(key) for key in ("agent_id", "agent_name", "project_key", "program")}):
@@ -292,6 +336,13 @@ def finish_tools_change(runtime: Path, name: str, generation: str, *, commit: bo
                 witness = backup if os.path.lexists(backup) else path
                 if original is not None and _file_identity(witness) != original:
                     raise ResumeStateError("identity_mismatch", "Original generated settings no longer match")
+            if 'old_approval' in saved:
+                source, document = _approval_input(runtime, state, saved['approval_sid'])
+                if saved['old_approval'] is None:
+                    document.pop('dsh_approval_mode', None)
+                else:
+                    document['dsh_approval_mode'] = saved['old_approval']
+                _atomic_json(source, document)
             if old is None:
                 record.unlink(missing_ok=True)
             elif raw != old:
@@ -1108,7 +1159,7 @@ def _load_native_connection_rules(path, version):
     return module
 
 
-def native_resume_input(runtime_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
+def native_resume_input(runtime_dir: Path, state: dict[str, Any], *, approval_sid: str | None = None) -> dict[str, Any]:
     """Read this child's own native ID and configuration, never a latest ID.
 
     The caller first authenticates retained identity/expiry with inspect_retained.
@@ -1162,6 +1213,9 @@ def native_resume_input(runtime_dir: Path, state: dict[str, Any]) -> dict[str, A
     cwd = document.get('cwd')
     if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
         raise ResumeStateError('cwd_missing', 'Native working directory is unavailable')
+    # A transaction patches the exact verified input, without adding derived
+    # resume fields or materializing a missing legacy approval setting.
+    original = document.copy() if approval_sid is not None else None
     if 'dsh_approval_mode' in document or harness == 'dsh':
         try:
             if harness != 'dsh':
@@ -1170,6 +1224,10 @@ def native_resume_input(runtime_dir: Path, state: dict[str, Any]) -> dict[str, A
                 document.get('dsh_approval_mode', connections.DSH_DEFAULT_APPROVAL_MODE))
         except ValueError:
             raise ResumeStateError('config_unrestorable', 'The saved dsh approval mode is invalid') from None
+    if original is not None:
+        if harness != 'dsh' or session_id != approval_sid:
+            raise ValueError('The dsh conversation changed')
+        return original
     return {**document, 'backend_kind': kind, 'resume_session_id': session_id}
 
 

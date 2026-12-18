@@ -453,7 +453,8 @@ def test_commit_before_ack_crash_is_recovered_without_duplicate_events(tmp_path)
     assert len(broker.events) == 3
     assert [event_id for event_id, _ in broker.events] == [
         f"evt_mail_{INSTANCE[:8]}_{i}" for i in (1, 2, 3)]
-    assert broker.events[0][1]["preview"].startswith("body-")
+    assert broker.events[0][1]["preview"] == ""
+    assert broker.events[0][1]["truncated"] is True
 
     runtime.ack_error = None
     restarted_broker = RecordingBroker()
@@ -828,3 +829,21 @@ def test_concurrent_empty_database_initialization_rejects_conflicting_identity(t
     finally:
         for store in opened:
             store.close()
+
+
+@pytest.mark.parametrize("body", ["SECRET_BODY_DO_NOT_LEAK_12345", ""])
+def test_outbox_omits_body_but_read_inbox_preserves_it(tmp_path, body):
+    _, _, profile, connection = _profile_files(tmp_path)
+    runtime = StubRuntime(profile, connection)
+    runtime.inbox = [make_message(51, body=body, thread_id="thread-51", importance="high")]
+    broker = RecordingBroker()
+    store = _store(tmp_path, profile, connection, runtime, event_broker=broker)
+    store.sync_inbox()
+    message = store.read_inbox(message_id=51)["messages"][0]
+    assert message["body_md"] == body
+    expected = {k: message[k] for k in ("message_id", "from", "machine", "subject",
+                                        "thread_id", "importance", "received_at")}
+    assert broker.events[0][1] == dict(expected, preview="", truncated=bool(body))
+    with store.read_transaction() as db:
+        payload = db.execute("SELECT payload_json FROM outbox_records").fetchone()[0]
+    assert "SECRET_BODY_DO_NOT_LEAK_12345" not in payload
