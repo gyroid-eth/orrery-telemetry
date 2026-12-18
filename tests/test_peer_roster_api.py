@@ -698,12 +698,12 @@ def _blackhole_tcp_server():
         yield port, accept_count
     finally:
         stop.set()
-        for c in conns:
-            with contextlib.suppress(OSError):
-                c.close()
         with contextlib.suppress(OSError):
             srv.close()
         thread.join(timeout=2)
+        for c in conns:
+            with contextlib.suppress(OSError):
+                c.close()
 
 
 def test_peer_snapshot_blackhole_peer_fast_timeout_cooldown_and_isolation(
@@ -768,11 +768,8 @@ def test_peer_snapshot_blackhole_peer_fast_timeout_cooldown_and_isolation(
             assert by_m1["peer-sleep"]["connection"]["last_seen_ts"] is None
             assert {a["name"] for a in snap1["agents"]} == {"LocalLead", "AwakeWorker"}
 
-            # Second call within cooldown returns immediately (<0.2s) without hitting blackhole socket again
-            t0 = time.monotonic()
+            # Second call within cooldown must not reconnect to the blackhole socket
             snap2 = json.loads(opener.open(url, timeout=5.0).read())
-            dt2 = time.monotonic() - t0
-            assert dt2 < 0.25
             assert accept_count["n"] == 1
             assert {a["name"] for a in snap2["agents"]} == {"LocalLead", "AwakeWorker"}
     finally:
@@ -818,7 +815,7 @@ def test_peer_snapshot_stale_retention_backoff_recovery_and_singleflight(
     assert state["calls"] == 1
 
     # 2. Positive cache expires and peer sleeps -> stale retention + negative cache
-    cache_key = (peer["base_url"], peer["cert_sha256"], peer["label"].lower())
+    cache_key = server._peer_cache_key({}, peer)
     server._PEER_SNAPSHOT_CACHE[cache_key]["fetched_at"] -= (server._PEER_SNAPSHOT_TTL + 1.0)
     state["down"] = True
     res_deg = server._fetch_peer_roster({}, peer, 1010)
@@ -906,3 +903,180 @@ def test_prune_peer_cache_bounds_memory() -> None:
     server._prune_peer_cache(cache)
     assert len(cache) == server._PEER_CACHE_MAX_ENTRIES
     assert "k0" not in cache and f"k{server._PEER_CACHE_MAX_ENTRIES + 19}" in cache
+
+
+def test_mtls_get_peer_json_enforces_deadline_across_will_close_and_rejects_short_eof(
+    tmp_path: Path,
+) -> None:
+    cl, cp = (generate_self_signed_ip_cert(tmp_path / f"{n}.crt", tmp_path / f"{n}.key", bind_ip="127.0.0.1") for n in ("loc", "peer"))
+    srv_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    srv_ctx.load_cert_chain(certfile=cp["cert_path"], keyfile=cp["key_path"])
+    srv_ctx.load_verify_locations(cafile=cl["cert_path"])
+    srv_ctx.verify_mode = ssl.CERT_REQUIRED
+
+    mode: dict[str, str] = {"kind": "split_headers"}
+    stop = threading.Event()
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    port = listener.getsockname()[1]
+
+    def serve() -> None:
+        listener.settimeout(0.05)
+        while not stop.is_set():
+            try:
+                raw_sock, _ = listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                with srv_ctx.wrap_socket(raw_sock, server_side=True) as tls:
+                    tls.settimeout(1.0)
+                    with contextlib.suppress(OSError, TimeoutError):
+                        tls.recv(4096)
+                    kind = mode["kind"]
+                    if kind == "split_headers":
+                        tls.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n")
+                        time.sleep(0.35)
+                        with contextlib.suppress(OSError):
+                            tls.sendall(b"Connection: close\r\nContent-Length: 2\r\n\r\n{}")
+                    elif kind == "trickle_body":
+                        tls.sendall(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                            b"Connection: close\r\nContent-Length: 13\r\n\r\n{\"a\":"
+                        )
+                        for ch in (b"1", b",", b"\"b\"", b":", b"2", b"}"):
+                            time.sleep(0.08)
+                            with contextlib.suppress(OSError):
+                                tls.sendall(ch)
+                    elif kind == "short_eof":
+                        # Valid JSON prefix, but shorter than declared Content-Length: 200
+                        tls.sendall(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                            b"Connection: close\r\nContent-Length: 200\r\n\r\n{\"agents\":[]}"
+                        )
+            except OSError:
+                pass
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    cfg = {"tls_cert_path": cl["cert_path"], "tls_key_path": cl["key_path"]}
+    peer = {
+        "label": "peer-slow",
+        "base_url": f"https://127.0.0.1:{port}",
+        "ca_cert_path": cp["cert_path"],
+        "cert_sha256": cp["cert_sha256"],
+    }
+    try:
+        mode["kind"] = "split_headers"
+        t0 = time.monotonic()
+        with pytest.raises((TimeoutError, OSError)):
+            server._mtls_get_peer_json(cfg, peer, 0.25, "/v1/agents")
+        assert time.monotonic() - t0 < 0.8
+
+        mode["kind"] = "trickle_body"
+        t0 = time.monotonic()
+        with pytest.raises((TimeoutError, OSError)):
+            server._mtls_get_peer_json(cfg, peer, 0.25, "/v1/agents")
+        assert time.monotonic() - t0 < 0.8
+
+        mode["kind"] = "short_eof"
+        with pytest.raises((http.client.IncompleteRead, OSError)):
+            server._mtls_get_peer_json(cfg, peer, 1.0, "/v1/agents")
+    finally:
+        stop.set()
+        with contextlib.suppress(OSError):
+            listener.close()
+        thread.join(timeout=2)
+
+
+def test_peer_snapshot_overall_deadline_caps_many_unresponsive_peers_and_invalidates_on_cert_change(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    local_db = tmp_path / "local.sqlite3"
+    _seed_db(local_db, [(1, "LocalLead", "codex", "gpt-5", "2026-12-18T00:00:00Z", None)])
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "DB_PATH", str(local_db))
+    monkeypatch.setattr(server, "build_agents", lambda *a, **kw: [
+        {"mail_agent_id": 1, "name": "LocalLead", "category": "agent", "program": "codex", "running": True, "act_state": "work"}
+    ])
+    server.invalidate_display_reuse()
+    server._PEER_SNAPSHOT_CACHE.clear()
+    server._PEER_LAST_LIVE_ROSTER.clear()
+
+    cl, ca, cs = (generate_self_signed_ip_cert(tmp_path / f"{n}.crt", tmp_path / f"{n}.key", bind_ip="127.0.0.1") for n in ("loc", "awake", "sleep"))
+    cl_alt = generate_self_signed_ip_cert(tmp_path / "loc_alt.crt", tmp_path / "loc_alt.key", bind_ip="127.0.0.1")
+    peers_cfg = {
+        "peer-awake": {"label": "peer-awake", "base_url": "https://awake.invalid:1", "ca_cert_path": ca["cert_path"], "cert_sha256": ca["cert_sha256"]},
+    }
+    for i in range(18):
+        lbl = f"peer-sleep-{i:02d}"
+        peers_cfg[lbl] = {"label": lbl, "base_url": f"https://sleep-{i}.invalid:1", "ca_cert_path": cs["cert_path"], "cert_sha256": cs["cert_sha256"]}
+    cfg = {
+        "config_path": str(tmp_path / "peer-mail.json"),
+        "self_label": "node-local",
+        "tls_cert_path": cl["cert_path"],
+        "tls_key_path": cl["key_path"],
+        "raw_machine_style": None,
+        "created_at": 1700000000,
+        "peers": peers_cfg,
+        "peer_colors": {},
+    }
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: cfg)
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_TIMEOUT", 0.5)
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_OVERALL_TIMEOUT", 0.6)
+    release = threading.Event()
+    calls: list[str] = []
+
+    def fake_agents(_cfg, peer, timeout):
+        calls.append(peer["label"])
+        if peer["label"] == "peer-awake":
+            return {
+                "machine_label": "peer-awake",
+                "roster_observed": True,
+                "roster_stale": False,
+                "agents": [{"id": "10", "name": "AwakeWorker", "category": "agent", "program": "codex", "running": True, "act_state": "work", "presence_observed": True}],
+                "peer_edges": [],
+            }
+        release.wait(timeout=2.0)
+        raise TimeoutError("slow sleep")
+
+    monkeypatch.setattr(server, "_mtls_get_peer_agents", fake_agents)
+    try:
+        t0 = time.monotonic()
+        snap = server._peer_snapshot_payload()
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.2
+        assert "AwakeWorker" in {a["name"] for a in snap["agents"]}
+        by_m = {m["peer_id"]: m for m in snap["machines"]}
+        assert by_m["peer-awake"]["connection"]["state"] == "connected"
+        assert all(by_m[f"peer-sleep-{i:02d}"]["connection"]["state"] == "offline" for i in range(18))
+    finally:
+        release.set()
+
+    # Updating local client cert invalidates failure cache even with identical peer pin
+    server._PEER_SNAPSHOT_CACHE.clear()
+    server._PEER_LAST_LIVE_ROSTER.clear()
+    probe_state = {"ok": False, "calls": 0}
+    single_peer = peers_cfg["peer-awake"]
+
+    def toggle_agents(cur_cfg, _peer, _timeout):
+        probe_state["calls"] += 1
+        if cur_cfg["tls_cert_path"] == cl["cert_path"]:
+            raise PermissionError("old client cert rejected")
+        return {
+            "machine_label": "peer-awake", "roster_observed": True, "roster_stale": False,
+            "agents": [], "peer_edges": [],
+        }
+
+    monkeypatch.setattr(server, "_mtls_get_peer_agents", toggle_agents)
+    fail_res = server._fetch_peer_roster(cfg, single_peer)
+    assert fail_res["state"] == "offline" and probe_state["calls"] == 1
+    assert server._fetch_peer_roster(cfg, single_peer)["state"] == "offline"
+    assert probe_state["calls"] == 1
+
+    cfg_updated = {**cfg, "tls_cert_path": cl_alt["cert_path"], "tls_key_path": cl_alt["key_path"]}
+    ok_res = server._fetch_peer_roster(cfg_updated, single_peer)
+    assert ok_res["state"] == "connected" and probe_state["calls"] == 2

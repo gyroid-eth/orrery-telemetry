@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import time
 import unicodedata
-from urllib.parse import urlsplit
 
 from .dot_binding import (
     PROGRAMS,
@@ -31,13 +30,6 @@ SCHEMA_MACHINE = {"type": "string", "pattern": "^" + MACHINE_LABEL.pattern + "$"
 _INTEGER = {"type": "integer"}
 _BRIDGE_PROVIDERS = frozenset({"dot", "muse"})
 _PEER_SNAPSHOT_READ_TIMEOUT = 2.5
-
-
-class _BoundedDashboardTarget:
-    def __init__(self, host: str, port: int, timeout: float) -> None:
-        self.host = host
-        self.port = port
-        self.timeout = timeout
 
 
 def _config_value(config, name, default=None):
@@ -427,18 +419,11 @@ class DotToolProvider:
         }
 
     def _read_peer_snapshot(self) -> dict:
-        target = self.dashboard
-        if isinstance(target, str):
-            parts = urlsplit(target)
-            if (parts.scheme == "http" and parts.hostname in {"127.0.0.1", "::1"}
-                    and parts.port is not None and not parts.username and not parts.password
-                    and not parts.query and not parts.fragment and parts.path in {"", "/"}):
-                target = _BoundedDashboardTarget(parts.hostname, parts.port, _PEER_SNAPSHOT_READ_TIMEOUT)
-        elif hasattr(target, "host") and hasattr(target, "port"):
-            base_timeout = getattr(target, "timeout", 5.0)
-            bounded = min(float(base_timeout), _PEER_SNAPSHOT_READ_TIMEOUT) if isinstance(base_timeout, (int, float)) else _PEER_SNAPSHOT_READ_TIMEOUT
-            target = _BoundedDashboardTarget(target.host, target.port, max(0.1, bounded))
-        return read_dashboard(target, "/api/peer-snapshot")
+        return read_dashboard(
+            self.dashboard,
+            "/api/peer-snapshot",
+            timeout=_PEER_SNAPSHOT_READ_TIMEOUT,
+        )
 
     def _list_agents(self, args: dict, version: dict) -> dict:
         profile = self.runtime.profile

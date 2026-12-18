@@ -21,7 +21,7 @@ import time
 import uuid
 from urllib.parse import urlsplit
 
-from .model import DashboardError, MAX_JSON, ToolError
+from .model import DashboardError, MAX_JSON, ToolError, read_loopback_json
 
 PROFILE_KIND = "orrery-dot-binding-v1"
 CONNECTION_KIND = "orrery-mail-connection-v1"
@@ -343,7 +343,7 @@ def validate_binding_against_connection(profile: dict, connection: dict) -> None
         raise DotBindingError("unsupported_scope_mode", "only legacy project and instance scopes are supported")
 
 
-def read_dashboard(dashboard, path: str) -> dict:
+def read_dashboard(dashboard, path: str, *, timeout: float | None = None) -> dict:
     """Read one allowlisted Dashboard route, never following redirects."""
     if path not in _DASHBOARD_PATHS:
         raise DashboardError("route not permitted")
@@ -353,10 +353,15 @@ def read_dashboard(dashboard, path: str) -> dict:
                 or parts.port is None or parts.username or parts.password
                 or parts.query or parts.fragment or parts.path not in {"", "/"}):
             raise DashboardError("dashboard must be a literal loopback HTTP address")
-        host, port, timeout = parts.hostname, parts.port, 5.0
+        host, port, base_timeout = parts.hostname, parts.port, 5.0
     elif hasattr(dashboard, "host") and hasattr(dashboard, "port"):
         host, port = dashboard.host, dashboard.port
-        timeout = getattr(dashboard, "timeout", 5.0)
+        raw_timeout = getattr(dashboard, "timeout", 5.0)
+        base_timeout = (
+            float(raw_timeout)
+            if isinstance(raw_timeout, (int, float)) and not isinstance(raw_timeout, bool)
+            else 5.0
+        )
         if host not in {"127.0.0.1", "::1"}:
             raise DashboardError("dashboard must be a literal loopback HTTP address")
     elif hasattr(dashboard, "read"):
@@ -371,24 +376,15 @@ def read_dashboard(dashboard, path: str) -> dict:
         return payload
     else:
         raise DashboardError("dashboard reader is unavailable")
-    connection = http.client.HTTPConnection(host, port, timeout=timeout)
-    try:
-        connection.request("GET", path, headers={
-            "Accept": "application/json", "User-Agent": "orrery-mcp-dot"})
-        response = connection.getresponse()
-        raw = response.read(MAX_JSON + 1)
-        if response.status != 200 or len(raw) > MAX_JSON:
-            raise DashboardError("dashboard returned an unusable response")
-        payload = json.loads(raw.decode("utf-8"))
-        if not isinstance(payload, dict):
-            raise DashboardError("dashboard response is not an object")
-        return payload
-    except DashboardError:
-        raise
-    except (OSError, http.client.HTTPException, UnicodeError, ValueError):
-        raise DashboardError("dashboard read failed") from None
-    finally:
-        connection.close()
+    effective_timeout = base_timeout if timeout is None else min(base_timeout, float(timeout))
+    return read_loopback_json(
+        host,
+        port,
+        path,
+        timeout=effective_timeout,
+        user_agent="orrery-mcp-dot",
+        max_bytes=MAX_JSON,
+    )
 
 
 def _management_inspect(connection: dict, profile: dict) -> dict:

@@ -1,8 +1,10 @@
 """Read-only dashboard contract and deliberately narrow public projections."""
 from __future__ import annotations
 import http.client
+import io
 import json
 import re
+import socket
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -27,6 +29,115 @@ class DashboardError(ValueError):
     pass
 
 
+class _DeadlineSocketReader(io.RawIOBase):
+    """Bound the entire HTTP wire response (headers, chunk framing, and body) to one deadline."""
+
+    def __init__(self, sock: socket.socket, deadline: float, max_wire_bytes: int) -> None:
+        self._sock = sock
+        self._deadline = deadline
+        self._remaining_bytes = max_wire_bytes
+
+    def makefile(self, mode: str):
+        return io.BufferedReader(self)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        left = self._deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("dashboard response deadline elapsed")
+        if self._remaining_bytes <= 0:
+            raise DashboardError("dashboard returned an unusable response")
+        self._sock.settimeout(left)
+        count = self._sock.recv_into(buffer, min(len(buffer), self._remaining_bytes))
+        self._remaining_bytes -= count
+        return count
+
+
+def _connect_with_deadline(host: str, port: int, deadline: float) -> socket.socket:
+    last_err: OSError | None = None
+    for family, socktype, proto, _canon, addr in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("dashboard connect deadline elapsed")
+        sock = socket.socket(family, socktype, proto)
+        try:
+            sock.settimeout(left)
+            sock.connect(addr)
+            return sock
+        except OSError as exc:
+            last_err = exc
+            sock.close()
+    if last_err is not None:
+        raise last_err
+    raise OSError("no address resolved")
+
+
+class _DeadlineHTTPConnection(http.client.HTTPConnection):
+    """HTTPConnection bounding address resolution, connect, and send to one deadline."""
+
+    def __init__(self, host: str, port: int, *, deadline: float) -> None:
+        super().__init__(host, port, timeout=max(1e-6, deadline - time.monotonic()))
+        self._deadline = deadline
+
+    def _remaining(self) -> float:
+        rem = self._deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError("dashboard deadline elapsed")
+        return rem
+
+    def connect(self) -> None:
+        self.sock = _connect_with_deadline(self.host, self.port, self._deadline)
+
+
+def read_loopback_json(
+    host: str,
+    port: int,
+    path: str,
+    *,
+    timeout: float,
+    user_agent: str,
+    max_bytes: int = MAX_JSON,
+) -> dict:
+    """GET one loopback JSON route with a strict total deadline and EOF/length checks."""
+    limit = float(timeout)
+    if limit <= 0:
+        raise DashboardError("dashboard read failed")
+    deadline = time.monotonic() + limit
+    connection = _DeadlineHTTPConnection(host, port, deadline=deadline)
+    try:
+        connection.connect()
+        if connection.sock is None:
+            raise DashboardError("dashboard read failed")
+        connection.sock.settimeout(connection._remaining())
+        connection.request(
+            "GET",
+            path,
+            headers={"Accept": "application/json", "User-Agent": user_agent, "Connection": "close"},
+        )
+        reader = _DeadlineSocketReader(connection.sock, deadline, max_wire_bytes=max_bytes + 65536)
+        with http.client.HTTPResponse(reader, method="GET") as response:
+            response.begin()
+            if response.status != 200:
+                raise DashboardError("dashboard returned an unusable response")
+            if response.length is not None and response.length > max_bytes:
+                raise DashboardError("dashboard returned an unusable response")
+            raw = response.read(max_bytes + 1)
+            if len(raw) > max_bytes or response.length or time.monotonic() >= deadline:
+                raise DashboardError("dashboard returned an unusable response")
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise DashboardError("dashboard response is not an object")
+        return payload
+    except DashboardError:
+        raise
+    except (OSError, http.client.HTTPException, TimeoutError, UnicodeError, ValueError):
+        raise DashboardError("dashboard read failed") from None
+    finally:
+        connection.close()
+
+
 class Dashboard:
     """GET only /api/version and /api/agents, never redirects or external hosts."""
     def __init__(self, url: str, *, timeout: float = 5.0):
@@ -42,48 +153,13 @@ class Dashboard:
     def read(self, path: str) -> dict:
         if path not in ("/api/version", "/api/agents", LEGACY_ROSTER_PATH):
             raise DashboardError("route not permitted")
-        deadline = time.monotonic() + max(0.05, float(self.timeout))
-        connection = http.client.HTTPConnection(
-            self.host, self.port, timeout=max(0.05, deadline - time.monotonic())
+        return read_loopback_json(
+            self.host,
+            self.port,
+            path,
+            timeout=self.timeout,
+            user_agent="orrery-mcp-readonly",
         )
-        try:
-            connection.connect()
-            if connection.sock is not None:
-                rem = deadline - time.monotonic()
-                if rem <= 0:
-                    raise TimeoutError("dashboard deadline elapsed")
-                connection.sock.settimeout(rem)
-            connection.request("GET", path, headers={"Accept": "application/json", "User-Agent": "orrery-mcp-readonly"})
-            if connection.sock is not None:
-                rem = deadline - time.monotonic()
-                if rem <= 0:
-                    raise TimeoutError("dashboard deadline elapsed")
-                connection.sock.settimeout(rem)
-            response = connection.getresponse()
-            chunks = bytearray()
-            while len(chunks) <= MAX_JSON:
-                if connection.sock is not None:
-                    rem = deadline - time.monotonic()
-                    if rem <= 0:
-                        raise TimeoutError("dashboard deadline elapsed")
-                    connection.sock.settimeout(rem)
-                part = response.read1(min(65536, MAX_JSON + 1 - len(chunks)))
-                if not part:
-                    break
-                chunks.extend(part)
-            raw = bytes(chunks)
-            if response.status != 200 or len(raw) > MAX_JSON:
-                raise DashboardError("dashboard returned an unusable response")
-            payload = json.loads(raw.decode("utf-8"))
-            if not isinstance(payload, dict):
-                raise DashboardError("dashboard response is not an object")
-            return payload
-        except (OSError, http.client.HTTPException, TimeoutError, UnicodeError, ValueError) as exc:
-            if isinstance(exc, DashboardError):
-                raise
-            raise DashboardError("dashboard read failed") from None
-        finally:
-            connection.close()
 
 
 def _text(value: Any, limit: int = 64) -> str | None:

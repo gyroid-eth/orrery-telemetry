@@ -1,8 +1,10 @@
 """Isolated tests for the dot MCP tool provider and recipient references."""
 from __future__ import annotations
 
+import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import socket
 import threading
 import time
 from unittest import mock
@@ -10,9 +12,9 @@ from unittest import mock
 import pytest
 
 from orrery_chatgpt_mcp import dot_tools
-from orrery_chatgpt_mcp.dot_binding import load_binding, load_connection, write_binding_profile
+from orrery_chatgpt_mcp.dot_binding import load_binding, load_connection, read_dashboard, write_binding_profile
 from orrery_chatgpt_mcp.dot_tools import create_provider
-from orrery_chatgpt_mcp.model import Dashboard, ToolError
+from orrery_chatgpt_mcp.model import Dashboard, DashboardError, ToolError
 from orrery_chatgpt_mcp.server import Config
 from dot_test_support import (
     INSTANCE,
@@ -679,3 +681,109 @@ def test_list_agents_bounds_slow_peer_snapshot_below_dashboard_default_timeout(t
         release.set()
         httpd.shutdown()
         httpd.server_close()
+
+
+@pytest.mark.parametrize("kind", ["split_headers", "trickle_body", "short_eof"])
+def test_read_dashboard_and_dot_list_reject_split_delays_and_short_eof(tmp_path, monkeypatch, kind):
+    stop = threading.Event()
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    port = listener.getsockname()[1]
+
+    def serve():
+        listener.settimeout(0.05)
+        while not stop.is_set():
+            try:
+                conn, _ = listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with conn:
+                conn.settimeout(1.0)
+                req = b""
+                with contextlib.suppress(OSError, TimeoutError):
+                    req = conn.recv(4096)
+                if b"GET /api/version " in req:
+                    body = json.dumps({"name": "orrery-telemetry", "api": 82, "scope_mode": "project"}).encode()
+                    conn.sendall(
+                        f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+                        + body
+                    )
+                    continue
+                if b"GET /api/agents?days=30 " in req:
+                    body = json.dumps({
+                        "history_days": 30, "scope_mode": "project", "project_key": PROJECT,
+                        "agents": [{"name": "QuietBohr", "running": True, "category": "agent",
+                                    "project_key": PROJECT, "mail_agent_id": 5}],
+                    }).encode()
+                    conn.sendall(
+                        f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+                        + body
+                    )
+                    continue
+                if kind == "split_headers":
+                    with contextlib.suppress(OSError):
+                        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n")
+                    time.sleep(0.35)
+                    with contextlib.suppress(OSError):
+                        conn.sendall(b"Connection: close\r\nContent-Length: 2\r\n\r\n{}")
+                elif kind == "trickle_body":
+                    with contextlib.suppress(OSError):
+                        conn.sendall(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                            b"Connection: close\r\nContent-Length: 12\r\n\r\n{\"a\":"
+                        )
+                    for part in (b"1", b",", b"\"b\"", b":", b"2", b"}"):
+                        time.sleep(0.08)
+                        with contextlib.suppress(OSError):
+                            conn.sendall(part)
+                else:
+                    # Valid JSON prefix shorter than declared Content-Length: 200
+                    with contextlib.suppress(OSError):
+                        conn.sendall(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                            b"Connection: close\r\nContent-Length: 200\r\n\r\n{\"configured\":true}"
+                        )
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        dash_url = f"http://127.0.0.1:{port}"
+        timeout = 0.25 if kind != "short_eof" else 1.0
+        t0 = time.monotonic()
+        with pytest.raises(DashboardError):
+            read_dashboard(dash_url, "/api/peer-snapshot", timeout=timeout)
+        if kind != "short_eof":
+            assert time.monotonic() - t0 < 0.8
+
+        root = private_dir(tmp_path / "root")
+        connection_path = root / "connection.json"
+        connection_profile(root)
+        profile_path = root / "binding.json"
+        write_binding_profile(
+            profile_path, name="DotCommander", agent_id=7, project_key=PROJECT,
+            connection=str(connection_path), lock_path=str(root / "binding.lock"),
+        )
+        runtime = StubRuntime(load_binding(profile_path), load_connection(connection_path))
+        monkeypatch.setattr(dot_tools, "_PEER_SNAPSHOT_READ_TIMEOUT", 0.25 if kind != "short_eof" else 1.0)
+        with mock.patch.object(dot_tools.DotRuntime, "open", classmethod(lambda cls, path, **kw: runtime)):
+            provider = create_provider(
+                {"binding_path": str(profile_path), "state_dir": str(private_dir(tmp_path / "state"))},
+                Dashboard(dash_url, timeout=5.0),
+            )
+            try:
+                t0 = time.monotonic()
+                res = provider.invoke("orrery_list_agents", {})
+                if kind != "short_eof":
+                    assert time.monotonic() - t0 < 0.8
+                assert [a["name"] for a in res["agents"]] == ["QuietBohr"]
+                assert res["peer_error"]["code"] == "peer_snapshot_unavailable"
+            finally:
+                provider.close()
+    finally:
+        stop.set()
+        with contextlib.suppress(OSError):
+            listener.close()
+        thread.join(timeout=2)

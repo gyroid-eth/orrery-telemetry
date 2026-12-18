@@ -22,6 +22,7 @@ import hmac
 import http.client
 import importlib.util
 import inspect
+import io
 import ipaddress
 import json
 import logging
@@ -17281,6 +17282,7 @@ def _screen_http():
 
 _PEER_SNAPSHOT_TTL = 3.0
 _PEER_SNAPSHOT_TIMEOUT = 1.5
+_PEER_SNAPSHOT_OVERALL_TIMEOUT = 1.8
 _PEER_OPERATION_TIMEOUT = 8.0
 _PEER_FAILURE_COOLDOWN_BASE = 15.0
 _PEER_FAILURE_COOLDOWN_MAX = 60.0
@@ -17384,6 +17386,7 @@ _PEER_SNAPSHOT_LOCK = threading.Lock()
 _PEER_CREATED_AT_LOCK = threading.Lock()
 _PEER_SNAPSHOT_CACHE: dict[tuple[str, str, str], dict] = {}
 _PEER_SNAPSHOT_INFLIGHT: dict[tuple[str, str, str], Future] = {}
+_PEER_SNAPSHOT_DEADLINE = threading.local()
 _PEER_LAST_LIVE_ROSTER: dict[str, dict] = {}
 
 
@@ -17678,11 +17681,87 @@ def _load_peer_snapshot_config() -> dict | None:
     }
 
 
+def _peer_path_sig(raw_path) -> tuple[str, int | None]:
+    path_str = str(raw_path or "")
+    if not path_str:
+        return ("", None)
+    try:
+        return (path_str, os.stat(path_str).st_mtime_ns)
+    except OSError:
+        return (path_str, None)
+
+
+def _peer_cache_key(cfg: dict, peer: dict) -> tuple:
+    return (
+        str(peer.get("base_url") or ""),
+        str(peer.get("cert_sha256") or ""),
+        str(peer.get("label") or "").lower(),
+        _peer_path_sig(peer.get("ca_cert_path")),
+        _peer_path_sig(cfg.get("tls_cert_path")),
+        _peer_path_sig(cfg.get("tls_key_path")),
+    )
+
+
+def _connect_peer_with_deadline(
+    host: str,
+    port: int,
+    deadline: float,
+    source_address=None,
+) -> socket.socket:
+    last_err: OSError | None = None
+    for family, socktype, proto, _canon, addr in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("peer request deadline elapsed")
+        sock = socket.socket(family, socktype, proto)
+        try:
+            sock.settimeout(left)
+            if source_address is not None:
+                sock.bind(source_address)
+            sock.connect(addr)
+            return sock
+        except OSError as exc:
+            last_err = exc
+            sock.close()
+    if last_err is not None:
+        raise last_err
+    raise OSError("no address resolved")
+
+
+class _DeadlinePeerSocketReader(io.RawIOBase):
+    """Bound peer wire response (headers, chunk framing, error bodies, and body) to one deadline."""
+
+    def __init__(self, sock: socket.socket, deadline: float, max_wire_bytes: int) -> None:
+        self._sock = sock
+        self._deadline = deadline
+        self._remaining_bytes = max_wire_bytes
+
+    def makefile(self, mode: str):
+        return io.BufferedReader(self)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        left = self._deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("peer request deadline elapsed")
+        if self._remaining_bytes <= 0:
+            raise _PeerSnapshotError(502, "peer snapshot response too large")
+        self._sock.settimeout(left)
+        count = self._sock.recv_into(buffer, min(len(buffer), self._remaining_bytes))
+        self._remaining_bytes -= count
+        return count
+
+    def close(self) -> None:
+        super().close()
+
+
 class _DeadlineHTTPSConnection(http.client.HTTPSConnection):
-    """HTTPSConnection enforcing one total deadline across connect, TLS, and read."""
+    """HTTPSConnection enforcing one total deadline across DNS/connect, TLS, and send."""
 
     def __init__(self, host: str, port: int, *, context: ssl.SSLContext, deadline: float) -> None:
-        super().__init__(host, port, context=context, timeout=max(0.05, deadline - time.monotonic()))
+        super().__init__(host, port, context=context, timeout=max(1e-6, deadline - time.monotonic()))
         self._deadline = deadline
 
     def _remaining(self) -> float:
@@ -17692,7 +17771,7 @@ class _DeadlineHTTPSConnection(http.client.HTTPSConnection):
         return rem
 
     def connect(self) -> None:
-        sock = socket.create_connection((self.host, self.port), self._remaining(), self.source_address)
+        sock = _connect_peer_with_deadline(self.host, self.port, self._deadline, self.source_address)
         try:
             sock.settimeout(self._remaining())
             server_hostname = self._tunnel_host if self._tunnel_host else self.host
@@ -17703,41 +17782,45 @@ class _DeadlineHTTPSConnection(http.client.HTTPSConnection):
 
 
 def _mtls_get_peer_json(cfg: dict, peer: dict, timeout: float, path: str) -> dict:
+    limit = float(timeout)
+    if limit <= 0:
+        raise TimeoutError("peer request deadline elapsed")
     parsed = urlparse(peer["base_url"])
     ctx = ssl.create_default_context(cafile=peer["ca_cert_path"])
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(certfile=cfg["tls_cert_path"], keyfile=cfg["tls_key_path"])
-    deadline = time.monotonic() + max(0.05, float(timeout))
+    deadline = time.monotonic() + limit
     conn = _DeadlineHTTPSConnection(parsed.hostname, parsed.port or 443, context=ctx, deadline=deadline)
     try:
         conn.connect()
         peer_der = conn.sock.getpeercert(binary_form=True) if conn.sock is not None else None
         if not peer_der or not hmac.compare_digest(hashlib.sha256(peer_der).hexdigest(), peer["cert_sha256"]):
             raise _PeerSnapshotError(403, "certificate fingerprint mismatch")
-        if conn.sock is not None:
-            conn.sock.settimeout(conn._remaining())
+        if conn.sock is None:
+            raise OSError("peer connection closed")
+        conn.sock.settimeout(conn._remaining())
         conn.request("GET", path, headers={"Accept": "application/json", "Connection": "close"})
-        if conn.sock is not None:
-            conn.sock.settimeout(conn._remaining())
-        resp = conn.getresponse()
-        if resp.status != 200:
-            try:
-                error = json.loads(resp.read(4096))
-            except ValueError:
-                error = None
-            code = error.get("error") if isinstance(error, dict) else None
-            raise _PeerSnapshotError(int(resp.status), f"HTTP {resp.status}", code=code)
-        chunks = bytearray()
-        while len(chunks) <= _PEER_SNAPSHOT_MAX_BYTES:
-            if conn.sock is not None:
-                conn.sock.settimeout(conn._remaining())
-            part = resp.read1(min(65536, _PEER_SNAPSHOT_MAX_BYTES + 1 - len(chunks)))
-            if not part:
-                break
-            chunks.extend(part)
-        if len(chunks) > _PEER_SNAPSHOT_MAX_BYTES:
-            raise _PeerSnapshotError(502, "peer snapshot response too large")
-        raw = bytes(chunks)
+        reader = _DeadlinePeerSocketReader(
+            conn.sock, deadline, max_wire_bytes=_PEER_SNAPSHOT_MAX_BYTES + 65536
+        )
+        with http.client.HTTPResponse(reader, method="GET") as resp:
+            resp.begin()
+            if resp.status != 200:
+                try:
+                    error = json.loads(resp.read(4096))
+                except ValueError:
+                    error = None
+                code = error.get("error") if isinstance(error, dict) else None
+                raise _PeerSnapshotError(int(resp.status), f"HTTP {resp.status}", code=code)
+            if resp.length is not None and resp.length > _PEER_SNAPSHOT_MAX_BYTES:
+                raise _PeerSnapshotError(502, "peer snapshot response too large")
+            raw = resp.read(_PEER_SNAPSHOT_MAX_BYTES + 1)
+            if len(raw) > _PEER_SNAPSHOT_MAX_BYTES:
+                raise _PeerSnapshotError(502, "peer snapshot response too large")
+            if resp.length:
+                raise http.client.IncompleteRead(raw, resp.length)
+            if time.monotonic() >= deadline:
+                raise TimeoutError("peer request deadline elapsed")
     finally:
         conn.close()
     data = json.loads(raw.decode("utf-8"))
@@ -18292,8 +18375,102 @@ def _build_failure_roster_result(
     }
 
 
-def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
-    cache_key = (peer["base_url"], peer["cert_sha256"], peer["label"].lower())
+def _build_failure_entry(
+    prev: dict | None,
+    last_live: dict | None,
+    last_meta: dict | None,
+    *,
+    auth: str,
+    fail_epoch: int,
+    fail_mono: float,
+) -> dict:
+    prev_fail = prev if (isinstance(prev, dict) and prev.get("failed")) else None
+    fail_count = int(prev_fail.get("fail_count", 0)) + 1 if prev_fail else 1
+    cooldown = min(_PEER_FAILURE_COOLDOWN_MAX, _PEER_FAILURE_COOLDOWN_BASE * (2 ** min(fail_count - 1, 4)))
+    offline_since = (
+        prev_fail["offline_since"]
+        if prev_fail is not None and type(prev_fail.get("offline_since")) is int
+        else fail_epoch
+    )
+    retry = fail_epoch + int(math.ceil(cooldown))
+    fallback = None
+    if last_live is None:
+        if isinstance(prev, dict) and not prev.get("failed") and isinstance(prev.get("agents"), list):
+            fallback = {
+                "synced_at": prev.get("synced_at"),
+                "agents": list(prev["agents"]),
+                "peer_edges": list(prev.get("peer_edges") or []),
+                "local_edges": list(prev.get("local_edges") or []),
+                "raw_style": dict(prev["raw_style"]) if isinstance(prev.get("raw_style"), dict) else None,
+                "machine_style": dict(prev["machine_style"]) if isinstance(prev.get("machine_style"), dict) else None,
+                "machine_created_at": prev.get("machine_created_at"),
+            }
+        elif prev_fail is not None and isinstance(prev_fail.get("fallback"), dict):
+            fallback = prev_fail["fallback"]
+    failure_entry = {
+        "failed": True,
+        "fetched_at": fail_mono,
+        "cooldown_until": fail_mono + cooldown,
+        "fail_count": fail_count,
+        "offline_since": offline_since,
+        "retry_at": retry,
+        "auth": auth,
+        "machine_created_at": (
+            fallback.get("machine_created_at") if fallback is not None
+            else (last_meta.get("machine_created_at") if last_meta is not None else None)
+        ),
+    }
+    if fallback is not None:
+        failure_entry["fallback"] = fallback
+    return failure_entry
+
+
+def _deadline_fallback_roster(cfg: dict, peer: dict, *, record_cooldown: bool = False) -> dict:
+    cache_key = _peer_cache_key(cfg, peer)
+    with _PEER_SNAPSHOT_LOCK:
+        fail_epoch = int(time.time())
+        fail_mono = time.monotonic()
+        cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
+        last_live = _get_last_live_roster(peer)
+        last_meta = _get_peer_meta(peer)
+        if isinstance(cached, dict) and cached.get("failed") and fail_mono < float(cached.get("cooldown_until") or 0.0):
+            return _build_failure_roster_result(peer, cached, last_live, last_meta)
+        failure_entry = _build_failure_entry(
+            cached if isinstance(cached, dict) else None,
+            last_live,
+            last_meta,
+            auth="unknown",
+            fail_epoch=fail_epoch,
+            fail_mono=fail_mono,
+        )
+        if record_cooldown:
+            _PEER_SNAPSHOT_CACHE[cache_key] = failure_entry
+            _prune_peer_cache(_PEER_SNAPSHOT_CACHE)
+        return _build_failure_roster_result(peer, failure_entry, last_live, last_meta)
+
+
+def _fetch_peer_roster(
+    cfg: dict,
+    peer: dict,
+    now_epoch: int | None = None,
+    *,
+    deadline: float | None = None,
+) -> dict:
+    start_mono = time.monotonic()
+
+    def _epoch_for(mono_now: float) -> int:
+        if now_epoch is None:
+            return int(time.time())
+        return now_epoch + int(max(0.0, mono_now - start_mono))
+
+    inherited_deadline = getattr(_PEER_SNAPSHOT_DEADLINE, "value", None)
+    active_deadline = deadline if deadline is not None else inherited_deadline
+    effective_deadline = (
+        start_mono + _PEER_SNAPSHOT_TIMEOUT
+        if active_deadline is None
+        else min(start_mono + _PEER_SNAPSHOT_TIMEOUT, active_deadline)
+    )
+    cache_key = _peer_cache_key(cfg, peer)
     own_future: Future | None = None
     inflight: Future | None = None
     cached_snapshot: dict | None = None
@@ -18316,10 +18493,13 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
 
     if inflight is not None:
         try:
-            shared = inflight.result(timeout=_PEER_SNAPSHOT_TIMEOUT + 0.5)
+            wait_limit = max(0.0, effective_deadline - time.monotonic())
+            shared = inflight.result(timeout=wait_limit)
             return _clone_roster_result(shared)
         except Exception:
             with _PEER_SNAPSHOT_LOCK:
+                fail_mono = time.monotonic()
+                fail_epoch = _epoch_for(fail_mono)
                 cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
                 last_live = _get_last_live_roster(peer)
                 last_meta = _get_peer_meta(peer)
@@ -18327,15 +18507,28 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
                 return _build_failure_roster_result(peer, cached, last_live, last_meta)
             return _build_failure_roster_result(
                 peer,
-                {"auth": "unknown", "retry_at": now_epoch + int(math.ceil(_PEER_FAILURE_COOLDOWN_BASE)),
-                 "offline_since": now_epoch},
+                _build_failure_entry(
+                    cached if isinstance(cached, dict) else None,
+                    last_live,
+                    last_meta,
+                    auth="unknown",
+                    fail_epoch=fail_epoch,
+                    fail_mono=fail_mono,
+                ),
                 last_live,
                 last_meta,
             )
 
     result_to_publish: dict | None = None
     try:
-        resp = _mtls_get_peer_agents(cfg, peer, _PEER_SNAPSHOT_TIMEOUT)
+        if active_deadline is None:
+            req_timeout = _PEER_SNAPSHOT_TIMEOUT
+        else:
+            rem = effective_deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError("peer snapshot deadline elapsed")
+            req_timeout = min(_PEER_SNAPSHOT_TIMEOUT, rem)
+        resp = _mtls_get_peer_agents(cfg, peer, req_timeout)
         raw_agents = resp.get("agents") if isinstance(resp, dict) else None
         if not isinstance(raw_agents, list):
             raise ValueError("invalid peer roster payload")
@@ -18479,48 +18672,20 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
     except Exception as exc:
         auth = "failed" if (getattr(exc, "status", None) == 403 or isinstance(exc, ssl.SSLError)) else "unknown"
         with _PEER_SNAPSHOT_LOCK:
+            fail_mono = time.monotonic()
+            fail_epoch = _epoch_for(fail_mono)
             last_live = _get_last_live_roster(peer)
             last_meta = _get_peer_meta(peer)
             current_cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
             prev = current_cached if isinstance(current_cached, dict) else cached_snapshot
-            prev_fail = prev if (isinstance(prev, dict) and prev.get("failed")) else None
-            fail_count = int(prev_fail.get("fail_count", 0)) + 1 if prev_fail else 1
-            cooldown = min(_PEER_FAILURE_COOLDOWN_MAX, _PEER_FAILURE_COOLDOWN_BASE * (2 ** min(fail_count - 1, 4)))
-            offline_since = (
-                prev_fail["offline_since"]
-                if prev_fail is not None and type(prev_fail.get("offline_since")) is int
-                else now_epoch
+            failure_entry = _build_failure_entry(
+                prev if isinstance(prev, dict) else None,
+                last_live,
+                last_meta,
+                auth=auth,
+                fail_epoch=fail_epoch,
+                fail_mono=fail_mono,
             )
-            retry = now_epoch + int(math.ceil(cooldown))
-            fallback = None
-            if last_live is None:
-                if isinstance(prev, dict) and not prev.get("failed") and isinstance(prev.get("agents"), list):
-                    fallback = {
-                        "synced_at": prev.get("synced_at"),
-                        "agents": list(prev["agents"]),
-                        "peer_edges": list(prev.get("peer_edges") or []),
-                        "local_edges": list(prev.get("local_edges") or []),
-                        "raw_style": dict(prev["raw_style"]) if isinstance(prev.get("raw_style"), dict) else None,
-                        "machine_style": dict(prev["machine_style"]) if isinstance(prev.get("machine_style"), dict) else None,
-                        "machine_created_at": prev.get("machine_created_at"),
-                    }
-                elif prev_fail is not None and isinstance(prev_fail.get("fallback"), dict):
-                    fallback = prev_fail["fallback"]
-            failure_entry = {
-                "failed": True,
-                "fetched_at": time.monotonic(),
-                "cooldown_until": time.monotonic() + cooldown,
-                "fail_count": fail_count,
-                "offline_since": offline_since,
-                "retry_at": retry,
-                "auth": auth,
-                "machine_created_at": (
-                    fallback.get("machine_created_at") if fallback is not None
-                    else (last_meta.get("machine_created_at") if last_meta is not None else None)
-                ),
-            }
-            if fallback is not None:
-                failure_entry["fallback"] = fallback
             _PEER_SNAPSHOT_CACHE[cache_key] = failure_entry
             _prune_peer_cache(_PEER_SNAPSHOT_CACHE)
         result_to_publish = _build_failure_roster_result(peer, failure_entry, last_live, last_meta)
@@ -18534,10 +18699,12 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
                 if result_to_publish is not None:
                     own_future.set_result(_clone_roster_result(result_to_publish))
                 else:
+                    fail_mono = time.monotonic()
+                    fail_epoch = _epoch_for(fail_mono)
                     own_future.set_result(_build_failure_roster_result(
                         peer,
-                        {"auth": "unknown", "retry_at": now_epoch + int(math.ceil(_PEER_FAILURE_COOLDOWN_BASE)),
-                         "offline_since": now_epoch},
+                        {"auth": "unknown", "retry_at": fail_epoch + int(math.ceil(_PEER_FAILURE_COOLDOWN_BASE)),
+                         "offline_since": fail_epoch},
                         None,
                         None,
                     ))
@@ -18556,7 +18723,7 @@ def _resolve_local_peer_style_state(cfg: dict) -> tuple[dict, dict]:
     created_at_by_label: dict[str, int | None] = {self_label: cfg.get("created_at")}
     with _PEER_SNAPSHOT_LOCK:
         for lbl, peer in peers.items():
-            cache_key = (peer["base_url"], peer["cert_sha256"], lbl.lower())
+            cache_key = _peer_cache_key(cfg, peer)
             cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
             peer_ts = cached.get("machine_created_at") if isinstance(cached, dict) else None
             if peer_ts is None:
@@ -18575,6 +18742,7 @@ def _resolve_local_peer_style_state(cfg: dict) -> tuple[dict, dict]:
                 "config_path": cfg["config_path"],
                 "auto_style": dict(auto_style),
             }
+            _prune_peer_cache(_PEER_LAST_LIVE_ROSTER)
         else:
             local_meta = _PEER_LAST_LIVE_ROSTER.get(_local_meta_key(self_label))
             if (
@@ -18595,36 +18763,43 @@ def _peer_snapshot_payload() -> dict:
         return {"configured": False, "version": 1, "synthetic": False, "machines": [], "agents": [], "messages": []}
 
     now = int(time.time())
+    overall_deadline = time.monotonic() + _PEER_SNAPSHOT_OVERALL_TIMEOUT
     self_label = cfg["self_label"]
     peers = cfg["peers"]
     peer_labels = sorted(peers.keys())
     results: dict[str, dict] = {}
+    def _run_peer_fetch(peer_cfg: dict, deadline_ts: float) -> dict:
+        prev = getattr(_PEER_SNAPSHOT_DEADLINE, "value", None)
+        _PEER_SNAPSHOT_DEADLINE.value = deadline_ts
+        try:
+            return _fetch_peer_roster(cfg, peer_cfg, now)
+        finally:
+            _PEER_SNAPSHOT_DEADLINE.value = prev
+
     if peer_labels:
         if len(peer_labels) == 1:
-            results = {peer_labels[0]: _fetch_peer_roster(cfg, peers[peer_labels[0]], now)}
+            results = {peer_labels[0]: _run_peer_fetch(peers[peer_labels[0]], overall_deadline)}
         else:
-            with ThreadPoolExecutor(max_workers=min(len(peer_labels), 16)) as pool:
-                futs = {lbl: pool.submit(_fetch_peer_roster, cfg, peers[lbl], now) for lbl in peer_labels}
-                for lbl, fut in futs.items():
+            pool = ThreadPoolExecutor(max_workers=min(len(peer_labels), 16))
+            try:
+                futs = {
+                    pool.submit(_run_peer_fetch, peers[lbl], overall_deadline): lbl
+                    for lbl in peer_labels
+                }
+                rem = max(0.0, overall_deadline - time.monotonic())
+                done, not_done = wait(futs.keys(), timeout=rem)
+                for fut in done:
+                    lbl = futs[fut]
                     try:
                         results[lbl] = fut.result()
                     except Exception:
-                        results[lbl] = {
-                            "state": "offline",
-                            "conn_label": "Offline",
-                            "directory_stale": False,
-                            "stale": False,
-                            "synced_at": None,
-                            "offline_since": now,
-                            "auth": "unknown",
-                            "retry_at": now + int(math.ceil(_PEER_FAILURE_COOLDOWN_BASE)),
-                            "agents": [],
-                            "peer_edges": [],
-                            "local_edges": [],
-                            "raw_style": None,
-                            "machine_style": _default_machine_style(lbl),
-                            "machine_created_at": None,
-                        }
+                        results[lbl] = _deadline_fallback_roster(cfg, peers[lbl])
+                for fut in not_done:
+                    lbl = futs[fut]
+                    cancelled = fut.cancel()
+                    results[lbl] = _deadline_fallback_roster(cfg, peers[lbl], record_cooldown=cancelled)
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
 
     created_at_by_label: dict[str, int | None] = {self_label: cfg.get("created_at")}
     for lbl in peer_labels:
@@ -18643,6 +18818,7 @@ def _peer_snapshot_payload() -> dict:
                 peer_auto = _default_machine_style(lbl, order_index=order_indices[lbl])
                 _set_peer_meta(peers[lbl], created_at=created_at_by_label[lbl], auto_style=peer_auto)
                 peer_styles[lbl] = _resolve_machine_style(lbl, results[lbl].get("raw_style"), auto_style=peer_auto)
+            _prune_peer_cache(_PEER_LAST_LIVE_ROSTER)
         else:
             local_meta = _PEER_LAST_LIVE_ROSTER.get(_local_meta_key(self_label))
             if (
@@ -19117,7 +19293,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
         if status == 200 and relay_path == "/api/agent-role":
-            key = (peer["base_url"], peer["cert_sha256"], peer["label"].lower())
+            key = _peer_cache_key(cfg, peer)
             with _PEER_SNAPSHOT_LOCK:
                 _PEER_SNAPSHOT_CACHE.pop(key, None)
 
