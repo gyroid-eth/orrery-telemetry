@@ -1451,7 +1451,9 @@ class PeerMailRuntime:
                     JOIN mail_instances m ON m.id=1 AND m.instance_id=s.origin_instance
                     WHERE s.state='pending' AND a.retired_at IS NULL AND a.name=s.sender_name
                       AND a.credential_generation=s.generation AND a.registration_token IS NOT NULL""").fetchone()
-                return {"stickers": {"revision": rev, "count": count}}
+                identity = db.execute("SELECT instance_id FROM mail_instances WHERE id=1").fetchone()[0]
+                return {"stickers": {"revision": rev, "count": count,
+                                     "origin_instance": hashlib.sha256(identity.encode()).hexdigest()[:32]}}
         except (sqlite3.Error, OSError, TypeError):
             return {}
 

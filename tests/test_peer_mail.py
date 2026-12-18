@@ -736,7 +736,7 @@ def test_sticker_requires_active_owner_and_receiver_opt_in(mtls_pair, tmp_path, 
     with server._db() as conn:
         conn.row_factory = sqlite3.Row
         item = next(r for r in mobile_stickers.page(conn)["items"] if r["name"] == name)
-    request = dict(key=item["key"], revision=item["revision"], operation_id=str(uuid.uuid4()), text="Second draft")
+    request = dict(origin_instance=item["origin_instance"], key=item["key"], revision=item["revision"], operation_id=str(uuid.uuid4()), text="Second draft")
     for _ in range(2):
         assert mobile_stickers.resolve(server._db, "reply", request, server._deliver_sticker) == 200
     assert source.signals_for(name)

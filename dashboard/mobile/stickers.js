@@ -30,9 +30,19 @@ function source(name){
  if(!sources.has(name))sources.set(name,{name,count:0,rev:-1,rows:[],prefix:name?'/view/peer-relay/'+encodeURIComponent(name):''});
  return sources.get(name);
 }
+function forget(s){
+ s.offline=true;sources.delete(s.name);
+ if(fresh?.source===s)fresh=null;
+ const prefix=JSON.stringify([s.name,s.origin_instance])+':';
+ for(const map of [drafts,operations])for(const id of map.keys())if(id.startsWith(prefix))map.delete(id);
+ if(selected?.startsWith(prefix))selected=null;
+}
+function bind(s,r){
+ return {...r,source:s,uid:JSON.stringify([s.name,s.origin_instance])+':'+r.key};
+}
 function rows(){
  const all=Array.from(sources.values()).flatMap(s=>s.rows);
- return Array.from(new Map(all.map(r=>[r.key,r])).values()).sort((a,b)=>b.created-a.created||b.revision-a.revision);
+ return Array.from(new Map(all.map(r=>[r.uid,r])).values()).sort((a,b)=>b.created-a.created||b.revision-a.revision);
 }
 function badge(){
  mount();pill.hidden=deck.open||(!total()&&!previous);
@@ -68,35 +78,47 @@ async function read(s,more=false){
    if(!Array.isArray(page.items)||page.items.length>50||!page.items.every(valid)||!Number.isSafeInteger(page.count)
       ||!Number.isSafeInteger(page.revision)||page.before!=null&&!Number.isSafeInteger(page.before))throw Error();
    if(s.offline||sources.get(s.name)!==s)return;
+   if(page.count||page.origin_instance){
+    if(!/^[a-f0-9]{32}$/.test(page.origin_instance)||page.items.some(r=>r.origin_instance!==page.origin_instance))throw Error();
+    if(s.origin_instance&&s.origin_instance!==page.origin_instance)throw Error();
+    s.origin_instance=page.origin_instance;
+   }
    if(page.revision<s.rev){s.stale=true;return;}
-   const incoming=page.items.map(r=>({...r,source:s}));
+   const incoming=page.items.map(r=>bind(s,r));
    s.rows=more?s.rows.concat(incoming):incoming;s.rev=page.revision;s.count=page.count;
-   if(fresh?.source===s&&!s.rows.some(r=>r.key===fresh.key))fresh=null;
+   if(fresh?.source===s&&!s.rows.some(r=>r.uid===fresh.uid))fresh=null;
    s.before=page.before;s.writable=page.writable===true;s.stale=false;
   }catch{s.stale=true;}
  })().finally(()=>{s.pending=null;});
  return s.pending;
 }
 function observe(stats,name=''){
- const s=source(name);
+ let s=source(name);
  if(!stats||!Number.isSafeInteger(stats.revision)||!Number.isSafeInteger(stats.count)){
   if(!s.stale){s.stale=true;badge();if(deck.open&&s.count)render();}
   return;
+ }
+ if(stats.origin_instance&&/^[a-f0-9]{32}$/.test(stats.origin_instance)){
+  if(s.origin_instance&&s.origin_instance!==stats.origin_instance){
+   forget(s);s=source(name);if(deck.open)render();
+  }
+  s.origin_instance=stats.origin_instance;
  }
  if(stats.revision<s.rev)return;
  const changed=stats.revision>s.rev,arrival=s.rev>=0&&changed&&stats.count>0;
  if(!changed&&s.count===stats.count&&!s.stale)return;
  const prior=s.rev,wasStale=s.stale;
- s.rev=stats.revision;s.count=stats.count;s.stale=false;
+ s.rev=stats.revision;s.count=stats.count;s.stale=wasStale&&s.rows.length>0;
  if(!s.count){s.rows=[];s.before=null;if(fresh?.source===s)fresh=null;}
  const latest=stats.items?.[0];
  if(fresh?.source===s&&changed)fresh=null;
- if(arrival&&valid(latest)&&latest.revision>prior)fresh={...latest,source:s};
+ if(arrival&&valid(latest)&&latest.revision>prior)fresh=bind(s,latest);
  badge();
- if((deck.open||name&&arrival)&&!loading&&!busy)read(s).then(()=>{
-  if(name&&arrival&&s.rows[0]?.revision>prior)fresh=s.rows[0];
+ if((deck.open||arrival)&&!loading&&!busy)read(s).then(()=>{
+  if(sources.get(name)!==s)return;
+  if(arrival&&s.rows[0]?.revision>prior)fresh=s.rows[0];
   badge();
-  if(deck.open&&!busy&&(wasStale||listing||!selected||!rows().some(r=>r.key===selected)||s.stale))render();
+  if(deck.open&&!busy&&(wasStale||listing||!selected||!rows().some(r=>r.uid===selected)||s.stale))render();
  });
 }
 function peers(machines){
@@ -106,12 +128,12 @@ function peers(machines){
   active.add(m.name);const s=source(m.name);s.offline=!m.online;
   observe(m.online?m.stats:null,m.name);
  }
- for(const [name,s] of sources)if(!active.has(name)){s.offline=true;removed=true;sources.delete(name);if(fresh?.source===s)fresh=null;}
+ for(const [name,s] of sources)if(!active.has(name)){forget(s);removed=true;}
  badge();if(removed&&deck.open)render();
 }
 async function open(){
  if(loading||busy)return;
- selected=fresh?.key;fresh=null;listing=false;notice='';loading=true;
+ selected=fresh?.uid;fresh=null;listing=false;notice='';loading=true;
  if(!deck.open)deck.showModal();
  badge();render();source('');
  await Promise.all(Array.from(sources.values(),s=>read(s)));
@@ -119,21 +141,22 @@ async function open(){
 }
 async function act(r,action){
  if(busy||r.source.stale||r.source.offline||!r.source.writable||sources.get(r.source.name)!==r.source)return;
- const text=drafts.get(r.key)||'';
+ const text=drafts.get(r.uid)||'';
  if(action==='reply'&&!text.trim())return;
- const id=r.key+action;
+ const id=r.uid+action;
  if(!operations.has(id))operations.set(id,crypto.randomUUID());
- const payload={key:r.key,revision:r.revision,operation_id:operations.get(id)};
+ const payload={key:r.key,origin_instance:r.source.origin_instance,revision:r.revision,operation_id:operations.get(id)};
  if(action==='reply')payload.text=text;
  busy=true;notice='';render();
  try{
   const result=await fetch(r.source.prefix+'/view/stickers/'+action,{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify(payload),signal:AbortSignal.timeout(18000)});
   const receipt=await result.json();
+  if(sources.get(r.source.name)!==r.source)throw Error();
   if(result.status!==receipt.status||![200,409].includes(result.status))throw Error();
   notice=result.ok?(action==='reply'?'Reply sent':'Dismissed'):'Updated elsewhere';
-  drafts.delete(r.key);operations.delete(id);selected=null;
-  const s=r.source;s.rows=s.rows.filter(x=>x.key!==r.key);
+  drafts.delete(r.uid);operations.delete(id);selected=null;
+  const s=r.source;s.rows=s.rows.filter(x=>x.uid!==r.uid);
   if(result.ok)s.count=Math.max(0,s.count-1);
   await read(s);
  }catch{notice='Unconfirmed · Retry';}
@@ -153,7 +176,7 @@ function card(r,compact){
  line.append(label);box.append(line);
  if(compact){
   label.append(make('span','sticker-summary',question));
-  box.onclick=()=>{listing=false;selected=r.key;render();};return box;
+  box.onclick=()=>{listing=false;selected=r.uid;render();};return box;
  }
  if(!hide&&!s.stale&&window.OrreryMobileTerminal?.available())line.append(button('reader','Open sender Reader',()=>visit(r.name+(s.name?'@'+s.name:''))));
  const locked=busy||s.stale||s.offline||!s.writable;
@@ -162,13 +185,13 @@ function card(r,compact){
  if(r.detail)box.append(make('p','',hide?'••••':r.detail));
  const field=make('div','sticker-field'),input=make('input','');
  input.type=hide?'password':'text';input.placeholder=locked&&!busy?'Read only':'Reply…';input.disabled=locked;
- input.setAttribute('aria-label','Reply');input.autocomplete='off';input.maxLength=2000;input.value=drafts.get(r.key)||'';
+ input.setAttribute('aria-label','Reply');input.autocomplete='off';input.maxLength=2000;input.value=drafts.get(r.uid)||'';
  let composing=false;
  const send=button('send','Send reply',()=>{if(!composing)act(r,'reply');});
  function sync(){send.disabled=locked||composing||!input.value.trim();}
  input.oncompositionstart=()=>{composing=true;sync();};input.oncompositionend=()=>{composing=false;sync();};
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)e.preventDefault();};
- input.oninput=()=>{drafts.set(r.key,input.value);operations.delete(r.key+'reply');sync();};
+ input.oninput=()=>{drafts.set(r.uid,input.value);operations.delete(r.uid+'reply');sync();};
  sync();field.append(input,send);box.append(field);return box;
 }
 function render(){
@@ -180,9 +203,9 @@ function render(){
  const all=rows();
  if(notice||loading||!all.length)deck.append(make('p','sticker-notice',loading?'Loading…':notice||(stale()?'Offline':'No stickers')));
  if(loading||!all.length)return;
- const pos=Math.max(0,all.findIndex(r=>r.key===selected));selected=all[pos].key;
+ const pos=Math.max(0,all.findIndex(r=>r.uid===selected));selected=all[pos].uid;
  const rail=make('div','sticker-line sticker-rail');
- const step=delta=>{selected=all[(pos+delta+all.length)%all.length].key;notice='';render();};
+ const step=delta=>{selected=all[(pos+delta+all.length)%all.length].uid;notice='';render();};
  if(listing){
   for(const row of all)deck.append(card(row,true));
   if(Array.from(sources.values()).some(s=>s.before)){

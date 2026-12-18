@@ -226,6 +226,7 @@ class Upstream:
         self.port = port
         self.cockpit_reads = cockpit_reads
         self.sticker_summary = None
+        self.sticker_bridge = None
 
     def __call__(self, key, *, timeout=None):
         if key in {'agents','agents:live'}:
@@ -284,9 +285,9 @@ class Upstream:
         mobile_stickers.validate(action, fields)
         raw = self._read(mobile_stickers.PATH, 'application/json', 512*1024,
                          payload=dict(fields, action=action), timeout=10 if action=='reply' else 2,
-                         statuses=(200,400,409,503))
+                         statuses=(200,400,403,409,503))
         result = json.loads(raw)
-        if not isinstance(result, dict) or result.get('status') not in (200,400,409,503):
+        if not isinstance(result, dict) or result.get('status') not in (200,400,403,409,503):
             raise ValueError('sticker_response')
         return result
 
@@ -317,7 +318,9 @@ class Upstream:
             timer.start()
             headers = {'Host': f'127.0.0.1:{self.port}', 'Connection': 'close'}
             if target.partition('?')[0] in {'/view/stickers','/view/stickers/reply','/view/stickers/dismiss'}:
-                headers['X-Orrery-Stickers']='1'
+                if self.sticker_bridge:
+                    headers['X-Orrery-Stickers']=self.sticker_bridge.header(
+                        method, upstream_path, write=method=='POST', body=body or b'')
             payload = None
             if method == 'POST':
                 payload = body if body is not None else b''
@@ -433,14 +436,15 @@ class Upstream:
             timer.start()
             types=(mime,) if isinstance(mime,str) else mime
             headers={'Host':f'127.0.0.1:{self.port}','Accept':', '.join(types),'Connection':'close'}
-            if path in ('/api/agents','/api/agents?scope=live'):
-                headers['X-Orrery-Stickers']='1'
+            if self.sticker_bridge and path in ('/api/agents','/api/agents?scope=live'):
+                headers['X-Orrery-Stickers']=self.sticker_bridge.header('GET', path)
             body=None
             if payload is not None:
                 headers['Content-Type']='application/json'
-                if path == mobile_stickers.PATH:
-                    headers['X-Orrery-Stickers']='1'
                 body=json.dumps(payload,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode()
+                if self.sticker_bridge and path == mobile_stickers.PATH:
+                    write = payload['action'] in ('reply','dismiss')
+                    headers['X-Orrery-Stickers']=self.sticker_bridge.header('POST', path, write=write, body=body)
             con.request('GET' if body is None else 'POST',path,body=body,headers=headers)
             response = con.getresponse()
             reason = f'http_{response.status}' if response.status not in statuses else 'content_type'
@@ -733,10 +737,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.command=='HEAD':self._send(200,b'');return
             try:
                 if self.path=='/view/demo':
-                    self.server.sticker_demo = None
-                    state = self.server.mobile_demo.status()
-                    self.server.sticker_demo = (time.monotonic(), state.get('on'))
-                    self._send(200,state)
+                    self._send(200,self.server.mobile_demo.status())
                 else:self._send(200,self.server.mobile_demo.asset(self.path),'text/javascript; charset=utf-8')
             except (OSError,ValueError,TypeError):self._send(503,{'ok':False,'error':'demo_unavailable'})
             return
@@ -972,13 +973,8 @@ class Handler(BaseHTTPRequestHandler):
         result = dict(page, writable=bool(self.server.mobile_can_send()) and page.get("writable", True) is True)
         if page.get('items'):
             try:
-                if summary:
-                    # Reuse the existing Demo sync. Unknown or stale is private.
-                    cached = getattr(self.server, 'sticker_demo', None)
-                    mask = not cached or time.monotonic()-cached[0]>8 or cached[1] is not False
-                else:
-                    mask = self.server.mobile_demo.status().get('on') is not False
-            except (OSError, ValueError):
+                mask = summary or self.server.mobile_demo.status().get('on') is not False
+            except (OSError, ValueError, TypeError, AttributeError):
                 mask = True
             if mask:
                 result['items']=[dict(row, name='', question='••••', detail='••••') for row in page['items']]
@@ -1506,10 +1502,13 @@ class ReaderServer(ThreadingHTTPServer):
     def server_close(self):
         if hasattr(self,'mobile_push'):self.mobile_push.close()
         if hasattr(self,'mobile_mail'):self.mobile_mail.close()
+        bridge = getattr(getattr(self,'mobile_upstream',None),'sticker_bridge',None)
+        if bridge:
+            bridge.close()
         super().server_close()
 
 
-def make_server(config:Config, *, store=None, mail_store=None, input_client=None, history_client=None, demo_client=None, push_service=None, root=HERE, test_port=None, can_send=None, session_controls=True):
+def make_server(config:Config, *, store=None, mail_store=None, input_client=None, history_client=None, demo_client=None, push_service=None, root=HERE, test_port=None, can_send=None, session_controls=True, settings_path=None):
     # Tests can request an ephemeral loopback port; CLI has no bind-host option.
     server=ReaderServer(('127.0.0.1',config.listen_port if test_port is None else test_port),Handler)
     server.daemon_threads=True
@@ -1517,7 +1516,12 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
     server.mobile_can_send=can_send if can_send is not None else lambda: config.input_enabled
     server.mobile_session_controls=session_controls
     upstream=server.mobile_upstream=Upstream(config.upstream_port)
-    server.mobile_stickers=upstream.stickers if store is None else None
+    try:
+        upstream.sticker_bridge = mobile_stickers.Bridge(config, settings_path)
+    except (OSError, ValueError):
+        # An unsafe or unavailable private directory disables stickers only.
+        pass
+    server.mobile_stickers=upstream.stickers if store is None and upstream.sticker_bridge else None
     server.mobile_store=store if store is not None else SnapshotStore(upstream)
     server.mobile_mail=mail_store if mail_store is not None else MobileMailStore(upstream)
     server.mobile_root=Path(root)
@@ -1552,6 +1556,7 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
         live_roster=lambda:mobile_push.project_roster(upstream('agents:live',timeout=PUSH_AGENTS_TIMEOUT)))
     if push_service is None and server.mobile_stickers:
         server.mobile_push.stickers=lambda:upstream.stickers('list')
+        server.mobile_push.sticker_pending=lambda key:upstream.stickers('pending', key=key)
         server.mobile_push.sticker_summary=lambda:upstream.sticker_summary
     server.mobile_push.start()
     return server
@@ -1631,12 +1636,12 @@ def run_from_settings(path,parser):
             return False
         return (current['access'] and current['send'] and current['policy_reviewed_at'] is not None
                 and current['owner_login'] == config.owner_login and current['public_origin'] == config.public_origin)
-    return serve(config, can_send=can_send,
+    return serve(config, can_send=can_send, settings_path=path,
                  session_controls=path.resolve()==mobile_settings.settings_path().resolve())
 
 
-def serve(config, *, can_send=None, session_controls=True):
-    server=make_server(config, can_send=can_send, session_controls=session_controls)
+def serve(config, *, can_send=None, session_controls=True, settings_path=None):
+    server=make_server(config, can_send=can_send, session_controls=session_controls, settings_path=settings_path)
     print(f'Mobile reader listening on 127.0.0.1:{config.listen_port}; {history_note(config)} Serve and device policy are operator-managed.',flush=True)
     try:server.serve_forever()
     except KeyboardInterrupt:pass

@@ -1,6 +1,13 @@
 """Phone stickers. Only the origin can resolve one. No session or pane selection."""
 from ipaddress import ip_address
+import hashlib
+import hmac
 import json
+import os
+from pathlib import Path
+import secrets
+import stat
+import time
 import re
 import sqlite3
 import uuid
@@ -23,7 +30,9 @@ def validate(action, value):
         if set(value) - {'before'} or type(value.get('before', 0)) is not int or not 0 <= value.get('before', 0) < 2**63:
             raise ValueError
         return
-    fields = {'key', 'revision', 'operation_id'}
+    if action == 'pending' and set(value) == {'key'} and isinstance(value['key'], str) and _KEY.fullmatch(value['key']):
+        return
+    fields = {'key', 'revision', 'operation_id', 'origin_instance'}
     if action == 'reply':
         fields.add('text')
         message = value.get('text')
@@ -31,6 +40,7 @@ def validate(action, value):
             raise ValueError
         message.encode()
     if (action not in ('reply', 'dismiss') or set(value) != fields
+            or not isinstance(value['origin_instance'], str) or not _KEY.fullmatch(value['origin_instance'])
             or not isinstance(value['key'], str) or not _KEY.fullmatch(value['key'])
             or type(value['revision']) is not int or not 0 < value['revision'] < 10**18
             or not isinstance(value['operation_id'], str)):
@@ -40,11 +50,20 @@ def validate(action, value):
         raise ValueError
 
 
+def origin(identity):
+    return hashlib.sha256(identity.encode()).hexdigest()[:32]
+
+
 def page(db, *, summary=False, before=0):
     if not db.in_transaction:
         db.execute('BEGIN')
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sticker_requests'").fetchone():
-        return dict(revision=0, count=0, items=[], before=None)
+        empty = dict(revision=0, count=0, items=[], before=None)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mail_instances'").fetchone():
+            identity = db.execute('SELECT instance_id FROM mail_instances WHERE id=1').fetchone()
+            if identity:
+                empty['origin_instance'] = origin(identity[0])
+        return empty
     revision = db.execute('SELECT coalesce(max(revision),0) FROM sticker_requests').fetchone()[0]
     pending = _CURRENT + " AND s.state='pending'"
     count = db.execute('SELECT count(*)' + pending).fetchone()[0]
@@ -55,7 +74,11 @@ def page(db, *, summary=False, before=0):
     items = [dict(r) for r in rows[:limit]]
     if summary and items:
         items[0].pop('detail')
-    return dict(revision=revision, count=count, items=items,
+        items[0].update(name='', question='••••')
+    identity = origin(db.execute('SELECT instance_id FROM mail_instances WHERE id=1').fetchone()[0])
+    for item in items:
+        item['origin_instance'] = identity
+    return dict(origin_instance=identity, revision=revision, count=count, items=items,
                 before=items[-1]['revision'] if len(rows)>limit else None)
 
 
@@ -63,34 +86,118 @@ def resolve(read_db, action, value, deliver):
     validate(action, value)
     op = uuid.UUID(value['operation_id']).hex
     state = 'replied' if action == 'reply' else 'dismissed'
-    with read_db() as db:
-        db.row_factory = sqlite3.Row
-        row = db.execute('SELECT s.state,s.revision,s.request_id,s.sender_name,s.operation_id,p.human_key' + _CURRENT + ' AND s.handle=?', (value['key'],)).fetchone()
-        if not row:
-            return 409
-        if row['state'] != 'pending':
-            return 200 if (row['operation_id'], row['state']) == (op, state) else 409
-        if row['revision'] != value['revision'] or db.execute(
-                'SELECT 1 FROM sticker_requests WHERE operation_id=?', (op,)).fetchone():
-            return 409
-    # No open transaction across MCP. Mail verifies the owner and performs
-    # the compare-and-swap together with any message and recipient writes.
-    verified = deliver(row['human_key'], row['sender_name'], row['request_id'], dict(value,action=action))
-    with read_db() as db:
-        current = db.execute('SELECT state,operation_id FROM sticker_requests WHERE handle=?',
+    digest = hashlib.sha256((action + '\0' + value.get('text', '')).encode()).hexdigest()
+
+    def inspect():
+        with read_db() as db:
+            db.row_factory = sqlite3.Row
+            if not db.in_transaction:
+                db.execute('BEGIN')
+            row = db.execute('SELECT s.*,p.human_key' + _CURRENT + ' AND s.handle=?',
                              (value['key'],)).fetchone()
-        if tuple(current or ()) == (state, op):
-            return 200 if verified else 503
-        return 503 if current and current[0] == 'pending' else 409
+            if not row or origin(row['origin_instance']) != value['origin_instance']:
+                return 409, None
+            if row['state'] != 'pending':
+                expected = (op, state, value['revision'], digest)
+                actual = tuple(dict(row).get(k) for k in
+                               ('operation_id', 'state', 'operation_revision', 'operation_digest'))
+                return (200 if actual == expected else 409), None
+            if row['revision'] != value['revision'] or db.execute(
+                    'SELECT 1 FROM sticker_requests WHERE operation_id=?', (op,)).fetchone():
+                return 409, None
+            return 503, row
+
+    status, row = inspect()
+    if row is None:
+        return status
+    resolution = dict(value, action=action)
+    resolution.pop('origin_instance')
+    try:
+        deliver(row['human_key'], row['sender_name'], row['request_id'], resolution)
+    except (OSError, RuntimeError, ValueError):
+        pass
+    # A concurrent writer can win the CAS or its response can be lost.
+    return inspect()[0]
 
 
-def trusted(handler):
+def _directory(*, create=False):
+    root = Path(os.environ.get('AGENTSTACK_HOME') or Path.home()/'.agentstack')/'runtime'/'mobile-stickers'
+    if create:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError('unsafe_sticker_directory')
+    return root
+
+
+def _proof(secret, port, method, path, scope, stamp):
+    data = json.dumps([port, method, path, scope, stamp], separators=(',', ':')).encode()
+    return hmac.digest(secret, data, 'sha256').hex()
+
+
+class Bridge:
+    """One relay lifetime. No secrets in URLs, peer forwarding or logs."""
+    def __init__(self, config, settings_path=None):
+        self.port = config.upstream_port
+        self.secret = secrets.token_bytes(32)
+        self.path = _directory(create=True)/secrets.token_hex(16)
+        record = dict(secret=self.secret.hex(), writable=config.input_enabled,
+                      owner=config.owner_login, origin=config.public_origin,
+                      settings=str(settings_path.absolute()) if settings_path else None)
+        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w') as out:
+            json.dump(record, out)
+
+    def header(self, method, path, *, write=False, body=b''):
+        scope = 'w' if write else 'r'
+        stamp = str(int(time.time())) + '.' + hashlib.sha256(body).hexdigest()
+        return '.'.join((self.path.name, scope, stamp,
+                         _proof(self.secret, self.port, method, path, scope, stamp)))
+
+    def close(self):
+        self.path.unlink(missing_ok=True)
+
+
+def trusted(handler, *, write=False, body=None):
     headers = handler.headers
     host = handler.client_address[0]
-    return (ip_address(host).is_loopback
-            and headers.get_all('Host') == [f'{host}:{handler.server.server_port}']
-            and headers.get_all('X-Orrery-Stickers') == ['1']
-            and not any(k in headers for k in ('Origin', 'Sec-Fetch-Site', 'Transfer-Encoding', 'Content-Encoding')))
+    values = headers.get_all('X-Orrery-Stickers', [])
+    if (not ip_address(host).is_loopback or len(values) != 1
+            or headers.get_all('Host') != [f'{host}:{handler.server.server_port}']
+            or any(k in headers for k in ('Origin', 'Sec-Fetch-Site', 'Transfer-Encoding', 'Content-Encoding'))
+            or not re.fullmatch(r'[0-9a-f]{32}[.][rw][.][0-9]{1,12}[.][0-9a-f]{64}[.][0-9a-f]{64}', values[0])):
+        return False
+    ident, scope, stamp, digest, proof = values[0].split('.')
+    if body is not None and hashlib.sha256(body).hexdigest() != digest:
+        return False
+    if abs(time.time()-int(stamp)) > 30 or (write and scope != 'w'):
+        return False
+    try:
+        fd = os.open(_directory()/ident, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'r') as src:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 8192):
+                return False
+            record = json.load(src)
+        expected = _proof(bytes.fromhex(record['secret']), handler.server.server_port,
+                          handler.command, handler.path, scope, stamp + '.' + digest)
+        if not hmac.compare_digest(expected, proof) or (write and record['writable'] is not True):
+            return False
+        if record['settings']:
+            try:
+                from dashboard import mobile_settings
+            except ModuleNotFoundError:
+                import mobile_settings
+            current = mobile_settings.load(Path(record['settings']))
+            if (not current['access'] or current['owner_login'] != record['owner']
+                    or current['public_origin'] != record['origin']
+                    or current['upstream_port'] != handler.server.server_port
+                    or (write and (not current['send'] or not current['policy_reviewed_at']))):
+                return False
+        return True
+    except (KeyError, OSError, TypeError, ValueError, RecursionError):
+        return False
 
 
 def with_summary(handler, body, read_db):
@@ -108,7 +215,7 @@ def with_summary(handler, body, read_db):
 
 
 def internal(handler, path, read_db, deliver):
-    """Non-browser loopback adapter, reached only with a fixed private header."""
+    """Authenticate the relay before parsing, then require write authority for mutations."""
     handler.close_connection = True
     def reply(status, **fields):
         handler._send(status, json.dumps(dict(fields, status=status)).encode(), 'application/json; charset=utf-8')
@@ -121,7 +228,10 @@ def internal(handler, path, read_db, deliver):
         size = int(headers['Content-Length'])
         if not 0 < size <= MAX_BYTES:
             raise ValueError
-        body = json.loads(handler.rfile.read(size))
+        raw = handler.rfile.read(size)
+        if hashlib.sha256(raw).hexdigest() != headers['X-Orrery-Stickers'].split('.')[3]:
+            return reply(403)
+        body = json.loads(raw)
         if not isinstance(body, dict) or not isinstance(body.get('action'), str):
             raise ValueError
         action = body.pop('action')
@@ -130,9 +240,15 @@ def internal(handler, path, read_db, deliver):
         return reply(400)
     try:
         with read_db() as db:
+            if action == 'pending':
+                exists = db.execute('SELECT 1' + _CURRENT + " AND s.state='pending' AND s.handle=?",
+                                    (body['key'],)).fetchone()
+                return reply(200, pending=bool(exists))
             if action in ('list', 'summary'):
                 db.row_factory = sqlite3.Row
                 return reply(200, **page(db, summary=action == 'summary', **body))
+        if not trusted(handler, write=True):
+            return reply(403)
         status = resolve(read_db, action, body, deliver)
     except (OSError, sqlite3.Error, ValueError, RuntimeError):
         status = 503

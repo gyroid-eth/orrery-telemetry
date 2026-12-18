@@ -4356,8 +4356,12 @@ async def _get_agents_batch_lenient(project: Project, names: Sequence[str]) -> d
 async def _resolve_sticker(session, sender: Agent, target: dict[str, Any], state: str) -> bool:
     """Serialize phone actions before any message, archive or wake side effects."""
     await session.execute(text("BEGIN IMMEDIATE"))
+    columns = await session.execute(text("PRAGMA table_info(sticker_requests)"))
+    for statement in peer_stickers.ledger_migrations({row[1] for row in columns}):
+        await session.execute(text(statement))
     changed = await session.execute(text("""
         UPDATE sticker_requests SET state=:state, operation_id=:operation,
+            operation_revision=revision, operation_digest=:digest,
             question=NULL, detail=NULL, resolved=unixepoch(),
             revision=(SELECT max(revision)+1 FROM sticker_requests)
         WHERE handle=:handle AND state='pending' AND revision=:revision AND request_id=:request
@@ -7544,6 +7548,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                                         resolution["operation_id"])):
                 return {"status": "invalid"}
             target = dict(handle=resolution["key"], revision=resolution["revision"],
+                          digest=hashlib.sha256((action + "\0" + body).encode()).hexdigest(),
                           operation=resolution["operation_id"].replace("-", ""), request=request_id)
             if action == "dismiss":
                 async with get_session() as session:

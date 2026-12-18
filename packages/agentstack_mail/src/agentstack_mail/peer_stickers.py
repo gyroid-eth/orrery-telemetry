@@ -251,10 +251,14 @@ def _bridge_instance(runtime, database_url):
     return label if isinstance(label, str) and label else "local"
 
 
+class _Unsent(dict):
+    """The local bridge provably received no bytes."""
+
+
 def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
     kind, desc = _load_bridge()
     if kind == "missing":
-        return {"status": "app_offline" if peer else "unconfigured"}
+        return _Unsent(status="app_offline" if peer else "unconfigured")
     if kind != "ok":
         return {"status": "disabled"}
     try:
@@ -283,7 +287,7 @@ def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
                 store.sticker_release(key, digest)
             except sqlite3.Error:
                 return {"status": "unconfirmed"}
-            return {"status": "app_offline"}
+            return _Unsent(status="app_offline")
         status = outcome
         try:
             receipt(key, digest, status)
@@ -338,7 +342,31 @@ def send(runtime: PeerMailRuntime | None, sender, request_id, question, detail, 
     if state != "created":
         return {"status": state}
     result = _display_routes(runtime, data, database_url)
+    if isinstance(result, _Unsent) or result.get("status") == "shown":
+        from contextlib import closing
+        try:
+            with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=rw", uri=True, timeout=2)) as db, db:
+                db.execute("""UPDATE sticker_requests SET display_status=?
+                    WHERE origin_instance=(SELECT instance_id FROM mail_instances WHERE id=1)
+                    AND sender_id=? AND request_id=? AND digest=? AND state='pending'""",
+                    ("unsent" if isinstance(result, _Unsent) else "shown",
+                     sender.id, request_id, _digest(data)))
+        except sqlite3.Error:
+            pass  # A lost receipt stays unconfirmed and cannot trigger another display.
     return dict(result, stored=True)
+
+
+LEDGER_COLUMNS = {
+    "operation_revision": "INTEGER", "operation_digest": "TEXT",
+    "display_status": "TEXT NOT NULL DEFAULT 'unconfirmed'",
+}
+
+
+def ledger_migrations(columns):
+    for name, definition in LEDGER_COLUMNS.items():
+        if name not in columns:
+            yield f"ALTER TABLE sticker_requests ADD COLUMN {name} {definition}"
+
 
 
 def _record_request(path, sender, data):
@@ -359,14 +387,23 @@ def _record_request(path, sender, data):
             created INTEGER NOT NULL, question TEXT, detail TEXT, color TEXT,
             state TEXT NOT NULL DEFAULT 'pending', operation_id TEXT UNIQUE, resolved INTEGER,
             PRIMARY KEY(origin_instance,sender_id,request_id))""")
+        columns = {r[1] for r in db.execute("PRAGMA table_info(sticker_requests)")}
+        for statement in ledger_migrations(columns):
+            db.execute(statement)
         db.execute("CREATE INDEX IF NOT EXISTS sticker_time ON sticker_requests(created)")
         db.execute("CREATE INDEX IF NOT EXISTS sticker_pending ON sticker_requests(state,revision)")
         key = (identity[0], sender.id, data["request"])
-        prior = db.execute("SELECT digest,state,generation FROM sticker_requests "
+        prior = db.execute("SELECT digest,state,generation,display_status FROM sticker_requests "
                            "WHERE origin_instance=? AND sender_id=? AND request_id=?", key).fetchone()
-        digest = _digest({k:v for k,v in data.items() if k != "file"})
+        digest = _digest(data)
         if prior:
-            return prior[1] if prior[0] == digest and prior[2] == sender.credential_generation else "id_conflict"
+            if prior[0] != digest or prior[2] != sender.credential_generation:
+                return "id_conflict"
+            if prior[1] != "pending" or prior[3] != "unsent":
+                return prior[1]
+            db.execute("""UPDATE sticker_requests SET display_status='unconfirmed'
+                          WHERE origin_instance=? AND sender_id=? AND request_id=?""", key)
+            return "created"
         if db.execute("SELECT count(*) FROM sticker_requests WHERE created>unixepoch()-60").fetchone()[0] >= 6:
             return "rate_limited"
         db.execute("""INSERT INTO sticker_requests

@@ -1,7 +1,9 @@
 """No installed runtime, device, or external delivery required."""
 import asyncio
+import hashlib
 import http.client
 import json
+import socket
 import sqlite3
 import uuid
 from types import SimpleNamespace
@@ -15,7 +17,7 @@ from test_mobile_push import env
 
 
 def operation(item):
-    return dict(key=item['key'], revision=item['revision'], operation_id=str(uuid.uuid4()))
+    return dict(origin_instance=item['origin_instance'], key=item['key'], revision=item['revision'], operation_id=str(uuid.uuid4()))
 
 
 @pytest.mark.asyncio
@@ -70,7 +72,9 @@ async def test_real_mail(tmp_path, monkeypatch):
                 request = dict(operation(item), text='確認済み')
                 def reply():
                     return notes.resolve(server._db,'reply',request,server._deliver_sticker)
-                assert await asyncio.to_thread(reply) == 200
+                assert await asyncio.gather(asyncio.to_thread(reply), asyncio.to_thread(reply)) == [200, 200]
+                for change in (dict(text='Changed'), dict(revision=request['revision']+1)):
+                    assert notes.resolve(server._db,'reply',dict(request,**change),None) == 409
                 assert await asyncio.to_thread(reply) == 200
                 assert notes.resolve(server._db,'dismiss',operation(item),None) == 409
                 assert page()['count'] == 0
@@ -79,6 +83,10 @@ async def test_real_mail(tmp_path, monkeypatch):
                                         (item['key'],)).fetchone() == (None,None)
                     assert conn.execute('SELECT body_md FROM messages WHERE sender_id=?',(row['id'],)).fetchall() == [('確認済み',)]
             await call('send_sticker', **dict(args, request_id='race'))
+            # Old ledgers may have unresolved requests before the next insert.
+            with sqlite3.connect(path) as legacy:
+                legacy.execute('ALTER TABLE sticker_requests DROP COLUMN operation_revision')
+                legacy.execute('ALTER TABLE sticker_requests DROP COLUMN operation_digest')
             [item] = page()['items']
             async def act(action):
                 value = operation(item)
@@ -118,7 +126,7 @@ def test_phone_boundary(enabled):
             headers={'Host':'phone.example.ts.net','Origin':cfg.public_origin,
                      'Tailscale-User-Login':cfg.owner_login,'Content-Type':'application/json',**overrides}
             client=http.client.HTTPConnection('localhost',port)
-            body=json.dumps(dict(operation(dict(key='a'*32,revision=1)),text='実値')) if suffix else None
+            body=json.dumps(dict(operation(dict(key='a'*32,revision=1,origin_instance='b'*32)),text='実値')) if suffix else None
             client.request('POST' if suffix else 'GET','/view/stickers'+suffix,body,headers)
             result=client.getresponse()
             assert result.getheader('Cache-Control')=='no-store'
@@ -136,6 +144,7 @@ def test_phone_boundary(enabled):
 
 def test_push(env):
     page=dict(status=200, revision=1,items=[])
+    env.service.sticker_pending=lambda key:dict(status=200,pending=True)
     env.service.stickers=lambda:page
     env.tick()
     env.state['demo']=True
@@ -173,13 +182,24 @@ def test_keyset_and_generation(tmp_path,monkeypatch):
         assert (len(first['items']),len(second['items']),second['before'])==(50,2,None)
         assert len({r['key'] for r in first['items']+second['items']})==52
         request=operation(first['items'][0])
+        from _dashboard_http_fixture import dashboard_http_fixture
+        with serving(dashboard_http_fixture(server)) as port:
+            client=authenticated(port,False)
+            assert client.stickers('pending',key=request['key'])==dict(status=200,pending=True)
+            assert client.stickers('pending',key='0'*32)==dict(status=200,pending=False)
+            client.sticker_bridge.close()
+        assert notes.page(conn,summary=True)['items'][0]['name']==''
+        conn.commit()
         def dismiss(project, name, request_id, resolution):
-            conn.execute("UPDATE sticker_requests SET state='dismissed',operation_id=?,revision=53 WHERE handle=?",
-                         (uuid.UUID(resolution['operation_id']).hex,resolution['key']))
+            conn.execute("UPDATE sticker_requests SET state='dismissed',operation_id=?,operation_digest=?,operation_revision=revision,revision=53 WHERE handle=?",
+                         (uuid.UUID(resolution['operation_id']).hex,hashlib.sha256(b'dismiss\0').hexdigest(),resolution['key']))
             return True
         assert notes.resolve(server._db,'dismiss',request,dismiss)==200
         assert notes.resolve(server._db,'dismiss',request,None)==200
         assert notes.resolve(server._db,'dismiss',dict(request,operation_id=str(uuid.uuid4())),None)==409
+        other = operation(second['items'][0])
+        assert notes.resolve(server._db,'dismiss',dict(other,operation_id=request['operation_id']),None)==409
+        assert notes.resolve(server._db,'dismiss',dict(other,origin_instance='0'*32),None)==409
         assert notes.page(conn)['revision']==53
         conn.commit()
         conn.execute('UPDATE agents SET credential_generation=2')
@@ -190,6 +210,7 @@ def test_keyset_and_generation(tmp_path,monkeypatch):
 def test_push_recheck(env):
     page=dict(status=200, revision=1, items=[])
     env.service.sticker_summary=lambda:page
+    env.service.sticker_pending=lambda key:dict(status=200,pending=True)
     env.service.stickers=lambda:page
     env.tick()
     def arrive(i):
@@ -205,8 +226,9 @@ def test_push_recheck(env):
         reads.append(True)
         return page if len(reads)==1 else {'items':[]}
     env.service.stickers=resolved
+    env.service.sticker_pending=lambda key:(reads.append(key) or dict(status=200,pending=False))
     arrive(4)
-    assert len(env.state['calls'])==1 and len(reads)==2
+    assert len(env.state['calls'])==1 and reads==[True,'4'*32]
 
 
 def test_worker_routes_without_agent():
@@ -226,19 +248,32 @@ events.notificationclick({notification:{data,close(){}},waitUntil:p=>p.then(()=>
 """,str(sw)],check=True)
 
 
+def authenticated(port, enabled=True):
+    client = relay.Upstream(port)
+    cfg = relay.Config('owner@example.test','https://phone.example.ts.net',upstream_port=port,
+                       input_enabled=enabled, phone_policy_reviewed=True)
+    client.sticker_bridge = notes.Bridge(cfg)
+    return client
+
+
 def test_pinned_peer_sticker_transport(tmp_path,monkeypatch):
     from test_peer_relay_bridge import _make_bridge_stack, _teardown_bridge_stack, _http_req
     stack = _make_bridge_stack(tmp_path,monkeypatch)
     try:
         port = stack['dash_httpd'].server_port
         assert _http_req(port,'GET','/api/peer-relay/node-b/view/stickers')[0]==403
-        upstream=relay.Upstream(port)
+        upstream=authenticated(port)
+        readonly=authenticated(port,False)
+        denied=readonly.peer_relay('POST','node-b','/view/stickers/dismiss',body=b'{}')
+        assert denied[0]==403
+        readonly.sticker_bridge.close()
         for method,tail in [('GET','?before=12'),('POST','/reply'),('POST','/dismiss')]:
             path='/view/stickers'+tail
             status,_,body,_,_=upstream.peer_relay(method,'node-b',path,body=b'{}' if method=='POST' else None)
             assert status==200 and json.loads(body)['path']==path
             assert 'x-orrery-stickers' not in stack['recorded'][-1]['headers']
     finally:
+        upstream.sticker_bridge.close()
         _teardown_bridge_stack(stack)
 
 
@@ -250,10 +285,40 @@ def test_summary_hitches_a_ride_on_roster(tmp_path, monkeypatch):
     monkeypatch.setattr(server,'DB_PATH',str(path))
     monkeypatch.setattr(server,'_roster_response_body',lambda *_args,**_kw:b'{"agents":[]}')
     with serving(dashboard_http_fixture(server)) as port:
-        client=relay.Upstream(port)
+        client=authenticated(port)
         assert client('agents')=={'agents':[]}
         assert client.sticker_summary==dict(status=200,revision=0,count=0,items=[],before=None)
         assert client.stickers('list')==client.sticker_summary
+        readonly=authenticated(port,False)
+        assert readonly.stickers('dismiss',**operation(dict(key='a'*32,revision=1,origin_instance='b'*32)))['status']==403
+        readonly.sticker_bridge.close()
+        from dashboard import mobile_settings
+        settings=tmp_path/'settings.json'
+        cfg=relay.Config('owner@example.test','https://phone.example.ts.net',upstream_port=port,
+                         input_enabled=True,phone_policy_reviewed=True)
+        mobile_settings.save(dict(access=True,send=False,public_origin=cfg.public_origin,
+                                  owner_login=cfg.owner_login,upstream_port=port,
+                                  policy_reviewed_at='2026-01-01T00:00:00Z'),settings)
+        managed=relay.Upstream(port)
+        managed.sticker_bridge=notes.Bridge(cfg,settings)
+        assert managed.stickers('list')['status']==200
+        assert managed.stickers('dismiss',**operation(dict(key='a'*32,revision=1,origin_instance='b'*32)))['status']==403
+        managed.sticker_bridge.path.chmod(0o644)
+        assert managed.stickers('list')['status']==403
+        managed.sticker_bridge.close()
+        client.sticker_bridge.secret = uuid.uuid4().bytes
+        assert client.stickers('list')['status']==403
+        proof = authenticated(port)
+        signature = proof.sticker_bridge.header('POST',notes.PATH,body=b'{}')
+        for header in ('1',signature):
+            conn=http.client.HTTPConnection('localhost',port)
+            conn.request('POST',notes.PATH,'{"action":"list"}',
+                         {'Host':f'{socket.gethostbyname("localhost")}:{port}',
+                          'Content-Type':'application/json','X-Orrery-Stickers':header})
+            assert conn.getresponse().status==403
+            conn.close()
+        proof.sticker_bridge.close()
+        client.sticker_bridge.close()
         # A normal dashboard request does not acquire access to the bridge.
         con=http.client.HTTPConnection('localhost',port)
         con.request('POST',notes.PATH,'{}',{'Content-Type':'application/json'})
@@ -267,3 +332,87 @@ def test_storage_failure_precedes_display(tmp_path,monkeypatch):
     result=peer_stickers.send(None,sender,'sample','Question?',None,
                               database_url='sqlite:///'+str(tmp_path/'missing.db'))
     assert result=={'status':'storage_unavailable'}
+
+def test_push_retries_failed_fetch(env):
+    page=dict(status=200, revision=1, items=[])
+    env.service.sticker_summary=lambda:page
+    env.service.stickers=lambda:dict(status=503)
+    env.tick()
+    page.update(revision=2,items=[dict(key='b'*32,revision=2,question='Private')])
+    env.tick()
+    assert env.service.sticker_revision==1
+    env.service.stickers=lambda:page
+    env.service.sticker_pending=lambda key:dict(status=503)
+    env.tick()
+    assert env.service.sticker_revision==1
+    env.service.sticker_pending=lambda key:dict(status=200,pending=True)
+    env.tick(count=2)
+    assert len(env.state['calls'])==1 and env.service.sticker_revision==2
+
+
+def test_demo_summary_never_reuses_plaintext():
+    state={'on':False}
+    handler=SimpleNamespace(server=SimpleNamespace(mobile_can_send=lambda:True,
+        mobile_demo=SimpleNamespace(status=lambda:state)))
+    page=dict(items=[dict(name='Private',question='Private',detail='Private')])
+    assert 'Private' in str(relay.Handler._project_stickers(handler,page))
+    state['on']=True
+    assert 'Private' not in str(relay.Handler._project_stickers(handler,page,summary=True))
+    assert 'Private' not in str(relay.Handler._project_stickers(handler,page))
+    state.clear()
+    assert 'Private' not in str(relay.Handler._project_stickers(handler,page))
+
+
+@pytest.mark.parametrize('outcome',['shown','unconfirmed'])
+def test_bridge_release_and_file_digest(tmp_path,monkeypatch,outcome):
+    path=tmp_path/'fixture.db'
+    actor=SimpleNamespace(id=1,name='Example',project_id=1,credential_generation=1,
+                          registration_token=uuid.uuid4().hex)
+    with sqlite3.connect(path) as conn:
+        conn.executescript("""
+          CREATE TABLE mail_instances(id,instance_id);
+          INSERT INTO mail_instances VALUES(1,'fixture');
+          CREATE TABLE agents(id,name,project_id,credential_generation,registration_token,retired_at);
+        """)
+        conn.execute("INSERT INTO agents VALUES(1,'Example',1,1,?,NULL)",(actor.registration_token,))
+    monkeypatch.setattr(peer_stickers.sys,'platform','linux')
+    monkeypatch.setattr(peer_stickers,'_load_bridge',lambda:('ok',{}))
+    attempts=iter([peer_stickers._BRIDGE_UNREACHABLE,outcome])
+    monkeypatch.setattr(peer_stickers,'_post_bridge',lambda *args:next(attempts))
+    def send(file='/example/one'):
+        return peer_stickers.send(None,actor,'example','Question',None,file=file,
+                                  database_url='sqlite+aiosqlite:///'+str(path))
+    assert send()['status']=='app_offline'
+    assert send('/example/two')['code']==409
+    assert send()['status']==outcome
+    assert send()['status']=='pending'
+    with sqlite3.connect(path) as conn:
+        assert '/example/' not in str(conn.execute('SELECT * FROM sticker_requests').fetchall())
+
+
+def test_deck_origin_isolation():
+    import subprocess
+    from pathlib import Path
+    script=Path(__file__).parents[1]/'dashboard/mobile/stickers.js'
+    subprocess.run(['node','-e',"""
+const assert=require('assert'),fs=require('fs');
+const element=()=>({setAttribute(){},append(){},replaceChildren(){},querySelector(){},addEventListener(){}});
+global.document={body:element(),createElement:element,createElementNS:element,getElementById:element};
+global.location={pathname:'/'};
+global.window={addEventListener(){}};
+global.MutationObserver=class{observe(){}};
+eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};',
+ '={observe,source,rows,bind,drafts,operations};'));
+const {observe,source,rows,bind,drafts,operations}=window.OrreryStickers;
+for(const n of ['a','b']){
+ observe({origin_instance:n.repeat(32),count:1,revision:2},n);
+ const s=source(n),r=bind(s,{key:'c'.repeat(32)});
+ s.rows=[r];drafts.set(r.uid,n);operations.set(r.uid+'reply',n);
+}
+assert.equal(rows().length,2);
+assert.deepStrictEqual(rows().map(r=>drafts.get(r.uid)),['a','b']);
+observe({origin_instance:'d'.repeat(32),count:0,revision:1},'a');
+assert.equal(rows().length,1);
+assert.deepStrictEqual([...drafts.values()],['b']);
+assert.deepStrictEqual([...operations.values()],['b']);
+""",str(script)],check=True)

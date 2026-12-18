@@ -236,6 +236,8 @@ class PushService:
         self.roster, self.history, self.demo = roster, history, demo
         self.stickers = None
         self.sticker_summary = None
+        self.sticker_pending = None
+        self.sticker_origin = None
         self.sticker_revision = None
         self.live_roster = live_roster
         self.enabled, self.sender, self.ready, self.clock = enabled, sender, ready, clock
@@ -474,25 +476,36 @@ class PushService:
         page = (self.sticker_summary or self.stickers)()
         if not page or page.get("status") != 200:
             return
-        previous, self.sticker_revision = self.sticker_revision, page["revision"]
-        if previous is None or previous >= self.sticker_revision:
+        identity = page.get("origin_instance")
+        previous, revision = self.sticker_revision, page["revision"]
+        if previous is None or identity != self.sticker_origin:
+            self.sticker_origin = identity
+            self.sticker_revision = revision
+            return
+        if previous >= revision:
             return
         with self.lock:
             devices = [k for k, d in self.devices.items() if d["reply_needed"]]
         if not devices or not any(item["revision"] > previous for item in page["items"]):
+            self.sticker_revision = revision
             return
         if self.sticker_summary:
             page = self.stickers()
+            if (not page or page.get("status") != 200 or page.get("origin_instance") != identity
+                    or page.get("revision", -1) < revision):
+                return
         for row in page["items"]:
             if row["revision"] <= previous:
                 continue
             for key in devices:
                 # Handles are random per request on the originating Mail instance.
-                event = digest(["sticker", row["key"], key])
+                event = digest(["sticker", identity, row["key"], key])
                 if not self._fresh(observed) or self.stop.is_set():
                     return
-                current = self.stickers()
-                if not any(r["key"] == row["key"] for r in current.get("items", ())):
+                current = self.sticker_pending(row["key"]) if self.sticker_pending else None
+                if not current or current.get("status") != 200 or type(current.get("pending")) is not bool:
+                    return
+                if not current["pending"]:
                     break
                 demo = self._demo_state()
                 with self.lock:
@@ -518,6 +531,8 @@ class PushService:
                     elif code in (404, 410):
                         self.devices.pop(key, None)
                         self._save()
+
+        self.sticker_revision = revision
 
     def tick(self):
         # Never hold the settings lock while adapters/DNS/TLS wait. A slow

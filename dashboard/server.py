@@ -18170,7 +18170,10 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
                                                   for k in ("revision", "count")):
             stats = None
         else:
+            identity = stats.get("origin_instance")
             stats = {"revision": stats["revision"], "count": stats["count"]}
+            if isinstance(identity, str) and re.fullmatch("[0-9a-f]{32}", identity):
+                stats["origin_instance"] = identity
         raw_edges = resp.get("peer_edges") if isinstance(resp.get("peer_edges"), list) else []
         validated_local_edges = _validate_remote_local_edges(peer["label"], resp.get("local_edges"))
         raw_style_in = resp.get("machine_style")
@@ -18815,7 +18818,7 @@ class Handler(BaseHTTPRequestHandler):
                 from dashboard import mobile_stickers
             except ModuleNotFoundError:
                 import mobile_stickers
-            if not mobile_stickers.trusted(self):
+            if not mobile_stickers.trusted(self, write=method == "POST"):
                 self.close_connection = True
                 self._send(403, b'{"error":"request_denied"}', "application/json")
                 return
@@ -18875,6 +18878,12 @@ class Handler(BaseHTTPRequestHandler):
             body_bytes = self.rfile.read(content_length) if content_length > 0 else b""
             if len(body_bytes) != content_length:
                 self._send(400, b'{"ok":false,"error":"truncated_request_body"}', "application/json; charset=utf-8")
+                return
+
+            if relay_path.startswith("/view/stickers") and not mobile_stickers.trusted(
+                    self, write=True, body=body_bytes):
+                self.close_connection = True
+                self._send(403, b'{"error":"request_denied"}', "application/json")
                 return
 
         req_headers: dict[str, str] = {}
