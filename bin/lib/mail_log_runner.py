@@ -247,7 +247,7 @@ def _is_strict_candidate_comm(comm: str) -> bool:
 
 def _is_python_exe(executable: str) -> bool:
     base = os.path.basename(executable)
-    return base.startswith("python") or base.endswith("python3") or "/Python.framework/" in executable
+    return base.startswith("python") or base.endswith("python3") or _framework_version_root(executable, require_app=True) is not None
 
 
 def _parse_linux_stat_status(pid: int) -> tuple[str, tuple[int, int, int, str, str] | None]:
@@ -561,8 +561,8 @@ def _birth_not_before(child_birth: str, parent_birth: str) -> bool:
     return False
 
 
-def _framework_version_root(executable: str) -> Path | None:
-    """Return the resolved '.../Python.framework/Versions/<ver>' prefix, if any."""
+def _framework_version_root(executable: str, *, require_app: bool = False) -> Path | None:
+    """Return '.../Python.framework/Versions/<ver>' only for recognized Framework Python executables."""
     if not executable or not os.path.isabs(executable):
         return None
     try:
@@ -570,18 +570,34 @@ def _framework_version_root(executable: str) -> Path | None:
     except OSError:
         return None
     parts = resolved.parts
-    for idx in range(len(parts) - 2):
+    for idx in range(len(parts) - 3):
         if parts[idx] == "Python.framework" and parts[idx + 1] == "Versions" and parts[idx + 2]:
-            return Path(*parts[: idx + 3])
+            tail = parts[idx + 3 :]
+            is_app = tail == ("Resources", "Python.app", "Contents", "MacOS", "Python")
+            is_bin = len(tail) == 2 and tail[0] == "bin" and (tail[1].startswith("python") or tail[1].endswith("python3"))
+            if is_app or (not require_app and is_bin):
+                return Path(*parts[: idx + 3])
     return None
 
 
 def _shebang_interpreter(entry: Path) -> str:
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
     try:
-        with entry.open("rb") as fh:
-            first_line = fh.readline(256)
+        fd = os.open(entry, flags)
     except OSError:
         return ""
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return ""
+        head = os.read(fd, 256)
+    except OSError:
+        return ""
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    first_line = head.splitlines()[0] if head else b""
     if not first_line.startswith(b"#!"):
         return ""
     tokens = first_line[2:].decode("utf-8", "surrogateescape").strip().split()
@@ -600,40 +616,32 @@ def _entry_matches_interpreter(py_exec: str, entry: str) -> bool:
         return False
     if py_dir in {entry_dir, entry_real_dir}:
         return True
-    if "/Python.framework/" not in py_exec:
-        return False
-    fw_root = _framework_version_root(py_exec)
+    fw_root = _framework_version_root(py_exec, require_app=True)
     if fw_root is None:
         return False
     shebang = _shebang_interpreter(entry_path)
-    if shebang:
-        if not (os.path.isabs(shebang) and _is_python_exe(shebang)):
-            return False
-        try:
-            shebang_dir = Path(os.path.abspath(shebang)).parent
-        except OSError:
-            return False
-        if shebang_dir not in {entry_dir, entry_real_dir}:
-            return False
-        return _framework_version_root(shebang) == fw_root
-    for search_dir in (entry_dir, entry_real_dir):
-        try:
-            candidates = list(search_dir.iterdir())
-        except OSError:
-            continue
-        for candidate in candidates:
-            if _is_python_exe(candidate.name) and _framework_version_root(str(candidate)) == fw_root:
-                return True
-    return False
+    if not (shebang and os.path.isabs(shebang) and _is_python_exe(shebang)):
+        return False
+    try:
+        shebang_dir = Path(os.path.abspath(shebang)).parent
+    except OSError:
+        return False
+    if shebang_dir not in {entry_dir, entry_real_dir}:
+        return False
+    return _framework_version_root(shebang) == fw_root
 
 
-def _parse_foreground_options(arguments: list[str] | None) -> tuple[str, str, str, str] | None:
+def _parse_foreground_options(
+    arguments: list[str] | None,
+    *,
+    verify_interpreter: bool = True,
+) -> tuple[str, str, str, str] | None:
     """Return (env_file, server_executable, fresh_config, fresh_port) for foreground invocations."""
     if not arguments or len(arguments) < 4:
         return None
+    needs_shebang_check = False
     if _is_python_exe(arguments[0]) and os.path.isabs(arguments[1]) and os.path.basename(arguments[1]) == "agentstack-mail-service":
-        if not _entry_matches_interpreter(arguments[0], arguments[1]):
-            return None
+        needs_shebang_check = True
         rest = arguments[2:]
     elif os.path.isabs(arguments[0]) and os.path.basename(arguments[0]) == "agentstack-mail-service":
         rest = arguments[1:]
@@ -657,6 +665,8 @@ def _parse_foreground_options(arguments: list[str] | None) -> tuple[str, str, st
     env_file = opts.get("--env-file", "")
     if not env_file:
         return None
+    if verify_interpreter and needs_shebang_check and not _entry_matches_interpreter(arguments[0], arguments[1]):
+        return None
     return (
         env_file,
         opts.get("--server-executable", ""),
@@ -679,11 +689,8 @@ def _matches_same_venv_python(child_exec: str, server_exec: str) -> bool:
         return False
     if child_dir == server_dir and os.path.basename(child_exec) == os.path.basename(server_exec):
         return True
-    if "/Python.framework/" in child_exec:
-        fw_root = _framework_version_root(child_exec)
-        if fw_root is not None and _framework_version_root(server_exec) == fw_root:
-            return True
-    return False
+    fw_root = _framework_version_root(child_exec, require_app=True)
+    return fw_root is not None and _framework_version_root(server_exec) == fw_root
 
 
 def _matches_fresh_server(
@@ -744,7 +751,7 @@ def _matches_server_executable(child_argv: list[str] | None, server_exec: str) -
             pass
     if _is_python_exe(child_argv[0]) and len(child_argv) >= 2 and os.path.isabs(child_argv[1]):
         try:
-            if _entry_matches_interpreter(child_argv[0], child_argv[1]) and Path(os.path.realpath(child_argv[1])) == expected_real:
+            if Path(os.path.realpath(child_argv[1])) == expected_real and _entry_matches_interpreter(child_argv[0], child_argv[1]):
                 return True
         except OSError:
             pass
@@ -771,13 +778,15 @@ def _is_managed_cross_session_child(
         if service_root is not None:
             return _owns_render_artifact(loop_path, "run-agentstack-mail.sh", service_root, trusted_renders, exact_runner)
         return os.path.basename(loop_path) == "run-agentstack-mail.sh"
-    opts = _parse_foreground_options(parent.argv)
+    opts = _parse_foreground_options(parent.argv, verify_interpreter=False)
     if not opts:
         return False
     svc_env, server_exec, fresh_config, fresh_port = opts
     if require_owned_env:
         if service_root is None or not _owns_render_artifact(svc_env, "service.env", service_root, trusted_renders, exact_env):
             return False
+    if parent.argv and _is_python_exe(parent.argv[0]) and not _entry_matches_interpreter(parent.argv[0], parent.argv[1]):
+        return False
     if fresh_config or fresh_port:
         return _matches_fresh_server(child.argv, server_exec, fresh_config, fresh_port)
     return _matches_server_executable(child.argv, server_exec)
@@ -817,7 +826,7 @@ def _walk_descendants(
             if restrict_cross_session and child.sid != session_sid:
                 if child.argv_error:
                     if unverified is not None and (
-                        _is_log_runner_argv(cur.argv) or _parse_foreground_options(cur.argv) is not None
+                        _is_log_runner_argv(cur.argv) or _parse_foreground_options(cur.argv, verify_interpreter=False) is not None
                     ):
                         unverified.append(child.pid)
                     continue
@@ -1188,12 +1197,6 @@ def _loop_script(arguments: list[str] | None) -> str:
     return ""
 
 
-def _parse_foreground_env(arguments: list[str] | None) -> str:
-    """Detect direct or Linux-shebang agentstack-mail-service foreground invocations."""
-    opts = _parse_foreground_options(arguments)
-    return opts[0] if opts else ""
-
-
 def _is_log_runner_argv(arguments: list[str] | None) -> str:
     if not arguments or len(arguments) < 5:
         return ""
@@ -1307,9 +1310,10 @@ def cleanup_managed_processes(
             root_pids.append(pid)
             continue
         if include_service:
-            svc_env = _parse_foreground_env(rec.argv)
-            if svc_env and _owns_render_artifact(svc_env, "service.env", trusted_root, trusted_renders, exact_env):
-                root_pids.append(pid)
+            opts = _parse_foreground_options(rec.argv, verify_interpreter=False)
+            if opts and _owns_render_artifact(opts[0], "service.env", trusted_root, trusted_renders, exact_env):
+                if not _is_python_exe(rec.argv[0]) or _entry_matches_interpreter(rec.argv[0], rec.argv[1]):
+                    root_pids.append(pid)
 
     if not root_pids:
         if unverified_enum:

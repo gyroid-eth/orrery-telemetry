@@ -1258,3 +1258,80 @@ def test_macos_framework_python_argv0_matching_and_negative_controls(tmp_path):
         [str(fw311_app), "-m", "agentstack_mail.fresh_cli", "serve", "--config", str(fresh_cfg), "--port", "19876"],
         str(venv_py), str(fresh_cfg), "19876",
     ) is False
+
+    # Same-version non-Python.app binary (arbitrary tail under Versions/3.12) must be rejected.
+    other_tool_312 = fw312 / "Resources" / "OtherTool" / "Helper"
+    other_tool_312.parent.mkdir(parents=True, exist_ok=True)
+    other_tool_312.write_text("", encoding="utf-8")
+    assert runner_mod._is_python_exe(str(other_tool_312)) is False
+    other_py_312 = fw312 / "Resources" / "OtherTool" / "python_helper"
+    other_py_312.write_text("", encoding="utf-8")
+    for candidate_312 in (other_tool_312, other_py_312):
+        assert runner_mod._parse_foreground_options([
+            str(candidate_312), str(entry), "foreground", "--env-file", str(env_file),
+        ]) is None
+        assert runner_mod._matches_same_venv_python(str(candidate_312), str(venv_py)) is False
+        assert runner_mod._matches_fresh_server(
+            [str(candidate_312), "-m", "agentstack_mail.fresh_cli", "serve", "--config", str(fresh_cfg), "--port", "19876"],
+            str(venv_py), str(fresh_cfg), "19876",
+        ) is False
+
+    # Missing entry even with adjacent venv python3, or broken/relative/sh shebang, must fail closed.
+    missing_entry = venv_bin / "agentstack-mail-service-missing"
+    assert runner_mod._entry_matches_interpreter(str(fw312_app), str(missing_entry)) is False
+    assert runner_mod._parse_foreground_options([
+        str(fw312_app), str(missing_entry), "foreground", "--env-file", str(env_file),
+    ]) is None
+    for idx, bad_head in enumerate(["", "#!\n", "#!python3\n", "#!/bin/sh\n"]):
+        bad_entry = venv_bin / f"bad-{idx}-agentstack-mail-service"
+        bad_entry.write_text(bad_head, encoding="utf-8")
+        assert runner_mod._entry_matches_interpreter(str(fw312_app), str(bad_entry)) is False
+
+    # Symlink and FIFO entry must be rejected quickly without following or blocking.
+    sym_dir = tmp_path / "sym_venv" / "bin"
+    sym_dir.mkdir(parents=True)
+    sym_entry = sym_dir / "agentstack-mail-service"
+    sym_entry.symlink_to(entry)
+    assert runner_mod._shebang_interpreter(sym_entry) == ""
+    assert runner_mod._entry_matches_interpreter(str(fw312_app), str(sym_entry)) is False
+
+    fifo_dir = tmp_path / "fifo_venv" / "bin"
+    fifo_dir.mkdir(parents=True)
+    fifo_entry = fifo_dir / "agentstack-mail-service"
+    os.mkfifo(fifo_entry)
+    assert runner_mod._shebang_interpreter(fifo_entry) == ""
+    assert runner_mod._entry_matches_interpreter(str(fw312_app), str(fifo_entry)) is False
+
+
+def test_cleanup_skips_shebang_read_for_foreign_env_before_opening_fifo(tmp_path, monkeypatch):
+    """cleanup_managed_processes must filter out foreign service.env before opening entry files."""
+    runner_mod = _load_log_runner()
+    owned_root = tmp_path / "owned" / "mail-service"
+    owned_root.mkdir(parents=True)
+    foreign_env = tmp_path / "foreign" / "renders" / "r1" / "service.env"
+    foreign_env.parent.mkdir(parents=True)
+    foreign_env.write_text("AGENTSTACK_MAIL_HTTP_PORT=0\n", encoding="utf-8")
+
+    fw312_app = (
+        tmp_path / "Library" / "Frameworks" / "Python.framework" / "Versions" / "3.12"
+        / "Resources" / "Python.app" / "Contents" / "MacOS" / "Python"
+    )
+    fw312_app.parent.mkdir(parents=True)
+    fw312_app.write_text("", encoding="utf-8")
+    fifo_entry = tmp_path / "fifo_venv" / "bin" / "agentstack-mail-service"
+    fifo_entry.parent.mkdir(parents=True)
+    os.mkfifo(fifo_entry)
+
+    records = {
+        9200: runner_mod._ProcRecord(
+            9200, 1, 9200, 9200, "linux:10", "python3",
+            [str(fw312_app), str(fifo_entry), "foreground", "--env-file", str(foreign_env)],
+        ),
+    }
+    monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: records)
+    monkeypatch.setattr(
+        runner_mod,
+        "_shebang_interpreter",
+        lambda _path: (_ for _ in ()).throw(AssertionError("should not read entry when env is foreign")),
+    )
+    assert runner_mod.cleanup_managed_processes(service_root=owned_root, include_service=True) == 0
