@@ -31,6 +31,12 @@ Create the virtual environment under the repository, for example at `.venv`, and
 }
 ```
 
+With a binding, `orrery_list_agents` defaults to running rows. To find resume candidates, use `{"running_only": false, "query": "review", "limit": 10}`. This includes stopped entries from the last 30 days locally and the peer snapshot. The optional `query` accepts up to 128 characters without controls. It trims surrounding spaces and matches substrings of the name, role or machine case-insensitively.
+
+`total` and `summary` reflect all matches before the optional `limit` (1–100). `count` gives the number returned. Use `summary.agents.running` for the running agent count, broken down into `working`, `waiting` and `unknown`. Relays (`entity_kind: "bridge"`) appear separately in `summary.bridges`. `self_identity` identifies the authenticated binding. `is_self` prioritizes a local ID match and allows a name fallback only for local project rows missing an ID.
+
+Running rows with `ask`, `stalled` or empty activity count as `unknown`. When Dashboard fills a running peer's empty state with `wait`, Dot cannot distinguish it from observed waiting and counts it as `waiting`. If either the peer machine or its row reports `directory_stale: true`, Dot returns `running: null` and excludes the row from running counts. It remains searchable with `running_only: false`.
+
 The other defenses and limits are as follows.
 
 - **SSRF defense:** Notification webhooks use HTTPS on port 443 only. Each attempt resolves the host once and requires every resolved IP to be globally routable. Private, loopback, link-local, multicast, reserved, unspecified, CGNAT (`100.64.0.0/10`), NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), 6to4, Teredo, IPv4-mapped, and scoped IPv6 addresses are rejected. The connection is pinned to the validated IP while TLS verifies the original hostname. Redirects are not followed.

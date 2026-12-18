@@ -303,8 +303,8 @@ def _revoke_failed_steer_observation(env, path, observed_ns, observation=None):
 
 def _supports_agy_steer(version):
     # Empty queues omit pending_input_count. Recheck that contract for each new minor.
-    match = isinstance(version, str) and re.fullmatch(r"1\.5\.([1-9][0-9]{1,5})", version)
-    return bool(match) and int(match[1]) >= 21
+    match = isinstance(version, str) and re.fullmatch(r"1\.([56])\.(0|[1-9][0-9]{0,5})", version)
+    return bool(match) and (match[1] == "6" or int(match[2]) >= 21)
 
 
 def _observe_steer_status(env, payload):
@@ -744,7 +744,7 @@ def _prompt_with_mcp_tools(prompt, *, managed_mail, parent, browser_mode):
     return "\n\n".join([*instructions, prompt])
 
 
-def terminal_settings(home, sandbox: bool | None, *, child_browser=False):
+def terminal_settings(home, sandbox: bool | None, *, managed_child=False):
     try:
         configured = json.loads((home / ".gemini/antigravity-cli/settings.json").read_text())
     except (OSError, ValueError):
@@ -758,7 +758,7 @@ def terminal_settings(home, sandbox: bool | None, *, child_browser=False):
         # Auto requires the terminal sandbox. Allow shell commands in
         # accept-edits mode while preserving higher-priority deny and ask rules.
         grants = ["command(*)"]
-        if child_browser and all("execute_url(*)" not in permissions.get(key, ()) for key in ("deny", "ask")):
+        if managed_child and all("execute_url(*)" not in permissions.get(key, ()) for key in ("deny", "ask")):
             grants.append("execute_url(*)")
         allow = list(dict.fromkeys([*permissions.get("allow", ()), *grants]))
         permissions = {**permissions, "allow": allow}
@@ -814,7 +814,7 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
     if screen_mode is None:
         screen_mode = child_tools.screen_mode(selection)
     browser_rules = _managed_browser_approval_rules(home, cwd, config_dir, selection, screen_mode)
-    settings = terminal_settings(home, sandbox, child_browser=not standalone and bool(browser_rules))
+    settings = terminal_settings(home, sandbox, managed_child=not standalone)
     if steer_mode is not None:
         # Pass the observed delivery setting to agy itself so the launch uses
         # the same mode as the proof, even if settings.json changes at exec.
@@ -1380,13 +1380,34 @@ def status(runtime, name, payload):
     print(" · ".join(details))
 
 
-def _workspace_protected_roots(cwd, runtime):
+def _workspace_protected_roots(cwd, runtime, *, external):
     install = Path(os.environ.get("AGENTSTACK_HOME") or _home()).resolve()
+    if external:
+        return runtime.resolve(), install
     worktrees = Path(os.environ.get("AGENTSTACK_WORKTREE_ROOT") or install / "worktrees").resolve()
     # An explicitly selected managed worktree can live under the installation.
     if cwd != worktrees and cwd.is_relative_to(worktrees) and not install.is_relative_to(worktrees):
         return (runtime.resolve(),)
     return runtime.resolve(), install
+
+
+def _protected_ancestor(path, roots):
+    # A case-insensitive volume may preserve the caller's spelling in resolve().
+    # Missing descendants still inherit the identity of an existing directory.
+    identities = []
+    for root in roots:
+        try:
+            identities.append(root.stat())
+        except FileNotFoundError:
+            continue
+    for ancestor in (path, *path.parents):
+        try:
+            metadata = ancestor.stat()
+        except FileNotFoundError:
+            continue
+        if any(os.path.samestat(metadata, identity) for identity in identities):
+            return True
+    return False
 
 
 def _instance_active():
@@ -1633,25 +1654,41 @@ def user_guard(event, cwd, *, post=False):
     return _run_guard_hooks([hook], payload, cwd)
 
 
-def guard(event, cwd, *, runtime, instance=False, standalone=False, post=False):
+def guard(event, cwd, *, runtime, instance=False, standalone=False, worktree=True, post=False):
     tool = event["toolCall"]
     name, args = tool["name"], tool["args"]
     inputs = {}
     overwrite = None
     reservation_target = None
-    protected = _workspace_protected_roots(cwd, runtime)
+    shared = not standalone and worktree is False and not _terminal_sandbox(False)
+
+    def blocked_location(path, *, edit=False):
+        inside = path.is_relative_to(cwd)
+        external = shared and not inside
+        if not inside and not (standalone or shared):
+            return True
+        roots = _workspace_protected_roots(cwd, runtime, external=external)
+        if any(path.is_relative_to(root) for root in roots):
+            return True
+        if external and _protected_ancestor(path, roots):
+            return True
+        parts = path.relative_to(cwd).parts if inside else path.parts
+        if (edit or external) and any(part.casefold() == ".git" for part in parts):
+            return True
+        if edit and external:
+            folded = Path(str(path).casefold())
+            return any(folded.match(pattern) for pattern in (
+                ".agents/hooks.json", ".agents/mcp_config.json", TOOL_REFUSAL_RULE))
+        return False
+
     if post and (name not in WRITE_TOOLS or event.get("error") not in (None, "", False)):
         return {"decision": "allow"}
     if name in WRITE_TOOLS:
         mode, path_key = WRITE_TOOLS[name]
         target = (cwd / Path(args[path_key])).resolve()
-        inside = target.is_relative_to(cwd)
-        parts = target.relative_to(cwd).parts if inside else target.parts
         if not post and (args.get("IsArtifact") or (instance and args.get("ArtifactMetadata"))
-                or (not standalone and not inside)
-                or any(target.is_relative_to(root) for root in protected)
-                or any(part.casefold() == ".git" for part in parts)
-                    or target == (cwd / TOOL_REFUSAL_RULE).resolve()
+                or blocked_location(target, edit=True)
+                or target == (cwd / TOOL_REFUSAL_RULE).resolve()
                 or target in {(cwd / ".agents" / filename).resolve()
                               for filename in ("hooks.json", "mcp_config.json")}):
             return {"decision": "deny", "reason": "Edit files only in the child worktree"}
@@ -1660,7 +1697,7 @@ def guard(event, cwd, *, runtime, instance=False, standalone=False, post=False):
             reservation_target = args[path_key]
     elif name == "run_command":
         workdir = (cwd / Path(args.get("Cwd") or cwd)).resolve()
-        if (not standalone and not workdir.is_relative_to(cwd)) or any(workdir.is_relative_to(root) for root in protected):
+        if blocked_location(workdir):
             return {"decision": "deny", "reason": "Run the command inside the child worktree"}
         if args.get("BypassSandbox") and os.environ.get("AGENTSTACK_CHILD_SANDBOX") == "on":
             return {"decision": "deny", "reason": "Use a sandboxed command inside the child worktree"}
@@ -1812,6 +1849,7 @@ def main():
                                                 project_key=os.environ["AGENTSTACK_PROJECT_KEY"])
                 plan = state["gemini_launch"]
                 decision = guard(event, Path(plan["cwd"]), runtime=runtime, post=post,
+                                 worktree=plan.get("worktree"),
                                  instance=active, standalone=active and plan.get("standalone") is True)
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
             decision = {"decision": "deny", "reason": "ORRERY could not check the child worktree"}

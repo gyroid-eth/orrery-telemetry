@@ -70,9 +70,25 @@ Legacy Claude children inherit the installed Bash hook. Legacy Antigravity insta
 
 In **instance scope**, Antigravity CLI uses user-level hooks for direct launches. For an interactive managed launch, the user hooks verify the launch record and the managed hooks before deferring the check and release to those hooks. The same common block that Claude and Codex receive is written to `~/.gemini/config/AGENTS.md` in both project and instance scope, and every session, including children, reads it there. The workspace does not carry a second copy.
 
-Managed interactive Antigravity CLI sessions support Steer on stable 1.5.x releases starting with 1.5.21. Versions 1.6.0 and later remain blocked pending verification of statusLine queue reporting and send behavior.
+Managed interactive Antigravity CLI sessions support Steer on stable 1.5.x releases starting with 1.5.21 and on stable 1.6.x releases. Versions 1.7.0 and later remain blocked pending verification of statusLine queue reporting and send behavior.
+
+When the terminal sandbox is disabled, managed Antigravity children receive `execute_url(*)` for built-in URL fetching at launch and resume, even with `browser_mode` set to `ego` or `off`. The launcher skips this grant if the same rule appears in `permissions.deny` or `permissions.ask`. Standalone launches and Chrome DevTools MCP permissions are unchanged.
 
 Codex uses the enabled and human-reviewed ORRERY plugin hooks, and reservations go through the shared core check.
+
+### Child access from a shared folder
+
+For parented children launched with `worktree: false` and `AGENTSTACK_CHILD_SANDBOX=off`, ORRERY allows edits and command working directories outside the launch directory under the settings below. Native approval rules and reservation checks for protected roots still apply.
+
+| Harness | Effective setting |
+| --- | --- |
+| Claude Code | `sandbox.enabled=false` |
+| Codex | `--sandbox danger-full-access` |
+| dsh | New launches default to `danger-full-access`. A separate approval mode takes precedence. |
+| Hermes | `TERMINAL_ENV=local`. An explicit Workspace selection takes precedence. |
+| Interactive Antigravity CLI | Edit tool targets and the initial `Cwd` of `run_command` can use external paths. |
+
+Antigravity keeps these two paths inside the launch directory for sandboxed children and children with a missing or true `worktree` flag. This path check does not constrain directory changes after the command starts. Shared children retain checks for installation and runtime paths, Git metadata, managed configuration files and key reads.
 
 ### Preventing accidental tmux server shutdown
 
