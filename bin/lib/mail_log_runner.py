@@ -214,6 +214,7 @@ class _ProcRecord:
     birth: str
     comm: str
     argv: list[str] | None = None
+    argv_error: bool = False
 
 
 @dataclass
@@ -237,34 +238,58 @@ def _is_candidate_comm(comm: str) -> bool:
     return name in _SHELL_BASENAMES or name.startswith(_MAIL_COMM_PREFIXES)
 
 
+def _is_strict_candidate_comm(comm: str) -> bool:
+    name = os.path.basename(comm).lower()
+    return name in _SHELL_BASENAMES or name.startswith(("run-agentstack-", "agentstack-mail", "mail_log_runner"))
+
+
 def _is_python_exe(executable: str) -> bool:
     base = os.path.basename(executable)
     return base.startswith("python") or base.endswith("python3") or "/Python.framework/" in executable
 
 
-def _parse_linux_stat(pid: int) -> tuple[int, int, int, str, str] | None:
+def _parse_linux_stat_status(pid: int) -> tuple[str, tuple[int, int, int, str, str] | None]:
     try:
         raw_stat = Path(f"/proc/{pid}/stat").read_bytes()
+    except (FileNotFoundError, ProcessLookupError):
+        return "gone", None
+    except OSError as exc:
+        return ("gone" if exc.errno in {errno.ESRCH, errno.ENOENT} else "error"), None
+    try:
         head, tail = raw_stat.rsplit(b") ", 1)
         fields = tail.split()
         if fields[0] == b"Z":
-            return None
+            return "gone", None
         comm = head.split(b"(", 1)[1].decode("utf-8", "surrogateescape")
-        return int(fields[1]), int(fields[2]), int(fields[3]), f"linux:{fields[19].decode('ascii', 'ignore')}", comm
-    except (OSError, ValueError, IndexError):
-        return None
+        return "ok", (int(fields[1]), int(fields[2]), int(fields[3]), f"linux:{fields[19].decode('ascii', 'ignore')}", comm)
+    except (ValueError, IndexError):
+        return "error", None
+
+
+def _parse_linux_stat(pid: int) -> tuple[int, int, int, str, str] | None:
+    status, parsed = _parse_linux_stat_status(pid)
+    return parsed if status == "ok" else None
+
+
+def _read_linux_cmdline_status(pid: int) -> tuple[str, list[str] | None]:
+    try:
+        raw_cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except (FileNotFoundError, ProcessLookupError):
+        return "gone", None
+    except OSError as exc:
+        return ("gone" if exc.errno in {errno.ESRCH, errno.ENOENT} else "error"), None
+    if not raw_cmd:
+        stat_status, _ = _parse_linux_stat_status(pid)
+        return ("gone" if stat_status == "gone" else "empty"), None
+    if raw_cmd.endswith(b"\0"):
+        raw_cmd = raw_cmd[:-1]
+    parts = [part.decode("utf-8", "surrogateescape") for part in raw_cmd.split(b"\0")]
+    return ("ok", parts) if parts else ("empty", None)
 
 
 def _read_linux_cmdline(pid: int) -> list[str] | None:
-    try:
-        raw_cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
-    except OSError:
-        return None
-    if not raw_cmd:
-        return None
-    if raw_cmd.endswith(b"\0"):
-        raw_cmd = raw_cmd[:-1]
-    return [part.decode("utf-8", "surrogateescape") for part in raw_cmd.split(b"\0")] or None
+    status, argv = _read_linux_cmdline_status(pid)
+    return argv if status == "ok" else None
 
 
 def _darwin_process_start(pid: int) -> tuple[str, str | None]:
@@ -291,37 +316,53 @@ def _darwin_process_start(pid: int) -> tuple[str, str | None]:
         return "error", None
 
 
-def _darwin_arguments(pid: int) -> list[str] | None:
+def _darwin_arguments_status(pid: int) -> tuple[str, list[str] | None]:
+    """Return ('ok', argv) | ('gone', None) | ('error', None) via KERN_PROCARGS2."""
     limit = 1024 * 1024
     try:
         libc = ctypes.CDLL("/usr/lib/libSystem.dylib", use_errno=True)
         sysctl = libc.sysctl
         mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
         size = ctypes.c_size_t()
+        ctypes.set_errno(0)
         if sysctl(mib, len(mib), None, ctypes.byref(size), None, 0) != 0:
-            return None
+            err = ctypes.get_errno()
+            if err in {errno.ESRCH, errno.ENOENT}:
+                return "gone", None
+            start_status, _ = _darwin_process_start(pid)
+            return ("gone" if start_status == "gone" else "error"), None
         if not 4 < size.value <= limit:
-            return None
+            return "error", None
         buf_len = size.value
         buffer = ctypes.create_string_buffer(buf_len)
+        ctypes.set_errno(0)
         if sysctl(mib, len(mib), buffer, ctypes.byref(size), None, 0) != 0:
-            return None
+            err = ctypes.get_errno()
+            if err in {errno.ESRCH, errno.ENOENT}:
+                return "gone", None
+            start_status, _ = _darwin_process_start(pid)
+            return ("gone" if start_status == "gone" else "error"), None
         if not 4 < size.value <= buf_len:
-            return None
+            return "error", None
         data = buffer.raw[:size.value]
         argc = struct.unpack_from("=i", data)[0]
         if argc <= 0 or argc > 4096:
-            return None
+            return "error", None
         _, separator, rest = data[4:].partition(b"\0")
         if not separator:
-            return None
+            return "error", None
         stripped = rest.lstrip(b"\0")
         parts = stripped.split(b"\0", argc)
         if len(parts) < argc + 1:
-            return None
-        return [part.decode("utf-8", "surrogateescape") for part in parts[:argc]]
+            return "error", None
+        return "ok", [part.decode("utf-8", "surrogateescape") for part in parts[:argc]]
     except (OSError, ValueError, OverflowError):
-        return None
+        return "error", None
+
+
+def _darwin_arguments(pid: int) -> list[str] | None:
+    status, argv = _darwin_arguments_status(pid)
+    return argv if status == "ok" else None
 
 
 def _read_birth(pid: int) -> str | None:
@@ -365,7 +406,12 @@ def _read_identity(pid: int) -> tuple[str, tuple[int, str, list[str] | None] | N
             birth = f"linux:{fields[19].decode('ascii', 'ignore')}"
         except (ValueError, IndexError):
             return "error", None
-        return "ok", (uid, birth, _read_linux_cmdline(pid))
+        arg_status, argv = _read_linux_cmdline_status(pid)
+        if arg_status == "error":
+            return "error", None
+        return ("gone" if arg_status == "gone" else "ok"), (
+            uid, birth, argv if arg_status == "ok" else None
+        )
     if sys.platform == "darwin":
         status, birth = _darwin_process_start(pid)
         if status != "ok" or birth is None:
@@ -387,11 +433,19 @@ def _read_identity(pid: int) -> tuple[str, tuple[int, str, list[str] | None] | N
             return "error", None
         if parts[1].startswith("Z"):
             return "gone", None
-        return "ok", (int(parts[0]), birth, _darwin_arguments(pid))
+        arg_status, argv = _darwin_arguments_status(pid)
+        if arg_status in {"gone", "error"}:
+            return arg_status, None
+        return "ok", (int(parts[0]), birth, argv if arg_status == "ok" else None)
     return "error", None
 
 
-def _process_snapshot(*, with_candidate_argv: bool = False) -> dict[int, _ProcRecord] | None:
+def _process_snapshot(
+    *,
+    with_candidate_argv: bool = False,
+    errors: dict[int, str] | None = None,
+    known_pids: set[int] | frozenset[int] = frozenset(),
+) -> dict[int, _ProcRecord] | None:
     """Snapshot UID processes without fetching argv for non-candidate comms."""
     uid = os.getuid()
     proc = Path("/proc")
@@ -406,16 +460,34 @@ def _process_snapshot(*, with_candidate_argv: bool = False) -> dict[int, _ProcRe
                 continue
             pid = int(entry.name)
             try:
-                if entry.stat().st_uid != uid:
-                    continue
-            except OSError:
+                st = entry.stat()
+            except (FileNotFoundError, ProcessLookupError):
                 continue
-            parsed = _parse_linux_stat(pid)
-            if parsed is None:
+            except OSError as exc:
+                if exc.errno not in {errno.ESRCH, errno.ENOENT} and errors is not None:
+                    errors[pid] = "stat"
+                continue
+            if st.st_uid != uid:
+                continue
+            stat_status, parsed = _parse_linux_stat_status(pid)
+            if stat_status == "gone":
+                continue
+            if stat_status != "ok" or parsed is None:
+                if errors is not None:
+                    errors[pid] = "stat"
                 continue
             ppid, pgid, sid, birth, comm = parsed
-            argv = _read_linux_cmdline(pid) if (with_candidate_argv and _is_candidate_comm(comm)) else None
-            records[pid] = _ProcRecord(pid=pid, ppid=ppid, pgid=pgid, sid=sid, birth=birth, comm=comm, argv=argv)
+            argv_error = False
+            argv: list[str] | None = None
+            if with_candidate_argv and _is_candidate_comm(comm):
+                arg_status, argv = _read_linux_cmdline_status(pid)
+                if arg_status == "gone":
+                    continue
+                argv_error = (arg_status == "error")
+            records[pid] = _ProcRecord(
+                pid=pid, ppid=ppid, pgid=pgid, sid=sid,
+                birth=birth, comm=comm, argv=argv, argv_error=argv_error,
+            )
         return records
 
     if sys.platform != "darwin":
@@ -440,18 +512,34 @@ def _process_snapshot(*, with_candidate_argv: bool = False) -> dict[int, _ProcRe
         if int(parts[3]) != uid or parts[4].startswith("Z"):
             continue
         pid = int(parts[0])
+        comm = parts[5].strip()
         try:
             sid = os.getsid(pid)
-        except OSError:
+        except ProcessLookupError:
+            continue
+        except OSError as exc:
+            if exc.errno == errno.ESRCH:
+                continue
+            if errors is not None and (pid in known_pids or _is_strict_candidate_comm(comm)):
+                errors[pid] = f"comm:{comm}"
             continue
         status, birth = _darwin_process_start(pid)
-        if status != "ok" or birth is None:
+        if status == "gone":
             continue
-        comm = parts[5].strip()
-        argv = _darwin_arguments(pid) if (with_candidate_argv and _is_candidate_comm(comm)) else None
+        if status != "ok" or birth is None:
+            if errors is not None and (pid in known_pids or _is_strict_candidate_comm(comm)):
+                errors[pid] = f"comm:{comm}"
+            continue
+        argv_error = False
+        argv = None
+        if with_candidate_argv and _is_candidate_comm(comm):
+            arg_status, argv = _darwin_arguments_status(pid)
+            if arg_status == "gone":
+                continue
+            argv_error = (arg_status == "error")
         records[pid] = _ProcRecord(
             pid=pid, ppid=int(parts[1]), pgid=int(parts[2]), sid=sid,
-            birth=birth, comm=comm, argv=argv,
+            birth=birth, comm=comm, argv=argv, argv_error=argv_error,
         )
     return records
 
@@ -474,19 +562,111 @@ def _birth_not_before(child_birth: str, parent_birth: str) -> bool:
     return False
 
 
-def _server_exec_from_service_argv(arguments: list[str] | None) -> str:
-    if not arguments:
-        return ""
-    for idx, arg in enumerate(arguments):
-        if arg == "--server-executable" and idx + 1 < len(arguments):
-            return arguments[idx + 1]
-        if arg.startswith("--server-executable="):
-            return arg.split("=", 1)[1]
-    return ""
+def _parse_foreground_options(arguments: list[str] | None) -> tuple[str, str, str, str] | None:
+    """Return (env_file, server_executable, fresh_config, fresh_port) for foreground invocations."""
+    if not arguments or len(arguments) < 4:
+        return None
+    if _is_python_exe(arguments[0]) and os.path.isabs(arguments[1]) and os.path.basename(arguments[1]) == "agentstack-mail-service":
+        entry = arguments[1]
+        try:
+            py_dir = Path(os.path.abspath(arguments[0])).parent
+            entry_dir = Path(os.path.abspath(entry)).parent
+            entry_real_dir = Path(os.path.realpath(entry)).parent
+        except OSError:
+            return None
+        if py_dir not in {entry_dir, entry_real_dir}:
+            return None
+        rest = arguments[2:]
+    elif os.path.isabs(arguments[0]) and os.path.basename(arguments[0]) == "agentstack-mail-service":
+        rest = arguments[1:]
+    else:
+        return None
+    if not rest or rest[0] != "foreground":
+        return None
+    opts: dict[str, str] = {}
+    idx = 1
+    while idx < len(rest):
+        arg = rest[idx]
+        for key in ("--env-file", "--server-executable", "--fresh-config", "--fresh-port"):
+            if arg == key and idx + 1 < len(rest):
+                opts[key] = rest[idx + 1]
+                idx += 1
+                break
+            if arg.startswith(f"{key}="):
+                opts[key] = arg.split("=", 1)[1]
+                break
+        idx += 1
+    env_file = opts.get("--env-file", "")
+    if not env_file:
+        return None
+    return (
+        env_file,
+        opts.get("--server-executable", ""),
+        opts.get("--fresh-config", ""),
+        opts.get("--fresh-port", ""),
+    )
+
+
+def _matches_same_venv_python(child_exec: str, server_exec: str) -> bool:
+    if not child_exec or not server_exec or not os.path.isabs(child_exec) or not os.path.isabs(server_exec):
+        return False
+    if not (_is_python_exe(child_exec) and _is_python_exe(server_exec)):
+        return False
+    # Resolve only the parent directory so venv/bin/python symlinks do not collapse
+    # onto the base system interpreter shared by unrelated processes.
+    try:
+        child_dir = Path(os.path.realpath(os.path.dirname(child_exec)))
+        server_dir = Path(os.path.realpath(os.path.dirname(server_exec)))
+    except OSError:
+        return False
+    return child_dir == server_dir and os.path.basename(child_exec) == os.path.basename(server_exec)
+
+
+def _matches_fresh_server(
+    child_argv: list[str] | None,
+    server_exec: str,
+    fresh_config: str,
+    fresh_port: str,
+) -> bool:
+    if not child_argv or not fresh_config or not fresh_port or not os.path.isabs(fresh_config):
+        return False
+    if len(child_argv) < 8:
+        return False
+    if not _matches_same_venv_python(child_argv[0], server_exec):
+        return False
+    if child_argv[1:4] != ["-m", "agentstack_mail.fresh_cli", "serve"]:
+        return False
+    cfg_arg = ""
+    port_arg = ""
+    idx = 4
+    while idx < len(child_argv):
+        arg = child_argv[idx]
+        if arg == "--config" and idx + 1 < len(child_argv):
+            cfg_arg = child_argv[idx + 1]
+            idx += 2
+        elif arg.startswith("--config="):
+            cfg_arg = arg.split("=", 1)[1]
+            idx += 1
+        elif arg == "--port" and idx + 1 < len(child_argv):
+            port_arg = child_argv[idx + 1]
+            idx += 2
+        elif arg.startswith("--port="):
+            port_arg = arg.split("=", 1)[1]
+            idx += 1
+        else:
+            return False
+    if not cfg_arg or port_arg != fresh_port or not os.path.isabs(cfg_arg):
+        return False
+    try:
+        return os.path.realpath(cfg_arg) == os.path.realpath(fresh_config)
+    except OSError:
+        return False
 
 
 def _matches_server_executable(child_argv: list[str] | None, server_exec: str) -> bool:
     if not child_argv or not server_exec or not os.path.isabs(server_exec):
+        return False
+    if _is_python_exe(server_exec):
         return False
     try:
         expected_real = Path(os.path.realpath(server_exec))
@@ -500,7 +680,10 @@ def _matches_server_executable(child_argv: list[str] | None, server_exec: str) -
             pass
     if _is_python_exe(child_argv[0]) and len(child_argv) >= 2 and os.path.isabs(child_argv[1]):
         try:
-            if Path(os.path.realpath(child_argv[1])) == expected_real:
+            py_dir = Path(os.path.abspath(child_argv[0])).parent
+            entry_dir = Path(os.path.abspath(child_argv[1])).parent
+            entry_real_dir = expected_real.parent
+            if py_dir in {entry_dir, entry_real_dir} and Path(os.path.realpath(child_argv[1])) == expected_real:
                 return True
         except OSError:
             pass
@@ -527,13 +710,15 @@ def _is_managed_cross_session_child(
         if service_root is not None:
             return _owns_render_artifact(loop_path, "run-agentstack-mail.sh", service_root, trusted_renders, exact_runner)
         return os.path.basename(loop_path) == "run-agentstack-mail.sh"
-    svc_env = _parse_foreground_env(parent.argv)
-    if not svc_env:
+    opts = _parse_foreground_options(parent.argv)
+    if not opts:
         return False
+    svc_env, server_exec, fresh_config, fresh_port = opts
     if require_owned_env:
         if service_root is None or not _owns_render_artifact(svc_env, "service.env", service_root, trusted_renders, exact_env):
             return False
-    server_exec = _server_exec_from_service_argv(parent.argv)
+    if fresh_config or fresh_port:
+        return _matches_fresh_server(child.argv, server_exec, fresh_config, fresh_port)
     return _matches_server_executable(child.argv, server_exec)
 
 
@@ -548,6 +733,7 @@ def _walk_descendants(
     exact_runner: Path | None = None,
     exact_env: Path | None = None,
     require_owned_env: bool = False,
+    unverified: list[int] | None = None,
 ) -> list[_ProcRecord]:
     children_by_ppid: dict[int, list[_ProcRecord]] = {}
     for rec in records.values():
@@ -564,10 +750,16 @@ def _walk_descendants(
         seen.add(cur.pid)
         result.append(cur)
         for child in children_by_ppid.get(cur.pid, ()):
-            if not _birth_not_before(child.birth, cur.birth):
+            if child.pid in excluded or not _birth_not_before(child.birth, cur.birth):
                 continue
             next_sid = session_sid
             if restrict_cross_session and child.sid != session_sid:
+                if child.argv_error:
+                    if unverified is not None and (
+                        _is_log_runner_argv(cur.argv) or _parse_foreground_options(cur.argv) is not None
+                    ):
+                        unverified.append(child.pid)
+                    continue
                 if not _is_managed_cross_session_child(
                     cur, child,
                     service_root=service_root,
@@ -578,6 +770,8 @@ def _walk_descendants(
                 ):
                     continue
                 next_sid = child.sid
+            elif child.argv_error and unverified is not None:
+                unverified.append(child.pid)
             queue.append((child, next_sid))
     return result
 
@@ -691,32 +885,60 @@ def _collect_run_targets(
     leader_birth: str,
     cutoff_birth: str | None,
     existing: dict[int, _TargetHandle] | None = None,
+    errors: list[int] | None = None,
 ) -> dict[int, _TargetHandle]:
     """Collect verified child/session targets, preserving existing handles and excluding reused leader PIDs."""
     handles: dict[int, _TargetHandle] = dict(existing or {})
-    records = _process_snapshot(with_candidate_argv=True)
+    enum_errors: dict[int, str] = {}
+    records = _process_snapshot(
+        with_candidate_argv=True,
+        errors=enum_errors,
+        known_pids={leader_pid, *handles.keys()},
+    )
     if records is None:
+        if errors is not None:
+            errors.append(leader_pid)
         return handles
     leader_rec = records.get(leader_pid)
     if leader_rec is not None and leader_rec.birth != leader_birth:
         return handles
+    if leader_rec is None and leader_pid in enum_errors and errors is not None:
+        errors.append(leader_pid)
+    for known_pid in list(handles):
+        if known_pid in enum_errors and errors is not None:
+            errors.append(known_pid)
 
     candidates: dict[int, _ProcRecord] = {}
     if leader_rec is not None:
-        for rec in _walk_descendants(records, [leader_pid], restrict_cross_session=True):
+        for rec in _walk_descendants(
+            records,
+            [leader_pid],
+            restrict_cross_session=True,
+            unverified=errors,
+        ):
+            if rec.argv_error and rec.pid != os.getpid() and errors is not None:
+                errors.append(rec.pid)
             candidates[rec.pid] = rec
     for rec in records.values():
         if rec.pid == os.getpid():
             continue
         if rec.sid == leader_pid and _birth_not_before(rec.birth, leader_birth):
             if cutoff_birth is None or _birth_not_before(cutoff_birth, rec.birth):
+                if rec.argv_error and errors is not None:
+                    errors.append(rec.pid)
                 candidates[rec.pid] = rec
+    for err_pid, kind in enum_errors.items():
+        if err_pid not in candidates and err_pid != os.getpid() and err_pid != leader_pid and err_pid not in handles:
+            if (kind == "stat" or kind.startswith("comm:")) and errors is not None:
+                errors.append(err_pid)
     for rec in candidates.values():
         if rec.pid in handles:
             continue
         status, handle = _acquire_handle(rec.pid, rec.birth, rec.argv)
         if status == "ok" and handle is not None:
             handles[rec.pid] = handle
+        elif status == "error" and errors is not None:
+            errors.append(rec.pid)
     return handles
 
 
@@ -728,6 +950,8 @@ def run(log: MailLog, command: list[str]) -> int:
     leader_exit_birth: str | None = None
     stop_signum: int | None = None
     deadline: float | None = None
+    cleanup_error = False
+    exit_code = 0
     wake_r, wake_w = os.pipe()
     os.set_blocking(wake_r, False)
     os.set_blocking(wake_w, False)
@@ -739,12 +963,6 @@ def run(log: MailLog, command: list[str]) -> int:
             # allow margin for the wrapper shell to exit cleanly too.
             deadline = time.monotonic() + 15
             stop_signum = signum
-            if leader_handle is not None and process is not None and process.returncode is None:
-                if leader_handle.pidfd is not None:
-                    try:
-                        signal.pidfd_send_signal(leader_handle.pidfd, signum)
-                    except OSError:
-                        pass
             try:
                 os.write(wake_w, b"x")
             except OSError:
@@ -753,6 +971,22 @@ def run(log: MailLog, command: list[str]) -> int:
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, stop)
     handles: dict[int, _TargetHandle] = {}
+
+    def collect_into_handles(cutoff: str | None) -> None:
+        nonlocal handles, cleanup_error
+        if process is None or not leader_birth:
+            return
+        collect_errors: list[int] = []
+        handles = _collect_run_targets(
+            process.pid,
+            leader_birth,
+            cutoff,
+            handles,
+            errors=collect_errors,
+        )
+        if collect_errors:
+            cleanup_error = True
+
     try:
         with log.open():
             if deadline is not None:
@@ -764,26 +998,28 @@ def run(log: MailLog, command: list[str]) -> int:
                 acq_status, leader_handle = _acquire_handle(process.pid, leader_birth)
                 if acq_status == "ok" and leader_handle is not None:
                     handles[process.pid] = leader_handle
-            if deadline is not None and leader_handle is not None:
-                _safe_signal(leader_handle, stop_signum or signal.SIGTERM)
+                elif acq_status == "error":
+                    cleanup_error = True
+            elif process.poll() is None:
+                cleanup_error = True
             drain_deadline = None
-            signalled_children = False
+            stop_sent = False
             output = process.stdout
             assert output is not None
             with output, selectors.DefaultSelector() as selector:
                 selector.register(output, selectors.EVENT_READ)
                 selector.register(wake_r, selectors.EVENT_READ)
                 while True:
-                    if stop_signum is not None and not signalled_children:
-                        signalled_children = True
-                        if leader_birth:
-                            handles = _collect_run_targets(process.pid, leader_birth, None, handles)
-                            for pid, h in handles.items():
-                                if pid != process.pid:
-                                    _safe_signal(h, stop_signum)
+                    if stop_signum is not None and not stop_sent:
+                        stop_sent = True
+                        collect_into_handles(None)
+                        for h in list(handles.values()):
+                            if _safe_signal(h, stop_signum) == "error":
+                                cleanup_error = True
                     now = time.monotonic()
                     if deadline is not None and now >= deadline:
-                        return 1
+                        exit_code = 1
+                        break
                     returncode = process.poll()
                     if returncode is not None:
                         if leader_exit_birth is None:
@@ -791,10 +1027,12 @@ def run(log: MailLog, command: list[str]) -> int:
                         if drain_deadline is None:
                             drain_deadline = now + 1
                         if output.fileno() not in [key.fd for key in selector.get_map().values()]:
-                            return returncode
+                            exit_code = returncode
+                            break
                         if now >= drain_deadline:
                             # A descendant still has the output pipe open.
-                            return returncode
+                            exit_code = returncode
+                            break
                     for key, _ in selector.select(0.2):
                         if key.fd == wake_r:
                             try:
@@ -809,12 +1047,14 @@ def run(log: MailLog, command: list[str]) -> int:
                             selector.unregister(output)
     finally:
         try:
-            if process is not None and leader_birth:
-                handles = _collect_run_targets(process.pid, leader_birth, leader_exit_birth, handles)
+            if process is not None:
+                if leader_birth:
+                    collect_into_handles(leader_exit_birth)
                 if process.poll() is None:
                     if deadline is None:
-                        for h in handles.values():
-                            _safe_signal(h, signal.SIGTERM)
+                        for h in list(handles.values()):
+                            if _safe_signal(h, signal.SIGTERM) == "error":
+                                cleanup_error = True
                         wait_budget = 15.0
                     else:
                         wait_budget = max(0.0, deadline - time.monotonic())
@@ -824,14 +1064,25 @@ def run(log: MailLog, command: list[str]) -> int:
                         pass
                 if leader_exit_birth is None and process.poll() is not None:
                     leader_exit_birth = _current_birth_cutoff()
-                handles = _collect_run_targets(process.pid, leader_birth, leader_exit_birth, handles)
+                if leader_birth:
+                    collect_into_handles(leader_exit_birth)
                 for h in reversed(list(handles.values())):
-                    _safe_signal(h, signal.SIGKILL)
+                    if _safe_signal(h, signal.SIGKILL) == "error":
+                        cleanup_error = True
                 if process.poll() is None:
                     try:
                         process.wait(timeout=3.0)
                     except subprocess.TimeoutExpired:
-                        pass
+                        cleanup_error = True
+                if process.poll() is None:
+                    cleanup_error = True
+                for h in handles.values():
+                    if _handle_status(h) != "gone":
+                        kill_wait = time.monotonic() + 0.5
+                        while time.monotonic() < kill_wait and _handle_status(h) != "gone":
+                            time.sleep(0.02)
+                        if _handle_status(h) != "gone":
+                            cleanup_error = True
         finally:
             for h in handles.values():
                 h.close()
@@ -842,6 +1093,7 @@ def run(log: MailLog, command: list[str]) -> int:
                     os.close(fd)
                 except OSError:
                     pass
+    return 1 if cleanup_error else exit_code
 
 
 def _loop_script(arguments: list[str] | None) -> str:
@@ -864,28 +1116,8 @@ def _loop_script(arguments: list[str] | None) -> str:
 
 def _parse_foreground_env(arguments: list[str] | None) -> str:
     """Detect direct or Linux-shebang agentstack-mail-service foreground invocations."""
-    if not arguments or len(arguments) < 4:
-        return ""
-    if _is_python_exe(arguments[0]) and os.path.isabs(arguments[1]) and os.path.basename(arguments[1]) == "agentstack-mail-service":
-        entry = arguments[1]
-        py_dir = Path(os.path.abspath(arguments[0])).parent
-        entry_dir = Path(os.path.abspath(entry)).parent
-        entry_real_dir = Path(os.path.realpath(entry)).parent
-        if py_dir not in {entry_dir, entry_real_dir}:
-            return ""
-        rest = arguments[2:]
-    elif os.path.isabs(arguments[0]) and os.path.basename(arguments[0]) == "agentstack-mail-service":
-        rest = arguments[1:]
-    else:
-        return ""
-    if not rest or rest[0] != "foreground":
-        return ""
-    for idx, arg in enumerate(rest[1:], start=1):
-        if arg == "--env-file" and idx + 1 < len(rest):
-            return rest[idx + 1]
-        if arg.startswith("--env-file="):
-            return arg.split("=", 1)[1]
-    return ""
+    opts = _parse_foreground_options(arguments)
+    return opts[0] if opts else ""
 
 
 def _is_log_runner_argv(arguments: list[str] | None) -> str:
@@ -938,7 +1170,8 @@ def cleanup_managed_processes(
     include_service: bool = False,
 ) -> int:
     """Stop stale or orphaned Mail runners belonging strictly to this install."""
-    records = _process_snapshot(with_candidate_argv=True)
+    enum_errors: dict[int, str] = {}
+    records = _process_snapshot(with_candidate_argv=True, errors=enum_errors)
     if records is None:
         print("Mail cleanup failed: cannot enumerate processes", file=sys.stderr)
         return 1
@@ -980,9 +1213,16 @@ def cleanup_managed_processes(
         for rec in _walk_descendants(records, [keep_pid]):
             excluded.add(rec.pid)
 
+    unverified_enum: list[int] = [pid for pid in enum_errors if pid not in excluded]
     root_pids: list[int] = []
     for pid, rec in records.items():
-        if pid in excluded or not rec.argv:
+        if pid in excluded:
+            continue
+        if rec.argv_error:
+            if _is_strict_candidate_comm(rec.comm):
+                unverified_enum.append(pid)
+            continue
+        if not rec.argv:
             continue
         runner_arg = _is_log_runner_argv(rec.argv)
         if runner_arg and _owns_render_artifact(runner_arg, "run-agentstack-mail.sh", trusted_root, trusted_renders, exact_runner):
@@ -998,28 +1238,51 @@ def cleanup_managed_processes(
                 root_pids.append(pid)
 
     if not root_pids:
+        if unverified_enum:
+            print(f"Mail cleanup failed: could not inspect candidate processes: {unverified_enum}", file=sys.stderr)
+            return 1
         return 0
 
-    tree_records = _walk_descendants(
-        records,
-        root_pids,
-        excluded=excluded,
-        restrict_cross_session=True,
-        service_root=trusted_root,
-        trusted_renders=trusted_renders,
-        exact_runner=exact_runner,
-        exact_env=exact_env,
-        require_owned_env=True,
-    )
+    def walk_owned(
+        snapshot: dict[int, _ProcRecord],
+        roots: list[int],
+        walk_errors: list[int] | None = None,
+    ) -> list[_ProcRecord]:
+        return _walk_descendants(
+            snapshot,
+            roots,
+            excluded=excluded,
+            restrict_cross_session=True,
+            service_root=trusted_root,
+            trusted_renders=trusted_renders,
+            exact_runner=exact_runner,
+            exact_env=exact_env,
+            require_owned_env=True,
+            unverified=walk_errors,
+        )
+
     handles: dict[int, _TargetHandle] = {}
     root_handles: list[_TargetHandle] = []
     sleep_handles: list[_TargetHandle] = []
     has_service_child = False
-    acquire_errors: list[int] = []
+    acquire_errors: list[int] = list(unverified_enum)
     signal_errors: list[int] = []
+    tree_records = walk_owned(records, root_pids, acquire_errors)
+
+    def wait_until_gone(timeout_s: float) -> bool:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if all(_handle_status(h) == "gone" for h in handles.values()):
+                return True
+            time.sleep(0.05)
+        return all(_handle_status(h) == "gone" for h in handles.values())
+
     try:
         for rec in tree_records:
             if rec.pid in excluded:
+                continue
+            if rec.argv_error:
+                acquire_errors.append(rec.pid)
                 continue
             acq_status, handle = _acquire_handle(rec.pid, rec.birth, rec.argv)
             if acq_status == "gone":
@@ -1047,34 +1310,27 @@ def cleanup_managed_processes(
                 signal_errors.append(handle.pid)
 
         grace = 12.0 if has_service_child else 3.0
-        deadline = time.monotonic() + grace
-        while time.monotonic() < deadline:
-            statuses = {h.pid: _handle_status(h) for h in handles.values()}
-            if all(st == "gone" for st in statuses.values()):
-                if acquire_errors or signal_errors:
-                    print(f"Mail cleanup failed: unverified targets {acquire_errors + signal_errors}", file=sys.stderr)
-                    return 1
-                return 0
-            time.sleep(0.05)
+        if wait_until_gone(grace):
+            if acquire_errors or signal_errors:
+                print(f"Mail cleanup failed: unverified targets {acquire_errors + signal_errors}", file=sys.stderr)
+                return 1
+            return 0
 
         # Re-enumerate once before escalating to catch any child spawned while a root exited.
-        fresh = _process_snapshot(with_candidate_argv=True)
+        fresh_errors: dict[int, str] = {}
+        fresh = _process_snapshot(with_candidate_argv=True, errors=fresh_errors, known_pids=set(handles))
         if fresh is None:
             print("Mail cleanup failed: cannot re-enumerate processes before SIGKILL", file=sys.stderr)
             return 1
+        for err_pid in fresh_errors:
+            if err_pid not in excluded:
+                acquire_errors.append(err_pid)
         live_roots = [h.pid for h in root_handles if _handle_status(h) == "alive"]
-        for rec in _walk_descendants(
-            fresh,
-            live_roots,
-            excluded=excluded,
-            restrict_cross_session=True,
-            service_root=trusted_root,
-            trusted_renders=trusted_renders,
-            exact_runner=exact_runner,
-            exact_env=exact_env,
-            require_owned_env=True,
-        ):
+        for rec in walk_owned(fresh, live_roots, acquire_errors):
             if rec.pid not in handles:
+                if rec.argv_error:
+                    acquire_errors.append(rec.pid)
+                    continue
                 acq_status, extra = _acquire_handle(rec.pid, rec.birth, rec.argv)
                 if acq_status == "ok" and extra is not None:
                     handles[rec.pid] = extra
@@ -1090,16 +1346,7 @@ def cleanup_managed_processes(
                 if _safe_signal(handle, signal.SIGKILL) in {"changed", "error"}:
                     signal_errors.append(handle.pid)
 
-        kill_deadline = time.monotonic() + 3.0
-        while time.monotonic() < kill_deadline:
-            statuses = {h.pid: _handle_status(h) for h in handles.values()}
-            if all(st == "gone" for st in statuses.values()):
-                if acquire_errors or signal_errors:
-                    print(f"Mail cleanup failed: unverified targets {acquire_errors + signal_errors}", file=sys.stderr)
-                    return 1
-                return 0
-            time.sleep(0.05)
-
+        wait_until_gone(3.0)
         unverified = [h.pid for h in handles.values() if _handle_status(h) != "gone"]
         if unverified or acquire_errors or signal_errors:
             print(f"Mail cleanup failed: unresolved targets {unverified + acquire_errors + signal_errors}", file=sys.stderr)

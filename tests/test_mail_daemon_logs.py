@@ -827,3 +827,319 @@ def test_cleanup_partial_acquire_error_nonzero_and_kern_procargs_strictness(tmp_
     assert runner_mod._darwin_arguments(123) == ["arg0", "arg1"]
     monkeypatch.setattr(ctypes, "CDLL", lambda *_a, **_kw: FakeCDLL(truncated_payload))
     assert runner_mod._darwin_arguments(123) is None
+
+
+def test_darwin_run_stop_sends_sigterm_to_leader_once_with_zero_restarts(tmp_path, monkeypatch):
+    """Darwin (no pidfd) normal stop after startup must deliver SIGTERM once to leader and never restart."""
+    runner_mod = _load_log_runner()
+    monkeypatch.setattr(runner_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(runner_mod, "_check_acl", lambda *_a: None)
+    real_is_dir = Path.is_dir
+    monkeypatch.setattr(Path, "is_dir", lambda self: False if str(self) == "/proc" else real_is_dir(self))
+    monkeypatch.delattr(os, "pidfd_open", raising=False)
+
+    leader_pid = 8100
+    state = {"alive": True, "spawned": 0, "stop_triggered": False}
+    sent: list[tuple[int, int]] = []
+    handlers: dict[int, object] = {}
+    r_fd, w_fd = os.pipe()
+    os.write(w_fd, b"ready\n")
+
+    class FakePopen:
+        def __init__(self, *_a, **_kw):
+            state["spawned"] += 1
+            self.pid = leader_pid
+            self.returncode = None
+            self.stdout = os.fdopen(r_fd, "rb", buffering=0)
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    def fake_darwin_start(pid):
+        if pid == leader_pid and state["alive"]:
+            return "ok", "darwin:100.000000"
+        return "gone", None
+
+    def fake_subproc_run(cmd, **_kw):
+        if cmd[:2] == ["/bin/ps", "-p"]:
+            if not state["alive"]:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"{os.getuid()} S\n", stderr="")
+        if cmd[:2] == ["/bin/ps", "-ww"]:
+            if not state["alive"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=f"{leader_pid} 1 {leader_pid} {os.getuid()} S bash\n", stderr="",
+            )
+        raise AssertionError(f"unexpected subprocess.run: {cmd}")
+
+    def fake_kill(pid, sig):
+        sent.append((pid, sig))
+        if pid == leader_pid and sig == signal.SIGTERM:
+            state["alive"] = False
+            try:
+                os.close(w_fd)
+            except OSError:
+                pass
+            if fake_popen_ref["inst"] is not None:
+                fake_popen_ref["inst"].returncode = 0
+
+    fake_popen_ref: dict[str, FakePopen | None] = {"inst": None}
+
+    def make_popen(*args, **kwargs):
+        inst = FakePopen(*args, **kwargs)
+        fake_popen_ref["inst"] = inst
+        return inst
+
+    real_signal = signal.signal
+
+    def fake_signal(sig, fn):
+        handlers[sig] = fn
+        return real_signal(sig, fn)
+
+    class FakeSelector:
+        def __init__(self):
+            self.fds: dict[int, object] = {}
+            self.ticks = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def register(self, fileobj, events):
+            fd = fileobj if isinstance(fileobj, int) else fileobj.fileno()
+            self.fds[fd] = type("Key", (), {"fd": fd})()
+
+        def unregister(self, fileobj):
+            fd = fileobj if isinstance(fileobj, int) else fileobj.fileno()
+            self.fds.pop(fd, None)
+
+        def get_map(self):
+            return self.fds
+
+        def select(self, _timeout=None):
+            self.ticks += 1
+            if not state["stop_triggered"] and self.ticks == 2:
+                state["stop_triggered"] = True
+                handlers[signal.SIGTERM](signal.SIGTERM, None)
+            events = []
+            if state["alive"] and r_fd in self.fds and self.ticks == 1:
+                events.append((type("Key", (), {"fd": r_fd})(), 1))
+            elif not state["alive"] and r_fd in self.fds:
+                events.append((type("Key", (), {"fd": r_fd})(), 1))
+            return events
+
+    monkeypatch.setattr(subprocess, "Popen", make_popen)
+    monkeypatch.setattr(subprocess, "run", fake_subproc_run)
+    monkeypatch.setattr(runner_mod, "_darwin_process_start", fake_darwin_start)
+    monkeypatch.setattr(runner_mod, "_darwin_arguments_status", lambda pid: ("ok", ["/bin/bash", "/tmp/run-agentstack-mail.sh"]) if pid == leader_pid and state["alive"] else ("gone", None))
+    monkeypatch.setattr(os, "getsid", lambda pid: leader_pid if pid == leader_pid and state["alive"] else (_ for _ in ()).throw(ProcessLookupError()))
+    monkeypatch.setattr(os, "kill", fake_kill)
+    monkeypatch.setattr(signal, "signal", fake_signal)
+    monkeypatch.setattr(runner_mod.selectors, "DefaultSelector", FakeSelector)
+
+    directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        log = runner_mod.MailLog(directory, "agentstack-mail.log")
+        assert runner_mod.run(log, ["/bin/bash", "/tmp/run-agentstack-mail.sh"]) == 0
+    finally:
+        for sig, prev in ((signal.SIGTERM, signal.SIG_DFL), (signal.SIGINT, signal.SIG_DFL)):
+            real_signal(sig, prev)
+        os.close(directory)
+        try:
+            os.close(w_fd)
+        except OSError:
+            pass
+    assert state["spawned"] == 1
+    assert sent == [(leader_pid, signal.SIGTERM)]
+
+
+def test_fresh_mode_spares_unrelated_cross_session_python_child_under_service(tmp_path):
+    """Under fresh foreground service, stop fresh_cli serve match but spare unrelated Python child."""
+    runner_mod = _load_log_runner()
+    service_root = tmp_path / "home" / ".agentstack" / "mail-service"
+    render = service_root / "renders" / "r1"
+    venv_bin = tmp_path / "venv" / "bin"
+    render.mkdir(parents=True)
+    venv_bin.mkdir(parents=True)
+
+    venv_py = venv_bin / "python3"
+    venv_py.symlink_to(sys.executable)
+    env_file = render / "service.env"
+    env_file.write_text("AGENTSTACK_RUNTIME_MODE=fresh\n", encoding="utf-8")
+    fresh_cfg = tmp_path / "fresh.json"
+    other_cfg = tmp_path / "other.json"
+    fresh_cfg.write_text("{}", encoding="utf-8")
+    other_cfg.write_text("{}", encoding="utf-8")
+
+    # Unit check of _is_managed_cross_session_child / _walk_descendants for fresh mode.
+    svc_argv = [
+        str(venv_py),
+        str(venv_bin / "agentstack-mail-service"),
+        "foreground",
+        "--server-executable", str(venv_py),
+        "--env-file", str(env_file),
+        "--state-root", str(tmp_path / "state"),
+        "--fresh-config", str(fresh_cfg),
+        "--fresh-port", "19876",
+    ]
+    records = {
+        100: runner_mod._ProcRecord(100, 1, 100, 100, "linux:10", "agentstack-mail", svc_argv),
+        101: runner_mod._ProcRecord(
+            101, 100, 101, 101, "linux:11", "python3",
+            [str(venv_py), "-m", "agentstack_mail.fresh_cli", "serve", "--config", str(fresh_cfg), "--port", "19876"],
+        ),
+        102: runner_mod._ProcRecord(
+            102, 100, 102, 102, "linux:12", "python3",
+            [str(venv_py), "-m", "agentstack_mail.fresh_cli", "serve", "--config", str(other_cfg), "--port", "19876"],
+        ),
+        103: runner_mod._ProcRecord(
+            103, 100, 103, 103, "linux:13", "python3",
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+        ),
+    }
+    walked = runner_mod._walk_descendants(
+        records,
+        [100],
+        restrict_cross_session=True,
+        service_root=service_root,
+        trusted_renders=service_root / "renders",
+        exact_env=env_file,
+        require_owned_env=True,
+    )
+    assert [rec.pid for rec in walked] == [100, 101]
+
+    # Live process check: real service -> cross-session fresh child stopped, unrelated Python child spared.
+    fresh_pidfile = tmp_path / "fresh.pid"
+    unrelated_pidfile = tmp_path / "unrelated-under-service.pid"
+    fake_pkg = tmp_path / "fake_site" / "agentstack_mail"
+    fake_pkg.mkdir(parents=True)
+    (fake_pkg / "__init__.py").write_text("", encoding="utf-8")
+    (fake_pkg / "fresh_cli.py").write_text(
+        f"import os, time; open({str(fresh_pidfile)!r}, 'w').write(str(os.getpid())); time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    fake_svc = venv_bin / "agentstack-mail-service"
+    fake_svc.write_text(
+        "\n".join([
+            f"#!{venv_py}",
+            "import signal, subprocess, sys, time",
+            "srv = sys.argv[sys.argv.index('--server-executable') + 1]",
+            "cfg = sys.argv[sys.argv.index('--fresh-config') + 1]",
+            "port = sys.argv[sys.argv.index('--fresh-port') + 1]",
+            f"env = dict(__import__('os').environ, PYTHONPATH={str(tmp_path / 'fake_site')!r})",
+            "p1 = subprocess.Popen([srv, '-m', 'agentstack_mail.fresh_cli', 'serve', '--config', cfg, '--port', port], start_new_session=True, env=env)",
+            f"subprocess.Popen([srv, '-c', {repr(f'import os, time; open({str(unrelated_pidfile)!r}, chr(119)).write(str(os.getpid())); time.sleep(30)')}], start_new_session=True)",
+            "signal.signal(signal.SIGTERM, lambda *_a: (p1.terminate(), sys.exit(0)))",
+            "time.sleep(30)",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    fake_svc.chmod(0o700)
+    proc = subprocess.Popen(
+        [
+            str(fake_svc), "foreground",
+            "--server-executable", str(venv_py),
+            "--env-file", str(env_file),
+            "--state-root", str(tmp_path / "state"),
+            "--fresh-config", str(fresh_cfg),
+            "--fresh-port", "19876",
+        ],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+    fresh_pid = 0
+    unrelated_pid = 0
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not (
+            fresh_pidfile.exists() and fresh_pidfile.read_text().strip()
+            and unrelated_pidfile.exists() and unrelated_pidfile.read_text().strip()
+        ):
+            time.sleep(0.05)
+        fresh_pid = int(fresh_pidfile.read_text().strip())
+        unrelated_pid = int(unrelated_pidfile.read_text().strip())
+        assert _pid_exists(fresh_pid)
+        assert _pid_exists(unrelated_pid)
+
+        done = subprocess.run(
+            [sys.executable, str(LOG_RUNNER), "--cleanup", "--service-root", str(service_root), "--include-service"],
+            env=_isolated_env(tmp_path),
+            capture_output=True, text=True, timeout=15,
+        )
+        assert done.returncode == 0, done.stderr
+        assert proc.poll() is not None, "managed service was not stopped"
+        assert not _pid_exists(fresh_pid), "matched fresh_cli serve child was not stopped"
+        assert _pid_exists(unrelated_pid), "unrelated cross-session Python child under service was killed"
+    finally:
+        for pid in (fresh_pid, unrelated_pid):
+            if pid and _pid_exists(pid):
+                os.kill(pid, signal.SIGKILL)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_enumeration_and_run_errors_vs_esrch_and_unrelated_python(tmp_path, monkeypatch):
+    """Unreadable strict candidates or run() cleanup errors fail non-zero; ESRCH and unrelated python do not."""
+    runner_mod = _load_log_runner()
+    service_root = tmp_path / "mail-service"
+    service_root.mkdir(parents=True)
+
+    # 1. Strict candidate with argv_error fails non-zero even when 0 confirmed roots;
+    #    unrelated global python with argv_error does NOT block cleanup.
+    strict_err_records = {
+        7100: runner_mod._ProcRecord(7100, 1, 7100, 7100, "linux:10", "bash", None, argv_error=True),
+    }
+    monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: strict_err_records)
+    assert runner_mod.cleanup_managed_processes(service_root=service_root) == 1
+
+    unrelated_py_err_records = {
+        7101: runner_mod._ProcRecord(7101, 1, 7101, 7101, "linux:10", "python3", None, argv_error=True),
+    }
+    monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: unrelated_py_err_records)
+    assert runner_mod.cleanup_managed_processes(service_root=service_root) == 0
+
+    # 2. _parse_linux_stat_status distinguishes gone (FileNotFoundError) from error (PermissionError).
+    monkeypatch.setattr(
+        Path,
+        "read_bytes",
+        lambda self: (_ for _ in ()).throw(FileNotFoundError("gone")) if str(self) == "/proc/999991/stat"
+        else (_ for _ in ()).throw(PermissionError("denied")),
+    )
+    assert runner_mod._parse_linux_stat_status(999991) == ("gone", None)
+    assert runner_mod._parse_linux_stat_status(999992) == ("error", None)
+
+    # 3. run() propagates _collect_run_targets enumeration error as non-zero even when child returned 0.
+    class FakePopen:
+        def __init__(self, *_a, **_kw):
+            self.pid = 7200
+            self.returncode = 0
+            r_fd, w_fd = os.pipe()
+            os.close(w_fd)
+            self.stdout = os.fdopen(r_fd, "rb", buffering=0)
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(runner_mod, "_read_birth", lambda _pid: "linux:100")
+    monkeypatch.setattr(runner_mod, "_acquire_handle", lambda _pid, _b, _a=None: ("gone", None))
+    monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: None)
+
+    directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        log = runner_mod.MailLog(directory, "agentstack-mail.log")
+        assert runner_mod.run(log, ["/bin/true"]) == 1
+        # When snapshot is gone/empty cleanly without errors, returncode 0 is preserved.
+        monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: {})
+        assert runner_mod.run(log, ["/bin/true"]) == 0
+    finally:
+        os.close(directory)
