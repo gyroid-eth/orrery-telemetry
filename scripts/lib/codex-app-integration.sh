@@ -438,9 +438,11 @@ def same_path(value, expected: pathlib.Path | None) -> bool:
 marketplace_name = plugin_id.partition("@")[2]
 home = os.environ["CODEX_HOME"]
 deadline = time.monotonic() + 5
+listing_cache = {}
 try:
     if mode == "plugin-only":
-        installed, marketplaces = registry_snapshot(binary, home, marketplace_name, deadline=deadline)
+        installed, marketplaces = registry_snapshot(binary, home, marketplace_name, deadline=deadline,
+                                                    cache=listing_cache)
     else:
         installed = plugin_list(binary, home, marketplace_name, deadline=deadline)
 except (OSError, ValueError, subprocess.SubprocessError, OwnershipUnknown) as exc:
@@ -480,13 +482,15 @@ if not matches or matches[0].get("installed") is not True:
     # Scoped results omit other registrations. Check for a name collision only
     # before a first install, with one shared budget for other marketplaces.
     for market in marketplaces:
+        if "all" in listing_cache:
+            break  # The legacy listing already covered every marketplace.
         name = market.get("name")
         if name == marketplace_name:
             continue
         if not isinstance(name, str) or not name:
             fail("could not verify other marketplace registrations")
         try:
-            other = plugin_list(binary, home, name, deadline=deadline)
+            other = plugin_list(binary, home, name, deadline=deadline, cache=listing_cache)
         except (OSError, ValueError, subprocess.SubprocessError, OwnershipUnknown) as exc:
             fail(f"could not check other marketplace registrations: {exc}")
         if any(p["pluginId"].startswith("agentstack-codex-app@") for p in other):

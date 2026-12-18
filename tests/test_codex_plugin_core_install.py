@@ -5,8 +5,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -135,6 +137,59 @@ def test_scoped_registry_and_legacy_fallback(fixture):
         assert result.returncode == 0, result.stderr
         listings = [c for c in calls()[before:] if c[:2] == ["plugin", "list"]]
         assert listings == [scoped] + ([["plugin", "list", "--json"]] if legacy else [])
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_legacy_listing_covers_all_registered_markets(fixture, foreign):
+    run, _, write_state, calls, _, _ = fixture
+    write_state({"legacy": True, "marketplaces": [{"name": "one"}, {"name": "two"}],
+                 "installed": [{"pluginId": "agentstack-codex-app@two"}] if foreign else []})
+    result = run("--dry-run")
+    assert result.returncode == 0, result.stderr
+    assert ("skipped" if foreign else "would install") in result.stdout
+    assert [c for c in calls() if c[:2] == ["plugin", "list"]] == [
+        ["plugin", "list", "-m", "agentstack-local", "--json"], ["plugin", "list", "--json"]]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX process groups")
+@pytest.mark.parametrize("signum", [0, signal.SIGINT, signal.SIGTERM])
+def test_plugin_cli_interrupt_stops_launcher_and_grandchild(tmp_path, signum):
+    import fcntl
+
+    cli = tmp_path / "launcher.py"
+    cli.write_text("""
+import fcntl, os, sys, time
+from pathlib import Path
+root = Path(__file__).parent
+marker = (root / "launcher").open("w")
+fcntl.flock(marker, fcntl.LOCK_EX)
+child = os.fork()
+role = "launcher" if child else "grandchild"
+if not child:
+    marker.close()
+    marker = (root / role).open("w")
+    fcntl.flock(marker, fcntl.LOCK_EX)
+    if int(sys.argv[2]):
+        os.kill(int(sys.argv[1]), int(sys.argv[2]))
+time.sleep(0.5)
+(root / (role + ".late")).touch()
+if child:
+    os.waitpid(child, 0)
+""")
+    driver = """
+import os, sys
+from scripts.codex_plugin_ownership import run_cli
+run_cli([sys.executable, sys.argv[1], str(os.getpid()), sys.argv[2]], sys.argv[3], timeout=4)
+"""
+    result = subprocess.run([sys.executable, "-c", driver, str(cli), str(int(signum)), str(tmp_path)],
+                            cwd=ROOT, capture_output=True, timeout=6)
+    assert result.returncode == -signum, result.stderr
+    if signum:
+        time.sleep(0.6)
+    for role in ("launcher", "grandchild"):
+        with (tmp_path / role).open("r+") as marker:
+            fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert (tmp_path / (role + ".late")).exists() is (not signum)
 
 
 def test_scoped_absence_does_not_replace_other_registration(fixture):
