@@ -15,7 +15,7 @@ Tap the count near the bottom of Reader to open the latest sticker. Step through
 
 Finish composing and tap the up arrow to reply. Enter never sends. The × dismisses a sticker without replying or approving anything. Both actions require phone input access. Demo hides the sender, machine, question, details and draft. **Replies and dismissals still take effect in Demo.** If the result is uncertain, retry with the same text. The list refreshes if another device acted first.
 
-- Mail verifies the sender and saves the request before attempting desktop display. WSL works without the desktop app. Update Mail, the dashboard and the phone relay together. Synchronizing dismissal with desktop displays is separate work.
+- Mail verifies the sender and saves the request before attempting desktop display. WSL works without the desktop app. Update Mail, the dashboard and the phone relay together. Desktop synchronization also requires an app that implements the contract below.
 - The ledger retains question and detail until resolution. It excludes the attachment and its path. A reply persists as ordinary Mail addressed to the originating agent itself. A receipt remains after resolution to prevent duplicates.
 - The existing roster carries peer counts. The local snapshot carries the count and latest summary. Stale marks the last known count while a machine is disconnected and actions on that machine are disabled. More loads the next 50 per machine.
 - Enable Reply needed on the originating computer for background notifications. The first observation skips the backlog. With previews off or Demo on, the notification shows only ORRERY and Reply needed. Opening it fetches pending stickers after owner authentication. Failed notifications leave the ledger intact.
@@ -25,3 +25,48 @@ Finish composing and tap the up arrow to reply. Enter never sends. The × dismis
 Run the relay and dashboard under the same user with the same runtime directory. The internal sticker API verifies requests with a private key generated at relay startup. It rejects replies and dismissals in read-only mode. Cached summaries omit sender names and question text.
 
 `GET /view/stickers` returns an opaque origin_instance, key, revision, summary and detail. Use before for the next page. Both `POST /view/stickers/reply` and `POST /view/stickers/dismiss` take origin_instance, key, revision and operation_id (UUID v4). Only a reply includes text (up to 2,000 characters). Callers cannot select a recipient. Reusing an operation ID with another sticker, text or revision returns 409. Retrying a committed operation returns its result. A competing action or stale generation returns 409. The dashboard reads the database in read-only mode. The originating Mail service authenticates writes and resolves the sticker in the same transaction as the reply and recipient records.
+
+### Desktop resolution protocol for Part 2B
+
+The originating Mail ledger owns the state. The desktop talks only to its local Mail service. The caller cannot choose a peer. The opaque phone key and phone origin_instance are incompatible with this API.
+
+#### Connection and display
+
+1. During a verified Mac or Windows session, atomically publish the owner-only (0600) descriptor `$AGENTSTACK_HOME/runtime/sticker-bridge.json`. The default home is `~/.agentstack`. Its only fields are integers `version=1` and `sync=1`, and strings generation (1–128 ASCII letters, digits, dots, underscores or hyphens), secret (32 random bytes in hex) and url (HTTP with a numeric loopback address, explicit port and path `/telemetry/sticker/display`). Rotate the key and generation on reconnect. Remove only your generation's descriptor on exit.
+2. The signed Windows display POST or each Mac `orrery-annotate` item carries `sync = {key, revision}`. Preserve it through the Mac helper. Include sync in the Windows display signature. Store both values with the displayed sticker. The key object has exactly these fields. Preserve integer precision through signed 64 bits.
+
+| Field | Meaning |
+| --- | --- |
+| origin_instance | Raw originating Mail instance ID, 1–64 ASCII letters, digits, underscores or hyphens |
+| sender_id | Positive integer agent ID at the origin |
+| request_id | Original request ID, 1–48 ASCII letters, digits, underscores or hyphens |
+
+The revision is the positive integer from the display request. Never reconstruct the key from a forwarded display ID or display name. Keep identifiers out of UI, notifications and logs. Demo uses the same identifiers for reconciliation.
+
+#### Desktop receipts and checks
+
+Send `POST /telemetry/sticker/sync` at the configured local Mail HTTP root, without the MCP prefix. Omit query parameters, Origin, browser Fetch headers, compression and chunked encoding. Supply `Content-Type: application/json` and a single Content-Length of 1–2048 bytes. Duplicate keys and extra fields are rejected.
+
+- Common fields are `version=1`, `kind="sticker-sync-v1"`, the current generation, nonce (16 fresh random bytes as 32 lowercase hex characters), expires (integer Unix seconds from now through five seconds ahead), action, key and mac.
+- For `action="check"`, send only the common fields. Check each retained key on startup and reconnect, and check before rendering a delayed display. Show only verified pending stickers. Close replied or dismissed stickers. A close received during a check supersedes an earlier pending result.
+- Send `action="reply"` after cockpit delivery succeeds or `action="dismiss"` on ×. Include the original revision and operation_id (canonical lowercase UUID v4). Omit text and recipient. On uncertainty, sign a fresh receipt with the same operation ID, key, revision and action. Never repeat cockpit delivery when retrying a receipt.
+- Compute mac as 64 lowercase hex characters of HMAC-SHA256 with the hex-decoded secret over the whole JSON object excluding only its top-level mac. Use UTF-8, recursively sorted keys, no whitespace and unescaped non-ASCII characters, equivalent to Python `json.dumps(sort_keys=True, separators=(",",":"), ensure_ascii=False)`.
+- Authenticated responses carry kind, generation, the request nonce, integer code, state when known, and mac computed the same way. Verify the signature, nonce, generation and agreement between code and HTTP status. Pre-authentication failures carry only code. An unverified response cannot confirm resolution.
+
+| Code | Meaning |
+| --- | --- |
+| 200 | Check, committed action or identical retry. State is pending, replied or dismissed |
+| 400 | Malformed envelope, unexpected fields or invalid UUID |
+| 403 | Invalid caller, signature, time, display route or current peer permission |
+| 409 | Competing action, stale revision or sender generation, or reused operation ID. Reconcile current state |
+| 503 | Storage or transport unavailable. Treat as uncertain, as with timeouts and unsigned responses |
+
+The origin checks pending state and revision under `BEGIN IMMEDIATE`, clears the content and advances the revision. A desktop receipt creates no Mail or approval. The next existing phone snapshot reflects the new revision. Cockpit delivery and ledger commit are separate transactions. A concurrent reply that has already been delivered cannot be recalled.
+
+#### Mail close events
+
+After commit, attempt one close per recorded display destination except the reporting one. POST to the display URL with the signed common fields and `action="close"`. The only application data is key. Omit revision, text and terminal state. Verify the signature, generation, expiry and nonce. Close only the exact three-field match. Return HTTP 200 with `{"status":"closed"}` even when already closed. Never echo a received close as a user dismissal. Delivery failure leaves the commit intact. There is no periodic check or background retry.
+
+Paired Mail services use the existing pinned mTLS `POST /v1/deliver`. Display extends sticker-v1 with sync. Checks, receipts and closes carry kind, action and key, plus revision and operation_id for mutations. Responses use HTTP 200 with code and optional state. Mail checks the certificate-bound peer, the recorded route, the origin's sticker_target or sticker_targets and the destination's sticker_sources. Further forwarding is forbidden.
+
+Upgrade Mail first and omit sync from the descriptor until support is known. Legacy displays remain display-only. Only an explicit invalid response to an extended display permits one fallback without sync. A timeout does not trigger an application-level display retry.

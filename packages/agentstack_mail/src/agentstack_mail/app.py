@@ -117,7 +117,7 @@ from .storage import (
     write_file_reservation_records,
     write_message_bundle,
 )
-from . import peer_stickers
+from . import peer_stickers, sticker_sync
 from .peer_mail import (
     AGENT_NAME_PATTERN as _PEER_AGENT_NAME_PATTERN,
     VALID_IMPORTANCE as _PEER_VALID_IMPORTANCE,
@@ -5598,6 +5598,8 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         name=SERVICE_IDENTITY["display_name"], instructions=instructions, lifespan=lifespan
     )
 
+    sticker_sync.install(mcp, peer_mail_runtime, settings.database.url)
+
     @mcp.tool(name="show_files")
     def show_files(paths: list[str]) -> dict[str, Any]:
         try:
@@ -6035,7 +6037,17 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             peer_label: str,
             payload: dict[str, Any],
         ) -> tuple[int, dict[str, Any]]:
+            if payload.get("kind") == sticker_sync.KIND:
+                if not peer_label or peer_label not in peer_mail_runtime.known_labels:
+                    return 200, {"code": 403}
+                message = {k: v for k, v in payload.items() if k != "kind"}
+                result = await asyncio.to_thread(sticker_sync.dispatch, peer_mail_runtime,
+                                                 peer_mail_runtime.db_path, message, peer_label)
+                return 200, result
             if payload.get("kind") == peer_stickers.KIND:
+                if "sync" in payload and peer_label in peer_mail_runtime.config.sticker_sources:
+                    from .enrollment import ensure_mail_instance
+                    await ensure_mail_instance()
                 return await asyncio.to_thread(peer_stickers.receive, peer_mail_runtime, peer_label, payload)
             delivery_id = payload.get("delivery_id")
             if not isinstance(delivery_id, str) or not delivery_id.strip() or len(delivery_id.strip()) > 128:
@@ -7562,6 +7574,8 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                     recipient_map={sender.name: sender}, sticker_reply=target, wake="to")
                 if receipt.get("error") or not receipt.get("id"):
                     return {"status": "unconfirmed"}
+            await asyncio.to_thread(sticker_sync.phone_commit, peer_mail_runtime,
+                                    settings.database.url, resolution["key"])
             return {"status": "resolved", "verified_sender": True}
         from .enrollment import ensure_mail_instance
         try:
