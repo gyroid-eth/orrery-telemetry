@@ -84,7 +84,14 @@ def _default_provider(
 ):
     try:
         from .dot_tools import create_provider
-    except ImportError:
+    except ImportError as exc:
+        has_binding = bool(os.environ.get("ORRERY_DOT_BINDING_PATH")) or (
+            config.state_dir / "dot-binding.json"
+        ).exists()
+        if enable_send or has_binding:
+            raise ConfigurationError(
+                "dot_tools is required when send or a dot binding is configured"
+            ) from exc
         return _ReadOnlyToolProvider(config, dashboard)
     return create_provider(
         config,
@@ -133,15 +140,18 @@ class DotGateway:
         )
         self.read_only = bool(getattr(self.provider, "read_only", True))
         self.auth_mode = getattr(config, "auth_mode", "pairing")
-        self.hosts = {f"127.0.0.1:{config.port}", f"localhost:{config.port}"} | set(
+        self.hosts = self._loopback_hosts() | set(
             getattr(config, "allowed_hosts", ())
         )
 
-    def is_loopback_host(self, host: str) -> bool:
-        return host in {
+    def _loopback_hosts(self) -> set[str]:
+        return {
             f"127.0.0.1:{self.config.port}",
             f"localhost:{self.config.port}",
         }
+
+    def is_loopback_host(self, host: str) -> bool:
+        return host in self._loopback_hosts()
 
     def is_paused(self) -> bool:
         if self.broker is not None:
@@ -476,22 +486,13 @@ def handler(gateway: DotGateway):
     return Handler
 
 
-def _enabled_send(env: dict[str, str]) -> bool:
-    value = env.get("ORRERY_MCP_ENABLE_SEND", "0").lower()
+def _env_flag(env: dict[str, str], name: str) -> bool:
+    value = env.get(name, "0").lower()
     if value in ("0", "false", ""):
         return False
     if value in ("1", "true"):
         return True
-    raise ConfigurationError("invalid ORRERY_MCP_ENABLE_SEND flag")
-
-
-def _disabled_events(env: dict[str, str]) -> bool:
-    value = env.get("ORRERY_MCP_DISABLE_EVENTS", "0").lower()
-    if value in ("0", "false", ""):
-        return False
-    if value in ("1", "true"):
-        return True
-    raise ConfigurationError("invalid ORRERY_MCP_DISABLE_EVENTS flag")
+    raise ConfigurationError(f"invalid {name} flag")
 
 
 def _emit_test_event(config: Config, args) -> int:
@@ -567,7 +568,7 @@ def main(argv: list[str] | None = None) -> int:
         config = Config.from_env(
             env, allowed_auth=("pairing", "bearer"), allow_extra_hosts=True
         )
-        events_enabled = not _disabled_events(env)
+        events_enabled = not _env_flag(env, "ORRERY_MCP_DISABLE_EVENTS")
         if args.cmd == "pair":
             if args.show_token:
                 if config.auth_mode != "bearer":
@@ -636,7 +637,7 @@ def main(argv: list[str] | None = None) -> int:
         if env.get("ORRERY_DOT_RUNTIME_DIR"):
             from .dot_sink import prepare
             prepare(config)
-        enable_send = _enabled_send(env)
+        enable_send = _env_flag(env, "ORRERY_MCP_ENABLE_SEND")
         snapshot(
             Dashboard(config.dashboard_url),
             config.mode,

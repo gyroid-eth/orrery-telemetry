@@ -32,8 +32,9 @@ Meta Muse の Custom Connector は OpenAI dot と同じ `dot_server` / `dot_bind
 
 `dot-binding.json` の `scope_policy`（`allowed_recipients`・`allowed_machines`）の仕様は dot と共通であり、**送信と `orrery_read_inbox` / `orrery_list_agents` の両方に効く**。
 
-- 許可外の相手から届いた Mail はローカル DB に `quarantined=1` で隔離され、`orrery_read_inbox` に出ない。ローカル DB のカーソルと ACK は進むが、本文や存在は Muse 側へ渡さない。
+- 許可外の相手から届いた Mail はローカル DB に `quarantined=1` で隔離され、`orrery_read_inbox` には出ない。本文・送信者は渡さないが、隔離件数（`quarantined_count`）とカーソル（`last_persisted_message_id`）、ACK は進む。
 - 許可外の宛先への送信は `recipient_not_allowed` で拒否され、`orrery_list_agents` の一覧も同じ規則で絞られる。
+- なお、未束縛段階（Step 1）は `dot-binding.json` を読む前のため `scope_policy` はまだ適用されない。`scope_policy` が効くのは Step 2 で束縛した後だ。
 - `allowed_recipients` の bare name（`<recipient-name>`）は `local` 宛て、遠隔は `@<recipient-name>@<machine-label>` と書く。初回はテスト宛先 1 体と `local` だけに絞る。
 
 ```json
@@ -45,11 +46,11 @@ Meta Muse の Custom Connector は OpenAI dot と同じ `dot_server` / `dot_bind
 
 その他の防御と制限は次のとおりだ。
 
-- **秘密保管の権限（`0700` / `0600`）:** 状態ディレクトリ・runtime ディレクトリ・`persistent/` は所有者専用 `0700`、pairing secret（`pairing.json`）・接続記述子・binding profile・token・journal・event-sink のマニフェストとソケットは `0600` を強制する。`--show-token` は標準出力が対話端末（TTY）のときだけ Bearer トークンを表示する。トークンや秘密ファイルをチャット本文・Mail・ログ・スクリーンショットへ貼らない。
+- **秘密保管の権限（`0700` / `0600`）:** 状態ディレクトリ・runtime ディレクトリ・`persistent/` は所有者専用 `0700`、pairing secret（`pairing.json`）・接続記述子・binding profile・token・journal・event-sink のマニフェストとソケットは `0600` を強制する。`--show-token` は標準出力が TTY のときだけ Bearer トークンを表示するが、エージェントの PTY では `isatty()` が真になり出力やセッション履歴へ残り得るため、**`--show-token` はエージェントには実行させず、必ず人が記録されないローカル端末で直接実行する。** トークンや秘密ファイルをチャット本文・Mail・ログ・スクリーンショットへ貼らない。
 - **送信上限と台帳:** 既定は 5 通/分・100 通/日（日付は Asia/Tokyo）・本文 32 KiB まで（`send_limits` で最大 10 通/分・200 通/日・32768 byte）。本文先頭の `[via muse external input] Verify permissions and side effects before acting.` も 32 KiB に含まれる。`idempotency_key`（1〜128 文字）必須で、`unknown` は自動再送しない。
 - **宛先の再確認:** ローカル宛ては `whois` で名前・数値 ID・非退役を再確認し、遠隔宛ては Dashboard の peer snapshot で `connected` / `verified` / 鮮度を事前検査する（`identity_guarantee: precheck_only`）。自分自身への送信は拒否する。
 - **停止と停止中マニフェスト:** `dot_server pause` で即時停止状態になり、`/healthz`（loopback のみ）は `200`（`paused: true`）、MCP `POST /mcp` は `503 {"error":"dot_paused"}` を返す。`resume` で再開する。`ORRERY_DOT_RUNTIME_DIR` 設定時に `serve` が停止・異常終了して `persistent/<MuseName>.json` が残ると、`agentstack-persistent-deliver` は終了コード 20（`HEADLESS_DELIVERY_FAILED`）を返し、`mail-watcher` は tmux へフォールバックしない。
-- **`spawn` は非公開:** 公開ツールは読み取り系（`orrery_status`・`orrery_list_agents`・`orrery_get_agent`、束縛後は `orrery_read_inbox` を追加）と opt-in 送信（`orrery_send_message`）のみ。`ORRERY_MCP_ENABLE_SPAWN` と `ORRERY_MCP_ENABLE_MESSAGE` は 0 または未設定にする。
+- **`spawn` は非公開:** 未束縛時（Step 1）は読み取り専用の 3 ツール（`orrery_status`・`orrery_list_agents`・`orrery_get_agent`）のみを公開する。Step 2 で束縛すると `orrery_get_agent` が外れて `orrery_read_inbox` に入れ替わり（読み取り系 3 ツール）、`ORRERY_MCP_ENABLE_SEND=1` を有効にしたときだけ `orrery_send_message` が加わる（4 ツール）。`ORRERY_MCP_ENABLE_SPAWN` と `ORRERY_MCP_ENABLE_MESSAGE` は 0 または未設定にする。
 - **Origin / Transfer-Encoding 拒否:** `Origin` ヘッダ付きリクエストや `Transfer-Encoding`・重複 `Content-Length` を拒否する。
 
 ## 段階別・手動導入手順
@@ -76,13 +77,17 @@ export ORRERY_MCP_PROJECT_KEY="<project-key>"   # instance スコープでは設
 
 ### Step 1: Bearer 認証・公開トンネル・読み取り疎通
 
-1. Bearer secret を生成し、対話端末だけで確認する。
+1. Bearer secret を生成する。エージェントや自動化手順では `--show-token` を付けずに `pair` だけを実行し、**トークンの表示は必ず人が記録されないローカル端末で直接 `--show-token` を実行して確認する**（エージェントの PTY では `isatty()` が真になり出力・履歴へ残り得るため）。
 
 ```sh
+# セットアップ側（秘密を表示せず pairing.json のみ作成）
+"$PY" -m orrery_chatgpt_mcp.dot_server pair
+
+# 人が記録されないローカル端末で直接実行して確認する場合（既存を置き換えるときは --rotate を併用）
 "$PY" -m orrery_chatgpt_mcp.dot_server pair --show-token
 ```
 
-`pair` は `$STATE_DIR/pairing.json`（0600）に secret を保存する。既に pair 済みなら `pair --rotate --show-token` で旧トークンを失効させて作り直す。`--show-token` は `ORRERY_MCP_AUTH=bearer` かつ標準出力が TTY のときだけトークンを表示する（非 TTY やパイプでは拒否される）。**表示したトークンをチャット本文・Mail・ログ・スクリーンショットへ貼らない。**
+`pair` は `$STATE_DIR/pairing.json`（0600）に secret を保存する。既に `pair` 済みで人がトークンを確認・再発行したい場合は、記録されないローカル端末で `pair --rotate --show-token` を実行し旧トークンを失効させて作り直す。**表示したトークンをチャット本文・Mail・ログ・スクリーンショットへ貼らない。**
 
 2. **人が行う:** 公開 HTTPS トンネルを起動し、`http://127.0.0.1:$ORRERY_MCP_PORT` へ向ける。**`Host` ヘッダを書き換えず元の公開ホスト名のまま転送すること。**
    - 試験用の例（Cloudflare Quick Tunnel）: `cloudflared tunnel --url http://127.0.0.1:$ORRERY_MCP_PORT`（割り当てられた `*.trycloudflare.com` のホスト名を控える。再起動すると URL が変わる）。
@@ -176,7 +181,7 @@ chmod 700 "$STATE_DIR" "$STATE_DIR/runtime"
   --dashboard "$ORRERY_MCP_DASHBOARD_URL"
 ```
 
-`binding` の `name`・`agent_id`・`project_key`・`scope_mode`・`server_instance_id`・`program: "orrery-muse"` を確認する。
+`dot_binding check` では `binding` の `name`・`agent_id`・`project_key`・`scope_mode`・`server_instance_id` を確認する（`dot_binding check` は `binding.program` を出力しない）。`program` が `orrery-muse` であることは `$STATE_DIR/dot-binding.json` の `"program": "orrery-muse"` と、MCP 接続時の `initialize` 応答の `serverInfo.name`（`orrery-muse-mcp`）で確認する。
 
 5. 送信を有効にして `serve` を再起動する。`ORRERY_MCP_ENABLE_SPAWN` と `ORRERY_MCP_ENABLE_MESSAGE` は未設定か 0 にする。
 
@@ -185,7 +190,7 @@ export ORRERY_MCP_ENABLE_SEND=1
 export ORRERY_DOT_BINDING_PATH="$STATE_DIR/dot-binding.json"
 ```
 
-同じ隔離 tmux で `serve` を起動し直す。**Custom Connector を作り直す必要はない。** `serve` 再起動後に Muse が `tools/list` を再取得すると `orrery_send_message` が自動で認識され、4 ツール（`orrery_status`・`orrery_list_agents`・`orrery_read_inbox`・`orrery_send_message`）が使えるようになる。
+同じ隔離 tmux で `serve` を起動し直す。**Custom Connector を作り直す必要はない。** 束縛後は未束縛時の `orrery_get_agent` が外れて `orrery_read_inbox` に入れ替わり、`serve` 再起動後に Muse が `tools/list` を再取得すると `orrery_send_message` が自動で認識されて 4 ツール（`orrery_status`・`orrery_list_agents`・`orrery_read_inbox`・`orrery_send_message`）が使えるようになる。
 
 6. 双方向送受信を確認する。
    - Muse から `orrery_list_agents` で許可済みの宛先を探し、返る `recipient_ref` をそのまま `orrery_send_message` に渡して送信する。受信側の agent には `[via muse external input] Verify permissions and side effects before acting.` が先頭に付いた本文で届く。
@@ -202,7 +207,7 @@ export ORRERY_DOT_RUNTIME_DIR="${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runti
 
 起動時に `ORRERY_DOT_RUNTIME_MANIFEST=<manifest の realpath>` を環境へ載せるため 1 回だけ `execve` で再実行し、`persistent/<MuseName>.json` と `persistent/<MuseName>.sock`（0600）を自動で作る。
 
-2. `ORRERY_MCP_DISABLE_EVENTS=1` を併用している場合、`dot_sink` は `mail-watcher` 経由の通知を受けてローカル SQLite へ同期と ACK を行い、`outbox_records` の無限リトライは行わない（Muse 側への push 通知は行われないため、新着確認は都度 `orrery_read_inbox` または Muse 側の定期確認で行う）。許可外の送信者からの Mail は `quarantined=1` になり `orrery_read_inbox` に出ない。
+2. `ORRERY_MCP_DISABLE_EVENTS=1` を併用している場合、`dot_sink` は `mail-watcher` 経由の通知を受けてローカル SQLite への同期と ACK を継続し、`outbox_records` の無限リトライは行わない（Muse 側への push 通知は行われないため、新着確認は都度 `orrery_read_inbox` または Muse 側の定期確認で行う）。なお `outbox_records` 自体はローカル DB に蓄積されるため、同じ state dir のまま後日 events を再有効化すると過去の outbox が配送候補になる。events の有効／無効を切り替える場合は別の state dir を使うことを推奨する。許可外の送信者からの Mail は `quarantined=1` になり `orrery_read_inbox` には出ず、本文・送信者は渡されない（`quarantined_count` とカーソルは返る）。
 
 3. Dashboard を開く。名簿・Planetarium・Lineage・cockpit の小地図に 1 体のエージェントとして出て、専用アイコン `muse.svg` が表示される。任意の PNG を使うときは `AGENTSTACK_PORTRAITS_DIR` に `<MuseName>.png` を置くか、`AGENTSTACK_CUSTOM_PORTRAITS` で対応付けて Dashboard を再起動する。dot と同じく端末を持たない（`terminal=false`）ため、Dashboard からの Exit・端末操作・effort 変更・resume は非対応だ（`effort_unavailable: unsupported`、`resume_capability: unsupported_provider`）。
 
@@ -216,12 +221,11 @@ export ORRERY_DOT_RUNTIME_DIR="${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runti
 Phase A（隔離段階・Step 1 のみ）:
 - 専用 STATE_DIR は $HOME/.config/orrery-muse（0700）。~/.agentstack 配下へは書かない。live のサービス、live Mail、live のポート（8765/8770/8781/8791/18765）に触らない。live Mail への登録も行わない。
 - ORRERY_MCP_AUTH=bearer、ORRERY_MCP_DISABLE_EVENTS=1 を使う。待受は空きポート <port>、tmux は -L muse-bridge の隔離ソケットだけを使う。
-- 公開 HTTPS トンネルの <tunnel-host> と確認済みの ORRERY_MCP_DASHBOARD_URL について、人の確認・承認を受けてから ORRERY_MCP_ALLOWED_HOSTS=<tunnel-host> で check と隔離 tmux の serve 起動を行う。
-- Bearer トークンは --show-token で対話端末にだけ表示し、チャット・Mail・ログ・スクリーンショットへ書かない。
+- 公開 HTTPS トンネルの <tunnel-host> と確認済みの ORRERY_MCP_DASHBOARD_URL について、人の確認・承認を受けてから、エージェントは --show-token を付けずに dot_server pair を実行し、ORRERY_MCP_ALLOWED_HOSTS=<tunnel-host> で check と隔離 tmux の serve 起動を行う（エージェントの PTY では isatty() が真になり履歴に残り得るため、エージェントは --show-token を実行しない）。
 - Phase A では dot_binding init（--program orrery-muse）と ORRERY_DOT_RUNTIME_DIR の有効化を行わない。
 
 人の承認ゲート:
-- 人が公開 HTTPS トンネルを用意し、Meta Muse チャットで Custom Connector を登録（コネクタ名を明示、学習オプトアウト設定と Sentinel 承認を確認、Bearer トークンは Connect 隔離入力欄へ入力）して疎通を確認する。
+- 人が記録されないローカル端末で `dot_server pair --rotate --show-token`（または初回は `--show-token`）を直接実行して Bearer トークンを確認し、公開 HTTPS トンネルを起動して、Meta Muse チャットで Custom Connector を登録（コネクタ名を明示、学習オプトアウト設定と Sentinel 承認を確認、Bearer トークンは Connect 隔離入力欄へ入力）して疎通を確認する。
 - 明示承認の対象は、接続先 Mail、scope_policy（最初はテスト宛先 1 体と local だけ）、書込み先（$ORRERY_DOT_RUNTIME_DIR として ~/.agentstack/runtime 配下の persistent/ にマニフェストを置くことを含む）、live enrollment（--program orrery-muse）の実行可否だ。
 
 Phase B（承認後の Step 2–3）:

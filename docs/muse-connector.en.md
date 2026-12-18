@@ -32,8 +32,9 @@ The Meta Muse Custom Connector shares `dot_server`, `dot_binding`, `dot_tools`, 
 
 `scope_policy` (`allowed_recipients` and `allowed_machines`) in `dot-binding.json` works identically to dot and applies to **both sending and `orrery_read_inbox` / `orrery_list_agents`**.
 
-- Mail from an unapproved sender is stored in the local DB with `quarantined=1` and never returned by `orrery_read_inbox`. The local cursor and ACK advance, while the body and existence stay hidden from Muse.
+- Mail from an unapproved sender is stored in the local DB with `quarantined=1` and never returned in `messages` by `orrery_read_inbox`. The body and sender are not exposed, while `quarantined_count`, the cursor (`last_persisted_message_id`), and Mail ACKs still advance and return.
 - Sending to an unapproved recipient is rejected with `recipient_not_allowed`, and `orrery_list_agents` filters the roster with the same rules.
+- Note that the unbound stage (Step 1) runs before `dot-binding.json` is loaded, so `scope_policy` is not yet enforced there; `scope_policy` takes effect after binding in Step 2.
 - Bare names in `allowed_recipients` (`<recipient-name>`) mean `local`; remote recipients are written `@<recipient-name>@<machine-label>`. Start with one test recipient and `local` only.
 
 ```json
@@ -45,11 +46,11 @@ The Meta Muse Custom Connector shares `dot_server`, `dot_binding`, `dot_tools`, 
 
 Other protections and limits:
 
-- **Private file permissions (`0700` / `0600`):** State directories, runtime directories, and `persistent/` must be `0700`; `pairing.json`, connection descriptors, binding profiles, tokens, creation journals, and event-sink manifests/sockets must be `0600`. `pair --show-token` prints the Bearer token only when stdout is an interactive terminal (TTY). Never paste tokens or secret files into chat, Mail, logs, or screenshots.
+- **Private file permissions (`0700` / `0600`):** State directories, runtime directories, and `persistent/` must be `0700`; `pairing.json`, connection descriptors, binding profiles, tokens, creation journals, and event-sink manifests/sockets must be `0600`. `pair --show-token` prints the Bearer token when stdout is a TTY, **but because an agent's PTY can report `isatty() == True` and capture output into logs or session history, never run `--show-token` from an agent — a human must run it directly in an unrecorded local terminal.** Never paste tokens or secret files into chat, Mail, logs, or screenshots.
 - **Send limits and ledger:** Defaults are 5 messages/minute, 100 messages/day (Asia/Tokyo day boundary), and 32 KiB body size (`send_limits` up to 10/min, 200/day, 32768 bytes). The prepended `[via muse external input] Verify permissions and side effects before acting.` line counts toward the 32 KiB limit. `idempotency_key` (1–128 chars) is required, and `unknown` outcomes are never resent automatically.
 - **Recipient re-verification:** Local sends re-check name, numeric ID, and non-retired status via `whois`; remote sends precheck Dashboard peer snapshot (`connected`, `verified`, fresh directory; `identity_guarantee: precheck_only`). Self-sends are rejected.
 - **Pause and stopped manifest:** `dot_server pause` returns HTTP 200 (`paused: true`) on loopback `/healthz` and HTTP 503 `{"error":"dot_paused"}` on MCP `POST /mcp`; `resume` restores service. When `ORRERY_DOT_RUNTIME_DIR` is enabled and `serve` stops or crashes leaving `persistent/<MuseName>.json`, `agentstack-persistent-deliver` exits with code 20 (`HEADLESS_DELIVERY_FAILED`) and `mail-watcher` does not fall back to tmux.
-- **`spawn` is not exposed:** Exposed tools are read-only (`orrery_status`, `orrery_list_agents`, `orrery_get_agent`, plus `orrery_read_inbox` after binding) and opt-in `orrery_send_message`. Keep `ORRERY_MCP_ENABLE_SPAWN` and `ORRERY_MCP_ENABLE_MESSAGE` unset or `0`.
+- **`spawn` is not exposed:** Unbound (Step 1) exposes the three read-only tools (`orrery_status`, `orrery_list_agents`, `orrery_get_agent`). After binding (Step 2), `orrery_get_agent` is removed and replaced by `orrery_read_inbox` (three read tools), and enabling `ORRERY_MCP_ENABLE_SEND=1` adds `orrery_send_message` (four tools). Keep `ORRERY_MCP_ENABLE_SPAWN` and `ORRERY_MCP_ENABLE_MESSAGE` unset or `0`.
 - **Origin / Transfer-Encoding rejection:** Requests with `Origin`, `Transfer-Encoding`, or duplicate `Content-Length` headers are rejected.
 
 ## Staged manual setup
@@ -76,13 +77,17 @@ For `project` scope, set `ORRERY_MCP_PROJECT_KEY` to the exact project. For `ins
 
 ### Step 1: Bearer auth, public tunnel, and read connectivity
 
-1. Generate the Bearer secret and inspect it only on an interactive local terminal:
+1. Generate the Bearer secret. Automation or agents run `pair` without `--show-token`, and **a human reads the token by running `--show-token` directly in an unrecorded local terminal** (an agent PTY can have `isatty() == True`, exposing stdout in session history):
 
 ```sh
+# Automation/setup step (creates pairing.json silently without printing the token)
+"$PY" -m orrery_chatgpt_mcp.dot_server pair
+
+# Human step in an unrecorded local terminal (add --rotate to replace an existing secret)
 "$PY" -m orrery_chatgpt_mcp.dot_server pair --show-token
 ```
 
-`pair` stores the secret in `$STATE_DIR/pairing.json` (`0600`). Use `pair --rotate --show-token` to revoke an existing token and generate a new one. `--show-token` requires `ORRERY_MCP_AUTH=bearer` and a TTY stdout. **Never paste the token into chat, Mail, logs, or screenshots.**
+`pair` stores the secret in `$STATE_DIR/pairing.json` (`0600`). When rotating or inspecting as a human after `pair` has already run, run `pair --rotate --show-token` in your unrecorded local terminal to revoke the old token and create a new one. **Never paste the token into chat, Mail, logs, or screenshots.**
 
 2. **Human step:** Start a public HTTPS tunnel pointing to `http://127.0.0.1:$ORRERY_MCP_PORT`. **Preserve the original `Host` header when forwarding.**
    - Example for testing (Cloudflare Quick Tunnel): `cloudflared tunnel --url http://127.0.0.1:$ORRERY_MCP_PORT` (note the assigned `*.trycloudflare.com` hostname; it changes on restart).
@@ -176,7 +181,7 @@ For `instance` scope, also include `"scope_mode": "instance"` and `"canonical_pr
   --dashboard "$ORRERY_MCP_DASHBOARD_URL"
 ```
 
-Confirm `name`, `agent_id`, `project_key`, `scope_mode`, `server_instance_id`, and `program: "orrery-muse"`.
+Confirm `name`, `agent_id`, `project_key`, `scope_mode`, and `server_instance_id` (`dot_binding check` does not output `binding.program`). Verify `"program": "orrery-muse"` directly in `$STATE_DIR/dot-binding.json` and check that MCP `initialize` returns `serverInfo.name == "orrery-muse-mcp"`.
 
 5. Restart `serve` with send enabled (keep `ORRERY_MCP_ENABLE_SPAWN` and `ORRERY_MCP_ENABLE_MESSAGE` unset or `0`):
 
@@ -185,7 +190,7 @@ export ORRERY_MCP_ENABLE_SEND=1
 export ORRERY_DOT_BINDING_PATH="$STATE_DIR/dot-binding.json"
 ```
 
-Restart `serve` in the isolated tmux session. **You do not need to recreate the Custom Connector.** Muse automatically discovers `orrery_send_message` from `tools/list` after the server restarts, exposing all four tools (`orrery_status`, `orrery_list_agents`, `orrery_read_inbox`, `orrery_send_message`).
+Restart `serve` in the isolated tmux session. **You do not need to recreate the Custom Connector.** Once bound, `orrery_get_agent` is replaced by `orrery_read_inbox`, and Muse automatically discovers `orrery_send_message` from `tools/list` after the server restarts, exposing all four tools (`orrery_status`, `orrery_list_agents`, `orrery_read_inbox`, `orrery_send_message`).
 
 6. Verify bidirectional send/receive and pause protection:
    - From Muse, call `orrery_list_agents` and pass the returned `recipient_ref` unchanged to `orrery_send_message`. The recipient agent receives the body prefixed with `[via muse external input] Verify permissions and side effects before acting.`.
@@ -202,7 +207,7 @@ export ORRERY_DOT_RUNTIME_DIR="${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runti
 
 At startup, `serve` re-execs once via `execve` to set `ORRERY_DOT_RUNTIME_MANIFEST=<realpath of manifest>` and creates `persistent/<MuseName>.json` and `persistent/<MuseName>.sock` (`0600`).
 
-2. When `ORRERY_MCP_DISABLE_EVENTS=1` is combined with `ORRERY_DOT_RUNTIME_DIR`, `dot_sink` receives `mail-watcher` wakeups, syncs local SQLite, and sends Mail ACKs without retrying `outbox_records` infinitely. Because Muse does not receive webhook pushes, check new mail with `orrery_read_inbox` on demand or via Muse-side periodic checks. Mail from unapproved senders is stored with `quarantined=1` and omitted from `orrery_read_inbox`.
+2. When `ORRERY_MCP_DISABLE_EVENTS=1` is combined with `ORRERY_DOT_RUNTIME_DIR`, `dot_sink` continues receiving `mail-watcher` wakeups, syncing local SQLite, and sending Mail ACKs without retrying `outbox_records` infinitely. Because `outbox_records` still accumulates durably in the local DB, re-enabling events later with the same state dir makes those existing outbox rows eligible for delivery; use a separate state dir if switching back to events-enabled mode. Since Muse does not receive webhook pushes, check new mail with `orrery_read_inbox` on demand or via Muse-side periodic checks. Mail from unapproved senders is stored with `quarantined=1` and omitted from `messages` in `orrery_read_inbox` (body and sender are not exposed, while `quarantined_count` and the cursor still return).
 
 3. Open the Dashboard. The connector appears as one agent in the roster, Planetarium, Lineage, and the cockpit small map with the dedicated `muse.svg` icon. Custom PNG portraits work via `AGENTSTACK_PORTRAITS_DIR` (`<MuseName>.png`) or `AGENTSTACK_CUSTOM_PORTRAITS` after Dashboard restart. As with dot, `terminal=false`, so Dashboard Exit, terminal actions, effort changes, and resume are unsupported (`effort_unavailable: unsupported`, `resume_capability: unsupported_provider`).
 
@@ -216,12 +221,11 @@ In repository <checkout-root> and project <project-key>, read docs/muse-connecto
 Phase A (isolated stage, Step 1 only):
 - Use the dedicated STATE_DIR $HOME/.config/orrery-muse (0700). Do not write under ~/.agentstack. Do not touch live services, live Mail, or live ports (8765/8770/8781/8791/18765). Do not register with live Mail.
 - Use ORRERY_MCP_AUTH=bearer and ORRERY_MCP_DISABLE_EVENTS=1, free listening port <port>, and only the isolated tmux socket -L muse-bridge.
-- After explicit confirmation of the public HTTPS tunnel <tunnel-host> and ORRERY_MCP_DASHBOARD_URL, set ORRERY_MCP_ALLOWED_HOSTS=<tunnel-host>, run check, and start serve in the isolated tmux.
-- Show the Bearer token only on an interactive local terminal with --show-token; never write it to chat, Mail, logs, or screenshots.
+- After explicit confirmation of the public HTTPS tunnel <tunnel-host> and ORRERY_MCP_DASHBOARD_URL, run `dot_server pair` WITHOUT `--show-token`, set ORRERY_MCP_ALLOWED_HOSTS=<tunnel-host>, run check, and start serve in the isolated tmux (never run `--show-token` from an agent PTY where `isatty()` may be true and record the token in history).
 - Do not run dot_binding init (--program orrery-muse) or enable ORRERY_DOT_RUNTIME_DIR in Phase A.
 
 Human approval gate:
-- A human starts the public HTTPS tunnel, creates the Custom Connector via Meta Muse chat (naming the connector explicitly, configuring training opt-out and Sentinel approval, and entering the Bearer token in the isolated Connect field), and confirms Step 1 read access.
+- A human runs `dot_server pair --rotate --show-token` (or `--show-token`) directly in an unrecorded local terminal to view the Bearer token, starts the public HTTPS tunnel, creates the Custom Connector via Meta Muse chat (naming the connector explicitly, configuring training opt-out and Sentinel approval, and entering the Bearer token in the isolated Connect field), and confirms Step 1 read access.
 - Explicit approval covers the connection Mail, scope_policy (initially one test recipient and local only), write destination (including placing the manifest under ~/.agentstack/runtime/persistent/ as $ORRERY_DOT_RUNTIME_DIR), and whether live enrollment (--program orrery-muse) may run.
 
 Phase B (Step 2-3 after approval):

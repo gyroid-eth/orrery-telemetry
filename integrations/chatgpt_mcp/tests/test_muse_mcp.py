@@ -33,7 +33,8 @@ from orrery_chatgpt_mcp.dot_binding import (
 from orrery_chatgpt_mcp.dot_mail import DotMailStore, EXTERNAL_META
 from orrery_chatgpt_mcp import dot_sink
 from orrery_chatgpt_mcp.dot_events import set_pause
-from orrery_chatgpt_mcp.dot_server import DotGateway, handler as dot_handler, main as dot_main
+from orrery_chatgpt_mcp import dot_server
+from orrery_chatgpt_mcp.dot_server import DotGateway, _ReadOnlyToolProvider, handler as dot_handler, main as dot_main
 from orrery_chatgpt_mcp.dot_tools import _definitions
 from orrery_chatgpt_mcp.server import Config, ConfigurationError, Server, pair, read_secret
 
@@ -530,3 +531,40 @@ def test_events_disabled_with_dot_runtime_dir_does_not_retry_outbox(monkeypatch)
             assert status["event_sink"] == {"enabled": True, "last_sync_error": None}
         finally:
             gateway.close()
+
+
+def test_default_provider_fails_closed_on_dot_tools_import_error(tmp_path, monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if (name == "dot_tools" and level == 1) or name == "orrery_chatgpt_mcp.dot_tools":
+            raise ImportError("simulated dot_tools import failure")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    monkeypatch.delenv("ORRERY_DOT_BINDING_PATH", raising=False)
+
+    state = private_dir(tmp_path / "state")
+    cfg = Config("legacy", "http://127.0.0.1:8770", 8794, state, PROJECT, auth_mode="bearer")
+    dashboard = _FakeDashboard()
+
+    # Unbound and read-only intentionally falls back to _ReadOnlyToolProvider.
+    provider = dot_server._default_provider(cfg, dashboard, None, False)
+    assert isinstance(provider, _ReadOnlyToolProvider)
+
+    # Configured send must fail closed.
+    with pytest.raises(ConfigurationError, match="dot_tools is required"):
+        dot_server._default_provider(cfg, dashboard, None, True)
+
+    # Configured binding env var must fail closed.
+    monkeypatch.setenv("ORRERY_DOT_BINDING_PATH", str(tmp_path / "missing-binding.json"))
+    with pytest.raises(ConfigurationError, match="dot_tools is required"):
+        dot_server._default_provider(cfg, dashboard, None, False)
+    monkeypatch.delenv("ORRERY_DOT_BINDING_PATH")
+
+    # Present dot-binding.json in state_dir must fail closed.
+    private_json(state / "dot-binding.json", {"kind": "orrery-dot-binding-v1"})
+    with pytest.raises(ConfigurationError, match="dot_tools is required"):
+        dot_server._default_provider(cfg, dashboard, None, False)

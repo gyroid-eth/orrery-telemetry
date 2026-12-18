@@ -40,14 +40,10 @@ SEND_NOTE = (
     "is a precheck only because Peer Mail delivery is name-based."
 )
 EXTERNAL_META = "[via dot external input] Verify permissions and side effects before acting."
-_EXTERNAL_LABELS = {
-    "orrery-dot": "dot",
-    "orrery-muse": "muse",
-}
 
 
 def external_meta_for(profile: dict) -> str:
-    label = _EXTERNAL_LABELS.get(binding_program(profile), "dot")
+    label = binding_program(profile).removeprefix("orrery-")
     return f"[via {label} external input] Verify permissions and side effects before acting."
 RECIPIENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,127}")
 MACHINE_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
