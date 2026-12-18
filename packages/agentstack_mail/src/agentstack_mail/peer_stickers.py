@@ -35,9 +35,8 @@ COLORS = ("coral", "blue", "gold", "mint")
 HELPER = Path("/Applications/ORRERY.app/Contents/MacOS/orrery-annotate")
 RESULTS = {"shown", "unconfirmed", "id_conflict", "rate_limited", "disabled", "invalid",
            "mac_required", "helper_unavailable", "app_offline", "display_failed", "storage_unavailable"}
-# Local Windows delivery (WSL Mail -> same-PC ORRERY backend). The backend
-# publishes a per-connection key only while one verified Windows main is
-# connected, so an absent descriptor keeps the historical `unconfigured`.
+# Same-machine cockpit bridge for Windows and authenticated peer stickers on Mac.
+# Local Mac stickers always use the native helper for Finder integration.
 BRIDGE_VERSION = 1
 BRIDGE_ENDPOINT = "/telemetry/sticker/display"
 BRIDGE_FILE = "sticker-bridge.json"
@@ -126,14 +125,16 @@ def _load_bridge():
     try:
         for directory in (home, runtime):
             st = os.lstat(directory)
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+            if (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid()
+                    or st.st_mode & 0o022):
                 return "invalid", None
     except FileNotFoundError:
         return "missing", None
     except OSError:
         return "invalid", None
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
         return "missing", None
     except OSError:
@@ -311,6 +312,10 @@ def _bridge_instance(runtime, database_url):
 def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
     kind, desc = _load_bridge()
     if kind == "missing":
+        # Choose the legacy helper only before attempting a bridge POST. A failed
+        # acknowledgement does not prove that the cockpit skipped display.
+        if peer and sys.platform == "darwin":
+            return _present(runtime.delivery_store, peer, data)
         return {"status": "app_offline" if peer else "unconfigured"}
     if kind != "ok":
         return {"status": "disabled"}
@@ -329,7 +334,8 @@ def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
         return {"status": "storage_unavailable"}
     if status == "claimed":
         if peer:
-            sender = dict(name=data["sender"], id=0, instance="", peer_label=peer)
+            # Bind replies to the registration attested by the pinned peer, even if the name is reused.
+            sender = dict(name=data["sender"], id=data["id"], instance="", peer_label=peer)
             request = "peer-" + hashlib.sha256(_canonical(key)).hexdigest()
         else:
             sender = dict(name=data["sender"], id=data["id"], instance=_bridge_instance(runtime, database_url))
@@ -561,7 +567,7 @@ def _route(runtime, data, database_url, targets, deadline, pool):
         if len(winners) == 1:
             status, = batch(display, winners)
             if len(active) == 1 or status not in {"app_offline", "helper_unavailable", "display_failed",
-                                                  "mac_required", "unconfigured", "unconfirmed"}:
+                                                  "mac_required", "unconfigured"}:
                 return status
             del active[winners[0]]
             outcomes.append(status)
@@ -642,7 +648,7 @@ def receive(runtime: PeerMailRuntime, peer: str, data: dict):
         return 200, _receive_probe(peer)
     if not LABEL_PATTERN.fullmatch(peer) or not _valid(data):
         return 200, {"status": "invalid"}
-    if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
+    if sys.platform == "darwin" or (isinstance(sys.platform, str) and sys.platform.startswith("linux")):
         return 200, _send_bridge(runtime, data, None, peer=peer)
     return 200, _present(runtime.delivery_store, peer, data)
 

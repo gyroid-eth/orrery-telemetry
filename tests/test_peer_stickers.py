@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import hashlib
 import hmac
 import json
+import os
 import socket
 import sqlite3
 import threading
@@ -18,6 +19,12 @@ from agentstack_mail.peer_mail import PeerDeliveryStore, load_peer_mail_config
 from agentstack_mail.peer_mail_https import (
     PeerEndpoint, PeerMailHttpsClient, PeerMailHttpsServer, generate_self_signed_ip_cert,
 )
+
+
+@pytest.fixture(autouse=True)
+def isolated_bridge_home(tmp_path, monkeypatch):
+    # Simulated Mac receivers must never discover a developer's running cockpit.
+    monkeypatch.setenv("AGENTSTACK_HOME", str(tmp_path / "home"))
 
 
 def receiver(path):
@@ -165,6 +172,22 @@ def test_winner_disappears_after_probe(tmp_path, monkeypatch):
     assert stickers.send(runtime, NS(id=1, name="Alpha"), "one", "Proceed?", None) == {"status": "shown"}
     local.assert_called_once()
     assert [call.args[0] for call in runtime.client.deliver.call_args_list] == ["remote", "remote"]
+
+
+def test_unconfirmed_winner_does_not_send_to_another_screen(tmp_path, monkeypatch):
+    runtime = receiver(tmp_path / "sender.db")
+    runtime.config.sticker_targets = ("@self", "remote")
+    runtime.client = Mock()
+    runtime.client.deliver.side_effect = [{"idle_seconds": 0}, {"status": "unconfirmed"}]
+    monkeypatch.setattr(stickers, "_screen", lambda deadline=None: {"idle_seconds": 3})
+    local = Mock(return_value={"status": "shown"})
+    monkeypatch.setattr(stickers, "_local", local)
+    args = (runtime, NS(id=1, name="Alpha"), "one", "Proceed?", None)
+    assert stickers.send(*args) == stickers.send(*args) == {"status": "unconfirmed"}
+    probe, delivery = runtime.client.deliver.call_args_list
+    assert probe.args == ("remote", stickers.PROBE)
+    assert delivery.args[0] == "remote" and delivery.args[1]["request"] == "one"
+    local.assert_not_called()
 
 
 def test_probe_requires_permission_and_exact_shape(tmp_path, monkeypatch):
@@ -447,6 +470,8 @@ def install_bridge(tmp_path, monkeypatch, url, *, generation="gen-1", secret="ab
     home = tmp_path / "home"
     runtime = home / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
+    home.chmod(0o700)
+    runtime.chmod(0o700)
     monkeypatch.setenv("AGENTSTACK_HOME", str(home))
     path = runtime / "sticker-bridge.json"
     path.write_text(json.dumps({"version": 1, "generation": generation, "secret": secret, "url": url}),
@@ -637,6 +662,37 @@ def test_windows_bridge_delivers_signed_once_and_reports_shown(tmp_path, monkeyp
         assert rows == [("r1", "shown"), ("r2", "shown")]
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX FIFOs")
+def test_bridge_rejects_fifo_without_waiting_for_writer(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
+    runtime = receiver(tmp_path / "receiver.db")
+    path = install_bridge(tmp_path, monkeypatch, "unused")
+    path.unlink()
+    os.mkfifo(path, 0o600)
+    real_open = os.open
+
+    def checked_open(name, flags, *args, **kwargs):
+        if name == path:
+            # Fail immediately instead of hanging the test if the flag regresses.
+            assert flags & os.O_NONBLOCK
+        return real_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", checked_open)
+    data = dict(kind=stickers.KIND, sender="Alpha", id=7, request="r1", question="Review?", detail=None)
+    assert stickers.receive(runtime, "linux", data)[1] == {"status": "disabled"}
+
+
+@pytest.mark.parametrize("level", [0, 1], ids=["runtime", "home"])
+@pytest.mark.parametrize("mode", [0o720, 0o702], ids=["group", "other"])
+def test_bridge_rejects_writable_directories(tmp_path, monkeypatch, level, mode):
+    path = install_bridge(tmp_path, monkeypatch, "unused")
+    path.unlink()
+    assert stickers._load_bridge() == ("missing", None)
+    path.parents[level].chmod(mode)
+    # An unsafe directory must not enable the missing-descriptor fallback.
+    assert stickers._load_bridge() == ("invalid", None)
+
+
 def test_windows_bridge_fails_closed_on_unsafe_descriptor(tmp_path, monkeypatch):
     monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
     owner = NS(id=7, name="Alpha")
@@ -732,6 +788,59 @@ def test_windows_bridge_connect_refused_returns_app_offline_and_keeps_receipt_fr
         assert conn.execute("SELECT request, status FROM peer_stickers").fetchall() == [("r1", "shown")]
 
 
+def test_mac_bridge_signs_peer_only_and_preserves_local_finder(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
+    display = Mock(return_value="shown")
+    monkeypatch.setattr(stickers, "_display", display)
+    runtime = receiver(tmp_path / "mac.db")
+    runtime.config.sticker_targets = ()
+    runtime.config.sticker_target = None
+    data = dict(kind=stickers.KIND, sender="Alpha", id=7, request="r1", question="Review?", detail=None,
+                color="mint")
+    draft = tmp_path / "draft.txt"
+    draft.write_text("draft")
+    with FakeBridge() as bridge:
+        path = install_bridge(tmp_path, monkeypatch, bridge.url)
+        assert stickers.receive(runtime, "linux", dict(data, file=str(draft)))[1] == {"status": "invalid"}
+        assert stickers.receive(runtime, "linux", data)[1] == {"status": "shown"}
+        display.assert_not_called()
+        body = bridge.requests[0]["body"].copy()
+        signature = body.pop("mac")
+        desc = json.loads(path.read_text())
+        expected = hmac.new(bytes.fromhex(desc["secret"]), canonical(body), hashlib.sha256).hexdigest()
+        assert hmac.compare_digest(signature, expected)
+        assert body["sender"] == dict(name="Alpha", id=data["id"], instance="", peer_label="linux")
+        assert body["detail"] == "Color: mint." and "file" not in body
+        assert stickers.send(runtime, NS(id=7, name="Alpha"), "r1", "Review?", None,
+                             file=str(draft)) == {"status": "shown"}
+        display.assert_called_once_with(dict(id="r1", text="Review?", detail=None, file=str(draft)), agent="Alpha")
+        assert len(bridge.requests) == 1
+        path.unlink()
+        # Losing the descriptor after a confirmed POST must not redisplay on retry.
+        assert stickers.receive(runtime, "linux", data)[1] == {"status": "shown"}
+        assert display.call_count == 1
+        assert stickers.receive(runtime, "linux", dict(data, request="r2"))[1] == {"status": "shown"}
+        assert display.call_count == 2
+        assert display.call_args.args[0]["forwardedFrom"] == "Alpha@linux"
+
+
+def test_mac_bridge_never_falls_back_on_invalid_or_failed_delivery(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
+    monkeypatch.setattr(stickers, "_present", Mock(side_effect=AssertionError))
+    runtime = receiver(tmp_path / "mac.db")
+    data = dict(kind=stickers.KIND, sender="Alpha", id=7, request="r1", question="Review?", detail=None)
+    with FakeBridge([{"status": "app_offline"}, (500, b"{}")]) as bridge:
+        path = install_bridge(tmp_path, monkeypatch, bridge.url, mode=0o644)
+        assert stickers.receive(runtime, "linux", data)[1] == {"status": "disabled"}
+        assert not bridge.requests
+        path.chmod(0o600)
+        for _ in range(2):
+            assert stickers.receive(runtime, "linux", data)[1] == {"status": "app_offline"}
+            assert stickers.receive(runtime, "linux", dict(data, request="r2"))[1] == {"status": "unconfirmed"}
+        assert len(bridge.requests) == 2
+    assert stickers.receive(runtime, "linux", dict(data, request="r3"))[1] == {"status": "app_offline"}
+
+
 def test_windows_peer_bridge_signs_verified_origin_and_scopes_retries(tmp_path, monkeypatch):
     monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
     db, url = mail_db(tmp_path)
@@ -752,12 +861,14 @@ def test_windows_peer_bridge_signs_verified_origin_and_scopes_retries(tmp_path, 
         assert len(bridge.requests) == 2
         local, remote = [row["body"] for row in bridge.requests]
         assert local["sender"] == dict(name="Alpha", id=7, instance="inst-0001")
-        assert remote["sender"] == dict(name="Alpha", id=0, instance="", peer_label="linux")
+        assert remote["sender"] == dict(name="Alpha", id=data["id"], instance="", peer_label="linux")
         assert remote.keys() == local.keys()
         assert remote["request"] != local["request"] and len(remote["request"]) <= 128
         mac = remote.pop("mac")
         secret = bytes.fromhex("ab" * 32)
         assert mac == hmac.new(secret, canonical(remote), hashlib.sha256).hexdigest()
+        changed = dict(remote, sender=dict(remote["sender"], id=data["id"] + 1))
+        assert mac != hmac.new(secret, canonical(changed), hashlib.sha256).hexdigest()
         remote["sender"]["peer_label"] = "lab.office"
         assert mac != hmac.new(secret, canonical(remote), hashlib.sha256).hexdigest()
 
