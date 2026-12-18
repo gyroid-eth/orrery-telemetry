@@ -212,7 +212,15 @@ def test_notify_webhook_requires_disable_events_and_cli_check_redacts_secrets(tm
     assert "tok-super-secret-xyz" not in out
 
     monkeypatch.setenv("ORRERY_DOT_RUNTIME_DIR", str(tmp_path / "rt"))
-    monkeypatch.setenv("ORRERY_DOT_BINDING_PATH", str(tmp_path / "binding.json"))
+    missing_binding = tmp_path / "missing-binding.json"
+    monkeypatch.setenv("ORRERY_DOT_BINDING_PATH", str(missing_binding))
+    assert dot_main(["check"]) == 0
+    assert json.loads(capsys.readouterr().out)["notify_webhook"] == {
+        "configured": True,
+        "delivery_ready": False,
+    }
+
+    missing_binding.write_text("{}", encoding="utf-8")
     assert dot_main(["check"]) == 0
     parsed_ready = json.loads(capsys.readouterr().out)
     assert parsed_ready["notify_webhook"] == {"configured": True, "delivery_ready": True}
@@ -469,8 +477,7 @@ def test_notify_webhook_end_to_end_with_event_sink_and_gateway(monkeypatch):
         runtime = StubRuntime(load_binding(profile_path), connection)
         runtime.profile_path = profile_path
         runtime.inbox = [
-            make_message(1, "AmberLake", subject="Allowed Subject", body="TOP_SECRET_MAIL_BODY"),
-            make_message(2, "Mallory", subject="Blocked Subject", body="BLOCKED_BODY"),
+            make_message(1, "AmberLake", subject="Baseline Subject", body="BASELINE_BODY"),
         ]
 
         state = private_dir(root / "mcp-state")
@@ -528,15 +535,28 @@ def test_notify_webhook_end_to_end_with_event_sink_and_gateway(monkeypatch):
         try:
             gateway.start()
             assert gateway.sink is not None
+            # Initial startup sync saves & ACKs baseline ID 1 without pushing to webhook.
+            _wait_until(lambda: runtime.ack_calls == [1] and not gateway.sink._pending())
+            assert callback.event_requests() == []
+
+            # Post-startup arrivals: ID 2 (allowed) pushes; ID 3 (quarantined) does not.
+            runtime.inbox = [
+                make_message(2, "AmberLake", subject="Allowed Subject", body="TOP_SECRET_MAIL_BODY"),
+                make_message(3, "Mallory", subject="Blocked Subject", body="BLOCKED_BODY"),
+            ]
+            gateway.sink._pending(3)
+            with gateway.sink.condition:
+                gateway.sink.generation += 1
+                gateway.sink.condition.notify_all()
             assert callback.wait_for_event_requests(1)
-            _wait_until(lambda: runtime.ack_calls == [1, 2] and not gateway.sink._pending())
+            _wait_until(lambda: runtime.ack_calls == [1, 2, 3] and not gateway.sink._pending())
             time.sleep(0.05)
             reqs = callback.event_requests()
             assert len(reqs) == 1
             assert b"TOP_SECRET_MAIL_BODY" not in reqs[0]["body"]
             assert b"Mallory" not in reqs[0]["body"]
             body = json.loads(reqs[0]["body"].decode("utf-8"))
-            assert body["message_id"] == 1
+            assert body["message_id"] == 2
             assert body["subject"] == "Allowed Subject"
 
             code, rpc_body = gateway.rpc(
@@ -609,7 +629,8 @@ def test_notify_webhook_skips_historical_outbox_on_first_opt_in_and_url_change(t
     s1.sync_inbox(ack=True, emit_events=False)
     s1.close()
 
-    # Phase 2: First opt-in to URL A -> 1, 2 skipped; only new message 3 pushed.
+    # Phase 2: First opt-in to URL A while ID 10 is already in Mail (unsynced locally) ->
+    # IDs 1, 2 (outbox) and ID 10 (unsynced Mail) are saved/ACKed without pushing; ID 11 after startup pushes.
     cb_a = StubCallback()
     tr_a = StubTransport(cb_a)
     sender_a = NotifyWebhookSender(
@@ -620,16 +641,22 @@ def test_notify_webhook_skips_historical_outbox_on_first_opt_in_and_url_change(t
     )
     sender_a.start()
     rt2 = StubRuntime(load_binding(profile_path), connection)
-    rt2.inbox = [make_message(3, "AmberLake")]
+    rt2.inbox = [make_message(10, "AmberLake")]
     s2 = DotMailStore(dot_state, profile, rt2, connection=connection, event_broker=sender_a)
     try:
         s2.sync_inbox(ack=True, emit_events=True)
-        assert cb_a.wait_for_event_requests(1)
+        assert rt2.ack_calls == [10]
+        assert s2.read_inbox(message_id=10)["messages"][0]["message_id"] == 10
         time.sleep(0.05)
-        assert [json.loads(r["body"])["message_id"] for r in cb_a.event_requests()] == [3]
+        assert cb_a.event_requests() == []
 
-        # Phase 3: Manual read_inbox persists message 4 without dispatch; same URL A restart delivers 4.
-        rt2.inbox = [make_message(4, "AmberLake")]
+        rt2.inbox = [make_message(11, "AmberLake")]
+        s2.sync_inbox(ack=True, emit_events=True)
+        assert cb_a.wait_for_event_requests(1)
+        assert [json.loads(r["body"])["message_id"] for r in cb_a.event_requests()] == [11]
+
+        # Phase 3: Manual read_inbox persists message 12 without dispatch; same URL A restart delivers 12.
+        rt2.inbox = [make_message(12, "AmberLake")]
         s2.read_inbox()
     finally:
         s2.close()
@@ -649,9 +676,9 @@ def test_notify_webhook_skips_historical_outbox_on_first_opt_in_and_url_change(t
     try:
         s3.sync_inbox(ack=True, emit_events=True)
         assert cb_a2.wait_for_event_requests(1)
-        assert [json.loads(r["body"])["message_id"] for r in cb_a2.event_requests()] == [4]
-        # Add message 5 to outbox_records without dispatching yet.
-        rt3.inbox = [make_message(5, "AmberLake")]
+        assert [json.loads(r["body"])["message_id"] for r in cb_a2.event_requests()] == [12]
+        # Add message 13 to outbox_records without dispatching yet.
+        rt3.inbox = [make_message(13, "AmberLake")]
         s3.read_inbox()
     finally:
         s3.close()
@@ -659,7 +686,8 @@ def test_notify_webhook_skips_historical_outbox_on_first_opt_in_and_url_change(t
         cb_a.close()
         cb_a2.close()
 
-    # Phase 4: Change destination URL to URL B -> message 5 skipped; only new message 6 delivered.
+    # Phase 4: Change destination URL to URL B while ID 14 arrived in Mail while stopped ->
+    # ID 13 (outbox) and ID 14 (unsynced Mail) are saved & ACKed without pushing to URL B; ID 15 pushes.
     cb_b = StubCallback()
     tr_b = StubTransport(cb_b)
     sender_b = NotifyWebhookSender(
@@ -670,13 +698,20 @@ def test_notify_webhook_skips_historical_outbox_on_first_opt_in_and_url_change(t
     )
     sender_b.start()
     rt4 = StubRuntime(load_binding(profile_path), connection)
-    rt4.inbox = [make_message(6, "AmberLake")]
+    rt4.inbox = [make_message(14, "AmberLake")]
     s4 = DotMailStore(dot_state, profile, rt4, connection=connection, event_broker=sender_b)
     try:
         s4.sync_inbox(ack=True, emit_events=True)
+        assert rt4.ack_calls == [13, 14]
+        assert s4.read_inbox(message_id=14)["messages"][0]["message_id"] == 14
+        time.sleep(0.05)
+        assert cb_b.event_requests() == []
+
+        rt4.inbox = [make_message(15, "AmberLake")]
+        s4.sync_inbox(ack=True, emit_events=True)
         assert cb_b.wait_for_event_requests(1)
         time.sleep(0.05)
-        assert [json.loads(r["body"])["message_id"] for r in cb_b.event_requests()] == [6]
+        assert [json.loads(r["body"])["message_id"] for r in cb_b.event_requests()] == [15]
     finally:
         s4.close()
         sender_b.close()
@@ -712,9 +747,11 @@ def test_notify_webhook_bounded_queue_and_batch_dispatch_preserves_cursor(tmp_pa
     monkeypatch.setattr(DotMailStore, "OUTBOX_BATCH_LIMIT", 2)
 
     rt = StubRuntime(load_binding(profile_path), connection)
-    rt.inbox = [make_message(i, "AmberLake", subject=f"S{i}") for i in range(1, 6)]
     store = DotMailStore(private_dir(tmp_path / "dot-state"), profile, rt, connection=connection, event_broker=sender)
     try:
+        # Complete initial empty startup sync to clear baseline before testing queue bounds.
+        store.sync_inbox(ack=True, emit_events=True)
+        rt.inbox = [make_message(i, "AmberLake", subject=f"S{i}") for i in range(1, 6)]
         # Queue is not started yet -> max_queue=3 accepts 1..3 and leaves 4..5 in outbox_records.
         store.sync_inbox(ack=True, emit_events=True)
         assert len(sender._queue) == 3
@@ -850,4 +887,52 @@ def test_notify_webhook_delivery_guard_exception_fails_closed_without_crashing_w
         assert json.loads(reqs[0]["body"])["from"] == "Good"
     finally:
         sender.close()
+        callback.close()
+
+
+def test_notify_webhook_best_effort_drops_on_pause_rate_limit_and_restart(tmp_path):
+    state = private_dir(tmp_path / "state")
+    callback = StubCallback()
+    transport = StubTransport(callback)
+    cfg = NotifyWebhookConfig(
+        url="https://hooks.example.test/v1/hooks/custom",
+        token="tok-best-effort",
+    )
+
+    # 1. Enqueued during pause is dropped (best effort); after resume, new events deliver.
+    set_pause(state, True)
+    sender = NotifyWebhookSender(
+        state, cfg, webhook_client=transport.client, retry_delays=(), clock=lambda: 2000.0
+    )
+    sender.start()
+    try:
+        sender.enqueue_mail_event(_event_payload(mid=1), event_id="evt_drop_pause")
+        _wait_until(lambda: sender.status()["last_error"] == "dot_paused")
+        assert callback.event_requests() == []
+
+        set_pause(state, False)
+        sender.enqueue_mail_event(_event_payload(mid=2), event_id="evt_after_resume")
+        assert callback.wait_for_event_requests(1)
+        assert [json.loads(r["body"])["message_id"] for r in callback.event_requests()] == [2]
+
+        # 2. 21st attempt within the same 60s window is dropped (19 remaining slots -> 20 total).
+        for mid in range(3, 23):
+            sender.enqueue_mail_event(_event_payload(mid=mid), event_id=f"evt_cap_{mid}")
+        _wait_until(lambda: sender.status()["last_error"] == "rate_limited")
+        assert len(callback.event_requests()) == 20
+    finally:
+        sender.close()
+
+    # 3. Stopping immediately after enqueueing into memory leaves no persistent webhook queue on restart.
+    sender_stopped = NotifyWebhookSender(state, cfg, webhook_client=transport.client)
+    sender_stopped.enqueue_mail_event(_event_payload(mid=99), event_id="evt_lost_on_stop")
+    sender_stopped.close()
+
+    restarted = NotifyWebhookSender(state, cfg, webhook_client=transport.client)
+    restarted.start()
+    try:
+        time.sleep(0.05)
+        assert len(callback.event_requests()) == 20
+    finally:
+        restarted.close()
         callback.close()

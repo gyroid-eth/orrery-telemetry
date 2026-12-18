@@ -206,6 +206,8 @@ class DotMailStore:
             with self.transaction() as db:
                 if self._meta_get(db, "notify_webhook_target_sha256", ""):
                     self._meta_set(db, "notify_webhook_target_sha256", "")
+                if self._meta_get(db, "notify_webhook_baseline_pending", "0") != "0":
+                    self._meta_set(db, "notify_webhook_baseline_pending", "0")
             return
         with self.transaction() as db:
             stored = self._meta_get(db, "notify_webhook_target_sha256", "")
@@ -217,6 +219,19 @@ class DotMailStore:
                 if max_outbox > marker:
                     self._meta_set(db, "outbox_last_enqueued_message_id", str(max_outbox))
                 self._meta_set(db, "notify_webhook_target_sha256", target)
+                self._meta_set(db, "notify_webhook_baseline_pending", "1")
+
+    def _advance_notify_baseline(self, db: sqlite3.Connection, new_last: int) -> None:
+        if self._meta_get(db, "notify_webhook_baseline_pending", "0") != "1":
+            return
+        marker = int(self._meta_get(db, "outbox_last_enqueued_message_id", "0") or "0")
+        max_outbox = db.execute(
+            "SELECT COALESCE(MAX(message_id), 0) FROM outbox_records"
+        ).fetchone()[0]
+        target_marker = max(marker, max_outbox, new_last)
+        if target_marker > marker:
+            self._meta_set(db, "outbox_last_enqueued_message_id", str(target_marker))
+        self._meta_set(db, "notify_webhook_baseline_pending", "0")
 
     def _authority_pin(self) -> dict:
         return {
@@ -450,6 +465,7 @@ class DotMailStore:
             with self.read_transaction() as db:
                 last = int(self._meta_get(db, "last_persisted_message_id", "0") or "0")
                 pending_acks = self._load_pending_acks(db)
+                baseline_pending = self._meta_get(db, "notify_webhook_baseline_pending", "0") == "1"
             try:
                 fetched = self.runtime.fetch_inbox(limit=MAX_SYNC_WINDOW, include_bodies=True, since_id=last)
             except DotBindingError:
@@ -528,8 +544,12 @@ class DotMailStore:
                     new_last = max(last, max_id)
                     self._meta_set(db, "last_persisted_message_id", str(new_last))
                     self._save_pending_acks(db, pending_acks)
+                    self._advance_notify_baseline(db, new_last)
             else:
                 new_last = last
+                if baseline_pending:
+                    with self.transaction() as db:
+                        self._advance_notify_baseline(db, new_last)
             # The transaction above is the commit point. Only now may events be
             # handed off and Mail messages acknowledged.
             if emit_events:

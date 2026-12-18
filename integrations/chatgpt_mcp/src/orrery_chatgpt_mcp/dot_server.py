@@ -8,7 +8,9 @@ import errno
 import hmac
 import json
 import os
+from pathlib import Path
 import secrets
+import stat
 import sys
 import time
 from http.server import BaseHTTPRequestHandler
@@ -645,9 +647,19 @@ def main(argv: list[str] | None = None) -> int:
                 events_status = {"enabled": False}
                 subscription_state = "disabled"
             event_sink_configured = bool(env.get("ORRERY_DOT_RUNTIME_DIR"))
-            binding_configured = bool(env.get("ORRERY_DOT_BINDING_PATH")) or (
-                config.state_dir / "dot-binding.json"
-            ).exists()
+            binding_raw = env.get("ORRERY_DOT_BINDING_PATH")
+            binding_path = (
+                Path(binding_raw)
+                if binding_raw
+                else (config.state_dir / "dot-binding.json")
+            )
+            try:
+                binding_configured = (
+                    binding_path.is_absolute()
+                    and stat.S_ISREG(binding_path.lstat().st_mode)
+                )
+            except OSError:
+                binding_configured = False
             print(
                 json.dumps(
                     {
