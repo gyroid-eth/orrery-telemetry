@@ -91,9 +91,9 @@ Codex は有効かつ人がレビュー済みの ORRERY plugin hook を使い、
 | Codex | `--sandbox danger-full-access` |
 | dsh | 新規起動の既定は `danger-full-access`。個別の承認モードが優先されます。 |
 | Hermes | `TERMINAL_ENV=local`。個別に Workspace を選んだ場合はその制限が優先されます。 |
-| Antigravity CLI（対話型） | 編集先と `run_command` の `Cwd` に外部パスを指定できます。 |
+| Antigravity CLI（対話型） | 編集ツールの対象と `run_command` 開始時の `Cwd` に外部パスを指定できます。 |
 
-Antigravity では `worktree` が未指定または true の子と、サンドボックスが有効な子は起動ディレクトリ内に限ります。共有子でも、インストール先・ランタイム・Git 管理領域や管理用設定ファイルの保護と、鍵の読み取り検査は継続します。
+Antigravity では `worktree` が未指定または true の子と、サンドボックスが有効な子はこの2つのパスを起動ディレクトリ内に限ります。このパス検査はコマンド開始後のディレクトリ移動を制限しません。共有子でも、インストール先・ランタイム・Git 管理領域や管理用設定ファイルの保護と、鍵の読み取り検査は継続します。
 
 ### tmux server の誤停止防止
 

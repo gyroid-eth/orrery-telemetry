@@ -1380,13 +1380,34 @@ def status(runtime, name, payload):
     print(" · ".join(details))
 
 
-def _workspace_protected_roots(cwd, runtime):
+def _workspace_protected_roots(cwd, runtime, *, external):
     install = Path(os.environ.get("AGENTSTACK_HOME") or _home()).resolve()
+    if external:
+        return runtime.resolve(), install
     worktrees = Path(os.environ.get("AGENTSTACK_WORKTREE_ROOT") or install / "worktrees").resolve()
     # An explicitly selected managed worktree can live under the installation.
     if cwd != worktrees and cwd.is_relative_to(worktrees) and not install.is_relative_to(worktrees):
         return (runtime.resolve(),)
     return runtime.resolve(), install
+
+
+def _protected_ancestor(path, roots):
+    # A case-insensitive volume may preserve the caller's spelling in resolve().
+    # Missing descendants still inherit the identity of an existing directory.
+    identities = []
+    for root in roots:
+        try:
+            identities.append(root.stat())
+        except FileNotFoundError:
+            continue
+    for ancestor in (path, *path.parents):
+        try:
+            metadata = ancestor.stat()
+        except FileNotFoundError:
+            continue
+        if any(os.path.samestat(metadata, identity) for identity in identities):
+            return True
+    return False
 
 
 def _instance_active():
@@ -1639,31 +1660,34 @@ def guard(event, cwd, *, runtime, instance=False, standalone=False, worktree=Tru
     inputs = {}
     overwrite = None
     reservation_target = None
-    protected = _workspace_protected_roots(cwd, runtime)
     shared = not standalone and worktree is False and not _terminal_sandbox(False)
 
-    def blocked_location(path):
-        if any(path.is_relative_to(root) for root in protected):
+    def blocked_location(path, *, edit=False):
+        inside = path.is_relative_to(cwd)
+        external = shared and not inside
+        if not inside and not (standalone or shared):
             return True
-        if standalone or path.is_relative_to(cwd):
-            return False
-        # The installation exception for a selected worktree ends at its boundary.
-        install = Path(os.environ.get("AGENTSTACK_HOME") or _home()).resolve()
-        return (not shared or path.is_relative_to(install)
-                or any(part.casefold() == ".git" for part in path.parts))
+        roots = _workspace_protected_roots(cwd, runtime, external=external)
+        if any(path.is_relative_to(root) for root in roots):
+            return True
+        if external and _protected_ancestor(path, roots):
+            return True
+        parts = path.relative_to(cwd).parts if inside else path.parts
+        if (edit or external) and any(part.casefold() == ".git" for part in parts):
+            return True
+        if edit and external:
+            folded = Path(str(path).casefold())
+            return any(folded.match(pattern) for pattern in (
+                ".agents/hooks.json", ".agents/mcp_config.json", TOOL_REFUSAL_RULE))
+        return False
 
     if post and (name not in WRITE_TOOLS or event.get("error") not in (None, "", False)):
         return {"decision": "allow"}
     if name in WRITE_TOOLS:
         mode, path_key = WRITE_TOOLS[name]
         target = (cwd / Path(args[path_key])).resolve()
-        inside = target.is_relative_to(cwd)
-        parts = target.relative_to(cwd).parts if inside else target.parts
         if not post and (args.get("IsArtifact") or (instance and args.get("ArtifactMetadata"))
-                or blocked_location(target)
-                or (shared and not inside and any(target.match(pattern) for pattern in (
-                    ".agents/hooks.json", ".agents/mcp_config.json", TOOL_REFUSAL_RULE)))
-                or any(part.casefold() == ".git" for part in parts)
+                or blocked_location(target, edit=True)
                 or target == (cwd / TOOL_REFUSAL_RULE).resolve()
                 or target in {(cwd / ".agents" / filename).resolve()
                               for filename in ("hooks.json", "mcp_config.json")}):

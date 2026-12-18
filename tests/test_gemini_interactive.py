@@ -532,6 +532,8 @@ def test_shared_child_keeps_path_and_hook_denials(tmp_path, monkeypatch):
     for base in ("", "../repo/"):
         for path in (".agents/hooks.json", ".agents/mcp_config.json", str(agy.TOOL_REFUSAL_RULE)):
             denied("replace_file_content", TargetFile=base + path)
+            if base:
+                denied("replace_file_content", TargetFile=base + path.swapcase())
     assert not calls
     for refused in GUARD_CHECKS:
         denied("replace_file_content", TargetFile="../file")
@@ -539,6 +541,31 @@ def test_shared_child_keeps_path_and_hook_denials(tmp_path, monkeypatch):
     refused = GUARD_CHECKS[0]
     denied("run_command", Cwd="..", CommandLine="printf OK")
     assert calls[-1] == refused
+
+
+@pytest.mark.parametrize("folder,expected", [
+    ("InStAlL", "deny"), ("RuNtImE", "deny"), ("sibling", "allow"),
+])
+def test_shared_child_checks_existing_external_ancestors(tmp_path, monkeypatch, folder, expected):
+    install, runtime = tmp_path / "install", tmp_path / "runtime"
+    cwd = install / "worktrees" / NAME
+    cwd.mkdir(parents=True)
+    runtime.mkdir()
+    (tmp_path / "sibling").mkdir()
+    monkeypatch.setenv("AGENTSTACK_HOME", str(install))
+    monkeypatch.setenv("AGENTSTACK_CHILD_SANDBOX", "off")
+    monkeypatch.setattr(agy.subprocess, "run", lambda *args, **kw: SimpleNamespace(returncode=0))
+    # Simulate case-insensitive directory lookup on case-sensitive test hosts.
+    stat = Path.stat
+    aliases = {tmp_path / "InStAlL": install, tmp_path / "RuNtImE": runtime}
+    monkeypatch.setattr(Path, "stat", lambda self, **kw: stat(aliases.get(self, self), **kw))
+    directory = tmp_path / folder
+    for name, args in [
+        ("write_to_file", {"TargetFile": str(directory / "new" / "file")}),
+        ("run_command", {"Cwd": str(directory), "CommandLine": "pwd"}),
+    ]:
+        event = {"toolCall": {"name": name, "args": args}}
+        assert agy.guard(event, cwd, runtime=runtime, worktree=False)["decision"] == expected
 
 
 @pytest.mark.parametrize("timed_out_hook", GUARD_CHECKS)
