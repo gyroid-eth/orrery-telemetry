@@ -2844,3 +2844,409 @@ def test_legacy_instance_identity_fail_closed_validation(case):
             client.call('commit', {'epoch': epoch, 'intent': intent, 'confirmation': confirmation})
         return
     raise AssertionError(f'unhandled case {case}')
+
+
+def test_legacy_instance_identity_omission_recovery_preserves_bindings():
+    from dashboard.mobile_input import CONTRACT, InputClient
+
+    epoch = 'a' * 32
+    strict_choice = 'b' * 64
+    legacy_choice = 'c' * 64
+    revision = 'd' * 64
+    strict_intent = '1' * 64
+    legacy_intent = '2' * 64
+    confirmation = '3' * 64
+    ref = {'mail_instance_id': '01234567-89ab-cdef-0123-456789abcdef', 'mail_agent_id': 7}
+    cap_has_identity = [True]
+
+    client = InputClient(1, 'fixture@example.invalid')
+
+    def respond(operation, data, **kwargs):
+        payload = json.loads(data)
+        if operation == 'capability':
+            return {
+                'contract': CONTRACT, 'api': 31, 'supported': 'legacy-managed-pane',
+                'enabled': True, 'ack': 'tmux-command-accepted', 'epoch': epoch,
+                **({'instance_identity': True} if cap_has_identity[0] else {}),
+            }
+        if operation == 'targets':
+            if 'mail_instance_id' in payload:
+                return {'contract': CONTRACT, 'epoch': epoch, 'truncated': False,
+                        'targets': [{'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': strict_choice, **ref}]}
+            return {'contract': CONTRACT, 'epoch': epoch, 'truncated': False,
+                    'targets': [{'name': 'Alpha', 'pane_label': 'Window 0 · pane 1', 'choice': legacy_choice}]}
+        if operation == 'preview':
+            choice = payload['choice']
+            target = {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': choice, 'revision': revision,
+                      **(ref if choice == strict_choice else {})}
+            return {'contract': CONTRACT, 'epoch': epoch, 'target': target, 'text': 'ok',
+                    'truncated': False, 'controls_removed': False, 'observed_at': 1,
+                    'max_lines': 200, 'max_bytes': 16384}
+        if operation == 'prepare':
+            choice = payload['choice']
+            intent = strict_intent if choice == strict_choice else legacy_intent
+            target = {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': choice, 'revision': revision,
+                      **(ref if choice == strict_choice else {})}
+            return {'contract': CONTRACT, 'epoch': epoch, 'target': target, 'intent': intent,
+                    'confirmation': confirmation, 'expires_in': 30, 'state': 'prepared', 'text': payload['text']}
+        if operation in {'commit', 'status'}:
+            intent = payload['intent']
+            choice = strict_choice if intent == strict_intent else legacy_choice
+            target = {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': choice, 'revision': revision,
+                      **(ref if intent == strict_intent else {})}
+            return {'contract': CONTRACT, 'epoch': epoch, 'target': target, 'intent': intent, 'state': 'accepted'}
+        raise AssertionError(operation)
+
+    client._post = respond
+    client.call('capability')
+    client.call('targets', {'epoch': epoch, 'name': 'Alpha', **ref})
+    client.call('targets', {'epoch': epoch, 'name': 'Alpha'})
+    client.call('preview', {'epoch': epoch, 'choice': strict_choice})
+    client.call('preview', {'epoch': epoch, 'choice': legacy_choice})
+    client.call('prepare', {'epoch': epoch, 'choice': strict_choice, 'revision': revision, 'text': 'strict'})
+    client.call('prepare', {'epoch': epoch, 'choice': legacy_choice, 'revision': revision, 'text': 'legacy'})
+
+    # Temporary capability omission in the same epoch must not clear existing bindings.
+    cap_has_identity[0] = False
+    client.call('capability')
+    assert client.instance_identity is False
+    assert strict_choice in client.identity_targets and legacy_choice in client.identity_targets
+    assert strict_intent in client.identity_intents and legacy_intent in client.identity_intents
+
+    # Recovery restores instance_identity and commit/status succeed for both strict and legacy intents.
+    cap_has_identity[0] = True
+    client.call('capability')
+    assert client.instance_identity is True
+    comm = client.call('commit', {'epoch': epoch, 'intent': strict_intent, 'confirmation': confirmation})
+    assert comm['state'] == 'accepted' and comm['target']['mail_agent_id'] == 7
+    st = client.call('status', {'epoch': epoch, 'intent': strict_intent})
+    assert st['state'] == 'accepted' and st['target']['mail_instance_id'] == ref['mail_instance_id']
+    comm_leg = client.call('commit', {'epoch': epoch, 'intent': legacy_intent, 'confirmation': confirmation})
+    assert comm_leg['state'] == 'accepted' and 'mail_instance_id' not in comm_leg['target']
+
+
+def test_legacy_instance_identity_capacity_rejects_new_without_eviction():
+    from dashboard.mobile_input import CONTRACT, InputClient, InputUnavailable
+
+    epoch = 'a' * 32
+    revision = 'b' * 64
+    confirmation = 'c' * 64
+    ref = {'mail_instance_id': '01234567-89ab-cdef-0123-456789abcdef', 'mail_agent_id': 7}
+    client = InputClient(1, 'fixture@example.invalid')
+    next_choice = [None]
+    next_intent = [None]
+    post_calls = []
+
+    def respond(operation, data, **kwargs):
+        payload = json.loads(data)
+        post_calls.append(operation)
+        if operation == 'capability':
+            return {'contract': CONTRACT, 'api': 31, 'supported': 'legacy-managed-pane',
+                    'enabled': True, 'ack': 'tmux-command-accepted', 'epoch': epoch, 'instance_identity': True}
+        if operation == 'targets':
+            c = next_choice[0]
+            return {'contract': CONTRACT, 'epoch': epoch, 'truncated': False,
+                    'targets': [{'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': c,
+                                 **(ref if 'mail_instance_id' in payload else {})}]}
+        if operation == 'preview':
+            c = payload['choice']
+            return {'contract': CONTRACT, 'epoch': epoch,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': c, 'revision': revision, **ref},
+                    'text': 'ok', 'truncated': False, 'controls_removed': False, 'observed_at': 1,
+                    'max_lines': 200, 'max_bytes': 16384}
+        if operation == 'prepare':
+            c = payload['choice']
+            return {'contract': CONTRACT, 'epoch': epoch,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': c, 'revision': revision, **ref},
+                    'intent': next_intent[0], 'confirmation': confirmation, 'expires_in': 30,
+                    'state': 'prepared', 'text': payload['text']}
+        if operation == 'commit':
+            return {'contract': CONTRACT, 'epoch': epoch,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': f'{0:064x}', 'revision': revision, **ref},
+                    'intent': payload['intent'], 'state': 'accepted'}
+        raise AssertionError(operation)
+
+    client._post = respond
+    client.call('capability')
+
+    for i in range(256):
+        next_choice[0] = f'{i:064x}'
+        if i == 255:
+            client.call('targets', {'epoch': epoch, 'name': 'Alpha'})
+        else:
+            client.call('targets', {'epoch': epoch, 'name': 'Alpha', **ref})
+    assert len(client.identity_targets) == 256
+
+    # 257th new choice is refused; existing 0th and 255th entries remain untouched (no FIFO eviction).
+    next_choice[0] = f'{256:064x}'
+    with pytest.raises(InputUnavailable, match='input_capacity'):
+        client.call('targets', {'epoch': epoch, 'name': 'Alpha', **ref})
+    assert f'{256:064x}' not in client.identity_targets
+    assert len(client.identity_targets) == 256
+    assert f'{0:064x}' in client.identity_targets and f'{255:064x}' in client.identity_targets
+
+    # Repeating an existing choice at capacity still succeeds.
+    next_choice[0] = f'{0:064x}'
+    assert client.call('targets', {'epoch': epoch, 'name': 'Alpha', **ref})['targets'][0]['choice'] == f'{0:064x}'
+    assert client.call('preview', {'epoch': epoch, 'choice': f'{0:064x}'})['target']['choice'] == f'{0:064x}'
+
+    for i in range(256):
+        next_intent[0] = f'{i:064x}'
+        client.call('prepare', {'epoch': epoch, 'choice': f'{0:064x}', 'revision': revision, 'text': f'msg-{i}'})
+    assert len(client.identity_intents) == 256
+
+    # 257th new prepare is refused before calling _post; existing 0th and 255th intents remain intact.
+    before_calls = len(post_calls)
+    next_intent[0] = f'{256:064x}'
+    with pytest.raises(InputUnavailable, match='input_capacity'):
+        client.call('prepare', {'epoch': epoch, 'choice': f'{0:064x}', 'revision': revision, 'text': 'overflow'})
+    assert len(post_calls) == before_calls
+    assert f'{256:064x}' not in client.identity_intents
+    assert len(client.identity_intents) == 256
+    assert client.call('commit', {'epoch': epoch, 'intent': f'{0:064x}', 'confirmation': confirmation})['state'] == 'accepted'
+
+
+def test_legacy_instance_identity_unregistered_choice_and_intent_zero_sends():
+    from dashboard.mobile_input import CONTRACT, InputClient, InputUnavailable
+
+    epoch = 'a' * 32
+    leg_choice = 'b' * 64
+    unknown_choice = 'c' * 64
+    revision = 'd' * 64
+    leg_intent = 'e' * 64
+    unknown_intent = 'f' * 64
+    confirmation = '1' * 64
+
+    client = InputClient(1, 'fixture@example.invalid')
+    sent = []
+
+    def respond(operation, data, **kwargs):
+        payload = json.loads(data)
+        sent.append(operation)
+        if operation == 'capability':
+            return {'contract': CONTRACT, 'api': 31, 'supported': 'legacy-managed-pane',
+                    'enabled': True, 'ack': 'tmux-command-accepted', 'epoch': epoch, 'instance_identity': True}
+        if operation == 'targets':
+            return {'contract': CONTRACT, 'epoch': epoch, 'truncated': False,
+                    'targets': [{'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': leg_choice}]}
+        if operation == 'preview':
+            return {'contract': CONTRACT, 'epoch': epoch,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': leg_choice, 'revision': revision},
+                    'text': 'ok', 'truncated': False, 'controls_removed': False, 'observed_at': 1,
+                    'max_lines': 200, 'max_bytes': 16384}
+        if operation == 'prepare':
+            return {'contract': CONTRACT, 'epoch': epoch,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': leg_choice, 'revision': revision},
+                    'intent': leg_intent, 'confirmation': confirmation, 'expires_in': 30,
+                    'state': 'prepared', 'text': payload['text']}
+        if operation == 'commit':
+            return {'contract': CONTRACT, 'epoch': epoch,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': leg_choice, 'revision': revision},
+                    'intent': leg_intent, 'state': 'accepted'}
+        raise AssertionError(operation)
+
+    client._post = respond
+    client.call('capability')
+    client.call('targets', {'epoch': epoch, 'name': 'Alpha'})
+    sent.clear()
+
+    # Unregistered choice must fail closed before _post (0 actual sends).
+    for op, extra in (
+        ('preview', {}),
+        ('prepare', {'revision': revision, 'text': 'hi'}),
+        ('keys', {'revision': revision, 'key': 'enter'}),
+        ('interrupt', {'revision': revision}),
+        ('image', {'revision': revision, 'image': None}),
+        ('file', {'revision': revision, 'file': None}),
+        ('queue', {'action': 'queue', 'revision': revision, 'text': 'hi'}),
+    ):
+        with pytest.raises(InputUnavailable, match='input_choice_unavailable'):
+            client.call(op, {'epoch': epoch, 'choice': unknown_choice, **extra})
+    assert sent == []
+
+    # Unregistered intent must fail closed before _post (0 actual sends).
+    for op, extra in (
+        ('commit', {'confirmation': confirmation}),
+        ('cancel', {}),
+        ('status', {}),
+    ):
+        with pytest.raises(InputUnavailable, match='input_intent_unavailable'):
+            client.call(op, {'epoch': epoch, 'intent': unknown_intent, **extra})
+    assert sent == []
+
+    # Registered normal legacy choice (sentinel) still works end-to-end without IDs.
+    assert client.call('preview', {'epoch': epoch, 'choice': leg_choice})['target']['choice'] == leg_choice
+    assert client.call('prepare', {'epoch': epoch, 'choice': leg_choice, 'revision': revision, 'text': 'hi'})['intent'] == leg_intent
+    assert client.call('commit', {'epoch': epoch, 'intent': leg_intent, 'confirmation': confirmation})['state'] == 'accepted'
+
+
+def test_legacy_instance_identity_late_capability_does_not_rollback():
+    from dashboard.mobile_input import CONTRACT, InputClient
+
+    epoch_1 = '1' * 32
+    epoch_2 = '2' * 32
+    choice_2 = 'b' * 64
+    revision_2 = 'c' * 64
+    intent_2 = 'd' * 64
+    confirmation = 'e' * 64
+    ref = {'mail_instance_id': '01234567-89ab-cdef-0123-456789abcdef', 'mail_agent_id': 9}
+
+    client = InputClient(1, 'fixture@example.invalid')
+    slow_started = threading.Event()
+    slow_release = threading.Event()
+    phase = ['slow']
+
+    def respond(operation, data, **kwargs):
+        payload = json.loads(data)
+        if operation == 'capability':
+            if phase[0] == 'slow':
+                phase[0] = 'fast'
+                slow_started.set()
+                assert slow_release.wait(3)
+                # Old capability arrives late without instance_identity and with old epoch/api=34.
+                return {'contract': CONTRACT, 'api': 34, 'supported': 'fresh-managed-pane',
+                        'enabled': True, 'ack': 'tmux-command-accepted', 'epoch': epoch_1}
+            return {'contract': CONTRACT, 'api': 31, 'supported': 'legacy-managed-pane',
+                    'enabled': True, 'ack': 'tmux-command-accepted', 'epoch': epoch_2, 'instance_identity': True}
+        if operation == 'targets':
+            return {'contract': CONTRACT, 'epoch': epoch_2, 'truncated': False,
+                    'targets': [{'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': choice_2, **ref}]}
+        if operation == 'preview':
+            return {'contract': CONTRACT, 'epoch': epoch_2,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': choice_2, 'revision': revision_2, **ref},
+                    'text': 'ok', 'truncated': False, 'controls_removed': False, 'observed_at': 1,
+                    'max_lines': 200, 'max_bytes': 16384}
+        if operation == 'prepare':
+            return {'contract': CONTRACT, 'epoch': epoch_2,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': choice_2, 'revision': revision_2, **ref},
+                    'intent': intent_2, 'confirmation': confirmation, 'expires_in': 30,
+                    'state': 'prepared', 'text': payload['text']}
+        if operation == 'commit':
+            return {'contract': CONTRACT, 'epoch': epoch_2,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': choice_2, 'revision': revision_2, **ref},
+                    'intent': intent_2, 'state': 'accepted'}
+        raise AssertionError(operation)
+
+    client._post = respond
+    errors = []
+
+    def slow_cap():
+        try:
+            client.call('capability')
+        except Exception as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=slow_cap)
+    worker.start()
+    try:
+        assert slow_started.wait(3)
+        cap_new = client.call('capability')
+        assert cap_new['epoch'] == epoch_2 and client.instance_identity is True and client.fresh is False
+        client.call('targets', {'epoch': epoch_2, 'name': 'Alpha', **ref})
+        client.call('preview', {'epoch': epoch_2, 'choice': choice_2})
+        client.call('prepare', {'epoch': epoch_2, 'choice': choice_2, 'revision': revision_2, 'text': 'hi'})
+    finally:
+        slow_release.set()
+        worker.join(3)
+    assert not errors
+    assert client.epoch == epoch_2
+    assert client.fresh is False
+    assert client.instance_identity is True
+    assert choice_2 in client.identity_targets and intent_2 in client.identity_intents
+    assert client.call('commit', {'epoch': epoch_2, 'intent': intent_2, 'confirmation': confirmation})['state'] == 'accepted'
+
+
+@pytest.mark.parametrize('op', ['targets', 'prepare'])
+def test_legacy_instance_identity_late_old_epoch_targets_and_prepare_discarded(op):
+    from dashboard.mobile_input import CONTRACT, InputClient, InputUnavailable
+
+    epoch_1 = '1' * 32
+    epoch_2 = '2' * 32
+    choice_1 = 'a' * 64
+    choice_2 = 'b' * 64
+    revision = 'c' * 64
+    intent_1 = 'd' * 64
+    intent_2 = 'e' * 64
+    confirmation = 'f' * 64
+    ref_1 = {'mail_instance_id': '01234567-89ab-cdef-0123-456789abcdef', 'mail_agent_id': 7}
+    ref_2 = {'mail_instance_id': '01234567-89ab-cdef-0123-456789abcdef', 'mail_agent_id': 8}
+
+    client = InputClient(1, 'fixture@example.invalid')
+    current_epoch = [epoch_1]
+    slow_started = threading.Event()
+    slow_release = threading.Event()
+
+    def respond(operation, data, **kwargs):
+        payload = json.loads(data)
+        if operation == 'capability':
+            return {'contract': CONTRACT, 'api': 31, 'supported': 'legacy-managed-pane',
+                    'enabled': True, 'ack': 'tmux-command-accepted', 'epoch': current_epoch[0], 'instance_identity': True}
+        if operation == op and payload['epoch'] == epoch_1:
+            slow_started.set()
+            assert slow_release.wait(3)
+            if op == 'targets':
+                return {'contract': CONTRACT, 'epoch': epoch_1, 'truncated': False,
+                        'targets': [{'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': choice_1, **ref_1}]}
+            return {'contract': CONTRACT, 'epoch': epoch_1,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': choice_1, 'revision': revision, **ref_1},
+                    'intent': intent_1, 'confirmation': confirmation, 'expires_in': 30,
+                    'state': 'prepared', 'text': payload['text']}
+        if operation == 'targets':
+            ep = payload['epoch']
+            ch, rf = (choice_1, ref_1) if ep == epoch_1 else (choice_2, ref_2)
+            return {'contract': CONTRACT, 'epoch': ep, 'truncated': False,
+                    'targets': [{'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': ch, **rf}]}
+        if operation == 'preview':
+            ep = payload['epoch']
+            ch, rf = (choice_1, ref_1) if ep == epoch_1 else (choice_2, ref_2)
+            return {'contract': CONTRACT, 'epoch': ep,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': ch, 'revision': revision, **rf},
+                    'text': 'ok', 'truncated': False, 'controls_removed': False, 'observed_at': 1,
+                    'max_lines': 200, 'max_bytes': 16384}
+        if operation == 'prepare':
+            return {'contract': CONTRACT, 'epoch': epoch_2,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': choice_2, 'revision': revision, **ref_2},
+                    'intent': intent_2, 'confirmation': confirmation, 'expires_in': 30,
+                    'state': 'prepared', 'text': payload['text']}
+        if operation == 'commit':
+            return {'contract': CONTRACT, 'epoch': epoch_2,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': choice_2, 'revision': revision, **ref_2},
+                    'intent': intent_2, 'state': 'accepted'}
+        raise AssertionError((operation, payload))
+
+    client._post = respond
+    client.call('capability')
+    if op == 'prepare':
+        client.call('targets', {'epoch': epoch_1, 'name': 'Alpha', **ref_1})
+        client.call('preview', {'epoch': epoch_1, 'choice': choice_1})
+
+    outcome = []
+
+    def slow_old():
+        try:
+            if op == 'targets':
+                client.call('targets', {'epoch': epoch_1, 'name': 'Alpha', **ref_1})
+            else:
+                client.call('prepare', {'epoch': epoch_1, 'choice': choice_1, 'revision': revision, 'text': 'stale'})
+            outcome.append('unexpected_ok')
+        except InputUnavailable as exc:
+            outcome.append(str(exc))
+
+    worker = threading.Thread(target=slow_old)
+    worker.start()
+    try:
+        assert slow_started.wait(3)
+        current_epoch[0] = epoch_2
+        client.call('capability')
+        client.call('targets', {'epoch': epoch_2, 'name': 'Alpha', **ref_2})
+        client.call('preview', {'epoch': epoch_2, 'choice': choice_2})
+        client.call('prepare', {'epoch': epoch_2, 'choice': choice_2, 'revision': revision, 'text': 'fresh'})
+    finally:
+        slow_release.set()
+        worker.join(3)
+
+    assert outcome == ['input_epoch_changed']
+    assert client.epoch == epoch_2
+    assert list(client.identity_targets) == [choice_2]
+    assert list(client.identity_intents) == [intent_2]
+    assert client.call('commit', {'epoch': epoch_2, 'intent': intent_2, 'confirmation': confirmation})['state'] == 'accepted'

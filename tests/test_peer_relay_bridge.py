@@ -452,6 +452,56 @@ def test_peer_relay_end_to_end_get_head_and_post(tmp_path: Path, monkeypatch: py
                 assert resp_json["mobile_steer"] == "1"
             if "X-ORRERY-Mobile-Instance-Identity" in extra_hdrs:
                 assert resp_json["mobile_instance_identity"] == "1"
+
+        # Invalid/duplicate/disallowed-path X-ORRERY-Mobile-Instance-Identity fails closed at both relay entrances.
+        peer_port = stack["rt_b"].bound_port
+        ca_cert, cb_cert = stack["ca"], stack["cb"]
+        disallowed_cases = [
+            ("GET", "/view/terminal", {"X-ORRERY-Mobile-Instance-Identity": "0"}),
+            ("GET", "/view/terminal", {"X-ORRERY-Mobile-Instance-Identity": " 1 "}),
+            ("GET", "/view/history", {"X-ORRERY-Mobile-Instance-Identity": "1"}),
+            ("POST", "/view/terminal/session", {"X-ORRERY-Mobile-Instance-Identity": "1"}),
+            ("POST", "/view/terminal/steer", {"X-ORRERY-Mobile-Instance-Identity": "1"}),
+            ("POST", "/view/spawn", {"X-ORRERY-Mobile-Instance-Identity": "1"}),
+        ]
+        for method, tail, hdrs in disallowed_cases:
+            body = json.dumps({"ok": True}).encode("utf-8") if method == "POST" else None
+            st, _, _ = _http_req(dash_port, method, f"/api/peer-relay/node-b{tail}", body=body, headers=hdrs)
+            assert st == 400, f"server.py should reject {method} {tail} with {hdrs}"
+            st, _, _ = _mtls_req(
+                peer_port,
+                method,
+                f"/v1/relay{tail}",
+                ca_cert=cb_cert["cert_path"],
+                client_cert=ca_cert["cert_path"],
+                client_key=ca_cert["key_path"],
+                body=body,
+                headers=hdrs,
+            )
+            assert st == 400, f"peer_mail.py should reject {method} {tail} with {hdrs}"
+
+        # Duplicate X-ORRERY-Mobile-Instance-Identity headers are rejected with 400 at both entrances.
+        for use_mtls in (False, True):
+            if use_mtls:
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+                ctx.load_verify_locations(cafile=cb_cert["cert_path"])
+                ctx.load_cert_chain(certfile=ca_cert["cert_path"], keyfile=ca_cert["key_path"])
+                conn = http.client.HTTPSConnection("127.0.0.1", peer_port, timeout=10.0, context=ctx)
+                path = "/v1/relay/view/terminal"
+            else:
+                conn = http.client.HTTPConnection("127.0.0.1", dash_port, timeout=10.0)
+                path = "/api/peer-relay/node-b/view/terminal"
+            try:
+                conn.putrequest("GET", path)
+                conn.putheader("X-ORRERY-Mobile-Instance-Identity", "1")
+                conn.putheader("X-ORRERY-Mobile-Instance-Identity", "1")
+                conn.endheaders()
+                resp = conn.getresponse()
+                resp.read()
+                assert resp.status == 400
+            finally:
+                conn.close()
     finally:
         _teardown_bridge_stack(stack)
 

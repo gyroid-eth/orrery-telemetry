@@ -315,32 +315,35 @@ def _session_response(value, action):
     raise InputUnavailable('input_response_invalid')
 
 
+_LEGACY_TARGET=object()
+_IDENTITY_CAPACITY=256
+
+
 class InputClient:
     def __init__(self,port,owner,*,managed_send=False):
         if type(port) is not int or not 1<=port<=65535: raise ValueError('input_port')
         self.port=port; self.owner=owner; self.reader_epoch=secrets.token_hex(16)
+        self._lock=threading.Lock()
+        self._seq=0
+        self._cap_seq=0
+        self._epoch_seq=0
+        self.epoch=None
         self.fresh=False
         self.instance_identity=False
+        self.identity_epoch_active=False
         self.managed_send=managed_send
         self.legacy_preview={}
         self.identity_targets={}
         self.identity_intents={}
         self.clock=time.monotonic
 
-    def _prune_identity(self,epoch):
-        for store in (self.identity_targets,self.identity_intents):
-            for key in [k for k in store if k[0]!=epoch]:
-                del store[key]
+    def state_snapshot(self):
+        with self._lock:
+            return self.fresh,self.instance_identity
 
-    def _remember_identity(self,store,epoch,key,ref):
-        self._prune_identity(epoch)
-        store.pop((epoch,key),None)
-        while len(store)>=256:
-            store.pop(next(iter(store)))
-        store[(epoch,key)]={'mail_instance_id':ref['mail_instance_id'],'mail_agent_id':ref['mail_agent_id']}
-
-    def _checked_target(self,value,*,expect_ref=None):
-        target=_public_target(value,fresh=self.fresh or expect_ref is not None)
+    def _checked_target(self,value,*,fresh,expect_binding=None):
+        expect_ref=expect_binding if isinstance(expect_binding,dict) else None
+        target=_public_target(value,fresh=fresh or expect_ref is not None)
         if expect_ref is not None and any(target[k]!=expect_ref[k] for k in ('mail_instance_id','mail_agent_id')):
             raise InputUnavailable('input_response_invalid')
         return target
@@ -361,27 +364,45 @@ class InputClient:
 
     def call(self,operation,payload=None,*,steer=False,instance_identity=None):
         payload={} if payload is None else payload
-        fresh=self.fresh
-        allow_identity=(not fresh) and self.instance_identity
-        if ((steer and operation not in STEER_OPERATIONS)
-                or (instance_identity and operation not in INSTANCE_IDENTITY_OPERATIONS)
-                or not request_fields(operation,payload,fresh=fresh,steer=steer,instance_identity=allow_identity)):
-            raise InputUnavailable('input_request_invalid')
-        bound_ref=None
-        if not fresh and self.instance_identity:
-            if operation in {'preview','prepare','image','file','keys','interrupt','queue'} and 'choice' in payload:
-                bound_ref=self.identity_targets.get((payload['epoch'],payload['choice']))
-            elif operation in {'commit','cancel','status'}:
-                bound_ref=self.identity_intents.get((payload['epoch'],payload['intent']))
-        send_identity=(not fresh and self.instance_identity and operation!='capability'
-                       and (bool(instance_identity)
-                            or (operation=='targets' and 'mail_instance_id' in payload)
-                            or bound_ref is not None))
-        legacy_at=self.legacy_preview.get(payload.get('choice'))
-        legacy=(operation=='preview' and legacy_at is not None
-                and self.clock()-legacy_at<LEGACY_PREVIEW_SECONDS)
-        if operation=='preview' and legacy_at is not None and not legacy:
-            del self.legacy_preview[payload['choice']]
+        with self._lock:
+            if operation=='capability':
+                self._seq+=1
+                cap_seq=self._seq
+            else:
+                cap_seq=None
+            start_epoch_seq=self._epoch_seq
+            current_epoch=self.epoch
+            fresh=self.fresh
+            instance_identity_flag=self.instance_identity
+            identity_active=(not fresh) and (instance_identity_flag or self.identity_epoch_active)
+            allow_identity=(not fresh) and instance_identity_flag
+            if ((steer and operation not in STEER_OPERATIONS)
+                    or (instance_identity and operation not in INSTANCE_IDENTITY_OPERATIONS)
+                    or not request_fields(operation,payload,fresh=fresh,steer=steer,instance_identity=allow_identity)):
+                raise InputUnavailable('input_request_invalid')
+            if operation!='capability' and current_epoch is not None and payload['epoch']!=current_epoch:
+                raise InputUnavailable('input_epoch_changed')
+            bound_binding=None
+            if not fresh:
+                if operation in {'preview','prepare','image','file','keys','interrupt','queue'} and 'choice' in payload:
+                    bound_binding=self.identity_targets.get(payload['choice'])
+                    if identity_active and bound_binding is None:
+                        raise InputUnavailable('input_choice_unavailable')
+                elif operation in {'commit','cancel','status'}:
+                    bound_binding=self.identity_intents.get(payload['intent'])
+                    if identity_active and bound_binding is None:
+                        raise InputUnavailable('input_intent_unavailable')
+                if operation=='prepare' and identity_active and len(self.identity_intents)>=_IDENTITY_CAPACITY:
+                    raise InputUnavailable('input_capacity')
+            legacy_at=self.legacy_preview.get(payload.get('choice')) if operation=='preview' else None
+            legacy=(operation=='preview' and legacy_at is not None
+                    and self.clock()-legacy_at<LEGACY_PREVIEW_SECONDS)
+            if operation=='preview' and legacy_at is not None and not legacy:
+                del self.legacy_preview[payload['choice']]
+        send_identity=(not fresh and operation!='capability'
+                       and ((instance_identity_flag
+                             and (bool(instance_identity) or (operation=='targets' and 'mail_instance_id' in payload)))
+                            or isinstance(bound_binding,dict)))
         if legacy:
             payload={'epoch':payload['epoch'],'choice':payload['choice']}
             if not request_fields(operation,payload,fresh=fresh,steer=steer,instance_identity=allow_identity):
@@ -398,7 +419,9 @@ class InputClient:
                 raise InputUnavailable('input_request_invalid')
             value=self._send_request(operation,legacy_payload,steer=steer,preview_header=False,instance_identity=send_identity)
             payload=legacy_payload
-            self.legacy_preview[payload['choice']]=self.clock()
+            with self._lock:
+                if self._epoch_seq==start_epoch_seq and (self.epoch is None or payload['epoch']==self.epoch):
+                    self.legacy_preview[payload['choice']]=self.clock()
             legacy=True
         if value.get('contract')!=CONTRACT or not _matches(EPOCH,value.get('epoch')):
             raise InputUnavailable('input_capability_incompatible')
@@ -414,14 +437,25 @@ class InputClient:
                     or 'viewport' in value and value['viewport'] is not True
                     or 'instance_identity' in value and (value['instance_identity'] is not True or (value['api'],value['supported'])!=(31,'legacy-managed-pane'))):
                 raise InputUnavailable('input_capability_incompatible')
-            previous_fresh=self.fresh
-            self.fresh=value['api']==34
-            self.instance_identity=(not self.fresh and value.get('instance_identity') is True)
-            if self.fresh!=previous_fresh or not self.instance_identity:
-                self.identity_targets.clear()
-                self.identity_intents.clear()
-            else:
-                self._prune_identity(value['epoch'])
+            with self._lock:
+                if cap_seq>=self._cap_seq:
+                    self._cap_seq=cap_seq
+                    new_epoch=value['epoch']
+                    new_fresh=value['api']==34
+                    new_instance_identity=(not new_fresh and value.get('instance_identity') is True)
+                    if new_epoch!=self.epoch or new_fresh!=self.fresh:
+                        self.epoch=new_epoch
+                        self.fresh=new_fresh
+                        self.instance_identity=new_instance_identity
+                        self.identity_epoch_active=new_instance_identity
+                        self.identity_targets={}
+                        self.identity_intents={}
+                        self.legacy_preview={}
+                        self._epoch_seq=cap_seq
+                    else:
+                        self.instance_identity=new_instance_identity
+                        if new_instance_identity:
+                            self.identity_epoch_active=True
             return value
         if value['epoch']!=payload['epoch']: raise InputUnavailable('input_epoch_changed')
         if operation=='queue':
@@ -442,12 +476,22 @@ class InputClient:
             if strict and any(any(t[k]!=payload[k] for k in ('mail_instance_id','mail_agent_id')) for t in targets):
                 raise InputUnavailable('input_response_invalid')
             if not fresh:
-                if strict:
-                    for t in targets:
-                        self._remember_identity(self.identity_targets,value['epoch'],t['choice'],t)
-                else:
-                    for t in targets:
-                        self.identity_targets.pop((value['epoch'],t['choice']),None)
+                with self._lock:
+                    if self._epoch_seq!=start_epoch_seq or (self.epoch is not None and value['epoch']!=self.epoch):
+                        raise InputUnavailable('input_epoch_changed')
+                    if self.epoch is not None:
+                        pending={}
+                        for t in targets:
+                            binding={'mail_instance_id':t['mail_instance_id'],'mail_agent_id':t['mail_agent_id']} if strict else _LEGACY_TARGET
+                            existing=self.identity_targets.get(t['choice'])
+                            if existing is not None:
+                                if existing!=binding:
+                                    raise InputUnavailable('input_response_invalid')
+                            else:
+                                pending[t['choice']]=binding
+                        if len(self.identity_targets)+len(pending)>_IDENTITY_CAPACITY:
+                            raise InputUnavailable('input_capacity')
+                        self.identity_targets.update(pending)
             value['targets']=targets;return value
         if operation=='preview':
             expected={'contract','epoch','target','text','truncated','controls_removed','observed_at','max_lines','max_bytes'}
@@ -464,7 +508,7 @@ class InputClient:
                 _checked_approval(value['approval'])
                 expected.add('approval')
             if set(value)!=expected:raise InputUnavailable('input_response_invalid')
-            value['target']=self._checked_target(value['target'],expect_ref=bound_ref)
+            value['target']=self._checked_target(value['target'],fresh=fresh,expect_binding=bound_binding)
             lines,size=value['max_lines'],value['max_bytes']
             if (type(lines) is not int or not 1<=lines<=MAX_PREVIEW_LINES
                     or type(size) is not int or not 1<=size<=MAX_PREVIEW_BYTES):raise InputUnavailable('input_response_invalid')
@@ -479,13 +523,16 @@ class InputClient:
                     or type(value['truncated']) is not bool or type(value['controls_removed']) is not bool
                     or type(value['observed_at']) is not int or value['observed_at']<=0
                     ):raise InputUnavailable('input_response_invalid')
-            if not legacy:self.legacy_preview.pop(payload['choice'],None)
+            if not legacy:
+                with self._lock:
+                    if self._epoch_seq==start_epoch_seq and (self.epoch is None or value['epoch']==self.epoch):
+                        self.legacy_preview.pop(payload['choice'],None)
             return value
         if operation in ATTACHMENT_JSON_LIMITS:
             upload=payload[operation] is not None
             if set(value)!={'contract','epoch','target','enabled'}|({'path'} if upload else set()):
                 raise InputUnavailable('input_response_invalid')
-            value['target']=self._checked_target(value['target'],expect_ref=bound_ref)
+            value['target']=self._checked_target(value['target'],fresh=fresh,expect_binding=bound_binding)
             if (type(value['enabled']) is not bool or value['target']['choice']!=payload['choice']
                     or value['target']['revision']!=payload['revision']):raise InputUnavailable('input_response_invalid')
             if upload:
@@ -500,7 +547,7 @@ class InputClient:
             return value
         if operation=='keys':
             if set(value)!={'contract','epoch','target','state','key'}:raise InputUnavailable('input_response_invalid')
-            value['target']=self._checked_target(value['target'],expect_ref=bound_ref)
+            value['target']=self._checked_target(value['target'],fresh=fresh,expect_binding=bound_binding)
             if (value['state'] not in {'accepted','refused','unknown'} or value['key']!=payload['key']
                     or value['target']['choice']!=payload['choice']
                     or value['target']['revision']!=payload['revision']):
@@ -508,7 +555,7 @@ class InputClient:
             return value
         if operation=='interrupt':
             if set(value)!={'contract','epoch','target','state'}:raise InputUnavailable('input_response_invalid')
-            value['target']=self._checked_target(value['target'],expect_ref=bound_ref)
+            value['target']=self._checked_target(value['target'],fresh=fresh,expect_binding=bound_binding)
             if (not isinstance(value['state'],str) or value['state'] not in {'accepted','refused','unknown'}
                     or value['target']['choice']!=payload['choice']
                     or value['target']['revision']!=payload['revision']):
@@ -523,7 +570,7 @@ class InputClient:
                 and _matches(RECEIPT_ERROR,value.get('error'))):
             expected.add('error')
         if set(value)!=expected:raise InputUnavailable('input_response_invalid')
-        value['target']=self._checked_target(value['target'],expect_ref=bound_ref)
+        value['target']=self._checked_target(value['target'],fresh=fresh,expect_binding=bound_binding)
         if (not _matches(HEX,value['intent']) or value['state'] not in ('prepared','pending','accepted','refused','drafted','unknown','cancelled','expired')
                 or operation!='prepare' and value['intent']!=payload['intent']):raise InputUnavailable('input_response_invalid')
         if operation=='prepare':
@@ -531,8 +578,20 @@ class InputClient:
                     or value['target']['revision']!=payload['revision'] or not _matches(HEX,value['confirmation'])
                     or type(value['expires_in']) is not int or value['expires_in']!=30 or value['state']!='prepared'):
                 raise InputUnavailable('input_response_invalid')
-            if not fresh and bound_ref is not None:
-                self._remember_identity(self.identity_intents,value['epoch'],value['intent'],bound_ref)
+            if not fresh:
+                with self._lock:
+                    if self._epoch_seq!=start_epoch_seq or (self.epoch is not None and value['epoch']!=self.epoch):
+                        raise InputUnavailable('input_epoch_changed')
+                    if self.epoch is not None:
+                        intent_binding=bound_binding if bound_binding is not None else _LEGACY_TARGET
+                        existing=self.identity_intents.get(value['intent'])
+                        if existing is not None:
+                            if existing!=intent_binding:
+                                raise InputUnavailable('input_response_invalid')
+                        else:
+                            if len(self.identity_intents)>=_IDENTITY_CAPACITY:
+                                raise InputUnavailable('input_capacity')
+                            self.identity_intents[value['intent']]=intent_binding
         return value
 
     def _post(self,operation,data,*,attachment_label=None,steer=False,preview_header=True,instance_identity=False):

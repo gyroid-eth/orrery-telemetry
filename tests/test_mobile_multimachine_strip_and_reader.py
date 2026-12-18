@@ -321,9 +321,17 @@ def test_mobile_peer_relay_forwards_allowlisted_routes_and_preserves_binary_rang
                     assert data["mobile_steer"] == "1"
                     assert data["mobile_instance_identity"] == "1"
 
-            # Invalid X-ORRERY-Mobile-Instance-Identity header on peer-relay fails closed before upstream.
-            st, _, _ = _mobile_req(port, "/view/peer-relay/host-b/view/terminal", headers={"X-ORRERY-Mobile-Instance-Identity": "0"})
-            assert st == 400
+            # Invalid or disallowed-path X-ORRERY-Mobile-Instance-Identity header on peer-relay fails closed before upstream.
+            for method, tail, hdrs in (
+                ("GET", "/view/terminal", {"X-ORRERY-Mobile-Instance-Identity": "0"}),
+                ("GET", "/view/terminal", {"X-ORRERY-Mobile-Instance-Identity": " 1 "}),
+                ("GET", "/view/history", {"X-ORRERY-Mobile-Instance-Identity": "1"}),
+                ("POST", "/view/terminal/session", {"X-ORRERY-Mobile-Instance-Identity": "1"}),
+                ("POST", "/view/terminal/steer", {"X-ORRERY-Mobile-Instance-Identity": "1"}),
+            ):
+                body = json.dumps({"ok": True}).encode("utf-8") if method == "POST" else None
+                st, _, _ = _mobile_req(port, f"/view/peer-relay/host-b{tail}", method=method, body=body, headers=hdrs)
+                assert st == 400, f"mobile_relay peer-relay should reject {method} {tail} with {hdrs}"
 
             # POST allowlisted terminal & document routes including steer/attachments
             for tail, extra in (

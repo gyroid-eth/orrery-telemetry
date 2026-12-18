@@ -17371,6 +17371,28 @@ _PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
     "/view/terminal/session",
     "/view/spawn",
 })
+_INSTANCE_IDENTITY_HEADER = "X-ORRERY-Mobile-Instance-Identity"
+_INSTANCE_IDENTITY_POST_PATHS = frozenset({
+    "/view/terminal/targets",
+    "/view/terminal/preview",
+    "/view/terminal/prepare",
+    "/view/terminal/commit",
+    "/view/terminal/cancel",
+    "/view/terminal/status",
+    "/view/terminal/image",
+    "/view/terminal/file",
+    "/view/terminal/keys",
+    "/view/terminal/interrupt",
+    "/view/terminal/queue",
+})
+
+
+def _instance_identity_allowed(method: str, relay_path: str) -> bool:
+    method_upper = method.upper() if isinstance(method, str) else ""
+    return (
+        (method_upper == "GET" and relay_path == "/view/terminal")
+        or (method_upper == "POST" and relay_path in _INSTANCE_IDENTITY_POST_PATHS)
+    )
 _PEER_STYLE_PALETTE = (
     ("◆", "diamond", "solid", "local", "#f2b65a"),
     ("▲", "triangle", "dashed", "peer-a", "#68b6d6"),
@@ -17949,10 +17971,14 @@ def _mtls_peer_relay(
             headers["Content-Length"] = str(len(payload))
         else:
             payload = None
-        for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer", "X-ORRERY-Mobile-Instance-Identity"):
+        for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer"):
             val = _sanitize_peer_relay_header(req_headers.get(hdr))
             if val is not None:
                 headers[hdr] = val
+        if _INSTANCE_IDENTITY_HEADER in req_headers:
+            if req_headers[_INSTANCE_IDENTITY_HEADER] != "1" or not _instance_identity_allowed(method, relay_path):
+                raise _PeerSnapshotError(400, "invalid_request")
+            headers[_INSTANCE_IDENTITY_HEADER] = "1"
         if method in {"GET", "HEAD"} and relay_path == "/view/conversation/document-media":
             rng = _sanitize_peer_relay_header(req_headers.get("Range"))
             if rng is not None:
@@ -19281,10 +19307,16 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
         req_headers: dict[str, str] = {}
-        for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer", "X-ORRERY-Mobile-Instance-Identity"):
+        for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer"):
             val = _sanitize_peer_relay_header(self.headers.get(hdr))
             if val is not None:
                 req_headers[hdr] = val
+        id_vals = self.headers.get_all(_INSTANCE_IDENTITY_HEADER, [])
+        if id_vals:
+            if id_vals != ["1"] or not _instance_identity_allowed(method, relay_path):
+                self._send(400, b'{"ok":false,"error":"invalid_request"}', "application/json; charset=utf-8")
+                return
+            req_headers[_INSTANCE_IDENTITY_HEADER] = "1"
         if method in {"GET", "HEAD"} and relay_path == "/view/conversation/document-media":
             rng = _sanitize_peer_relay_header(self.headers.get("Range"))
             if rng is not None:

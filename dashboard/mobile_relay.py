@@ -1043,7 +1043,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('input_header_invalid')
             timeout={'file':60,'image':20}.get(operation,5)
             payload=self._request_json(mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES),timeout)
-            fresh=getattr(self.server.mobile_input,'fresh',None)
+            snapshot=getattr(self.server.mobile_input,'state_snapshot',None)
+            fresh=snapshot()[0] if callable(snapshot) else getattr(self.server.mobile_input,'fresh',None)
             if not mobile_input.request_fields(operation,payload,fresh=fresh,steer=bool(steer),instance_identity=bool(instance_identity)):raise ValueError('input_json_invalid')
         except (ValueError,OSError):
             self._send(400,{'error':'input_request_invalid'});return
@@ -1284,17 +1285,28 @@ class Handler(BaseHTTPRequestHandler):
 
     def _peer_relay_headers(self, method, relay_path):
         req_headers = {}
-        for hdr in ('X-Orrery-Steer', mobile_input.STEER_HEADER, mobile_input.INSTANCE_IDENTITY_HEADER):
+        for hdr in ('X-Orrery-Steer', mobile_input.STEER_HEADER):
             vals = self.headers.get_all(hdr, [])
             if len(vals) > 1:
                 self._send(400, {'ok': False, 'error': 'invalid_request'})
                 return None
             if vals:
                 clean = _sanitize_peer_relay_header(vals[0])
-                if clean is None or (hdr in {mobile_input.STEER_HEADER, mobile_input.INSTANCE_IDENTITY_HEADER} and clean != '1'):
+                if clean is None or (hdr == mobile_input.STEER_HEADER and clean != '1'):
                     self._send(400, {'ok': False, 'error': 'invalid_request'})
                     return None
                 req_headers[hdr] = clean
+        id_vals = self.headers.get_all(mobile_input.INSTANCE_IDENTITY_HEADER, [])
+        if id_vals:
+            allowed_op = (
+                (method == 'GET' and relay_path == '/view/terminal')
+                or (method == 'POST' and relay_path.startswith('/view/terminal/')
+                    and relay_path.removeprefix('/view/terminal/') in mobile_input.INSTANCE_IDENTITY_OPERATIONS)
+            )
+            if id_vals != ['1'] or not allowed_op:
+                self._send(400, {'ok': False, 'error': 'invalid_request'})
+                return None
+            req_headers[mobile_input.INSTANCE_IDENTITY_HEADER] = '1'
         if method in {'GET', 'HEAD'} and relay_path == '/view/conversation/document-media':
             ranges = self.headers.get_all('Range', [])
             if len(ranges) > 1 or (ranges and not mobile_history.DOCUMENT_RANGE.fullmatch(ranges[0])):
