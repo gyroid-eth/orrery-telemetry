@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import uuid
+from types import SimpleNamespace
 
 import pytest
 
@@ -417,7 +418,7 @@ def counting_transport(transport):
     return counted, counts
 
 
-def test_native_repeated_calls_share_one_health_check(native):
+def test_native_repeated_calls_share_one_health_check(native, monkeypatch):
     """100 isolated-Mail calls: one health_check/proof before, one after."""
     runtime = DaemonRuntime.open(native["path"])
     try:
@@ -434,6 +435,10 @@ def test_native_repeated_calls_share_one_health_check(native):
         assert counts.get("whois") == 100
 
         counts.clear()
+        # Keep the batch within one proof lifetime even on slow HTTP runs.
+        monkeypatch.setattr(
+            daemon_runtime, "time", SimpleNamespace(monotonic=lambda: 1000.0)
+        )
         runtime._verify_interval = 5.0
         runtime._drop_proof()
         assert calls() == [[] for _ in range(100)]
