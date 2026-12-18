@@ -174,6 +174,22 @@ def test_winner_disappears_after_probe(tmp_path, monkeypatch):
     assert [call.args[0] for call in runtime.client.deliver.call_args_list] == ["remote", "remote"]
 
 
+def test_unconfirmed_winner_does_not_send_to_another_screen(tmp_path, monkeypatch):
+    runtime = receiver(tmp_path / "sender.db")
+    runtime.config.sticker_targets = ("@self", "remote")
+    runtime.client = Mock()
+    runtime.client.deliver.side_effect = [{"idle_seconds": 0}, {"status": "unconfirmed"}]
+    monkeypatch.setattr(stickers, "_screen", lambda deadline=None: {"idle_seconds": 3})
+    local = Mock(return_value={"status": "shown"})
+    monkeypatch.setattr(stickers, "_local", local)
+    args = (runtime, NS(id=1, name="Alpha"), "one", "Proceed?", None)
+    assert stickers.send(*args) == stickers.send(*args) == {"status": "unconfirmed"}
+    probe, delivery = runtime.client.deliver.call_args_list
+    assert probe.args == ("remote", stickers.PROBE)
+    assert delivery.args[0] == "remote" and delivery.args[1]["request"] == "one"
+    local.assert_not_called()
+
+
 def test_probe_requires_permission_and_exact_shape(tmp_path, monkeypatch):
     runtime = receiver(tmp_path / "screen.db")
     stickers._cached_screen.cache_clear()

@@ -567,7 +567,7 @@ def _route(runtime, data, database_url, targets, deadline, pool):
         if len(winners) == 1:
             status, = batch(display, winners)
             if len(active) == 1 or status not in {"app_offline", "helper_unavailable", "display_failed",
-                                                  "mac_required", "unconfigured", "unconfirmed"}:
+                                                  "mac_required", "unconfigured"}:
                 return status
             del active[winners[0]]
             outcomes.append(status)
