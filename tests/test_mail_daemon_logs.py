@@ -488,14 +488,14 @@ def test_cleanup_and_run_send_zero_signals_on_pid_reuse_or_unverified_identity(t
     monkeypatch.setattr(os, "killpg", lambda pgid, sig: sent.append(("killpg", pgid, sig)))
 
     # Case A: PID was reused between snapshot (birth linux:100) and verification (birth linux:999).
-    monkeypatch.setattr(runner_mod, "_read_identity", lambda pid: ("ok", (os.getuid(), "linux:999", argv)))
+    monkeypatch.setattr(runner_mod, "_read_identity", lambda pid, **_kw: ("ok", (os.getuid(), "linux:999", argv)))
     rc = runner_mod.cleanup_managed_processes(service_root=service_root, runner=str(script))
     assert rc == 1
     assert sent == []
 
     # Case B: pidfd unavailable (fail-closed -> zero signals).
     monkeypatch.setattr(runner_mod, "_open_pidfd", lambda _pid: ("error", None))
-    monkeypatch.setattr(runner_mod, "_read_identity", lambda pid: ("ok", (os.getuid(), "linux:100", argv)))
+    monkeypatch.setattr(runner_mod, "_read_identity", lambda pid, **_kw: ("ok", (os.getuid(), "linux:100", argv)))
     rc = runner_mod.cleanup_managed_processes(service_root=service_root, runner=str(script))
     assert rc == 1
     assert sent == []
@@ -511,7 +511,7 @@ def test_cleanup_and_run_send_zero_signals_on_pid_reuse_or_unverified_identity(t
     monkeypatch.setattr(
         runner_mod,
         "_read_identity",
-        lambda pid: ("ok", (os.getuid(), run_records[pid].birth, run_records[pid].argv)),
+        lambda pid, **_kw: ("ok", (os.getuid(), run_records[pid].birth, run_records[pid].argv)),
     )
     targets = runner_mod._collect_run_targets(5000, "linux:100", "linux:200")
     assert set(targets) == {5000, 5002}
@@ -697,28 +697,29 @@ def test_run_finally_sends_zero_signals_when_first_snapshot_already_sees_reused_
 
     birth_calls = {"n": 0}
 
-    def fake_birth(pid):
+    def fake_birth_status(pid):
         if pid == 6000 and birth_calls["n"] == 0:
             birth_calls["n"] += 1
-            return "linux:100"
-        return "linux:200"
+            return "ok", "linux:100"
+        return "ok", "linux:200"
 
     reused_records = {
         6000: runner_mod._ProcRecord(6000, 1, 6000, 6000, "linux:200", "python3", [sys.executable, "-c", "pass"]),
         6001: runner_mod._ProcRecord(6001, 6000, 6000, 6000, "linux:201", "python3", [sys.executable, "-c", "pass"]),
     }
 
-    def fake_identity(pid):
+    def fake_identity(pid, **_kw):
         rec = reused_records.get(pid)
         if rec is not None:
             return "ok", (os.getuid(), rec.birth, rec.argv)
         return "ok", (os.getuid(), "linux:100", [sys.executable])
 
     monkeypatch.setattr(subprocess, "Popen", FakePopen)
-    monkeypatch.setattr(runner_mod, "_read_birth", fake_birth)
+    monkeypatch.setattr(runner_mod, "_read_birth_status", fake_birth_status)
     monkeypatch.setattr(runner_mod, "_read_identity", fake_identity)
     monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: reused_records)
 
+    monkeypatch.setattr(runner_mod.signal, "signal", lambda *_a: signal.SIG_DFL)
     directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         log = runner_mod.MailLog(directory, "agentstack-mail.log")
@@ -1128,9 +1129,10 @@ def test_enumeration_and_run_errors_vs_esrch_and_unrelated_python(tmp_path, monk
             return self.returncode
 
     monkeypatch.setattr(subprocess, "Popen", FakePopen)
-    monkeypatch.setattr(runner_mod, "_read_birth", lambda _pid: "linux:100")
+    monkeypatch.setattr(runner_mod, "_read_birth_status", lambda _pid: ("ok", "linux:100"))
     monkeypatch.setattr(runner_mod, "_acquire_handle", lambda _pid, _b, _a=None: ("gone", None))
     monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: None)
+    monkeypatch.setattr(runner_mod.signal, "signal", lambda *_a: signal.SIG_DFL)
 
     directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -1379,14 +1381,18 @@ def test_run_short_lived_darwin_and_linux_teardown_races_preserve_zero_while_liv
     assert runner_mod._darwin_arguments_status(9100) == ("error", None)
 
     # 2. _read_identity(include_argv=False) skips KERN_PROCARGS2 when expected_argv is None;
-    #    /bin/ps failure while child enters P_WEXIT returns "gone".
+    #    Darwin /bin/ps empty stdout checks _darwin_error_or_gone rather than blindly claiming gone.
     called_args = {"n": 0}
     monkeypatch.setattr(runner_mod, "_darwin_arguments_status", lambda _p: (called_args.__setitem__("n", called_args["n"] + 1) or ("error", None)))
     monkeypatch.setattr(subprocess, "run", lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout=f"{os.getuid()} S\n", stderr=""))
-    assert runner_mod._read_target_identity(9100, include_argv=False) == ("ok", (os.getuid(), "darwin:1700000000.000100", None))
+    assert runner_mod._read_identity(9100, include_argv=False) == ("ok", (os.getuid(), "darwin:1700000000.000100", None))
     assert called_args["n"] == 0
-    kinfo_ref["data"] = build_kinfo(1700000000, 100, runner_mod._DARWIN_P_WEXIT, 2)
-    assert runner_mod._read_target_identity(9100, include_argv=True) == ("gone", None)
+    for rc in (0, 1):
+        monkeypatch.setattr(subprocess, "run", lambda *_a, rc=rc, **_kw: subprocess.CompletedProcess([], rc, stdout="", stderr=""))
+        kinfo_ref["data"] = build_kinfo(1700000000, 100, 0, 2)  # alive -> empty ps output must fail-closed as error
+        assert runner_mod._read_identity(9100, include_argv=False) == ("error", None)
+        kinfo_ref["data"] = build_kinfo(1700000000, 100, runner_mod._DARWIN_P_WEXIT, 2)  # P_WEXIT -> gone
+        assert runner_mod._read_identity(9100, include_argv=False) == ("gone", None)
 
     # 3. Linux ESRCH / ENOENT in _open_pidfd, _read_identity, _handle_status report gone cleanly.
     monkeypatch.setattr(runner_mod.sys, "platform", "linux")
@@ -1396,8 +1402,35 @@ def test_run_short_lived_darwin_and_linux_teardown_races_preserve_zero_while_liv
     assert runner_mod._open_pidfd(9101) == ("gone", None)
     assert runner_mod._handle_status(runner_mod._TargetHandle(9101, "linux:10", None)) == "gone"
 
-    # 4. run() preserves 0 on P_WEXIT/exit races at startup & finally argv_error="gone",
-    #    while live unverified processes still fail non-zero.
+    # 4. _collect_run_targets never acquires new handles or signals argv_error descendants (live -> error+0 signals, gone -> 0).
+    sent_desc: list[tuple[int, int]] = []
+    real_close = os.close
+    monkeypatch.setattr(runner_mod, "_open_pidfd", lambda _p: ("ok", 790))
+    monkeypatch.setattr(os, "close", lambda fd: None if fd == 790 else real_close(fd))
+    monkeypatch.setattr(signal, "pidfd_send_signal", lambda fd, sig: sent_desc.append((fd, sig)), raising=False)
+    monkeypatch.setattr(os, "kill", lambda pid, sig: sent_desc.append((pid, sig)))
+    child_records = {
+        9105: runner_mod._ProcRecord(9105, os.getpid(), 9105, 9105, "linux:10", "bash", ["/bin/bash", "/tmp/w.sh"]),
+        9106: runner_mod._ProcRecord(9106, 9105, 9106, 9105, "linux:11", "python3", None, argv_error=True),
+    }
+    monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: child_records)
+    live_errs: list[int] = []
+    monkeypatch.setattr(runner_mod, "_read_identity", lambda pid, **_kw: ("ok", (os.getuid(), child_records[pid].birth, child_records[pid].argv)))
+    targets_live = runner_mod._collect_run_targets(9105, "linux:10", "linux:20", errors=live_errs)
+    assert set(targets_live) == {9105} and 9106 not in targets_live and live_errs == [9106] and sent_desc == []
+
+    gone_errs: list[int] = []
+    monkeypatch.setattr(
+        runner_mod,
+        "_read_identity",
+        lambda pid, **_kw: ("gone", None) if pid == 9106 else ("ok", (os.getuid(), child_records[pid].birth, child_records[pid].argv)),
+    )
+    targets_gone = runner_mod._collect_run_targets(9105, "linux:10", "linux:20", errors=gone_errs)
+    assert set(targets_gone) == {9105} and 9106 not in targets_gone and gone_errs == [] and sent_desc == []
+
+    # 5. run(): protect real signals, test P_WEXIT startup race, and test startup-ok -> finally collection transition.
+    monkeypatch.setattr(runner_mod.signal, "signal", lambda *_a: signal.SIG_DFL)
+
     class FastPopen:
         def __init__(self, *_a, **_kw):
             self.pid = 9102
@@ -1414,18 +1447,52 @@ def test_run_short_lived_darwin_and_linux_teardown_races_preserve_zero_while_liv
             return 0
 
     monkeypatch.setattr(subprocess, "Popen", FastPopen)
-    monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: {
-        9102: runner_mod._ProcRecord(9102, os.getpid(), 9102, 9102, "linux:10", "python3", None, argv_error=True),
-    })
     monkeypatch.setattr(runner_mod, "_parse_linux_stat_status", lambda _p: ("gone", None))
     directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         log = runner_mod.MailLog(directory, "agentstack-mail.log")
-        # Child exited mid-startup (_read_birth_status=="gone", poll was initially None): must preserve 0.
+        # 5a: Child exited mid-startup (_read_birth_status=="gone", poll initially None) -> preserves 0.
         assert runner_mod.run(log, [sys.executable, "-c", "pass"]) == 0
-        # Live unreadable stat while child is alive (poll() is None at startup): must fail non-zero.
+        # 5b: Live unreadable stat while child is alive at startup -> fails non-zero.
         monkeypatch.setattr(runner_mod, "_parse_linux_stat_status", lambda _p: ("error", None))
         assert runner_mod.run(log, [sys.executable, "-c", "pass"]) == 1
+        # 5c: Startup birth ok -> leader acquired -> exits cleanly -> finally collect runs:
+        # live argv_error descendant fails non-zero with 0 signals; gone descendant preserves 0.
+        run_child_records = {
+            9102: runner_mod._ProcRecord(9102, os.getpid(), 9102, 9102, "linux:10", "python3", [sys.executable]),
+            9103: runner_mod._ProcRecord(9103, 9102, 9103, 9102, "linux:11", "python3", None, argv_error=True),
+        }
+        monkeypatch.setattr(runner_mod, "_read_birth_status", lambda _p: ("ok", "linux:10"))
+        monkeypatch.setattr(runner_mod, "_process_snapshot", lambda **_kw: run_child_records)
+        monkeypatch.setattr(runner_mod, "_open_pidfd", lambda _p: ("ok", 790))
+        monkeypatch.setattr(
+            runner_mod,
+            "_handle_status",
+            lambda h: "gone" if h.pid == 9102 else "alive",
+        )
+        # Child 9103 live + argv_error=True -> 0 signals to 9103 and returns 1.
+        leader_calls = {"n": 0}
+
+        def transition_identity(pid, **_kw):
+            if pid == 9102:
+                leader_calls["n"] += 1
+                if leader_calls["n"] == 1:
+                    return ("ok", (os.getuid(), "linux:10", None))
+                return ("gone", None)
+            return ("ok", (os.getuid(), "linux:11", None))
+
+        monkeypatch.setattr(runner_mod, "_read_identity", transition_identity)
+        assert runner_mod.run(log, [sys.executable, "-c", "pass"]) == 1
+        assert sent_desc == []
+        # Same startup-ok -> finally path when 9103 is gone -> preserves 0 and 0 signals.
+        leader_calls["n"] = 0
+        monkeypatch.setattr(
+            runner_mod,
+            "_read_identity",
+            lambda pid, **_kw: ("ok", (os.getuid(), "linux:10", None)) if (pid == 9102 and (leader_calls.__setitem__("n", leader_calls["n"] + 1) or leader_calls["n"] == 1)) else ("gone", None),
+        )
+        assert runner_mod.run(log, [sys.executable, "-c", "pass"]) == 0
+        assert sent_desc == []
     finally:
         os.close(directory)
 

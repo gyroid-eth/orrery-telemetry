@@ -270,11 +270,6 @@ def _parse_linux_stat_status(pid: int) -> tuple[str, tuple[int, int, int, str, s
         return "error", None
 
 
-def _parse_linux_stat(pid: int) -> tuple[int, int, int, str, str] | None:
-    status, parsed = _parse_linux_stat_status(pid)
-    return parsed if status == "ok" else None
-
-
 def _read_linux_cmdline_status(pid: int) -> tuple[str, list[str] | None]:
     try:
         raw_cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
@@ -370,23 +365,7 @@ def _darwin_arguments(pid: int) -> list[str] | None:
     return argv if status == "ok" else None
 
 
-def _read_birth(pid: int) -> str | None:
-    if sys.platform == "linux" or Path("/proc").is_dir():
-        parsed = _parse_linux_stat(pid)
-        return parsed[3] if parsed is not None else None
-    if sys.platform == "darwin":
-        status, birth = _darwin_process_start(pid)
-        return birth if status == "ok" else None
-    return None
-
-
-_DEFAULT_READ_BIRTH = _read_birth
-
-
 def _read_birth_status(pid: int) -> tuple[str, str | None]:
-    if _read_birth is not _DEFAULT_READ_BIRTH:
-        birth = _read_birth(pid)
-        return ("ok", birth) if birth else ("gone", None)
     if sys.platform == "linux" or Path("/proc").is_dir():
         status, parsed = _parse_linux_stat_status(pid)
         return status, (parsed[3] if status == "ok" and parsed is not None else None)
@@ -448,10 +427,8 @@ def _read_identity(pid: int, *, include_argv: bool = True) -> tuple[str, tuple[i
         except (OSError, subprocess.SubprocessError):
             return _darwin_error_or_gone(pid), None
         if done.returncode != 0:
-            return ("gone" if not done.stdout.strip() else _darwin_error_or_gone(pid)), None
+            return _darwin_error_or_gone(pid), None
         parts = done.stdout.split()
-        if not parts:
-            return "gone", None
         if len(parts) < 2 or not parts[0].isdigit():
             return _darwin_error_or_gone(pid), None
         if parts[1].startswith("Z"):
@@ -463,15 +440,6 @@ def _read_identity(pid: int, *, include_argv: bool = True) -> tuple[str, tuple[i
             return arg_status, None
         return "ok", (int(parts[0]), birth, argv if arg_status == "ok" else None)
     return "error", None
-
-
-_DEFAULT_READ_IDENTITY = _read_identity
-
-
-def _read_target_identity(pid: int, *, include_argv: bool) -> tuple[str, tuple[int, str, list[str] | None] | None]:
-    if include_argv or _read_identity is not _DEFAULT_READ_IDENTITY:
-        return _read_identity(pid)
-    return _read_identity(pid, include_argv=False)
 
 
 def _process_snapshot(
@@ -904,7 +872,7 @@ def _acquire_handle(
         fd_status, fd = _open_pidfd(pid)
         if fd_status != "ok" or fd is None:
             return fd_status, None
-    id_status, ident = _read_target_identity(pid, include_argv=expected_argv is not None)
+    id_status, ident = _read_identity(pid, include_argv=expected_argv is not None)
     if id_status != "ok" or ident is None:
         if fd is not None:
             os.close(fd)
@@ -956,7 +924,7 @@ def _handle_status(handle: _TargetHandle) -> str:
 
 def _safe_signal(handle: _TargetHandle, signum: int) -> str:
     """Verify birth/identity right before signaling; returns 'ok' | 'gone' | 'changed' | 'error'."""
-    id_status, ident = _read_target_identity(handle.pid, include_argv=handle.argv is not None)
+    id_status, ident = _read_identity(handle.pid, include_argv=handle.argv is not None)
     if id_status != "ok" or ident is None:
         return id_status
     uid, actual_birth, actual_argv = ident
@@ -1003,11 +971,11 @@ def _collect_run_targets(
             errors.append(leader_pid)
         return handles
     def record_unverified_if_live(pid: int, existing_handle: _TargetHandle | None = None) -> None:
-        if errors is None or pid == os.getpid():
+        if errors is None or pid == os.getpid() or pid in errors:
             return
         if existing_handle is not None and _handle_status(existing_handle) == "gone":
             return
-        if _read_target_identity(pid, include_argv=False)[0] == "gone":
+        if _read_identity(pid, include_argv=False)[0] == "gone":
             return
         errors.append(pid)
 
@@ -1021,32 +989,29 @@ def _collect_run_targets(
             record_unverified_if_live(known_pid, handles.get(known_pid))
 
     candidates: dict[int, _ProcRecord] = {}
+    walk_errors: list[int] = []
     if leader_rec is not None:
-        walk_errors: list[int] = []
         for rec in _walk_descendants(
             records,
             [leader_pid],
             restrict_cross_session=True,
             unverified=walk_errors,
         ):
-            if rec.argv_error:
-                record_unverified_if_live(rec.pid, handles.get(rec.pid))
             candidates[rec.pid] = rec
-        for err_pid in walk_errors:
-            record_unverified_if_live(err_pid, handles.get(err_pid))
     for rec in records.values():
-        if rec.pid == os.getpid():
-            continue
-        if rec.sid == leader_pid and _birth_not_before(rec.birth, leader_birth):
+        if rec.pid != os.getpid() and rec.sid == leader_pid and _birth_not_before(rec.birth, leader_birth):
             if cutoff_birth is None or _birth_not_before(cutoff_birth, rec.birth):
-                if rec.argv_error:
-                    record_unverified_if_live(rec.pid, handles.get(rec.pid))
                 candidates[rec.pid] = rec
+    for err_pid in walk_errors:
+        record_unverified_if_live(err_pid, handles.get(err_pid))
     for err_pid, kind in enum_errors.items():
-        if err_pid not in candidates and err_pid != os.getpid() and err_pid != leader_pid and err_pid not in handles:
+        if err_pid not in candidates and err_pid not in handles and err_pid not in {os.getpid(), leader_pid}:
             if kind == "stat" or kind.startswith("comm:"):
                 record_unverified_if_live(err_pid)
     for rec in candidates.values():
+        if rec.argv_error:
+            record_unverified_if_live(rec.pid, handles.get(rec.pid))
+            continue
         if rec.pid in handles:
             continue
         status, handle = _acquire_handle(rec.pid, rec.birth, rec.argv)
