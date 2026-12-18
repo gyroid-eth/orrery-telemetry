@@ -3081,7 +3081,7 @@ def test_legacy_instance_identity_unregistered_choice_and_intent_zero_sends():
 
 
 def test_legacy_instance_identity_late_capability_does_not_rollback():
-    from dashboard.mobile_input import CONTRACT, InputClient
+    from dashboard.mobile_input import CONTRACT, InputClient, InputUnavailable
 
     epoch_1 = '1' * 32
     epoch_2 = '2' * 32
@@ -3094,18 +3094,24 @@ def test_legacy_instance_identity_late_capability_does_not_rollback():
     client = InputClient(1, 'fixture@example.invalid')
     slow_started = threading.Event()
     slow_release = threading.Event()
-    phase = ['slow']
+    phase = ['slow_diff_epoch']
 
     def respond(operation, data, **kwargs):
         payload = json.loads(data)
         if operation == 'capability':
-            if phase[0] == 'slow':
+            if phase[0] == 'slow_diff_epoch':
                 phase[0] = 'fast'
                 slow_started.set()
                 assert slow_release.wait(3)
                 # Old capability arrives late without instance_identity and with old epoch/api=34.
                 return {'contract': CONTRACT, 'api': 34, 'supported': 'fresh-managed-pane',
                         'enabled': True, 'ack': 'tmux-command-accepted', 'epoch': epoch_1}
+            if phase[0] == 'slow_same_epoch':
+                phase[0] = 'fast'
+                slow_started.set()
+                assert slow_release.wait(3)
+                return {'contract': CONTRACT, 'api': 31, 'supported': 'legacy-managed-pane',
+                        'enabled': True, 'ack': 'tmux-command-accepted', 'epoch': epoch_2}
             return {'contract': CONTRACT, 'api': 31, 'supported': 'legacy-managed-pane',
                     'enabled': True, 'ack': 'tmux-command-accepted', 'epoch': epoch_2, 'instance_identity': True}
         if operation == 'targets':
@@ -3128,13 +3134,13 @@ def test_legacy_instance_identity_late_capability_does_not_rollback():
         raise AssertionError(operation)
 
     client._post = respond
-    errors = []
+    outcome = []
 
     def slow_cap():
         try:
-            client.call('capability')
-        except Exception as exc:
-            errors.append(exc)
+            outcome.append(('ok', client.call('capability')))
+        except InputUnavailable as exc:
+            outcome.append(('err', str(exc)))
 
     worker = threading.Thread(target=slow_cap)
     worker.start()
@@ -3148,11 +3154,27 @@ def test_legacy_instance_identity_late_capability_does_not_rollback():
     finally:
         slow_release.set()
         worker.join(3)
-    assert not errors
+    assert outcome == [('err', 'input_epoch_changed')]
     assert client.epoch == epoch_2
     assert client.fresh is False
     assert client.instance_identity is True
     assert choice_2 in client.identity_targets and intent_2 in client.identity_intents
+
+    # Same-epoch late capability without instance_identity also does not rollback instance_identity.
+    slow_started.clear()
+    slow_release.clear()
+    outcome.clear()
+    phase[0] = 'slow_same_epoch'
+    worker = threading.Thread(target=slow_cap)
+    worker.start()
+    try:
+        assert slow_started.wait(3)
+        client.call('capability')
+    finally:
+        slow_release.set()
+        worker.join(3)
+    assert outcome and outcome[0][0] == 'ok'
+    assert client.instance_identity is True
     assert client.call('commit', {'epoch': epoch_2, 'intent': intent_2, 'confirmation': confirmation})['state'] == 'accepted'
 
 
@@ -3250,3 +3272,220 @@ def test_legacy_instance_identity_late_old_epoch_targets_and_prepare_discarded(o
     assert list(client.identity_targets) == [choice_2]
     assert list(client.identity_intents) == [intent_2]
     assert client.call('commit', {'epoch': epoch_2, 'intent': intent_2, 'confirmation': confirmation})['state'] == 'accepted'
+
+
+def test_legacy_instance_identity_expiry_reclaim_allows_257th():
+    from dashboard.mobile_input import CONTRACT, InputClient, InputUnavailable
+
+    epoch = 'a' * 32
+    revision = 'b' * 64
+    confirmation = 'c' * 64
+    ref = {'mail_instance_id': '01234567-89ab-cdef-0123-456789abcdef', 'mail_agent_id': 7}
+    now = [1000.0]
+    next_choice = [None]
+    next_intent = [None]
+    inflight_gate = {'started': threading.Event(), 'release': threading.Event(), 'target': None}
+
+    client = InputClient(1, 'fixture@example.invalid')
+    client.clock = lambda: now[0]
+
+    def respond(operation, data, **kwargs):
+        payload = json.loads(data)
+        if operation == 'capability':
+            return {'contract': CONTRACT, 'api': 31, 'supported': 'legacy-managed-pane',
+                    'enabled': True, 'ack': 'tmux-command-accepted', 'epoch': epoch, 'instance_identity': True}
+        if operation == 'targets':
+            return {'contract': CONTRACT, 'epoch': epoch, 'truncated': False,
+                    'targets': [{'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': next_choice[0], **ref}]}
+        if operation == 'preview':
+            c = payload['choice']
+            if inflight_gate['target'] == ('preview', c):
+                inflight_gate['started'].set()
+                assert inflight_gate['release'].wait(3)
+            return {'contract': CONTRACT, 'epoch': epoch,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': c, 'revision': revision, **ref},
+                    'text': 'ok', 'truncated': False, 'controls_removed': False, 'observed_at': 1,
+                    'max_lines': 200, 'max_bytes': 16384}
+        if operation == 'prepare':
+            c = payload['choice']
+            return {'contract': CONTRACT, 'epoch': epoch,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': c, 'revision': revision, **ref},
+                    'intent': next_intent[0], 'confirmation': confirmation, 'expires_in': 30,
+                    'state': 'prepared', 'text': payload['text']}
+        if operation == 'commit':
+            return {'contract': CONTRACT, 'epoch': epoch,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': f'{0:064x}', 'revision': revision, **ref},
+                    'intent': payload['intent'], 'state': 'accepted'}
+        raise AssertionError(operation)
+
+    client._post = respond
+    client.call('capability')
+
+    # Fill 256 choices at t=1000..1001, refresh choice_0 via preview at t=1020 (expires at t=1050).
+    for i in range(256):
+        next_choice[0] = f'{i:064x}'
+        client.call('targets', {'epoch': epoch, 'name': 'Alpha', **ref})
+    now[0] = 1020.0
+    client.call('preview', {'epoch': epoch, 'choice': f'{0:064x}'})
+
+    # Hold choice_1 in-flight while clock passes 1030 so inflight choice is NOT reclaimed.
+    inflight_gate['target'] = ('preview', f'{1:064x}')
+    inflight_res = []
+    t_inflight = threading.Thread(target=lambda: inflight_res.append(
+        client.call('preview', {'epoch': epoch, 'choice': f'{1:064x}'})
+    ))
+    t_inflight.start()
+    try:
+        assert inflight_gate['started'].wait(3)
+        now[0] = 1031.0  # choices 2..255 expired (1000+30=1030), choice 0 refreshed (1050), choice 1 inflight
+        next_choice[0] = f'{256:064x}'
+        assert client.call('targets', {'epoch': epoch, 'name': 'Alpha', **ref})['targets'][0]['choice'] == f'{256:064x}'
+        assert f'{0:064x}' in client.identity_targets
+        assert f'{1:064x}' in client.identity_targets
+        assert f'{256:064x}' in client.identity_targets
+    finally:
+        inflight_gate['release'].set()
+        t_inflight.join(3)
+    assert inflight_res and inflight_res[0]['target']['choice'] == f'{1:064x}'
+
+    # Fill 256 intents: commit intent_0 at t=1032 (expires at 1632), keep intents 1..255 uncommitted (expire at 1031+630=1661).
+    now[0] = 1031.0
+    for i in range(256):
+        next_intent[0] = f'{i:064x}'
+        client.call('prepare', {'epoch': epoch, 'choice': f'{0:064x}', 'revision': revision, 'text': f'm-{i}'})
+    now[0] = 1032.0
+    client.call('commit', {'epoch': epoch, 'intent': f'{0:064x}', 'confirmation': confirmation})
+
+    # Before 1632 nothing is expired -> 257th prepare is refused.
+    now[0] = 1631.0
+    next_intent[0] = f'{256:064x}'
+    with pytest.raises(InputUnavailable, match='input_capacity'):
+        client.call('prepare', {'epoch': epoch, 'choice': f'{0:064x}', 'revision': revision, 'text': 'early'})
+
+    # At t=1632 committed intent_0 (finished + 600) is reclaimed -> 257th prepare succeeds while 1..255 remain alive!
+    now[0] = 1632.0
+    assert client.call('prepare', {'epoch': epoch, 'choice': f'{0:064x}', 'revision': revision, 'text': 'after-600'})['intent'] == f'{256:064x}'
+    assert f'{0:064x}' not in client.identity_intents
+    assert f'{1:064x}' in client.identity_intents and f'{256:064x}' in client.identity_intents
+
+
+def test_legacy_instance_identity_disabled_does_not_accumulate_or_block_257th():
+    from dashboard.mobile_input import CONTRACT, InputClient
+
+    epoch = 'a' * 32
+    revision = 'b' * 64
+    confirmation = 'c' * 64
+    client = InputClient(1, 'fixture@example.invalid')
+    seq = [0]
+
+    def respond(operation, data, **kwargs):
+        payload = json.loads(data)
+        if operation == 'capability':
+            return {'contract': CONTRACT, 'api': 31, 'supported': 'legacy-managed-pane',
+                    'enabled': True, 'ack': 'tmux-command-accepted', 'epoch': epoch}
+        if operation == 'targets':
+            c = f'{seq[0]:064x}'
+            return {'contract': CONTRACT, 'epoch': epoch, 'truncated': False,
+                    'targets': [{'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': c}]}
+        if operation == 'prepare':
+            i = f'{seq[0]:064x}'
+            return {'contract': CONTRACT, 'epoch': epoch,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': payload['choice'], 'revision': revision},
+                    'intent': i, 'confirmation': confirmation, 'expires_in': 30,
+                    'state': 'prepared', 'text': payload['text']}
+        if operation == 'commit':
+            return {'contract': CONTRACT, 'epoch': epoch,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': f'{seq[0]:064x}', 'revision': revision},
+                    'intent': payload['intent'], 'state': 'accepted'}
+        raise AssertionError(operation)
+
+    client._post = respond
+    client.call('capability')
+    assert client.instance_identity is False and client.identity_epoch_active is False
+
+    for idx in range(300):
+        seq[0] = idx
+        c = client.call('targets', {'epoch': epoch, 'name': 'Alpha'})['targets'][0]['choice']
+        prep = client.call('prepare', {'epoch': epoch, 'choice': c, 'revision': revision, 'text': f't-{idx}'})
+        assert client.call('commit', {'epoch': epoch, 'intent': prep['intent'], 'confirmation': confirmation})['state'] == 'accepted'
+    assert client.identity_targets == {} and client.identity_intents == {}
+
+
+def test_legacy_instance_identity_concurrent_prepare_reserves_last_slot():
+    from dashboard.mobile_input import CONTRACT, InputClient, InputUnavailable
+
+    epoch = 'a' * 32
+    choice = f'{0:064x}'
+    revision = 'b' * 64
+    confirmation = 'c' * 64
+    ref = {'mail_instance_id': '01234567-89ab-cdef-0123-456789abcdef', 'mail_agent_id': 7}
+    client = InputClient(1, 'fixture@example.invalid')
+    next_intent = [None]
+    prepare_sends = []
+    gate_started = threading.Event()
+    gate_release = threading.Event()
+    fail_next = [False]
+
+    def respond(operation, data, **kwargs):
+        payload = json.loads(data)
+        if operation == 'capability':
+            return {'contract': CONTRACT, 'api': 31, 'supported': 'legacy-managed-pane',
+                    'enabled': True, 'ack': 'tmux-command-accepted', 'epoch': epoch, 'instance_identity': True}
+        if operation == 'targets':
+            return {'contract': CONTRACT, 'epoch': epoch, 'truncated': False,
+                    'targets': [{'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': choice, **ref}]}
+        if operation == 'prepare':
+            prepare_sends.append(payload['text'])
+            if payload['text'] == 'slot-winner':
+                gate_started.set()
+                assert gate_release.wait(3)
+            if fail_next[0]:
+                raise InputUnavailable('input_unavailable')
+            return {'contract': CONTRACT, 'epoch': epoch,
+                    'target': {'name': 'Alpha', 'pane_label': 'Window 0 · pane 0', 'choice': choice, 'revision': revision, **ref},
+                    'intent': next_intent[0], 'confirmation': confirmation, 'expires_in': 30,
+                    'state': 'prepared', 'text': payload['text']}
+        raise AssertionError(operation)
+
+    client._post = respond
+    client.call('capability')
+    client.call('targets', {'epoch': epoch, 'name': 'Alpha', **ref})
+    for i in range(254):
+        next_intent[0] = f'{i:064x}'
+        client.call('prepare', {'epoch': epoch, 'choice': choice, 'revision': revision, 'text': f'fill-{i}'})
+    assert len(client.identity_intents) == 254
+
+    # Failure in _post releases the reserved slot so the 255th slot stays available.
+    fail_next[0] = True
+    with pytest.raises(InputUnavailable, match='input_unavailable'):
+        client.call('prepare', {'epoch': epoch, 'choice': choice, 'revision': revision, 'text': 'transient-fail'})
+    fail_next[0] = False
+    assert client._reserved_intents == 0 and len(client.identity_intents) == 254
+
+    next_intent[0] = f'{254:064x}'
+    client.call('prepare', {'epoch': epoch, 'choice': choice, 'revision': revision, 'text': 'fill-254'})
+    assert len(client.identity_intents) == 255  # Exactly 1 slot remaining.
+
+    prepare_sends.clear()
+    next_intent[0] = f'{255:064x}'
+    winner_res = []
+
+    def run_winner():
+        winner_res.append(client.call('prepare', {'epoch': epoch, 'choice': choice, 'revision': revision, 'text': 'slot-winner'}))
+
+    worker = threading.Thread(target=run_winner)
+    worker.start()
+    try:
+        assert gate_started.wait(3)
+        # While slot-winner holds the last slot in-flight, concurrent prepares must fail BEFORE _post.
+        for label in ('loser-1', 'loser-2'):
+            with pytest.raises(InputUnavailable, match='input_capacity'):
+                client.call('prepare', {'epoch': epoch, 'choice': choice, 'revision': revision, 'text': label})
+        assert prepare_sends == ['slot-winner']
+    finally:
+        gate_release.set()
+        worker.join(3)
+
+    assert len(winner_res) == 1 and winner_res[0]['intent'] == f'{255:064x}'
+    assert len(client.identity_intents) == 256 and client._reserved_intents == 0
+    assert prepare_sends == ['slot-winner']
