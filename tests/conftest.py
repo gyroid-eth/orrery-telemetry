@@ -116,6 +116,25 @@ def _dashboard_quotas_are_offline_by_default(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def private_bridge_home(monkeypatch, request):
+    """Isolate direct and relay-created bridge keys, including non-mobile test modules."""
+    from dashboard import mobile_stickers
+
+    bridge = mobile_stickers.Bridge
+
+    def create(*args, **kwargs):
+        # Only tests that actually create a bridge need a temporary stack home.
+        home = request.getfixturevalue("tmp_path") / "stack"
+        monkeypatch.setenv("AGENTSTACK_HOME", str(home))
+        instance = bridge(*args, **kwargs)
+        request.addfinalizer(instance.close)
+        assert instance.path.parent == home / "runtime" / "mobile-stickers"
+        return instance
+
+    monkeypatch.setattr(mobile_stickers, "Bridge", create)
+
+
+@pytest.fixture(autouse=True)
 def _checkout_dashboard_helpers(monkeypatch):
     """Workers must load this checkout's helpers, never an installed old copy."""
     from pathlib import Path

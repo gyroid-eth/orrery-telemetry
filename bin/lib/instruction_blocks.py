@@ -188,7 +188,7 @@ def _replace_section(template, headings, content):
     return template[:section.start] + content + template[section.stop:]
 
 
-def _instance_provider_template(catalog, provider, project_template):
+def _legacy_instance_provider_template(catalog, provider, project_template):
     archived = next(item['template'].encode() for item in catalog
                     if item['provider'] == provider and item.get('scope_mode') == 'instance')
     template = _without_identity_diagnostics(archived)
@@ -199,6 +199,28 @@ def _instance_provider_template(catalog, provider, project_template):
     return _replace_section(template, _READING_NOTIFICATIONS, reading)
 
 
+def _instance_provider_template(catalog, provider, project_template):
+    previous = _legacy_instance_provider_template(catalog, provider, project_template)
+    return _with_current_delegation(previous, provider, project_template)
+
+
+def _with_current_delegation(template, provider, project_template):
+    # Keep historical reconstruction byte-exact. Only live instructions follow
+    # the current provider's delegation rule and skill listing.
+    end = b'## File reservations' if provider == 'codex' else b'## Deterministic daemon development'
+    rule = (b'- Delegation is one instance of ', end)
+    guidance = project_template[_section_slice(project_template, rule)].rstrip()
+    guidance += (b'\n  When finished, use `POST /api/exit` only for your explicitly identified child,\n'
+                 b'  confirm its state and leave retirement to cleanup.\n\n')
+    template = _replace_section(template, rule, guidance)
+    if provider == 'codex':
+        skill = (b'- **delegate**', b'- **log**')
+        template = _replace_section(template, skill, project_template[_section_slice(project_template, skill)])
+    return template.replace(
+        b' (Pre-registering a **child** with `agentstack-preregister-child` is a different identity'
+        b' and stays allowed; see the delegate skill.)', b'', 1)
+
+
 def _archived_coordination_templates(catalog, item):
     # These releases changed only coordination guidance from the earlier
     # literal-v3 blocks. Reuse the archived bytes and verify both scope IDs.
@@ -207,7 +229,7 @@ def _archived_coordination_templates(catalog, item):
                 if record['provider'] == provider and record['template_id'] == item['base_template_id'])
     project = _replace_section(_without_identity_diagnostics(base), _COORDINATION,
                                item['coordination'].encode())
-    instance = _instance_provider_template(catalog, provider, project)
+    instance = _legacy_instance_provider_template(catalog, provider, project)
     templates = []
     for template, expected in ((project, item['template_id']), (instance, item['instance_template_id'])):
         if sha(template) != expected:
@@ -566,9 +588,12 @@ class Engine:
         self.template_home = Path(self.env.get('AGENTSTACK_TEMPLATE_HOME') or self.install)
         self.project_template = (self.template_home / provider / name).read_bytes()
         self.template = self.project_template
+        self.previous_instance_templates = ()
         self.catalog = json.loads(Path(__file__).with_name('instruction_templates.json').read_bytes())
         if instance_scope_active(self.install):
-            self.template = _instance_provider_template(self.catalog, provider, self.project_template)
+            previous = _legacy_instance_provider_template(self.catalog, provider, self.project_template)
+            self.previous_instance_templates = (previous, *previous_sticker_templates(previous))
+            self.template = _with_current_delegation(previous, provider, self.project_template)
             self.project = ''
         self.block = render(provider, self.template, str(self.install), self.project)
         self.target_entry, _ = snapshot(self.target)
@@ -601,6 +626,7 @@ class Engine:
         templates = ([{'template_id': sha(template), 'template': template.decode(),
                        'renderer_id': CURRENT_RENDERER}
                       for template in dict.fromkeys((self.template, self.project_template,
+                                                     *self.previous_instance_templates,
                                                      *previous_sticker_templates(self.template),
                                                      *previous_sticker_templates(self.project_template)))]
                      if provider == self.provider else [])

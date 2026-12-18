@@ -6,6 +6,7 @@ import datetime
 import hashlib
 import hmac
 import http.client
+import io
 import ipaddress
 import json
 import os
@@ -545,6 +546,41 @@ class PeerMailHttpsServer:
 # ---------------------------------------------------------------------------
 
 
+class _DeadlineReader(io.RawIOBase):
+    """Bound the entire wire response, including headers and chunk framing."""
+    def __init__(self, sock, deadline):
+        self.sock = sock
+        self.deadline = deadline
+        self.remaining = 8192
+
+    def makefile(self, mode):
+        return io.BufferedReader(self)
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        left = self.deadline - time.monotonic()
+        if left <= 0 or not self.remaining:
+            raise TimeoutError("sticker response budget exhausted")
+        self.sock.settimeout(left)
+        count = self.sock.recv_into(buffer, min(len(buffer), self.remaining))
+        self.remaining -= count
+        return count
+
+
+def sticker_response(sock, deadline):
+    # These requests always use Connection: close and never reuse the socket.
+    with http.client.HTTPResponse(_DeadlineReader(sock, deadline)) as response:
+        response.begin()
+        if response.length is not None and response.length > 4096:
+            raise OSError("oversized sticker response")
+        raw = response.read(4097)
+        if len(raw) > 4096 or response.length or time.monotonic() >= deadline:
+            raise OSError("incomplete or oversized sticker response")
+        return response.status, raw
+
+
 class PeerMailHttpsClient:
     """Outbound mTLS client posting JSON to {base_url}/v1/deliver with 1-shot retry."""
 
@@ -575,6 +611,7 @@ class PeerMailHttpsClient:
         timeout: float | None = None,
         deadline: float | None = None,
         on_post: Callable[[], None] | None = None,
+        bounded_sticker: bool = False,
     ) -> tuple[int, dict[str, Any]]:
         parsed = urlparse(endpoint.base_url)
         assert parsed.hostname is not None and parsed.port is not None
@@ -637,9 +674,12 @@ class PeerMailHttpsClient:
                     sock.settimeout(response_timeout)
                 else:
                     conn.request(method, path, headers={"Accept": "application/json", "Connection": "close"})
-                resp = conn.getresponse()
-                status = int(resp.status)
-                raw = resp.read()
+                if bounded_sticker and deadline is not None:
+                    status, raw = sticker_response(sock, deadline)
+                else:
+                    resp = conn.getresponse()
+                    status = int(resp.status)
+                    raw = resp.read()
             except (OSError, http.client.HTTPException) as exc:
                 if body_bytes is None:
                     raise
@@ -716,6 +756,7 @@ class PeerMailHttpsClient:
                 status, resp_body = self._request_once(
                     endpoint, "POST", DELIVER_PATH, body_bytes=body_bytes,
                     deadline=deadline, on_post=on_post,
+                    **({"bounded_sticker": True} if payload.get("kind") == "sticker-sync-v1" else {}),
                 )
                 if 200 <= status < 300:
                     return resp_body

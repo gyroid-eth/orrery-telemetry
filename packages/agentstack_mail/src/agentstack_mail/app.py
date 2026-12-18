@@ -117,7 +117,7 @@ from .storage import (
     write_file_reservation_records,
     write_message_bundle,
 )
-from . import peer_stickers
+from . import peer_stickers, sticker_sync
 from .peer_mail import (
     AGENT_NAME_PATTERN as _PEER_AGENT_NAME_PATTERN,
     VALID_IMPORTANCE as _PEER_VALID_IMPORTANCE,
@@ -4353,6 +4353,30 @@ async def _get_agents_batch_lenient(project: Project, names: Sequence[str]) -> d
     return resolved
 
 
+async def _resolve_sticker(session, sender: Agent, target: dict[str, Any], state: str) -> bool:
+    """Serialize phone actions before any message, archive or wake side effects."""
+    await session.execute(text("BEGIN IMMEDIATE"))
+    columns = await session.execute(text("PRAGMA table_info(sticker_requests)"))
+    for statement in peer_stickers.ledger_migrations({row[1] for row in columns}):
+        await session.execute(text(statement))
+    changed = await session.execute(text("""
+        UPDATE sticker_requests SET state=:state, operation_id=:operation,
+            operation_revision=revision, operation_digest=:digest,
+            question=NULL, detail=NULL, resolved=unixepoch(),
+            revision=(SELECT max(revision)+1 FROM sticker_requests)
+        WHERE handle=:handle AND state='pending' AND revision=:revision AND request_id=:request
+          AND NOT EXISTS (SELECT 1 FROM sticker_requests WHERE operation_id=:operation)
+          AND origin_instance=(SELECT instance_id FROM mail_instances WHERE id=1)
+          AND sender_id=:sender AND EXISTS (
+              SELECT 1 FROM agents WHERE id=:sender AND retired_at IS NULL
+              AND credential_generation=sticker_requests.generation
+              AND name=sticker_requests.sender_name AND project_id=:project
+              AND registration_token=:credential)
+    """), dict(**target, state=state, sender=sender.id, project=sender.project_id,
+               credential=sender.registration_token))
+    return changed.rowcount == 1
+
+
 async def _create_message(
     project: Project,
     sender: Agent,
@@ -4365,6 +4389,7 @@ async def _create_message(
     attachments: Sequence[dict[str, Any]],
     topic: Optional[str] = None,
     peer_delivery: tuple[str, str] | None = None,
+    sticker_reply: dict[str, Any] | None = None,
 ) -> Message:
     if project.id is None:
         raise ValueError("Project must have an id before creating messages.")
@@ -4372,6 +4397,9 @@ async def _create_message(
         raise ValueError("Sender must have an id before sending messages.")
     await ensure_schema()
     async with get_session() as session:
+        if sticker_reply is not None:
+            if not await _resolve_sticker(session, sender, sticker_reply, "replied"):
+                raise ValueError("sticker_conflict")
         message = Message(
             project_id=project.id,
             sender_id=sender.id,
@@ -5570,6 +5598,8 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         name=SERVICE_IDENTITY["display_name"], instructions=instructions, lifespan=lifespan
     )
 
+    sticker_sync.install(mcp, peer_mail_runtime, settings.database.url)
+
     @mcp.tool(name="show_files")
     def show_files(paths: list[str]) -> dict[str, Any]:
         try:
@@ -5602,6 +5632,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         topic: Optional[str] = None,
         recipient_map: dict[str, Agent] | None = None,
         peer_delivery: tuple[str, str] | None = None,
+        sticker_reply: dict[str, Any] | None = None,
         wake: Optional[str] = None,
     ) -> dict[str, Any]:
         wake_mode = _normalize_wake_mode(wake)
@@ -5637,7 +5668,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         )
         # Respect agent-level attachments policy override if set
         embed_policy: str = "auto"
-        if getattr(sender, "attachments_policy", None) in {"inline", "file"}:
+        if sticker_reply is None and getattr(sender, "attachments_policy", None) in {"inline", "file"}:
             convert_markdown = True
             embed_policy = sender.attachments_policy
 
@@ -5750,6 +5781,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                 attachments_meta,
                 topic=topic,
                 peer_delivery=peer_delivery,
+                sticker_reply=sticker_reply,
             )
             frontmatter = _message_frontmatter(
                 message,
@@ -6005,7 +6037,17 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             peer_label: str,
             payload: dict[str, Any],
         ) -> tuple[int, dict[str, Any]]:
+            if payload.get("kind") == sticker_sync.KIND:
+                if not peer_label or peer_label not in peer_mail_runtime.known_labels:
+                    return 200, {"code": 403}
+                message = {k: v for k, v in payload.items() if k != "kind"}
+                result = await asyncio.to_thread(sticker_sync.dispatch, peer_mail_runtime,
+                                                 peer_mail_runtime.db_path, message, peer_label)
+                return 200, result
             if payload.get("kind") == peer_stickers.KIND:
+                if "sync" in payload and peer_label in peer_mail_runtime.config.sticker_sources:
+                    from .enrollment import ensure_mail_instance
+                    await ensure_mail_instance()
                 return await asyncio.to_thread(peer_stickers.receive, peer_mail_runtime, peer_label, payload)
             delivery_id = payload.get("delivery_id")
             if not isinstance(delivery_id, str) or not delivery_id.strip() or len(delivery_id.strip()) > 128:
@@ -7494,11 +7536,52 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         detail: Annotated[str | None, Field(min_length=1, max_length=240)] = None,
         file: Annotated[str | None, Field(min_length=1, max_length=1024, pattern="^/[^/]")] = None,
         color: Annotated[str, Field(json_schema_extra={"enum": list(peer_stickers.COLORS)})] | None = None,
+        resolution: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Show one non-sensitive question or requested answer on one or more configured screens."""
         sender = await _peer_owner(project_key, sender_name, sender_token)
         if any(sender_token in field for field in (request_id, question, detail or "", file or "", color or "")):
             return {"status": "invalid"}
+        if resolution is not None:
+            # Explicit owner operation. Never interpret an ordinary sticker or
+            # message as an instruction, or accept a caller-selected recipient.
+            action = resolution.get("action")
+            body = resolution.get("text", "")
+            if (question != "Resolve" or any(v is not None for v in (file, color, detail))
+                    or action not in ("reply", "dismiss")
+                    or set(resolution) != {"action", "key", "revision", "operation_id"} |
+                       ({"text"} if action == "reply" else set())
+                    or not isinstance(body, str) or sender_token in body
+                    or (action == "reply" and (not body.strip() or len(body) > 2000 or "\0" in body))
+                    or type(resolution["revision"]) is not int or not 0 < resolution["revision"] < 10**18
+                    or not isinstance(resolution["key"], str) or not re.fullmatch("[0-9a-f]{32}",resolution["key"])
+                    or not isinstance(resolution["operation_id"], str)
+                    or not re.fullmatch("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+                                        resolution["operation_id"])):
+                return {"status": "invalid"}
+            target = dict(handle=resolution["key"], revision=resolution["revision"],
+                          digest=hashlib.sha256((action + "\0" + body).encode()).hexdigest(),
+                          operation=resolution["operation_id"].replace("-", ""), request=request_id)
+            if action == "dismiss":
+                async with get_session() as session:
+                    if not await _resolve_sticker(session, sender, target, "dismissed"):
+                        return {"status": "conflict", "code": 409}
+                    await session.commit()
+            else:
+                project = await _get_project_by_identifier(project_key)
+                receipt = await _deliver_message(ctx, "send_sticker", project, sender, [sender.name], [], [],
+                    "Sticker reply · " + request_id, body, None, False, "high", False, None,
+                    recipient_map={sender.name: sender}, sticker_reply=target, wake="to")
+                if receipt.get("error") or not receipt.get("id"):
+                    return {"status": "unconfirmed"}
+            await asyncio.to_thread(sticker_sync.phone_commit, peer_mail_runtime,
+                                    settings.database.url, resolution["key"])
+            return {"status": "resolved", "verified_sender": True}
+        from .enrollment import ensure_mail_instance
+        try:
+            await ensure_mail_instance()
+        except Exception:
+            return {"status": "storage_unavailable"}
         return await asyncio.to_thread(peer_stickers.send, peer_mail_runtime, sender, request_id, question, detail,
                                        file=file, color=color, database_url=settings.database.url)
 

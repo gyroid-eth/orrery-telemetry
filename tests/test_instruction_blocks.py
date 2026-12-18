@@ -347,3 +347,23 @@ def test_explicit_claude_config_dir_installs_at_the_literal_user_path(env):
     assert m.block_bytes((home / 'custom-config' / 'CLAUDE.md').read_bytes()) == e.block
     assert not (home / '.claude' / 'CLAUDE.md').exists()
     assert not (Path(env['AGENTSTACK_PROJECT_KEY']) / 'CLAUDE.md').exists()
+
+
+@pytest.mark.parametrize('provider', ['claude', 'codex'])
+def test_instance_delegation_matches_skill_and_recognizes_previous_block(env, provider):
+    descriptor = Path(env['AGENTSTACK_HOME']) / 'connections/local.json'
+    descriptor.parent.mkdir()
+    descriptor.write_text(json.dumps({'scope_mode': 'instance', 'expected_server_instance_id': 'test-scope',
+                                      'canonical_project_key': env['AGENTSTACK_PROJECT_KEY']}))
+    current = engine(env, provider)
+    skill = (ROOT / 'skills/delegate/SKILL.md').read_bytes().replace(b'`', b'')
+    rules = current.block.split(b'## Coordination (ORRERY Mail)', 1)[1]
+    for endpoint in (b'POST /api/spawn', b'POST /api/exit', b'retirement to cleanup'):
+        assert endpoint in skill and endpoint in rules
+    assert b'agentstack-preregister-child' not in rules
+    assert b'/hooks/spawn_child.sh' not in rules
+    old = m._legacy_instance_provider_template(current.catalog, provider, current.project_template)
+    assert m._instance_provider_template(current.catalog, provider, current.project_template) == current.template
+    prior = m.render(provider, old, str(current.install), '')
+    assert prior != current.block and current.known(prior, current.target)
+    assert not current.known(prior.replace(b'## Showing Files', b'## Edited'), current.target)

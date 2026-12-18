@@ -335,3 +335,18 @@ def test_fresh_optin_never_enables_spawn(setup):
          'ORRERY_MCP_STATE_DIR':str(manager.state.root.parent),'ORRERY_MCP_FRESH_MESSAGE_POLICY':str(path),
          'ORRERY_MCP_ENABLE_SPAWN':'1'}
     with pytest.raises(ConfigurationError):enabled_config(env)
+
+
+def test_fresh_mail_instance_formats():
+    instance = "12345678-9abc-4def-8123-456789abcdef"
+    from orrery_chatgpt_mcp.model import snapshot
+
+    dashboard = FakeDashboard()
+    dashboard.version["mail_instance_id"] = instance
+    dashboard.agents["mail_instance_id"] = instance
+    dashboard.agents["agents"] = [dict(row, mail_instance_id=instance) for row in dashboard.agents["agents"]]
+    assert snapshot(dashboard, "fresh").instance == instance
+    assert messages.INSTANCE.fullmatch(instance)
+    assert messages.INSTANCE.fullmatch(instance.replace("-", ""))
+    assert not messages.INSTANCE.fullmatch(instance.upper())
+    assert not messages.INSTANCE.fullmatch("a" * 36)

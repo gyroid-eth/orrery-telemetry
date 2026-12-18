@@ -78,6 +78,7 @@ RELAY_ALLOWED_GET_PATHS = frozenset(
         "/api/edge-messages",
         "/view/history",
         "/view/mail",
+        "/view/stickers",
         "/view/message",
         "/view/conversation",
         "/view/conversation/preview",
@@ -113,6 +114,8 @@ RELAY_ALLOWED_POST_PATHS = frozenset(
         "/view/terminal/queue",
         "/view/terminal/approve",
         "/view/terminal/answer",
+        "/view/stickers/reply",
+        "/view/stickers/dismiss",
         "/view/terminal/escape",
         "/view/terminal/session",
         "/view/spawn",
@@ -151,6 +154,9 @@ def validate_relay_target(method: str, raw_target: str) -> tuple[str, str] | Non
     ):
         return None
     path, sep, query = raw_target.partition("?")
+    if path == "/view/stickers" and (method_upper != "GET" or
+            (sep and not re.fullmatch(r"before=[1-9][0-9]{0,17}", query))):
+        return None
     if "%" in path:
         return None
     if method_upper in {"GET", "HEAD"}:
@@ -812,7 +818,8 @@ class PeerDeliveryStore:
             )
 
     def sticker_receipt(self, key: tuple[str, int, str], digest: str, status: str | None = None,
-                        *, outbound: bool = False) -> str:
+                        *, outbound: bool = False,
+                        route: Callable[[sqlite3.Connection, bool], bool] | None = None) -> str:
         """Claim before display. Never relaunch a request interrupted between display and ack."""
         # Count routing claims separately from actual displays on this machine.
         table = "sticker_routes" if outbound else "peer_stickers"
@@ -827,12 +834,35 @@ class PeerDeliveryStore:
                 return status
             row = conn.execute(f"SELECT digest, status FROM {table} WHERE peer=? AND sender=? AND request=?",
                                key).fetchone()
-            if row:
-                return row[1] if row[0] == digest else "id_conflict"
+            if row and row[0] != digest:
+                return "id_conflict"
+            if row and not (outbound and row[1] == "unsent"):
+                if route and not route(conn, False):
+                    return "id_conflict"
+                return row[1]
             index = "sticker_routes_time" if outbound else "peer_sticker_time"
             conn.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {table}(created)")
-            if conn.execute(f"SELECT count(*) FROM {table} WHERE created > unixepoch()-60").fetchone()[0] >= 6:
-                return "rate_limited"
+            used = conn.execute(f"SELECT count(*) FROM {table} WHERE created > unixepoch()-60").fetchone()[0]
+            if outbound:
+                # Keep original receipts for deduplication. Count each retry
+                # against the same budget without replacing its first claim.
+                conn.execute("CREATE TABLE IF NOT EXISTS sticker_route_retries (created INTEGER)")
+                used += conn.execute(
+                    "SELECT count(*) FROM sticker_route_retries WHERE created > unixepoch()-60"
+                ).fetchone()[0]
+            if used >= 6:
+                # Distinguish a denied claim from a receiver's rate_limited receipt.
+                return "route_limited" if outbound else "rate_limited"
+            if row:
+                conn.execute("DELETE FROM sticker_route_retries WHERE created <= unixepoch()-60")
+                conn.execute("INSERT INTO sticker_route_retries VALUES(unixepoch())")
+                conn.execute("UPDATE sticker_routes SET status='unconfirmed' "
+                             "WHERE peer=? AND sender=? AND request=?", key)
+                return "claimed"
+            # A route may be created only after admission. Both writes roll
+            # back together if the subsequent receipt insert fails.
+            if route and not route(conn, True):
+                return "id_conflict"
             conn.execute(f"INSERT INTO {table}(peer,sender,request,digest,status) VALUES(?,?,?,?,'unconfirmed')",
                          (*key, digest))
             return "claimed"
@@ -840,11 +870,15 @@ class PeerDeliveryStore:
     def sticker_release(self, key: tuple[str, int, str], digest: str) -> None:
         """Release a claim whose request never reached the receiver."""
         with self._lock, closing(self._connect()) as conn, conn:
-            conn.execute(
+            removed = conn.execute(
                 "DELETE FROM peer_stickers WHERE peer=? AND sender=? AND request=? "
                 "AND digest=? AND status='unconfirmed'",
                 (*key, digest),
             )
+            if removed.rowcount and conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='sticker_sync_routes'").fetchone():
+                conn.execute("DELETE FROM sticker_sync_routes WHERE peer=? AND sender_id=? AND request_id=? "
+                             "AND inbound=?", (*key, int(bool(key[0]))))
 
     def pin_parent(self, child_id: int, address: str, parent_id: int) -> None:
         with self._lock, closing(self._connect()) as conn, conn:
@@ -1302,7 +1336,7 @@ class PeerMailRuntime:
                 row = conn.execute("SELECT instance_id FROM mail_instances WHERE id=1").fetchone()
         except (OSError, sqlite3.Error):
             return None
-        if not row or not isinstance(row[0], str) or not re.fullmatch(r"[0-9a-f]{32}", row[0]):
+        if not row or not isinstance(row[0], str) or not re.fullmatch(r"(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", row[0]):
             return None
         if dashboard.get("mail_instance_id", row[0]) != row[0]:
             return None
@@ -1447,6 +1481,25 @@ class PeerMailRuntime:
     def _current_machine_style(self) -> dict[str, Any]:
         return self._current_machine_meta()[0]
 
+    def _sticker_counts(self):
+        # Only version/count metadata crosses the roster channel.
+        if not _load_local_mobile_relay_config():
+            return {}
+        from contextlib import closing
+        try:
+            uri = Path(self.db_path).resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=.2)) as db:
+                rev, count = db.execute("""SELECT (SELECT coalesce(max(revision),0) FROM sticker_requests),
+                    count(*) FROM sticker_requests s JOIN agents a ON a.id=s.sender_id
+                    JOIN mail_instances m ON m.id=1 AND m.instance_id=s.origin_instance
+                    WHERE s.state='pending' AND a.retired_at IS NULL AND a.name=s.sender_name
+                      AND a.credential_generation=s.generation AND a.registration_token IS NOT NULL""").fetchone()
+                identity = db.execute("SELECT instance_id FROM mail_instances WHERE id=1").fetchone()[0]
+                return {"stickers": {"revision": rev, "count": count,
+                                     "origin_instance": hashlib.sha256(identity.encode()).hexdigest()[:32]}}
+        except (sqlite3.Error, OSError, TypeError):
+            return {}
+
     def collect_local_roster(self) -> dict[str, Any]:
         agents, stale, instance_id = self._collect_dashboard_agents_with_state()
         machine_style, machine_created_at = self._current_machine_meta()
@@ -1481,6 +1534,7 @@ class PeerMailRuntime:
             "agents": agents,
             **({"mail_instance_id": instance_id} if instance_id else {}),
             "roster_observed": True,
+            **self._sticker_counts(),
             "roster_stale": stale,
             "peer_edges": peer_edges,
             "local_edges": local_edges,
