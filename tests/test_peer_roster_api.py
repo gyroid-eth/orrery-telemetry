@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import contextlib, http.client, json, socket, sqlite3, ssl, sys, threading, urllib.request
+import contextlib, http.client, json, socket, sqlite3, ssl, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -667,3 +667,242 @@ def test_roster_identity_requires_fresh_matching_peer(monkeypatch, fields):
     result = server._fetch_peer_roster({}, peer, 1)
     assert result["state"] == "connected"
     assert result.get("mail_instance_id") is None
+
+
+@contextlib.contextmanager
+def _blackhole_tcp_server():
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(16)
+    port = srv.getsockname()[1]
+    stop = threading.Event()
+    conns: list[socket.socket] = []
+    accept_count = {"n": 0}
+
+    def accept_loop() -> None:
+        srv.settimeout(0.05)
+        while not stop.is_set():
+            try:
+                conn, _ = srv.accept()
+                accept_count["n"] += 1
+                conns.append(conn)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+    thread = threading.Thread(target=accept_loop, daemon=True)
+    thread.start()
+    try:
+        yield port, accept_count
+    finally:
+        stop.set()
+        for c in conns:
+            with contextlib.suppress(OSError):
+                c.close()
+        with contextlib.suppress(OSError):
+            srv.close()
+        thread.join(timeout=2)
+
+
+def test_peer_snapshot_blackhole_peer_fast_timeout_cooldown_and_isolation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    local_db = tmp_path / "local.sqlite3"
+    _seed_db(local_db, [(1, "LocalLead", "codex", "gpt-5", "2026-12-18T00:00:00Z", None)])
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "DB_PATH", str(local_db))
+    monkeypatch.setattr(server, "build_agents", lambda *a, **kw: [
+        {"mail_agent_id": 1, "name": "LocalLead", "category": "agent", "program": "codex", "running": True, "act_state": "work"}
+    ])
+    server.invalidate_display_reuse()
+    server._PEER_SNAPSHOT_CACHE.clear()
+    server._PEER_LAST_LIVE_ROSTER.clear()
+
+    cl, ca, cs = (generate_self_signed_ip_cert(tmp_path / f"{n}.crt", tmp_path / f"{n}.key", bind_ip="127.0.0.1") for n in ("loc", "awake", "sleep"))
+    awake_srv = PeerMailHttpsServer(
+        bind_ip="127.0.0.1", port=0, cert_path=ca["cert_path"], key_path=ca["key_path"],
+        peers=[PeerEndpoint("node-local", f"https://127.0.0.1:{_unused_port()}", cl["cert_path"], cl["cert_sha256"])],
+        on_deliver=lambda _p, _b: (200, {"ok": True}),
+        on_agents=lambda _p: (200, {
+            "machine_label": "peer-awake",
+            "observed_at": 1765000000,
+            "roster_observed": True,
+            "roster_stale": False,
+            "agents": [{"id": "10", "name": "AwakeWorker", "category": "agent", "program": "claude-code", "running": True, "act_state": "work", "presence_observed": True}],
+            "peer_edges": [],
+        }),
+    )
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    url = f"http://127.0.0.1:{httpd.server_port}/api/peer-snapshot"
+    try:
+        with awake_srv, _blackhole_tcp_server() as (sleep_port, accept_count):
+            cfg_path = tmp_path / "peer-mail.json"
+            cfg_path.write_text(json.dumps({
+                "enabled": True, "self_label": "node-local", "bind_ip": "127.0.0.1", "https_port": _unused_port(),
+                "tls_cert_path": cl["cert_path"], "tls_key_path": cl["key_path"],
+                "peers": {
+                    "peer-awake": {"base_url": f"https://127.0.0.1:{awake_srv.bound_port}", "ca_cert_path": ca["cert_path"]},
+                    "peer-sleep": {"base_url": f"https://127.0.0.1:{sleep_port}", "ca_cert_path": cs["cert_path"], "cert_sha256": cs["cert_sha256"]},
+                },
+            }), encoding="utf-8")
+            monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(cfg_path))
+            for mod in ("agentstack_mail", "agentstack_mail.peer_mail", "agentstack_mail.peer_mail_https", "cryptography"):
+                monkeypatch.setitem(sys.modules, mod, None)
+
+            t0 = time.monotonic()
+            snap1 = json.loads(opener.open(url, timeout=5.0).read())
+            dt1 = time.monotonic() - t0
+            assert dt1 < 3.0
+            assert accept_count["n"] == 1
+            by_m1 = {m["peer_id"]: m for m in snap1["machines"]}
+            assert by_m1["peer-awake"]["connection"]["state"] == "connected"
+            assert by_m1["peer-awake"]["connection"]["stale"] is False
+            assert by_m1["peer-sleep"]["connection"]["state"] == "offline"
+            assert type(by_m1["peer-sleep"]["connection"]["offline_since"]) is int
+            assert type(by_m1["peer-sleep"]["connection"]["next_retry_at"]) is int
+            assert by_m1["peer-sleep"]["connection"]["last_seen_ts"] is None
+            assert {a["name"] for a in snap1["agents"]} == {"LocalLead", "AwakeWorker"}
+
+            # Second call within cooldown returns immediately (<0.2s) without hitting blackhole socket again
+            t0 = time.monotonic()
+            snap2 = json.loads(opener.open(url, timeout=5.0).read())
+            dt2 = time.monotonic() - t0
+            assert dt2 < 0.25
+            assert accept_count["n"] == 1
+            assert {a["name"] for a in snap2["agents"]} == {"LocalLead", "AwakeWorker"}
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_peer_snapshot_stale_retention_backoff_recovery_and_singleflight(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_CACHE", {})
+    monkeypatch.setattr(server, "_PEER_LAST_LIVE_ROSTER", {})
+    peer = {"label": "sleepy", "base_url": "https://sleepy.invalid:8765", "cert_sha256": "b" * 64}
+    state: dict[str, Any] = {"down": False, "calls": 0, "delay": 0.0}
+
+    def fake_get(_cfg, _peer, timeout):
+        assert timeout == server._PEER_SNAPSHOT_TIMEOUT
+        state["calls"] += 1
+        if state["delay"] > 0:
+            time.sleep(state["delay"])
+        if state["down"]:
+            raise TimeoutError("sleeping")
+        return {
+            "machine_label": "sleepy",
+            "mail_instance_id": "cd" * 16,
+            "roster_observed": True,
+            "roster_stale": False,
+            "agents": [{"id": "42", "name": "SleepWorker", "category": "agent", "program": "codex",
+                        "running": True, "act_state": "work", "presence_observed": True}],
+            "peer_edges": [],
+        }
+
+    monkeypatch.setattr(server, "_mtls_get_peer_agents", fake_get)
+
+    # 1. Initial live observation
+    res_live = server._fetch_peer_roster({}, peer, 1000)
+    assert res_live["state"] == "connected"
+    assert res_live["stale"] is False
+    assert res_live["offline_since"] is None
+    assert res_live["mail_instance_id"] == "cd" * 16
+    assert state["calls"] == 1
+
+    # 2. Positive cache expires and peer sleeps -> stale retention + negative cache
+    cache_key = (peer["base_url"], peer["cert_sha256"], peer["label"].lower())
+    server._PEER_SNAPSHOT_CACHE[cache_key]["fetched_at"] -= (server._PEER_SNAPSHOT_TTL + 1.0)
+    state["down"] = True
+    res_deg = server._fetch_peer_roster({}, peer, 1010)
+    assert state["calls"] == 2
+    assert res_deg["state"] == "degraded"
+    assert res_deg["directory_stale"] is True
+    assert res_deg["stale"] is True
+    assert res_deg["offline_since"] == 1010
+    assert res_deg["retry_at"] == 1010 + int(server._PEER_FAILURE_COOLDOWN_BASE)
+    assert res_deg.get("mail_instance_id") is None
+
+    # Formatted agent must not claim running=True or presence_observed=True when stale
+    machine_obj = {
+        "id": "peer-sleepy", "mail_instance_id": "peer-sleepy", "peer_id": "sleepy",
+        "name": "sleepy", "slug": "sleepy", "glyph": "▲", "glyph_id": "triangle",
+        "emoji": None, "color": "#68b6d6", "tone_token": "peer-a", "pattern_id": "dashed",
+        "connection": {"last_seen_ts": res_deg["synced_at"], "offline_since": res_deg["offline_since"]},
+    }
+    fmt = server._format_peer_snapshot_agent(res_deg["agents"][0], machine_obj, is_local=False, directory_stale=True)
+    assert fmt["running"] is False
+    assert fmt["act_state"] == "unknown"
+    assert fmt["presence_observed"] is False
+    assert fmt["directory_stale"] is True
+    assert fmt["stale"] is True
+    assert fmt["last_seen_ts"] == res_deg["synced_at"]
+    assert fmt["offline_since"] == 1010
+
+    # 3. Subsequent call within cooldown must NOT hit _mtls_get_peer_agents
+    res_cool = server._fetch_peer_roster({}, peer, 1012)
+    assert state["calls"] == 2
+    assert res_cool["state"] == "degraded"
+    assert res_cool["offline_since"] == 1010
+
+    # 4. Cooldown expires while still sleeping -> exponential backoff & preserves offline_since
+    server._PEER_SNAPSHOT_CACHE[cache_key]["cooldown_until"] = time.monotonic() - 1.0
+    res_back2 = server._fetch_peer_roster({}, peer, 1030)
+    assert state["calls"] == 3
+    assert res_back2["offline_since"] == 1010
+    assert res_back2["retry_at"] == 1030 + int(server._PEER_FAILURE_COOLDOWN_BASE * 2)
+
+    # 5. Cooldown expires after peer wakes up -> automatic recovery
+    state["down"] = False
+    server._PEER_SNAPSHOT_CACHE[cache_key]["cooldown_until"] = time.monotonic() - 1.0
+    res_rec = server._fetch_peer_roster({}, peer, 1070)
+    assert state["calls"] == 4
+    assert res_rec["state"] == "connected"
+    assert res_rec["stale"] is False
+    assert res_rec["offline_since"] is None
+    assert res_rec["mail_instance_id"] == "cd" * 16
+
+    # 6. Single-flight coalesces concurrent cold fetches
+    server._PEER_SNAPSHOT_CACHE.clear()
+    state["calls"] = 0
+    state["delay"] = 0.15
+    with server.ThreadPoolExecutor(max_workers=3) as pool:
+        futs = [pool.submit(server._fetch_peer_roster, {}, peer, 1080) for _ in range(3)]
+        outs = [f.result(timeout=3.0) for f in futs]
+    assert state["calls"] == 1
+    assert all(o["state"] == "connected" and o["agents"][0]["name"] == "SleepWorker" for o in outs)
+    assert outs[0]["agents"] is not outs[1]["agents"]
+
+
+def test_peer_operation_timeout_remains_separate_from_snapshot_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen_timeouts: list[float] = []
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {"peers": {"node-b": {"label": "node-b"}}})
+
+    def fake_json(_cfg, _peer, timeout, path):
+        seen_timeouts.append(timeout)
+        if path == "/v1/agents":
+            return {"machine_label": "node-b", "roster_observed": True, "roster_stale": False,
+                    "agents": [{"name": "Lead", "id": "7"}]}
+        return {"name": "Lead", "id": 7}
+
+    monkeypatch.setattr(server, "_mtls_get_peer_json", fake_json)
+    parent, err = server._resolve_peer_spawn_parent("Lead", "node-b")
+    assert err is None and parent == ("Lead@node-b", 7)
+    assert seen_timeouts == [server._PEER_OPERATION_TIMEOUT, server._PEER_OPERATION_TIMEOUT]
+    assert server._PEER_OPERATION_TIMEOUT > server._PEER_SNAPSHOT_TIMEOUT
+
+
+def test_prune_peer_cache_bounds_memory() -> None:
+    cache: dict[str, int] = {}
+    for i in range(server._PEER_CACHE_MAX_ENTRIES + 20):
+        cache[f"k{i}"] = i
+    server._prune_peer_cache(cache)
+    assert len(cache) == server._PEER_CACHE_MAX_ENTRIES
+    assert "k0" not in cache and f"k{server._PEER_CACHE_MAX_ENTRIES + 19}" in cache

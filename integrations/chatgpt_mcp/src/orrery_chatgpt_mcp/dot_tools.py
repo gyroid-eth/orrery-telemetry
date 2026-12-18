@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import time
 import unicodedata
+from urllib.parse import urlsplit
 
 from .dot_binding import (
     PROGRAMS,
@@ -29,6 +30,14 @@ READ_NOTE = UNTRUSTED_NOTE
 SCHEMA_MACHINE = {"type": "string", "pattern": "^" + MACHINE_LABEL.pattern + "$"}
 _INTEGER = {"type": "integer"}
 _BRIDGE_PROVIDERS = frozenset({"dot", "muse"})
+_PEER_SNAPSHOT_READ_TIMEOUT = 2.5
+
+
+class _BoundedDashboardTarget:
+    def __init__(self, host: str, port: int, timeout: float) -> None:
+        self.host = host
+        self.port = port
+        self.timeout = timeout
 
 
 def _config_value(config, name, default=None):
@@ -417,6 +426,20 @@ class DotToolProvider:
             "category": category,
         }
 
+    def _read_peer_snapshot(self) -> dict:
+        target = self.dashboard
+        if isinstance(target, str):
+            parts = urlsplit(target)
+            if (parts.scheme == "http" and parts.hostname in {"127.0.0.1", "::1"}
+                    and parts.port is not None and not parts.username and not parts.password
+                    and not parts.query and not parts.fragment and parts.path in {"", "/"}):
+                target = _BoundedDashboardTarget(parts.hostname, parts.port, _PEER_SNAPSHOT_READ_TIMEOUT)
+        elif hasattr(target, "host") and hasattr(target, "port"):
+            base_timeout = getattr(target, "timeout", 5.0)
+            bounded = min(float(base_timeout), _PEER_SNAPSHOT_READ_TIMEOUT) if isinstance(base_timeout, (int, float)) else _PEER_SNAPSHOT_READ_TIMEOUT
+            target = _BoundedDashboardTarget(target.host, target.port, max(0.1, bounded))
+        return read_dashboard(target, "/api/peer-snapshot")
+
     def _list_agents(self, args: dict, version: dict) -> dict:
         profile = self.runtime.profile
         connection = self.runtime.connection
@@ -454,11 +477,13 @@ class DotToolProvider:
         peer_error = None
         peer_configured = False
         try:
-            snapshot = read_dashboard(self.dashboard, "/api/peer-snapshot")
+            snapshot = self._read_peer_snapshot()
             if not isinstance(snapshot, dict):
                 raise ValueError("snapshot is not an object")
             peer_configured = snapshot.get("configured") is True
             sync_by_machine = {}
+            offline_since_by_machine = {}
+            last_seen_by_machine = {}
             stale_machines = set()
             for entry in snapshot.get("machines") or []:
                 if not isinstance(entry, dict):
@@ -475,6 +500,9 @@ class DotToolProvider:
                     "directory_stale": conn.get("directory_stale"),
                     "directory_synced_at": conn.get("directory_synced_at"),
                 }
+                for extra_key in ("stale", "last_seen_ts", "offline_since", "next_retry_at"):
+                    if extra_key in conn:
+                        connection_view[extra_key] = conn[extra_key]
                 machines.append({
                     "machine": ref_machine,
                     "peer_id": label,
@@ -483,10 +511,16 @@ class DotToolProvider:
                     "connection": connection_view,
                 })
                 if not is_local:
-                    if connection_view["directory_stale"] is True or entry.get("directory_stale") is True:
+                    if (connection_view["directory_stale"] is True
+                            or entry.get("directory_stale") is True
+                            or conn.get("stale") is True):
                         stale_machines.add(label.lower())
                     synced = connection_view["directory_synced_at"]
                     sync_by_machine[label.lower()] = synced if type(synced) is int else None
+                    last_seen = conn.get("last_seen_ts")
+                    last_seen_by_machine[label.lower()] = last_seen if type(last_seen) is int else sync_by_machine[label.lower()]
+                    off_since = conn.get("offline_since")
+                    offline_since_by_machine[label.lower()] = off_since if type(off_since) is int else None
             for row in snapshot.get("agents") or []:
                 if not isinstance(row, dict) or row.get("isLocal") is True:
                     continue
@@ -512,8 +546,25 @@ class DotToolProvider:
                 if not self._scope_allowed(label, name):
                     continue
                 agent = self._project_agent(row, label, expected_id=expected_id, synced_at=synced_at)
-                if row.get("directory_stale") is True or label.lower() in stale_machines:
+                is_stale = (
+                    row.get("directory_stale") is True
+                    or row.get("stale") is True
+                    or label.lower() in stale_machines
+                )
+                if is_stale:
                     agent["running"] = None
+                    agent["act_state"] = "unknown"
+                    agent["stale"] = True
+                    row_last_seen = row.get("last_seen_ts")
+                    agent["last_seen_ts"] = (
+                        row_last_seen if type(row_last_seen) is int
+                        else last_seen_by_machine.get(label.lower(), synced_at)
+                    )
+                    row_off = row.get("offline_since")
+                    agent["offline_since"] = (
+                        row_off if type(row_off) is int
+                        else offline_since_by_machine.get(label.lower())
+                    )
                 agents.append(agent)
         except Exception:
             peer_error = {"code": "peer_snapshot_unavailable",

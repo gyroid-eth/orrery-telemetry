@@ -3,6 +3,7 @@ from __future__ import annotations
 import http.client
 import json
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -41,18 +42,43 @@ class Dashboard:
     def read(self, path: str) -> dict:
         if path not in ("/api/version", "/api/agents", LEGACY_ROSTER_PATH):
             raise DashboardError("route not permitted")
-        connection = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
+        deadline = time.monotonic() + max(0.05, float(self.timeout))
+        connection = http.client.HTTPConnection(
+            self.host, self.port, timeout=max(0.05, deadline - time.monotonic())
+        )
         try:
+            connection.connect()
+            if connection.sock is not None:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise TimeoutError("dashboard deadline elapsed")
+                connection.sock.settimeout(rem)
             connection.request("GET", path, headers={"Accept": "application/json", "User-Agent": "orrery-mcp-readonly"})
+            if connection.sock is not None:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise TimeoutError("dashboard deadline elapsed")
+                connection.sock.settimeout(rem)
             response = connection.getresponse()
-            raw = response.read(MAX_JSON + 1)
+            chunks = bytearray()
+            while len(chunks) <= MAX_JSON:
+                if connection.sock is not None:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        raise TimeoutError("dashboard deadline elapsed")
+                    connection.sock.settimeout(rem)
+                part = response.read1(min(65536, MAX_JSON + 1 - len(chunks)))
+                if not part:
+                    break
+                chunks.extend(part)
+            raw = bytes(chunks)
             if response.status != 200 or len(raw) > MAX_JSON:
                 raise DashboardError("dashboard returned an unusable response")
             payload = json.loads(raw.decode("utf-8"))
             if not isinstance(payload, dict):
                 raise DashboardError("dashboard response is not an object")
             return payload
-        except (OSError, http.client.HTTPException, UnicodeError, ValueError) as exc:
+        except (OSError, http.client.HTTPException, TimeoutError, UnicodeError, ValueError) as exc:
             if isinstance(exc, DashboardError):
                 raise
             raise DashboardError("dashboard read failed") from None

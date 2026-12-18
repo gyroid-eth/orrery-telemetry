@@ -17280,7 +17280,12 @@ def _screen_http():
 
 
 _PEER_SNAPSHOT_TTL = 3.0
-_PEER_SNAPSHOT_TIMEOUT = 8.0
+_PEER_SNAPSHOT_TIMEOUT = 1.5
+_PEER_OPERATION_TIMEOUT = 8.0
+_PEER_FAILURE_COOLDOWN_BASE = 15.0
+_PEER_FAILURE_COOLDOWN_MAX = 60.0
+_PEER_SNAPSHOT_MAX_BYTES = 4 * 1024 * 1024
+_PEER_CACHE_MAX_ENTRIES = 256
 _PEER_RELAY_TIMEOUT = 15.0
 _PEER_MACHINE_RESOURCE_TIMEOUT = 5.0
 # The launch itself runs the desktop readiness checks; only the spawn family
@@ -17378,6 +17383,7 @@ _PEER_STYLE_WRITE_LOCK = threading.Lock()
 _PEER_SNAPSHOT_LOCK = threading.Lock()
 _PEER_CREATED_AT_LOCK = threading.Lock()
 _PEER_SNAPSHOT_CACHE: dict[tuple[str, str, str], dict] = {}
+_PEER_SNAPSHOT_INFLIGHT: dict[tuple[str, str, str], Future] = {}
 _PEER_LAST_LIVE_ROSTER: dict[str, dict] = {}
 
 
@@ -17672,18 +17678,47 @@ def _load_peer_snapshot_config() -> dict | None:
     }
 
 
+class _DeadlineHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection enforcing one total deadline across connect, TLS, and read."""
+
+    def __init__(self, host: str, port: int, *, context: ssl.SSLContext, deadline: float) -> None:
+        super().__init__(host, port, context=context, timeout=max(0.05, deadline - time.monotonic()))
+        self._deadline = deadline
+
+    def _remaining(self) -> float:
+        rem = self._deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError("peer request deadline elapsed")
+        return rem
+
+    def connect(self) -> None:
+        sock = socket.create_connection((self.host, self.port), self._remaining(), self.source_address)
+        try:
+            sock.settimeout(self._remaining())
+            server_hostname = self._tunnel_host if self._tunnel_host else self.host
+            self.sock = self._context.wrap_socket(sock, server_hostname=server_hostname)
+        except Exception:
+            sock.close()
+            raise
+
+
 def _mtls_get_peer_json(cfg: dict, peer: dict, timeout: float, path: str) -> dict:
     parsed = urlparse(peer["base_url"])
     ctx = ssl.create_default_context(cafile=peer["ca_cert_path"])
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(certfile=cfg["tls_cert_path"], keyfile=cfg["tls_key_path"])
-    conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, context=ctx, timeout=timeout)
+    deadline = time.monotonic() + max(0.05, float(timeout))
+    conn = _DeadlineHTTPSConnection(parsed.hostname, parsed.port or 443, context=ctx, deadline=deadline)
     try:
         conn.connect()
         peer_der = conn.sock.getpeercert(binary_form=True) if conn.sock is not None else None
         if not peer_der or not hmac.compare_digest(hashlib.sha256(peer_der).hexdigest(), peer["cert_sha256"]):
             raise _PeerSnapshotError(403, "certificate fingerprint mismatch")
+        if conn.sock is not None:
+            conn.sock.settimeout(conn._remaining())
         conn.request("GET", path, headers={"Accept": "application/json", "Connection": "close"})
+        if conn.sock is not None:
+            conn.sock.settimeout(conn._remaining())
         resp = conn.getresponse()
         if resp.status != 200:
             try:
@@ -17692,7 +17727,17 @@ def _mtls_get_peer_json(cfg: dict, peer: dict, timeout: float, path: str) -> dic
                 error = None
             code = error.get("error") if isinstance(error, dict) else None
             raise _PeerSnapshotError(int(resp.status), f"HTTP {resp.status}", code=code)
-        raw = resp.read()
+        chunks = bytearray()
+        while len(chunks) <= _PEER_SNAPSHOT_MAX_BYTES:
+            if conn.sock is not None:
+                conn.sock.settimeout(conn._remaining())
+            part = resp.read1(min(65536, _PEER_SNAPSHOT_MAX_BYTES + 1 - len(chunks)))
+            if not part:
+                break
+            chunks.extend(part)
+        if len(chunks) > _PEER_SNAPSHOT_MAX_BYTES:
+            raise _PeerSnapshotError(502, "peer snapshot response too large")
+        raw = bytes(chunks)
     finally:
         conn.close()
     data = json.loads(raw.decode("utf-8"))
@@ -17706,7 +17751,7 @@ def _mtls_get_peer_agents(cfg: dict, peer: dict, timeout: float) -> dict:
 
 
 def _mtls_get_peer_recipient(cfg: dict, peer: dict, name: str) -> dict:
-    return _mtls_get_peer_json(cfg, peer, _PEER_SNAPSHOT_TIMEOUT, "/v1/recipient?" + urlencode({"name": name}))
+    return _mtls_get_peer_json(cfg, peer, _PEER_OPERATION_TIMEOUT, "/v1/recipient?" + urlencode({"name": name}))
 
 
 def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[tuple[str, int] | None, str | None]:
@@ -17719,7 +17764,7 @@ def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[tuple[str, int] |
     try:
         # Display snapshots may fall back to cached agents while a peer is
         # offline. A launch needs an authenticated, observed roster instead.
-        roster = _mtls_get_peer_agents(cfg, peer, _PEER_SNAPSHOT_TIMEOUT)
+        roster = _mtls_get_peer_agents(cfg, peer, _PEER_OPERATION_TIMEOUT)
         advertised = roster.get("machine_label")
         agents = roster.get("agents")
         if (not isinstance(advertised, str) or advertised.lower() != peer["label"].lower()
@@ -17948,7 +17993,14 @@ def _format_peer_snapshot_agent(raw: dict, machine: dict, *, is_local: bool, dir
         return None
     cleaned = _strip_peer_secret_keys(raw)
     cleaned.pop("parent_party", None)
-    running = bool(raw.get("running"))
+    conn = machine.get("connection") if isinstance(machine.get("connection"), dict) else {}
+    is_stale = (not is_local) and bool(directory_stale)
+    raw_running = bool(raw.get("running"))
+    running = False if is_stale else raw_running
+    act_state = "unknown" if is_stale else (str(raw.get("act_state") or "").strip() or ("wait" if raw_running else "unknown"))
+    presence_observed = True if is_local else (False if is_stale else bool(raw.get("presence_observed", False)))
+    last_seen_ts = conn.get("last_seen_ts", conn.get("directory_synced_at"))
+    offline_since = conn.get("offline_since") if not is_local else None
     raw_id = raw.get("mail_agent_id") if is_local else raw.get("id")
     if raw_id in (None, ""):
         raw_id = raw.get("id")
@@ -17966,11 +18018,14 @@ def _format_peer_snapshot_agent(raw: dict, machine: dict, *, is_local: bool, dir
         "machine_emoji": machine.get("emoji"), "machine_color": machine.get("color"),
         "machine_tone_token": machine.get("tone_token"),
         "machine_pattern_id": machine["pattern_id"], "isLocal": is_local, "shareable": True,
-        "running": running, "act_state": str(raw.get("act_state") or "").strip() or ("wait" if running else "unknown"),
-        "presence_observed": True if is_local else bool(raw.get("presence_observed", False)),
+        "running": running, "act_state": act_state,
+        "presence_observed": presence_observed,
         "program": program, "provider": str(raw.get("provider") or "").strip(),
         "model": str(raw.get("model") or "").strip(), "role": role,
         "peer_id": machine["peer_id"], "directory_stale": bool(directory_stale),
+        "stale": is_stale,
+        "last_seen_ts": last_seen_ts,
+        "offline_since": offline_since,
         "address_confirmation": {"status": "confirmed", "receive_approved": True, "wake_approved": True},
         "allowed_actions": ["mail_open", "mail_send"], "synthetic": False,
     }
@@ -18136,35 +18191,149 @@ def _snapshot_instance_id(value: object) -> str | None:
     return value if isinstance(value, str) and re.fullmatch(r"(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", value) else None
 
 
+def _prune_peer_cache(cache_dict: dict, max_entries: int = _PEER_CACHE_MAX_ENTRIES) -> None:
+    while len(cache_dict) > max_entries:
+        oldest = next(iter(cache_dict))
+        cache_dict.pop(oldest, None)
+
+
+def _clone_roster_result(res: dict) -> dict:
+    cloned = dict(res)
+    for key in ("agents", "peer_edges", "local_edges"):
+        if isinstance(cloned.get(key), list):
+            cloned[key] = list(cloned[key])
+    for key in ("raw_style", "machine_style", "stickers"):
+        if isinstance(cloned.get(key), dict):
+            cloned[key] = dict(cloned[key])
+    return cloned
+
+
+def _build_positive_cached_roster(peer: dict, cached: dict) -> dict:
+    cached_style = (
+        dict(cached["machine_style"])
+        if isinstance(cached.get("machine_style"), dict)
+        else _default_machine_style(peer["label"])
+    )
+    cached_raw_style = dict(cached["raw_style"]) if isinstance(cached.get("raw_style"), dict) else None
+    stale = bool(cached.get("directory_stale", False))
+    return {
+        "state": "connected",
+        "conn_label": "Connected",
+        "directory_stale": stale,
+        "stale": stale,
+        "synced_at": cached.get("synced_at"),
+        "offline_since": None,
+        "auth": "verified",
+        "retry_at": None,
+        "agents": list(cached["agents"]),
+        "peer_edges": list(cached.get("peer_edges") or []),
+        "local_edges": list(cached.get("local_edges") or []),
+        "raw_style": cached_raw_style,
+        "machine_style": cached_style,
+        "machine_created_at": cached.get("machine_created_at"),
+        "stickers": dict(cached["stickers"]) if isinstance(cached.get("stickers"), dict) else None,
+        "mail_instance_id": cached.get("mail_instance_id"),
+    }
+
+
+def _build_failure_roster_result(
+    peer: dict,
+    failure_entry: dict,
+    last_live: dict | None,
+    last_meta: dict | None,
+) -> dict:
+    auth = failure_entry.get("auth") or "unknown"
+    retry = failure_entry.get("retry_at")
+    offline_since = failure_entry.get("offline_since")
+    fallback = failure_entry.get("fallback") if isinstance(failure_entry.get("fallback"), dict) else None
+    source = last_live if last_live is not None else fallback
+    if source is not None and isinstance(source.get("agents"), list):
+        fallback_style = (
+            dict(source["machine_style"])
+            if isinstance(source.get("machine_style"), dict)
+            else _default_machine_style(peer["label"])
+        )
+        raw_style = dict(source["raw_style"]) if isinstance(source.get("raw_style"), dict) else None
+        created_at = source.get("machine_created_at")
+        if created_at is None and last_meta is not None:
+            created_at = last_meta.get("machine_created_at")
+        return {
+            "state": "degraded",
+            "conn_label": "Degraded",
+            "directory_stale": True,
+            "stale": True,
+            "synced_at": source.get("synced_at"),
+            "offline_since": offline_since,
+            "auth": "failed" if auth == "failed" else "verified",
+            "retry_at": retry,
+            "agents": list(source["agents"]),
+            "peer_edges": list(source.get("peer_edges") or []) if last_live is None else [],
+            "local_edges": list(source.get("local_edges") or []),
+            "raw_style": raw_style,
+            "machine_style": fallback_style,
+            "machine_created_at": created_at,
+        }
+    meta_created_at = last_meta.get("machine_created_at") if last_meta is not None else None
+    return {
+        "state": "offline",
+        "conn_label": "Offline",
+        "directory_stale": False,
+        "stale": False,
+        "synced_at": None,
+        "offline_since": offline_since,
+        "auth": auth,
+        "retry_at": retry,
+        "agents": [],
+        "peer_edges": [],
+        "local_edges": [],
+        "raw_style": None,
+        "machine_style": _default_machine_style(peer["label"]),
+        "machine_created_at": meta_created_at,
+    }
+
+
 def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
     cache_key = (peer["base_url"], peer["cert_sha256"], peer["label"].lower())
+    own_future: Future | None = None
+    inflight: Future | None = None
+    cached_snapshot: dict | None = None
     with _PEER_SNAPSHOT_LOCK:
+        now_mono = time.monotonic()
         cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
         last_live = _get_last_live_roster(peer)
         last_meta = _get_peer_meta(peer)
-    if cached is not None and (time.monotonic() - cached["fetched_at"]) < _PEER_SNAPSHOT_TTL:
-        cached_style = (
-            dict(cached["machine_style"])
-            if isinstance(cached.get("machine_style"), dict)
-            else _default_machine_style(peer["label"])
-        )
-        cached_raw_style = dict(cached["raw_style"]) if isinstance(cached.get("raw_style"), dict) else None
-        return {
-            "state": "connected",
-            "conn_label": "Connected",
-            "directory_stale": bool(cached.get("directory_stale", False)),
-            "synced_at": cached["synced_at"],
-            "auth": "verified",
-            "retry_at": None,
-            "agents": list(cached["agents"]),
-            "peer_edges": list(cached.get("peer_edges") or []),
-            "local_edges": list(cached.get("local_edges") or []),
-            "raw_style": cached_raw_style,
-            "machine_style": cached_style,
-            "machine_created_at": cached.get("machine_created_at"),
-            "stickers": cached.get("stickers"),
-            "mail_instance_id": cached.get("mail_instance_id"),
-        }
+        if isinstance(cached, dict):
+            cached_snapshot = cached
+            if cached.get("failed"):
+                if now_mono < float(cached.get("cooldown_until") or 0.0):
+                    return _build_failure_roster_result(peer, cached, last_live, last_meta)
+            elif "agents" in cached and (now_mono - float(cached.get("fetched_at", -1e9))) < _PEER_SNAPSHOT_TTL:
+                return _build_positive_cached_roster(peer, cached)
+        inflight = _PEER_SNAPSHOT_INFLIGHT.get(cache_key)
+        if inflight is None:
+            own_future = Future()
+            _PEER_SNAPSHOT_INFLIGHT[cache_key] = own_future
+
+    if inflight is not None:
+        try:
+            shared = inflight.result(timeout=_PEER_SNAPSHOT_TIMEOUT + 0.5)
+            return _clone_roster_result(shared)
+        except Exception:
+            with _PEER_SNAPSHOT_LOCK:
+                cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
+                last_live = _get_last_live_roster(peer)
+                last_meta = _get_peer_meta(peer)
+            if isinstance(cached, dict) and cached.get("failed"):
+                return _build_failure_roster_result(peer, cached, last_live, last_meta)
+            return _build_failure_roster_result(
+                peer,
+                {"auth": "unknown", "retry_at": now_epoch + int(math.ceil(_PEER_FAILURE_COOLDOWN_BASE)),
+                 "offline_since": now_epoch},
+                last_live,
+                last_meta,
+            )
+
+    result_to_publish: dict | None = None
     try:
         resp = _mtls_get_peer_agents(cfg, peer, _PEER_SNAPSHOT_TIMEOUT)
         raw_agents = resp.get("agents") if isinstance(resp, dict) else None
@@ -18238,11 +18407,15 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
                     "machine_style": dict(effective_style),
                     "machine_created_at": effective_created_at,
                 }
-            return {
+                _prune_peer_cache(_PEER_SNAPSHOT_CACHE)
+                _prune_peer_cache(_PEER_LAST_LIVE_ROSTER)
+            result_to_publish = {
                 "state": "connected",
                 "conn_label": "Connected",
                 "directory_stale": True,
+                "stale": True,
                 "synced_at": synced_at,
+                "offline_since": None,
                 "auth": "verified",
                 "retry_at": None,
                 "agents": list(retained_agents),
@@ -18252,6 +18425,7 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
                 "machine_style": dict(effective_style),
                 "machine_created_at": effective_created_at,
             }
+            return result_to_publish
         # Only the pinned peer's fresh, correctly labelled roster can attest identity.
         instance_id = None
         if (resp.get("machine_label") == peer["label"] and roster_observed is True
@@ -18282,11 +18456,15 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
                 "machine_style": dict(effective_style),
                 "machine_created_at": advertised_created_at, "stickers": stats,
             }
-        return {
+            _prune_peer_cache(_PEER_SNAPSHOT_CACHE)
+            _prune_peer_cache(_PEER_LAST_LIVE_ROSTER)
+        result_to_publish = {
             "state": "connected",
             "conn_label": "Connected",
             "directory_stale": directory_stale,
+            "stale": directory_stale,
             "synced_at": synced_at,
+            "offline_since": None,
             "auth": "verified",
             "retry_at": None,
             "mail_instance_id": instance_id,
@@ -18297,83 +18475,72 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
             "machine_style": dict(effective_style),
             "machine_created_at": advertised_created_at, "stickers": stats,
         }
+        return result_to_publish
     except Exception as exc:
         auth = "failed" if (getattr(exc, "status", None) == 403 or isinstance(exc, ssl.SSLError)) else "unknown"
-        retry = now_epoch + int(_PEER_SNAPSHOT_TTL)
-        if cached is not None:
-            fallback_style = (
-                dict(cached["machine_style"])
-                if isinstance(cached.get("machine_style"), dict)
-                else (
-                    dict(last_live["machine_style"])
-                    if last_live is not None and isinstance(last_live.get("machine_style"), dict)
-                    else _default_machine_style(peer["label"])
-                )
+        with _PEER_SNAPSHOT_LOCK:
+            last_live = _get_last_live_roster(peer)
+            last_meta = _get_peer_meta(peer)
+            current_cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
+            prev = current_cached if isinstance(current_cached, dict) else cached_snapshot
+            prev_fail = prev if (isinstance(prev, dict) and prev.get("failed")) else None
+            fail_count = int(prev_fail.get("fail_count", 0)) + 1 if prev_fail else 1
+            cooldown = min(_PEER_FAILURE_COOLDOWN_MAX, _PEER_FAILURE_COOLDOWN_BASE * (2 ** min(fail_count - 1, 4)))
+            offline_since = (
+                prev_fail["offline_since"]
+                if prev_fail is not None and type(prev_fail.get("offline_since")) is int
+                else now_epoch
             )
-            cached_raw = (
-                dict(cached["raw_style"])
-                if isinstance(cached.get("raw_style"), dict)
-                else (
-                    dict(last_live["raw_style"])
-                    if last_live is not None and isinstance(last_live.get("raw_style"), dict)
-                    else None
-                )
-            )
-            cached_created_at = cached.get("machine_created_at")
-            if cached_created_at is None and last_meta is not None:
-                cached_created_at = last_meta.get("machine_created_at")
-            return {
-                "state": "degraded",
-                "conn_label": "Degraded",
-                "directory_stale": True,
-                "synced_at": cached["synced_at"],
-                "auth": "failed" if auth == "failed" else "verified",
+            retry = now_epoch + int(math.ceil(cooldown))
+            fallback = None
+            if last_live is None:
+                if isinstance(prev, dict) and not prev.get("failed") and isinstance(prev.get("agents"), list):
+                    fallback = {
+                        "synced_at": prev.get("synced_at"),
+                        "agents": list(prev["agents"]),
+                        "peer_edges": list(prev.get("peer_edges") or []),
+                        "local_edges": list(prev.get("local_edges") or []),
+                        "raw_style": dict(prev["raw_style"]) if isinstance(prev.get("raw_style"), dict) else None,
+                        "machine_style": dict(prev["machine_style"]) if isinstance(prev.get("machine_style"), dict) else None,
+                        "machine_created_at": prev.get("machine_created_at"),
+                    }
+                elif prev_fail is not None and isinstance(prev_fail.get("fallback"), dict):
+                    fallback = prev_fail["fallback"]
+            failure_entry = {
+                "failed": True,
+                "fetched_at": time.monotonic(),
+                "cooldown_until": time.monotonic() + cooldown,
+                "fail_count": fail_count,
+                "offline_since": offline_since,
                 "retry_at": retry,
-                "agents": list(cached["agents"]),
-                "peer_edges": list(cached.get("peer_edges") or []),
-                "local_edges": list(cached.get("local_edges") or []),
-                "raw_style": cached_raw,
-                "machine_style": fallback_style,
-                "machine_created_at": cached_created_at,
+                "auth": auth,
+                "machine_created_at": (
+                    fallback.get("machine_created_at") if fallback is not None
+                    else (last_meta.get("machine_created_at") if last_meta is not None else None)
+                ),
             }
-        if last_live is not None:
-            fallback_style = (
-                dict(last_live["machine_style"])
-                if isinstance(last_live.get("machine_style"), dict)
-                else _default_machine_style(peer["label"])
-            )
-            live_created_at = last_live.get("machine_created_at")
-            if live_created_at is None and last_meta is not None:
-                live_created_at = last_meta.get("machine_created_at")
-            return {
-                "state": "degraded",
-                "conn_label": "Degraded",
-                "directory_stale": True,
-                "synced_at": last_live.get("synced_at"),
-                "auth": "failed" if auth == "failed" else "verified",
-                "retry_at": retry,
-                "agents": list(last_live["agents"]),
-                "peer_edges": [],
-                "local_edges": list(last_live.get("local_edges") or []),
-                "raw_style": dict(last_live["raw_style"]) if isinstance(last_live.get("raw_style"), dict) else None,
-                "machine_style": fallback_style,
-                "machine_created_at": live_created_at,
-            }
-        meta_created_at = last_meta.get("machine_created_at") if last_meta is not None else None
-        return {
-            "state": "offline",
-            "conn_label": "Offline",
-            "directory_stale": False,
-            "synced_at": None,
-            "auth": auth,
-            "retry_at": retry,
-            "agents": [],
-            "peer_edges": [],
-            "local_edges": [],
-            "raw_style": None,
-            "machine_style": _default_machine_style(peer["label"]),
-            "machine_created_at": meta_created_at,
-        }
+            if fallback is not None:
+                failure_entry["fallback"] = fallback
+            _PEER_SNAPSHOT_CACHE[cache_key] = failure_entry
+            _prune_peer_cache(_PEER_SNAPSHOT_CACHE)
+        result_to_publish = _build_failure_roster_result(peer, failure_entry, last_live, last_meta)
+        return result_to_publish
+    finally:
+        if own_future is not None:
+            with _PEER_SNAPSHOT_LOCK:
+                if _PEER_SNAPSHOT_INFLIGHT.get(cache_key) is own_future:
+                    _PEER_SNAPSHOT_INFLIGHT.pop(cache_key, None)
+            if not own_future.done():
+                if result_to_publish is not None:
+                    own_future.set_result(_clone_roster_result(result_to_publish))
+                else:
+                    own_future.set_result(_build_failure_roster_result(
+                        peer,
+                        {"auth": "unknown", "retry_at": now_epoch + int(math.ceil(_PEER_FAILURE_COOLDOWN_BASE)),
+                         "offline_since": now_epoch},
+                        None,
+                        None,
+                    ))
 
 
 def _peer_snapshot_party_ref(agent: dict) -> dict:
@@ -18436,7 +18603,7 @@ def _peer_snapshot_payload() -> dict:
         if len(peer_labels) == 1:
             results = {peer_labels[0]: _fetch_peer_roster(cfg, peers[peer_labels[0]], now)}
         else:
-            with ThreadPoolExecutor(max_workers=min(len(peer_labels), 8)) as pool:
+            with ThreadPoolExecutor(max_workers=min(len(peer_labels), 16)) as pool:
                 futs = {lbl: pool.submit(_fetch_peer_roster, cfg, peers[lbl], now) for lbl in peer_labels}
                 for lbl, fut in futs.items():
                     try:
@@ -18446,9 +18613,11 @@ def _peer_snapshot_payload() -> dict:
                             "state": "offline",
                             "conn_label": "Offline",
                             "directory_stale": False,
+                            "stale": False,
                             "synced_at": None,
+                            "offline_since": now,
                             "auth": "unknown",
-                            "retry_at": now + int(_PEER_SNAPSHOT_TTL),
+                            "retry_at": now + int(math.ceil(_PEER_FAILURE_COOLDOWN_BASE)),
                             "agents": [],
                             "peer_edges": [],
                             "local_edges": [],
@@ -18514,7 +18683,8 @@ def _peer_snapshot_payload() -> dict:
         "custom_style": bool(local_style.get("custom", False)),
         "isLocal": True, "shareable": True,
         "connection": {"state": "connected", "label": "Connected", "last_contact_at": now,
-                       "next_retry_at": None, "auth_state": "verified", "directory_synced_at": now, "directory_stale": False},
+                       "last_seen_ts": now, "offline_since": None,
+                       "next_retry_at": None, "auth_state": "verified", "directory_synced_at": now, "directory_stale": False, "stale": False},
     }
     machines, agents, raw_edges_by_target = [local_machine], [], []
     try:
@@ -18564,7 +18734,9 @@ def _peer_snapshot_payload() -> dict:
             "custom_style": bool(peer_style.get("custom", False)),
             "isLocal": False, "shareable": True,
             "connection": {"state": state, "label": conn_label, "last_contact_at": synced_at,
-                           "next_retry_at": retry_at, "auth_state": auth, "directory_synced_at": synced_at, "directory_stale": stale},
+                           "last_seen_ts": synced_at, "offline_since": res.get("offline_since"),
+                           "next_retry_at": retry_at, "auth_state": auth, "directory_synced_at": synced_at,
+                           "directory_stale": stale, "stale": bool(res.get("stale", stale))},
         }
         if peer_color_overrides.get(lbl):
             peer_machine["color_override"] = True
