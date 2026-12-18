@@ -53,7 +53,7 @@ def test_active_screen_and_retry(tmp_path, monkeypatch, idle, expected):
         shown.append(peer)
         return {"status": "shown"}
 
-    monkeypatch.setattr(stickers, "_screen", lambda: {"idle_seconds": 2})
+    monkeypatch.setattr(stickers, "_screen", lambda deadline=None: {"idle_seconds": 2})
     monkeypatch.setattr(stickers, "_local", lambda *args: shown.append("local") or {"status": "shown"})
     runtime = receiver(tmp_path / "sender.db")
     runtime.config.peers = ["remote", "other", "excluded"]
@@ -117,7 +117,7 @@ def test_deadline_does_not_wait_or_launch_fallback(tmp_path, monkeypatch):
     runtime = receiver(tmp_path / "sender.db")
     runtime.config.sticker_targets = ("@self", "remote")
     monkeypatch.setattr(stickers, "ROUTE_TIMEOUT", 0.2)
-    monkeypatch.setattr(stickers, "_screen", lambda: {"idle_seconds": 4})
+    monkeypatch.setattr(stickers, "_screen", lambda deadline=None: {"idle_seconds": 4})
     local = Mock(side_effect=AssertionError)
     monkeypatch.setattr(stickers, "_local", local)
     release = threading.Event()
@@ -166,7 +166,7 @@ def test_winner_disappears_after_probe(tmp_path, monkeypatch):
     runtime.config.sticker_targets = ("@self", "remote")
     runtime.client = Mock()
     runtime.client.deliver.side_effect = [{"idle_seconds": 0}, {"status": "app_offline"}]
-    monkeypatch.setattr(stickers, "_screen", lambda: {"idle_seconds": 3})
+    monkeypatch.setattr(stickers, "_screen", lambda deadline=None: {"idle_seconds": 3})
     local = Mock(return_value={"status": "shown"})
     monkeypatch.setattr(stickers, "_local", local)
     assert stickers.send(runtime, NS(id=1, name="Alpha"), "one", "Proceed?", None) == {"status": "shown"}
@@ -185,7 +185,7 @@ def test_probe_requires_permission_and_exact_shape(tmp_path, monkeypatch):
     screen.assert_not_called()
     assert stickers.receive(runtime, "linux", stickers.PROBE)[1] == {"idle_seconds": 3}
     assert stickers.receive(runtime, "linux", stickers.PROBE)[1] == {"idle_seconds": 3}
-    screen.assert_called_once()
+    screen.assert_called_once_with(43.3)
     stickers._cached_screen.cache_clear()
 
 
@@ -204,7 +204,7 @@ def test_sticker_skill_answer_reaches_headline_once(tmp_path, monkeypatch):
 
 
 def test_two_pinned_senders(tmp_path, monkeypatch):
-    monkeypatch.setattr(stickers, "_screen", lambda: {"idle_seconds": 1})
+    monkeypatch.setattr(stickers, "_screen", lambda deadline=None: {"idle_seconds": 1})
     monkeypatch.setattr(stickers, "_local", lambda *args: {"status": "app_offline"})
     monkeypatch.setattr(stickers, "sys", NS(platform="darwin"))
     shown = []
@@ -337,7 +337,7 @@ def test_path_rejections_and_peer_fallback_never_echo_or_probe(tmp_path, monkeyp
     client = Mock()
     client.deliver.side_effect = lambda _, data, **kw: (
         {"idle_seconds": 0} if data == stickers.PROBE else stickers.receive(remote, "linux", data)[1])
-    monkeypatch.setattr(stickers, "_screen", lambda: {"idle_seconds": 10})
+    monkeypatch.setattr(stickers, "_screen", lambda deadline=None: {"idle_seconds": 10})
     runtime = NS(config=NS(sticker_targets=("@self", "desktop")), client=client, delivery_store=PeerDeliveryStore(tmp_path / "local.db"))
     owner = NS(id=1, name="Alpha")
 
@@ -393,9 +393,9 @@ def test_mac_display_keeps_seconds_and_windows_bridge_omits_it(monkeypatch, tmp_
 
 
 class FakeBridge:
-    """A local display-only receiver; never touches a live backend."""
+    """A local sticker receiver; never touches a live backend."""
 
-    def __init__(self, responses=None, delay=0.0, port=0):
+    def __init__(self, responses=None, delay=0.0, port=0, before_reply=None):
         self.requests = []
         self.responses = list(responses or [{"status": "shown"}])
         self.delay = delay
@@ -419,6 +419,9 @@ class FakeBridge:
                 else:
                     code, body = 200, json.dumps(response).encode()
                 try:
+                    if before_reply:
+                        before_reply(self)
+                        return
                     self.send_response(code)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(body)))
@@ -459,6 +462,123 @@ def install_bridge(tmp_path, monkeypatch, url, *, generation="gen-1", secret="ab
                     encoding="utf-8")
     path.chmod(mode)
     return path
+
+
+def test_signed_windows_probe_selects_only_active_screens(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    runtime = receiver(tmp_path / "sender.db")
+    runtime.config.sticker_targets = ("@self", "remote")
+    shown = []
+    def deliver(peer, data, **kwargs):
+        if data == stickers.PROBE:
+            return {"idle_seconds": 3}
+        shown.append(peer)
+        return {"status": "shown"}
+
+    runtime.client = NS(deliver=deliver)
+    monkeypatch.setattr(stickers, "_local", lambda *args: shown.append("local") or {"status": "shown"})
+    cases = [
+        ({"idle_seconds": 1.5}, ["local"]),
+        ({"idle_seconds": 6}, ["remote"]),
+        ({"status": "app_offline"}, ["remote"]),
+        ({"status": "disabled"}, ["remote"]),
+        ({"status": "invalid"}, ["local", "remote"]),
+        ({"idle_seconds": None}, ["local", "remote"]),
+    ]
+    with FakeBridge([response for response, _ in cases]) as bridge:
+        path = install_bridge(tmp_path, monkeypatch, bridge.url)
+        desc = json.loads(path.read_text())
+        before = int(time.time())
+        for index, (_, expected) in enumerate(cases):
+            shown.clear()
+            result = stickers.send(runtime, NS(id=1, name="Alpha"), str(index), "Proceed?", None)
+            assert result == {"status": "shown"}
+            assert sorted(shown) == expected
+        assert len(bridge.requests) == len(cases)
+        nonces = set()
+        for request in bridge.requests:
+            assert request["path"] == stickers.BRIDGE_ENDPOINT
+            body = request["body"].copy()
+            signature = body.pop("mac")
+            assert body.keys() == {"version", "kind", "generation", "nonce", "expires"}
+            assert body["version"] == 1 and body["kind"] == "sticker-probe-v1"
+            assert body["generation"] == desc["generation"]
+            assert before + 5 <= body["expires"] <= int(time.time()) + 5
+            assert len(body["nonce"]) == 32 and int(body["nonce"], 16) >= 0
+            nonces.add(body["nonce"])
+            expected = hmac.new(bytes.fromhex(desc["secret"]), canonical(body), hashlib.sha256).hexdigest()
+            assert hmac.compare_digest(signature, expected)
+        assert len(nonces) == len(cases)
+
+
+def test_concurrent_peer_probes_do_not_hold_cache_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    runtime = receiver(tmp_path / "sender.db")
+    rendezvous = threading.Barrier(2, timeout=0.6)
+
+    def reply(handler):
+        rendezvous.wait()
+        handler.send_response(200)
+        handler.end_headers()
+        handler.wfile.write(b'{"idle_seconds":2}')
+
+    stickers._cached_screen.cache_clear()
+    with FakeBridge(before_reply=reply) as bridge, ThreadPoolExecutor(max_workers=2) as pool:
+        install_bridge(tmp_path, monkeypatch, bridge.url)
+        jobs = [pool.submit(stickers.receive, runtime, peer, stickers.PROBE)
+                for peer in runtime.config.sticker_sources]
+        assert [job.result() for job in jobs] == [(200, {"idle_seconds": 2})] * 2
+        assert len(bridge.requests) == 2
+    stickers._cached_screen.cache_clear()
+
+
+@pytest.mark.parametrize("header", [True, False])
+def test_fragmented_probe_obeys_total_deadline(tmp_path, monkeypatch, header):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+
+    def reply(handler):
+        head = b"HTTP/1.0 200 OK\r\n"
+        body = b'{"idle_seconds":1}'
+        if not header:
+            handler.wfile.write(head + b"\r\n")
+        for part in ((head, b"X-Test: ", b"a", b"b", b"c", b"\r\n\r\n" + body) if header
+                     else (body[:1], body[1:2], body[2:3], body[3:4], body[4:5], body[5:])):
+            handler.wfile.write(part)
+            time.sleep(0.08)
+
+    with FakeBridge(before_reply=reply) as bridge:
+        install_bridge(tmp_path, monkeypatch, bridge.url)
+        start = time.monotonic()
+        assert stickers._screen(start + 0.16) == {"status": "app_offline"}
+        assert time.monotonic() - start < 0.33
+
+
+def test_windows_probe_tick_limit_before_truncation(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    with FakeBridge([{"idle_seconds": 4294967.295}, {"idle_seconds": 4294967.296}]) as bridge:
+        install_bridge(tmp_path, monkeypatch, bridge.url)
+        assert stickers._screen() == {"idle_seconds": 4294967}
+        assert stickers._screen() == {"status": "app_offline"}
+
+
+def test_windows_probe_bad_response_and_deadline(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    offline = {"status": "app_offline"}
+    malformed = [{"idle_seconds": True}, {"idle_seconds": -1}, {"idle_seconds": 2, "extra": 0},
+                 (200, b"bad"), (500, b"{}")]
+    with FakeBridge(malformed) as bridge:
+        install_bridge(tmp_path, monkeypatch, bridge.url)
+        assert stickers._screen(time.monotonic() - 1) == offline
+        assert not bridge.requests
+        for _ in malformed:
+            assert stickers._screen() == offline
+        bridge.delay = 0.4
+        bridge.responses.append({"idle_seconds": 1})
+        start = time.monotonic()
+        assert stickers._screen(start + 0.08) == offline
+        assert time.monotonic() - start < 0.35
+        assert len(bridge.requests) == len(malformed) + 1
+    assert stickers._screen() == offline
 
 
 def mail_db(tmp_path, instance_id="inst-0001"):

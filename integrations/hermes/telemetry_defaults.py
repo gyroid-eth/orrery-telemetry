@@ -37,7 +37,16 @@ def _edits(text, node, fields):
             edits.extend(_edits(text, children[key], value))
         else:
             child = children[key]
-            edits.append((child.start_mark.index, child.end_mark.index, json.dumps(value)))
+            # Block sequences end at the next key, including its indentation
+            # and any intervening comments. Stop at the last item instead.
+            replacement = json.dumps(value)
+            end = child.end_mark.index
+            if child.id == 'sequence' and not child.flow_style and child.value:
+                end = child.value[-1].end_mark.index
+                # Only block sequences may align with their mapping keys.
+                if child.start_mark.column <= node.start_mark.column:
+                    replacement = '  ' + replacement
+            edits.append((child.start_mark.index, end, replacement))
     if missing:
         if node.flow_style:
             end = node.end_mark.index - 1
@@ -112,8 +121,8 @@ def settle_unanswered(profile, state):
     return True
 
 
-def project_mcp(profile, servers):
-    """Write only the selected private MCP section, preserving other YAML bytes.
+def project_mcp(profile, servers, *, personal_skills=None):
+    """Project native MCP and personal skill discovery, preserving other YAML bytes.
 
     The caller has already validated selection/deep-merge conflicts under its
     profile lock. Native startup reads raw config before discovery; its actual
@@ -128,11 +137,25 @@ def project_mcp(profile, servers):
     if (not isinstance(config, dict) or not isinstance(servers, dict)
             or ('mcp_servers' in config and not isinstance(config['mcp_servers'], dict))):
         raise ValueError('invalid_mcp_config')
-    expected = {**config, 'mcp_servers': servers}
+    fields = {'mcp_servers': servers}
+    expected = {**config, **fields}
+    # Hermes expands this exact entry against HOME, independently of HERMES_HOME.
+    # Keep a stable spelling so a resume can remove it after HOME changes.
+    managed = '${HOME}/.hermes/skills'
+    skills = config.get('skills', {})
+    if personal_skills is not None and isinstance(skills, dict):
+        dirs = skills.get('external_dirs', [])
+        if isinstance(dirs, list):
+            selected = [entry for entry in dirs if entry != managed]
+            if personal_skills:
+                selected.append(managed)
+            if selected != dirs:
+                fields['skills'] = {'external_dirs': selected}
+                expected['skills'] = {**skills, **fields['skills']}
     if config == expected:
         return False
     try:
-        edits = _edits(text, parser.compose(text), {'mcp_servers': servers})
+        edits = _edits(text, parser.compose(text), fields)
     except ValueError:
         raise ValueError('invalid_mcp_config') from None
     revised = text
