@@ -178,7 +178,7 @@ def test_probe_requires_permission_and_exact_shape(tmp_path, monkeypatch):
     screen.assert_not_called()
     assert stickers.receive(runtime, "linux", stickers.PROBE)[1] == {"idle_seconds": 3}
     assert stickers.receive(runtime, "linux", stickers.PROBE)[1] == {"idle_seconds": 3}
-    screen.assert_called_once()
+    screen.assert_called_once_with(43.3)
     stickers._cached_screen.cache_clear()
 
 
@@ -388,7 +388,7 @@ def test_mac_display_keeps_seconds_and_windows_bridge_omits_it(monkeypatch, tmp_
 class FakeBridge:
     """A local sticker receiver; never touches a live backend."""
 
-    def __init__(self, responses=None, delay=0.0, port=0):
+    def __init__(self, responses=None, delay=0.0, port=0, before_reply=None):
         self.requests = []
         self.responses = list(responses or [{"status": "shown"}])
         self.delay = delay
@@ -412,6 +412,9 @@ class FakeBridge:
                 else:
                     code, body = 200, json.dumps(response).encode()
                 try:
+                    if before_reply:
+                        before_reply(self)
+                        return
                     self.send_response(code)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(body)))
@@ -497,6 +500,56 @@ def test_signed_windows_probe_selects_only_active_screens(tmp_path, monkeypatch)
             expected = hmac.new(bytes.fromhex(desc["secret"]), canonical(body), hashlib.sha256).hexdigest()
             assert hmac.compare_digest(signature, expected)
         assert len(nonces) == len(cases)
+
+
+def test_concurrent_peer_probes_do_not_hold_cache_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    runtime = receiver(tmp_path / "sender.db")
+    rendezvous = threading.Barrier(2, timeout=0.6)
+
+    def reply(handler):
+        rendezvous.wait()
+        handler.send_response(200)
+        handler.end_headers()
+        handler.wfile.write(b'{"idle_seconds":2}')
+
+    stickers._cached_screen.cache_clear()
+    with FakeBridge(before_reply=reply) as bridge, ThreadPoolExecutor(max_workers=2) as pool:
+        install_bridge(tmp_path, monkeypatch, bridge.url)
+        jobs = [pool.submit(stickers.receive, runtime, peer, stickers.PROBE)
+                for peer in runtime.config.sticker_sources]
+        assert [job.result() for job in jobs] == [(200, {"idle_seconds": 2})] * 2
+        assert len(bridge.requests) == 2
+    stickers._cached_screen.cache_clear()
+
+
+@pytest.mark.parametrize("header", [True, False])
+def test_fragmented_probe_obeys_total_deadline(tmp_path, monkeypatch, header):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+
+    def reply(handler):
+        head = b"HTTP/1.0 200 OK\r\n"
+        body = b'{"idle_seconds":1}'
+        if not header:
+            handler.wfile.write(head + b"\r\n")
+        for part in ((head, b"X-Test: ", b"a", b"b", b"c", b"\r\n\r\n" + body) if header
+                     else (body[:1], body[1:2], body[2:3], body[3:4], body[4:5], body[5:])):
+            handler.wfile.write(part)
+            time.sleep(0.08)
+
+    with FakeBridge(before_reply=reply) as bridge:
+        install_bridge(tmp_path, monkeypatch, bridge.url)
+        start = time.monotonic()
+        assert stickers._screen(start + 0.16) == {"status": "app_offline"}
+        assert time.monotonic() - start < 0.33
+
+
+def test_windows_probe_tick_limit_before_truncation(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    with FakeBridge([{"idle_seconds": 4294967.295}, {"idle_seconds": 4294967.296}]) as bridge:
+        install_bridge(tmp_path, monkeypatch, bridge.url)
+        assert stickers._screen() == {"idle_seconds": 4294967}
+        assert stickers._screen() == {"status": "app_offline"}
 
 
 def test_windows_probe_bad_response_and_deadline(tmp_path, monkeypatch):

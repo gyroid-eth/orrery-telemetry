@@ -5,13 +5,14 @@ as a display request or accept a peer's path on the receiving machine.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 import ctypes
 import threading
 from functools import lru_cache
 import hashlib
 import hmac
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -193,11 +194,42 @@ def _bridge_probe(desc, deadline):
     if result == {"status": "disabled"}:
         return result
     if isinstance(result, dict) and result.keys() == {"idle_seconds"}:
-        idle = _seconds(result["idle_seconds"])
-        if idle is not None or result["idle_seconds"] is None:
-            return {"idle_seconds": idle}
+        idle = result["idle_seconds"]
+        if idle is None or (type(idle) in (int, float) and 0 <= idle <= 4294967.295):
+            return {"idle_seconds": _seconds(idle)}
     # A timeout or malformed reply cannot establish that the screen is visible.
     return {"status": "app_offline"}
+
+
+def _bridge_timeout(deadline):
+    remaining = _remaining(deadline, BRIDGE_TIMEOUT)
+    if remaining <= 0:
+        raise TimeoutError
+    return remaining
+
+
+class _DeadlineReader(io.RawIOBase):
+    """Refresh the socket budget even within a fragmented HTTP header or body."""
+
+    def __init__(self, sock, deadline):
+        self.sock = sock
+        self.deadline = deadline
+        self.stream = sock.makefile("rb", buffering=0)
+
+    def makefile(self, mode):
+        # HTTPResponse owns this reader after HTTPConnection closes its socket.
+        return io.BufferedReader(self)
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self.sock.settimeout(_bridge_timeout(self.deadline))
+        return self.stream.readinto(buffer)
+
+    def close(self):
+        self.stream.close()
+        super().close()
 
 
 def _bridge_exchange(desc, fields, deadline):
@@ -214,9 +246,7 @@ def _bridge_exchange(desc, fields, deadline):
     parsed = urllib.parse.urlsplit(desc["url"])
     connection = None
     try:
-        timeout = _remaining(deadline, BRIDGE_TIMEOUT)
-        if timeout <= 0:
-            return "unconfirmed"
+        timeout = _bridge_timeout(deadline)
         connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=timeout)
         try:
             connection.connect()
@@ -226,23 +256,17 @@ def _bridge_exchange(desc, fields, deadline):
             return _BRIDGE_UNREACHABLE
         try:
             if deadline is not None:
-                timeout = _remaining(deadline, BRIDGE_TIMEOUT)
-                if timeout <= 0:
-                    return "unconfirmed"
-                connection.sock.settimeout(timeout)
-            sock = connection.sock
+                connection.response_class = lambda sock, **kwargs: http.client.HTTPResponse(
+                    _DeadlineReader(sock, deadline), **kwargs)
+                connection.sock.settimeout(_bridge_timeout(deadline))
             connection.request("POST", parsed.path, body=body, headers={
                 "Content-Type": "application/json",
                 "Content-Length": str(len(body)),
                 "Accept": "application/json",
                 "Connection": "close",
             })
-            if deadline is not None:
-                sock.settimeout(max(0, _remaining(deadline, BRIDGE_TIMEOUT)))
-            response = connection.getresponse()
-            if deadline is not None:
-                sock.settimeout(max(0, _remaining(deadline, BRIDGE_TIMEOUT)))
-            raw = response.read(4097)
+            with connection.getresponse() as response:
+                raw = response.read(4097)
             if deadline is not None and time.monotonic() >= deadline:
                 return "unconfirmed"
             if response.status != 200 or len(raw) > 4096:
@@ -585,7 +609,27 @@ _probe_lock = threading.Lock()
 
 @lru_cache(maxsize=64)
 def _cached_screen(peer, second):
-    return _screen()
+    return Future()
+
+
+def _receive_probe(peer):
+    now = time.monotonic()
+    deadline = now + 0.8
+    with _probe_lock:
+        future = _cached_screen(peer, int(now))
+        owner = not future.running() and not future.done()
+        if owner:
+            future.set_running_or_notify_cancel()
+    if owner:
+        result = {"status": "app_offline"}
+        try:
+            result = _screen(deadline)
+        finally:
+            future.set_result(result)
+    try:
+        return future.result(timeout=max(0, deadline - time.monotonic())).copy()
+    except TimeoutError:
+        return {"status": "app_offline"}
 
 
 def receive(runtime: PeerMailRuntime, peer: str, data: dict):
@@ -595,8 +639,7 @@ def receive(runtime: PeerMailRuntime, peer: str, data: dict):
     if peer not in runtime.config.sticker_sources:
         return 200, {"status": "disabled"}
     if data == PROBE and LABEL_PATTERN.fullmatch(peer):
-        with _probe_lock:
-            return 200, _cached_screen(peer, int(time.monotonic())).copy()
+        return 200, _receive_probe(peer)
     if not LABEL_PATTERN.fullmatch(peer) or not _valid(data):
         return 200, {"status": "invalid"}
     if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
