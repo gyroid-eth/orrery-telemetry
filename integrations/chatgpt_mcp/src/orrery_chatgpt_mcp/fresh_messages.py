@@ -12,9 +12,9 @@ import time
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from .message_state import MessageState, read_private_json
-from .model import AGENT_NAME, ToolError, _schema
+from .model import AGENT_NAME, MAIL_INSTANCE, ToolError, _schema
 
-INSTANCE = re.compile(r'[0-9a-f]{32}')
+INSTANCE = MAIL_INSTANCE
 KEY = re.compile(r'[A-Za-z0-9_.:-]{1,128}')
 PREVIEW_SECONDS = 300
 MAX_INTENTS = 10000

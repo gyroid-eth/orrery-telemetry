@@ -53,7 +53,8 @@ def _mock_http(payload: dict[str, Any]) -> ThreadingHTTPServer:
 
 
 @pytest.mark.parametrize("mode", ["dashboard", "cold_miss"])
-def test_mtls_get_agents_roster_and_authz(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+@pytest.mark.parametrize("instance_id", ["ab" * 16, "12345678-9abc-4def-8123-456789abcdef"])
+def test_mtls_get_agents_roster_and_authz(instance_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     ca, cb = (generate_self_signed_ip_cert(tmp_path / f"{n}.crt", tmp_path / f"{n}.key", bind_ip="127.0.0.1") for n in ("a", "b"))
     db_b = tmp_path / "node_b.sqlite3"
     _seed_db(db_b, [
@@ -65,7 +66,6 @@ def test_mtls_get_agents_roster_and_authz(tmp_path: Path, monkeypatch: pytest.Mo
         (101, 13, 11, "Ping from A", "secret-body", "2026-12-07T00:00:00Z"),
         (102, 13, 14, "To retired", "ignored", "2026-12-07T00:00:00Z"),
     ])
-    instance_id = "ab" * 16
     with sqlite3.connect(db_b) as conn:
         conn.execute("CREATE TABLE mail_instances (id INTEGER PRIMARY KEY, instance_id TEXT)")
         conn.execute("INSERT INTO mail_instances VALUES (1, ?)", (instance_id,))
@@ -344,7 +344,8 @@ def test_roster_cold_start_never_dumps_sqlite_and_cache_survives_timeout(tmp_pat
         mock_dash.shutdown(); mock_dash.server_close()
 
 
-def test_dashboard_peer_snapshot_retains_last_live_roster_on_unobserved_poll(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("instance_id", ["ab" * 16, "12345678-9abc-4def-8123-456789abcdef"])
+def test_dashboard_peer_snapshot_retains_last_live_roster_on_unobserved_poll(instance_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     local_db = tmp_path / "local.sqlite3"
     _seed_db(local_db, [(7, "LocalLead", "codex", "gpt-5", "2026-12-07T00:00:00Z", None)])
     monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
@@ -358,7 +359,6 @@ def test_dashboard_peer_snapshot_retains_last_live_roster_on_unobserved_poll(tmp
     server._PEER_LAST_LIVE_ROSTER.clear()
 
     cl, cr = (generate_self_signed_ip_cert(tmp_path / f"{n}.crt", tmp_path / f"{n}.key", bind_ip="127.0.0.1") for n in ("loc", "rem"))
-    instance_id = "ab" * 16
     remote_state: dict[str, Any] = {
         "payload": {
             "machine_label": "node-peer",
@@ -653,6 +653,7 @@ def test_dashboard_peer_snapshot_remote_local_edges_anti_spoof_dedup_and_retenti
 
 
 @pytest.mark.parametrize("fields", [
+    {"mail_instance_id": "12345678-9ABC-4DEF-8123-456789ABCDEF"},
     {"mail_instance_id": "AB" * 16}, {"mail_instance_id": "a" * 31},
     {"mail_instance_id": "a" * 32 + "\n"}, {"mail_instance_id": 123},
     {"machine_label": "other"}, {"roster_stale": True}, {"roster_observed": False},

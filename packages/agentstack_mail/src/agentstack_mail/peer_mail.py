@@ -1302,7 +1302,7 @@ class PeerMailRuntime:
                 row = conn.execute("SELECT instance_id FROM mail_instances WHERE id=1").fetchone()
         except (OSError, sqlite3.Error):
             return None
-        if not row or not isinstance(row[0], str) or not re.fullmatch(r"[0-9a-f]{32}", row[0]):
+        if not row or not isinstance(row[0], str) or not re.fullmatch(r"(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", row[0]):
             return None
         if dashboard.get("mail_instance_id", row[0]) != row[0]:
             return None

@@ -18125,7 +18125,7 @@ def _get_last_live_roster(peer: dict) -> dict | None:
 
 
 def _snapshot_instance_id(value: object) -> str | None:
-    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) else None
+    return value if isinstance(value, str) and re.fullmatch(r"(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", value) else None
 
 
 def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:

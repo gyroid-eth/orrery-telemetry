@@ -45,6 +45,7 @@ MAX_PREVIEW_JSON_BYTES=65536
 LEGACY_PREVIEW_SECONDS=60
 HEX=re.compile(r'[a-f0-9]{64}\Z')
 SNAPSHOT=re.compile(r'[a-f0-9]{32}\Z')
+MAIL_INSTANCE_ID=re.compile(r'(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\Z')
 EPOCH=re.compile(r'[a-f0-9]{32}\Z')
 NAME=re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,95}\Z')
 EFFORT=re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
@@ -116,7 +117,7 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
                 fields.add('resume')
             if 'mail_instance_id' in payload or 'mail_agent_id' in payload:
                 fields|={'mail_instance_id','mail_agent_id'}
-                if (not _matches(EPOCH,payload.get('mail_instance_id')) or type(payload.get('mail_agent_id')) is not int
+                if (not _matches(MAIL_INSTANCE_ID,payload.get('mail_instance_id')) or type(payload.get('mail_agent_id')) is not int
                         or payload['mail_agent_id']<=0):return False
         elif not _matches(EPOCH,payload.get('ticket')):return False
         if action=='computer_use' and payload.get('value') not in ('off','view','control'):return False
@@ -134,7 +135,7 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
     if operation=='targets' and ('mail_instance_id' in payload or 'mail_agent_id' in payload):
         if fresh is False:return False
         fields|={'mail_instance_id','mail_agent_id'}
-        if (not _matches(EPOCH,payload.get('mail_instance_id')) or type(payload.get('mail_agent_id')) is not int
+        if (not _matches(MAIL_INSTANCE_ID,payload.get('mail_instance_id')) or type(payload.get('mail_agent_id')) is not int
                 or payload['mail_agent_id']<=0):return False
     if operation in ATTACHMENT_JSON_LIMITS and 'label' in payload:
         if payload.get(operation) is None or not isinstance(payload['label'],str) or not 1<=len(payload['label'])<=256:
@@ -258,7 +259,7 @@ def _public_target(value,*,proof=True,fresh=False):
             or any(ord(c)<32 or ord(c)==127 for c in value['pane_label'])
             or not _matches(HEX,value['choice']) or proof and not _matches(HEX,value['revision'])):
         raise InputUnavailable('input_response_invalid')
-    if fresh and (not _matches(EPOCH,value['mail_instance_id']) or type(value['mail_agent_id']) is not int or value['mail_agent_id']<=0):
+    if fresh and (not _matches(MAIL_INSTANCE_ID,value['mail_instance_id']) or type(value['mail_agent_id']) is not int or value['mail_agent_id']<=0):
         raise InputUnavailable('input_response_invalid')
     return dict(value)
 
