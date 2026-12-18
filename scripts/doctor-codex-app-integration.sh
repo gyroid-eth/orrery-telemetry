@@ -398,14 +398,22 @@ CODEX_BIN="${AGENTSTACK_CODEX_BINARY:-codex}"
 if [[ "$PLUGIN_ENABLED" != "true" ]]; then
   ok "Codex plugin registration intentionally disabled"
 elif [[ -x "$CODEX_BIN" ]] || command -v "$CODEX_BIN" >/dev/null 2>&1; then
-  if "$CODEX_BIN" plugin list --json | python3 -c '
-import json
+  if python3 -B - "$SCRIPT_DIR" "$CODEX_BIN" "$PLUGIN_ID" <<'PY'
+import os
+import pathlib
+import subprocess
 import sys
-plugin_id = sys.argv[1]
-data = json.load(sys.stdin)
-if not any(item.get("pluginId") == plugin_id for item in data.get("installed", [])):
+sys.path.insert(0, sys.argv[1])
+from codex_plugin_ownership import OwnershipUnknown, plugin_list
+plugin_id = sys.argv[3]
+try:
+    plugins = plugin_list(sys.argv[2], os.environ.get("CODEX_HOME") or pathlib.Path.home()/".codex",
+                          plugin_id.partition("@")[2])
+except (OSError, ValueError, subprocess.SubprocessError, OwnershipUnknown) as exc:
+    raise SystemExit(str(exc))
+if not any(item["pluginId"] == plugin_id for item in plugins):
     raise SystemExit(1)
-' "$PLUGIN_ID"
+PY
   then
     ok "Codex plugin registered"
   else

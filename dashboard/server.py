@@ -52,7 +52,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
 import urllib.parse
 import urllib.request
-from collections import defaultdict, deque, OrderedDict
+from collections import Counter, defaultdict, deque, OrderedDict
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs, urlencode
@@ -18132,6 +18132,10 @@ def _get_last_live_roster(peer: dict) -> dict | None:
     return entry
 
 
+def _snapshot_instance_id(value: object) -> str | None:
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) else None
+
+
 def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
     cache_key = (peer["base_url"], peer["cert_sha256"], peer["label"].lower())
     with _PEER_SNAPSHOT_LOCK:
@@ -18159,6 +18163,7 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
             "machine_style": cached_style,
             "machine_created_at": cached.get("machine_created_at"),
             "stickers": cached.get("stickers"),
+            "mail_instance_id": cached.get("mail_instance_id"),
         }
     try:
         resp = _mtls_get_peer_agents(cfg, peer, _PEER_SNAPSHOT_TIMEOUT)
@@ -18247,6 +18252,11 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
                 "machine_style": dict(effective_style),
                 "machine_created_at": effective_created_at,
             }
+        # Only the pinned peer's fresh, correctly labelled roster can attest identity.
+        instance_id = None
+        if (resp.get("machine_label") == peer["label"] and roster_observed is True
+                and resp.get("roster_stale") is False):
+            instance_id = _snapshot_instance_id(resp.get("mail_instance_id"))
         synced_at = int(time.time())
         directory_stale = roster_stale
         effective_style = (
@@ -18265,6 +18275,7 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
                 _set_peer_meta(peer, created_at=advertised_created_at)
             _PEER_SNAPSHOT_CACHE[cache_key] = {
                 "fetched_at": time.monotonic(), "synced_at": synced_at, "directory_stale": directory_stale,
+                "mail_instance_id": instance_id,
                 "agents": list(raw_agents), "peer_edges": list(raw_edges),
                 "local_edges": list(validated_local_edges),
                 "raw_style": dict(raw_style) if raw_style is not None else None,
@@ -18278,6 +18289,7 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
             "synced_at": synced_at,
             "auth": "verified",
             "retry_at": None,
+            "mail_instance_id": instance_id,
             "agents": list(raw_agents),
             "peer_edges": list(raw_edges),
             "local_edges": list(validated_local_edges),
@@ -18506,7 +18518,8 @@ def _peer_snapshot_payload() -> dict:
     }
     machines, agents, raw_edges_by_target = [local_machine], [], []
     try:
-        _roster_scope()
+        scope = _roster_scope()
+        local_machine["mail_instance_id"] = _snapshot_instance_id(scope.get("mail_instance_id")) or local_inst
         parsed_local = json.loads(_roster_response_body(_AGENTS_REUSE, HISTORY_DAYS_DEFAULT, "live").decode("utf-8"))
         local_rows = parsed_local.get("agents") if isinstance(parsed_local, dict) else []
     except Exception:
@@ -18523,6 +18536,9 @@ def _peer_snapshot_payload() -> dict:
         for edge in _collect_local_peer_edges(local_db, set(peers.keys()), limit=50):
             raw_edges_by_target.append((self_label, edge))
 
+    # Keep ambiguous identities out of party keys and direct reply routes.
+    identities = Counter(_snapshot_instance_id(r.get("mail_instance_id")) for r in results.values())
+    identities[local_machine["mail_instance_id"]] += 1
     for lbl in peer_labels:
         res = results[lbl]
         state = res["state"]
@@ -18536,8 +18552,12 @@ def _peer_snapshot_payload() -> dict:
         remote_local_edges = res["local_edges"]
         peer_style = peer_styles[lbl]
         peer_inst = f"peer-{lbl}"
+        instance_id = _snapshot_instance_id(res.get("mail_instance_id"))
+        if stale or auth != "verified" or state != "connected" or identities[instance_id] != 1:
+            instance_id = None
         peer_machine = {
-            "id": peer_inst, "mail_instance_id": peer_inst, "peer_id": lbl, "name": lbl, "slug": lbl.lower(),
+            "id": peer_inst, "mail_instance_id": instance_id or peer_inst,
+            "peer_id": lbl, "name": lbl, "slug": lbl.lower(),
             "glyph": peer_style["glyph"], "glyph_id": peer_style["glyph_id"],
             "emoji": peer_style["emoji"], "color": peer_style["color"],
             "pattern_id": peer_style["pattern_id"], "tone_token": peer_style["tone_token"],

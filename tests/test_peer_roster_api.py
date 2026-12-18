@@ -65,6 +65,10 @@ def test_mtls_get_agents_roster_and_authz(tmp_path: Path, monkeypatch: pytest.Mo
         (101, 13, 11, "Ping from A", "secret-body", "2026-12-07T00:00:00Z"),
         (102, 13, 14, "To retired", "ignored", "2026-12-07T00:00:00Z"),
     ])
+    instance_id = "ab" * 16
+    with sqlite3.connect(db_b) as conn:
+        conn.execute("CREATE TABLE mail_instances (id INTEGER PRIMARY KEY, instance_id TEXT)")
+        conn.execute("INSERT INTO mail_instances VALUES (1, ?)", (instance_id,))
     mock_dash = _mock_http({"agents": [
         {"mail_agent_id": 55, "name": "LiveWorker", "category": "agent", "program": "claude-code", "provider": "anthropic",
          "model": "claude-sonnet", "effort": "high", "running": True, "act_state": "work", "parent_agent": "RootLead",
@@ -92,6 +96,9 @@ def test_mtls_get_agents_roster_and_authz(tmp_path: Path, monkeypatch: pytest.Mo
             by_name = {a["name"]: a for a in res["agents"]}
             if mode == "dashboard":
                 assert res["roster_observed"] is True and res["roster_stale"] is False
+                assert res["mail_instance_id"] == instance_id
+                assert rt_b.collect_local_roster()["mail_instance_id"] == instance_id
+                assert rt_b._roster_instance_id({"mail_instance_id": "cd" * 16}) is None
                 assert set(by_name) == {"LiveWorker", "ResidentBot"} and by_name["ResidentBot"]["category"] == "bot"
                 w = by_name["LiveWorker"]
                 assert w["id"] == "55" and w["running"] is True and w["act_state"] == "work" and w["presence_observed"] is True
@@ -232,6 +239,8 @@ def test_dashboard_peer_snapshot_endpoint(tmp_path: Path, monkeypatch: pytest.Mo
             assert "Update ORRERY Mail" in failure["text"]
         by_m, by_a, by_msg = {m["peer_id"]: m for m in snap["machines"]}, {a["name"]: a for a in snap["agents"]}, {m["subject"]: m for m in snap["messages"]}
         assert snap["configured"] is True and snap["version"] == 1 and snap["synthetic"] is False
+        assert by_m["node-peer"]["mail_instance_id"] == by_m["node-peer"]["id"] == "peer-node-peer"
+        assert by_a["RemoteCoder"]["mail_instance_id"] == "peer-node-peer"
         assert by_m["node-local"]["isLocal"] is True and by_m["node-peer"]["connection"]["state"] == "connected" and by_m["node-down"]["connection"]["state"] == "offline"
         for lbl in ("node-local", "node-peer", "node-down"):
             exp = server._default_machine_style(lbl)
@@ -349,14 +358,16 @@ def test_dashboard_peer_snapshot_retains_last_live_roster_on_unobserved_poll(tmp
     server._PEER_LAST_LIVE_ROSTER.clear()
 
     cl, cr = (generate_self_signed_ip_cert(tmp_path / f"{n}.crt", tmp_path / f"{n}.key", bind_ip="127.0.0.1") for n in ("loc", "rem"))
+    instance_id = "ab" * 16
     remote_state: dict[str, Any] = {
         "payload": {
             "machine_label": "node-peer",
+            "mail_instance_id": instance_id,
             "observed_at": 1765000000,
             "roster_observed": True,
             "roster_stale": False,
             "agents": [
-                {"id": "99", "name": "RemoteCoder", "category": "agent", "program": "claude-code", "provider": "anthropic",
+                {"id": "99", "name": "RemoteCoder", "mail_instance_id": "ef" * 16, "category": "agent", "program": "claude-code", "provider": "anthropic",
                  "model": "claude-sonnet", "running": True, "act_state": "work", "presence_observed": True},
             ],
             "peer_edges": [],
@@ -390,6 +401,24 @@ def test_dashboard_peer_snapshot_retains_last_live_roster_on_unobserved_poll(tmp
             assert m1["connection"]["state"] == "connected" and m1["connection"]["directory_stale"] is False
             assert "RemoteCoder" in a1 and a1["RemoteCoder"]["directory_stale"] is False
 
+            assert m1["id"] == "peer-node-peer" and m1["mail_instance_id"] == instance_id
+            agent = a1["RemoteCoder"]
+            assert agent["machine_id"] == m1["id"]
+            assert agent["mail_instance_id"] == agent["party"]["mail_instance_id"] == instance_id
+            assert agent["party_key"] == f"v1:{instance_id}:99"
+            cached = server._peer_snapshot_payload()
+            assert next(m for m in cached["machines"] if not m["isLocal"])["mail_instance_id"] == instance_id
+            with monkeypatch.context() as scope:
+                scope.setattr(server, "_roster_scope", lambda: {"mail_instance_id": instance_id})
+                collision = server._peer_snapshot_payload()
+                machines = {m["peer_id"]: m for m in collision["machines"]}
+                assert machines["node-local"]["id"] == "peer-node-local"
+                assert machines["node-local"]["mail_instance_id"] == instance_id
+                assert machines["node-peer"]["mail_instance_id"] == "peer-node-peer"
+                identities = {a["name"]: a["mail_instance_id"] for a in collision["agents"]}
+                assert identities["LocalLead"] == instance_id
+                assert identities["RemoteCoder"] == "peer-node-peer"
+
             # Subsequent poll where remote peer's dashboard was unavailable on cold start
             server._PEER_SNAPSHOT_CACHE.clear()
             remote_state["payload"] = {
@@ -404,6 +433,7 @@ def test_dashboard_peer_snapshot_retains_last_live_roster_on_unobserved_poll(tmp
             m2 = {m["peer_id"]: m for m in snap2["machines"]}["node-peer"]
             a2 = {a["name"]: a for a in snap2["agents"]}
             assert m2["connection"]["state"] == "connected" and m2["connection"]["directory_stale"] is True
+            assert m2["mail_instance_id"] == "peer-node-peer"
             assert "RemoteCoder" in a2 and a2["RemoteCoder"]["directory_stale"] is True
 
             # Subsequent poll with roster_stale=True and empty agents also retains last live roster
@@ -620,3 +650,19 @@ def test_dashboard_peer_snapshot_remote_local_edges_anti_spoof_dedup_and_retenti
         m3 = {m["peer_id"]: m for m in snap3["machines"]}["host-b"]
         assert m3["connection"]["state"] == "degraded"
         assert sorted(m["subject"] for m in snap3["messages"]) == ["Intra defaulted", "Intra explicit"]
+
+
+@pytest.mark.parametrize("fields", [
+    {"mail_instance_id": "AB" * 16}, {"mail_instance_id": "a" * 31},
+    {"mail_instance_id": "a" * 32 + "\n"}, {"mail_instance_id": 123},
+    {"machine_label": "other"}, {"roster_stale": True}, {"roster_observed": False},
+])
+def test_roster_identity_requires_fresh_matching_peer(monkeypatch, fields):
+    peer = {"label": "sample", "base_url": "https://sample.invalid", "cert_sha256": "a" * 64}
+    payload = {"machine_label": peer["label"], "mail_instance_id": "ac" * 16,
+               "roster_observed": True, "roster_stale": False, "agents": [], **fields}
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_CACHE", {})
+    monkeypatch.setattr(server, "_mtls_get_peer_agents", lambda *args: payload)
+    result = server._fetch_peer_roster({}, peer, 1)
+    assert result["state"] == "connected"
+    assert result.get("mail_instance_id") is None

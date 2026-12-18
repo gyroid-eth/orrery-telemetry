@@ -13,6 +13,14 @@ The Telemetry `delegate` skill uses [`POST /api/spawn`](api.en.md#post-apispawn)
 <a id="what-a-person-does-setup-and-permission-for-connections-and-operations"></a><a id="choosing-between-them"></a><a id="when-notifications-interrupt-the-conversation"></a><a id="related-documentation"></a>
 <a id="permission-matrix-across-the-five-harnesses"></a><a id="path-for-hermes-and-dsh-children"></a>
 
+## Personal skills in Hermes
+
+When creating or resuming a managed child profile, Hermes checks the launcher's `HOME/.hermes/skills` once. The child's private `HERMES_HOME` stays separate. Product skills in the child's local `skills/` take precedence over personal skills with the same name.
+
+The launching user must own `HOME`, `.hermes`, `skills` and everything under `skills`. Only regular files and directories without group or other write access qualify. A missing directory or a symlink anywhere in the tree skips automatic discovery. The launcher adds or removes only the literal `${HOME}/.hermes/skills` entry in `skills.external_dirs` in the child's `config.yaml`. Other explicitly configured locations remain unchanged and outside this check.
+
+On WSL and other systems with `umask 0002`, directories may have mode `0775` and files `0664`. To remove group and other write access from your personal skills, run `chmod -R go-w ~/.hermes/skills`. Check the permissions on `$HOME` and `~/.hermes` separately.
+
 <a id="personal-delegate"></a>
 ## Personal skills named delegate
 
