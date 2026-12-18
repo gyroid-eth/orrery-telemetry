@@ -121,6 +121,30 @@ RELAY_ALLOWED_POST_PATHS = frozenset(
         "/view/spawn",
     }
 )
+_INSTANCE_IDENTITY_HEADER = "X-ORRERY-Mobile-Instance-Identity"
+_INSTANCE_IDENTITY_POST_PATHS = frozenset(
+    {
+        "/view/terminal/targets",
+        "/view/terminal/preview",
+        "/view/terminal/prepare",
+        "/view/terminal/commit",
+        "/view/terminal/cancel",
+        "/view/terminal/status",
+        "/view/terminal/image",
+        "/view/terminal/file",
+        "/view/terminal/keys",
+        "/view/terminal/interrupt",
+        "/view/terminal/queue",
+    }
+)
+
+
+def _instance_identity_allowed(method: str, relay_path: str) -> bool:
+    method_upper = method.upper() if isinstance(method, str) else ""
+    return (
+        (method_upper == "GET" and relay_path == "/view/terminal")
+        or (method_upper == "POST" and relay_path in _INSTANCE_IDENTITY_POST_PATHS)
+    )
 _SECRET_KEY_RE = re.compile(
     r"(?:^|_)(?:secret|password|passwd|credential|credentials|api_?key|private_?key|"
     r"bearer|authorization|auth_header|cookie|token|env|environ)(?:_|$)",
@@ -1007,9 +1031,11 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
                 # dashboard relay can supply arbitrary JSON and steer headers.
                 child = self.path == CHILD_PATH and method == "POST"
                 raw_tail = "/view/spawn" if child else "/" + self.path[len(RELAY_PATH_PREFIX) :]
-                if validate_relay_target(method, raw_tail) is None:
+                validated = validate_relay_target(method, raw_tail)
+                if validated is None:
                     self._send_json(404, {"ok": False, "error": "not_found"})
                     return
+                relay_path, _ = validated
                 try:
                     self.connection.settimeout(max(owner.request_timeout, _RELAY_UPSTREAM_TIMEOUT + 2.0))
                 except OSError:
@@ -1050,6 +1076,12 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
                     val = _sanitize_header_value(self.headers.get(hdr))
                     if val is not None:
                         req_headers[hdr] = val
+                id_vals = self.headers.get_all(_INSTANCE_IDENTITY_HEADER, [])
+                if id_vals:
+                    if id_vals != ["1"] or not _instance_identity_allowed(method, relay_path):
+                        self._send_json(400, {"ok": False, "error": "invalid_request"})
+                        return
+                    req_headers[_INSTANCE_IDENTITY_HEADER] = "1"
                 if method in {"GET", "HEAD"}:
                     rng = _sanitize_header_value(self.headers.get("Range"))
                     if rng is not None:
@@ -1644,6 +1676,10 @@ class PeerMailRuntime:
             val = _sanitize_header_value(req_headers.get(hdr))
             if val is not None:
                 headers[hdr] = val
+        if _INSTANCE_IDENTITY_HEADER in req_headers:
+            if req_headers[_INSTANCE_IDENTITY_HEADER] != "1" or not _instance_identity_allowed(method, relay_path):
+                return 400, "application/json", b'{"ok":false,"error":"invalid_request"}', []
+            headers[_INSTANCE_IDENTITY_HEADER] = "1"
         if method in {"GET", "HEAD"} and relay_path == "/view/conversation/document-media":
             rng = _sanitize_header_value(req_headers.get("Range"))
             if rng is not None:

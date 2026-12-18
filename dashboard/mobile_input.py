@@ -28,9 +28,12 @@ except ImportError:
 
 CONTRACT='orrery-mobile-pane-v1'
 STEER_HEADER='X-ORRERY-Mobile-Steer'
+INSTANCE_IDENTITY_HEADER='X-ORRERY-Mobile-Instance-Identity'
 RECEIPT_HEADER='X-ORRERY-Mobile-Receipt'
 RECEIPT_OPERATIONS=frozenset({'commit','cancel','status'})
 STEER_OPERATIONS=frozenset({'capability','prepare','commit','status','cancel'})
+INSTANCE_IDENTITY_OPERATIONS=frozenset({'capability','targets','preview','prepare','commit','cancel',
+                                        'status','keys','interrupt','image','file','queue'})
 MAX_JSON_BYTES=16384
 MAX_IMAGE_BYTES=10*1024*1024
 MAX_IMAGE_JSON=4*((MAX_IMAGE_BYTES+2)//3)+MAX_JSON_BYTES
@@ -91,7 +94,8 @@ def _valid_browser_choice(mode, options):
                  and re.fullmatch(r"""[^,"'\\\x00-\x1f]{1,64}""", profile) is not None))
 
 
-def request_fields(operation,payload,*,fresh=None,steer=False):
+def request_fields(operation,payload,*,fresh=None,steer=False,instance_identity=False):
+    if instance_identity and operation not in INSTANCE_IDENTITY_OPERATIONS:return False
     fields=set() if operation=='capability' else OPERATIONS.get(operation)
     if fields is None or not isinstance(payload,dict):return False
     fields=set(fields)
@@ -133,7 +137,7 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
                     or value['computer_use'] not in ('off','view','control')
                     or not _valid_browser_choice(value['browser_mode'], value)):return False
     if operation=='targets' and ('mail_instance_id' in payload or 'mail_agent_id' in payload):
-        if fresh is False:return False
+        if fresh is False and not instance_identity:return False
         fields|={'mail_instance_id','mail_agent_id'}
         if (not _matches(MAIL_INSTANCE_ID,payload.get('mail_instance_id')) or type(payload.get('mail_agent_id')) is not int
                 or payload['mail_agent_id']<=0):return False
@@ -311,16 +315,46 @@ def _session_response(value, action):
     raise InputUnavailable('input_response_invalid')
 
 
+_LEGACY_TARGET=object()
+_IDENTITY_CAPACITY=256
+
+
 class InputClient:
     def __init__(self,port,owner,*,managed_send=False):
         if type(port) is not int or not 1<=port<=65535: raise ValueError('input_port')
         self.port=port; self.owner=owner; self.reader_epoch=secrets.token_hex(16)
+        self._lock=threading.Lock()
+        self._seq=0
+        self._cap_seq=0
+        self._epoch_seq=0
+        self._reserved_intents=0
+        self.epoch=None
         self.fresh=False
+        self.instance_identity=False
+        self.identity_epoch_active=False
         self.managed_send=managed_send
         self.legacy_preview={}
+        self.identity_targets={}
+        self.identity_intents={}
         self.clock=time.monotonic
 
-    def _send_request(self,operation,payload,*,steer,preview_header):
+    def state_snapshot(self):
+        with self._lock:
+            return self.fresh,self.instance_identity
+
+    @staticmethod
+    def _reclaim_expired(store,now):
+        for key in [k for k,entry in store.items() if entry['inflight']==0 and now>=entry['expires']]:
+            del store[key]
+
+    def _checked_target(self,value,*,fresh,expect_binding=None):
+        expect_ref=expect_binding if isinstance(expect_binding,dict) else None
+        target=_public_target(value,fresh=fresh or expect_ref is not None)
+        if expect_ref is not None and any(target[k]!=expect_ref[k] for k in ('mail_instance_id','mail_agent_id')):
+            raise InputUnavailable('input_response_invalid')
+        return target
+
+    def _send_request(self,operation,payload,*,steer,preview_header,instance_identity=False):
         request=dict(payload,contract=CONTRACT,owner=self.owner,reader_epoch=self.reader_epoch)
         name=request.pop('label',None)
         try:
@@ -330,156 +364,296 @@ class InputClient:
         if len(data)>ATTACHMENT_JSON_LIMITS.get(operation,MAX_JSON_BYTES): raise InputUnavailable('input_request_invalid')
         options={'attachment_label':label} if label else {}
         if steer:options['steer']=True
+        if instance_identity:options['instance_identity']=True
         if preview_header:return self._post(operation,data,**options)
         return self._post(operation,data,preview_header=False,**options)
 
-    def call(self,operation,payload=None,*,steer=False):
+    def call(self,operation,payload=None,*,steer=False,instance_identity=None):
         payload={} if payload is None else payload
-        fresh=self.fresh
-        if ((steer and operation not in STEER_OPERATIONS)
-                or not request_fields(operation,payload,fresh=fresh,steer=steer)):
-            raise InputUnavailable('input_request_invalid')
-        legacy_at=self.legacy_preview.get(payload.get('choice'))
-        legacy=(operation=='preview' and legacy_at is not None
-                and self.clock()-legacy_at<LEGACY_PREVIEW_SECONDS)
-        if operation=='preview' and legacy_at is not None and not legacy:
-            del self.legacy_preview[payload['choice']]
-        if legacy:
-            payload={'epoch':payload['epoch'],'choice':payload['choice']}
-            if not request_fields(operation,payload,fresh=fresh,steer=steer):
-                raise InputUnavailable('input_request_invalid')
-        try:
-            value=self._send_request(operation,payload,steer=steer,preview_header=not legacy)
-        except InputUnavailable as error:
-            if (operation!='preview' or legacy or error.status!=403
-                    or error.code!='input_request_denied'):raise
-            # Only a bridge that rejects the expanded header has clearly told us
-            # it predates this shape. A busy or transient failure is retried.
-            legacy_payload={'epoch':payload['epoch'],'choice':payload['choice']}
-            if not request_fields(operation,legacy_payload,fresh=fresh,steer=steer):
-                raise InputUnavailable('input_request_invalid')
-            value=self._send_request(operation,legacy_payload,steer=steer,preview_header=False)
-            payload=legacy_payload
-            self.legacy_preview[payload['choice']]=self.clock()
-            legacy=True
-        if value.get('contract')!=CONTRACT or not _matches(EPOCH,value.get('epoch')):
-            raise InputUnavailable('input_capability_incompatible')
-        if operation=='capability':
-            required={'contract','api','epoch','enabled','supported','ack'}
-            optional={'session_controls','session_resume','viewport'}|({'steer'} if steer else set())
-            if (not required<=set(value)<=required|optional or type(value['api']) is not int
-                    or (value['api'],value['supported']) not in {(31,'legacy-managed-pane'),(34,'fresh-managed-pane')}
-                    or type(value['enabled']) is not bool or value['ack']!='tmux-command-accepted'
-                    or 'session_controls' in value and value['session_controls'] is not True
-                    or 'session_resume' in value and (value['session_resume'] is not True or value.get('session_controls') is not True)
-                    or 'steer' in value and value['steer'] is not True
-                    or 'viewport' in value and value['viewport'] is not True):
-                raise InputUnavailable('input_capability_incompatible')
-            self.fresh=value['api']==34
-            return value
-        if value['epoch']!=payload['epoch']: raise InputUnavailable('input_epoch_changed')
-        if operation=='queue':
-            if payload['action']=='capability':
-                valid=set(value)=={'contract','epoch','native_queue'} and value['native_queue'] is True
+        choice_entry=None
+        intent_entry=None
+        reserved_slot=False
+        start_epoch_seq=0
+        with self._lock:
+            if operation=='capability':
+                self._seq+=1
+                cap_seq=self._seq
             else:
-                valid=set(value)=={'contract','epoch','state'} and value['state'] in ('accepted','refused','drafted','unknown')
-            if not valid:raise InputUnavailable('input_response_invalid')
-            return value
-        if operation=='session':
-            return _session_response(value,payload['action'])
-        if operation=='targets':
-            if (set(value)!={'contract','epoch','targets','truncated'} or not isinstance(value['targets'],list)
-                    or len(value['targets'])>128 or type(value['truncated']) is not bool):raise InputUnavailable('input_response_invalid')
-            targets=[_public_target(v,proof=False,fresh=fresh) for v in value['targets']]
-            if len({t['choice'] for t in targets})!=len(targets) or any(t['name']!=payload['name'] for t in targets):raise InputUnavailable('input_response_invalid')
-            if 'mail_instance_id' in payload and any(any(t[k]!=payload[k] for k in ('mail_instance_id','mail_agent_id')) for t in targets):
-                raise InputUnavailable('input_response_invalid')
-            value['targets']=targets;return value
-        if operation=='preview':
-            expected={'contract','epoch','target','text','truncated','controls_removed','observed_at','max_lines','max_bytes'}
-            paging='offset' in payload
-            if paging:expected|={'snapshot','offset','at_top','clipped'}
-            if 'history' in value:expected.add('history')
-            if 'cols' in payload:
-                expected.add('alternate')
-                if type(value.get('alternate')) is not bool:raise InputUnavailable('input_response_invalid')
-            if 'question' in value:
-                _checked_question(value['question'])
-                expected.add('question')
-            if 'approval' in value:
-                _checked_approval(value['approval'])
-                expected.add('approval')
-            if set(value)!=expected:raise InputUnavailable('input_response_invalid')
-            value['target']=_public_target(value['target'],fresh=fresh)
-            lines,size=value['max_lines'],value['max_bytes']
-            if (type(lines) is not int or not 1<=lines<=MAX_PREVIEW_LINES
-                    or type(size) is not int or not 1<=size<=MAX_PREVIEW_BYTES):raise InputUnavailable('input_response_invalid')
-            if paging and (not _matches(SNAPSHOT,value['snapshot'])
-                           or type(value['offset']) is not int or not 0<=value['offset']<=MAX_PREVIEW_OFFSET
-                           or type(value['at_top']) is not bool or type(value['clipped']) is not bool):
-                raise InputUnavailable('input_response_invalid')
-            if 'history' in value and type(value['history']) is not bool:
-                raise InputUnavailable('input_response_invalid')
-            if (value['target']['choice']!=payload['choice'] or not isinstance(value['text'],str)
-                    or len(value['text'].encode('utf-8'))>size or len(value['text'].splitlines())>lines
-                    or type(value['truncated']) is not bool or type(value['controls_removed']) is not bool
-                    or type(value['observed_at']) is not int or value['observed_at']<=0
-                    ):raise InputUnavailable('input_response_invalid')
-            if not legacy:self.legacy_preview.pop(payload['choice'],None)
-            return value
-        if operation in ATTACHMENT_JSON_LIMITS:
-            upload=payload[operation] is not None
-            if set(value)!={'contract','epoch','target','enabled'}|({'path'} if upload else set()):
-                raise InputUnavailable('input_response_invalid')
-            value['target']=_public_target(value['target'],fresh=fresh)
-            if (type(value['enabled']) is not bool or value['target']['choice']!=payload['choice']
-                    or value['target']['revision']!=payload['revision']):raise InputUnavailable('input_response_invalid')
-            if upload:
-                path=value['path']
-                format=payload[operation]['format'] if operation=='file' else None
-                suffix=(r'\.(?:png|jpg)' if operation=='image' else r'\.'+re.escape(format) if format else '')
-                directory='images' if operation=='image' else 'files'
-                if (value['enabled'] is not True or not isinstance(path,str) or not path.startswith('/') or len(path.encode('utf-8'))>4096
-                        or any(ord(c)<32 or ord(c)==127 for c in path)
-                        or not re.search(r'/\.orrery-input-'+directory+r'/[a-f0-9]{32}'+suffix+r'\Z',path)):
+                cap_seq=None
+            start_epoch_seq=self._epoch_seq
+            current_epoch=self.epoch
+            fresh=self.fresh
+            instance_identity_flag=self.instance_identity
+            identity_active=(not fresh) and (instance_identity_flag or self.identity_epoch_active)
+            allow_identity=(not fresh) and instance_identity_flag
+            if ((steer and operation not in STEER_OPERATIONS)
+                    or (instance_identity and operation not in INSTANCE_IDENTITY_OPERATIONS)
+                    or not request_fields(operation,payload,fresh=fresh,steer=steer,instance_identity=allow_identity)):
+                raise InputUnavailable('input_request_invalid')
+            if operation!='capability' and current_epoch is not None and payload['epoch']!=current_epoch:
+                raise InputUnavailable('input_epoch_changed')
+            if not fresh:
+                if operation in {'preview','prepare','image','file','keys','interrupt','queue'} and 'choice' in payload:
+                    choice_entry=self.identity_targets.get(payload['choice'])
+                    if identity_active and choice_entry is None:
+                        raise InputUnavailable('input_choice_unavailable')
+                elif operation in {'commit','cancel','status'}:
+                    intent_entry=self.identity_intents.get(payload['intent'])
+                    if identity_active and intent_entry is None:
+                        raise InputUnavailable('input_intent_unavailable')
+                if operation=='prepare' and identity_active and current_epoch is not None:
+                    if len(self.identity_intents)+self._reserved_intents>=_IDENTITY_CAPACITY:
+                        self._reclaim_expired(self.identity_intents,self.clock())
+                    if len(self.identity_intents)+self._reserved_intents>=_IDENTITY_CAPACITY:
+                        raise InputUnavailable('input_capacity')
+                    self._reserved_intents+=1
+                    reserved_slot=True
+                if choice_entry is not None:
+                    choice_entry['inflight']+=1
+                if intent_entry is not None:
+                    intent_entry['inflight']+=1
+            legacy_at=self.legacy_preview.get(payload.get('choice')) if operation=='preview' else None
+            legacy=(operation=='preview' and legacy_at is not None
+                    and self.clock()-legacy_at<LEGACY_PREVIEW_SECONDS)
+            if operation=='preview' and legacy_at is not None and not legacy:
+                del self.legacy_preview[payload['choice']]
+        try:
+            bound_binding=(choice_entry['binding'] if choice_entry is not None
+                           else (intent_entry['binding'] if intent_entry is not None else None))
+            send_identity=(not fresh and operation!='capability'
+                           and ((instance_identity_flag
+                                 and (bool(instance_identity) or (operation=='targets' and 'mail_instance_id' in payload)))
+                                or isinstance(bound_binding,dict)))
+            if legacy:
+                payload={'epoch':payload['epoch'],'choice':payload['choice']}
+                if not request_fields(operation,payload,fresh=fresh,steer=steer,instance_identity=allow_identity):
+                    raise InputUnavailable('input_request_invalid')
+            try:
+                value=self._send_request(operation,payload,steer=steer,preview_header=not legacy,instance_identity=send_identity)
+            except InputUnavailable as error:
+                if (operation!='preview' or legacy or error.status!=403
+                        or error.code!='input_request_denied'):raise
+                # Only a bridge that rejects the expanded header has clearly told us
+                # it predates this shape. A busy or transient failure is retried.
+                legacy_payload={'epoch':payload['epoch'],'choice':payload['choice']}
+                if not request_fields(operation,legacy_payload,fresh=fresh,steer=steer,instance_identity=allow_identity):
+                    raise InputUnavailable('input_request_invalid')
+                value=self._send_request(operation,legacy_payload,steer=steer,preview_header=False,instance_identity=send_identity)
+                payload=legacy_payload
+                with self._lock:
+                    if self._epoch_seq==start_epoch_seq and (self.epoch is None or payload['epoch']==self.epoch):
+                        self.legacy_preview[payload['choice']]=self.clock()
+                legacy=True
+            if value.get('contract')!=CONTRACT or not _matches(EPOCH,value.get('epoch')):
+                raise InputUnavailable('input_capability_incompatible')
+            if operation=='capability':
+                required={'contract','api','epoch','enabled','supported','ack'}
+                optional={'session_controls','session_resume','viewport','instance_identity'}|({'steer'} if steer else set())
+                if (not required<=set(value)<=required|optional or type(value['api']) is not int
+                        or (value['api'],value['supported']) not in {(31,'legacy-managed-pane'),(34,'fresh-managed-pane')}
+                        or type(value['enabled']) is not bool or value['ack']!='tmux-command-accepted'
+                        or 'session_controls' in value and value['session_controls'] is not True
+                        or 'session_resume' in value and (value['session_resume'] is not True or value.get('session_controls') is not True)
+                        or 'steer' in value and value['steer'] is not True
+                        or 'viewport' in value and value['viewport'] is not True
+                        or 'instance_identity' in value and (value['instance_identity'] is not True or (value['api'],value['supported'])!=(31,'legacy-managed-pane'))):
+                    raise InputUnavailable('input_capability_incompatible')
+                with self._lock:
+                    if cap_seq<self._cap_seq:
+                        if self.epoch is not None and value['epoch']!=self.epoch:
+                            raise InputUnavailable('input_epoch_changed')
+                        return value
+                    self._cap_seq=cap_seq
+                    new_epoch=value['epoch']
+                    new_fresh=value['api']==34
+                    new_instance_identity=(not new_fresh and value.get('instance_identity') is True)
+                    if new_epoch!=self.epoch or new_fresh!=self.fresh:
+                        self.epoch=new_epoch
+                        self.fresh=new_fresh
+                        self.instance_identity=new_instance_identity
+                        self.identity_epoch_active=new_instance_identity
+                        self.identity_targets={}
+                        self.identity_intents={}
+                        self.legacy_preview={}
+                        self._reserved_intents=0
+                        self._epoch_seq=cap_seq
+                    else:
+                        self.instance_identity=new_instance_identity
+                        if new_instance_identity:
+                            self.identity_epoch_active=True
+                return value
+            if value['epoch']!=payload['epoch']: raise InputUnavailable('input_epoch_changed')
+            if operation=='queue':
+                if payload['action']=='capability':
+                    valid=set(value)=={'contract','epoch','native_queue'} and value['native_queue'] is True
+                else:
+                    valid=set(value)=={'contract','epoch','state'} and value['state'] in ('accepted','refused','drafted','unknown')
+                if not valid:raise InputUnavailable('input_response_invalid')
+                return value
+            if operation=='session':
+                return _session_response(value,payload['action'])
+            if operation=='targets':
+                if (set(value)!={'contract','epoch','targets','truncated'} or not isinstance(value['targets'],list)
+                        or len(value['targets'])>128 or type(value['truncated']) is not bool):raise InputUnavailable('input_response_invalid')
+                strict='mail_instance_id' in payload
+                targets=[_public_target(v,proof=False,fresh=fresh or strict) for v in value['targets']]
+                if len({t['choice'] for t in targets})!=len(targets) or any(t['name']!=payload['name'] for t in targets):raise InputUnavailable('input_response_invalid')
+                if strict and any(any(t[k]!=payload[k] for k in ('mail_instance_id','mail_agent_id')) for t in targets):
                     raise InputUnavailable('input_response_invalid')
+                if not fresh:
+                    with self._lock:
+                        if self._epoch_seq!=start_epoch_seq or (self.epoch is not None and value['epoch']!=self.epoch):
+                            raise InputUnavailable('input_epoch_changed')
+                        if self.epoch is not None and identity_active:
+                            now=self.clock()
+                            pending={}
+                            refresh=[]
+                            for t in targets:
+                                binding={'mail_instance_id':t['mail_instance_id'],'mail_agent_id':t['mail_agent_id']} if strict else _LEGACY_TARGET
+                                existing=self.identity_targets.get(t['choice'])
+                                if existing is not None:
+                                    if existing['binding']!=binding:
+                                        raise InputUnavailable('input_response_invalid')
+                                    refresh.append(existing)
+                                else:
+                                    pending[t['choice']]={'binding':binding,'expires':now+30,'inflight':0}
+                            if pending and len(self.identity_targets)+len(pending)>_IDENTITY_CAPACITY:
+                                self._reclaim_expired(self.identity_targets,now)
+                            if len(self.identity_targets)+len(pending)>_IDENTITY_CAPACITY:
+                                raise InputUnavailable('input_capacity')
+                            for entry in refresh:
+                                entry['expires']=max(entry['expires'],now+30)
+                            self.identity_targets.update(pending)
+                value['targets']=targets;return value
+            if operation=='preview':
+                expected={'contract','epoch','target','text','truncated','controls_removed','observed_at','max_lines','max_bytes'}
+                paging='offset' in payload
+                if paging:expected|={'snapshot','offset','at_top','clipped'}
+                if 'history' in value:expected.add('history')
+                if 'cols' in payload:
+                    expected.add('alternate')
+                    if type(value.get('alternate')) is not bool:raise InputUnavailable('input_response_invalid')
+                if 'question' in value:
+                    _checked_question(value['question'])
+                    expected.add('question')
+                if 'approval' in value:
+                    _checked_approval(value['approval'])
+                    expected.add('approval')
+                if set(value)!=expected:raise InputUnavailable('input_response_invalid')
+                value['target']=self._checked_target(value['target'],fresh=fresh,expect_binding=bound_binding)
+                lines,size=value['max_lines'],value['max_bytes']
+                if (type(lines) is not int or not 1<=lines<=MAX_PREVIEW_LINES
+                        or type(size) is not int or not 1<=size<=MAX_PREVIEW_BYTES):raise InputUnavailable('input_response_invalid')
+                if paging and (not _matches(SNAPSHOT,value['snapshot'])
+                               or type(value['offset']) is not int or not 0<=value['offset']<=MAX_PREVIEW_OFFSET
+                               or type(value['at_top']) is not bool or type(value['clipped']) is not bool):
+                    raise InputUnavailable('input_response_invalid')
+                if 'history' in value and type(value['history']) is not bool:
+                    raise InputUnavailable('input_response_invalid')
+                if (value['target']['choice']!=payload['choice'] or not isinstance(value['text'],str)
+                        or len(value['text'].encode('utf-8'))>size or len(value['text'].splitlines())>lines
+                        or type(value['truncated']) is not bool or type(value['controls_removed']) is not bool
+                        or type(value['observed_at']) is not int or value['observed_at']<=0
+                        ):raise InputUnavailable('input_response_invalid')
+                if not legacy or choice_entry is not None:
+                    with self._lock:
+                        if self._epoch_seq==start_epoch_seq and (self.epoch is None or value['epoch']==self.epoch):
+                            if not legacy:
+                                self.legacy_preview.pop(payload['choice'],None)
+                            if choice_entry is not None:
+                                choice_entry['expires']=max(choice_entry['expires'],self.clock()+30)
+                return value
+            if operation in ATTACHMENT_JSON_LIMITS:
+                upload=payload[operation] is not None
+                if set(value)!={'contract','epoch','target','enabled'}|({'path'} if upload else set()):
+                    raise InputUnavailable('input_response_invalid')
+                value['target']=self._checked_target(value['target'],fresh=fresh,expect_binding=bound_binding)
+                if (type(value['enabled']) is not bool or value['target']['choice']!=payload['choice']
+                        or value['target']['revision']!=payload['revision']):raise InputUnavailable('input_response_invalid')
+                if upload:
+                    path=value['path']
+                    format=payload[operation]['format'] if operation=='file' else None
+                    suffix=(r'\.(?:png|jpg)' if operation=='image' else r'\.'+re.escape(format) if format else '')
+                    directory='images' if operation=='image' else 'files'
+                    if (value['enabled'] is not True or not isinstance(path,str) or not path.startswith('/') or len(path.encode('utf-8'))>4096
+                            or any(ord(c)<32 or ord(c)==127 for c in path)
+                            or not re.search(r'/\.orrery-input-'+directory+r'/[a-f0-9]{32}'+suffix+r'\Z',path)):
+                        raise InputUnavailable('input_response_invalid')
+                return value
+            if operation=='keys':
+                if set(value)!={'contract','epoch','target','state','key'}:raise InputUnavailable('input_response_invalid')
+                value['target']=self._checked_target(value['target'],fresh=fresh,expect_binding=bound_binding)
+                if (value['state'] not in {'accepted','refused','unknown'} or value['key']!=payload['key']
+                        or value['target']['choice']!=payload['choice']
+                        or value['target']['revision']!=payload['revision']):
+                    raise InputUnavailable('input_response_invalid')
+                return value
+            if operation=='interrupt':
+                if set(value)!={'contract','epoch','target','state'}:raise InputUnavailable('input_response_invalid')
+                value['target']=self._checked_target(value['target'],fresh=fresh,expect_binding=bound_binding)
+                if (not isinstance(value['state'],str) or value['state'] not in {'accepted','refused','unknown'}
+                        or value['target']['choice']!=payload['choice']
+                        or value['target']['revision']!=payload['revision']):
+                    raise InputUnavailable('input_response_invalid')
+                return value
+            expected={'contract','epoch','target','state','intent'}
+            if operation=='prepare':
+                expected|={'confirmation','expires_in','text'}
+                if value.get('mode')!=payload.get('mode'):raise InputUnavailable('input_response_invalid')
+            if 'mode' in value and steer and value['mode']=='steer':expected.add('mode')
+            if (operation!='prepare' and value.get('state') in ('refused','drafted','unknown')
+                    and _matches(RECEIPT_ERROR,value.get('error'))):
+                expected.add('error')
+            if set(value)!=expected:raise InputUnavailable('input_response_invalid')
+            value['target']=self._checked_target(value['target'],fresh=fresh,expect_binding=bound_binding)
+            if (not _matches(HEX,value['intent']) or value['state'] not in ('prepared','pending','accepted','refused','drafted','unknown','cancelled','expired')
+                    or operation!='prepare' and value['intent']!=payload['intent']):raise InputUnavailable('input_response_invalid')
+            if operation=='prepare':
+                if (value['text']!=payload['text'] or value['target']['choice']!=payload['choice']
+                        or value['target']['revision']!=payload['revision'] or not _matches(HEX,value['confirmation'])
+                        or type(value['expires_in']) is not int or value['expires_in']!=30 or value['state']!='prepared'):
+                    raise InputUnavailable('input_response_invalid')
+                if not fresh:
+                    with self._lock:
+                        if self._epoch_seq!=start_epoch_seq or (self.epoch is not None and value['epoch']!=self.epoch):
+                            raise InputUnavailable('input_epoch_changed')
+                        if reserved_slot and self.epoch is not None:
+                            now=self.clock()
+                            intent_binding=bound_binding if bound_binding is not None else _LEGACY_TARGET
+                            existing=self.identity_intents.get(value['intent'])
+                            if existing is not None:
+                                if existing['binding']!=intent_binding:
+                                    raise InputUnavailable('input_response_invalid')
+                            else:
+                                self.identity_intents[value['intent']]={
+                                    'binding':intent_binding,'expires':now+630,'inflight':0,'terminal':False,
+                                }
+                            self._reserved_intents-=1
+                            reserved_slot=False
+            elif intent_entry is not None:
+                with self._lock:
+                    if self._epoch_seq==start_epoch_seq and (self.epoch is None or value['epoch']==self.epoch):
+                        state=value['state']
+                        if state in {'accepted','refused','drafted','unknown','cancelled','expired'}:
+                            now=self.clock()
+                            if state=='expired':
+                                intent_entry['expires']=min(intent_entry['expires'],now+600)
+                                intent_entry['terminal']=True
+                            elif not intent_entry['terminal']:
+                                intent_entry['expires']=now+600
+                                intent_entry['terminal']=True
             return value
-        if operation=='keys':
-            if set(value)!={'contract','epoch','target','state','key'}:raise InputUnavailable('input_response_invalid')
-            value['target']=_public_target(value['target'],fresh=fresh)
-            if (value['state'] not in {'accepted','refused','unknown'} or value['key']!=payload['key']
-                    or value['target']['choice']!=payload['choice']
-                    or value['target']['revision']!=payload['revision']):
-                raise InputUnavailable('input_response_invalid')
-            return value
-        if operation=='interrupt':
-            if set(value)!={'contract','epoch','target','state'}:raise InputUnavailable('input_response_invalid')
-            value['target']=_public_target(value['target'],fresh=fresh)
-            if (not isinstance(value['state'],str) or value['state'] not in {'accepted','refused','unknown'}
-                    or value['target']['choice']!=payload['choice']
-                    or value['target']['revision']!=payload['revision']):
-                raise InputUnavailable('input_response_invalid')
-            return value
-        expected={'contract','epoch','target','state','intent'}
-        if operation=='prepare':
-            expected|={'confirmation','expires_in','text'}
-            if value.get('mode')!=payload.get('mode'):raise InputUnavailable('input_response_invalid')
-        if 'mode' in value and steer and value['mode']=='steer':expected.add('mode')
-        if (operation!='prepare' and value.get('state') in ('refused','drafted','unknown')
-                and _matches(RECEIPT_ERROR,value.get('error'))):
-            expected.add('error')
-        if set(value)!=expected:raise InputUnavailable('input_response_invalid')
-        value['target']=_public_target(value['target'],fresh=fresh)
-        if (not _matches(HEX,value['intent']) or value['state'] not in ('prepared','pending','accepted','refused','drafted','unknown','cancelled','expired')
-                or operation!='prepare' and value['intent']!=payload['intent']):raise InputUnavailable('input_response_invalid')
-        if operation=='prepare':
-            if (value['text']!=payload['text'] or value['target']['choice']!=payload['choice']
-                    or value['target']['revision']!=payload['revision'] or not _matches(HEX,value['confirmation'])
-                    or type(value['expires_in']) is not int or value['expires_in']!=30 or value['state']!='prepared'):
-                raise InputUnavailable('input_response_invalid')
-        return value
+        finally:
+            if choice_entry is not None or intent_entry is not None or reserved_slot:
+                with self._lock:
+                    if choice_entry is not None:
+                        choice_entry['inflight']-=1
+                    if intent_entry is not None:
+                        intent_entry['inflight']-=1
+                    if reserved_slot and self._epoch_seq==start_epoch_seq:
+                        self._reserved_intents-=1
 
-    def _post(self,operation,data,*,attachment_label=None,steer=False,preview_header=True):
+    def _post(self,operation,data,*,attachment_label=None,steer=False,preview_header=True,instance_identity=False):
         # Every operation has one fixed path. This is not the cockpit proxy or
         # terminal WebSocket. No redirects, environment proxy or auto-retry.
         timeout=235 if operation=='session' else 25 if operation in ATTACHMENT_JSON_LIMITS else 7
@@ -494,10 +668,11 @@ class InputClient:
             timer=threading.Timer(max(.001,deadline-time.monotonic()),expire); timer.daemon=True; timer.start()
             headers={'X-ORRERY-Mobile-Preview':f'{MAX_PREVIEW_LINES}/{MAX_PREVIEW_BYTES}'} if operation=='preview' and preview_header else {}
             if steer:headers[STEER_HEADER]='1'
+            if instance_identity and operation in INSTANCE_IDENTITY_OPERATIONS:headers[INSTANCE_IDENTITY_HEADER]='1'
             if operation in RECEIPT_OPERATIONS:headers[RECEIPT_HEADER]='1'
             if operation=='capability':
                 headers.update({'X-ORRERY-Mobile-Session-Controls':'1','X-ORRERY-Mobile-Session-Resume':'1',
-                                'X-ORRERY-Mobile-Viewport':'1'})
+                                'X-ORRERY-Mobile-Viewport':'1',INSTANCE_IDENTITY_HEADER:'1'})
             if operation=='session':headers['X-ORRERY-Mobile-Permission-Batch']='1'
             if operation=='session' and self.managed_send:headers['X-ORRERY-Mobile-Managed-Send']='1'
             if attachment_label:headers['X-ORRERY-Attachment-Label']=attachment_label
