@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
-import math
+import threading
 from functools import lru_cache
 import hashlib
 import hmac
@@ -160,7 +160,11 @@ def _load_bridge():
     return ("ok", desc) if _valid_bridge(desc) else ("invalid", None)
 
 
-def _post_bridge(desc, data, sender, request):
+def _remaining(deadline, limit):
+    return limit if deadline is None else min(limit, deadline - time.monotonic())
+
+
+def _post_bridge(desc, data, sender, request, deadline=None):
     secret = bytes.fromhex(desc["secret"])
     payload = {
         "version": BRIDGE_VERSION,
@@ -181,7 +185,10 @@ def _post_bridge(desc, data, sender, request):
     parsed = urllib.parse.urlsplit(desc["url"])
     connection = None
     try:
-        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=BRIDGE_TIMEOUT)
+        timeout = _remaining(deadline, BRIDGE_TIMEOUT)
+        if timeout <= 0:
+            return "unconfirmed"
+        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=timeout)
         try:
             connection.connect()
         except TimeoutError:
@@ -189,6 +196,11 @@ def _post_bridge(desc, data, sender, request):
         except (OSError, http.client.HTTPException, ValueError):
             return _BRIDGE_UNREACHABLE
         try:
+            if deadline is not None:
+                timeout = _remaining(deadline, BRIDGE_TIMEOUT)
+                if timeout <= 0:
+                    return "unconfirmed"
+                connection.sock.settimeout(timeout)
             connection.request("POST", parsed.path, body=body, headers={
                 "Content-Type": "application/json",
                 "Content-Length": str(len(body)),
@@ -239,7 +251,7 @@ def _bridge_instance(runtime, database_url):
     return label if isinstance(label, str) and label else "local"
 
 
-def _send_bridge(runtime, data, database_url, *, peer):
+def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
     kind, desc = _load_bridge()
     if kind == "missing":
         return {"status": "app_offline" if peer else "unconfigured"}
@@ -265,7 +277,7 @@ def _send_bridge(runtime, data, database_url, *, peer):
         else:
             sender = dict(name=data["sender"], id=data["id"], instance=_bridge_instance(runtime, database_url))
             request = data["request"]
-        outcome = _post_bridge(desc, data, sender, request)
+        outcome = _post_bridge(desc, data, sender, request, deadline)
         if outcome is _BRIDGE_UNREACHABLE:
             try:
                 store.sticker_release(key, digest)
@@ -310,24 +322,47 @@ def send(runtime: PeerMailRuntime | None, sender, request_id, question, detail, 
         data["color"] = color
     if file is not None:
         data["file"] = file
-    if not runtime or not runtime.config.peers:
+    if not runtime or not runtime.config.sticker_targets:
+        if runtime and runtime.config.sticker_target:
+            return _remote(runtime, runtime.config.sticker_target, data, None)
         return _local(runtime, data, database_url)
 
-    # Claim before probing so a retry after a focus change cannot display twice.
+    deadline = time.monotonic() + ROUTE_TIMEOUT
+    targets = ["" if name == "@self" else name for name in runtime.config.sticker_targets]
+    pool = ThreadPoolExecutor(max_workers=min(8, len(targets)))
+    # Bound both SQLite waits and transport waits, including slow name resolution.
+    def run(fn, *args, **kwargs):
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        return pool.submit(fn, *args, **kwargs).result(timeout=max(0, deadline - time.monotonic()))
+
     key = ("", data["id"], request_id)
     digest = _digest(data)
     receipt = runtime.delivery_store.sticker_receipt
     try:
-        status = receipt(key, digest, outbound=True)
+        status = run(receipt, key, digest, outbound=True)
         if status == "claimed":
-            status = _route(runtime, data, database_url)
-            receipt(key, digest, status, outbound=True)
-    except sqlite3.Error:
+            status = _route(runtime, data, database_url, targets, deadline, pool)
+            run(receipt, key, digest, status, outbound=True)
+    except (TimeoutError, sqlite3.Error):
         return {"status": "unconfirmed"}
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     return {"status": status}
 
 
-def _local(runtime, data, database_url):
+def _remote(runtime, peer, data, deadline):
+    remote = data.copy()
+    if remote.pop("file", None) is not None:
+        remote["detail"] = _with_notice(data["detail"], "Remote stickers cannot open sender files.")
+    try:
+        status = runtime.client.deliver(peer, remote, deadline=deadline).get("status")
+    except PeerMailDeliveryError as exc:
+        return {"status": "unconfirmed", "reason": exc.code}
+    return {"status": status if isinstance(status, str) and status in RESULTS else "unconfirmed"}
+
+
+def _local(runtime, data, database_url, deadline=None):
     if sys.platform == "darwin":
         try:
             store = _store_for(runtime, database_url)
@@ -335,27 +370,83 @@ def _local(runtime, data, database_url):
             store = None
         if store is None:
             return {"status": "storage_unavailable"}
-        return _present(store, "", data)
+        return _present(store, "", data, deadline)
     if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
-        return _send_bridge(runtime, data, database_url, peer="")
+        return _send_bridge(runtime, data, database_url, peer="", deadline=deadline)
     return {"status": "unconfigured"}
 
 
+ROUTE_TIMEOUT = 8.0
 PROBE = {"kind": KIND, "probe": "idle-v1"}
 
 
 def _seconds(value):
-    if type(value) in (int, float) and 0 <= value < 2**31 and math.isfinite(value):
+    if type(value) in (int, float) and 0 <= value < 2**31:
         return int(value)
     return None
 
 
+def _console_visible(graphics):
+    """Require a logged-in console session and an awake main display."""
+    ptr = ctypes.c_void_p
+    graphics.CGMainDisplayID.restype = ctypes.c_uint32
+    display = graphics.CGMainDisplayID()
+    if not display or not graphics.CGDisplayIsActive(display) or graphics.CGDisplayIsAsleep(display):
+        return False
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    cf.CFRelease.argtypes = [ptr]
+    cf.CFRelease.restype = None
+    cf.CFDictionaryGetValue.argtypes = [ptr, ptr]
+    cf.CFDictionaryGetValue.restype = ptr
+    cf.CFStringCreateWithCString.argtypes = [ptr, ctypes.c_char_p, ctypes.c_uint32]
+    cf.CFStringCreateWithCString.restype = ptr
+    graphics.CGSessionCopyCurrentDictionary.restype = ptr
+    session = graphics.CGSessionCopyCurrentDictionary()
+    if not session:
+        return False
+
+    def flag(name):
+        key = cf.CFStringCreateWithCString(None, name, 0x08000100)  # UTF-8
+        if not key:
+            raise OSError("session key unavailable")
+        try:
+            return cf.CFDictionaryGetValue(session, key)
+        finally:
+            cf.CFRelease(key)
+
+    try:
+        yes = ptr.in_dll(cf, "kCFBooleanTrue").value
+        no = ptr.in_dll(cf, "kCFBooleanFalse").value
+        return (flag(b"kCGSSessionOnConsoleKey") == yes
+                and flag(b"kCGSessionLoginDoneKey") == yes
+                and flag(b"CGSSessionScreenIsLocked") in (None, no))
+    finally:
+        cf.CFRelease(session)
+
+
+def _app_socket():
+    directory = Path.home() / "Library/Caches/com.orrery.app/stickers"
+    for path in directory.glob("*.sock"):
+        if path.stem.isdecimal() and path.is_socket() and not path.is_symlink():
+            try:
+                os.kill(int(path.stem), 0)
+            except (OSError, OverflowError, ValueError):
+                continue
+            return True
+    return False
+
+
 def _screen():
     if sys.platform == "darwin":
-        if not HELPER.is_file():
-            return {"status": "helper_unavailable"}
         try:
+            if not HELPER.is_file() or not _app_socket():
+                return {"status": "app_offline"}
             graphics = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            if not _console_visible(graphics):
+                return {"status": "app_offline"}
+        except (AttributeError, OSError, ValueError):
+            return {"status": "app_offline"}
+        try:
             idle = graphics.CGEventSourceSecondsSinceLastEventType
             idle.argtypes = [ctypes.c_int32, ctypes.c_uint32]
             idle.restype = ctypes.c_double
@@ -372,11 +463,14 @@ def _screen():
     return {"status": "app_offline"}
 
 
-def _probe(runtime, peer):
+def _probe(runtime, peer, deadline):
+    now = time.monotonic()
+    if now >= deadline:
+        raise TimeoutError
     if not peer:
         return _screen()
     try:
-        result = runtime.client.deliver(peer, PROBE, deadline=time.monotonic() + 0.8)
+        result = runtime.client.deliver(peer, PROBE, deadline=min(deadline, now + 0.8))
     except PeerMailDeliveryError:
         return {"status": "app_offline"}
     # Older sticker-v1 receivers reject the probe before claiming a receipt.
@@ -387,45 +481,41 @@ def _probe(runtime, peer):
     return {"status": "disabled" if result == {"status": "disabled"} else "app_offline"}
 
 
-def _route(runtime, data, database_url):
-    remote = data.copy()
-    if remote.pop("file", None) is not None:
-        remote["detail"] = _with_notice(data["detail"], "Remote stickers cannot open sender files.")
-
+def _route(runtime, data, database_url, targets, deadline, pool):
     def display(peer):
+        if time.monotonic() >= deadline:
+            raise TimeoutError
         if not peer:
-            return _local(runtime, data, database_url)["status"]
-        try:
-            status = runtime.client.deliver(peer, remote).get("status")
-        except PeerMailDeliveryError:
-            return "unconfirmed"
-        return status if isinstance(status, str) and status in RESULTS else "unconfirmed"
+            return _local(runtime, data, database_url, deadline)["status"]
+        return _remote(runtime, peer, data, deadline)["status"]
 
-    peers = ["", *runtime.config.peers]
-    with ThreadPoolExecutor(max_workers=min(8, len(peers))) as pool:
-        screens = dict(zip(peers, pool.map(lambda peer: _probe(runtime, peer), peers)))
-        active = {p: r["idle_seconds"] for p, r in screens.items() if "idle_seconds" in r}
-        if not active:
-            return "disabled" if {"status": "disabled"} in screens.values() else "app_offline"
-        outcomes = []
-        if None not in active.values():
-            best = min(active.values())
-            winners = [p for p, idle in active.items() if idle == best]
-            if len(winners) == 1:
-                status = display(winners[0])
-                if len(active) == 1 or status not in {"app_offline", "helper_unavailable", "display_failed",
-                                                       "mac_required", "unconfigured", "unconfirmed"}:
-                    return status
-                del active[winners[0]]
-                outcomes.append(status)
-        outcomes.extend(pool.map(display, active))
-        for status in ("id_conflict", "shown", "unconfirmed", "rate_limited"):
-            if status in outcomes:
+    def batch(fn, peers):
+        jobs = [pool.submit(fn, peer) for peer in peers]
+        return [job.result(timeout=max(0, deadline - time.monotonic())) for job in jobs]
+
+    screens = batch(lambda peer: _probe(runtime, peer, deadline), targets)
+    active = {p: r["idle_seconds"] for p, r in zip(targets, screens) if "idle_seconds" in r}
+    if not active:
+        return "disabled" if {"status": "disabled"} in screens else "app_offline"
+    outcomes = []
+    if None not in active.values():
+        best = min(active.values())
+        winners = [p for p, idle in active.items() if idle == best]
+        if len(winners) == 1:
+            status, = batch(display, winners)
+            if len(active) == 1 or status not in {"app_offline", "helper_unavailable", "display_failed",
+                                                  "mac_required", "unconfigured", "unconfirmed"}:
                 return status
-        return outcomes[0]
+            del active[winners[0]]
+            outcomes.append(status)
+    outcomes.extend(batch(display, active))
+    for status in ("id_conflict", "shown", "unconfirmed", "rate_limited"):
+        if status in outcomes:
+            return status
+    return outcomes[0]
 
 
-def _display(item, *, agent=None):
+def _display(item, *, agent=None, deadline=None):
     if sys.platform != "darwin":
         return "mac_required"
     request = {"display": 0, "seconds": 600, "items": [item]}
@@ -433,10 +523,13 @@ def _display(item, *, agent=None):
     if agent:
         env["AGENT_NAME"] = agent
     try:
+        timeout = _remaining(deadline, 3)
+        if timeout <= 0:
+            return "unconfirmed"
         process = subprocess.run(
             [str(HELPER), "stickers" if agent else "peer-stickers"], input=json.dumps(request).encode(),
             env=env, cwd="/",
-            capture_output=True, timeout=3, start_new_session=True,
+            capture_output=True, timeout=timeout, start_new_session=True,
         )
     except OSError:
         return "helper_unavailable"
@@ -454,6 +547,14 @@ def _display(item, *, agent=None):
             and ack.get("ids") == [item["id"]] else "unconfirmed")
 
 
+_probe_lock = threading.Lock()
+
+
+@lru_cache(maxsize=64)
+def _cached_screen(peer, second):
+    return _screen()
+
+
 def receive(runtime: PeerMailRuntime, peer: str, data: dict):
     # peer is selected by the mTLS certificate pin, never a field in data.
     if not isinstance(peer, str) or not peer:
@@ -461,7 +562,8 @@ def receive(runtime: PeerMailRuntime, peer: str, data: dict):
     if peer not in runtime.config.sticker_sources:
         return 200, {"status": "disabled"}
     if data == PROBE and LABEL_PATTERN.fullmatch(peer):
-        return 200, _screen()
+        with _probe_lock:
+            return 200, _cached_screen(peer, int(time.monotonic())).copy()
     if not LABEL_PATTERN.fullmatch(peer) or not _valid(data):
         return 200, {"status": "invalid"}
     if isinstance(sys.platform, str) and sys.platform.startswith("linux"):
@@ -469,7 +571,7 @@ def receive(runtime: PeerMailRuntime, peer: str, data: dict):
     return 200, _present(runtime.delivery_store, peer, data)
 
 
-def _present(store, peer, data):
+def _present(store, peer, data, deadline=None):
     # An empty peer is reserved for the locally authenticated owner.
     key = (peer, data["id"], data["request"])
     digest = _digest(data)
@@ -492,7 +594,8 @@ def _present(store, peer, data):
                     item["file"] = path
                 else:
                     item["detail"] = _with_notice(item["detail"], "Local file missing or unreadable.")
-            status = _display(item, agent=data["sender"])
+            options = {"deadline": deadline} if deadline is not None else {}
+            status = _display(item, agent=data["sender"], **options)
         try:
             receipt(key, digest, status)
         except sqlite3.Error:

@@ -661,6 +661,7 @@ class PeerMailConfig:
     created_at: int | None = None
     sticker_target: str | None = None
     sticker_sources: frozenset[str] = frozenset()
+    sticker_targets: tuple[str, ...] = ()
 
 
 def _resolve_config_path(raw: Any, base_dir: Path, *, field: str) -> Path:
@@ -734,6 +735,13 @@ def load_peer_mail_config(path: str | Path) -> PeerMailConfig:
         )
 
     target = data.get("sticker_target")
+    targets = data.get("sticker_targets", [])
+    if "sticker_targets" in data and (
+        target is not None or not isinstance(targets, list) or not targets
+        or any(not isinstance(t, str) or (t != "@self" and t not in peers) for t in targets)
+        or len(set(targets)) != len(targets)
+    ):
+        raise ValueError("sticker_targets must list distinct paired computers or @self without sticker_target")
     sources = data.get("sticker_sources", [])
     if target is not None and (not isinstance(target, str) or target not in peers):
         raise ValueError("sticker_target must name one paired computer")
@@ -762,6 +770,7 @@ def load_peer_mail_config(path: str | Path) -> PeerMailConfig:
         config_path=cfg_path.resolve(),
         created_at=created_at,
         sticker_target=target,
+        sticker_targets=tuple(targets),
         sticker_sources=frozenset(sources),
     )
 
