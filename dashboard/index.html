@@ -36769,6 +36769,7 @@ window.EffortSlider={
     const element=(tag,className,text)=>{const e=document.createElement(tag);e.className=className;if(text)e.textContent=text;return e;};
     if(!choices.length){host.append(element('span','effort-not-supported','Not supported'));return;}
     const title=v=>v==='xhigh'?'X-high':v[0].toUpperCase()+v.slice(1);
+    const unobserved=live&&(value==null||(typeof value==='string'&&!value.trim()));
     let selected=choices.includes(value)?value:null;
     const control=element('div','effort-orbit'),output=element('output','effort-value');
     const input=element('input','effort-range');input.type='range';input.name='spawnEffort';
@@ -36792,8 +36793,9 @@ window.EffortSlider={
       const neutral=selected===null,index=neutral?(choices.length-1)/2:choices.indexOf(selected),x=position(index);
       control.classList.toggle('is-default',neutral);
       input.value=neutral?Math.floor(choices.length/2):index;
-      input.setAttribute('aria-valuetext',neutral?'Default':title(selected));
-      output.textContent=neutral?'Default':title(selected);
+      const label=neutral?(unobserved?'Not observed':'Default'):title(selected);
+      input.setAttribute('aria-valuetext',label);
+      output.textContent=label;
       output.style.left=`clamp(36px, ${x/3}%, calc(100% - 36px))`;
       [halo,ring,dot].forEach(e=>{e.setAttribute('cx',x);e.setAttribute('cy',y(x));});
       progress.setAttribute('stroke-dasharray',(neutral||choices.length===1?0:index/(choices.length-1)*100)+' 100');
