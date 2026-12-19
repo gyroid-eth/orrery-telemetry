@@ -140,15 +140,18 @@ def test_phone_boundary(enabled, tmp_path):
             client.close()
             return result.status, data
         status, data=request()
+        assert status==200 and b'Private' not in data
+        status, data=request(**{'X-ORRERY-Mobile-Demo-Mask':'1'})
         assert status==200 and b'Private' in data
         demo_state.clear()
-        status, data=request()
+        status, data=request(**{'X-ORRERY-Mobile-Demo-Mask':'1'})
         assert status==200 and b'Private' not in data
         demo_state['on']=True
         for hdrs in (dict(Origin='https://wrong.test'),dict(Host='wrong.test'),{'Tailscale-User-Login':'wrong'}):
             status, data=request('/reply',**hdrs)
             assert status==403 and b'Private' not in data
-        assert request('/reply')[0]==(200 if enabled else 403)
+        status, data=request('/reply')
+        assert status==(200 if enabled else 403) and b'Private' not in data
         if enabled:
             assert calls[-1][1]['text']=='実値'
 
@@ -363,9 +366,52 @@ def test_demo_summary_never_reuses_plaintext():
     assert 'Private' not in str(relay.Handler._project_stickers(handler,page,summary=True))
     state['on']=True
     assert 'Private' not in str(relay.Handler._project_stickers(handler,page,summary=True))
-    assert 'Private' in str(relay.Handler._project_stickers(handler,page))
-    state.clear()
+    assert 'Private' not in str(relay.Handler._project_stickers(handler,page,summary=True,partial_mask=True))
     assert 'Private' not in str(relay.Handler._project_stickers(handler,page))
+    assert 'Private' in str(relay.Handler._project_stickers(handler,page,partial_mask=True))
+    state.clear()
+    assert 'Private' not in str(relay.Handler._project_stickers(handler,page,partial_mask=True))
+
+
+def test_peer_stickers_demo_mask_header_boundary(tmp_path, monkeypatch):
+    from test_peer_relay_bridge import _make_bridge_stack, _teardown_bridge_stack
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    try:
+        upstream_port = stack['dash_httpd'].server_port
+        demo_state = {'on': True}
+        cfg = relay.Config('owner@example.test', 'https://phone.example.ts.net',
+                           upstream_port=upstream_port, input_enabled=True, phone_policy_reviewed=True)
+        srv = relay.make_server(cfg, store=Store(), test_port=0,
+                                demo_client=SimpleNamespace(status=lambda: demo_state))
+        srv.mobile_upstream.sticker_bridge = notes.Bridge(cfg)
+        item = dict(key='a'*32, revision=1, created=100, name='PeerAgent',
+                    question='Peer Private', detail='Peer Detail', origin_instance='b'*32)
+        orig_peer_relay = srv.mobile_upstream.peer_relay
+        def peer_relay_stub(method, machine, target, **kw):
+            status, ctype, raw, extra, head_len = orig_peer_relay(method, machine, target, **kw)
+            assert status == 200
+            assert 'x-orrery-mobile-demo-mask' not in {k.lower() for k in stack['recorded'][-1]['headers']}
+            return 200, 'application/json', json.dumps(dict(
+                origin_instance='b'*32, revision=1, count=1, items=[item], before=None)).encode(), [], None
+        srv.mobile_upstream.peer_relay = peer_relay_stub
+        with serving(srv) as port:
+            def get_peer(**overrides):
+                headers = {'Host': 'phone.example.ts.net', 'Tailscale-User-Login': cfg.owner_login, **overrides}
+                con = http.client.HTTPConnection('localhost', port)
+                con.request('GET', '/view/peer-relay/node-b/view/stickers', headers=headers)
+                res = con.getresponse()
+                data = json.loads(res.read())
+                con.close()
+                return res.status, data
+            status, data = get_peer()
+            assert status == 200 and data['items'][0]['question'] == '••••' and data['items'][0]['name'] == ''
+            status, data = get_peer(**{'X-ORRERY-Mobile-Demo-Mask': '1'})
+            assert status == 200 and data['items'][0]['question'] == 'Peer Private' and data['items'][0]['name'] == 'PeerAgent'
+            demo_state.clear()
+            status, data = get_peer(**{'X-ORRERY-Mobile-Demo-Mask': '1'})
+            assert status == 200 and data['items'][0]['question'] == '••••'
+    finally:
+        _teardown_bridge_stack(stack)
 
 
 @pytest.mark.parametrize('outcome',['shown','unconfirmed'])
@@ -475,6 +521,7 @@ class El{
   this.tagName=tag.toUpperCase();this.children=[];this.attrs={};this.className='';
   this.classList={add:(...c)=>{for(const x of c)if(!this.className.split(/\\s+/).includes(x))this.className=(this.className?this.className+' ':'')+x;}};
   this.hidden=false;this.open=false;this.disabled=false;this.value='';this._text='';this.dataset={};this.parentNode=null;
+  this.replaceCount=0;
  }
  set textContent(v){this._text=String(v);this.children=[];}
  get textContent(){return this.children.length?this.children.map(c=>c.nodeType===3?c.data:c.textContent).join(''):this._text;}
@@ -486,7 +533,7 @@ class El{
    item.parentNode=this;this.children.push(item);
   }
  }
- replaceChildren(...nodes){this.children=[];this.append(...nodes);}
+ replaceChildren(...nodes){this.replaceCount++;this.children=[];this.append(...nodes);}
  querySelector(sel){
   const cls=sel.startsWith('.')?sel.slice(1):null;
   for(const c of this.children){
@@ -509,15 +556,15 @@ const html=new El('html'),body=new El('body'),reader=new El('dialog');
 const observers=[];
 global.NodeFilter={SHOW_TEXT:4};
 global.AbortSignal={timeout:()=>undefined};
-global.crypto={randomUUID:()=>'11111111-1111-4111-8111-111111111111'};
+let uuidSeq=0;
+global.crypto={randomUUID:()=>`11111111-1111-4111-8111-11111111111${++uuidSeq}`};
 global.document={
  documentElement:html,body,
  createElement:t=>new El(t),createElementNS:(_ns,t)=>new El(t),
  getElementById:id=>id==='terminal-sheet'?reader:null,
- createTreeWalker:()=>({nextNode:()=>null}),
 };
 global.location={pathname:'/',hash:''};
-const visited=[],posted=[];
+const visited=[],posted=[],fetches=[];
 const maskText=s=>String(s).replace(/demo-user/g,'*********').replace(/demo-host/g,'*********').replace(/Orchid/g,'******');
 const maskNode=el=>{
  for(const c of el.children||[]){
@@ -530,55 +577,127 @@ global.window={
  addEventListener(){},
  AGENTSTACK_DEMO:{portraitURL:n=>'/view/portrait?name='+encodeURIComponent(n)},
  OrreryMobileTerminal:{available:()=>true,canLeave:()=>true,current:()=>'OtherAgent',open:(n)=>visited.push(n)},
- OrreryDemo:{on:true,mask:maskText,maskContent:maskNode},
 };
-global.MutationObserver=class{constructor(fn){this.fn=fn;observers.push(this);}observe(){}};
-const origin='a'.repeat(32),key='b'.repeat(32);
-const row={key,revision:2,created:100,name:'OrchidAgent',question:'Check /Users/demo-user/notes on demo-host?',detail:'Details for Orchid on demo-host.',color:'gold',origin_instance:origin};
-global.fetch=async(url,init)=>{
- if(init?.method==='POST'){posted.push([url,JSON.parse(init.body)]);return {ok:true,status:200,json:async()=>({status:200})};}
- return {ok:true,status:200,json:async()=>({origin_instance:origin,revision:row.revision,count:1,items:[row],before:null,writable:true})};
+global.MutationObserver=class{
+ constructor(fn){this.fn=fn;this.target=null;this.opts=null;observers.push(this);}
+ observe(target,opts){this.target=target;this.opts=opts||{};}
+};
+function triggerAttr(target,attr){
+ for(const o of observers){
+  if(o.target!==target||!o.opts.attributes)continue;
+  if(Array.isArray(o.opts.attributeFilter)&&!o.opts.attributeFilter.includes(attr))continue;
+  o.fn([{type:'attributes',target,attributeName:attr}]);
+ }
+}
+const origin='a'.repeat(32),key='b'.repeat(32),key2='d'.repeat(32);
+const plainRow={key,revision:2,created:100,name:'OrchidAgent',question:'Check /Users/demo-user/notes on demo-host?',detail:'Details for Orchid on demo-host.',color:'gold',origin_instance:origin};
+const secondRow={key:key2,revision:2,created:95,name:'OrchidTwo',question:'Second /Users/demo-user task',detail:'Second detail.',color:'blue',origin_instance:origin};
+let serverDemoOn=false;
+let activeRows=[plainRow,secondRow];
+global.fetch=async(url,init={})=>{
+ if(init.method==='POST'){
+  const body=JSON.parse(init.body);
+  posted.push([url,body]);
+  activeRows=activeRows.filter(r=>r.key!==body.key);
+  return {ok:true,status:200,json:async()=>({status:200})};
+ }
+ if(!url.startsWith('/view/peer-relay/')){
+  return {ok:true,status:200,json:async()=>({origin_instance:'e'.repeat(32),revision:1,count:0,items:[],before:null,writable:true})};
+ }
+ const hdrs=init.headers||{};
+ fetches.push([url,hdrs['X-ORRERY-Mobile-Demo-Mask']||null]);
+ const maskOnServer=serverDemoOn&&hdrs['X-ORRERY-Mobile-Demo-Mask']!=='1';
+ const items=activeRows.map(r=>maskOnServer?{...r,name:'',question:'••••',detail:'••••'}:r);
+ return {ok:true,status:200,json:async()=>({origin_instance:origin,revision:plainRow.revision,count:items.length,items,before:null,writable:true})};
 };
 eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};',
  '={observe,peers,open,pill,deck};'));
 (async()=>{
- html.dataset.demo='on';
  const {observe,peers,open,pill,deck}=window.OrreryStickers;
- peers([{name:'demo-host',online:true,stats:{origin_instance:origin,revision:1,count:1,items:[{key,revision:1,created:90,name:'',question:'••••',origin_instance:origin}]}}]);
- observe({origin_instance:origin,revision:2,count:1,items:[{key,revision:2,created:100,name:'',question:'••••',origin_instance:origin}]},'demo-host');
+ // 1. demo-sync.js not loaded (no data-demo-sync, no data-demo) -> fail-closed!
+ peers([{name:'demo-host',online:true,stats:{origin_instance:origin,revision:1,count:2,items:[{key,revision:1,created:90,name:'',question:'••••',origin_instance:origin}]}}]);
+ observe({origin_instance:origin,revision:2,count:2,items:[{key,revision:2,created:100,name:'',question:'••••',origin_instance:origin}]},'demo-host');
  await new Promise(r=>setTimeout(r,20));
- assert.equal(pill.querySelector('.sticker-summary').textContent,'Check /Users/*********/notes on *********?');
- // Toggle Demo off -> raw pill summary restores; fail-closed if data-demo="on" without OrreryDemo.
- html.dataset.demo='off';window.OrreryDemo.on=false;
- for(const o of observers)o.fn();
- assert.equal(pill.querySelector('.sticker-summary').textContent,row.question);
- html.dataset.demo='on';window.OrreryDemo=undefined;
- for(const o of observers)o.fn();
  assert.equal(pill.querySelector('.sticker-summary').textContent,'••••');
- window.OrreryDemo={on:true,mask:maskText,maskContent:maskNode};
- for(const o of observers)o.fn();
- assert.equal(pill.querySelector('.sticker-summary').textContent,'Check /Users/*********/notes on *********?');
  await open();
- const card=deck.querySelector('.sticker-card');
+ let card=deck.querySelector('.sticker-card');
+ assert.equal(card.querySelector('.sticker-face'),null);
+ assert.equal(card.querySelector('.sticker-grow').textContent,'••••');
+ assert.equal(card.children[1].textContent,'••••');
+ assert.equal(card.children[2].textContent,'••••');
+ assert.equal(card.querySelector('.sticker-field').children[0].type,'password');
+ assert.equal(card.children[0].children[1].attrs['aria-label'],'Dismiss without replying');
+
+ // 2. data-demo-sync alone changing undefined -> ready (initial Demo OFF, data-demo unset) -> recovers unmasked!
+ html.dataset.demoSync='ready';
+ triggerAttr(html,'data-demo-sync');
+ await new Promise(r=>setTimeout(r,20));
+ card=deck.querySelector('.sticker-card');
+ assert.equal(card.children[1].textContent,plainRow.question);
+ assert.equal(card.querySelector('.sticker-field').children[0].type,'text');
+
+ // 3. Repeated ready mutations (4s poll) -> 0 wasted re-renders and input node is preserved!
+ const savedInput=card.querySelector('.sticker-field').children[0];
+ savedInput.value='Keep draft';savedInput.oninput();
+ const beforeDeckReplaces=deck.replaceCount,beforePillReplaces=pill.replaceCount,beforeFetches=fetches.length;
+ html.dataset.demoSync='ready';
+ triggerAttr(html,'data-demo-sync');
+ await new Promise(r=>setTimeout(r,20));
+ assert.equal(deck.replaceCount,beforeDeckReplaces);
+ assert.equal(pill.replaceCount,beforePillReplaces);
+ assert.equal(fetches.length,beforeFetches);
+ assert.strictEqual(deck.querySelector('.sticker-field').children[0],savedInput);
+
+ // 4. failed -> ready recovery (Demo OFF).
+ html.dataset.demoSync='failed';
+ triggerAttr(html,'data-demo-sync');
+ assert.equal(deck.querySelector('.sticker-card').children[1].textContent,'••••');
+ assert.equal(deck.querySelector('.sticker-field').children[0].type,'password');
+ html.dataset.demoSync='ready';
+ triggerAttr(html,'data-demo-sync');
+ assert.equal(deck.querySelector('.sticker-card').children[1].textContent,plainRow.question);
+ assert.equal(deck.querySelector('.sticker-field').children[0].value,'Keep draft');
+
+ // 5. Server Demo ON while client still OFF (4s lag window) -> server returns masked placeholder ->
+ //    client transitions to Demo ON + maskContent ready -> re-fetches ONCE with X-ORRERY-Mobile-Demo-Mask: 1!
+ serverDemoOn=true;
+ deck.close();
+ observe({origin_instance:origin,revision:3,count:2,items:[{key,revision:3,created:101,name:'',question:'••••',origin_instance:origin}]},'demo-host');
+ plainRow.revision=3;
+ await new Promise(r=>setTimeout(r,20));
+ assert.equal(fetches[fetches.length-1][1],null);
+ assert.equal(pill.querySelector('.sticker-summary').textContent,'••••');
+
+ // 5b. OrreryDemo with mask only (no maskContent) -> treated as unready -> fail-closed!
+ window.OrreryDemo={on:true,mask:maskText};
+ html.dataset.demo='on';
+ triggerAttr(html,'data-demo');
+ assert.equal(pill.querySelector('.sticker-summary').textContent,'••••');
+
+ // 5c. OrreryDemo.maskContent becomes ready (demo-sync transitions pending -> ready) -> re-fetches ONCE with header!
+ html.dataset.demoSync='pending';
+ triggerAttr(html,'data-demo-sync');
+ window.OrreryDemo={on:true,mask:maskText,maskContent:maskNode};
+ html.dataset.demoSync='ready';
+ const fetchCountBefore=fetches.length;
+ triggerAttr(html,'data-demo-sync');
+ await new Promise(r=>setTimeout(r,20));
+ assert.equal(fetches.length,fetchCountBefore+1);
+ assert.equal(fetches[fetches.length-1][1],'1');
+ assert.equal(pill.querySelector('.sticker-summary').textContent,'Check /Users/*********/notes on *********?');
+
+ // 6. Open deck in Demo ON: portrait, masked labels, type=text, Open sender Reader, reply, and dismiss.
+ await open();
+ card=deck.querySelector('.sticker-card');
  assert.equal(card.querySelector('.sticker-face').src,'/view/portrait?name=OrchidAgent%40demo-host');
  assert.equal(card.querySelector('.sticker-grow').textContent,'******Agent · *********');
  assert.equal(card.children[1].textContent,'Check /Users/*********/notes on *********?');
  assert.equal(card.children[2].textContent,'Details for ****** on *********.');
  const input=card.querySelector('.sticker-field').children[0];
- const send=card.querySelector('.sticker-field').children[1];
  assert.equal(input.type,'text');
  input.value='Reply with /Users/demo-user';
  input.oninput();
- // Toggle Demo off/on while deck is open -> preserves draft and re-masks deck cleanly.
- html.dataset.demo='off';window.OrreryDemo.on=false;
- for(const o of observers)o.fn();
- await new Promise(r=>setTimeout(r,20));
- assert.equal(deck.querySelector('.sticker-card').children[1].textContent,row.question);
- assert.equal(deck.querySelector('.sticker-field').children[0].value,'Reply with /Users/demo-user');
- html.dataset.demo='on';window.OrreryDemo.on=true;
- for(const o of observers)o.fn();
- assert.equal(deck.querySelector('.sticker-card').children[1].textContent,'Check /Users/*********/notes on *********?');
- const openReaderBtn=deck.querySelector('.sticker-card').children[0].children[2];
+ const openReaderBtn=card.children[0].children[2];
  assert.equal(openReaderBtn.attrs['aria-label'],'Open sender Reader');
  openReaderBtn.onclick();
  assert.deepStrictEqual(visited,['OrchidAgent@demo-host']);
@@ -587,9 +706,20 @@ eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};',
  await new Promise(r=>setTimeout(r,20));
  assert.equal(posted[0][0],'/view/peer-relay/demo-host/view/stickers/reply');
  assert.equal(posted[0][1].text,'Reply with /Users/demo-user');
- // Anonymous !r.name row stays masked with password input.
- row.name='';row.revision=3;
- observe({origin_instance:origin,revision:3,count:1,items:[{key,revision:3,created:101,name:'',question:'Hidden',origin_instance:origin}]},'demo-host');
+ assert.equal(posted[0][1].key,key);
+
+ // 7. Dismiss second sticker in Demo ON -> no text field, real key & target!
+ const dismissBtn=deck.querySelector('.sticker-card').children[0].children[3];
+ assert.equal(dismissBtn.attrs['aria-label'],'Dismiss without replying');
+ dismissBtn.onclick();
+ await new Promise(r=>setTimeout(r,20));
+ assert.equal(posted[1][0],'/view/peer-relay/demo-host/view/stickers/dismiss');
+ assert.equal(posted[1][1].key,key2);
+ assert.equal('text' in posted[1][1],false);
+
+ // 8. Anonymous !r.name row stays masked with password input.
+ plainRow.name='';plainRow.revision=4;activeRows=[plainRow];
+ observe({origin_instance:origin,revision:4,count:1,items:[{key,revision:4,created:102,name:'',question:'Hidden',origin_instance:origin}]},'demo-host');
  await new Promise(r=>setTimeout(r,20));
  await open();
  const anon=deck.querySelector('.sticker-card');

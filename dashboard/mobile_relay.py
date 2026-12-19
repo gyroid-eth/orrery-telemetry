@@ -977,13 +977,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self):self.do_GET()
 
-    def _project_stickers(self, page, *, summary=False):
+    def _sticker_partial_mask(self):
+        return self.headers.get_all('X-ORRERY-Mobile-Demo-Mask', []) == ['1']
+
+    def _project_stickers(self, page, *, summary=False, partial_mask=False):
         result = dict(page, writable=bool(self.server.mobile_can_send()) and page.get("writable", True) is True)
         if page.get('items'):
-            try:
-                mask = summary or type(self.server.mobile_demo.status().get('on')) is not bool
-            except (OSError, ValueError, TypeError, AttributeError):
+            if summary:
                 mask = True
+            else:
+                try:
+                    demo_on = self.server.mobile_demo.status().get('on')
+                    if demo_on is False:
+                        mask = False
+                    elif demo_on is True:
+                        mask = not partial_mask
+                    else:
+                        mask = True
+                except (OSError, ValueError, TypeError, AttributeError):
+                    mask = True
             if mask:
                 result['items']=[dict(row, name='', question='••••', detail='••••') for row in page['items']]
         return result
@@ -992,7 +1004,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.server.mobile_stickers:
                 page = self.server.mobile_stickers(action, **fields)
-                return self._project_stickers(page)
+                return self._project_stickers(page, partial_mask=self._sticker_partial_mask())
         except (ValueError, OSError, TypeError, http.client.HTTPException):
             pass
         return {'status':503}
@@ -1330,7 +1342,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if relay_path == '/view/stickers' and status == 200:
             try:
-                page = self._project_stickers(mobile_input.decode_json(raw_resp,max_bytes=512*1024))
+                page = self._project_stickers(
+                    mobile_input.decode_json(raw_resp,max_bytes=512*1024),
+                    partial_mask=self._sticker_partial_mask(),
+                )
                 raw_resp = json.dumps(page, separators=(',', ':')).encode()
                 ctype = 'application/json'
             except (ValueError, TypeError, AttributeError, KeyError):

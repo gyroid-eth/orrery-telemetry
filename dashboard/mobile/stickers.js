@@ -16,20 +16,16 @@ const pill=make('div','sticker-pill'),deck=make('dialog','sticker-deck'),reader=
 deck.setAttribute('aria-label','Stickers');pill.hidden=true;document.body.append(pill,deck);
 const sources=new Map(),drafts=new Map(),operations=new Map();
 let fresh=null,selected=null,listing=false,busy=false,previous='',loading=false,notice='';
-const masked=()=>document.documentElement.dataset.demo==='on';
-const maskAvailable=()=>{
- const demo=window.OrreryDemo;
- return Boolean(demo?.on&&(typeof demo.maskContent==='function'||typeof demo.mask==='function'));
-};
-const demoBlocked=()=>masked()&&!maskAvailable();
+const syncReady=()=>document.documentElement?.dataset?.demoSync==='ready';
+const masked=()=>document.documentElement?.dataset?.demo==='on';
+const maskReady=()=>Boolean(window.OrreryDemo?.on&&typeof window.OrreryDemo.maskContent==='function');
+const canPartialMask=()=>syncReady()&&masked()&&maskReady();
+const demoBlocked=()=>!syncReady()||(masked()&&!maskReady());
+const demoKey=()=>`${syncReady()}:${masked()}:${maskReady()}`;
+let demoState=demoKey();
 function applyMask(el){
  const demo=window.OrreryDemo;
- if(!demo?.on||!el)return;
- if(typeof demo.maskContent==='function'){demo.maskContent(el);return;}
- if(typeof demo.mask==='function'){
-  const walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
-  for(let node=walk.nextNode();node;node=walk.nextNode())node.data=demo.mask(node.data);
- }
+ if(demo?.on&&typeof demo.maskContent==='function'&&el)demo.maskContent(el);
 }
 const total=()=>Array.from(sources.values()).reduce((n,s)=>n+s.count,0);
 const stale=()=>Array.from(sources.values()).some(s=>s.stale&&s.count);
@@ -87,7 +83,9 @@ async function read(s,more=false){
  const before=more?s.before:null;
  s.pending=(async()=>{
   try{
-   const response=await fetch(s.prefix+'/view/stickers'+(before?'?before='+before:''),{cache:'no-store',signal:AbortSignal.timeout(12000)});
+   const headers=canPartialMask()?{'X-ORRERY-Mobile-Demo-Mask':'1'}:undefined;
+   const response=await fetch(s.prefix+'/view/stickers'+(before?'?before='+before:''),
+    {cache:'no-store',...(headers?{headers}:{}),signal:AbortSignal.timeout(12000)});
    if(!response.ok)throw Error();
    const page=await response.json();
    if(!Array.isArray(page.items)||page.items.length>50||!page.items.every(valid)||!Number.isSafeInteger(page.count)
@@ -240,9 +238,20 @@ function render(){
 }
 deck.addEventListener('close',()=>{deck.replaceChildren();badge();});
 new MutationObserver(()=>{
+ const next=demoKey();
+ if(next===demoState)return;
+ demoState=next;
  badge();render();
- if(deck.open&&!masked())Promise.all(Array.from(sources.values(),s=>read(s))).then(render);
-}).observe(document.documentElement,{attributes:true,attributeFilter:['data-demo']});
+ if(!demoBlocked()){
+  const hasMasked=s=>s.rows.some(r=>!r.name)||(fresh?.source===s&&!fresh.name);
+  const targets=Array.from(sources.values()).filter(hasMasked);
+  if(targets.length)Promise.all(targets.map(async s=>{
+   if(s.pending)await s.pending;
+   if(sources.get(s.name)===s&&!demoBlocked()&&hasMasked(s))await read(s);
+   if(sources.get(s.name)===s&&fresh?.source===s&&s.rows[0]&&s.rows[0].revision>=fresh.revision)fresh=s.rows[0];
+  })).then(()=>{badge();render();});
+ }
+}).observe(document.documentElement,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
 function fromPush(){
  if(location.hash==='#stickers'){history.replaceState(history.state,'',location.pathname);open();}
 }
