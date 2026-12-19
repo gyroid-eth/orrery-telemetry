@@ -60,6 +60,19 @@ def test_one_observation_does_not_send(tmp_path):
     assert len(sent) == 1
 
 
+def test_an_empty_scan_before_any_journal_breaks_the_two_observations(tmp_path):
+    path = tmp_path / "turn-stalls.json"
+    sent = []
+    watcher = monitor(path, sent)
+    watcher.tick([sample()], now=NOW)
+    watcher.tick([], now=NOW + 10)
+    assert not path.exists()
+    watcher.tick([sample()], now=NOW + 20)
+    assert not sent
+    watcher.tick([sample()], now=NOW + 30)
+    assert len(sent) == 1
+
+
 def test_restart_does_not_send_the_same_stall_again(tmp_path):
     path = tmp_path / "turn-stalls.json"
     sent = []
