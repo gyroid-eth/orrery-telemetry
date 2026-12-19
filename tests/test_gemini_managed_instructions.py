@@ -96,10 +96,15 @@ def test_setup_writes_the_shared_block_and_keeps_other_servers(tmp_path):
     current = b'For user decisions or actions, call'
     closing = b' Answered elsewhere? Reuse `request_id` with `close=true`.'
     assert before.count(current) == 1 and before.count(closing) == 1
-    released = before.replace(current, b'When asking the user to choose or act, call').replace(closing, b'')
-    target.write_bytes(released)
-    assert _run(home, env).returncode == 0
-    assert target.read_bytes() == before
+    fallback = (b' Unavailable or needs `sender_token`? Run `' + str(home).encode()
+                + b'/bin/agentstack-sticker --request-id ID --question TEXT` (to close: `--request-id ID --close`).')
+    assert before.count(fallback) == 1
+    without_fallback = before.replace(fallback, b'')
+    released = without_fallback.replace(current, b'When asking the user to choose or act, call').replace(closing, b'')
+    for prior in (without_fallback, released):
+        target.write_bytes(prior)
+        assert _run(home, env).returncode == 0
+        assert target.read_bytes() == before
     assert _run(home, env, "--check-instructions").returncode == 0
     assert _run(home, env).returncode == 0
     assert target.read_bytes() == before

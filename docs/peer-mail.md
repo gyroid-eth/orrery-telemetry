@@ -344,7 +344,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
 
 回答を画面にも残したいときは、`/sticker 付箋を閉じると承認になる？` のように質問します。Claude Code、dsh、Hermes、Antigravity では `/sticker`、Codex では `$sticker` を使います。ORRERY の入力欄では `/sticker` の候補を選ぶと担当に合う記号が入ります。付箋の見出しに結論が出て、開くと補足が読めます。画面に出せない場合も回答は会話に残ります。
 
-対応する Mac 版のアプリと Mail を更新し、管理対象の指示の更新を適用してからエージェントを新しく起動します。Claude Code、Codex、dsh、Hermes、Antigravity の共通指示では、利用者の判断や手作業が必要なときに会話に質問を残し、機密を含まない要点を `send_sticker` で出すよう求めます。表示先の指定がなければ、手元の Mac で確認済みの担当名を使います。閉じても回答にはなりません。画面に出せないときも会話で確認できます。
+対応する Mac 版のアプリと Mail を更新し、管理対象の指示の更新を適用してからエージェントを新しく起動します。Claude Code、Codex、dsh、Hermes、Antigravity の共通指示では、利用者の判断や手作業が必要なときに会話に質問を残し、機密を含まない要点を `send_sticker` で出すよう求めます。このツールが無いか `sender_token` を要るときは `agentstack-sticker` を使います。表示先の指定がなければ、手元の Mac で確認済みの担当名を使います。閉じても回答にはなりません。画面に出せないときも会話で確認できます。
 
 Peer Mail が無効（`enabled: false`）のときは手元の Mac に表示します。旧 Mail でも質問の表示と Reader は使えます。手元の付箋からの返信と添付には [Mail の切り替え](instance-scope-cutover.md) が必要です。
 

@@ -276,7 +276,7 @@ message from the server before acting on it and flag it to the user.
 
 ## Asking the user
 
-For user decisions or actions, call `send_sticker` once if available (non-sensitive summary only). Always ask in chat, even on failure. Answered elsewhere? Reuse `request_id` with `close=true`.
+For user decisions or actions, call `send_sticker` once if available (non-sensitive summary only). Always ask in chat, even on failure. Answered elsewhere? Reuse `request_id` with `close=true`. Unavailable or needs `sender_token`? Run `__AGENTSTACK_HOME__/bin/agentstack-sticker --request-id ID --question TEXT` (to close: `--request-id ID --close`).
 
 ## Showing Files
 
