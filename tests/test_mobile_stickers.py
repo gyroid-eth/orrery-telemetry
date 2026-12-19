@@ -386,13 +386,14 @@ def test_peer_stickers_demo_mask_header_boundary(tmp_path, monkeypatch):
         srv.mobile_upstream.sticker_bridge = notes.Bridge(cfg)
         item = dict(key='a'*32, revision=1, created=100, name='PeerAgent',
                     question='Peer Private', detail='Peer Detail', origin_instance='b'*32)
+        peer_item = [item]
         orig_peer_relay = srv.mobile_upstream.peer_relay
         def peer_relay_stub(method, machine, target, **kw):
             status, ctype, raw, extra, head_len = orig_peer_relay(method, machine, target, **kw)
             assert status == 200
             assert 'x-orrery-mobile-demo-mask' not in {k.lower() for k in stack['recorded'][-1]['headers']}
             return 200, 'application/json', json.dumps(dict(
-                origin_instance='b'*32, revision=1, count=1, items=[item], before=None)).encode(), [], None
+                origin_instance='b'*32, revision=1, count=1, items=peer_item, before=None)).encode(), [], None
         srv.mobile_upstream.peer_relay = peer_relay_stub
         with serving(srv) as port:
             def get_peer(**overrides):
@@ -407,6 +408,11 @@ def test_peer_stickers_demo_mask_header_boundary(tmp_path, monkeypatch):
             assert status == 200 and data['items'][0]['question'] == '••••' and data['items'][0]['name'] == ''
             status, data = get_peer(**{'X-ORRERY-Mobile-Demo-Mask': '1'})
             assert status == 200 and data['items'][0]['question'] == 'Peer Private' and data['items'][0]['name'] == 'PeerAgent'
+            # Peer itself in Demo ON returns masked items; header is not forwarded so peer mask stays intact.
+            peer_item[0] = dict(item, name='', question='••••', detail='••••')
+            status, data = get_peer(**{'X-ORRERY-Mobile-Demo-Mask': '1'})
+            assert status == 200 and data['items'][0]['question'] == '••••' and data['items'][0]['name'] == ''
+            peer_item[0] = item
             demo_state.clear()
             status, data = get_peer(**{'X-ORRERY-Mobile-Demo-Mask': '1'})
             assert status == 200 and data['items'][0]['question'] == '••••'
@@ -725,5 +731,88 @@ eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};',
  const anon=deck.querySelector('.sticker-card');
  assert.equal(anon.querySelector('.sticker-face'),null);
  assert.equal(anon.querySelector('.sticker-field').children[0].type,'password');
+})().catch(e=>{console.error(e);process.exit(1);});
+""",str(script)],check=True)
+    # 9. Initial #stickers open while GET is pending -> ON+ready commits before response ->
+    #    held masked response resolves -> 1 extra headered re-fetch recovers partial mask + Reader button.
+    subprocess.run(['node','-e',"""
+const assert=require('assert'),fs=require('fs');
+class El{
+ constructor(tag){
+  this.tagName=tag.toUpperCase();this.children=[];this.attrs={};this.className='';
+  this.classList={add:()=>{}};this.hidden=false;this.open=false;this.disabled=false;this.value='';this._text='';this.dataset={};this.parentNode=null;
+ }
+ set textContent(v){this._text=String(v);this.children=[];}
+ get textContent(){return this.children.length?this.children.map(c=>c.nodeType===3?c.data:c.textContent).join(''):this._text;}
+ setAttribute(k,v){this.attrs[k]=String(v);}
+ append(...nodes){for(const n of nodes){const item=typeof n==='string'?{nodeType:3,data:n,parentNode:this}:n;item.parentNode=this;this.children.push(item);}}
+ replaceChildren(...nodes){this.children=[];this.append(...nodes);}
+ querySelector(sel){
+  const cls=sel.startsWith('.')?sel.slice(1):null;
+  for(const c of this.children){if(c.nodeType===3)continue;if(cls&&(c.className||'').split(/\\s+/).includes(cls))return c;const f=c.querySelector?.(sel);if(f)return f;}
+  return null;
+ }
+ addEventListener(){}
+ showModal(){this.open=true;}
+ close(){this.open=false;}
+}
+const html=new El('html'),body=new El('body'),reader=new El('dialog'),observers=[];
+html.dataset.demoSync='pending';
+global.NodeFilter={SHOW_TEXT:4};
+global.AbortSignal={timeout:()=>undefined};
+global.document={documentElement:html,body,createElement:t=>new El(t),createElementNS:(_ns,t)=>new El(t),getElementById:id=>id==='terminal-sheet'?reader:null};
+global.location={pathname:'/',hash:'#stickers'};
+global.history={state:null,replaceState(){}};
+const maskText=s=>String(s).replace(/demo-user/g,'*********').replace(/Orchid/g,'******');
+const maskNode=el=>{for(const c of el.children||[]){if(c.nodeType===3)c.data=maskText(c.data);else maskNode(c);}if(el.children.length===0&&el._text)el._text=maskText(el._text);};
+global.window={
+ addEventListener(){},
+ AGENTSTACK_DEMO:{portraitURL:n=>'/view/portrait?name='+encodeURIComponent(n)},
+ OrreryMobileTerminal:{available:()=>true,canLeave:()=>true,current:()=>'',open(){}},
+};
+global.MutationObserver=class{
+ constructor(fn){this.fn=fn;this.target=null;this.opts=null;observers.push(this);}
+ observe(target,opts){this.target=target;this.opts=opts||{};}
+};
+function triggerAttr(target,attr){
+ for(const o of observers){
+  if(o.target!==target||!o.opts.attributes)continue;
+  if(Array.isArray(o.opts.attributeFilter)&&!o.opts.attributeFilter.includes(attr))continue;
+  o.fn([{type:'attributes',target,attributeName:attr}]);
+ }
+}
+const origin='a'.repeat(32),key='b'.repeat(32);
+const row={key,revision:2,created:100,name:'OrchidAgent',question:'Check /Users/demo-user/notes?',detail:'Orchid detail.',color:'gold',origin_instance:origin};
+let releaseFirst=null;
+const fetches=[];
+global.fetch=(url,init={})=>{
+ const hdr=(init.headers||{})['X-ORRERY-Mobile-Demo-Mask']||null;
+ fetches.push(hdr);
+ if(fetches.length===1){
+  return new Promise(resolve=>{releaseFirst=()=>resolve({ok:true,status:200,json:async()=>({origin_instance:origin,revision:2,count:1,items:[{...row,name:'',question:'••••',detail:'••••'}],before:null,writable:true})});});
+ }
+ const items=[hdr==='1'?row:{...row,name:'',question:'••••',detail:'••••'}];
+ return Promise.resolve({ok:true,status:200,json:async()=>({origin_instance:origin,revision:2,count:1,items,before:null,writable:true})});
+};
+eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};','={observe,peers,deck};'));
+(async()=>{
+ const {deck}=window.OrreryStickers;
+ assert.equal(fetches.length,1);
+ assert.equal(fetches[0],null);
+ window.OrreryDemo={on:true,mask:maskText,maskContent:maskNode};
+ html.dataset.demo='on';
+ html.dataset.demoSync='ready';
+ triggerAttr(html,'data-demo-sync');
+ releaseFirst();
+ await new Promise(r=>setTimeout(r,30));
+ assert.deepStrictEqual(fetches,[null,'1']);
+ const card=deck.querySelector('.sticker-card');
+ assert.equal(card.querySelector('.sticker-grow').textContent,'******Agent · Local');
+ assert.equal(card.children[1].textContent,'Check /Users/*********/notes?');
+ assert.equal(card.children[0].children[2].attrs['aria-label'],'Open sender Reader');
+ html.dataset.demoSync='ready';
+ triggerAttr(html,'data-demo-sync');
+ await new Promise(r=>setTimeout(r,20));
+ assert.deepStrictEqual(fetches,[null,'1']);
 })().catch(e=>{console.error(e);process.exit(1);});
 """,str(script)],check=True)

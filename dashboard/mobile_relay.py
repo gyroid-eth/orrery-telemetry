@@ -988,12 +988,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 try:
                     demo_on = self.server.mobile_demo.status().get('on')
-                    if demo_on is False:
-                        mask = False
-                    elif demo_on is True:
-                        mask = not partial_mask
-                    else:
-                        mask = True
+                    mask = not (demo_on is False or (demo_on is True and partial_mask))
                 except (OSError, ValueError, TypeError, AttributeError):
                     mask = True
             if mask:

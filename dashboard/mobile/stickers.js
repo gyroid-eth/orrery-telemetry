@@ -244,7 +244,7 @@ new MutationObserver(()=>{
  badge();render();
  if(!demoBlocked()){
   const hasMasked=s=>s.rows.some(r=>!r.name)||(fresh?.source===s&&!fresh.name);
-  const targets=Array.from(sources.values()).filter(hasMasked);
+  const targets=Array.from(sources.values()).filter(s=>s.pending||hasMasked(s));
   if(targets.length)Promise.all(targets.map(async s=>{
    if(s.pending)await s.pending;
    if(sources.get(s.name)===s&&!demoBlocked()&&hasMasked(s))await read(s);
