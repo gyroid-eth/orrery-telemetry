@@ -242,3 +242,24 @@ def test_visible_approval_overrides_named_work_and_deferred_question():
                 "Press enter to confirm or esc to cancel\n")
     assert _activity(server._parse_runtime(_NAMED_WORK + "\n" + _QUESTION_QUEUE + "\n" + approval)) == (
         "ask", None, None)
+
+
+@pytest.mark.parametrize("queue", [_QUEUE, _QUESTION_QUEUE])
+@pytest.mark.parametrize("status", [
+    "• Working (17s • esc to interrupt) is old output\n",
+    "• Thinking (17s • esc to interrupt) is old output\n",
+])
+def test_queue_does_not_restore_rejected_fixed_status_prefix(queue, status):
+    assert _activity(server._parse_runtime(status + "\n" + queue + _FRAMED_COMPOSER)) == (
+        "wait", None, None)
+
+
+@pytest.mark.parametrize("queue", [_QUEUE, _QUESTION_QUEUE])
+@pytest.mark.parametrize("status,seconds", [
+    ("• Working (17s • esc to interrupt)\n", 17),
+    ("• Thinking (17s • esc to interrupt)\n", 17),
+    ("• Working (17s)\n", None),
+])
+def test_exact_fixed_status_above_queue_still_counts(queue, status, seconds):
+    parsed = server._parse_runtime(status + "\n" + queue + _FRAMED_COMPOSER)
+    assert (parsed["act_state"], parsed["work_secs"]) == ("work", seconds)

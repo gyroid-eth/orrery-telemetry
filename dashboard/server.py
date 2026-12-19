@@ -12253,6 +12253,17 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
                     return "work", candidate
             if width > 1 and len(label[0].strip()) == 1:
                 candidate = label[0].strip() + " " + " ".join(row.strip() for row in label[1:])
+            # A verified Codex queue is removed only to expose its native
+            # status block. Do not let the legacy loose prefix matcher admit
+            # a row that the exact Codex checks above already rejected.
+            if queue_removed and codex_glyph:
+                if width > 1 and len(label[0].strip()) == 1 and (
+                    timed_codex_work(candidate)
+                    or _CODEX_BARE_WORK_RE.fullmatch(candidate)
+                    or _codex_truncated_work(candidate) is not None
+                ):
+                    return "work", candidate
+                continue
             match = _WORK_CODEX_RE.match(candidate) or _WORK_CLAUDE_TASK_RE.match(candidate)
             if match and "\n" not in candidate[match.end():].rstrip():
                 return "work", "\n".join(label)
