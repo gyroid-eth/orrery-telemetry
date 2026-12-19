@@ -1394,7 +1394,7 @@ TOOL_DEFINITIONS = [
     },
     {
         "name": "send_sticker",
-        "description": "Show a non-sensitive question or answer sticker; also ask in chat. Stable request_id per file. Attach only a safe, readable absolute path (Mac: opens in Finder). Replies use the verified sender; closing never answers. Answered elsewhere: close=true dismisses yours.",
+        "description": "Non-sensitive question or answer sticker; also ask in chat. Stable request_id per file. Safe readable absolute path only (Finder reveal on local Mac). Replies go to the verified sender; closing never answers. Answered elsewhere? Reuse request_id with close=true.",
         "inputSchema": _schema(
             {"request_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,48}$"},
              "question": {"type": "string", "minLength": 1, "maxLength": 120},

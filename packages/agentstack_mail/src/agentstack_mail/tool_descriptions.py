@@ -29,7 +29,7 @@ COMPACT_TOOL_DESCRIPTIONS = MappingProxyType(
         "file_reservation_paths": "Reserve project paths or globs before edits (exclusive=true, ttl_seconds >= 600). Check conflicts. Coordinate or wait for others' exclusive leases to expire.",
         "health_check": "Check service and database readiness.",
         "show_files": DIRECT_DESCRIPTION,
-        "send_sticker": "Show a non-sensitive question or answer sticker; also ask in chat. Stable request_id per file. Attach only a safe, readable absolute path (Mac: opens in Finder). Replies use the verified sender; closing never answers. Answered elsewhere: close=true dismisses yours.",
+        "send_sticker": "Non-sensitive question or answer sticker; also ask in chat. Stable request_id per file. Safe readable absolute path only (Finder reveal on local Mac). Replies go to the verified sender; closing never answers. Answered elsewhere? Reuse request_id with close=true.",
         "spawn_peer_child": (
             "Launch a child on a paired peer. launch = /view/spawn selection + receipt; "
             "omit parent."

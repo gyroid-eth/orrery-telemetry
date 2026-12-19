@@ -723,7 +723,7 @@ def test_sticker_requires_active_owner_and_receiver_opt_in(mtls_pair, tmp_path, 
     assert schema["additionalProperties"] is False
     assert set(schema["required"]) == {"request_id", "question"}
     assert schema["properties"].keys() == args.keys() | {"close"}
-    raw =proxy.agent_mail.tool_schemas()["send_sticker"]["inputSchema"]["properties"]
+    raw = proxy.agent_mail.tool_schemas()["send_sticker"]["inputSchema"]["properties"]
     for key, prop in schema["properties"].items():
         assert prop == raw[key].get("anyOf", [raw[key]])[0]
     assert schema["properties"]["color"]["enum"] == ["coral", "blue", "gold", "mint"]

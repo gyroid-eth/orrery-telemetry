@@ -93,9 +93,11 @@ def test_setup_writes_the_shared_block_and_keeps_other_servers(tmp_path):
         assert _run(home, env).returncode == 0
         assert target.read_bytes() == before
     # The released wording without `close=true` is updated in place.
-    closing = b' Answered elsewhere: `close=true`.'
-    assert before.count(closing) == 1
-    target.write_bytes(before.replace(closing, b''))
+    current = b'For user decisions or actions, call'
+    closing = b' Answered elsewhere? Reuse `request_id` with `close=true`.'
+    assert before.count(current) == 1 and before.count(closing) == 1
+    released = before.replace(current, b'When asking the user to choose or act, call').replace(closing, b'')
+    target.write_bytes(released)
     assert _run(home, env).returncode == 0
     assert target.read_bytes() == before
     assert _run(home, env, "--check-instructions").returncode == 0
