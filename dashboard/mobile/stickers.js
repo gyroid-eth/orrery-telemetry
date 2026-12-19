@@ -17,6 +17,20 @@ deck.setAttribute('aria-label','Stickers');pill.hidden=true;document.body.append
 const sources=new Map(),drafts=new Map(),operations=new Map();
 let fresh=null,selected=null,listing=false,busy=false,previous='',loading=false,notice='';
 const masked=()=>document.documentElement.dataset.demo==='on';
+const maskAvailable=()=>{
+ const demo=window.OrreryDemo;
+ return Boolean(demo?.on&&(typeof demo.maskContent==='function'||typeof demo.mask==='function'));
+};
+const demoBlocked=()=>masked()&&!maskAvailable();
+function applyMask(el){
+ const demo=window.OrreryDemo;
+ if(!demo?.on||!el)return;
+ if(typeof demo.maskContent==='function'){demo.maskContent(el);return;}
+ if(typeof demo.mask==='function'){
+  const walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+  for(let node=walk.nextNode();node;node=walk.nextNode())node.data=demo.mask(node.data);
+ }
+}
 const total=()=>Array.from(sources.values()).reduce((n,s)=>n+s.count,0);
 const stale=()=>Array.from(sources.values()).some(s=>s.stale&&s.count);
 const title=()=>String(total())+(stale()?' · Stale':'');
@@ -48,12 +62,13 @@ function badge(){
  mount();pill.hidden=deck.open||(!total()&&!previous);
  const back=button('back','Previous Reader',()=>{const name=previous;previous='';visit(name);});
  const launch=button('note','Open stickers',()=>open());
- if(fresh)launch.append(make('span','sticker-summary',masked()?'••••':fresh.question));
+ if(fresh)launch.append(make('span','sticker-summary',!fresh.name||demoBlocked()?'••••':fresh.question));
  launch.append(make('b','sticker-count',title()));
  pill.replaceChildren();
  if(previous)pill.append(back);
  if(total())pill.append(launch);
  if(fresh)pill.append(button('down','Collapse',()=>{fresh=null;badge();}));
+ applyMask(pill);
  const count=deck.querySelector('.sticker-count');if(count)count.textContent=title();
  const more=deck.querySelector('.sticker-new');if(more)more.hidden=!fresh;
 }
@@ -164,12 +179,15 @@ async function act(r,action){
  if(!total()&&deck.open)deck.close();
 }
 function card(r,compact){
- const s=r.source,hide=masked()||!r.name,who=hide?'••••':r.name,question=hide?'••••':r.question;
+ const s=r.source,hide=!r.name||demoBlocked(),who=hide?'••••':r.name,question=hide?'••••':r.question;
  const box=make(compact?'button':'section','sticker-card');
  if(['gold','blue','coral','mint'].includes(r.color))box.dataset.color=r.color;
  const line=make('div','sticker-line'),label=make('div','sticker-grow');
  if(!hide){
-  const img=make('img','sticker-face');img.alt='';img.src=window.AGENTSTACK_DEMO.portraitURL(r.name);line.append(img);
+  const target=r.name+(s.name?'@'+s.name:'');
+  const img=make('img','sticker-face');img.alt='';img.src=window.AGENTSTACK_DEMO?.portraitURL?.(target)||'';
+  window.AGENTSTACK_DEMO?.attachPortraitFallback?.(img,target,()=>img.remove());
+  line.append(img);
  }
  label.append(make('b','',who),make('small','',hide?'':(' · '+(s.name||'Local'))));
  if(s.stale)label.append(make('small','',' · Stale'));
@@ -218,6 +236,7 @@ function render(){
    button('next','Next',()=>step(1)),button('list','All stickers',()=>{listing=true;notice='';render();}));
  }
  deck.append(rail);
+ applyMask(deck);
 }
 deck.addEventListener('close',()=>{deck.replaceChildren();badge();});
 new MutationObserver(()=>{

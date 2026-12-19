@@ -981,7 +981,7 @@ class Handler(BaseHTTPRequestHandler):
         result = dict(page, writable=bool(self.server.mobile_can_send()) and page.get("writable", True) is True)
         if page.get('items'):
             try:
-                mask = summary or self.server.mobile_demo.status().get('on') is not False
+                mask = summary or type(self.server.mobile_demo.status().get('on')) is not bool
             except (OSError, ValueError, TypeError, AttributeError):
                 mask = True
             if mask:

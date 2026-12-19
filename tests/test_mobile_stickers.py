@@ -118,7 +118,8 @@ def test_routes():
 @pytest.mark.parametrize('enabled',[True,False])
 def test_phone_boundary(enabled, tmp_path):
     cfg=relay.Config('owner@example.test','https://phone.example.ts.net',input_enabled=enabled,phone_policy_reviewed=True)
-    srv=relay.make_server(cfg,store=Store(),test_port=0,demo_client=SimpleNamespace(status=lambda:{'on':True}))
+    demo_state={'on':True}
+    srv=relay.make_server(cfg,store=Store(),test_port=0,demo_client=SimpleNamespace(status=lambda:demo_state))
     assert srv.mobile_upstream.sticker_bridge is None
     assert not (tmp_path/'stack/runtime/mobile-stickers').exists()
     calls=[]
@@ -135,14 +136,19 @@ def test_phone_boundary(enabled, tmp_path):
             client.request('POST' if suffix else 'GET','/view/stickers'+suffix,body,headers)
             result=client.getresponse()
             assert result.getheader('Cache-Control')=='no-store'
-            assert b'Private' not in result.read()
+            data=result.read()
             client.close()
-            return result.status
-        assert request()==200
-        assert request('/reply',Origin='https://wrong.test')==403
-        assert request('/reply',Host='wrong.test')==403
-        assert request('/reply',**{'Tailscale-User-Login':'wrong'})==403
-        assert request('/reply')==(200 if enabled else 403)
+            return result.status, data
+        status, data=request()
+        assert status==200 and b'Private' in data
+        demo_state.clear()
+        status, data=request()
+        assert status==200 and b'Private' not in data
+        demo_state['on']=True
+        for hdrs in (dict(Origin='https://wrong.test'),dict(Host='wrong.test'),{'Tailscale-User-Login':'wrong'}):
+            status, data=request('/reply',**hdrs)
+            assert status==403 and b'Private' not in data
+        assert request('/reply')[0]==(200 if enabled else 403)
         if enabled:
             assert calls[-1][1]['text']=='実値'
 
@@ -354,9 +360,10 @@ def test_demo_summary_never_reuses_plaintext():
         mobile_demo=SimpleNamespace(status=lambda:state)))
     page=dict(items=[dict(name='Private',question='Private',detail='Private')])
     assert 'Private' in str(relay.Handler._project_stickers(handler,page))
+    assert 'Private' not in str(relay.Handler._project_stickers(handler,page,summary=True))
     state['on']=True
     assert 'Private' not in str(relay.Handler._project_stickers(handler,page,summary=True))
-    assert 'Private' not in str(relay.Handler._project_stickers(handler,page))
+    assert 'Private' in str(relay.Handler._project_stickers(handler,page))
     state.clear()
     assert 'Private' not in str(relay.Handler._project_stickers(handler,page))
 
@@ -455,3 +462,138 @@ def test_push_recovery_skips_already_sent_lookup(env):
     env.tick()
     assert checks==['a'*32,'b'*32,'b'*32]
     assert len(env.state['calls'])==2 and env.service.sticker_revision==3
+
+
+def test_deck_demo_partial_masking_and_actions():
+    import subprocess
+    from pathlib import Path
+    script=Path(__file__).parents[1]/'dashboard/mobile/stickers.js'
+    subprocess.run(['node','-e',"""
+const assert=require('assert'),fs=require('fs');
+class El{
+ constructor(tag){
+  this.tagName=tag.toUpperCase();this.children=[];this.attrs={};this.className='';
+  this.classList={add:(...c)=>{for(const x of c)if(!this.className.split(/\\s+/).includes(x))this.className=(this.className?this.className+' ':'')+x;}};
+  this.hidden=false;this.open=false;this.disabled=false;this.value='';this._text='';this.dataset={};this.parentNode=null;
+ }
+ set textContent(v){this._text=String(v);this.children=[];}
+ get textContent(){return this.children.length?this.children.map(c=>c.nodeType===3?c.data:c.textContent).join(''):this._text;}
+ setAttribute(k,v){this.attrs[k]=String(v);}
+ getAttribute(k){return this.attrs[k];}
+ append(...nodes){
+  for(const n of nodes){
+   const item=typeof n==='string'?{nodeType:3,data:n,parentNode:this}:n;
+   item.parentNode=this;this.children.push(item);
+  }
+ }
+ replaceChildren(...nodes){this.children=[];this.append(...nodes);}
+ querySelector(sel){
+  const cls=sel.startsWith('.')?sel.slice(1):null;
+  for(const c of this.children){
+   if(c.nodeType===3)continue;
+   if(cls&&(c.className||'').split(/\\s+/).includes(cls))return c;
+   const found=c.querySelector?.(sel);if(found)return found;
+  }
+  return null;
+ }
+ querySelectorAll(sel){
+  const out=[],cls=sel.startsWith('.')?sel.slice(1):null;
+  const walk=el=>{for(const c of el.children||[]){if(c.nodeType===3)continue;if(cls&&(c.className||'').split(/\\s+/).includes(cls))out.push(c);walk(c);}};
+  walk(this);return out;
+ }
+ addEventListener(){}
+ showModal(){this.open=true;}
+ close(){this.open=false;}
+}
+const html=new El('html'),body=new El('body'),reader=new El('dialog');
+const observers=[];
+global.NodeFilter={SHOW_TEXT:4};
+global.AbortSignal={timeout:()=>undefined};
+global.crypto={randomUUID:()=>'11111111-1111-4111-8111-111111111111'};
+global.document={
+ documentElement:html,body,
+ createElement:t=>new El(t),createElementNS:(_ns,t)=>new El(t),
+ getElementById:id=>id==='terminal-sheet'?reader:null,
+ createTreeWalker:()=>({nextNode:()=>null}),
+};
+global.location={pathname:'/',hash:''};
+const visited=[],posted=[];
+const maskText=s=>String(s).replace(/demo-user/g,'*********').replace(/demo-host/g,'*********').replace(/Orchid/g,'******');
+const maskNode=el=>{
+ for(const c of el.children||[]){
+  if(c.nodeType===3){c.data=maskText(c.data);}
+  else maskNode(c);
+ }
+ if(el.children.length===0&&el._text)el._text=maskText(el._text);
+};
+global.window={
+ addEventListener(){},
+ AGENTSTACK_DEMO:{portraitURL:n=>'/view/portrait?name='+encodeURIComponent(n)},
+ OrreryMobileTerminal:{available:()=>true,canLeave:()=>true,current:()=>'OtherAgent',open:(n)=>visited.push(n)},
+ OrreryDemo:{on:true,mask:maskText,maskContent:maskNode},
+};
+global.MutationObserver=class{constructor(fn){this.fn=fn;observers.push(this);}observe(){}};
+const origin='a'.repeat(32),key='b'.repeat(32);
+const row={key,revision:2,created:100,name:'OrchidAgent',question:'Check /Users/demo-user/notes on demo-host?',detail:'Details for Orchid on demo-host.',color:'gold',origin_instance:origin};
+global.fetch=async(url,init)=>{
+ if(init?.method==='POST'){posted.push([url,JSON.parse(init.body)]);return {ok:true,status:200,json:async()=>({status:200})};}
+ return {ok:true,status:200,json:async()=>({origin_instance:origin,revision:row.revision,count:1,items:[row],before:null,writable:true})};
+};
+eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};',
+ '={observe,peers,open,pill,deck};'));
+(async()=>{
+ html.dataset.demo='on';
+ const {observe,peers,open,pill,deck}=window.OrreryStickers;
+ peers([{name:'demo-host',online:true,stats:{origin_instance:origin,revision:1,count:1,items:[{key,revision:1,created:90,name:'',question:'••••',origin_instance:origin}]}}]);
+ observe({origin_instance:origin,revision:2,count:1,items:[{key,revision:2,created:100,name:'',question:'••••',origin_instance:origin}]},'demo-host');
+ await new Promise(r=>setTimeout(r,20));
+ assert.equal(pill.querySelector('.sticker-summary').textContent,'Check /Users/*********/notes on *********?');
+ // Toggle Demo off -> raw pill summary restores; fail-closed if data-demo="on" without OrreryDemo.
+ html.dataset.demo='off';window.OrreryDemo.on=false;
+ for(const o of observers)o.fn();
+ assert.equal(pill.querySelector('.sticker-summary').textContent,row.question);
+ html.dataset.demo='on';window.OrreryDemo=undefined;
+ for(const o of observers)o.fn();
+ assert.equal(pill.querySelector('.sticker-summary').textContent,'••••');
+ window.OrreryDemo={on:true,mask:maskText,maskContent:maskNode};
+ for(const o of observers)o.fn();
+ assert.equal(pill.querySelector('.sticker-summary').textContent,'Check /Users/*********/notes on *********?');
+ await open();
+ const card=deck.querySelector('.sticker-card');
+ assert.equal(card.querySelector('.sticker-face').src,'/view/portrait?name=OrchidAgent%40demo-host');
+ assert.equal(card.querySelector('.sticker-grow').textContent,'******Agent · *********');
+ assert.equal(card.children[1].textContent,'Check /Users/*********/notes on *********?');
+ assert.equal(card.children[2].textContent,'Details for ****** on *********.');
+ const input=card.querySelector('.sticker-field').children[0];
+ const send=card.querySelector('.sticker-field').children[1];
+ assert.equal(input.type,'text');
+ input.value='Reply with /Users/demo-user';
+ input.oninput();
+ // Toggle Demo off/on while deck is open -> preserves draft and re-masks deck cleanly.
+ html.dataset.demo='off';window.OrreryDemo.on=false;
+ for(const o of observers)o.fn();
+ await new Promise(r=>setTimeout(r,20));
+ assert.equal(deck.querySelector('.sticker-card').children[1].textContent,row.question);
+ assert.equal(deck.querySelector('.sticker-field').children[0].value,'Reply with /Users/demo-user');
+ html.dataset.demo='on';window.OrreryDemo.on=true;
+ for(const o of observers)o.fn();
+ assert.equal(deck.querySelector('.sticker-card').children[1].textContent,'Check /Users/*********/notes on *********?');
+ const openReaderBtn=deck.querySelector('.sticker-card').children[0].children[2];
+ assert.equal(openReaderBtn.attrs['aria-label'],'Open sender Reader');
+ openReaderBtn.onclick();
+ assert.deepStrictEqual(visited,['OrchidAgent@demo-host']);
+ await open();
+ deck.querySelector('.sticker-field').children[1].onclick();
+ await new Promise(r=>setTimeout(r,20));
+ assert.equal(posted[0][0],'/view/peer-relay/demo-host/view/stickers/reply');
+ assert.equal(posted[0][1].text,'Reply with /Users/demo-user');
+ // Anonymous !r.name row stays masked with password input.
+ row.name='';row.revision=3;
+ observe({origin_instance:origin,revision:3,count:1,items:[{key,revision:3,created:101,name:'',question:'Hidden',origin_instance:origin}]},'demo-host');
+ await new Promise(r=>setTimeout(r,20));
+ await open();
+ const anon=deck.querySelector('.sticker-card');
+ assert.equal(anon.querySelector('.sticker-face'),null);
+ assert.equal(anon.querySelector('.sticker-field').children[0].type,'password');
+})().catch(e=>{console.error(e);process.exit(1);});
+""",str(script)],check=True)
