@@ -4377,6 +4377,41 @@ async def _resolve_sticker(session, sender: Agent, target: dict[str, Any], state
     return changed.rowcount == 1
 
 
+async def _close_own_sticker(sender: Agent, request_id: str) -> tuple[str, str] | None:
+    """Dismiss this verified owner's sticker by request ID; return (handle, state).
+
+    The lookup is limited to this Mail instance's ledger and this sender, so the
+    ID cannot name another agent's or another machine's sticker.
+    """
+    async def find() -> tuple[str, str, int] | None:
+        async with get_session() as session:
+            if not (await session.execute(text(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sticker_requests'"))).first():
+                return None
+            row = (await session.execute(text("""
+                SELECT handle, state, revision FROM sticker_requests
+                WHERE origin_instance=(SELECT instance_id FROM mail_instances WHERE id=1)
+                  AND sender_id=:sender AND request_id=:request AND sender_name=:name
+                  AND generation=:generation"""),
+                dict(sender=sender.id, request=request_id, name=sender.name,
+                     generation=sender.credential_generation))).first()
+            return (row[0], row[1], row[2]) if row else None
+
+    found = await find()
+    if found is None or found[1] != "pending":
+        return found[:2] if found else None
+    handle, _, revision = found
+    async with get_session() as session:
+        target = dict(handle=handle, revision=revision, request=request_id,
+                      digest=hashlib.sha256(b"owner:close").hexdigest(), operation=uuid.uuid4().hex)
+        if await _resolve_sticker(session, sender, target, "dismissed"):
+            await session.commit()
+            return handle, "dismissed"
+    # The phone or the desktop resolved it first.
+    found = await find()
+    return found[:2] if found else None
+
+
 async def _create_message(
     project: Project,
     sender: Agent,
@@ -7537,11 +7572,27 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         file: Annotated[str | None, Field(min_length=1, max_length=1024, pattern="^/[^/]")] = None,
         color: Annotated[str, Field(json_schema_extra={"enum": list(peer_stickers.COLORS)})] | None = None,
         resolution: dict[str, Any] | None = None,
+        close: bool = False,
     ) -> dict[str, Any]:
         """Show one non-sensitive question or requested answer on one or more configured screens."""
         sender = await _peer_owner(project_key, sender_name, sender_token)
         if any(sender_token in field for field in (request_id, question, detail or "", file or "", color or "")):
             return {"status": "invalid"}
+        if close:
+            # The owner heard the answer somewhere else. Nothing is displayed or
+            # sent; `question` is required by the schema and not used.
+            if any(v is not None for v in (resolution, file, color, detail)):
+                return {"status": "invalid"}
+            closed = await _close_own_sticker(sender, request_id)
+            if closed is None:
+                return {"status": "not_found"}
+            handle, state = closed
+            if state == "pending":
+                return {"status": "conflict", "code": 409}
+            # Repeating a close also repeats the hint to the displays.
+            await asyncio.to_thread(sticker_sync.phone_commit, peer_mail_runtime,
+                                    settings.database.url, handle)
+            return {"status": "closed", "state": state, "verified_sender": True}
         if resolution is not None:
             # Explicit owner operation. Never interpret an ordinary sticker or
             # message as an instruction, or accept a caller-selected recipient.

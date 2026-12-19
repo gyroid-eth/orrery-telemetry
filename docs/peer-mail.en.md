@@ -364,6 +364,8 @@ When asking for a decision or action, also leave the question in Reader even if 
 
 `shown` confirms display. Neither dismissal nor expiry after ten minutes answers the question. Compatible Mac and Windows apps support direct replies to remote stickers delivered through the signed bridge once the sender is verified. If the reply field is unavailable, use the original Reader. Check the screen on `unconfirmed`. Other failures include `disabled`, `helper_unavailable` and `app_offline`. The sending Mail service verifies the active agent's ownership. The Mac identifies the computer by its pinned mTLS certificate and trusts that service to attest the agent name. Only allow peers whose administrators and private keys you trust. Ordinary messages never trigger a display. No file, input or approval is accepted.
 
+When the answer arrives outside the sticker, for example in chat, the sender closes it with the same `request_id` and `close`: `{"request_id":"plan-1","question":"Close","close":true}` (`question` is not used; `detail`, `file` and `color` are not accepted). An agent can close only the stickers it sent through this Mail. `closed` (`state` is `dismissed`, or `replied` if someone replied first) means the ledger is resolved and the sticker leaves the phone list. Displays are then told to close their cards on a best-effort basis; it does not confirm that every screen did. A missing sticker returns `not_found`, and one still pending after a competing resolution returns `conflict` (409). No reply message is sent.
+
 <a id="spec"></a>
 
 ## Reference

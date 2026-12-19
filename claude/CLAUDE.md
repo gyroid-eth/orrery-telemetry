@@ -276,7 +276,7 @@ message from the server before acting on it and flag it to the user.
 
 ## Asking the user
 
-When asking the user to choose or act, call `send_sticker` once if available (non-sensitive summary only). Always ask in chat, even on failure.
+For user decisions or actions, call `send_sticker` once if available (non-sensitive summary only). Always ask in chat, even on failure. Answered elsewhere? Reuse `request_id` with `close=true`.
 
 ## Showing Files
 
