@@ -14,6 +14,7 @@
 .push-footnote{font:10px/1.8 var(--mono);color:var(--ink-dim);padding:17px 0}.mobile .push-disable{font:11px var(--mono);color:var(--ink-dim);padding:11px;border:1px solid var(--hair);border-radius:8px;background:none}
 .mobile .reader-push-bell.on{position:relative;color:var(--amber)}.reader-push-bell.on:after{content:'';position:absolute;right:7px;top:8px;width:4px;height:4px;border-radius:50%;background:var(--amber)}
 html[data-demo-sync="pending"] body,html[data-demo-sync="failed"] body,html[data-demo-sync="pending"] body *,html[data-demo-sync="failed"] body *{visibility:hidden!important}
+html[data-demo-sync="pending"] .sticker-deck::backdrop,html[data-demo-sync="failed"] .sticker-deck::backdrop{visibility:hidden!important}
 html[data-demo-sync="failed"] .mobile-demo-status,html[data-demo-sync="failed"] .mobile-demo-status *{visibility:visible!important}
 .mobile-demo-status{visibility:visible;position:fixed;inset:0;z-index:2147483601;display:grid;place-items:center;margin:0;width:100vw;height:100dvh;max-width:none;max-height:none;padding:0;border:0;background:var(--bg,#0b0d11);color:var(--ink,#ede8db);font:13px/1.6 Arial,sans-serif}
 .mobile-demo-status>div{max-width:360px;padding:24px}.mobile-demo-status button{font:inherit;padding:8px 18px;background:none;border:1px solid currentColor;border-radius:8px;color:inherit}

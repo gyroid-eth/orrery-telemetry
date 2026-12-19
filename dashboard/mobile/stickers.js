@@ -16,7 +16,17 @@ const pill=make('div','sticker-pill'),deck=make('dialog','sticker-deck'),reader=
 deck.setAttribute('aria-label','Stickers');pill.hidden=true;document.body.append(pill,deck);
 const sources=new Map(),drafts=new Map(),operations=new Map();
 let fresh=null,selected=null,listing=false,busy=false,previous='',loading=false,notice='';
-const masked=()=>document.documentElement.dataset.demo==='on';
+const syncReady=()=>document.documentElement?.dataset?.demoSync==='ready';
+const masked=()=>document.documentElement?.dataset?.demo==='on';
+const maskReady=()=>Boolean(window.OrreryDemo?.on&&typeof window.OrreryDemo.maskContent==='function');
+const canPartialMask=()=>syncReady()&&masked()&&maskReady();
+const demoBlocked=()=>!syncReady()||(masked()&&!maskReady());
+const demoKey=()=>`${syncReady()}:${masked()}:${maskReady()}`;
+let demoState=demoKey();
+function applyMask(el){
+ const demo=window.OrreryDemo;
+ if(demo?.on&&typeof demo.maskContent==='function'&&el)demo.maskContent(el);
+}
 const total=()=>Array.from(sources.values()).reduce((n,s)=>n+s.count,0);
 const stale=()=>Array.from(sources.values()).some(s=>s.stale&&s.count);
 const title=()=>String(total())+(stale()?' · Stale':'');
@@ -48,12 +58,13 @@ function badge(){
  mount();pill.hidden=deck.open||(!total()&&!previous);
  const back=button('back','Previous Reader',()=>{const name=previous;previous='';visit(name);});
  const launch=button('note','Open stickers',()=>open());
- if(fresh)launch.append(make('span','sticker-summary',masked()?'••••':fresh.question));
+ if(fresh)launch.append(make('span','sticker-summary',!fresh.name||demoBlocked()?'••••':fresh.question));
  launch.append(make('b','sticker-count',title()));
  pill.replaceChildren();
  if(previous)pill.append(back);
  if(total())pill.append(launch);
  if(fresh)pill.append(button('down','Collapse',()=>{fresh=null;badge();}));
+ applyMask(pill);
  const count=deck.querySelector('.sticker-count');if(count)count.textContent=title();
  const more=deck.querySelector('.sticker-new');if(more)more.hidden=!fresh;
 }
@@ -72,7 +83,9 @@ async function read(s,more=false){
  const before=more?s.before:null;
  s.pending=(async()=>{
   try{
-   const response=await fetch(s.prefix+'/view/stickers'+(before?'?before='+before:''),{cache:'no-store',signal:AbortSignal.timeout(12000)});
+   const headers=canPartialMask()?{'X-ORRERY-Mobile-Demo-Mask':'1'}:undefined;
+   const response=await fetch(s.prefix+'/view/stickers'+(before?'?before='+before:''),
+    {cache:'no-store',...(headers?{headers}:{}),signal:AbortSignal.timeout(12000)});
    if(!response.ok)throw Error();
    const page=await response.json();
    if(!Array.isArray(page.items)||page.items.length>50||!page.items.every(valid)||!Number.isSafeInteger(page.count)
@@ -164,12 +177,15 @@ async function act(r,action){
  if(!total()&&deck.open)deck.close();
 }
 function card(r,compact){
- const s=r.source,hide=masked()||!r.name,who=hide?'••••':r.name,question=hide?'••••':r.question;
+ const s=r.source,hide=!r.name||demoBlocked(),who=hide?'••••':r.name,question=hide?'••••':r.question;
  const box=make(compact?'button':'section','sticker-card');
  if(['gold','blue','coral','mint'].includes(r.color))box.dataset.color=r.color;
  const line=make('div','sticker-line'),label=make('div','sticker-grow');
  if(!hide){
-  const img=make('img','sticker-face');img.alt='';img.src=window.AGENTSTACK_DEMO.portraitURL(r.name);line.append(img);
+  const target=r.name+(s.name?'@'+s.name:'');
+  const img=make('img','sticker-face');img.alt='';img.src=window.AGENTSTACK_DEMO?.portraitURL?.(target)||'';
+  window.AGENTSTACK_DEMO?.attachPortraitFallback?.(img,target,()=>img.remove());
+  line.append(img);
  }
  label.append(make('b','',who),make('small','',hide?'':(' · '+(s.name||'Local'))));
  if(s.stale)label.append(make('small','',' · Stale'));
@@ -218,12 +234,24 @@ function render(){
    button('next','Next',()=>step(1)),button('list','All stickers',()=>{listing=true;notice='';render();}));
  }
  deck.append(rail);
+ applyMask(deck);
 }
 deck.addEventListener('close',()=>{deck.replaceChildren();badge();});
 new MutationObserver(()=>{
+ const next=demoKey();
+ if(next===demoState)return;
+ demoState=next;
  badge();render();
- if(deck.open&&!masked())Promise.all(Array.from(sources.values(),s=>read(s))).then(render);
-}).observe(document.documentElement,{attributes:true,attributeFilter:['data-demo']});
+ if(!demoBlocked()){
+  const hasMasked=s=>s.rows.some(r=>!r.name)||(fresh?.source===s&&!fresh.name);
+  const targets=Array.from(sources.values()).filter(s=>s.pending||hasMasked(s));
+  if(targets.length)Promise.all(targets.map(async s=>{
+   if(s.pending)await s.pending;
+   if(sources.get(s.name)===s&&!demoBlocked()&&hasMasked(s))await read(s);
+   if(sources.get(s.name)===s&&fresh?.source===s&&s.rows[0]&&s.rows[0].revision>=fresh.revision)fresh=s.rows[0];
+  })).then(()=>{badge();render();});
+ }
+}).observe(document.documentElement,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
 function fromPush(){
  if(location.hash==='#stickers'){history.replaceState(history.state,'',location.pathname);open();}
 }
