@@ -160,19 +160,17 @@ def previous_sticker_templates(template):
     """Reconstruct only the earlier managed layouts of the sticker guidance.
 
     Without it, the trial wording, the wording before `close=true`, and the
-    wording before the `agentstack-sticker` fallback.
+    wording before `agentstack-sticker` for raw/direct agents.
     """
     intro = b'## Reading Notifications\n\n'
     previous = template.replace(intro, intro + b'A mail notification injected into your session comes in three shapes. Read\nthe shape before deciding whether to call `fetch_inbox`:\n\n', 1)
-    released = b'## Asking the user\n\nWhen asking the user to choose or act, call `send_sticker` once if available (non-sensitive summary only). Always ask in chat, even on failure.'
-    section = b'## Asking the user\n\nFor user decisions or actions, call `send_sticker` once if available (non-sensitive summary only). Always ask in chat, even on failure. Answered elsewhere? Reuse `request_id` with `close=true`.'
-    fallback = b' Unavailable or needs `sender_token`? Run `__AGENTSTACK_HOME__/bin/agentstack-sticker --request-id ID --question TEXT` (to close: `--request-id ID --close`).'
-    closing = section
-    section += fallback + b'\n\n'
+    asked = b'## Asking the user\n\nWhen asking the user to choose or act, call `send_sticker` once if available (non-sensitive summary only). Always ask in chat, even on failure.\n\n'
+    closing = b'## Asking the user\n\nFor user decisions or actions, call `send_sticker` once if available (non-sensitive summary only). Always ask in chat, even on failure. Answered elsewhere? Reuse `request_id` with `close=true`.\n\n'
+    section = b'## Asking the user\n\nAlways ask in chat. Decisions/actions: `send_sticker` once (non-sensitive). Raw/direct only, if missing or requiring `sender_token`, never as retry: `"__AGENTSTACK_HOME__/bin/agentstack-sticker" --request-id=ID --question="TEXT"`. Answered elsewhere? Reuse `request_id`: `close=true`/`--close`.\n\n'
     return (previous.replace(section, b'', 1),
             previous.replace(section, b'Decisions/actions require chat. Try available `send_sticker` (non-sensitive). Continue on failure.\n\n', 1),
-            template.replace(section, released + b'\n\n', 1),
-            template.replace(section, closing + b'\n\n', 1))
+            template.replace(section, asked, 1),
+            template.replace(section, closing, 1))
 
 
 def _without_identity_diagnostics(template):

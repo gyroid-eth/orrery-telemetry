@@ -51,7 +51,7 @@ def test_instance_selects_project_free_instruction_and_retains_legacy_provenance
         assert b'/bin/agentstack-sticker' in current.block and b'agentstack-sticker' not in closing
         assert b'close=true' in closing and current.known(closing, current.target)
         assert b'Try available `send_sticker`' in trial and current.known(trial, current.target)
-        assert b'call `send_sticker` once if available' in current.block
+        assert b'`send_sticker` once (non-sensitive)' in current.block
         assert b'close=true' in current.block and b'close=true' not in released
         assert b'call `send_sticker` once if available' in released and current.known(released, current.target)
         assert b'send_sticker' not in old and current.known(old, current.target)
