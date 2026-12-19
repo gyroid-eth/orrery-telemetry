@@ -5758,6 +5758,9 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                 if not archive_reservations:
                     conflicts = []
                 else:
+                    # The surfaces are directory-wide globs, not the file names this send
+                    # writes, so a two-way overlap check would stop every send over a
+                    # lease on any one file. Only patterns covering a surface block it.
                     # Build union PathSpec for fast conflict pre-filtering
                     union_spec = _build_reservation_union_spec(archive_reservations, sender.id, True)
 
@@ -10879,24 +10882,6 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                         ctx_worktree = None
             except Exception:
                 pass
-            # Build union PathSpec for fast conflict pre-filtering (O(n+m) instead of O(n*m))
-            union_spec = None if instance else _build_reservation_union_spec(existing_reservations, agent.id, exclusive)
-
-            # Pre-compute which paths might conflict using the union spec
-            potentially_conflicting_paths: set[str] = set()
-            if union_spec is not None:
-                # Normalize paths for matching (same normalization as pattern matching)
-                normalized_paths = [_normalize_pathspec_pattern(p) for p in paths]
-                # Match all normalized paths against union in a single pass
-                matching_normalized = set(union_spec.match_files(normalized_paths))
-                # Build set of original paths that might conflict
-                for orig_path, norm_path in zip(paths, normalized_paths, strict=True):
-                    if norm_path in matching_normalized:
-                        potentially_conflicting_paths.add(orig_path)
-            else:
-                # Fallback: all paths potentially conflict (PathSpec unavailable)
-                potentially_conflicting_paths = set(paths)
-
             for path in paths:
                 conflicting_holders: list[dict[str, Any]] = []
                 reused_reservation: Optional[FileReservation] = None
@@ -10930,19 +10915,16 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                     )
                     continue
 
-                # Fast path: skip detailed check if path cannot conflict with any reservation
-                if path in potentially_conflicting_paths:
-                    # Slow path: detailed attribution for potentially conflicting paths only
-                    for file_reservation_record, holder_name in existing_reservations:
-                        if _file_reservations_conflict(file_reservation_record, path, exclusive, agent, instance=instance):
-                            conflicting_holders.append(
-                                {
-                                    "agent": holder_name,
-                                    "path_pattern": file_reservation_record.path_pattern,
-                                    "exclusive": file_reservation_record.exclusive,
-                                    "expires_ts": _iso(file_reservation_record.expires_ts),
-                                }
-                            )
+                for file_reservation_record, holder_name in existing_reservations:
+                    if _file_reservations_conflict(file_reservation_record, path, exclusive, agent, instance=instance):
+                        conflicting_holders.append(
+                            {
+                                "agent": holder_name,
+                                "path_pattern": file_reservation_record.path_pattern,
+                                "exclusive": file_reservation_record.exclusive,
+                                "expires_ts": _iso(file_reservation_record.expires_ts),
+                            }
+                        )
 
                 if conflicting_holders:
                     # Blocking model: deny reservation when exclusive conflict exists
