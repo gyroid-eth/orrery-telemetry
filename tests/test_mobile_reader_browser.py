@@ -346,6 +346,28 @@ def test_local_inkling_uses_thinking_machines_logo_in_reader(phone):
     })()""") == '/assets/thinking-machines.svg'
 
 
+@pytest.mark.parametrize('model,maker', [
+    ('muse-glimmer-1.5-30b', 'meta'),
+    ('muse-glimmer-1.5-30b-uncensored', 'meta'),
+    ('nemochonk-nano-95b-heretic', 'mistral'),
+])
+def test_local_meta_and_mistral_logos_decode_in_reader(phone, model, maker):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0].update(provider='local', locality='local', model=model)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait(f"OrreryMobileProfile.forName('SampleAgent')?.model === {json.dumps(model)}")
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait(f"document.querySelector('.conversation-avatar .provider-logo[data-provider={maker}]') !== null")
+    assert js(f"""(async()=>{{
+        const logo=document.querySelector('.conversation-avatar .provider-logo[data-provider={maker}]');
+        const source=logo.getAttribute('href');
+        const image=new Image();
+        image.src=source;
+        await image.decode();
+        return source;
+    }})()""") == f'/assets/{maker}.svg'
+
+
 def test_reader_unknown_permissions_disclose_reasons_without_resizing_header(phone):
     _, js, wait, state = phone
     height = js("document.querySelector('.reader-bar').offsetHeight")
