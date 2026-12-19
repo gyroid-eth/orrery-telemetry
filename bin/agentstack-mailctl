@@ -366,16 +366,27 @@ pid_is_managed_runner() {
 
 pidfile_predates_process() {
   "$PYTHON_BIN" - "$PIDFILE" "$1" "$MAIL_RUNNER" <<'PY'
+import calendar
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import time
 
-if sys.platform != "linux":
+if sys.platform not in ("linux", "darwin"):
     raise SystemExit(1)
 
 pidfile, pid, runner = sys.argv[1:]
+
+
+def ps(field, **env):
+    return subprocess.run(
+        ["/bin/ps", "-ww", "-o", field + "=", "-p", pid],
+        capture_output=True, check=True, timeout=10, env={**os.environ, **env},
+    ).stdout.strip()
+
+
 try:
     fd = os.open(pidfile, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as record:
@@ -386,24 +397,36 @@ try:
             raise SystemExit(1)
 
     proc = Path("/proc") / pid
-    command_line = (proc / "cmdline").read_bytes()
+    command_line = ps("command") if sys.platform == "darwin" else (proc / "cmdline").read_bytes()
     if not command_line or os.fsencode(runner) in command_line:
         raise SystemExit(1)
-    # /proc/PID/stat field 22 is start time in clock ticks since boot.
     # Only discard a record that pre-dates the current process, including a
     # legacy two-line record from before reboot. ctime also catches a record
     # newly written with a backdated mtime.
-    ticks = int((proc / "stat").read_bytes().rsplit(b")", 1)[1].split()[19])
-    started_since_boot = ticks * 10**9 // os.sysconf("SC_CLK_TCK")
-    now = time.time_ns()
-    uptime = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
-except (AttributeError, IndexError, OSError, ValueError):
+    if sys.platform == "darwin":
+        # A wall-clock stamp taken at fork, cut to the second (so never later
+        # than the real start). Unlike kern.boottime it does not move when the
+        # clock is corrected. Ask in UTC: a local time repeats when DST ends.
+        started = ps("lstart", LC_ALL="C", TZ="UTC0").decode("ascii")
+        earliest_start = calendar.timegm(time.strptime(started, "%a %b %d %H:%M:%S %Y")) * 10**9
+    else:
+        # /proc/PID/stat field 22 is start time in clock ticks since boot.
+        ticks = int((proc / "stat").read_bytes().rsplit(b")", 1)[1].split()[19])
+        started_since_boot = ticks * 10**9 // os.sysconf("SC_CLK_TCK")
+        now = time.time_ns()
+        uptime = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+        if not 0 <= started_since_boot <= uptime:
+            raise SystemExit(1)
+        earliest_start = now - uptime + started_since_boot
+except (AttributeError, IndexError, OSError, ValueError, subprocess.SubprocessError):
     raise SystemExit(1)
 
-earliest_start = now - uptime + started_since_boot
-stale = 0 <= started_since_boot <= uptime and max(info.st_ctime_ns, info.st_mtime_ns) < earliest_start
-raise SystemExit(0 if stale else 1)
+raise SystemExit(0 if max(info.st_ctime_ns, info.st_mtime_ns) < earliest_start else 1)
 PY
+}
+
+die_foreign_pid() {
+  die "cannot verify the rendered runner (pid $1 from the pidfile). Check it with 'ps -ww -o lstart=,command= -p $1'. Remove $PIDFILE only after confirming that it is another process; to start Mail, then run 'agentstack-mailctl start'"
 }
 
 endpoint_port_open() {
@@ -763,8 +786,7 @@ start_service() {
     [[ "$SWEEP" == "1" ]] || say "ORRERY Mail already running (pid $pid, endpoint $MCP_URL)"
     return
   elif pid_running "$pid"; then
-    pidfile_predates_process "$pid" || \
-      die "pidfile points to a process other than the rendered runner (pid $pid)"
+    pidfile_predates_process "$pid" || die_foreign_pid "$pid"
     say "discarding stale pidfile (PID $pid was reused)"
   fi
   if [[ -n "$pid" ]]; then
@@ -902,8 +924,7 @@ stop_service() {
     say "ORRERY Mail already stopped"
     return
   fi
-  pid_is_managed_runner "$pid" || \
-    die "pidfile points to a process other than the rendered runner (pid $pid)"
+  pid_is_managed_runner "$pid" || die_foreign_pid "$pid"
   kill -TERM "$pid" 2>/dev/null || true
   if ! wait_for_stop "$pid"; then
     if pid_running "$pid" && pid_is_managed_runner "$pid"; then
@@ -921,8 +942,7 @@ status_service() {
   local pid
   pid="$(read_pid)"
   if pid_running "$pid"; then
-    pid_is_managed_runner "$pid" || \
-      die "pidfile points to a foreign process (pid $pid)"
+    pid_is_managed_runner "$pid" || die_foreign_pid "$pid"
     if ! health_ok; then
       if endpoint_port_open; then
         die "managed runner pid $pid is alive but health is failing (endpoint port open)${HEALTH_PROBE_FAILURE:+ (last probe: $HEALTH_PROBE_FAILURE)}"
