@@ -10,6 +10,70 @@
 
 ---
 
+## 2026.12.20
+
+### Antigravity CLI 1.6.x の正式版で Steer を利用できます
+
+管理下の子エージェントで端末サンドボックスが無効なら、ブラウザ設定が `ego` や `off` でも組み込みの URL 取得を自動許可します。`deny` または `ask` に `execute_url(*)` がある場合は追加しません。
+
+対話型の子を `worktree: false` で起動し、端末サンドボックスが無効の場合、起動ディレクトリ外の編集とコマンド実行ができます。保護対象の予約チェックは引き続き適用されます。
+
+### Antigravity CLI のパッチ更新後も Steer を利用できます
+
+1.5.32 を含む 1.5.21 以降の正式な 1.5.x で Steer を許可します。1.5.20 以前、1.6.0 以降、プレリリース版では引き続き拒否します。
+
+### Dot の binding 使用時に稼働中のエージェントとリレーを分けて確認できます
+
+`orrery_list_agents` は既定で稼働中だけを表示し、本人のリレーを識別してエージェントと別に集計します。再開候補を探すときは `running_only: false` と `query` で停止済みも検索できます。`total` は絞り込み後、`limit` 適用前の件数です。
+
+### Meta Muse 向けの MCP 接続オプションと名簿・図の表示を追加しました
+
+外部の AI エージェント連携向け MCP アダプターで、指定したときだけ Bearer トークン認証、明示した外部ホストの許可、イベント通知の無効化、および Meta Muse 専用の登録種別と送信ラベルを使えるようにしました。また、Dashboard の名簿・ネットワーク図・モバイル表示で Meta Muse を専用のアイコンを持つ 1 体のエージェントとして識別して表示できるようにしました。従来の dot 向けの既定の動作は変わりません。
+
+### `ORRERY_MCP_DISABLE_EVENTS=1` 向けに汎用着信通知 Webhook 送信口を追加しました
+
+Meta Muse などの MCP Events webhook 非対応クライアント向けに、`ORRERY_MCP_NOTIFY_WEBHOOK_URL` と `ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE` を両方指定したときだけ有効になる opt-in の Bearer Webhook 送信口を追加しました。`scope_policy` 適用済みの `outbox_records` から本文を含まない着信メタデータだけを SSRF 防御付きで非同期配送し、`dot_server pause` による即時遮断や 20 件/分の上限・有限リトライを備えます。既定では無効であり、既存の dot / muse の動作は変わりません。
+
+### 共通指示に `agentstack-sticker` を足す
+
+raw/direct 接続で `send_sticker` が無いか `sender_token` を要る担当は、付箋を Mail に載せられないことがありました。5つのハーネスの共通指示に、そのときは `agentstack-sticker` で出して閉じる一文を足しました。使うには管理対象の指示の更新を適用してから、エージェントを新しく起動します。
+
+### 鍵を見せずに shell から付箋を出す `agentstack-sticker`
+
+raw/direct で Mail につながる常駐の担当は、自分の鍵ファイルを読めないため `send_sticker` を呼べませんでした。`~/.agentstack/bin/agentstack-sticker` を足し、shell の1行で自分の付箋を出して閉じられるようにしました。Mail の台帳に載るので、スマホの一覧と返信が使えます。鍵は表示せず、送り主は `AGENT_NAME` だけ、送り先は install 済みの設定にあるこの機械の Mail だけです。
+
+### チャットで答えた付箋を、出した担当が閉じられる
+
+付箋で聞いたことに会話などで答えても、付箋は「答え待ち」のままスマホに残っていました。`send_sticker` に `close: true` を足し、出した担当が同じ `request_id` の付箋を閉じられるようにしました。スマホの一覧から消え、同期の付いたデスクトップにも閉鎖を通知します（デスクトップの付箋が消えるには、orrery の対応版が要ります）。5つのハーネスの共通指示にも、答えをもらったら閉じる一文を足しました。使うには Mail を更新し、管理対象の指示の更新を適用してからエージェントを新しく起動します。
+
+### macOS の再起動後に Mail が起動できないことがあるのを直した
+
+再起動前の pidfile が残り、その PID が別のプロセスに使われていると、`agentstack-mailctl start` が起動を断り、5 分ごとの自動起動でも戻りませんでした。macOS でも、プロセスの開始より古い pidfile は捨てて起動します。それでも断る場合の文言は `start`・`status`・`stop` で同じにし、確認と復旧の手順を入れました。
+
+### スマホの Reader でファイル preview を閉じた際に元の Reader へ戻る
+
+グラフ拡大表示中に Reader のファイル preview を戻るとき、`popstate` の登録順によりグラフ側の handler が Reader ごと閉じる不具合と、preview 表示中にヘッダーの `×` や `Escape` が Reader 全体を閉じる不具合を修正した。preview を閉じると同じ agent とスクロール位置の Reader に戻る。
+
+### 稼働中のエージェントを ego lite に切り替えられます
+
+API 84 では、legacy の `POST /api/jump` で `permission.browser_auth` と `permission.browser_profile` を指定できます。Computer use と一緒に変更する場合も、起動時と同じ設定でプロファイルを確認します。同梱の ChatGPT MCP アダプターを先に更新し、再起動してください。
+
+dsh と Hermes の管理下の起動で画面操作が未設定の場合、カードに Off と表示します。dsh は再開時の選択に合わせて ego lite のスキルを切り替えます。
+
+### 旧来の経路の予約で、後から glob で頼むと衝突が出なかった不具合を直した
+
+instance の範囲を持たない旧来の経路（相対 path で予約する使い方）では、ある担当が `src/a.py` を排他で持っていても、別の担当が後から `src/*.py` や `src/**` を頼むと、衝突が出ずにそのまま取れていました（逆の順なら出ていました）。原因だった事前の絞り込みを外し、すべての予約と照らし合わせます。instance の範囲を持つ構成で絶対 path を使う予約は、文字どおりの一致で比べるままで、この直しでは変わりません。使うには Mail を更新して起動し直してください。
+
+### 停止の通知が、続けて 2 回の確認を待たずに出ることがあるのを直した
+
+子の停止は、続けて 2 回見えてから親に知らせます。通知の記録がまだ一度も作られていない間は、停止が見えなくなった回をはさんでも前の 1 回が残り、次に同じ停止が 1 回見えただけで通知していました。何も見えない回でも数え直します。使うにはダッシュボードを更新して起動し直してください。
+
+### ローカルモデルの作者ロゴに Meta（Muse Glimmer / Spark）と Mistral（NemoChonk）を追加しました
+
+- `muse-glimmer-1.5-30b` や `muse-glimmer-1.5-30b-uncensored` など Meta の Muse 系（`muse-glimmer` / `muse-spark`）のローカルモデルに、公式の Meta ロゴ（`dashboard/assets/meta.svg`）を表示します。既存の `orrery-muse` provider 用アイコン `muse.svg` は変わりません。
+- `nemochonk-nano-95b-heretic` や `mistralai/NemoChonk-Nano-95B-A7B-Preview`、`mistral-*` など Mistral のローカルモデルに、公式の Mistral ロゴ（`dashboard/assets/mistral.svg`）を表示します。
+- HTTP 許可一覧とスマホ画面は `dashboard/local_model_makers.js` から派生して自動で対応し、デモ配布（`dashboard/demo/build.sh`）は `local_model_makers.js` と `dashboard/assets/*.svg` をコピーして含めます。出典・加工・確認した利用規約と運営者の判断（2026-12-19）は `dashboard/assets/README.md` と `docs/third-party.md` に記録しています。
+
 ## 2026.12.17
 
 ### ライトモードでのプロバイダーロゴの表示
