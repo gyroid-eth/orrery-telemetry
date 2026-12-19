@@ -1477,11 +1477,14 @@ discard_child_shell_log() {
 # note comes first; otherwise how long the session lived.
 report_child_early_exit() {
     local cli="$1" waited="$2" line stage="" status="" kind="" code=early_exit
+    local detail="" git_detail='^git_query=(show-toplevel|git-common-dir) git_exit=[0-9]{1,3} error=(resource|permission|ownership|not_repository|empty|other)$'
     if [[ -n "${CHILD_SHELL_LOG:-}" && -f "$CHILD_SHELL_LOG" ]]; then
         [[ -s "$CHILD_SHELL_LOG" ]] || code=login_exit
         while IFS= read -r line; do
             if [[ "$line" == kind=git_metadata ]]; then
                 kind=git_metadata
+            elif [[ "$line" =~ $git_detail ]]; then
+                detail="$line"
             elif [[ "$line" =~ ^stage=(cd|workspace)\ exit=([0-9]{1,3})$ ]]; then
                 stage="${BASH_REMATCH[1]}" status="${BASH_REMATCH[2]}"
             fi
@@ -1492,6 +1495,9 @@ report_child_early_exit() {
         code=cd_failed
     elif [[ "$stage" == workspace ]]; then
         code="${kind:-workspace}"
+        if [[ "$code" == git_metadata && -n "$detail" ]]; then
+            spawn_note "$detail"
+        fi
     fi
     launch_failure "code=$code cli=$cli seconds=$waited${status:+ exit=$status}"
 }

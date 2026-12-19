@@ -6,6 +6,7 @@ launcher printed (paths, file names, credentials) is passed on.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import pathlib
@@ -310,7 +311,63 @@ def test_prelude_records_the_workspace_helpers_git_failure(tmp_path):
     done, note = _run_prelude("/bin/bash", tmp_path, None)
     assert done.returncode == 1
     assert "cannot resolve repository metadata for invocation target" in done.stderr
-    assert note.read_text() == "stage=entered\nkind=git_metadata\nstage=workspace exit=1\n"
+    lines = note.read_text().splitlines()
+    assert lines[:2] == ["stage=entered", "kind=git_metadata"]
+    assert lines[2].startswith("git_query=show-toplevel git_exit=128 error=")
+    assert lines[3:] == ["stage=workspace exit=1"]
+
+
+def _failing_git(tmp_path, monkeypatch, query, *, persistent=False):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    git = tmp_path / "git"
+    git.write_text(f"""#!/bin/sh
+echo "$4" >> "$HOME/calls"
+if [ "$4" = "--{query}" ] && {{ [ "{persistent}" = True ] || [ ! -f "$HOME/failed" ]; }}; then
+    touch "$HOME/failed"
+    printf 'partial output: %s' "$PWD"
+    echo "fatal: Resource temporarily unavailable: $PWD/{PRIVATE[0]}" >&2
+    exit 128
+fi
+echo "warning: $PWD" >&2
+exec "{shutil.which('git')}" "$@"
+""")
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    return repo
+
+
+@pytest.mark.parametrize("query", ["show-toplevel", "git-common-dir"])
+def test_git_metadata_retries_both_reads_after_one_failure(tmp_path, monkeypatch, query):
+    repo = _failing_git(tmp_path, monkeypatch, query)
+    nested = repo / "nested"
+    nested.mkdir()
+    done = subprocess.run(["/bin/bash", str(SPAWN.with_name("project-context.sh")),
+                           "resolve-invocation-context", str(nested), "fixture"],
+                          capture_output=True, text=True, timeout=5)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {
+        "project_key": "fixture", "work_dir": str(nested.resolve()),
+        "worktree_root": str(repo.resolve()), "repository_key": str(repo.resolve()),
+        "protected_roots": [str(nested.resolve())],
+    }
+    assert done.stderr == ""
+    assert (tmp_path / "calls").read_text().splitlines() == ["--show-toplevel", "--git-common-dir"] * 2
+
+
+def test_git_metadata_persistent_failure_keeps_only_safe_diagnostics(tmp_path, monkeypatch):
+    repo = _failing_git(tmp_path, monkeypatch, "git-common-dir", persistent=True)
+    done, note = _run_prelude("/bin/bash", tmp_path, None, work_dir=repo)
+    assert done.returncode == 1 and not done.stdout
+    assert (tmp_path / "calls").read_text().splitlines() == ["--show-toplevel", "--git-common-dir"] * 3
+    detail = "git_query=git-common-dir git_exit=128 error=resource"
+    assert detail in note.read_text().splitlines()
+    assert str(repo) not in done.stderr + note.read_text()
+    _assert_private_absent(done.stderr + note.read_text())
+    assert _early_exit(tmp_path, note.read_text()) == [
+        "[launch-failure] code=git_metadata cli=Claude seconds=2 exit=1"]
+    assert detail in (tmp_path / "incidents.log").read_text()
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -338,6 +395,9 @@ def _early_exit(tmp_path, note_text, *, cli="Claude"):
 def test_early_exit_uses_the_note_and_ignores_anything_else(tmp_path):
     assert _early_exit(tmp_path, "stage=entered\nkind=git_metadata\nstage=workspace exit=1\n") == [
         "[launch-failure] code=git_metadata cli=Claude seconds=2 exit=1"]
+    _early_exit(tmp_path, f"kind=git_metadata\ngit_query=show-toplevel git_exit=128 error={PRIVATE[0]}\n"
+                          "stage=workspace exit=1\n")
+    assert not (tmp_path / "incidents.log").exists()
     assert _early_exit(tmp_path, "stage=cd exit=1\n", cli="Codex") == [
         "[launch-failure] code=cd_failed cli=Codex seconds=2 exit=1"]
     assert _early_exit(tmp_path, " ".join(PRIVATE) + "\n" + "y" * 4096) == [
@@ -378,7 +438,10 @@ def test_antigravity_runner_sends_the_workspace_failure_to_the_starter(tmp_path,
     started = subprocess.run(["/bin/bash", str(runner)], capture_output=True, text=True, timeout=30)
     assert started.returncode == 1
     assert "cannot resolve repository metadata for invocation target" in started.stderr
-    assert note.read_text() == "kind=git_metadata\nstage=workspace exit=1\n"
+    lines = note.read_text().splitlines()
+    assert lines[0] == "kind=git_metadata"
+    assert lines[1].startswith("git_query=show-toplevel git_exit=128 error=")
+    assert lines[2:] == ["stage=workspace exit=1"]
     start = template.index('if [[ "$INTERACTIVE" == 1 ]]; then\n  identity=')
     readiness = template[start:template.index('\nmkdir -p "$(dirname "$MANAGED_FILE")"', start)]
     script = r"""set -eu
