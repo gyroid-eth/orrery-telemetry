@@ -7582,9 +7582,9 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         if any(sender_token in field for field in (request_id, question, detail or "", file or "", color or "")):
             return {"status": "invalid"}
         if close:
-            # The owner heard the answer somewhere else. Nothing is displayed or
-            # sent; `question` is required by the schema and not used.
-            if any(v is not None for v in (resolution, file, color, detail)):
+            # Callers may reuse the original display fields. Only the verified
+            # owner and request ID select the sticker. A resolution is a separate action.
+            if resolution is not None:
                 return {"status": "invalid"}
             closed = await _close_own_sticker(sender, request_id)
             if closed is None:
