@@ -44,16 +44,24 @@ def assert_focus(js, wait, state, name='SampleAgent'):
     wait('testNetwork.raf===0')
     assert js('testNetwork.mode') == 'focus'
     assert js('testNetwork.selected') == name
-    peers = {}
-    for edge in state['snapshot']['graph']['edges']:
-        peer = edge['target'] if edge['source'] == name else edge['source'] if edge['target'] == name else None
-        if peer:
-            peers[peer] = peers.get(peer, 0) + edge['count']
-    assert js('[...testNetwork.map.keys()]') == [name] + sorted(peers, key=lambda p: (-peers[p], p))[:5]
+    # Desktop/mobile Focus expands to two undirected Mail/lineage hops.
+    agents = {a['name'] for a in state['snapshot']['agents']}
+    neighbors = {a: [] for a in agents}
+    for edge in list(state['snapshot']['graph']['edges']) + list(state['snapshot']['graph']['spawn']):
+        s, t = edge['source'], edge['target']
+        if s not in agents or t not in agents:
+            continue
+        if t not in neighbors[s]:
+            neighbors[s].append(t)
+        if s not in neighbors[t]:
+            neighbors[t].append(s)
+    direct = neighbors.get(name, [])
+    expected = list(dict.fromkeys([name, *direct, *(p2 for p in direct for p2 in neighbors.get(p, []))]))
+    assert js('[...testNetwork.map.keys()]') == expected
     assert js("document.querySelector('[data-mode=focus]').classList.contains('active')&&!document.querySelector('[data-mode=all]').classList.contains('active')")
     assert js("!testNetwork.userView&&document.querySelector('#agent-results').hidden&&document.querySelector('#agent-search').value===''")
     assert js("document.querySelector('#gsvg :focus')===null&&!document.querySelector('#gsvg').contains(document.activeElement)")
-    assert js("(()=>{const v=OrreryNetworkCore.fit(testNetwork.map,testNetwork.dimensions());return ['vx','vy','k'].every(key=>Math.abs(v[key]-testNetwork.view[key])<.001)})()")
+    assert js("(()=>{const v=OrreryNetworkCore.fit(testNetwork.map,testNetwork.dimensions(),{pad:testNetwork.portraitRadius(),insetX:testNetwork.crowdedFocus()?14:28,insetY:64,nsize:testNetwork.params.NSIZE,clouds:testNetwork.elements?.clouds});return ['vx','vy','k'].every(key=>Math.abs(v[key]-testNetwork.view[key])<.001)})()")
     assert not any(op in {'prepare', 'commit'} for op, _ in state['calls'])
 
 
@@ -165,7 +173,7 @@ def test_back_peels_file_preview_before_closing_graph_reader(phone):
     touch_node(client, js, wait)
     wait("document.querySelector('.previewable')!==null")
     js("document.querySelector('.previewable').click()")
-    wait("document.querySelector('.conversation-preview-text')!==null")
+    wait("document.querySelector('.conversation-preview-markdown')?.textContent.includes('File contents')")
     js('history.back()')
     wait("document.querySelector('.conversation-preview')===null")
     assert js("document.querySelector('#terminal-sheet').open&&testNetwork.mode==='all'")
