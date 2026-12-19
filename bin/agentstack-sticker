@@ -2,9 +2,10 @@
 """Show or close an ORRERY Mail sticker without exposing the owner token.
 
 For agents that reach Mail over raw/direct MCP and must not read their own
-token file. The sender is AGENT_NAME. Its token is sent only to the Mail on
-this computer that this installation records, and is never printed: results
-are rebuilt from known values and failures are fixed labels.
+token file. The sender is AGENT_NAME. The Mail address, its bearer and the
+owner token all come from the installation this command belongs to, so another
+installation's settings in the shell cannot send its secrets here. The token is
+never printed: results are rebuilt from known values, failures are fixed labels.
 
 Usage
 -----
@@ -65,10 +66,6 @@ def _installed(name: str) -> str:
     return _context("installed-env-value", name, str(INSTALL / "env.sh"))
 
 
-def _setting(name: str) -> str:
-    return os.environ.get(name) or _installed(name)
-
-
 def _runtime_api() -> dict:
     api = runpy.run_path(str(HERE / "lib" / "runtime_client.py"))
     try:
@@ -81,11 +78,7 @@ def _runtime_api() -> dict:
 
 
 def _mail_url(api: dict) -> str:
-    """Only the installation's record decides where the token may go.
-
-    Inherited AGENTSTACK_MCP_URL / MCP_URL are not consulted: a leftover value
-    must not send the token to another service.
-    """
+    """Only the installation's record decides where the token may go."""
     value = _installed("AGENTSTACK_MCP_URL")
     if not value:
         raise Refused("mail-settings-unavailable")
@@ -102,7 +95,7 @@ def _mail_url(api: dict) -> str:
 
 def _owner_token(api: dict, name: str) -> str:
     """The only credential source is the private file named after the sender."""
-    runtime = _setting("AGENTSTACK_RUNTIME_DIR")
+    runtime = _installed("AGENTSTACK_RUNTIME_DIR")
     directory = pathlib.Path(runtime).expanduser() if runtime else INSTALL / "runtime"
     try:
         words = api["read_private"](directory / f"agent_token_{name}").decode().split()
@@ -115,22 +108,21 @@ def _owner_token(api: dict, name: str) -> str:
     return words[0]
 
 
-def _bearer_token(inherited: str) -> str:
-    mode = (_setting("AGENTSTACK_MAIL_HTTP_BEARER_MODE") or "auto").strip().lower()
+def _bearer_token() -> str:
+    mode = (_installed("AGENTSTACK_MAIL_HTTP_BEARER_MODE") or "auto").strip().lower()
     if mode not in ("auto", "enabled", "disabled"):
         raise Refused("bearer-mode-invalid")
     if mode == "disabled":
         return ""
-    token = inherited.strip()
-    if not token:
-        configured = _setting("AGENTSTACK_MAIL_ENV")
-        path = pathlib.Path(configured).expanduser() if configured else INSTALL / "mail" / ".env"
-        if path.is_file():
-            for line in path.read_text(encoding="utf-8").splitlines():
-                key, separator, value = line.partition("=")
-                if separator and key.strip() == "HTTP_BEARER_TOKEN":
-                    token = value.strip().strip("\"'")
-                    break
+    token = ""
+    configured = _installed("AGENTSTACK_MAIL_ENV")
+    path = pathlib.Path(configured).expanduser() if configured else INSTALL / "mail" / ".env"
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            key, separator, value = line.partition("=")
+            if separator and key.strip() == "HTTP_BEARER_TOKEN":
+                token = value.strip().strip("\"'")
+                break
     if not token and mode == "enabled":
         raise Refused("bearer-token-unavailable")
     return token
@@ -234,8 +226,8 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
 
 
 def _send(args: argparse.Namespace) -> int:
-    # Keep the bearer out of every child process, including the settings reader.
-    inherited_bearer = os.environ.pop("MCP_AGENT_MAIL_TOKEN", "")
+    # An inherited bearer is not used; keep it out of every child process too.
+    os.environ.pop("MCP_AGENT_MAIL_TOKEN", None)
     api = _runtime_api()
     name = os.environ.get("AGENT_NAME", "")
     if not AGENT_NAME.fullmatch(name):
@@ -252,7 +244,7 @@ def _send(args: argparse.Namespace) -> int:
             if getattr(args, field) is not None:
                 call[field] = getattr(args, field)
     url = _mail_url(api)
-    bearer = _bearer_token(inherited_bearer)
+    bearer = _bearer_token()
     call["sender_token"] = _owner_token(api, name)
     shown = _result(_call(url, bearer, call))
     print(json.dumps(shown))

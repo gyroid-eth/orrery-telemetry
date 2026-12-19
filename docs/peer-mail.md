@@ -368,7 +368,7 @@ Peer Mail が無効（`enabled: false`）のときは手元の Mac に表示し�
 
 チャットなど付箋の外で答えをもらったときは、送った担当が同じ `request_id` に `close` を付けて閉じます。例は `{"request_id":"plan-1","question":"閉じます","close":true}` です（`question` は使われません。`detail`・`file`・`color` は付けられません）。閉じられるのは、その担当自身がこの Mail から出した付箋だけです。返り値の `closed`（`state` は `dismissed` か、先に返信されていれば `replied`）は台帳で解消したことを表し、スマホの一覧から消えます。表示先の付箋を閉じる通知は送りますが best-effort で、すべての画面の確認は取りません。該当がなければ `not_found`、ほかの解消と競合した後も pending のままなら `conflict`（409）です。返信は送りません。
 
-raw/direct で Mail につながる担当は、自分の鍵ファイルを読まずに `~/.agentstack/bin/agentstack-sticker --request-id plan-1 --question "初稿を公開しますか？"`（閉じるときは `--request-id plan-1 --close`）で出せます。名前は `AGENT_NAME` で、鍵はその名前で保存されたものを使い、表示しません。送り先は、install 済みの設定に記録されたこの機械の Mail だけです。
+raw/direct で Mail につながる担当は、自分の鍵ファイルを読まずに `~/.agentstack/bin/agentstack-sticker --request-id plan-1 --question "初稿を公開しますか？"`（閉じるときは `--request-id plan-1 --close`）で出せます。名前は `AGENT_NAME` で、鍵はその名前で保存されたものを使い、表示しません。送り先（この機械の Mail）・鍵・Bearer は、その install の設定から取り、shell の環境変数では変わりません。
 
 <a id="spec"></a>
 

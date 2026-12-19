@@ -287,8 +287,7 @@ def test_installed_localhost_is_accepted(tmp_path):
     assert len(received) == 1
 
 
-@pytest.mark.parametrize("source", ["inherited", "mail-env"])
-def test_bearer_is_sent_but_never_shown_or_inherited(tmp_path, source):
+def test_bearer_is_sent_but_never_shown_or_inherited(tmp_path):
     token, bearer = uuid.uuid4().hex, uuid.uuid4().hex
 
     def reflect(body):
@@ -299,15 +298,13 @@ def test_bearer_is_sent_but_never_shown_or_inherited(tmp_path, source):
         home, tool, runtime = _install(tmp_path, url, tmp_path / "project",
                                        "AGENTSTACK_MAIL_HTTP_BEARER_MODE=enabled")
         _store(runtime, "Example", token)
-        extra = {"AGENT_NAME": "Example"}
-        if source == "inherited":
-            extra["MCP_AGENT_MAIL_TOKEN"] = bearer
-        else:
-            directory = home / ".agentstack" / "mail"
-            directory.mkdir()
-            (directory / ".env").write_text(f"HTTP_BEARER_TOKEN={bearer}\n", encoding="utf-8")
+        directory = home / ".agentstack" / "mail"
+        directory.mkdir()
+        (directory / ".env").write_text(f"HTTP_BEARER_TOKEN={bearer}\n", encoding="utf-8")
+        inherited = uuid.uuid4().hex
         result = _run(tmp_path, home, tool, "--request-id", "one", "--question", "Hi",
-                      secrets=(token, bearer), **extra)
+                      secrets=(token, bearer, inherited), AGENT_NAME="Example",
+                      MCP_AGENT_MAIL_TOKEN=inherited)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {"status": "shown"}
     assert [r[1] for r in received] == [f"Bearer {bearer}"]
@@ -325,6 +322,41 @@ def test_bearer_settings_fail_closed(tmp_path, mode, reason):
                       AGENT_NAME="Example")
     assert result.returncode == 1 and f"reason={reason}" in result.stderr
     assert received == []
+
+
+def test_another_installations_secrets_stay_home(tmp_path):
+    """A shell of installation B runs A's command: nothing of B reaches A's Mail."""
+    tokens = {side: uuid.uuid4().hex for side in "ab"}
+    bearers = {side: uuid.uuid4().hex for side in "ab"}
+    ok = lambda body: _structured({"status": "shown"})
+    with _server(ok) as (url_a, received_a), _server(ok) as (url_b, received_b):
+        installs = {}
+        for side, url in (("a", url_a), ("b", url_b)):
+            root = tmp_path / side
+            home, tool, runtime = _install(root, url, root / "project",
+                                           "AGENTSTACK_MAIL_HTTP_BEARER_MODE=auto")
+            _store(runtime, "Example", tokens[side])
+            mail_env = home / ".agentstack" / "mail" / ".env"
+            mail_env.parent.mkdir()
+            mail_env.write_text(f"HTTP_BEARER_TOKEN={bearers[side]}\n", encoding="utf-8")
+            installs[side] = (home, tool, runtime, mail_env)
+        home, tool, _, _ = installs["a"]
+        other_home, _, other_runtime, other_mail_env = installs["b"]
+        result = _run(
+            tmp_path, home, tool, "--request-id", "one", "--question", "Hi",
+            secrets=(*tokens.values(), *bearers.values()), AGENT_NAME="Example",
+            AGENTSTACK_HOME=str(other_home / ".agentstack"),
+            AGENTSTACK_ENV_FILE=str(other_home / ".agentstack" / "env.sh"),
+            AGENTSTACK_RUNTIME_DIR=str(other_runtime),
+            AGENTSTACK_MAIL_ENV=str(other_mail_env),
+            AGENTSTACK_MAIL_HTTP_BEARER_MODE="enabled",
+            AGENTSTACK_MCP_URL=url_b, MCP_URL=url_b,
+            MCP_AGENT_MAIL_TOKEN=bearers["b"])
+    assert result.returncode == 0, result.stderr
+    assert received_b == []
+    [(_, authorization, body)] = received_a
+    assert authorization == f"Bearer {bearers['a']}"
+    assert json.loads(body)["params"]["arguments"]["sender_token"] == tokens["a"]
 
 
 _CLOSED = {"status": "closed", "state": "dismissed", "verified_sender": True}
