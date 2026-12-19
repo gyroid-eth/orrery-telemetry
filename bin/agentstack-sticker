@@ -2,18 +2,18 @@
 """Show or close an ORRERY Mail sticker without exposing the owner token.
 
 For agents that reach Mail over raw/direct MCP and must not read their own
-token file. The token is looked up by agent name, sent only to ORRERY Mail,
-and never printed: failures are fixed labels, never server or exception text.
+token file. The sender is AGENT_NAME. Its token is sent only to the Mail on
+this computer that this installation records, and is never printed: results
+are rebuilt from known values and failures are fixed labels.
 
 Usage
 -----
   agentstack-sticker --request-id ID --question TEXT [--detail TEXT]
-      [--color coral|blue|gold|mint] [--file /abs/path] [--agent-name NAME]
-  agentstack-sticker --request-id ID --close [--agent-name NAME]
+      [--color coral|blue|gold|mint] [--file /abs/path]
+  agentstack-sticker --request-id ID --close
 
-The name defaults to AGENT_NAME; when AGENT_NAME is set, no other name is
-accepted. Prints Mail's result as JSON. Exit 0 when the sticker was stored,
-shown or closed, 1 otherwise, 2 on usage errors.
+Prints the result as JSON. Exit 0 when the sticker was stored, shown or
+closed, 1 otherwise, 2 on usage errors.
 """
 from __future__ import annotations
 
@@ -25,16 +25,23 @@ import re
 import runpy
 import subprocess
 import sys
+import unicodedata
 import urllib.request
+from urllib.parse import urlsplit
 
 PROG = "agentstack-sticker"
-DEFAULT_URL = "http://127.0.0.1:18765/mcp"
 HERE = pathlib.Path(__file__).resolve().parent
-AGENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,127}")
+INSTALL = HERE.parent
+# The same sender and request shapes Mail accepts for a sticker.
+AGENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")
 REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,48}")
 COLORS = ("coral", "blue", "gold", "mint")
-RESULT_KEYS = ("status", "state", "code", "stored", "verified_sender", "reason")
-DONE = {"shown", "closed", "pending", "replied", "dismissed"}
+STATES = ("pending", "replied", "dismissed")
+SENT = ("shown",) + STATES
+STATUSES = SENT + (
+    "closed", "not_found", "conflict", "unconfirmed", "id_conflict", "rate_limited",
+    "disabled", "invalid", "mac_required", "helper_unavailable", "app_offline",
+    "display_failed", "storage_unavailable", "unconfigured")
 UNAVAILABLE_DOCS = (
     "https://github.com/gyroid-eth/orrery/blob/master/docs/persistent-agents.md"
     "#credential-unavailable"
@@ -45,17 +52,8 @@ class Refused(Exception):
     """Carries only a fixed, non-secret reason label."""
 
 
-def _home() -> pathlib.Path:
-    configured = os.environ.get("AGENTSTACK_HOME")
-    if configured:
-        return pathlib.Path(configured).expanduser()
-    if (HERE.parent / "env.sh").is_file():
-        return HERE.parent
-    return pathlib.Path.home() / ".agentstack"
-
-
 def _context(*arguments: str) -> str:
-    helper = HERE.parent / "hooks" / "project-context.sh"
+    helper = INSTALL / "hooks" / "project-context.sh"
     result = subprocess.run(
         ["/bin/bash", str(helper), *arguments],
         text=True, capture_output=True, check=False,
@@ -63,12 +61,15 @@ def _context(*arguments: str) -> str:
     return result.stdout.rstrip("\n") if result.returncode == 0 else ""
 
 
+def _installed(name: str) -> str:
+    return _context("installed-env-value", name, str(INSTALL / "env.sh"))
+
+
 def _setting(name: str) -> str:
-    return os.environ.get(name) or _context(
-        "installed-env-value", name, str(_home() / "env.sh"))
+    return os.environ.get(name) or _installed(name)
 
 
-def _refuse_global_mode() -> None:
+def _runtime_api() -> dict:
     api = runpy.run_path(str(HERE / "lib" / "runtime_client.py"))
     try:
         client = api["configured"]()
@@ -76,46 +77,63 @@ def _refuse_global_mode() -> None:
         raise Refused("global-context-unavailable") from None
     if client is not None and client.mode == "global":
         raise Refused("global-mode-unsupported")
+    return api
 
 
-def _agent_name(requested: str | None) -> str:
-    own = os.environ.get("AGENT_NAME", "")
-    if own and requested and requested != own:
-        raise Refused("identity-mismatch")
-    name = own or requested or ""
-    if not AGENT_NAME.fullmatch(name):
-        raise Refused("agent-name-missing-or-invalid")
-    return name
+def _mail_url(api: dict) -> str:
+    """Only the installation's record decides where the token may go.
 
-
-def _owner_token(name: str) -> str:
-    """The only credential source is the file named after the sender."""
-    runtime = _setting("AGENTSTACK_RUNTIME_DIR")
-    directory = pathlib.Path(runtime).expanduser() if runtime else _home() / "runtime"
+    Inherited AGENTSTACK_MCP_URL / MCP_URL are not consulted: a leftover value
+    must not send the token to another service.
+    """
+    value = _installed("AGENTSTACK_MCP_URL")
+    if not value:
+        raise Refused("mail-settings-unavailable")
     try:
-        lines = (directory / f"agent_token_{name}").read_text(encoding="utf-8").split()
-    except (OSError, UnicodeError):
-        lines = []
-    if len(lines) != 1:
+        url = urlsplit(value)
+        if url.hostname == "localhost":  # the installer treats it as 127.0.0.1
+            url = url._replace(netloc=url.netloc.lower().replace("localhost", "127.0.0.1"))
+        if url.path.rstrip("/") not in ("/mcp", "/api"):
+            raise ValueError
+        return api["local_endpoint"](url.geturl())
+    except (ValueError, api["ClientError"]):
+        raise Refused("mail-url-not-local") from None
+
+
+def _owner_token(api: dict, name: str) -> str:
+    """The only credential source is the private file named after the sender."""
+    runtime = _setting("AGENTSTACK_RUNTIME_DIR")
+    directory = pathlib.Path(runtime).expanduser() if runtime else INSTALL / "runtime"
+    try:
+        words = api["read_private"](directory / f"agent_token_{name}").decode().split()
+    except api["ClientError"] as exc:
+        if str(exc) == "PRIVATE_FILE_UNSAFE":
+            raise Refused("credential-file-unsafe") from None
+        words = []
+    if len(words) != 1:
         raise Refused("credential-unavailable")
-    return lines[0]
+    return words[0]
 
 
-def _bearer_token() -> str:
+def _bearer_token(inherited: str) -> str:
     mode = (_setting("AGENTSTACK_MAIL_HTTP_BEARER_MODE") or "auto").strip().lower()
+    if mode not in ("auto", "enabled", "disabled"):
+        raise Refused("bearer-mode-invalid")
     if mode == "disabled":
         return ""
-    token = os.environ.get("MCP_AGENT_MAIL_TOKEN", "").strip()
-    if token:
-        return token
-    configured = _setting("AGENTSTACK_MAIL_ENV")
-    path = pathlib.Path(configured).expanduser() if configured else _home() / "mail" / ".env"
-    if path.is_file():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            key, separator, value = line.partition("=")
-            if separator and key.strip() == "HTTP_BEARER_TOKEN":
-                return value.strip().strip("\"'")
-    return ""
+    token = inherited.strip()
+    if not token:
+        configured = _setting("AGENTSTACK_MAIL_ENV")
+        path = pathlib.Path(configured).expanduser() if configured else INSTALL / "mail" / ".env"
+        if path.is_file():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                key, separator, value = line.partition("=")
+                if separator and key.strip() == "HTTP_BEARER_TOKEN":
+                    token = value.strip().strip("\"'")
+                    break
+    if not token and mode == "enabled":
+        raise Refused("bearer-token-unavailable")
+    return token
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -123,12 +141,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _call(url: str, arguments: dict) -> dict:
+def _call(url: str, bearer: str, arguments: dict) -> dict:
     """One send_sticker call. No proxy or redirect may receive the token."""
-    if not url.startswith(("http://", "https://")):
-        raise Refused("mail-url-invalid")
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    bearer = _bearer_token()
     if bearer:
         headers["Authorization"] = f"Bearer {bearer}"
     body = json.dumps({
@@ -162,14 +177,45 @@ def _call(url: str, arguments: dict) -> dict:
     return value
 
 
+def _result(value: object) -> dict:
+    """Rebuild the reply from known values; no server string is passed through."""
+    if not isinstance(value, dict) or value.get("status") not in STATUSES:
+        raise Refused("mail-response-invalid")
+    shown = {"status": STATUSES[STATUSES.index(value["status"])]}
+    if value.get("state") in STATES:
+        shown["state"] = STATES[STATES.index(value["state"])]
+    for flag in ("stored", "verified_sender"):
+        if value.get(flag) is True:
+            shown[flag] = True
+    if type(value.get("code")) is int and value["code"] == 409:
+        shown["code"] = 409
+    return shown
+
+
+def _plain(value: str, limit: int) -> bool:
+    """One non-blank line without control or direction characters, as Mail requires."""
+    return (0 < len(value) <= limit and bool(value.strip())
+            and all(unicodedata.category(c) not in {"Cc", "Cs", "Zl", "Zp"}
+                    and (unicodedata.category(c) != "Cf" or c == "\u200d") for c in value))
+
+
+def _local_path(path: str) -> bool:
+    if not _plain(path, 1024) or not path.startswith("/") or "://" in path:
+        return False
+    parts = path.split("/")[1:]
+    return (parts[0].lower() not in {"volumes", "network", "net"}
+            and not {"", ".", ".."}.intersection(parts))
+
+
 def _arguments(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog=PROG, allow_abbrev=False)
-    parser.add_argument("--agent-name", help="defaults to AGENT_NAME")
+    parser = argparse.ArgumentParser(
+        prog=PROG, allow_abbrev=False,
+        description="Sends as AGENT_NAME to the ORRERY Mail on this computer only.")
     parser.add_argument("--request-id", required=True)
     parser.add_argument("--question")
     parser.add_argument("--detail")
     parser.add_argument("--color", choices=COLORS)
-    parser.add_argument("--file", help="absolute path to reveal from the sticker")
+    parser.add_argument("--file", help="file on this computer to reveal; other screens cannot open it")
     parser.add_argument("--close", action="store_true",
                         help="close your sticker after an answer arrived elsewhere")
     args = parser.parse_args(argv)
@@ -177,20 +223,23 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
         parser.error("--request-id must be 1-48 ASCII letters, digits, '_' or '-'")
     if args.close:
         if any(v is not None for v in (args.question, args.detail, args.color, args.file)):
-            parser.error("--close takes only --request-id and --agent-name")
-    elif not args.question or len(args.question) > 120:
-        parser.error("--question is required (up to 120 characters)")
-    if args.detail is not None and not 0 < len(args.detail) <= 240:
-        parser.error("--detail must be 1-240 characters")
-    if args.file is not None and (
-            not re.match(r"/[^/]", args.file) or len(args.file) > 1024):
-        parser.error("--file must be an absolute path (up to 1024 characters)")
+            parser.error("--close takes only --request-id")
+    elif args.question is None or not _plain(args.question, 120):
+        parser.error("--question is required: one line, up to 120 characters")
+    if args.detail is not None and not _plain(args.detail, 240):
+        parser.error("--detail must be one line, up to 240 characters")
+    if args.file is not None and not _local_path(args.file):
+        parser.error("--file must be a plain absolute path on a local volume")
     return args
 
 
 def _send(args: argparse.Namespace) -> int:
-    _refuse_global_mode()
-    name = _agent_name(args.agent_name)
+    # Keep the bearer out of every child process, including the settings reader.
+    inherited_bearer = os.environ.pop("MCP_AGENT_MAIL_TOKEN", "")
+    api = _runtime_api()
+    name = os.environ.get("AGENT_NAME", "")
+    if not AGENT_NAME.fullmatch(name):
+        raise Refused("agent-name-missing-or-invalid")
     call = {"sender_name": name, "request_id": args.request_id}
     project = _context("resolve-project-key", os.getcwd())
     if project:
@@ -202,16 +251,18 @@ def _send(args: argparse.Namespace) -> int:
         for field in ("detail", "color", "file"):
             if getattr(args, field) is not None:
                 call[field] = getattr(args, field)
-    url = _setting("AGENTSTACK_MCP_URL") or os.environ.get("MCP_URL") or DEFAULT_URL
-    token = _owner_token(name)
-    value = _call(url, dict(call, sender_token=token))
-    shown = {k: value[k] for k in RESULT_KEYS
-             if isinstance(value.get(k), (str, int, bool))}
-    output = json.dumps(shown, ensure_ascii=False)
-    if token in output:
-        raise Refused("mail-response-invalid")
-    print(output)
-    return 0 if shown.get("stored") is True or shown.get("status") in DONE else 1
+    url = _mail_url(api)
+    bearer = _bearer_token(inherited_bearer)
+    call["sender_token"] = _owner_token(api, name)
+    shown = _result(_call(url, bearer, call))
+    print(json.dumps(shown))
+    if args.close:
+        done = (shown["status"] == "closed" and shown.get("state") in ("replied", "dismissed")
+                and shown.get("verified_sender") is True)
+    else:
+        done = (shown["status"] not in ("closed", "not_found", "conflict")
+                and (shown.get("stored") is True or shown["status"] in SENT))
+    return 0 if done else 1
 
 
 def main(argv: list[str] | None = None) -> int:
