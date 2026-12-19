@@ -31,6 +31,9 @@ _PARENT = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,127}")
 _PEER_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 _CLAUDE_TAIL_CHUNK = 16 * 1024
 _CLAUDE_TAIL_LIMIT = 256 * 1024
+_CLAUDE_EFFORT_RECEIPT = re.compile(
+    r"<local-command-stdout>Set effort level to ([a-z]+)"
+    r" \(this session only\): [^<>\r\n]+</local-command-stdout>")
 
 
 def absolute_cwd(value):
@@ -73,7 +76,7 @@ def _file_identity(info):
 
 
 def claude_turn(path, session_id):
-    """Read the latest assistant turn of an already verified transcript."""
+    """Read the latest turn and any newer session effort from a verified transcript."""
     if not path or not session_id:
         return None, None, None
     try:
@@ -111,14 +114,30 @@ def _claude_turn_cached(path, session_id, identity):
         os.close(descriptor)
 
 
+def _claude_local_effort(record):
+    if (record.get("type") != "user" or record.get("rowSource") != "local"
+            or record.get("isSidechain") is not False):
+        return None
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    match = _CLAUDE_EFFORT_RECEIPT.fullmatch(content) if isinstance(content, str) else None
+    return match[1] if match and match[1] in claude_models.EFFORT_LEVELS else None
+
+
 def _last_claude_turn(lines, session_id):
+    # The tail is newest first. A local /effort receipt supersedes only the
+    # effort of an older turn, never its model or working directory.
+    session_effort = None
     for line in lines:
         try:
             record = json.loads(line)
         except (ValueError, RecursionError):
             continue
-        if (not isinstance(record, dict) or record.get("type") != "assistant"
-                or record.get("sessionId") != session_id or record.get("isSidechain") is True):
+        if (not isinstance(record, dict) or record.get("sessionId") != session_id
+                or record.get("isSidechain") is True):
+            continue
+        if record.get("type") != "assistant":
+            session_effort = session_effort or _claude_local_effort(record)
             continue
         message = record.get("message")
         model = message.get("model") if isinstance(message, dict) else None
@@ -126,9 +145,9 @@ def _last_claude_turn(lines, session_id):
             continue
         effort = next((value for value in (record.get("perTurnEffort"), record.get("effort"))
                        if isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", value)), None)
-        return (model if claude_models.is_model_id(model) else None, effort,
+        return (model if claude_models.is_model_id(model) else None, session_effort or effort,
                 absolute_cwd(record.get("cwd")))
-    return None, None, None
+    return None, session_effort, None
 
 
 def tool_permissions(spec, servers, *, chrome=False, isolated=False, native_servers_known=False):
