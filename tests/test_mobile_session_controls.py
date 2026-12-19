@@ -298,6 +298,11 @@ def test_running_off_restarts_with_the_current_permission(phone):
     wait("!!document.querySelector('.reader-session-trigger')")
     js("document.querySelector('.reader-session-trigger').click()")
     wait("document.querySelector('.reader-session-apply-permissions')?.disabled === false")
+    note = js("document.querySelector('.reader-session-help').innerText")
+    assert 'tools provided by ORRERY' in note and 'directly from the shell' in note
+    assert js("""[...document.querySelectorAll('.reader-session-options button[value=off]')]
+        .map(b=>[b.textContent,b.title,b.getAttribute('aria-label')])""") == [
+        ['Off', f'{label}: Off. {note}', f'{label}: Off. {note}'] for label in ('Computer use', 'Browser use')]
     assert js("document.querySelector('.reader-session-apply-permissions').textContent") == 'Restart'
     js("document.querySelector('.reader-session-apply-permissions').click()")
     assert js("document.querySelector('#reader-session-title').textContent") == 'Restart SampleAgent?'
