@@ -64,7 +64,9 @@ for(const enabled of [false,true]){
    metaGlimmerUnc:draw({provider:'strata',locality:'local',model:'Glimmer 1.5',model_raw:'muse-glimmer-1.5-30b-uncensored',program:'dsh'}),
    metaHF:draw({provider:'local',model_raw:'meta-models/Muse-Glimmer-1.5-30B',program:'codex'}),
    metaSpark:draw({provider:'local',model_raw:'muse-spark-open-816b-a42b',program:'codex'}),
+   metaOllamaTag:draw({provider:'local',model_raw:'muse-glimmer:30b',program:'codex'}),
    notMetaAmuse:draw({provider:'local',model_raw:'amuse-glimmer-1.5'}),
+   notMetaAmuseTag:draw({provider:'local',model_raw:'amuse-glimmer:30b'}),
    notMetaMuseum:draw({provider:'local',model_raw:'museum'}),
    notMetaGlimmer:draw({provider:'local',model_raw:'glimmer-test'}),
    notMetaBareMuse:draw({provider:'local',model_raw:'my-muse'}),
@@ -74,10 +76,15 @@ for(const enabled of [false,true]){
    mistralDisplay:draw({provider:'local',model:'Mistral 5 Nano',program:'codex'}),
    mistralSmall:draw({provider:'local',model_raw:'mistral-small-4-119b'}),
    mistralDevstralHF:draw({provider:'local',model_raw:'mistralai/Devstral-2-123B-Instruct-2512'}),
+   mistralOllamaTag:draw({provider:'local',model_raw:'mistral:latest'}),
+   nemochonkOllamaTag:draw({provider:'local',model_raw:'nemochonk:95b'}),
    notMistralNemotron:draw({provider:'local',model_raw:'nemotron-3.5-decision-8b'}),
+   notMistralNemotronTag:draw({provider:'local',model_raw:'nemotron:latest'}),
    notMistralPrefix:draw({provider:'local',model_raw:'demistral-7b'}),
    notMistralSuffix:draw({provider:'local',model_raw:'mistralish'}),
+   notMistralSuffixTag:draw({provider:'local',model_raw:'mistralish:latest'}),
    notMistralChonkSuffix:draw({provider:'local',model_raw:'nemochonkish'}),
+   notMistralChonkSuffixTag:draw({provider:'local',model_raw:'nemochonkish:latest'}),
    localDeepSeek:draw({provider:'local',model_raw:'deepseek-ai/DeepSeek-V3',program:'codex'}),
    unknown:draw({provider:'local',model_raw:'unknown',program:'codex'}),
    noLocal:draw({model:'Qwen3-Coder',program:'codex'})});
@@ -100,17 +107,20 @@ process.stdout.write(JSON.stringify(result));
         for harness in ('inklingDsh', 'inklingHermes'):
             assert len(nodes(state[harness], 'polygon')) == 1
             assert nodes(state[harness], 'image')[0]['attrs']['data-provider'] == 'thinking-machines'
-        for name in ('metaGlimmer', 'metaGlimmerUnc', 'metaHF', 'metaSpark'):
+        for name in ('metaGlimmer', 'metaGlimmerUnc', 'metaHF', 'metaSpark', 'metaOllamaTag'):
             assert len(nodes(state[name], 'polygon')) == 1
             assert nodes(state[name], 'image')[0]['attrs']['data-provider'] == 'meta'
         assert not nodes(state['museProvider'], 'polygon')
         assert nodes(state['museProvider'], 'image')[0]['attrs']['data-provider'] == 'muse'
-        for name in ('mistralNemochonk', 'mistralNemochonkHF', 'mistralDisplay', 'mistralSmall', 'mistralDevstralHF'):
+        for name in ('mistralNemochonk', 'mistralNemochonkHF', 'mistralDisplay', 'mistralSmall', 'mistralDevstralHF',
+                     'mistralOllamaTag', 'nemochonkOllamaTag'):
             assert len(nodes(state[name], 'polygon')) == 1
             assert nodes(state[name], 'image')[0]['attrs']['data-provider'] == 'mistral'
         for name in ('localXGLM', 'localChatGLM',
-                     'notMetaAmuse', 'notMetaMuseum', 'notMetaGlimmer', 'notMetaBareMuse',
-                     'notMistralNemotron', 'notMistralPrefix', 'notMistralSuffix', 'notMistralChonkSuffix'):
+                     'notMetaAmuse', 'notMetaAmuseTag', 'notMetaMuseum', 'notMetaGlimmer', 'notMetaBareMuse',
+                     'notMistralNemotron', 'notMistralNemotronTag', 'notMistralPrefix',
+                     'notMistralSuffix', 'notMistralSuffixTag',
+                     'notMistralChonkSuffix', 'notMistralChonkSuffixTag'):
             assert len(nodes(state[name], 'polygon')) == 1
             assert not nodes(state[name], 'image'), name
         local = state['localQwen']
