@@ -5099,6 +5099,65 @@ def _looks_like_archive_path(pattern: str) -> bool:
     return normalized.startswith(_ARCHIVE_PATH_PREFIXES)
 
 
+def _build_reservation_union_spec(
+    existing_reservations: list[tuple["FileReservation", str]],
+    exclude_agent_id: int | None,
+    candidate_exclusive: bool,
+) -> "PathSpec | None":
+    """Build a union PathSpec matching ANY potentially conflicting reservation pattern.
+
+    This enables O(n+m) conflict detection instead of O(n*m) by quickly identifying
+    which candidate paths MIGHT conflict with existing reservations.
+
+    Parameters
+    ----------
+    existing_reservations : list[tuple[FileReservation, str]]
+        List of (reservation, holder_name) tuples to check against.
+    exclude_agent_id : int | None
+        Agent ID to exclude (the requesting agent's own reservations), or None.
+    candidate_exclusive : bool
+        Whether the candidate reservation is exclusive.
+
+    Returns
+    -------
+    PathSpec | None
+        A union PathSpec matching any potentially conflicting pattern, or None if
+        no patterns qualify or PathSpec is unavailable.
+
+    Notes
+    -----
+    A reservation is potentially conflicting if:
+    - It is not released (released_ts is None)
+    - It belongs to a different agent (agent_id != exclude_agent_id)
+    - Either the existing or candidate reservation is exclusive
+    """
+    if PathSpec is None:
+        return None
+
+    patterns: list[str] = []
+    for record, _ in existing_reservations:
+        # Skip released reservations
+        if record.released_ts is not None:
+            continue
+        # Skip own reservations
+        if record.agent_id == exclude_agent_id:
+            continue
+        # Skip non-exclusive if candidate is also non-exclusive
+        if not record.exclusive and not candidate_exclusive:
+            continue
+        # Skip virtual namespace patterns (they use exact-match, not pathspec) (bd-14z)
+        if _is_virtual_namespace(record.path_pattern):
+            continue
+        # Add normalized pattern
+        patterns.append(_normalize_pathspec_pattern(record.path_pattern))
+
+    if not patterns:
+        return None
+
+    # Build union PathSpec matching ANY of these patterns
+    return PathSpec.from_lines("gitignore", patterns)
+
+
 InboxCursor = Annotated[int, Field(strict=True, ge=0, le=INBOX_CURSOR_MAX)]
 
 
@@ -5699,7 +5758,26 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                 if not archive_reservations:
                     conflicts = []
                 else:
+                    # The surfaces are directory-wide globs, not the file names this send
+                    # writes, so a two-way overlap check would stop every send over a
+                    # lease on any one file. Only patterns covering a surface block it.
+                    # Build union PathSpec for fast conflict pre-filtering
+                    union_spec = _build_reservation_union_spec(archive_reservations, sender.id, True)
+
+                    # Pre-compute which surfaces might conflict
+                    potentially_conflicting_surfaces: set[str] = set()
+                    if union_spec is not None:
+                        normalized_surfaces = [_normalize_pathspec_pattern(s) for s in candidate_surfaces]
+                        matching_normalized = set(union_spec.match_files(normalized_surfaces))
+                        for orig_surface, norm_surface in zip(candidate_surfaces, normalized_surfaces, strict=True):
+                            if norm_surface in matching_normalized:
+                                potentially_conflicting_surfaces.add(orig_surface)
+                    else:
+                        potentially_conflicting_surfaces = set(candidate_surfaces)
+
                     for surface in candidate_surfaces:
+                        if surface not in potentially_conflicting_surfaces:
+                            continue  # Fast path: no conflicts possible for this surface
                         for file_reservation_record, holder_name in archive_reservations:
                             if _file_reservations_conflict(file_reservation_record, surface, True, sender):
                                 conflicts.append({

@@ -74,21 +74,33 @@ def test_an_overlapping_request_reports_the_holder(
     assert data["granted"] == []
     assert AGENT_NAME in [holder["agent"] for holder in data["conflicts"][0]["holders"]]
 
-
-def test_a_message_is_blocked_by_a_reservation_on_one_archive_file(
+@pytest.mark.parametrize(("held", "exclusive", "blocked"), [
+    pytest.param("held.md", True, False, id="one-file"),
+    pytest.param("held.md", False, False, id="one-file-shared"),
+    pytest.param("*.md", True, True, id="whole-directory"),
+])
+def test_a_send_is_blocked_only_by_a_lease_covering_its_surface(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     isolated_runtime: None,
+    held: str,
+    exclusive: bool,
+    blocked: bool,
 ) -> None:
-    """send_message writes to globbed archive surfaces, so the same rule applies."""
+    """send_message checks directory-wide globs, not the file names it writes."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     _no_archive(monkeypatch)
     now = datetime.now(timezone.utc)
-    held = f"messages/{now:%Y}/{now:%m}/held.md"
+    pattern = f"messages/{now:%Y}/{now:%m}/{held}"
 
     async def exercise() -> dict:
-        project_id, _ = await _seed(workspace, held, idle_for=timedelta())
+        project_id, reservation_id = await _seed(workspace, pattern, idle_for=timedelta())
+        async with get_session() as session:
+            reservation = await session.get(FileReservation, reservation_id)
+            assert reservation is not None
+            reservation.exclusive = exclusive
+            await session.commit()
         await _add_agent(project_id, OTHER_AGENT_NAME)
         async with Client(app.build_mcp_server()) as client:
             result = await client.call_tool("send_message", {
@@ -98,5 +110,8 @@ def test_a_message_is_blocked_by_a_reservation_on_one_archive_file(
             return result.data
 
     data = asyncio.run(exercise())
-    assert data["error"]["type"] == "FILE_RESERVATION_CONFLICT"
-    assert [row["path_pattern"] for row in data["error"]["conflicts"]] == [held]
+    if blocked:
+        assert data["error"]["type"] == "FILE_RESERVATION_CONFLICT"
+        assert [row["path_pattern"] for row in data["error"]["conflicts"]] == [pattern]
+    else:
+        assert data["count"] == 1
