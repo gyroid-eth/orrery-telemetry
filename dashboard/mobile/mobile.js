@@ -1181,9 +1181,13 @@ function initGraphFullscreen(){
  let active=false,nativeOwned=false,generation=0,sequence=0,entry=0,scroll=null;
  let oldRestoration=null,size=network.dimensions();
  const ownHistory=()=>entry&&history.state?.orreryGraphFullscreen===entry;
- const closeTop=()=>{
+ const closeTop=(peel=false)=>{
   const dialogs=[...document.querySelectorAll('dialog[open]')],top=dialogs.at(-1);
-  if(top){if(top.id==='terminal-sheet')window.OrreryMobileTerminal.close();else top.close();return true;}
+  if(top){
+   if(top.id==='terminal-sheet'){if(!peel||!window.OrreryMobileTerminal.dismissLayer?.())window.OrreryMobileTerminal.close();}
+   else top.close();
+   return true;
+  }
   if(!$('#settings').hidden){settings(false);return true;}
   if(graphMenus.some(details=>details.open)){closeGraphMenus();return true;}
   if(!$('#graph-search').hidden){setGraphSearch(false);graphToolFocus();return true;}
@@ -1239,14 +1243,16 @@ function initGraphFullscreen(){
  }
  button.onclick=()=>active?exit():enter();
  window.addEventListener('popstate',()=>{
-  if(!active)return;
+  // popstate listeners on window share AT_TARGET order regardless of capture;
+  // let the Reader handle its own back entry and inner layers first.
+  if(!active||window.OrreryMobileTerminal?.handlesBack?.())return;
   // Back closes the foreground sheet first, retaining the graph mode entry.
   if(closeTop()){history.pushState({orreryGraphFullscreen:entry},'');return;}
   exit(false);
  });
  document.addEventListener('keydown',e=>{
   if(!active||e.key!=='Escape')return;e.preventDefault();e.stopImmediatePropagation();
-  if(!closeTop())exit();
+  if(!closeTop(true))exit();
  },true);
  document.addEventListener('fullscreenchange',()=>{
   if(document.fullscreenElement===document.body){if(active){nativeOwned=true;root.dataset.graphDisplay='native';}return;}
@@ -2692,7 +2698,7 @@ function readerBar(){
  const icons={conversation:['Conversation','M3 4h6l3 2 3-2h6v15h-6l-3 2-3-2H3z M12 6v15'],terminal:['Terminal','m5 7 5 5-5 5 M13 17h6'],close:['Close Conversation','m6 6 12 12 M18 6 6 18']};
  for(const value of ['conversation','terminal','close']){
   if(value==='terminal'&&!enabled)continue;
-  const [label,path]=icons[value],b=action('','reader-icon '+(value==='close'?'terminal-close':''),()=>value==='close'?close():switchTab(value));b.setAttribute('aria-label',label);b.title=label;
+  const [label,path]=icons[value],b=action('','reader-icon '+(value==='close'?'terminal-close':''),()=>value==='close'?(tab==='conversation'&&conversation()?.dismissPreview?.()?undefined:close()):switchTab(value));b.setAttribute('aria-label',label);b.title=label;
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),line=document.createElementNS('http://www.w3.org/2000/svg','path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');line.setAttribute('d',path);svg.append(line);b.append(svg);
   if(['conversation','terminal'].includes(value)){b.setAttribute('aria-pressed',String(tab===value));b.disabled=busy();}
   bar.append(b);
@@ -3065,7 +3071,7 @@ function resumeView(){
 function startPane(){if(startupReady&&!sheet.open&&!document.hidden&&(enabled||history))open(pane.name,pane.identity,'conversation');}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)pauseView();else if(paused){paused=false;resumeView();}else if(pane)startPane();else restoreSavedView();});
 window.addEventListener('pagehide',()=>{rememberView();close(true,true);},true);
-window.OrreryMobileTerminal={open,close,current:()=>name,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,refreshReference,refreshAgent:()=>{q('.reader-input-bar')?.refreshPrimary?.();sendOptions?.refresh();},canReference:()=>phase==='editing'&&tab==='conversation'&&previewOK&&!!target,
+window.OrreryMobileTerminal={open,close,dismissLayer,handlesBack:()=>backClosing||sheet.open&&backEntry,current:()=>name,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,refreshReference,refreshAgent:()=>{q('.reader-input-bar')?.refreshPrimary?.();sendOptions?.refresh();},canReference:()=>phase==='editing'&&tab==='conversation'&&previewOK&&!!target,
  canLeave:()=>!busy()&&phase!=='unknown'&&!attachmentController};entries();
 const historyChecked=window.OrreryMobileConversation?window.OrreryMobileConversation.enabled():Promise.resolve(false);
 historyChecked.then(value=>{if(value!==true)return;history=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=enabled?'History · Terminal':'History enabled';entries();});
