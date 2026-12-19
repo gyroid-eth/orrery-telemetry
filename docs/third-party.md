@@ -58,6 +58,12 @@ GLMの利用は運営者の判断（2026-11-08）。
 
 Thinking Machines Lab のマーク（`dashboard/assets/thinking-machines.svg`）は、Inkling 2 Mini のモデル作者を示すために [公式 favicon](https://thinkingmachines.ai/images/favicon-32x32.png) を SVG に埋め込み、元の画素と形状を保って bone 色の濃淡に変換して同梱しています（詳細は [`dashboard/assets/README.md`](../dashboard/assets/README.md) を参照）。
 
+Meta の利用は運営者の判断（2026-12-19）。決定は 2 点に分かれる。(1) 公式ロゴを使う。(2) 他の作者の印と同じモノクロ（暗い面は bone `#ece2cc`、light は既存の黒 filter）にそろえる。
+Glimmer 1.5（Meta の Muse 系）の作者を示すため、公式 [Meta brand resources and guidelines](https://www.meta.com/brand/resources/meta/company-brand/) の `<link rel="icon" type="image/svg+xml">` である [公式 SVG](https://static.xx.fbcdn.net/rsrc.php/yf/r/-7pQO6hUGK_.svg) を無改変で `dashboard/assets/meta.svg` に埋め込み、Qwen・GLM と同じ `SourceAlpha` filter で bone `#ece2cc` にした。形状と正方形の viewBox は変えていない。light は既存の黒 logo filter（`brightness(0)`）を使う。既存の `muse.svg`（`orrery-muse` provider 用）は変更していない。公式ブランド資料（Updated June 2026）は利用に事前承認を求め、最小サイズ 12px/5mm・2× clear space を定め、商標ライセンスを与えないとしている。専用の再配布・再着色の許可は確認できなかった。これらの制限を承知の上で運営者が決めた記録であり、権利者からの許諾を主張しない（詳細は [`dashboard/assets/README.md`](../dashboard/assets/README.md#meta-metasvg) を参照）。
+
+Mistral の利用は運営者の判断（2026-12-19）。決定は 2 点に分かれる。(1) 公式ロゴを使う。(2) 他の作者の印と同じモノクロ（暗い面は bone `#ece2cc`、light は既存の黒 filter）にそろえる。
+Mistral 5 Nano（`nemochonk-nano-95b-heretic` / `mistralai/NemoChonk-Nano-95B-A7B-Preview`）の作者を示すため、公式 [Mistral brand assets and guidelines](https://mistral.ai/brand/) に inline で掲載されている単一 path の M シンボル SVG を `dashboard/assets/mistral.svg` に取り込んだ。path 座標は変えず、塗りを `#ece2cc` にし、六角の座金に収まるよう viewBox だけを正方形 `"-0.275 -9.625 66 66"` へ広げた。light は既存の黒 logo filter（`brightness(0)`）を使う。公式ブランド資料は Misusage で再着色・色付き背景・枠の使用を禁じており、専用の許可は確認できなかった。再着色の禁止を含む制限を承知の上で運営者が決めた記録であり、権利者からの許諾を主張しない（詳細は [`dashboard/assets/README.md`](../dashboard/assets/README.md#mistral-mistralsvg) を参照）。
+
 ## 肖像画像
 
 dashboard が agent 名の科学者に対応させて表示する肖像は、第三者の画像ではありません。
