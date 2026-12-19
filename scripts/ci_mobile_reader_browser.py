@@ -14,6 +14,7 @@ NODE_IDS = (
     "tests/test_mobile_reader_browser.py::test_pending_send_cannot_change_pane_or_discard_its_receipt[commit-unknown]",
     "tests/test_mobile_reader_browser.py::test_tool_group_keyboard_keeps_position_open_state_and_nodes_on_poll",
     "tests/test_mobile_reader_close_focus.py::test_back_peels_file_preview_before_closing_graph_reader",
+    "tests/test_mobile_reader_close_focus.py::test_closing_path_preview_returns_to_same_reader_and_scroll_position[back-True]",
     "tests/test_mobile_session_controls.py::test_phone_stages_permissions_and_confirms_once[True-phone0]",
     "tests/mobile_reader_browser.py::test_phone_approval_ready_renders_and_sends_choice",
     "tests/test_mobile_steer_browser.py::test_mobile_queue_unknown_leaves_no_commit_to_retry[phone0]",
