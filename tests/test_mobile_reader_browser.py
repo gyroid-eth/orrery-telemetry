@@ -39,6 +39,10 @@ def test_mobile_lists_update_an_antigravity_context_meter(phone):
     wait(picker + "===null && " + meter + "===null")
 
 
+OFF_HELP = ('This status covers only tools provided by ORRERY. '
+            'It excludes programs run directly from the shell.')
+
+
 SUMMARY = ("[...document.querySelectorAll('.reader-summary>span')]"
            ".filter(s=>!s.classList.contains('reader-chev')).map(s=>[s.className,s.textContent])")
 
@@ -125,7 +129,9 @@ def test_reader_detail_offers_the_session_controls_for_permissions(phone):
     wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
     assert js("[...document.querySelectorAll('.reader-detail-change')].map(b=>b.textContent)") == [
         'View›', 'Off›']
-    assert js("document.querySelector('.reader-detail-note')") is None
+    assert js("document.querySelector('.reader-detail-note').textContent") == OFF_HELP
+    assert OFF_HELP in js("document.querySelectorAll('.reader-detail-change')[1].getAttribute('aria-label')")
+    assert OFF_HELP in js("document.querySelector('.reader-session-trigger').getAttribute('aria-label')")
     js("document.querySelector('.reader-detail-change').click()")
     wait("document.querySelector('.reader-session-sheet')?.open===true")
 
@@ -396,12 +402,27 @@ def test_reader_shows_known_and_unknown_permission_states_without_harness_specif
     js("document.dispatchEvent(new Event('visibilitychange'))")
     wait("document.querySelector('.reader-permission[data-state=view]') !== null")
     assert js("Array.from(document.querySelectorAll('.reader-permission')).map(mark=>mark.title)") == [
-        'Computer use: View','Browser use: Off']
+        'Computer use: View', 'Browser use: Off. ' + OFF_HELP]
     agent.update(computer_use_source='relay', browser_use_source='launch')
     js("document.dispatchEvent(new Event('visibilitychange'))")
     wait("document.querySelector('.reader-permission[data-state=view]')?.title.includes('Current screen relay')")
     assert js("Array.from(document.querySelectorAll('.reader-permission')).map(mark=>mark.title)") == [
-        'Computer use: View. Current screen relay', 'Browser use: Off. ORRERY launch selection']
+        'Computer use: View. Current screen relay', 'Browser use: Off. ORRERY launch selection. ' + OFF_HELP]
+
+
+def test_off_icons_explain_tool_scope_without_session_controls(phone):
+    _, js, wait, state = phone
+    height = js("document.querySelector('.reader-bar').offsetHeight")
+    state['snapshot']['agents'][0].update(computer_use='off', browser_use=False)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("document.querySelectorAll('.reader-permission[data-state=off]').length===2")
+    assert js("document.querySelector('.reader-permission-summary').innerText") == ''
+    assert js("document.querySelector('.reader-permission-summary').getAttribute('aria-label')") == (
+        'Computer use: Off. Browser use: Off. ' + OFF_HELP)
+    assert js("[...document.querySelectorAll('.reader-permission')].every(m=>m.title===m.getAttribute('aria-label'))")
+    js("document.querySelector('.reader-permission-summary').click()")
+    assert OFF_HELP in js("document.querySelector('.reader-permission-details[open]').innerText")
+    assert js("document.querySelector('.reader-bar').offsetHeight") == height
 
 
 def two_pane_targets():

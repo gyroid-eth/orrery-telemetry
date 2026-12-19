@@ -80,6 +80,8 @@
       const body = frame('Session controls');
       const combined = catalog.permission_batch === true;
       const controls = Object.values(catalog.controls);
+      const offHelp = window.OrreryMobileProfile.offHelp;
+      if (controls.some(setting => setting.value === 'off')) body.append(el('p', 'reader-session-help', offHelp));
       const resumeChoices = controls.filter(setting => setting.action === 'resume').length;
       const resumeWithSettings = combined ? resumeChoices > 0 : catalog.can_resume && resumeChoices === 1;
       const stagePermissions = combined || resumeWithSettings;
@@ -122,6 +124,10 @@
               }
               submit.disabled = !(resumeWithSettings && catalog.can_resume) && !Object.keys(staged).length && !canRestart;
             });
+            if (value === 'off') {
+              choice.title = labels[key] + ': ' + label + '. ' + offHelp;
+              choice.setAttribute('aria-label', choice.title);
+            }
             choice.value = value;
             choice.setAttribute('aria-pressed', String((staged[action] ?? setting.value) === value));
             choice.disabled = !setting.options.includes(value);
@@ -278,7 +284,7 @@
       });
       entry.disabled = target.inputBusy;
       entry.setAttribute('aria-haspopup', 'dialog');
-      entry.setAttribute('aria-label', 'Session controls for ' + mask(target.name));
+      entry.dataset.label = 'Session controls for ' + mask(target.name);
       box.sessionControl = entry; triggerButton = entry;
       delete box.dataset.signature;
       paint(box);

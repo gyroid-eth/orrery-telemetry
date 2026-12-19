@@ -183,6 +183,7 @@ function readerProfile(name,recordedModel=''){
 const PERMISSION_MODES={off:'Off',view:'View',control:'Control'};
 const PERMISSION_SOURCES={launch:'ORRERY launch selection',relay:'Current screen relay'};
 const PERMISSION_UNVERIFIED='Current permission could not be verified.';
+const offHelp='This status covers only tools provided by ORRERY. It excludes programs run directly from the shell.';
 function paintPermissions(box){
  const a=findAgentEntry(box.dataset.agent)?.agent||{};
  const marks=[];
@@ -196,39 +197,54 @@ function paintPermissions(box){
  }
  const signature=JSON.stringify(marks);if(box.dataset.signature===signature)return;box.dataset.signature=signature;
  const labelFor=kind=>kind==='computer'?'Computer use':'Browser use';
- const permissionMark=([kind,state,value,reason])=>{
-  const label=labelFor(kind)+': '+value+(reason?'. '+reason:'');
+ const hasOff=marks.some(mark=>mark[1]==='off');
+ const describe=([kind,,value,reason])=>labelFor(kind)+': '+value+(reason?'. '+reason:'');
+ const scope=hasOff?'. '+offHelp:'';
+ const permissionMark=markData=>{
+  const [kind,state]=markData;
+  const label=describe(markData)+(state==='off'?scope:'');
   const mark=node('span','reader-permission');mark.dataset.kind=kind;mark.dataset.state=state==='control'?'on':state;
   mark.setAttribute('role','img');mark.title=label;mark.setAttribute('aria-label',label);
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),use=document.createElementNS('http://www.w3.org/2000/svg','use');
   svg.setAttribute('class','mobile-icon');svg.setAttribute('aria-hidden','true');use.setAttribute('href','#icon-launch-'+kind);svg.append(use);mark.append(svg);
   return mark;
  };
- const elements=marks.filter(mark=>mark[1]!=='unknown').map(permissionMark);
  const unresolved=marks.filter(mark=>mark[1]==='unknown');
  if(box.sessionControl){
   const entry=box.sessionControl;
   const icons=marks.length?marks.map(permissionMark):[permissionMark(['computer','unknown','Unknown',''])];
   for(const mark of icons)mark.setAttribute('aria-hidden','true');
+  entry.title=marks.map(describe).join('. ')+scope;
+  entry.setAttribute('aria-label',entry.dataset.label+(entry.title?'. '+entry.title:''));
   entry.replaceChildren(...icons);
   if(unresolved.length)entry.append(node('span','reader-permission-unknown','Unknown'));
   if(entry.parentNode!==box)box.replaceChildren(entry);
   box.hidden=false;
   return;
  }
- if(unresolved.length){
+ // Without session controls, the crossed-out icons open the same disclosure as Unknown.
+ const disclosed=marks.filter(mark=>mark[1]==='unknown'||mark[1]==='off');
+ const elements=marks.filter(mark=>!disclosed.includes(mark)).map(permissionMark);
+ if(disclosed.length){
   const details=node('details','reader-permission-details'),summary=node('summary','reader-permission-summary');
-  const icons=unresolved.map(permissionMark);
-  summary.setAttribute('aria-label',icons.map(mark=>mark.title).join('. '));
+  const icons=disclosed.map(permissionMark);
+  summary.title=disclosed.map(describe).join('. ')+scope;
+  summary.setAttribute('aria-label',summary.title);
   for(const icon of icons)icon.setAttribute('aria-hidden','true');
-  summary.append(...icons,node('span','reader-permission-unknown','Unknown'));
+  summary.append(...icons);
+  if(unresolved.length)summary.append(node('span','reader-permission-unknown','Unknown'));
   const reasons=node('div','reader-permission-reasons');
   if(unresolved.length===2&&unresolved[0][3]===unresolved[1][3]){
    reasons.textContent=unresolved[0][3];
   }else{
    for(const [kind,,,reason] of unresolved)reasons.append(node('div','',labelFor(kind)+': '+reason));
   }
-  details.append(summary,reasons);elements.push(details);
+  if(hasOff){
+   for(const [kind,state] of disclosed)if(state==='off')reasons.append(node('div','',labelFor(kind)+': Off'));
+   reasons.append(node('div','',offHelp));
+  }
+  details.append(summary,reasons);
+  if(disclosed[0]===marks[0])elements.unshift(details);else elements.push(details);
  }
  box.replaceChildren(...elements);
  box.hidden=!marks.length;
@@ -290,7 +306,7 @@ function contextMeter(agent){
  const remaining=contextRemaining(agent);
  return remaining===null?null:contextMeterValue(remaining);
 }
-window.OrreryMobileProfile={forName:readerProfile,paintPermissions,paintRuntime,contextMeter,contextRemaining,
+window.OrreryMobileProfile={forName:readerProfile,offHelp,paintPermissions,paintRuntime,contextMeter,contextRemaining,
  harness:value=>HARNESS_LABELS[value]||'',browser:value=>BROWSER_LABELS[value]||'',
  agent:name=>findAgentEntry(name)?.agent||null,
  target:name=>findAgentEntry(name),
@@ -2532,16 +2548,18 @@ function wireRuntime(runtime,detail,toast){
   const next=decodeRow(agentRow);
   if(current?.isEqualNode(next))return;
   current?.remove();
-  if(next)rows.insertBefore(next,rows.querySelector('[aria-label="Computer use"]'));
+  if(next)rows.insertBefore(next,rows.querySelector('.reader-detail-permission')?.parentElement||null);
  };
  const permissionRow=(label,iconId,current,reason)=>{
   const waiting=busy()||phase==='review'||phase==='unknown';
   const changeable=!remoteMachine&&enabled&&capability?.session_controls===true&&typeof sessionControls?.open==='function'&&!waiting;
   const body=make('span','reader-detail-permission');
+  const scope=current==='Off'?'. '+profile.offHelp:'';
+  const description=label+': '+current+scope;
   if(changeable){
    const button=make('button','reader-detail-change');button.type='button';
-   button.setAttribute('aria-label',label+': '+current+'. Change in session controls.');
-   button.title=label+' · '+current;
+   button.setAttribute('aria-label',description+(scope?' ':'. ')+'Change in session controls.');
+   button.title=description;
    button.append(make('span','reader-detail-value',current),make('span','reader-detail-chev','›'));
    // Closing first and then failing to open leaves the reader with nothing.
    button.onclick=()=>{if(sessionControls.open())closeDetail();};
@@ -2553,7 +2571,7 @@ function wireRuntime(runtime,detail,toast){
    body.append(shown);
   }
   if(reason){const why=make('span','reader-detail-reason',reason);why.title=reason;body.append(why);}
-  return row(iconId,label,body);
+  return row(iconId,scope&&!changeable?description:label,body);
  };
  const build=()=>{
   const agentRow=agent()||{};
@@ -2582,9 +2600,9 @@ function wireRuntime(runtime,detail,toast){
    const computer=Object.hasOwn({off:1,view:1,control:1},agentRow.computer_use)?agentRow.computer_use:null;
    rows.append(permissionRow('Computer use','launch-computer',
     {off:'Off',view:'View',control:'Control'}[computer]||'Unknown',value(agentRow.computer_use_reason)));
-   rows.append(permissionRow('Browser use','launch-browser',
-    profile?.browser?.(agentRow.browser_mode)||(typeof agentRow.browser_use==='boolean'?(agentRow.browser_use?'On':'Off'):'Unknown'),
-    value(agentRow.browser_use_reason)));
+   const browser=profile?.browser?.(agentRow.browser_mode)||(typeof agentRow.browser_use==='boolean'?(agentRow.browser_use?'On':'Off'):'Unknown');
+   rows.append(permissionRow('Browser use','launch-browser',browser,value(agentRow.browser_use_reason)));
+   if(computer==='off'||browser==='Off')rows.append(make('p','reader-detail-note',profile.offHelp));
   }
   detail.append(rows);
  };
