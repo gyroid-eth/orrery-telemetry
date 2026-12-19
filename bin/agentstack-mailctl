@@ -426,7 +426,7 @@ PY
 }
 
 die_foreign_pid() {
-  die "pidfile points to a process other than the rendered runner (pid $1). Check it with 'ps -ww -o lstart=,command= -p $1'; if it is not ORRERY Mail, remove $PIDFILE and run 'agentstack-mailctl start'"
+  die "cannot verify the rendered runner (pid $1 from the pidfile). Check it with 'ps -ww -o lstart=,command= -p $1'. Remove $PIDFILE only after confirming that it is another process; to start Mail, then run 'agentstack-mailctl start'"
 }
 
 endpoint_port_open() {

@@ -973,7 +973,7 @@ exec(compile(sys.stdin.read(), "<controller probe>", "exec"))
                 assert _runner_pid(pidfile) != process.pid
             else:
                 assert result.returncode == 1, result.stdout + result.stderr
-                reason = "alive but not listening yet" if case == "live-runner" else "other than the rendered runner"
+                reason = "alive but not listening yet" if case == "live-runner" else "cannot verify the rendered runner"
                 assert reason in result.stderr
                 assert pidfile.read_bytes() == old_record
                 assert not _ledger_pids(env), "controller started a second runner"
@@ -1056,7 +1056,14 @@ exec(compile(sys.stdin.read(), "<controller probe>", "exec"))
             status = _mailctl(env, "status")
             assert status.returncode == 1
             assert result.stderr == status.stderr, "start and status worded the refusal differently"
-            assert f"remove {pidfile} and run 'agentstack-mailctl start'" in result.stderr
+            assert f"Remove {pidfile} only after confirming that it is another process" in result.stderr
+            # stop shares the wording, so it must not read as "start instead".
+            stop = _mailctl(env, "stop")
+            assert stop.returncode == 1
+            assert stop.stderr == result.stderr
+            assert "to start Mail, then run 'agentstack-mailctl start'" in stop.stderr
+            assert pidfile.read_bytes() == old_record
+            assert process.poll() is None, "stop signaled a process it could not verify"
         finally:
             process.terminate()
 
