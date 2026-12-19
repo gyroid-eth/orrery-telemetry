@@ -157,12 +157,18 @@ def render(provider, template, install, project, renderer=CURRENT_RENDERER, *, i
 
 
 def previous_sticker_templates(template):
-    """Reconstruct only the two earlier managed layouts, including the trial wording."""
+    """Reconstruct only the earlier managed layouts of the sticker guidance.
+
+    Without it, the trial wording, and the wording before `close=true`.
+    """
     intro = b'## Reading Notifications\n\n'
     previous = template.replace(intro, intro + b'A mail notification injected into your session comes in three shapes. Read\nthe shape before deciding whether to call `fetch_inbox`:\n\n', 1)
-    section = b'## Asking the user\n\nWhen asking the user to choose or act, call `send_sticker` once if available (non-sensitive summary only). Always ask in chat, even on failure.\n\n'
+    released = b'## Asking the user\n\nWhen asking the user to choose or act, call `send_sticker` once if available (non-sensitive summary only). Always ask in chat, even on failure.'
+    closing = b' Answered elsewhere: `close=true`.'
+    section = released + closing + b'\n\n'
     return (previous.replace(section, b'', 1),
-            previous.replace(section, b'Decisions/actions require chat. Try available `send_sticker` (non-sensitive). Continue on failure.\n\n', 1))
+            previous.replace(section, b'Decisions/actions require chat. Try available `send_sticker` (non-sensitive). Continue on failure.\n\n', 1),
+            template.replace(section, released + b'\n\n', 1))
 
 
 def _without_identity_diagnostics(template):

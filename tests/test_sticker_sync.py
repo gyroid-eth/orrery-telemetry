@@ -184,6 +184,72 @@ async def _phone_commit_closes_one_exact_key(tmp_path, monkeypatch, desktop, kin
         config.clear_settings_cache()
 
 
+def test_owner_closes_only_its_own_sticker(tmp_path, monkeypatch, desktop):
+    asyncio.run(_owner_closes_only_its_own_sticker(tmp_path, monkeypatch, desktop))
+
+
+async def _owner_closes_only_its_own_sticker(tmp_path, monkeypatch, desktop):
+    from fastmcp import Client
+    path = tmp_path/"fixture.db"
+    for k, v in dict(ENV_FILE=tmp_path/"missing", DATABASE_URL="sqlite+aiosqlite:///"+str(path),
+                     DB=path, STORAGE_ROOT=tmp_path/"archive", NOTIFICATIONS_ENABLED="false",
+                     TOOLS_LOG_ENABLED="false").items():
+        monkeypatch.setenv("AGENTSTACK_MAIL_"+k, str(v))
+    # Two displays, then every later request acknowledges a close.
+    desktop.responses[:] = [{"status": "shown"}, {"status": "shown"}, {"status": "closed"}]
+    db.reset_database_state()
+    config.clear_settings_cache()
+    try:
+        async with Client(app.build_mcp_server()) as client:
+            project = str(tmp_path/"project")
+            async def call(name, **kw):
+                result = await client.call_tool(name, dict(project_key=project, **kw))
+                return result.structured_content or result.data
+            async def agent():
+                credential = uuid.uuid4().hex
+                actor = await call("register_agent", program="codex", model="fixture",
+                                   registration_token=credential)
+                return dict(sender_name=actor["name"], sender_token=credential)
+            def states():
+                with sqlite3.connect(path) as conn:
+                    return conn.execute("SELECT sender_name,state,question,detail FROM sticker_requests "
+                                        "ORDER BY created,rowid").fetchall()
+            def closes():
+                return [r["body"]["key"] for r in desktop.requests if r["body"].get("action") == "close"]
+            await client.call_tool("ensure_project", dict(human_key=project))
+            owner, other = await agent(), await agent()
+            close = dict(request_id="one", question="Resolve", close=True)
+            # No ledger exists before the first sticker.
+            assert await call("send_sticker", **owner, **close) == {"status": "not_found"}
+            await call("send_sticker", **owner, request_id="one", question="Private", detail="More")
+            owner_key = desktop.requests[0]["body"]["sync"]["key"]
+            # Another agent cannot name the owner's sticker, even with the same ID.
+            assert await call("send_sticker", **other, **close) == {"status": "not_found"}
+            await call("send_sticker", **other, request_id="one", question="Own")
+            assert (await call("send_sticker", **other, **close))["state"] == "dismissed"
+            assert [row[1] for row in states()] == ["pending", "dismissed"]
+            assert owner_key not in closes()
+            for extra in (dict(detail="x"), dict(color="mint"), dict(file="/tmp/x"),
+                          dict(resolution={"action": "dismiss"})):
+                assert await call("send_sticker", **owner, **close, **extra) == {"status": "invalid"}
+            assert await call("send_sticker", **owner, **dict(close, request_id="two")) == {"status": "not_found"}
+            assert states()[0][1] == "pending"
+            for attempt in (1, 2):
+                assert await call("send_sticker", **owner, **close) == {
+                    "status": "closed", "state": "dismissed", "verified_sender": True}
+                assert closes().count(owner_key) == attempt
+            assert states()[0] == (owner["sender_name"], "dismissed", None, None)
+            # Re-sending the original request never shows it again.
+            shown = len(desktop.requests)
+            again = await call("send_sticker", **owner, request_id="one", question="Private", detail="More")
+            assert again["status"] == "dismissed" and len(desktop.requests) == shown
+            with sqlite3.connect(path) as conn:
+                assert conn.execute("SELECT count(*) FROM messages").fetchone()[0] == 0
+    finally:
+        db.reset_database_state()
+        config.clear_settings_cache()
+
+
 @pytest.fixture
 def pair(tmp_path):
     ip = socket.gethostbyname("localhost")

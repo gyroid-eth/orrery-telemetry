@@ -44,9 +44,11 @@ def test_instance_selects_project_free_instruction_and_retains_legacy_provenance
     assert after.known(before.block, before.target)
     for current in (before, after):
         assert current.block.count(b'`send_sticker`') == 1
-        old, trial = m.previous_sticker_templates(current.block)
+        old, trial, released = m.previous_sticker_templates(current.block)
         assert b'Try available `send_sticker`' in trial and current.known(trial, current.target)
         assert b'call `send_sticker` once if available' in current.block
+        assert b'close=true' in current.block and b'close=true' not in released
+        assert b'call `send_sticker` once if available' in released and current.known(released, current.target)
         assert b'send_sticker' not in old and current.known(old, current.target)
         assert not current.known(old.replace(b'## Showing Files', b'## Edited'), current.target)
     assert b'# Applicability' in after.block and b'agentstack-protected-roots' in after.block
