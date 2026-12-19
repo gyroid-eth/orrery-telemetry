@@ -136,6 +136,36 @@ def test_claude_ship_warning_keeps_elapsed_and_footer_interrupt():
     assert server._runtime_activity(screen) == ("work", "")
 
 
+_CLAUDE_MANAGE = "\n".join(["⏺ Done", RULE, "❯ ", RULE,
+                            "  [Opus 5.5] | ctx: 43% used | 5h 84% left | 7d 40% left",
+                            CLAUDE_MODE + " · esc to interrupt · ↓ to manage"])
+_CLAUDE_TASKS = "\n\n  ⏺ main\n  ◯ general-purpose  Checking files     5m 1s · ↓ 289.4k tokens"
+
+
+@pytest.mark.parametrize("screen,state", [
+    (_CLAUDE_MANAGE, "work"),
+    (_CLAUDE_MANAGE + _CLAUDE_TASKS, "work"),
+    (_CLAUDE_MANAGE + _CLAUDE_TASKS + "\n  ◯ review  Checking tests  19s · ↓ 512 tokens\n\n", "work"),
+    (_CLAUDE_MANAGE.replace("esc to interrupt", "? for shortcuts") + _CLAUDE_TASKS, "wait"),
+    (_CLAUDE_MANAGE + _CLAUDE_TASKS + "\n  Finished checking files.", "wait"),
+    (_CLAUDE_MANAGE + _CLAUDE_TASKS + "\n" + wait_screen("claude"), "wait"),
+    (_CLAUDE_MANAGE.removesuffix(" · ↓ to manage") + _CLAUDE_TASKS, "wait"),
+    (_CLAUDE_MANAGE + _CLAUDE_TASKS.replace("  ⏺ main\n", ""), "wait"),
+    (_CLAUDE_MANAGE + _CLAUDE_TASKS.replace("5m 1s", "done"), "wait"),
+    ("```text\n" + _CLAUDE_MANAGE + _CLAUDE_TASKS + "\n```", "wait"),
+])
+def test_claude_interrupt_above_task_list(screen, state):
+    assert server._runtime_activity(screen) == (state, "")
+    parsed = server._parse_runtime(screen)
+    assert (parsed["act_state"], parsed["work_secs"]) == (state, None)
+
+
+def test_claude_task_list_keeps_the_main_spinner_time():
+    screen = _CLAUDE_MANAGE.replace("⏺ Done", CLAUDE_SPINNER) + _CLAUDE_TASKS
+    assert server._runtime_activity(screen) == ("work", CLAUDE_SPINNER)
+    assert server._parse_runtime(screen)["work_secs"] == 284
+
+
 @pytest.mark.parametrize("reply", [
     "⏺ Finished the requested work.",
     "  Indented completion text.",

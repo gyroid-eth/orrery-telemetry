@@ -11139,6 +11139,8 @@ _AGY_WORK = re.compile(
 # During a turn with pending artifacts agy shows this row under the spinner.
 _AGY_TIP = re.compile(r"└ Tip: \S.*")
 _CLAUDE_WARNING_START = re.compile(r"( {2,})⚠️?[ \t]+(\S.*)")
+_CLAUDE_CHILD_TASK = re.compile(
+    r"  ◯ \S.* (?:\d+h )?(?:\d+m )?\d+s(?: · [↑↓] [\d.,]+[kKmM]? tokens)?")
 _CLAUDE_WRAPPED_PROGRESS = re.compile(
     r"\((?:running [^()·]{1,80} · )?(?:(\d+)h )?(?:(\d+)m )?(\d+)s"
     r"(?: · (?:[↑↓] [\d.,]+[kKmM]? tokens|thinking|thought for \d+s))*\)")
@@ -11953,6 +11955,19 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     def clipped_status(line):
         return _CLIPPED_CTX_STATUS_RE.search(line) is not None
 
+    def without_claude_task_list(rows):
+        # Only a complete list at the end of the pane belongs to the mode
+        # footer. Later output must still invalidate an old interrupt hint.
+        main = next((i for i, row in enumerate(rows) if row.rstrip() == "  ⏺ main"), None)
+        if main is None:
+            return rows
+        footer = next((row.rstrip() for row in reversed(rows[:main]) if row.strip()), "")
+        tasks = [row.rstrip() for row in rows[main + 1:] if row.strip()]
+        if (mode_footer(footer) and footer.endswith(" · ↓ to manage")
+                and tasks and all(_CLAUDE_CHILD_TASK.fullmatch(row) for row in tasks)):
+            return rows[:main]
+        return rows
+
     def status_boundary(value):
         return (_activity_boundary(value) or value.startswith(("●", "•"))
                 or (value and _is_activity_glyph(value[0])
@@ -12031,7 +12046,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
 
     composer = None
     verified_codex = None
-    codex_interrupt_footer = False
+    codex_interrupt_footer = claude_interrupt_footer = False
     codex_warning_suffix = claude_warning_suffix = False
     for index in range(len(lines) - 1, max(-1, len(lines) - CODEX_PROMPT_ROWS - 1), -1):
         # Draft lines are indented, even when they quote a terminal prompt.
@@ -12070,9 +12085,13 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
         if (not is_codex and index > 0 and index - 1 not in fenced_rows
                 and rule(lines[index - 1]) and suffix and rule(suffix[0])):
             warning = claude_warnings(index + 2)
+            suffix = without_claude_task_list(suffix)
         if all(i in warning or chrome(row) for i, row in enumerate(suffix, index + 1)):
             composer = index
             claude_warning_suffix = bool(warning)
+            if not is_codex:
+                footer = next((row.strip() for row in reversed(suffix) if row.strip()), "")
+                claude_interrupt_footer = mode_footer(footer) and interrupt_control(footer)
             break
     extended_codex_footer = verified_codex is not None and verified_codex.extended
     codex_composer = (composer is not None and lines[composer].startswith(("›", "»"))
@@ -12257,12 +12276,10 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             if match and "\n" not in candidate[match.end():].rstrip():
                 return "work", "\n".join(label)
     if composer is not None:
-        if lines[composer].startswith("❯"):
-            footer = next((row.strip() for row in reversed(lines[composer + 1:]) if row.strip()), "")
-            # Claude can keep the current turn's interrupt control visible
-            # between spinner renders. Check it after the spinner for timing.
-            if mode_footer(footer) and interrupt_control(footer):
-                return "work", ""
+        # Between spinner renders the interrupt control is the only evidence.
+        # Prefer the main spinner above for timing, never a child task's clock.
+        if claude_interrupt_footer:
+            return "work", ""
         return "wait", ""
 
     return current_modal_activity(current) or unknown, ""
