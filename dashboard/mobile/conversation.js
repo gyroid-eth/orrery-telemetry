@@ -1699,7 +1699,7 @@ function settlePending(){
   const from=replyMotion()?.promptPosition(pendingRows.get(item)?.row);
   const record=list.querySelector('[data-id="'+CSS.escape(event.id)+'"]');
   if(from&&record)landings.push({record,from});
-  item.recorded=true;matchedSends.add(event.id);keepPending(p=>p!==item);
+  item.recorded=true;item.recordId=event.id;matchedSends.add(event.id);keepPending(p=>p!==item);
  }
  return landings;
 }
@@ -1944,6 +1944,22 @@ function beginPending(text,origin,display,accepted=false,at=Date.now()){
  if(origin)replyMotion()?.flyPrompt(pendingRows.get(item)?.row,origin);
  return item;
 }
+// Match the recorded prompt, never an old answer or another sender's turn.
+function voiceRecord(){
+ return recordConfirmed?[recordVersion,provider]:null;
+}
+function voiceReply(item){
+ if(!item||item.owner!==root)return false;
+ if(!item.recorded)return null;
+ const at=events.findIndex(e=>e.id===item.recordId);
+ if(at<0)return false;
+ for(const e of events.slice(at+1)){
+  if(e.kind!=='text')continue;
+  if(e.role==='user')return false;
+  if(e.role==='assistant'&&e.variant!=='update'&&e.text?.trim())return e.text.trim();
+ }
+ return null;
+}
 function finishPending(item,accepted,queueAction=null){
  if(!item||item.owner!==root||item.recorded)return;
  if(accepted){
@@ -1982,5 +1998,5 @@ document.addEventListener('visibilitychange',()=>{
   restore();poll();
  }
 });window.addEventListener('pagehide',unmount);
-window.OrreryMobileConversation={enabled,mount,element,unmount,addPending,beginPending,finishPending,restore,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection};
+window.OrreryMobileConversation={enabled,mount,element,unmount,addPending,beginPending,finishPending,voiceRecord,voiceReply,restore,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection};
 })();

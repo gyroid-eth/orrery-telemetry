@@ -1,0 +1,158 @@
+"""Reader voice across a real loopback relay. No device, models or live peers."""
+import base64
+import hashlib
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import wave
+
+import pytest
+
+from dashboard import mobile_relay as relay
+from test_mobile_relay import Store, serving
+
+HOST = 'reader.example.ts.net'
+OWNER = 'reader@example.test'
+HEADERS = {'Host': HOST, 'Origin': 'https://' + HOST, 'Tailscale-User-Login': OWNER,
+           'Upgrade': 'websocket', 'Connection': 'Upgrade', 'Sec-WebSocket-Version': '13',
+           'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ=='}
+
+
+def frame(stream):
+    header = stream.read(2)
+    if not header:
+        return None
+    kind, size = header
+    assert size & 128
+    size &= 127
+    if size == 126:
+        size = int.from_bytes(stream.read(2), 'big')
+    mask = stream.read(4)
+    data = bytes(b ^ mask[i % 4] for i, b in enumerate(stream.read(size)))
+    return data.decode() if kind == 129 else data
+
+
+class Gateway(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, *_):
+        pass
+
+    def respond(self, body, mime):
+        self.send_response(200)
+        self.send_header('Content-Type', mime)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        assert self.path == '/voice/session'
+        assert self.headers['Origin'] == 'http://' + self.headers['Host']
+        assert 'Tailscale-User-Login' not in self.headers
+        self.respond(json.dumps({'ticket': 'a' * 43}).encode(), 'application/json')
+
+    def send(self, event):
+        binary = isinstance(event, bytes)
+        body = event if binary else json.dumps(event).encode()
+        assert len(body) < 126
+        self.wfile.write(bytes([130 if binary else 129, len(body)]) + body)
+
+    def do_GET(self):
+        if self.path == '/voice_worklet.js':
+            self.respond(b'// capture', 'text/javascript')
+            return
+        if self.path != '/voice/ws':
+            self.send_error(404)
+            return
+        assert self.headers['Origin'] == 'http://' + self.headers['Host']
+        key = self.headers['Sec-WebSocket-Key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+        self.send_response(101)
+        self.send_header('Upgrade', 'websocket')
+        self.send_header('Connection', 'Upgrade')
+        self.send_header('Sec-WebSocket-Accept', base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())
+        self.end_headers()
+        self.close_connection = True
+        self.connection.settimeout(6)
+        assert frame(self.rfile) == 'a' * 43
+        self.send({'ready': True})
+        generation = 0
+        while (value := frame(self.rfile)) is not None:
+            self.server.frames.append(value)
+            if isinstance(value, bytes):
+                if len(value) != 641:
+                    break
+                assert value[0] == 1
+                self.send({'generation': generation, 'text': 'Check offline mode'})
+            elif value == 'tts:on':
+                self.send({'tts': 'ready'})
+            elif value in ('playback', 'playback_end', 'barge_in'):
+                generation += 1
+            elif value.startswith('tts:say:'):
+                assert value == 'tts:say:Preston:Offline mode works.'
+                audio = io.BytesIO()
+                with wave.open(audio, 'wb') as stream:
+                    stream.setparams((1, 2, 16000, 0, 'NONE', ''))
+                    stream.writeframes(bytes(16))
+                self.send(generation.to_bytes(4, 'big') + audio.getvalue())
+
+
+def reader(port, enabled=True):
+    config = relay.Config(OWNER, 'https://' + HOST, cockpit_port=port,
+                          input_enabled=enabled, phone_policy_reviewed=True, history_enabled=True)
+    return relay.make_server(config, store=Store(), test_port=0)
+
+
+@pytest.mark.parametrize('command', [b'install', b'tts:install', b'unknown', b'tts:say:Other:hello'])
+def test_no_model_management_from_phone(command):
+    from dashboard.mobile_voice import upload
+    # A masked installation request must never reach the cockpit.
+    payload = bytes([129, 128 + len(command)]) + bytes(4) + command
+    upload(io.BytesIO(payload), None, lambda: True)
+
+
+def test_only_authenticated_reader_can_upgrade():
+    with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as gateway, serving(gateway) as upstream:
+        for enabled in [True, False]:
+            with serving(reader(upstream, enabled)) as port:
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+                conn.request('GET', '/', headers={'Host': HOST, 'Tailscale-User-Login': OWNER})
+                page = conn.getresponse()
+                assert page.status == 200
+                assert ('microphone=(self)' in page.getheader('Permissions-Policy')) == enabled
+                assert ('wss://' + HOST + '/view/voice/ws' in page.getheader('Content-Security-Policy')) == enabled
+                page.read()
+                conn.close()
+                for changes in [{'Origin': None}, {'Origin': 'https://other.example'},
+                                {'Tailscale-User-Login': 'other'}, {'Host': 'other.example'},
+                                {'Sec-WebSocket-Key': 'bad'}, {'Upgrade': 'h2c'},
+                                {'Sec-Fetch-Site': 'cross-site'}, {'Connection': 'close'}, {}]:
+                    if enabled and not changes:
+                        continue
+                    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+                    headers = {k: v for k, v in {**HEADERS, **changes}.items() if v}
+                    conn.request('GET', '/view/voice/ws', headers=headers)
+                    assert conn.getresponse().status in (400, 403, 404)
+                    conn.close()
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+                conn.request('GET', '/view/voice/worklet.js', headers={'Host': HOST, 'Tailscale-User-Login': OWNER})
+                result = conn.getresponse()
+                assert result.status == (200 if enabled else 404)
+                if enabled:
+                    assert result.read() == b'// capture'
+                conn.close()
+
+
+def test_reader_voice_matrix():
+    if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
+        pytest.skip('Node with WebSocket required')
+    with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as gateway, serving(gateway) as upstream:
+        gateway.frames = []
+        with serving(reader(upstream)) as port:
+            subprocess.run(['node', str(Path(__file__).with_name('mobile_voice.mjs')), str(port)],
+                           timeout=45, check=True)
+        assert gateway.frames.count('barge_in') >= 20
+        assert gateway.frames.count('tts:say:Preston:Offline mode works.') == 20

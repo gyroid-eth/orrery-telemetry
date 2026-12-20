@@ -1,0 +1,277 @@
+// The Reader owns destinations, drafts, delivery and history. This controller
+// owns one foreground capture session and never persists auto-send consent.
+(()=>{
+ 'use strict';
+ const paths={
+  mic:'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 10v2a7 7 0 0 0 14 0v-2M12 19v3',
+  draft:'M4 16 16 4l4 4L8 20H4ZM13 7l4 4M12 20h8',
+  chat:'M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4',
+  settings:'M3 7h5m4 0h9M3 17h10m4 0h4M8 5h4v4H8zM13 15h4v4h-4z',
+  stop:'M6 6h12v12H6Z',close:'M5 5l14 14M19 5 5 19',check:'M4 12l5 5L20 6',
+  minus:'M5 12h14',plus:'M5 12h14M12 5v14'
+ };
+ function element(tag,cls,text){
+  const node=document.createElement(tag);
+  node.className=cls;
+  if(text!==undefined)node.textContent=text;
+  return node;
+ }
+ function button(icon,title,click){
+  const b=element('button','voice-button');
+  b.type='button';b.title=title;b.setAttribute('aria-label',title);
+  b.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+paths[icon]+'"/></svg>';
+  b.onclick=click;
+  return b;
+ }
+ function create(reader){
+  let session=null,dock,mic,notice='',details=false,consent=false,rate=10;
+  function paint(){
+   if(!dock)return;
+   const s=session;
+   dock.replaceChildren();mic.replaceChildren();
+   dock.hidden=!s&&!notice;
+   const action=s?.speech?'Interrupt playback':s?'End voice':'Start voice';
+   mic.append(button(s&&!s.speech?'stop':'mic',action,()=>{
+    if(!session)void start();
+    else if(session.speech)interrupt(session,false);
+    else close();
+   }));
+   dock.dataset.state=mic.dataset.state=s?.status||'Ready';
+   if(!s){
+    if(notice)dock.append(element('span','voice-note',notice),button('close','Dismiss',()=>close()));
+    return;
+   }
+   const line=element('div','voice-row'),summary=element('div','voice-summary');
+   const status=element('strong','voice-status',s.status);
+   status.setAttribute('role','status');
+   summary.append(status,element('span','voice-mode',s.chat?'Converse':'Dictation'));
+   const meter=element('div','voice-meter');
+   s.bars=[5,11,18,10,24,16,8,14,5].map(height=>{
+    const bar=element('i','');bar.style.height=(s.speech?height:3)+'px';meter.append(bar);return bar;
+   });
+   const modes=element('div','voice-modes');
+   const pencil=button('draft','Dictation',()=>mode(s,false));
+   const chat=button('chat','Converse',()=>{
+    if(!valid(s)||s.chat)return;
+    consent=true;details=false;paint();
+   });
+   pencil.setAttribute('aria-pressed',String(!s.chat));
+   chat.setAttribute('aria-pressed',String(s.chat));
+   modes.append(pencil,chat);
+   line.append(summary,meter,modes,button('settings','Voice details',()=>{details=!details;consent=false;paint()}));
+   dock.append(line);
+   if(consent){
+    const ask=element('div','voice-row');
+    ask.append(element('span','voice-note','Auto-send speech to '+reader.recipient()+' during this session?'),
+     button('close','Cancel',()=>{consent=false;paint()}),button('check','Allow auto-send',()=>mode(s,true)));
+    dock.append(ask);
+   }else if(details){
+    const options=element('div','voice-row');
+    function speed(delta){
+     rate=Math.max(5,Math.min(20,rate+delta));
+     if(s.source)s.source.playbackRate.value=rate/10;
+     paint();
+    }
+    options.append(element('span','voice-note','Reply speed · '+(rate/10).toFixed(1)+'×'),
+     button('minus','Slower',()=>speed(-1)),button('plus','Faster',()=>speed(1)));
+    dock.append(options,element('div','voice-note',s.aec?'Echo cancellation on':'Tap the mic to interrupt playback.'));
+   }else if(notice)dock.append(element('div','voice-note',notice));
+   else if(s.caption)dock.append(element('div','voice-caption',s.caption));
+  }
+  function mount(panel,row){
+   dock=element('div','voice-dock');mic=element('div','voice-mic');
+   panel.append(dock);row.append(mic);paint();
+  }
+  function status(s,value,note=''){
+   if(session!==s)return;
+   if(s.status===value&&notice===note)return;
+   s.status=value;notice=note;paint();
+  }
+  function stopSource(s){
+   const source=s.source;s.source=null;
+   if(source){source.onended=null;source.stop()}
+  }
+  function close(reason=''){
+   const s=session;
+   session=null;notice=reason;consent=details=false;
+   if(s){
+    clearTimeout(s.timeout);clearTimeout(s.poll);
+    navigator.mediaDevices.removeEventListener?.('devicechange',s.changed);
+    stopSource(s);s.node?.disconnect();
+    s.stream?.getTracks().forEach(t=>t.stop());
+    s.ws?.close();s.ctx?.close().catch(()=>{});
+   }
+   paint();
+  }
+  function valid(s){
+   if(session!==s)return false;
+   if(document.hidden||s.target!==reader.target()){close();return false}
+   return true;
+  }
+  function check(){if(session)valid(session)}
+  function capture(s,mode){
+   s.node.port.postMessage({mode,generation:s.generation,clip:s.clip,
+    stoppedAt:mode==='confirm'?s.ctx.currentTime+(s.ctx.outputLatency||0):undefined});
+  }
+  function boundary(s,command,mode){
+   s.generation++;s.confirming=mode==='confirm';
+   capture(s,mode);s.ws.send(command);
+  }
+  function interrupt(s,detected){
+   if(!valid(s)||!s.speech)return;
+   stopSource(s);s.speech=false;s.caption='';
+   boundary(s,'barge_in',detected?'confirm':'listen');
+   status(s,'Ready');
+  }
+  function mode(s,chat){
+   if(!valid(s))return;
+   consent=details=false;
+   if(s.chat===chat){paint();return}
+   s.chat=chat;s.caption='';s.waiting=false;
+   clearTimeout(s.poll);
+   stopSource(s);s.speech=false;
+   if(s.ready){
+    boundary(s,'barge_in','pause');
+    if(chat)prepareSpeech(s);
+    else{s.ws.send('tts:off');s.preparing=false;capture(s,'listen');status(s,'Ready')}
+   }
+   paint();
+  }
+  function prepareSpeech(s){
+   s.preparing=true;s.epoch=s.generation;
+   capture(s,'pause');status(s,'Starting');s.ws.send('tts:on');
+  }
+  async function deliver(s,value){
+   if(!s.chat){
+    if(!reader.draft(value))close('Check the draft and try again.');
+    else status(s,'Ready');
+    return;
+   }
+   const generation=s.generation;
+   const current=()=>valid(s)&&s.chat&&generation===s.generation;
+   s.waiting=true;s.caption=value;capture(s,'pause');status(s,'Thinking');
+   const pending=await reader.send(value,current);
+   if(!current())return;
+   if(!pending){close('Auto-send stopped. Check the draft or receipt.');return}
+   const until=Date.now()+180000;
+   function reply(){
+    if(!current())return;
+    const text=reader.reply(pending);
+    if(text===false||Date.now()>=until){close('No matching reply. Check Reader.');return}
+    if(!text){s.poll=setTimeout(reply,350);return}
+    s.waiting=false;s.speech=true;s.caption=text.slice(0,1800).replace(/[\uD800-\uDBFF]$/u,'');
+    s.ws.send('reply');boundary(s,'playback','pause');
+    s.ws.send('tts:say:Preston:'+s.caption);
+   }
+   reply();
+  }
+  async function play(s,data){
+   const generation=s.generation;
+   if(!s.speech||data.byteLength<5||new DataView(data).getUint32(0)!==generation)return;
+   const buffer=await s.ctx.decodeAudioData(data.slice(4));
+   if(!valid(s)||generation!==s.generation||!s.speech)return;
+   const src=s.source=s.ctx.createBufferSource();
+   src.buffer=buffer;
+   if(src.playbackRate)src.playbackRate.value=rate/10;
+   src.connect(s.ctx.destination);
+   src.onended=()=>{
+    if(!valid(s)||s.source!==src)return;
+    s.source=null;capture(s,'pause');s.ws.send('tts:next');
+   };
+   src.start();s.clip++;capture(s,s.aec?'monitor':'peak');status(s,'Speaking');
+  }
+  async function receive(s,data){
+   if(!valid(s))return;
+   if(data instanceof ArrayBuffer)return play(s,data);
+   const event=JSON.parse(data);
+   if(event.error||event.restart_cpu){close('Voice unavailable. Check cockpit.');return}
+   if(event.install){close('Set up voice in cockpit first.');return}
+   if(event.ready&&!s.ready){
+    s.ready=true;clearTimeout(s.timeout);
+    if(s.chat)prepareSpeech(s);
+    else{capture(s,'listen');status(s,'Ready')}
+    s.input=s.ctx.createMediaStreamSource(s.stream);s.input.connect(s.node);s.node.connect(s.ctx.destination);
+    return;
+   }
+   if(event.tts){
+    if(!s.chat||event.epoch!==undefined&&event.epoch!==s.epoch)return;
+    if(event.tts==='ready'){s.preparing=false;capture(s,'listen');status(s,'Ready')}
+    if(event.tts==='install'||event.tts==='failed'){
+     mode(s,false);status(s,'Ready','Set up playback in cockpit. Dictation only.');
+    }
+    if(event.tts==='end'&&event.generation===s.generation&&s.speech){
+     s.speech=false;s.caption='';boundary(s,'playback_end','listen');status(s,'Ready');
+    }
+    return;
+   }
+   if(!s.ready||s.preparing||s.waiting||s.speech||event.generation!==s.generation)return;
+   if(event.too_long)status(s,'Ready','Try a shorter phrase.');
+   else if(event.text?.trim())await deliver(s,event.text.trim());
+  }
+  function audio(s,data){
+   if(!valid(s)||!s.ready||s.ws.readyState!==WebSocket.OPEN||s.preparing||s.waiting||
+      data.generation!==s.generation)return;
+   if(data.detected){
+    if(s.aec&&s.source&&s.clip===data.clip)interrupt(s,true);
+    return;
+   }
+   if(s.speech)return;
+   if(s.ws.bufferedAmount>64000){close('Audio connection stalled.');return}
+   if(data.preRoll){
+    if(!s.confirming)return;
+    s.confirming=false;
+    for(const frame of data.preRoll)s.ws.send(frame);
+   }
+   if(!s.confirming&&data.pcm){
+    s.ws.send(data.pcm);
+    if(data.level>.018)s.lastVoice=Date.now();
+    if(Date.now()-s.lastVoice<450)status(s,'Listening');
+    else if(s.status==='Listening')status(s,'Ready');
+    s.levels.push(Math.min(30,3+Math.round(data.level*180)));s.levels.shift();
+    s.bars.forEach((bar,i)=>bar.style.height=s.levels[i]+'px');
+   }
+  }
+  async function start(){
+   if(!window.isSecureContext||location.protocol!=='https:')return close('Microphone requires HTTPS.');
+   if(!navigator.mediaDevices?.getUserMedia)return close('Microphone access unavailable.');
+   const target=reader.target();
+   if(!target)return close('Wait for a verified conversation.');
+   const s=session={target,generation:0,clip:0,chat:false,lastVoice:0,levels:Array(9).fill(3)};
+   consent=true;
+   status(s,'Starting');
+   let problem='Audio unavailable in this browser.';
+   try{
+    const ctx=s.ctx=new (window.AudioContext||window.webkitAudioContext)();
+    await ctx.resume();
+    if(!valid(s))return;
+    problem='Voice unavailable. Update cockpit or check access.';
+    await ctx.audioWorklet.addModule('/view/voice/worklet.js');
+    if(!valid(s))return;
+    problem='Microphone unavailable. Check permissions.';
+    const stream=await navigator.mediaDevices.getUserMedia({audio:{
+     echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+    if(!valid(s)){stream.getTracks().forEach(track=>track.stop());return}
+    s.stream=stream;
+    const track=stream.getAudioTracks()[0];
+    s.aec=track.getSettings?.().echoCancellation===true;
+    s.changed=()=>{if(session===s)close('Audio device changed. Restart voice.')};
+    track.onended=s.changed;track.onmute=s.changed;
+    navigator.mediaDevices.addEventListener?.('devicechange',s.changed);
+    problem='Voice connection failed.';
+    const node=s.node=new AudioWorkletNode(ctx,'voice-capture');
+    node.port.onmessage=({data})=>audio(s,data);
+    const ws=s.ws=new WebSocket('wss://'+location.host+'/view/voice/ws');
+    ws.binaryType='arraybuffer';
+    s.timeout=setTimeout(()=>{if(session===s)close('Voice startup timed out.')},300000);
+    ws.onmessage=({data})=>receive(s,data).catch(()=>{if(session===s)close('Voice interrupted. Check Reader.')});
+    ws.onclose=ws.onerror=()=>{if(session===s)close('Voice connection closed.')};
+   }catch(error){
+    if(session===s)close(error.name==='NotAllowedError'?'Allow microphone access in browser settings.':problem);
+   }
+  }
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)close()});
+  window.addEventListener('pagehide',()=>close());
+  return {mount,close,check};
+ }
+ window.OrreryReaderVoice={create};
+})();
