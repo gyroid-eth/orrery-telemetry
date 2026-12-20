@@ -1890,6 +1890,44 @@ def test_python_script_detection_ignores_options_and_data_arguments():
     assert not checks._python_executes_script(["/bin/sh", target], target)
 
 
+def test_dashboard_nohup_record_and_launchd_label_are_one_writer(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    user_home = tmp_path / "user-home"
+    (home / "runtime").mkdir(parents=True, mode=0o700)
+    (user_home / "Library/LaunchAgents").mkdir(parents=True, mode=0o700)
+    prefix = "org.example.scope"
+    plist = user_home / "Library/LaunchAgents" / f"{prefix}.agentdashboard.plist"
+    plist.write_text("<plist/>", encoding="utf-8")
+    tools = tmp_path / "tools"
+    tools.mkdir(mode=0o700)
+    launchctl = _write_executable(
+        tools / "launchctl",
+        f"#!/bin/sh\nprintf '123\\t0\\t{prefix}.agentdashboard\\n'\n",
+    )
+    state = {
+        "services": [{"kind": "nohup", "pidfile": str(home / "runtime/dashboard.pid")}],
+        "env": {"AGENTSTACK_RUNTIME_DIR": str(home / "runtime")},
+        "resolved_tools": {"launchctl": str(launchctl)},
+    }
+    settings = {"AGENTSTACK_LABEL_PREFIX": ("present-value", prefix)}
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("AGENTSTACK_SCOPE_SERVICE_MANAGER", "launchd")
+
+    issues = []
+    writers = scope_migrate.inspect_writers(home, settings, state, [], [], issues)
+
+    assert issues == []
+    dashboard = [
+        writer for writer in writers
+        if writer["id"] == "dashboard" or writer["id"].startswith(f"{prefix}.agentdashboard")
+    ]
+    assert len(dashboard) == 1, writers
+    assert dashboard[0]["id"] == f"{prefix}.agentdashboard"
+    assert dashboard[0]["kind"] == "launchd"
+    assert dashboard[0]["state"] == "running"
+    assert dashboard[0]["path"] == str(plist)
+
+
 def test_dashboard_process_table_unavailable_is_unverified(tmp_path, monkeypatch):
     home = tmp_path / "stack"
     runtime = home / "runtime"

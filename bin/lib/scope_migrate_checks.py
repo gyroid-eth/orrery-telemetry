@@ -1588,11 +1588,31 @@ def _recorded_raw_tool(name, state=None):
     return value
 
 
+def _recorded_tool_resolution(name, value, *, uid, search_dirs=None):
+    """Return ``(resolved, missing)`` for one recorded tool path.
+
+    A recorded path that still exists but fails verification fails closed. A
+    missing absolute path with the tool's own name is treated as moved (for
+    example a Homebrew Cellar directory removed by an upgrade) and re-resolved
+    through the same verified search rules.
+    """
+    resolved = _verified_tool_path(value, uid)
+    if resolved is not None:
+        return resolved, False
+    missing = (bool(value) and Path(value).is_absolute()
+               and Path(value).name == name and not os.path.lexists(value))
+    if not missing:
+        return None, False
+    return _search_verified_tool(name, uid=uid, search_dirs=search_dirs), True
+
+
 def recorded_tool(name, state=None, *, uid=None):
     """The verified physical path recorded in install-state.json, or None."""
     uid = os.getuid() if uid is None else uid
     value = _recorded_raw_tool(name, state)
-    resolved = _verified_tool_path(value, uid) if value else None
+    if not value:
+        return None
+    resolved, _missing = _recorded_tool_resolution(name, value, uid=uid)
     return str(resolved) if resolved is not None else None
 
 
@@ -1618,22 +1638,7 @@ def _configured_tool_directories(environ=None):
     return directories
 
 
-def resolve_tool(name, *, state=None, uid=None, search_dirs=None):
-    """Resolve one management tool to a verified absolute path.
-
-    Priority: an explicitly recorded ``resolved_tools`` path, then an explicit
-    search list (``search_dirs`` or ``AGENTSTACK_SCOPE_TOOL_DIRS``), then the
-    fixed Homebrew/standard directories, then a verified ``PATH`` candidate.
-    An unsafe recorded path fails closed; it is a sign that install-state.json
-    was corrupted or tampered with, so it never falls through to another path.
-    """
-    uid = os.getuid() if uid is None else uid
-    present, recorded_value = _recorded_tool_entry(name, state)
-    if present:
-        if not isinstance(recorded_value, str) or not recorded_value:
-            return None
-        resolved = _verified_tool_path(recorded_value, uid)
-        return str(resolved) if resolved is not None else None
+def _search_verified_tool(name, *, uid, search_dirs=None):
     if search_dirs is None:
         configured = _configured_tool_directories()
         directories = TOOL_DIRECTORIES if configured is None else configured
@@ -1645,14 +1650,34 @@ def resolve_tool(name, *, state=None, uid=None, search_dirs=None):
         candidate = str(Path(base) / name)
         resolved = _verified_tool_path(candidate, uid)
         if resolved is not None:
-            return str(resolved)
+            return resolved
     if explicit:
         return None
     candidate = shutil.which(name)
-    resolved = _verified_tool_path(candidate, uid) if candidate else None
-    if resolved is not None:
-        return str(resolved)
-    return None
+    return _verified_tool_path(candidate, uid) if candidate else None
+
+
+def resolve_tool(name, *, state=None, uid=None, search_dirs=None):
+    """Resolve one management tool to a verified absolute path.
+
+    Priority: an explicitly recorded ``resolved_tools`` path, then an explicit
+    search list (``search_dirs`` or ``AGENTSTACK_SCOPE_TOOL_DIRS``), then the
+    fixed Homebrew/standard directories, then a verified ``PATH`` candidate.
+    An existing recorded path that fails verification fails closed; it is a
+    sign that install-state.json was corrupted or tampered with, so it never
+    falls through to another path. A recorded path that is simply missing is
+    re-resolved through the same verified search rules.
+    """
+    uid = os.getuid() if uid is None else uid
+    present, recorded_value = _recorded_tool_entry(name, state)
+    if present:
+        if not isinstance(recorded_value, str) or not recorded_value:
+            return None
+        resolved, _missing = _recorded_tool_resolution(
+            name, recorded_value, uid=uid, search_dirs=search_dirs)
+        return str(resolved) if resolved is not None else None
+    resolved = _search_verified_tool(name, uid=uid, search_dirs=search_dirs)
+    return str(resolved) if resolved is not None else None
 
 
 def _platform_inapplicable_tool(name):
@@ -1671,13 +1696,22 @@ def tool_report(name, *, state=None, uid=None, search_dirs=None):
             # manager this platform does not use; it is not an unsafe path.
             return {"name": name, "path": "", "ok": True, "not_applicable": True,
                     "reason": "TOOL_NOT_APPLICABLE", "recorded": ""}
-        resolved = (_verified_tool_path(recorded, uid)
-                    if isinstance(recorded, str) and recorded else None)
+        resolved = None
+        missing = False
+        if isinstance(recorded, str) and recorded:
+            resolved, missing = _recorded_tool_resolution(
+                name, recorded, uid=uid, search_dirs=search_dirs)
         if resolved is not None:
-            return {"name": name, "path": str(resolved), "ok": True}
-        return {"name": name, "path": "", "ok": False,
-                "reason": "RESOLVED_TOOL_UNSAFE",
-                "recorded": recorded if isinstance(recorded, str) else ""}
+            report = {"name": name, "path": str(resolved), "ok": True}
+            if missing:
+                report["rebound_from"] = recorded
+            return report
+        report = {"name": name, "path": "", "ok": False,
+                  "reason": "RESOLVED_TOOL_UNSAFE",
+                  "recorded": recorded if isinstance(recorded, str) else ""}
+        if missing:
+            report["missing"] = True
+        return report
     path = resolve_tool(name, state=state, uid=uid, search_dirs=search_dirs)
     result = {"name": name, "path": path or "", "ok": path is not None}
     if path is None:
@@ -2445,7 +2479,14 @@ def preflight_report(home, state, settings, mail, database, protected, *, offlin
             if report["ok"] and report.get("not_applicable"):
                 message = f"{name} is not applicable on this platform."
             elif report["ok"]:
-                message = f"{name} resolves to the verified {report['path']}."
+                if report.get("rebound_from"):
+                    message = (f"The recorded {name} path {report['rebound_from']} is gone; "
+                               f"{name} now resolves to the verified {report['path']}.")
+                else:
+                    message = f"{name} resolves to the verified {report['path']}."
+            elif report.get("missing"):
+                message = (f"The recorded {name} path is missing (probably upgraded), "
+                           "and no verified replacement was found.")
             else:
                 message = (f"The recorded {name} path no longer passes "
                            "ownership/mode checks.")

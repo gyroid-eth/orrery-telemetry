@@ -108,12 +108,29 @@ def discover_services(home: Path, plan: dict[str, Any] | None = None) -> list[Ma
         mail = plan.get("mail") or {}
         if mail.get("managed") and "mail-server" not in found:
             found["mail-server"] = ManagedService("mail-server", "nohup", str(mail.get("pidfile") or ""), "", True)
-        for w in plan.get("writers") or []:
-            if isinstance(w, dict) and w.get("kind") in {"launchd", "systemd-user"} and w.get("state") != "stopped":
-                wid = str(w.get("id") or "")
-                if wid and wid not in found and not any(
-                        svc.kind == str(w["kind"]) and svc.target == wid for svc in found.values()):
-                    found[wid] = ManagedService(wid, str(w["kind"]), wid, str(w.get("path") or ""))
+        writers = [w for w in plan.get("writers") or [] if isinstance(w, dict)]
+        live_nohup_dashboard = any(
+            w.get("id") == "dashboard" and w.get("kind") in {"nohup", "pidfile"}
+            and w.get("state") == "running"
+            for w in writers
+        )
+        for w in writers:
+            if w.get("kind") not in {"launchd", "systemd-user"} or w.get("state") == "stopped":
+                continue
+            wid = str(w.get("id") or "")
+            if not wid:
+                continue
+            kind = str(w["kind"])
+            existing = found.get("dashboard")
+            if (not live_nohup_dashboard
+                    and wid.endswith((".agentdashboard", ".agentdashboard.service"))
+                    and existing is not None and existing.kind in {"nohup", "pidfile"}):
+                found["dashboard"] = ManagedService(
+                    "dashboard", kind, wid, str(w.get("path") or ""))
+                continue
+            if wid not in found and not any(
+                    svc.kind == kind and svc.target == wid for svc in found.values()):
+                found[wid] = ManagedService(wid, kind, wid, str(w.get("path") or ""))
     return ordered_for_stop(list(found.values()))
 
 
@@ -204,7 +221,11 @@ class SystemServiceController:
             elif not svc.path:
                 raise ServiceControlError(f"Missing plist path for launchd job {svc.target}")
             else:
-                self._run_checked(["launchctl", "bootstrap", domain, svc.path], f"Failed to bootstrap {svc.target}")
+                loaded = self._run(["launchctl", "print", f"{domain}/{svc.target}"],
+                                   capture_output=True, text=True, timeout=10)
+                if loaded.returncode != 0:
+                    self._run_checked(["launchctl", "bootstrap", domain, svc.path],
+                                      f"Failed to bootstrap {svc.target}")
                 self._run(["launchctl", "kickstart", f"{domain}/{svc.target}"], capture_output=True, text=True, timeout=15)
                 self._wait_launchd_running(domain, svc.target)
         elif svc.kind == "systemd-user":

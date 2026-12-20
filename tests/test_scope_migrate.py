@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -96,7 +97,7 @@ def test_install_sh_resolved_tool_accepts_homebrew_0775_and_rejects_world_writab
         capture_output=True, text=True, timeout=10,
     )
     assert ok_run.returncode == 0
-    assert ok_run.stdout.strip() == str(real_tmux.resolve())
+    assert ok_run.stdout.strip() == str(brew_bin / "tmux")
 
     world_bin = tmp_path / "world-bin"
     world_bin.mkdir()
@@ -109,6 +110,82 @@ def test_install_sh_resolved_tool_accepts_homebrew_0775_and_rejects_world_writab
     )
     assert bad_run.returncode == 0
     assert bad_run.stdout.strip() == ""
+
+
+def _installer_tool_resolver_code():
+    installer = (ROOT / "scripts/install.sh").read_text(encoding="utf-8")
+    snippet = installer.split("def _resolved_tool(name):", 1)[1].split("\nmanifest[\"resolved_tools\"]", 1)[0]
+    return "import os, pathlib, sys\ndef _resolved_tool(name):" + snippet + "\nprint(_resolved_tool('tmux') or '')\n"
+
+
+def test_homebrew_tmux_upgrade_keeps_recorded_installer_tool_path_valid(tmp_path, monkeypatch):
+    brew = tmp_path / "brew"
+    brew_bin = brew / "bin"
+    old_cellar_bin = brew / "Cellar/tmux/3.8/bin"
+    for folder in (brew, brew_bin, brew / "Cellar", brew / "Cellar/tmux",
+                   brew / "Cellar/tmux/3.8", old_cellar_bin):
+        folder.mkdir(parents=True, exist_ok=True)
+        folder.chmod(0o775)
+    old_tmux = _make_executable(old_cellar_bin / "tmux", mode=0o555)
+    link = brew_bin / "tmux"
+    link.symlink_to(Path("../Cellar/tmux/3.8/bin/tmux"))
+
+    done = subprocess.run(
+        [sys.executable, "-c", _installer_tool_resolver_code()],
+        env={"PATH": str(brew_bin)}, capture_output=True, text=True, timeout=10,
+    )
+    assert done.returncode == 0
+    recorded = done.stdout.strip()
+    assert recorded == str(link)
+
+    # brew upgrade removes the versioned Cellar directory and retargets bin/tmux.
+    shutil.rmtree(old_tmux.parents[1])
+    new_cellar_bin = brew / "Cellar/tmux/3.8a/bin"
+    for folder in (brew / "Cellar/tmux/3.8a", new_cellar_bin):
+        folder.mkdir(parents=True, exist_ok=True)
+        folder.chmod(0o775)
+    new_tmux = _make_executable(new_cellar_bin / "tmux", mode=0o555)
+    link.unlink()
+    link.symlink_to(Path("../Cellar/tmux/3.8a/bin/tmux"))
+
+    monkeypatch.setenv("AGENTSTACK_SCOPE_TOOL_DIRS", str(brew_bin))
+    state = {"resolved_tools": {"tmux": recorded}}
+    report = checks.tool_report("tmux", state=state)
+    assert report["ok"] is True
+    assert report["path"] == str(new_tmux.resolve())
+
+
+def test_missing_recorded_tool_re_resolves_a_verified_upgraded_target(tmp_path, monkeypatch):
+    brew = tmp_path / "brew"
+    brew_bin = brew / "bin"
+    new_cellar_bin = brew / "Cellar/tmux/3.8a/bin"
+    for folder in (brew, brew_bin, brew / "Cellar", brew / "Cellar/tmux",
+                   brew / "Cellar/tmux/3.8a", new_cellar_bin):
+        folder.mkdir(parents=True, exist_ok=True)
+        folder.chmod(0o775)
+    new_tmux = _make_executable(new_cellar_bin / "tmux", mode=0o555)
+    (brew_bin / "tmux").symlink_to(Path("../Cellar/tmux/3.8a/bin/tmux"))
+    old_recorded = str(brew / "Cellar/tmux/3.8/bin/tmux")
+
+    monkeypatch.setenv("AGENTSTACK_SCOPE_TOOL_DIRS", str(brew_bin))
+    state = {"resolved_tools": {"tmux": old_recorded}}
+    report = checks.tool_report("tmux", state=state)
+    assert report["ok"] is True
+    assert report["path"] == str(new_tmux.resolve())
+    assert report.get("rebound_from") == old_recorded
+    assert checks.recorded_tool("tmux", state=state) == str(new_tmux.resolve())
+    assert checks.resolve_tool("tmux", state=state) == str(new_tmux.resolve())
+
+
+def test_missing_recorded_tool_without_replacement_reports_missing(tmp_path, monkeypatch):
+    empty = tmp_path / "empty-tools"
+    empty.mkdir(mode=0o700)
+    monkeypatch.setenv("AGENTSTACK_SCOPE_TOOL_DIRS", str(empty))
+    missing = str(tmp_path / "gone/Cellar/tmux/3.8/bin/tmux")
+    report = checks.tool_report("tmux", state={"resolved_tools": {"tmux": missing}})
+    assert report["ok"] is False
+    assert report["reason"] == "RESOLVED_TOOL_UNSAFE"
+    assert report.get("missing") is True
 
 
 def test_capability_gate_cockpit_absent_vs_running_vs_explicit_false(tmp_path, monkeypatch):

@@ -6696,7 +6696,7 @@ def _resolved_tool(name):
     if not found:
         return None
     try:
-        candidate = pathlib.Path(found)
+        candidate = pathlib.Path(os.path.abspath(found))
         real = candidate.resolve(strict=True)
         info = real.stat()
     except OSError:
@@ -6723,7 +6723,10 @@ def _resolved_tool(name):
             if ancestor == ancestor.parent:
                 break
             ancestor = ancestor.parent
-    return str(real)
+    # Record the stable path found on PATH (for example
+    # /opt/homebrew/bin/tmux), not the versioned Cellar target a brew
+    # upgrade removes. Checks re-verify the link and its target each time.
+    return str(candidate)
 
 
 manifest["resolved_tools"] = {
