@@ -53,7 +53,7 @@
      if(sensitivity===value)return;
      sensitivity=value;
      try{localStorage.setItem(sensitivityKey,value)}catch{}
-     if(s.source)capture(s,'monitor');
+     // Apply on the next clip. Restarting monitor can erase a pending detection.
      for(const item of choices.children)item.setAttribute('aria-pressed',String(item===option));
     };
     choices.append(option);

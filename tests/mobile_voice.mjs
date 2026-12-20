@@ -261,14 +261,16 @@ async function run(harness,peer){
  await wait(()=>state.plays===1);
  assert.equal(state.mode.sensitivity,'low');
  const high=sheet.find(e=>e.textContent==='High');
+ const playing=state.mode;
  high.onclick();
  assert.equal(state.mode.mode,'monitor');
- assert.equal(state.mode.sensitivity,'high');
+ assert.equal(state.mode,playing,'Keep the current clip and any pending detection intact');
  assert.equal(saved.get('oc-voice-sensitivity'),'high');
  assert.equal(high['aria-pressed'],'true');
  if(scenario==='echo'||scenario==='confirmed'){
   state.source.onended();
   await wait(()=>state.plays===2);
+  assert.equal(state.mode.sensitivity,'high');
   state.ctx.currentTime=0.75;
   const previous=state.mode;
   state.port.onmessage({data:{...previous,detected:true}});
