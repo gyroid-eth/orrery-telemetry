@@ -67,7 +67,7 @@ class Gateway(BaseHTTPRequestHandler):
         if self.path == '/voice_worklet.js':
             self.respond(b'// capture', 'text/javascript')
             return
-        if self.path != '/voice/ws':
+        if self.path != getattr(self.server, 'voice_path', '/voice/ws'):
             self.send_error(404)
             return
         assert self.headers['Origin'] == 'http://' + self.headers['Host']
@@ -121,7 +121,8 @@ def test_no_model_management_from_phone(command):
     upload(io.BytesIO(payload), None)
 
 
-def test_only_authenticated_reader_can_upgrade():
+@pytest.mark.parametrize('route', ['/view/voice/ws', '/view/voice/ws?machine=Atlas-1'])
+def test_only_authenticated_reader_can_upgrade(route):
     with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as gateway, serving(gateway) as upstream:
         for enabled in [True, False]:
             with serving(reader(upstream, enabled)) as port:
@@ -141,7 +142,7 @@ def test_only_authenticated_reader_can_upgrade():
                         continue
                     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
                     headers = {k: v for k, v in {**HEADERS, **changes}.items() if v}
-                    conn.request('GET', '/view/voice/ws', headers=headers)
+                    conn.request('GET', route, headers=headers)
                     assert conn.getresponse().status in (400, 403, 404)
                     conn.close()
                 conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
@@ -201,3 +202,30 @@ def test_playback_log_is_local_and_bounded(event, expected, capsys):
     lines = capsys.readouterr().err.splitlines()
     assert lines[0] == '[reader voice] ' + expected
     assert all(line in (lines[0], '[reader voice] disconnected') for line in lines)
+
+
+def test_reader_voice_machine():
+    if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
+        pytest.skip('Node with WebSocket required')
+    with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as gateway, serving(gateway) as upstream:
+        gateway.frames = []
+        gateway.voice_path = '/telemetry/peer-relay/Atlas-1/voice/ws'
+        with serving(reader(upstream)) as port:
+            subprocess.run(['node', str(Path(__file__).with_name('mobile_voice.mjs')), str(port), 'machine'],
+                           timeout=15, check=True)
+        assert 'tts:on' in gateway.frames
+
+
+def test_voice_machine_accepts_only_one_literal_label():
+    assert relay._voice_machine('/view/voice/ws') == ''
+    assert relay._voice_machine('/view/voice/ws?machine=A.1_x-2') == 'A.1_x-2'
+    assert relay._voice_machine('/view/voice/ws?machine=' + 'a' * 64) == 'a' * 64
+    with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as gateway, serving(gateway) as upstream:
+        with serving(reader(upstream)) as port:
+            for query in ['machine=', 'machine=-A', 'machine=A..B', 'machine=A/B', 'machine=A%2FB',
+                          'machine=%41', 'machine=A&machine=B', 'machine=A&x=1', 'route=A',
+                          'machine=' + 'a' * 65]:
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+                conn.request('GET', '/view/voice/ws?' + query, headers=HEADERS)
+                assert conn.getresponse().status == 403
+                conn.close()

@@ -32,6 +32,55 @@
    const saved=localStorage.getItem(sensitivityKey);
    if(saved==='low'||saved==='high')sensitivity=saved;
   }catch{}
+  const machineKey='oc-voice-machine';
+  const validMachine=name=>typeof name==='string'&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)&&!name.includes('..');
+  let destination='',peers=[],loading=false,unavailable=false;
+  try{
+   const saved=localStorage.getItem(machineKey);
+   if(validMachine(saved))destination=saved;
+  }catch{}
+  async function refreshMachines(){
+   if(loading)return;
+   loading=true;
+   try{
+    const response=await fetch('/view/peer-snapshot',{cache:'no-store',credentials:'same-origin',referrerPolicy:'no-referrer'});
+    if(!response.ok)throw Error();
+    const snapshot=await response.json();
+    peers=snapshot.configured===true&&!snapshot.synthetic?snapshot.machines
+     .filter(m=>m?.isLocal===false&&validMachine(m.peer_id)).map(m=>m.peer_id):[];
+    unavailable=false;
+   }catch{peers=[];unavailable=true}
+   loading=false;
+   if(details)paint();
+  }
+  function machinePicker(){
+   const box=element('label','voice-machine'),copy=element('span','','Voice machine');
+   copy.append(element('span','voice-hint',unavailable?'Peer list unavailable':'Receives mic audio and replies'));
+   const select=element('select','');
+   select.setAttribute('aria-label','Voice machine');
+   function add(name,label){
+    const item=element('option','',label);
+    item.value=name;
+    select.append(item);
+   }
+   add('','Local cockpit');
+   for(const peer of peers)add(peer,peer);
+   if(destination&&!peers.includes(destination))add(destination,destination+(loading?'':' · unavailable'));
+   select.value=destination;
+   select.onchange=()=>{
+    if(select.value===destination||select.value&&!peers.includes(select.value))return;
+    destination=select.value;
+    try{localStorage.setItem(machineKey,destination)}catch{}
+    close('Voice machine changed. Tap mic to start.');
+   };
+   box.append(copy,select);
+   return box;
+  }
+  function toggleDetails(){
+   details=!details;
+   if(details)void refreshMachines();
+   paint();
+  }
   function voiceSettings(s){
    const box=element('div','voice-settings');
    box.append(element('strong','voice-heading','Voice'));
@@ -39,7 +88,7 @@
     const note=element('div','voice-note','Voice interruption unavailable · Tap mic to stop');
     note.title='Echo cancellation could not be verified on this device. Tap the microphone to interrupt playback.';
     note.setAttribute('aria-label',note.title);
-    box.append(note);
+    box.append(note,machinePicker());
     return box;
    }
    const choices=element('div','voice-choices');
@@ -59,7 +108,7 @@
     choices.append(option);
    }
    box.append(element('div','','Interruption sensitivity'),
-    element('div','voice-hint','Choose High to interrupt with a softer voice.'),choices);
+    element('div','voice-hint','Choose High to interrupt with a softer voice.'),choices,machinePicker());
    return box;
   }
   function paint(){
@@ -76,7 +125,13 @@
    placeMic?.(mic,!!s);
    dock.dataset.state=mic.dataset.state=s?.status||'Ready';
    if(!s){
-    if(notice)dock.append(element('span','voice-note',notice),button('close','Dismiss',()=>close()));
+    if(notice){
+     const row=element('div','voice-row');
+     row.append(element('span','voice-note',notice),button('settings','Voice details',toggleDetails),
+      button('close','Dismiss',()=>close()));
+     dock.append(row);
+     if(details)dock.append(machinePicker());
+    }
     return;
    }
    const line=element('div','voice-row'),summary=element('div','voice-summary');
@@ -96,7 +151,7 @@
    pencil.setAttribute('aria-pressed',String(!s.chat));
    chat.setAttribute('aria-pressed',String(s.chat));
    modes.append(pencil,chat);
-   line.append(summary,meter,modes,button('settings','Voice details',()=>{details=!details;paint()}));
+   line.append(summary,meter,modes,button('settings','Voice details',toggleDetails));
    dock.append(line);
    if(details){
     const options=element('div','voice-row');
@@ -365,7 +420,8 @@
     node.port.onmessage=({data})=>{
      try{audio(s,data)}catch(_){if(session===s){diagnostic(s,'playback_failed');close('Voice interrupted. Check Reader.')}}
     };
-    const ws=s.ws=new WebSocket('wss://'+location.host+'/view/voice/ws');
+    const route='/view/voice/ws'+(destination?'?machine='+destination:'');
+    const ws=s.ws=new WebSocket('wss://'+location.host+route);
     ws.binaryType='arraybuffer';
     ctx.onstatechange=()=>{
      if(session===s&&s.speech&&ctx.state!=='running')diagnostic(s,'context_interrupted');
@@ -377,6 +433,14 @@
     if(session===s)close(error.name==='NotAllowedError'?'Allow microphone access in browser settings.':problem);
    }
   }
+  window.addEventListener('storage',event=>{
+   if(event.key!==machineKey&&event.key!==null)return;
+   const next=event.newValue||'';
+   if(next===destination||next&&!validMachine(next))return;
+   destination=next;
+   if(session)close('Voice machine changed. Tap mic to start.');
+   else paint();
+  });
   document.addEventListener('visibilitychange',()=>{if(document.hidden)close()});
   window.addEventListener('pagehide',()=>close());
   return {mount,close,check};

@@ -163,7 +163,9 @@ def tunnel(handler, upstream, stream):
         monitor_thread.join(1)
 
 
-def connect(handler):
+def connect(handler, machine=''):
+    # Only the selected route changes. Both use a one-time cockpit ticket.
+    path = f'/telemetry/peer-relay/{machine}/voice/ws' if machine else '/voice/ws'
     handler.close_connection = True
     port = handler.server.mobile_config.cockpit_port
     host = f'127.0.0.1:{port}'
@@ -174,7 +176,7 @@ def connect(handler):
     try:
         token = ticket(port, origin)
         with socket.create_connection(('127.0.0.1', port), timeout=5) as upstream:
-            upstream.sendall((f'GET /voice/ws HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n'
+            upstream.sendall((f'GET {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n'
                               'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
                               f'Sec-WebSocket-Key: {key}\r\n\r\n').encode('ascii'))
             with http.client.HTTPResponse(upstream) as response:

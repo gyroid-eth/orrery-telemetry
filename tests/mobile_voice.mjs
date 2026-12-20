@@ -138,13 +138,17 @@ async function run(harness,peer){
   WebSocket:class extends WebSocket{
    send(data){if(typeof data==='string'&&data.startsWith('tts:say:'))state.spoken=data;super.send(data)}
    constructor(url){
-   assert.equal(url,'wss://reader.example.ts.net/view/voice/ws');
-   super('ws://127.0.0.1:'+server.address().port+'/view/voice/ws');state.ws=this;
+   assert.equal(url,'wss://reader.example.ts.net/view/voice/ws'+(scenario==='machine'?'?machine=Atlas-1':''));
+
+   super('ws://127.0.0.1:'+server.address().port+url.slice(url.indexOf('/view/')));state.ws=this;
   }},
   AGENTSTACK_DEMO:{portraitURL:()=>''},OrreryMobileConversation:history,
   OrreryMobileProfile:{target:()=>peer?{isRemote:true,baseName:name,relayPrefix:prefix,machine:{name:'East'}}:null},
   OrreryMobileAgent:{forName:()=>({harness})},
   fetch:async(url,options)=>{
+   if(url==='/view/peer-snapshot')return {ok:true,json:async()=>({configured:true,machines:[
+    {isLocal:true,peer_id:'Desk'},{isLocal:false,peer_id:'Atlas-1'},{isLocal:false,peer_id:'bad/name'}
+   ]})};
    const op=url.split('/').pop(),body=options.body?JSON.parse(options.body):null;
    calls.push({op,url,body});
    let value={contract:'orrery-mobile-pane-v1',epoch:'b'.repeat(32),target};
@@ -176,6 +180,14 @@ async function run(harness,peer){
  await wait(()=>sheet.find(e=>e.textContent==='Allow microphone access in browser settings.'));
  assert.equal(state.ws,undefined);
  media.getUserMedia=getMic;
+ if(scenario==='machine'){
+  find('Voice details').onclick();
+  const picker=()=>sheet.find(e=>e['aria-label']==='Voice machine');
+  await wait(()=>picker()?.children.length===2);
+  assert.deepEqual(picker().children.map(e=>e.value),['','Atlas-1']);
+  picker().value='Atlas-1';picker().onchange();
+  assert.equal(saved.get('oc-voice-machine'),'Atlas-1');
+ }
  if(scenario==='fold'||scenario==='compact'){
   Object.assign(context,{frameElement:new Element(),matchMedia:()=>({matches:true}),
    ResizeObserver:class{observe(){} disconnect(){}},
@@ -203,6 +215,15 @@ async function run(harness,peer){
  assert.equal(sheet.find(e=>e.className==='voice-mode')?.textContent,'Converse');
  await wait(()=>state.mode.mode==='listen'&&state.mode.generation>0);
  find('Voice details').onclick();
+ if(scenario==='machine'){
+  const picker=sheet.find(e=>e['aria-label']==='Voice machine');
+  assert.equal(picker.value,'Atlas-1');
+  picker.value='';picker.onchange();
+  assert.equal(saved.get('oc-voice-machine'),'');
+  assert.ok(track.stopped);
+  assert.ok(find('Start voice'));
+  return;
+ }
  if(scenario==='converse'){
   assert.ok(sheet.find(e=>e.textContent?.includes?.('Voice interruption unavailable')));
   assert.ok(!sheet.find(e=>e.className==='voice-choice'));
