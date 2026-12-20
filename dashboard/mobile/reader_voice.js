@@ -149,7 +149,7 @@
     else status(s,'Ready');
     return;
    }
-   const generation=s.generation;
+   let generation=s.generation;
    const current=()=>valid(s)&&s.chat&&generation===s.generation;
    reader.playback(null);
    s.waiting=true;s.caption=value;capture(s,'pause');status(s,'Thinking');
@@ -171,9 +171,12 @@
     const elapsed=Date.now()-started;
     const text=reader.reply(pending,elapsed>=15000);
     if(text===false||elapsed>=180000){
+     // Discard queued speech on both ends before accepting another turn.
+     boundary(s,'barge_in','listen');
+     generation=s.generation;
      s.waiting=false;s.caption='';
      reader.playback(value=>button('play','Play reply',()=>speak(value)));
-     capture(s,'listen');status(s,'Ready','Tap play on a reply.');
+     status(s,'Ready','Tap play on a reply.');
      return;
     }
     if(!text){s.poll=setTimeout(reply,350);return}

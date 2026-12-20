@@ -213,6 +213,7 @@ async function run(harness,peer){
   assert.ok(!calls.some(c=>['prepare','commit'].includes(c.op)));
   return;
  }
+ const sentGeneration=state.mode.generation;
  pcm();
  if(scenario==='prepare'){
   await wait(()=>state.release);
@@ -239,6 +240,12 @@ async function run(harness,peer){
   assert.equal(state.spoken,undefined);
   const play=r.heads.at(-1).find(e=>e.title==='Play reply');
   assert.equal(play['aria-label'],'Play reply');
+  // Recognition from the previous turn can arrive after capture resumes.
+  await state.ws.onmessage({data:JSON.stringify({generation:sentGeneration,text:'Late speech'})});
+  assert.equal(calls.filter(c=>c.op==='commit').length,1,'Late speech must not be sent');
+  assert.equal(calls.filter(c=>c.op==='prepare').length,1);
+  assert.equal(state.mode.mode,'listen');
+  assert.equal(state.mode.generation,sentGeneration+1);
   play.onclick();
  }
  await wait(()=>state.plays===1);
