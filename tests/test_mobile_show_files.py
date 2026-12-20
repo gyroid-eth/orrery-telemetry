@@ -133,14 +133,20 @@ SHOW_FILES_TOOL = {
 STAMP = '2026-12-20T04:16:00Z'
 
 
-def show_files_history(provider, count=1):
-    """One harness's recorded history with one show_files call per file."""
+def show_files_history(provider, count=1, *, results=None):
+    """One harness's recorded history with one show_files call per outcome.
+
+    ``results`` maps each call to True (failed) or False (successful); without
+    it, ``count`` successful calls are returned. Failed calls still carry the
+    references an older cockpit attached, so the Reader's own gate is tested.
+    """
+    outcomes = [False] * count if results is None else list(results)
     tool = SHOW_FILES_TOOL[provider]
     events = [dict(id='prompt', kind='text', role='user', text='Show the report.', ts=STAMP)]
     if provider == 'codex':
         events.append(dict(id='start', kind='system', role='system', text='Turn started', ts=STAMP,
                            step_turn=dict(id='c'*32, phase='start', started=STAMP)))
-    for index in range(count):
+    for index, failed in enumerate(outcomes):
         call_id = 'call%d' % index
         step_id = ('%d' % (index + 1)) * 32
         label = 'report%d.md' % (index + 1)
@@ -150,14 +156,16 @@ def show_files_history(provider, count=1):
             events.append(dict(id=call_id, kind='tool', role='assistant', text=tool, ts=STAMP,
                                references=references, step=step))
             events.append(dict(id=call_id + '-result', kind='tool_result', role='assistant', text='', ts=STAMP,
-                               step=dict(id=step_id, phase='result', status='done', ended=STAMP)))
+                               step=dict(id=step_id, phase='result',
+                                         status='failed' if failed else 'done', ended=STAMP)))
         else:
             if provider == 'codex':
-                step = dict(id=step_id, phase='complete', tool=tool, detail=label, status='done',
+                step = dict(id=step_id, phase='complete', tool=tool, detail=label,
+                            status='failed' if failed else 'done',
                             turn='c'*32, started=STAMP, ended=STAMP)
             else:
-                step = dict(id=step_id, phase='complete', tool=tool, detail=label, status='observed',
-                            started=STAMP)
+                step = dict(id=step_id, phase='complete', tool=tool, detail=label,
+                            status='failed' if failed else 'observed', started=STAMP)
             events.append(dict(id=call_id, kind='tool', role='assistant', text=tool, ts=STAMP,
                                references=references, step=step))
     if provider == 'codex':
@@ -167,12 +175,12 @@ def show_files_history(provider, count=1):
     return events
 
 
-def projected_show_files_history(provider, count=1):
+def projected_show_files_history(provider, count=1, *, results=None):
     issued = {}
     def issue(ref):
         return issued.setdefault(ref, ('%x' % (len(issued) + 1)) * 32)
     events, _, _, _ = history.project_page(
-        dict(ok=True, provider=provider, events=show_files_history(provider, count)), issue=issue)
+        dict(ok=True, provider=provider, events=show_files_history(provider, count, results=results)), issue=issue)
     return events
 
 
@@ -211,3 +219,35 @@ def test_two_show_files_calls_render_two_chips():
       assert.equal(root.all().filter(n=>n.className.split(' ').includes('conversation-shown-files')).length,2);
       C.unmount();
     """.replace('EVENTS', json.dumps(events)))
+
+
+@pytest.mark.parametrize('provider', ['claude', 'codex', 'dsh', 'hermes', 'antigravity'])
+def test_failed_show_files_projects_no_reference(provider):
+    events = projected_show_files_history(provider, results=[True, False])
+    shown = [event for event in events if event.get('shown')]
+    assert [event['id'] for event in shown] == ['call1']
+    assert [ref['label'] for ref in shown[0]['files']] == ['report2.md']
+    failed = next(event for event in events if event['id'] == 'call0')
+    assert 'files' not in failed and 'shown' not in failed
+    only_failed = projected_show_files_history(provider, results=[True])
+    assert not [event for event in only_failed if event.get('files') or event.get('shown')]
+
+
+@pytest.mark.parametrize('provider', ['claude', 'codex', 'dsh', 'hermes', 'antigravity'])
+@pytest.mark.parametrize(('results', 'expected'), [
+    ([True, False], [['File · report2.md', 'BUTTON', True]]),
+    ([True], []),
+], ids=['failed-then-success', 'failed-only'])
+def test_phone_hides_failed_show_files_chips(provider, results, expected):
+    from test_mobile_history import run
+    events = projected_show_files_history(provider, results=results)
+    run("""
+      reply=async()=>({body:{ok:true,agent:'Vega',provider:PROVIDER,events:EVENTS,older:null,limited:false}});
+      const root=C.mount('Vega');body.append(root);await settle();
+      const hiddenAncestor=node=>{for(let p=node;p;p=p.parent)if(p.hidden)return true;return false;};
+      const visibleChips=()=>root.all().filter(n=>n.className.split(' ').includes('conversation-chip')&&!hiddenAncestor(n));
+      assert.deepEqual(visibleChips().map(c=>[c.textContent,c.tagName,c.className.split(' ').includes('previewable')]), EXPECTED);
+      assert.equal(root.all().filter(n=>n.className.split(' ').includes('conversation-shown-files')).length,COUNT);
+      C.unmount();
+    """.replace('PROVIDER', json.dumps(provider)).replace('EVENTS', json.dumps(events))
+       .replace('EXPECTED', json.dumps(expected)).replace('COUNT', str(len(expected))))

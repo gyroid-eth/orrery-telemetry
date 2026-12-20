@@ -363,3 +363,32 @@ def test_phone_shows_one_file_chip_for_one_recorded_show_files_call(phone, provi
     js("document.querySelector('.conversation-shown-files .conversation-chip').click()")
     wait("document.querySelector('.conversation-preview')?.innerText.includes('File contents')")
     js("document.querySelector('.conversation-preview-close').click()")
+
+@pytest.mark.parametrize('provider', ['claude', 'codex', 'dsh', 'hermes', 'antigravity'])
+@pytest.mark.parametrize(('results', 'expected'), [
+    ([True, False], ['File · report2.md']),
+    ([True], []),
+], ids=['failed-then-success', 'failed-only'])
+def test_phone_shows_no_chip_for_failed_show_files_call(phone, provider, results, expected):
+    _, js, wait, state = phone
+    state['provider'] = provider
+    state['events'] = projected_show_files_history(provider, results=results)
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait("document.querySelector('[data-id=reply]')!==null")
+    if expected:
+        wait("document.querySelector('.conversation-shown-files .conversation-chip')!==null")
+    else:
+        js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+    chips = js("""(() => {
+        const visible = node => {
+            const r = node.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && getComputedStyle(node).visibility !== 'hidden'
+                && !node.closest('[hidden]');
+        };
+        return [...document.querySelectorAll('.conversation-list .conversation-chip')]
+            .filter(visible).map(node => node.textContent);
+    })()""")
+    assert chips == expected
+    assert js("document.querySelectorAll('.conversation-shown-files').length") == len(expected)
+    if expected:
+        assert js("document.querySelectorAll('.conversation-shown-files .conversation-chip').length") == 1
