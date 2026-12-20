@@ -32,9 +32,9 @@ def receiver(path):
 
 
 @pytest.mark.parametrize("idle, expected", [
-    (0, {"remote"}), (5, {"local"}), (2, {"local", "remote", "other"}),
+    (0, {"local", "remote", "other"}), (5, {"local", "remote", "other"}), (2, {"local", "remote", "other"}),
     (None, {"local", "remote", "other"}), (False, {"local", "remote", "other"}),
-    ("legacy", {"local", "remote", "other"}), ("offline", {"local"}),
+    ("legacy", {"local", "remote", "other"}), ("offline", {"local", "other"}),
 ])
 def test_active_screen_and_retry(tmp_path, monkeypatch, idle, expected):
     shown = []
@@ -113,12 +113,12 @@ def test_outbound_limit_precedes_probe(tmp_path):
     assert runtime.client.deliver.call_count == 12
 
 
-def test_deadline_does_not_wait_or_launch_fallback(tmp_path, monkeypatch):
+def test_deadline_does_not_wait_for_stalled_screen(tmp_path, monkeypatch):
     runtime = receiver(tmp_path / "sender.db")
     runtime.config.sticker_targets = ("@self", "remote")
     monkeypatch.setattr(stickers, "ROUTE_TIMEOUT", 0.2)
     monkeypatch.setattr(stickers, "_screen", lambda deadline=None: {"idle_seconds": 4})
-    local = Mock(side_effect=AssertionError)
+    local = Mock(return_value={"status": "shown"})
     monkeypatch.setattr(stickers, "_local", local)
     release = threading.Event()
     finished = threading.Event()
@@ -140,7 +140,7 @@ def test_deadline_does_not_wait_or_launch_fallback(tmp_path, monkeypatch):
     finally:
         release.set()
     assert finished.wait(1)
-    local.assert_not_called()
+    local.assert_called_once()
 
 
 def test_mac_visibility_and_unknown_input(monkeypatch):
@@ -160,7 +160,7 @@ def test_mac_visibility_and_unknown_input(monkeypatch):
     assert stickers._screen() == {"idle_seconds": None}
 
 
-def test_winner_disappears_after_probe(tmp_path, monkeypatch):
+def test_one_display_disappears_after_probe(tmp_path, monkeypatch):
     runtime = receiver(tmp_path / "sender.db")
     runtime.config.peers = ["remote", "excluded"]
     runtime.config.sticker_targets = ("@self", "remote")
@@ -174,7 +174,7 @@ def test_winner_disappears_after_probe(tmp_path, monkeypatch):
     assert [call.args[0] for call in runtime.client.deliver.call_args_list] == ["remote", "remote"]
 
 
-def test_unconfirmed_winner_does_not_send_to_another_screen(tmp_path, monkeypatch):
+def test_unconfirmed_screen_does_not_repeat_delivery(tmp_path, monkeypatch):
     runtime = receiver(tmp_path / "sender.db")
     runtime.config.sticker_targets = ("@self", "remote")
     runtime.client = Mock()
@@ -183,11 +183,11 @@ def test_unconfirmed_winner_does_not_send_to_another_screen(tmp_path, monkeypatc
     local = Mock(return_value={"status": "shown"})
     monkeypatch.setattr(stickers, "_local", local)
     args = (runtime, NS(id=1, name="Alpha"), "one", "Proceed?", None)
-    assert stickers.send(*args) == stickers.send(*args) == {"status": "unconfirmed"}
+    assert stickers.send(*args) == stickers.send(*args) == {"status": "shown"}
     probe, delivery = runtime.client.deliver.call_args_list
     assert probe.args == ("remote", stickers.PROBE)
     assert delivery.args[0] == "remote" and delivery.args[1]["request"] == "one"
-    local.assert_not_called()
+    local.assert_called_once()
 
 
 def test_probe_requires_permission_and_exact_shape(tmp_path, monkeypatch):
@@ -353,7 +353,7 @@ def test_path_rejections_and_peer_fallback_never_echo_or_probe(tmp_path, monkeyp
     client = Mock()
     client.deliver.side_effect = lambda _, data, **kw: (
         {"idle_seconds": 0} if data == stickers.PROBE else stickers.receive(remote, "linux", data)[1])
-    monkeypatch.setattr(stickers, "_screen", lambda deadline=None: {"idle_seconds": 10})
+    monkeypatch.setattr(stickers, "_screen", lambda deadline=None: {"status": "app_offline"})
     runtime = NS(config=NS(sticker_targets=("@self", "desktop")), client=client, delivery_store=PeerDeliveryStore(tmp_path / "local.db"))
     owner = NS(id=1, name="Alpha")
 
@@ -494,8 +494,8 @@ def test_signed_windows_probe_selects_only_active_screens(tmp_path, monkeypatch)
     runtime.client = NS(deliver=deliver)
     monkeypatch.setattr(stickers, "_local", lambda *args: shown.append("local") or {"status": "shown"})
     cases = [
-        ({"idle_seconds": 1.5}, ["local"]),
-        ({"idle_seconds": 6}, ["remote"]),
+        ({"idle_seconds": 1.5}, ["local", "remote"]),
+        ({"idle_seconds": 6}, ["local", "remote"]),
         ({"status": "app_offline"}, ["remote"]),
         ({"status": "disabled"}, ["remote"]),
         ({"status": "invalid"}, ["local", "remote"]),
