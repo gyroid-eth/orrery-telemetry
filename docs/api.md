@@ -118,7 +118,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":84}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":85}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -128,9 +128,11 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 - `scope_mode` は API 62 から通常 Dashboard が返す Mail のスコープです。**`instance`（新しい方式・新規 install の既定）** は `mail_instance_id` で識別する単一の Mail 台帳、**`project`（古い方式・既存環境で維持）** は従来の project 単位の台帳です。`scope_mode` が無い旧応答は `project`（古い方式）として扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。
 
-ChatGPT の読み取りアダプターは、通常（standard）の API 37–50、52、53、55–84 と、fresh の API 34–50、52、53、55–84 に対応します。API 世代を検証してから次の範囲で読みます。
+API 85 では、既存の Peer Mail 中継に、手元の cockpit 用の WebSocket 経路 `/api/peer-relay/{machine}/voice/status` と `/api/peer-relay/{machine}/voice/ws` が加わります。どちらも `orrery-voice-v1` サブプロトコルが必要です。送信側の dashboard、受信側の Mail サービス、両側の cockpit を更新してください。スマホからのアクセスはオフのまま使えます。
 
-Dashboard を API 84 に更新する前に、同梱 MCP アダプターを先に更新し、再起動してください。API 83 までの旧アダプターは API 84 に接続すると、一覧の読み取りも停止します。
+ChatGPT の読み取りアダプターは、通常（standard）の API 37–50、52、53、55–85 と、fresh の API 34–50、52、53、55–85 に対応します。API 世代を検証してから次の範囲で読みます。
+
+Dashboard を API 85 に更新する前に、同梱 MCP アダプターを先に更新し、再起動してください。API 84 までの旧アダプターは API 85 に接続すると、一覧の読み取りも停止します。
 
 | アダプターと Dashboard | 結果 |
 |---|---|
