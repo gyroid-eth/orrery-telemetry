@@ -11,6 +11,7 @@ import json
 import os
 import re
 import socket
+import sys
 import threading
 from contextlib import closing, suppress
 
@@ -50,7 +51,37 @@ def unmask(data, mask):
     return bytes(b ^ mask[i % 4] for i, b in enumerate(data))
 
 
+# Only fixed categories and a bounded, rounded worklet level may be logged.
+PLAYBACK_EVENTS = {b'playback_failed', b'tts_failed', b'session_closed', b'session_error',
+                   b'mode_change', b'confirmation_timeout', b'clip_timeout', b'context_interrupted', b'generation_mismatch'}
+
+
 def upload(reader, upstream):
+    active = False
+    reported = set()
+
+    def report(reason):
+        nonlocal active
+        if reason == b'playback':
+            active = True
+            reported.clear()
+        elif active:
+            event, _, peak = reason.partition(b':')
+            if event not in reported:
+                reported.add(event)
+                suffix = ' peak_rms=' + peak.decode('ascii') if peak else ''
+                print('[reader voice] ' + event.decode('ascii') + suffix, file=sys.stderr, flush=True)
+            if event not in {b'echo_resume', b'generation_mismatch', b'context_interrupted',
+                             b'confirmation_timeout', b'clip_timeout'}:
+                active = False
+
+    try:
+        _upload(reader, upstream, report)
+    finally:
+        report(b'disconnected')
+
+
+def _upload(reader, upstream, report):
     while True:
         header = reader.read(2)
         if len(header) != 2 or not header[1] & 128:
@@ -73,6 +104,15 @@ def upload(reader, upstream):
             return
         if kind == 129:
             command = unmask(body[4:], body[:4])
+            if command.startswith(b'diag:'):
+                reason = command[5:]
+                if reason not in PLAYBACK_EVENTS and not re.fullmatch(
+                        rb'(barge_in|echo_resume)(?::(?:0\.[0-9]{4}|1\.0000))?', reason):
+                    return
+                report(reason)
+                continue  # Local diagnostics never reach the cockpit.
+            if command in {b'playback', b'playback_end', b'barge_in'}:
+                report(b'manual_interrupt' if command == b'barge_in' else command)
             if command not in COMMANDS and not command.startswith(b'tts:say:Preston:'):
                 return  # In particular, no model installs from the phone.
         upstream.sendall(header + body)

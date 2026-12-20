@@ -51,8 +51,11 @@ for line in sys.stdin.buffer:
                 code = """print('{"tts":"ready","snapshot":[]}')"""
             return await spawn(sys.executable, '-u', '-c', code, **kwargs)
 
+        spoken = []
+
         async def synthesize(root, cwd, snapshot, sentence, speaker):
-            assert speaker == 'Preston' and sentence == 'It passed.'
+            assert speaker == 'Preston'
+            spoken.append(sentence)
             return b'RIFFtestWAVE'
 
         monkeypatch.setattr(asyncio, 'create_subprocess_exec', model)
@@ -75,8 +78,13 @@ for line in sys.stdin.buffer:
                         await ws.send_bytes(bytes(641))
                     assert (await ws.receive_json())['text'] == 'Read the result.'
                     await ws.send_str('playback')
-                    await ws.send_str('tts:say:Preston:It passed.')
-                    assert await ws.receive_bytes() == (1).to_bytes(4, 'big') + b'RIFFtestWAVE'
+                    sentences = ['一つ目です。', '二つ目です。', '三つ目です。']
+                    await ws.send_str('tts:say:Preston:' + '\n'.join(sentences))
+                    for _ in sentences:
+                        assert await ws.receive_bytes() == (1).to_bytes(4, 'big') + b'RIFFtestWAVE'
+                        await ws.send_str('tts:next')
+                    assert await ws.receive_json() == {'tts': 'end', 'generation': 1}
+                    assert spoken == sentences
 
     asyncio.run(asyncio.wait_for(run(), 12))
 
@@ -207,3 +215,13 @@ def test_revoke_during_ticket():
                     assert received == [b'']
             finally:
                 conn.close()
+
+
+@pytest.mark.parametrize('case,reason', [('echo', 'echo_resume'), ('confirmed', 'barge_in')])
+def test_second_clip_interruption(case, reason, capsys):
+    node_case(case)
+    lines = capsys.readouterr().err.splitlines()
+    assert f'[reader voice] {reason} peak_rms=0.0625' in lines
+    assert not any('Offline' in line or 'Check' in line for line in lines)
+    if case == 'echo':
+        assert '[reader voice] playback_end' in lines

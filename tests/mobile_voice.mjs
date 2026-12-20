@@ -128,10 +128,10 @@ async function run(harness,peer){
   addEventListener(){},scrollTo(){},history:{pushState(){}},location:{host:'reader.example.ts.net',protocol:'https:'},isSecureContext:true,
   navigator:{mediaDevices:{addEventListener(){},removeEventListener(){},async getUserMedia(){state.streams++;return stream}}},
   AudioContext:class{
-   state='running';audioWorklet={addModule:async path=>assert.equal(path,'/view/voice/worklet.js')};
+   state='running';currentTime=0;constructor(){state.ctx=this}audioWorklet={addModule:async path=>assert.equal(path,'/view/voice/worklet.js')};
    async resume(){}async close(){}createMediaStreamSource(){return {connect(){},disconnect(){}}}
-   async decodeAudioData(data){assert.equal(Buffer.from(data).toString('ascii',0,4),'RIFF');return {}}
-   createBufferSource(){return {connect(){},start(){state.plays++},stop(){state.stops++}}}
+   async decodeAudioData(data){assert.equal(Buffer.from(data).toString('ascii',0,4),'RIFF');return {duration:3}}
+   createBufferSource(){return state.source={connect(){},start(when,offset){state.offset=offset;state.plays++},stop(){state.stops++}}}
   },
   AudioWorkletNode:class{constructor(){state.port=this.port={postMessage(data){state.mode=data}}}connect(){}disconnect(){}},
   WebSocket:class extends WebSocket{
@@ -249,6 +249,34 @@ async function run(harness,peer){
   play.onclick();
  }
  await wait(()=>state.plays===1);
+ if(scenario==='echo'||scenario==='confirmed'){
+  state.source.onended();
+  await wait(()=>state.plays===2);
+  state.ctx.currentTime=0.75;
+  const previous=state.mode;
+  state.port.onmessage({data:{...previous,detected:true}});
+  assert.equal(state.mode.mode,'confirm');
+  state.port.onmessage({data:{peak:0.06251,latency:20}});
+  if(scenario==='confirmed'){
+   const frame=new Uint8Array(641);frame[0]=1;
+   state.port.onmessage({data:{generation:state.mode.generation,preRoll:[frame.buffer]}});
+   await wait(()=>state.plays===3);
+   assert.equal(calls.filter(c=>c.op==='commit').length,2);
+   find('Interrupt playback').onclick();find('End voice').onclick();
+   return;
+  }
+  state.port.onmessage({data:{generation:state.mode.generation,preRoll:[]}});
+  assert.equal(state.plays,3,'Resume the interrupted clip after rejected detection');
+  assert.equal(state.offset,0.75);
+  assert.equal(state.mode.generation,previous.generation);
+  state.source.onended();
+  await wait(()=>state.plays===4);
+  state.source.onended();
+  await wait(()=>state.mode.mode==='listen');
+  assert.equal(calls.filter(c=>c.op==='commit').length,1);
+  find('End voice').onclick();
+  return;
+ }
  if(scenario){
   assert.equal(state.spoken,'tts:say:Preston:Offline mode works.');
   find('Interrupt playback').onclick();find('End voice').onclick();return;

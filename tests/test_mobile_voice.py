@@ -93,8 +93,13 @@ class Gateway(BaseHTTPRequestHandler):
                 self.send({'tts': 'ready'})
             elif value in ('playback', 'playback_end', 'barge_in'):
                 generation += 1
-            elif value.startswith('tts:say:'):
-                assert value == 'tts:say:Preston:Offline mode works.'
+            elif value.startswith('tts:say:') or value == 'tts:next':
+                if value == 'tts:next':
+                    if self.server.frames.count(value) == 3:
+                        self.send({'tts': 'end', 'generation': generation})
+                        continue
+                else:
+                    assert value == 'tts:say:Preston:Offline mode works.'
                 audio = io.BytesIO()
                 with wave.open(audio, 'wb') as stream:
                     stream.setparams((1, 2, 16000, 0, 'NONE', ''))
@@ -158,3 +163,28 @@ def test_reader_voice_matrix():
                            timeout=45, check=True)
         assert gateway.frames.count('barge_in') >= 20
         assert gateway.frames.count('tts:say:Preston:Offline mode works.') == 20
+
+
+@pytest.mark.parametrize('event,expected', [
+    (b'diag:playback_failed', 'playback_failed'),
+    (b'diag:generation_mismatch', 'generation_mismatch'),
+    (b'diag:context_interrupted', 'context_interrupted'),
+    (b'diag:barge_in:1.1000', 'disconnected'),
+    (b'diag:private text', 'disconnected'),
+    (b'diag:echo_resume:0.1234\nprivate', 'disconnected'),
+    (b'', 'disconnected'),
+])
+def test_playback_log_is_local_and_bounded(event, expected, capsys):
+    from dashboard.mobile_voice import upload
+
+    def masked(data):
+        return bytes([129, 128 + len(data)]) + bytes(4) + data
+
+    class Upstream:
+        def sendall(self, data):
+            assert data == masked(b'playback')
+
+    upload(io.BytesIO(masked(b'playback') + (masked(event) if event else b'')), Upstream())
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[0] == '[reader voice] ' + expected
+    assert all(line in (lines[0], '[reader voice] disconnected') for line in lines)

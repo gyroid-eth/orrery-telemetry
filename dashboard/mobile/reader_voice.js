@@ -70,7 +70,10 @@
     const options=element('div','voice-row');
     function speed(delta){
      rate=Math.max(5,Math.min(20,rate+delta));
-     if(s.source)s.source.playbackRate.value=rate/10;
+     if(s.source){
+      s.offset=position(s);s.started=s.ctx.currentTime;
+      s.source.playbackRate.value=rate/10;
+     }
      paint();
     }
     options.append(element('span','voice-note','Reply speed · '+(rate/10).toFixed(1)+'×'),
@@ -88,7 +91,15 @@
    if(s.status===value&&notice===note)return;
    s.status=value;notice=note;paint();
   }
+  function diagnostic(s,reason){
+   if(s.ws?.readyState===WebSocket.OPEN)s.ws.send('diag:'+reason);
+  }
+  function position(s){
+   return s.offset+(s.ctx.currentTime-s.started)*(s.source.playbackRate?.value??1);
+  }
   function stopSource(s){
+   clearTimeout(s.watch);
+   s.pendingClip=null;
    const source=s.source;s.source=null;
    if(source){source.onended=null;source.stop()}
   }
@@ -96,6 +107,7 @@
    const s=session;
    session=null;notice=reason;consent=details=false;
    if(s){
+    if(s.speech)diagnostic(s,reason?'session_error':'session_closed');
     reader.playback(null);
     clearTimeout(s.timeout);clearTimeout(s.poll);
     navigator.mediaDevices.removeEventListener?.('devicechange',s.changed);
@@ -111,24 +123,36 @@
    return true;
   }
   function check(){if(session)valid(session)}
-  function capture(s,mode){
-   s.node.port.postMessage({mode,generation:s.generation,clip:s.clip,
+  function capture(s,mode,generation=s.generation){
+   s.node.port.postMessage({mode,generation,clip:s.clip,
     stoppedAt:mode==='confirm'?s.ctx.currentTime+(s.ctx.outputLatency||0):undefined});
   }
   function boundary(s,command,mode){
-   s.generation++;s.confirming=mode==='confirm';
+   s.generation++;
    capture(s,mode);s.ws.send(command);
   }
   function interrupt(s,detected){
    if(!valid(s)||!s.speech)return;
+   if(detected){
+    // Keep the gateway paused on this sentence until speech survives
+    // the worklet's speaker-decay check.
+    const buffer=s.source.buffer,offset=position(s);
+    stopSource(s);s.pendingClip={buffer,offset};s.peak=null;
+    // On confirmation the worklet continues directly into listen. Reserve
+    // its next generation now to avoid resetting the buffered onset.
+    capture(s,'confirm',s.generation+1);
+    s.watch=setTimeout(()=>{if(valid(s)&&s.pendingClip)diagnostic(s,'confirmation_timeout')},3000);
+    return;
+   }
    stopSource(s);s.speech=false;s.caption='';
-   boundary(s,'barge_in',detected?'confirm':'listen');
+   boundary(s,'barge_in','listen');
    status(s,'Ready');
   }
   function mode(s,chat){
    if(!valid(s))return;
    consent=details=false;
    if(s.chat===chat){paint();return}
+   if(s.speech)diagnostic(s,'mode_change');
    s.chat=chat;s.caption='';s.waiting=false;
    reader.playback(null);clearTimeout(s.poll);
    stopSource(s);s.speech=false;
@@ -164,7 +188,7 @@
     reader.playback(null);
     s.waiting=false;s.speech=true;s.caption=text.slice(0,1800).replace(/[\uD800-\uDBFF]$/u,'');
     s.ws.send('reply');boundary(s,'playback','pause');
-    s.ws.send('tts:say:Preston:'+s.caption);
+    s.ws.send('tts:say:Preston:'+s.caption);watchClip(s);
    }
    function reply(){
     if(!current())return;
@@ -184,24 +208,39 @@
    }
    reply();
   }
+  function watchClip(s){
+   clearTimeout(s.watch);
+   s.watch=setTimeout(()=>{if(valid(s)&&s.speech)diagnostic(s,'clip_timeout')},95000);
+  }
   async function play(s,data){
    const generation=s.generation;
-   if(!s.speech||data.byteLength<5||new DataView(data).getUint32(0)!==generation)return;
+   if(!s.speech||s.pendingClip||s.source)return;
+   if(data.byteLength<5||new DataView(data).getUint32(0)!==generation){
+    diagnostic(s,'generation_mismatch');return;
+   }
    const buffer=await s.ctx.decodeAudioData(data.slice(4));
    if(!valid(s)||generation!==s.generation||!s.speech)return;
+   startClip(s,buffer,0);
+  }
+  function startClip(s,buffer,offset){
+   clearTimeout(s.watch);
    const src=s.source=s.ctx.createBufferSource();
    src.buffer=buffer;
    if(src.playbackRate)src.playbackRate.value=rate/10;
    src.connect(s.ctx.destination);
    src.onended=()=>{
     if(!valid(s)||s.source!==src)return;
-    s.source=null;capture(s,'pause');s.ws.send('tts:next');
+    s.source=null;capture(s,'pause');s.ws.send('tts:next');watchClip(s);
    };
-   src.start();s.clip++;capture(s,s.aec?'monitor':'peak');status(s,'Speaking');
+   s.started=s.ctx.currentTime;s.offset=offset;
+   src.start(0,offset);s.clip++;capture(s,s.aec?'monitor':'peak');status(s,'Speaking');
   }
   async function receive(s,data){
    if(!valid(s))return;
-   if(data instanceof ArrayBuffer)return play(s,data);
+   if(data instanceof ArrayBuffer){
+    try{await play(s,data)}catch(error){if(session===s)diagnostic(s,'playback_failed');throw error}
+    return;
+   }
    const event=JSON.parse(data);
    if(event.error||event.restart_cpu){close('Voice unavailable. Check cockpit.');return}
    if(event.install){close('Set up voice in cockpit first.');return}
@@ -216,10 +255,11 @@
     if(!s.chat||event.epoch!==undefined&&event.epoch!==s.epoch)return;
     if(event.tts==='ready'){s.preparing=false;capture(s,'listen');status(s,'Ready')}
     if(event.tts==='install'||event.tts==='failed'){
+     if(s.speech)diagnostic(s,'tts_failed');
      mode(s,false);status(s,'Ready','Set up playback in cockpit. Dictation only.');
     }
     if(event.tts==='end'&&event.generation===s.generation&&s.speech){
-     s.speech=false;s.caption='';boundary(s,'playback_end','listen');status(s,'Ready');
+     clearTimeout(s.watch);s.speech=false;s.caption='';boundary(s,'playback_end','listen');status(s,'Ready');
     }
     return;
    }
@@ -228,20 +268,32 @@
    else if(event.text?.trim())await deliver(s,event.text.trim());
   }
   function audio(s,data){
-   if(!valid(s)||!s.ready||s.ws.readyState!==WebSocket.OPEN||s.preparing||s.waiting||
-      data.generation!==s.generation)return;
+   if(!valid(s)||!s.ready||s.ws.readyState!==WebSocket.OPEN||s.preparing||s.waiting)return;
+   if(s.pendingClip&&data.latency!==undefined&&Number.isFinite(data.peak)){
+    s.peak=Math.max(0,Math.min(1,data.peak)).toFixed(4);return;
+   }
+   if(data.preRoll&&s.pendingClip&&data.generation===s.generation+1){
+    clearTimeout(s.watch);
+    const {buffer,offset}=s.pendingClip;s.pendingClip=null;
+    const confirmed=data.preRoll.length>0;
+    diagnostic(s,(confirmed?'barge_in':'echo_resume')+(s.peak===null?'':':'+s.peak));
+    if(!confirmed){
+     startClip(s,buffer,offset);
+     return;
+    }
+    s.generation++;s.speech=false;s.caption='';
+    s.ws.send('barge_in');status(s,'Ready');
+    for(const frame of data.preRoll)s.ws.send(frame);
+    return;
+   }
+   if(data.generation!==s.generation)return;
    if(data.detected){
     if(s.aec&&s.source&&s.clip===data.clip)interrupt(s,true);
     return;
    }
    if(s.speech)return;
    if(s.ws.bufferedAmount>64000){close('Audio connection stalled.');return}
-   if(data.preRoll){
-    if(!s.confirming)return;
-    s.confirming=false;
-    for(const frame of data.preRoll)s.ws.send(frame);
-   }
-   if(!s.confirming&&data.pcm){
+   if(data.pcm){
     s.ws.send(data.pcm);
     if(data.level>.018)s.lastVoice=Date.now();
     if(Date.now()-s.lastVoice<450)status(s,'Listening');
@@ -278,9 +330,14 @@
     navigator.mediaDevices.addEventListener?.('devicechange',s.changed);
     problem='Voice connection failed.';
     const node=s.node=new AudioWorkletNode(ctx,'voice-capture');
-    node.port.onmessage=({data})=>audio(s,data);
+    node.port.onmessage=({data})=>{
+     try{audio(s,data)}catch(_){if(session===s){diagnostic(s,'playback_failed');close('Voice interrupted. Check Reader.')}}
+    };
     const ws=s.ws=new WebSocket('wss://'+location.host+'/view/voice/ws');
     ws.binaryType='arraybuffer';
+    ctx.onstatechange=()=>{
+     if(session===s&&s.speech&&ctx.state!=='running')diagnostic(s,'context_interrupted');
+    };
     s.timeout=setTimeout(()=>{if(session===s)close('Voice startup timed out.')},300000);
     ws.onmessage=({data})=>receive(s,data).catch(()=>{if(session===s)close('Voice interrupted. Check Reader.')});
     ws.onclose=ws.onerror=()=>{if(session===s)close('Voice connection closed.')};
