@@ -34,14 +34,22 @@
   }catch{}
   const machineKey='oc-voice-machine';
   const validMachine=name=>typeof name==='string'&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)&&!name.includes('..');
-  let destination='',peers=[],loading=false,unavailable=false;
+  // Empty means explicitly local. A removed peer must never silently become local.
+  const chooseMachine='?';
+  let destination='',peers=[],loading=null,unavailable=false;
+  function saveMachine(value){
+   destination=value;
+   try{localStorage.setItem(machineKey,value)}catch{}
+  }
   try{
    const saved=localStorage.getItem(machineKey);
-   if(validMachine(saved))destination=saved;
+   if(saved)destination=validMachine(saved)?saved:chooseMachine;
   }catch{}
-  async function refreshMachines(){
-   if(loading)return;
-   loading=true;
+  function refreshMachines(){
+   if(!loading)loading=readMachines().finally(()=>{loading=null;if(details)paint()});
+   return loading;
+  }
+  async function readMachines(){
    try{
     const response=await fetch('/view/peer-snapshot',{cache:'no-store',credentials:'same-origin',referrerPolicy:'no-referrer'});
     if(!response.ok)throw Error();
@@ -50,8 +58,15 @@
      .filter(m=>m?.isLocal===false&&validMachine(m.peer_id)).map(m=>m.peer_id):[];
     unavailable=false;
    }catch{peers=[];unavailable=true}
-   loading=false;
-   if(details)paint();
+   if(!unavailable&&destination&&destination!==chooseMachine&&!peers.includes(destination)){
+    saveMachine(chooseMachine);
+    if(session||details)requestMachine();
+   }
+  }
+  function requestMachine(){
+   close('Choose a voice machine to continue.');
+   details=true;
+   paint();
   }
   function machinePicker(){
    const box=element('label','voice-machine'),copy=element('span','','Voice machine');
@@ -62,15 +77,16 @@
     const item=element('option','',label);
     item.value=name;
     select.append(item);
+    return item;
    }
    add('','Local cockpit');
    for(const peer of peers)add(peer,peer);
-   if(destination&&!peers.includes(destination))add(destination,destination+(loading?'':' · unavailable'));
+   if(destination===chooseMachine)add(chooseMachine,'Choose machine').disabled=true;
+   else if(destination&&!peers.includes(destination))add(destination,destination+(loading?'':' · unavailable'));
    select.value=destination;
    select.onchange=()=>{
     if(select.value===destination||select.value&&!peers.includes(select.value))return;
-    destination=select.value;
-    try{localStorage.setItem(machineKey,destination)}catch{}
+    saveMachine(select.value);
     close('Voice machine changed. Tap mic to start.');
    };
    box.append(copy,select);
@@ -402,6 +418,11 @@
     const ctx=s.ctx=new (window.AudioContext||window.webkitAudioContext)();
     await ctx.resume();
     if(!valid(s))return;
+    if(destination){
+     await refreshMachines();
+     if(!valid(s))return;
+     if(destination===chooseMachine||unavailable||!peers.includes(destination))return requestMachine();
+    }
     problem='Voice unavailable. Update cockpit or check access.';
     await ctx.audioWorklet.addModule('/view/voice/worklet.js');
     if(!valid(s))return;
@@ -436,7 +457,13 @@
   window.addEventListener('storage',event=>{
    if(event.key!==machineKey&&event.key!==null)return;
    const next=event.newValue||'';
-   if(next===destination||next&&!validMachine(next))return;
+   if(next===destination)return;
+   if(next===chooseMachine){
+    destination=next;
+    if(session||details)requestMachine();
+    return;
+   }
+   if(next&&!validMachine(next))return;
    destination=next;
    if(session)close('Voice machine changed. Tap mic to start.');
    else paint();

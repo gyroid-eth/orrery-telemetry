@@ -124,6 +124,7 @@ async function run(harness,peer){
    r.append([...r.events,entry('reply'+key,'assistant','Offline mode works.')],null);
   },voiceReply:r.voiceReply};
  const saved=new Map([['oc-voice-sensitivity','low']]);
+ if(scenario==='unpaired')saved.set('oc-voice-machine','Former');
  const context={localStorage:{getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v)},console,Date:class extends Date{static now(){return Date.now()+(state.elapsed||0)}},node:()=>new Element(),document:doc,TextEncoder,AbortController,MutationObserver:class{observe(){}},
   innerHeight:844,queueMicrotask,setTimeout,clearTimeout,ArrayBuffer,Uint8Array,DataView,
   addEventListener(){},scrollTo(){},history:{pushState(){}},location:{host:'reader.example.ts.net',protocol:'https:'},isSecureContext:true,
@@ -173,6 +174,24 @@ async function run(harness,peer){
  assert.ok(sheet.find(e=>e.textContent==='Microphone requires HTTPS.'));
  assert.equal(state.streams,0);
  context.isSecureContext=true;
+ if(scenario==='unpaired'){
+  find('Start voice').onclick();
+  await wait(()=>state.streams||sheet.find(e=>e.textContent==='Choose a voice machine to continue.'));
+  assert.equal(state.streams,0);
+  assert.equal(state.ws,undefined);
+  const picker=sheet.find(e=>e['aria-label']==='Voice machine');
+  assert.ok(picker);
+  assert.ok(!picker.children.some(e=>e.value==='Former'));
+  assert.notEqual(saved.get('oc-voice-machine'),'Former');
+  assert.ok(picker.children.find(e=>e.value===picker.value).disabled);
+  find('Start voice').onclick();
+  await delay(25);
+  assert.equal(state.streams,0);
+  const current=sheet.find(e=>e['aria-label']==='Voice machine');
+  current.value='';current.onchange();
+  assert.equal(saved.get('oc-voice-machine'),'');
+  return;
+ }
  const media=context.navigator.mediaDevices;
  const getMic=media.getUserMedia;
  media.getUserMedia=async()=>{throw Object.assign(Error(),{name:'NotAllowedError'})};

@@ -204,16 +204,20 @@ def test_playback_log_is_local_and_bounded(event, expected, capsys):
     assert all(line in (lines[0], '[reader voice] disconnected') for line in lines)
 
 
-def test_reader_voice_machine():
+@pytest.mark.parametrize('scenario', ['machine', 'unpaired'])
+def test_reader_voice_machine(scenario):
     if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
         pytest.skip('Node with WebSocket required')
     with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as gateway, serving(gateway) as upstream:
         gateway.frames = []
         gateway.voice_path = '/telemetry/peer-relay/Atlas-1/voice/ws'
         with serving(reader(upstream)) as port:
-            subprocess.run(['node', str(Path(__file__).with_name('mobile_voice.mjs')), str(port), 'machine'],
+            subprocess.run(['node', str(Path(__file__).with_name('mobile_voice.mjs')), str(port), scenario],
                            timeout=15, check=True)
-        assert 'tts:on' in gateway.frames
+        if scenario == 'machine':
+            assert 'tts:on' in gateway.frames
+        else:
+            assert not gateway.frames
 
 
 def test_voice_machine_accepts_only_one_literal_label():
