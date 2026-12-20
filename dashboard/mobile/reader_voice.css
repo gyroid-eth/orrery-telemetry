@@ -30,3 +30,4 @@
 .mobile .voice-button:active {transform:scale(.94)}
 @media(max-width:350px){.voice-meter{display:none}}
 @media(prefers-reduced-motion:no-preference){.voice-meter i{transition:height 90ms linear}}
+.conversation-byline .voice-button {--voice-hit:44px;margin-block:-10px;color:var(--amber)}

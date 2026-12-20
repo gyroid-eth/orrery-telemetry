@@ -1349,11 +1349,12 @@ async function sendVoice(value,current){
   cancelIntent();phase='editing';render();
   return null;
  }
- await send();
+ await send(true);
  return current()&&phase==='accepted'?receipt?.pending:null;
 }
 const voice=window.OrreryReaderVoice?.create({target:voiceTarget,recipient:()=>name,
- draft:dictate,send:sendVoice,reply:item=>conversation()?.voiceReply(item)});
+ draft:dictate,send:sendVoice,reply:(item,expired)=>conversation()?.voiceReply(item,expired),
+ playback:factory=>conversation()?.setVoicePlayback(factory)});
 const referenceCurrent=value=>!value||value.target===referenceTarget()&&value.value.isCurrent();
 const referenceError=()=>replyReference&&!referenceCurrent(replyReference)?'Target or conversation changed. Remove this reference and select again.':'';
 const documentDraft=()=>replyReference?.value.kind==='document';
@@ -2242,7 +2243,7 @@ async function reviewInput(option,fromApproval=false,mode=null,voiceGuard=null){
  }catch(_){if(g===generation&&sheet.open){prepared=null;phase='editing';message='Could not review input. Try again.';reconnect=true;render();}}
  finally{if(g===generation){operationController=null;if(reconnect)poll(true);else schedulePoll();}}
 }
-async function send(){
+async function send(voiceSend=false){
  if(phase!=='review'||!prepared||!previewOK)return;
  const steer=prepared.mode==='steer',steerTarget=steer?currentSteerTarget():null;
  if(steer&&(!steerTarget||steerTarget.reason||steerTarget.draft!==prepared.text)){
@@ -2279,6 +2280,7 @@ async function send(){
   const result=await request('commit',{epoch:p.epoch,intent:p.intent,confirmation:p.confirmation},controller,7000,p.mode==='steer');
   if(g!==generation||!sheet.open||document.hidden)return;
   if(result.intent!==p.intent||result.mode!==p.mode||result.target?.revision!==p.target.revision||!sameTarget(result.target))throw Error('unavailable');
+  if(voiceSend===true&&p.pending)p.pending.commitMs=result.commit_received_ms;
   phase=result.state==='accepted'?'accepted':result.state==='refused'||result.state==='cancelled'||result.state==='expired'?'refused':'unknown';
   showSendReceipt(p);
  }catch(_){if(g===generation&&sheet.open){phase=commitStarted?'unknown':'refused';showSendReceipt(p);}}

@@ -1088,7 +1088,13 @@ class Handler(BaseHTTPRequestHandler):
             options={}
             if steer:options['steer']=True
             if instance_identity:options['instance_identity']=True
+            # Stamp on the destination relay, before dispatch. History can
+            # already contain the prompt when the adapter returns.
+            if operation=='commit':
+                received_ms=time.time_ns()//1_000_000
             result=self.server.mobile_input.call(operation,payload,**options)
+            if operation=='commit' and result.get('state')=='accepted':
+                result=dict(result,commit_received_ms=received_ms)
             self._send(200,result,utf8=operation in {'preview','session'})
         except Exception as error:
             # A lost response cannot establish whether a commit reached tmux.

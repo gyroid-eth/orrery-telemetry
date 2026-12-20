@@ -133,3 +133,77 @@ def test_older_pages_never_supply_voice_reply():
 
 def test_late_prepare_after_dictation():
     node_case('prepare')
+
+
+def test_other_device_before_commit():
+    node_case('race')
+
+
+@pytest.mark.parametrize('case', ['empty', 'undated', 'no-clock', 'missing', 'no-zone'])
+def test_manual_reply_playback(case):
+    node_case(case)
+
+
+def test_commit_clock_at_destination():
+    import time
+
+    server = reader(1)
+    observed = []
+
+    def commit(operation, payload, **kwargs):
+        observed.append(time.time_ns() // 1_000_000)
+        assert operation == 'commit'
+        return {'state': 'accepted'}
+
+    server.mobile_input.call = commit
+    with serving(server) as port:
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+        try:
+            start = time.time_ns() // 1_000_000
+            conn.request('POST', '/view/terminal/commit',
+                         json.dumps(dict(epoch='a'*32, intent='b'*64, confirmation='c'*64)),
+                         {'Host': HOST, 'Origin': 'https://' + HOST,
+                          'Tailscale-User-Login': OWNER, 'Content-Type': 'application/json'})
+            with conn.getresponse() as response:
+                assert response.status == 200
+                assert start <= json.loads(response.read())['commit_received_ms'] <= observed[0]
+        finally:
+            conn.close()
+
+
+def test_revoke_during_ticket():
+    issuing, revoked, upgraded = threading.Event(), threading.Event(), threading.Event()
+    received = []
+
+    class Delayed(Gateway):
+        def do_POST(self):
+            issuing.set()
+            assert revoked.wait(3)
+            super().do_POST()
+
+        def do_GET(self):
+            self.send_response(101)
+            self.send_header('Upgrade', 'websocket')
+            self.send_header('Connection', 'Upgrade')
+            self.send_header('Sec-WebSocket-Accept', 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=')
+            self.end_headers()
+            self.close_connection = True
+            self.connection.settimeout(3)
+            received.append(self.rfile.read(1))
+            upgraded.set()
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Delayed) as gateway, serving(gateway) as upstream:
+        server = reader(upstream)
+        server.mobile_can_send = lambda: not revoked.is_set()
+        with serving(server) as port:
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+            try:
+                conn.request('GET', '/view/voice/ws', headers=HEADERS)
+                assert issuing.wait(3)
+                revoked.set()
+                with conn.getresponse() as response:
+                    assert response.status == 404
+                    assert upgraded.wait(3)
+                    assert received == [b'']
+            finally:
+                conn.close()

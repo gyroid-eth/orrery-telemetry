@@ -143,6 +143,9 @@ def connect(handler):
                         or response.getheader('Upgrade', '').lower() != 'websocket'
                         or response.getheader('Sec-WebSocket-Extensions')):
                     raise ValueError('voice upgrade rejected')
+                if not handler.server.mobile_can_send():
+                    handler._send(404, {'error': 'not_found'})
+                    return
                 mask = os.urandom(4)
                 upstream.sendall(bytes([129, 128 + len(token)]) + mask + unmask(token, mask))
                 started = True

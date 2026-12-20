@@ -13,21 +13,26 @@ const scenario=process.argv[3];
 // Exercise real pending rows and page merging. Only drawing and scrolling are stubbed.
 function record(){
  const noop=()=>{};
- const ctx={root:{},events:[],latestPage:[],pending:[],seen:new Set(),matchedSends:new Set(),recordConfirmed:true,
-  pendingRows:new WeakMap(),list:{children:[],querySelector:noop,insertBefore:noop,scrollHeight:0},
+ const heads=[];
+ const ctx={heads,make:()=>new Element(),clock:noop,paintSpeaker:noop,root:{},events:[],latestPage:[],pending:[],seen:new Set(),matchedSends:new Set(),recordConfirmed:true,
+  pendingRows:new WeakMap(),list:{children:[],querySelector:noop,querySelectorAll:()=>heads,insertBefore:noop,scrollHeight:0},
   MAX_KEPT:100,olderButton:{},CSS:{escape:x=>x},markdown:noop,replyMotion:noop,row:noop,shownFiles:noop,
   atBottom:()=>false,loadThumbnails:noop,setStatus:noop,flyLandings:noop,releasePendingRow:noop,
   renderPending:noop,restore:noop,groupShellRows:noop,regroupTools:noop,refreshProfiles:noop,activity:noop};
  const between=(a,b)=>conversation.slice(conversation.indexOf('function '+a+'('),conversation.indexOf('function '+b+'('));
- vm.runInNewContext(between('keepPending','paintQueueAction')+between('settlePending','flyLandings')+
+ vm.runInNewContext(conversation.slice(conversation.indexOf('let playbackButton='),conversation.indexOf('function refreshProfiles('))+
+  between('keepPending','paintQueueAction')+between('settlePending','flyLandings')+
   between('append','reset')+between('beginPending','addPending'),ctx);
+ ctx.row=e=>{if(e.role==='assistant')heads.push(ctx.speaker(e))};
  return ctx;
 }
-const entry=(id,role,text)=>({id,role,text,kind:'text'});
+const commitTime=Date.parse('2030-01-01T10:00:00.500Z');
+const entry=(id,role,text)=>({id,role,text,kind:'text',ts:'2030-01-01T10:00:01Z'});
 function olderPages(){
  const r=record(),base=entry('baseline','assistant','Earlier answer');
  r.append([base],null);
  const ask='Run again',pending=r.beginPending(ask);
+ pending.commitMs=commitTime;
  const old=[entry('older','user',ask),entry('past','assistant','Stale answer')];
  r.prepend(old,false);
  r.append([base],null);
@@ -35,17 +40,17 @@ function olderPages(){
  const fresh=[entry('new','user',ask),entry('result','assistant','Current answer')];
  r.append([base,...fresh],null);
  assert.equal(r.voiceReply(pending),'Current answer');
- const duplicate=r.beginPending(ask);
+ const duplicate=r.beginPending(ask);duplicate.commitMs=commitTime;
  r.append([...fresh,entry('a','user',ask),entry('b','user',ask),entry('c','assistant','Ambiguous')],null);
  assert.equal(r.voiceReply(duplicate),false);
  const reloaded=record();
  reloaded.append([base],null);
- const next=reloaded.beginPending(ask);
+ const next=reloaded.beginPending(ask);next.commitMs=commitTime;
  reloaded.append([...old,base],null);
  assert.equal(reloaded.voiceReply(next),null,'Backfill before the known tail is not a new turn');
  const delayed=record();
  delayed.append([base],null);
- const waiting=delayed.beginPending(ask);
+ const waiting=delayed.beginPending(ask);waiting.commitMs=commitTime;
  delayed.append([base,fresh[0]],null);
  delayed.append([old[1],base,fresh[0]],null);
  assert.equal(delayed.voiceReply(waiting),null,'A late backfill must not be spoken after the prompt was matched');
@@ -98,18 +103,27 @@ async function run(harness,peer){
  const identity=fresh?{mail_instance_id:'a'.repeat(32),mail_agent_id:9}:{};
  const target={choice:'c'.repeat(64),revision:'d'.repeat(64),name,pane_label:'Pane 1',harness,...identity};
  const r=record();
- r.append([entry('base','assistant','Earlier answer')],null);
+ if(scenario!=='empty')r.append([entry('base','assistant','Earlier answer')],null);
  const history={enabled:async()=>true,mount(){},element:()=>new Element(),unmount(){},restore(){},voiceRecord:()=>[1,harness],
-  beginPending:r.beginPending,finishPending(item,ok){
+  setVoicePlayback:r.setVoicePlayback,beginPending:r.beginPending,finishPending(item,ok){
    assert.ok(ok);
    r.finishPending(item,ok);
    const key=String(r.events.length);
-   r.append([...r.events,entry('prompt'+key,'user',item.text),
+   if(scenario==='race'){
+    r.append([...r.events,{...entry('other','user',item.text),ts:'2030-01-01T10:00:00.499Z'},
+     {...entry('otherAnswer','assistant','Wrong answer'),ts:'2030-01-01T10:00:00.499Z'}],null);
+    state.nextPage=()=>r.append([...r.events,entry('mine','user',item.text),entry('mineAnswer','assistant','Offline mode works.')],null);
+    return;
+   }
+   const prompt=entry('prompt'+key,'user',scenario==='missing'?'Other text':item.text);
+   if(scenario==='undated')prompt.ts='';
+   if(scenario==='no-zone')prompt.ts='2030-01-01T11:00:00';
+   r.append([...r.events,prompt,
     {...entry('progress'+key,'assistant','Working'),variant:'update'}],null);
-   assert.equal(r.voiceReply(item),null);
+   if(!scenario)assert.equal(r.voiceReply(item),null);
    r.append([...r.events,entry('reply'+key,'assistant','Offline mode works.')],null);
   },voiceReply:r.voiceReply};
- const context={console,node:()=>new Element(),document:doc,TextEncoder,AbortController,MutationObserver:class{observe(){}},
+ const context={console,Date:class extends Date{static now(){return Date.now()+(state.elapsed||0)}},node:()=>new Element(),document:doc,TextEncoder,AbortController,MutationObserver:class{observe(){}},
   innerHeight:844,queueMicrotask,setTimeout,clearTimeout,ArrayBuffer,Uint8Array,DataView,
   addEventListener(){},scrollTo(){},history:{pushState(){}},location:{host:'reader.example.ts.net',protocol:'https:'},isSecureContext:true,
   navigator:{mediaDevices:{addEventListener(){},removeEventListener(){},async getUserMedia(){state.streams++;return stream}}},
@@ -120,7 +134,9 @@ async function run(harness,peer){
    createBufferSource(){return {connect(){},start(){state.plays++},stop(){state.stops++}}}
   },
   AudioWorkletNode:class{constructor(){state.port=this.port={postMessage(data){state.mode=data}}}connect(){}disconnect(){}},
-  WebSocket:class extends WebSocket{constructor(url){
+  WebSocket:class extends WebSocket{
+   send(data){if(typeof data==='string'&&data.startsWith('tts:say:'))state.spoken=data;super.send(data)}
+   constructor(url){
    assert.equal(url,'wss://reader.example.ts.net/view/voice/ws');
    super('ws://127.0.0.1:'+server.address().port+'/view/voice/ws');state.ws=this;
   }},
@@ -136,7 +152,7 @@ async function run(harness,peer){
    if(op==='preview')value.text='';
    if(op==='prepare'&&scenario==='prepare')await new Promise(resolve=>state.release=resolve);
    if(op==='prepare')Object.assign(value,{intent:'i',confirmation:'x',text:body.text,state:'prepared',expires_in:30});
-   if(op==='commit')Object.assign(value,{intent:'i',state:'accepted'});
+   if(op==='commit')Object.assign(value,{intent:'i',state:'accepted',commit_received_ms:scenario==='no-clock'?undefined:commitTime});
    return {ok:true,text:async()=>JSON.stringify(value)};
   }};
  context.window=context;
@@ -210,7 +226,26 @@ async function run(harness,peer){
   find('End voice').onclick();
   return;
  }
+ if(scenario==='race'){
+  await wait(()=>state.nextPage);
+  await delay(420);
+  assert.equal(state.spoken,undefined,'Do not read a different device’s answer');
+  state.nextPage();
+ }
+ if(['empty','undated','no-clock','missing','no-zone'].includes(scenario)){
+  await wait(()=>r.events.some(e=>e.id.startsWith('reply')));
+  if(scenario==='missing')state.elapsed=20000;
+  await wait(()=>state.spoken||r.heads.at(-1).find(e=>e.title==='Play reply'));
+  assert.equal(state.spoken,undefined);
+  const play=r.heads.at(-1).find(e=>e.title==='Play reply');
+  assert.equal(play['aria-label'],'Play reply');
+  play.onclick();
+ }
  await wait(()=>state.plays===1);
+ if(scenario){
+  assert.equal(state.spoken,'tts:say:Preston:Offline mode works.');
+  find('Interrupt playback').onclick();find('End voice').onclick();return;
+ }
  assert.equal(calls.filter(c=>c.op==='commit').length,1);
  const prep=calls.find(c=>c.op==='prepare');
  assert.equal(prep.url,prefix+'/view/terminal/prepare');

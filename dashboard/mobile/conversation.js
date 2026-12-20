@@ -650,11 +650,24 @@ function paintSpeaker(head){
  if(face){face.classList.add('conversation-avatar');head.prepend(face);}
  head.querySelector('.conversation-speaker-name').textContent=baseName||name;
 }
+let playbackButton=null;
+const playableReplies=new WeakMap();
+function paintPlayback(head){
+ head.querySelector('.voice-button')?.remove();
+ const text=playableReplies.get(head);
+ if(text&&playbackButton)head.append(playbackButton(text));
+}
+function setVoicePlayback(factory){
+ if(playbackButton===factory)return;
+ playbackButton=factory;
+ list?.querySelectorAll('.conversation-byline').forEach(paintPlayback);
+}
 function speaker(e){
  const head=make('div','conversation-byline');head.dataset.model=typeof e.model==='string'?e.model:'';
  head.append(make('span','conversation-speaker-name'));
  const at=clock(e.ts);if(at){const time=make('time','conversation-speaker-time',at);time.dateTime=e.ts;head.append(time);}
- paintSpeaker(head);return head;
+ if(e.variant!=='update'&&e.text?.trim())playableReplies.set(head,e.text.trim());
+ paintSpeaker(head);paintPlayback(head);return head;
 }
 function refreshProfiles(){
  if(!list)return;
@@ -1700,7 +1713,7 @@ function settlePending(){
   const from=replyMotion()?.promptPosition(pendingRows.get(item)?.row);
   const record=list.querySelector('[data-id="'+CSS.escape(event.id)+'"]');
   if(from&&record)landings.push({record,from});
-  item.recorded=true;item.recordId=event.id;matchedSends.add(event.id);keepPending(p=>p!==item);
+  item.recorded=true;matchedSends.add(event.id);keepPending(p=>p!==item);
  }
  return landings;
 }
@@ -1857,7 +1870,7 @@ function reset(){
  stepView?.reset();provider='';lastRecordPoll=null;recordVersion++;
  controllers.older?.abort();abortMailFull();olderLoad=null;referenceJump=null;clearReferenceFlash();
  dismissReferenceSelection();closePreview();forgetThumbnails();clearToolGroups();
- latestPage=[];events=[];seen.clear();older=null;
+ playbackButton=null;latestPage=[];events=[];seen.clear();older=null;
  list.querySelectorAll(':scope > .conversation-shown-files').forEach(x=>x.remove());
  list.querySelectorAll(':scope > [data-id]').forEach(x=>x.remove());
  list.querySelectorAll(':scope > .conversation-omitted').forEach(x=>x.remove());
@@ -1952,19 +1965,29 @@ function beginPending(text,origin,display,accepted=false,at=Date.now()){
  if(origin)replyMotion()?.flyPrompt(pendingRows.get(item)?.row,origin);
  return item;
 }
-// Match the recorded prompt, never an old answer or another sender's turn.
 function voiceRecord(){
  return recordConfirmed?[recordVersion,provider]:null;
 }
-function voiceReply(item){
- if(!item||item.owner!==root||!recordConfirmed)return false;
+function voiceReply(item,promptExpired=false){
+ if(!item||item.owner!==root||!recordConfirmed||!item.tailId||
+    !Number.isSafeInteger(item.commitMs)||item.commitMs<=0)return false;
  const tail=latestPage.findIndex(e=>e.id===item.tailId);
- if(item.tailId!==undefined&&tail<0)return false;
- if(!item.recorded)return null;
+ if(tail<0)return false;
+ // Pending-row animation matches text alone. Independently verify the turn
+ // against the destination clock. The adapter supplies no transcript ID.
  const arrivals=latestPage.slice(tail+1).filter(e=>e.kind==='text'&&!item.before.has(e.id));
- const prompts=arrivals.filter(e=>e.role==='user');
- if(prompts.length!==1||prompts[0].id!==item.recordId)return false;
- const replies=arrivals.slice(arrivals.indexOf(prompts[0])+1)
+ let prompt=null;
+ for(const event of arrivals){
+  if(event.role!=='user')continue;
+  if(prompt)return false;
+  if((markdown()?.submissionText(event.text)||event.text).trim()!==item.text.trim())continue;
+  if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(event.ts))return false;
+  const at=Date.parse(event.ts);
+  if(!Number.isFinite(at))return false;
+  if(at>=item.commitMs)prompt=event;
+ }
+ if(!prompt)return promptExpired?false:null;
+ const replies=arrivals.slice(arrivals.indexOf(prompt)+1)
   .filter(e=>e.role==='assistant'&&e.variant!=='update'&&e.text?.trim());
  return replies.length>1?false:replies[0]?.text.trim()||null;
 }
@@ -1988,7 +2011,7 @@ function unmount(){
  mailResize?.disconnect();mailResize=null;mailWidth=0;
  clearToolGroups();
  root?.replaceChildren();root?.remove();root=list=status=olderButton=retryButton=null;
- latestPage=[];events=[];seen=new Set();older=null;keepPending(()=>false);failures=0;olderLoad=null;following=true;savedTop=0;name='';baseName='';relayPrefix='';machineSlug='';
+ playbackButton=null;latestPage=[];events=[];seen=new Set();older=null;keepPending(()=>false);failures=0;olderLoad=null;following=true;savedTop=0;name='';baseName='';relayPrefix='';machineSlug='';
 }
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){
@@ -2006,5 +2029,5 @@ document.addEventListener('visibilitychange',()=>{
   restore();poll();
  }
 });window.addEventListener('pagehide',unmount);
-window.OrreryMobileConversation={enabled,mount,element,unmount,addPending,beginPending,finishPending,voiceRecord,voiceReply,restore,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection};
+window.OrreryMobileConversation={enabled,mount,element,unmount,addPending,beginPending,finishPending,voiceRecord,voiceReply,setVoicePlayback,restore,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection};
 })();

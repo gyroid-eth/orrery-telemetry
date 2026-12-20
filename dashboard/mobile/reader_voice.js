@@ -3,6 +3,7 @@
 (()=>{
  'use strict';
  const paths={
+  play:'M7 4v16l13-8Z',
   mic:'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 10v2a7 7 0 0 0 14 0v-2M12 19v3',
   draft:'M4 16 16 4l4 4L8 20H4ZM13 7l4 4M12 20h8',
   chat:'M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4',
@@ -95,6 +96,7 @@
    const s=session;
    session=null;notice=reason;consent=details=false;
    if(s){
+    reader.playback(null);
     clearTimeout(s.timeout);clearTimeout(s.poll);
     navigator.mediaDevices.removeEventListener?.('devicechange',s.changed);
     stopSource(s);s.node?.disconnect();
@@ -128,7 +130,7 @@
    consent=details=false;
    if(s.chat===chat){paint();return}
    s.chat=chat;s.caption='';s.waiting=false;
-   clearTimeout(s.poll);
+   reader.playback(null);clearTimeout(s.poll);
    stopSource(s);s.speech=false;
    if(s.ready){
     boundary(s,'barge_in','pause');
@@ -149,19 +151,33 @@
    }
    const generation=s.generation;
    const current=()=>valid(s)&&s.chat&&generation===s.generation;
+   reader.playback(null);
    s.waiting=true;s.caption=value;capture(s,'pause');status(s,'Thinking');
    const pending=await reader.send(value,current);
    if(!current())return;
    if(!pending){close('Auto-send stopped. Check the draft or receipt.');return}
-   const until=Date.now()+180000;
-   function reply(){
-    if(!current())return;
-    const text=reader.reply(pending);
-    if(text===false||Date.now()>=until){close('No matching reply. Check Reader.');return}
-    if(!text){s.poll=setTimeout(reply,350);return}
+   // Allow three history polls for a recorded prompt. A confirmed turn
+   // may take longer to finish.
+   const started=Date.now();
+   function speak(text){
+    if(!current()||s.speech)return;
+    reader.playback(null);
     s.waiting=false;s.speech=true;s.caption=text.slice(0,1800).replace(/[\uD800-\uDBFF]$/u,'');
     s.ws.send('reply');boundary(s,'playback','pause');
     s.ws.send('tts:say:Preston:'+s.caption);
+   }
+   function reply(){
+    if(!current())return;
+    const elapsed=Date.now()-started;
+    const text=reader.reply(pending,elapsed>=15000);
+    if(text===false||elapsed>=180000){
+     s.waiting=false;s.caption='';
+     reader.playback(value=>button('play','Play reply',()=>speak(value)));
+     capture(s,'listen');status(s,'Ready','Tap play on a reply.');
+     return;
+    }
+    if(!text){s.poll=setTimeout(reply,350);return}
+    speak(text);
    }
    reply();
   }
