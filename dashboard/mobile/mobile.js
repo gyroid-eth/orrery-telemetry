@@ -2161,8 +2161,10 @@ function makeSendOptions(primary){
    return true;
   },
   refresh(){
-   const next=canReview()?currentSteerTarget():null;
-   toggle.hidden=!next;
+   // A blank draft cannot pass inputValid or Current turn. Attachments
+   // contribute markers to draftText and can still be queued on their own.
+   const next=canReview()&&draftText().trim()?currentSteerTarget():null;
+   toggle.hidden=!next;host.hidden=toggle.hidden&&primary.hidden;
    if(pinned&&pinned!==next?.key)state.close();
    queue.disabled=primary.disabled;
    current.disabled=!next||!!next.reason;
@@ -2812,10 +2814,30 @@ function attachmentPicker(panel,row,available){
   input.oncancel=()=>show(false,true);
   choices[kind]={input,label};label.append(input);sources.append(label);
  }
+ let mic=null,voiceActive=false;
+ panel.placeMic=()=>{
+  if(!mic)return;
+  // Keep voice reachable if attachments are unavailable or at capacity.
+  const move=!!draftText().trim()&&!voiceActive&&!add.hidden&&!add.disabled;
+  if(move===(mic.parentNode===sources))return;
+  add.title=move?'Attach or start voice':'Attach';
+  add.setAttribute('aria-label',add.title);
+  sources.setAttribute('aria-label',move?'Attachments and voice':'Choose an attachment source');
+  if(move)sources.append(mic);
+  else{
+   row.insertBefore(mic,row.querySelector('.terminal-send-options'));
+   if(voiceActive)show(false);
+  }
+ };
+ panel.voiceControl=(node,active)=>{
+  mic=node;voiceActive=active;
+  panel.placeMic();
+ };
  panel.refreshAttachmentPicker=()=>{
   const {image,file}=attachmentAccess;
   add.hidden=!image&&!file;
   add.disabled=!available||!previewOK||!!attachmentController||attachments.length>=MAX_ATTACHMENTS;
+  panel.placeMic();
   if(add.hidden||add.disabled){sources.hidden=true;add.setAttribute('aria-expanded','false');}
   choices.photo.label.hidden=!image;choices.photo.input.accept=imageTypes.join(',');
   if(file)choices.file.input.removeAttribute('accept');
@@ -2963,15 +2985,15 @@ function readerInputBar(){
   const error=inputErrorNote();field.setAttribute('aria-describedby','terminal-input-error');
   panel.refreshInput=()=>{
    const value=inputText();count.textContent=new TextEncoder().encode(value).length+' / 4096 bytes';count.hidden=!value;
-   review.disabled=!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;refreshReference();layoutInputBar(panel);
-   panel.refreshPrimary();sendOptions?.refresh();
+   review.disabled=!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;refreshReference();
+   panel.refreshPrimary();sendOptions?.refresh();panel.placeMic();layoutInputBar(panel);
   };
   field.onfocus=()=>{composer=true;};field.onblur=()=>{composer=false;};
   field.oninput=()=>{
    if(!['editing','accepted','refused'].includes(phase))return;
    if(['accepted','refused'].includes(phase)){cancelIntent();sendFeedback?.reset();phase='editing';panel.querySelector('.reader-receipt')?.remove();}
    text=field.value;
-   fitInput(field,!!inputObserver);panel.refreshInput();
+   panel.refreshInput();fitInput(field,!!inputObserver);
   };
   field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&singleLineInput())e.preventDefault();};
   renderAttachments(panel,true);attachmentPicker(panel,row,available);row.append(field);

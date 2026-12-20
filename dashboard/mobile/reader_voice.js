@@ -25,7 +25,7 @@
   return b;
  }
  function create(reader){
-  let session=null,dock,mic,notice='',details=false,consent=false,rate=10;
+  let session=null,dock,mic,placeMic,notice='',details=false,consent=false,rate=10;
   function paint(){
    if(!dock)return;
    const s=session;
@@ -37,6 +37,7 @@
     else if(session.speech)interrupt(session,false);
     else close();
    }));
+   placeMic?.(mic,!!s);
    dock.dataset.state=mic.dataset.state=s?.status||'Ready';
    if(!s){
     if(notice)dock.append(element('span','voice-note',notice),button('close','Dismiss',()=>close()));
@@ -84,6 +85,7 @@
   }
   function mount(panel,row){
    dock=element('div','voice-dock');mic=element('div','voice-mic');
+   placeMic=panel.voiceControl;
    panel.append(dock);row.append(mic);paint();
   }
   function status(s,value,note=''){
