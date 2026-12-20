@@ -10,6 +10,10 @@ import pytest
 
 from mobile_reader_browser import ROOT, phone  # noqa: F401
 from test_mobile_preview import image, png
+from test_mobile_show_files import (
+    EXAMPLE1_FILES, projected_example1_history, projected_example2_history,
+    projected_show_files_history,
+)
 
 
 def shown(state):
@@ -38,7 +42,8 @@ def test_shown_image_is_outside_folded_tools_and_opens_existing_preview(phone,th
     wait("document.querySelector('.conversation-thumbnail-image')?.naturalWidth===320",8)
     assert js("document.querySelector('[data-id=shown]').hidden")
     assert js("document.querySelector('[data-shown-for=shown]').hidden===false")
-    assert js("document.querySelector('[data-id=shown] .previewable')!==null")
+    assert js("document.querySelector('[data-id=shown] .conversation-files')===null")
+    assert js("document.querySelectorAll('.conversation-list .conversation-chip').length") == 1
     assert js("document.querySelector('[data-shown-for=shown]').innerText.includes('notes.md')")
     assert js("document.querySelector('[data-shown-for=shown] .conversation-chip').tagName")== 'BUTTON'
     js("document.querySelector('[data-shown-for=shown] .conversation-chip').click()")
@@ -340,3 +345,116 @@ def test_path_document_image_zoom_keeps_reader_and_source(phone):
     js("document.querySelector('.conversation-image-zoom button').click()")
     wait("!document.querySelector('.conversation-image-zoom')")
     assert js("document.querySelector('.conversation-preview-markdown img').width") == 120
+
+@pytest.mark.parametrize('provider', ['claude', 'codex', 'dsh', 'hermes', 'antigravity'])
+def test_phone_shows_one_file_chip_for_one_recorded_show_files_call(phone, provider):
+    _, js, wait, state = phone
+    state['provider'] = provider
+    state['events'] = projected_show_files_history(provider)
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait("document.querySelector('.conversation-shown-files .conversation-chip')!==null")
+    chips = js("""(() => {
+        const visible = node => {
+            const r = node.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && getComputedStyle(node).visibility !== 'hidden'
+                && !node.closest('[hidden]');
+        };
+        return [...document.querySelectorAll('.conversation-list .conversation-chip')]
+            .filter(visible).map(node => [node.textContent, node.tagName]);
+    })()""")
+    assert chips == [['File · report1.md', 'BUTTON']]
+    js("document.querySelector('.conversation-shown-files .conversation-chip').click()")
+    wait("document.querySelector('.conversation-preview')?.innerText.includes('File contents')")
+    js("document.querySelector('.conversation-preview-close').click()")
+
+@pytest.mark.parametrize('provider', ['claude', 'codex', 'dsh', 'hermes', 'antigravity'])
+@pytest.mark.parametrize(('results', 'expected'), [
+    ([True, False], ['File · report2.md']),
+    ([True], []),
+], ids=['failed-then-success', 'failed-only'])
+def test_phone_shows_no_chip_for_failed_show_files_call(phone, provider, results, expected):
+    _, js, wait, state = phone
+    state['provider'] = provider
+    state['events'] = projected_show_files_history(provider, results=results)
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait("document.querySelector('[data-id=reply]')!==null")
+    if expected:
+        wait("document.querySelector('.conversation-shown-files .conversation-chip')!==null")
+    else:
+        js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+    chips = js("""(() => {
+        const visible = node => {
+            const r = node.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && getComputedStyle(node).visibility !== 'hidden'
+                && !node.closest('[hidden]');
+        };
+        return [...document.querySelectorAll('.conversation-list .conversation-chip')]
+            .filter(visible).map(node => node.textContent);
+    })()""")
+    assert chips == expected
+    assert js("document.querySelectorAll('.conversation-shown-files').length") == len(expected)
+    if expected:
+        assert js("document.querySelectorAll('.conversation-shown-files .conversation-chip').length") == 1
+
+
+def test_phone_dedupes_show_files_and_tool_calls_in_one_turn(phone):
+    client, js, wait, state = phone
+    state['provider'] = 'codex'
+    state['events'] = projected_example1_history()
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait("document.querySelectorAll('.conversation-shown-files .conversation-chip').length===7"
+         "&&document.querySelectorAll('.conversation-files').length===0")
+    chips = js("""(() => {
+        const visible = node => {
+            const r = node.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && getComputedStyle(node).visibility !== 'hidden'
+                && !node.closest('[hidden]');
+        };
+        return [...document.querySelectorAll('.conversation-list .conversation-chip')]
+            .filter(visible).map(node => [node.textContent, node.tagName]);
+    })()""")
+    assert chips == [['File · ' + name, 'BUTTON'] for name in EXAMPLE1_FILES]
+    assert js("document.querySelectorAll('.conversation-shown-files').length") == 1
+    assert js("document.querySelectorAll('.conversation-files').length") == 0
+    out = os.environ.get('ORRERY_DUPLICATE_CHIP_SCREENSHOTS')
+    if out:
+        Path(out).mkdir(parents=True, exist_ok=True)
+        js("document.querySelector('.conversation-list').scrollTop=0")
+        js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+        shot = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+        (Path(out) / 'example1-codex-show-files.png').write_bytes(base64.b64decode(shot['data']))
+    js("document.querySelector('.conversation-shown-files .conversation-chip').click()")
+    wait("document.querySelector('.conversation-preview')?.innerText.includes('File contents')")
+    js("document.querySelector('.conversation-preview-close').click()")
+
+
+def test_phone_dedupes_repeated_tool_file_in_one_turn(phone):
+    client, js, wait, state = phone
+    state['provider'] = 'claude'
+    state['events'] = projected_example2_history()
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait("document.querySelector('.conversation-steps-toggle')!==null")
+    js("document.querySelector('.conversation-steps-toggle').click()")
+    wait("document.querySelector('.conversation-steps-toggle').getAttribute('aria-expanded')==='true'")
+    wait("document.querySelectorAll('.conversation-list .conversation-chip').length===1")
+    chips = js("""(() => {
+        const visible = node => {
+            const r = node.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && getComputedStyle(node).visibility !== 'hidden'
+                && !node.closest('[hidden]');
+        };
+        return [...document.querySelectorAll('.conversation-list .conversation-chip')]
+            .filter(visible).map(node => [node.textContent, node.tagName]);
+    })()""")
+    assert chips == [['File · ORCH_spawn.md', 'BUTTON']]
+    assert js("document.querySelectorAll('.conversation-files').length") == 1
+    out = os.environ.get('ORRERY_DUPLICATE_CHIP_SCREENSHOTS')
+    if out:
+        Path(out).mkdir(parents=True, exist_ok=True)
+        js("document.querySelector('.conversation-list').scrollTop=0")
+        js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+        shot = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+        (Path(out) / 'example2-claude-read-edit.png').write_bytes(base64.b64decode(shot['data']))
+    js("document.querySelector('.conversation-step-record:not([hidden]) .conversation-chip').click()")
+    wait("document.querySelector('.conversation-preview')?.innerText.includes('File contents')")
+    js("document.querySelector('.conversation-preview-close').click()")

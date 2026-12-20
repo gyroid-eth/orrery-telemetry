@@ -494,6 +494,7 @@ const controllers={poll:null,older:null,preview:null};
 let panel=null,saveUrl='',previewFocus=null,previewRequest=null,previewRetry=false,documentReading=null,documentQuoting=null;
 let events=[],seen=new Set(),older=null,pending=[],failures=0,olderLoad=null,following=true,savedTop=0;
 const pendingRows=new WeakMap(),matchedSends=new Set();
+const eventRows=new Map(),shownBoxes=new Map(),renderedFiles=new Map();
 const replyMotion=()=>window.OrreryReaderReplyMotion;
 let lastRecordPoll=null;
 let recordVersion=0,recordConfirmed=false,replySelection=null;
@@ -1073,7 +1074,98 @@ function mailCard(raw,ts,images){
 }
 // The cockpit puts file references on the file tool calls (Read, Write,
 // Edit, apply_patch, SendUserFile...), so a tool row carries chips too.
-function files(e,r){if(Array.isArray(e.files)&&e.files.length){const f=make('div','conversation-files');e.files.forEach(x=>f.append(chip(x)));r.append(f);}}
+function fileIdentity(x){return (x.kind==='image'?'image':'file')+'\0'+String(x.label??'');}
+function fileRank(x,e){return (typeof x.ref==='string'&&REF.test(x.ref)?2:0)+(e.shown===true?1:0);}
+function eventTurns(list){
+ const turns=new Map();let implicit=0,implicitKey='implicit:0',explicitKey=null;
+ const nextImplicit=()=>{implicit++;implicitKey='implicit:'+implicit;return implicitKey;};
+ for(const e of list){
+  const boundary=e.step_turn;let key;
+  if(boundary&&typeof boundary==='object'&&typeof boundary.id==='string'&&REF.test(boundary.id)){
+   const turn='turn:'+boundary.id;
+   if(boundary.phase==='start'){explicitKey=turn;key=turn;}
+   else if(boundary.phase==='end'){key=explicitKey||turn;explicitKey=null;nextImplicit();}
+   else key=explicitKey||turn;
+  }else if(e.step&&typeof e.step.turn==='string'&&REF.test(e.step.turn)){
+   key='turn:'+e.step.turn;
+  }else if(e.step_boundary===true||(e.kind==='text'&&e.role==='user')){
+   key=nextImplicit();
+  }else key=explicitKey||implicitKey;
+  turns.set(e.id,key);
+ }
+ return turns;
+}
+// One chip per file per turn. The show_files chip wins when present (it stays
+// visible outside folded tools); otherwise the first previewable tool chip
+// stays so every file still opens. A new turn gets its own chip again.
+function dedupeFiles(list){
+ const turns=eventTurns(list),best=new Map();
+ for(const e of list){
+  if(!Array.isArray(e.files))continue;
+  const side=turns.get(e.id)+'\0'+(e.role==='user'?'user':'assistant');
+  e.files.forEach((x,index)=>{
+   if(!x||typeof x!=='object')return;
+   const id=side+'\0'+fileIdentity(x),rank=fileRank(x,e),prior=best.get(id);
+   if(!prior||rank>prior.rank)best.set(id,{event:e.id,index,rank});
+  });
+ }
+ const visible=new Map();
+ for(const e of list){
+  if(!Array.isArray(e.files)){visible.set(e.id,[]);continue;}
+  const side=turns.get(e.id)+'\0'+(e.role==='user'?'user':'assistant'),out=[];
+  e.files.forEach((x,index)=>{
+   if(!x||typeof x!=='object')return;
+   const id=side+'\0'+fileIdentity(x),chosen=best.get(id);
+   if(chosen&&chosen.event===e.id&&chosen.index===index)out.push(x);
+  });
+  visible.set(e.id,out);
+ }
+ return visible;
+}
+function sameFiles(a,b){return a&&a.length===b.length&&a.every((x,index)=>x===b[index]);}
+const parentOf=node=>node?.parentNode||node?.parent;
+function fileListBox(e,files){
+ if(!files.length||(e.kind==='tool'&&e.shown===true))return null;
+ const box=make('div','conversation-files');files.forEach(x=>box.append(chip(x)));return box;
+}
+function shownFilesBox(e,files){
+ if(e.shown!==true||!files.length)return null;
+ const box=make('div','conversation-shown-files');box.dataset.shownFor=e.id;
+ box.dataset.role=e.role==='user'?'user':'assistant';
+ for(const x of files){
+  if(typeof x.ref!=='string'||!REF.test(x.ref)){
+   if(e.role!=='user')box.append(make('span','conversation-chip',x.label));
+   continue;
+  }
+  if(x.kind==='image'){box.append(thumbnail(x));continue;}
+  if(e.role!=='user')box.append(chip(x));
+ }
+ return box.childElementCount?box:null;
+}
+function insertFilesBox(e,row,box){
+ const anchor=e.kind==='tool'?row.querySelector('.conversation-mail'):row.querySelector('.conversation-time');
+ if(anchor)row.insertBefore(box,anchor);else row.append(box);
+}
+function syncFileChips(){
+ const visible=dedupeFiles(events);
+ for(const e of events){
+  const files=visible.get(e.id)||[],prior=renderedFiles.get(e.id);
+  if(prior&&sameFiles(prior,files))continue;
+  const row=eventRows.get(e.id);if(!row)continue;
+  const current=row.querySelector('.conversation-files'),next=fileListBox(e,files);
+  if(next){
+   if(current){parentOf(current).insertBefore(next,current);current.remove();}
+   else insertFilesBox(e,row,next);
+  }else current?.remove();
+  const oldShown=shownBoxes.get(e.id)||null,nextShown=shownFilesBox(e,files);
+  if(nextShown){
+   if(oldShown){forgetThumbnails(oldShown);parentOf(oldShown).insertBefore(nextShown,oldShown);oldShown.remove();}
+   else parentOf(row).insertBefore(nextShown,row.nextSibling);
+   shownBoxes.set(e.id,nextShown);
+  }else if(oldShown){forgetThumbnails(oldShown);oldShown.remove();shownBoxes.delete(e.id);}
+  renderedFiles.set(e.id,files);
+ }
+}
 const terminalCSI=/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g;
 function localCommand(e){
  const text=e.input_display_text??e.text,command=markdown()?.commandRecord(text);
@@ -1087,7 +1179,7 @@ function localCommand(e){
 }
 const compactRecord=e=>e?.kind==='tool'&&e.step_boundary===true&&e.text==='Context compacted';
 function row(e){
- if(e.kind==='tool'){const r=make('div','conversation-tool');r.append(make('span','conversation-tool-label',e.text));r.dataset.id=e.id;files(e,r);if(Array.isArray(e.mail))e.mail.forEach(m=>r.append(mailCard(m,e.ts,e.markdown_images)));return r;}
+ if(e.kind==='tool'){const r=make('div','conversation-tool');r.append(make('span','conversation-tool-label',e.text));r.dataset.id=e.id;if(Array.isArray(e.mail))e.mail.forEach(m=>r.append(mailCard(m,e.ts,e.markdown_images)));return r;}
  if(e.kind==='mail'){const r=make('div','conversation-mails');r.dataset.id=e.id;e.mail.forEach(m=>r.append(mailCard(m,e.ts,e.markdown_images)));return r;}
  const record=e.role==='user'?localCommand(e):null,command=record?.command;
  if(record?.compact){
@@ -1112,7 +1204,6 @@ function row(e){
  if(command||e.role==='assistant')window.OrreryReaderReplyMotion?.enhanceCopies?.(r);
 
  if(Array.isArray(e.mail))e.mail.forEach(m=>r.append(mailCard(m,e.ts,e.markdown_images)));
- files(e,r);
  const meta=[human||e.role==='assistant'&&!command?'':time,e.truncated?'shortened':''].filter(Boolean).join(' · ');if(meta)r.append(make('small','conversation-time',meta));
  return r;
 }
@@ -1131,20 +1222,6 @@ function chip(x){
 }
 /* 表示済み画像は tool を閉じても会話に残す。人の入力画像は吹き出しと
    同じ側に置き、参照と画像は既存の preview の許可を使う。 */
-function shownFiles(e){
- if(e.shown!==true||!Array.isArray(e.files)||!e.files.length)return null;
- const box=make('div','conversation-shown-files');box.dataset.shownFor=e.id;
- box.dataset.role=e.role==='user'?'user':'assistant';
- for(const x of e.files){
-  if(typeof x.ref!=='string'||!REF.test(x.ref)){
-   if(e.role!=='user')box.append(make('span','conversation-chip',x.label));
-   continue;
-  }
-  if(x.kind==='image'){box.append(thumbnail(x));continue;}
-  if(e.role!=='user')box.append(chip(x));
- }
- return box.childElementCount?box:null;
-}
 function thumbnail(x,alt=x.label,fallback=alt){
  const button=make('button','conversation-thumbnail'+(x.markdown?' conversation-markdown-image':''));
  button.type='button';button.setAttribute('aria-label',(x.markdown?'Open image: ':'画像を拡大: ')+alt);
@@ -1791,12 +1868,16 @@ function clearToolGroups(){
  toolGroups=[];toolGroupFor.clear();toolSerial=0;
 }
 function dropEvent(id){
- const shown=list.querySelector('[data-shown-for="'+CSS.escape(id)+'"]');if(shown){forgetThumbnails(shown);shown.remove();}
- const node=list.querySelector('[data-id="'+CSS.escape(id)+'"]');if(!node)return;
+ const shown=shownBoxes.get(id)||list.querySelector('[data-shown-for="'+CSS.escape(id)+'"]');
+ if(shown){forgetThumbnails(shown);shown.remove();}
+ shownBoxes.delete(id);
+ const node=eventRows.get(id)||list.querySelector('[data-id="'+CSS.escape(id)+'"]');
+ eventRows.delete(id);renderedFiles.delete(id);
+ if(!node)return;
  // A group can outlive its oldest member at the 200-event limit. Promote
  // retained output before removing that member, so its text is not lost.
  for(const part of [...node.children].filter(x=>x.dataset.id!==undefined)){
-  part.className='conversation-shell';part.insertBefore(make('small','conversation-speaker','SHELL'),part.firstChild);node.parentNode.insertBefore(part,node);
+  part.className='conversation-shell';part.insertBefore(make('small','conversation-speaker','SHELL'),part.firstChild);parentOf(node).insertBefore(part,node);
  }
  forgetThumbnails(node);
  if(node.contains?.(document.activeElement))list.focus?.({preventScroll:true});node.remove();
@@ -1825,12 +1906,13 @@ function append(page,replySince){
  for(const e of fresh){
   seen.add(e.id);events.push(e);
   const anchor=list.querySelector(':scope > .conversation-pending'),node=row(e);
-  list.insertBefore(node,anchor);
+  eventRows.set(e.id,node);list.insertBefore(node,anchor);
   if(arrivals?.has(e))animations.push({event:e,node});
-  const shown=shownFiles(e);if(shown)list.insertBefore(shown,anchor);
  }
+ syncFileChips();
  let dropped=false;
  while(events.length>MAX_KEPT){const gone=events.shift();seen.delete(gone.id);matchedSends.delete(gone.id);dropEvent(gone.id);older=null;dropped=true;}
+ if(dropped)syncFileChips();
  groupShellRows();
  regroupTools();
  refreshProfiles();
@@ -1857,8 +1939,9 @@ function prepend(page,omitted){
  if(fresh.length>room){fresh=room?fresh.slice(-room):[];older=null;setStatus(messages.kept_limit);}
  if(omitted)list.insertBefore(gap(),first);
  for(const item of pending)for(const e of fresh)item.before.add(e.id);
- for(const e of fresh){seen.add(e.id);list.insertBefore(row(e),first);const shown=shownFiles(e);if(shown)list.insertBefore(shown,first);}
+ for(const e of fresh){seen.add(e.id);const node=row(e);eventRows.set(e.id,node);list.insertBefore(node,first);}
  events=fresh.concat(events);
+ syncFileChips();
  groupShellRows();
  regroupTools();
  refreshProfiles();
@@ -1870,7 +1953,7 @@ function reset(){
  stepView?.reset();provider='';lastRecordPoll=null;recordVersion++;
  controllers.older?.abort();abortMailFull();olderLoad=null;referenceJump=null;clearReferenceFlash();
  dismissReferenceSelection();closePreview();forgetThumbnails();clearToolGroups();
- playbackButton=null;latestPage=[];events=[];seen.clear();older=null;
+ playbackButton=null;latestPage=[];events=[];seen.clear();older=null;eventRows.clear();shownBoxes.clear();renderedFiles.clear();
  list.querySelectorAll(':scope > .conversation-shown-files').forEach(x=>x.remove());
  list.querySelectorAll(':scope > [data-id]').forEach(x=>x.remove());
  list.querySelectorAll(':scope > .conversation-omitted').forEach(x=>x.remove());
@@ -2011,7 +2094,7 @@ function unmount(){
  mailResize?.disconnect();mailResize=null;mailWidth=0;
  clearToolGroups();
  root?.replaceChildren();root?.remove();root=list=status=olderButton=retryButton=null;
- playbackButton=null;latestPage=[];events=[];seen=new Set();older=null;keepPending(()=>false);failures=0;olderLoad=null;following=true;savedTop=0;name='';baseName='';relayPrefix='';machineSlug='';
+ playbackButton=null;latestPage=[];events=[];seen=new Set();older=null;eventRows.clear();shownBoxes.clear();renderedFiles.clear();keepPending(()=>false);failures=0;olderLoad=null;following=true;savedTop=0;name='';baseName='';relayPrefix='';machineSlug='';
 }
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){
