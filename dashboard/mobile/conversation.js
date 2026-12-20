@@ -1059,7 +1059,7 @@ function mailCard(raw,ts,images){
 }
 // The cockpit puts file references on the file tool calls (Read, Write,
 // Edit, apply_patch, SendUserFile...), so a tool row carries chips too.
-function files(e,r){if(Array.isArray(e.files)&&e.files.length){const f=make('div','conversation-files');e.files.forEach(x=>f.append(chip(x)));r.append(f);}}
+function files(e,r){if(e.kind==='tool'&&e.shown===true)return;if(Array.isArray(e.files)&&e.files.length){const f=make('div','conversation-files');e.files.forEach(x=>f.append(chip(x)));r.append(f);}}
 const terminalCSI=/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g;
 function localCommand(e){
  const text=e.input_display_text??e.text,command=markdown()?.commandRecord(text);

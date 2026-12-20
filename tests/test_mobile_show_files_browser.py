@@ -10,6 +10,7 @@ import pytest
 
 from mobile_reader_browser import ROOT, phone  # noqa: F401
 from test_mobile_preview import image, png
+from test_mobile_show_files import projected_show_files_history
 
 
 def shown(state):
@@ -38,7 +39,8 @@ def test_shown_image_is_outside_folded_tools_and_opens_existing_preview(phone,th
     wait("document.querySelector('.conversation-thumbnail-image')?.naturalWidth===320",8)
     assert js("document.querySelector('[data-id=shown]').hidden")
     assert js("document.querySelector('[data-shown-for=shown]').hidden===false")
-    assert js("document.querySelector('[data-id=shown] .previewable')!==null")
+    assert js("document.querySelector('[data-id=shown] .conversation-files')===null")
+    assert js("document.querySelectorAll('.conversation-list .conversation-chip').length") == 1
     assert js("document.querySelector('[data-shown-for=shown]').innerText.includes('notes.md')")
     assert js("document.querySelector('[data-shown-for=shown] .conversation-chip').tagName")== 'BUTTON'
     js("document.querySelector('[data-shown-for=shown] .conversation-chip').click()")
@@ -340,3 +342,24 @@ def test_path_document_image_zoom_keeps_reader_and_source(phone):
     js("document.querySelector('.conversation-image-zoom button').click()")
     wait("!document.querySelector('.conversation-image-zoom')")
     assert js("document.querySelector('.conversation-preview-markdown img').width") == 120
+
+@pytest.mark.parametrize('provider', ['claude', 'codex', 'dsh', 'hermes', 'antigravity'])
+def test_phone_shows_one_file_chip_for_one_recorded_show_files_call(phone, provider):
+    _, js, wait, state = phone
+    state['provider'] = provider
+    state['events'] = projected_show_files_history(provider)
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait("document.querySelector('.conversation-shown-files .conversation-chip')!==null")
+    chips = js("""(() => {
+        const visible = node => {
+            const r = node.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && getComputedStyle(node).visibility !== 'hidden'
+                && !node.closest('[hidden]');
+        };
+        return [...document.querySelectorAll('.conversation-list .conversation-chip')]
+            .filter(visible).map(node => [node.textContent, node.tagName]);
+    })()""")
+    assert chips == [['File · report1.md', 'BUTTON']]
+    js("document.querySelector('.conversation-shown-files .conversation-chip').click()")
+    wait("document.querySelector('.conversation-preview')?.innerText.includes('File contents')")
+    js("document.querySelector('.conversation-preview-close').click()")

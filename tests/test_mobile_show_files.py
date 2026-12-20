@@ -122,3 +122,92 @@ def test_thumbnail_without_pillow_uses_only_the_existing_checked_preview(monkeyp
         return native_import(name,*args,**kwargs)
     monkeypatch.setattr(builtins,'__import__',without_pillow)
     assert history.thumbnail_preview(original) is original
+
+SHOW_FILES_TOOL = {
+    'claude': 'mcp__orrery-mail__show_files',
+    'codex': 'mcp__orrery_mail__show_files',
+    'dsh': 'mcp__orrery-mail__show_files',
+    'hermes': 'mcp__orrery_mail__show_files',
+    'antigravity': 'mcp__orrery_mail__show_files',
+}
+STAMP = '2026-12-20T04:16:00Z'
+
+
+def show_files_history(provider, count=1):
+    """One harness's recorded history with one show_files call per file."""
+    tool = SHOW_FILES_TOOL[provider]
+    events = [dict(id='prompt', kind='text', role='user', text='Show the report.', ts=STAMP)]
+    if provider == 'codex':
+        events.append(dict(id='start', kind='system', role='system', text='Turn started', ts=STAMP,
+                           step_turn=dict(id='c'*32, phase='start', started=STAMP)))
+    for index in range(count):
+        call_id = 'call%d' % index
+        step_id = ('%d' % (index + 1)) * 32
+        label = 'report%d.md' % (index + 1)
+        references = [dict(id=('r' if index == 0 else 's')*32, label=label, kind='file')]
+        if provider in ('claude', 'dsh', 'hermes'):
+            step = dict(id=step_id, phase='call', tool=tool, detail=label, started=STAMP)
+            events.append(dict(id=call_id, kind='tool', role='assistant', text=tool, ts=STAMP,
+                               references=references, step=step))
+            events.append(dict(id=call_id + '-result', kind='tool_result', role='assistant', text='', ts=STAMP,
+                               step=dict(id=step_id, phase='result', status='done', ended=STAMP)))
+        else:
+            if provider == 'codex':
+                step = dict(id=step_id, phase='complete', tool=tool, detail=label, status='done',
+                            turn='c'*32, started=STAMP, ended=STAMP)
+            else:
+                step = dict(id=step_id, phase='complete', tool=tool, detail=label, status='observed',
+                            started=STAMP)
+            events.append(dict(id=call_id, kind='tool', role='assistant', text=tool, ts=STAMP,
+                               references=references, step=step))
+    if provider == 'codex':
+        events.append(dict(id='end', kind='system', role='system', text='Turn ended', ts=STAMP,
+                           step_turn=dict(id='c'*32, phase='end', duration=0)))
+    events.append(dict(id='reply', kind='text', role='assistant', text='Done.', ts=STAMP))
+    return events
+
+
+def projected_show_files_history(provider, count=1):
+    issued = {}
+    def issue(ref):
+        return issued.setdefault(ref, ('%x' % (len(issued) + 1)) * 32)
+    events, _, _, _ = history.project_page(
+        dict(ok=True, provider=provider, events=show_files_history(provider, count)), issue=issue)
+    return events
+
+
+@pytest.mark.parametrize('provider', ['claude', 'codex', 'dsh', 'hermes', 'antigravity'])
+def test_one_show_files_call_renders_one_file_chip(provider):
+    events = projected_show_files_history(provider)
+    assert [event.get('shown') for event in events if event.get('files')] == [True]
+    assert [len(event['files']) for event in events if event.get('files')] == [1]
+
+
+@pytest.mark.parametrize('provider', ['claude', 'codex', 'dsh', 'hermes', 'antigravity'])
+def test_phone_renders_one_chip_per_recorded_show_files_call(provider):
+    from test_mobile_history import run
+    events = projected_show_files_history(provider)
+    run("""
+      reply=async()=>({body:{ok:true,agent:'Vega',provider:PROVIDER,events:EVENTS,older:null,limited:false}});
+      const root=C.mount('Vega');body.append(root);await settle();
+      const hiddenAncestor=node=>{for(let p=node;p;p=p.parent)if(p.hidden)return true;return false;};
+      const visibleChips=()=>root.all().filter(n=>n.className.split(' ').includes('conversation-chip')&&!hiddenAncestor(n));
+      assert.deepEqual(visibleChips().map(c=>[c.textContent,c.tagName,c.className.split(' ').includes('previewable')]),
+                       [['File · report1.md','BUTTON',true]]);
+      assert.equal(root.all().filter(n=>n.className.split(' ').includes('conversation-shown-files')).length,1);
+      C.unmount();
+    """.replace('PROVIDER', json.dumps(provider)).replace('EVENTS', json.dumps(events)))
+
+
+def test_two_show_files_calls_render_two_chips():
+    from test_mobile_history import run
+    events = projected_show_files_history('dsh', 2)
+    run("""
+      reply=async()=>({body:{ok:true,agent:'Vega',provider:'dsh',events:EVENTS,older:null,limited:false}});
+      const root=C.mount('Vega');body.append(root);await settle();
+      const hiddenAncestor=node=>{for(let p=node;p;p=p.parent)if(p.hidden)return true;return false;};
+      const visibleChips=root.all().filter(n=>n.className.split(' ').includes('conversation-chip')&&!hiddenAncestor(n));
+      assert.deepEqual(visibleChips.map(c=>c.textContent),['File · report1.md','File · report2.md']);
+      assert.equal(root.all().filter(n=>n.className.split(' ').includes('conversation-shown-files')).length,2);
+      C.unmount();
+    """.replace('EVENTS', json.dumps(events)))
