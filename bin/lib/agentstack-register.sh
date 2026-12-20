@@ -1056,7 +1056,7 @@ ags_start_mail_watcher() {
       return 0
     fi
   fi
-  if ! "$tmux_bin" has-session -t "$watcher_session" 2>/dev/null; then
+  if ! "$tmux_bin" has-session -t "=$watcher_session" 2>/dev/null; then
     "$tmux_bin" new-session -d -s "$watcher_session" \
       "bash '$hooks_dir/watch_agent_mail_signals.sh'" >/dev/null 2>&1 \
       && echo "info: started mail-watcher" >&2 || true
