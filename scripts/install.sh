@@ -6690,17 +6690,27 @@ manifest.setdefault("components", {})["dashboard"] = {
 
 
 def _resolved_tool(name):
-    import shutil
+    import shutil, stat
 
     found = shutil.which(name)
     if not found:
         return None
     try:
-        candidate = pathlib.Path(found)
+        candidate = pathlib.Path(os.path.abspath(found))
+        candidate_info = candidate.lstat()
         real = candidate.resolve(strict=True)
         info = real.stat()
     except OSError:
         return None
+    if stat.S_ISLNK(candidate_info.st_mode):
+        if candidate_info.st_uid not in (0, os.getuid()):
+            return None
+        try:
+            parent_info = candidate.parent.stat()
+        except OSError:
+            return None
+        if parent_info.st_mode & 0o002:
+            return None
     if not real.is_file() or not os.access(real, os.X_OK):
         return None
     if info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022:
@@ -6723,7 +6733,10 @@ def _resolved_tool(name):
             if ancestor == ancestor.parent:
                 break
             ancestor = ancestor.parent
-    return str(real)
+    # Record the stable path found on PATH (for example
+    # /opt/homebrew/bin/tmux), not the versioned Cellar target a brew
+    # upgrade removes. Checks re-verify the link and its target each time.
+    return str(candidate)
 
 
 manifest["resolved_tools"] = {

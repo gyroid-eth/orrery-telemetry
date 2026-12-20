@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import plistlib
 import shlex
 import socket
 import sqlite3
@@ -783,6 +784,130 @@ def test_discover_services_dedupes_plan_label_seen_in_manifest(tmp_path):
     ]
 
 
+def test_discover_services_prefers_launchd_dashboard_over_stopped_nohup_record(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    pidfile = home / "runtime/dashboard.pid"
+    plist = home / "org.example.agentdashboard.plist"
+    _json_file(home / "install-state.json", {"services": [
+        {"kind": "nohup", "pidfile": str(pidfile)},
+    ]})
+    plan = {"writers": [
+        {"id": "org.example.agentdashboard", "kind": "launchd", "state": "running",
+         "path": str(plist)},
+    ]}
+
+    services = cw.discover_services(home, plan)
+
+    assert [(svc.id, svc.kind, svc.target, svc.path) for svc in services] == [
+        ("dashboard", "launchd", "org.example.agentdashboard", str(plist)),
+    ]
+
+
+def test_launchd_start_reloads_an_already_loaded_job_from_its_plist(tmp_path):
+    label = "org.example.dashboard"
+    uid = os.getuid()
+    expected = f'Could not find service "{label}" in domain for user gui: {uid}'
+    state = {"loaded": True, "running": False}
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        if cmd[:2] == ["launchctl", "print"]:
+            if not state["loaded"]:
+                return _proc(113, stderr=expected + "\n")
+            if state["running"]:
+                return _proc(0, stdout="state = running\npid = 4242\n")
+            return _proc(0, stdout="state = waiting\n")
+        if cmd[:2] == ["launchctl", "bootout"]:
+            state["loaded"] = False
+            state["running"] = False
+            return _proc(0)
+        if cmd[:2] == ["launchctl", "bootstrap"]:
+            state["loaded"] = True
+            return _proc(0)
+        if cmd[:2] == ["launchctl", "kickstart"]:
+            state["running"] = True
+            return _proc(0)
+        return _proc(0)
+
+    ctrl = cw.SystemServiceController(
+        platform="darwin", run_cmd=fake_run, sleep=lambda _s: None, timeout=0.05, poll_interval=0)
+    ctrl.start_service(
+        tmp_path, cw.ManagedService("dashboard", "launchd", label, str(tmp_path / "dash.plist")))
+
+    ops = [cmd[1] for cmd in calls]
+    assert "bootout" in ops and "bootstrap" in ops and "kickstart" in ops
+    assert ops.index("bootout") < ops.index("bootstrap") < ops.index("kickstart")
+
+
+def test_launchd_start_accepts_completed_one_shot_mail_autostart(tmp_path):
+    label = "org.example.mail-autostart"
+    plist = tmp_path / "mail-autostart.plist"
+    plist.write_bytes(plistlib.dumps({
+        "Label": label,
+        "ProgramArguments": ["/bin/true"],
+        "RunAtLoad": True,
+        "KeepAlive": False,
+        "StartInterval": 300,
+    }))
+    uid = os.getuid()
+    expected = f'Could not find service "{label}" in domain for user gui: {uid}'
+    started = {"value": False}
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        if cmd[:2] == ["launchctl", "print"]:
+            if not started["value"]:
+                return _proc(113, stderr=expected + "\n")
+            return _proc(0, stdout="state = not running\nruns = 1\nlast exit code = 0\n")
+        if cmd[:2] == ["launchctl", "bootstrap"]:
+            started["value"] = True
+            return _proc(0)
+        return _proc(0)
+
+    ctrl = cw.SystemServiceController(
+        platform="darwin", run_cmd=fake_run, sleep=lambda _s: None, timeout=0.05, poll_interval=0)
+    ctrl.start_service(
+        tmp_path,
+        cw.ManagedService("mail-autostart", "launchd", label, str(plist)))
+
+    ops = [cmd[1] for cmd in calls]
+    assert "bootstrap" in ops and "kickstart" in ops
+
+
+def test_launchd_start_reports_kickstart_failure(tmp_path):
+    label = "org.example.dashboard"
+    uid = os.getuid()
+    expected = f'Could not find service "{label}" in domain for user gui: {uid}'
+
+    def fake_run(cmd, **_kwargs):
+        if cmd[:2] == ["launchctl", "print"]:
+            return _proc(113, stderr=expected + "\n")
+        if cmd[:2] == ["launchctl", "bootstrap"]:
+            return _proc(0)
+        if cmd[:2] == ["launchctl", "kickstart"]:
+            return _proc(5, stderr="kickstart failed\n")
+        return _proc(0)
+
+    ctrl = cw.SystemServiceController(
+        platform="darwin", run_cmd=fake_run, sleep=lambda _s: None, timeout=0.05, poll_interval=0)
+    with pytest.raises(cw.ServiceControlError, match="Failed to kickstart"):
+        ctrl.start_service(
+            tmp_path, cw.ManagedService("dashboard", "launchd", label, str(tmp_path / "dash.plist")))
+
+
+def test_launchd_wait_requires_a_current_pid_not_previous_exit(tmp_path):
+    ctrl = cw.SystemServiceController(
+        platform="darwin",
+        run_cmd=lambda _cmd, **_kw: _proc(
+            0, stdout="state = running\nruns = 1\nlast exit code = 0\n"),
+        sleep=lambda _s: None, timeout=0.01, poll_interval=0)
+    with pytest.raises(cw.ServiceControlError, match="org.example.dashboard did not start"):
+        ctrl._wait_launchd_running("gui/1", "org.example.dashboard")
+
+
 def test_run_blocks_on_running_writer_missing_from_stop_plan(tmp_path, capsys):
     home = tmp_path / "home"
     home.mkdir(mode=0o700)
@@ -1520,7 +1645,7 @@ def test_e2e_legacy_macos_style_upgrade_install_and_preflight_ready(tmp_path, mo
     assert cw._payload_blocker(home) == ""
 
     manifest = json.loads((home / "install-state.json").read_text(encoding="utf-8"))
-    assert manifest["resolved_tools"]["tmux"] == str(real_tmux.resolve())
+    assert manifest["resolved_tools"]["tmux"] == str(brew_tmux)
     assert str(installed_cli) in manifest["owned_files"]
     assert str(installed_lib) in manifest["owned_files"]
     assert manifest["integrations"]["codex_app"]["mode"] == "child-mcp-proxy"

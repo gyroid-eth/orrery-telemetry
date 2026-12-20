@@ -107,6 +107,24 @@ def short_path():
         yield Path(directory).resolve()
 
 
+def test_inspect_sessions_reports_missing_tmux_tool_as_missing(tmp_path, monkeypatch):
+    empty = tmp_path / "empty-tools"
+    empty.mkdir(mode=0o700)
+    monkeypatch.setenv("AGENTSTACK_SCOPE_TOOL_DIRS", str(empty))
+    monkeypatch.setattr(
+        checks, "managed_tmux_sockets",
+        lambda environ=None, **kwargs: ([tmp_path / "managed.sock"], []))
+    missing = str(tmp_path / "gone/Cellar/tmux/3.8/bin/tmux")
+    state = {"resolved_tools": {"tmux": missing}}
+
+    sessions, notes, issues = scope_migrate.inspect_sessions({}, state=state)
+
+    assert sessions == []
+    assert any("missing" in note for note in notes), notes
+    assert any("missing" in issue["message"] for issue in issues), issues
+    assert all("ownership/mode" not in issue["message"] for issue in issues)
+
+
 def test_managed_sockets_are_enumerated_and_permission_checked(short_path):
     base = short_path
     global_dir = base / f"orrery-tmux-{os.getuid()}"
@@ -1888,6 +1906,44 @@ def test_python_script_detection_ignores_options_and_data_arguments():
     assert not checks._python_executes_script(["python3", "other.py", target], target)
     assert not checks._python_executes_script(["python3", "--unknown", target], target)
     assert not checks._python_executes_script(["/bin/sh", target], target)
+
+
+def test_dashboard_nohup_record_and_launchd_label_are_one_writer(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    user_home = tmp_path / "user-home"
+    (home / "runtime").mkdir(parents=True, mode=0o700)
+    (user_home / "Library/LaunchAgents").mkdir(parents=True, mode=0o700)
+    prefix = "org.example.scope"
+    plist = user_home / "Library/LaunchAgents" / f"{prefix}.agentdashboard.plist"
+    plist.write_text("<plist/>", encoding="utf-8")
+    tools = tmp_path / "tools"
+    tools.mkdir(mode=0o700)
+    launchctl = _write_executable(
+        tools / "launchctl",
+        f"#!/bin/sh\nprintf '123\\t0\\t{prefix}.agentdashboard\\n'\n",
+    )
+    state = {
+        "services": [{"kind": "nohup", "pidfile": str(home / "runtime/dashboard.pid")}],
+        "env": {"AGENTSTACK_RUNTIME_DIR": str(home / "runtime")},
+        "resolved_tools": {"launchctl": str(launchctl)},
+    }
+    settings = {"AGENTSTACK_LABEL_PREFIX": ("present-value", prefix)}
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("AGENTSTACK_SCOPE_SERVICE_MANAGER", "launchd")
+
+    issues = []
+    writers = scope_migrate.inspect_writers(home, settings, state, [], [], issues)
+
+    assert issues == []
+    dashboard = [
+        writer for writer in writers
+        if writer["id"] == "dashboard" or writer["id"].startswith(f"{prefix}.agentdashboard")
+    ]
+    assert len(dashboard) == 1, writers
+    assert dashboard[0]["id"] == f"{prefix}.agentdashboard"
+    assert dashboard[0]["kind"] == "launchd"
+    assert dashboard[0]["state"] == "running"
+    assert dashboard[0]["path"] == str(plist)
 
 
 def test_dashboard_process_table_unavailable_is_unverified(tmp_path, monkeypatch):

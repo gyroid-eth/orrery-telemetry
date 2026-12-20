@@ -600,6 +600,77 @@ fi
     assert not unit.exists()
 
 
+def test_agentctl_stop_with_systemd_unit_also_stops_live_background(tmp_path):
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    log = tmp_path / "systemctl.log"
+    label_prefix = TEST_LABEL_PREFIX + ".stop-both"
+    label = f"{label_prefix}.agentdashboard.service"
+    unit = tmp_path / ".config" / "systemd" / "user" / label
+    unit.parent.mkdir(parents=True)
+    unit.touch()
+    python = fake_bin / "python"
+    runner = ROOT / "dashboard" / "service_runner.py"
+    for name, body in {
+        "uname": "echo Linux",
+        "launchctl": "exit 1",
+        "curl": "echo 200",
+        "systemctl": """
+if [ "$2" = show ] && [ "$3" = --all ]; then
+  printf 'LoadState=loaded\nFragmentPath=%s\nMainPID=101\n' "$TEST_FRAGMENT"
+else
+  echo "$*" >> "$SYSTEMCTL_LOG"
+fi
+""",
+        "busctl": """
+if [ "$3" = call ]; then
+  printf '%s\n' '{"type":"o","data":["/fixture/unit"]}'
+else
+  printf '%s\n' "$TEST_EXEC_START"
+fi
+""",
+        "python": 'if [ "$2" = ready ]; then exit 0; fi\n'
+                  + "exec " + shlex.quote(sys.executable) + ' "$@"',
+    }.items():
+        command = fake_bin / name
+        command.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        command.chmod(0o755)
+
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    process = subprocess.Popen(["/bin/sleep", "60"])
+    reaper = threading.Thread(target=process.wait, daemon=True)
+    reaper.start()
+    pidfile = runtime / "dashboard.pid"
+    pidfile.write_text(f"{process.pid}\n", encoding="utf-8")
+    env = {
+        "HOME": str(tmp_path), "AGENTSTACK_HOME": str(tmp_path),
+        "AGENTSTACK_ENV_FILE": str(tmp_path / "env.sh"),
+        "AGENTSTACK_LABEL_PREFIX": label_prefix, "AGENTSTACK_PORT": "19878",
+        "AGENTSTACK_RUNTIME_DIR": str(runtime),
+        "PATH": f"{fake_bin}:/usr/bin:/bin", "SYSTEMCTL_LOG": str(log),
+        "AGENTSTACK_PYTHON": str(python), "TEST_FRAGMENT": str(unit),
+        "TEST_EXEC_START": json.dumps({"type": "a(sasbttttuii)", "data": [
+            [str(python), [str(python), str(runner)], False, 0, 0, 0, 0, 0, 0, 0],
+        ]}),
+    }
+    try:
+        result = subprocess.run(
+            ["/bin/bash", str(ROOT / "dashboard/agentctl.sh"), "stop"],
+            env=env, cwd=tmp_path, capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        reaper.join(timeout=2)
+        assert not reaper.is_alive()
+        assert process.returncode is not None
+        assert not pidfile.exists()
+        assert f"--user stop -- {label}" in log.read_text(encoding="utf-8").splitlines()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
 @pytest.mark.parametrize("blocked", ["", "before-bootstrap", "before-background"])
 def test_agentctl_enables_then_waits_for_bootout_before_bootstrap(tmp_path, blocked):
     fake_bin = tmp_path / "fake-bin"

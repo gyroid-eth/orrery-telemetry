@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import argparse, json, os, re, shlex, socket, stat, subprocess, sys, tempfile, time
+import argparse, json, os, plistlib, re, shlex, socket, stat, subprocess, sys, tempfile, time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+from xml.parsers.expat import ExpatError
 
 sys.dont_write_bytecode = True
 
@@ -108,12 +109,29 @@ def discover_services(home: Path, plan: dict[str, Any] | None = None) -> list[Ma
         mail = plan.get("mail") or {}
         if mail.get("managed") and "mail-server" not in found:
             found["mail-server"] = ManagedService("mail-server", "nohup", str(mail.get("pidfile") or ""), "", True)
-        for w in plan.get("writers") or []:
-            if isinstance(w, dict) and w.get("kind") in {"launchd", "systemd-user"} and w.get("state") != "stopped":
-                wid = str(w.get("id") or "")
-                if wid and wid not in found and not any(
-                        svc.kind == str(w["kind"]) and svc.target == wid for svc in found.values()):
-                    found[wid] = ManagedService(wid, str(w["kind"]), wid, str(w.get("path") or ""))
+        writers = [w for w in plan.get("writers") or [] if isinstance(w, dict)]
+        live_nohup_dashboard = any(
+            w.get("id") == "dashboard" and w.get("kind") in {"nohup", "pidfile"}
+            and w.get("state") == "running"
+            for w in writers
+        )
+        for w in writers:
+            if w.get("kind") not in {"launchd", "systemd-user"} or w.get("state") == "stopped":
+                continue
+            wid = str(w.get("id") or "")
+            if not wid:
+                continue
+            kind = str(w["kind"])
+            existing = found.get("dashboard")
+            if (not live_nohup_dashboard
+                    and wid.endswith((".agentdashboard", ".agentdashboard.service"))
+                    and existing is not None and existing.kind in {"nohup", "pidfile"}):
+                found["dashboard"] = ManagedService(
+                    "dashboard", kind, wid, str(w.get("path") or ""))
+                continue
+            if wid not in found and not any(
+                    svc.kind == kind and svc.target == wid for svc in found.values()):
+                found[wid] = ManagedService(wid, kind, wid, str(w.get("path") or ""))
     return ordered_for_stop(list(found.values()))
 
 
@@ -165,13 +183,29 @@ class SystemServiceController:
                 raise ServiceControlError(f"Timed out waiting for systemd unit {unit} to stop ({proc.stdout.strip()})")
             self._sleep(self._poll)
 
-    def _wait_launchd_running(self, domain: str, label: str) -> None:
+    def _launchd_job_is_one_shot(self, svc: ManagedService) -> bool:
+        if svc.id == "mail-autostart":
+            return True
+        if not svc.path:
+            return False
+        try:
+            definition = plistlib.loads(Path(svc.path).read_bytes())
+        except (OSError, ValueError, ExpatError):
+            return False
+        return isinstance(definition, dict) and definition.get("KeepAlive") is False
+
+    def _wait_launchd_running(self, domain: str, label: str, *,
+                              one_shot: bool = False) -> None:
         deadline = time.monotonic() + min(self._timeout, 5.0)
         while True:
             proc = self._run(["launchctl", "print", f"{domain}/{label}"], capture_output=True, text=True, timeout=10)
-            if proc.returncode == 0 and re.search(
-                    r"^\s*(pid = \d+|last exit code = 0|runs = [1-9]\d*)", proc.stdout, re.M):
-                return
+            if proc.returncode == 0:
+                if re.search(r"^\s*pid = [1-9]\d*", proc.stdout, re.M):
+                    return
+                if one_shot and re.search(
+                        r"^\s*runs = [1-9]\d*\s*$", proc.stdout, re.M) and re.search(
+                        r"^\s*last exit code = 0\s*$", proc.stdout, re.M):
+                    return
             if time.monotonic() >= deadline:
                 raise ServiceControlError(f"{label} did not start")
             self._sleep(self._poll)
@@ -204,9 +238,18 @@ class SystemServiceController:
             elif not svc.path:
                 raise ServiceControlError(f"Missing plist path for launchd job {svc.target}")
             else:
-                self._run_checked(["launchctl", "bootstrap", domain, svc.path], f"Failed to bootstrap {svc.target}")
-                self._run(["launchctl", "kickstart", f"{domain}/{svc.target}"], capture_output=True, text=True, timeout=15)
-                self._wait_launchd_running(domain, svc.target)
+                loaded = self._run(["launchctl", "print", f"{domain}/{svc.target}"],
+                                   capture_output=True, text=True, timeout=10)
+                if loaded.returncode == 0:
+                    self._run(["launchctl", "bootout", f"{domain}/{svc.target}"],
+                              capture_output=True, text=True, timeout=15)
+                    self._wait_launchd_unloaded(domain, svc.target)
+                self._run_checked(["launchctl", "bootstrap", domain, svc.path],
+                                  f"Failed to bootstrap {svc.target}")
+                self._run_checked(["launchctl", "kickstart", f"{domain}/{svc.target}"],
+                                  f"Failed to kickstart {svc.target}", timeout=15)
+                self._wait_launchd_running(
+                    domain, svc.target, one_shot=self._launchd_job_is_one_shot(svc))
         elif svc.kind == "systemd-user":
             self._run_checked(["systemctl", "--user", action, "--", svc.target], f"Failed to {action} {svc.target}")
             if action == "stop":

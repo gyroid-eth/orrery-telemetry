@@ -798,11 +798,18 @@ def inspect_sessions(settings: dict, *, offline: bool = False,
     tmux = tool["path"] or None
     if tmux is None:
         if tool.get("reason") == "RESOLVED_TOOL_UNSAFE":
-            notes.append("The recorded tmux path is unsafe; live harness and watcher "
-                         "sessions were not inspected.")
-            issues.append(_writer_issue(
-                "The tmux path recorded in install-state.json no longer passes "
-                "ownership/mode checks, so live sessions are unknown."))
+            if tool.get("missing"):
+                notes.append("The recorded tmux path is missing; live harness and watcher "
+                             "sessions were not inspected.")
+                issues.append(_writer_issue(
+                    "The tmux path recorded in install-state.json is missing, "
+                    "so live sessions are unknown."))
+            else:
+                notes.append("The recorded tmux path is unsafe; live harness and watcher "
+                             "sessions were not inspected.")
+                issues.append(_writer_issue(
+                    "The tmux path recorded in install-state.json no longer passes "
+                    "ownership/mode checks, so live sessions are unknown."))
         else:
             notes.append("tmux is not installed; live harness and watcher sessions "
                          "were not inspected.")
@@ -1171,6 +1178,7 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
             "path": path, "role": role, "detail": detail,
         }
 
+    prefix = _setting(settings, "AGENTSTACK_LABEL_PREFIX") or "org.agentstack"
     services = state.get("services")
     if isinstance(services, list):
         for service in services:
@@ -1198,7 +1206,6 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
                     issues.append(_writer_issue(f"{identifier} has an unreadable PID record."))
             add(identifier, kind, writer_state, path, role, "install record")
 
-    prefix = _setting(settings, "AGENTSTACK_LABEL_PREFIX") or "org.agentstack"
     user_home = Path(os.path.expanduser("~"))
     bridge_path = home / "integrations/codex_app/install-state.json"
     bridge = _read_json(bridge_path)
@@ -1278,6 +1285,26 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
                     loaded[label] = manager_value
                     kind = "launchd" if manager == "launchd" else "systemd-user"
                     add(label, kind, writer_state, "", "", f"{command[0]} list")
+
+    # Once agentctl registers the launchd/systemd job, the install nohup
+    # record and <prefix>.agentdashboard name one dashboard service. Keep a
+    # live nohup process visible so it is stopped too; otherwise the managed
+    # job wins and the cutover starts it once.
+    dashboard_jobs = [
+        name for name in (f"{prefix}.agentdashboard", f"{prefix}.agentdashboard.service")
+        if name in writers
+    ]
+    dashboard_record = writers.get("dashboard")
+    if dashboard_record is not None and dashboard_jobs:
+        job = next((writers[name] for name in dashboard_jobs
+                    if writers[name].get("kind") == dashboard_record.get("kind")),
+                   writers[dashboard_jobs[0]])
+        record_kind = dashboard_record.get("kind")
+        if ((record_kind in {"nohup", "pidfile"}
+             and dashboard_record.get("state") != "running")
+                or (record_kind in {"launchd", "systemd-user"}
+                    and job.get("kind") == record_kind)):
+            del writers["dashboard"]
 
     def reconcile(identifier, record, *, is_bridge=False):
         writer = writers[identifier]
