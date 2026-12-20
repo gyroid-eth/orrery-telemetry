@@ -242,12 +242,21 @@ def _invoke_resume_entry(monkeypatch, tmp_path, project, runtime, *, registratio
     return server._do_resume_codex(AGENT), launched
 
 
+def _resume_roots(flags: str) -> list[str]:
+    argv = shlex.split(flags)
+    assert "--add-dir" not in argv
+    settings = [value for flag, value in zip(argv, argv[1:])
+                if flag == "-c" and value.startswith("sandbox_workspace_write.writable_roots=")]
+    assert len(settings) == 1
+    return tomllib.loads(settings[0])["sandbox_workspace_write"]["writable_roots"]
+
+
 def test_resume_defaults_to_never_with_network_and_project_root(policy_env):
     tmp_path, project = policy_env
     flags = server._codex_child_launch_flags()
     assert flags.startswith("--sandbox danger-full-access --ask-for-approval never")
     assert "-c sandbox_workspace_write.network_access=true" in flags
-    assert f"--add-dir {shlex.quote(os.path.realpath(str(project)))}" in flags
+    assert str(project.resolve()) in _resume_roots(flags)
     # The old hardcoded on-request is gone.
     assert "on-request" not in flags
 
@@ -301,11 +310,12 @@ def test_resume_uses_the_recorded_codex_launch_policy(policy_env, monkeypatch, s
 def test_resume_honours_installer_settings_and_extra_roots(policy_env, monkeypatch):
     tmp_path, project = policy_env
     preset = tmp_path / "code"
-    extra = tmp_path / "extra"
+    extra = tmp_path / "extra 'quoted' \"資料\" 🚀"
     worktree_root = tmp_path / "durable-worktrees"
     preset.mkdir()
     extra.mkdir()
     worktree_root.mkdir()
+    monkeypatch.setenv("AGENTSTACK_CHILD_SANDBOX", "on")
     monkeypatch.setenv("AGENTSTACK_CODEX_CHILD_APPROVAL", "on-failure")
     monkeypatch.setenv("AGENTSTACK_CODEX_NETWORK", "off")
     monkeypatch.setenv("AGENTSTACK_SPAWN_DIRS", f"{preset}:/does/not/exist")
@@ -318,9 +328,11 @@ def test_resume_honours_installer_settings_and_extra_roots(policy_env, monkeypat
         lambda path: path == "/tmp/cc-worktrees" or real_isdir(path),
     )
     flags = server._codex_child_launch_flags()
+    assert "--sandbox workspace-write" in flags
     assert "--ask-for-approval on-failure" in flags
     assert "network_access" not in flags
     dirs = server._codex_child_add_dirs()
+    assert _resume_roots(flags) == dirs
     assert dirs[0] == os.path.realpath(str(project))
     assert os.path.realpath(str(preset)) in dirs
     assert os.path.realpath(str(worktree_root)) in dirs
@@ -955,7 +967,9 @@ def test_deck_resume_exec_receives_the_fresh_launch_pair(policy_env, monkeypatch
         assert observed_codex_home == str(codex_home)
         assert observed_shared_home == str(codex_home)
         assert args.startswith(f"resume {session_id} -C {project}")
-        assert f"--add-dir {codex_home}" in args
+        assert "--add-dir" not in args
+        assert "sandbox_workspace_write.writable_roots=" in args
+        assert str(codex_home) in args
         launch = json.loads(Path(launch_path).read_text(encoding="utf-8"))
         assert launch["launch_id"] == launch_id
         assert launch["claimed_session_id"] is None
