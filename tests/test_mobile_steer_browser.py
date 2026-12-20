@@ -64,8 +64,10 @@ def test_mobile_queue_unknown_leaves_no_commit_to_retry(phone):
     _, js, wait, state = phone
     state['snapshot']['agents'][0]['harness'] = 'codex'
     js('OrreryMobileAgents.refresh()')
-    wait(f"{TOGGLE}?.hidden === false")
     fill(js, 'Queue once.')
+    wait(f"{TOGGLE}?.hidden === false")
+    # With no attachment menu the idle mic must remain accessible.
+    assert js("!!document.querySelector('.reader-input-row .voice-mic button').offsetWidth")
     js("document.querySelector('#terminal-review').click()")
     wait("document.querySelector('.terminal-confirm') !== null")
     js("const send = document.querySelector('.terminal-confirm'); send.click(); send.click()")
@@ -93,12 +95,10 @@ def test_mobile_antigravity_steer_trims_only_the_submitted_draft(phone, harness)
     _, js, wait, state = phone
     state['snapshot']['agents'][0]['harness'] = harness
     js('OrreryMobileAgents.refresh()')
-    wait(f"{TOGGLE}?.hidden === false")
-    js(f"{TOGGLE}.click()")
-    assert_steer_disabled(js, 'Type a message first.', queue_enabled=False)
-
     original = '  Check the timeout path.  '
     fill(js, original)
+    wait(f"{TOGGLE}?.hidden === false")
+    js(f"{TOGGLE}.click()")
     assert js(f"!{MENU}.hidden && !{CURRENT}.disabled")
     js(f"{CURRENT}.click()")
     wait("document.querySelector('.reader-review .terminal-exact') !== null")
@@ -126,10 +126,10 @@ def test_mobile_steer_explains_invalid_drafts_and_stale_observations(phone):
     agent = state['snapshot']['agents'][0]
     agent['harness'] = 'codex'
     js('OrreryMobileAgents.refresh()')
+    fill(js, 'Open the options.')
     wait(f"{TOGGLE}?.hidden === false")
     js(f"{TOGGLE}.click()")
     for text, reason, queue_enabled in (
-        ('  \t ', 'Type a message first.', False),
         ('First line\nSecond line', 'Use a single line for the current turn.', True),
         ('First line\r\nSecond line', 'Use a single line for the current turn.', True),
         ('First line\rSecond line', 'Use a single line for the current turn.', True),
@@ -183,15 +183,16 @@ def test_mobile_steer_explains_attachments_and_reference_replies(phone):
     client, js, wait, state = setup(phone)
     state['snapshot']['agents'][0]['harness'] = 'antigravity'
     js('OrreryMobileAgents.refresh()')
-    wait(f"{TOGGLE}?.hidden === false && document.querySelector('#terminal-image-file:enabled') !== null")
-
-    fill(js, 'Use this context.')
+    wait("document.querySelector('#terminal-image-file:enabled') !== null")
     select_images(js, 1)
     wait("document.querySelector('.reader-image-remove') !== null")
+    wait(f"{TOGGLE}?.hidden === false")
+    assert js("document.querySelector('#terminal-text').value === ''")
     js(f"{TOGGLE}.click()")
     assert_steer_disabled(js, 'Remove attachments to send to the current turn.', queue_enabled=True)
     js("document.querySelector('.reader-image-remove').click()")
 
+    fill(js, 'Use this context.')
     stage(client, js, wait)
     js(f"{TOGGLE}.click()")
     assert_steer_disabled(js, 'Remove the reference reply to send to the current turn.', queue_enabled=True)
@@ -295,3 +296,98 @@ def test_mobile_steer_menu_cannot_follow_a_pane_switch(phone):
     js('staleChoice.click()')
     assert js(f"{MENU}.hidden")
     assert not any(op in {'prepare', 'commit'} for op, _ in state['calls'])
+
+
+@pytest.mark.parametrize('working', [True, False], ids=['working', 'idle'])
+def test_reader_voice_composer(working):
+    """Measure the real 390px layout over a simulated secure origin."""
+    cdp = os.environ.get('ORRERY_CDP_URL')
+    if not cdp:
+        pytest.skip('ORRERY_CDP_URL is required')
+    playwright = pytest.importorskip('playwright.sync_api')
+    with serve_reader(dict(steer=True, images=True)) as (origin, state), playwright.sync_playwright() as pw:
+        state['snapshot']['agents'][0].update(harness='claude', act_state='work' if working else 'idle')
+        browser = pw.chromium.connect_over_cdp(cdp)
+        context = browser.new_context(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+        context.set_default_timeout(5000)
+        try:
+            def local(route):
+                url = route.request.url
+                if '/view/quotas' in url or not url.startswith('https://reader.test/'):
+                    return route.abort()
+                route.fulfill(response=route.fetch(url=url.replace('https://reader.test', origin)))
+
+            context.route('**/*', local)
+            page = context.new_page()
+            page.add_init_script("""
+              navigator.mediaDevices.getUserMedia=async()=>({
+                getTracks:()=>[],getAudioTracks:()=>[{getSettings:()=>({})}]
+              });
+              window.AudioContext=class{
+                audioWorklet={addModule:async()=>{}};
+                resume(){} async close(){} createMediaStreamSource(){return {connect(){},disconnect(){}}}
+              };
+              window.AudioWorkletNode=class{port={postMessage(){}};connect(){} disconnect(){}};
+              window.WebSocket=class{
+                constructor(){setTimeout(()=>this.emit({ready:true}),0)}
+                emit(data){this.onmessage({data:JSON.stringify(data)})}
+                send(value){if(value==='tts:on')setTimeout(()=>this.emit({tts:'ready'}),0)}
+                close(){}
+              };
+            """)
+            page.goto('https://reader.test/')
+            page.wait_for_function('window.OrreryMobileTerminal?.inputAvailable()')
+            page.evaluate("OrreryMobileTerminal.open('SampleAgent')")
+            field = page.locator('#terminal-text')
+            attach = page.locator('#terminal-image-add')
+            attach.wait_for()
+            page.locator('[data-id=question]').wait_for()
+            row = page.locator('.reader-input-row')
+            options = row.locator('.terminal-options-toggle')
+            menu = page.locator('#terminal-send-menu')
+            sources = page.locator('#reader-attachment-sources')
+            page.wait_for_function("document.querySelector('#terminal-image-add:enabled')")
+
+            def check(draft, active):
+                field.fill('Check audio' if draft else '')
+                assert options.is_visible() == (working and draft)
+                assert row.locator('#terminal-stop').is_visible() == (working and not draft)
+                assert row.locator('#terminal-review').is_visible() == (draft or not working)
+                mic = row.locator('.voice-mic button')
+                assert mic.is_visible() == (active or not draft)
+                if mic.is_visible():
+                    name = 'End voice' if active else 'Start voice'
+                    assert mic.get_attribute('title') == mic.get_attribute('aria-label') == name
+                bounds = field.bounding_box()
+                assert bounds['height'] == 44
+                expected = 157 if working and active and draft else 254 if not working and draft and not active else 205
+                assert abs(bounds['width'] - expected) <= 1
+                if working and draft:
+                    options.click()
+                    assert menu.is_visible()
+                    assert menu.get_by_text('Queue', exact=True).is_enabled()
+                    assert menu.get_by_text('Current turn', exact=True).is_enabled()
+                    options.click()
+
+            check(False, False)
+            check(True, False)
+            assert attach.get_attribute('title') == attach.get_attribute('aria-label') == 'Attach or start voice'
+            attach.click()
+            sources.get_by_role('button', name='Start voice').click()
+            page.locator('.voice-status', has_text='Ready').wait_for()
+            assert not sources.is_visible()
+            for mode in ('Dictation', 'Converse'):
+                page.get_by_title(mode, exact=True).click()
+                page.locator('.voice-mode', has_text=mode).wait_for()
+                check(False, True)
+                check(True, True)
+            page.get_by_title('End voice').click()
+            check(True, False)
+            if working:
+                options.click()
+                field.fill('   ')
+                assert not options.is_visible() and not menu.is_visible()
+                assert menu.get_by_text('Queue', exact=True).is_disabled()
+                assert menu.get_by_text('Current turn', exact=True).is_disabled()
+        finally:
+            context.close()
