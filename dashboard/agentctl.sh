@@ -303,6 +303,18 @@ stop_background() {
       sleep 0.1
       attempts=$((attempts + 1))
     done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -KILL "$pid" 2>/dev/null || true
+      attempts=0
+      while kill -0 "$pid" 2>/dev/null && [[ "$attempts" -lt 50 ]]; do
+        sleep 0.1
+        attempts=$((attempts + 1))
+      done
+    fi
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "failed to stop supervised-background dashboard pid $pid" >&2
+      return 1
+    fi
   fi
   rm -f "$PIDFILE"
 }
@@ -387,6 +399,7 @@ systemd_start() {
 stop_all() {
   if systemd_unit_installed; then
     systemctl --user stop -- "$SYSTEMD_UNIT"
+    stop_background
     return
   fi
   stop_background

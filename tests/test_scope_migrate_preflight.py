@@ -107,6 +107,24 @@ def short_path():
         yield Path(directory).resolve()
 
 
+def test_inspect_sessions_reports_missing_tmux_tool_as_missing(tmp_path, monkeypatch):
+    empty = tmp_path / "empty-tools"
+    empty.mkdir(mode=0o700)
+    monkeypatch.setenv("AGENTSTACK_SCOPE_TOOL_DIRS", str(empty))
+    monkeypatch.setattr(
+        checks, "managed_tmux_sockets",
+        lambda environ=None, **kwargs: ([tmp_path / "managed.sock"], []))
+    missing = str(tmp_path / "gone/Cellar/tmux/3.8/bin/tmux")
+    state = {"resolved_tools": {"tmux": missing}}
+
+    sessions, notes, issues = scope_migrate.inspect_sessions({}, state=state)
+
+    assert sessions == []
+    assert any("missing" in note for note in notes), notes
+    assert any("missing" in issue["message"] for issue in issues), issues
+    assert all("ownership/mode" not in issue["message"] for issue in issues)
+
+
 def test_managed_sockets_are_enumerated_and_permission_checked(short_path):
     base = short_path
     global_dir = base / f"orrery-tmux-{os.getuid()}"

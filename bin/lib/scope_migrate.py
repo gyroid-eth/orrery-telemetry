@@ -798,11 +798,18 @@ def inspect_sessions(settings: dict, *, offline: bool = False,
     tmux = tool["path"] or None
     if tmux is None:
         if tool.get("reason") == "RESOLVED_TOOL_UNSAFE":
-            notes.append("The recorded tmux path is unsafe; live harness and watcher "
-                         "sessions were not inspected.")
-            issues.append(_writer_issue(
-                "The tmux path recorded in install-state.json no longer passes "
-                "ownership/mode checks, so live sessions are unknown."))
+            if tool.get("missing"):
+                notes.append("The recorded tmux path is missing; live harness and watcher "
+                             "sessions were not inspected.")
+                issues.append(_writer_issue(
+                    "The tmux path recorded in install-state.json is missing, "
+                    "so live sessions are unknown."))
+            else:
+                notes.append("The recorded tmux path is unsafe; live harness and watcher "
+                             "sessions were not inspected.")
+                issues.append(_writer_issue(
+                    "The tmux path recorded in install-state.json no longer passes "
+                    "ownership/mode checks, so live sessions are unknown."))
         else:
             notes.append("tmux is not installed; live harness and watcher sessions "
                          "were not inspected.")

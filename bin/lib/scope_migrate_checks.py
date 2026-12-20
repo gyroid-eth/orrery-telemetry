@@ -1510,6 +1510,14 @@ def _resolve_tool_path(path, uid, hops=0):
         if stat.S_ISLNK(info.st_mode):
             if not _ancestors_safe(current, uid):
                 return None
+            if info.st_uid not in (0, uid):
+                return None
+            try:
+                parent_info = current.stat()
+            except OSError:
+                return None
+            if not stat.S_ISDIR(parent_info.st_mode) or parent_info.st_mode & 0o002:
+                return None
             try:
                 target = Path(os.readlink(nxt))
             except OSError:

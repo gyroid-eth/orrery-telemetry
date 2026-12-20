@@ -803,14 +803,31 @@ def test_discover_services_prefers_launchd_dashboard_over_stopped_nohup_record(t
     ]
 
 
-def test_launchd_start_accepts_an_already_loaded_job_without_bootstrap(tmp_path):
+def test_launchd_start_reloads_an_already_loaded_job_from_its_plist(tmp_path):
     label = "org.example.dashboard"
+    uid = os.getuid()
+    expected = f'Could not find service "{label}" in domain for user gui: {uid}'
+    state = {"loaded": True, "running": False}
     calls: list[list[str]] = []
 
     def fake_run(cmd, **_kwargs):
         calls.append(list(cmd))
         if cmd[:2] == ["launchctl", "print"]:
-            return _proc(0, stdout="state = running\npid = 4242\n")
+            if not state["loaded"]:
+                return _proc(113, stderr=expected + "\n")
+            if state["running"]:
+                return _proc(0, stdout="state = running\npid = 4242\n")
+            return _proc(0, stdout="state = waiting\n")
+        if cmd[:2] == ["launchctl", "bootout"]:
+            state["loaded"] = False
+            state["running"] = False
+            return _proc(0)
+        if cmd[:2] == ["launchctl", "bootstrap"]:
+            state["loaded"] = True
+            return _proc(0)
+        if cmd[:2] == ["launchctl", "kickstart"]:
+            state["running"] = True
+            return _proc(0)
         return _proc(0)
 
     ctrl = cw.SystemServiceController(
@@ -818,9 +835,40 @@ def test_launchd_start_accepts_an_already_loaded_job_without_bootstrap(tmp_path)
     ctrl.start_service(
         tmp_path, cw.ManagedService("dashboard", "launchd", label, str(tmp_path / "dash.plist")))
 
-    assert not any(cmd[:2] == ["launchctl", "bootstrap"] for cmd in calls)
-    assert any(cmd[:2] == ["launchctl", "kickstart"] for cmd in calls)
-    assert any(cmd[:2] == ["launchctl", "print"] for cmd in calls)
+    ops = [cmd[1] for cmd in calls]
+    assert "bootout" in ops and "bootstrap" in ops and "kickstart" in ops
+    assert ops.index("bootout") < ops.index("bootstrap") < ops.index("kickstart")
+
+
+def test_launchd_start_reports_kickstart_failure(tmp_path):
+    label = "org.example.dashboard"
+    uid = os.getuid()
+    expected = f'Could not find service "{label}" in domain for user gui: {uid}'
+
+    def fake_run(cmd, **_kwargs):
+        if cmd[:2] == ["launchctl", "print"]:
+            return _proc(113, stderr=expected + "\n")
+        if cmd[:2] == ["launchctl", "bootstrap"]:
+            return _proc(0)
+        if cmd[:2] == ["launchctl", "kickstart"]:
+            return _proc(5, stderr="kickstart failed\n")
+        return _proc(0)
+
+    ctrl = cw.SystemServiceController(
+        platform="darwin", run_cmd=fake_run, sleep=lambda _s: None, timeout=0.05, poll_interval=0)
+    with pytest.raises(cw.ServiceControlError, match="Failed to kickstart"):
+        ctrl.start_service(
+            tmp_path, cw.ManagedService("dashboard", "launchd", label, str(tmp_path / "dash.plist")))
+
+
+def test_launchd_wait_requires_a_current_pid_not_previous_exit(tmp_path):
+    ctrl = cw.SystemServiceController(
+        platform="darwin",
+        run_cmd=lambda _cmd, **_kw: _proc(
+            0, stdout="state = running\nruns = 1\nlast exit code = 0\n"),
+        sleep=lambda _s: None, timeout=0.01, poll_interval=0)
+    with pytest.raises(cw.ServiceControlError, match="org.example.dashboard did not start"):
+        ctrl._wait_launchd_running("gui/1", "org.example.dashboard")
 
 
 def test_run_blocks_on_running_writer_missing_from_stop_plan(tmp_path, capsys):

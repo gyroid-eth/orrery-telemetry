@@ -177,6 +177,32 @@ def test_missing_recorded_tool_re_resolves_a_verified_upgraded_target(tmp_path, 
     assert checks.resolve_tool("tmux", state=state) == str(new_tmux.resolve())
 
 
+def test_symlink_in_world_writable_sticky_directory_is_rejected(tmp_path, monkeypatch):
+    world = tmp_path / "world"
+    world.mkdir()
+    world.chmod(0o1777)
+    target = _make_executable(tmp_path / "target" / "tmux", mode=0o755)
+    link = world / "tmux"
+    link.symlink_to(target)
+    monkeypatch.setattr(checks, "_allowed_temp_root",
+                        lambda path, info: Path(path).resolve() == world.resolve())
+
+    assert checks.tool_path_ok(str(link)) is False
+    report = checks.tool_report("tmux", state={"resolved_tools": {"tmux": str(link)}})
+    assert report["ok"] is False and report["reason"] == "RESOLVED_TOOL_UNSAFE"
+    missing = str(tmp_path / "gone/bin/tmux")
+    fallback = checks.tool_report(
+        "tmux", state={"resolved_tools": {"tmux": missing}}, search_dirs=[str(world)])
+    assert fallback["ok"] is False
+
+    done = subprocess.run(
+        [sys.executable, "-c", _installer_tool_resolver_code()],
+        env={"PATH": str(world)}, capture_output=True, text=True, timeout=10,
+    )
+    assert done.returncode == 0
+    assert done.stdout.strip() == ""
+
+
 def test_missing_recorded_tool_without_replacement_reports_missing(tmp_path, monkeypatch):
     empty = tmp_path / "empty-tools"
     empty.mkdir(mode=0o700)

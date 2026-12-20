@@ -187,7 +187,7 @@ class SystemServiceController:
         while True:
             proc = self._run(["launchctl", "print", f"{domain}/{label}"], capture_output=True, text=True, timeout=10)
             if proc.returncode == 0 and re.search(
-                    r"^\s*(pid = \d+|last exit code = 0|runs = [1-9]\d*)", proc.stdout, re.M):
+                    r"^\s*pid = [1-9]\d*", proc.stdout, re.M):
                 return
             if time.monotonic() >= deadline:
                 raise ServiceControlError(f"{label} did not start")
@@ -223,10 +223,14 @@ class SystemServiceController:
             else:
                 loaded = self._run(["launchctl", "print", f"{domain}/{svc.target}"],
                                    capture_output=True, text=True, timeout=10)
-                if loaded.returncode != 0:
-                    self._run_checked(["launchctl", "bootstrap", domain, svc.path],
-                                      f"Failed to bootstrap {svc.target}")
-                self._run(["launchctl", "kickstart", f"{domain}/{svc.target}"], capture_output=True, text=True, timeout=15)
+                if loaded.returncode == 0:
+                    self._run(["launchctl", "bootout", f"{domain}/{svc.target}"],
+                              capture_output=True, text=True, timeout=15)
+                    self._wait_launchd_unloaded(domain, svc.target)
+                self._run_checked(["launchctl", "bootstrap", domain, svc.path],
+                                  f"Failed to bootstrap {svc.target}")
+                self._run_checked(["launchctl", "kickstart", f"{domain}/{svc.target}"],
+                                  f"Failed to kickstart {svc.target}", timeout=15)
                 self._wait_launchd_running(domain, svc.target)
         elif svc.kind == "systemd-user":
             self._run_checked(["systemctl", "--user", action, "--", svc.target], f"Failed to {action} {svc.target}")
