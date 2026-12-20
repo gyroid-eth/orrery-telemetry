@@ -1590,6 +1590,7 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 .mobile .sticker-card[data-color=blue]{--note:#8abfff}
 .mobile section.sticker-card{box-shadow:0 6px 0 -2px #485769,0 13px 0 -5px #685c44;margin-bottom:18px}
 .sticker-card b{font:500 13px var(--mono);color:var(--note)}
+.sticker-card .sticker-created{display:block;font:500 13px/1.4 var(--mono);color:var(--ink);white-space:nowrap}
 .sticker-deck small,.sticker-notice{font:11px/1.6 var(--mono);color:var(--ink-dim)}
 .sticker-face{width:40px;height:40px;object-fit:cover;border-radius:50%;border:1px solid var(--note)}
 .mobile .sticker-card h3{font:500 17px/1.6 var(--sticker-font);margin:12px 0}

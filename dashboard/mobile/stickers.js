@@ -52,7 +52,7 @@ function bind(s,r){
 }
 function rows(){
  const all=Array.from(sources.values()).flatMap(s=>s.rows);
- return Array.from(new Map(all.map(r=>[r.uid,r])).values()).sort((a,b)=>b.created-a.created||b.revision-a.revision);
+ return Array.from(new Map(all.map(r=>[r.uid,r])).values()).sort((a,b)=>(b.created??0)-(a.created??0)||b.revision-a.revision);
 }
 function badge(){
  mount();pill.hidden=deck.open||(!total()&&!previous);
@@ -75,7 +75,7 @@ function visit(name){
  deck.close();terminal.open(name,window.OrreryMobileIdentity?.forName(name));badge();
 }
 function valid(row){return row&&/^[a-f0-9]{32}$/.test(row.key)&&Number.isSafeInteger(row.revision)
- &&Number.isSafeInteger(row.created)&&typeof row.name==='string'&&/^[A-Za-z0-9_-]{0,32}$/.test(row.name)
+ &&(row.created==null||Number.isSafeInteger(row.created))&&typeof row.name==='string'&&/^[A-Za-z0-9_-]{0,32}$/.test(row.name)
  &&typeof row.question==='string'&&row.question.length<=240&&(!row.detail||typeof row.detail==='string'&&row.detail.length<=480);}
 async function read(s,more=false){
  if(s.offline)return;
@@ -176,6 +176,13 @@ async function act(r,action){
  busy=false;badge();render();
  if(!total()&&deck.open)deck.close();
 }
+function stickerCreatedLabel(seconds) {
+  if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > 253402300799) return '';
+  return new Intl.DateTimeFormat('ja-JP', {
+    timeZone: 'Asia/Tokyo', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).format(seconds * 1000);
+}
 function card(r,compact){
  const s=r.source,hide=!r.name||demoBlocked(),who=hide?'••••':r.name,question=hide?'••••':r.question;
  const box=make(compact?'button':'section','sticker-card');
@@ -189,6 +196,8 @@ function card(r,compact){
  }
  label.append(make('b','',who),make('small','',hide?'':(' · '+(s.name||'Local'))));
  if(s.stale)label.append(make('small','',' · Stale'));
+ const stamp=stickerCreatedLabel(r.created);
+ if(stamp)label.append(make('time','sticker-created',stamp));
  line.append(label);box.append(line);
  if(compact){
   label.append(make('span','sticker-summary',question));
