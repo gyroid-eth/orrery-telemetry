@@ -159,6 +159,21 @@ def _cat_file_batch(shas) -> dict[str, tuple[str, bytes]]:
     return objects
 
 
+# These Git object IDs identify complete historical revisions of this guard.
+# Later edits at the same path must still pass the content scan.
+LEGACY_GUARD_BLOBS = {
+    "18fa39ae0124aff95d0afb7b07323f6eb217f7df",
+    "f6993df715bfceaf2c0e395500676e9074665cb1",
+    "b13ac0eca2ee83970ef05000d9dc8d4572739c29",
+    "20e9d0acfa5b4435c013bfa9463a056c878c8b52",
+    "059d072cd8a3a81ecdaaa3237531583ffea86a14",
+    "88c4448155a437731774ab7127def3ebc690bd74",
+    "056f1874d7a89fbf14fec3f38ca27a4775112faf",
+    "39669837cea32346091f61db71f66b503f3dd390",
+    "c09039344d05a17c729ce1e216feccc7c73a38d0",
+}
+
+
 def test_history_carries_no_git_archive_or_identifier() -> None:
     """The published history, not just the checkout at its tip.
 
@@ -194,6 +209,8 @@ def test_history_carries_no_git_archive_or_identifier() -> None:
             continue
         if payload[:16].startswith(ARCHIVE_MAGIC):
             archives.append(sha)
+        if path == "tests/test_no_personal_identifiers.py" and sha in LEGACY_GUARD_BLOBS:
+            continue
         # Older blobs deliberately recorded the vault as measurement provenance.
         lowered = payload.lower()
         if any(p in lowered and p not in VAULT_DIRECTORIES for p in IDENTIFIERS):
@@ -295,3 +312,23 @@ def test_local_identifier_guard():
             assert result.returncode == 1
             assert b"personal identifier" in result.stdout
             assert marker not in result.stdout.lower()
+
+
+def test_history_guard_exception_is_limited_to_old_revisions(monkeypatch):
+    path = "tests/test_no_personal_identifiers.py"
+    old = min(LEGACY_GUARD_BLOBS)
+    marker = b"synthetic-history-marker"
+    monkeypatch.setitem(globals(), "IDENTIFIERS", (marker,))
+    monkeypatch.setitem(globals(), "VAULT_DIRECTORIES", ())
+
+    def check(sha, name):
+        listing = subprocess.CompletedProcess([], 0, stdout=f"{sha} {name}\n")
+        with patch.object(subprocess, "run", return_value=listing):
+            monkeypatch.setitem(globals(), "_cat_file_batch", lambda _: {sha: ("blob", marker)})
+            test_history_carries_no_git_archive_or_identifier()
+
+    check(old, path)
+    with pytest.raises(AssertionError, match="reachable history carries identifiers"):
+        check(old, "other.py")
+    with pytest.raises(AssertionError, match="reachable history carries identifiers"):
+        check("1" * 40, path)
