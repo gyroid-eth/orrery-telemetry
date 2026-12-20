@@ -17,6 +17,7 @@ changes are a separate explicit action in the Telemetry dashboard.
 from __future__ import annotations
 
 import argparse
+from contextlib import suppress
 import datetime as dt
 import json
 import os
@@ -121,15 +122,18 @@ def save(settings: dict, path: Path | None = None) -> None:
     data = (json.dumps(_check(settings), indent=2, sort_keys=True) + '\n').encode()
     fd, temporary = tempfile.mkstemp(prefix='.mobile.', dir=path.parent)
     try:
-        os.fchmod(fd, 0o600)
-        os.write(fd, data)
+        try:
+            os.fchmod(fd, 0o600)
+            os.write(fd, data)
+        except BaseException:
+            with suppress(OSError):
+                os.close(fd)
+            raise
         os.close(fd)
         os.replace(temporary, path)
     except BaseException:
-        try:
+        with suppress(OSError):
             os.unlink(temporary)
-        except OSError:
-            pass
         raise
 
 
