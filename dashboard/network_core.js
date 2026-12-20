@@ -413,12 +413,20 @@ function mergePeerSnapshot(nodes,edges,spawn,peerSnap){
   if(Array.isArray(peerSnap.agents)){
     const existingSpawn=new Set(mergedSpawn.map(e=>`${e.source}\0${e.target}`));
     for(const child of peerSnap.agents){
-      if(!child||child.isLocal!==false||child.shareable===false||!child.parent_agent)continue;
-      const machine=remoteById.get(child.machine_id)||
+      if(!child||child.shareable===false)continue;
+      const machine=child.isLocal?localMachine:remoteById.get(child.machine_id)||
         remoteBySlug.get(String(child.machine_slug||child.peer_id||'').toLowerCase());
       if(!machine)continue;
-      const ck=remoteKeyByMachineAndName.get(`${machine.id}\0${String(child.name||'').toLowerCase()}`);
-      const pk=remoteKeyByMachineAndName.get(`${machine.id}\0${String(child.parent_agent).trim().toLowerCase()}`);
+      // The snapshot resolves qualified parents even before the first Mail.
+      // Keep local lineage from /api/graph and legacy remote names as-is.
+      const party=child.parent_party;
+      const cross=party?.machine_id&&party.machine_id!==machine.id;
+      if(cross&&child.parent_state==='top')continue;
+      if(!cross&&(child.isLocal!==false||!child.parent_agent))continue;
+      const ck=child.isLocal?resolvePartyKey(child)
+        :remoteKeyByMachineAndName.get(`${machine.id}\0${String(child.name||'').toLowerCase()}`);
+      const pk=cross?resolvePartyKey({...party,isLocal:party.machine_id===localId})
+        :remoteKeyByMachineAndName.get(`${machine.id}\0${String(child.parent_agent).trim().toLowerCase()}`);
       if(!pk||!ck||pk===ck||!nodeByKey.has(pk)||!nodeByKey.has(ck))continue;
       const sk=`${pk}\0${ck}`;
       if(!existingSpawn.has(sk)){
