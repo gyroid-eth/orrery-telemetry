@@ -1323,6 +1323,8 @@ function agentWorking(){
 let replyReference=null,preparedReference=null;
 const referenceTarget=()=>target?JSON.stringify([name,target.epoch,target.choice,target.revision,selector?.mail_instance_id,selector?.mail_agent_id]):'';
 function voiceTarget(){
+ if(document.documentElement?.dataset?.workspaceComposer==='collapsed'||
+    window.OrreryMobileComposer?.voiceVisible?.()===false)return '';
  if(document.hidden||!sheet.open||tab!=='conversation'||!history||!enabled||!target||!choice||
     !previewOK||failures||!sameTarget(target)||target.choice!==choice.choice||singleLineInput()||
     phase==='unknown'||(fresh()&&!selector)||document.documentElement?.dataset?.demoSync==='failed')return '';
@@ -1340,10 +1342,11 @@ function dictate(value){
 async function sendVoice(value,current){
  if(!current()||text||attachments.length||attachmentController||replyReference||agentWorking()||
     !['editing','accepted','refused'].includes(phase)||!dictate(value))return null;
- await reviewInput(null,false,null,current);
- if(!current()||phase!=='review'||!prepared||prepared.question||prepared.text!==value||
+ const intent=await reviewInput(null,false,null,current);
+ if(!intent||prepared!==intent||phase!=='review')return null;
+ if(!current()||prepared.question||prepared.text!==value||
     text!==value||attachments.length||replyReference||agentWorking()){
-  if(phase==='review'&&prepared?.text===value)render();
+  cancelIntent();phase='editing';render();
   return null;
  }
  await send();
@@ -2232,8 +2235,10 @@ async function reviewInput(option,fromApproval=false,mode=null,voiceGuard=null){
   if(g!==generation||!sheet.open||document.hidden)return;
   if(!referenceCurrent(reference))throw Error('reference_changed');
   preparedReference=reference;prepared=Object.freeze({...data,question:Boolean(answer),nativeQueue:queueCapability?.native_queue===true,target:Object.freeze({...data.target})});reviewUntil=Date.now()+data.expires_in*1000;receipt=null;phase='review';message='';
-  if(!voiceGuard||!voiceGuard())render();
+  if(voiceGuard&&!voiceGuard()){cancelIntent();phase='editing';render();return;}
+  if(!voiceGuard)render();
   const identity=prepared;expiryTimer=setTimeout(()=>{if(prepared!==identity||document.hidden)return;cancelIntent();phase='editing';message='Confirmation expired. Review again.';render();},data.expires_in*1000);
+  if(voiceGuard)return identity;
  }catch(_){if(g===generation&&sheet.open){prepared=null;phase='editing';message='Could not review input. Try again.';reconnect=true;render();}}
  finally{if(g===generation){operationController=null;if(reconnect)poll(true);else schedulePoll();}}
 }
@@ -3124,7 +3129,7 @@ function startPane(){if(startupReady&&!sheet.open&&!document.hidden&&(enabled||h
 document.addEventListener('visibilitychange',()=>{if(document.hidden)pauseView();else if(paused){paused=false;resumeView();}else if(pane)startPane();else restoreSavedView();});
 window.addEventListener('pagehide',()=>{rememberView();close(true,true);},true);
 window.OrreryMobileTerminal={open,close,dismissLayer,handlesBack:()=>backClosing||sheet.open&&backEntry,current:()=>name,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,refreshReference,refreshAgent:()=>{q('.reader-input-bar')?.refreshPrimary?.();sendOptions?.refresh();},canReference:()=>phase==='editing'&&tab==='conversation'&&previewOK&&!!target,
- canLeave:()=>!busy()&&phase!=='unknown'&&!attachmentController};entries();
+ stopVoice:()=>voice?.close(),canLeave:()=>!busy()&&phase!=='unknown'&&!attachmentController};entries();
 const historyChecked=window.OrreryMobileConversation?window.OrreryMobileConversation.enabled():Promise.resolve(false);
 historyChecked.then(value=>{if(value!==true)return;history=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=enabled?'History · Terminal':'History enabled';entries();});
 const terminalChecked=readCapability(new AbortController()).then(value=>{localCapability=value;if(!relayPrefix)capability=value;enabled=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=history?'History · Terminal':'Terminal enabled';entries();}).catch(()=>{});

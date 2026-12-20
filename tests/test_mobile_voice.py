@@ -51,6 +51,8 @@ class Gateway(BaseHTTPRequestHandler):
 
     def do_POST(self):
         assert self.path == '/voice/session'
+        assert self.headers.get_all('Content-Type') == ['application/json']
+        assert self.rfile.read(int(self.headers['Content-Length'])) == b'{}'
         assert self.headers['Origin'] == 'http://' + self.headers['Host']
         assert 'Tailscale-User-Login' not in self.headers
         self.respond(json.dumps({'ticket': 'a' * 43}).encode(), 'application/json')
@@ -111,7 +113,7 @@ def test_no_model_management_from_phone(command):
     from dashboard.mobile_voice import upload
     # A masked installation request must never reach the cockpit.
     payload = bytes([129, 128 + len(command)]) + bytes(4) + command
-    upload(io.BytesIO(payload), None, lambda: True)
+    upload(io.BytesIO(payload), None)
 
 
 def test_only_authenticated_reader_can_upgrade():

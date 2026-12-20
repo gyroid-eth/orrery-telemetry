@@ -12,7 +12,6 @@ import os
 import re
 import socket
 import threading
-import time
 from contextlib import closing, suppress
 
 WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
@@ -35,7 +34,8 @@ def valid_upgrade(headers):
 
 def ticket(port, origin):
     with closing(http.client.HTTPConnection('127.0.0.1', port, timeout=5)) as conn:
-        conn.request('POST', '/voice/session', body=b'', headers={'Origin': origin})
+        conn.request('POST', '/voice/session', body=b'{}',
+                     headers={'Origin': origin, 'Content-Type': 'application/json'})
         response = conn.getresponse()
         if response.status != 200:
             raise ValueError('voice unavailable')
@@ -50,17 +50,11 @@ def unmask(data, mask):
     return bytes(b ^ mask[i % 4] for i, b in enumerate(data))
 
 
-def upload(reader, upstream, allowed):
-    # Managed send can read a settings file. Do not reopen it every 20 ms.
-    check_at = 0
+def upload(reader, upstream):
     while True:
         header = reader.read(2)
         if len(header) != 2 or not header[1] & 128:
             return
-        if time.monotonic() >= check_at:
-            if not allowed():
-                return
-            check_at = time.monotonic() + 1
         kind, length = header[0], header[1] & 127
         if kind not in (129, 130, 136, 137, 138) or length == 127:
             return
@@ -87,26 +81,46 @@ def upload(reader, upstream, allowed):
 
 
 def tunnel(handler, upstream, stream):
+    done = threading.Event()
+
+    def shutdown():
+        done.set()
+        for sock in (handler.connection, upstream):
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+
+    def monitor():
+        # Capture pauses during inference and playback. Revocation must not
+        # depend on either socket becoming readable or writable again.
+        try:
+            while not done.wait(1):
+                if not handler.server.mobile_can_send():
+                    break
+        finally:
+            if not done.is_set():
+                shutdown()
+
     def pump():
         try:
-            upload(handler.rfile, upstream, handler.server.mobile_can_send)
+            upload(handler.rfile, upstream)
         except OSError:
             pass
         finally:
-            with suppress(OSError):
-                upstream.shutdown(socket.SHUT_RDWR)
+            shutdown()
 
     handler.connection.settimeout(320)
     upstream.settimeout(320)
     sender = threading.Thread(target=pump, daemon=True)
+    monitor_thread = threading.Thread(target=monitor, daemon=True)
+    monitor_thread.start()
     sender.start()
     try:
         while data := stream.read1(65536):
             handler.wfile.write(data)
     finally:
-        with suppress(OSError):
-            handler.connection.shutdown(socket.SHUT_RDWR)
+        shutdown()
         sender.join(1)
+        monitor_thread.join(1)
 
 
 def connect(handler):

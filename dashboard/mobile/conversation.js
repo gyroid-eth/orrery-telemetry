@@ -497,6 +497,7 @@ const pendingRows=new WeakMap(),matchedSends=new Set();
 const replyMotion=()=>window.OrreryReaderReplyMotion;
 let lastRecordPoll=null;
 let recordVersion=0,recordConfirmed=false,replySelection=null;
+let latestPage=[];
 const referenceCards=new WeakMap();
 const referenceClock=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const missingReference='The quoted message is not in the loaded part of this conversation.';
@@ -1788,8 +1789,14 @@ function dropEvent(id){
  if(node.contains?.(document.activeElement))list.focus?.({preventScroll:true});node.remove();
 }
 function append(page,replySince){
+ // The rendered list appends newly discovered rows, even when a later
+ // snapshot backfills them before a known prompt. Keep the wire order.
+ latestPage=page;
  const follow=atBottom()&&!selectionInRecord(),fresh=page.filter(e=>!seen.has(e.id));
+ const lastKnown=page.findLastIndex(e=>seen.has(e.id));
  for(const item of pending){
+  // A refresh can fill holes before the old tail. They were never new sends.
+  for(let i=0;i<lastKnown;i++)if(!seen.has(page[i].id))item.before.add(page[i].id);
   if(!item.awaitingBaseline)continue;
   // When sending from a detached Terminal, the first Reader page can
   // include an older submission with exactly the same text.
@@ -1799,7 +1806,7 @@ function append(page,replySince){
  }
  const motion=follow&&replySince!==null&&replyMotion();
  // Use the known tail and the poll time to avoid animating backfilled records.
- const arrivals=motion?new Set(page.slice(page.findLastIndex(e=>seen.has(e.id))+1)
+ const arrivals=motion?new Set(page.slice(lastKnown+1)
   .filter(e=>Date.parse(e.ts)>=replySince)):null;
  const animations=[];
  for(const e of fresh){
@@ -1836,6 +1843,7 @@ function prepend(page,omitted){
  let fresh=page.filter(e=>!seen.has(e.id));const room=Math.max(0,MAX_KEPT-events.length);
  if(fresh.length>room){fresh=room?fresh.slice(-room):[];older=null;setStatus(messages.kept_limit);}
  if(omitted)list.insertBefore(gap(),first);
+ for(const item of pending)for(const e of fresh)item.before.add(e.id);
  for(const e of fresh){seen.add(e.id);list.insertBefore(row(e),first);const shown=shownFiles(e);if(shown)list.insertBefore(shown,first);}
  events=fresh.concat(events);
  groupShellRows();
@@ -1849,7 +1857,7 @@ function reset(){
  stepView?.reset();provider='';lastRecordPoll=null;recordVersion++;
  controllers.older?.abort();abortMailFull();olderLoad=null;referenceJump=null;clearReferenceFlash();
  dismissReferenceSelection();closePreview();forgetThumbnails();clearToolGroups();
- events=[];seen.clear();older=null;
+ latestPage=[];events=[];seen.clear();older=null;
  list.querySelectorAll(':scope > .conversation-shown-files').forEach(x=>x.remove());
  list.querySelectorAll(':scope > [data-id]').forEach(x=>x.remove());
  list.querySelectorAll(':scope > .conversation-omitted').forEach(x=>x.remove());
@@ -1939,7 +1947,7 @@ function element(){return root;}
 function beginPending(text,origin,display,accepted=false,at=Date.now()){
  if(!root||typeof text!=='string'||!text.trim())return null;
  const item={text,displayText:display?.text??text,attachments:(display?.attachments||[]).slice(0,8),
-  at,before:new Set(seen),owner:root,accepted,awaitingBaseline:!recordConfirmed};
+  at,before:new Set(seen),tailId:latestPage.at(-1)?.id,owner:root,accepted,awaitingBaseline:!recordConfirmed};
  pending.push(item);renderPending();following=true;restore();
  if(origin)replyMotion()?.flyPrompt(pendingRows.get(item)?.row,origin);
  return item;
@@ -1949,16 +1957,16 @@ function voiceRecord(){
  return recordConfirmed?[recordVersion,provider]:null;
 }
 function voiceReply(item){
- if(!item||item.owner!==root)return false;
+ if(!item||item.owner!==root||!recordConfirmed)return false;
+ const tail=latestPage.findIndex(e=>e.id===item.tailId);
+ if(item.tailId!==undefined&&tail<0)return false;
  if(!item.recorded)return null;
- const at=events.findIndex(e=>e.id===item.recordId);
- if(at<0)return false;
- for(const e of events.slice(at+1)){
-  if(e.kind!=='text')continue;
-  if(e.role==='user')return false;
-  if(e.role==='assistant'&&e.variant!=='update'&&e.text?.trim())return e.text.trim();
- }
- return null;
+ const arrivals=latestPage.slice(tail+1).filter(e=>e.kind==='text'&&!item.before.has(e.id));
+ const prompts=arrivals.filter(e=>e.role==='user');
+ if(prompts.length!==1||prompts[0].id!==item.recordId)return false;
+ const replies=arrivals.slice(arrivals.indexOf(prompts[0])+1)
+  .filter(e=>e.role==='assistant'&&e.variant!=='update'&&e.text?.trim());
+ return replies.length>1?false:replies[0]?.text.trim()||null;
 }
 function finishPending(item,accepted,queueAction=null){
  if(!item||item.owner!==root||item.recorded)return;
@@ -1980,7 +1988,7 @@ function unmount(){
  mailResize?.disconnect();mailResize=null;mailWidth=0;
  clearToolGroups();
  root?.replaceChildren();root?.remove();root=list=status=olderButton=retryButton=null;
- events=[];seen=new Set();older=null;keepPending(()=>false);failures=0;olderLoad=null;following=true;savedTop=0;name='';baseName='';relayPrefix='';machineSlug='';
+ latestPage=[];events=[];seen=new Set();older=null;keepPending(()=>false);failures=0;olderLoad=null;following=true;savedTop=0;name='';baseName='';relayPrefix='';machineSlug='';
 }
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){

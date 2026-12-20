@@ -9,7 +9,53 @@ const script=name=>readFileSync(new URL('../dashboard/mobile/'+name,import.meta.
 const voice=script('reader_voice.js');
 const terminal=script('mobile.js').split('/* Common, opt-in pane terminal.')[1];
 const conversation=script('conversation.js');
-const matchReply=conversation.slice(conversation.indexOf('function voiceReply('),conversation.indexOf('function finishPending('));
+const scenario=process.argv[3];
+// Exercise real pending rows and page merging. Only drawing and scrolling are stubbed.
+function record(){
+ const noop=()=>{};
+ const ctx={root:{},events:[],latestPage:[],pending:[],seen:new Set(),matchedSends:new Set(),recordConfirmed:true,
+  pendingRows:new WeakMap(),list:{children:[],querySelector:noop,insertBefore:noop,scrollHeight:0},
+  MAX_KEPT:100,olderButton:{},CSS:{escape:x=>x},markdown:noop,replyMotion:noop,row:noop,shownFiles:noop,
+  atBottom:()=>false,loadThumbnails:noop,setStatus:noop,flyLandings:noop,releasePendingRow:noop,
+  renderPending:noop,restore:noop,groupShellRows:noop,regroupTools:noop,refreshProfiles:noop,activity:noop};
+ const between=(a,b)=>conversation.slice(conversation.indexOf('function '+a+'('),conversation.indexOf('function '+b+'('));
+ vm.runInNewContext(between('keepPending','paintQueueAction')+between('settlePending','flyLandings')+
+  between('append','reset')+between('beginPending','addPending'),ctx);
+ return ctx;
+}
+const entry=(id,role,text)=>({id,role,text,kind:'text'});
+function olderPages(){
+ const r=record(),base=entry('baseline','assistant','Earlier answer');
+ r.append([base],null);
+ const ask='Run again',pending=r.beginPending(ask);
+ const old=[entry('older','user',ask),entry('past','assistant','Stale answer')];
+ r.prepend(old,false);
+ r.append([base],null);
+ assert.equal(r.voiceReply(pending),null,'Show older must not match the pending request');
+ const fresh=[entry('new','user',ask),entry('result','assistant','Current answer')];
+ r.append([base,...fresh],null);
+ assert.equal(r.voiceReply(pending),'Current answer');
+ const duplicate=r.beginPending(ask);
+ r.append([...fresh,entry('a','user',ask),entry('b','user',ask),entry('c','assistant','Ambiguous')],null);
+ assert.equal(r.voiceReply(duplicate),false);
+ const reloaded=record();
+ reloaded.append([base],null);
+ const next=reloaded.beginPending(ask);
+ reloaded.append([...old,base],null);
+ assert.equal(reloaded.voiceReply(next),null,'Backfill before the known tail is not a new turn');
+ const delayed=record();
+ delayed.append([base],null);
+ const waiting=delayed.beginPending(ask);
+ delayed.append([base,fresh[0]],null);
+ delayed.append([old[1],base,fresh[0]],null);
+ assert.equal(delayed.voiceReply(waiting),null,'A late backfill must not be spoken after the prompt was matched');
+ delayed.append([base,...fresh],null);
+ assert.equal(delayed.voiceReply(waiting),'Current answer');
+ delayed.append([base,...fresh,entry('extra','assistant','Another reply')],null);
+ assert.equal(delayed.voiceReply(waiting),false);
+ delayed.append(fresh,null);
+ assert.equal(delayed.voiceReply(waiting),false,'Refuse a page with no pre-send boundary');
+}
 const server=net.createServer(client=>{
  const upstream=net.connect(+process.argv[2],'127.0.0.1');
  client.once('data',data=>{
@@ -32,7 +78,8 @@ class Element{
  replaceChildren(...nodes){this.children=nodes}
  setAttribute(k,v){this[k]=v}
  addEventListener(){} remove(){} focus(){} after(){} closest(){} querySelectorAll(){return []}
- querySelector(){return null}
+ toggleAttribute(){} contains(){return false} matches(){return false}
+ querySelector(s){return this.find(n=>s.startsWith('#')?n.id===s.slice(1):n.className?.split(' ').includes(s.slice(1)))||null}
  getBoundingClientRect(){return {top:0,right:300,width:300,height:60}}
  showModal(){this.open=true}
  close(){this.open=false}
@@ -50,21 +97,18 @@ async function run(harness,peer){
  const fresh=['hermes','codex'].includes(harness);
  const identity=fresh?{mail_instance_id:'a'.repeat(32),mail_agent_id:9}:{};
  const target={choice:'c'.repeat(64),revision:'d'.repeat(64),name,pane_label:'Pane 1',harness,...identity};
- const root={},events=[{kind:'text',role:'assistant',text:'Earlier answer'}];
- const voiceReply=vm.runInNewContext(matchReply+';voiceReply',{root,events});
+ const r=record();
+ r.append([entry('base','assistant','Earlier answer')],null);
  const history={enabled:async()=>true,mount(){},element:()=>new Element(),unmount(){},restore(){},voiceRecord:()=>[1,harness],
-  beginPending(text){return {text,owner:root}},finishPending(item,ok){
+  beginPending:r.beginPending,finishPending(item,ok){
    assert.ok(ok);
-   assert.equal(voiceReply(item),null);
-   item.recorded=true;item.recordId='request'+events.length;
-   events.push({id:item.recordId,role:'user',kind:'text',text:item.text},
-    {kind:'text',role:'assistant',variant:'update',text:'Working'});
-   assert.equal(voiceReply(item),null);
-   events.push({kind:'text',role:'user',text:'Unrelated question'});
-   assert.equal(voiceReply(item),false);
-   events.pop();
-   events.push({kind:'text',role:'assistant',text:'Offline mode works.'});
-  },voiceReply};
+   r.finishPending(item,ok);
+   const key=String(r.events.length);
+   r.append([...r.events,entry('prompt'+key,'user',item.text),
+    {...entry('progress'+key,'assistant','Working'),variant:'update'}],null);
+   assert.equal(r.voiceReply(item),null);
+   r.append([...r.events,entry('reply'+key,'assistant','Offline mode works.')],null);
+  },voiceReply:r.voiceReply};
  const context={console,node:()=>new Element(),document:doc,TextEncoder,AbortController,MutationObserver:class{observe(){}},
   innerHeight:844,queueMicrotask,setTimeout,clearTimeout,ArrayBuffer,Uint8Array,DataView,
   addEventListener(){},scrollTo(){},history:{pushState(){}},location:{host:'reader.example.ts.net',protocol:'https:'},isSecureContext:true,
@@ -90,6 +134,7 @@ async function run(harness,peer){
    if(!body)Object.assign(value,{api:fresh?34:31,supported:fresh?'fresh-managed-pane':'legacy-managed-pane',enabled:true,ack:'tmux-command-accepted'});
    if(op==='targets')value.targets=[target];
    if(op==='preview')value.text='';
+   if(op==='prepare'&&scenario==='prepare')await new Promise(resolve=>state.release=resolve);
    if(op==='prepare')Object.assign(value,{intent:'i',confirmation:'x',text:body.text,state:'prepared',expires_in:30});
    if(op==='commit')Object.assign(value,{intent:'i',state:'accepted'});
    return {ok:true,text:async()=>JSON.stringify(value)};
@@ -114,6 +159,18 @@ async function run(harness,peer){
  await wait(()=>sheet.find(e=>e.textContent==='Allow microphone access in browser settings.'));
  assert.equal(state.ws,undefined);
  media.getUserMedia=getMic;
+ if(scenario==='fold'||scenario==='compact'){
+  Object.assign(context,{frameElement:new Element(),matchMedia:()=>({matches:true}),
+   ResizeObserver:class{observe(){} disconnect(){}},
+   OrreryMobilePane:{name,compact:()=>scenario==='fold',fold(){},expand:()=>true}});
+  doc.documentElement.toggleAttribute=()=>{};
+  doc.getElementById=()=>sheet;
+  const workspace=script('workspace.js'),create=doc.createElement;
+  doc.createElement=()=>Object.assign(new Element(),{isConnected:false});
+  vm.runInContext(workspace.slice(workspace.indexOf('function initComposer()'),workspace.lastIndexOf('})();'))+';initComposer()',context);
+  doc.createElement=create;
+  if(scenario==='fold')sheet.find(n=>n.className==='reader-icon workspace-compose-button').onclick();
+ }
  find('Start voice').onclick();
  await wait(()=>find('Converse'));
  find('Dictation').onclick();
@@ -127,7 +184,32 @@ async function run(harness,peer){
  assert.ok(find('Allow auto-send'));
  find('Allow auto-send').onclick();
  await wait(()=>state.mode.mode==='listen'&&state.mode.generation>0);
+ if(scenario==='fold'||scenario==='compact'){
+  const compose=context.OrreryMobileComposer;
+  assert.ok(find('End voice'));
+  if(scenario==='fold')compose.fold(true);else compose.setCompact(true);
+  assert.ok(track.stopped,'compact/fold must synchronously stop the track');
+  pcm();
+  const count=state.streams;
+  find('Start voice').onclick();
+  await delay(50);
+  assert.equal(state.streams,count);
+  assert.ok(!calls.some(c=>['prepare','commit'].includes(c.op)));
+  return;
+ }
  pcm();
+ if(scenario==='prepare'){
+  await wait(()=>state.release);
+  find('Dictation').onclick();
+  state.release();
+  await delay(50);
+  assert.ok(!calls.some(c=>c.op==='commit'));
+  assert.ok(calls.some(c=>c.op==='cancel'&&c.body.intent==='i'));
+  assert.ok(find('End voice'));
+  assert.equal(doc.querySelector('#terminal-text').value,'Check offline mode');
+  find('End voice').onclick();
+  return;
+ }
  await wait(()=>state.plays===1);
  assert.equal(calls.filter(c=>c.op==='commit').length,1);
  const prep=calls.find(c=>c.op==='prepare');
@@ -163,6 +245,8 @@ async function run(harness,peer){
  console.log(harness,peer?'peer':'local','ok');
 }
 try{
- for(const harness of ['claude','codex','dsh','hermes','antigravity'])for(const peer of [false,true])await run(harness,peer);
+ if(scenario==='older')olderPages();
+ else if(scenario)await run('codex',false);
+ else for(const harness of ['claude','codex','dsh','hermes','antigravity'])for(const peer of [false,true])await run(harness,peer);
 }finally{server.close()}
 process.exit(0);
