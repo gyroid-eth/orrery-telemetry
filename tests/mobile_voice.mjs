@@ -92,7 +92,7 @@ class Element{
 }
 async function run(harness,peer){
  const sheet=new Element(),calls=[],stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
- const track={getSettings:()=>({echoCancellation:true}),stop(){this.stopped=true},addEventListener(){}};
+ const track={getSettings:()=>({echoCancellation:scenario==='converse'?undefined:true}),stop(){this.stopped=true},addEventListener(){}};
  const find=title=>sheet.find(e=>e.title===title);
  const listeners={};
  const doc={querySelector:s=>s==='#terminal-sheet'?sheet:s.startsWith('#')?sheet.find(e=>e.id===s.slice(1))||new Element():null,
@@ -123,7 +123,8 @@ async function run(harness,peer){
    if(!scenario)assert.equal(r.voiceReply(item),null);
    r.append([...r.events,entry('reply'+key,'assistant','Offline mode works.')],null);
   },voiceReply:r.voiceReply};
- const context={console,Date:class extends Date{static now(){return Date.now()+(state.elapsed||0)}},node:()=>new Element(),document:doc,TextEncoder,AbortController,MutationObserver:class{observe(){}},
+ const saved=new Map([['oc-voice-sensitivity','low']]);
+ const context={localStorage:{getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v)},console,Date:class extends Date{static now(){return Date.now()+(state.elapsed||0)}},node:()=>new Element(),document:doc,TextEncoder,AbortController,MutationObserver:class{observe(){}},
   innerHeight:844,queueMicrotask,setTimeout,clearTimeout,ArrayBuffer,Uint8Array,DataView,
   addEventListener(){},scrollTo(){},history:{pushState(){}},location:{host:'reader.example.ts.net',protocol:'https:'},isSecureContext:true,
   navigator:{mediaDevices:{addEventListener(){},removeEventListener(){},async getUserMedia(){state.streams++;return stream}}},
@@ -201,7 +202,10 @@ async function run(harness,peer){
  assert.ok(!sheet.find(e=>String(e.textContent).startsWith('Auto-send speech')));
  assert.equal(sheet.find(e=>e.className==='voice-mode')?.textContent,'Converse');
  await wait(()=>state.mode.mode==='listen'&&state.mode.generation>0);
+ find('Voice details').onclick();
  if(scenario==='converse'){
+  assert.ok(sheet.find(e=>e.textContent?.includes?.('Voice interruption unavailable')));
+  assert.ok(!sheet.find(e=>e.className==='voice-choice'));
   find('End voice').onclick();
   console.log(harness,peer?'peer':'local','converse ok');
   return;
@@ -255,6 +259,13 @@ async function run(harness,peer){
   play.onclick();
  }
  await wait(()=>state.plays===1);
+ assert.equal(state.mode.sensitivity,'low');
+ const high=sheet.find(e=>e.textContent==='High');
+ high.onclick();
+ assert.equal(state.mode.mode,'monitor');
+ assert.equal(state.mode.sensitivity,'high');
+ assert.equal(saved.get('oc-voice-sensitivity'),'high');
+ assert.equal(high['aria-pressed'],'true');
  if(scenario==='echo'||scenario==='confirmed'){
   state.source.onended();
   await wait(()=>state.plays===2);

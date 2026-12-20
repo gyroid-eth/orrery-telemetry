@@ -26,6 +26,42 @@
  }
  function create(reader){
   let session=null,dock,mic,placeMic,notice='',details=false,rate=10;
+  const sensitivityKey='oc-voice-sensitivity';
+  let sensitivity='standard';
+  try{
+   const saved=localStorage.getItem(sensitivityKey);
+   if(saved==='low'||saved==='high')sensitivity=saved;
+  }catch{}
+  function voiceSettings(s){
+   const box=element('div','voice-settings');
+   box.append(element('strong','voice-heading','Voice'));
+   if(!s.aec){
+    const note=element('div','voice-note','Voice interruption unavailable · Tap mic to stop');
+    note.title='Echo cancellation could not be verified on this device. Tap the microphone to interrupt playback.';
+    note.setAttribute('aria-label',note.title);
+    box.append(note);
+    return box;
+   }
+   const choices=element('div','voice-choices');
+   choices.setAttribute('role','group');
+   choices.setAttribute('aria-label','Interruption sensitivity');
+   for(const label of ['Low','Standard','High']){
+    const value=label.toLowerCase(),option=element('button','voice-choice',label);
+    option.type='button';
+    option.setAttribute('aria-pressed',String(sensitivity===value));
+    option.onclick=()=>{
+     if(sensitivity===value)return;
+     sensitivity=value;
+     try{localStorage.setItem(sensitivityKey,value)}catch{}
+     if(s.source)capture(s,'monitor');
+     for(const item of choices.children)item.setAttribute('aria-pressed',String(item===option));
+    };
+    choices.append(option);
+   }
+   box.append(element('div','','Interruption sensitivity'),
+    element('div','voice-hint','Choose High to interrupt with a softer voice.'),choices);
+   return box;
+  }
   function paint(){
    if(!dock)return;
    const s=session;
@@ -74,7 +110,7 @@
     }
     options.append(element('span','voice-note','Reply speed · '+(rate/10).toFixed(1)+'×'),
      button('minus','Slower',()=>speed(-1)),button('plus','Faster',()=>speed(1)));
-    dock.append(options,element('div','voice-note',s.aec?'Echo cancellation on':'Tap the mic to interrupt playback.'));
+    dock.append(voiceSettings(s),options);
    }else if(notice)dock.append(element('div','voice-note',notice));
    else if(s.caption)dock.append(element('div','voice-caption',s.caption));
   }
@@ -121,7 +157,7 @@
   }
   function check(){if(session)valid(session)}
   function capture(s,mode,generation=s.generation){
-   s.node.port.postMessage({mode,generation,clip:s.clip,
+   s.node.port.postMessage({mode,generation,clip:s.clip,sensitivity,
     stoppedAt:mode==='confirm'?s.ctx.currentTime+(s.ctx.outputLatency||0):undefined});
   }
   function boundary(s,command,mode){
@@ -320,7 +356,7 @@
     if(!valid(s)){stream.getTracks().forEach(track=>track.stop());return}
     s.stream=stream;
     const track=stream.getAudioTracks()[0];
-    s.aec=track.getSettings?.().echoCancellation===true;
+    try{s.aec=track.getSettings?.()?.echoCancellation===true}catch{s.aec=false}
     s.changed=()=>{if(session===s)close('Audio device changed. Restart voice.')};
     track.onended=s.changed;track.onmute=s.changed;
     navigator.mediaDevices.addEventListener?.('devicechange',s.changed);

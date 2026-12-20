@@ -31,3 +31,11 @@
 @media(max-width:350px){.voice-meter{display:none}}
 @media(prefers-reduced-motion:no-preference){.voice-meter i{transition:height 90ms linear}}
 .conversation-byline .voice-button {--voice-hit:44px;margin-block:-10px;color:var(--amber)}
+
+.voice-settings{margin:6px 9px;padding:10px 0;border-block:1px solid var(--hair)}
+.voice-heading{display:block;font:500 20px var(--serif);margin-bottom:8px}
+.voice-settings .voice-note{padding:0;font-size:clamp(10px,3.2vw,12px)}
+.voice-hint{font-size:13px;color:var(--ink-dim)}
+.voice-choices{display:flex;margin-top:9px;background:var(--bg);padding:4px;border-radius:14px}
+.mobile .voice-choice{flex:1;min-height:44px;border:none;border-radius:10px;background:none;color:var(--ink);font:inherit}
+.mobile .voice-choice[aria-pressed="true"]{background:color-mix(in srgb,var(--amber) 16%,transparent);color:var(--amber)}
