@@ -327,6 +327,39 @@ agentstack_physical_dir() {
     (CDPATH= cd -- "$1" 2>/dev/null && pwd -P)
 }
 
+# Keep stdout separate from Git warnings. On failure only the final line is
+# diagnostic, even if Git wrote partial output before exiting.
+agentstack_git_metadata_query() {
+    local err="" rc=0 reason=""
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+    { err="$(LC_ALL=C git -C "$1" rev-parse "--$2" 2>&1 >&3)" || rc=$?; } 3>&1
+    [ "$rc" -ne 0 ] || return 0
+    case "$err" in
+        *"Resource temporarily unavailable"*|*"Too many open files"*) reason=resource ;;
+        *"Permission denied"*|*"Operation not permitted"*) reason=permission ;;
+        *"dubious ownership"*) reason=ownership ;;
+        *"not a git repository"*) reason=not_repository ;;
+        *) reason=other ;;
+    esac
+    printf '\ngit_query=%s git_exit=%s error=%s\n' "$2" "$rc" "$reason"
+    return "$rc"
+}
+
+agentstack_has_git_marker() {
+    local probe="$1"
+    while :; do
+        if [ -f "$probe/.git" ] || [ -L "$probe/.git" ] ||
+           [ -e "$probe/.git/HEAD" ] || [ -e "$probe/.git/config" ] ||
+           [ -d "$probe/.git/objects" ] || [ -d "$probe/.git/refs" ] ||
+           { [ "$probe" = "$1" ] && [ -d "$probe/.git" ]; }; then
+            return 0
+        fi
+        [ "$probe" != / ] || return 1
+        probe="${probe%/*}"
+        [ -n "$probe" ] || probe=/
+    done
+}
+
 # Resolve one top-level invocation into two independent dimensions:
 # - project_key is the ORRERY Mail coordination namespace and follows the
 #   caller-selected key, including empty. When omitted, the existing hook
@@ -339,7 +372,7 @@ agentstack_resolve_invocation_context() {
     [ "$#" -ge 1 ] && [ "$#" -le 2 ] || return 2
     local target="$1" explicit_key="${2:-}"
     local work_dir="" worktree_root="" common="" common_abs=""
-    local repository="" project_key="" probe=""
+    local repository="" project_key="" delay="" detail="" git_required=""
 
     work_dir="$(agentstack_physical_dir "$target")" || {
         printf 'agentstack: invocation target must be an existing directory\n' >&2
@@ -350,36 +383,41 @@ agentstack_resolve_invocation_context() {
         printf 'agentstack: git is required to resolve invocation target\n' >&2
         return 1
     }
-    worktree_root="$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
-        git -C "$work_dir" rev-parse --show-toplevel 2>/dev/null)" || worktree_root=""
-    common="$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
-        git -C "$work_dir" rev-parse --git-common-dir 2>/dev/null)" || common=""
-    if [ -z "$worktree_root" ] || [ -z "$common" ]; then
-        # Do not reinterpret a broken repository marker as an ordinary non-Git
-        # workspace and then authorize an unrelated explicit namespace.
-        # Check ancestors too: launching in a subdirectory of a broken
-        # worktree must not turn it into an unowned non-Git workspace.
-        probe="$work_dir"
-        while :; do
-            if [ -f "$probe/.git" ] || [ -L "$probe/.git" ] ||
-               [ -e "$probe/.git/HEAD" ] || [ -e "$probe/.git/config" ] ||
-               [ -d "$probe/.git/objects" ] || [ -d "$probe/.git/refs" ] ||
-               { [ "$probe" = "$work_dir" ] && [ -d "$probe/.git" ]; } ||
-               [ -n "$common" ]; then
-                # A launcher may supply a private note for this known failure.
-                if [ -f "${AGENTSTACK_LAUNCH_SHELL_LOG:-}" ]; then
-                    (printf 'kind=git_metadata\n' >> "$AGENTSTACK_LAUNCH_SHELL_LOG") 2>/dev/null || :
-                fi
-                printf 'agentstack: cannot resolve repository metadata for invocation target\n' >&2
-                return 1
+    # Retry the pair together. Once Git or a marker establishes a repository,
+    # later failures must never turn it into a plain workspace.
+    for delay in 0 0.2 0.5; do
+        [ "$delay" = 0 ] || sleep "$delay" 2>/dev/null || :
+        detail=""
+        worktree_root="$(agentstack_git_metadata_query "$work_dir" show-toplevel)" || {
+            detail="${worktree_root##*$'\n'}"
+            worktree_root=""
+        }
+        common="$(agentstack_git_metadata_query "$work_dir" git-common-dir)" || {
+            [ -n "$detail" ] || detail="${common##*$'\n'}"
+            common=""
+        }
+        if [ -n "$worktree_root" ] && [ -n "$common" ]; then
+            break
+        fi
+        if [ "$delay" = 0 ]; then
+            if [ -z "$worktree_root$common" ] && ! agentstack_has_git_marker "$work_dir"; then
+                break
             fi
-            [ "$probe" != / ] || break
-            probe="${probe%/*}"
-            [ -n "$probe" ] || probe=/
-        done
-        worktree_root=""
-        common=""
-    else
+            git_required=1
+        fi
+    done
+    if [ -n "$git_required" ] && { [ -z "$worktree_root" ] || [ -z "$common" ]; }; then
+        if [ -z "$detail" ]; then
+            detail="git_query=show-toplevel git_exit=0 error=empty"
+            [ -z "$worktree_root" ] || detail="git_query=git-common-dir git_exit=0 error=empty"
+        fi
+        if [ -f "${AGENTSTACK_LAUNCH_SHELL_LOG:-}" ]; then
+            (printf 'kind=git_metadata\n%s\n' "$detail" >> "$AGENTSTACK_LAUNCH_SHELL_LOG") 2>/dev/null || :
+        fi
+        printf 'agentstack: cannot resolve repository metadata for invocation target\n' >&2
+        return 1
+    fi
+    if [ -n "$worktree_root" ]; then
         worktree_root="$(agentstack_physical_dir "$worktree_root")" || return 1
         case "$work_dir/" in
             "${worktree_root%/}/"*) ;;
