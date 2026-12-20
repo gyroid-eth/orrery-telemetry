@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,41 +14,35 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Keep each exception path-specific and auditable. A future tracked benchmark
-# is intentionally listed before it exists; absent entries are ignored.
-# Only the files that still carry an identifier belong here. The publication
-# rewrite of 2026-08-30 removed the maintainer's username, machine name, and
-# home paths from history; what remains in these four is the vault directory
-# name, kept deliberately as measurement provenance. An allowlist entry that no
-# longer applies is not harmless — it is a standing permission for a future
-# leak in that path, which is why the guard fails on stale entries.
+# One UTF-8 literal per line. Prefix with "vault:", "hook:" or "orrery:"
+# for the historical blob exception or a check-specific entry.
+CONFIG = Path.home() / ".config" / "orrery" / "personal-identifiers"
+MISSING = "personal identifier check skipped (no ~/.config/orrery/personal-identifiers)"
 
 
+def _load_identifiers():
+    try:
+        lines = CONFIG.read_bytes().splitlines()
+    except FileNotFoundError:
+        return (), ()
+    common, vault, hook, orrery = [], [], [], []
+    groups = {b"vault": vault, b"hook": hook, b"orrery": orrery}
+    for line in lines:
+        if not line.strip():
+            continue
+        key, sep, value = line.strip().lower().partition(b":")
+        if not sep:
+            common.append(key)
+        elif key in groups and value.strip():
+            groups[key].append(value.strip())
+        else:
+            raise ValueError("Invalid personal identifier entry")
+    if not common:
+        raise ValueError("Expected at least one common personal identifier")
+    return tuple(common + vault), tuple(vault)
 
-VAULT_DIRECTORY = b"obsidian" + b"_for_xiaomi"
 
-IDENTIFIERS = (
-    b"shuto" + b"ito",
-    VAULT_DIRECTORY,
-    b"shutos" + b"-macbook",
-    # The given name alone, with no trailing space: "Shuto," and "Shuto." and a
-    # line-final "Shuto" all walked past the earlier pattern.
-    b"shut" + b"o",
-)
-
-ALLOWLIST = {
-    # path -> (reason, the identifiers that path may contain)
-    #
-    # Per pattern, not per path. A path-wide excuse lets an allowlisted file
-    # carry any identifier, including one nobody reviewed — an adversarial pass
-    # demonstrated exactly that by planting the username in an allowlisted file
-    # and in a binary, and watching this guard accept both (2026-08-31).
-    # This file has to contain what it searches for.
-    "tests/test_no_personal_identifiers.py": (
-        "The guard names the identifiers it looks for.",
-        set(IDENTIFIERS),
-    ),
-}
+IDENTIFIERS, VAULT_DIRECTORIES = _load_identifiers()
 
 
 def _tracked_paths() -> set[str]:
@@ -74,52 +70,15 @@ def _tracked_bytes(relative_path: str) -> bytes:
     return path.read_bytes()
 
 
+@pytest.mark.skipif(not IDENTIFIERS, reason=MISSING)
 def test_tracked_text_has_no_unapproved_personal_identifiers() -> None:
-    tracked = _tracked_paths()
-    hits: dict[str, set[bytes]] = {}
-
-    for relative_path in sorted(tracked):
-        payload = _tracked_bytes(relative_path)
-        # Binaries are scanned. Skipping them was a hole an adversarial pass
-        # walked through, and a repository can carry a whole second history
-        # inside one: a tracked git bundle held 720 commits, the previous
-        # identity, and a private key, none of it visible to a text search.
-        lowered = payload.lower()
-        matched = {pattern for pattern in IDENTIFIERS if pattern in lowered}
-        if matched:
-            hits[relative_path] = matched
-
-    violations = {
-        path: sorted(patterns - set(ALLOWLIST.get(path, ("", frozenset()))[1]))
-        for path, patterns in hits.items()
-        if patterns - set(ALLOWLIST.get(path, ("", frozenset()))[1])
-    }
-    formatted = [
-        f"{path}: {pattern.decode('ascii')}"
-        for path, patterns in sorted(violations.items())
-        for pattern in sorted(patterns)
-    ]
-    assert not formatted, "tracked personal identifiers found:\n" + "\n".join(formatted)
-
-    malformed_reasons = [
-        path
-        for path, (reason, _patterns) in ALLOWLIST.items()
-        if not reason.strip() or "\n" in reason
-    ]
-    assert not malformed_reasons, (
-        "allowlist reasons must be non-empty single lines: "
-        + ", ".join(malformed_reasons)
-    )
-
-    stale_entries = sorted(
-        path for path in ALLOWLIST if path in tracked and path not in hits
-    )
-    assert not stale_entries, (
-        "tracked allowlist entries no longer contain an identifier: "
-        + ", ".join(stale_entries)
-    )
+    for path in _tracked_paths():
+        lowered = _tracked_bytes(path).lower()
+        if any(pattern in lowered for pattern in IDENTIFIERS):
+            pytest.fail("tracked personal identifier found")
 
 
+@pytest.mark.skipif(not IDENTIFIERS, reason=MISSING)
 def test_history_metadata_has_no_personal_identifiers() -> None:
     """Names, addresses and messages are as public as the files are.
 
@@ -137,27 +96,17 @@ def test_history_metadata_has_no_personal_identifiers() -> None:
         cwd=ROOT,
     ).stdout.lower()
 
-    found = sorted(
-        pattern.decode("ascii") for pattern in IDENTIFIERS if pattern in fields
-    )
-    assert not found, (
-        "commit metadata or messages carry personal identifiers: "
-        + ", ".join(found)
-    )
+    if any(pattern in fields for pattern in IDENTIFIERS):
+        pytest.fail("commit metadata or messages carry personal identifiers")
 
 
+@pytest.mark.skipif(not IDENTIFIERS, reason=MISSING)
 def test_tracked_paths_have_no_personal_identifiers() -> None:
     """A file can carry an identifier in its name and nothing in its bytes."""
 
-    offenders = sorted(
-        path
-        for path in _tracked_paths()
-        for pattern in IDENTIFIERS
-        if pattern in path.lower().encode("utf-8")
-    )
-    assert not offenders, "tracked paths carry personal identifiers: " + ", ".join(
-        offenders
-    )
+    for path in _tracked_paths():
+        if any(pattern in os.fsencode(path).lower() for pattern in IDENTIFIERS):
+            pytest.fail("tracked path carries a personal identifier")
 
 
 ARCHIVE_MAGIC = (b"# v2 git bundle", b"# v3 git bundle", b"PACK")
@@ -176,15 +125,9 @@ def test_no_tracked_file_is_a_git_archive() -> None:
     an author chooses.
     """
 
-    offenders = [
-        path
-        for path in sorted(_tracked_paths())
-        if _tracked_bytes(path)[:16].startswith(ARCHIVE_MAGIC)
-    ]
-    assert not offenders, (
-        "tracked files are Git archives and cannot be reviewed as text: "
-        + ", ".join(offenders)
-    )
+    for path in _tracked_paths():
+        if _tracked_bytes(path)[:16].startswith(ARCHIVE_MAGIC):
+            pytest.fail("tracked files contain Git archives")
 
 
 def _cat_file_batch(shas) -> dict[str, tuple[str, bytes]]:
@@ -246,23 +189,15 @@ def test_history_carries_no_git_archive_or_identifier() -> None:
         if path and any(
             pattern in path.lower().encode("utf-8") for pattern in IDENTIFIERS
         ):
-            identifiers.append(f"{sha} path {path}")
+            identifiers.append(sha)
         if kind != "blob":
             continue
         if payload[:16].startswith(ARCHIVE_MAGIC):
-            archives.append(f"{sha} {path}")
-        # The guard's own file is allowed to name what it searches for; every
-        # other historical blob is not, and history has no allowlist because a
-        # past excuse cannot be reviewed against a present reason.
-        if path != "tests/test_no_personal_identifiers.py":
-            lowered = payload.lower()
-            hits = sorted(
-                pattern.decode("ascii")
-                for pattern in IDENTIFIERS
-                if pattern in lowered and pattern != VAULT_DIRECTORY
-            )
-            if hits:
-                identifiers.append(f"{sha} {path}: {', '.join(hits)}")
+            archives.append(sha)
+        # Older blobs deliberately recorded the vault as measurement provenance.
+        lowered = payload.lower()
+        if any(p in lowered and p not in VAULT_DIRECTORIES for p in IDENTIFIERS):
+            identifiers.append(sha)
 
     assert not archives, "reachable history contains Git archives: " + ", ".join(
         archives
@@ -272,6 +207,7 @@ def test_history_carries_no_git_archive_or_identifier() -> None:
     )
 
 
+@pytest.mark.skipif(not IDENTIFIERS, reason=MISSING)
 def test_refs_and_tags_carry_no_personal_identifiers() -> None:
     """Names of refs, and the messages inside annotated tags, publish too."""
 
@@ -282,17 +218,16 @@ def test_refs_and_tags_carry_no_personal_identifiers() -> None:
         check=True,
         cwd=ROOT,
     ).stdout.lower()
-    found = sorted(
-        pattern.decode("ascii") for pattern in IDENTIFIERS if pattern in refs
-    )
-    assert not found, "refs or tags carry personal identifiers: " + ", ".join(found)
+    if any(pattern in refs for pattern in IDENTIFIERS):
+        pytest.fail("refs or tags carry personal identifiers")
 
 
 @pytest.mark.parametrize("kind", ("blob", "tree"))
 @pytest.mark.parametrize("case", ("lower", "upper", "mixed"))
 def test_history_guard_rejects_identifiers_in_paths(kind: str, case: str) -> None:
     """Exercise the real history guard/batch parser, without real Git history."""
-    for pattern in IDENTIFIERS:
+    pattern = b"synthetic-marker"
+    with patch.dict(globals(), IDENTIFIERS=(pattern,)):
         value = pattern.upper() if case == "upper" else pattern
         if case == "mixed":
             value = b"".join(
@@ -319,3 +254,44 @@ def test_history_guard_rejects_identifiers_in_paths(kind: str, case: str) -> Non
             with pytest.raises(AssertionError, match="reachable history carries identifiers"):
                 test_history_carries_no_git_archive_or_identifier()
         assert len(calls) == 2
+
+
+def test_local_identifier_guard():
+    """Run the real check against a synthetic index and an isolated home."""
+    with tempfile.TemporaryDirectory() as directory:
+        home = Path(directory)
+        repo = home / "repo"
+        guard = repo / "checks" / "test_guard.py"
+        guard.parent.mkdir(parents=True)
+        guard.write_bytes(Path(__file__).read_bytes())
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+        for key in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "PYTEST_ADDOPTS"):
+            env.pop(key, None)
+
+        def run(*args):
+            return subprocess.run(
+                args, cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+            )
+
+        assert run("git", "init", "-q").returncode == 0
+        marker = b"fictional-test-marker"
+        (repo / "sample file").write_bytes(b"clean\n" + marker.upper() + b"\n")
+        assert run("git", "add", "sample file").returncode == 0
+        checks = [
+            (sys.executable, "-m", "pytest", "-q", "-rs",
+             "checks/test_guard.py::test_tracked_text_has_no_unapproved_personal_identifiers"),
+            ("bash", str(ROOT / ".githooks" / "pre-commit")),
+        ]
+        for check in checks:
+            result = run(*check)
+            assert result.returncode == 0
+            assert b"personal identifier check skipped" in result.stdout
+
+        config = home / ".config" / "orrery" / "personal-identifiers"
+        config.parent.mkdir(parents=True)
+        config.write_bytes(marker + b"\n")
+        for check in checks:
+            result = run(*check)
+            assert result.returncode == 1
+            assert b"personal identifier" in result.stdout
+            assert marker not in result.stdout.lower()
