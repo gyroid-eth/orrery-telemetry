@@ -269,9 +269,10 @@ def test_exact_fixed_status_above_queue_still_counts(queue, status, seconds):
 @pytest.mark.parametrize("label", ["Working", "Thinking"])
 @pytest.mark.parametrize("suffix,expected", [
     ("", ("work", 17, "17s")),
+    ("\n  └ python -m pytest -q…", ("work", 17, "17s")),
     (" is old output", ("wait", None, None)),
     ("\n  is old output", ("wait", None, None)),
-], ids=["native-wrap", "inline-old-output", "continued-old-output"])
+], ids=["native-wrap", "native-wrap-with-detail", "inline-old-output", "continued-old-output"])
 def test_queue_requires_the_complete_wrapped_status(queue, label, suffix, expected):
     status = f"• {label} (17s • esc to\n  interrupt){suffix}\n"
     assert _activity(server._parse_runtime(status + "\n" + queue + _FRAMED_COMPOSER)) == expected

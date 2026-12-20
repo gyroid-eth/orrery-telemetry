@@ -12270,7 +12270,10 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
                 if queue_removed:
                     # Match the entire wrapped status exposed by an admitted queue,
                     # not an exact-looking prefix followed by old output.
-                    if width != len(block):
+                    wrapped_detail = (1 < width == len(block) - 1
+                                      and len(current) - 1 not in fenced_rows
+                                      and block[-1].rstrip().startswith("  └ "))
+                    if width != len(block) and not wrapped_detail:
                         continue
                     candidate = " ".join(row.strip() for row in label)
                 if timed_codex_work(candidate):
