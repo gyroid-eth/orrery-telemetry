@@ -565,6 +565,24 @@ def test_native_paste_summary_for_each_editor(editor):
         assert not submission['ready'](view, text + '\n🧪')
 
 
+def test_agy_native_line_paste_summary_does_not_count_a_trailing_lf_twice():
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    text = '\n'.join(f'Fixture line {i}' for i in range(1, 17))
+    border = '─' * 80
+
+    def view(count):
+        row = f'> [Pasted text #2 +{count} lines]'
+        metadata = f'/tmp/fixture.sock\t100\t%1\t200\t1\t0\t{len(row)}\t1\tagy'
+        observed = submission['frame'](metadata, [border, row, border, 'plan · Gemini 4 Neon · high'], '%1')
+        assert observed.editor == 'agy' and observed.draft == row[2:]
+        return observed
+
+    assert submission['ready'](view(16), text)
+    assert submission['ready'](view(16), text + '\n')
+    assert not submission['ready'](view(15), text + '\n')
+    assert not submission['ready'](view(17), text + '\n')
+
+
 def test_watcher_confirms_a_long_dsh_notice_from_its_visible_end():
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
     body = ('Several words wrapped in the dsh editor. ' * 60)[:2000]
