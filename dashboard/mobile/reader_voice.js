@@ -1,5 +1,5 @@
 // The Reader owns destinations, drafts, delivery and history. This controller
-// owns one foreground capture session and never persists auto-send consent.
+// owns one foreground capture session and never auto-sends in Dictation.
 (()=>{
  'use strict';
  const paths={
@@ -25,7 +25,7 @@
   return b;
  }
  function create(reader){
-  let session=null,dock,mic,placeMic,notice='',details=false,consent=false,rate=10;
+  let session=null,dock,mic,placeMic,notice='',details=false,rate=10;
   function paint(){
    if(!dock)return;
    const s=session;
@@ -55,19 +55,14 @@
    const pencil=button('draft','Dictation',()=>mode(s,false));
    const chat=button('chat','Converse',()=>{
     if(!valid(s)||s.chat)return;
-    consent=true;details=false;paint();
+    mode(s,true);
    });
    pencil.setAttribute('aria-pressed',String(!s.chat));
    chat.setAttribute('aria-pressed',String(s.chat));
    modes.append(pencil,chat);
-   line.append(summary,meter,modes,button('settings','Voice details',()=>{details=!details;consent=false;paint()}));
+   line.append(summary,meter,modes,button('settings','Voice details',()=>{details=!details;paint()}));
    dock.append(line);
-   if(consent){
-    const ask=element('div','voice-row');
-    ask.append(element('span','voice-note','Auto-send speech to '+reader.recipient()+' during this session?'),
-     button('close','Cancel',()=>{consent=false;paint()}),button('check','Allow auto-send',()=>mode(s,true)));
-    dock.append(ask);
-   }else if(details){
+   if(details){
     const options=element('div','voice-row');
     function speed(delta){
      rate=Math.max(5,Math.min(20,rate+delta));
@@ -107,7 +102,7 @@
   }
   function close(reason=''){
    const s=session;
-   session=null;notice=reason;consent=details=false;
+   session=null;notice=reason;details=false;
    if(s){
     if(s.speech)diagnostic(s,reason?'session_error':'session_closed');
     reader.playback(null);
@@ -152,7 +147,7 @@
   }
   function mode(s,chat){
    if(!valid(s))return;
-   consent=details=false;
+   details=false;
    if(s.chat===chat){paint();return}
    if(s.speech)diagnostic(s,'mode_change');
    s.chat=chat;s.caption='';s.waiting=false;
@@ -310,7 +305,6 @@
    const target=reader.target();
    if(!target)return close('Wait for a verified conversation.');
    const s=session={target,generation:0,clip:0,chat:false,lastVoice:0,levels:Array(9).fill(3)};
-   consent=true;
    status(s,'Starting');
    let problem='Audio unavailable in this browser.';
    try{

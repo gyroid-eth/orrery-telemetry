@@ -165,6 +165,19 @@ def test_reader_voice_matrix():
         assert gateway.frames.count('tts:say:Preston:Offline mode works.') == 20
 
 
+def test_converse_mode_starts_without_confirmation():
+    if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
+        pytest.skip('Node with WebSocket required')
+    with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as gateway, serving(gateway) as upstream:
+        gateway.frames = []
+        with serving(reader(upstream)) as port:
+            result = subprocess.run(
+                ['node', str(Path(__file__).with_name('mobile_voice.mjs')), str(port), 'converse'],
+                capture_output=True, text=True, timeout=15, check=True)
+        assert 'converse ok' in result.stdout
+        assert 'tts:on' in gateway.frames
+
+
 @pytest.mark.parametrize('event,expected', [
     (b'diag:playback_failed', 'playback_failed'),
     (b'diag:generation_mismatch', 'generation_mismatch'),

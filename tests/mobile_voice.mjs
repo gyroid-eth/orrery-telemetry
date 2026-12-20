@@ -197,9 +197,15 @@ async function run(harness,peer){
  assert.ok(!calls.some(c=>c.op==='commit'));
  const field=doc.querySelector('#terminal-text');field.value='';field.oninput();
  find('Converse').onclick();
- assert.ok(find('Allow auto-send'));
- find('Allow auto-send').onclick();
+ assert.ok(!find('Allow auto-send'));
+ assert.ok(!sheet.find(e=>String(e.textContent).startsWith('Auto-send speech')));
+ assert.equal(sheet.find(e=>e.className==='voice-mode')?.textContent,'Converse');
  await wait(()=>state.mode.mode==='listen'&&state.mode.generation>0);
+ if(scenario==='converse'){
+  find('End voice').onclick();
+  console.log(harness,peer?'peer':'local','converse ok');
+  return;
+ }
  if(scenario==='fold'||scenario==='compact'){
   const compose=context.OrreryMobileComposer;
   assert.ok(find('End voice'));

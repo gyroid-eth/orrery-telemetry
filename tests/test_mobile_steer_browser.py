@@ -378,8 +378,6 @@ def test_reader_voice_composer(working):
             assert not sources.is_visible()
             for mode in ('Dictation', 'Converse'):
                 page.get_by_title(mode, exact=True).click()
-                if mode == 'Converse':
-                    page.get_by_title('Allow auto-send').click()
                 page.locator('.voice-mode', has_text=mode).wait_for()
                 check(False, True)
                 check(True, True)
