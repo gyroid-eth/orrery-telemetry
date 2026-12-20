@@ -497,6 +497,7 @@ const pendingRows=new WeakMap(),matchedSends=new Set();
 const replyMotion=()=>window.OrreryReaderReplyMotion;
 let lastRecordPoll=null;
 let recordVersion=0,recordConfirmed=false,replySelection=null;
+let latestPage=[];
 const referenceCards=new WeakMap();
 const referenceClock=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const missingReference='The quoted message is not in the loaded part of this conversation.';
@@ -649,11 +650,24 @@ function paintSpeaker(head){
  if(face){face.classList.add('conversation-avatar');head.prepend(face);}
  head.querySelector('.conversation-speaker-name').textContent=baseName||name;
 }
+let playbackButton=null;
+const playableReplies=new WeakMap();
+function paintPlayback(head){
+ head.querySelector('.voice-button')?.remove();
+ const text=playableReplies.get(head);
+ if(text&&playbackButton)head.append(playbackButton(text));
+}
+function setVoicePlayback(factory){
+ if(playbackButton===factory)return;
+ playbackButton=factory;
+ list?.querySelectorAll('.conversation-byline').forEach(paintPlayback);
+}
 function speaker(e){
  const head=make('div','conversation-byline');head.dataset.model=typeof e.model==='string'?e.model:'';
  head.append(make('span','conversation-speaker-name'));
  const at=clock(e.ts);if(at){const time=make('time','conversation-speaker-time',at);time.dateTime=e.ts;head.append(time);}
- paintSpeaker(head);return head;
+ if(e.variant!=='update'&&e.text?.trim())playableReplies.set(head,e.text.trim());
+ paintSpeaker(head);paintPlayback(head);return head;
 }
 function refreshProfiles(){
  if(!list)return;
@@ -1788,8 +1802,14 @@ function dropEvent(id){
  if(node.contains?.(document.activeElement))list.focus?.({preventScroll:true});node.remove();
 }
 function append(page,replySince){
+ // The rendered list appends newly discovered rows, even when a later
+ // snapshot backfills them before a known prompt. Keep the wire order.
+ latestPage=page;
  const follow=atBottom()&&!selectionInRecord(),fresh=page.filter(e=>!seen.has(e.id));
+ const lastKnown=page.findLastIndex(e=>seen.has(e.id));
  for(const item of pending){
+  // A refresh can fill holes before the old tail. They were never new sends.
+  for(let i=0;i<lastKnown;i++)if(!seen.has(page[i].id))item.before.add(page[i].id);
   if(!item.awaitingBaseline)continue;
   // When sending from a detached Terminal, the first Reader page can
   // include an older submission with exactly the same text.
@@ -1799,7 +1819,7 @@ function append(page,replySince){
  }
  const motion=follow&&replySince!==null&&replyMotion();
  // Use the known tail and the poll time to avoid animating backfilled records.
- const arrivals=motion?new Set(page.slice(page.findLastIndex(e=>seen.has(e.id))+1)
+ const arrivals=motion?new Set(page.slice(lastKnown+1)
   .filter(e=>Date.parse(e.ts)>=replySince)):null;
  const animations=[];
  for(const e of fresh){
@@ -1836,6 +1856,7 @@ function prepend(page,omitted){
  let fresh=page.filter(e=>!seen.has(e.id));const room=Math.max(0,MAX_KEPT-events.length);
  if(fresh.length>room){fresh=room?fresh.slice(-room):[];older=null;setStatus(messages.kept_limit);}
  if(omitted)list.insertBefore(gap(),first);
+ for(const item of pending)for(const e of fresh)item.before.add(e.id);
  for(const e of fresh){seen.add(e.id);list.insertBefore(row(e),first);const shown=shownFiles(e);if(shown)list.insertBefore(shown,first);}
  events=fresh.concat(events);
  groupShellRows();
@@ -1849,7 +1870,7 @@ function reset(){
  stepView?.reset();provider='';lastRecordPoll=null;recordVersion++;
  controllers.older?.abort();abortMailFull();olderLoad=null;referenceJump=null;clearReferenceFlash();
  dismissReferenceSelection();closePreview();forgetThumbnails();clearToolGroups();
- events=[];seen.clear();older=null;
+ playbackButton=null;latestPage=[];events=[];seen.clear();older=null;
  list.querySelectorAll(':scope > .conversation-shown-files').forEach(x=>x.remove());
  list.querySelectorAll(':scope > [data-id]').forEach(x=>x.remove());
  list.querySelectorAll(':scope > .conversation-omitted').forEach(x=>x.remove());
@@ -1939,10 +1960,36 @@ function element(){return root;}
 function beginPending(text,origin,display,accepted=false,at=Date.now()){
  if(!root||typeof text!=='string'||!text.trim())return null;
  const item={text,displayText:display?.text??text,attachments:(display?.attachments||[]).slice(0,8),
-  at,before:new Set(seen),owner:root,accepted,awaitingBaseline:!recordConfirmed};
+  at,before:new Set(seen),tailId:latestPage.at(-1)?.id,owner:root,accepted,awaitingBaseline:!recordConfirmed};
  pending.push(item);renderPending();following=true;restore();
  if(origin)replyMotion()?.flyPrompt(pendingRows.get(item)?.row,origin);
  return item;
+}
+function voiceRecord(){
+ return recordConfirmed?[recordVersion,provider]:null;
+}
+function voiceReply(item,promptExpired=false){
+ if(!item||item.owner!==root||!recordConfirmed||!item.tailId||
+    !Number.isSafeInteger(item.commitMs)||item.commitMs<=0)return false;
+ const tail=latestPage.findIndex(e=>e.id===item.tailId);
+ if(tail<0)return false;
+ // Pending-row animation matches text alone. Independently verify the turn
+ // against the destination clock. The adapter supplies no transcript ID.
+ const arrivals=latestPage.slice(tail+1).filter(e=>e.kind==='text'&&!item.before.has(e.id));
+ let prompt=null;
+ for(const event of arrivals){
+  if(event.role!=='user')continue;
+  if(prompt)return false;
+  if((markdown()?.submissionText(event.text)||event.text).trim()!==item.text.trim())continue;
+  if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(event.ts))return false;
+  const at=Date.parse(event.ts);
+  if(!Number.isFinite(at))return false;
+  if(at>=item.commitMs)prompt=event;
+ }
+ if(!prompt)return promptExpired?false:null;
+ const replies=arrivals.slice(arrivals.indexOf(prompt)+1)
+  .filter(e=>e.role==='assistant'&&e.variant!=='update'&&e.text?.trim());
+ return replies.length>1?false:replies[0]?.text.trim()||null;
 }
 function finishPending(item,accepted,queueAction=null){
  if(!item||item.owner!==root||item.recorded)return;
@@ -1964,7 +2011,7 @@ function unmount(){
  mailResize?.disconnect();mailResize=null;mailWidth=0;
  clearToolGroups();
  root?.replaceChildren();root?.remove();root=list=status=olderButton=retryButton=null;
- events=[];seen=new Set();older=null;keepPending(()=>false);failures=0;olderLoad=null;following=true;savedTop=0;name='';baseName='';relayPrefix='';machineSlug='';
+ playbackButton=null;latestPage=[];events=[];seen=new Set();older=null;keepPending(()=>false);failures=0;olderLoad=null;following=true;savedTop=0;name='';baseName='';relayPrefix='';machineSlug='';
 }
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){
@@ -1982,5 +2029,5 @@ document.addEventListener('visibilitychange',()=>{
   restore();poll();
  }
 });window.addEventListener('pagehide',unmount);
-window.OrreryMobileConversation={enabled,mount,element,unmount,addPending,beginPending,finishPending,restore,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection};
+window.OrreryMobileConversation={enabled,mount,element,unmount,addPending,beginPending,finishPending,voiceRecord,voiceReply,setVoicePlayback,restore,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection};
 })();

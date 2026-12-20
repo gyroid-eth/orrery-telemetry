@@ -768,6 +768,7 @@
 
     function fold(restoreFocus = false) {
       if (!compact || !expanded || locked()) return;
+      window.OrreryMobileTerminal.stopVoice?.();
       const input = panel();
       if (input?.contains(document.activeElement)) document.activeElement.blur();
       expanded = false;
@@ -824,8 +825,10 @@
       return accepted;
     };
     window.OrreryMobileComposer = {
+      voiceVisible: () => !compact || expanded,
       setCompact(value) {
         if (compact === value) return;
+        if (value) window.OrreryMobileTerminal.stopVoice?.();
         compact = value;
         expanded = false;
         closing = null;
