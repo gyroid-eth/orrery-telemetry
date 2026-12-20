@@ -2,9 +2,9 @@
 
 このページは ORRERY の文書に移りました。[ORRERY でこのガイドを読む](https://github.com/gyroid-eth/orrery/blob/master/docs/chatgpt-mcp.md)。
 
-読み取りアダプターは legacy の API 37–50、52、53、55–84 と fresh の API 34–50、52、53、55–84 に対応します。
+読み取りアダプターは legacy の API 37–50、52、53、55–85 と fresh の API 34–50、52、53、55–85 に対応します。
 
-Dashboard を API 84 に更新する前に、同梱 MCP アダプターを先に更新し、再起動してください。API 83 までの旧アダプターは API 84 に接続すると、一覧の読み取りも停止します。
+Dashboard を API 85 に更新する前に、同梱 MCP アダプターを先に更新し、再起動してください。API 84 までの旧アダプターは API 85 に接続すると、一覧の読み取りも停止します。
 
 <a id="互換性と公開範囲"></a><a id="公開するfield"></a><a id="手動起動"></a><a id="secure-mcp-tunnelの設定"></a>
 <a id="接続先での実証"></a><a id="テストと検証範囲"></a>

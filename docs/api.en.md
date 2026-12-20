@@ -117,7 +117,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":84}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":85}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -127,9 +127,11 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 - `scope_mode` (since API 62) reports the Mail scope of the standard Dashboard. **`instance`** (new, default for fresh installs) identifies a single Mail roster with `mail_instance_id`; **`project`** (legacy, preserved on existing installs) uses per-project namespaces. Clients can treat a missing `scope_mode` field on older responses as `project` (legacy). Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`.
 
-The ChatGPT read-only adapter supports standard API generations 37–50, 52, 53 and 55–84, and fresh generations 34–50, 52, 53 and 55–84. It checks the generation before reading the selected scope.
+API 85 adds two loopback cockpit WebSocket routes over the existing authenticated Peer Mail relay, `/api/peer-relay/{machine}/voice/status` and `/api/peer-relay/{machine}/voice/ws`. Both require the `orrery-voice-v1` subprotocol. Update the sending dashboard, receiving Mail service and both cockpits. Phone access can stay off.
 
-Before upgrading the Dashboard to API 84, update and restart the bundled MCP adapter. Older adapters that only support up to API 83 stop even read-only roster access on API 84.
+The ChatGPT read-only adapter supports standard API generations 37–50, 52, 53 and 55–85, and fresh generations 34–50, 52, 53 and 55–85. It checks the generation before reading the selected scope.
+
+Before upgrading the Dashboard to API 85, update and restart the bundled MCP adapter. Older adapters that only support up to API 84 stop even read-only roster access on API 85.
 
 | Adapter and Dashboard | Result |
 |---|---|

@@ -1191,6 +1191,7 @@ REQUIRED_RUNTIME_MODULES = {
     "storage.py",
     "tool_descriptions.py",
     "utils.py",
+    "voice_relay.py",
 }
 
 WHEEL_REQUIRED_SUFFIXES = {

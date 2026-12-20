@@ -370,6 +370,8 @@ An agent can close only stickers it sent through this Mail instance. `closed` me
 
 An agent on raw/direct Mail can do this without reading its token file: `~/.agentstack/bin/agentstack-sticker --request-id plan-1 --question "Publish the draft?"` (close with `--request-id plan-1 --close`). The name is `AGENT_NAME`; the token stored under that name is used and never printed. The destination (this computer's Mail), token and bearer come from that installation's settings; shell environment variables do not change them.
 
+With Peer Mail running, the origin retries missed close notifications on startup and every ten seconds, including for previously resolved stickers. Only the key travels in a close notification. A recorded route and matching certificate pin are required for a remote display. If the display bridge is offline, delivery stays unconfirmed until a compatible bridge returns. If the receiving Mail service rejects a route (403), automatic retries for that route stop until the origin Mail service restarts. Older cards without a sync key must be dismissed on the display after checking that they are resolved.
+
 <a id="spec"></a>
 
 ## Reference
