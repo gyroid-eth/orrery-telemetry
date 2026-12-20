@@ -1031,6 +1031,15 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
                 # dashboard relay can supply arbitrary JSON and steer headers.
                 child = self.path == CHILD_PATH and method == "POST"
                 raw_tail = "/view/spawn" if child else "/" + self.path[len(RELAY_PATH_PREFIX) :]
+                if self.headers.get("Upgrade"):
+                    from . import voice_relay
+                    if method != "GET" or raw_tail not in voice_relay.PATHS:
+                        self._send_json(404, {"error": "not_found"})
+                        return
+                    status = voice_relay.forward(self, raw_tail)
+                    if status:
+                        self._send_json(status, {"error": "voice_unavailable"})
+                    return
                 validated = validate_relay_target(method, raw_tail)
                 if validated is None:
                     self._send_json(404, {"ok": False, "error": "not_found"})

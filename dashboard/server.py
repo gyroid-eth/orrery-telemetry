@@ -59,7 +59,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs, urlencode
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 84
+API_GENERATION = 85
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -17957,6 +17957,23 @@ def _with_peer_relay_deadline(timeout, request):
         raise
 
 
+def _connect_relay(cfg, peer, timeout):
+    parsed = urlparse(peer["base_url"])
+    ctx = ssl.create_default_context(cafile=peer["ca_cert_path"])
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(certfile=cfg["tls_cert_path"], keyfile=cfg["tls_key_path"])
+    conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, context=ctx, timeout=timeout)
+    try:
+        conn.connect()
+        peer_der = conn.sock.getpeercert(binary_form=True) if conn.sock is not None else None
+        if not peer_der or not hmac.compare_digest(hashlib.sha256(peer_der).hexdigest(), peer["cert_sha256"]):
+            raise _PeerSnapshotError(403, "certificate fingerprint mismatch")
+        return conn
+    except Exception:
+        conn.close()
+        raise
+
+
 def _mtls_peer_relay(
     cfg: dict,
     peer: dict,
@@ -17969,16 +17986,8 @@ def _mtls_peer_relay(
     *,
     connected=None,
 ) -> tuple[int, str, bytes, list[tuple[str, str]], str | None]:
-    parsed = urlparse(peer["base_url"])
-    ctx = ssl.create_default_context(cafile=peer["ca_cert_path"])
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    ctx.load_cert_chain(certfile=cfg["tls_cert_path"], keyfile=cfg["tls_key_path"])
-    conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, context=ctx, timeout=timeout)
+    conn = _connect_relay(cfg, peer, timeout)
     try:
-        conn.connect()
-        peer_der = conn.sock.getpeercert(binary_form=True) if conn.sock is not None else None
-        if not peer_der or not hmac.compare_digest(hashlib.sha256(peer_der).hexdigest(), peer["cert_sha256"]):
-            raise _PeerSnapshotError(403, "certificate fingerprint mismatch")
         if connected is not None:
             connected(conn.sock)
         headers: dict[str, str] = {"Connection": "close"}
@@ -19244,7 +19253,36 @@ class Handler(BaseHTTPRequestHandler):
             "application/json; charset=utf-8",
         )
 
+    def _voice_upgrade(self):
+        self.close_connection = True
+        rest = self.path[len(_PEER_RELAY_PREFIX):]
+        label, _, tail = rest.partition("/")
+        if (self.command != "GET" or not _PEER_LABEL_RE.fullmatch(label) or ".." in label
+                or tail not in ("voice/ws", "voice/status")):
+            return 404
+        if (not _is_loopback_client(self.client_address[0]) or "Origin" in self.headers
+                or self.headers.get("X-Orrery-Voice") != "1"):
+            return 403
+        cfg = _load_peer_snapshot_config()
+        peer = cfg and cfg["peers"].get(label)
+        if not peer:
+            return 403
+        try:
+            # The installer copies the Mail package's stdlib module next to server.py.
+            try:
+                import voice_relay
+            except ModuleNotFoundError:
+                from agentstack_mail import voice_relay
+            return voice_relay.forward(self, "/" + tail, lambda: _connect_relay(cfg, peer, 6))
+        except (OSError, ValueError, _PeerSnapshotError, ImportError):
+            return 503
+
     def _handle_peer_relay(self, method: str):
+        if self.headers.get("Upgrade"):
+            status = self._voice_upgrade()
+            if status:
+                self._send(status, b'{"error":"voice_unavailable"}', "application/json")
+            return
         parsed = _parse_peer_relay_request(method, self.path)
         if parsed is None:
             self._send(404, b'{"ok":false,"error":"not_found"}', "application/json; charset=utf-8")
