@@ -32589,15 +32589,15 @@ function bay(a,i){
   // false negative になっても、attached が出ているうちは絶対に kill ボタンを出さない。
   // (2026-05-20 SilverBoltzmann kill → SwiftFaraday 連鎖事故の防止)
   const killBtn=canKill(a)
-    ?`<button class="killbtn" onclick="killAgent(event,'${esc(a.name)}')" title="kill (click twice to confirm)">✕ KILL</button>`
+    ?`<button class="killbtn" onclick="killAgent(event,this.closest('.bay').dataset.name)" title="kill (click twice to confirm)">✕ KILL</button>`
     :'';
   // exit button: running エージェントのみ表示（attached は除外しない — 意図的中断）
   const exitBtn=a.running&&a.terminal!==false
-    ?`<button class="exitbtn" onclick="exitAgent(event,'${esc(a.name)}')" title="graceful exit (/exit)">↩ EXIT</button>`
+    ?`<button class="exitbtn" onclick="exitAgent(event,this.closest('.bay').dataset.name)" title="graceful exit (/exit)">↩ EXIT</button>`
     :'';
   return `<div class="bay cat-${a.category}${stCls}" style="--i:${i}"
        data-name="${esc(a.name)}"
-       onclick="openPanel('${esc(a.name)}')">
+       onclick="openPanel(this.dataset.name)">
     ${stind}<div class="top">
       <div class="port" title="${sci?esc(sci):''}">${port}</div>
       <div class="idcol">

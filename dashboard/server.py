@@ -19650,6 +19650,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if ctype.startswith("text/html"):
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'self'")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -19681,6 +19684,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if (path.startswith("/api/fs/") and
+                self.headers.get("Sec-Fetch-Site", "").strip().lower() == "cross-site"):
+            self._send(403, b'{"error":"cross_origin_fs_request"}', "application/json")
+            return
         if path == '/api/mobile-serve':
             self._phone_serve()
             return
