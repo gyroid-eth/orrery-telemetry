@@ -30,9 +30,12 @@ import os
 import pathlib
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+
+import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 INSTALLER = ROOT / "scripts" / "install.sh"
@@ -269,6 +272,52 @@ def test_installer_registers_the_watcher_after_mail_and_records_it():
     # uninstall.sh iterates services by kind; both kinds are emitted.
     assert re.search(r'"kind": "launchd", "label": mail_watcher_label', text)
     assert re.search(r'"kind": "systemd-user", "unit": f"\{mail_watcher_label\}\.service"', text)
+
+
+@pytest.mark.parametrize("scenario", ["absent", "fallback", "exits-before-kill"])
+def test_watcher_does_not_mistake_a_longer_tmux_session_name(scenario):
+    if not shutil.which("tmux"):
+        pytest.skip("requires tmux")
+    # Keep the socket path short even on macOS. Only these two functions run,
+    # with a sleeping stand-in for the watcher and no service manager.
+    with tempfile.TemporaryDirectory(dir="/tmp") as home:
+        env = {"HOME": home, "PATH": os.environ["PATH"], "TMUX_TMPDIR": home}
+        (pathlib.Path(home) / "watch_agent_mail_signals.sh").write_text("exec sleep 30\n")
+        script = r'''
+set -eu
+scenario="$3"
+tmux() {
+    # The watcher can exit after the installer's successful has-session.
+    if [[ "$scenario" == exits-before-kill && "$1" == kill-session ]]; then
+        command tmux -L watcher-test kill-session -t '=mail-watcher'
+    fi
+    command tmux -L watcher-test -f /dev/null "$@"
+}
+say() { echo "$*"; }
+eval "$(sed -n '/^stop_tmux_mail_watcher()/,/^} # end stop_tmux_mail_watcher/p' "$1")"
+eval "$(sed -n '/^ags_start_mail_watcher()/,/^}/p' "$2")"
+tmux new-session -d -s mail-watcher-x 'sleep 30'
+if [[ "$scenario" == fallback ]]; then
+    ags_start_mail_watcher tmux "$HOME"
+    tmux has-session -t '=mail-watcher'
+elif [[ "$scenario" == exits-before-kill ]]; then
+    tmux new-session -d -s mail-watcher 'sleep 30'
+fi
+stop_tmux_mail_watcher
+tmux has-session -t '=mail-watcher-x'
+if tmux has-session -t '=mail-watcher' 2>/dev/null; then exit 1; fi
+'''
+        try:
+            result = subprocess.run(
+                ["/bin/bash", "-c", script, "test", INSTALLER, REGISTER_LIB, scenario],
+                env=env, capture_output=True, text=True, timeout=10,
+            )
+            assert result.returncode == 0, result.stdout + result.stderr
+            if scenario == "absent":
+                assert not result.stdout
+        finally:
+            subprocess.run(["tmux", "-L", "watcher-test", "kill-server"],
+                           env=env, capture_output=True, timeout=10)
 
 
 def _run_tmux_fallback(tmp: pathlib.Path, pid: int) -> str:
