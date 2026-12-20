@@ -1034,9 +1034,9 @@ def _lifespan_factory(
         # server can serve and repeats daily, so a large repack cannot delay
         # startup or shutdown.
         archive_gc_task = asyncio.create_task(run_archive_gc_maintenance(settings))
-        # The HTTP CLI may have started the peer listener before this lifespan.
+        # A routing-only peer runtime has no local sticker ledger to replay.
         sticker_task = None
-        if peer_mail_runtime is not None:
+        if peer_mail_runtime is not None and getattr(peer_mail_runtime, "db_path", None):
             sticker_task = asyncio.create_task(sticker_sync.retry_closes(peer_mail_runtime))
         try:
             yield
