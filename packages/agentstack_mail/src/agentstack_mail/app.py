@@ -1034,6 +1034,10 @@ def _lifespan_factory(
         # server can serve and repeats daily, so a large repack cannot delay
         # startup or shutdown.
         archive_gc_task = asyncio.create_task(run_archive_gc_maintenance(settings))
+        # A routing-only peer runtime has no local sticker ledger to replay.
+        sticker_task = None
+        if peer_mail_runtime is not None and getattr(peer_mail_runtime, "db_path", None):
+            sticker_task = asyncio.create_task(sticker_sync.retry_closes(peer_mail_runtime))
         try:
             yield
         finally:
@@ -1042,6 +1046,10 @@ def _lifespan_factory(
             # that the scope cancels directly, so use the matching AnyIO
             # shield and finish aiosqlite worker shutdown before loop close.
             with anyio.CancelScope(shield=True):
+                if sticker_task is not None:
+                    sticker_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await sticker_task
                 if peer_mail_runtime is not None:
                     peer_mail_runtime.detach_inbound_handler()
                     if started_peer_runtime:
