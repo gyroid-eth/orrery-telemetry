@@ -377,6 +377,13 @@ def test_recover_pre_upgrade_route_once(pair, desktop, state):
     asyncio.run(sync._retry_batch(source, denied))
     assert not target.events
     source.config.peers["target"] = original
+    desktop.path.unlink()
+    asyncio.run(sync._retry_batch(source, denied))
+    assert len(target.events) == 1 and len(desktop.requests) == 1
+    assert len(sync._pending_closes(source.db_path)) == 1
+    target.events.clear()
+    desktop.path.write_text(json.dumps(desktop.desc))
+    desktop.path.chmod(0o600)
     asyncio.run(sync._retry_batch(source, denied))
     asyncio.run(sync._retry_batch(source, set()))
     assert target.events == [("source", dict(kind=sync.KIND, action="close", key=key))]
@@ -464,7 +471,8 @@ def test_mirror_over_isolated_mail_pair(origin_screen, mail_pair, desktop, scena
     import test_peer_mail as peers
 
     target, source = mail_pair
-    desktop.responses.insert(0, {"idle_seconds": 60 if scenario == "local" else 0})
+    # Equal idle times select both screens under the existing routing policy.
+    desktop.responses.insert(0, {"idle_seconds": 0})
     actor = source.register("TestSender", program="codex")
     args = dict(project_key=source.project_key, sender_name=actor["name"],
                 sender_token=actor["registration_token"], request_id="one", question="Example")
@@ -477,8 +485,10 @@ def test_mirror_over_isolated_mail_pair(origin_screen, mail_pair, desktop, scena
     node, screen, other = ((target, desktop, origin_screen) if scenario == "remote"
                            else (source, origin_screen, desktop))
     endpoint = node.mcp_url.removesuffix("/mcp") + sync.PATH
-    response = httpx.post(endpoint, json=signed(screen, **action(meta)), trust_env=False)
-    assert response.status_code == 200 and response.json()["state"] == "replied"
+    operation = "dismiss" if scenario == "local" else "reply"
+    response = httpx.post(endpoint, json=signed(screen, **action(meta, operation)), trust_env=False)
+    expected = "dismissed" if operation == "dismiss" else "replied"
+    assert response.status_code == 200 and response.json()["state"] == expected
     if scenario == "restart":
         assert len(other.requests) == 2
         target.proc = target.restart().proc

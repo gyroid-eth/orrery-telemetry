@@ -703,12 +703,22 @@ def _route(runtime, data, database_url, targets, deadline, pool):
         return [job.result(timeout=max(0, deadline - time.monotonic())) for job in jobs]
 
     screens = batch(lambda peer: _probe(runtime, peer, deadline), targets)
-    active = [p for p, r in zip(targets, screens) if "idle_seconds" in r]
+    active = {p: r["idle_seconds"] for p, r in zip(targets, screens) if "idle_seconds" in r}
     if not active:
         return _Unsent(status="disabled" if {"status": "disabled"} in screens else "app_offline")
-    # Probes exclude locked and unavailable displays. Every admitted screen
-    # gets its own receipt so an answer on any of them closes the others.
-    outcomes = batch(display, active)
+    outcomes = []
+    if None not in active.values():
+        best = min(active.values())
+        winners = [p for p, idle in active.items() if idle == best]
+        if len(winners) == 1:
+            result, = batch(display, winners)
+            if len(active) == 1 or result["status"] not in {
+                    "app_offline", "helper_unavailable", "display_failed",
+                    "mac_required", "unconfigured"}:
+                return result
+            del active[winners[0]]
+            outcomes.append(result)
+    outcomes.extend(batch(display, active))
     # Only an explicit pre-send failure is safe. A peer's status string
     # alone cannot attest that no bytes reached its desktop.
     if all(isinstance(result, _Unsent) for result in outcomes):
