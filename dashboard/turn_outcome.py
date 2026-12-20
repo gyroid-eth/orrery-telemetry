@@ -239,22 +239,52 @@ def _zstd_rows(path, limit=TAIL_BYTES):
     return _rows(data.decode("utf-8", "replace"))
 
 
+_CLAUDE_LOCAL_COMMAND_TAGS = (
+    "bash-input", "bash-stdout", "bash-stderr",
+    "command-name", "command-message", "command-args",
+    "local-command-stdout", "local-command-stderr", "local-command-caveat",
+)
+
+
+def _claude_local_command(text):
+    """True when the whole string is a Claude local command record."""
+    index = 0
+    found = False
+    while index < len(text):
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index == len(text):
+            break
+        tag = next((tag for tag in _CLAUDE_LOCAL_COMMAND_TAGS
+                    if text.startswith(f"<{tag}>", index)), None)
+        if tag is None:
+            return False
+        end = text.find(f"</{tag}>", index + len(tag) + 2)
+        if end < 0:
+            return False
+        index = end + len(tag) + 3
+        found = True
+    return found
+
+
 def _claude_input(row):
     """A user-side row that can start or continue a turn.
 
     Human and hook prompts are the common case.  A meta user row is a system
     reminder inside the current turn, not a new turn; treating it as a start
     would hide a terminal row immediately before it.  Tool results are part of
-    the assistant's current turn, not a new one.
+    the assistant's current turn, not a new one.  Local command records (for
+    example a successful /effort receipt) are not new turns either: they must
+    not hide the terminal error of the work that is still unfinished.
     """
     if (row.get("type") != "user" or row.get("isSidechain") is True
-            or row.get("isMeta")):
+            or row.get("isMeta") or row.get("rowSource") == "local"):
         return False
     content = (row.get("message") or {}).get("content")
     if isinstance(content, list):
         return not any(isinstance(block, dict) and block.get("type") == "tool_result"
                        for block in content)
-    return isinstance(content, str)
+    return isinstance(content, str) and not _claude_local_command(content)
 
 
 def _mapping(value):
