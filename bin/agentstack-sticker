@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Show or close an ORRERY Mail sticker without exposing the owner token.
+
+For agents that reach Mail over raw/direct MCP and must not read their own
+token file. The sender is AGENT_NAME. The Mail address, its bearer and the
+owner token all come from the installation this command belongs to, so another
+installation's settings in the shell cannot send its secrets here. The token is
+never printed: results are rebuilt from known values, failures are fixed labels.
+
+Usage
+-----
+  agentstack-sticker --request-id ID --question TEXT [--detail TEXT]
+      [--color coral|blue|gold|mint] [--file /abs/path]
+  agentstack-sticker --request-id ID --close
+
+Prints the result as JSON. Exit 0 when the sticker was stored, shown or
+closed, 1 otherwise, 2 on usage errors.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import re
+import runpy
+import subprocess
+import sys
+import unicodedata
+import urllib.request
+from urllib.parse import urlsplit
+
+PROG = "agentstack-sticker"
+HERE = pathlib.Path(__file__).resolve().parent
+INSTALL = HERE.parent
+# The same sender and request shapes Mail accepts for a sticker.
+AGENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")
+REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,48}")
+COLORS = ("coral", "blue", "gold", "mint")
+STATES = ("pending", "replied", "dismissed")
+SENT = ("shown",) + STATES
+STATUSES = SENT + (
+    "closed", "not_found", "conflict", "unconfirmed", "id_conflict", "rate_limited",
+    "disabled", "invalid", "mac_required", "helper_unavailable", "app_offline",
+    "display_failed", "storage_unavailable", "unconfigured")
+UNAVAILABLE_DOCS = (
+    "https://github.com/gyroid-eth/orrery/blob/master/docs/persistent-agents.md"
+    "#credential-unavailable"
+)
+
+
+class Refused(Exception):
+    """Carries only a fixed, non-secret reason label."""
+
+
+def _context(*arguments: str) -> str:
+    helper = INSTALL / "hooks" / "project-context.sh"
+    result = subprocess.run(
+        ["/bin/bash", str(helper), *arguments],
+        text=True, capture_output=True, check=False,
+    )
+    return result.stdout.rstrip("\n") if result.returncode == 0 else ""
+
+
+def _installed(name: str) -> str:
+    return _context("installed-env-value", name, str(INSTALL / "env.sh"))
+
+
+def _runtime_api() -> dict:
+    api = runpy.run_path(str(HERE / "lib" / "runtime_client.py"))
+    try:
+        client = api["configured"]()
+    except api["ClientError"]:
+        raise Refused("global-context-unavailable") from None
+    if client is not None and client.mode == "global":
+        raise Refused("global-mode-unsupported")
+    return api
+
+
+def _mail_url(api: dict) -> str:
+    """Only the installation's record decides where the token may go."""
+    value = _installed("AGENTSTACK_MCP_URL")
+    if not value:
+        raise Refused("mail-settings-unavailable")
+    try:
+        url = urlsplit(value)
+        if url.hostname == "localhost":  # the installer treats it as 127.0.0.1
+            url = url._replace(netloc=url.netloc.lower().replace("localhost", "127.0.0.1"))
+        if url.path.rstrip("/") not in ("/mcp", "/api"):
+            raise ValueError
+        return api["local_endpoint"](url.geturl())
+    except (ValueError, api["ClientError"]):
+        raise Refused("mail-url-not-local") from None
+
+
+def _owner_token(api: dict, name: str) -> str:
+    """The only credential source is the private file named after the sender."""
+    runtime = _installed("AGENTSTACK_RUNTIME_DIR")
+    directory = pathlib.Path(runtime).expanduser() if runtime else INSTALL / "runtime"
+    try:
+        words = api["read_private"](directory / f"agent_token_{name}").decode().split()
+    except api["ClientError"] as exc:
+        if str(exc) == "PRIVATE_FILE_UNSAFE":
+            raise Refused("credential-file-unsafe") from None
+        words = []
+    if len(words) != 1:
+        raise Refused("credential-unavailable")
+    return words[0]
+
+
+def _bearer_token() -> str:
+    mode = (_installed("AGENTSTACK_MAIL_HTTP_BEARER_MODE") or "auto").strip().lower()
+    if mode not in ("auto", "enabled", "disabled"):
+        raise Refused("bearer-mode-invalid")
+    if mode == "disabled":
+        return ""
+    token = ""
+    configured = _installed("AGENTSTACK_MAIL_ENV")
+    path = pathlib.Path(configured).expanduser() if configured else INSTALL / "mail" / ".env"
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            key, separator, value = line.partition("=")
+            if separator and key.strip() == "HTTP_BEARER_TOKEN":
+                token = value.strip().strip("\"'")
+                break
+    if not token and mode == "enabled":
+        raise Refused("bearer-token-unavailable")
+    return token
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        return None
+
+
+def _call(url: str, bearer: str, arguments: dict) -> dict:
+    """One send_sticker call. No proxy or redirect may receive the token."""
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if bearer:
+        headers["Authorization"] = f"Bearer {bearer}"
+    body = json.dumps({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "send_sticker", "arguments": arguments},
+    }).encode("utf-8")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    try:
+        request = urllib.request.Request(url, data=body, headers=headers)
+        with opener.open(request, timeout=30) as response:
+            reply = json.loads(response.read())
+        result = reply["result"]
+        failed = bool(result.get("isError"))
+    except Exception:
+        # The request may have reached Mail; a repeat with the same ID is safe.
+        raise Refused("mail-request-failed") from None
+    if failed:
+        # Server error text can quote the arguments, so only classify it.
+        text = json.dumps(result.get("content"))
+        if "active verified sender" in text or "not found" in text:
+            raise Refused("sender-not-verified")
+        if "nexpected keyword argument" in text or "Unknown tool" in text:
+            raise Refused("mail-too-old")
+        raise Refused("mail-rejected")
+    value = result.get("structuredContent")
+    if not isinstance(value, dict):
+        try:
+            value = json.loads(result["content"][0]["text"])
+        except Exception:
+            raise Refused("mail-response-invalid") from None
+    return value
+
+
+def _result(value: object) -> dict:
+    """Rebuild the reply from known values; no server string is passed through."""
+    if not isinstance(value, dict) or value.get("status") not in STATUSES:
+        raise Refused("mail-response-invalid")
+    shown = {"status": STATUSES[STATUSES.index(value["status"])]}
+    if value.get("state") in STATES:
+        shown["state"] = STATES[STATES.index(value["state"])]
+    for flag in ("stored", "verified_sender"):
+        if value.get(flag) is True:
+            shown[flag] = True
+    if type(value.get("code")) is int and value["code"] == 409:
+        shown["code"] = 409
+    return shown
+
+
+def _plain(value: str, limit: int) -> bool:
+    """One non-blank line without control or direction characters, as Mail requires."""
+    return (0 < len(value) <= limit and bool(value.strip())
+            and all(unicodedata.category(c) not in {"Cc", "Cs", "Zl", "Zp"}
+                    and (unicodedata.category(c) != "Cf" or c == "\u200d") for c in value))
+
+
+def _local_path(path: str) -> bool:
+    if not _plain(path, 1024) or not path.startswith("/") or "://" in path:
+        return False
+    parts = path.split("/")[1:]
+    return (parts[0].lower() not in {"volumes", "network", "net"}
+            and not {"", ".", ".."}.intersection(parts))
+
+
+def _arguments(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog=PROG, allow_abbrev=False,
+        description="Sends as AGENT_NAME to the ORRERY Mail on this computer only.")
+    parser.add_argument("--request-id", required=True)
+    parser.add_argument("--question")
+    parser.add_argument("--detail")
+    parser.add_argument("--color", choices=COLORS)
+    parser.add_argument("--file", help="file on this computer to reveal; other screens cannot open it")
+    parser.add_argument("--close", action="store_true",
+                        help="close your sticker after an answer arrived elsewhere")
+    args = parser.parse_args(argv)
+    if not REQUEST_ID.fullmatch(args.request_id):
+        parser.error("--request-id must be 1-48 ASCII letters, digits, '_' or '-'")
+    if args.close:
+        if any(v is not None for v in (args.question, args.detail, args.color, args.file)):
+            parser.error("--close takes only --request-id")
+    elif args.question is None or not _plain(args.question, 120):
+        parser.error("--question is required: one line, up to 120 characters")
+    if args.detail is not None and not _plain(args.detail, 240):
+        parser.error("--detail must be one line, up to 240 characters")
+    if args.file is not None and not _local_path(args.file):
+        parser.error("--file must be a plain absolute path on a local volume")
+    return args
+
+
+def _send(args: argparse.Namespace) -> int:
+    # An inherited bearer is not used; keep it out of every child process too.
+    os.environ.pop("MCP_AGENT_MAIL_TOKEN", None)
+    api = _runtime_api()
+    name = os.environ.get("AGENT_NAME", "")
+    if not AGENT_NAME.fullmatch(name):
+        raise Refused("agent-name-missing-or-invalid")
+    call = {"sender_name": name, "request_id": args.request_id}
+    project = _context("resolve-project-key", os.getcwd())
+    if project:
+        call["project_key"] = project
+    if args.close:
+        call.update(question="Close", close=True)
+    else:
+        call["question"] = args.question
+        for field in ("detail", "color", "file"):
+            if getattr(args, field) is not None:
+                call[field] = getattr(args, field)
+    url = _mail_url(api)
+    bearer = _bearer_token()
+    call["sender_token"] = _owner_token(api, name)
+    shown = _result(_call(url, bearer, call))
+    print(json.dumps(shown))
+    if args.close:
+        done = (shown["status"] == "closed" and shown.get("state") in ("replied", "dismissed")
+                and shown.get("verified_sender") is True)
+    else:
+        done = (shown["status"] not in ("closed", "not_found", "conflict")
+                and (shown.get("stored") is True or shown["status"] in SENT))
+    return 0 if done else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _arguments(argv)
+    try:
+        return _send(args)
+    except Refused as exc:
+        reason = str(exc)
+    except Exception:
+        # A traceback or exception message could quote a header or argument.
+        reason = "internal-error"
+    docs = f" docs={UNAVAILABLE_DOCS}" if reason == "credential-unavailable" else ""
+    print(f"{PROG}: reason={reason}{docs}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

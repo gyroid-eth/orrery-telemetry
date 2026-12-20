@@ -1,0 +1,33 @@
+/* Match the existing Reader dock and its 44px input targets. */
+.reader-input-bar {
+ --voice-inset: 9px;
+ --voice-hit: 44px;
+ --voice-accent: var(--amber);
+}
+.reader-input-bar [data-state="Listening"] { --voice-accent: color-mix(in srgb,#40c59f 68%,var(--ink)); }
+.reader-input-bar [data-state="Speaking"] { --voice-accent: color-mix(in srgb,#a289f6 72%,var(--ink)); }
+.voice-dock {padding:0 0 6px; font:14px/1.45 var(--reader-sans);color:var(--ink)}
+.voice-dock[hidden] {display:none}
+.voice-dock:not(:has(.voice-row)),.voice-row,.voice-modes,.voice-meter {display:flex;align-items:center}
+.voice-row {gap:5px}
+.voice-summary,.voice-note {flex:1;min-width:0;padding-inline:var(--voice-inset);overflow-wrap:anywhere}
+.voice-status,.voice-mode {display:block}
+.voice-status {font-size:16px;color:var(--voice-accent)}
+.voice-note,.voice-mode {font-size:12px;color:var(--ink-dim)}
+.voice-caption {padding:5px var(--voice-inset);overflow-wrap:anywhere;max-height:4.35em;overflow:auto}
+.voice-meter {gap:3px;color:var(--voice-accent);margin-inline-end:var(--voice-inset)}
+.voice-meter i {width:3px;border-radius:3px;background:currentColor}
+.voice-modes {background:var(--bg);border-radius:24px}
+.mobile .voice-button {
+ display:grid;place-items:center;flex:none;
+ width:var(--voice-hit);height:var(--voice-hit);padding:0;border:0;border-radius:50%;
+ color:var(--ink-dim);background:none;touch-action:manipulation;
+}
+.voice-button svg {width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+.mobile .voice-button[aria-pressed="true"] {color:var(--amber);background:color-mix(in srgb,var(--amber) 16%,transparent)}
+.mobile .voice-mic .voice-button {color:var(--ink)}
+.mobile .voice-mic[data-state] .voice-button {color:var(--bg);background:var(--voice-accent)}
+.mobile .voice-button:active {transform:scale(.94)}
+@media(max-width:350px){.voice-meter{display:none}}
+@media(prefers-reduced-motion:no-preference){.voice-meter i{transition:height 90ms linear}}
+.conversation-byline .voice-button {--voice-hit:44px;margin-block:-10px;color:var(--amber)}

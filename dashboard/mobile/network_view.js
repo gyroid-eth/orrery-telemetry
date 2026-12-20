@@ -55,7 +55,7 @@ class NetworkView{
   this.view={vx:0,vy:0,k:1};this.raf=0;this.hot=0;this.userView=false;this.onSelect=onSelect;this.onMailPair=onMailPair;this.pointerEnded=-Infinity;
   this.reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
   this.highlighted='';this.dragged='';this.draggedNodes=new Map();this.bgPointers=new Map();
-  this.peerSnap=null;this.peerFetchedAt=0;this.peerPending=false;this.graphSpawn=[];
+  this.peerSnap=null;this.peerFetchedAt=0;this.peerPending=false;this.peerRefreshRequested=false;this.graphSpawn=[];
   this.onOpen=onOpen;this.onPeerUpdate=onPeerUpdate;
   // The SVG's box is stable while the graph animates. Reading it per frame
   // forces layout; invalidate only when it can actually change.
@@ -99,7 +99,12 @@ class NetworkView{
   return {w:baseW,h:baseH};
  }
  pollPeerSnapshot(force=false){
-  if(this.peerPending||(!force&&Date.now()-this.peerFetchedAt<5000)||typeof fetch!=='function')return;
+  if(this.peerPending){
+   // Reopening settings only needs another request if this one fails.
+   if(force)this.peerRefreshRequested=true;
+   return;
+  }
+  if((!force&&Date.now()-this.peerFetchedAt<5000)||typeof fetch!=='function')return;
   this.peerPending=true;this.peerFetchedAt=Date.now();
   // A peer answer can stall without ever rejecting (one machine's roster is
   // slow while the page is busy). Without a deadline the pending flag would
@@ -110,7 +115,13 @@ class NetworkView{
   fetch('/view/peer-snapshot',{cache:'no-store',credentials:'same-origin',referrerPolicy:'no-referrer',
    signal:controller?controller.signal:undefined}).then(r=>r.ok?r.json():undefined).catch(()=>undefined).then(snap=>{
    settle();
-   if(snap===undefined){this.peerFetchedAt=0;return;}
+   const refresh=this.peerRefreshRequested;
+   this.peerRefreshRequested=false;
+   if(snap===undefined){
+    this.peerFetchedAt=0;
+    if(refresh)this.pollPeerSnapshot(true);
+    return;
+   }
    const next=snap&&snap.configured===true?snap:null, prev=this.peerSnap;
    this.peerSnap=next;
    if(this.snapshot&&(next||prev)){

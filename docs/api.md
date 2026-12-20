@@ -118,7 +118,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":84}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":85}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -128,9 +128,11 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 - `scope_mode` は API 62 から通常 Dashboard が返す Mail のスコープです。**`instance`（新しい方式・新規 install の既定）** は `mail_instance_id` で識別する単一の Mail 台帳、**`project`（古い方式・既存環境で維持）** は従来の project 単位の台帳です。`scope_mode` が無い旧応答は `project`（古い方式）として扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。
 
-ChatGPT の読み取りアダプターは、通常（standard）の API 37–50、52、53、55–84 と、fresh の API 34–50、52、53、55–84 に対応します。API 世代を検証してから次の範囲で読みます。
+API 85 では、既存の Peer Mail 中継に、手元の cockpit 用の WebSocket 経路 `/api/peer-relay/{machine}/voice/status` と `/api/peer-relay/{machine}/voice/ws` が加わります。どちらも `orrery-voice-v1` サブプロトコルが必要です。送信側の dashboard、受信側の Mail サービス、両側の cockpit を更新してください。スマホからのアクセスはオフのまま使えます。
 
-Dashboard を API 84 に更新する前に、同梱 MCP アダプターを先に更新し、再起動してください。API 83 までの旧アダプターは API 84 に接続すると、一覧の読み取りも停止します。
+ChatGPT の読み取りアダプターは、通常（standard）の API 37–50、52、53、55–85 と、fresh の API 34–50、52、53、55–85 に対応します。API 世代を検証してから次の範囲で読みます。
+
+Dashboard を API 85 に更新する前に、同梱 MCP アダプターを先に更新し、再起動してください。API 84 までの旧アダプターは API 85 に接続すると、一覧の読み取りも停止します。
 
 | アダプターと Dashboard | 結果 |
 |---|---|
@@ -261,7 +263,7 @@ dsh opt-inが有効な時だけ `providers` に `provider: "dsh"` を加える�
 
 API 65 は作業フォルダを制限した接続に `workspace_restricted: true` を返します。許可フォルダの外での `POST /api/spawn` は `connection_workspace_not_allowed` を返します。`GET /api/quotas` は OpenCode Go が設定されている場合に `opencode-go` の `rolling`・`weekly`・`monthly` の枠を返します。
 
-API 66 は、紐づけを確認済みの会話の最後の turn が出力上限・API エラー・利用上限（契約・セッション・週次などの枠やクレジットの枯渇）で終わり、agent が作業中でなく、その終端の後に Mail の活動が無いとき、roster row の nullable な `act_state` に `stalled` を返します。row は `stall_reason`（短い英語1文）、`stall_reason_code`（`max_tokens`・`api_error`・`usage_limit`）、`stall_at`（UTC epoch 秒）も持ちます。記録に回復時刻があれば `stall_reset`（短い文字列）も付きます。stalled を付けるのは稼働中で入力待ち（`act_state: wait`）の子だけで、終了した子には付けません。正常終了・承認待ち（`ask`）・質問中（`question`）は変わりません。読めない記録や紐づけの無い記録は stalled にせず unknown のままです。抑制には既存の `mail_active` を使うため、親への送信とは限らず、何らかの Mail 活動で消えます。
+API 66 は、紐づけを確認済みの会話の最後の turn が出力上限・API エラー・利用上限（契約・セッション・週次などの枠やクレジットの枯渇）で終わり、agent が作業中でなく、その終端の後に Mail の活動が無いとき、roster row の nullable な `act_state` に `stalled` を返します。row は `stall_reason`（短い英語1文）、`stall_reason_code`（`max_tokens`・`api_error`・`usage_limit`）、`stall_at`（UTC epoch 秒）も持ちます。記録に回復時刻があれば `stall_reset`（短い文字列）も付きます。stalled を付けるのは稼働中で入力待ち（`act_state: wait`）の子だけで、終了した子には付けません。正常終了・承認待ち（`ask`）・質問中（`question`）は変わりません。読めない記録や紐づけの無い記録は stalled にせず unknown のままです。抑制には既存の `mail_active` を使うため、親への送信とは限らず、何らかの Mail 活動で消えます。ローカルコマンドの記録（`/effort` の成功など）は新しい turn や指示として扱わないため、それだけでは stalled を解除しません。
 
 同一 origin の `GET /api/spawn-workspace?provider=…&dir=…` は選んだフォルダの可否だけを `{"allowed":true}` または `{"allowed":false}` で返します。`relayed: true` の接続は Computer use と Browser の初期値を Off にします。
 
@@ -441,7 +443,7 @@ legacy の各エージェント行に以下の表示用フィールドを追加�
 |---|---|---|
 | `cwd` | 絶対パスまたは `null` | tmux のアクティブペインを優先し、検証済みの会話や起動記録で補完します。 |
 | `model_id` | 正式 ID または `null` | Claude Code は本人の最後の assistant 記録、Codex CLI は入力欄直下の footer。Codex の表示名はローカルの catalog に一意な対応がある場合に変換します。dsh と Hermes は本人の起動記録を使います。 |
-| `effort` | 文字列または `null` | Claude Code は最後の assistant 記録のターン値か session 値、Codex CLI と dsh は判読できる現在の footer。Hermes の現在値は未確認です。 |
+| `effort` | 文字列または `null` | Claude Code は最後の assistant 記録のターン値かセッション値です。同じセッションでローカルの `/effort` が成功すると、次の応答まではその設定値を返します。初回応答の前も同様です。Codex CLI と dsh は判読できる現在の footer を使います。Hermes の現在値は未確認です。 |
 | `effort_unavailable`（API 74） | `unsupported`、`unreported`、または省略 | `unsupported` はモデルとハーネスの組み合わせに選べる段がない場合、`unreported` は能力を確認できない場合に返します。起動時のみ指定できる組み合わせは `efforts` に候補を返し、`effort_live` は有効になりません。 |
 | `harness_kind` | `claude`、`codex`、`antigravity`、`dsh`、`hermes` または `null` | 登録 `program` の CLI 名を正規化します。 |
 | `ctx_window_tokens` | 正の整数または `null` | 会話に紐づく JSON にウィンドウサイズがあればその値を使います。ほかの場合は観測できた `ctx_window` を省略表示の精度で換算します。 |

@@ -30,26 +30,26 @@ app = importlib.import_module("agentstack_mail.app")
 
 
 LIVE_PATTERN_SNAPSHOT = [
-    "10_Reference/Lit/=rico-guevaraHummingbirdTongueFluid2011=.md",
-    "10_Reference/MDPapers/Rico-Guevara and Rubega - 2011 - The hummingbird "
-    "tongue is a fluid trap, not a capillary tube.md",
-    "10_Reference/MDPapers/pdf-mistral-images/*[Rr]ico-[Gg]uevara*",
-    "../MDPapers-images/*[Rr]ico-[Gg]uevara*",
-    "10_Reference/Lit/=galloStigmergyBehavioralFlexibility2021a=.md",
-    "10_Reference/MDPapers/Gallo and Chittka - 2021 - Stigmergy versus "
-    "behavioral flexibility and planning in honeybee comb construction.md",
-    "10_Reference/MDPapers/pdf-mistral-images/*[Gg]allo*",
-    "../MDPapers-images/*[Gg]allo*",
-    "10_Reference/Lit/=aristoffWaterLappingFelines2011=.md",
-    "10_Reference/MDPapers/Aristoff et al. - 2011 - On the water lapping of "
-    "felines and the water running of lizards.md",
-    "10_Reference/MDPapers/pdf-mistral-images/*[Aa]ristoff*",
-    "../MDPapers-images/*[Aa]ristoff*",
-    "10_Reference/Lit/=huangEvolutionWrinklesHard2004=.md",
-    "10_Reference/MDPapers/Huang et al. - 2004 - Evolution of wrinkles in hard "
-    "films on soft substrates.md",
-    "10_Reference/MDPapers/pdf-mistral-images/*[Hh]uang*2004*",
-    "../MDPapers-images/*[Hh]uang*2004*",
+    "10_Reference/Lit/=quill-featherGardenGateWoodenLatch2011=.md",
+    "10_Reference/MDPapers/Quill-Feather and Bramblewick - 2011 - The garden gate "
+    "is a wooden latch, not a metal hinge.md",
+    "10_Reference/MDPapers/pdf-example-images/*[Qq]uill-[Ff]eather*",
+    "../MDPapers-images/*[Qq]uill-[Ff]eather*",
+    "10_Reference/Lit/=mossbrookStoringSharingGardenTools2021a=.md",
+    "10_Reference/MDPapers/Mossbrook and Tinselworth - 2021 - Storing compared with "
+    "sharing garden tools and arranging a small shed layout.md",
+    "10_Reference/MDPapers/pdf-example-images/*[Mm]ossbrook*",
+    "../MDPapers-images/*[Mm]ossbrook*",
+    "10_Reference/Lit/=puddleworthSweepingPorchesWatering2011=.md",
+    "10_Reference/MDPapers/Puddleworth et al. - 2011 - On the sweeping of "
+    "porches and the watering of window boxes.md",
+    "10_Reference/MDPapers/pdf-example-images/*[Pp]uddleworth*",
+    "../MDPapers-images/*[Pp]uddleworth*",
+    "10_Reference/Lit/=tumblewoodShelvesSmallClosets2004=.md",
+    "10_Reference/MDPapers/Tumblewood et al. - 2004 - Assembly of shelves in small "
+    "closets on wooden floors.md",
+    "10_Reference/MDPapers/pdf-example-images/*[Tt]umblewood*2004*",
+    "../MDPapers-images/*[Tt]umblewood*2004*",
 ]
 
 

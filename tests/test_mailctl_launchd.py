@@ -973,10 +973,97 @@ exec(compile(sys.stdin.read(), "<controller probe>", "exec"))
                 assert _runner_pid(pidfile) != process.pid
             else:
                 assert result.returncode == 1, result.stdout + result.stderr
-                reason = "alive but not listening yet" if case == "live-runner" else "other than the rendered runner"
+                reason = "alive but not listening yet" if case == "live-runner" else "cannot verify the rendered runner"
                 assert reason in result.stderr
                 assert pidfile.read_bytes() == old_record
                 assert not _ledger_pids(env), "controller started a second runner"
+        finally:
+            process.terminate()
+
+
+@pytest.mark.parametrize(
+    "case", ["reused", "same-boot", "unknown", "live-runner", "live-runner-old-record"]
+)
+def test_start_recovers_from_proven_pid_reuse_on_macos(cold_boot, tmp_path, case):
+    """The macOS branch against the real `ps`. `sys.platform` is set so it also
+    runs on Linux CI. A record from before a reboot cannot be written by a test
+    (ctime cannot be set), so those cases move only the pidfile's timestamps."""
+    env, pidfile = cold_boot(delay=0)
+    runner = Path(env["AGENTSTACK_MAIL_ENV"]).with_name("run-agentstack-mail.sh")
+    if case.startswith("live-runner"):
+        runner.write_text("read -r input\n")
+        command = ["/bin/bash", str(runner)]
+    else:
+        command = ["/bin/sleep", "90"]
+    with subprocess.Popen(command, stdin=subprocess.PIPE) as process:
+        try:
+            pidfile.parent.mkdir()
+            pidfile.write_text(f"{process.pid}\n{runner}\n")
+            pidfile.chmod(0o600)
+            old_record = pidfile.read_bytes()
+
+            python = tmp_path / "macos-fixture-python"
+            python.write_text(f"#!{sys.executable}\n" + r"""
+import os
+import subprocess
+import sys
+import types
+
+pidfile = os.environ["TEST_PIDFILE"]
+if sys.argv[1:3] != ["-", pidfile]:
+    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+
+case = os.environ["TEST_PID_CASE"]
+sys.platform = "darwin"
+if case in ("reused", "live-runner-old-record"):
+    real_fstat = os.fstat
+    inode = os.stat(pidfile).st_ino
+
+    def before_reboot(fd):
+        info = real_fstat(fd)
+        if info.st_ino != inode:
+            return info
+        day = 86_400 * 10**9
+        return types.SimpleNamespace(
+            st_mode=info.st_mode, st_uid=info.st_uid, st_ino=info.st_ino,
+            st_ctime_ns=info.st_ctime_ns - day, st_mtime_ns=info.st_mtime_ns - day)
+
+    os.fstat = before_reboot
+if case == "unknown":
+    def no_process_table(*args, **kwargs):
+        raise OSError("process table unavailable")
+
+    subprocess.run = no_process_table
+sys.argv = sys.argv[1:]
+exec(compile(sys.stdin.read(), "<controller probe>", "exec"))
+""")
+            python.chmod(0o700)
+            env.update(AGENTSTACK_PYTHON=str(python), TEST_PIDFILE=str(pidfile), TEST_PID_CASE=case)
+            result = _mailctl(env, "start")
+            assert process.poll() is None, "controller signaled the process named by the old record"
+            if case == "reused":
+                assert result.returncode == 0, result.stdout + result.stderr
+                assert "discarding stale pidfile" in result.stdout
+                assert "ORRERY Mail started" in result.stdout
+                assert _runner_pid(pidfile) != process.pid
+                return
+            assert result.returncode == 1, result.stdout + result.stderr
+            assert pidfile.read_bytes() == old_record
+            assert not _ledger_pids(env), "controller started a second runner"
+            if case.startswith("live-runner"):
+                assert "alive but not listening yet" in result.stderr
+                return
+            status = _mailctl(env, "status")
+            assert status.returncode == 1
+            assert result.stderr == status.stderr, "start and status worded the refusal differently"
+            assert f"Remove {pidfile} only after confirming that it is another process" in result.stderr
+            # stop shares the wording, so it must not read as "start instead".
+            stop = _mailctl(env, "stop")
+            assert stop.returncode == 1
+            assert stop.stderr == result.stderr
+            assert "to start Mail, then run 'agentstack-mailctl start'" in stop.stderr
+            assert pidfile.read_bytes() == old_record
+            assert process.poll() is None, "stop signaled a process it could not verify"
         finally:
             process.terminate()
 

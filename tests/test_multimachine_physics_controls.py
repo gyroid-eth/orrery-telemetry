@@ -488,6 +488,44 @@ console.log(JSON.stringify({initialHidden, loaded, hiddenOnOne, visibleOnTwo, af
     assert mob_got["hiddenAfterClear"] is True
 
 
+def test_mobile_settings_retries_a_pending_peer_request_only_on_failure() -> None:
+    got = _node("""
+global.window = {OrreryNetworkCore: require('./dashboard/network_core.js')};
+require('./dashboard/mobile/network_view.js');
+const twoMachines = {configured: true, machines: [{id: 'a'}, {id: 'b'}]};
+const response = status => ({status, ok: status === 200, json: async () => twoMachines});
+
+async function scenario(force, first, second) {
+  const view = Object.create(window.OrreryMobileNetwork.prototype);
+  view.map = new Map();
+  let visible = false;
+  view.syncControls = () => { visible = view.isMultiMachine(); };
+  const requests = [];
+  global.fetch = () => new Promise(resolve => requests.push(resolve));
+  view.pollPeerSnapshot();
+  // Reopening settings forces a refresh. Ordinary polls must not queue one.
+  view.pollPeerSnapshot(force);
+  view.pollPeerSnapshot(force);
+  const pending = requests.length;
+  requests[0](response(first));
+  await new Promise(setImmediate);
+  requests[1]?.(response(second));
+  await new Promise(setImmediate);
+  return {pending, total: requests.length, visible};
+}
+(async () => console.log(JSON.stringify({
+  recovered: await scenario(true, 503, 200),
+  failedAgain: await scenario(true, 503, 503),
+  succeeded: await scenario(true, 200),
+  ordinary: await scenario(false, 503),
+})))();
+""")
+    assert got["recovered"] == {"pending": 1, "total": 2, "visible": True}
+    assert got["failedAgain"] == {"pending": 1, "total": 2, "visible": False}
+    assert got["succeeded"] == {"pending": 1, "total": 1, "visible": True}
+    assert got["ordinary"] == {"pending": 1, "total": 1, "visible": False}
+
+
 def _find_chrome() -> str | None:
     configured = os.environ.get("AGENTSTACK_CHROME")
     if configured:

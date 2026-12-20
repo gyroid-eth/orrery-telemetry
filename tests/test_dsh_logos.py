@@ -39,6 +39,10 @@ def test_server_display_flag_follows_same_opt_in(tmp_path, monkeypatch):
         if not enabled:
             assert config == {'language': None, 'murmur': None}
         assert server._provider_of('deepseek-3.2') == 'deepseek'
+    for maker in ('meta', 'mistral'):
+        path = f'/assets/{maker}.svg'
+        assert server.THEME_ASSETS[path][0].endswith(f'dashboard/assets/{maker}.svg')
+        assert server.is_public_static(path) is True
 
 
 def test_network_cloud_off_on_and_explicit_local():
@@ -56,6 +60,31 @@ for(const enabled of [false,true]){
    localChatGLM:draw({provider:'local',model_raw:'chatglm3-6b'}),
    inklingDsh:draw({provider:'strata',locality:'local',model:'Inkling 2 Mini',model_raw:'inkling-2-mini',program:'dsh'}),
    inklingHermes:draw({provider:'local',model_raw:'thinkingmachines/Inkling-2-Mini',program:'hermes'}),
+   metaGlimmer:draw({provider:'local',model_raw:'muse-glimmer-1.5-30b',program:'hermes'}),
+   metaGlimmerUnc:draw({provider:'strata',locality:'local',model:'Glimmer 1.5',model_raw:'muse-glimmer-1.5-30b-uncensored',program:'dsh'}),
+   metaHF:draw({provider:'local',model_raw:'meta-models/Muse-Glimmer-1.5-30B',program:'codex'}),
+   metaSpark:draw({provider:'local',model_raw:'muse-spark-open-816b-a42b',program:'codex'}),
+   metaOllamaTag:draw({provider:'local',model_raw:'muse-glimmer:30b',program:'codex'}),
+   notMetaAmuse:draw({provider:'local',model_raw:'amuse-glimmer-1.5'}),
+   notMetaAmuseTag:draw({provider:'local',model_raw:'amuse-glimmer:30b'}),
+   notMetaMuseum:draw({provider:'local',model_raw:'museum'}),
+   notMetaGlimmer:draw({provider:'local',model_raw:'glimmer-test'}),
+   notMetaBareMuse:draw({provider:'local',model_raw:'my-muse'}),
+   museProvider:draw({provider:'muse',program:'orrery-muse',model:'deterministic'}),
+   mistralNemochonk:draw({provider:'local',model_raw:'nemochonk-nano-95b-heretic',program:'hermes'}),
+   mistralNemochonkHF:draw({provider:'strata',locality:'local',model:'Mistral 5 Nano',model_raw:'mistralai/NemoChonk-Nano-95B-A7B-Preview',program:'dsh'}),
+   mistralDisplay:draw({provider:'local',model:'Mistral 5 Nano',program:'codex'}),
+   mistralSmall:draw({provider:'local',model_raw:'mistral-small-4-119b'}),
+   mistralDevstralHF:draw({provider:'local',model_raw:'mistralai/Devstral-2-123B-Instruct-2512'}),
+   mistralOllamaTag:draw({provider:'local',model_raw:'mistral:latest'}),
+   nemochonkOllamaTag:draw({provider:'local',model_raw:'nemochonk:95b'}),
+   notMistralNemotron:draw({provider:'local',model_raw:'nemotron-3.5-decision-8b'}),
+   notMistralNemotronTag:draw({provider:'local',model_raw:'nemotron:latest'}),
+   notMistralPrefix:draw({provider:'local',model_raw:'demistral-7b'}),
+   notMistralSuffix:draw({provider:'local',model_raw:'mistralish'}),
+   notMistralSuffixTag:draw({provider:'local',model_raw:'mistralish:latest'}),
+   notMistralChonkSuffix:draw({provider:'local',model_raw:'nemochonkish'}),
+   notMistralChonkSuffixTag:draw({provider:'local',model_raw:'nemochonkish:latest'}),
    localDeepSeek:draw({provider:'local',model_raw:'deepseek-ai/DeepSeek-V3',program:'codex'}),
    unknown:draw({provider:'local',model_raw:'unknown',program:'codex'}),
    noLocal:draw({model:'Qwen3-Coder',program:'codex'})});
@@ -78,9 +107,22 @@ process.stdout.write(JSON.stringify(result));
         for harness in ('inklingDsh', 'inklingHermes'):
             assert len(nodes(state[harness], 'polygon')) == 1
             assert nodes(state[harness], 'image')[0]['attrs']['data-provider'] == 'thinking-machines'
-        for name in ('localXGLM', 'localChatGLM'):
+        for name in ('metaGlimmer', 'metaGlimmerUnc', 'metaHF', 'metaSpark', 'metaOllamaTag'):
             assert len(nodes(state[name], 'polygon')) == 1
-            assert not nodes(state[name], 'image')
+            assert nodes(state[name], 'image')[0]['attrs']['data-provider'] == 'meta'
+        assert not nodes(state['museProvider'], 'polygon')
+        assert nodes(state['museProvider'], 'image')[0]['attrs']['data-provider'] == 'muse'
+        for name in ('mistralNemochonk', 'mistralNemochonkHF', 'mistralDisplay', 'mistralSmall', 'mistralDevstralHF',
+                     'mistralOllamaTag', 'nemochonkOllamaTag'):
+            assert len(nodes(state[name], 'polygon')) == 1
+            assert nodes(state[name], 'image')[0]['attrs']['data-provider'] == 'mistral'
+        for name in ('localXGLM', 'localChatGLM',
+                     'notMetaAmuse', 'notMetaAmuseTag', 'notMetaMuseum', 'notMetaGlimmer', 'notMetaBareMuse',
+                     'notMistralNemotron', 'notMistralNemotronTag', 'notMistralPrefix',
+                     'notMistralSuffix', 'notMistralSuffixTag',
+                     'notMistralChonkSuffix', 'notMistralChonkSuffixTag'):
+            assert len(nodes(state[name], 'polygon')) == 1
+            assert not nodes(state[name], 'image'), name
         local = state['localQwen']
         assert len(nodes(local, 'polygon')) == 1
         assert 'provider-local-ring' in nodes(local, 'polygon')[0]['attrs']['class']
@@ -125,6 +167,8 @@ def test_demo_build_explicit_opt_in_keeps_default_empty(tmp_path):
         assert (out / 'assets/deepseek.svg').exists() is enabled
         assert (out / 'assets/qwen.svg').read_bytes() == (ROOT / 'dashboard/assets/qwen.svg').read_bytes()
         assert (out / 'assets/glm.svg').read_bytes() == (ROOT / 'dashboard/assets/glm.svg').read_bytes()
+        assert (out / 'assets/meta.svg').read_bytes() == (ROOT / 'dashboard/assets/meta.svg').read_bytes()
+        assert (out / 'assets/mistral.svg').read_bytes() == (ROOT / 'dashboard/assets/mistral.svg').read_bytes()
         marker = 'window.AGENTSTACK_DEMO_DSH=' + str(enabled).lower()
         assert marker in (out / 'index.html').read_text()
         # catalogも同じ配布fixtureを実行し、markerだけの対照にしない。

@@ -322,7 +322,10 @@ def project_event(raw, text_limit=MAX_TEXT, mail_limit=MAX_MAIL_BODY, issue=None
     images = project_markdown_images(raw.get('markdown_images'), image_bodies, issue)
     if images:
         result['markdown_images'] = images
-    refs = raw.get('references') if isinstance(raw.get('references'), list) else []
+    failed_show_files = (kind == 'tool' and role == 'assistant' and isinstance(raw.get('text'), str)
+                         and SHOW_FILES.fullmatch(raw['text']) and isinstance(step, dict)
+                         and step.get('status') == 'failed')
+    refs = raw.get('references') if isinstance(raw.get('references'), list) and not failed_show_files else []
     chips = []
     for r in refs[:8]:
         if not isinstance(r, dict) or not _label(r.get('label')):
@@ -384,7 +387,22 @@ def project_page(raw, issue=None, issue_diff=None, *, issue_detail=None):
     if provider not in ('claude', 'codex', 'dsh'):
         issue_diff = None
     projection = dict(issue=issue, issue_diff=issue_diff, provider=provider, issue_detail=issue_detail)
-    pairs = [(e, x) for x in items for e in (project_event(x, **projection),) if e]
+    failed_steps = {x['step']['id'] for x in items if isinstance(x, dict)
+                    and isinstance(x.get('step'), dict) and x['step'].get('phase') == 'result'
+                    and x['step'].get('status') == 'failed' and isinstance(x['step'].get('id'), str)
+                    and TOKEN.fullmatch(x['step']['id'])}
+    pairs = []
+    for x in items:
+        event = project_event(x, **projection)
+        if not event:
+            continue
+        if (event.get('kind') == 'tool' and event.get('role') == 'assistant'
+                and isinstance(event.get('text'), str) and SHOW_FILES.fullmatch(event['text'])
+                and isinstance(x, dict) and isinstance(x.get('step'), dict)
+                and x['step'].get('phase') == 'call' and x['step'].get('id') in failed_steps):
+            event.pop('files', None)
+            event.pop('shown', None)
+        pairs.append((event, x))
     trimmed = len(raw['events']) > 200 or len(pairs) > PAGE_EVENTS
     pairs = pairs[-PAGE_EVENTS:]
     limited = raw.get('limited') is True or trimmed

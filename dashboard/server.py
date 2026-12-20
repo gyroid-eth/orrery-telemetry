@@ -59,7 +59,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs, urlencode
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 84
+API_GENERATION = 85
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -7551,7 +7551,7 @@ def _child_sandbox_mode() -> str:
 def _codex_child_launch_flags(extra_dirs: list[str] | None = None, *,
                               standalone: bool = False, child: bool = True,
                               cwd: str | None = None) -> str:
-    """Sandbox / approval / network / --add-dir flags for a product-launched Codex.
+    """Sandbox, approval, network and writable roots for Codex resume.
 
     Parented starts use the common child sandbox setting and the configured child
     approval policy. Other starts retain the standalone sandbox behavior."""
@@ -7574,8 +7574,12 @@ def _codex_child_launch_flags(extra_dirs: list[str] | None = None, *,
     parts.append("-c check_for_update_on_startup=false")
     if network not in ("0", "off", "false", "no"):
         parts.append("-c sandbox_workspace_write.network_access=true")
-    parts += [f"--add-dir {shlex.quote(d)}"
-              for d in _codex_child_add_dirs(extra_dirs, cwd=cwd)]
+    # Codex 0.179 rejects --add-dir alongside an explicit sandbox on resume.
+    # Pass the roots as one TOML array scoped to this invocation (#1209).
+    roots = _codex_child_add_dirs(extra_dirs, cwd=cwd)
+    if roots:
+        setting = "sandbox_workspace_write.writable_roots=" + json.dumps(roots, ensure_ascii=False)
+        parts.append(f"-c {shlex.quote(setting)}")
     return " ".join(parts)
 
 
@@ -11139,6 +11143,8 @@ _AGY_WORK = re.compile(
 # During a turn with pending artifacts agy shows this row under the spinner.
 _AGY_TIP = re.compile(r"└ Tip: \S.*")
 _CLAUDE_WARNING_START = re.compile(r"( {2,})⚠️?[ \t]+(\S.*)")
+_CLAUDE_CHILD_TASK = re.compile(
+    r"  ◯ \S.* (?:\d+h )?(?:\d+m )?\d+s(?: · [↑↓] [\d.,]+[kKmM]? tokens)?")
 _CLAUDE_WRAPPED_PROGRESS = re.compile(
     r"\((?:running [^()·]{1,80} · )?(?:(\d+)h )?(?:(\d+)m )?(\d+)s"
     r"(?: · (?:[↑↓] [\d.,]+[kKmM]? tokens|thinking|thought for \d+s))*\)")
@@ -11953,6 +11959,19 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     def clipped_status(line):
         return _CLIPPED_CTX_STATUS_RE.search(line) is not None
 
+    def without_claude_task_list(rows):
+        # Only a complete list at the end of the pane belongs to the mode
+        # footer. Later output must still invalidate an old interrupt hint.
+        main = next((i for i, row in enumerate(rows) if row.rstrip() == "  ⏺ main"), None)
+        if main is None:
+            return rows
+        footer = next((row.rstrip() for row in reversed(rows[:main]) if row.strip()), "")
+        tasks = [row.rstrip() for row in rows[main + 1:] if row.strip()]
+        if (mode_footer(footer) and footer.endswith(" · ↓ to manage")
+                and tasks and all(_CLAUDE_CHILD_TASK.fullmatch(row) for row in tasks)):
+            return rows[:main]
+        return rows
+
     def status_boundary(value):
         return (_activity_boundary(value) or value.startswith(("●", "•"))
                 or (value and _is_activity_glyph(value[0])
@@ -12031,7 +12050,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
 
     composer = None
     verified_codex = None
-    codex_interrupt_footer = False
+    codex_interrupt_footer = claude_interrupt_footer = False
     codex_warning_suffix = claude_warning_suffix = False
     for index in range(len(lines) - 1, max(-1, len(lines) - CODEX_PROMPT_ROWS - 1), -1):
         # Draft lines are indented, even when they quote a terminal prompt.
@@ -12070,9 +12089,13 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
         if (not is_codex and index > 0 and index - 1 not in fenced_rows
                 and rule(lines[index - 1]) and suffix and rule(suffix[0])):
             warning = claude_warnings(index + 2)
+            suffix = without_claude_task_list(suffix)
         if all(i in warning or chrome(row) for i, row in enumerate(suffix, index + 1)):
             composer = index
             claude_warning_suffix = bool(warning)
+            if not is_codex:
+                footer = next((row.strip() for row in reversed(suffix) if row.strip()), "")
+                claude_interrupt_footer = mode_footer(footer) and interrupt_control(footer)
             break
     extended_codex_footer = verified_codex is not None and verified_codex.extended
     codex_composer = (composer is not None and lines[composer].startswith(("›", "»"))
@@ -12243,7 +12266,13 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             # Codex uses the same timed interrupt UI for MCP initialization.
             # It may append the exact background-terminal summary after the
             # hint; nothing else may follow it.
-            if width == 1 and codex_glyph:
+            if codex_glyph and (width == 1 or queue_removed):
+                if queue_removed:
+                    # Match the entire wrapped status exposed by an admitted queue,
+                    # not an exact-looking prefix followed by old output.
+                    if width != len(block):
+                        continue
+                    candidate = " ".join(row.strip() for row in label)
                 if timed_codex_work(candidate):
                     return "work", candidate
                 if codex_composer and (
@@ -12251,29 +12280,18 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
                     or _codex_truncated_work(candidate) is not None
                 ):
                     return "work", candidate
+                if queue_removed:
+                    continue
             if width > 1 and len(label[0].strip()) == 1:
                 candidate = label[0].strip() + " " + " ".join(row.strip() for row in label[1:])
-            # A verified Codex queue is removed only to expose its native
-            # status block. Do not let the legacy loose prefix matcher admit
-            # a row that the exact Codex checks above already rejected.
-            if queue_removed and codex_glyph:
-                if width > 1 and len(label[0].strip()) == 1 and (
-                    timed_codex_work(candidate)
-                    or _CODEX_BARE_WORK_RE.fullmatch(candidate)
-                    or _codex_truncated_work(candidate) is not None
-                ):
-                    return "work", candidate
-                continue
             match = _WORK_CODEX_RE.match(candidate) or _WORK_CLAUDE_TASK_RE.match(candidate)
             if match and "\n" not in candidate[match.end():].rstrip():
                 return "work", "\n".join(label)
     if composer is not None:
-        if lines[composer].startswith("❯"):
-            footer = next((row.strip() for row in reversed(lines[composer + 1:]) if row.strip()), "")
-            # Claude can keep the current turn's interrupt control visible
-            # between spinner renders. Check it after the spinner for timing.
-            if mode_footer(footer) and interrupt_control(footer):
-                return "work", ""
+        # Between spinner renders the interrupt control is the only evidence.
+        # Prefer the main spinner above for timing, never a child task's clock.
+        if claude_interrupt_footer:
+            return "work", ""
         return "wait", ""
 
     return current_modal_activity(current) or unknown, ""
@@ -17951,6 +17969,23 @@ def _with_peer_relay_deadline(timeout, request):
         raise
 
 
+def _connect_relay(cfg, peer, timeout):
+    parsed = urlparse(peer["base_url"])
+    ctx = ssl.create_default_context(cafile=peer["ca_cert_path"])
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(certfile=cfg["tls_cert_path"], keyfile=cfg["tls_key_path"])
+    conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, context=ctx, timeout=timeout)
+    try:
+        conn.connect()
+        peer_der = conn.sock.getpeercert(binary_form=True) if conn.sock is not None else None
+        if not peer_der or not hmac.compare_digest(hashlib.sha256(peer_der).hexdigest(), peer["cert_sha256"]):
+            raise _PeerSnapshotError(403, "certificate fingerprint mismatch")
+        return conn
+    except Exception:
+        conn.close()
+        raise
+
+
 def _mtls_peer_relay(
     cfg: dict,
     peer: dict,
@@ -17963,16 +17998,8 @@ def _mtls_peer_relay(
     *,
     connected=None,
 ) -> tuple[int, str, bytes, list[tuple[str, str]], str | None]:
-    parsed = urlparse(peer["base_url"])
-    ctx = ssl.create_default_context(cafile=peer["ca_cert_path"])
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    ctx.load_cert_chain(certfile=cfg["tls_cert_path"], keyfile=cfg["tls_key_path"])
-    conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, context=ctx, timeout=timeout)
+    conn = _connect_relay(cfg, peer, timeout)
     try:
-        conn.connect()
-        peer_der = conn.sock.getpeercert(binary_form=True) if conn.sock is not None else None
-        if not peer_der or not hmac.compare_digest(hashlib.sha256(peer_der).hexdigest(), peer["cert_sha256"]):
-            raise _PeerSnapshotError(403, "certificate fingerprint mismatch")
         if connected is not None:
             connected(conn.sock)
         headers: dict[str, str] = {"Connection": "close"}
@@ -19238,7 +19265,36 @@ class Handler(BaseHTTPRequestHandler):
             "application/json; charset=utf-8",
         )
 
+    def _voice_upgrade(self):
+        self.close_connection = True
+        rest = self.path[len(_PEER_RELAY_PREFIX):]
+        label, _, tail = rest.partition("/")
+        if (self.command != "GET" or not _PEER_LABEL_RE.fullmatch(label) or ".." in label
+                or tail not in ("voice/ws", "voice/status")):
+            return 404
+        if (not _is_loopback_client(self.client_address[0]) or "Origin" in self.headers
+                or self.headers.get("X-Orrery-Voice") != "1"):
+            return 403
+        cfg = _load_peer_snapshot_config()
+        peer = cfg and cfg["peers"].get(label)
+        if not peer:
+            return 403
+        try:
+            # The installer copies the Mail package's stdlib module next to server.py.
+            try:
+                import voice_relay
+            except ModuleNotFoundError:
+                from agentstack_mail import voice_relay
+            return voice_relay.forward(self, "/" + tail, lambda: _connect_relay(cfg, peer, 6))
+        except (OSError, ValueError, _PeerSnapshotError, ImportError):
+            return 503
+
     def _handle_peer_relay(self, method: str):
+        if self.headers.get("Upgrade"):
+            status = self._voice_upgrade()
+            if status:
+                self._send(status, b'{"error":"voice_unavailable"}', "application/json")
+            return
         parsed = _parse_peer_relay_request(method, self.path)
         if parsed is None:
             self._send(404, b'{"ok":false,"error":"not_found"}', "application/json; charset=utf-8")

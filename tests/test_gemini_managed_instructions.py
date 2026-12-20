@@ -85,11 +85,22 @@ def test_setup_writes_the_shared_block_and_keeps_other_servers(tmp_path):
     assert "# Applicability" in block and PROJECT in block
     before = target.read_bytes()
     assert before.count(b"`send_sticker`") == 1
-    assert b"call `send_sticker` once if available" in before
+    assert b"`send_sticker` once (non-sensitive)" in before
     prefix = before.replace(b'## Reading Notifications\n\n', b'## Reading Notifications\n\nA mail notification injected into your session comes in three shapes. Read\nthe shape before deciding whether to call `fetch_inbox`:\n\n')
     for prior in (b"", b'Decisions/actions require chat. Try available `send_sticker` (non-sensitive). Continue on failure.\n\n'):
         old = prefix[:prefix.index(b"## Asking the user")] + prior + prefix[prefix.index(b"## Showing Files"):]
         target.write_bytes(old)
+        assert _run(home, env).returncode == 0
+        assert target.read_bytes() == before
+    # Both released wordings are updated in place.
+    section = before[before.index(b"## Asking the user"):before.index(b"## Showing Files")]
+    assert b'/bin/agentstack-sticker" --request-id=ID --question="TEXT"' in section
+    for released in (b"When asking the user to choose or act, call `send_sticker` once if available "
+                     b"(non-sensitive summary only). Always ask in chat, even on failure.",
+                     b"For user decisions or actions, call `send_sticker` once if available "
+                     b"(non-sensitive summary only). Always ask in chat, even on failure. "
+                     b"Answered elsewhere? Reuse `request_id` with `close=true`."):
+        target.write_bytes(before.replace(section, b"## Asking the user\n\n" + released + b"\n\n"))
         assert _run(home, env).returncode == 0
         assert target.read_bytes() == before
     assert _run(home, env, "--check-instructions").returncode == 0

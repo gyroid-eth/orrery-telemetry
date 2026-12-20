@@ -620,6 +620,56 @@ def test_waiting_child_is_stalled_until_a_new_instruction(monkeypatch):
         _row(instruction={"ts": NOW - 5, "subject": "continue"}), NOW) == {}
 
 
+def _claude_error_then_local(local):
+    return [
+        {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 30)},
+        {"type": "assistant", "isApiErrorMessage": True,
+         "message": {"id": "m1", "model": "<synthetic>", "stop_reason": "stop_sequence",
+                     "content": [{"type": "text", "text": "API Error: ENOTFOUND"}]},
+         "timestamp": _iso(NOW - 20)},
+        {**local, "timestamp": _iso(NOW - 10)},
+    ]
+
+
+@pytest.mark.parametrize("local", [
+    {"type": "user", "sessionId": "session", "rowSource": "local", "isSidechain": False,
+     "message": {"content": "<local-command-stdout>Set effort level to medium"
+                            " (this session only): OK</local-command-stdout>"}},
+    {"type": "user", "message": {"content": "<command-name>/effort</command-name>\n"
+                                              "<command-message>effort</command-message>\n"
+                                              "<command-args>medium</command-args>"}},
+    {"type": "user", "message": {"content": "<local-command-stdout>Compacted"
+                                              " (ctrl+o to see full summary)</local-command-stdout>"}},
+])
+def test_claude_local_command_after_api_error_keeps_the_stall(tmp_path, local):
+    path = _write(tmp_path / "local-command.jsonl", _claude_error_then_local(local))
+    assert turn_outcome.observe("claude", path, now=NOW) == {
+        "state": "stalled", "reason": "api_error", "at": NOW - 20}
+
+
+def test_claude_prompt_quoting_a_local_command_is_still_an_instruction(tmp_path):
+    prompt = ("example: <local-command-stdout>Set effort level to medium"
+              " (this session only): OK</local-command-stdout>")
+    path = _write(tmp_path / "quoted-command.jsonl", _claude_error_then_local(
+        {"type": "user", "message": {"content": prompt}}))
+    assert turn_outcome.observe("claude", path, now=NOW) is None
+
+
+def test_stalled_turn_survives_local_command_with_waiting_pane(tmp_path):
+    rule = "─" * 58
+    pane = "\n".join([rule, "❯ ", rule, "  workspace | Opus 5.5 | ctx: 34% used",
+                      "  ⏵⏵ auto mode on (shift+tab to cycle)"])
+    assert server._parse_runtime(pane)["act_state"] == "wait"
+    path = _write(tmp_path / "wait-pane.jsonl", _claude_error_then_local(
+        {"type": "user", "sessionId": "session", "rowSource": "local", "isSidechain": False,
+         "message": {"content": "<local-command-stdout>Set effort level to medium"
+                                " (this session only): OK</local-command-stdout>"}}))
+    fields = server._stalled_turn_fields(_row(transcript_path=path), NOW)
+    assert fields["act_state"] == "stalled"
+    assert fields["stall_reason_code"] == "api_error"
+    assert fields["stall_at"] == NOW - 20
+
+
 def test_finished_rows_are_never_stalled(monkeypatch):
     monkeypatch.setattr(turn_outcome, "observe",
                         lambda *_a, **_k: {"state": "stalled", "reason": "max_tokens", "at": NOW - 10})

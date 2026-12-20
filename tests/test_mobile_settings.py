@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import datetime as dt
+import errno
 import json
 import os
 from pathlib import Path
@@ -278,6 +279,34 @@ def test_unsafe_or_unknown_settings_file_is_refused(env, monkeypatch):
 
 
 # --- apply: settings file and launchd job -----------------------------------
+
+@pytest.mark.parametrize('operation', ['fchmod', 'write'])
+def test_failed_save_closes_temporary_file_and_keeps_settings(env, monkeypatch, operation):
+    path = ms.settings_path()
+    before = path.read_bytes()
+    error = OSError('save failed')
+    failed_fd = None
+
+    def fail(fd, value):
+        nonlocal failed_fd
+        failed_fd = fd
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, operation, fail)
+        with pytest.raises(OSError) as caught:
+            ms.save({'send': False})
+    assert caught.value is error
+    try:
+        os.fstat(failed_fd)
+    except OSError as exc:
+        assert exc.errno == errno.EBADF
+    else:
+        os.close(failed_fd)
+        pytest.fail('temporary descriptor still open')
+    assert not list(path.parent.glob('.mobile.*'))
+    assert path.read_bytes() == before
+
 
 def test_turning_on_writes_a_private_file_and_a_job_that_runs_the_reader_with_it(env):
     result = turn_on()

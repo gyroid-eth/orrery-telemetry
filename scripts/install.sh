@@ -3149,6 +3149,7 @@ install_payload() {
   if [[ "$DRY_RUN" != true ]]; then
     mkdir -p "$DASHBOARD_DIR"
     cp "$REPO_ROOT/hooks/installed-env.py" "$DASHBOARD_DIR/installed-env.py"
+    cp "$REPO_ROOT/packages/agentstack_mail/src/agentstack_mail/voice_relay.py" "$DASHBOARD_DIR/voice_relay.py"
   fi
   plan "copy VERSION -> $INSTALL_DIR/VERSION"
   if [[ "$DRY_RUN" != true ]]; then
@@ -3224,6 +3225,8 @@ install_payload() {
       chmod +x "$BIN_DIR/agentstack-delegate-skill"
     fi
     cp "$REPO_ROOT/bin/agentstack-await-reply" "$BIN_DIR/agentstack-await-reply"
+    # Stickers for raw/direct agents, which may not read their own token file.
+    cp "$REPO_ROOT/bin/agentstack-sticker" "$BIN_DIR/agentstack-sticker"
     # Phone access helper; it creates no launchd job until the person turns
     # Phone access on (in Settings or with `agentstack-mobile apply`).
     cp "$REPO_ROOT/bin/agentstack-mobile" "$BIN_DIR/agentstack-mobile"
@@ -3241,7 +3244,7 @@ install_payload() {
       "$BIN_DIR/agentstack-merge-claude-mcp" \
       "$BIN_DIR/agent-start" "$BIN_DIR/agent-start-codex" "$BIN_DIR/agentstack-reregister" "$BIN_DIR/agentstack-enroll" \
       "$BIN_DIR/agentstack-persistent" "$BIN_DIR/agentstack-persistent-deliver" \
-      "$BIN_DIR/agentstack-preregister-child" "$BIN_DIR/agentstack-await-reply" "$BIN_DIR/agentstack-mobile" \
+      "$BIN_DIR/agentstack-preregister-child" "$BIN_DIR/agentstack-await-reply" "$BIN_DIR/agentstack-sticker" "$BIN_DIR/agentstack-mobile" \
       "$BIN_DIR/agentstack-codex-bootstrap" "$BIN_DIR/agentstack-resume" "$BIN_DIR/agentstack-purge-child-resume" "$BIN_DIR/agentstack-codex-setup" "$BIN_DIR/agentstack-claude-setup" \
       "$BIN_DIR/agentstack-mailctl" "$BIN_DIR/agentstack-peer-mail" "$BIN_DIR/agentstack-protected-roots"
   fi
@@ -3828,10 +3831,15 @@ PY
 }
 
 stop_new_agent_mail() {
-  local pid
-  pid="$(sed -n '1p' "$AGENT_MAIL_PIDFILE" 2>/dev/null || true)"
-  if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
-    kill "$pid" 2>/dev/null || true
+  if [[ -n "${NATIVE_MAIL_ENV:-}" && -n "${NATIVE_MAIL_RUNNER:-}" && -x "${BIN_DIR:-}/agentstack-mailctl" ]]; then
+    native_mailctl "$NATIVE_MAIL_ENV" "$NATIVE_MAIL_RUNNER" stop || return $?
+    return 0
+  fi
+  if [[ -n "${NATIVE_MAIL_SERVICE_ROOT:-}" && -f "${BIN_DIR:-}/lib/mail_log_runner.py" ]]; then
+    local cleanup_args=(--cleanup --service-root "$NATIVE_MAIL_SERVICE_ROOT")
+    [[ -z "${NATIVE_MAIL_RUNNER:-}" ]] || cleanup_args+=(--runner "$NATIVE_MAIL_RUNNER")
+    [[ "$(uname -s)" == "Darwin" ]] && command -v launchctl >/dev/null 2>&1 || cleanup_args+=(--include-service)
+    "$PYTHON_BIN" "$BIN_DIR/lib/mail_log_runner.py" "${cleanup_args[@]}" || return $?
   fi
   rm -f "$AGENT_MAIL_PIDFILE"
 }
@@ -4069,6 +4077,7 @@ initialize_native_mail_state() {
     "$NATIVE_MAIL_VENV/bin/agentstack-mail" &
   bootstrap_pid=$!
   while ! mcp_endpoint_listening && [[ "$attempts" -lt 150 ]]; do
+    kill -0 "$bootstrap_pid" 2>/dev/null || mcp_endpoint_listening || break
     sleep 0.2
     attempts=$((attempts + 1))
   done
@@ -4244,8 +4253,10 @@ payload = "\n".join([
     # `signals`; the fd-relative writer enforces 0700/0600 as well.
     "umask 077",
     "child_pid=''",
+    "stopping=0",
     "stop_runner() {",
-    "  trap - TERM INT",
+    "  stopping=1",
+    "  trap '' TERM INT",
     "  if [[ \"$child_pid\" =~ ^[0-9]+$ ]] && kill -0 \"$child_pid\" 2>/dev/null; then",
     "    kill \"$child_pid\" 2>/dev/null || true",
     "    wait \"$child_pid\" 2>/dev/null || true",
@@ -4253,12 +4264,19 @@ payload = "\n".join([
     "  exit 0",
     "}",
     "trap stop_runner TERM INT",
-    "while true; do",
+    "while [[ \"$stopping\" == 0 ]]; do",
     f"  {shlex.join(command)} &",
     "  child_pid=$!",
+    "  [[ \"$stopping\" == 0 ]] || stop_runner",
     "  wait \"$child_pid\" || true",
     "  child_pid=''",
-    "  sleep 5",
+    "  [[ \"$stopping\" == 0 ]] || exit 0",
+    "  sleep 5 &",
+    "  child_pid=$!",
+    "  [[ \"$stopping\" == 0 ]] || stop_runner",
+    "  wait \"$child_pid\" || true",
+    "  child_pid=''",
+    "  [[ \"$stopping\" == 0 ]] || exit 0",
     "done",
     "",
 ])
@@ -5646,8 +5664,8 @@ migrate_legacy_mail_watcher_lock() {
 stop_tmux_mail_watcher() {
   local watcher_session="${AGENTSTACK_MAIL_WATCHER_SESSION:-mail-watcher}"
   command -v tmux >/dev/null 2>&1 || return 0
-  if tmux has-session -t "$watcher_session" 2>/dev/null; then
-    tmux kill-session -t "$watcher_session" 2>/dev/null || true
+  if tmux has-session -t "=$watcher_session" 2>/dev/null; then
+    tmux kill-session -t "=$watcher_session" 2>/dev/null || true
     say "stopped the tmux mail-watcher session; the service unit takes over"
   fi
 } # end stop_tmux_mail_watcher
@@ -6672,17 +6690,27 @@ manifest.setdefault("components", {})["dashboard"] = {
 
 
 def _resolved_tool(name):
-    import shutil
+    import shutil, stat
 
     found = shutil.which(name)
     if not found:
         return None
     try:
-        candidate = pathlib.Path(found)
+        candidate = pathlib.Path(os.path.abspath(found))
+        candidate_info = candidate.lstat()
         real = candidate.resolve(strict=True)
         info = real.stat()
     except OSError:
         return None
+    if stat.S_ISLNK(candidate_info.st_mode):
+        if candidate_info.st_uid not in (0, os.getuid()):
+            return None
+        try:
+            parent_info = candidate.parent.stat()
+        except OSError:
+            return None
+        if parent_info.st_mode & 0o002:
+            return None
     if not real.is_file() or not os.access(real, os.X_OK):
         return None
     if info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022:
@@ -6705,7 +6733,10 @@ def _resolved_tool(name):
             if ancestor == ancestor.parent:
                 break
             ancestor = ancestor.parent
-    return str(real)
+    # Record the stable path found on PATH (for example
+    # /opt/homebrew/bin/tmux), not the versioned Cellar target a brew
+    # upgrade removes. Checks re-verify the link and its target each time.
+    return str(candidate)
 
 
 manifest["resolved_tools"] = {

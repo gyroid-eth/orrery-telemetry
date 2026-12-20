@@ -307,6 +307,7 @@ class El{
   };
  }
  get isConnected(){let n=this;while(n.parent)n=n.parent;return n===body;}
+ get childElementCount(){return this.children.length;}
  get textContent(){return this._text+this.children.map(c=>c.textContent).join('');}
  set textContent(v){this._text=String(v);this.children.forEach(c=>c.parent=null);this.children=[];}
  set innerHTML(v){throw Error('innerHTML must not be used');}
@@ -315,12 +316,15 @@ class El{
  append(...xs){for(const x of xs){x.parent?.children.splice(x.parent.children.indexOf(x),1);x.parent=this;this.children.push(x);}}
  insertBefore(x,ref){if(x===ref)return;if(!ref)return this.append(x);x.parent?.children.splice(x.parent.children.indexOf(x),1);x.parent=this;this.children.splice(this.children.indexOf(ref),0,x);}
  get nextElementSibling(){return this.parent?.children[this.parent.children.indexOf(this)+1]||null;}
+ get nextSibling(){return this.parent?.children[this.parent.children.indexOf(this)+1]||null;}
+ prepend(...xs){for(const x of xs.reverse())this.insertBefore(x,this.children[0]||null);}
+ before(x){if(!this.parent)return;x.parent?.children.splice(x.parent.children.indexOf(x),1);x.parent=this.parent;this.parent.children.splice(this.parent.children.indexOf(this),0,x);}
  contains(x){return this===x||this.children.some(c=>c.contains(x));}
  focus(){doc.activeElement=this;}
  getBoundingClientRect(){return {top:0,width:0};}
  remove(){if(this.parent){this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;}}
  replaceChildren(...xs){this.children.forEach(c=>c.parent=null);this.children=[];this._text='';this.append(...xs);}
- setAttribute(k,v){this.attrs[k]=String(v);} addEventListener(k,f){this.listeners[k]=f;}
+ setAttribute(k,v){this.attrs[k]=String(v);} getAttribute(k){return this.attrs[k]??null;} removeAttribute(k){delete this.attrs[k];} addEventListener(k,f){this.listeners[k]=f;}
  matches(sel){if(sel.startsWith('.'))return this.className.split(' ').includes(sel.slice(1));const m=/^\[data-id(?:="(.*)")?\]$/.exec(sel);if(m)return m[1]===undefined?'id' in this.dataset:this.dataset.id===m[1];return this.tagName===sel.toUpperCase();}
  querySelectorAll(sel){const scoped=sel.startsWith(':scope > ');const s=scoped?sel.slice(9):sel;const out=[];const walk=n=>{for(const c of n.children){if(c.matches(s))out.push(c);if(!scoped)walk(c);}};walk(this);return out;}
  querySelector(sel){return this.querySelectorAll(sel)[0]||null;}

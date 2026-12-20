@@ -539,6 +539,8 @@ def static_assets(root=HERE):
         '/mobile.css': (root/'mobile/mobile.css', 'text/css; charset=utf-8'),
         '/stickers.js': (root/'mobile/stickers.js', 'text/javascript; charset=utf-8'),
         '/mobile.js': (root/'mobile/mobile.js', 'text/javascript; charset=utf-8'),
+        '/reader_voice.js': (root/'mobile/reader_voice.js', 'text/javascript; charset=utf-8'),
+        '/reader_voice.css': (root/'mobile/reader_voice.css', 'text/css; charset=utf-8'),
         '/mobile-session-controls.js': (root/'mobile/session_controls.js', 'text/javascript; charset=utf-8'),
         '/mobile-session-controls.css': (root/'mobile/session_controls.css', 'text/css; charset=utf-8'),
         '/mobile-usage.js': (root/'mobile/usage.js', 'text/javascript; charset=utf-8'),
@@ -635,11 +637,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         policy={'shell':SHELL_CSP,'pane':PANE_CSP,'html':HTML_PREVIEW_CSP,
                 'media':"default-src 'none'; frame-ancestors 'self'"}.get(page,CSP)
+        mic = '()'
+        config = self.server.mobile_config
+        if page in {'shell', 'pane'} and config.input_enabled and config.history_enabled:
+            mic = '(self)'
+            # Explicitly pin WSS too for engines that distinguish HTTPS and WSS in 'self'.
+            endpoint = 'wss://' + config.public_origin.split('://', 1)[1] + '/view/voice/ws'
+            policy = policy.replace("connect-src 'self'", "connect-src 'self' " + endpoint)
         for key,value in [('Content-Type',mime),('Content-Length',str(length)),
                           ('Cache-Control',cache_control),('Content-Security-Policy',policy),
                           ('X-Content-Type-Options','nosniff'),('Referrer-Policy','no-referrer'),
                           ('X-Frame-Options','SAMEORIGIN' if page in {'pane','media'} else 'DENY'),
-                          ('Permissions-Policy','camera=(), microphone=(), geolocation=()'), *extra]:
+                          ('Permissions-Policy',f'camera=(), microphone={mic}, geolocation=()'), *extra]:
             self.send_header(key,value)
         self.end_headers()
 
@@ -672,7 +681,8 @@ class Handler(BaseHTTPRequestHandler):
             if not (self.command in {'GET','HEAD'} and target==self.path=='/'
                     and site==['cross-site'] and mode==['navigate'] and dest==['document']):
                 return False
-        if any(self.headers.get_all(h,[]) for h in ('Upgrade','Transfer-Encoding','X-HTTP-Method-Override','X-Method-Override','X-HTTP-Method')):return False
+        if self.headers.get_all('Upgrade') and not (self.command=='GET' and self.path=='/view/voice/ws'):return False
+        if any(self.headers.get_all(h,[]) for h in ('Transfer-Encoding','X-HTTP-Method-Override','X-Method-Override','X-HTTP-Method')):return False
         lengths=self.headers.get_all('Content-Length',[])
         if write:
             if self.path.startswith(PEER_RELAY_PREFIX):
@@ -707,6 +717,25 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._admitted():
             self._send(403,{'ok':False,'error':'request_denied'});return
+        if self.path in {'/view/voice/ws', '/view/voice/worklet.js'}:
+            config = self.server.mobile_config
+            if (self.command != 'GET' or not config.input_enabled or not config.history_enabled
+                    or not self.server.mobile_can_send()):
+                self._send(404, {'error':'not_found'});return
+            if self.path.endswith('.js'):
+                try:
+                    data = Upstream(config.cockpit_port)._read('/voice_worklet.js',
+                        ('text/javascript','application/javascript'), 128 * 1024)
+                except (OSError, ValueError):
+                    self._send(503, {'error':'voice_unavailable'});return
+                self._send(200, data, 'text/javascript; charset=utf-8');return
+            if __package__:
+                from . import mobile_voice
+            else:
+                import mobile_voice
+            if not self.headers.get_all('Origin') or not mobile_voice.valid_upgrade(self.headers):
+                self._send(403, {'error':'request_denied'});return
+            mobile_voice.connect(self);return
         if self.path.startswith(PEER_RELAY_PREFIX):
             self._peer_relay_get();return
         parts=urlsplit(self.path)
@@ -977,13 +1006,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self):self.do_GET()
 
-    def _project_stickers(self, page, *, summary=False):
+    def _sticker_partial_mask(self):
+        return self.headers.get_all('X-ORRERY-Mobile-Demo-Mask', []) == ['1']
+
+    def _project_stickers(self, page, *, summary=False, partial_mask=False):
         result = dict(page, writable=bool(self.server.mobile_can_send()) and page.get("writable", True) is True)
         if page.get('items'):
-            try:
-                mask = summary or self.server.mobile_demo.status().get('on') is not False
-            except (OSError, ValueError, TypeError, AttributeError):
+            if summary:
                 mask = True
+            else:
+                try:
+                    demo_on = self.server.mobile_demo.status().get('on')
+                    mask = not (demo_on is False or (demo_on is True and partial_mask))
+                except (OSError, ValueError, TypeError, AttributeError):
+                    mask = True
             if mask:
                 result['items']=[dict(row, name='', question='••••', detail='••••') for row in page['items']]
         return result
@@ -992,7 +1028,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.server.mobile_stickers:
                 page = self.server.mobile_stickers(action, **fields)
-                return self._project_stickers(page)
+                return self._project_stickers(page, partial_mask=self._sticker_partial_mask())
         except (ValueError, OSError, TypeError, http.client.HTTPException):
             pass
         return {'status':503}
@@ -1052,7 +1088,13 @@ class Handler(BaseHTTPRequestHandler):
             options={}
             if steer:options['steer']=True
             if instance_identity:options['instance_identity']=True
+            # Stamp on the destination relay, before dispatch. History can
+            # already contain the prompt when the adapter returns.
+            if operation=='commit':
+                received_ms=time.time_ns()//1_000_000
             result=self.server.mobile_input.call(operation,payload,**options)
+            if operation=='commit' and result.get('state')=='accepted':
+                result=dict(result,commit_received_ms=received_ms)
             self._send(200,result,utf8=operation in {'preview','session'})
         except Exception as error:
             # A lost response cannot establish whether a commit reached tmux.
@@ -1330,7 +1372,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if relay_path == '/view/stickers' and status == 200:
             try:
-                page = self._project_stickers(mobile_input.decode_json(raw_resp,max_bytes=512*1024))
+                page = self._project_stickers(
+                    mobile_input.decode_json(raw_resp,max_bytes=512*1024),
+                    partial_mask=self._sticker_partial_mask(),
+                )
                 raw_resp = json.dumps(page, separators=(',', ':')).encode()
                 ctype = 'application/json'
             except (ValueError, TypeError, AttributeError, KeyError):

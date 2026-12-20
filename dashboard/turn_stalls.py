@@ -111,6 +111,7 @@ class Monitor:
         samples = list(samples)
         # A quiet dashboard must not create the journal or take its lock.
         if not samples and not self.path.exists():
+            self._pending.clear()  # an empty scan still breaks "two in a row"
             return
         with self._lock, locked_events(self.path) as (rows, saved):
             changed = False

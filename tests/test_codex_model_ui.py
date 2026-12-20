@@ -120,6 +120,32 @@ def test_supported_effort_survives_model_change(provider):
     assert "gpt-6-luna" in result["note"] and "high" in result["note"]
 
 
+def test_effort_slider_distinguishes_unobserved_live_values_from_defaults(provider):
+    result = run_ui(provider, """
+const host=makeEl('effort'),levels=['low','high','xhigh'];
+function label(){
+  return [host.querySelector('.effort-value').textContent,
+          host.querySelector('.effort-range').attrs['aria-valuetext']];
+}
+out.labels=[{}, {value:null}, {value:''}, {value:'  '}, {value:'default'},
+            {value:'xhigh'}, {live:false,value:null}].map(options=>{
+  EffortSlider.mount(host,{levels,live:true,...options});
+  return label();
+});
+out.commits=[];
+EffortSlider.mount(host,{levels,live:true,onCommit:value=>out.commits.push(value)});
+const input=host.querySelector('.effort-range');
+input.value=1;
+input.dispatchEvent({type:'input'});
+out.selected=label();
+input.dispatchEvent({type:'change'});
+""")
+    expected = ["Not observed"] * 4 + ["Default", "X-high", "Default"]
+    assert result["labels"] == [[label, label] for label in expected]
+    assert result["selected"] == ["High", "High"]
+    assert result["commits"] == ["high"]
+
+
 def test_auto_selected_effort_does_not_replace_the_next_model_default(provider):
     provider["models"].append("gpt-lite")
     provider["model_efforts"]["gpt-lite"] = ["low", "medium"]

@@ -44,16 +44,24 @@ def assert_focus(js, wait, state, name='SampleAgent'):
     wait('testNetwork.raf===0')
     assert js('testNetwork.mode') == 'focus'
     assert js('testNetwork.selected') == name
-    peers = {}
-    for edge in state['snapshot']['graph']['edges']:
-        peer = edge['target'] if edge['source'] == name else edge['source'] if edge['target'] == name else None
-        if peer:
-            peers[peer] = peers.get(peer, 0) + edge['count']
-    assert js('[...testNetwork.map.keys()]') == [name] + sorted(peers, key=lambda p: (-peers[p], p))[:5]
+    # Desktop/mobile Focus expands to two undirected Mail/lineage hops.
+    agents = {a['name'] for a in state['snapshot']['agents']}
+    neighbors = {a: [] for a in agents}
+    for edge in list(state['snapshot']['graph']['edges']) + list(state['snapshot']['graph']['spawn']):
+        s, t = edge['source'], edge['target']
+        if s not in agents or t not in agents:
+            continue
+        if t not in neighbors[s]:
+            neighbors[s].append(t)
+        if s not in neighbors[t]:
+            neighbors[t].append(s)
+    direct = neighbors.get(name, [])
+    expected = list(dict.fromkeys([name, *direct, *(p2 for p in direct for p2 in neighbors.get(p, []))]))
+    assert js('[...testNetwork.map.keys()]') == expected
     assert js("document.querySelector('[data-mode=focus]').classList.contains('active')&&!document.querySelector('[data-mode=all]').classList.contains('active')")
     assert js("!testNetwork.userView&&document.querySelector('#agent-results').hidden&&document.querySelector('#agent-search').value===''")
     assert js("document.querySelector('#gsvg :focus')===null&&!document.querySelector('#gsvg').contains(document.activeElement)")
-    assert js("(()=>{const v=OrreryNetworkCore.fit(testNetwork.map,testNetwork.dimensions());return ['vx','vy','k'].every(key=>Math.abs(v[key]-testNetwork.view[key])<.001)})()")
+    assert js("(()=>{const v=OrreryNetworkCore.fit(testNetwork.map,testNetwork.dimensions(),{pad:testNetwork.portraitRadius(),insetX:testNetwork.crowdedFocus()?14:28,insetY:64,nsize:testNetwork.params.NSIZE,clouds:testNetwork.elements?.clouds});return ['vx','vy','k'].every(key=>Math.abs(v[key]-testNetwork.view[key])<.001)})()")
     assert not any(op in {'prepare', 'commit'} for op, _ in state['calls'])
 
 
@@ -165,9 +173,60 @@ def test_back_peels_file_preview_before_closing_graph_reader(phone):
     touch_node(client, js, wait)
     wait("document.querySelector('.previewable')!==null")
     js("document.querySelector('.previewable').click()")
-    wait("document.querySelector('.conversation-preview-text')!==null")
+    wait("document.querySelector('.conversation-preview-markdown')?.textContent.includes('File contents')")
     js('history.back()')
     wait("document.querySelector('.conversation-preview')===null")
     assert js("document.querySelector('#terminal-sheet').open&&testNetwork.mode==='all'")
     finish(js, wait, 'back')
     assert_focus(js, wait, state)
+
+
+@pytest.mark.parametrize('fullscreen', [False, True])
+@pytest.mark.parametrize('action', ['back', 'top-close', 'escape'])
+def test_closing_path_preview_returns_to_same_reader_and_scroll_position(phone, fullscreen, action):
+    client, js, wait, state = phone
+    setup_graph(js, wait, state)
+    path = '/fixture/outbox/report.md'
+    state['path_files'] = [path]
+    state['path_previews'] = {
+        path: dict(ok=True, kind='text', mime='text/plain', text='# Report\n\nBody text.\n',
+                   label='report.md', truncated=False),
+    }
+    state['events'] = [
+        dict(id=f'msg-{i}', kind='text', role='assistant' if i % 2 == 0 else 'user',
+             text=f'Message {i}\n\n' + (f'Saved to {path}.' if i == 6 else 'Filler line for scroll.'),
+             ts=f'2026-01-01T08:{i:02d}:00Z')
+        for i in range(1, 18)
+    ] + [dict(id='result', kind='text', role='assistant', text='Latest reply.', ts='2026-01-01T08:18:00Z')]
+    if fullscreen:
+        js("Object.defineProperty(document,'fullscreenEnabled',{configurable:true,value:false});document.querySelector('#graph-fullscreen').click()")
+        wait("document.documentElement.classList.contains('graph-fullscreen')")
+    touch_node(client, js, wait)
+    wait("document.querySelector('[data-id=msg-6] a[data-local-path]')!==null", 8)
+    js("document.querySelector('[data-id=msg-6]').scrollIntoView({block:'center'})")
+    top_before = js("document.querySelector('.conversation-list').scrollTop")
+    assert top_before > 0
+    js("document.querySelector('[data-id=msg-6] a[data-local-path]').click()")
+    wait("document.querySelector('.conversation-preview-markdown h1')?.textContent==='Report'")
+    if action == 'back':
+        js('history.back()')
+    elif action == 'top-close':
+        js("document.querySelector('.terminal-close').click()")
+    else:
+        js("document.querySelector('#terminal-sheet').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))")
+    wait("document.querySelector('.conversation-preview')===null")
+    assert js("document.querySelector('#terminal-sheet').open")
+    assert js("document.querySelector('#terminal-title').textContent") == 'SampleAgent'
+    assert js("Math.abs(document.querySelector('.conversation-list').scrollTop-" + json.dumps(top_before) + ")<1")
+    if fullscreen:
+        assert js("document.documentElement.classList.contains('graph-fullscreen')")
+        assert js("history.state?.orreryConversation===true")
+    # Subsequent Back/Close still closes the Reader and focuses the agent.
+    finish(js, wait, 'back' if action == 'back' else 'close')
+    wait('testNetwork.raf===0')
+    assert js('testNetwork.mode') == 'focus'
+    assert js('testNetwork.selected') == 'SampleAgent'
+    if fullscreen:
+        assert js("document.documentElement.classList.contains('graph-fullscreen')")
+        js('history.back()')
+        wait("!document.documentElement.classList.contains('graph-fullscreen')")

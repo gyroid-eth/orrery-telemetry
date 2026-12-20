@@ -1161,3 +1161,362 @@ def test_only_a_running_mail_older_than_the_checkout_is_called_out_of_date(tmp_p
             assert advice.stdout == ""
     finally:
         stack.teardown()
+
+
+def _live_runner_processes(service_root: pathlib.Path) -> list[tuple[int, int, str]]:
+    """Return [(pid, ppid, script_path)] for live run-agentstack-mail.sh under service_root."""
+    root_real = os.path.realpath(service_root)
+    root_norm = os.path.normpath(os.path.abspath(service_root))
+    proc = pathlib.Path("/proc")
+    found: list[tuple[int, int, str]] = []
+    if proc.is_dir():
+        uid = os.getuid()
+        for entry in proc.iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            try:
+                if entry.stat().st_uid != uid:
+                    continue
+                fields = (entry / "stat").read_bytes().rsplit(b") ", 1)[1].split()
+                if fields[0] == b"Z":
+                    continue
+                ppid = int(fields[1])
+                raw_cmd = (entry / "cmdline").read_bytes()
+            except (OSError, ValueError, IndexError):
+                continue
+            if not raw_cmd:
+                continue
+            argv = [
+                part.decode("utf-8", "surrogateescape")
+                for part in raw_cmd.rstrip(b"\0").split(b"\0")
+            ]
+            if not argv:
+                continue
+            script = ""
+            if os.path.isabs(argv[0]) and os.path.basename(argv[0]) == "run-agentstack-mail.sh":
+                script = argv[0]
+            elif os.path.basename(argv[0]) in {"sh", "bash", "zsh", "dash", "ksh"}:
+                for arg in argv[1:]:
+                    if arg.startswith("-"):
+                        if "c" in arg[1:]:
+                            break
+                        continue
+                    if os.path.isabs(arg) and os.path.basename(arg) == "run-agentstack-mail.sh":
+                        script = arg
+                    break
+            if not script:
+                continue
+            real = os.path.realpath(script)
+            norm = os.path.normpath(os.path.abspath(script))
+            if (
+                real.startswith(root_real + os.sep)
+                or norm.startswith(root_norm + os.sep)
+            ):
+                found.append((pid, ppid, real))
+        return found
+
+    done = subprocess.run(
+        ["/bin/ps", "-ww", "-axo", "pid=,ppid=,command="],
+        capture_output=True, text=True, check=True,
+    )
+    for line in done.stdout.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 3 or not (parts[0].isdigit() and parts[1].isdigit()):
+            continue
+        try:
+            argv = shlex.split(parts[2])
+        except ValueError:
+            continue
+        if not argv:
+            continue
+        script = ""
+        if os.path.isabs(argv[0]) and os.path.basename(argv[0]) == "run-agentstack-mail.sh":
+            script = argv[0]
+        elif os.path.basename(argv[0]) in {"sh", "bash", "zsh", "dash", "ksh"}:
+            for arg in argv[1:]:
+                if arg.startswith("-"):
+                    if "c" in arg[1:]:
+                        break
+                    continue
+                if os.path.isabs(arg) and os.path.basename(arg) == "run-agentstack-mail.sh":
+                    script = arg
+                break
+        if not script:
+            continue
+        real = os.path.realpath(script)
+        norm = os.path.normpath(os.path.abspath(script))
+        if real.startswith(root_real + os.sep) or norm.startswith(root_norm + os.sep):
+            found.append((int(parts[0]), int(parts[1]), real))
+    return found
+
+
+def _kill_process_tree(pid: int) -> None:
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def test_update_cleans_up_orphan_old_render_wrappers_and_leaves_foreign_home_untouched(tmp_path):
+    """--mail update removes stale/orphan old-render wrappers without touching another AGENTSTACK_HOME."""
+    stack = Stack(tmp_path)
+    stack.home.chmod(0o700)
+    old_venv = _candidate(stack.service_root, "fixture-old")
+    stale_venv = _candidate(stack.service_root, "fixture-stale")
+    _candidate(stack.service_root, "fixture-new")
+
+    # Separate isolated AGENTSTACK_HOME running its own Mail wrapper (negative control).
+    other_home = tmp_path / "other-home"
+    other_home.mkdir(mode=0o700)
+    other_service_root = other_home / ".agentstack" / "mail-service"
+    other_render = other_service_root / "renders" / "other-0000"
+    other_render.mkdir(parents=True)
+    other_runner = other_render / "run-agentstack-mail.sh"
+    other_runner.write_text(
+        "#!/usr/bin/env bash\nwhile true; do sleep 5; done\n",
+        encoding="utf-8",
+    )
+    other_runner.chmod(0o700)
+    other_proc = subprocess.Popen(
+        ["/bin/bash", str(other_runner)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+    orphan_procs: list[subprocess.Popen] = []
+    try:
+        _, old_render = _first_install(stack)
+
+        # Simulate an orphan old-render wrapper (like one left under systemd user manager)
+        # that uses the legacy foreground `sleep 5` loop and tries to respawn the old server.
+        stale_render = stack.service_root / "renders" / "fixture-stale-0000"
+        stale_render.mkdir(parents=True)
+        stale_env = stale_render / "service.env"
+        stale_env.write_text((old_render / "service.env").read_text(encoding="utf-8"), encoding="utf-8")
+        stale_env.chmod(0o600)
+        stale_runner = stale_render / "run-agentstack-mail.sh"
+        stale_runner.write_text(
+            "\n".join([
+                "#!/usr/bin/env bash",
+                "set -u",
+                "child_pid=''",
+                "stop_runner() {",
+                "  trap - TERM INT",
+                "  if [[ \"$child_pid\" =~ ^[0-9]+$ ]] && kill -0 \"$child_pid\" 2>/dev/null; then",
+                "    kill \"$child_pid\" 2>/dev/null || true",
+                "    wait \"$child_pid\" 2>/dev/null || true",
+                "  fi",
+                "  exit 0",
+                "}",
+                "trap stop_runner TERM INT",
+                "while true; do",
+                f"  {shlex.join([str(stale_venv / 'bin' / 'agentstack-mail-service'), 'foreground', '--server-executable', str(stale_venv / 'bin' / 'agentstack-mail'), '--env-file', str(stale_env), '--state-root', str(stack.state_root)])} &",
+                "  child_pid=$!",
+                "  wait \"$child_pid\" || true",
+                "  child_pid=''",
+                "  sleep 5",
+                "done",
+                "",
+            ]),
+            encoding="utf-8",
+        )
+        stale_runner.chmod(0o700)
+        orphan_procs.append(
+            subprocess.Popen(
+                ["/bin/bash", str(stale_runner)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        )
+        # Also simulate an orphan duplicate of the currently active old_render wrapper.
+        orphan_procs.append(
+            subprocess.Popen(
+                ["/bin/bash", str(old_render / "run-agentstack-mail.sh")],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        )
+        time.sleep(0.4)
+        assert len(_live_runner_processes(stack.service_root)) == 3
+
+        updated = stack.install("fixture-new", "--mail", "update")
+        assert updated.returncode == 0, updated.stdout + updated.stderr
+        assert _result_line(updated.stdout) == {
+            "result": "switched",
+            "mode": "update",
+            "from": "fixture-old",
+            "to": "fixture-new",
+            "running": "fixture-new",
+            "outage_s": _result_line(updated.stdout)["outage_s"],
+            "reason": "newer_build",
+        }
+
+        new_render = stack.render_of("fixture-new")
+        new_runner_real = os.path.realpath(new_render / "run-agentstack-mail.sh")
+        new_supervisor_pid = stack.pid()
+        assert stack.runner() == str(new_render / "run-agentstack-mail.sh")
+
+        # Wait past the legacy 5s respawn window to confirm nothing steals the port back.
+        time.sleep(6)
+        runners = _live_runner_processes(stack.service_root)
+        assert len(runners) == 1, runners
+        runner_pid, runner_ppid, runner_path = runners[0]
+        assert runner_path == new_runner_real
+        assert runner_ppid == new_supervisor_pid
+        assert runner_pid != orphan_procs[0].pid and runner_pid != orphan_procs[1].pid
+        for proc in orphan_procs:
+            assert proc.poll() is not None
+
+        status = subprocess.run(
+            [str(stack.home / ".agentstack" / "bin" / "agentstack-mailctl"), "status"],
+            env={k: v for k, v in stack.env.items() if not k.startswith("AGENTSTACK_MAIL_") and k != "AGENTSTACK_MCP_URL"},
+            text=True, capture_output=True, check=False, timeout=30,
+        )
+        assert status.returncode == 0, status.stdout + status.stderr
+        assert f"ORRERY Mail running (pid {new_supervisor_pid}," in status.stdout
+        assert _wait_health(stack.mail_url)["status"] == "ok"
+
+        # Negative control: separate AGENTSTACK_HOME wrapper must remain untouched.
+        assert other_proc.poll() is None
+        assert len(_live_runner_processes(other_service_root)) == 1
+    finally:
+        for proc in orphan_procs:
+            if proc.poll() is None:
+                _kill_process_tree(proc.pid)
+        if other_proc.poll() is None:
+            _kill_process_tree(other_proc.pid)
+        stack.teardown()
+
+
+def test_mail_survives_launching_subshell_exit_and_process_group_teardown(tmp_path):
+    """New Mail detaches into its own session so subshell exit/group teardown does not kill it."""
+    stack = Stack(tmp_path)
+    stack.home.chmod(0o700)
+    _candidate(stack.service_root, "fixture-old")
+    _candidate(stack.service_root, "fixture-new")
+    try:
+        _first_install(stack)
+
+        env = {**stack.env, "AGENTSTACK_MAIL_CANDIDATE_ID": "fixture-new"}
+        subshell = subprocess.Popen(
+            ["/bin/bash", str(INSTALLER), "--assume-yes", "--mail", "update"],
+            cwd=ROOT,
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        stdout, stderr = subshell.communicate(timeout=100)
+        assert subshell.returncode == 0, stdout + stderr
+        assert _result_line(stdout)["running"] == "fixture-new"
+
+        # Simulate a launching subshell/terminal tearing down its process group on exit.
+        try:
+            os.killpg(subshell.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        time.sleep(0.5)
+
+        new_pid = stack.pid()
+        assert os.getsid(new_pid) == new_pid
+        assert os.getsid(new_pid) != subshell.pid
+        runners = _live_runner_processes(stack.service_root)
+        assert len(runners) == 1, runners
+        assert runners[0][1] == new_pid
+        assert runners[0][2] == os.path.realpath(stack.render_of("fixture-new") / "run-agentstack-mail.sh")
+
+        status = subprocess.run(
+            [str(stack.home / ".agentstack" / "bin" / "agentstack-mailctl"), "status"],
+            env={k: v for k, v in stack.env.items() if not k.startswith("AGENTSTACK_MAIL_") and k != "AGENTSTACK_MCP_URL"},
+            text=True, capture_output=True, check=False, timeout=30,
+        )
+        assert status.returncode == 0, status.stdout + status.stderr
+        assert f"ORRERY Mail running (pid {new_pid}," in status.stdout
+        assert _wait_health(stack.mail_url)["status"] == "ok"
+    finally:
+        stack.teardown()
+
+
+def test_mailctl_stop_and_start_clean_up_orphan_wrappers_without_pidfile(tmp_path):
+    """agentstack-mailctl stop/start clean up orphaned wrappers even when pidfile is absent."""
+    stack = Stack(tmp_path)
+    stack.home.chmod(0o700)
+    old_venv = _candidate(stack.service_root, "fixture-old")
+    _candidate(stack.service_root, "fixture-new")
+
+    other_home = tmp_path / "other-home"
+    other_home.mkdir(mode=0o700)
+    other_service_root = other_home / ".agentstack" / "mail-service"
+    other_render = other_service_root / "renders" / "other-0000"
+    other_render.mkdir(parents=True)
+    other_runner = other_render / "run-agentstack-mail.sh"
+    other_runner.write_text("#!/usr/bin/env bash\nwhile true; do sleep 5; done\n", encoding="utf-8")
+    other_runner.chmod(0o700)
+    other_proc = subprocess.Popen(
+        ["/bin/bash", str(other_runner)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+    orphan_proc = None
+    try:
+        _, old_render = _first_install(stack)
+        # Switch to new so mailctl / env.sh point to fixture-new.
+        switched = stack.install("fixture-new", "--mail", "update")
+        assert switched.returncode == 0, switched.stdout + switched.stderr
+
+        mailctl = str(stack.home / ".agentstack" / "bin" / "agentstack-mailctl")
+        clean_env = {k: v for k, v in stack.env.items() if not k.startswith("AGENTSTACK_MAIL_") and k != "AGENTSTACK_MCP_URL"}
+
+        stopped = subprocess.run([mailctl, "stop"], env=clean_env, text=True, capture_output=True, check=False, timeout=60)
+        assert stopped.returncode == 0, stopped.stdout + stopped.stderr
+        assert not stack.pidfile.exists()
+
+        # Now start an orphan old-render wrapper directly (no pidfile) holding the port.
+        orphan_proc = subprocess.Popen(
+            ["/bin/bash", str(old_render / "run-agentstack-mail.sh")],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        _wait_health(stack.mail_url)
+        assert len(_live_runner_processes(stack.service_root)) == 1
+
+        # `mailctl stop` without a pidfile must stop the owned orphan wrapper and free the port.
+        stopped2 = subprocess.run([mailctl, "stop"], env=clean_env, text=True, capture_output=True, check=False, timeout=60)
+        assert stopped2.returncode == 0, stopped2.stdout + stopped2.stderr
+        assert _live_runner_processes(stack.service_root) == []
+        assert orphan_proc.poll() is not None
+
+        # Spawn another orphan old-render wrapper right before `mailctl start`.
+        orphan_proc = subprocess.Popen(
+            ["/bin/bash", str(old_render / "run-agentstack-mail.sh")],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        time.sleep(0.3)
+        started = subprocess.run([mailctl, "start"], env=clean_env, text=True, capture_output=True, check=False, timeout=60)
+        assert started.returncode == 0, started.stdout + started.stderr
+        assert orphan_proc.poll() is not None
+        runners = _live_runner_processes(stack.service_root)
+        assert len(runners) == 1, runners
+        assert runners[0][1] == stack.pid()
+        assert runners[0][2] == os.path.realpath(stack.render_of("fixture-new") / "run-agentstack-mail.sh")
+        assert other_proc.poll() is None
+    finally:
+        if orphan_proc is not None and orphan_proc.poll() is None:
+            _kill_process_tree(orphan_proc.pid)
+        if other_proc.poll() is None:
+            _kill_process_tree(other_proc.pid)
+        stack.teardown()

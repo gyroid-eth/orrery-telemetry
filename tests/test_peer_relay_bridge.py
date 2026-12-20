@@ -319,6 +319,80 @@ def _make_bridge_stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     }
 
 
+VOICE_HEADERS = {
+    "Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Version": "13",
+    "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Protocol": "orrery-voice-v1",
+    "X-Orrery-Voice": "1",
+}
+
+
+def test_peer_voice_upgrade(tmp_path, monkeypatch):
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    port = stack["dash_httpd"].server_port
+    config = stack["mobile_cfg_path"]
+
+    def masked(opcode, payload):
+        mask = b"abcd"
+        size = len(payload)
+        length = bytes([128 + size]) if size < 126 else b"\xfe" + size.to_bytes(2, "big")
+        return bytes([128 + opcode]) + length + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+
+    pcm = masked(2, b"\1" + bytes(640))
+    say = masked(1, b"tts:say:Preston:hello")
+    transcript = b'\x81\x10{"text":"hello"}'
+
+    class Voice(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            assert self.path in ("/voice/ws", "/voice/status")
+            assert self.headers["Origin"] == f"http://127.0.0.1:{self.server.server_port}"
+            if self.path == "/voice/status":
+                self.send_error(404)
+                return
+            self.send_response(101)
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Sec-WebSocket-Protocol", "orrery-voice-v1")
+            self.send_header("Sec-WebSocket-Accept", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+            self.end_headers()
+            self.close_connection = True
+            self.wfile.write(b"\x81\x05ready")
+            assert self.rfile.read(len(pcm)) == pcm
+            self.wfile.write(transcript)
+            assert self.rfile.read(len(say)) == say
+            self.wfile.write(b"\x82\x04RIFF")
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Voice) as voice:
+        threading.Thread(target=voice.serve_forever, daemon=True).start()
+        config.write_text(json.dumps({"access": False, "cockpit_port": voice.server_port}))
+        try:
+            prefix = "/api/peer-relay/node-b/"
+            for tail in ("ws", "voice/ws?machine=next", "voice/session", "voice/ws/extra", "view/history"):
+                assert _http_req(port, "GET", prefix + tail, headers=VOICE_HEADERS)[0] == 404
+                assert _mtls_req(stack["rt_b"].bound_port, "GET", "/v1/relay/" + tail,
+                                 ca_cert=stack["cb"]["cert_path"], client_cert=stack["ca"]["cert_path"],
+                                 client_key=stack["ca"]["key_path"], headers=VOICE_HEADERS)[0] == 404
+            assert _http_req(port, "GET", "/api/peer-relay/other/voice/ws", headers=VOICE_HEADERS)[0] == 403
+            assert _http_req(port, "GET", prefix+"voice/ws", headers={**VOICE_HEADERS, "Origin": f"http://127.0.0.1:{port}"})[0] == 403
+            assert _http_req(port, "GET", prefix+"voice/status", headers=VOICE_HEADERS)[0] == 426
+            with socket.create_connection(("127.0.0.1", port), timeout=6) as sock, sock.makefile("rb") as response:
+                headers = "".join(f"{k}: {v}\r\n" for k, v in VOICE_HEADERS.items())
+                sock.sendall(f"GET {prefix}voice/ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{headers}\r\n".encode())
+                assert b" 101 " in response.readline()
+                assert http.client.parse_headers(response)["Sec-WebSocket-Protocol"] == "orrery-voice-v1"
+                assert response.read(7) == b"\x81\x05ready"
+                sock.sendall(pcm)
+                assert response.read(len(transcript)) == transcript
+                sock.sendall(say)
+                assert response.read(6) == b"\x82\x04RIFF"
+            config.write_text(json.dumps({"cockpit_port": _unused_port()}))
+            assert _http_req(port, "GET", prefix+"voice/ws", headers=VOICE_HEADERS)[0] == 503
+        finally:
+            voice.shutdown()
+            _teardown_bridge_stack(stack)
+
+
 def _teardown_bridge_stack(stack: dict[str, Any]) -> None:
     stack["dash_httpd"].shutdown()
     stack["dash_httpd"].server_close()

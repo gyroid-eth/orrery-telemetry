@@ -1,7 +1,7 @@
 """Temporary ledgers, pinned loopback peers and an isolated desktop."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import hmac
 import json
 import os
@@ -184,6 +184,73 @@ async def _phone_commit_closes_one_exact_key(tmp_path, monkeypatch, desktop, kin
         config.clear_settings_cache()
 
 
+def test_owner_closes_only_its_own_sticker(tmp_path, monkeypatch, desktop):
+    asyncio.run(_owner_closes_only_its_own_sticker(tmp_path, monkeypatch, desktop))
+
+
+async def _owner_closes_only_its_own_sticker(tmp_path, monkeypatch, desktop):
+    from fastmcp import Client
+    path = tmp_path/"fixture.db"
+    for k, v in dict(ENV_FILE=tmp_path/"missing", DATABASE_URL="sqlite+aiosqlite:///"+str(path),
+                     DB=path, STORAGE_ROOT=tmp_path/"archive", NOTIFICATIONS_ENABLED="false",
+                     TOOLS_LOG_ENABLED="false").items():
+        monkeypatch.setenv("AGENTSTACK_MAIL_"+k, str(v))
+    # Two displays, then every later request acknowledges a close.
+    desktop.responses[:] = [{"status": "shown"}, {"status": "shown"}, {"status": "closed"}]
+    db.reset_database_state()
+    config.clear_settings_cache()
+    try:
+        async with Client(app.build_mcp_server()) as client:
+            project = str(tmp_path/"project")
+            async def call(name, **kw):
+                result = await client.call_tool(name, dict(project_key=project, **kw))
+                return result.structured_content or result.data
+            async def agent():
+                credential = uuid.uuid4().hex
+                actor = await call("register_agent", program="codex", model="fixture",
+                                   registration_token=credential)
+                return dict(sender_name=actor["name"], sender_token=credential)
+            def states():
+                with sqlite3.connect(path) as conn:
+                    return conn.execute("SELECT sender_name,state,question,detail FROM sticker_requests "
+                                        "ORDER BY created,rowid").fetchall()
+            def closes():
+                return [r["body"]["key"] for r in desktop.requests if r["body"].get("action") == "close"]
+            await client.call_tool("ensure_project", dict(human_key=project))
+            owner, other = await agent(), await agent()
+            close = dict(request_id="one", question="Resolve", close=True)
+            # No ledger exists before the first sticker.
+            assert await call("send_sticker", **owner, **close) == {"status": "not_found"}
+            await call("send_sticker", **owner, request_id="one", question="Private", detail="More")
+            owner_key = desktop.requests[0]["body"]["sync"]["key"]
+            # Another agent cannot name the owner's sticker, even with the same ID.
+            assert await call("send_sticker", **other, **close) == {"status": "not_found"}
+            await call("send_sticker", **other, request_id="one", question="Own")
+            assert (await call("send_sticker", **other, **close))["state"] == "dismissed"
+            assert [row[1] for row in states()] == ["pending", "dismissed"]
+            assert owner_key not in closes()
+            for extra in (dict(resolution={"action": "dismiss"}), dict(resolution={}),
+                          dict(detail=owner["sender_token"])):
+                assert await call("send_sticker", **owner, **close, **extra) == {"status": "invalid"}
+            assert await call("send_sticker", **owner, **dict(close, request_id="two")) == {"status": "not_found"}
+            assert states()[0][1] == "pending"
+            display = dict(detail="More", color="mint", file="/work/draft.png")
+            for attempt, extra in enumerate((display, {}), 1):
+                assert await call("send_sticker", **owner, **close, **extra) == {
+                    "status": "closed", "state": "dismissed", "verified_sender": True}
+                assert closes().count(owner_key) == attempt
+            assert states()[0] == (owner["sender_name"], "dismissed", None, None)
+            # Re-sending the original request never shows it again.
+            shown = len(desktop.requests)
+            again = await call("send_sticker", **owner, request_id="one", question="Private", detail="More")
+            assert again["status"] == "dismissed" and len(desktop.requests) == shown
+            with sqlite3.connect(path) as conn:
+                assert conn.execute("SELECT count(*) FROM messages").fetchone()[0] == 0
+    finally:
+        db.reset_database_state()
+        config.clear_settings_cache()
+
+
 @pytest.fixture
 def pair(tmp_path):
     ip = socket.gethostbyname("localhost")
@@ -293,6 +360,37 @@ def test_forward_close_and_reconcile(pair,desktop,connected):
     assert send(source,source)=={"status":"dismissed"}
 
 
+@pytest.mark.parametrize("state", ["dismissed", "replied"])
+def test_recover_pre_upgrade_route_once(pair, desktop, state):
+    source, target = pair
+    assert send(source, source)["status"] == "shown"
+    key = desktop.requests[0]["body"]["sync"]["key"]
+    denied = set()
+    asyncio.run(sync._retry_batch(source, denied))
+    assert not target.events  # Still pending.
+    with closing(sqlite3.connect(source.db_path)) as conn, conn:
+        conn.execute("DROP TABLE sticker_close_acks")
+        conn.execute("""UPDATE sticker_requests SET state=?, resolved=unixepoch()-60,
+                        revision=8, question=NULL, detail=NULL""", (state,))
+    original = source.config.peers["target"]
+    source.config.peers["target"] = NS(cert_sha256=secrets.token_hex(32))
+    asyncio.run(sync._retry_batch(source, denied))
+    assert not target.events
+    source.config.peers["target"] = original
+    desktop.path.unlink()
+    asyncio.run(sync._retry_batch(source, denied))
+    assert len(target.events) == 1 and len(desktop.requests) == 1
+    assert len(sync._pending_closes(source.db_path)) == 1
+    target.events.clear()
+    desktop.path.write_text(json.dumps(desktop.desc))
+    desktop.path.chmod(0o600)
+    asyncio.run(sync._retry_batch(source, denied))
+    asyncio.run(sync._retry_batch(source, set()))
+    assert target.events == [("source", dict(kind=sync.KIND, action="close", key=key))]
+    assert len(desktop.requests) == 2 and desktop.requests[1]["body"]["key"] == key
+    assert not sync._pending_closes(source.db_path)
+
+
 def test_legacy_display_fallback(tmp_path,desktop):
     node=ledger(tmp_path/"legacy.db","legacy")
     desc=desktop.desc.copy()
@@ -325,7 +423,8 @@ def test_mac_helper_metadata_and_authenticated_close(tmp_path, desktop, monkeypa
         signed(desktop, **action(meta, "dismiss"))))["state"] == "dismissed"
 
 
-def test_protocol_over_isolated_mail_pair(tmp_path_factory, monkeypatch, desktop):
+@pytest.fixture
+def mail_pair(tmp_path_factory, monkeypatch, desktop, request):
     """Run the two actual local Mail HTTP servers with an opt-in destination."""
     import test_peer_mail as peers
     import sys
@@ -334,32 +433,136 @@ def test_protocol_over_isolated_mail_pair(tmp_path_factory, monkeypatch, desktop
     start = peers._start_mail_node
 
     def configured(root, **kw):
+        path = root/"peer-mail.json"
+        config = json.loads(path.read_text())
+        desc = desktop.desc
         if kw["label"] == "peer-a":
-            path = root/"peer-mail.json"
-            path.write_text(json.dumps(dict(json.loads(path.read_text()), sticker_sources=["peer-b"])))
+            config["sticker_sources"] = ["peer-b"]
+        elif "origin_screen" in request.fixturenames:
+            config["sticker_targets"] = ["@self", config.pop("sticker_target")]
+            desc = request.getfixturevalue("origin_screen").desc
+        path.write_text(json.dumps(config))
+        if kw["label"] == "peer-a" or "origin_screen" in request.fixturenames:
             directory = root/"home"/".agentstack"/"runtime"
             directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             directory.mkdir(mode=0o700)
             descriptor = directory/"sticker-bridge.json"
-            descriptor.write_text(json.dumps(desktop.desc))
+            descriptor.write_text(json.dumps(desc))
             descriptor.chmod(0o600)
-        return start(root, **kw)
+        node = start(root, **kw)
+        node.restart = lambda: start(root, **kw)
+        return node
 
     monkeypatch.setattr(peers, "_start_mail_node", configured)
-    from contextlib import contextmanager
     host = socket.gethostbyname("localhost")
     fake = [(f"http://{host}:{port}", []) for port in peers._free_ports(2)]
-    with contextmanager(peers._start_pair)(tmp_path_factory, fake) as (target, source):
-        actor = source.register("TestSender",program="codex")
-        args = dict(project_key=source.project_key,sender_name=actor["name"],
-                    sender_token=actor["registration_token"],request_id="one",question="Example")
-        assert source.call("send_sticker",args)["status"] == "shown"
-        meta = desktop.requests[0]["body"]["sync"]
-        endpoint = target.mcp_url.removesuffix("/mcp")+sync.PATH
-        response = httpx.post(endpoint, json=signed(desktop,**action(meta,"dismiss")),trust_env=False)
-        assert response.status_code == 200 and response.json()["state"] == "dismissed"
-        assert source.call("send_sticker",args)["status"] == "dismissed"
-        assert len(desktop.requests) == 1
+    yield from peers._start_pair(tmp_path_factory, fake)
+
+
+@pytest.fixture
+def origin_screen(desktop):
+    with FakeBridge([{"idle_seconds": 0}, {"status": "shown"}, {"status": "closed"}]) as bridge:
+        bridge.desc = dict(desktop.desc, url=bridge.url, secret=secrets.token_hex(32))
+        yield bridge
+
+
+@pytest.mark.parametrize("scenario", ["local", "remote", "restart"])
+def test_mirror_over_isolated_mail_pair(origin_screen, mail_pair, desktop, scenario):
+    import test_peer_mail as peers
+
+    target, source = mail_pair
+    # Equal idle times select both screens under the existing routing policy.
+    desktop.responses.insert(0, {"idle_seconds": 0})
+    actor = source.register("TestSender", program="codex")
+    args = dict(project_key=source.project_key, sender_name=actor["name"],
+                sender_token=actor["registration_token"], request_id="one", question="Example")
+    assert source.call("send_sticker", args)["status"] == "shown"
+    meta = origin_screen.requests[1]["body"]["sync"]
+    assert len(desktop.requests) == 2 and desktop.requests[1]["body"]["sync"] == meta
+    if scenario == "restart":
+        target.proc.terminate()
+        target.proc.wait(timeout=8)
+    node, screen, other = ((target, desktop, origin_screen) if scenario == "remote"
+                           else (source, origin_screen, desktop))
+    endpoint = node.mcp_url.removesuffix("/mcp") + sync.PATH
+    operation = "dismiss" if scenario == "local" else "reply"
+    response = httpx.post(endpoint, json=signed(screen, **action(meta, operation)), trust_env=False)
+    expected = "dismissed" if operation == "dismiss" else "replied"
+    assert response.status_code == 200 and response.json()["state"] == expected
+    if scenario == "restart":
+        assert len(other.requests) == 2
+        target.proc = target.restart().proc
+        peers._wait_liveness(target.mcp_port, target.proc, log_path=target.log_path,
+                             deadline=time.monotonic() + 30)
+    deadline = time.monotonic() + (25 if scenario == "restart" else 2)
+    while len(other.requests) < 3 and time.monotonic() < deadline:
+        time.sleep(.05)
+    assert len(other.requests) == 3
+    close = other.requests[2]["body"]
+    assert close["action"] == "close" and close["key"] == meta["key"]
+    assert not {"question", "detail", "file", "color"}.intersection(close)
+
+
+def test_protocol_over_isolated_mail_pair(mail_pair, desktop):
+    target, source = mail_pair
+    actor = source.register("TestSender", program="codex")
+    args = dict(project_key=source.project_key, sender_name=actor["name"],
+                sender_token=actor["registration_token"], request_id="one", question="Example")
+    assert source.call("send_sticker", args)["status"] == "shown"
+    meta = desktop.requests[0]["body"]["sync"]
+    endpoint = target.mcp_url.removesuffix("/mcp") + sync.PATH
+    response = httpx.post(endpoint, json=signed(desktop, **action(meta, "dismiss")), trust_env=False)
+    assert response.status_code == 200 and response.json()["state"] == "dismissed"
+    assert source.call("send_sticker", args)["status"] == "dismissed"
+    assert len(desktop.requests) == 1
+
+
+@pytest.mark.parametrize("method", ["mcp", "cli"])
+def test_owner_close_over_isolated_mail_pair(mail_pair, desktop, tmp_path, method):
+    from dashboard import mobile_stickers
+
+    _, source = mail_pair
+    actor = source.register("TestSender", program="codex")
+    args = dict(project_key=source.project_key, sender_name=actor["name"],
+                sender_token=actor["registration_token"], request_id="decision-1")
+
+    def phone_items():
+        with closing(sqlite3.connect(source.db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            return mobile_stickers.page(conn)["items"]
+
+    show = dict(args, question="Example", color="mint")
+    assert source.call("send_sticker", show) == {"status": "shown", "stored": True}
+    key = desktop.requests[0]["body"]["sync"]["key"]
+    assert len(phone_items()) == 1
+    if method == "mcp":
+        # Omitting the required question fails before the owner close handler.
+        ok, error = source.call_raw("send_sticker", dict(args, close=True))
+        assert not ok and "question" in str(error)
+        other = source.register("OtherSender", program="codex")
+        wrong_owner = dict(args, question="Close", close=True, sender_name=other["name"],
+                           sender_token=other["registration_token"])
+        assert source.call("send_sticker", wrong_owner) == {"status": "not_found"}
+        assert len(phone_items()) == len(desktop.requests) == 1
+        result = source.call("send_sticker", dict(show, close=True))
+    else:
+        import test_sticker_cli as cli
+        home, tool, runtime = cli._install(tmp_path, source.mcp_url, source.project_key)
+        cli._store(runtime, actor["name"], actor["registration_token"])
+        proc = cli._run(tmp_path, home, tool, "--request-id", args["request_id"], "--close",
+                        AGENT_NAME=actor["name"], secrets=(actor["registration_token"],))
+        assert proc.returncode == 0, proc.stderr
+        result = json.loads(proc.stdout)
+    assert result == {"status": "closed", "state": "dismissed", "verified_sender": True}
+    assert not phone_items()
+    # The display notification can finish after the ledger commit returns.
+    deadline = time.monotonic() + sync.CLOSE_TIMEOUT
+    while len(desktop.requests) < 2 and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert len(desktop.requests) == 2
+    close = desktop.requests[1]["body"]
+    assert close["action"] == "close" and close["key"] == key
+    assert not {"question", "detail", "file", "color"}.intersection(close)
 
 
 def test_fanout_excludes_reporting_screen_and_unselected_peer(tmp_path, desktop):

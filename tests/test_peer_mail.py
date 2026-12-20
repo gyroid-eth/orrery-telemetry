@@ -722,7 +722,7 @@ def test_sticker_requires_active_owner_and_receiver_opt_in(mtls_pair, tmp_path, 
     schema = next(t["inputSchema"] for t in proxy.tool_definitions() if t["name"] == "send_sticker")
     assert schema["additionalProperties"] is False
     assert set(schema["required"]) == {"request_id", "question"}
-    assert schema["properties"].keys() == args.keys()
+    assert schema["properties"].keys() == args.keys() | {"close"}
     raw = proxy.agent_mail.tool_schemas()["send_sticker"]["inputSchema"]["properties"]
     for key, prop in schema["properties"].items():
         assert prop == raw[key].get("anyOf", [raw[key]])[0]
@@ -742,6 +742,11 @@ def test_sticker_requires_active_owner_and_receiver_opt_in(mtls_pair, tmp_path, 
     assert source.signals_for(name)
     inbox = source.call("fetch_inbox", dict(project_key=source.project_key, agent_name=name, include_bodies=True))
     assert [row["body_md"] for row in inbox if row["subject"] == "Sticker reply · decision-1"] == ["Second draft"]
+    # The same proxy passes `close`. The reply above already resolved this one,
+    # and a second sticker would hit the shared per-minute limit.
+    closed = _dispatch(proxy, "send_sticker", dict(
+        request_id="decision-1", question="Choose a draft?", close=True))
+    assert closed == {"status": "closed", "state": "replied", "verified_sender": True}
     rejected = _dispatch(proxy, "send_sticker", dict(args, color="amber"))
     assert rejected == {"status": "invalid", "reason": "Expected color: coral, blue, gold, mint"}
     if program == "codex":
