@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import argparse, json, os, re, shlex, socket, stat, subprocess, sys, tempfile, time
+import argparse, json, os, plistlib, re, shlex, socket, stat, subprocess, sys, tempfile, time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+from xml.parsers.expat import ExpatError
 
 sys.dont_write_bytecode = True
 
@@ -182,13 +183,29 @@ class SystemServiceController:
                 raise ServiceControlError(f"Timed out waiting for systemd unit {unit} to stop ({proc.stdout.strip()})")
             self._sleep(self._poll)
 
-    def _wait_launchd_running(self, domain: str, label: str) -> None:
+    def _launchd_job_is_one_shot(self, svc: ManagedService) -> bool:
+        if svc.id == "mail-autostart":
+            return True
+        if not svc.path:
+            return False
+        try:
+            definition = plistlib.loads(Path(svc.path).read_bytes())
+        except (OSError, ValueError, ExpatError):
+            return False
+        return isinstance(definition, dict) and definition.get("KeepAlive") is False
+
+    def _wait_launchd_running(self, domain: str, label: str, *,
+                              one_shot: bool = False) -> None:
         deadline = time.monotonic() + min(self._timeout, 5.0)
         while True:
             proc = self._run(["launchctl", "print", f"{domain}/{label}"], capture_output=True, text=True, timeout=10)
-            if proc.returncode == 0 and re.search(
-                    r"^\s*pid = [1-9]\d*", proc.stdout, re.M):
-                return
+            if proc.returncode == 0:
+                if re.search(r"^\s*pid = [1-9]\d*", proc.stdout, re.M):
+                    return
+                if one_shot and re.search(
+                        r"^\s*runs = [1-9]\d*\s*$", proc.stdout, re.M) and re.search(
+                        r"^\s*last exit code = 0\s*$", proc.stdout, re.M):
+                    return
             if time.monotonic() >= deadline:
                 raise ServiceControlError(f"{label} did not start")
             self._sleep(self._poll)
@@ -231,7 +248,8 @@ class SystemServiceController:
                                   f"Failed to bootstrap {svc.target}")
                 self._run_checked(["launchctl", "kickstart", f"{domain}/{svc.target}"],
                                   f"Failed to kickstart {svc.target}", timeout=15)
-                self._wait_launchd_running(domain, svc.target)
+                self._wait_launchd_running(
+                    domain, svc.target, one_shot=self._launchd_job_is_one_shot(svc))
         elif svc.kind == "systemd-user":
             self._run_checked(["systemctl", "--user", action, "--", svc.target], f"Failed to {action} {svc.target}")
             if action == "stop":

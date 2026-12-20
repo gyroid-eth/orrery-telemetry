@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import plistlib
 import shlex
 import socket
 import sqlite3
@@ -838,6 +839,42 @@ def test_launchd_start_reloads_an_already_loaded_job_from_its_plist(tmp_path):
     ops = [cmd[1] for cmd in calls]
     assert "bootout" in ops and "bootstrap" in ops and "kickstart" in ops
     assert ops.index("bootout") < ops.index("bootstrap") < ops.index("kickstart")
+
+
+def test_launchd_start_accepts_completed_one_shot_mail_autostart(tmp_path):
+    label = "org.example.mail-autostart"
+    plist = tmp_path / "mail-autostart.plist"
+    plist.write_bytes(plistlib.dumps({
+        "Label": label,
+        "ProgramArguments": ["/bin/true"],
+        "RunAtLoad": True,
+        "KeepAlive": False,
+        "StartInterval": 300,
+    }))
+    uid = os.getuid()
+    expected = f'Could not find service "{label}" in domain for user gui: {uid}'
+    started = {"value": False}
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        if cmd[:2] == ["launchctl", "print"]:
+            if not started["value"]:
+                return _proc(113, stderr=expected + "\n")
+            return _proc(0, stdout="state = not running\nruns = 1\nlast exit code = 0\n")
+        if cmd[:2] == ["launchctl", "bootstrap"]:
+            started["value"] = True
+            return _proc(0)
+        return _proc(0)
+
+    ctrl = cw.SystemServiceController(
+        platform="darwin", run_cmd=fake_run, sleep=lambda _s: None, timeout=0.05, poll_interval=0)
+    ctrl.start_service(
+        tmp_path,
+        cw.ManagedService("mail-autostart", "launchd", label, str(plist)))
+
+    ops = [cmd[1] for cmd in calls]
+    assert "bootstrap" in ops and "kickstart" in ops
 
 
 def test_launchd_start_reports_kickstart_failure(tmp_path):

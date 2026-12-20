@@ -4,4 +4,4 @@
 
 ### dashboard の launchd ジョブと nohup 記録を一つのサービスとして扱い、再起動を失敗扱いしないように修正
 
-切り替えの事前確認と再起動では、インストーラーの nohup 記録と `<prefix>.agentdashboard` の launchd ジョブを同じ dashboard として扱います。停止中の nohup 記録がある場合は起動中の launchd ジョブを優先し、systemd と nohup の両方が生きている場合も停止時に両方を止めて確認します。既に読み込まれている launchd ジョブは一度外して読み込み完了を待ってから plist で `bootstrap` し直し、`kickstart` の成否と現在の pid を確認します。
+切り替えの事前確認と再起動では、インストーラーの nohup 記録と `<prefix>.agentdashboard` の launchd ジョブを同じ dashboard として扱います。停止中の nohup 記録がある場合は起動中の launchd ジョブを優先し、systemd と nohup の両方が生きている場合も停止時に両方を止めて確認します。既に読み込まれている launchd ジョブは一度外して読み込み完了を待ってから plist で `bootstrap` し直し、`kickstart` の成否を確認します。常駐ジョブは現在の pid で、一度きりの autostart ジョブは `runs` と `last exit code = 0` で起動を確認します。
