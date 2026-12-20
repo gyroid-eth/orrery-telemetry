@@ -7551,7 +7551,7 @@ def _child_sandbox_mode() -> str:
 def _codex_child_launch_flags(extra_dirs: list[str] | None = None, *,
                               standalone: bool = False, child: bool = True,
                               cwd: str | None = None) -> str:
-    """Sandbox / approval / network / --add-dir flags for a product-launched Codex.
+    """Sandbox, approval, network and writable roots for Codex resume.
 
     Parented starts use the common child sandbox setting and the configured child
     approval policy. Other starts retain the standalone sandbox behavior."""
@@ -7574,8 +7574,12 @@ def _codex_child_launch_flags(extra_dirs: list[str] | None = None, *,
     parts.append("-c check_for_update_on_startup=false")
     if network not in ("0", "off", "false", "no"):
         parts.append("-c sandbox_workspace_write.network_access=true")
-    parts += [f"--add-dir {shlex.quote(d)}"
-              for d in _codex_child_add_dirs(extra_dirs, cwd=cwd)]
+    # Codex 0.179 rejects --add-dir alongside an explicit sandbox on resume.
+    # Pass the roots as one TOML array scoped to this invocation (#1209).
+    roots = _codex_child_add_dirs(extra_dirs, cwd=cwd)
+    if roots:
+        setting = "sandbox_workspace_write.writable_roots=" + json.dumps(roots, ensure_ascii=False)
+        parts.append(f"-c {shlex.quote(setting)}")
     return " ".join(parts)
 
 
