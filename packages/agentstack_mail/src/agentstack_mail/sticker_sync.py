@@ -27,6 +27,16 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS sticker_sync_routes (
     origin_instance TEXT, sender_id INTEGER, request_id TEXT, revision INTEGER,
     peer TEXT, inbound INTEGER, pin TEXT, PRIMARY KEY(origin_instance,sender_id,request_id,peer))"""
 
+# Older Mail writes routes with positional INSERTs. Keep that schema intact.
+ACKS = """CREATE TABLE IF NOT EXISTS sticker_close_acks (
+    origin_instance TEXT, sender_id INTEGER, request_id TEXT, peer TEXT,
+    PRIMARY KEY(origin_instance,sender_id,request_id,peer))"""
+
+
+def _ack(db, key, peer):
+    db.execute(ACKS)
+    db.execute("INSERT OR IGNORE INTO sticker_close_acks VALUES(?,?,?,?)", (*_values(key), peer))
+
 
 def valid_key(key):
     return (isinstance(key, dict) and set(key) == set(KEY)
@@ -144,24 +154,73 @@ def _close(key, deadline):
     return {"code": 200 if result == {"status": "closed"} else 503}
 
 
-def _notify(runtime, key, targets, exclude=None):
-    """Best-effort invalidation after commit. Reconciliation covers lost events."""
+def _send_close(runtime, path, key, peer, pin, deadline):
+    if not _allowed(runtime, peer, False, pin) or time.monotonic() >= deadline:
+        return
+    result = (_forward(runtime, peer, dict(action="close", key=key), deadline)
+              if peer else _close(key, deadline))
+    if result["code"] == 200:
+        # A failed write only causes a duplicate, idempotent close.
+        with closing(_db(path)) as db, db:
+            _ack(db, key, peer)
+    return result["code"]
+
+
+def _pending_closes(path):
+    with closing(_db(path)) as db, db:
+        db.row_factory = sqlite3.Row
+        columns = {r[1] for r in db.execute("PRAGMA table_info(sticker_sync_routes)")}
+        if "pin" not in columns or not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='sticker_requests'").fetchone():
+            return []
+        db.execute(ACKS)
+        # The route revision identifies the display, not a delivery watermark.
+        return db.execute("""SELECT r.* FROM sticker_sync_routes r JOIN sticker_requests s
+            USING (origin_instance,sender_id,request_id)
+            JOIN mail_instances m ON m.id=1 AND m.instance_id=r.origin_instance
+            LEFT JOIN sticker_close_acks a USING (origin_instance,sender_id,request_id,peer)
+            WHERE r.inbound=0 AND a.peer IS NULL AND s.state IN ('replied','dismissed')
+              AND s.resolved < unixepoch()-2 ORDER BY s.resolved""").fetchall()
+
+
+async def _retry_batch(runtime, denied):
+    offline = set()
+    for row in await asyncio.to_thread(_pending_closes, runtime.db_path):
+        peer = row["peer"]
+        key = {k: row[k] for k in KEY}
+        route = (*_values(key), peer)
+        if peer in offline or route in denied:
+            continue
+        code = await asyncio.to_thread(_send_close, runtime, runtime.db_path, key, peer,
+                                       row["pin"], time.monotonic() + CLOSE_TIMEOUT)
+        if code == 503:
+            offline.add(peer)
+        elif code == 403:
+            # A missing or forbidden inbound route is not a transport outage.
+            denied.add(route)
+
+
+async def retry_closes(runtime):
+    """Recover old and interrupted closes without replaying the question."""
+    denied = set()
+    while True:
+        try:
+            await _retry_batch(runtime, denied)
+        except (OSError, sqlite3.Error):
+            pass
+        await asyncio.sleep(10)
+
+
+def _notify(runtime, path, key, targets, exclude=None):
+    """Send immediately after commit. The background task retries missed closes."""
     try:
         deadline = time.monotonic() + CLOSE_TIMEOUT
-
-        def send(peer):
-            if time.monotonic() >= deadline:
-                return
-            if peer:
-                return _forward(runtime, peer, dict(action="close", key=key), deadline)
-            return _close(key, deadline)
-
-        destinations = [peer for peer, pin in targets
-                        if peer != exclude and _allowed(runtime, peer, False, pin)]
+        destinations = [(peer, pin) for peer, pin in targets if peer != exclude]
         if destinations:
             pool = ThreadPoolExecutor(max_workers=min(8, len(destinations)))
             try:
-                jobs = [pool.submit(send, peer) for peer in destinations]
+                jobs = [pool.submit(_send_close, runtime, path, key, peer, pin, deadline)
+                        for peer, pin in destinations]
                 # A committed action need not wait for a stalled display.
                 wait(jobs, timeout=max(0, min(CLOSE_FOREGROUND_WAIT, deadline - time.monotonic())))
             finally:
@@ -183,7 +242,7 @@ def phone_commit(runtime, url, handle):
                 WHERE s.handle=? AND s.state IN ('replied','dismissed') AND r.inbound=0""",
                 (handle,)).fetchall()
         if rows:
-            _notify(runtime, {k: rows[0][k] for k in KEY},
+            _notify(runtime, path, {k: rows[0][k] for k in KEY},
                     [(row["peer"], dict(row).get("pin")) for row in rows])
     except (OSError, sqlite3.Error):
         pass
@@ -260,6 +319,7 @@ def dispatch(runtime, path, message, peer=""):
                     return {"code": 403}
                 result, changed = _resolve(db, key, message)
                 if changed:
+                    _ack(db, key, peer)
                     targets = [(row["peer"], dict(row).get("pin")) for row in db.execute(
                         "SELECT * FROM sticker_sync_routes WHERE " + WHERE + " AND inbound=0", _values(key))]
         if route["inbound"]:
@@ -267,7 +327,7 @@ def dispatch(runtime, path, message, peer=""):
                 return _close(key, time.monotonic() + CLOSE_TIMEOUT)
             return _forward(runtime, route["peer"], message, time.monotonic() + 3)
         if changed:
-            _notify(runtime, key, targets, exclude=peer)
+            _notify(runtime, path, key, targets, exclude=peer)
         return result
     except (sqlite3.Error, OSError, ValueError):
         return {"code": 503}

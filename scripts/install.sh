@@ -3149,6 +3149,7 @@ install_payload() {
   if [[ "$DRY_RUN" != true ]]; then
     mkdir -p "$DASHBOARD_DIR"
     cp "$REPO_ROOT/hooks/installed-env.py" "$DASHBOARD_DIR/installed-env.py"
+    cp "$REPO_ROOT/packages/agentstack_mail/src/agentstack_mail/voice_relay.py" "$DASHBOARD_DIR/voice_relay.py"
   fi
   plan "copy VERSION -> $INSTALL_DIR/VERSION"
   if [[ "$DRY_RUN" != true ]]; then
@@ -5663,8 +5664,8 @@ migrate_legacy_mail_watcher_lock() {
 stop_tmux_mail_watcher() {
   local watcher_session="${AGENTSTACK_MAIL_WATCHER_SESSION:-mail-watcher}"
   command -v tmux >/dev/null 2>&1 || return 0
-  if tmux has-session -t "$watcher_session" 2>/dev/null; then
-    tmux kill-session -t "$watcher_session" 2>/dev/null || true
+  if tmux has-session -t "=$watcher_session" 2>/dev/null; then
+    tmux kill-session -t "=$watcher_session" 2>/dev/null || true
     say "stopped the tmux mail-watcher session; the service unit takes over"
   fi
 } # end stop_tmux_mail_watcher

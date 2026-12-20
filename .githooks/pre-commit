@@ -27,64 +27,83 @@ report() {
 }
 
 python3 - "$REPO_ROOT" "$AUTHOR" "$COMMITTER" <<'PY'
-import json, os, subprocess, sys
+import os, subprocess, sys
+from pathlib import Path
 
 repo, author, committer = sys.argv[1], sys.argv[2], sys.argv[3]
 
-# Split so this file does not contain the literals it refuses.
-IDENTIFIERS = [
-    ("username", b"shu" + b"toito"),
-    ("given name", b"shut" + b"o"),
-    ("machine name", b"shu" + b"tos-macbook"),
-    ("personal email", b"dr." + b"shu" + b"toito@gmail.com"),
-]
+# One UTF-8 literal per line. Prefix with "vault:", "hook:" or "orrery:"
+# for the historical blob exception or a check-specific entry.
+CONFIG = Path.home() / ".config" / "orrery" / "personal-identifiers"
+MISSING = "personal identifier check skipped (no ~/.config/orrery/personal-identifiers)"
+
+
+def _load_identifiers():
+    try:
+        lines = CONFIG.read_bytes().splitlines()
+    except FileNotFoundError:
+        return ()
+    common, vault, hook, orrery = [], [], [], []
+    groups = {b"vault": vault, b"hook": hook, b"orrery": orrery}
+    for line in lines:
+        if not line.strip():
+            continue
+        key, sep, value = line.strip().lower().partition(b":")
+        if not sep:
+            common.append(key)
+        elif key in groups and value.strip():
+            groups[key].append(value.strip())
+        else:
+            raise ValueError("Invalid personal identifier entry")
+    if not common:
+        raise ValueError("Expected at least one common personal identifier")
+    return tuple(common + vault + hook)
+
+
+IDENTIFIERS = _load_identifiers()
+if not IDENTIFIERS:
+    print("pre-commit:", MISSING, file=sys.stderr)
+
 ARCHIVE_MAGIC = (b"# v2 git bundle", b"# v3 git bundle", b"PACK")
-ALLOW = {"tests/test_no_personal_identifiers.py", ".githooks/pre-commit"}
+
 
 problems = []
 
-for label, pattern in IDENTIFIERS:
+for pattern in IDENTIFIERS:
     for who, ident in (("author", author), ("committer", committer)):
         if pattern in ident.lower().encode("utf-8", "replace"):
             problems.append(
-                f"{who} identity carries the {label}: set a publishing identity with "
+                f"{who} identity carries a personal identifier: set a publishing identity with "
                 f"`git config user.name` and `git config user.email` in this repository"
             )
 
 staged = subprocess.run(
-    ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
-    capture_output=True, text=True, cwd=repo,
-).stdout.split()
+    ["git", "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"],
+    capture_output=True, check=True, cwd=repo,
+).stdout.split(b"\0")[:-1]
 
-for path in staged:
-    if path in ALLOW:
-        continue
-    for label, pattern in IDENTIFIERS:
+for raw_path in staged:
+    path = os.fsdecode(raw_path)
+    for pattern in IDENTIFIERS:
         if pattern in path.lower().encode("utf-8", "replace"):
-            problems.append(f"{path}: the path carries the {label}")
+            problems.append("A staged path carries a personal identifier")
     blob = subprocess.run(
-        ["git", "show", f":{path}"], capture_output=True, cwd=repo
+        ["git", "show", f":{path}"], capture_output=True, check=True, cwd=repo
     ).stdout
     if blob[:16].startswith(ARCHIVE_MAGIC):
         problems.append(
-            f"{path}: this is a Git archive. It is a second repository inside this "
-            f"one, and no text search of this repository can read what is in it"
+            "A staged file: this is a Git archive. It is a second repository inside this "
+            "one, and no text search of this repository can read what is in it"
         )
         continue
     lowered = blob.lower()
-    for label, pattern in IDENTIFIERS:
+    for pattern in IDENTIFIERS:
         if pattern in lowered:
-            problems.append(f"{path}: contains the {label}")
+            problems.append("A staged file contains a personal identifier")
 
 if problems:
     print("\npre-commit: this commit would publish personal information.\n", file=sys.stderr)
     for problem in problems:
         print(f"  {problem}", file=sys.stderr)
-    print(
-        "\nFix the content, or if this is a deliberate exception add it to ALLOW in\n"
-        ".githooks/pre-commit with a reason. `--no-verify` skips this check and is\n"
-        "how the history got laundered last time.\n",
-        file=sys.stderr,
-    )
     sys.exit(1)
 PY

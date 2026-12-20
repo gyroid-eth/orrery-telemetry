@@ -528,3 +528,23 @@ console.log(JSON.stringify({
     assert got["mixed"] == {"prefix": "", "a": "LocalA", "b": "Beta@node-b"}
     assert got["local"] == {"prefix": "", "a": "LocalA", "b": "LocalB"}
     assert got["unknown"] == {"prefix": "", "a": "Alpha@node-z", "b": "Beta@node-z"}
+
+
+def test_quiet_cross_machine_children_use_visible_parent_party():
+    got = _node("""
+const c=require('./dashboard/network_core.js');
+const machines=[{id:'m1',slug:'east',isLocal:true},{id:'m2',slug:'west',isLocal:false}];
+const agent=(name,m,parent)=>({name,machine_id:m,isLocal:m==='m1',party_key:m+name,
+  parent_agent:parent&&'Lead@'+(parent==='m1'?'east':'west'),
+  parent_party:parent&&{name:'Lead',machine_id:parent}});
+const agents=[agent('Lead','m1'),agent('Lead','m2'),agent('Quiet','m2','m1'),agent('Other','m1','m2')];
+const snap={configured:true,synthetic:false,machines,agents,messages:[]};
+const nodes=[{name:'Lead'},{name:'Other'},{name:'Local'}];
+const spawn=[{source:'Lead',target:'Local',type:'spawn'}];
+const merge=s=>c.mergePeerSnapshot(nodes,[],spawn,s).spawn;
+console.log(JSON.stringify([merge(snap),merge(null),merge({...snap,agents:agents.slice(2)})]));
+""")
+    local = {"source": "Lead", "target": "Local", "type": "spawn"}
+    assert got == [[local, {"source": "Lead", "target": "Quiet@west", "count": 1},
+                    {"source": "Lead@west", "target": "Other", "count": 1}],
+                   [local], [local, {"source": "Lead", "target": "Quiet@west", "count": 1}]]
