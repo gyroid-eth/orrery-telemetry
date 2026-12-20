@@ -74,6 +74,8 @@
     <string>__GEMINI_STANDALONE_SANDBOX__</string>
     <key>AGENTSTACK_CODEX_CHILD_APPROVAL</key>
     <string>__CODEX_CHILD_APPROVAL__</string>
+    <key>AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY</key>
+    <string>__CODEX_CHILD_CONFIG_OVERLAY__</string>
     <key>AGENTSTACK_CHILD_DEFAULT_TOOLS</key>
     <string>__CHILD_DEFAULT_TOOLS__</string>
     <key>AGENTSTACK_CODEX_NETWORK</key>

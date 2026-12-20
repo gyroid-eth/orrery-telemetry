@@ -5848,6 +5848,7 @@ render_launchd_plist() {
       __CHILD_SANDBOX__ "$CHILD_SANDBOX_SETTING"
       __GEMINI_STANDALONE_SANDBOX__ "${GEMINI_STANDALONE_SANDBOX_SETTING:-}"
       __CODEX_CHILD_APPROVAL__ "$CODEX_CHILD_APPROVAL_SETTING"
+      __CODEX_CHILD_CONFIG_OVERLAY__ "$CODEX_CHILD_CONFIG_OVERLAY_SETTING"
       __CODEX_NETWORK__ "$CODEX_NETWORK_SETTING"
       __CHILD_DEFAULT_TOOLS__ "$CHILD_DEFAULT_TOOLS_SETTING"
       __CODEX_ADD_DIRS__ "$CODEX_ADD_DIRS_SETTING"
@@ -5872,7 +5873,7 @@ render_launchd_plist() {
       __PATH__ "$PATH_VALUE"
     )
     "$PYTHON_BIN" - "$REPO_ROOT/dashboard/agentdashboard.plist.template" "$destination" \
-      "$CODEX_CHILD_CONFIG_OVERLAY_SETTING" "${pairs[@]}" <<'PY'
+      "${pairs[@]}" <<'PY'
 import os
 import pathlib
 import sys
@@ -5880,21 +5881,12 @@ import xml.sax.saxutils
 
 src = pathlib.Path(sys.argv[1])
 dst = pathlib.Path(sys.argv[2])
-overlay = sys.argv[3]
-pairs = sys.argv[4:]
+pairs = sys.argv[3:]
 repl = dict(zip(pairs[0::2], pairs[1::2]))
 repl["__CLAUDE_MODELS__"] = os.environ.get("AGENTSTACK_CLAUDE_MODELS", "")
 text = src.read_text(encoding="utf-8")
 for key, value in repl.items():
     text = text.replace(key, xml.sax.saxutils.escape(value))
-overlay_marker = "    <key>AGENTSTACK_CODEX_CHILD_APPROVAL</key>"
-overlay_entry = (
-    "    <key>AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY</key>\n"
-    "    <string>"
-    + xml.sax.saxutils.escape(overlay)
-    + "</string>\n"
-)
-text = text.replace(overlay_marker, overlay_entry + overlay_marker)
 if repl.get('__RUNTIME_MODE__')=='fresh':
     import json,plistlib
     data=plistlib.loads(text.encode())

@@ -126,6 +126,7 @@ def test_child_and_profile_settings_survive_every_service_writer(tmp_path, write
         "AGENTSTACK_SPAWN_ROOTS": path + '/roots',
         "AGENTSTACK_CHILD_SANDBOX": "on",
         "AGENTSTACK_CODEX_CHILD_APPROVAL": "on-request",
+        "AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY": path + '/overlay.toml',
         "AGENTSTACK_CODEX_NETWORK": "restricted",
         "AGENTSTACK_CODEX_ADD_DIRS": path + '/add-dirs',
         "AGENTSTACK_CHILD_RESUME_RETENTION_DAYS": "17",
@@ -148,3 +149,49 @@ def test_child_and_profile_settings_survive_every_service_writer(tmp_path, write
     else:
         values = plistlib.loads(output.read_bytes())["EnvironmentVariables"]
     assert {key: values[key] for key in expected} == expected
+
+
+def _function(path: Path, name: str) -> str:
+    text = path.read_text()
+    start = text.index(f"\n{name}() {{") + 1
+    end = text.index("\n}\n", start) + 3
+    return text[start:end]
+
+
+def test_installer_and_controller_plists_have_the_same_environment_keys_once(tmp_path):
+    overlay = "/fixture/Research & <Notes>/child overlay.toml"
+    settings = {"CODEX_CHILD_CONFIG_OVERLAY_SETTING": overlay}
+    environments = {}
+    for writer in ("installer", "controller"):
+        output = _render(tmp_path, writer, "legacy", "", settings)
+        raw = output.read_text()
+        env_block = raw[raw.index("<key>EnvironmentVariables</key>"):]
+        keys = re.findall(r"<key>([^<]+)</key>", env_block)
+        assert len(keys) == len(set(keys)), f"{writer} wrote duplicate environment keys"
+        assert keys.count("AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY") == 1, writer
+        values = plistlib.loads(output.read_bytes())["EnvironmentVariables"]
+        assert values["AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY"] == overlay
+        environments[writer] = values
+    assert environments["installer"].keys() == environments["controller"].keys()
+
+
+def test_codex_child_config_overlay_reaches_launchd_systemd_and_background(tmp_path):
+    overlay = "/fixture/Research & <Notes>/child overlay.toml"
+    settings = {"CODEX_CHILD_CONFIG_OVERLAY_SETTING": overlay}
+    systemd = _render(tmp_path, "systemd", "legacy", "", settings).read_text()
+    values = dict(re.findall(r'^Environment="([^=]+)=(.*)"$', systemd, re.MULTILINE))
+    assert values["AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY"] == overlay
+
+    background = _function(ROOT / "dashboard/agentctl.sh", "export_background_env")
+    names = set(re.findall(r"\$(?:\{)?([A-Z][A-Z0-9_]*)", background))
+    env = {name: "" for name in names}
+    env.update({
+        "HOME": str(tmp_path), "PATH": os.environ["PATH"],
+        "CODEX_CHILD_CONFIG_OVERLAY_SETTING": overlay,
+    })
+    result = subprocess.run(
+        ["/bin/bash", "-euc",
+         background + '\nexport_background_env\nprintf "%s" "$AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY"'],
+        env=env, text=True, capture_output=True, check=True, timeout=20,
+    )
+    assert result.stdout == overlay
