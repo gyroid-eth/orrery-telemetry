@@ -114,6 +114,56 @@ def _assistant(session_id, model, effort, **fields):
                 effort=effort, **fields)
 
 
+def _effort_receipt(level, detail="OK"):
+    return dict(type="user", sessionId="session", rowSource="local", isSidechain=False,
+                message={"content": f"<local-command-stdout>Set effort level to {level} "
+                                    f"(this session only): {detail}</local-command-stdout>"})
+
+
+@pytest.mark.parametrize("detail", ["OK", "Maximum reasoning effort"])
+def test_claude_effort_receipt_before_first_turn(tmp_path, detail):
+    path = tmp_path / "session.jsonl"
+    path.write_text(json.dumps(_effort_receipt("max", detail)) + "\n")
+    assert agent_card.claude_turn(path, "session") == (None, "max", None)
+
+
+def test_claude_card_uses_newest_local_effort_until_next_turn(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    path = tmp_path / "session.jsonl"
+    row = dict(name="Worker", program="claude-code", history_session_id="session",
+               transcript_path=str(path), history_binding="bound")
+    registration = dict(agent_id=1, project_key="test", program="claude-code")
+    records = [
+        _assistant("session", "claude-opus-5-5", "medium", cwd=str(tmp_path)),
+        _effort_receipt("high"), _effort_receipt("max"),
+        _assistant("session", "<synthetic>", "low"),
+    ]
+    path.write_text("".join(json.dumps(record) + "\n" for record in records))
+    card = server._agent_card_fields(row, {}, {}, registration, ())
+    assert (card["model_id"], card["effort"], card["cwd"]) == ("claude-opus-5-5", "max", str(tmp_path))
+    with path.open("a") as handle:
+        next_turn = _assistant("session", "claude-sonnet-5-5", "max", perTurnEffort="low")
+        handle.write(json.dumps(next_turn) + "\n")
+    assert agent_card.claude_turn(path, "session") == ("claude-sonnet-5-5", "low", None)
+
+
+@pytest.mark.parametrize("fields", [
+    {"sessionId": "other"}, {"isSidechain": True}, {"rowSource": None}, {"type": "system"},
+    {"message": {"content": "/effort max"}},
+    {"message": {"content": "<local-command-stdout>Failed to set effort level to max</local-command-stdout>"}},
+    {"message": {"content": "example: " + _effort_receipt("max")["message"]["content"]}},
+    {"message": {"content": _effort_receipt("max")["message"]["content"] * 2}},
+    {"message": {"content": _effort_receipt("max")["message"]["content"].replace("stdout", "stderr")}},
+    {"message": {"content": [{"type": "text", "text": "/effort max"}]}},
+    _effort_receipt("unknown"),
+])
+def test_claude_ignores_unconfirmed_effort(tmp_path, fields):
+    path = tmp_path / "session.jsonl"
+    records = [_assistant("session", "claude-opus-5-5", "medium"), {**_effort_receipt("max"), **fields}]
+    path.write_text("".join(json.dumps(record) + "\n" for record in records))
+    assert agent_card.claude_turn(path, "session") == ("claude-opus-5-5", "medium", None)
+
+
 def test_claude_bound_turn_skips_sidechains_and_refreshes_after_append(tmp_path):
     path = tmp_path / "session.jsonl"
     records = [

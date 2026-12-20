@@ -441,7 +441,7 @@ legacy の各エージェント行に以下の表示用フィールドを追加�
 |---|---|---|
 | `cwd` | 絶対パスまたは `null` | tmux のアクティブペインを優先し、検証済みの会話や起動記録で補完します。 |
 | `model_id` | 正式 ID または `null` | Claude Code は本人の最後の assistant 記録、Codex CLI は入力欄直下の footer。Codex の表示名はローカルの catalog に一意な対応がある場合に変換します。dsh と Hermes は本人の起動記録を使います。 |
-| `effort` | 文字列または `null` | Claude Code は最後の assistant 記録のターン値か session 値、Codex CLI と dsh は判読できる現在の footer。Hermes の現在値は未確認です。 |
+| `effort` | 文字列または `null` | Claude Code は最後の assistant 記録のターン値かセッション値です。同じセッションでローカルの `/effort` が成功すると、次の応答まではその設定値を返します。初回応答の前も同様です。Codex CLI と dsh は判読できる現在の footer を使います。Hermes の現在値は未確認です。 |
 | `effort_unavailable`（API 74） | `unsupported`、`unreported`、または省略 | `unsupported` はモデルとハーネスの組み合わせに選べる段がない場合、`unreported` は能力を確認できない場合に返します。起動時のみ指定できる組み合わせは `efforts` に候補を返し、`effort_live` は有効になりません。 |
 | `harness_kind` | `claude`、`codex`、`antigravity`、`dsh`、`hermes` または `null` | 登録 `program` の CLI 名を正規化します。 |
 | `ctx_window_tokens` | 正の整数または `null` | 会話に紐づく JSON にウィンドウサイズがあればその値を使います。ほかの場合は観測できた `ctx_window` を省略表示の精度で換算します。 |

@@ -429,7 +429,7 @@ For running Claude Code and Codex CLI, the roster and graph prefer an observatio
 |---|---|---|
 | `cwd` | Absolute path or `null` | The active tmux pane takes priority. Verified history and launch records provide fallbacks. |
 | `model_id` | Canonical ID or `null` | Claude Code uses the last assistant record from the bound transcript. Codex CLI uses the footer below the composer and resolves a display name only when it has one match in the local catalog. dsh and Hermes use their verified launch records. |
-| `effort` | String or `null` | Claude Code uses the last recorded turn or session effort. Codex CLI and dsh use the current footer when legible. Hermes does not report its current effort here. |
+| `effort` | String or `null` | Claude Code uses the last recorded turn or session effort. A successful local `/effort` command in the same session supplies the value until the next assistant response, including before the first response. Codex CLI and dsh use the current footer when legible. Hermes does not report its current effort here. |
 | `effort_unavailable` (API 74) | `unsupported`, `unreported`, or absent | `unsupported` means the model and harness offer no selectable effort. `unreported` means the available choices are unknown. Launch-only choices appear in `efforts` with `effort_live` disabled. |
 | `harness_kind` | `claude`, `codex`, `antigravity`, `dsh`, `hermes`, or `null` | Normalized CLI name from the registered `program`. |
 | `ctx_window_tokens` | Positive integer or `null` | The window size from the verified conversation when available. Otherwise, the observed `ctx_window` converted to tokens at the precision of the reported count. |
