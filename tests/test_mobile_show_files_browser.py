@@ -10,7 +10,10 @@ import pytest
 
 from mobile_reader_browser import ROOT, phone  # noqa: F401
 from test_mobile_preview import image, png
-from test_mobile_show_files import projected_show_files_history
+from test_mobile_show_files import (
+    EXAMPLE1_FILES, projected_example1_history, projected_example2_history,
+    projected_show_files_history,
+)
 
 
 def shown(state):
@@ -392,3 +395,66 @@ def test_phone_shows_no_chip_for_failed_show_files_call(phone, provider, results
     assert js("document.querySelectorAll('.conversation-shown-files').length") == len(expected)
     if expected:
         assert js("document.querySelectorAll('.conversation-shown-files .conversation-chip').length") == 1
+
+
+def test_phone_dedupes_show_files_and_tool_calls_in_one_turn(phone):
+    client, js, wait, state = phone
+    state['provider'] = 'codex'
+    state['events'] = projected_example1_history()
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait("document.querySelectorAll('.conversation-shown-files .conversation-chip').length===7"
+         "&&document.querySelectorAll('.conversation-files').length===0")
+    chips = js("""(() => {
+        const visible = node => {
+            const r = node.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && getComputedStyle(node).visibility !== 'hidden'
+                && !node.closest('[hidden]');
+        };
+        return [...document.querySelectorAll('.conversation-list .conversation-chip')]
+            .filter(visible).map(node => [node.textContent, node.tagName]);
+    })()""")
+    assert chips == [['File · ' + name, 'BUTTON'] for name in EXAMPLE1_FILES]
+    assert js("document.querySelectorAll('.conversation-shown-files').length") == 1
+    assert js("document.querySelectorAll('.conversation-files').length") == 0
+    out = os.environ.get('ORRERY_DUPLICATE_CHIP_SCREENSHOTS')
+    if out:
+        Path(out).mkdir(parents=True, exist_ok=True)
+        js("document.querySelector('.conversation-list').scrollTop=0")
+        js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+        shot = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+        (Path(out) / 'example1-codex-show-files.png').write_bytes(base64.b64decode(shot['data']))
+    js("document.querySelector('.conversation-shown-files .conversation-chip').click()")
+    wait("document.querySelector('.conversation-preview')?.innerText.includes('File contents')")
+    js("document.querySelector('.conversation-preview-close').click()")
+
+
+def test_phone_dedupes_repeated_tool_file_in_one_turn(phone):
+    client, js, wait, state = phone
+    state['provider'] = 'claude'
+    state['events'] = projected_example2_history()
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait("document.querySelector('.conversation-steps-toggle')!==null")
+    js("document.querySelector('.conversation-steps-toggle').click()")
+    wait("document.querySelector('.conversation-steps-toggle').getAttribute('aria-expanded')==='true'")
+    wait("document.querySelectorAll('.conversation-list .conversation-chip').length===1")
+    chips = js("""(() => {
+        const visible = node => {
+            const r = node.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && getComputedStyle(node).visibility !== 'hidden'
+                && !node.closest('[hidden]');
+        };
+        return [...document.querySelectorAll('.conversation-list .conversation-chip')]
+            .filter(visible).map(node => [node.textContent, node.tagName]);
+    })()""")
+    assert chips == [['File · ORCH_spawn.md', 'BUTTON']]
+    assert js("document.querySelectorAll('.conversation-files').length") == 1
+    out = os.environ.get('ORRERY_DUPLICATE_CHIP_SCREENSHOTS')
+    if out:
+        Path(out).mkdir(parents=True, exist_ok=True)
+        js("document.querySelector('.conversation-list').scrollTop=0")
+        js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+        shot = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+        (Path(out) / 'example2-claude-read-edit.png').write_bytes(base64.b64decode(shot['data']))
+    js("document.querySelector('.conversation-step-record:not([hidden]) .conversation-chip').click()")
+    wait("document.querySelector('.conversation-preview')?.innerText.includes('File contents')")
+    js("document.querySelector('.conversation-preview-close').click()")
