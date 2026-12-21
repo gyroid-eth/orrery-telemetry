@@ -197,9 +197,5 @@ def test_mobile_portrait_real_dashboard_route_keeps_global_and_query_guards(tmp_
         assert status==200 and headers['Content-Type']=='image/png' and body==png
         assert headers['Cache-Control']=='no-store'
         assert get('?name=FixtureBot&name=Other')[0]==400
-        monkeypatch.setattr(srv,'GLOBAL_MODE',True)
-        monkeypatch.setattr(srv,'_portrait_file',lambda *args: (_ for _ in ()).throw(AssertionError('no legacy portrait read')))
-        assert srv.mobile_portrait_payload('FixtureBot')[0]==501
-        assert get('?name=FixtureBot')[0] in (501,503)
     finally:
         httpd.shutdown();httpd.server_close();worker.join(3);assert not worker.is_alive()

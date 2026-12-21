@@ -17,7 +17,7 @@ def consumer(tmp_path):
     path=Path(base.name).resolve()/'fixture.sock'
     with base, socket.socket(socket.AF_UNIX) as stream:
         stream.bind(str(path));path.chmod(0o600)
-        calls=[];state={'global':False,'actual':'Alpha','pid':100}
+        calls=[];state={'actual':'Alpha','pid':100}
         def run(argv,**kw):
             calls.append(argv)
             command=argv[3]
@@ -27,18 +27,8 @@ def consumer(tmp_path):
                 return subprocess.CompletedProcess(argv,0,'$1\t'+state['actual']+'\t%1\t'+str(state['pid'])+'\n','')
             return subprocess.CompletedProcess(argv,0,'','')
         transport=API['Transport'](path,binary='fixture-tmux',run=run);transport.server_pid=123
-        c=API['LegacyConsumer'](tmp_path,transport=transport,api={'process_start':lambda *a,**kw:'start'},
-             proof_reader=lambda *a,**kw:[{'live':{'pane_id':'%1','pid':100,'process_start':'start'}}] if state['global'] else [])
+        c=API['LegacyConsumer'](tmp_path,transport=transport,api={'process_start':lambda *a,**kw:'start'})
         yield c,calls,state
-
-
-@pytest.mark.parametrize('effect',[['paste-buffer','-t','Alpha','-b','fixture'],['send-keys','-t','Alpha','C-m'],['send-keys','-t','Alpha','C-m'],['kill-session','-t','Alpha'],['attach-session','-t','Alpha']])
-def test_global_replacement_after_initial_capture_blocks_each_effect(consumer,effect):
-    c,calls,state=consumer
-    c.command(['capture-pane','-p','-t','Alpha'])
-    state['global']=True
-    with pytest.raises(API['TargetError'],match='^LEGACY_TARGET_IS_GLOBAL$'):c.command(effect)
-    assert not any(argv[3]==effect[0] for argv in calls)
 
 
 @pytest.mark.parametrize('actual',['AlphaX','alpha'])
@@ -119,7 +109,6 @@ def test_mail_submission_rechecks_a_flag_set_after_preflight(consumer, monkeypat
 
 def test_initial_only_admission_mutant_is_detected_by_effect_counter(consumer,monkeypatch):
     c,calls,state=consumer;c.command(['capture-pane','-p','-t','Alpha'])
-    state['global']=True
     # Deliberate bypass of the production command's admission, matching a
     # faulty implementation which validates once and reuses that permission.
     monkeypatch.setattr(c,'admitted_argv',lambda args:[*c.transport.argv,*args])
@@ -314,49 +303,24 @@ def test_legacy_dashboard_session_id_is_resolved_as_id_not_literal_name(consumer
     c.command(['capture-pane','-t','$1','-p'])
     assert calls[0][3:7]==['list-panes','-s','-t','$1']
     assert calls[-1][3:]==['capture-pane','-t','%1','-p']
-    state['global']=True
-    with pytest.raises(API['TargetError'],match='^LEGACY_TARGET_IS_GLOBAL$'):
-        c.command(['capture-pane','-t','$1','-p'])
 
 
 def test_new_adapter_reuses_older_helper_primitives_without_new_class(consumer):
     c,calls,state=consumer
-    api={k:v for k,v in API.items() if k not in ('LegacyConsumer','TARGET_SPEC','TARGET_REASONS','runtime_api_view','lstat_if_present')}
+    api={k:v for k,v in API.items() if k not in ('LegacyConsumer','runtime_api_view','lstat_if_present')}
     factory=runpy.run_path(str(ROOT/'bin/lib/legacy_consumer.py'))['LegacyConsumer']
-    adapter=factory(c.home,transport=c.transport,api=c.api,proof_reader=c.proof_reader,transport_api=api)
+    adapter=factory(c.home,transport=c.transport,api=c.api,transport_api=api)
     adapter.command(['send-keys','-t','Alpha','C-m'])
     assert calls[-1][3:]==['send-keys','-t','%1','C-m']
-    state['global']=True
-    with pytest.raises(API['TargetError'],match='^LEGACY_TARGET_IS_GLOBAL$'):
-        adapter.command(['send-keys','-t','Alpha','C-m'])
-
-
-def test_pure_legacy_inventory_does_not_initialize_global_operator_contracts(tmp_path,monkeypatch):
-    function=API['global_inventory'];namespace=function.__globals__;original=namespace['module_api'];loaded=[]
-    def modules(name):
-        loaded.append(name)
-        assert name not in ('runtime_operator','runtime_observation')
-        return original(name)
-    monkeypatch.setitem(namespace,'module_api',modules)
-    monkeypatch.setitem(namespace,'installed_hints',lambda *a:{})
-    for key in ('AGENTSTACK_RUNTIME_MODE','AGENTSTACK_GLOBAL_SERVER_CONFIG','AGENTSTACK_CLIENT_CONFIG'):
-        monkeypatch.delenv(key,raising=False)
-    value=function(tmp_path,api=original('runtime_client'))
-    assert value=={'proofs':[],'diagnostics':[],'global_complete':True}
-    assert loaded==[]
 
 
 def test_legacy_session_rename_pins_the_session_id_not_its_first_pane(consumer):
     c,calls,state=consumer
     c.command(['rename-session','-t','$1','NewName'])
     assert calls[-1][3:]==['rename-session','-t','$1','NewName']
-    state['global']=True
-    with pytest.raises(API['TargetError'],match='^LEGACY_TARGET_IS_GLOBAL$'):
-        c.command(['rename-session','-t','$1','NewName'])
-    assert sum(argv[3]=='rename-session' for argv in calls)==1
 
 
-def test_legacy_attach_or_create_cannot_adopt_an_existing_global_session(consumer):
+def test_legacy_attach_or_create_checks_existing_session(consumer):
     c,calls,state=consumer;original=c.transport.run
     def run(argv,**kw):
         if argv[3]=='list-sessions':
@@ -364,10 +328,6 @@ def test_legacy_attach_or_create_cannot_adopt_an_existing_global_session(consume
         return original(argv,**kw)
     c.transport.run=run
     c.command(['new-session','-A','-s','Alpha'])
-    assert sum(argv[3]=='new-session' for argv in calls)==1
-    state['global']=True
-    with pytest.raises(API['TargetError'],match='^LEGACY_TARGET_IS_GLOBAL$'):
-        c.command(['new-session','-A','-s','Alpha'])
     assert sum(argv[3]=='new-session' for argv in calls)==1
 
 
@@ -394,7 +354,8 @@ def test_actual_terminal_caller_and_child_recheck_effect_and_endpoint(consumer,m
             argv = launch[-1]
         index=argv.index(str(ROOT/'bin/lib/runtime_tmux_consumer.py'))
         assert 'TMUX='+str(c.transport.path)+',123,0' in argv
-        state['global']=foreign
+        if foreign:
+            state['actual']='Renamed'
         rc=cli['main'](argv[index+1:])
         return subprocess.CompletedProcess(argv,rc,'','refused' if rc else '')
     source=ast.parse((ROOT/'dashboard/server.py').read_text())
@@ -431,12 +392,14 @@ def test_nonascii_legacy_admission_digest_matches_literal_base_receipt(consumer,
 
 def test_actual_private_cli_retains_known_refusal_reason(consumer,monkeypatch,capsys):
     from types import SimpleNamespace
-    c,calls,state=consumer;state['global']=True
+    c,calls,state=consumer
+    def refuse(*args,**kw):raise API['TargetError']('TMUX_TARGET_CHANGED')
+    monkeypatch.setattr(c,'admission',refuse)
     cli=runpy.run_path(str(ROOT/'bin/lib/runtime_tmux_consumer.py'))
     monkeypatch.setitem(cli['main'].__globals__,'runpy',SimpleNamespace(run_path=lambda path:API if str(path).endswith('runtime_tmux.py') else {'LegacyConsumer':lambda *a,**kw:c}))
     assert cli['main'](['attach-session','-t','Alpha'])==2
     streams=capsys.readouterr()
-    assert streams.out=='' and streams.err.strip()=='LEGACY_TARGET_IS_GLOBAL'
+    assert streams.out=='' and streams.err.strip()=='TMUX_TARGET_CHANGED'
 
 
 def test_watcher_cli_keeps_one_private_draft_failure_sample(tmp_path, monkeypatch, capsys):
@@ -485,13 +448,13 @@ def test_actual_stop_group_cli_rechecks_after_pgid_before_signal(consumer,monkey
     cli=runpy.run_path(str(ROOT/'bin/lib/runtime_tmux_consumer.py'))
     monkeypatch.setitem(cli['main'].__globals__,'runpy',SimpleNamespace(run_path=lambda path:API if str(path).endswith('runtime_tmux.py') else {'LegacyConsumer':lambda *a,**kw:c}))
     def process(*args,**kw):
-        state['global']=True
+        state['pid']=999
         return subprocess.CompletedProcess(args,0,'555\n','')
     monkeypatch.setattr(subprocess,'run',process)
     monkeypatch.setattr(os,'killpg',lambda *args:effects.append(args))
     assert cli['main'](['stop-group','Alpha'])==2
     assert effects==[]
-    assert capsys.readouterr().err.strip()=='LEGACY_TARGET_IS_GLOBAL'
+    assert capsys.readouterr().err.strip()=='TMUX_TARGET_CHANGED'
 
 
 @pytest.mark.parametrize('command', ['list-panes', 'list-sessions'])
@@ -630,13 +593,6 @@ def test_has_session_inventory_failure_is_unknown_not_absent(consumer):
     c.transport.run=unavailable
     with pytest.raises(API['TargetError'],match='^TMUX_TARGET_UNAVAILABLE$'):
         c.command(['has-session','-t','=Missing'])
-
-
-def test_has_session_present_still_rejects_a_global_replacement(consumer):
-    c,calls,state=consumer;state['global']=True
-    with pytest.raises(API['TargetError'],match='^LEGACY_TARGET_IS_GLOBAL$'):
-        c.command(['has-session','-t','=Alpha'])
-    assert not any(argv[3]=='has-session' for argv in calls)
 
 
 def test_has_session_changing_inventory_cannot_prove_absence(consumer):

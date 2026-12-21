@@ -3530,19 +3530,6 @@ def build_home(
 
 
 def main() -> int:
-    helper=Path(__file__).resolve().parents[1]/'bin/lib/runtime_client.py'
-    selection = subprocess.run(['/bin/bash', str(helper.with_name('global-client-loader.sh')), 'select', *sys.argv[1:]])
-    if selection.returncode not in (0, 125):
-        return 2
-    if selection.returncode == 0:
-        try:
-            api=runpy.run_path(str(helper));client=api['configured']()
-            if client is not None:
-                with client.fence():pass
-                raise api['ClientError']('GLOBAL_CHILD_USE_REGISTER_ENTRY')
-        except (ValueError,RuntimeError,OSError) as exc:
-            print('child-resume: '+str(exc),file=os.sys.stderr)
-            return 2
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
     recovery = sub.add_parser("rollback-tools-change")

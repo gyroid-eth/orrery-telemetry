@@ -1109,34 +1109,6 @@ runtime.reconcile()
     assert (fresh.runtime_root / "signals/agents/2" / f"{mid}.signal").exists()
 
 
-def test_signal_red_does_not_prevent_existing_4a_client_tools(server):
-    module_path = (
-        Path(__file__).resolve().parents[3] / "tests/test_global_runtime_client_s2a.py"
-    )
-    spec = importlib.util.spec_from_file_location(
-        "existing_client_fixture", module_path
-    )
-    client_fixture = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(client_fixture)
-    client = client_fixture.context(server)
-    folder = Path(server["config"]["runtime_root"]) / "signals/agents/2"
-    folder.mkdir(mode=0o700, exist_ok=True)
-    foreign = folder / "108.signal"
-    foreign.write_text("foreign")
-    foreign.chmod(0o600)
-    asyncio.run(http(server, "send_message", send(server)))
-    deadline = time.monotonic() + 5
-    while True:
-        health = asyncio.run(http(server, "health_check"))
-        if health["signal"]["status"] == "red":
-            break
-        assert time.monotonic() < deadline, health
-        time.sleep(0.05)
-    assert health["status"] == "ok"
-    assert client.call("whois")["agent_id"] == 2
-    assert client.call("fetch_inbox", {"include_bodies": False})[0]["id"] == 108
-
-
 def test_server_fence_failure_cannot_report_ready(server):
     authority = Path(server["config"]["authority"])
     before = authority.read_bytes()
@@ -1148,32 +1120,6 @@ def test_server_fence_failure_cannot_report_ready(server):
             asyncio.run(http(server, "health_check"))
     finally:
         authority.write_bytes(before)
-
-
-def test_remote_catalog_rejects_unknown_unselected_schema_branch(server):
-    module_path = (
-        Path(__file__).resolve().parents[3] / "tests/test_global_runtime_client_s2a.py"
-    )
-    spec = importlib.util.spec_from_file_location("catalog_client_fixture", module_path)
-    client_fixture = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(client_fixture)
-    client = client_fixture.context(server)
-    original = client.rpc
-
-    def changed_catalog(method, params):
-        reply = original(method, params)
-        if method == "tools/list":
-            for tool in reply["result"]["tools"]:
-                if tool["name"] == "refresh_registration":
-                    tool["outputSchema"] = {
-                        "anyOf": [tool["outputSchema"], {"unknownKeyword": True}]
-                    }
-        return reply
-
-    client.rpc = changed_catalog
-    with pytest.raises(client_fixture.ClientError, match="CAPABILITY_INVALID"):
-        client.call("whois")
-    assert not client.outputs["mutation"].exists()
 
 
 def test_sqlite_id_bounds_have_fixed_reason_and_do_not_reuse(prepared):

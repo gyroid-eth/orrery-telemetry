@@ -184,8 +184,8 @@ process.stdout.write(JSON.stringify(w.AGENTSTACK_DEMO.payloads.spawnNames()));''
         assert all(item['id'] != 'dsh' for item in providers)
 
 
-def test_strata_badges_share_local_metadata_in_network_deck_and_global():
-    script = HARNESS + LOCAL_MAKERS_JS + (ROOT / 'dashboard/network_node.js').read_text() + (ROOT / 'dashboard/runtime_node.js').read_text() + """
+def test_strata_badges_share_local_metadata_in_network_and_deck():
+    script = HARNESS + LOCAL_MAKERS_JS + (ROOT / 'dashboard/network_node.js').read_text() + """
 Object.defineProperty(El.prototype,'outerHTML',{get(){return '<'+this.tag+' '+Object.entries(this.attrs).map(([k,v])=>k+'="'+v+'"').join(' ')+'>'+this.children.map(c=>c.outerHTML).join('')+'</'+this.tag+'>';}});
 const {providerKeyFor,providerBadge}=window.OrreryNetworkNode;
 """ + _function('deckProviderLogo') + """
@@ -201,10 +201,9 @@ const rows=[
 const out=[];
 for(const enabled of [false,true]){
  window.AGENTSTACK_DSH_ENABLED=enabled;
- out.push(rows.map((row,i)=>{
-  const globalRow=window.OrreryRuntimeNode.adapt([{...row,agent_id:i+1}],[]).get(i+1);
+ out.push(rows.map((row)=>{
   return {key:providerKeyFor(row),network:snapshot(window.OrreryNetworkNode.render('Fixture',row,{avatar:()=>null})),
-    deck:deckProviderLogo(row,'on'),globalKey:providerKeyFor(globalRow)};
+    deck:deckProviderLogo(row,'on')};
  }));
 }
 process.stdout.write(JSON.stringify(out));
@@ -212,7 +211,7 @@ process.stdout.write(JSON.stringify(out));
     for state in _node(script):
         for i, row in enumerate(state):
             maker = ['qwen', 'qwen', 'qwen', 'glm', 'glm', None, None][i]
-            assert row['key'] == row['globalKey'] == ('local:' + maker if maker else 'local')
+            assert row['key'] == ('local:' + maker if maker else 'local')
             assert 'provider-local-ring' in json.dumps(row['network'])
             if maker:
                 assert maker + '.svg' in json.dumps(row['network'])

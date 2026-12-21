@@ -11,15 +11,18 @@ STACK_HOME="${AGENTSTACK_HOME:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 ENV_FILE="$STACK_HOME/env.sh"
 IMPLEMENTATION="$SCRIPT_DIR/agentstack-persistent.py"
 
-[[ -r "$ENV_FILE" ]] || fail "installed environment is unavailable: $ENV_FILE"
+[[ -f "$ENV_FILE" && -r "$ENV_FILE" ]] || fail "installed environment is unavailable: $ENV_FILE"
 # An inherited value must not make a missing assignment in the installed env
 # look valid. install.sh selected and version-checked this interpreter; it is
 # the authority for the installed entry point.
 unset AGENTSTACK_PYTHON
-MODE_LOADER="$SCRIPT_DIR/lib/global-client-loader.sh"
-[[ -r "$MODE_LOADER" ]] || fail "GLOBAL_ENTRY_UNAVAILABLE"
-source "$MODE_LOADER"
-ags_client_bootstrap "$ENV_FILE" --system "$@" || fail "could not load installed environment: $ENV_FILE"
+_env_rc=0
+set +e
+# shellcheck disable=SC1090
+source "$ENV_FILE"
+_env_rc=$?
+set -e
+[[ "$_env_rc" == 0 ]] || fail "could not load installed environment: $ENV_FILE"
 PYTHON_BIN="${AGENTSTACK_PYTHON:-}"
 [[ -n "$PYTHON_BIN" ]] || \
   fail "installed Python is unavailable; re-run install.sh"

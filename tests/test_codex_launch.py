@@ -83,7 +83,7 @@ def _worktree_base_assignment() -> str:
 def _run_bash(script: str, env: dict[str, str] | None = None,
               check: bool = False) -> subprocess.CompletedProcess[str]:
     run_env = os.environ.copy()
-    run_env["_ags_global_loader"] = str(_ROOT / "bin/lib/global-client-loader.sh")
+    run_env["_ags_bin_lib"] = str(_ROOT / "bin/lib")
     if env:
         run_env.update(env)
     result = subprocess.run(
@@ -1434,20 +1434,6 @@ def test_claude_terminal_readers_use_configured_python(configured_launcher_pytho
     ):
         result = _run_bash(helpers + f'\n{function} "$PANE"\n', {"PANE": screen})
         assert result.returncode == expected, (function, result)
-
-
-def test_spawn_child_global_dispatch_uses_configured_python(tmp_path, configured_launcher_python):
-    context = tmp_path / "runtime-client.json"
-    context.write_text('{"kind":"orrery-runtime-client-s1","mode":"global"}', encoding="utf-8")
-    context.chmod(0o600)
-    # Global entry parses its own flags before loading credentials or launching.
-    result = _run_bash(
-        '/bin/bash "$SPAWN" --context "$CONTEXT" --help',
-        {"SPAWN": str(_SPAWN), "CONTEXT": str(context)},
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.startswith("usage: spawn-child ")
-    assert "--child-client-name" in result.stdout
 
 
 def test_spawn_child_parses_tools_with_configured_python(configured_launcher_python):

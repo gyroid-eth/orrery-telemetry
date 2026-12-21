@@ -388,7 +388,6 @@ def test_retired_attempt_request_is_rejected_before_standard_spawn(catalog):
 
 @pytest.mark.parametrize('query', ['attempt_id=old', 'attempt_id=', 'name=Child&attempt_id=old'])
 def test_retired_attempt_status_is_rejected_without_standard_lookup(monkeypatch, query):
-    monkeypatch.setattr(server, 'GLOBAL_MODE', False)
     monkeypatch.setattr(server, 'spawn_launch_status', lambda *a: pytest.fail('unexpected name lookup'))
     monkeypatch.setattr(server, 'spawn_launch_statuses', lambda: pytest.fail('unexpected list lookup'))
     responses = []

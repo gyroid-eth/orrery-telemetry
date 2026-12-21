@@ -11,18 +11,9 @@ EGO_LAUNCH_ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ego_launch_
 . "$EGO_LAUNCH_ENV_HELPER" || exit 1
 ags_ego_launch_environment interop
 
-# Decide explicit global context before loading any legacy environment/state.
-_ags_global_loader="$(cd "$(dirname "${BASH_SOURCE[0]}")/../bin/lib" && pwd)/global-client-loader.sh"
-. "$_ags_global_loader"
-_ags_legacy_consumer="$(dirname "$_ags_global_loader")/legacy-tmux-consumer.sh"
+_ags_bin_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/../bin/lib" && pwd)"
+_ags_legacy_consumer="$_ags_bin_lib/legacy-tmux-consumer.sh"
 if [[ -f "$_ags_legacy_consumer" ]]; then . "$_ags_legacy_consumer"; fi || exit 2
-if declare -F ags_client_entry >/dev/null; then
-  if ags_client_entry spawn-child "$@"; then exit 0; else _ags_global_rc=$?; fi
-  if [[ "$_ags_global_rc" != 125 ]]; then
-    exit "$_ags_global_rc"
-  fi
-
-fi
 # spawn_child.sh - launch a child agent (Claude / Codex) in a new tmux session
 #
 # Usage:
@@ -221,12 +212,13 @@ terminal_adapter() {
 
 _open_child_terminal() {
     local child_name="$1"
-    local adapter shell_child shell_python shell_cmd shell_helper
+    local adapter shell_child shell_python shell_cmd shell_helper helper_dir
     adapter="$(terminal_adapter)"
     [[ "$adapter" == "none" ]] && return 0
 
+    helper_dir="${_ags_bin_lib:-}"
     printf -v shell_child '%q' "$child_name"
-    printf -v shell_helper '%q' "$(dirname "$_ags_global_loader")/runtime_tmux_consumer.py"
+    printf -v shell_helper '%q' "$helper_dir/runtime_tmux_consumer.py"
     printf -v shell_python '%q' "${AGENTSTACK_PYTHON:-python3}"
     shell_cmd="env -u TMUX -u TMUX_PANE $shell_python $shell_helper attach-session -t $shell_child"
     # Spawning a child is a background event: the window is opened so the user
@@ -236,7 +228,7 @@ _open_child_terminal() {
     [[ "${AGENTSTACK_FOCUS_CHILD:-}" == "1" ]] && open_bg=()
     case "$adapter" in
         ghostty)
-            if env -u TMUX -u TMUX_PANE open ${open_bg[@]+"${open_bg[@]}"} -na Ghostty.app --args --title="$child_name" -e "${AGENTSTACK_PYTHON:-python3}" "$(dirname "$_ags_global_loader")/runtime_tmux_consumer.py" attach-session -t "$child_name" 2>/dev/null; then
+            if env -u TMUX -u TMUX_PANE open ${open_bg[@]+"${open_bg[@]}"} -na Ghostty.app --args --title="$child_name" -e "${AGENTSTACK_PYTHON:-python3}" "$helper_dir/runtime_tmux_consumer.py" attach-session -t "$child_name" 2>/dev/null; then
                 echo "[spawn_child] Opened terminal window (${child_name}, adapter: ghostty)" >&2
             fi
             ;;
@@ -1848,10 +1840,11 @@ pane_normalize_nbsp() {
 }
 
 claude_pane_ready() {
-    local pane_text="$1" reader
+    local pane_text="$1" reader helper_dir
     claude_trust_dialog_present "$pane_text" && return 1
-    reader="$(dirname "$_ags_global_loader")/terminal_state.py"
-    if [[ ! -f "$reader" ]]; then reader="$(dirname "$_ags_global_loader")/../../dashboard/terminal_state.py"; fi
+    helper_dir="${_ags_bin_lib:-}"
+    reader="$helper_dir/terminal_state.py"
+    if [[ ! -f "$reader" ]]; then reader="$helper_dir/../../dashboard/terminal_state.py"; fi
     printf '%s' "$pane_text" | "${AGENTSTACK_PYTHON:-python3}" "$reader" spawn-ready
 }
 
@@ -2035,9 +2028,10 @@ claude_user_prompt_present() {
 }
 
 claude_chrome_question_current() {
-    local reader
-    reader="$(dirname "$_ags_global_loader")/terminal_state.py"
-    if [[ ! -f "$reader" ]]; then reader="$(dirname "$_ags_global_loader")/../../dashboard/terminal_state.py"; fi
+    local reader helper_dir
+    helper_dir="${_ags_bin_lib:-}"
+    reader="$helper_dir/terminal_state.py"
+    if [[ ! -f "$reader" ]]; then reader="$helper_dir/../../dashboard/terminal_state.py"; fi
     printf '%s' "$1" | "${AGENTSTACK_PYTHON:-python3}" "$reader" claude-chrome-question
 }
 

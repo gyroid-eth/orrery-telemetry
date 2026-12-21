@@ -95,7 +95,7 @@ def _server_defaults(language, murmur):
     config = {"language": language, "murmur": murmur}
     if dashboard_server._dsh_enabled():
         config["dshEnabled"] = True
-    if not dashboard_server.GLOBAL_MODE and dashboard_server._is_wsl():
+    if dashboard_server._is_wsl():
         config["mobileServe"] = True
     return ("const AGENTSTACK_SERVER_DEFAULTS="
             + json.dumps(config, ensure_ascii=True, separators=(",", ":")) + ";").encode()

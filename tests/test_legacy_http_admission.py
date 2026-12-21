@@ -16,7 +16,6 @@ from _dashboard_http_fixture import dashboard_http_fixture
 
 @pytest.fixture
 def http_dashboard(monkeypatch):
-    monkeypatch.setattr(dashboard, "GLOBAL_MODE", False)
     monkeypatch.delenv("AGENTSTACK_DASHBOARD_ALLOWED_ORIGINS", raising=False)
     calls = []
 
@@ -223,7 +222,6 @@ def test_normalized_authorities_and_default_ports():
 
 
 def test_invalid_setting_stops_main_before_legacy_workers(monkeypatch):
-    monkeypatch.setattr(dashboard, "GLOBAL_MODE", False)
     monkeypatch.setenv(admission.SETTING, "http://*.example")
     monkeypatch.setattr(dashboard, "_start_supervisor_watchdog", lambda: pytest.fail("legacy worker started"))
     with pytest.raises(ValueError, match=admission.SETTING):

@@ -10,12 +10,8 @@
 set -euo pipefail
 
 AGENTSTACK_HOME="${AGENTSTACK_HOME:-$HOME/.agentstack}"
-_ags_bin="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-_ags_mode_loader="$_ags_bin/lib/global-client-loader.sh"
-if [[ -f "$_ags_mode_loader" ]]; then
-  . "$_ags_mode_loader"
-  ags_client_bootstrap "$AGENTSTACK_HOME/env.sh" --system || exit $?
-elif [[ -f "$AGENTSTACK_HOME/env.sh" ]]; then
+if [[ -f "$AGENTSTACK_HOME/env.sh" ]]; then
+  # shellcheck disable=SC1091
   . "$AGENTSTACK_HOME/env.sh"
 fi
 

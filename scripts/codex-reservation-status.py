@@ -39,7 +39,7 @@ def reservation_status(hooks: list[dict] | None, matcher: str = '^apply_patch$',
         return 'needs_review'
     required = [
         'hooks/check-codex-file-reservation.py', 'hooks/check-file-reservation.sh',
-        'bin/lib/global-client-loader.sh', 'bin/lib/protected_roots.py',
+        'bin/lib/protected_roots.py',
     ]
     if script == 'run-shell-reservation-guard.sh':
         required.append('hooks/codex_shell_targets.py')

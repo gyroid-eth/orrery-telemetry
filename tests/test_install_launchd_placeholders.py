@@ -78,30 +78,23 @@ def test_numeric_placeholder_added_to_template_is_rejected(tmp_path, monkeypatch
             test_replacement_set_matches_every_template_placeholder(writer)
 
 
-@pytest.mark.parametrize("mode,config", [
-    (None, None), ("legacy", ""), ("global", "/fixture/server.json"),
-    ("global", '/fixture/Research & <Notes>/"server"\\config\nnext.json'),
-])
 @pytest.mark.parametrize("writer", ["installer", "controller"])
-def test_plist_writers_render_all_tokens_and_preserve_runtime_values(tmp_path, mode, config, writer):
-    output = _render(tmp_path, writer, mode, config)
+def test_plist_writers_render_all_tokens(tmp_path, writer):
+    output = _render(tmp_path, writer, None, None)
     assert not PLACEHOLDER.findall(output.read_text()), "unexpanded launchd placeholders"
     installed = plistlib.loads(output.read_bytes())["EnvironmentVariables"]
-    assert installed["AGENTSTACK_RUNTIME_MODE"] == (mode or "legacy")
-    assert installed["AGENTSTACK_GLOBAL_SERVER_CONFIG"] == (config or "")
+    assert "AGENTSTACK_RUNTIME_MODE" not in installed
+    assert "AGENTSTACK_GLOBAL_SERVER_CONFIG" not in installed
 
 
-
-@pytest.mark.parametrize("mode,config", [(None, None), ("legacy", ""),
-                                       ("global", "/fixture/server.json")])
-def test_systemd_writer_covers_the_template_environment_and_has_no_tokens(tmp_path, mode, config):
-    output = _render(tmp_path, "systemd", mode, config).read_text()
+def test_systemd_writer_covers_the_template_environment_and_has_no_tokens(tmp_path):
+    output = _render(tmp_path, "systemd", None, None).read_text()
     assert not PLACEHOLDER.findall(output), "unexpanded systemd placeholders"
     values = dict(re.findall(r'^Environment="([^=]+)=(.*)"$', output, re.MULTILINE))
     template_env = plistlib.loads(TEMPLATE.read_bytes())["EnvironmentVariables"]
     assert template_env.keys() <= values.keys()
-    assert values["AGENTSTACK_RUNTIME_MODE"] == (mode or "legacy")
-    assert values["AGENTSTACK_GLOBAL_SERVER_CONFIG"] == (config or "")
+    assert "AGENTSTACK_RUNTIME_MODE" not in values
+    assert "AGENTSTACK_GLOBAL_SERVER_CONFIG" not in values
 
 
 @pytest.mark.parametrize("writer", ["installer", "controller", "systemd"])

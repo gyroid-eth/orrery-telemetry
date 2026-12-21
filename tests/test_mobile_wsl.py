@@ -331,7 +331,6 @@ def test_null_serve_config_and_failed_command_are_safe(wsl, monkeypatch):
 def test_route_admits_local_post_with_preview_and_rejects_cross_origin(wsl, monkeypatch):
     mobile.apply(ENABLE)
     monkeypatch.setattr(server, '_is_wsl', lambda: True)
-    monkeypatch.setattr(server, 'GLOBAL_MODE', False)
     dashboard = ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
     port = dashboard.server_port
     origin = f'http://127.0.0.1:{port}'

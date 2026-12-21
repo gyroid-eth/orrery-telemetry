@@ -318,7 +318,6 @@ def test_dashboard_binding_rejects_a_symlink_and_protected_mode(monkeypatch, lau
     from dashboard import server
     runtime, generation, _, nonce, transcript, payload = launch
     monkeypatch.setattr(server, "RUNTIME_DIR", str(runtime))
-    monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(server, "_resume_registration", lambda name, programs: REGISTRATION if
                        name == NAME and "antigravity" in programs else None)
     row = dict(program="antigravity", name=NAME, running=True)

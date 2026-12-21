@@ -68,7 +68,6 @@ def _install(installed):
 
 
 def _catalog_fixture(monkeypatch, installed):
-    monkeypatch.setattr(server, 'GLOBAL_MODE', False)
     monkeypatch.setattr(server, 'HERE', str(installed / 'dashboard'))
     monkeypatch.setattr(server, '_spawn_scientist_statuses', lambda *args: {})
     monkeypatch.setattr(server, '_portrait_file', lambda *args: None)
@@ -153,7 +152,6 @@ def test_installer_accepts_explicit_flags_before_help():
 def test_unconnected_runtime_is_not_a_successful_spawn(tmp_path, monkeypatch):
     monkeypatch.setattr(server, 'HERE', str(tmp_path))
     (tmp_path / 'dsh-provider.json').write_text('{"enabled":true}')
-    monkeypatch.setattr(server, 'GLOBAL_MODE', False)
     monkeypatch.setattr(server, '_mcp_bearer', lambda: (_ for _ in ()).throw(AssertionError('credential読取')))
     result = server.do_spawn({'provider': 'dsh', 'task': 'fixture', 'dir': str(tmp_path)})
     assert result['ok'] is False

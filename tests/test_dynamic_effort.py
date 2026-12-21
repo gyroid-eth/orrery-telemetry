@@ -80,7 +80,6 @@ def dynamic_spawn_http(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, 'config_generator', lambda *_: generator)
     monkeypatch.setattr(launcher, 'static_check', lambda receipt, *_, **__: receipt)
     monkeypatch.setenv('AGENTSTACK_MANAGED_SPAWN_CONFIG', str(path))
-    monkeypatch.setattr(server, 'GLOBAL_MODE', False)
     monkeypatch.setattr(server, '_project_key', lambda: '/fixture/project')
     monkeypatch.setattr(server, 'SPAWN_SCRIPT', str(Path(__file__).resolve().parents[1] / 'hooks/spawn_child.sh'))
 

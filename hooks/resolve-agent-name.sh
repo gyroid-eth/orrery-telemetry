@@ -8,20 +8,7 @@
 RUNTIME_DIR="${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runtime}"
 RESOLVED_AGENT=""
 RESOLVED_AGENT_SRC="none"
-_ags_client="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/lib/runtime_client.py"
-. "$(dirname "$_ags_client")/global-client-loader.sh" || { RESOLVED_AGENT_SRC="identity-conflict"; return 1 2>/dev/null || exit 1; }
-ags_client_select "$@" && _ags_selected_rc=0 || _ags_selected_rc=$?
-[[ "$_ags_selected_rc" == 0 || "$_ags_selected_rc" == 125 ]] || { RESOLVED_AGENT_SRC="identity-conflict"; return 1 2>/dev/null || exit 1; }
-if [[ "$_ags_selected_rc" == 0 ]]; then
-  _ags_mode="$("${AGENTSTACK_PYTHON:-python3}" "$_ags_client" mode)" || { RESOLVED_AGENT_SRC="identity-conflict"; return 1 2>/dev/null || exit 1; }
-  if [[ "$_ags_mode" == "global" ]]; then
-    _ags_row="$("${AGENTSTACK_PYTHON:-python3}" "$_ags_client" observe)" || { RESOLVED_AGENT_SRC="identity-conflict"; return 1 2>/dev/null || exit 1; }
-    RESOLVED_AGENT="$(printf '%s' "$_ags_row" | "${AGENTSTACK_PYTHON:-python3}" -c 'import json,sys; print(json.load(sys.stdin)["name"])')"
-    RESOLVED_AGENT_SRC="global-context"
-    RUNTIME_DIR="$(printf '%s' "$_ags_row" | "${AGENTSTACK_PYTHON:-python3}" -c 'import json,sys; print(json.load(sys.stdin)["runtime_dir"])')"
-    return 0 2>/dev/null || exit 0
-  fi
-fi
+_ags_repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # One definition, shared with the guards. Keeping a private copy here meant the
 # same value could be "not an identity" to one caller and a claim to another --
@@ -64,7 +51,7 @@ fi
 # 2. Resolve the exact targeted pane session. Pane metadata is corroboration,
 # never authority by itself because stale files survive pane/session reuse.
 if [ -n "${TMUX_PANE:-}" ]; then
-    PANE_NAME_HELPER="${_ags_client%/bin/lib/runtime_client.py}/hooks/pane-name.py"
+    PANE_NAME_HELPER="$_ags_repo_root/hooks/pane-name.py"
     PANE_RECORD="$("${AGENTSTACK_PYTHON:-python3}" "$PANE_NAME_HELPER" read "$RUNTIME_DIR" "$TMUX_PANE")" || {
         RESOLVED_AGENT_SRC="identity-conflict"
         return 0 2>/dev/null || exit 0

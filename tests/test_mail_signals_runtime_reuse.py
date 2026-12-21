@@ -15,7 +15,6 @@ def test_session_names_loads_runtime_tmux_once(monkeypatch):
         return {
             "LegacyConsumer": lambda home: type("Consumer", (), {
                 "command": lambda self, args: subprocess.CompletedProcess(args, 0, "Alpha\nBeta\n", "")})(),
-            "global_inventory": lambda home: {"global_complete": True},
         }
 
     monkeypatch.setattr(mail_signals.runpy, "run_path", run_path)

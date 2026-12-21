@@ -8,17 +8,18 @@ ENV_FILE="${AGENTSTACK_ENV_FILE:-$HERE/../env.sh}"
 # absent EXTRAS into an empty process override before an installer update.
 EXTRA_PROTECTED_ROOTS_GIVEN="${AGENTSTACK_EXTRA_PROTECTED_ROOTS+x}"
 EXTRA_PROTECTED_ROOTS_LIVE="${AGENTSTACK_EXTRA_PROTECTED_ROOTS-}"
-_ags_mode_loader="$HERE/../bin/lib/global-client-loader.sh"
-if [[ -f "$_ags_mode_loader" ]]; then
-  . "$_ags_mode_loader"
-  _ags_reader="$HERE/../hooks/project-context.sh"
-  if [[ -f "$_ags_reader" && -f "$ENV_FILE" ]]; then
-    . "$_ags_reader"
+_ags_reader="$HERE/../hooks/project-context.sh"
+if [[ -f "$_ags_reader" ]]; then
+  # shellcheck disable=SC1090
+  . "$_ags_reader"
+fi
+if [[ -f "$ENV_FILE" ]]; then
+  if declare -F agentstack_load_installed_env >/dev/null; then
+    agentstack_load_installed_env "$ENV_FILE" || exit $?
+  else
+    # shellcheck disable=SC1090
+    . "$ENV_FILE"
   fi
-  ags_client_bootstrap "$ENV_FILE" --system "$@" || exit $?
-else
-  printf '%s\n' GLOBAL_ENTRY_UNAVAILABLE >&2
-  exit 2
 fi
 
 if [[ "$EXTRA_PROTECTED_ROOTS_GIVEN" == x ]]; then
@@ -105,8 +106,6 @@ render_plist() {
     -e "s|__LABEL_PREFIX__|$(sed_escape "$LABEL_PREFIX")|g" \
     -e "s|__INSTALL_DIR__|$(sed_escape "$HERE")|g" \
     -e "s|__PYTHON__|$(sed_escape "$PYTHON")|g" \
-    -e "s|__RUNTIME_MODE__|$(xml_sed_escape "${AGENTSTACK_RUNTIME_MODE:-legacy}")|g" \
-    -e "s|__GLOBAL_SERVER_CONFIG__|$(xml_sed_escape "${AGENTSTACK_GLOBAL_SERVER_CONFIG:-}")|g" \
     -e "s|__PORT__|$(sed_escape "$PORT")|g" \
     -e "s|__DASHBOARD_ALLOWED_ORIGINS__|$(xml_sed_escape "${DASHBOARD_ALLOWED_ORIGINS_SETTING:-}")|g" \
     -e "s|__MAIL_DB__|$(sed_escape "$MAIL_DB")|g" \

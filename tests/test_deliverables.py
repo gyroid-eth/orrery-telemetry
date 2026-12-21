@@ -198,33 +198,8 @@ def test_removed_or_symlinked_subtrees_do_not_remain_in_index(monkeypatch, tmp_p
     assert set(server._deliverables_index()) == {"B"}
 
 
-def test_global_refresh_rechecks_symlink_targets_and_configured_roots(monkeypatch, tmp_path):
-    root = tmp_path / "logs"
-    other_root = tmp_path / "other"
-    targets = root / "targets"
-    _write_log(targets, "inside.md", "Inside")
-    _write_log(other_root, "LOG_Outside.md", "Outside")
-    link = root / "LOG_Link.md"
-    link.symlink_to(targets / "inside.md")
-    monkeypatch.setenv("AGENTSTACK_DELIVERABLE_ROOTS", str(root))
-    monkeypatch.setattr(server, "GLOBAL_MODE", True)
-    _reset_cache(monkeypatch)
-    assert set(server._deliverables_index()) == {"Inside"}
-
-    # The root listing is unchanged when a link's nested target is replaced.
-    target = targets / "inside.md"
-    target.unlink()
-    target.symlink_to(other_root / "LOG_Outside.md")
-    server._DELIV_CACHE["ts"] = 0
-    assert server._deliverables_index() == {}
-
-    monkeypatch.setenv("AGENTSTACK_DELIVERABLE_ROOTS", str(other_root))
-    assert set(server._deliverables_index()) == {"Outside"}
-
-
 @pytest.fixture
 def refresh_index(monkeypatch):
-    monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(server, "VAULT", "")
     _reset_cache(monkeypatch)
 

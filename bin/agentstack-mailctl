@@ -29,7 +29,6 @@ for _ags_launchd_helper in \
   fi
 done
 unset _ags_launchd_helper
-_ags_mode_loader="$_ags_bin/lib/global-client-loader.sh"
 # A setting supplied for this invocation takes precedence over installed env.sh.
 _ags_mail_settings="AGENTSTACK_MAIL_LOG_RICH_ENABLED AGENTSTACK_MAIL_TOOLS_LOG_ENABLED AGENTSTACK_MAIL_LOG_MAX_BYTES AGENTSTACK_MAIL_LOG_BACKUPS
 AGENTSTACK_MAIL_HEALTH_WATCHDOG AGENTSTACK_MAIL_HEALTH_WATCHDOG_START_GRACE AGENTSTACK_MAIL_HEALTH_WATCHDOG_INTERVAL
@@ -41,14 +40,9 @@ for _ags_setting in $_ags_mail_settings; do
     _ags_mail_overrides+=("$_ags_setting=${!_ags_setting}")
   fi
 done
-if [[ -f "$_ags_mode_loader" ]]; then
-  . "$_ags_mode_loader"
-  if [[ "${AGENTSTACK_MAILCTL_SKIP_ENV:-0}" != 1 ]]; then
-    ags_client_bootstrap "$AGENTSTACK_HOME/env.sh" --system "$@" || exit $?
-  fi
-else
-  printf '%s\n' GLOBAL_ENTRY_UNAVAILABLE >&2
-  exit 2
+if [[ "${AGENTSTACK_MAILCTL_SKIP_ENV:-0}" != 1 && -f "$AGENTSTACK_HOME/env.sh" ]]; then
+  # shellcheck disable=SC1091
+  . "$AGENTSTACK_HOME/env.sh"
 fi
 for _ags_assignment in ${_ags_mail_overrides[@]+"${_ags_mail_overrides[@]}"}; do
   export "$_ags_assignment"
@@ -400,14 +394,6 @@ PY
 
 health_ok() {
   HEALTH_PROBE_FAILURE=""
-  if [[ -f "${_ags_mode_loader:-}" ]]; then
-    ags_client_select && _ags_health_rc=0 || _ags_health_rc=$?
-    if [[ "$_ags_health_rc" == 0 ]]; then
-      "$PYTHON_BIN" "$AGS_CLIENT_LOADER_DIR/runtime_client.py" service-health
-      return $?
-    fi
-    [[ "$_ags_health_rc" == 125 ]] || return "$_ags_health_rc"
-  fi
   local failure
   failure="$("$PYTHON_BIN" - "$MCP_URL" "$MAIL_DB" <<'PY'
 import json

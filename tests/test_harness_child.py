@@ -438,7 +438,6 @@ def test_real_dynamic_prepare_and_command_selected_endpoint_once(tmp_path, monke
             monkeypatch.setattr(server._standard_catalog_module(), 'sys',
                                 SimpleNamespace(platform='darwin', modules=sys.modules))
         monkeypatch.setenv('AGENTSTACK_MANAGED_SPAWN_CONFIG', str(fixture.manifest))
-        monkeypatch.setattr(server, 'GLOBAL_MODE', False)
         monkeypatch.setattr(server, '_project_key', lambda: '/fixture/project')
         monkeypatch.setattr(server, 'spawn_with_launch_spec', lambda payload, spec: captured.append(spec) or {'ok': True})
         request = dict(standalone=True, task='Synthetic task', dir=str(tmp_path),

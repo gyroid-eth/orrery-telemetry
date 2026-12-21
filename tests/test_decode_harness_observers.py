@@ -224,54 +224,6 @@ def test_headless_partial_turn_does_not_publish(tmp_path, end):
     assert rate(stream["decode_directory"](log, LAUNCH)) is None
 
 
-@pytest.mark.parametrize("legacy", [False, True], ids=["decode-renderer", "legacy-renderer"])
-def test_global_headless_runner_accepts_both_renderer_signatures(tmp_path, monkeypatch, legacy):
-    delivery = runpy.run_path(str(ROOT / "bin/lib/runtime_delivery.py"))["RuntimeDelivery"]
-    client_root = tmp_path.resolve()
-    wrapper_root = ROOT
-    if legacy:
-        wrapper_root = client_root / "legacy"
-        renderer = wrapper_root / "bin/agentstack-gemini-stream"
-        renderer.parent.mkdir(parents=True)
-        renderer.write_text(
-            "import json\n"
-            "def consume(log_path, input_stream, on_event=None):\n"
-            "    with log_path.open('w') as log:\n"
-            "        for line in input_stream:\n"
-            "            log.write(line)\n"
-            "            if on_event is not None:\n"
-            "                on_event(json.loads(line))\n"
-            "    return 0\n")
-    log = client_root / "provider-home/gemini/result.jsonl"
-    log.parent.mkdir(parents=True)
-    starts, ended = [], []
-    provider = SimpleNamespace(
-        pid=123, stdin=io.StringIO(), wait=lambda **_: 0, poll=lambda: 0,
-        stdout=io.StringIO("".join(json.dumps(event) + "\n" for event in [
-            {"event": "init", "conversation_id": SID}, headless_step(1), headless_result(),
-        ])))
-    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: provider)
-    task = b"fixture task"
-    row = dict(cwd=str(client_root), launch_id=LAUNCH, receipt_nonce="fixture-nonce",
-               task_sha256=sha256(task).hexdigest(), execution={})
-    client = SimpleNamespace(
-        runtime_dir=client_root, config={"wrapper_root": str(wrapper_root)}, outputs={"task": client_root / "task"},
-        operation_mutex=nullcontext, end_session=ended.append)
-    instance = SimpleNamespace(
-        client=client, launch_path=client_root / "launch", launch=lambda: row,
-        launch_task=lambda _: task.decode(), session_start=lambda payload, **kw: starts.append((payload, kw)),
-        save=lambda *args: None, api={"read_private": lambda _: task, "atomic_bytes": Path.write_bytes})
-    assert delivery.run_gemini(instance, ["fixture-provider"], {}, row) == 0
-    assert starts[0][1]["trusted_receipt"] == (LAUNCH, "fixture-nonce")
-    assert ended == [{"session_id": SID}]
-    assert "private response" in log.read_text()
-    result = rate(log.with_name(f"result-{LAUNCH}.decode"))
-    if legacy:
-        assert result is None
-    else:
-        assert result["tps"] == 20
-
-
 @pytest.fixture
 def tui(tmp_path):
     root = tmp_path.resolve()
@@ -343,7 +295,6 @@ def test_antigravity_decode_flows_from_verified_launch_to_mobile(tui, monkeypatc
                 pane_pid=12, activity=1000, attached=False, title="", cmd="agy")
     mail = dict(model="", model_raw="", program=program, last_active=1000)
     monkeypatch.setattr(server, "RUNTIME_DIR", str(tui.runtime))
-    monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
     monkeypatch.setattr(server, "_project_key", lambda: "")
     monkeypatch.setattr(server, "_resume_registration", lambda *_: registration)

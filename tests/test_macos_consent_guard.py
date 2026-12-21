@@ -162,41 +162,6 @@ def test_the_child_launcher_passes_the_guard(tmp_path):
         assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize(("platform", "provider"), [
-    ("darwin", "claude"), ("darwin", "gemini"), ("linux", "claude"), ("linux", "gemini"),
-])
-def test_fixed_home_provider_shell_hooks_are_wired_on_both_platforms(tmp_path, monkeypatch, platform, provider):
-    import shlex
-    from types import SimpleNamespace
-
-    api = runpy.run_path(str(ROOT / "bin/lib/runtime_delivery.py"))
-    entry = api["RuntimeDelivery"].provider_command
-    monkeypatch.setitem(entry.__globals__, "instruction_api",
-                        lambda: {"provider_instructions": lambda *args: None, "Refused": ValueError})
-    monkeypatch.setattr(sys, "platform", platform)
-    generated = {}
-    client = SimpleNamespace(runtime_dir=tmp_path, config={"wrapper_root": str(ROOT)},
-                             path=tmp_path / "context.json")
-    delivery = SimpleNamespace(
-        client=client, directory=lambda path: path, child_tool_plan=lambda *args: ({}, [], ""),
-        launch_task=lambda row: "",
-        generated_config=lambda path, data, **options: generated.update({path.name: (data, options)}),
-    )
-    entry(delivery, {"provider": provider, "launch_kind": "startup", "launch_id": "fixture",
-                     "cwd": str(tmp_path)})
-    if provider == "gemini":
-        hooks, options = generated["hooks.json"]
-        matcher = hooks["orrery-consent"]["PreToolUse"][0]
-        assert matcher["matcher"] == "^run_command$"
-        assert shlex.split(matcher["hooks"][0]["command"])[1:] == [str(HOOK), "--antigravity"]
-        assert options == {"preserve_groups": True}
-    else:
-        hooks = generated["orrery-hooks.json"][0]["hooks"]
-        assert hooks["PreToolUse"][0]["matcher"] == "Edit|Write|MultiEdit|NotebookEdit"
-        bash, = [group for group in hooks["PreToolUse"] if group["matcher"] == "Bash"]
-        assert shlex.split(bash["hooks"][0]["command"])[1:] == [str(HOOK)]
-
-
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
 def test_legacy_headless_antigravity_hook(tmp_path, monkeypatch, platform):
     import shlex

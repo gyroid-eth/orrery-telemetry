@@ -1066,7 +1066,6 @@ def test_newest_indented_work_label_owns_the_elapsed_time():
 
 
 def test_question_footer_before_numbered_options_remains_question():
-    # Preserve the existing literal in test_runtime_tmux_target.py.
     parsed = server._parse_runtime("Enter to select · Esc to cancel\n❯ 1. Option")
     assert parsed["act_state"] == "question"
     assert parsed["work_disp"] is None

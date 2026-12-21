@@ -16,8 +16,7 @@ const failedHistoryLaunches = new Set();
 export async function saveHistoryBinding(agent, config, persistence) {
   const env = {...process.env, ...config.env};
   const launch = config.history_binding;
-  if (!launch || env.AGENTSTACK_RUNTIME_MODE === 'global'
-      || agent?.session?.header?.parentSession) return;
+  if (!launch || agent?.session?.header?.parentSession) return;
   const id = agent?.session?.id;
   if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,255}$/.test(id)
       || agent.session.header?.id !== id) return;
@@ -464,7 +463,7 @@ export function apply(ctx, config, runHook = callHook) {
     decode?.setSession(agent);
     return saveSession(agent, config, runHook);
   });
-  if (config.history_binding && env.AGENTSTACK_RUNTIME_MODE !== 'global') {
+  if (config.history_binding) {
     // Native creation listeners are serial. Observe every root even while the
     // optional persistence service is absent; its injected listener publishes
     // only after the same observation and a successful materialization.

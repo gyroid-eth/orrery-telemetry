@@ -1423,7 +1423,6 @@ def test_rendered_dashboard_keeps_server_language_defaults(monkeypatch, wsl, exp
     source = (ROOT / "dashboard" / "index.html").read_bytes()
     monkeypatch.setattr(server, "_is_wsl", lambda: wsl)
     monkeypatch.setattr(server, "_dsh_enabled", lambda: False)
-    monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(server, "DASHBOARD_MURMUR", "")
     rendered = server._render_dashboard_index(source, "en", server.DASHBOARD_MURMUR).decode("utf-8")
     defaults = re.search(r"const AGENTSTACK_SERVER_DEFAULTS=(\{.*?\});", rendered)

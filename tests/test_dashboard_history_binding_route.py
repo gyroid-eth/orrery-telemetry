@@ -102,39 +102,3 @@ def test_http_shape_and_refusals(world, monkeypatch, http):  # noqa: F811
                  "/api/agents/../history-binding", "/api/agents//history-binding"):
         status, body = http(path)
         assert status == 404 and json.loads(body) == {"ok": False, "error": "agent_unavailable"}, path
-
-
-@pytest.mark.parametrize("mode", ["GLOBAL_MODE"])
-def test_fresh_and_global_answer_the_route_as_missing(world, monkeypatch, http, mode):  # noqa: F811
-    """The real request path: no route handler of either mode is replaced.
-
-    Global admits every request (operator session) before routing; the test
-    admits it, as an installed global runtime would, and checks the route.
-    """
-    _fake_bindings(monkeypatch)
-    monkeypatch.setattr(server, mode, True)
-    if mode == "GLOBAL_MODE":
-        from dashboard import http_operator
-
-        class Admitted:
-            def __init__(self, *_a): pass
-            def http(self, *_a): return None
-        monkeypatch.setattr(http_operator, "Admission", Admitted)
-
-    def forbidden(*_a, **_k):
-        raise AssertionError("fresh/global must not compute a legacy binding")
-    monkeypatch.setattr(server, "history_binding_row", forbidden)
-    status, body = http("/api/agents/LiveClaude/history-binding")
-    assert status == 404 and json.loads(body) == {"ok": False, "error": "agent_unavailable"}
-    # Not a 501 (fresh: route not connected) or 503 (global: backend failure).
-    status, _ = http("/api/agents/Bad%2Fname/history-binding")
-    assert status == 404
-
-
-def test_global_without_admission_is_an_environment_failure_not_the_route(world, monkeypatch, http):  # noqa: F811
-    """No operator session (no global install here): 503 from admission, for
-    every route alike -- distinct from the route's own 404."""
-    monkeypatch.setattr(server, "GLOBAL_MODE", True)
-    for path in ("/api/agents/LiveClaude/history-binding", "/api/version"):
-        status, body = http(path)
-        assert status == 503 and json.loads(body)["ok"] is False, (path, body)

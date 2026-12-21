@@ -23,7 +23,7 @@ import json
 import os
 import pathlib
 import re
-import runpy
+import stat
 import subprocess
 import sys
 import unicodedata
@@ -66,18 +66,43 @@ def _installed(name: str) -> str:
     return _context("installed-env-value", name, str(INSTALL / "env.sh"))
 
 
-def _runtime_api() -> dict:
-    api = runpy.run_path(str(HERE / "lib" / "runtime_client.py"))
+def _local_endpoint(value: str) -> str:
+    url = urlsplit(value)
+    if (url.scheme != "http" or url.hostname not in {"127.0.0.1", "::1"}
+            or not url.port or url.username or url.password or url.query or url.fragment):
+        raise Refused("mail-url-not-local")
+    return value
+
+
+def _read_private(path: pathlib.Path) -> bytes:
     try:
-        client = api["configured"]()
-    except api["ClientError"]:
-        raise Refused("global-context-unavailable") from None
-    if client is not None and client.mode == "global":
-        raise Refused("global-mode-unsupported")
-    return api
+        for _ in range(3):
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                info = os.fstat(fd)
+                current = os.lstat(path)
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                        or info.st_mode & 0o077 or info.st_nlink not in (0, 1)
+                        or not stat.S_ISREG(current.st_mode) or current.st_uid != os.getuid()
+                        or current.st_mode & 0o077 or current.st_nlink != 1):
+                    raise Refused("credential-file-unsafe")
+                if (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino):
+                    continue
+                if info.st_nlink != 1:
+                    raise Refused("credential-file-unsafe")
+                with os.fdopen(fd, "rb", closefd=False) as stream:
+                    raw = stream.read(1048577)
+                if len(raw) > 1048576:
+                    raise Refused("credential-file-unsafe")
+                return raw
+            finally:
+                os.close(fd)
+        raise Refused("credential-file-unsafe")
+    except OSError:
+        raise Refused("credential-unavailable") from None
 
 
-def _mail_url(api: dict) -> str:
+def _mail_url() -> str:
     """Only the installation's record decides where the token may go."""
     value = _installed("AGENTSTACK_MCP_URL")
     if not value:
@@ -88,21 +113,16 @@ def _mail_url(api: dict) -> str:
             url = url._replace(netloc=url.netloc.lower().replace("localhost", "127.0.0.1"))
         if url.path.rstrip("/") not in ("/mcp", "/api"):
             raise ValueError
-        return api["local_endpoint"](url.geturl())
-    except (ValueError, api["ClientError"]):
+        return _local_endpoint(url.geturl())
+    except ValueError:
         raise Refused("mail-url-not-local") from None
 
 
-def _owner_token(api: dict, name: str) -> str:
+def _owner_token(name: str) -> str:
     """The only credential source is the private file named after the sender."""
     runtime = _installed("AGENTSTACK_RUNTIME_DIR")
     directory = pathlib.Path(runtime).expanduser() if runtime else INSTALL / "runtime"
-    try:
-        words = api["read_private"](directory / f"agent_token_{name}").decode().split()
-    except api["ClientError"] as exc:
-        if str(exc) == "PRIVATE_FILE_UNSAFE":
-            raise Refused("credential-file-unsafe") from None
-        words = []
+    words = _read_private(directory / f"agent_token_{name}").decode().split()
     if len(words) != 1:
         raise Refused("credential-unavailable")
     return words[0]
@@ -228,7 +248,6 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
 def _send(args: argparse.Namespace) -> int:
     # An inherited bearer is not used; keep it out of every child process too.
     os.environ.pop("MCP_AGENT_MAIL_TOKEN", None)
-    api = _runtime_api()
     name = os.environ.get("AGENT_NAME", "")
     if not AGENT_NAME.fullmatch(name):
         raise Refused("agent-name-missing-or-invalid")
@@ -243,9 +262,9 @@ def _send(args: argparse.Namespace) -> int:
         for field in ("detail", "color", "file"):
             if getattr(args, field) is not None:
                 call[field] = getattr(args, field)
-    url = _mail_url(api)
+    url = _mail_url()
     bearer = _bearer_token()
-    call["sender_token"] = _owner_token(api, name)
+    call["sender_token"] = _owner_token(name)
     shown = _result(_call(url, bearer, call))
     print(json.dumps(shown))
     if args.close:

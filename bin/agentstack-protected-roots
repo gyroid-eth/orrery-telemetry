@@ -7,8 +7,8 @@ env_file="$install_dir/env.sh"
 if [[ -e "$env_file" || -L "$env_file" ]]; then
   unset AGENTSTACK_PYTHON
   export AGENTSTACK_HOME="$install_dir"
-  . "$script_dir/lib/global-client-loader.sh"
-  ags_client_bootstrap "$env_file" --system || exit $?
+  # shellcheck disable=SC1090
+  . "$env_file" || exit $?
   if [[ "${AGENTSTACK_PYTHON:-}" != /* || ! -x "$AGENTSTACK_PYTHON" ]]; then
     printf '%s\n' 'Installed Python is unavailable. Check the AgentStack installation.' >&2
     exit 2

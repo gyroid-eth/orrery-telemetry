@@ -81,7 +81,6 @@ def test_real_dashboard_metadata_route_refuses_unavailable_and_global(mail,tmp_p
     monkeypatch.setattr(graph_data,'PROJECT_HUMAN_KEY','')
     monkeypatch.setattr(graph_data,'PROJECT_ID',1)
     monkeypatch.setattr(server,'DB_PATH',str(path))
-    monkeypatch.setattr(server,'GLOBAL_MODE',False)
     httpd=dashboard_http_fixture(server);worker=threading.Thread(target=httpd.serve_forever,daemon=True);worker.start()
     def get(query=''):
         c=http.client.HTTPConnection('127.0.0.1',httpd.server_port,timeout=3)
@@ -94,13 +93,6 @@ def test_real_dashboard_metadata_route_refuses_unavailable_and_global(mail,tmp_p
         assert get('?window=all&window=day')[0]==400
         monkeypatch.setattr(server,'DB_PATH',str(tmp_path/'missing.sqlite3'))
         status,body=get();assert status==503 and b'unavailable' in body
-        monkeypatch.setattr(server,'GLOBAL_MODE',True)
-        monkeypatch.setattr(server,'_db',lambda:pytest.fail('must not read legacy DB in global mode'))
-        # Existing global operator admission rejects an unconfigured fixture
-        # before route dispatch. Do not weaken it for the mobile endpoint.
-        assert get()[0]==503
-        status,body=server.mobile_mail_payload('all')
-        assert status==501 and body['error']=='mobile_global_unsupported'
     finally:
         httpd.shutdown();httpd.server_close();worker.join(3)
         assert not worker.is_alive()
@@ -279,7 +271,7 @@ def test_real_loopback_content_page_and_batch_routes_keep_global_fail_closed(mai
     with sqlite3.connect(path) as copied:con.backup(copied)
     monkeypatch.setitem(sys.modules,'graph_data',graph_data)
     monkeypatch.setattr(graph_data,'PROJECT_HUMAN_KEY','');monkeypatch.setattr(graph_data,'PROJECT_ID',1)
-    monkeypatch.setattr(server,'DB_PATH',str(path));monkeypatch.setattr(server,'GLOBAL_MODE',False)
+    monkeypatch.setattr(server,'DB_PATH',str(path))
     event=graph_data.mobile_mail_metadata(con,1,'all',now=now)['events'][0]
     httpd=dashboard_http_fixture(server);worker=threading.Thread(target=httpd.serve_forever,daemon=True);worker.start()
     def get(route):
@@ -298,10 +290,6 @@ def test_real_loopback_content_page_and_batch_routes_keep_global_fail_closed(mai
         status,_,page=get('/api/mobile-mail-page?window=all&a=Alpha&b=Beta&direction=both')
         assert status==200 and all(e['target']=='Beta' for e in page['events']) and 'NEVER' not in json.dumps(page)
         status,_,batch=get('/api/mobile-cache-page');assert status==200 and len(batch['items'])<=32
-        for route in ('message','page','cache'):
-            monkeypatch.setattr(server,'GLOBAL_MODE',True)
-            status,value=server.mobile_mail_content_payload(route,{})
-            assert status==501 and value['error']=='mobile_global_unsupported'
         assert con.execute('SELECT count(*) FROM message_recipients WHERE read_ts IS NOT NULL OR ack_ts IS NOT NULL').fetchone()[0]==0
     finally:httpd.shutdown();httpd.server_close();worker.join(3);assert not worker.is_alive()
 
@@ -356,7 +344,6 @@ def test_instance_scoped_server_graph_and_mobile_mail_emit_db_verified_mail_inst
     monkeypatch.setattr(graph_data, 'PROJECT_HUMAN_KEY', project_key)
     monkeypatch.setattr(graph_data, 'PROJECT_ID', 1)
     monkeypatch.setattr(server, 'DB_PATH', str(db_path))
-    monkeypatch.setattr(server, 'GLOBAL_MODE', False)
     monkeypatch.setattr(server, '_INSTANCE_SCOPE', scope)
     monkeypatch.setattr(server, '_GRAPH_CACHE', {'ts': 0, 'data': None, 'mail': None})
     monkeypatch.setattr(server, 'tmux_state', lambda: {})
