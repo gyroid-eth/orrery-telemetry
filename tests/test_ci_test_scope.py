@@ -56,7 +56,7 @@ def record(path, status=b"M", old=b"100644", new=b"100644"):
     (record(b"changelog.d/draft/000001-note.md"), "docs"),
     (record(b"README.md", b"A", b"000000"), "docs"),
     (record(b"README.md", b"D", new=b"000000"), "docs"),
-    (record(b"docs/images/global-mail-dark.png", b"D", new=b"000000"), "docs"),
+    (record(b"docs/images/diagram.png", b"D", new=b"000000"), "docs"),
     (record(ADAPTER) + record(b"changelog.d/000001-note.md"), "quota"),
     (record(ADAPTER) + record(b"changelog.d/branch-fix.md"), "quota"),
     (record(ADAPTER) + record(b"changelog.d/branch-.md"), "all"),
@@ -99,7 +99,7 @@ def test_documentation_only_changes_use_the_docs_scope(path):
 
 
 @pytest.mark.parametrize("path", [
-    b"docs/img/deck.jpg", b"docs/images/global-mail-dark.png", b"docs/images/deep/diagram.webp",
+    b"docs/img/deck.jpg", b"docs/images/diagram.png", b"docs/images/deep/diagram.webp",
     b"docs/mobile/screen.gif", b"docs/logo.svg", b"docs/picture.jpeg",
 ])
 def test_documentation_images_use_the_docs_scope(path):
@@ -129,9 +129,8 @@ def test_release_note_and_docs_mixed_use_the_docs_scope():
     b"integrations/codex_app/plugin/skills/coordinate/SKILL.md",
     b"tests/fixtures/managed_blocks/codex-AGENTS-helper-first.md",
     b"packages/agentstack_mail/README.md", b"packages/agentstack_mail/NOTICE.md",
-    b"integrations/codex_app/README.md", b"docs/fresh-global-update.md",
+    b"integrations/codex_app/README.md",
     b"docs/agentstack-mail.en.md",
-    b"docs/global-delivery-client.md", b"docs/global-delivery-client.en.md",
 ])
 def test_documentation_read_as_input_is_not_docs_only(path):
     assert ci_test_scope.classify(record(path))[0] == "all"

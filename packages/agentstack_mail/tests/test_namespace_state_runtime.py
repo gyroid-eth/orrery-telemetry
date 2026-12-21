@@ -20,11 +20,6 @@ from agentstack_mail.namespace_store import (
 from agentstack_mail.namespace_delivery import CandidateDelivery
 from agentstack_mail.namespace_replies import ReplyError, CallerEvidence
 from agentstack_mail.namespace_transform import timestamp
-from test_global_server_s2c import prepared as prepared
-from test_global_server_s2b import owner
-from agentstack_mail.global_s2c import S2cRuntime
-from agentstack_mail.global_server import GlobalError
-import uuid
 
 spec = importlib.util.spec_from_file_location(
     "runtime_fixture", Path(__file__).parent / "fixtures/namespace_state.py"
@@ -259,57 +254,6 @@ def test_read_ack_and_bcc_are_retained_without_cross_recipient_leak(migrated):
         )
 
 
-def test_persistent_reservations_preserve_imported_ids_and_owner_on_restart(
-    prepared, monkeypatch
-):
-    stamp = prepared["choices"]["as_of"]
-    monkeypatch.setattr("agentstack_mail.global_s2b.now", lambda: stamp)
-    first = S2cRuntime(prepared["config_path"])
-    renewed = first.apply(
-        "renew_file_reservations",
-        owner(
-            prepared,
-            1,
-            request_id=str(uuid.uuid4()),
-            file_reservation_ids=[1],
-            extend_seconds=600,
-        ),
-    )
-    assert renewed["renewed"][0]["id"] == 1
-    second = S2cRuntime(prepared["config_path"])
-    with pytest.raises(GlobalError, match="LEASE_OWNER_REQUIRED"):
-        second.apply(
-            "release_file_reservations",
-            owner(prepared, 2, request_id=str(uuid.uuid4()), file_reservation_ids=[1]),
-        )
-    result = second.apply(
-        "release_file_reservations",
-        owner(prepared, 1, request_id=str(uuid.uuid4()), file_reservation_ids=[1]),
-    )
-    assert result["released"][0]["owner_agent_id"] == 1
-    with second.transaction() as db:
-        assert db.execute(
-            "SELECT released_ts FROM file_reservations WHERE id=1"
-        ).fetchone()[0]
-
-
-def test_persistent_lease_unknown_does_not_release_early_but_ttl_still_expires(
-    prepared, monkeypatch
-):
-    runtime = S2cRuntime(prepared["config_path"])
-    with runtime.transaction() as db:
-        before = rows(db, "file_reservations")
-    for stamp in (prepared["choices"]["as_of"], "2026-12-01T00:00:00Z"):
-        monkeypatch.setattr("agentstack_mail.global_s2c.now", lambda: stamp)
-        result = runtime.apply(
-            "list_file_reservations", owner(prepared, active_only=True)
-        )
-        if stamp.startswith("2026-12"):
-            assert not result["items"]
-        with runtime.transaction() as db:
-            assert rows(db, "file_reservations") == before
-
-
 def test_delivery_terminal_observe_preserves_status_attempts_and_backoff(migrated):
     _, choices, run, root, current = migrated
     now = [timestamp(choices["as_of"])]
@@ -420,20 +364,8 @@ def test_same_message_id_is_independent_in_another_mail_instance(migrated):
     assert 101 not in delivery.ready("fixture-instance", 2, expected_generation=current)
 
 
-def test_old_writer_generation_cannot_update_mail_leases_or_delivery(
-    migrated, prepared
-):
-    _, _, _, root, current = migrated
-    with pytest.raises(GlobalError, match="STALE_RUNTIME_BINDING"):
-        S2cRuntime(prepared["config_path"]).apply(
-            "release_file_reservations",
-            owner(
-                prepared,
-                candidate_generation="old-generation",
-                request_id=str(uuid.uuid4()),
-                file_reservation_ids=[1],
-            ),
-        )
+def test_old_writer_generation_cannot_update_mail_or_delivery(migrated):
+    _, _, _, root, _ = migrated
     with pytest.raises(StateMigrationError, match="STALE_CANDIDATE_WRITER"):
         store(root).reply(
             "Alpha",
@@ -494,32 +426,3 @@ def test_delivery_terminal_transition_is_enforced_by_database(migrated):
             database.execute(
                 "UPDATE codex_app_delivery_state SET status='pending' WHERE message_id=101"
             )
-
-
-@pytest.mark.parametrize("kind", ["sent", "received"])
-@pytest.mark.parametrize(
-    "earlier,recent",
-    [
-        ("2026-10-08T23:00:00+14:00", "2026-10-08T09:59:00Z"),
-        ("2026-10-08T09:00:00+00:00", "2026-10-07T23:59:00-10:00"),
-    ],
-)
-def test_reservation_latest_mail_is_selected_by_utc_instant(
-    prepared, kind, earlier, recent, monkeypatch
-):
-    # Mail activity no longer affects TTL. Offset-equivalent instants share the
-    # same fixed-width expiry boundary and leave imported history unchanged.
-    from agentstack_mail.global_reservations import lease_timestamp, ACTIVE
-
-    runtime = S2cRuntime(prepared["config_path"])
-    with runtime.transaction() as db:
-        before = rows(db, "file_reservations")
-        for stamp in (earlier, recent):
-            db.execute(
-                "SELECT id FROM file_reservations WHERE " + ACTIVE,
-                {"now_utc": lease_timestamp(stamp)},
-            ).fetchall()
-        assert rows(db, "file_reservations") == before
-    assert lease_timestamp("2026-10-08T23:00:00+14:00") == lease_timestamp(
-        "2026-10-08T09:00:00Z"
-    )
