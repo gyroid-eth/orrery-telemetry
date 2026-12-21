@@ -40,3 +40,26 @@
 @media(max-width:350px){.voice-meter{display:none}}
 @media(prefers-reduced-motion:no-preference){.voice-meter i{transition:height 90ms linear}}
 .conversation-byline .voice-button {--voice-hit:44px;margin-block:-10px;color:var(--amber)}
+.mobile :is(.conversation-bubble.user:not(.conversation-has-reference),.conversation-reference-body).conversation-voice{
+ position:relative;padding-right:42px;border-radius:0 10px 10px 0;
+ --voice-mark:light-dark(#1e7663,#8ce0cc);
+ background:linear-gradient(270deg,color-mix(in srgb,var(--voice-mark) 13%,transparent),color-mix(in srgb,var(--voice-mark) 4.5%,transparent) 65%,transparent);
+}
+.mobile .conversation-voice-source{
+ position:absolute;right:5px;top:calc(50% - 14px);width:28px;height:28px;display:grid;place-items:center;
+ border:0;border-radius:8px;padding:0;cursor:pointer;
+ background:color-mix(in srgb,var(--voice-mark) 10%,transparent);color:var(--voice-mark);
+ -webkit-user-select:none;user-select:none;touch-action:manipulation;
+}
+.mobile .conversation-voice-source::before{content:'';position:absolute;inset:-8px}
+.mobile .conversation-voice-source svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
+.mobile .conversation-voice-source[aria-expanded=true]::after{
+ content:attr(data-detail);position:absolute;z-index:2;right:0;top:100%;margin-top:4px;padding:5px 9px;
+ white-space:nowrap;color:var(--voice-mark);
+ background:light-dark(#e9f4f0,#192b2b);border:1px solid light-dark(#97c4b8,#41635d);border-radius:8px;
+ font:12px/1.5 var(--reader-sans);pointer-events:none;
+}
+@media(prefers-reduced-motion:no-preference){
+ .mobile .conversation-voice-source[aria-expanded=true]::after{animation:voice-detail-in 150ms ease-out}
+ @keyframes voice-detail-in{from{opacity:0;transform:translateY(4px)}}
+}

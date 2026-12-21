@@ -39,6 +39,15 @@
    return /^ja(?:$|[-_])/i.test(String(first))?'ja':'';
   }catch(_){return ''}
  }
+ const VOICE_BASE='Reply briefly in spoken language.';
+ const VOICE_GUIDANCE='Converse mode: reply in 1-3 spoken sentences of plain text with no markdown, lists, symbols, or code, using natural spoken phrasing such as katakana for English terms in Japanese. Before searching or running tools, say a short phrase like "Let me check." in the user\'s language first so the user does not wait in silence.';
+ const VOICE_INTERRUPTED='Previous spoken reply was interrupted; treat any unplayed part as unheard.';
+ function voiceTagSuffix(s,marker){
+  const parts=[VOICE_BASE];
+  if(!s.guided)parts.push(VOICE_GUIDANCE);
+  if(s.interrupted)parts.push(VOICE_INTERRUPTED);
+  return ' '+marker+' · '+parts.join(' ')+']';
+ }
  function create(reader){
   let session=null,dock,mic,placeMic,notice='',details=false,rate=10,memory='';
   function currentLanguage(){
@@ -184,6 +193,7 @@
     s.watch=setTimeout(()=>{if(valid(s)&&s.pendingClip)diagnostic(s,'confirmation_timeout')},3000);
     return;
    }
+   if(s.chat)s.interrupted=true;
    stopSource(s);s.speech=false;s.caption='';
    boundary(s,'barge_in','listen');
    status(s,'Ready');
@@ -193,7 +203,7 @@
    details=false;
    if(s.chat===chat){paint();return}
    if(s.speech)diagnostic(s,'mode_change');
-   s.chat=chat;s.caption='';s.waiting=false;
+   s.chat=chat;s.caption='';s.waiting=false;s.guided=false;s.interrupted=false;
    reader.playback(null);clearTimeout(s.poll);
    stopSource(s);s.speech=false;
    if(s.ready){
@@ -216,10 +226,13 @@
    let generation=s.generation;
    const current=()=>valid(s)&&s.chat&&generation===s.generation;
    reader.playback(null);
+   const marker='[Voice '+crypto.randomUUID().slice(0,8);
+   const wire=value+voiceTagSuffix(s,marker);
    s.waiting=true;s.caption=value;capture(s,'pause');status(s,'Thinking');
-   const pending=await reader.send(value,current);
+   const pending=await reader.send(wire,current);
    if(!current())return;
    if(!pending){close('Auto-send stopped. Check the draft or receipt.');return}
+   s.guided=true;s.interrupted=false;
    // Allow three history polls for a recorded prompt. A confirmed turn
    // may take longer to finish.
    const started=Date.now();
@@ -321,6 +334,7 @@
      startClip(s,buffer,offset);
      return;
     }
+    if(s.chat)s.interrupted=true;
     s.generation++;s.speech=false;s.caption='';
     s.ws.send('barge_in');status(s,'Ready');
     for(const frame of data.preRoll)s.ws.send(frame);
@@ -347,7 +361,7 @@
    if(!navigator.mediaDevices?.getUserMedia)return close('Microphone access unavailable.');
    const target=reader.target();
    if(!target)return close('Wait for a verified conversation.');
-   const s=session={target,generation:0,clip:0,chat:false,lastVoice:0,levels:Array(9).fill(3)};
+   const s=session={target,generation:0,clip:0,chat:false,guided:false,interrupted:false,lastVoice:0,levels:Array(9).fill(3)};
    status(s,'Starting');
    let problem='Audio unavailable in this browser.';
    try{
