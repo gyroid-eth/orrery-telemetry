@@ -1073,23 +1073,10 @@ def test_clean_home_install_uninstall_reinstall(tmp_path):
     assert not (cached / "schemas").exists()
     assert (cached / "src" / "agentstack_codex_app" / "hook_entry.py").is_file()
     assert (cached / "src" / "agentstack_codex_app" / "global_runtime.py").is_file()
-    assert (cached / "src" / "agentstack_codex_app" / "fresh_bridge.py").is_file()
     assert (cached / "src" / "agentstack_codex_app" / "_global-client-loader.sh").is_file()
     assert (cached / "scripts" / "record-codex-session-index.py").is_file()
     assert (cached / "scripts" / "run-mcp.sh").is_file()
     assert str(install_dir) in (cached / "scripts" / "run-mcp.sh").read_text(encoding="utf-8")
-    fresh_import = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys; from agentstack_codex_app.fresh_bridge import guard; "
-            "assert callable(guard); print(sys.modules[guard.__module__].__file__)",
-        ],
-        env={**environment, "PYTHONPATH": str(cached / "src")},
-        capture_output=True, text=True, check=False,
-    )
-    assert fresh_import.returncode == 0, fresh_import.stderr
-    assert Path(fresh_import.stdout.strip()).resolve().is_relative_to((cached / "src").resolve())
     mcp = subprocess.run(
         [str(cached / "scripts" / "run-mcp.sh")],
         input=json.dumps(

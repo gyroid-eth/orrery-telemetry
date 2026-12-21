@@ -16,8 +16,8 @@ const failedHistoryLaunches = new Set();
 export async function saveHistoryBinding(agent, config, persistence) {
   const env = {...process.env, ...config.env};
   const launch = config.history_binding;
-  if (!launch || env.AGENTSTACK_RUNTIME_MODE === 'fresh' || env.AGENTSTACK_RUNTIME_MODE === 'global'
-      || 'AGENTSTACK_FRESH_CLIENT_CONTEXT' in env || agent?.session?.header?.parentSession) return;
+  if (!launch || env.AGENTSTACK_RUNTIME_MODE === 'global'
+      || agent?.session?.header?.parentSession) return;
   const id = agent?.session?.id;
   if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,255}$/.test(id)
       || agent.session.header?.id !== id) return;
@@ -144,15 +144,7 @@ export async function saveSession(agent, config, runHook = callHook) {
       harness: 'dsh', native_session_id: id, created_at: new Date().toISOString(),
     }) + '\n', {mode: 0o600});
   } catch (error) {
-    if (process.env.AGENTSTACK_RUNTIME_MODE === 'fresh' || 'AGENTSTACK_FRESH_CLIENT_CONTEXT' in process.env)
-      throw new Error('ORRERY fresh native session could not be saved');
     return; // Legacy native resume metadata remains optional.
-  }
-  const env = {...process.env, ...config.env};
-  if (env.AGENTSTACK_RUNTIME_MODE === 'fresh' || 'AGENTSTACK_FRESH_CLIENT_CONTEXT' in env) {
-    const decision = await runHook(path.join(config.hooks_dir, 'check-agent-registered.sh'),
-      {hook_event_name: 'SessionStart', session_id: id, cwd: config.cwd}, env);
-    if (!decision.ok) throw new Error(decision.reason);
   }
 }
 
@@ -472,9 +464,7 @@ export function apply(ctx, config, runHook = callHook) {
     decode?.setSession(agent);
     return saveSession(agent, config, runHook);
   });
-  // Keep the original tools/guard dependency and all fresh callbacks unchanged.
-  if (config.history_binding && env.AGENTSTACK_RUNTIME_MODE !== 'fresh'
-      && env.AGENTSTACK_RUNTIME_MODE !== 'global' && !('AGENTSTACK_FRESH_CLIENT_CONTEXT' in env)) {
+  if (config.history_binding && env.AGENTSTACK_RUNTIME_MODE !== 'global') {
     // Native creation listeners are serial. Observe every root even while the
     // optional persistence service is absent; its injected listener publishes
     // only after the same observation and a successful materialization.

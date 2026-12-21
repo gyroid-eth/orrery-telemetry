@@ -13,8 +13,7 @@ def read(path):
 
 
 def test_every_managed_block_has_the_section():
-    for path in ('claude/CLAUDE.md', 'codex/AGENTS.md',
-                 'templates/fresh/claude/CLAUDE.md', 'templates/fresh/codex/AGENTS.md'):
+    for path in ('claude/CLAUDE.md', 'codex/AGENTS.md'):
         text = read(path)
         assert text.count('## Showing Files') == 1, path
         section = ' '.join(text.split('## Showing Files', 1)[1].split('\n## ', 1)[0].split())

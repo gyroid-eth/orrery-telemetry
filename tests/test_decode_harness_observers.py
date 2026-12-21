@@ -39,7 +39,6 @@ def hermes(tmp_path, monkeypatch):
     receipt = path / "native-session.json"
     monkeypatch.setenv("AGENTSTACK_NATIVE_SESSION_FILE", str(receipt))
     monkeypatch.delenv("AGENTSTACK_RUNTIME_MODE", raising=False)
-    monkeypatch.delenv("AGENTSTACK_FRESH_CLIENT_CONTEXT", raising=False)
     monkeypatch.setattr(thin_guard, "_decode_scope", None)
     monkeypatch.setattr(thin_guard, "_decode_requests", {})
     monkeypatch.setattr(thin_guard, "_decode_expired_start", 0)
@@ -344,7 +343,6 @@ def test_antigravity_decode_flows_from_verified_launch_to_mobile(tui, monkeypatc
                 pane_pid=12, activity=1000, attached=False, title="", cmd="agy")
     mail = dict(model="", model_raw="", program=program, last_active=1000)
     monkeypatch.setattr(server, "RUNTIME_DIR", str(tui.runtime))
-    monkeypatch.setattr(server, "FRESH_MODE", False)
     monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
     monkeypatch.setattr(server, "_project_key", lambda: "")

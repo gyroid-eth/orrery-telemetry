@@ -357,7 +357,6 @@ def test_instance_scoped_server_graph_and_mobile_mail_emit_db_verified_mail_inst
     monkeypatch.setattr(graph_data, 'PROJECT_ID', 1)
     monkeypatch.setattr(server, 'DB_PATH', str(db_path))
     monkeypatch.setattr(server, 'GLOBAL_MODE', False)
-    monkeypatch.setattr(server, 'FRESH_MODE', False)
     monkeypatch.setattr(server, '_INSTANCE_SCOPE', scope)
     monkeypatch.setattr(server, '_GRAPH_CACHE', {'ts': 0, 'data': None, 'mail': None})
     monkeypatch.setattr(server, 'tmux_state', lambda: {})

@@ -319,7 +319,6 @@ def test_dashboard_binding_rejects_a_symlink_and_protected_mode(monkeypatch, lau
     runtime, generation, _, nonce, transcript, payload = launch
     monkeypatch.setattr(server, "RUNTIME_DIR", str(runtime))
     monkeypatch.setattr(server, "GLOBAL_MODE", False)
-    monkeypatch.setattr(server, "FRESH_MODE", False)
     monkeypatch.setattr(server, "_resume_registration", lambda name, programs: REGISTRATION if
                        name == NAME and "antigravity" in programs else None)
     row = dict(program="antigravity", name=NAME, running=True)
@@ -330,8 +329,6 @@ def test_dashboard_binding_rejects_a_symlink_and_protected_mode(monkeypatch, lau
     transcript.rename(transcript.with_name("moved.jsonl"))
     transcript.symlink_to("moved.jsonl")
     assert binding()["transcript_path"] is None
-    monkeypatch.setattr(server, "FRESH_MODE", True)
-    assert binding()["history_binding_reason_code"] == "protected_history_required"
 
 
 def test_provider_setup_preserves_user_groups(tmp_path):

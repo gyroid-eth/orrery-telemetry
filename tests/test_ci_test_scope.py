@@ -125,7 +125,6 @@ def test_release_note_and_docs_mixed_use_the_docs_scope():
 
 @pytest.mark.parametrize("path", [
     b"claude/CLAUDE.md", b"codex/AGENTS.md",
-    b"templates/fresh/claude/CLAUDE.md", b"templates/fresh/codex/AGENTS.md",
     b"bin/lib/harness_instructions.md", b"skills/delegate/SKILL.md", b"skills/log/SKILL.md",
     b"integrations/codex_app/plugin/skills/coordinate/SKILL.md",
     b"tests/fixtures/managed_blocks/codex-AGENTS-helper-first.md",

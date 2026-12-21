@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import json
 import os
 import re
@@ -11,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from agentstack_mail import fresh_proxy, show_files
+from agentstack_mail import show_files
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -101,38 +100,3 @@ class CountingClient:
     async def call(self, name, args):
         self.calls.append(name)
         return {}
-
-
-def run_fresh(monkeypatch, requests, resolve_external=None):
-    async def catalogue(client):
-        return {'show_files': dict(name='show_files', description=show_files.DESCRIPTION,
-                                   inputSchema=show_files.INPUT_SCHEMA)}
-    monkeypatch.setattr(fresh_proxy, 'catalogue', catalogue)
-    client = CountingClient()
-    lines = [{'jsonrpc': '2.0', 'id': 0, 'method': 'initialize', 'params': {}}] + requests
-    output = io.StringIO()
-    asyncio.run(fresh_proxy.serve(client, io.StringIO(''.join(json.dumps(x) + '\n' for x in lines)), output,
-                                  resolve_external=resolve_external))
-    return client, [json.loads(line) for line in output.getvalue().splitlines()][1:]
-
-
-def call(paths, request_id=1):
-    return {'jsonrpc': '2.0', 'id': request_id, 'method': 'tools/call',
-            'params': {'name': 'show_files', 'arguments': {'paths': paths}}}
-
-
-def test_fresh_proxy_answers_show_files_without_any_upstream_call(monkeypatch, work):
-    client, replies = run_fresh(monkeypatch, [call([str(work / 'docs/report.md'), 'figure.webp'])])
-    value = replies[0]['result']['structuredContent']
-    assert replies[0]['result']['isError'] is False
-    assert value['present'] == [str(work / 'docs/report.md')]
-    assert value['files'][1] == {'path': 'figure.webp', 'checked': False}
-    assert 'private body' not in json.dumps(replies)
-    assert client.calls == []
-
-
-def test_fresh_proxy_needs_the_binding_first(monkeypatch, work):
-    client, replies = run_fresh(monkeypatch, [call(['figure.webp'])], resolve_external=lambda *_: None)
-    assert replies[0]['result']['isError'] is True
-    assert replies[0]['result']['structuredContent']['code'] == 'BOOTSTRAP_REQUIRED'
-    assert client.calls == []

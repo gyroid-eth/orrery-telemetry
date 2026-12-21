@@ -118,10 +118,8 @@ class ThinTests(unittest.TestCase):
             return provider, plugin
 
         self.assertEqual(search(standalone=True), (None, None))
-        self.assertEqual(search(fresh_child=False), (None, None))
         expected = ('orrery-exa-free', {'provider': 'exa-free'})
         self.assertEqual(search(parent_agent='Parent'), expected)
-        self.assertEqual(search(fresh_child=True, resume_session_id='fixture-session'), expected)
         self.assertFalse((self.state / 'web-search.json').exists())
         manifest = thin.read(self.manifest)
         manifest['web_search'] = {'provider': 'exa', 'searxng': {'url': 'https://example.invalid'}}
@@ -644,9 +642,6 @@ class ThinTests(unittest.TestCase):
         plan = thin.generate(self.doc)
         guard = next(r for row in self.rows(plan) for r in row.get('insert', []) if r.get('id') == 'orrery-tools')
         self.assertEqual(guard['config']['history_binding'], self.doc['history_binding'])
-        fresh = thin.generate({**self.doc, 'fresh_client_dir': str(self.root)})
-        guard = next(r for row in self.rows(fresh) for r in row.get('insert', []) if r.get('id') == 'orrery-tools')
-        self.assertNotIn('history_binding', guard['config'])
 
     def test_model_helper_effort_and_exact_resume_are_projected(self):
         self.doc.update(model='b', helper_model='a', effort='high', resume_session_id='own-session')

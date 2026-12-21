@@ -339,7 +339,6 @@ def test_codex_evidence_requires_the_current_launcher_marker(fixture, monkeypatc
 
 @pytest.fixture
 def roster_request(fixture, monkeypatch):
-    monkeypatch.setattr(server, "FRESH_MODE", False)
     monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(server, "_AGENTS_REUSE", server._DisplayReuse(3600))
     monkeypatch.setattr(server, "_AGENTS_ROTATION_REUSE", server._DisplayReuse(3600))

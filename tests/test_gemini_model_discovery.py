@@ -172,13 +172,10 @@ def test_explicit_allow_list_spawn_does_not_query_cli(monkeypatch, tmp_path):
     assert "repository-relative paths that exclude .git" in result["error"]
 
 
-@pytest.mark.parametrize("fresh_mode", [False, True])
 @pytest.mark.parametrize("browser_navigation", [False, True])
-def test_cross_origin_catalog_request_does_not_trigger_discovery(monkeypatch, fresh_mode, browser_navigation):
+def test_cross_origin_catalog_request_does_not_trigger_discovery(monkeypatch, browser_navigation):
     # Non-navigation requests fail at the existing authority guard. A cross-
     # site navigation passes that guard but must fail before model discovery.
-    # The latter is important for the fresh runtime's earlier dispatch.
-    monkeypatch.setattr(server, "FRESH_MODE", fresh_mode)
     calls: list[str] = []
     monkeypatch.setattr(server, "spawn_names_payload", lambda: calls.append("read") or {})
     http = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)

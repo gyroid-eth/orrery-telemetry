@@ -21,7 +21,6 @@ def test_ready_checks_dashboard_without_collecting_the_roster(
         pytest.fail("dashboard readiness requested the agent roster")
 
     monkeypatch.setattr(server, "GLOBAL_MODE", False)
-    monkeypatch.setattr(server, "FRESH_MODE", False)
     monkeypatch.setattr(server, "_roster_scope", check_scope)
     monkeypatch.setattr(server, "build_agents", build_agents)
     with dashboard_http_fixture(server) as httpd:

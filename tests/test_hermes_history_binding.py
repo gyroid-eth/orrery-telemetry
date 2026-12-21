@@ -47,7 +47,6 @@ def binding(tmp_path, monkeypatch):
     monkeypatch.setattr(server, 'RUNTIME_DIR', str(runtime))
     monkeypatch.setattr(server, 'HOOKS_DIR', str(root / 'hooks'))
     monkeypatch.setattr(server, 'DB_PATH', str(root / 'mail.sqlite3'))
-    monkeypatch.setattr(server, 'FRESH_MODE', False)
     monkeypatch.setattr(server, '_resume_registration', lambda name, programs: registration)
     return dict(root=root, runtime=runtime, home=home, directory=directory, state=state,
                 state_file=state_file, source=source, plan=plan, event=event, registration=registration)
@@ -152,12 +151,6 @@ def test_wal_commits_are_visible_and_reads_do_not_change_database(binding):
         before = db.read_bytes()
         assert resolve()['history_session_id'] == 'rotated-session'
         assert db.read_bytes() == before
-
-
-def test_fresh_never_resolves_legacy_metadata(binding, monkeypatch):
-    monkeypatch.setattr(server, 'FRESH_MODE', True)
-    monkeypatch.setattr(server, '_resume_registration', lambda *args: pytest.fail('legacy lookup'))
-    assert_unbound(resolve(), 'fresh_history_provider_unavailable')
 
 
 @pytest.fixture

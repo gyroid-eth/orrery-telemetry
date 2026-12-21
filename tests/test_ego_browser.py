@@ -457,7 +457,7 @@ def test_spawn_requires_live_profile_and_explains_probe_failure(wsl_ego, monkeyp
     assert server._spawn_tools_args(_ego_spec(), "claude", False, "")[1].startswith("ego_timeout:")
 
 
-@pytest.mark.parametrize("mode", ["FRESH_MODE", "GLOBAL_MODE"])
+@pytest.mark.parametrize("mode", ["GLOBAL_MODE"])
 def test_wsl_non_legacy_mode_does_not_offer_or_preflight_ego(wsl_ego, monkeypatch, mode):
     monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
     monkeypatch.setattr(server, mode, True)
@@ -676,7 +676,7 @@ fi
     _executable(tmp_path / "cleanup-child-agent.sh", "#!/bin/sh\nexit 0\n")
     launcher_path = Path(child_tools.__file__).with_name("spawn_child.sh")
     launcher = launcher_path.read_text()
-    scrub_path = launcher.split('\nif [[ "${AGENTSTACK_FRESH_CLIENT_CONTEXT', 1)[0]
+    scrub_path = launcher.split('\n# Decide explicit global context', 1)[0]
     function = launcher.split("\nclaude_child_launch_command() {", 1)[1].split("\n}\n", 1)[0]
     driver = tmp_path / "launch.sh"
     driver.write_text(scrub_path + "\nclaude_child_launch_command() {" + function

@@ -49,9 +49,8 @@ def save(path, value):
 
 def prepare_dsh_history(document, state, *, publish=True):
     """Issue a non-secret launch expectation; old callbacks cannot claim a resume."""
-    if (document.get('program') != 'dsh' or 'fresh_client_dir' in document
-            or os.environ.get('AGENTSTACK_RUNTIME_MODE') in ('fresh', 'global')
-            or 'AGENTSTACK_FRESH_CLIENT_CONTEXT' in os.environ):
+    if (document.get('program') != 'dsh'
+            or os.environ.get('AGENTSTACK_RUNTIME_MODE') == 'global'):
         document.pop('history_binding', None)
         return
     runtime = Path(document['runtime_dir'])
@@ -220,25 +219,6 @@ def write_instructions(state_dir, project_key, *, tools=None, program=None):
         body += ("\n\n" + child_tools.prompt_text(tools, program) + "\n").encode()
     child_resume._atomic_bytes(instructions, body)
     return instructions
-
-
-def fresh_instructions(state_dir, root):
-    """Copy bounded common fresh sections into this generated, owned file.
-
-    The legacy neutral renderer requires legacy include headings, so it cannot
-    compose this different contract. No user instruction block is replaced.
-    """
-    shared = (Path(root) / 'templates/fresh/codex/AGENTS.md').read_bytes()
-    boundaries = (b'For an automatic Claude/Codex child,', b'Never read `storage.sqlite3`', b'Codex hooks require prior human review;')
-    if any(shared.count(value) != 1 for value in boundaries):raise ValueError('fresh_instructions_changed')
-    body = shared[:shared.index(boundaries[0])] + shared[shared.index(boundaries[1]):shared.index(boundaries[2])]
-    body += b'Native managed launch uses this prepared owner and private HOME. Registration and file guards remain mandatory.\n'
-    body += b'Completion of a native process is not completion of its task; report the result to the specified parent through Mail.\n'
-    renderer = runpy.run_path(str(Path(root) / 'bin/lib/instruction_blocks.py'))
-    body += b'\n' + renderer['tool_refusal_block']()
-    target = Path(state_dir) / 'instructions.md'
-    child_resume._atomic_bytes(target, body.replace(b'__AGENTSTACK_HOME__', str(root).encode()))
-    return target
 
 
 def _unreadable_skill_entry(skills):

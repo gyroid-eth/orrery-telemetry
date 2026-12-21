@@ -344,7 +344,7 @@ def generate(document):
     if document.get('web_search') or manifest.get('web_search', {}).get('provider'):
         web = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'hooks/native_web_search.py'))
         search = web['select'](document, manifest)
-    elif facts['opencode_go'] and (document.get('parent_agent') or document.get('fresh_child')):
+    elif facts['opencode_go'] and document.get('parent_agent'):
         # Go credentials cover inference only. Never retry an explicitly
         # selected provider's failed request with a different service.
         search = {'provider': 'exa-free'}
@@ -354,8 +354,6 @@ def generate(document):
     cwd = absolute(document['cwd'], directory=True)
     state = absolute(document['state_dir'], directory=True)
     home = absolute(document['runtime_dir'], directory=True) / 'native/dsh' / name
-    if 'fresh_client_dir' in document:
-        home = absolute(document['fresh_client_dir'], directory=True) / 'providers/dsh'
     # Resume after a changed runtime root is ordinary configuration drift;
     # reject before writing into a different persistent native profile.
     if 'native_profile_env' in document and document['native_profile_env'] != {'DSH_HOME': str(home)}:
@@ -429,7 +427,7 @@ def generate(document):
                     'env': document.get('env', {})}
     if approval_mode is not None:
         guard_config['dsh_approval_mode'] = approval_mode
-    if 'history_binding' in document and 'fresh_client_dir' not in document:
+    if 'history_binding' in document:
         guard_config['history_binding'] = document['history_binding']
     # In native patches, `name` is a match predicate, not a replacement.
     # Disable the bundled file/env source and insert our credentials service.

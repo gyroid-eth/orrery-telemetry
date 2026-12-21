@@ -29,7 +29,7 @@ def test_systemd_unit_exports_installer_selected_python_to_dashboard_children(tm
     python = tmp_path / "Python Tools" / "python3"
     python.parent.mkdir()
     python.symlink_to(sys.executable)
-    _fresh_render(tmp_path, "fresh_environment_json", "render_systemd_unit",
+    _fresh_render(tmp_path, "render_systemd_unit",
                   commands="render_systemd_unit\n",
                   overrides={"AGENTSTACK_RUNTIME_MODE": "legacy", "PYTHON_BIN": str(python)})
 

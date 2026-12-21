@@ -16,7 +16,6 @@ HOOK_MODULES = (
     "__init__.py",
     "hook_entry.py",
     "global_runtime.py",
-    "fresh_bridge.py",
     "protocol.py",
 )
 

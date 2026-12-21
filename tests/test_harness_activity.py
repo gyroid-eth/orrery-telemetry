@@ -14,7 +14,6 @@ import pytest
 
 from dashboard.harness_activity import observe_activity, parse_activity
 from dashboard import server
-from agentstack_mail.fresh_harness import readiness
 
 
 @pytest.mark.parametrize('program,text,state', [
@@ -319,15 +318,9 @@ def test_hermes_prompt_shape_survives_profile_and_translation_changes(profile):
 
 
 def test_hermes_ink_ready_requires_a_current_empty_composer():
-    root = Path(__file__).resolve().parents[1]
     status = ' ─ ready │ model │ 13s │ voice off ─ /workspace'
     screen = status + '\n ❯ \n'
     assert parse_activity(screen, 'hermes') == 'wait'
-    assert readiness(root, screen, 'hermes') == {'state': 'idle', 'input_empty': True}
-    for other in (' ❯ ', status, screen + 'new output', status + '\n ❯ a draft',
-                  status + '\n ❯ first draft line\n ❯', screen.replace('ready', 'working'),
-                  status + '\n ⚠️ Dangerous Command\n ❯'):
-        assert readiness(root, other, 'hermes') == {'state': 'unknown', 'input_empty': False}
 
 
 _INK_BUSY = ' ─ ( •_•)>⌐■-■ reasoning…     · 2m 11s │ vendor/model │ 122.2k/1 ─  Notification'
@@ -360,8 +353,6 @@ def test_hermes_ink_work_observes_only_the_current_status_clock(status, prompt, 
 def test_hermes_ink_idle_with_an_empty_composer(status, prompt):
     screen = f'{_INK_BUSY}\n{_INK_INTERRUPT}\n\n{status}\n{prompt}\n\n'
     assert observe_activity(screen, 'hermes') == ('wait', None)
-    root = Path(__file__).resolve().parents[1]
-    assert readiness(root, screen, 'hermes') == {'state': 'idle', 'input_empty': True}
 
 
 @pytest.mark.parametrize('screen', [

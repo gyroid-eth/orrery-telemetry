@@ -184,37 +184,6 @@ def test_search_reader_uses_existing_credential_guard(tmp_path, monkeypatch):
         assert guard['decide']({'tool_name': 'Bash', 'tool_input': {'command': command}})
 
 
-@pytest.mark.parametrize('provider', ['exa', 'searxng'])
-def test_fresh_saved_selection_reaches_generator(tmp_path, monkeypatch, provider):
-    from agentstack_mail import fresh_proxy
-    spec = importlib.util.spec_from_file_location('agentstack_mail.fresh_harness',
-        ROOT / 'packages/agentstack_mail/src/agentstack_mail/fresh_harness.py')
-    fresh_harness = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(fresh_harness)
-    captured = {}
-    def generate(document, runner):
-        captured.update(document)
-        target = Path(document['state_dir']) / 'launch.json'
-        target.write_text(json.dumps({'env': {}}))
-    def instructions(state, root):
-        path = state / 'instructions.md'
-        path.write_text('試験の指示')
-        return path
-    api = {'fresh_instructions': instructions, 'dynamic_prelaunch': lambda d: None,
-           'generate_plan': generate, 'read': lambda p: json.loads(Path(p).read_text()),
-           'validate_plan': lambda *a: None}
-    monkeypatch.setattr(fresh_harness, 'helper', lambda root: api)
-    async def owner(client): return {'agent_name': 'FixtureAgent'}
-    monkeypatch.setattr(fresh_proxy, 'verified_owner', owner)
-    base = tmp_path / 'client'; base.mkdir(mode=0o700)
-    run = tmp_path / 'run'; run.mkdir(mode=0o700)
-    client = SimpleNamespace(path=base / 'context.json')
-    settings = {'model': 'fixture-model', 'runner': {'connection_kind': 'strata'},
-                'spec': {'selection': {'web_search': provider, 'manifest_file': '/fixture/manifest.json', 'backend_id': 'strata'}}}
-    fresh_harness.plan(client, ROOT, 'dsh', settings, run, tmp_path, '試験', None)
-    assert captured['web_search'] == provider
-
-
 def test_dsh_fake_http():
     node = shutil.which('node')
     if not node:

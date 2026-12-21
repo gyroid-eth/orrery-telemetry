@@ -139,7 +139,6 @@ def test_explicit_detached_jump_bypasses_terminal_adapter_and_rechecks_material(
 @pytest.mark.parametrize("change", ["conversation", "terminal", "new_launch", None])
 def test_jump_checks_the_confirmed_target_at_the_http_boundary(monkeypatch, tmp_path, change):
     monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
-    monkeypatch.setattr(server, "FRESH_MODE", False)
     monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(server, "_agent_program", lambda _: "codex")
     husk = {"session_id": "$13", "server_pid": 500, "created": 100, "pane_pid": 501}

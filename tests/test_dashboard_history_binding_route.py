@@ -104,7 +104,7 @@ def test_http_shape_and_refusals(world, monkeypatch, http):  # noqa: F811
         assert status == 404 and json.loads(body) == {"ok": False, "error": "agent_unavailable"}, path
 
 
-@pytest.mark.parametrize("mode", ["FRESH_MODE", "GLOBAL_MODE"])
+@pytest.mark.parametrize("mode", ["GLOBAL_MODE"])
 def test_fresh_and_global_answer_the_route_as_missing(world, monkeypatch, http, mode):  # noqa: F811
     """The real request path: no route handler of either mode is replaced.
 

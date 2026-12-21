@@ -1701,63 +1701,26 @@ def foreground(
     server_executable: Path,
     env_file: Path,
     state_root: Path,
-    fresh_config: Path | None = None,
-    fresh_port: int | None = None,
 ) -> int:
     """Hold the service writer lock, supervise the server, and forward signals."""
 
-    requested_executable = Path(server_executable).expanduser()
     server_executable = _require_absolute_executable(server_executable, "server executable")
     command = [str(server_executable)]
-    if fresh_config is not None:
-        bind_host, bind_port = "127.0.0.1", fresh_port
-        # Keep the venv entry path: resolving its Python symlink would select
-        # the base interpreter and lose the candidate's installed modules.
-        command = [str(requested_executable)]
-        from .fresh_runtime import read_config, mail_port_allowed, _directory
-        from .storage_origin_contract import B1Error
-        try:
-            root, prepared = read_config(fresh_config)
-            values = _read_env_file(env_file)
-            if (prepared['mode'] != 'fresh' or root != state_root
-                    or values.get('AGENTSTACK_RUNTIME_MODE') != 'fresh'
-                    or values.get('AGENTSTACK_FRESH_SERVER_CONFIG') != str(fresh_config)
-                    or values.get('ORRERY_FRESH_MAIL_INSTANCE_ID') != prepared['instance_id']
-                    or not mail_port_allowed(fresh_port, 'fresh')):
-                raise ServiceError('FRESH_SERVICE_CONFIG_MISMATCH')
-            database = Path(prepared['database']);info = database.lstat()
-            if (database.resolve() != database or not stat.S_ISREG(info.st_mode)
-                    or info.st_uid != os.getuid() or info.st_mode & 0o077):
-                raise ServiceError('FRESH_SERVICE_DATABASE_UNSAFE')
-            command += ['-m', 'agentstack_mail.fresh_cli', 'serve', '--config', str(fresh_config),
-                        '--port', str(fresh_port)]
-        except (B1Error, OSError, ValueError):
-            raise ServiceError('FRESH_SERVICE_CONFIG_INVALID') from None
-    else:
-        if fresh_port is not None:raise ServiceError('FRESH_SERVICE_CONFIG_REQUIRED')
-        config = runtime_config(env_file, state_root)
-        bind_host = os.environ.get("AGENTSTACK_MAIL_HTTP_HOST", config.host).strip()
-        bind_port = os.environ.get("AGENTSTACK_MAIL_HTTP_PORT", config.port)
-        if not config.database.is_file() or not config.archive.is_dir():
-            raise ServiceError("verified migrated database and archive must exist before service start")
-        root = config.state_root
+    config = runtime_config(env_file, state_root)
+    bind_host = os.environ.get("AGENTSTACK_MAIL_HTTP_HOST", config.host).strip()
+    bind_port = os.environ.get("AGENTSTACK_MAIL_HTTP_PORT", config.port)
+    if not config.database.is_file() or not config.archive.is_dir():
+        raise ServiceError("verified migrated database and archive must exist before service start")
+    root = config.state_root
     if (root / MIGRATION_STAGING_MARKER).exists():
         raise ServiceError(
             "migration publication is unconfirmed; rerun migration copy before service start"
         )
     runtime_dir = root / "runtime"
     runtime_dir.mkdir(mode=0o700, exist_ok=True)
-    if fresh_config is not None:_directory(runtime_dir)
-    else:os.chmod(runtime_dir, 0o700)
+    os.chmod(runtime_dir, 0o700)
     lock_path = runtime_dir / "authority.lock"
-    if fresh_config is not None:
-        descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        lock_handle = os.fdopen(descriptor, 'r+')
-        info = os.fstat(descriptor)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o077 or info.st_nlink != 1):
-            lock_handle.close();raise ServiceError('FRESH_SERVICE_LOCK_UNSAFE')
-    else:lock_handle = lock_path.open("a+")
+    lock_handle = lock_path.open("a+")
     try:
         try:
             fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1771,10 +1734,6 @@ def foreground(
         values = _read_env_file(env_file)
         for key in ("AGENTSTACK_MAIL_LOG_RICH_ENABLED", "AGENTSTACK_MAIL_TOOLS_LOG_ENABLED"):
             environment.setdefault(key, values.get(key, "false"))
-        if fresh_config is not None:
-            for key in ('AGENTSTACK_FRESH_CLIENT_CONTEXT', 'AGENTSTACK_CLIENT_CONFIG', 'AGENTSTACK_GLOBAL_SERVER_CONFIG'):
-                environment.pop(key, None)
-            environment['AGENTSTACK_RUNTIME_MODE'] = 'fresh'
 
         def spawn() -> subprocess.Popen[Any]:
             # The inherited lock keeps a replacement supervisor out if this
@@ -1785,7 +1744,7 @@ def foreground(
         if bind_port is not None:
             settings = {**values, **environment}
             watchdog = _watchdog_config(settings, bind_host, bind_port)
-            if watchdog is not None and fresh_config is None:
+            if watchdog is not None:
                 path = "/" + settings.get("AGENTSTACK_MAIL_HTTP_PATH", "/mcp").strip().lstrip("/")
                 aliases = settings.get("AGENTSTACK_MAIL_HTTP_PATH_ALIASES", "/mcp,/api").split(",")
                 if path.rstrip("/") == LIVENESS_PATH or LIVENESS_PATH in expand_alias_paths(path, aliases):
@@ -1854,8 +1813,6 @@ def _parser() -> argparse.ArgumentParser:
     foreground_parser.add_argument("--server-executable", required=True)
     foreground_parser.add_argument("--env-file", required=True)
     foreground_parser.add_argument("--state-root", required=True)
-    foreground_parser.add_argument("--fresh-config")
-    foreground_parser.add_argument("--fresh-port", type=int)
     for name in ("start", "stop", "status"):
         command = subparsers.add_parser(name)
         command.add_argument("--ownership-manifest", required=True)
@@ -1883,8 +1840,6 @@ def main(argv: Sequence[str] | None = None) -> None:
                     server_executable=Path(args.server_executable),
                     env_file=Path(args.env_file),
                     state_root=Path(args.state_root),
-                    fresh_config=Path(args.fresh_config) if args.fresh_config else None,
-                    fresh_port=args.fresh_port,
                 )
             )
         elif args.command == "start":

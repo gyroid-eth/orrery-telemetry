@@ -162,11 +162,6 @@ def test_retired_archive_keeps_exact_binding_until_receipt_cleanup(binding):
     unbound(binding)
 
 
-def test_fresh_does_not_read_legacy_receipts(binding, monkeypatch):
-    monkeypatch.setattr(server, 'FRESH_MODE', True)
-    unbound(binding, 'protected_history_required')
-
-
 def test_native_callback_receipts():
     node = shutil.which('node')
     if not node:
@@ -185,7 +180,6 @@ def test_incomplete_or_competing_callback_is_unbound(binding, suffix):
 def test_launch_receipt_issuance_is_nonsecret_and_rotates_on_resume(tmp_path, monkeypatch):
     from hooks import harness_child
     monkeypatch.delenv('AGENTSTACK_RUNTIME_MODE', raising=False)
-    monkeypatch.delenv('AGENTSTACK_FRESH_CLIENT_CONTEXT', raising=False)
     document = dict(program='dsh', agent_name='OwnDsh', project_key='/project',
                     runtime_dir=str(tmp_path), state_dir=str(tmp_path / 'state'))
     harness_child.prepare_dsh_history(document, {'agent_id':7, 'registration_token':'synthetic-secret'})
@@ -196,7 +190,7 @@ def test_launch_receipt_issuance_is_nonsecret_and_rotates_on_resume(tmp_path, mo
     index = tmp_path / 'dsh-history/OwnDsh.json'
     assert json.loads(index.read_text()) == document['history_binding']
     retained = index.read_bytes()
-    for change in ({'fresh_client_dir':str(tmp_path)}, {'program':'hermes'}):
+    for change in ({'program':'hermes'},):
         altered = dict(document, **change)
         harness_child.prepare_dsh_history(altered, {'agent_id':7})
         assert 'history_binding' not in altered

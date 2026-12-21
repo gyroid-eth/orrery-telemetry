@@ -89,7 +89,6 @@ def server(tmp_path, monkeypatch):
     from dashboard import server as module
 
     monkeypatch.setattr(module, "GLOBAL_MODE", False)
-    monkeypatch.setattr(module, "FRESH_MODE", False)
     monkeypatch.setattr(module, "DB_PATH", str(_make_db(tmp_path)))
     monkeypatch.setattr(module, "PROJECT_KEY", "/proj")
     monkeypatch.setattr(module, "_INSTANCE_SCOPE", None)
@@ -248,8 +247,5 @@ def test_instance_scope_reads_its_one_project_and_refuses_another_instance(serve
 
 
 def test_the_api_generation_says_the_endpoint_is_there_and_it_stays_local(server):
-    from dashboard.fresh_readers import ROUTES
-
     assert server.API_GENERATION >= 80
     assert "/api/mail/topic" not in server._PEER_RELAY_ALLOWED_GET_PATHS  # it lists bcc recipients: local only
-    assert "/api/mail/topic" not in ROUTES  # the fresh runtime answers 501 for it until it has a reader

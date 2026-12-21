@@ -45,29 +45,14 @@ def _isolated_env(tmp_path):
 def _service_env_render(tmp_path, mode):
     target = tmp_path / "render" / "service.env"
     target.parent.mkdir()
-    if mode == "legacy":
-        function = _installer_function("emit_native_mail_env")
-        args = [str(target), "127.0.0.1", "12765", "/mcp", str(tmp_path / "state"), ""]
-        script = function + "\nemit_native_mail_env \"$@\""
-    else:
-        args = []
-        script = "\n".join([
-            "plan() { :; }",
-            "render_native_mail_runner() { :; }",
-            f"NATIVE_MAIL_SERVICE_ROOT={shlex.quote(str(tmp_path))}",
-            f"NATIVE_MAIL_ENV={shlex.quote(str(target))}",
-            "NATIVE_MAIL_RUNNER=unused",
-            "AGENTSTACK_FRESH_SERVER_CONFIG=/test/fresh/config.json",
-            "ORRERY_FRESH_MAIL_INSTANCE_ID=fixture",
-            "DRY_RUN=false",
-            _installer_function("write_fresh_mail_runner"),
-            "write_fresh_mail_runner",
-        ])
+    function = _installer_function("emit_native_mail_env")
+    args = [str(target), "127.0.0.1", "12765", "/mcp", str(tmp_path / "state"), ""]
+    script = function + "\nemit_native_mail_env \"$@\""
     env = dict(_isolated_env(tmp_path), PYTHON_BIN=sys.executable)
     return target, ["/bin/bash", "-ec", script, "mail-test", *args], env
 
 
-@pytest.mark.parametrize("mode", ["legacy", "fresh"])
+@pytest.mark.parametrize("mode", ["legacy"])
 def test_rendered_service_env_disables_rich_and_tool_logging(mode, tmp_path, monkeypatch):
     target, command, env = _service_env_render(tmp_path, mode)
     for _ in range(2):
@@ -90,29 +75,22 @@ def test_rendered_service_env_disables_rich_and_tool_logging(mode, tmp_path, mon
         clear_settings_cache()
 
 
-@pytest.mark.parametrize("mode", ["legacy", "fresh"])
+@pytest.mark.parametrize("mode", ["legacy"])
 def test_watchdog_default_preserves_p0_immutable_service_env(mode, tmp_path):
     target, command, env = _service_env_render(tmp_path, mode)
     state = tmp_path / "state"
-    if mode == "legacy":
-        p0_payload = (
-            "AGENTSTACK_MAIL_HTTP_HOST=127.0.0.1\n"
-            "AGENTSTACK_MAIL_HTTP_PORT=12765\n"
-            "AGENTSTACK_MAIL_HTTP_PATH=/mcp\n"
-            "AGENTSTACK_MAIL_HTTP_PATH_ALIASES=/mcp,/api\n"
-            f"AGENTSTACK_MAIL_DATABASE_URL=sqlite+aiosqlite:///{state / 'storage.sqlite3'}\n"
-            f"AGENTSTACK_MAIL_STORAGE_ROOT={state / 'archive'}\n"
-            "AGENTSTACK_MAIL_NOTIFICATIONS_ENABLED=true\n"
-            f"AGENTSTACK_MAIL_NOTIFICATIONS_SIGNALS_DIR={state / 'signals'}\n"
-            "AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE=passthrough\n"
-            "AGENTSTACK_MAIL_MANAGEMENT_SOCKET=\n"
-        )
-    else:
-        p0_payload = (
-            "AGENTSTACK_RUNTIME_MODE=fresh\n"
-            "AGENTSTACK_FRESH_SERVER_CONFIG=/test/fresh/config.json\n"
-            "ORRERY_FRESH_MAIL_INSTANCE_ID=fixture\n"
-        )
+    p0_payload = (
+        "AGENTSTACK_MAIL_HTTP_HOST=127.0.0.1\n"
+        "AGENTSTACK_MAIL_HTTP_PORT=12765\n"
+        "AGENTSTACK_MAIL_HTTP_PATH=/mcp\n"
+        "AGENTSTACK_MAIL_HTTP_PATH_ALIASES=/mcp,/api\n"
+        f"AGENTSTACK_MAIL_DATABASE_URL=sqlite+aiosqlite:///{state / 'storage.sqlite3'}\n"
+        f"AGENTSTACK_MAIL_STORAGE_ROOT={state / 'archive'}\n"
+        "AGENTSTACK_MAIL_NOTIFICATIONS_ENABLED=true\n"
+        f"AGENTSTACK_MAIL_NOTIFICATIONS_SIGNALS_DIR={state / 'signals'}\n"
+        "AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE=passthrough\n"
+        "AGENTSTACK_MAIL_MANAGEMENT_SOCKET=\n"
+    )
     p0_bytes = (p0_payload + "AGENTSTACK_MAIL_LOG_RICH_ENABLED=false\n"
                 "AGENTSTACK_MAIL_TOOLS_LOG_ENABLED=false\n").encode()
     target.write_bytes(p0_bytes)
@@ -958,131 +936,6 @@ def test_darwin_run_stop_sends_sigterm_to_leader_once_with_zero_restarts(tmp_pat
     assert sent == [(leader_pid, signal.SIGTERM)]
 
 
-def test_fresh_mode_spares_unrelated_cross_session_python_child_under_service(tmp_path):
-    """Under fresh foreground service, stop fresh_cli serve match but spare unrelated Python child."""
-    runner_mod = _load_log_runner()
-    service_root = tmp_path / "home" / ".agentstack" / "mail-service"
-    render = service_root / "renders" / "r1"
-    venv_bin = tmp_path / "venv" / "bin"
-    render.mkdir(parents=True)
-    venv_bin.mkdir(parents=True)
-
-    venv_py = venv_bin / "python3"
-    venv_py.symlink_to(sys.executable)
-    env_file = render / "service.env"
-    env_file.write_text("AGENTSTACK_RUNTIME_MODE=fresh\n", encoding="utf-8")
-    fresh_cfg = tmp_path / "fresh.json"
-    other_cfg = tmp_path / "other.json"
-    fresh_cfg.write_text("{}", encoding="utf-8")
-    other_cfg.write_text("{}", encoding="utf-8")
-
-    # Unit check of _is_managed_cross_session_child / _walk_descendants for fresh mode.
-    svc_argv = [
-        str(venv_py),
-        str(venv_bin / "agentstack-mail-service"),
-        "foreground",
-        "--server-executable", str(venv_py),
-        "--env-file", str(env_file),
-        "--state-root", str(tmp_path / "state"),
-        "--fresh-config", str(fresh_cfg),
-        "--fresh-port", "19876",
-    ]
-    records = {
-        100: runner_mod._ProcRecord(100, 1, 100, 100, "linux:10", "agentstack-mail", svc_argv),
-        101: runner_mod._ProcRecord(
-            101, 100, 101, 101, "linux:11", "python3",
-            [str(venv_py), "-m", "agentstack_mail.fresh_cli", "serve", "--config", str(fresh_cfg), "--port", "19876"],
-        ),
-        102: runner_mod._ProcRecord(
-            102, 100, 102, 102, "linux:12", "python3",
-            [str(venv_py), "-m", "agentstack_mail.fresh_cli", "serve", "--config", str(other_cfg), "--port", "19876"],
-        ),
-        103: runner_mod._ProcRecord(
-            103, 100, 103, 103, "linux:13", "python3",
-            [sys.executable, "-c", "import time; time.sleep(30)"],
-        ),
-    }
-    walked = runner_mod._walk_descendants(
-        records,
-        [100],
-        restrict_cross_session=True,
-        service_root=service_root,
-        trusted_renders=service_root / "renders",
-        exact_env=env_file,
-        require_owned_env=True,
-    )
-    assert [rec.pid for rec in walked] == [100, 101]
-
-    # Live process check: real service -> cross-session fresh child stopped, unrelated Python child spared.
-    fresh_pidfile = tmp_path / "fresh.pid"
-    unrelated_pidfile = tmp_path / "unrelated-under-service.pid"
-    fake_pkg = tmp_path / "fake_site" / "agentstack_mail"
-    fake_pkg.mkdir(parents=True)
-    (fake_pkg / "__init__.py").write_text("", encoding="utf-8")
-    (fake_pkg / "fresh_cli.py").write_text(
-        f"import os, time; open({str(fresh_pidfile)!r}, 'w').write(str(os.getpid())); time.sleep(30)\n",
-        encoding="utf-8",
-    )
-    fake_svc = venv_bin / "agentstack-mail-service"
-    fake_svc.write_text(
-        "\n".join([
-            f"#!{venv_py}",
-            "import signal, subprocess, sys, time",
-            "srv = sys.argv[sys.argv.index('--server-executable') + 1]",
-            "cfg = sys.argv[sys.argv.index('--fresh-config') + 1]",
-            "port = sys.argv[sys.argv.index('--fresh-port') + 1]",
-            f"env = dict(__import__('os').environ, PYTHONPATH={str(tmp_path / 'fake_site')!r})",
-            "p1 = subprocess.Popen([srv, '-m', 'agentstack_mail.fresh_cli', 'serve', '--config', cfg, '--port', port], start_new_session=True, env=env)",
-            f"subprocess.Popen([srv, '-c', {repr(f'import os, time; open({str(unrelated_pidfile)!r}, chr(119)).write(str(os.getpid())); time.sleep(30)')}], start_new_session=True)",
-            "signal.signal(signal.SIGTERM, lambda *_a: (p1.terminate(), sys.exit(0)))",
-            "time.sleep(30)",
-        ]) + "\n",
-        encoding="utf-8",
-    )
-    fake_svc.chmod(0o700)
-    proc = subprocess.Popen(
-        [
-            str(fake_svc), "foreground",
-            "--server-executable", str(venv_py),
-            "--env-file", str(env_file),
-            "--state-root", str(tmp_path / "state"),
-            "--fresh-config", str(fresh_cfg),
-            "--fresh-port", "19876",
-        ],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-    )
-    fresh_pid = 0
-    unrelated_pid = 0
-    try:
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and not (
-            fresh_pidfile.exists() and fresh_pidfile.read_text().strip()
-            and unrelated_pidfile.exists() and unrelated_pidfile.read_text().strip()
-        ):
-            time.sleep(0.05)
-        fresh_pid = int(fresh_pidfile.read_text().strip())
-        unrelated_pid = int(unrelated_pidfile.read_text().strip())
-        assert _pid_exists(fresh_pid)
-        assert _pid_exists(unrelated_pid)
-
-        done = subprocess.run(
-            [sys.executable, str(LOG_RUNNER), "--cleanup", "--service-root", str(service_root), "--include-service"],
-            env=_isolated_env(tmp_path),
-            capture_output=True, text=True, timeout=15,
-        )
-        assert done.returncode == 0, done.stderr
-        assert proc.poll() is not None, "managed service was not stopped"
-        assert not _pid_exists(fresh_pid), "matched fresh_cli serve child was not stopped"
-        assert _pid_exists(unrelated_pid), "unrelated cross-session Python child under service was killed"
-    finally:
-        for pid in (fresh_pid, unrelated_pid):
-            if pid and _pid_exists(pid):
-                os.kill(pid, signal.SIGKILL)
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait(timeout=5)
-
-
 def test_enumeration_and_run_errors_vs_esrch_and_unrelated_python(tmp_path, monkeypatch):
     """Unreadable strict candidates or run() cleanup errors fail non-zero; ESRCH and unrelated python do not."""
     runner_mod = _load_log_runner()
@@ -1224,10 +1077,8 @@ def test_macos_framework_python_argv0_matching_and_negative_controls(tmp_path):
         str(fw312_app), str(entry), "foreground",
         "--env-file", str(env_file),
         "--server-executable", str(venv_py),
-        "--fresh-config", str(fresh_cfg),
-        "--fresh-port", "19876",
     ])
-    assert opts == (str(env_file), str(venv_py), str(fresh_cfg), "19876")
+    assert opts == (str(env_file), str(venv_py))
     assert runner_mod._parse_foreground_options([
         str(fw311_app), str(entry), "foreground", "--env-file", str(env_file),
     ]) is None
@@ -1237,29 +1088,6 @@ def test_macos_framework_python_argv0_matching_and_negative_controls(tmp_path):
     assert runner_mod._parse_foreground_options([
         str(fw312_app), str(escaped_entry), "foreground", "--env-file", str(env_file),
     ]) is None
-
-    # _matches_same_venv_python and _matches_fresh_server accept matching 3.12 Python.app + exact fresh args,
-    # while rejecting unrelated scripts or mismatched versions/config/port.
-    assert runner_mod._matches_same_venv_python(str(fw312_app), str(venv_py)) is True
-    assert runner_mod._matches_same_venv_python(str(fw311_app), str(venv_py)) is False
-    assert runner_mod._matches_same_venv_python("/usr/bin/python3", str(venv_py)) is False
-
-    assert runner_mod._matches_fresh_server(
-        [str(fw312_app), "-m", "agentstack_mail.fresh_cli", "serve", "--config", str(fresh_cfg), "--port", "19876"],
-        str(venv_py), str(fresh_cfg), "19876",
-    ) is True
-    assert runner_mod._matches_fresh_server(
-        [str(fw312_app), "-c", "import time; time.sleep(30)"],
-        str(venv_py), str(fresh_cfg), "19876",
-    ) is False
-    assert runner_mod._matches_fresh_server(
-        [str(fw312_app), "-m", "agentstack_mail.fresh_cli", "serve", "--config", str(other_cfg), "--port", "19876"],
-        str(venv_py), str(fresh_cfg), "19876",
-    ) is False
-    assert runner_mod._matches_fresh_server(
-        [str(fw311_app), "-m", "agentstack_mail.fresh_cli", "serve", "--config", str(fresh_cfg), "--port", "19876"],
-        str(venv_py), str(fresh_cfg), "19876",
-    ) is False
 
     # Same-version non-Python.app binary (arbitrary tail under Versions/3.12) must be rejected.
     other_tool_312 = fw312 / "Resources" / "OtherTool" / "Helper"
@@ -1272,11 +1100,6 @@ def test_macos_framework_python_argv0_matching_and_negative_controls(tmp_path):
         assert runner_mod._parse_foreground_options([
             str(candidate_312), str(entry), "foreground", "--env-file", str(env_file),
         ]) is None
-        assert runner_mod._matches_same_venv_python(str(candidate_312), str(venv_py)) is False
-        assert runner_mod._matches_fresh_server(
-            [str(candidate_312), "-m", "agentstack_mail.fresh_cli", "serve", "--config", str(fresh_cfg), "--port", "19876"],
-            str(venv_py), str(fresh_cfg), "19876",
-        ) is False
 
     # Missing entry even with adjacent venv python3, or broken/relative/sh shebang, must fail closed.
     missing_entry = venv_bin / "agentstack-mail-service-missing"

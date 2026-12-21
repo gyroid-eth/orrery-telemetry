@@ -305,7 +305,6 @@ def _probe_key(candidates, explicit, mail_env):
     return (
         tuple(resolved),
         explicit or "",
-        os.environ.get("AGENTSTACK_FRESH_PYTHON") or "",
         os.environ.get("AGENTSTACK_MAIL_ENROLL_BIN") or "",
         os.environ.get("AGENTSTACK_MAIL_ENV") or "",
         _stat_key(env) if env else None,
@@ -406,7 +405,7 @@ def _python(mail_env, *, deadline=None, allow_cached=False):
     explicit = os.environ.get("AGENTSTACK_SCREEN_PYTHON")
     enroll = os.environ.get("AGENTSTACK_MAIL_ENROLL_BIN")
     candidates = [explicit] if explicit else [
-        os.environ.get("AGENTSTACK_FRESH_PYTHON"), sys.executable,
+        sys.executable,
         str(Path(enroll).with_name("python")) if enroll else None,
         _deployment_python(mail_env or os.environ.get("AGENTSTACK_MAIL_ENV")),
     ]

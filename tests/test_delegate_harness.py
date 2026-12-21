@@ -37,7 +37,6 @@ def test_child_completion_instructions_agree_across_harnesses():
                    "end your turn and keep the session open. Replies arrive as ORRERY Mail notifications. "
                    "Do not wait in a sleep loop.")
     for path in ("claude/CLAUDE.md", "codex/AGENTS.md", "bin/lib/harness_instructions.md",
-                 "templates/fresh/claude/CLAUDE.md", "templates/fresh/codex/AGENTS.md",
                  "skills/delegate/SKILL.md"):
         assert instruction in (ROOT/path).read_text(), path
     gemini = (ROOT/"hooks/spawn_gemini_preregistered.sh").read_text()

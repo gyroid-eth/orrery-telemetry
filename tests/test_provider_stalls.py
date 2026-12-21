@@ -456,7 +456,6 @@ def test_legacy_worker_lifecycle_is_bound_to_dashboard(
     # Exercise the same teardown as the fixture before restoring its patches.
     with monkeypatch.context() as scoped:
         scoped.setattr(server, "GLOBAL_MODE", False)
-        scoped.setattr(server, "FRESH_MODE", False)
         scoped.setattr(server, "_provider_stall_samples", lambda human_samples: [])
         scoped.setattr(server, "_scan_stuck_mail_drafts", lambda: None)
         scoped.setattr(server, "_stalled_turn_samples", lambda: [])
@@ -513,7 +512,6 @@ def test_worker_start_failure_preserves_error_and_restores_scope(
             with monkeypatch.context() as scoped:
                 with provider_stall_runtime_factory(inner, scoped):
                     scoped.setattr(server, "GLOBAL_MODE", False)
-                    scoped.setattr(server, "FRESH_MODE", False)
                     scoped.setattr(server, "_scan_stuck_mail_drafts", lambda: None)
                     scoped.setattr(server, "_provider_stall_samples", lambda humans: [])
                     scoped.setattr(threading.Thread, "start", start)

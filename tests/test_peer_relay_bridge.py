@@ -741,9 +741,6 @@ def test_peer_machine_resources_uses_destination_inventory(tmp_path, monkeypatch
                 "Content-Type": "application/json", "Content-Length": "80",
             })
             assert (status, json.loads(raw)) == (403, {"ok": False, "error": "loopback_only"})
-        with monkeypatch.context() as fresh:
-            fresh.setattr(server, "FRESH_MODE", True)
-            assert close(active["id"]) == (404, {"ok": False, "error": "machine_resources_unsupported"})
         status, _, _ = _http_req(source, "POST", close_path, headers={
             "Content-Type": "application/json", "Content-Length": "513",
         })

@@ -16,7 +16,6 @@ from hooks import screen_state
 def test_non_wsl_catalog_keeps_existing_computer_use_field(monkeypatch, platform, enabled):
     monkeypatch.setattr(server, "_is_wsl", lambda: False)
     monkeypatch.setattr(server, "sys", SimpleNamespace(platform=platform))
-    monkeypatch.setattr(server, "FRESH_MODE", False)
     expected = {"computer_use": enabled}
     if enabled:
         expected["computer_modes"] = ["off", "view", "control"]
@@ -39,7 +38,6 @@ def test_wsl_catalog_checks_operator_then_windows_relay(monkeypatch, tmp_path, r
     monkeypatch.setenv("AGENTSTACK_HOME", str(home))
     monkeypatch.setenv("AGENTSTACK_CUA_DRIVER", "/fixture/cua-driver.exe")
     monkeypatch.setattr(server, "_is_wsl", lambda: True)
-    monkeypatch.setattr(server, "FRESH_MODE", False)
     monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(screen_http, "interop_env", lambda *, interactive=False: {"WSL_INTEROP": "/fixture/interop"})
     module = screen_http.state_module(server.HOOKS_DIR)
