@@ -12266,7 +12266,16 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             # Codex uses the same timed interrupt UI for MCP initialization.
             # It may append the exact background-terminal summary after the
             # hint; nothing else may follow it.
-            if width == 1 and codex_glyph:
+            if codex_glyph and (width == 1 or queue_removed):
+                if queue_removed:
+                    # Match the entire wrapped status exposed by an admitted queue,
+                    # not an exact-looking prefix followed by old output.
+                    wrapped_detail = (1 < width == len(block) - 1
+                                      and len(current) - 1 not in fenced_rows
+                                      and block[-1].rstrip().startswith("  └ "))
+                    if width != len(block) and not wrapped_detail:
+                        continue
+                    candidate = " ".join(row.strip() for row in label)
                 if timed_codex_work(candidate):
                     return "work", candidate
                 if codex_composer and (
@@ -12274,6 +12283,8 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
                     or _codex_truncated_work(candidate) is not None
                 ):
                     return "work", candidate
+                if queue_removed:
+                    continue
             if width > 1 and len(label[0].strip()) == 1:
                 candidate = label[0].strip() + " " + " ".join(row.strip() for row in label[1:])
             match = _WORK_CODEX_RE.match(candidate) or _WORK_CLAUDE_TASK_RE.match(candidate)
