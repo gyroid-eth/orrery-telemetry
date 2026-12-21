@@ -90,7 +90,7 @@ class Element{
  close(){this.open=false}
  find(test){if(test(this))return this;for(const child of this.children){const n=child?.find?.(test);if(n)return n}}
 }
-async function run(harness,peer){
+async function run(harness,peer,lang){
  const sheet=new Element(),calls=[],stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
  const track={getSettings:()=>({echoCancellation:true}),stop(){this.stopped=true},addEventListener(){}};
  const find=title=>sheet.find(e=>e.title===title);
@@ -98,7 +98,7 @@ async function run(harness,peer){
  const doc={querySelector:s=>s==='#terminal-sheet'?sheet:s.startsWith('#')?sheet.find(e=>e.id===s.slice(1))||new Element():null,
   querySelectorAll:()=>[],createElement:()=>new Element(),createElementNS:()=>new Element(),hidden:false,
   activeElement:new Element(),addEventListener(k,fn){(listeners[k]??=[]).push(fn)},documentElement:{dataset:{demoSync:'ready'}}};
- const state={plays:0,stops:0,streams:0},name='Atlas',prefix=peer?'/view/peer-relay/east':'';
+ const state={plays:0,stops:0,streams:0,sent:[]},name='Atlas',prefix=peer?'/view/peer-relay/east':'';
  const fresh=['hermes','codex'].includes(harness);
  const identity=fresh?{mail_instance_id:'a'.repeat(32),mail_agent_id:9}:{};
  const target={choice:'c'.repeat(64),revision:'d'.repeat(64),name,pane_label:'Pane 1',harness,...identity};
@@ -135,11 +135,21 @@ async function run(harness,peer){
   },
   AudioWorkletNode:class{constructor(){state.port=this.port={postMessage(data){state.mode=data}}}connect(){}disconnect(){}},
   WebSocket:class extends WebSocket{
-   send(data){if(typeof data==='string'&&data.startsWith('tts:say:'))state.spoken=data;super.send(data)}
+   send(data){
+    if(typeof data==='string'){
+     if(data.startsWith('tts:say:'))state.spoken=data;
+     state.sent.push(data);
+    }
+    super.send(data);
+   }
    constructor(url){
-   assert.equal(url,'wss://reader.example.ts.net/view/voice/ws');
-   super('ws://127.0.0.1:'+server.address().port+'/view/voice/ws');state.ws=this;
-  }},
+    assert.equal(url,'wss://reader.example.ts.net/view/voice/ws');
+    super('ws://127.0.0.1:'+server.address().port+'/view/voice/ws');state.ws=this;
+    this.addEventListener('open',()=>{state.opened=true});
+    this.addEventListener('message',ev=>{if(typeof ev.data==='string'&&JSON.parse(ev.data).ready)state.ready=true});
+    this.addEventListener('close',()=>{state.closed=true});
+   }
+  },
   AGENTSTACK_DEMO:{portraitURL:()=>''},OrreryMobileConversation:history,
   OrreryMobileProfile:{target:()=>peer?{isRemote:true,baseName:name,relayPrefix:prefix,machine:{name:'East'}}:null},
   OrreryMobileAgent:{forName:()=>({harness})},
@@ -155,6 +165,16 @@ async function run(harness,peer){
    if(op==='commit')Object.assign(value,{intent:'i',state:'accepted',commit_received_ms:scenario==='no-clock'?undefined:commitTime});
    return {ok:true,text:async()=>JSON.stringify(value)};
   }};
+ const store=new Map();
+ if(lang){
+  if(lang.initial!==undefined)store.set(lang.key,lang.initial);
+  if(lang.languages!==undefined)context.navigator.languages=lang.languages;
+  if(lang.language!==undefined)context.navigator.language=lang.language;
+  context.localStorage={
+   getItem(k){if(lang.throws)throw Error('blocked');return store.has(k)?store.get(k):null},
+   setItem(k,v){if(lang.throws)throw Error('blocked');store.set(k,String(v))}
+  };
+ }
  context.window=context;
  vm.createContext(context);
  vm.runInContext(voice,context);
@@ -162,6 +182,11 @@ async function run(harness,peer){
  await delay(0);
  await context.OrreryMobileTerminal.open(peer?'Atlas@east':name,identity,'conversation');
  await delay(5);
+ if(lang){
+  find('Start voice').onclick();
+  await wait(()=>state.opened&&state.ready&&find('Voice details'));
+  return {sheet,find,sent:state.sent,store,async close(){find('End voice').onclick();await wait(()=>state.closed)}};
+ }
  assert.equal(state.streams,0);
  context.isSecureContext=false;
  find('Start voice').onclick();
@@ -320,8 +345,95 @@ async function run(harness,peer){
  assert.ok(track.stopped);
  console.log(harness,peer?'peer':'local','ok');
 }
+async function runLanguage(){
+ const key='orrery.mobile.voice-language';
+ const session=(initial,throws=false,locale={})=>run('codex',false,{key,initial,throws,...locale});
+ const s1=await session();
+ assert.deepEqual(s1.sent,[],'Unset language must send nothing on open');
+ assert.equal(s1.find('Voice details')['aria-expanded'],'false');
+ s1.find('Voice details').onclick();
+ assert.equal(s1.find('Voice details')['aria-expanded'],'true');
+ const dock=s1.sheet.find(e=>e.className==='voice-dock');
+ assert.ok(dock.children[1].find(e=>e.className==='voice-note'&&e.textContent==='Language'),'Language row must appear first');
+ assert.equal(dock.children[2].className,'voice-note','Echo cancellation note must appear between Language and Reply speed');
+ assert.ok(dock.children[3].find(e=>e.className==='voice-note'&&String(e.textContent).startsWith('Reply speed')),'Reply speed must appear last');
+ const group=s1.sheet.find(e=>e.className==='voice-languages');
+ assert.equal(group?.role,'group');
+ assert.equal(group['aria-label'],'Language');
+ const pressed=s=>({auto:s.find('Auto language')['aria-pressed'],ja:s.find('Japanese')['aria-pressed'],en:s.find('English')['aria-pressed']});
+ assert.equal(s1.find('Auto language').textContent,'Auto');
+ assert.equal(s1.find('Japanese').textContent,'JA');
+ assert.equal(s1.find('English').textContent,'EN');
+ assert.deepEqual(pressed(s1),{auto:'false',ja:'false',en:'false'});
+ s1.find('Japanese').onclick();
+ assert.equal(s1.store.get(key),'ja');
+ assert.deepEqual(pressed(s1),{auto:'false',ja:'true',en:'false'});
+ assert.deepEqual(s1.sent,['language:ja']);
+ s1.find('Japanese').onclick();
+ assert.deepEqual(s1.sent,['language:ja'],'Clicking active language must not resend');
+ s1.find('English').onclick();
+ assert.equal(s1.store.get(key),'en');
+ assert.deepEqual(pressed(s1),{auto:'false',ja:'false',en:'true'});
+ s1.find('Auto language').onclick();
+ assert.equal(s1.store.get(key),'auto');
+ assert.deepEqual(pressed(s1),{auto:'true',ja:'false',en:'false'});
+ assert.deepEqual(s1.sent,['language:ja','language:en','language:auto']);
+ await s1.close();
+ for(const [code,name] of [['auto','Auto language'],['ja','Japanese']]){
+  const s=await session(code);
+  await wait(()=>s.sent.length===1);
+  assert.deepEqual(s.sent,['language:'+code]);
+  s.find('Voice details').onclick();
+  assert.equal(s.find(name)['aria-pressed'],'true');
+  await s.close();
+ }
+ const bad=await session('fr');
+ await delay(30);
+ assert.deepEqual(bad.sent,[],'Invalid stored language must not be sent');
+ bad.find('Voice details').onclick();
+ assert.deepEqual(pressed(bad),{auto:'false',ja:'false',en:'false'});
+ await bad.close();
+ const blocked=await session(undefined,true);
+ assert.deepEqual(blocked.sent,[]);
+ blocked.find('Voice details').onclick();
+ blocked.find('Japanese').onclick();
+ assert.equal(blocked.find('Japanese')['aria-pressed'],'true');
+ assert.deepEqual(blocked.sent,['language:ja']);
+ await blocked.close();
+ // Japanese browser locale defaults to JA when unset; explicit choice still wins.
+ const jaDefault=await session(undefined,false,{languages:['ja-JP','en-US']});
+ await wait(()=>jaDefault.sent.length===1);
+ assert.deepEqual(jaDefault.sent,['language:ja']);
+ jaDefault.find('Voice details').onclick();
+ assert.deepEqual(pressed(jaDefault),{auto:'false',ja:'true',en:'false'});
+ await jaDefault.close();
+ const jaFallback=await session(undefined,false,{languages:[],language:'ja'});
+ await wait(()=>jaFallback.sent.length===1);
+ assert.deepEqual(jaFallback.sent,['language:ja']);
+ await jaFallback.close();
+ const enDefault=await session(undefined,false,{languages:['en-US','ja']});
+ await delay(30);
+ assert.deepEqual(enDefault.sent,[],'Non-ja primary locale must send nothing when unset');
+ enDefault.find('Voice details').onclick();
+ assert.deepEqual(pressed(enDefault),{auto:'false',ja:'false',en:'false'});
+ await enDefault.close();
+ const jaOverrideAuto=await session('auto',false,{languages:['ja-JP']});
+ await wait(()=>jaOverrideAuto.sent.length===1);
+ assert.deepEqual(jaOverrideAuto.sent,['language:auto']);
+ jaOverrideAuto.find('Voice details').onclick();
+ assert.deepEqual(pressed(jaOverrideAuto),{auto:'true',ja:'false',en:'false'});
+ await jaOverrideAuto.close();
+ const jaOverrideEn=await session('en',false,{languages:['ja-JP']});
+ await wait(()=>jaOverrideEn.sent.length===1);
+ assert.deepEqual(jaOverrideEn.sent,['language:en']);
+ jaOverrideEn.find('Voice details').onclick();
+ assert.deepEqual(pressed(jaOverrideEn),{auto:'false',ja:'false',en:'true'});
+ await jaOverrideEn.close();
+ console.log('language ok');
+}
 try{
  if(scenario==='older')olderPages();
+ else if(scenario==='language')await runLanguage();
  else if(scenario)await run('codex',false);
  else for(const harness of ['claude','codex','dsh','hermes','antigravity'])for(const peer of [false,true])await run(harness,peer);
 }finally{server.close()}

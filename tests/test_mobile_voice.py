@@ -113,12 +113,52 @@ def reader(port, enabled=True):
     return relay.make_server(config, store=Store(), test_port=0)
 
 
-@pytest.mark.parametrize('command', [b'install', b'tts:install', b'unknown', b'tts:say:Other:hello'])
+@pytest.mark.parametrize('command', [b'install', b'tts:install', b'unknown', b'tts:say:Other:hello', b'language:fr'])
 def test_no_model_management_from_phone(command):
     from dashboard.mobile_voice import upload
     # A masked installation request must never reach the cockpit.
     payload = bytes([129, 128 + len(command)]) + bytes(4) + command
     upload(io.BytesIO(payload), None)
+
+
+@pytest.mark.parametrize('command', [b'language:auto', b'language:ja', b'language:en'])
+def test_language_commands_forwarded(command):
+    from dashboard.mobile_voice import upload
+
+    sent = []
+
+    class Upstream:
+        def sendall(self, data):
+            sent.append(data)
+
+    payload = bytes([129, 128 + len(command)]) + bytes(4) + command
+    upload(io.BytesIO(payload), Upstream())
+    assert sent == [payload]
+
+
+def test_voice_language_selection_and_persistence():
+    if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
+        pytest.skip('Node with WebSocket required')
+    with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as gateway, serving(gateway) as upstream:
+        gateway.frames = []
+        with serving(reader(upstream)) as port:
+            result = subprocess.run(
+                ['node', str(Path(__file__).with_name('mobile_voice.mjs')), str(port), 'language'],
+                capture_output=True, text=True, timeout=15, check=True)
+        assert 'language ok' in result.stdout
+        assert [f for f in gateway.frames if isinstance(f, str)] == [
+            'language:ja',
+            'language:en',
+            'language:auto',
+            'language:auto',
+            'language:ja',
+            'language:ja',
+            'language:ja',
+            'language:ja',
+            'language:auto',
+            'language:en',
+        ]
+        assert all(f == b'' for f in gateway.frames if isinstance(f, bytes))
 
 
 def test_only_authenticated_reader_can_upgrade():
