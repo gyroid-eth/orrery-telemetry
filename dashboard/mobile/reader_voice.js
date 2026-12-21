@@ -223,7 +223,7 @@
    details=false;
    if(s.chat===chat){paint();return}
    if(s.speech)diagnostic(s,'mode_change');
-   s.chat=chat;s.caption='';s.waiting=false;s.guided=false;s.interrupted=false;
+   s.chat=chat;s.caption='';s.waiting=false;s.sending=false;s.next='';s.guided=false;s.interrupted=false;
    reader.playback(null);clearTimeout(s.poll);
    stopSource(s);s.speech=false;
    if(s.ready){
@@ -245,14 +245,32 @@
    }
    let generation=s.generation;
    const current=()=>valid(s)&&s.chat&&generation===s.generation;
-   reader.playback(null);
+   if(s.sending){
+    s.next=(s.next?s.next+' ':'')+value;
+    status(s,'Thinking','Holding follow-up');
+    return;
+   }
+   // Keep capture live through prepare, commit and the reply wait. Only the
+   // newest utterance may start playback, even if an older poll was queued.
+   clearTimeout(s.poll);reader.playback(null);
    const marker='[Voice '+crypto.randomUUID().slice(0,8);
    const wire=value+voiceTagSuffix(s,marker);
-   s.waiting=true;s.caption=value;capture(s,'pause');status(s,'Thinking');
-   const pending=await reader.send(value,current,wire);
+   const continuing=s.waiting;
+   s.waiting=true;s.sending=true;s.caption=value;status(s,'Thinking');
+   const pending=await reader.send(value,current,continuing,()=>status(s,'Thinking','Waiting to send follow-up'),wire);
    if(!current())return;
+   s.sending=false;
    if(!pending){close('Auto-send stopped. Check the draft or receipt.');return}
-   s.guided=true;s.interrupted=false;
+   if(!pending.unconfirmed){s.guided=true;s.interrupted=false;}
+   if(s.next){
+    const next=s.next;s.next='';
+    return deliver(s,next);
+   }
+   if(pending.unconfirmed){
+    s.waiting=false;s.caption='';status(s,'Ready','Delivery unconfirmed. Check the terminal.');
+    return;
+   }
+   status(s,'Thinking');
    // Allow three history polls for a recorded prompt. A confirmed turn
    // may take longer to finish.
    const started=Date.now();
@@ -354,12 +372,12 @@
     }
     return;
    }
-   if(!s.ready||s.preparing||s.waiting||s.speech||event.generation!==s.generation)return;
+   if(!s.ready||s.preparing||s.speech||event.generation!==s.generation)return;
    if(event.too_long)status(s,'Ready','Try a shorter phrase.');
    else if(event.text?.trim())await deliver(s,event.text.trim());
   }
   function audio(s,data){
-   if(!valid(s)||!s.ready||s.ws.readyState!==WebSocket.OPEN||s.preparing||s.waiting)return;
+   if(!valid(s)||!s.ready||s.ws.readyState!==WebSocket.OPEN||s.preparing)return;
    if(s.pendingClip&&data.latency!==undefined&&Number.isFinite(data.peak)){
     s.peak=Math.max(0,Math.min(1,data.peak)).toFixed(4);return;
    }
@@ -387,6 +405,7 @@
    if(s.ws.bufferedAmount>64000){close('Audio connection stalled.');return}
    if(data.pcm){
     s.ws.send(data.pcm);
+    if(s.waiting)return;
     if(data.level>.018)s.lastVoice=Date.now();
     if(Date.now()-s.lastVoice<450)status(s,'Listening');
     else if(s.status==='Listening')status(s,'Ready');

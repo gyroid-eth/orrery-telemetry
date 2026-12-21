@@ -1327,7 +1327,7 @@ function voiceTarget(){
     window.OrreryMobileComposer?.voiceVisible?.()===false)return '';
  if(document.hidden||!sheet.open||tab!=='conversation'||!history||!enabled||!target||!choice||
     !previewOK||failures||!sameTarget(target)||target.choice!==choice.choice||singleLineInput()||
-    phase==='unknown'||(fresh()&&!selector)||document.documentElement?.dataset?.demoSync==='failed')return '';
+    (phase==='unknown'&&!receipt?.voiceFollowUp)||(fresh()&&!selector)||document.documentElement?.dataset?.demoSync==='failed')return '';
  const record=conversation()?.voiceRecord();
  if(!record||window.frameElement?.closest('[hidden]'))return '';
  return JSON.stringify([generation,relayPrefix,referenceTarget(),target.mail_instance_id,target.mail_agent_id,record]);
@@ -1339,18 +1339,59 @@ function dictate(value){
  field.oninput();
  return true;
 }
-async function sendVoice(value,current,wire=value){
- if(!current()||text||attachments.length||attachmentController||replyReference||agentWorking()||
-    !['editing','accepted','refused'].includes(phase)||!validText(wire)||!dictate(value))return null;
- const intent=await reviewInput(null,false,null,current,wire);
- if(!intent||prepared!==intent||phase!=='review')return null;
- if(!current()||prepared.question||prepared.text!==wire||
-    text!==value||attachments.length||replyReference||agentWorking()){
-  cancelIntent();phase='editing';render();
-  return null;
+async function sendVoice(value,current,continuing,holding,wire=value){
+ // Keep an uncertain receipt available for inspection until the next utterance.
+ if(phase==='unknown'&&receipt?.voiceFollowUp&&current()&&!operationController){
+  receipt=null;phase='editing';sendFeedback?.reset();render();
  }
- await send(true);
- return current()&&phase==='accepted'?receipt?.pending:null;
+ const settleUntil=continuing&&!agentWorking()?Date.now()+2500:0;
+ const waiting=agent=>agent?.running===true&&!agent.stale&&agent.state==='wait';
+ let deferred=continuing||agentWorking(),attempted=false;
+ while(current()){
+  if(text||attachments.length||attachmentController||pendingAttachmentSelection||replyReference||
+     !['editing','accepted','refused'].includes(phase))return null;
+  const agent=window.OrreryMobileAgent?.forName(name);
+  if(agent?.state==='work'||agent?.stale)deferred=true;
+  const candidate=!attempted&&currentSteerTarget(wire);
+  const steer=candidate&&!candidate.reason&&candidate.draft===wire;
+  if(deferred&&!steer&&(Date.now()<settleUntil||!waiting(agent))){
+   holding();
+   await new Promise(resolve=>setTimeout(resolve,350));
+   continue;
+  }
+  if(!validText(wire)||!dictate(value))return null;
+  const intent=await reviewInput(null,false,steer?'steer':null,current,wire);
+  if(!current())return null;
+  if(intent&&prepared===intent&&phase==='review'){
+   if(prepared.question||prepared.text!==wire||text!==value||attachments.length||replyReference){
+    cancelIntent();phase='editing';render();return null;
+   }
+   if(!steer&&(deferred?!waiting(window.OrreryMobileAgent?.forName(name)):agentWorking())){
+    cancelIntent();phase='editing';
+   }else{
+    await send(true,deferred);
+    if(!current())return null;
+    // A read-only lookup can settle a lost acknowledgement. Never repeat an
+    // uncertain key. A receipt without a destination clock cannot drive TTS.
+    if(deferred&&phase==='unknown')await status();
+    if(!current())return null;
+    if(phase==='accepted')return receipt?.pending;
+    if(deferred&&phase==='unknown')return {unconfirmed:true};
+    if(!steer){
+     if(!deferred||phase!=='refused'||!receipt?.busy)return null;
+     holding();
+     await new Promise(resolve=>setTimeout(resolve,1000));
+     if(!current())return null;
+    }
+   }
+  }else if(!steer)return null;
+  // A refused steer restores its exact draft. Only reclaim that draft, never
+  // any text the user edited. Re-prepare normally once the same pane is idle.
+  if(text!==value||!['editing','refused'].includes(phase))return null;
+  cancelIntent();text='';phase='editing';message='';render();
+  attempted=true;deferred=true;
+ }
+ return null;
 }
 const voice=window.OrreryReaderVoice?.create({target:voiceTarget,recipient:()=>name,
  draft:dictate,send:sendVoice,reply:(item,expired)=>conversation()?.voiceReply(item,expired),
@@ -2103,12 +2144,12 @@ async function uploadAttachments(files,source){
   }
  }finally{if(g===generation&&attachmentController===controller){attachmentController=null;render();}}
 }
-function currentSteerTarget(){
+function currentSteerTarget(value=text){
  const agent=window.OrreryMobileAgent?.forName(name);
  if(capability?.steer!==true||!sheet.open||document.hidden||agent?.running!==true||
     agent.state!=='work'||!steerHarnesses.has(agent.harness))return null;
  const key=JSON.stringify([generation,capability.epoch,name,choice?.choice,target?.revision,selector]);
- const normalized=lineEndings(text),draft=normalized.trim();
+ const normalized=lineEndings(value),draft=normalized.trim();
  let reason='';
  if(agent.stale)reason='Agent status is stale. Wait for a fresh update.';
  else if(!previewOK||failures||!choice||target?.choice!==choice.choice||!sameTarget(target))reason='Wait for a verified terminal preview.';
@@ -2209,7 +2250,7 @@ function queuedPromptAction(p){
 async function reviewInput(option,fromApproval=false,mode=null,voiceGuard=null,voiceWire=null){
  if(!voiceGuard)voice?.close();
  const steer=mode==='steer';
- const steerTarget=steer?currentSteerTarget():null;
+ const steerTarget=steer?currentSteerTarget(voiceWire??text):null;
  if(steer&&(!steerTarget||steerTarget.reason))return;
  if(preview?.approval&&!fromApproval)return;
  if(preview?.approval?.state==='terminal')return;
@@ -2242,12 +2283,12 @@ async function reviewInput(option,fromApproval=false,mode=null,voiceGuard=null,v
   if(!voiceGuard)render();
   const identity=prepared;expiryTimer=setTimeout(()=>{if(prepared!==identity||document.hidden)return;cancelIntent();phase='editing';message='Confirmation expired. Review again.';render();},data.expires_in*1000);
   if(voiceGuard)return identity;
- }catch(_){if(g===generation&&sheet.open){prepared=null;phase='editing';message='Could not review input. Try again.';reconnect=true;render();}}
+ }catch(_){if(g===generation&&sheet.open){prepared=null;phase='editing';message='Could not review input. Try again.';reconnect=!(voiceGuard&&steer);render();}}
  finally{if(g===generation){operationController=null;if(reconnect)poll(true);else schedulePoll();}}
 }
-async function send(voiceSend=false){
+async function send(voiceSend=false,followUp=false){
  if(phase!=='review'||!prepared||!previewOK)return;
- const steer=prepared.mode==='steer',steerTarget=steer?currentSteerTarget():null;
+ const steer=prepared.mode==='steer',steerTarget=steer?currentSteerTarget(voiceSend===true?prepared.text:text):null;
  if(steer&&(!steerTarget||steerTarget.reason||steerTarget.draft!==prepared.text)){
   cancelIntent();phase='editing';message='Current turn is no longer available.';render();return;
  }
@@ -2262,7 +2303,7 @@ async function send(voiceSend=false){
  const display={text:steer||voiceSend?prepared.text:inputText(lineEndings(text).replace(/\n+$/u,''),draftText()),attachments:attachments.map(({kind,label,file})=>({kind,label,file}))};
  const draft={text,reference:replyReference,attachments:attachments.map(({url,...attachment})=>attachment)};
  const p={epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
-  text:prepared.text,mode:prepared.mode,nativeQueue:prepared.nativeQueue,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
+  text:prepared.text,mode:prepared.mode,voiceFollowUp:voiceSend===true&&followUp,nativeQueue:prepared.nativeQueue,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
   approvalTell:approvalTell&&Boolean(prepared.question)};
  prepared=null;preparedReference=replyReference=null;receipt=p;text='';clearAttachments();clearTimeout(expiryTimer);clearTimeout(pollTimer);previewController?.abort();previewController=null;
  const g=generation,controller=new AbortController();operationController=controller;phase='sending';message='';
@@ -2283,6 +2324,7 @@ async function send(voiceSend=false){
   if(g!==generation||!sheet.open||document.hidden)return;
   if(result.intent!==p.intent||result.mode!==p.mode||result.target?.revision!==p.target.revision||!sameTarget(result.target))throw Error('unavailable');
   if(voiceSend===true&&p.pending)p.pending.commitMs=result.commit_received_ms;
+  if(p.voiceFollowUp)p.busy=['input_busy','busy','editor-not-ready','editor-not-empty'].includes(result.error);
   phase=result.state==='accepted'?'accepted':result.state==='refused'||result.state==='cancelled'||result.state==='expired'?'refused':'unknown';
   showSendReceipt(p);
  }catch(_){if(g===generation&&sheet.open){phase=commitStarted?'unknown':'refused';showSendReceipt(p);}}

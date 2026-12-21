@@ -191,7 +191,8 @@ async function run(harness,peer,lang){
  const doc={querySelector:s=>s==='#terminal-sheet'?sheet:s.startsWith('#')?sheet.find(e=>e.id===s.slice(1))||new Element():null,
   querySelectorAll:()=>[],createElement:()=>new Element(),createElementNS:()=>new Element(),hidden:false,
   activeElement:new Element(),addEventListener(k,fn){(listeners[k]??=[]).push(fn)},documentElement:{dataset:{demoSync:'ready'}}};
- const state={plays:0,stops:0,streams:0,sent:[]},name='Atlas',prefix=peer?'/view/peer-relay/east':'';
+ const follow=scenario?.startsWith('steer-');
+ const state={working:false,plays:0,stops:0,streams:0,sent:[]},name='Atlas',prefix=peer?'/view/peer-relay/east':'';
  const fresh=['hermes','codex'].includes(harness);
  const identity=fresh?{mail_instance_id:'a'.repeat(32),mail_agent_id:9}:{};
  const target={choice:'c'.repeat(64),revision:'d'.repeat(64),name,pane_label:'Pane 1',harness,...identity};
@@ -199,8 +200,14 @@ async function run(harness,peer,lang){
  if(scenario!=='empty')r.append([entry('base','assistant','Earlier answer')],null);
  const history={enabled:async()=>true,mount(){},element:()=>new Element(),unmount(){},restore(){},voiceRecord:()=>[1,harness],
   setVoicePlayback:r.setVoicePlayback,beginPending:r.beginPending,finishPending(item,ok){
-   assert.ok(ok);
+   if(!follow)assert.ok(ok);
    r.finishPending(item,ok);
+   if(!ok)return;
+   if(follow&&!state.asked){
+    state.asked=true;
+    r.append([...r.events,entry('first','user',item.text)],null);
+    return;
+   }
    const key=String(r.events.length);
    if(scenario==='race'){
     r.append([...r.events,{...entry('other','user',item.text),ts:'2030-01-01T10:00:00.499Z'},
@@ -246,17 +253,29 @@ async function run(harness,peer,lang){
   },
   AGENTSTACK_DEMO:{portraitURL:()=>''},OrreryMobileConversation:history,
   OrreryMobileProfile:{target:()=>peer?{isRemote:true,baseName:name,relayPrefix:prefix,machine:{name:'East'}}:null},
-  OrreryMobileAgent:{forName:()=>({harness})},
+  OrreryMobileAgent:{forName:()=>({harness:scenario==='steer-unsupported'?'other':harness,
+   running:true,state:state.working?'work':'wait'})},
   fetch:async(url,options)=>{
    const op=url.split('/').pop(),body=options.body?JSON.parse(options.body):null;
    calls.push({op,url,body});
    let value={contract:'orrery-mobile-pane-v1',epoch:'b'.repeat(32),target};
    if(!body)Object.assign(value,{api:fresh?34:31,supported:fresh?'fresh-managed-pane':'legacy-managed-pane',enabled:true,ack:'tmux-command-accepted'});
+   if(op==='terminal'&&follow)value.steer=true;
    if(op==='targets')value.targets=[target];
    if(op==='preview')value.text='';
    if(op==='prepare'&&scenario==='prepare')await new Promise(resolve=>state.release=resolve);
+   if(op==='prepare')state.modeSent=body.mode;
+   if(state.modeSent&&['prepare','commit','status'].includes(op)){
+    assert.equal(options.headers['X-ORRERY-Mobile-Steer'],'1');
+    value.mode=state.modeSent;
+   }
    if(op==='prepare')Object.assign(value,{intent:'i',confirmation:'x',text:body.text,state:'prepared',expires_in:30});
    if(op==='commit')Object.assign(value,{intent:'i',state:'accepted',commit_received_ms:scenario==='no-clock'?undefined:commitTime});
+   if(state.modeSent&&['commit','status'].includes(op)){
+    value.intent='i';
+    if(scenario==='steer-refused')value.state='refused';
+    if(scenario==='steer-unknown'){value.state='unknown';delete value.commit_received_ms}
+   }
    return {ok:true,text:async()=>JSON.stringify(value)};
   }};
  const store=new Map();
@@ -361,6 +380,39 @@ async function run(harness,peer,lang){
  }
  const sentGeneration=state.mode.generation;
  pcm();
+ if(follow){
+  const modes=()=>calls.filter(c=>c.op==='prepare').map(c=>c.body.mode||'normal');
+  const commits=()=>calls.filter(c=>c.op==='commit').length;
+  await wait(()=>state.asked);
+  assert.equal(state.mode.mode,'listen');
+  state.working=true;
+  pcm();
+  if(scenario==='steer-unsupported'||scenario==='steer-refused'){
+   await wait(()=>sheet.find(e=>e.textContent==='Waiting to send follow-up'));
+   const before=scenario==='steer-refused'?['normal','steer']:['normal'];
+   assert.deepEqual(modes(),before);
+   assert.equal(commits(),before.length);
+   state.working=false;
+   await wait(()=>state.plays===1);
+   assert.deepEqual(modes(),[...before,'normal']);
+  }else if(scenario==='steer-unknown'){
+   await wait(()=>sheet.find(e=>e.textContent==='Delivery unconfirmed. Check the terminal.'));
+   assert.equal(calls.filter(c=>c.op==='status').length,1);
+   assert.deepEqual(modes(),['normal','steer']);
+   assert.equal(commits(),2);
+   state.working=false;
+   await state.ws.onmessage({data:JSON.stringify({generation:sentGeneration,text:'Another question'})});
+   await wait(()=>state.plays===1);
+   assert.equal(calls.filter(c=>c.op==='prepare').at(-1).body.text.replace(VOICE_TAG,''),'Another question');
+  }else{
+   await wait(()=>state.plays===1);
+   assert.deepEqual(modes(),['normal','steer']);
+  }
+  assert.equal(state.spoken,'tts:say:Preston:Offline mode works.');
+  assert.equal(commits(),modes().length);
+  find('Interrupt playback').onclick();find('End voice').onclick();
+  return;
+ }
  if(scenario==='prepare'){
   await wait(()=>state.release);
   find('Dictation').onclick();
