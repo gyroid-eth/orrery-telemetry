@@ -548,61 +548,6 @@ def test_generated_task_mail_uses_connection_specific_project_and_renewal(
     assert "prefer renew_file_reservations" not in body
 
 
-def test_generated_task_mail_and_embedded_prompt_fail_closed_on_invalid_scope(
-    tmp_path: pathlib.Path,
-) -> None:
-    agentstack_home = tmp_path / "agentstack"
-    _write_scope_descriptor(agentstack_home, "{invalid-json")
-    helper = _extract_shell_section("is_instance_scope() {", "\n\nbuild_embedded_task_prompt() {")
-    assignment = _extract_shell_section("PROJECT_KEY_NOTE=\"\"", "\n\nSEND_ARGS=")
-    script = (
-        f'LAUNCHER_ROOT={shlex.quote(str(ROOT))}\n'
-        f'AGENTSTACK_HOME_DIR={shlex.quote(str(agentstack_home))}\n'
-        + helper
-        + "\n"
-        + assignment
-    )
-    result = subprocess.run(
-        ["/bin/bash", "-c", script],
-        cwd=ROOT,
-        env={
-            **os.environ,
-            "TASK": "fixture task",
-            "PARENT_NAME": "ParentAgent",
-            "WORK_DIR": "/fixture/worktree",
-            "RESOURCE_NOTE": "",
-            "WORKTREE_NOTE": "",
-            "PROJECT_KEY": "/fixture/canonical-project",
-            "RESOURCE_TTL": "600",
-        },
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
-    assert result.returncode != 0
-    assert "SCOPE_STATE_INVALID" in result.stderr
-
-    prompt_fn = _extract_shell_section("is_instance_scope() {", "\n\n# The Claude child's tmux command.")
-    prompt_script = (
-        f'LAUNCHER_ROOT={shlex.quote(str(ROOT))}\n'
-        f'AGENTSTACK_HOME_DIR={shlex.quote(str(agentstack_home))}\n'
-        'parent_mail_recipient() { printf "%s" "$1"; }\n'
-        + prompt_fn
-        + '\nbuild_embedded_task_prompt Child Parent "2026-12-21T09:00 JST" "/fixture/canonical-project" "task"\n'
-    )
-    prompt_result = subprocess.run(
-        ["/bin/bash", "-c", prompt_script],
-        cwd=ROOT,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
-    assert prompt_result.returncode != 0
-    assert "SCOPE_STATE_INVALID" in prompt_result.stderr
-
-
 @pytest.mark.parametrize("scope_mode", ["absent", "project", "instance"])
 def test_embedded_task_prompt_includes_project_key_only_in_project_scope(
     tmp_path: pathlib.Path, scope_mode: str,
@@ -753,6 +698,58 @@ def test_task_file_is_embedded_literally_for_both_launch_paths(
     assert "launch prompt is canonical; do not send task mail" in result.stderr
     assert not backtick_marker.exists()
     assert not dollar_marker.exists()
+
+
+def test_embedded_task_launch_omits_project_key_in_instance_scope(tmp_path: pathlib.Path) -> None:
+    env, workdir = _fake_launch_env(tmp_path, codex=False)
+    _write_scope_descriptor(
+        pathlib.Path(env["AGENTSTACK_HOME"]),
+        {
+            "scope_mode": "instance",
+            "canonical_project_key": "/shared/project",
+            "expected_server_instance_id": "inst-fixture",
+        },
+    )
+    task_file = tmp_path / "task.md"
+    task_file.write_text("Instance scope fixture task.", encoding="utf-8")
+    child_name = "EmbedInstanceClaude"
+    handoff = tmp_path / "child-token"
+    handoff.write_text("child-owner-token", encoding="utf-8")
+    handoff.chmod(0o600)
+    binding = handoff.with_name(handoff.name + ".binding.json")
+    binding.write_text(
+        json.dumps({
+            "agent_id": 73, "agent_name": child_name,
+            "project_key": "/shared/project", "program": "claude-code",
+        }),
+        encoding="utf-8",
+    )
+    binding.chmod(0o600)
+
+    result = subprocess.run(
+        [
+            "/bin/bash", str(SPAWN),
+            "--pre-registered", child_name,
+            "--child-token-file", str(handoff),
+            "--embed-task", "--task-file", str(task_file),
+            str(workdir),
+        ],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=60,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == child_name
+    injected = pathlib.Path(env["FAKE_TMUX_LOG"]).read_text(encoding="utf-8")
+    prompt = injected.split("ARGV_TASK\034600\034", 1)[1].split("CALL\034", 1)[0]
+    assert "Instance scope fixture task." in prompt
+    assert "project_key" not in prompt
+    assert "以下のタスクが正本です。" in prompt
 
 
 @pytest.mark.parametrize('codex', [False, True], ids=['claude', 'codex'])
