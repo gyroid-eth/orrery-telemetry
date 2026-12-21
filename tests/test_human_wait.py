@@ -456,6 +456,120 @@ def test_codex_restricted_trust_frame_is_unchanged():
         "trust", ("Folder access", "Open restricted"))
 
 
+NARROW_CODEX_TRUST = """\
+  Trust this folder? Codex can
+  read, edit, and run files
+  here, subject to your
+  permission settings. Folder
+  settings can run code
+  automatically, even without
+  a model request. Continue
+  only if you trust these
+  files. Your trust decision
+  will be saved.
+› 1. Trust and continue
+  2. Back to Agent Command
+     Center
+  enter continue · esc back
+"""
+
+NARROW_CODEX_RESTRICTED = """\
+  Folder access
+  /fixture/workspace
+
+  Config, hooks, and exec
+  policies from untrusted
+  folders stay disabled.
+  Trusted project folders can
+  still contribute settings.
+  Skills still load, and tools
+  follow your permission
+  settings. Opening will not
+  change saved trust.
+
+› 1. Open restricted
+  2. Back to Agent Command
+     Center
+
+  enter continue · esc back
+"""
+
+
+@pytest.mark.parametrize("activity", [None, "wait", "ask"])
+def test_codex_narrow_trust_frame_is_a_trust_wait(activity, monkeypatch):
+    expected = human_wait.Screen("trust", ("Trust this folder?", "enter continue · esc back"))
+    assert human_wait.observe(NARROW_CODEX_TRUST, "codex", activity) == expected
+    alt_cursor = NARROW_CODEX_TRUST.replace("› 1.", "  1.").replace("  2.", "› 2.")
+    assert human_wait.observe(alt_cursor, "codex", activity) == expected
+    if activity == "wait":
+        state, evidence = _capture(monkeypatch, "codex", NARROW_CODEX_TRUST)
+        assert state == "ask" and evidence == expected
+
+
+def _rows(text):
+    return [line.strip() for line in human_wait.normalize(text).splitlines() if line.strip()][-45:]
+
+
+def test_codex_narrow_trust_frame_rejects_incomplete_or_stale():
+    wrapped_first = NARROW_CODEX_TRUST.replace(
+        "› 1. Trust and continue\n  2. Back to Agent Command\n     Center\n",
+        "› 1. Trust and\n     continue\n  2. Back to Agent\n     Command Center\n",
+    )
+    assert human_wait.observe(wrapped_first, "codex", "wait") == human_wait.Screen(
+        "trust", ("Trust this folder?", "enter continue · esc back"))
+    missing_center = NARROW_CODEX_TRUST.replace("     Center\n", "")
+    assert human_wait._codex_choice(_rows(missing_center)) is None
+    assert getattr(human_wait.observe(missing_center, "codex", "wait"), "kind", None) != "trust"
+    for bad in (
+        NARROW_CODEX_TRUST.replace("     Center\n", "     Center\n  extra line\n"),
+        NARROW_CODEX_TRUST.replace("› 1.", "  1."),
+        NARROW_CODEX_TRUST.replace("  2.", "› 2."),
+        NARROW_CODEX_TRUST.replace("  enter continue · esc back\n", ""),
+        NARROW_CODEX_TRUST + "\n› Draft input\n  gpt-5.4 medium · /fixture\n",
+    ):
+        assert not isinstance(human_wait.observe(bad, "codex", "wait"), human_wait.Screen)
+
+
+@pytest.mark.parametrize("activity", [None, "wait", "ask"])
+def test_codex_narrow_restricted_frame_is_a_trust_wait(activity, monkeypatch):
+    expected = human_wait.Screen("trust", ("Folder access", "Open restricted"))
+    assert human_wait.observe(NARROW_CODEX_RESTRICTED, "codex", activity) == expected
+    alt_cursor = NARROW_CODEX_RESTRICTED.replace("› 1.", "  1.").replace("  2.", "› 2.")
+    assert human_wait.observe(alt_cursor, "codex", activity) == expected
+    if activity == "wait":
+        state, evidence = _capture(monkeypatch, "codex", NARROW_CODEX_RESTRICTED)
+        assert state == "ask" and evidence == expected
+    for broken in (
+        NARROW_CODEX_RESTRICTED.replace("     Center\n", ""),
+        NARROW_CODEX_RESTRICTED.replace("  Config, hooks, and exec\n", ""),
+        NARROW_CODEX_RESTRICTED.replace("esc back", "esc quit"),
+    ):
+        assert human_wait._codex_choice(_rows(broken)) is None
+        assert getattr(human_wait.observe(broken, "codex", activity), "kind", None) != "trust"
+    for bad in (
+        NARROW_CODEX_RESTRICTED.replace("     Center\n", "     Center\n  extra line\n"),
+        NARROW_CODEX_RESTRICTED.replace("› 1.", "  1."),
+        NARROW_CODEX_RESTRICTED.replace("  2.", "› 2."),
+        NARROW_CODEX_RESTRICTED + "\n› Draft input\n  gpt-5.4 medium · /fixture\n",
+    ):
+        assert not isinstance(human_wait.observe(bad, "codex", activity), human_wait.Screen)
+
+
+@pytest.mark.parametrize("width", [34, 44, 70, 140])
+@pytest.mark.parametrize("activity", [None, "wait", "ask"])
+def test_codex_trust_and_restricted_wide_widths_unchanged(width, activity):
+    trust_fixture = (FIXTURES / "codex-0.177-trust-frame.txt").read_text()
+    if width < 40:
+        # Narrow Codex panes drop the trailing "· ^c quit" hint so the footer stays on one line.
+        trust_fixture = trust_fixture.replace(" · ^c quit", "")
+    trust_text = _wrap_pane(trust_fixture, width)
+    assert human_wait.observe(trust_text, "codex", activity) == human_wait.Screen(
+        "trust", ("Trust this folder?", "enter continue · esc back"))
+    restricted_text = _wrap_pane((FIXTURES / "codex-0.172-restricted-frame.txt").read_text(), width)
+    assert human_wait.observe(restricted_text, "codex", activity) == human_wait.Screen(
+        "trust", ("Folder access", "Open restricted"))
+
+
 def test_legacy_display_approval_heuristics_alone_do_not_send_mail():
     for program in ("claude", "codex", "agy"):
         for weak in ("Do you want to continue? (y/n)", "Press enter to confirm or esc to cancel"):

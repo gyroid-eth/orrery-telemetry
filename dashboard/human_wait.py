@@ -106,24 +106,45 @@ def choice_wait(evidence):
     }
 
 
+def _codex_trust_menu(rows, options):
+    """Match a two-option Codex menu immediately above the footer, allowing wraps."""
+    menu = []
+    index = len(rows) - 1
+    while index > 0 and len(menu) < 2:
+        parts = []
+        while index > 0:
+            row = rows[index - 1]
+            index -= 1
+            parts.append(row)
+            if re.match(r"^(?:› )?[12]\. ", row):
+                break
+        else:
+            return None
+        menu.append(" ".join(reversed(parts)))
+    if len(menu) != 2:
+        return None
+    menu.reverse()
+    return index if _numbered_menu(menu, options, cursor="› ") else None
+
+
 def _codex_choice(rows):
     # The quit shortcut varies across terminals. Keep only fixed UI text
     # for Mail, even if a new footer prevents automatic confirmation.
     footer = re.sub(r"\s+·\s+(?!esc\s)\S+\s+quit$", "", rows[-1])
     controls = _controls(footer)
     if len(rows) >= 4 and controls.startswith("enter "):
-        menu = rows[-3:-1]
         # The folder heading may already have scrolled off a short pane.
-        if any(row.startswith("Trust this folder?") for row in rows[:-3]):
-            for expected, close in ((_CODEX_QUIT, "2. Quit"), (_CODEX_BACK, "2. Back to Agent Command Center")):
-                if _numbered_menu(menu, ("1. Trust and continue", close), cursor="› "):
-                    hint = expected if controls == expected else "1. Trust and continue"
-                    return Screen("trust", ("Trust this folder?", hint))
-        if (controls == _CODEX_BACK and "Folder access" in rows[:-3]
-                and _numbered_menu(menu, ("1. Open restricted", "2. Back to Agent Command Center"), cursor="› ")
-                and any(row.startswith("Config, hooks, and exec policies from untrusted folders stay disabled.")
-                        for row in rows[:-3])):
-            return Screen("trust", ("Folder access", "Open restricted"))
+        for expected, close in ((_CODEX_QUIT, "2. Quit"), (_CODEX_BACK, "2. Back to Agent Command Center")):
+            start = _codex_trust_menu(rows, ("1. Trust and continue", close))
+            if start is not None and any(row.startswith("Trust this folder?") for row in rows[:start]):
+                hint = expected if controls == expected else "1. Trust and continue"
+                return Screen("trust", ("Trust this folder?", hint))
+        if controls == _CODEX_BACK:
+            start = _codex_trust_menu(rows, ("1. Open restricted", "2. Back to Agent Command Center"))
+            if (start is not None and "Folder access" in rows[:start]
+                    and "Config, hooks, and exec policies from untrusted folders stay disabled."
+                    in " ".join(rows[:start])):
+                return Screen("trust", ("Folder access", "Open restricted"))
 
     if controls == "enter/esc confirm" and _menu_start(rows):
         return Screen("choice", ())
