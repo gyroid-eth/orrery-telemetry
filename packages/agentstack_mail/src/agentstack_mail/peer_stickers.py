@@ -81,8 +81,8 @@ class _Origin(dict):
 
 
 def _digest(data):
-    if "sync" in data:
-        data = {k: v for k, v in data.items() if k != "sync"}
+    # Delivery metadata is not part of the caller's idempotency key.
+    data = {k: v for k, v in data.items() if k not in ("sync", "created")}
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
@@ -191,7 +191,13 @@ def _post_bridge(desc, data, sender, request, deadline=None):
     }
     if desc.get("sync") == 1 and "sync" in data:
         fields["sync"] = data["sync"]
+    if "created" in data:
+        fields["created"] = data["created"]
     result = _bridge_exchange(desc, fields, deadline)
+    # Older bridges reject unknown fields before displaying or claiming the card.
+    if result == {"status": "invalid"} and "created" in fields:
+        del fields["created"]
+        result = _bridge_exchange(desc, fields, deadline)
     if result is _BRIDGE_UNREACHABLE:
         return result
     if not isinstance(result, dict) or result.keys() != {"status"}:
@@ -432,13 +438,14 @@ def send(runtime: PeerMailRuntime | None, sender, request_id, question, detail, 
     if path is None:
         return {"status": "storage_unavailable"}
     try:
-        state = _record_request(path, sender, data)
+        created = _record_request(path, sender, data)
     except (OSError, sqlite3.Error, ValueError):
         return {"status": "storage_unavailable"}
-    if state == "id_conflict":
-        return {"status": state, "code": 409}
-    if state != "created":
-        return {"status": state}
+    if created == "id_conflict":
+        return {"status": created, "code": 409}
+    if isinstance(created, str):
+        return {"status": created}
+    data["created"] = created
     result = _display_routes(runtime, _Origin(data, path), database_url)
     if isinstance(result, _Unsent) or result.get("status") == "shown":
         from contextlib import closing
@@ -467,7 +474,8 @@ def ledger_migrations(columns):
 
 
 
-def _record_request(path, sender, data):
+def _record_request(path, sender, data) -> int | str:
+    """Return the ledger's original Unix time for delivery, or a terminal status."""
     from contextlib import closing
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=2)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -491,7 +499,7 @@ def _record_request(path, sender, data):
         db.execute("CREATE INDEX IF NOT EXISTS sticker_time ON sticker_requests(created)")
         db.execute("CREATE INDEX IF NOT EXISTS sticker_pending ON sticker_requests(state,revision)")
         key = (identity[0], sender.id, data["request"])
-        prior = db.execute("SELECT digest,state,generation,display_status FROM sticker_requests "
+        prior = db.execute("SELECT digest,state,generation,display_status,created FROM sticker_requests "
                            "WHERE origin_instance=? AND sender_id=? AND request_id=?", key).fetchone()
         digest = _digest(data)
         if prior:
@@ -501,17 +509,17 @@ def _record_request(path, sender, data):
                 return prior[1]
             db.execute("""UPDATE sticker_requests SET display_status='unconfirmed'
                           WHERE origin_instance=? AND sender_id=? AND request_id=?""", key)
-            return "created"
+            return prior[4]
         if db.execute("SELECT count(*) FROM sticker_requests WHERE created>unixepoch()-60").fetchone()[0] >= 6:
             return "rate_limited"
-        db.execute("""INSERT INTO sticker_requests
+        row = db.execute("""INSERT INTO sticker_requests
             (origin_instance,sender_id,request_id,generation,sender_name,digest,handle,revision,
              created,question,detail,color)
             VALUES (?,?,?,?,?,?,?,(SELECT coalesce(max(revision),0)+1 FROM sticker_requests),
-                    unixepoch(),?,?,?)""",
+                    unixepoch(),?,?,?) RETURNING created""",
             (*key, sender.credential_generation, sender.name, digest, secrets.token_hex(16),
-             data["question"], data["detail"], data.get("color", "gold")))
-        return "created"
+             data["question"], data["detail"], data.get("color", "gold"))).fetchone()
+        return row[0]
 
 
 def _display_routes(runtime, data, database_url):
@@ -563,6 +571,9 @@ def _remote(runtime, peer, data, deadline):
     try:
         status = runtime.client.deliver(peer, remote, deadline=deadline).get("status")
         # Legacy receivers reject extra fields before claiming a receipt.
+        if status == "invalid" and "created" in remote:
+            remote.pop("created")
+            status = runtime.client.deliver(peer, remote, deadline=deadline).get("status")
         if status == "invalid" and "sync" in remote:
             remote.pop("sync")
             status = runtime.client.deliver(peer, remote, deadline=deadline).get("status")
@@ -798,7 +809,9 @@ def receive(runtime: PeerMailRuntime, peer: str, data: dict):
         return 200, {"status": "disabled"}
     if data == PROBE and LABEL_PATTERN.fullmatch(peer):
         return 200, _receive_probe(peer)
-    if not LABEL_PATTERN.fullmatch(peer) or not _valid({k: v for k, v in data.items() if k != "sync"}):
+    if "created" in data and (type(data["created"]) is not int or not 0 < data["created"] <= 253402300799):
+        return 200, {"status": "invalid"}
+    if not LABEL_PATTERN.fullmatch(peer) or not _valid({k: v for k, v in data.items() if k not in ("sync", "created")}):
         return 200, {"status": "invalid"}
     if "sync" in data and not isinstance(data["sync"], dict):
         return 200, {"status": "invalid"}
@@ -822,6 +835,8 @@ def _present(store, peer, data, deadline=None, *, runtime=None):
         return {"status": "storage_unavailable"}
     if status == "claimed":
         item = dict(id=data["request"], text=data["question"], detail=data["detail"])
+        if "created" in data:
+            item["created"] = data["created"]
         if "sync" in data:
             item["sync"] = data["sync"]
         if "color" in data:

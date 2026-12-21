@@ -74,6 +74,8 @@ def test_http_callback_and_replay(tmp_path, desktop):
 async def _http_callback_and_replay(tmp_path, desktop):
     node = ledger(tmp_path/"origin.db", "source")
     assert send(node)["status"] == "shown"
+    with sqlite3.connect(node.db_path) as db:
+        assert desktop.requests[0]["body"]["created"] == db.execute("SELECT created FROM sticker_requests").fetchone()[0]
     meta = desktop.requests[0]["body"]["sync"]
     server = FastMCP("fixture")
     sync.install(server, None, node.url)
@@ -304,6 +306,8 @@ def test_pinned_desktop_to_source(pair, desktop, kind, platform, monkeypatch):
     assert signature == hmac.digest(bytes.fromhex(desktop.desc["secret"]),
                                     stickers._canonical(display), "sha256").hex()
     assert display["sender"]["id"] == source.actor.id
+    with sqlite3.connect(source.db_path) as db:
+        assert display["created"] == db.execute("SELECT created FROM sticker_requests").fetchone()[0]
     meta = display["sync"]
     assert meta["key"] == dict(origin_instance="source",sender_id=7,request_id="one")
     value = action(meta,kind)
@@ -391,6 +395,18 @@ def test_recover_pre_upgrade_route_once(pair, desktop, state):
     assert not sync._pending_closes(source.db_path)
 
 
+def test_legacy_bridge_retries_only_the_unsupported_timestamp(monkeypatch):
+    calls = []
+    def exchange(desc, fields, deadline):
+        calls.append(fields.copy())
+        return {"status": "invalid" if "created" in fields else "shown"}
+    monkeypatch.setattr(stickers, "_bridge_exchange", exchange)
+    data = dict(question="Review?", detail=None, created=1797809100, sync={"revision": 1})
+    assert stickers._post_bridge({"sync": 1}, data, {}, "one") == "shown"
+    assert calls[0] == dict(calls[1], created=1797809100)
+    assert calls[1]["sync"] == data["sync"]
+
+
 def test_legacy_display_fallback(tmp_path,desktop):
     node=ledger(tmp_path/"legacy.db","legacy")
     desc=desktop.desc.copy()
@@ -408,7 +424,8 @@ def test_legacy_display_fallback(tmp_path,desktop):
         return {"status":"invalid" if "sync" in data else "shown"}
     peer.client=NS(deliver=deliver)
     assert send(peer,peer)["status"]=="shown"
-    assert len(attempts)==2 and "sync" in attempts[0] and "sync" not in attempts[1]
+    assert len(attempts)==3 and "created" in attempts[0]
+    assert "created" not in attempts[1] and "sync" in attempts[1] and "sync" not in attempts[2]
 
 
 def test_mac_helper_metadata_and_authenticated_close(tmp_path, desktop, monkeypatch):
@@ -417,6 +434,8 @@ def test_mac_helper_metadata_and_authenticated_close(tmp_path, desktop, monkeypa
     items = []
     monkeypatch.setattr(stickers, "_display", lambda item, **kw: items.append(item) or "shown")
     assert send(node)["status"] == "shown"
+    with sqlite3.connect(node.db_path) as db:
+        assert items[0]["created"] == db.execute("SELECT created FROM sticker_requests").fetchone()[0]
     meta = items[0]["sync"]
     assert meta["key"] == dict(origin_instance="local", sender_id=7, request_id="one")
     assert sync.authenticated(None, node.db_path, stickers._canonical(

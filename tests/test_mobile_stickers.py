@@ -188,7 +188,7 @@ def test_keyset_and_generation(tmp_path,monkeypatch):
             if i and i%6==0:
                 conn.execute('UPDATE sticker_requests SET created=0')
             value=dict(sender='Example',id=1,request=str(i),question='Question',detail=None,file='excluded')
-            assert peer_stickers._record_request(path,actor,value)=='created'
+            assert peer_stickers._record_request(path,actor,value)>0
         first=notes.page(conn)
         conn.commit()
         second=notes.page(conn,before=first['before'])
@@ -449,7 +449,11 @@ def test_bridge_release_and_file_digest(tmp_path,monkeypatch,outcome,route):
     screens=iter([{'status':'app_offline'},ready] if route=='absent' else [ready,ready])
     monkeypatch.setattr(peer_stickers,'_screen',lambda deadline=None:next(screens))
     attempts=iter([outcome] if route=='absent' else [peer_stickers._BRIDGE_UNREACHABLE,outcome])
-    monkeypatch.setattr(peer_stickers,'_post_bridge',lambda *args:next(attempts))
+    displayed = []
+    def capture(desc, data, *args):
+        displayed.append(data['created'])
+        return next(attempts)
+    monkeypatch.setattr(peer_stickers,'_post_bridge',capture)
     def send(file='/example/one'):
         return peer_stickers.send(runtime,actor,'example','Question',None,file=file,
                                   database_url='sqlite+aiosqlite:///'+str(path))
@@ -459,7 +463,11 @@ def test_bridge_release_and_file_digest(tmp_path,monkeypatch,outcome,route):
             with sqlite3.connect(path) as conn:
                 assert conn.execute('SELECT status FROM sticker_routes').fetchone()==('unsent',)
                 assert conn.execute('SELECT display_status FROM sticker_requests').fetchone()==('unsent',)
+        with sqlite3.connect(path) as conn:
+            conn.execute('UPDATE sticker_requests SET created=1797809100')
     assert send()['status']==outcome
+    if route!='mixed':
+        assert displayed[-1] == 1797809100
     assert send('/example/two')['code']==409
     if runtime:
         with sqlite3.connect(path) as conn:
@@ -617,9 +625,17 @@ global.fetch=async(url,init={})=>{
  return {ok:true,status:200,json:async()=>({origin_instance:origin,revision:plainRow.revision,count:items.length,items,before:null,writable:true})};
 };
 eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};',
- '={observe,peers,open,pill,deck};'));
+ '={observe,peers,open,pill,deck,card,valid};'));
 (async()=>{
- const {observe,peers,open,pill,deck}=window.OrreryStickers;
+ const {observe,peers,open,pill,deck,card:makeCard,valid}=window.OrreryStickers;
+ const legacy={...plainRow,source:{}};
+ delete legacy.created;
+ assert.ok(valid(legacy));
+ for(const compact of [true,false]){
+  assert.equal(makeCard(legacy,compact).querySelector('.sticker-created'),null);
+  const dated=makeCard({...legacy,created:1797809100},compact);
+  assert.equal(dated.querySelector('.sticker-created').textContent,'12/21 08:25');
+ }
  // 1. demo-sync.js not loaded (no data-demo-sync, no data-demo) -> fail-closed!
  peers([{name:'demo-host',online:true,stats:{origin_instance:origin,revision:1,count:2,items:[{key,revision:1,created:90,name:'',question:'••••',origin_instance:origin}]}}]);
  observe({origin_instance:origin,revision:2,count:2,items:[{key,revision:2,created:100,name:'',question:'••••',origin_instance:origin}]},'demo-host');
@@ -628,7 +644,7 @@ eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};',
  await open();
  let card=deck.querySelector('.sticker-card');
  assert.equal(card.querySelector('.sticker-face'),null);
- assert.equal(card.querySelector('.sticker-grow').textContent,'••••');
+ assert.equal(card.querySelector('.sticker-grow').textContent,'••••01/01 09:01');
  assert.equal(card.children[1].textContent,'••••');
  assert.equal(card.children[2].textContent,'••••');
  assert.equal(card.querySelector('.sticker-field').children[0].type,'password');
@@ -696,7 +712,7 @@ eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};',
  await open();
  card=deck.querySelector('.sticker-card');
  assert.equal(card.querySelector('.sticker-face').src,'/view/portrait?name=OrchidAgent%40demo-host');
- assert.equal(card.querySelector('.sticker-grow').textContent,'******Agent · *********');
+ assert.equal(card.querySelector('.sticker-grow').textContent,'******Agent · *********01/01 09:01');
  assert.equal(card.children[1].textContent,'Check /Users/*********/notes on *********?');
  assert.equal(card.children[2].textContent,'Details for ****** on *********.');
  const input=card.querySelector('.sticker-field').children[0];
@@ -807,7 +823,7 @@ eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};','={obse
  await new Promise(r=>setTimeout(r,30));
  assert.deepStrictEqual(fetches,[null,'1']);
  const card=deck.querySelector('.sticker-card');
- assert.equal(card.querySelector('.sticker-grow').textContent,'******Agent · Local');
+ assert.equal(card.querySelector('.sticker-grow').textContent,'******Agent · Local01/01 09:01');
  assert.equal(card.children[1].textContent,'Check /Users/*********/notes?');
  assert.equal(card.children[0].children[2].attrs['aria-label'],'Open sender Reader');
  html.dataset.demoSync='ready';
