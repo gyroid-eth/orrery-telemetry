@@ -14,10 +14,12 @@ import subprocess
 import sys
 
 import dashboard.service_runner as service_runner
+from _installed_client_payload import (
+    _function, _installer_text, _payload_declaration, run_install_payload as _run_install_payload,
+)
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-INSTALLER = ROOT / "scripts" / "install.sh"
 PROVIDER_INSTALLER = ROOT / "scripts" / "install-gemini-provider.sh"
 PROVIDER_PAYLOAD = (
     "dashboard/provider_server.py",
@@ -30,56 +32,11 @@ PROVIDER_PAYLOAD = (
 PROVIDER_STATIC_ASSETS = ("dashboard/assets/google.svg",)
 
 
-def _installer_text() -> str:
-    return INSTALLER.read_text(encoding="utf-8")
-
-
-def _function(text: str, name: str) -> str:
-    match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", text, re.DOTALL | re.MULTILINE)
-    assert match, f"{name} missing from scripts/install.sh"
-    return match.group(0)
-
-
-def _payload_declaration(text: str) -> str:
-    return text[text.index("RUNTIME_SCHEMA_SOURCE="):text.index("\nis_gemini_runtime_file()")]
-
-
 def _provider_installer_files() -> list[str]:
     text = PROVIDER_INSTALLER.read_text(encoding="utf-8")
     match = re.search(r"^FILES=\(\n(.*?)^\)\n", text, re.DOTALL | re.MULTILINE)
     assert match, "provider installer FILES declaration missing"
     return re.findall(r'^  "([^"]+)"$', match.group(1), re.MULTILINE)
-
-
-def _run_install_payload(install_dir: pathlib.Path, *, tier: str = "tier1",
-                         dry_run: bool = False) -> subprocess.CompletedProcess[str]:
-    """Run scripts/install.sh's own install_payload into ``install_dir``."""
-    text = _installer_text()
-    functions = "\n".join([_payload_declaration(text)] + [
-        _function(text, name) for name in (
-            "copy_tree", "is_gemini_runtime_file", "copy_core_tree",
-            "install_child_mcp_proxy", "install_payload")
-    ])
-    script = "\n".join([
-        "set -euo pipefail",
-        'plan() { printf "%s\\n" "$*"; }',
-        'warn() { printf "warning: %s\\n" "$*" >&2; }',
-        'REPO_ROOT="$1"; INSTALL_DIR="$2"; TIER="$3"; DRY_RUN="$4"; PYTHON_BIN="$5"',
-        'SCRIPT_DIR="$REPO_ROOT/scripts"',
-        'MERGE_SETTINGS_SCRIPT="$SCRIPT_DIR/lib/merge_settings.py"',
-        'MERGE_CLAUDE_MCP_SCRIPT="$SCRIPT_DIR/lib/merge_claude_mcp.py"',
-        'HOOKS_DIR="$INSTALL_DIR/hooks"; SKILLS_DIR="$INSTALL_DIR/skills"',
-        'DASHBOARD_DIR="$INSTALL_DIR/dashboard"; BIN_DIR="$INSTALL_DIR/bin"',
-        functions,
-        # The installer creates these directories before install_payload.
-        'if [[ "$DRY_RUN" != true ]]; then mkdir -p "$HOOKS_DIR" "$SKILLS_DIR" "$DASHBOARD_DIR" "$BIN_DIR"; fi',
-        "install_payload",
-    ])
-    return subprocess.run(
-        ["/bin/bash", "-c", script, "install-payload", str(ROOT), str(install_dir),
-         tier, "true" if dry_run else "false", sys.executable],
-        text=True, capture_output=True, check=False,
-    )
 
 
 def test_core_exclusions_cover_every_provider_contract_file_it_would_copy():

@@ -247,6 +247,21 @@ jobs:
           # approved_base is accepted only when a persistent branch, remote, or
           # tag reaches it; shallow history would make that gate inconclusive.
           fetch-depth: 0
+      - name: Check out Cockpit consumers of the installed runtime
+        uses: actions/checkout@v4
+        with:
+          repository: gyroid-eth/orrery
+          ref: master
+          path: .cockpit-contract
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            bridge/runtime_target.py
+            bridge/mobile_input.py
+      - name: Keep Cockpit sources outside the Telemetry worktree
+        run: |
+          mv .cockpit-contract "$RUNNER_TEMP/cockpit-contract"
+          echo "ORRERY_COCKPIT_CONTRACT_ROOT=$RUNNER_TEMP/cockpit-contract" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
