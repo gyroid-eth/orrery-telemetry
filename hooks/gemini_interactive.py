@@ -90,6 +90,13 @@ def history_helper():
     return _home() / "dashboard" / "agy_history.py"
 
 
+def _terminal_state():
+    path = _home() / "dashboard" / "terminal_state.py"
+    if not path.is_file():
+        path = _home() / "bin" / "lib" / "terminal_state.py"
+    return runpy.run_path(str(path))
+
+
 def _history():
     path = history_helper()
     # The optional Reader also runs as a CLI, so its sibling imports resolve
@@ -920,6 +927,16 @@ def _deliver_first_task(process, pane, identity, task_file, menu_file, receipt, 
     capture_errors = 0
     menu_visible = False
     mail_state = "unseen"
+    quota_limit = _terminal_state()["agy_quota_limit"]
+
+    def check_quota(capture):
+        if capture.returncode != 0:
+            return
+        quota = quota_limit(capture.stdout)
+        if quota is not None:
+            reset = quota["reset"]
+            detail = f" (resets {reset})" if reset else ""
+            raise ValueError(f"Antigravity CLI quota limit reached{detail}.")
 
     def tmux(*args):
         command = ([sys.executable, str(_home() / "bin/lib/runtime_tmux_consumer.py")]
@@ -935,12 +952,14 @@ def _deliver_first_task(process, pane, identity, task_file, menu_file, receipt, 
         if stage == "confirming":
             if receipt.is_file():
                 return
+            check_quota(tmux("capture-pane", "-p", "-t", pane))
             time.sleep(0.15)
             continue
         if not same_pane():
             raise ValueError("The Antigravity pane changed before its first task")
         capture = tmux("capture-pane", "-p", "-t", pane)
         capture_errors += int(capture.returncode != 0)
+        check_quota(capture)
         rows = {row.strip() for row in capture.stdout.splitlines()}
         menu_visible = _mcp_menu(rows)
         if stage == "opening" and menu_visible:

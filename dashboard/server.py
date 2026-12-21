@@ -89,7 +89,7 @@ if __name__ == '__main__':
 # in the tests.  Support both import roots without coupling callers to cwd.
 try:
     from dashboard import decode_rate
-    from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, turn_outcome, turn_stalls
+    from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, terminal_state, turn_outcome, turn_stalls
     from dashboard.display_cache import (
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
@@ -112,6 +112,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import dsh_history
     import hermes_history
     import spawn_failure
+    import terminal_state
     import turn_outcome
     from display_cache import (
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
@@ -17047,6 +17048,30 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
 
     if pane_cmd in _SHELL_PROCS and target["category"] == "finished" and not agent_proc:
         return {"ok": False, "error": "The agent has already exited. Close the remaining shell from its terminal."}
+    if program.startswith("antigravity"):
+        quota_capture = _tmux_run(
+            ['capture-pane', '-p', '-t', pane],
+            timeout=3, capture_output=True, text=True,
+        )
+        if (quota_capture.returncode == 0
+                and terminal_state.agy_quota_limit(quota_capture.stdout or "") is not None):
+            provider_pid = _fresh_agent_process_pid(session, program)
+            if provider_pid is None or observed_target() != observed or not same_launch():
+                return {
+                    "ok": False,
+                    "error": "Antigravity process could not be revalidated; refusing to signal",
+                }
+            try:
+                os.kill(provider_pid, signal.SIGTERM)
+            except ProcessLookupError:
+                return {
+                    "ok": False,
+                    "error": "Antigravity process exited before the terminate signal could be sent",
+                }
+            except OSError as exc:
+                return {"ok": False, "error": f"Antigravity terminate failed: {exc}"}
+            actions.extend(["quota-limit", "terminate-sent"])
+            return {"ok": True, "session": session, "actions": actions}
     interrupt_key = None
     if verified_program in harness_runtime.HARNESSES:
         interrupt_key = "C-c" if program == "hermes" else "Escape"

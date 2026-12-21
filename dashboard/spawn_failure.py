@@ -69,6 +69,7 @@ TEXTS = {
     "not_ready": ("startup", "{cli} did not become ready in time."),
     "first_task": ("startup", "{cli} did not accept its first task."),
     "mcp_not_ready": ("startup", "{cli} could not confirm required tools in /mcp before the first task."),
+    "quota_limit": ("startup", "{cli} hit its quota limit{reset}."),
     "launcher_exit": ("launcher", "The launcher stopped."),
     "dashboard_unavailable": ("launcher", "The dashboard could not process the launch."),
     "launch_unconfirmed": ("launcher", "The launch could not be confirmed. Check the agent list before retrying."),
@@ -79,6 +80,13 @@ _LOG_CODES = {"cd_failed", "workspace", "login_exit", "pane_identity", "cli_scre
               "first_task", "mcp_not_ready", "launcher_exit", "dashboard_unavailable"}
 
 _INT = re.compile(r"-?\d{1,6}")
+_RESET_TIME = re.compile(
+    r"(?:(?:[A-Za-z]{3,9} \d{1,2}(?:st|nd|rd|th)?,?(?: \d{4})? )|(?:today|tomorrow) )?"
+    r"\d{1,2}:\d{2}(?: ?(?:AM|PM))?"
+    r"(?: (?-i:UTC|GMT|JST|KST|PST|PDT|MST|MDT|CST|CDT|EST|EDT|CET|CEST|BST|IST|AEST|AEDT))?"
+    r"|\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?",
+    re.IGNORECASE,
+)
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
 _PROVIDER = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _EXIT_IN_ERROR = re.compile(r"\((?:spawn launcher|worktree checkout) exited with status (-?\d{1,6})\)\s*(?:;|$)"
@@ -182,6 +190,10 @@ def parse_line(line: str) -> dict | None:
             fields["exit_status" if key == "exit" else "seconds"] = int(value)
         elif key == "cli" and value in CLIS:
             fields["cli"] = value
+        elif key == "reset" and len(value) <= 40:
+            normalized = value.replace("_", " ")
+            if _RESET_TIME.fullmatch(normalized):
+                fields["reset"] = normalized
     return fields if "code" in fields else None
 
 
@@ -220,6 +232,9 @@ def _known_fields(failure: dict) -> dict:
         number = failure.get(key)
         if type(number) is int and low <= number <= high:
             fields[key] = number
+    reset = failure.get("reset")
+    if isinstance(reset, str) and len(reset) <= 40 and _RESET_TIME.fullmatch(reset):
+        fields["reset"] = reset
     return fields
 
 
@@ -228,7 +243,9 @@ def _sentence(failure: dict) -> str:
     cli = failure.get("cli", "The agent")
     seconds = failure.get("seconds")
     seconds = f"{seconds}s " if seconds is not None else ""
-    sentence = TEXTS[code][1].format(cli=cli, seconds=seconds)
+    reset = failure.get("reset")
+    reset = f" (resets {reset})" if reset else ""
+    sentence = TEXTS[code][1].format(cli=cli, seconds=seconds, reset=reset)
     status = failure.get("exit_status")
     if status is not None and code in ("early_exit", "launcher_exit", "cd_failed", "workspace", "git_metadata"):
         sentence = sentence[:-1] + f" (exit status {status})."

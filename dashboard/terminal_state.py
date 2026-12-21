@@ -795,6 +795,74 @@ def spawn_prompt_ready(text):
     return suffix is not None and (not suffix or suffix.startswith('Try "'))
 
 
+_AGY_QUOTA_HEADING_RE = re.compile(
+    r"\bantigravity\s+cli\s+quota\s+limit\s+reached\b", re.IGNORECASE)
+_AGY_QUOTA_BODY_RE = re.compile(
+    r"\bquota\s+limit\s+reached(?:\s*\([^)\n]{1,64}\))?", re.IGNORECASE)
+_AGY_QUOTA_RESET_RE = re.compile(
+    r"\bwait\s+until\s+quota\s+resets(?:\s+at)?\s+"
+    r"("
+    r"(?:(?:[A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?,?(?:\s+\d{4})?\s+)|(?:today|tomorrow)\s+)?"
+    r"\d{1,2}:\d{2}(?:\s?(?:AM|PM))?"
+    r"(?:\s+(?-i:UTC|GMT|JST|KST|PST|PDT|MST|MDT|CST|CDT|EST|EDT|CET|CEST|BST|IST|AEST|AEDT))?"
+    r"|\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _has_composer_or_work_after(lines):
+    """True when active work or a framed prompt composer sits below a message."""
+    for index, raw in enumerate(lines):
+        row = raw.strip()
+        if "esc to interrupt" in row.casefold():
+            return True
+        if (re.fullmatch(r">\s?", row)
+                and index > 0 and index + 1 < len(lines)
+                and re.fullmatch(r"[─━]{8,}", lines[index - 1].strip())
+                and re.fullmatch(r"[─━]{8,}", lines[index + 1].strip())):
+            return True
+    return False
+
+
+def agy_quota_limit(text):
+    """Detect Antigravity CLI's quota-limit selection screen.
+
+    Returns ``{"reset": <bounded time or "">}`` when the screen is active, or
+    ``None``.  Reads only visible terminal text and ignores fenced code blocks
+    and text followed by active work or a framed input prompt.
+    """
+    if not isinstance(text, str) or not text:
+        return None
+    lines = normalize(text).splitlines()
+    window_start = max(0, len(lines) - 45)
+    fenced = pane_fenced_rows(lines)
+    visible = [lines[i] for i in range(window_start, len(lines)) if i not in fenced]
+    if not visible:
+        return None
+    joined = " ".join(line.strip() for line in visible if line.strip())
+    if _AGY_QUOTA_BODY_RE.search(joined) is None:
+        return None
+    heading = _AGY_QUOTA_HEADING_RE.search(joined)
+    reset_match = _AGY_QUOTA_RESET_RE.search(joined)
+    if heading is None and reset_match is None:
+        return None
+    marker_idx = -1
+    for i, raw in enumerate(visible):
+        stripped = raw.strip()
+        if (_AGY_QUOTA_BODY_RE.search(stripped)
+                or _AGY_QUOTA_HEADING_RE.search(stripped)
+                or _AGY_QUOTA_RESET_RE.search(stripped)):
+            marker_idx = i
+    if marker_idx >= 0:
+        if _has_composer_or_work_after(visible[marker_idx + 1:]):
+            return None
+    elif _has_composer_or_work_after(visible[-6:]):
+        return None
+    reset = " ".join(reset_match.group(1).split())[:40] if reset_match else ""
+    return {"reset": reset}
+
+
 if __name__=='__main__':
     import sys
     if sys.argv[1:]==['spawn-ready']:

@@ -12,7 +12,8 @@ try:
     from .question_screen import parse_question
     from .terminal_state import (
         AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE,
-        agy_command_approval, agy_mcp_approval, agy_url_approval, approval_menu, claude_chrome_question,
+        agy_command_approval, agy_mcp_approval, agy_quota_limit, agy_url_approval,
+        approval_menu, claude_chrome_question,
         current_modal_activity, normalize, pane_fenced_rows,
     )
 except ImportError:  # executable dashboard/server.py
@@ -20,7 +21,8 @@ except ImportError:  # executable dashboard/server.py
     from question_screen import parse_question
     from terminal_state import (
         AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE,
-        agy_command_approval, agy_mcp_approval, agy_url_approval, approval_menu, claude_chrome_question,
+        agy_command_approval, agy_mcp_approval, agy_quota_limit, agy_url_approval,
+        approval_menu, claude_chrome_question,
         current_modal_activity, normalize, pane_fenced_rows,
     )
 
@@ -99,7 +101,9 @@ def _unfamiliar_choice(rows):
 
 def choice_wait(evidence):
     """Only modal choices override the roster's ordinary idle prompt."""
-    return isinstance(evidence, Screen) and evidence.kind in {"choice", "login", "trust", "consent", "other"}
+    return isinstance(evidence, Screen) and evidence.kind in {
+        "choice", "login", "trust", "consent", "other", "quota_limit",
+    }
 
 
 def _codex_choice(rows):
@@ -252,6 +256,11 @@ def observe(text, program, activity):
     rows = [line.strip() for line in lines if line.strip()][-45:]
     if not rows:
         return None
+    if program == "agy" and (quota := agy_quota_limit(text)) is not None:
+        notice = ("Antigravity CLI quota limit reached",)
+        if quota["reset"]:
+            notice += (f"Wait until quota resets {quota['reset']}",)
+        return Screen("quota_limit", notice)
     choice = _CHOICE.get(program)
     if choice and (screen := choice(rows)):
         if not isinstance(screen, Screen) or len(rows) - 1 not in pane_fenced_rows(rows):

@@ -391,7 +391,7 @@ discard_launch_note() {
 
 # One machine-readable cause for the dashboard (dashboard/spawn_failure.py).
 report_start_failure() {
-  local code="$1" line stage="" status="" kind=""
+  local code="$1" reset="${2:-}" line stage="" status="" kind="" reset_field=""
   if [[ -n "$LAUNCH_NOTE" && -s "$LAUNCH_NOTE" ]]; then
     while IFS= read -r line; do
       if [[ "$line" == kind=git_metadata ]]; then
@@ -405,8 +405,10 @@ report_start_failure() {
     code=cd_failed
   elif [[ "$stage" == workspace ]]; then
     code="${kind:-workspace}"
+  elif [[ "$code" == quota_limit && -n "$reset" ]]; then
+    reset_field=" reset=$reset"
   fi
-  echo "[launch-failure] code=$code cli=Antigravity${status:+ exit=$status}" >&2
+  echo "[launch-failure] code=$code cli=Antigravity${reset_field}${status:+ exit=$status}" >&2
 }
 WORKTREE_CREATED=false
 RESERVED=false
@@ -750,6 +752,13 @@ if [[ "$INTERACTIVE" == 1 ]]; then
       echo "$PROG: $startup_status" >&2
       if [[ "$startup_status" == "Antigravity MCP tools did not become ready ("* ]]; then
         report_start_failure mcp_not_ready
+      elif [[ "$startup_status" == "Antigravity CLI quota limit reached"* ]]; then
+        quota_reset=""
+        quota_reset_re='\(resets ([A-Za-z0-9,:+ -]{1,40})\)\.$'
+        if [[ "$startup_status" =~ $quota_reset_re ]]; then
+          quota_reset="${BASH_REMATCH[1]// /_}"
+        fi
+        report_start_failure quota_limit "$quota_reset"
       else
         report_start_failure first_task
       fi
