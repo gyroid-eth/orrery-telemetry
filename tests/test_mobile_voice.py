@@ -334,6 +334,17 @@ def test_converse_voice_tag_turns():
         assert 'voice-turns ok' in result.stdout
 
 
+@pytest.mark.parametrize('case', ['first-unknown', 'preview', 'revision', 'recipient'])
+def test_converse_recovery(case):
+    if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
+        pytest.skip('Node with WebSocket required')
+    with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as gateway, serving(gateway) as upstream:
+        gateway.frames = []
+        with serving(reader(upstream)) as port:
+            subprocess.run(['node', str(Path(__file__).with_name('mobile_voice.mjs')), str(port), case],
+                           timeout=10, check=True)
+
+
 @pytest.mark.parametrize('case', ['accepted', 'refused', 'unknown', 'unsupported', 'expired', 'draft', 'null'])
 def test_converse_while_working(case):
     if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):

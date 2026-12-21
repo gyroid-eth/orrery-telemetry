@@ -205,7 +205,7 @@ async function run(harness,peer,lang){
  const history={enabled:async()=>true,mount(){},element:()=>new Element(),unmount(){},restore(){},voiceRecord:()=>[1,harness],
   voiceHistoryAt:()=>scenario==='steer-refused'?state.historyAt||1:undefined,
   setVoicePlayback:r.setVoicePlayback,beginPending:r.beginPending,finishPending(item,ok){
-   if(!follow)assert.ok(ok);
+   if(!follow&&scenario!=='first-unknown')assert.ok(ok);
    r.finishPending(item,ok);
    if(!ok)return;
    if(follow&&!state.asked){
@@ -267,6 +267,7 @@ async function run(harness,peer,lang){
    if(!body)Object.assign(value,{api:fresh?34:31,supported:fresh?'fresh-managed-pane':'legacy-managed-pane',enabled:true,ack:'tmux-command-accepted'});
    if(op==='terminal'&&follow)value.steer=true;
    if(op==='targets')value.targets=[target];
+   if(op==='preview'&&state.previewFailed)throw Error('temporary preview outage');
    if(op==='preview')value.text='';
    if(op==='prepare'&&scenario==='prepare')await new Promise(resolve=>state.release=resolve);
    if(op==='prepare')state.modeSent=body.mode;
@@ -276,6 +277,9 @@ async function run(harness,peer,lang){
    }
    if(op==='prepare')Object.assign(value,{intent:'i',confirmation:'x',text:body.text,state:'prepared',expires_in:30});
    if(op==='commit')Object.assign(value,{intent:'i',state:'accepted',commit_received_ms:scenario==='no-clock'?undefined:commitTime});
+   if(scenario==='first-unknown'&&['commit','status'].includes(op)&&calls.filter(c=>c.op==='commit').length===1){
+    Object.assign(value,{intent:'i',state:'unknown'});delete value.commit_received_ms;
+   }
    if(state.modeSent&&['commit','status'].includes(op)){
     value.intent='i';
     if(scenario==='steer-refused')value.state='refused';
@@ -297,7 +301,8 @@ async function run(harness,peer,lang){
  context.window=context;
  vm.createContext(context);
  vm.runInContext(voice,context);
- vm.runInContext('/* Common, opt-in pane terminal.'+terminal,context);
+ vm.runInContext('/* Common, opt-in pane terminal.'+
+  terminal.replace('window.OrreryMobileTerminal={','window.testPoll=poll;window.OrreryMobileTerminal={'),context);
  await delay(0);
  await context.OrreryMobileTerminal.open(peer?'Atlas@east':name,identity,'conversation');
  await delay(5);
@@ -385,7 +390,47 @@ async function run(harness,peer,lang){
   return;
  }
  const sentGeneration=state.mode.generation;
- pcm();
+ if(scenario==='recipient'){
+  history.voiceRecord=()=>null;
+  await context.testPoll();
+  assert.ok(sheet.find(e=>e.textContent==='Recipient changed'));
+  assert.ok(track.stopped);
+  assert.ok(!calls.some(c=>c.op==='commit'));
+  return;
+ }
+ if(scenario==='revision'){
+  target.revision='e'.repeat(64);
+  await context.testPoll();
+  assert.equal(sheet.find(e=>e.className==='voice-mode')?.textContent,'Dictation');
+  assert.ok(sheet.find(e=>e.textContent==='Recipient changed · Dictation'));
+  assert.ok(!track.stopped);
+  assert.equal(state.mode.mode,'listen');
+  await state.ws.onmessage({data:JSON.stringify({generation:sentGeneration,text:'Late speech'})});
+  pcm();
+  await wait(()=>doc.querySelector('#terminal-text').value==='Check offline mode');
+  assert.ok(!calls.some(c=>c.op==='commit'));
+  find('End voice').onclick();
+  return;
+ }
+ if(scenario==='preview'){
+  state.previewFailed=true;
+  await context.testPoll();await context.testPoll();
+  pcm();
+  await wait(()=>sheet.find(e=>e.textContent==='Waiting to send follow-up'));
+  assert.ok(!track.stopped);
+  assert.ok(!calls.some(c=>c.op==='prepare'));
+  state.previewFailed=false;
+  await context.testPoll(true);
+ }else pcm();
+ if(scenario==='first-unknown'){
+  await wait(()=>sheet.find(e=>e.textContent==='Delivery unconfirmed. Check the terminal.'));
+  assert.ok(!track.stopped);
+  assert.equal(calls.filter(c=>c.op==='status').length,1);
+  assert.equal(calls.filter(c=>c.op==='commit').length,1);
+  await state.ws.onmessage({data:JSON.stringify({generation:sentGeneration,text:'Another question'})});
+  assert.equal(calls.filter(c=>c.op==='commit').length,2);
+  assert.equal(calls.filter(c=>c.op==='prepare').at(-1).body.text.replace(VOICE_TAG,''),'Another question');
+ }
  if(follow){
   const modes=()=>calls.filter(c=>c.op==='prepare').map(c=>c.body.mode||'normal');
   const commits=()=>calls.filter(c=>c.op==='commit').length;

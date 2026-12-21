@@ -188,7 +188,17 @@
   }
   function valid(s){
    if(session!==s)return false;
-   if(document.hidden||s.target!==reader.target()){close();return false}
+   if(document.hidden){close();return false}
+   const target=reader.target();
+   if(!target){close('Recipient changed');return false}
+   if(s.target!==target){
+    s.target=target;
+    if(s.chat)mode(s,false);
+    else if(s.ready)boundary(s,'barge_in','listen');
+    status(s,s.ready?'Ready':'Starting','Recipient changed · Dictation');
+    // A pending startup still has to acquire its stream and handle ready.
+    return !s.ready;
+   }
    return true;
   }
   function check(){if(session)valid(session)}
@@ -239,7 +249,7 @@
   }
   async function deliver(s,value){
    if(!s.chat){
-    if(!reader.draft(value))close('Check the draft and try again.');
+    if(!reader.draft(value))status(s,'Ready','Check the draft and try again.');
     else status(s,'Ready');
     return;
    }
@@ -274,7 +284,7 @@
        draining.after=Date.now();
        draining.checked=false;
       }
-      if(s.speech||!steer&&(working||s.reply&&!s.reply.checked)){
+      if(!reader.ready()||s.speech||!steer&&(working||s.reply&&!s.reply.checked)){
        if(!s.speech)status(s,'Thinking','Waiting to send follow-up');
        await new Promise(resolve=>setTimeout(resolve,350));
        continue;
@@ -453,7 +463,7 @@
    if(!window.isSecureContext||location.protocol!=='https:')return close('Microphone requires HTTPS.');
    if(!navigator.mediaDevices?.getUserMedia)return close('Microphone access unavailable.');
    const target=reader.target();
-   if(!target)return close('Wait for a verified conversation.');
+   if(!target||!reader.ready())return close('Wait for a verified conversation.');
    const s=session={target,generation:0,clip:0,chat:false,guided:false,interrupted:false,lastVoice:0,levels:Array(9).fill(3)};
    status(s,'Starting');
    let problem='Audio unavailable in this browser.';
@@ -498,7 +508,7 @@
   }
   document.addEventListener('visibilitychange',()=>{if(document.hidden)close()});
   window.addEventListener('pagehide',()=>close());
-  return {mount,close,check};
+  return {mount,close,check,active:()=>!!session};
  }
  window.OrreryReaderVoice={create};
 })();

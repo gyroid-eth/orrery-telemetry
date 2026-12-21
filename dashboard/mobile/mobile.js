@@ -1322,15 +1322,19 @@ function agentWorking(){
 }
 let replyReference=null,preparedReference=null;
 const referenceTarget=()=>target?JSON.stringify([name,target.epoch,target.choice,target.revision,selector?.mail_instance_id,selector?.mail_agent_id]):'';
+// A preview outage blocks sending, but does not change who owns the mic.
+const voiceReady=()=>previewOK&&!failures&&!!target&&target.choice===choice?.choice;
 function voiceTarget(){
  if(document.documentElement?.dataset?.workspaceComposer==='collapsed'||
     window.OrreryMobileComposer?.voiceVisible?.()===false)return '';
  if(document.hidden||!sheet.open||tab!=='conversation'||!history||!enabled||!target||!choice||
-    !previewOK||failures||!sameTarget(target)||target.choice!==choice.choice||singleLineInput()||
-    (phase==='unknown'&&!receipt?.voiceFollowUp)||(fresh()&&!selector)||document.documentElement?.dataset?.demoSync==='failed')return '';
+    !sameTarget(target)||singleLineInput()||
+    (phase==='unknown'&&!receipt?.voiceSend)||(fresh()&&!selector)||document.documentElement?.dataset?.demoSync==='failed')return '';
  const record=conversation()?.voiceRecord();
  if(!record||window.frameElement?.closest('[hidden]'))return '';
- return JSON.stringify([generation,relayPrefix,referenceTarget(),target.mail_instance_id,target.mail_agent_id,record]);
+ // A reconnect can renew the opaque choice for the same verified pane.
+ return JSON.stringify([generation,relayPrefix,name,target.epoch,target.revision,
+  target.mail_instance_id,target.mail_agent_id,record]);
 }
 function dictate(value){
  const field=q('#terminal-text');
@@ -1345,10 +1349,10 @@ function canSteerVoice(value){
 }
 async function sendVoice(value,current,wire,steer,followUp,ready){
  // Keep an uncertain receipt available for inspection until the next utterance.
- if(phase==='unknown'&&receipt?.voiceFollowUp&&current()&&!operationController){
+ if(phase==='unknown'&&receipt?.voiceSend&&current()&&!operationController){
   receipt=null;phase='editing';sendFeedback?.reset();render();
  }
- if(!current()||text||attachments.length||attachmentController||pendingAttachmentSelection||replyReference||
+ if(!current()||!voiceReady()||text||attachments.length||attachmentController||pendingAttachmentSelection||replyReference||
     !['editing','accepted','refused'].includes(phase)||!validText(wire)||!dictate(value))return null;
  const intent=await reviewInput(null,false,steer?'steer':null,current,wire);
  if(!current())return null;
@@ -1356,12 +1360,12 @@ async function sendVoice(value,current,wire,steer,followUp,ready){
   if(prepared.question||prepared.text!==wire||text!==value||attachments.length||replyReference){
    cancelIntent();phase='editing';render();return null;
   }
-  if(!ready()||steer!==agentWorking()){
+  if(!ready()||!voiceReady()||steer!==agentWorking()){
    cancelIntent();phase='editing';
   }else{
    await send(true,followUp);
    if(!current())return null;
-   if(followUp&&phase==='unknown')await status();
+   if(phase==='unknown')await status();
    if(!current())return null;
    if(phase==='accepted')return receipt?.pending;
    if(phase==='unknown')return {note:'Delivery unconfirmed. Check the terminal.'};
@@ -1374,7 +1378,7 @@ async function sendVoice(value,current,wire,steer,followUp,ready){
  cancelIntent();text='';phase='editing';message='';render();
  return {retry:true};
 }
-const voice=window.OrreryReaderVoice?.create({target:voiceTarget,recipient:()=>name,
+const voice=window.OrreryReaderVoice?.create({target:voiceTarget,ready:voiceReady,recipient:()=>name,
  draft:dictate,send:sendVoice,working:agentWorking,canSteer:canSteerVoice,
  historyAt:()=>conversation()?.voiceHistoryAt?.(),reply:(item,expired)=>conversation()?.voiceReply(item,expired),
  playback:factory=>conversation()?.setVoicePlayback(factory)});
@@ -1477,8 +1481,8 @@ function cancelIntent(){
  // Best effort cancellation never retries commit, and keeps no text or preview.
  request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000,old.mode==='steer').catch(()=>{});
 }
-function stop(){voice?.close();sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
-function clear(){keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';baseName='';relayPrefix='';remoteMachine=null;capability=localCapability;selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
+function stop(){if(voice?.active())voice.close('Recipient changed');sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
+function clear(){if(!voice?.active())voice?.close();keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';baseName='';relayPrefix='';remoteMachine=null;capability=localCapability;selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
  if(!keepView){restoreView=null;forgetView();}
@@ -1762,7 +1766,15 @@ async function poll(reconnect=false){
   if(data.target?.choice!==c.choice||data.target?.name!==(baseName||name)||!sameTarget(data.target)||typeof data.target?.revision!=='string'||typeof data.text!=='string'||new TextEncoder().encode(data.text).length>(Number.isInteger(data.max_bytes)?data.max_bytes:MAX_TERMINAL_BYTES))throw Error('unavailable');
   if(typeof data.history==='boolean'){pagingSupported=true;historyPossible=data.history===true;}
   else{pagingSupported=false;historyPossible=false;}
-  if(target&&data.target.revision!==target.revision){invalidate('Pane changed. Refresh panes and review again.');return;}
+  if(target&&data.target.revision!==target.revision){
+   // A resize can change the revision, as can a replacement process. Only
+   // keep capture for the verified recipient. The changed voice key drops
+   // pending speech and switches to Dictation before any further submission.
+   if(!voice?.active()||target.epoch!==data.epoch||target.mail_instance_id!==data.target.mail_instance_id||
+      target.mail_agent_id!==data.target.mail_agent_id||prepared||replyReference||attachments.length||attachmentController){
+    invalidate('Pane changed. Refresh panes and review again.');return;
+   }
+  }
   let reviewLost=false;
   if(reconnect&&phase==='review'){
    const opened=prepared;
@@ -2285,7 +2297,7 @@ async function send(voiceSend=false,followUp=false){
  const display={text:steer||voiceSend?prepared.text:inputText(lineEndings(text).replace(/\n+$/u,''),draftText()),attachments:attachments.map(({kind,label,file})=>({kind,label,file}))};
  const draft={text,reference:replyReference,attachments:attachments.map(({url,...attachment})=>attachment)};
  const p={epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
-  text:prepared.text,mode:prepared.mode,voiceFollowUp:voiceSend===true&&followUp,nativeQueue:prepared.nativeQueue,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
+  text:prepared.text,mode:prepared.mode,voiceSend:voiceSend===true,voiceFollowUp:voiceSend===true&&followUp,nativeQueue:prepared.nativeQueue,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
   approvalTell:approvalTell&&Boolean(prepared.question)};
  prepared=null;preparedReference=replyReference=null;receipt=p;text='';clearAttachments();clearTimeout(expiryTimer);clearTimeout(pollTimer);previewController?.abort();previewController=null;
  const g=generation,controller=new AbortController();operationController=controller;phase='sending';message='';
@@ -2309,7 +2321,7 @@ async function send(voiceSend=false,followUp=false){
    p.pending.commitMs=result.commit_received_ms;
    p.pending.voiceFollowUp=p.voiceFollowUp;
   }
-  if(p.voiceFollowUp)p.error=result.error;
+  if(p.voiceSend)p.error=result.error;
   phase=result.state==='accepted'?'accepted':result.state==='refused'||result.state==='cancelled'||result.state==='expired'?'refused':'unknown';
   showSendReceipt(p);
  }catch(_){if(g===generation&&sheet.open){phase=commitStarted?'unknown':'refused';showSendReceipt(p);}}
@@ -2350,7 +2362,7 @@ async function status(){
  try{const result=await request('status',{epoch:p.epoch,intent:p.intent},controller,8000,p.mode==='steer');
   if(g!==generation||!sheet.open)return;
   if(result.intent!==p.intent||result.mode!==p.mode||result.target?.revision!==p.target.revision||!sameTarget(result.target))throw Error('unavailable');
-  if(p.voiceFollowUp)p.error=result.error;
+  if(p.voiceSend)p.error=result.error;
   phase=result.state==='accepted'?'accepted':result.state==='refused'||result.state==='cancelled'||result.state==='expired'?'refused':'unknown';
   showSendReceipt(p);
  }catch(_){if(g===generation&&sheet.open){message='Receipt unavailable. Input was not sent again.';render();}}
