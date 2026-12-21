@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-from dashboard import global_page, mobile_relay as relay, server as dashboard
+from dashboard import mobile_relay as relay, server as dashboard
 from _chromium_startup import launch_chromium, wait_for_tabs
 from test_dashboard_help_map import _WebSocket
 from test_multimachine_physics_controls import _find_chrome, _free_port
@@ -42,12 +42,6 @@ def _serve_static_asset(handler: BaseHTTPRequestHandler, path: str) -> bool:
         "/mail_flow.js": (DASHBOARD_DIR / "mail_flow.js", "text/javascript; charset=utf-8"),
         "/mail_flow.css": (DASHBOARD_DIR / "mail_flow.css", "text/css; charset=utf-8"),
         "/mail_markdown.css": (DASHBOARD_DIR / "mail_markdown.css", "text/css; charset=utf-8"),
-        "/operator_session.js": (DASHBOARD_DIR / "operator_session.js", "text/javascript; charset=utf-8"),
-        "/mail_controller.js": (DASHBOARD_DIR / "mail_controller.js", "text/javascript; charset=utf-8"),
-        "/operation_controller.js": (DASHBOARD_DIR / "operation_controller.js", "text/javascript; charset=utf-8"),
-        "/runtime_node.js": (DASHBOARD_DIR / "runtime_node.js", "text/javascript; charset=utf-8"),
-        "/global_ui.js": (DASHBOARD_DIR / "global_ui.js", "text/javascript; charset=utf-8"),
-        "/global_ui.css": (DASHBOARD_DIR / "global_ui.css", "text/css; charset=utf-8"),
     }
     if path.startswith("/network/"):
         path = "/" + path[len("/network/"):]
@@ -84,7 +78,6 @@ def _desktop_fixture_server(*, agents_delay: float = 0.0, graph_delay: float = 0
     lock = threading.Lock()
     raw_html = (DASHBOARD_DIR / "index.html").read_bytes()
     rendered_html = dashboard._render_dashboard_index(raw_html)
-    global_html = global_page.render(rendered_html)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -110,8 +103,6 @@ def _desktop_fixture_server(*, agents_delay: float = 0.0, graph_delay: float = 0
             if path in ("/", "/index.html"):
                 return self._html(rendered_html)
             if path in ("/network/", "/network/index.html"):
-                if "global=1" in self.path:
-                    return self._html(global_html)
                 return self._html(rendered_html)
             if _serve_static_asset(self, path):
                 return
@@ -470,7 +461,6 @@ def test_js_syntax_for_all_loading_surfaces() -> None:
         [
             node,
             "--check",
-            "dashboard/global_ui.js",
             "dashboard/mobile/mobile.js",
             "dashboard/mobile/network_view.js",
         ],
@@ -541,8 +531,8 @@ def test_direct_8770_503_busy_stage_and_signal_lost_error_handling() -> None:
             assert state["oneSecTimers"] == 0
 
 
-def test_cockpit_embedded_network_and_global_network_loading_status() -> None:
-    # 1. Cockpit-embedded /network/?view=net&embed=1
+def test_cockpit_embedded_network_loading_status() -> None:
+    # Cockpit-embedded /network/?view=net&embed=1
     with _desktop_fixture_server(graph_delay=2.4) as (origin, _):
         with _chromium_page(origin + "/network/?view=net&embed=1") as (js, wait):
             wait("Boolean(document.body) && document.body.classList.contains('embed') && document.body.dataset.view === 'net'", timeout=5.0)
@@ -551,21 +541,6 @@ def test_cockpit_embedded_network_and_global_network_loading_status() -> None:
             after = js("({hidden: document.querySelector('#net-loading').hidden, info: document.querySelector('#netinfo').textContent, oneSecTimers: [...window.__orreryIntervals.values()].filter(v => v.ms === 1000).length})")
             assert after["hidden"] is True
             assert "1 nodes" in after["info"] and "ACQUIRING TELEMETRY" not in after["info"]
-            assert after["oneSecTimers"] == 0
-
-    # 2. Global-mode /network/?global=1&view=net&view_as_agent_id=1 (rendered by dashboard/global_page.py)
-    with _desktop_fixture_server(agents_delay=1.2, graph_delay=1.4) as (origin, _):
-        seed_cap = "sessionStorage.setItem('orrery.operator-capability', 'synthetic-token');"
-        with _chromium_page(origin + "/network/?global=1&view=net&view_as_agent_id=1", init_script=seed_cap) as (js, wait):
-            wait("Boolean(document.querySelector('#net-loading-stage')) && getComputedStyle(document.querySelector('#net-loading')).display !== 'none'", timeout=5.0)
-            initial = js("document.querySelector('#netinfo')?.textContent || ''")
-            assert "ACQUIRING TELEMETRY" in initial
-            wait("(document.querySelector('#netinfo')?.textContent || '').includes('loading network graph')", timeout=5.0)
-            wait("(() => { const t = document.querySelector('#netinfo')?.textContent || ''; const m = t.match(/(\\d+)s\\b/); return t.includes('loading network graph') && m && Number(m[1]) >= 2; })()", timeout=6.0)
-            wait("document.querySelectorAll('#gsvg .node:not([data-label-for])').length === 1", timeout=8.0)
-            after = js("({hidden: document.querySelector('#net-loading').hidden, info: document.querySelector('#netinfo').textContent, oneSecTimers: [...window.__orreryIntervals.values()].filter(v => v.ms === 1000).length})")
-            assert after["hidden"] is True
-            assert "1 nodes · 0 visible links" in after["info"] and "ACQUIRING TELEMETRY" not in after["info"]
             assert after["oneSecTimers"] == 0
 
 

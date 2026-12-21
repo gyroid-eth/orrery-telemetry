@@ -227,7 +227,6 @@ def test_next_native_request_uses_the_dashboard_effort(tmp_path, monkeypatch, pr
     monkeypatch.setenv('AGENTSTACK_MANAGED_SPAWN_CONFIG', manifest)
     monkeypatch.setattr(server, 'RUNTIME_DIR', str(runtime))
     monkeypatch.setattr(server, 'DB_PATH', str(tmp_path / 'fixture.sqlite3'))
-    monkeypatch.setattr(server, 'GLOBAL_MODE', False)
     monkeypatch.setattr(server, '_tmux_run', tmux)
     monkeypatch.setattr(server, '_mail_agent_for', lambda _: {'program': program, 'model': MODEL})
     requests = []

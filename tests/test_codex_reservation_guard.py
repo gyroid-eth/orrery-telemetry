@@ -610,33 +610,6 @@ def test_r1_native_path_forms_pass_with_the_actual_reservations(sandbox, command
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize('operation', ['Delete', 'MoveSource', 'Edit'])
-@pytest.mark.parametrize('symlink', [False, True])
-def test_r1_global_guard_does_not_borrow_symlink_target_coverage(sandbox, tmp_path, operation, symlink):
-    import runpy
-    from types import SimpleNamespace
-    api = runpy.run_path(str(ROOT / 'bin/lib/runtime_client.py'))
-    project = sandbox[0]
-    outside = tmp_path / 'outside.md'; outside.write_text('old')
-    path = project / 'link.md'
-    if symlink: path.symlink_to(outside)
-    else: path.write_text('old')
-    calls = []
-    def call(name, arguments):
-        calls.append((name, arguments))
-        return {'covered': True, 'items': [{'reservation_ids': [1]}]}
-    client = SimpleNamespace(outputs={'mutation': tmp_path / 'no-pending-mutation'}, call=call,
-        all_leases=lambda: [[{'id': 1, 'expires_ts': '2999-01-01T00:00:00+00:00'}]])
-    payload = {'tool_name': operation, 'tool_input': {'file_path': str(path)}}
-    if symlink and operation != 'Edit':
-        with pytest.raises(api['ClientError'], match='RESERVATION_ENTRY_UNSUPPORTED'):
-            api['RuntimeClient'].guard_edit(client, payload)
-        assert calls == []
-    else:
-        assert api['RuntimeClient'].guard_edit(client, payload) == {'ok': True, 'renewed': 0}
-        assert calls == [('check_file_reservations', {'paths': [str(path)]})]
-
-
 # ACTIVE filtering and every pattern vector previously tested through fake
 # resource rows now run against the real Mail HTTP server in
 # test_reservation_conflict_http.py. The hook only validates its certificate.

@@ -49,8 +49,7 @@ def save(path, value):
 
 def prepare_dsh_history(document, state, *, publish=True):
     """Issue a non-secret launch expectation; old callbacks cannot claim a resume."""
-    if (document.get('program') != 'dsh'
-            or os.environ.get('AGENTSTACK_RUNTIME_MODE') == 'global'):
+    if document.get('program') != 'dsh':
         document.pop('history_binding', None)
         return
     runtime = Path(document['runtime_dir'])

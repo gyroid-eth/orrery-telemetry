@@ -320,27 +320,21 @@ def test_roster_reuses_target_checks_for_screens_and_local_parents(endpoint, mon
     assert not endpoint["admitted"]
 
 
-@pytest.mark.parametrize("change", ["second-pane", "ownership"])
-def test_roster_discards_observations_when_target_changes(endpoint, monkeypatch, change):
+def test_roster_discards_observations_when_target_changes(endpoint, monkeypatch):
     sessions = server.tmux_state()
     consumer = endpoint["built"][-1]
     original = consumer.transport.run
-    ownership = []
-    consumer.proof_reader = lambda *_args, **_kw: ownership
 
     def run(argv, **kwargs):
         result = original(argv, **kwargs)
         if argv[3] == "capture-pane":
-            if change == "second-pane":
-                endpoint["tmux"]("split-window", "-t", "=Alpha:", "sleep 600")
-            else:
-                ownership.append(object())
+            endpoint["tmux"]("split-window", "-t", "=Alpha:", "sleep 600")
         return result
 
     monkeypatch.setattr(consumer.transport, "run", run)
     captures = {"Alpha": ("-J", "-S", "-45")}
     assert consumer.dashboard_observations(sessions, captures, {}) == ({"Alpha": None}, {})
-    # An existing multi-pane session or a mixed placement uses normal admission.
+    # An existing multi-pane session uses normal admission.
     assert consumer.dashboard_observations(sessions, captures, {}) == ({}, {})
 
 
@@ -414,23 +408,6 @@ def test_the_entry_check_runs_on_every_use_kept_or_built(endpoint):
         server._tmux(["display-message", "-p", "-t", "=Alpha", "#{session_name}"])
     assert len(endpoint["built"]) == 1
     assert len(endpoint["entries"]) == 4          # the build's check, also on the 3 kept uses
-
-
-def test_a_missing_helper_in_an_unproven_placement_is_refused_after_caching(endpoint):
-    """Cached first; then the helper disappears and a clients/ directory makes
-    the placement unproven. The build refuses that; so must a kept consumer --
-    inventory included, which takes no target admission."""
-    assert "Alpha" in server._tmux(["list-sessions", "-F", "#{session_name}"])
-    helper = endpoint["home"] / "bin/lib/runtime_tmux.py"
-    aside = helper.with_suffix(".aside")
-    helper.rename(aside)
-    (endpoint["home"] / "clients" / "partial").mkdir(parents=True)
-    with pytest.raises(RuntimeError, match="GLOBAL_TARGET_HELPER_UNAVAILABLE"):
-        server._legacy_tmux_consumer()
-    assert server._tmux(["list-sessions", "-F", "#{session_name}"]) == ""
-    aside.rename(helper)                          # the helper is back: a consumer again
-    assert "Alpha" in server._tmux(["list-sessions", "-F", "#{session_name}"])
-    assert len(endpoint["built"]) == 2
 
 
 def test_a_missing_helper_in_a_pure_legacy_placement_drops_the_kept_consumer(endpoint):

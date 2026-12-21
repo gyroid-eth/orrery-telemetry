@@ -1,7 +1,6 @@
 """Ephemeral tmux transports and legacy target admission from existing truth.
 
-No socket registry, mode selector, SQLite reads or new client journal. The CLI
-is deliberately useful to an older consumer before global launch is enabled.
+No socket registry, mode selector, SQLite reads or new client journal.
 """
 import argparse
 import hashlib
@@ -11,8 +10,6 @@ from pathlib import Path
 import re
 import runpy
 import shutil
-import shlex
-import socket
 import stat
 import subprocess
 import time
@@ -20,7 +17,6 @@ import threading
 import weakref
 
 _MODULES = {}
-_SETTINGS = {}
 _CACHE_LOCK = threading.RLock()
 
 
@@ -35,10 +31,9 @@ def module_api(name):
         return _MODULES[name]
 
 class RuntimeAPIView:
-    """Load the same client functions only when the observation needs them."""
+    """Expose process observation helpers needed by legacy admission."""
     def __getitem__(self,name):
-        module='process_observation' if name in ('process_start','integer','remaining','ClientError') else 'runtime_client'
-        return module_api(module)[name]
+        return module_api('process_observation')[name]
 
 
 def runtime_api_view():
@@ -47,7 +42,7 @@ def runtime_api_view():
 
 SPEC = json.loads(Path(__file__).with_name('runtime_tmux_contract.json').read_text())
 CONTRACT = SPEC['contract']
-CAPABILITIES = SPEC['capabilities']
+CAPABILITIES = [name for name in SPEC['capabilities'] if not name.startswith('global-target-')]
 OPERATIONS = tuple(SPEC['operations'])
 REASONS = SPEC['reasons']
 
@@ -136,28 +131,6 @@ def private_directory(path, *, create=False):
             or info.st_mode & 0o077 or info.st_mode & 0o700 != 0o700
             or path.resolve() != path):
         raise TargetError('TMUX_DIRECTORY_UNSAFE')
-    return path
-
-
-def global_socket(client_home, mail_instance_id, *, base=None, create=False):
-    """One deterministic endpoint; ``base`` is an in-process fixture seam only."""
-    home = Path(client_home)
-    if not home.is_absolute() or home.resolve() != home:
-        raise TargetError('TMUX_CLIENT_HOME_INVALID')
-    if not isinstance(mail_instance_id, str) or not mail_instance_id:
-        raise TargetError('TMUX_INSTANCE_REQUIRED')
-    directory = (Path('/tmp').resolve() / ('orrery-tmux-' + str(os.getuid()))
-                 if base is None else Path(base))
-    digest = hashlib.sha256(json.dumps([str(home), mail_instance_id],
-                                      separators=(',', ':')).encode()).hexdigest()
-    path = directory / (digest + '.sock')
-    # macOS sockaddr_un is the narrower supported boundary (104 bytes incl NUL).
-    if len(os.fsencode(path)) >= 104:
-        raise TargetError('TMUX_SOCKET_PATH_TOO_LONG')
-    if create or lstat_if_present(directory) is not None:
-        private_directory(directory, create=create)
-    if lstat_if_present(path) is not None:
-        validate_socket(path)
     return path
 
 
@@ -324,182 +297,24 @@ def panes(transport, *, session=None, pane=None, window=None, all_panes=False, d
     return rows
 
 
-def installed_hints(home, deadline):
-    """Use the existing literal settings reader, without sourcing env.sh."""
-    env_file = home / 'env.sh'
-    if not env_file.exists() and not env_file.is_symlink():
-        return {}
-    reader = Path(__file__).resolve().parents[2] / 'hooks/project-context.sh'
-    stamps = []
-    for path in (reader, env_file):
-        info = path.lstat()
-        stamps.append((info.st_dev,info.st_ino,info.st_mtime_ns,info.st_ctime_ns,info.st_size,info.st_mode,info.st_uid))
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o022 or path.resolve() != path):
-            raise TargetError('GLOBAL_TARGET_OWNERSHIP_UNKNOWN')
-    key = (str(env_file),str(reader))
-    with _CACHE_LOCK:
-        cached = _SETTINGS.get(key)
-        if cached and cached[0] == stamps:
-            return dict(cached[1])
-    result = subprocess.run(['/bin/bash', '-c',
-        '. "$1"; for key in AGENTSTACK_RUNTIME_MODE AGENTSTACK_GLOBAL_SERVER_CONFIG AGENTSTACK_CLIENT_CONFIG; do '
-        'agentstack_installed_env_value "$key" "$2" --shell || exit 2; printf "\\n"; done',
-        'runtime-target-settings', str(reader), str(env_file)],
-        capture_output=True, text=True, timeout=max(.001, min(5, deadline-time.monotonic())))
-    if result.returncode:
-        raise TargetError('GLOBAL_TARGET_OWNERSHIP_UNKNOWN')
-    values = {}
-    for line in result.stdout.splitlines():
-        if not line:
-            continue
-        tokens = shlex.split(line)
-        if len(tokens) != 2 or tokens[0] != 'export' or '=' not in tokens[1]:
-            raise TargetError('GLOBAL_TARGET_OWNERSHIP_UNKNOWN')
-        name, value = tokens[1].split('=', 1)
-        values[name] = value
-    after = []
-    for path in (reader,env_file):
-        info = path.lstat()
-        after.append((info.st_dev,info.st_ino,info.st_mtime_ns,info.st_ctime_ns,info.st_size,info.st_mode,info.st_uid))
-    if stamps != after:
-        raise TargetError('GLOBAL_TARGET_OWNERSHIP_UNKNOWN')
-    with _CACHE_LOCK:
-        if len(_SETTINGS) >= 64:
-            _SETTINGS.clear()
-        _SETTINGS[key] = (stamps,dict(values))
-    return values
-
-
-def global_inventory(client_home, *, api=None, deadline=None):
-    """One root reader for admission and repair diagnostics; no new state."""
-    if api is None:
-        api = runtime_api_view()
-    deadline = time.monotonic()+5 if deadline is None else deadline
-    home = Path(client_home)
-    proofs, diagnostics = [], []
-    homes = {home: None}
-    def issue(name=None, instance=None, check='placement'):
-        diagnostics.append({'client_name': name, 'mail_instance_id': instance,
-            'check': check, 'reason': 'GLOBAL_PLACEMENT_UNAVAILABLE' if check=='placement' else 'GLOBAL_ROOT_UNAVAILABLE'})
-    def read_failure(exc, name=None, instance=None, check='placement'):
-        # Timeout/programming faults are not evidence of a malformed root.
-        # Keep the same helper-unavailable classification as main().
-        if (isinstance(exc, (KeyError, TypeError, subprocess.SubprocessError))
-                or str(exc) in ('OBSERVATION_INCOMPLETE', 'OBSERVATION_BUSY')):
-            raise TargetError('TMUX_HELPER_FAILED') from exc
-        issue(name, instance, check)
-    try:
-        installed = installed_hints(home, deadline)
-        configs, contexts = set(), set()
-        implicit = home/'runtime-client.json'
-        if implicit.exists() or implicit.is_symlink():
-            contexts.add(implicit)
-        for values in (installed, os.environ):
-            if values.get('AGENTSTACK_GLOBAL_SERVER_CONFIG'):
-                configs.add(api['absolute'](values['AGENTSTACK_GLOBAL_SERVER_CONFIG']))
-            if values.get('AGENTSTACK_CLIENT_CONFIG'):
-                contexts.add(api['absolute'](values['AGENTSTACK_CLIENT_CONFIG']))
-        for path in contexts:
-            context = api['read_json'](path)
-            if context.get('kind') != api['KIND'] or context.get('mode') != 'global':
-                raise TargetError('GLOBAL_TARGET_OWNERSHIP_UNKNOWN')
-            runtime = api['absolute'](context.get('runtime_root'))
-            configs.add(runtime/'server-config.json')
-        for path in configs:
-            operator = module_api('runtime_operator')['RuntimeOperator'](path, api=api)
-            homes[operator.clients_parent.parent] = operator.binding['expected_server_instance_id']
-        if any(values.get('AGENTSTACK_RUNTIME_MODE','legacy') not in ('','legacy')
-               for values in (installed,os.environ)) and not configs and not contexts:
-            issue()
-        for path in contexts:
-            context = api['read_json'](path)
-            parent = api['absolute'](context.get('agentstack_home'))/'clients'
-            if (parent.parent not in homes or path != parent/context.get('client_name','')/api['CLIENT_LAYOUT']['context']):
-                raise TargetError('GLOBAL_TARGET_OWNERSHIP_UNKNOWN')
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as exc:
-        read_failure(exc)
-    for current, instance in sorted(homes.items()):
-        parent = current/'clients'
-        try:
-            api['remaining'](deadline)
-            if not current.exists() and not current.is_symlink():
-                if instance is not None: issue(instance=instance)
-                continue
-            info = current.lstat()
-            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
-                    or info.st_mode & 0o022 or current.resolve() != current):
-                raise TargetError('GLOBAL_TARGET_OWNERSHIP_UNKNOWN')
-            if not parent.exists() and not parent.is_symlink():
-                if instance is not None: issue(instance=instance)
-                continue
-            api['safe_private_directory'](parent)
-            roots = sorted(parent.iterdir())
-            if not roots and instance is not None: issue(instance=instance)
-        except (OSError, ValueError, RuntimeError) as exc:
-            read_failure(exc,instance=instance)
-            continue
-        for root in roots:
-            name = root.name if re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', root.name) else None
-            check = 'context'
-            try:
-                api['remaining'](deadline)
-                api['validate_client_name'](root.name)
-                api['safe_private_directory'](root)
-                context = api['read_json'](root/api['CLIENT_LAYOUT']['context'])
-                identity = context.get('identity')
-                if not isinstance(identity,dict) or not api['integer'](identity.get('agent_id'),1):
-                    raise TargetError('GLOBAL_TARGET_OWNERSHIP_UNKNOWN')
-                runtime = api['absolute'](context.get('runtime_root'))
-                operator = module_api('runtime_operator')['RuntimeOperator'](runtime/'server-config.json',api=api)
-                if operator.clients_parent != parent:
-                    raise TargetError('GLOBAL_TARGET_OWNERSHIP_UNKNOWN')
-                check = 'snapshot'
-                snapshot = module_api('runtime_observation')['Observations'](operator,lambda _:None,deadline=deadline)
-                value,digest = snapshot.snapshot(root,identity['agent_id'])
-                launch = value['launch']
-                for live in value['lives']:
-                    bound=launch_for_live(live,launch)
-                    proofs.append({'live':live,'launch':bound,'digest':digest,'agent_id':identity['agent_id']})
-            except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
-                read_failure(exc,name,instance,check)
-    return {'proofs':proofs,'diagnostics':diagnostics,'global_complete':not diagnostics}
-
-
-def global_proofs(client_home, *, api=None, deadline=None):
-    result = global_inventory(client_home,api=api,deadline=deadline)
-    if not result['global_complete']:
-        raise TargetError('GLOBAL_TARGET_OWNERSHIP_UNKNOWN')
-    return result['proofs']
-
-
 def legacy_admission(transport, client_home, *, session=None, pane=None, window=None,
                      operation='capture', api=None, proof_reader=None, deadline=None):
+    del client_home, proof_reader
     if operation not in OPERATIONS:
         raise TargetError('TMUX_OPERATION_INVALID')
     if api is None:
-        api = module_api('runtime_client')
+        api = module_api('process_observation')
     deadline = time.monotonic() + 5 if deadline is None else deadline
     targets = panes(transport, session=session, pane=pane, window=window, deadline=deadline)
     # A session-wide destructive operation protects every constituent pane.
     if operation == 'kill-session' and session is None:
         targets = panes(transport, session=targets[0]['session'], deadline=deadline)
-    reader = global_proofs if proof_reader is None else proof_reader
-    proofs = reader(client_home, api=api, deadline=deadline)
     for target in targets:
         start = api['process_start'](target['pid'], deadline=deadline)
         if not start or start == 'absent':
             raise TargetError('TMUX_TARGET_UNAVAILABLE')
         target['process_start'] = start
-        for proof in proofs:
-            live = proof['live'];launch=launch_for_live(live,proof.get('launch'))
-            # The runner still owns its pane after the provider exits. Read its
-            # birth from the same launch, without copying a PID into live state.
-            runner=(launch or {}).get('execution',{}).get('runner') or live
-            if (live.get('pane_id') == target['pane_id'] and pane_process(live,launch) == target['pid']
-                    and runner.get('process_start') == start):
-                raise TargetError('LEGACY_TARGET_IS_GLOBAL')
-    # Re-read socket and actual pane membership after the root snapshots.
+    # Re-read socket and actual pane membership after checking process starts.
     after = panes(transport, session=session, pane=pane, window=window, deadline=deadline)
     if operation == 'kill-session' and session is None:
         after = panes(transport, session=after[0]['session'], deadline=deadline)
@@ -519,7 +334,6 @@ def main(argv=None):
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('capabilities')
     sub.add_parser('legacy-transport')
-    sub.add_parser('diagnostics')
     admit = sub.add_parser('legacy-target')
     selection = admit.add_mutually_exclusive_group(required=True)
     selection.add_argument('--session')
@@ -530,11 +344,6 @@ def main(argv=None):
     try:
         if options.command == 'capabilities':
             value = {'contract': CONTRACT, 'capabilities': CAPABILITIES}
-        elif options.command == 'diagnostics':
-            home = Path(os.environ.get('AGENTSTACK_HOME', str(Path.home()/'.agentstack')))
-            inventory = global_inventory(home)
-            value = {'contract':CONTRACT,'ok':True,
-                     **{k:inventory[k] for k in ('global_complete','diagnostics')}}
         else:
             transport = legacy_transport()
             if options.command == 'legacy-transport':
@@ -550,18 +359,6 @@ def main(argv=None):
         print_result({'contract':CONTRACT,'ok':False,'allowed':False,'reason':reason,
                       'failure_kind':REASONS[reason]},'error')
         return 70 if reason=='TMUX_HELPER_FAILED' else 2
-
-
-
-
-_TARGET_PATH = Path(__file__).with_name('runtime_tmux_target_contract.json')
-try:
-    TARGET_SPEC = json.loads(_TARGET_PATH.read_text())
-except (OSError, ValueError):
-    TARGET_SPEC = None
-if TARGET_SPEC is None:
-    CAPABILITIES = [name for name in CAPABILITIES if not name.startswith('global-target-')]
-TARGET_REASONS = {**REASONS, **({key:row['kind'] for key,row in TARGET_SPEC['reasons'].items()} if TARGET_SPEC else {})}
 
 def compact_readiness(text,provider):
     return module_api('terminal_state')['compact_readiness'](text,provider)
@@ -824,130 +621,8 @@ def submit_terminal_text(command, admit, pane, text, *, activity=None):
     return _text_refusal(reason)
 
 
-def _digest(value):
-    encoded = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
-    return hashlib.sha256(encoded.encode()).hexdigest()
-
-
-def identity_digest(target,principal,proof):
-    return _digest(dict(version=1,target=target,principal=principal,proof=proof))
-
-
-def target_digest(target,principal,proof,readiness,screen=None,provider=None):
-    """Compact binds input/context evidence, never unrelated terminal prose."""
-    suffix = (module_api('terminal_state')['prompt_suffix'](screen,provider)
-              if screen is not None else None)
-    return _digest(dict(
-        version=1,identity_sha256=identity_digest(target,principal,proof),
-        readiness=readiness,input_suffix=suffix))
-
-
-def target_result_schema(name):
-    if TARGET_SPEC is None:raise TargetError('TMUX_HELPER_FAILED')
-    row=TARGET_SPEC['result_tables'][name]
-    atoms={**TARGET_SPEC['schema_atoms'],'reason':{'enum':list(TARGET_REASONS)},'failure_kind':{'enum':list(TARGET_SPEC['kind_exit'])}}
-    props={key:atoms[row.get('atom_overrides',{}).get(key,key)] for key in row['fields']}
-    props.update({key:{'const':value} for key,value in row.get('constants',{}).items()})
-    result={'type':'object','properties':props,'required':row['fields'],'additionalProperties':False}
-    if name=='error.before_effect':
-        return {'anyOf':[{**result,'properties':{**props,'failure_kind':{'const':kind},'reason':{'enum':[key for key,val in TARGET_REASONS.items() if val==kind]}}} for kind in TARGET_SPEC['kind_exit'] if kind!='outcome']}
-    return result
-
-def target_reason(exc):
-    if TARGET_SPEC is None:return 'TMUX_HELPER_FAILED'
-    inputs={source:key for key,row in TARGET_SPEC['reasons'].items() for source in row['reader_inputs']}
-    inputs.update({source:key for key,row in TARGET_SPEC['inherited_reader_inputs'].items() for source in row['reader_inputs']})
-    if isinstance(exc, (KeyError,TypeError,subprocess.SubprocessError)):return 'TMUX_HELPER_FAILED'
-    reason=str(exc)
-    return inputs.get(reason,reason if reason in TARGET_REASONS else 'TMUX_HELPER_FAILED')
-
-
 def LegacyConsumer(*args,**kwargs):
     return module_api('legacy_consumer')['LegacyConsumer'](*args,transport_api=globals(),**kwargs)
-
-
-def endpoint_candidates(home,instance,launch=None):
-    dedicated=global_socket(home,instance)
-    if launch and launch.get('tmux_transport')=='global-instance':
-        return [('global-instance',Transport(dedicated))]
-    values=[]
-    environments=[os.environ,{k:v for k,v in os.environ.items() if k not in ('TMUX','TMUX_PANE')}]
-    seen=set()
-    for environment in environments:
-        try:legacy=legacy_transport(environ=environment)
-        except TargetError as exc:
-            if str(exc)=='GLOBAL_TMUX_LEGACY_CONSUMER_REFUSED':continue
-            raise
-        if legacy.path not in seen:
-            seen.add(legacy.path);values.append(('legacy-default',legacy))
-    if launch is None and lstat_if_present(dedicated) is not None:values.append(('global-instance',Transport(dedicated)))
-    return values
-
-
-def launch_for_live(live,launch):
-    """An unlaunched standalone slot never inherits another launch's runner."""
-    if live.get('launch_id') is None:return None
-    if launch is None or any(live.get(k)!=launch.get(k) for k in ('launch_id','receipt_nonce')):
-        raise TargetError('TMUX_TARGET_CHANGED')
-    return launch
-
-
-def runner_provider(live,launch,*,api,deadline=None):
-    """One birth/UID/ancestry proof; runner transport is never provider liveness."""
-    runner=(launch or {}).get('execution',{}).get('runner')
-    if runner is None:return api['process_start'](live.get('pid'),deadline=deadline)==live.get('process_start') and bool(live.get('process_start'))
-    provider=live.get('pid');pid=runner.get('pid')
-    if not all(type(x) is int and x>0 for x in (provider,pid)):return False
-    if provider==pid:return False
-    def births():
-        return (api['process_start'](pid,deadline=deadline)==runner.get('process_start')
-            and api['process_start'](provider,deadline=deadline)==live.get('process_start')
-            and runner.get('process_start') not in (None,'absent') and live.get('process_start') not in (None,'absent'))
-    if not births():return False
-    return module_api('process_observation')['belongs_to'](provider,pid,os.getuid(),deadline=deadline) and births()
-
-
-def pane_process(live,launch=None):
-    return (launch or {}).get('execution',{}).get('runner',{}).get('pid',live.get('pid'))
-
-
-def verify_live_process(live,*,api,deadline=None):
-    if api['process_start'](live['pid'],deadline=deadline)!=live['process_start']:
-        raise TargetError('TMUX_TARGET_CHANGED')
-
-
-def verify_live_pane(transport,live,actual,*,api,deadline=None,launch=None):
-    """Issue a proof only after all pane/screen observations have completed."""
-    rows=panes(transport,pane=actual['pane_id'],deadline=deadline)
-    fields=('pid','pane_id','session_id','session')
-    if len(rows)!=1 or any(rows[0][key]!=actual[key] for key in fields):
-        raise TargetError('TMUX_TARGET_CHANGED')
-    if not runner_provider(live,launch,api=api,deadline=deadline):raise TargetError('TMUX_TARGET_CHANGED')
-
-
-def live_target(live,context,launch=None,*,api=None,deadline=None,endpoints=None):
-    """Same explicit socket/pane/PID proof for observation and notifications."""
-    api=module_api('runtime_client') if api is None else api
-    if live.get('ended'):return None
-    launch=launch_for_live(live,launch)
-    start=api['process_start'](live.get('pid'),deadline=deadline)
-    if not start or start=='absent' or start!=live.get('process_start'):return None
-    found=[]
-    for kind,transport in (endpoint_candidates(Path(context['agentstack_home']),context['expected_server_instance_id'],launch) if endpoints is None else endpoints):
-        try:rows=panes(transport,pane=live.get('pane_id'),deadline=deadline)
-        except TargetError as exc:
-            if str(exc)=='TMUX_TARGET_UNAVAILABLE':continue
-            raise
-        for row in rows:
-            if row['pid']!=pane_process(live,launch):continue
-            if not runner_provider(live,launch,api=api,deadline=deadline):continue
-            if launch:
-                expected=context['identity']['name'] if kind=='global-instance' else 'orrery-'+launch['launch_id']
-                if row['session']!=expected:raise TargetError('TMUX_TARGET_CHANGED')
-            verify_live_pane(transport,live,row,api=api,deadline=deadline,launch=launch)
-            found.append((transport,row))
-    if len(found)>1:raise TargetError('GLOBAL_TARGET_OWNERSHIP_UNKNOWN')
-    return found[0] if found else None
 
 if __name__ == '__main__':
     raise SystemExit(main())

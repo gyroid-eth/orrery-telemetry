@@ -1294,12 +1294,6 @@ def _recv_payload(connection: socket.socket) -> dict[str, Any]:
 def serve() -> None:
     """Build the configured Bridge and serve until interrupted."""
 
-    from .global_runtime import selected_client
-    selected=selected_client()
-    if selected is not None:
-        from .global_bridge import GlobalBridge
-        GlobalBridge(*selected).serve_forever()
-        return
     config = BridgeConfig.from_env()
     daemon = BridgeDaemon(config, _new_agent_mail(config.agent_mail_endpoint, config.agent_mail_bearer))
     signal.signal(signal.SIGTERM, lambda *_: daemon._stop.set())

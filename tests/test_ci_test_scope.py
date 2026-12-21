@@ -141,7 +141,7 @@ def test_documentation_read_as_input_is_not_docs_only(path):
 @pytest.mark.parametrize("path", [
     b"dashboard/quotas/base.py", b"dashboard/quotas/service.py", b"dashboard/wsl_anchor.py",
     b"dashboard/harness_runtime.py", b"scripts/lib/wslconfig.py", b"scripts/install.sh",
-    b"hooks/spawn_child.sh", b"bin/lib/runtime_delivery.py",
+    b"hooks/spawn_child.sh",
     b"packages/agentstack_mail/src/agentstack_mail/search_query.py",
     b"integrations/codex_app/src/agentstack_codex_app/mcp_server.py",
     b"integrations/codex_app/plugin/scripts/run-mcp.sh", b"scripts/windows/run_codex_proxy.py",
@@ -171,7 +171,7 @@ def test_failed_diff_uses_full_scope(monkeypatch):
     ("dashboard", "tests/test_dashboard_agent_card.py"),
     ("mcp", "tests/test_mcp_readonly_contract.py"),
     ("mcp", "integrations/codex_app/tests/test_mcp_server.py"),
-    ("hooks", "tests/test_global_runtime_delivery.py"),
+    ("hooks", "tests/test_native_child_resume.py"),
     ("provider", "tests/test_runtime_provider.py"),
     ("installer", "tests/test_runtime_defaults.py"),
     ("os", "tests/test_spawn_parity.py"),

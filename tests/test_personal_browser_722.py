@@ -29,7 +29,6 @@ def test_http_preferences_read_legacy_and_save_without_ego(prefs, monkeypatch, h
     prefs.write_text(json.dumps({"version": 2, "public_profile": {"id": "Profile 5"}}))
     prefs.chmod(0o600)
     install_offline_quotas(server, monkeypatch=monkeypatch)
-    monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(server.sys, "platform", host)
     monkeypatch.setattr(server, "_is_wsl", lambda: wsl)
     monkeypatch.setattr(server, "_browser_profiles_cached",
@@ -336,7 +335,6 @@ def test_claude_and_codex_records_keep_browser_selection(platform, tmp_path):
 
 
 def test_browser_catalog_offers_the_same_brands_on_wsl(monkeypatch):
-    monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(server, "_is_wsl", lambda: True)
     monkeypatch.setattr(child_tools, "_windows_browser_npx",
                         lambda: {"command": "/fixture/node.exe", "args": []})
@@ -358,7 +356,6 @@ def permission_browser_tools(monkeypatch):
         _browser_npx=lambda: "fixture-npx",
         _native_codex_browser=lambda *_args, **_kwargs: None,
     )
-    monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(server, "_is_wsl", lambda: False)
     monkeypatch.setattr(server, "_child_tools_module", lambda: tools)
     monkeypatch.setattr(server, "_child_resume_module", lambda: None)
@@ -407,7 +404,6 @@ def test_native_linux_keeps_legacy_personal_permission_options(
 
 @pytest.mark.parametrize("state", ["ready", "approval", "stopped"])
 def test_temporary_only_devtools_does_not_hide_available_managed_permission(prefs, monkeypatch, state):
-    monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(server.sys, "platform", "darwin")
     monkeypatch.setattr(server, "_MANAGED_BROWSER_CACHE", {})
     monkeypatch.setattr(server, "_is_wsl", lambda: False)
@@ -437,7 +433,6 @@ def test_temporary_only_devtools_does_not_hide_available_managed_permission(pref
 @pytest.mark.parametrize("check_only", [True, False], ids=["preflight", "resume"])
 def test_same_personal_permission_keeps_recorded_browser_and_approval(prefs, tmp_path, monkeypatch, check_only):
     monkeypatch.setattr(server.sys, "platform", "darwin")
-    monkeypatch.setattr(server, "GLOBAL_MODE", False)
     assert server._patch_browser_prefs({"personal_browser": "edge"})[0] == 200
     saved = {**child_tools.normalize(tools={"browser_mode": "personal", "personal_browser": "brave"}),
              "claude_chrome": False, "standalone": True}

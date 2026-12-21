@@ -277,7 +277,6 @@ def test_http_full_follower_times_out_while_history_enrichment_continues(monkeyp
         return [enriched]
 
     monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
-    monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(server, "build_agents",
                         lambda *args, **kwargs: server._DeferredAgentRows([old], complete))
     reuse = server._DisplayReuse(60)
@@ -336,7 +335,6 @@ def test_http_roster_retry_uses_the_original_wait_deadline(monkeypatch, http):
 
     monkeypatch.setattr(server.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
-    monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(server, "_AGENTS_REUSE", server._DisplayReuse(60))
     monkeypatch.setattr(server, "build_agents", build)
     monkeypatch.setattr(display_cache, "wait", expire_pending_wait)

@@ -159,7 +159,6 @@ def test_installed_launcher_uses_its_env_and_python(tmp_path):
     for source, destination in (
         (ROOT / "bin/agentstack-protected-roots", launcher),
         (ROOT / "bin/lib/protected_roots.py", library / "protected_roots.py"),
-        (ROOT / "bin/lib/global-client-loader.sh", library / "global-client-loader.sh"),
         (ROOT / "packages/agentstack_mail/src/agentstack_mail/reservation_paths.py", library / "reservation_paths.py"),
     ):
         shutil.copy2(source, destination)

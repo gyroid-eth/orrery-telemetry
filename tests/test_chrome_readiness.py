@@ -159,7 +159,6 @@ def _browser_probe_tools(monkeypatch, modes=None):
     )
     monkeypatch.setattr(server, "_child_tools_module", lambda: tools)
     monkeypatch.setattr(server, "_child_resume_module", lambda: None)
-    monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(server, "_browser_prefs", lambda: {"personal_browser": "chrome"})
     return tools
 

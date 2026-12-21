@@ -457,19 +457,6 @@ def test_spawn_requires_live_profile_and_explains_probe_failure(wsl_ego, monkeyp
     assert server._spawn_tools_args(_ego_spec(), "claude", False, "")[1].startswith("ego_timeout:")
 
 
-@pytest.mark.parametrize("mode", ["GLOBAL_MODE"])
-def test_wsl_non_legacy_mode_does_not_offer_or_preflight_ego(wsl_ego, monkeypatch, mode):
-    monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
-    monkeypatch.setattr(server, mode, True)
-    monkeypatch.setattr(child_tools, "native_codex_config", lambda **kwargs: {})
-    monkeypatch.setattr(child_tools, "ego_state", lambda home=None: {"state": "ready"})
-    monkeypatch.setattr(server, "_browser_prefs", lambda: {"public_profile": None, "login_profiles": []})
-    monkeypatch.setattr(server, "_personal_browser_status", lambda *args, **kwargs: {})
-    assert "ego" not in server._spawn_browser_catalog()["browser_modes"]["claude-code"]
-    assert "requires a managed legacy launch" in server._spawn_tools_args(
-        {**_ego_spec(), "standalone": True}, "claude", False, "")[1]
-
-
 @pytest.mark.parametrize("child_sandbox", ["off", "on"])
 def test_wsl_catalog_distinguishes_standalone_and_parented_policies(wsl_ego, monkeypatch, child_sandbox):
     monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
@@ -676,7 +663,7 @@ fi
     _executable(tmp_path / "cleanup-child-agent.sh", "#!/bin/sh\nexit 0\n")
     launcher_path = Path(child_tools.__file__).with_name("spawn_child.sh")
     launcher = launcher_path.read_text()
-    scrub_path = launcher.split('\n# Decide explicit global context', 1)[0]
+    scrub_path = launcher.split('\n_ags_bin_lib=', 1)[0]
     function = launcher.split("\nclaude_child_launch_command() {", 1)[1].split("\n}\n", 1)[0]
     driver = tmp_path / "launch.sh"
     driver.write_text(scrub_path + "\nclaude_child_launch_command() {" + function

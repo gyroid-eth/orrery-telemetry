@@ -38,7 +38,6 @@ def test_wsl_catalog_checks_operator_then_windows_relay(monkeypatch, tmp_path, r
     monkeypatch.setenv("AGENTSTACK_HOME", str(home))
     monkeypatch.setenv("AGENTSTACK_CUA_DRIVER", "/fixture/cua-driver.exe")
     monkeypatch.setattr(server, "_is_wsl", lambda: True)
-    monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(screen_http, "interop_env", lambda *, interactive=False: {"WSL_INTEROP": "/fixture/interop"})
     module = screen_http.state_module(server.HOOKS_DIR)
     monkeypatch.setattr(module, "_python", lambda mail_env, *, deadline=None, allow_cached=False: "/fixture/mail-python")
@@ -176,12 +175,12 @@ def test_wsl_computer_use_reports_unavailable_when_no_socket_responds(monkeypatc
 
 
 @contextmanager
-def dashboard(monkeypatch, work, global_mode):
+def dashboard(monkeypatch, work, global_mode=False):
+    del global_mode
     home = work / "install"
     http_operator.configure(home)
     monkeypatch.setenv("AGENTSTACK_HOME", str(home))
     monkeypatch.setattr(server, "RUNTIME_DIR", str(home / "runtime"))
-    monkeypatch.setattr(server, "GLOBAL_MODE", global_mode)
     listener = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
     monkeypatch.setenv("AGENTSTACK_PORT", str(listener.server_port))
     worker = threading.Thread(target=listener.serve_forever, daemon=True)
@@ -208,9 +207,8 @@ def dashboard(monkeypatch, work, global_mode):
         worker.join(timeout=2)
 
 
-@pytest.mark.parametrize("global_mode", [False, True])
-def test_child_cannot_change_generation_permissions(monkeypatch, tmp_path, global_mode):
-    with dashboard(monkeypatch, tmp_path, global_mode) as (request, operator, store):
+def test_child_cannot_change_generation_permissions(monkeypatch, tmp_path):
+    with dashboard(monkeypatch, tmp_path) as (request, operator, store):
         project, agent = "sample-project", "SampleAgent"
         runtime, first, second = "1"*32, "2"*32, "3"*32
         target = dict(project=project, runtime=runtime, agent=agent, generation=first)

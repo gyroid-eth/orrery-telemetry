@@ -87,8 +87,6 @@ def server(tmp_path, monkeypatch):
     whoever runs the test.
     """
     from dashboard import server as module
-
-    monkeypatch.setattr(module, "GLOBAL_MODE", False)
     monkeypatch.setattr(module, "DB_PATH", str(_make_db(tmp_path)))
     monkeypatch.setattr(module, "PROJECT_KEY", "/proj")
     monkeypatch.setattr(module, "_INSTANCE_SCOPE", None)

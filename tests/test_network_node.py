@@ -16,9 +16,7 @@ def test_shared_network_medallion_keeps_legacy_shape():
     result=subprocess.run([node,'-e',script],capture_output=True,text=True,check=True,timeout=10)
     assert json.loads(result.stdout)==json.loads((ROOT/'tests/fixtures/network_node_legacy.json').read_text())
     html=(ROOT/'dashboard/index.html').read_text()
-    global_js=(ROOT/'dashboard/global_ui.js').read_text()
     assert 'window.OrreryNetworkNode.render(name,g,' in html
-    assert 'window.OrreryNetworkNode.render(a.name,' in global_js
 
 
 def test_open_code_badge_uses_the_provider_for_both_native_harnesses():

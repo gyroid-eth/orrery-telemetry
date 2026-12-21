@@ -38,7 +38,7 @@ class LegacyConsumer:
         if self.tmux is None:raise RuntimeError("GLOBAL_TARGET_HELPER_UNAVAILABLE")
         self.home=Path(client_home)
         self.transport=self.tmux['legacy_transport']() if transport is None else transport
-        self.api=(self.tmux['runtime_api_view']() if 'runtime_api_view' in self.tmux else self.tmux['module_api']('runtime_client')) if api is None else api
+        self.api=(self.tmux['runtime_api_view']() if 'runtime_api_view' in self.tmux else self.tmux['module_api']('process_observation')) if api is None else api
         self.proof_reader=proof_reader
 
     def admission(self,target,operation):
@@ -91,10 +91,6 @@ class LegacyConsumer:
             return {}, {}
         names = captures.keys() | variables.keys()
         deadline = time.monotonic() + 5
-        read_proofs = self.proof_reader or self.tmux['global_proofs']
-        if read_proofs(self.home, api=self.api, deadline=deadline):
-            # Keep the ordinary per-target admission in mixed installations.
-            return {}, {}
 
         def observe_panes():
             groups = defaultdict(list)
@@ -129,10 +125,9 @@ class LegacyConsumer:
 
         after = observe_panes()
         current = snapshot(deadline=deadline) or {}
-        pure_legacy = not read_proofs(self.home, api=self.api, deadline=deadline)
         for name, row in targets.items():
             pid = row['pid']
-            if (pure_legacy and before[name] == after.get(name)
+            if (before[name] == after.get(name)
                     and pid in current and pid in births and current[pid][2] == births[pid][2]):
                 continue
             # Do not publish data from a pane that changed during the reads.

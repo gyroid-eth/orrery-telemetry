@@ -391,15 +391,7 @@ def test_launchd_install_explicitly_kickstarts_before_checking_health(
     assert enable < bootout < wait < bootstrap < kickstart
 
 
-@pytest.mark.parametrize("old_mode,old_config,new_mode,new_config", [
-    ("legacy", None, "global", "first"),
-    ("global", "first", "global", "second"),
-    ("global", "first", "legacy", None),
-    ("legacy", None, "legacy", None),
-])
-def test_agentctl_restart_reinstalls_selected_launchd_environment(
-    tmp_path, old_mode, old_config, new_mode, new_config,
-):
+def test_agentctl_restart_reinstalls_selected_launchd_environment(tmp_path):
     from test_install_launchd_placeholders import PLACEHOLDER
 
     stack = tmp_path / "stack"
@@ -409,19 +401,11 @@ def test_agentctl_restart_reinstalls_selected_launchd_environment(
     shutil.copy2(ROOT / "scripts/lib/launchd_helpers.sh", stack / "bin/lib")
     for name in ("agentctl.sh", "agentdashboard.plist.template"):
         shutil.copy2(ROOT / "dashboard" / name, dashboard / name)
-    configs = {name: tmp_path / (name + "-server-config.json")
-               for name in ("first", "second")}
-    for path in configs.values():
-        path.write_text(json.dumps({"kind": "orrery-global-server-s2c-v1"}))
-        path.chmod(0o600)
     env_file = stack / "env.sh"
 
-    def select(mode, config, origins):
+    def select(origins):
         env_file.write_text(
-            "export AGENTSTACK_RUNTIME_MODE=" + mode + "\n" +
-            "export AGENTSTACK_DASHBOARD_ALLOWED_ORIGINS=" + shlex.quote(origins) + "\n" +
-            ("export AGENTSTACK_GLOBAL_SERVER_CONFIG=" +
-             shlex.quote(str(configs[config])) + "\n" if config else "")
+            "export AGENTSTACK_DASHBOARD_ALLOWED_ORIGINS=" + shlex.quote(origins) + "\n"
         )
 
     fake_bin = tmp_path / "fake-bin"
@@ -482,20 +466,15 @@ with calls.open('a') as stream:
         assert result.returncode == 0, result.stdout + result.stderr
         assert "launchd mode" in result.stdout
 
-    select(old_mode, old_config, "http://old.example:19878")
+    select("http://old.example:19878")
     run("start")
-    assert json.loads(state.read_text())["AGENTSTACK_RUNTIME_MODE"] == old_mode
     assert json.loads(state.read_text())["AGENTSTACK_DASHBOARD_ALLOWED_ORIGINS"] == "http://old.example:19878"
     calls.write_text("")
-    select(new_mode, new_config, "https://dashboard.example http://dashboard.example:19878")
+    select("https://dashboard.example http://dashboard.example:19878")
     run("restart")
     events = [json.loads(row) for row in calls.read_text().splitlines()]
     environment = events[-1]["environment"]
-    assert environment["AGENTSTACK_RUNTIME_MODE"] == new_mode
     assert environment["AGENTSTACK_DASHBOARD_ALLOWED_ORIGINS"] == "https://dashboard.example http://dashboard.example:19878"
-    assert environment["AGENTSTACK_GLOBAL_SERVER_CONFIG"] == (
-        str(configs[new_config]) if new_config else ""
-    )
     assert [event["op"] for event in events] == [
         "enable", "bootout", "bootstrap", "kickstart",
     ]

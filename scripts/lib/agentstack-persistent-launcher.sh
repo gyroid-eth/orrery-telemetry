@@ -16,10 +16,10 @@ IMPLEMENTATION="$SCRIPT_DIR/agentstack-persistent.py"
 # look valid. install.sh selected and version-checked this interpreter; it is
 # the authority for the installed entry point.
 unset AGENTSTACK_PYTHON
-MODE_LOADER="$SCRIPT_DIR/lib/global-client-loader.sh"
-[[ -r "$MODE_LOADER" ]] || fail "GLOBAL_ENTRY_UNAVAILABLE"
-source "$MODE_LOADER"
-ags_client_bootstrap "$ENV_FILE" --system "$@" || fail "could not load installed environment: $ENV_FILE"
+if [[ -f "$ENV_FILE" ]]; then
+  # shellcheck disable=SC1090
+  source "$ENV_FILE" || fail "could not load installed environment: $ENV_FILE"
+fi
 PYTHON_BIN="${AGENTSTACK_PYTHON:-}"
 [[ -n "$PYTHON_BIN" ]] || \
   fail "installed Python is unavailable; re-run install.sh"

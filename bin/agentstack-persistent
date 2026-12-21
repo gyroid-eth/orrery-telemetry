@@ -1489,24 +1489,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = _parser().parse_args(argv)
     profile_path = _expand_path(args.profile)
     try:
-        api = runpy.run_path(str(Path(__file__).resolve().parent / 'lib/runtime_client.py'))
-        try:
-            if args.operation == 'configure':
-                profile=api['read_json'](profile_path)
-                if profile.get('kind') != api['PROFILE_KIND']:
-                    raise api['ClientError']('LEGACY_FILE_REQUIRES_IMPORT')
-                client=api['RuntimeClient'](Path(profile['client_config']))
-                if profile_path != client.profile_path:
-                    raise api['ClientError']('FIXED_LAYOUT_PATH_NOT_SUPPORTED')
-                value=json.loads(sys.stdin.read(1048577))
-                print(json.dumps(api['runtime_delivery'](client).configure_execution(value)))
-                return
-            global_result = api['profile_operation'](profile_path, args.operation)
-        except api['ClientError'] as exc:
-            raise PersistentError(str(exc)) from None
-        if global_result is not None:
-            print(json.dumps(global_result))
-            return
+        if args.operation == 'configure':
+            raise PersistentError('global-profile-required')
         if args.operation == 'reconnect':
             raise PersistentError('global-profile-required')
         if args.operation == "inspect":

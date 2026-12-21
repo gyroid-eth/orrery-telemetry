@@ -427,15 +427,6 @@ def test_sender_checks_child_owner_and_parent_before_existing_mail_helper(tmp_pa
         assert "JST" in args["body_md"] and ERROR in args["body_md"]
 
 
-def test_global_does_not_start_legacy_worker(monkeypatch):
-    from dashboard import server
-    monkeypatch.setattr(server, "GLOBAL_MODE", True)
-    monkeypatch.setattr(server, "_provider_monitor", None)
-    monkeypatch.setattr(server.threading, "Thread", lambda **kw: pytest.fail("legacy worker in global"))
-    server._start_provider_stall_monitor()
-    assert server._provider_monitor is None
-
-
 def test_long_dashboard_outage_does_not_repeat_same_incident(tmp_path):
     sent = []
     path = tmp_path / "state.json"
@@ -455,7 +446,6 @@ def test_legacy_worker_lifecycle_is_bound_to_dashboard(
     from dashboard import server
     # Exercise the same teardown as the fixture before restoring its patches.
     with monkeypatch.context() as scoped:
-        scoped.setattr(server, "GLOBAL_MODE", False)
         scoped.setattr(server, "_provider_stall_samples", lambda human_samples: [])
         scoped.setattr(server, "_scan_stuck_mail_drafts", lambda: None)
         scoped.setattr(server, "_stalled_turn_samples", lambda: [])
@@ -511,7 +501,6 @@ def test_worker_start_failure_preserves_error_and_restores_scope(
         with pytest.raises(OSError, match="fixture startup failed"):
             with monkeypatch.context() as scoped:
                 with provider_stall_runtime_factory(inner, scoped):
-                    scoped.setattr(server, "GLOBAL_MODE", False)
                     scoped.setattr(server, "_scan_stuck_mail_drafts", lambda: None)
                     scoped.setattr(server, "_provider_stall_samples", lambda humans: [])
                     scoped.setattr(threading.Thread, "start", start)

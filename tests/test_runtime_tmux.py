@@ -38,21 +38,10 @@ def fake_transport(path, rows, *, changed=None):
     return API['Transport'](path, binary='/fixture/tmux', run=run), calls
 
 
-@pytest.mark.parametrize('operation', ['input', 'split', 'close', 'kill-session', 'capture', 'attach', 'signal'])
-def test_legacy_action_rejects_global_standalone_without_name_prefix(endpoint, operation):
-    transport, calls = fake_transport(endpoint, '$1\tAlpha\t%4\t400\n')
-    proof = {'live': {'pane_id': '%4', 'pid': 400, 'process_start': 'start', 'ended': False}}
-    with pytest.raises(ERROR, match='^LEGACY_TARGET_IS_GLOBAL$'):
-        API['legacy_admission'](transport, endpoint.parent, session='Alpha', operation=operation,
-            api={'process_start': lambda pid, **_: 'start'}, proof_reader=lambda *_, **__: [proof])
-    assert len(calls) == 1  # No input/split/kill command was issued.
-
-
-def test_normal_legacy_target_continues_beside_rejected_global_target(endpoint):
-    proof = {'live': {'pane_id': '%4', 'pid': 400, 'process_start': 'start'}}
+def test_normal_legacy_target_continues(endpoint):
     transport, calls = fake_transport(endpoint, '$2\tGamma\t%5\t500\n')
     result = API['legacy_admission'](transport, endpoint.parent, session='Gamma', operation='input',
-        api={'process_start': lambda pid, **_: 'start'}, proof_reader=lambda *_, **__: [proof])
+        api={'process_start': lambda pid, **_: 'start'})
     assert result['allowed'] is True and result['panes'][0]['session'] == 'Gamma'
     assert result['argv'] == ['/fixture/tmux', '-S', str(endpoint)]
     assert len(calls) == 2
@@ -61,24 +50,8 @@ def test_normal_legacy_target_continues_beside_rejected_global_target(endpoint):
 def test_same_pane_number_on_other_server_is_not_owner_evidence(endpoint):
     transport, _ = fake_transport(endpoint, '$2\tGamma\t%4\t500\n')
     result = API['legacy_admission'](transport, endpoint.parent, pane='%4', operation='capture',
-        api={'process_start': lambda pid, **_: 'start'},
-        proof_reader=lambda *_, **__: [{'live': {'pane_id': '%4', 'pid': 400, 'process_start': 'start'}}])
+        api={'process_start': lambda pid, **_: 'start'})
     assert result['allowed'] is True
-
-
-def test_session_kill_checks_global_standalone_in_another_pane(endpoint):
-    calls = []
-    def run(argv, **kwargs):
-        calls.append(argv)
-        output = ('$1\tAlpha\t%1\t100\n' if len(calls) == 1 else
-                  '$1\tAlpha\t%1\t100\n$1\tAlpha\t%4\t400\n')
-        return subprocess.CompletedProcess(argv, 0, output, '')
-    transport = API['Transport'](endpoint, binary='/fixture/tmux', run=run)
-    with pytest.raises(ERROR, match='^LEGACY_TARGET_IS_GLOBAL$'):
-        API['legacy_admission'](transport, endpoint.parent, pane='%1', operation='kill-session',
-            api={'process_start': lambda pid, **_: 'start'},
-            proof_reader=lambda *_, **__: [{'live': {'pane_id': '%4', 'pid': 400, 'process_start': 'start'}}])
-    assert all('kill-session' not in args for args in calls)
 
 
 @pytest.mark.parametrize('changed', ['$1\tAlpha\t%4\t401\n', '$2\tAlpha\t%4\t400\n'])
@@ -138,16 +111,6 @@ def test_tmux_child_utf8_env_keeps_tab_panes_and_parent_locale(endpoint, monkeyp
     assert dict(os.environ) == original
 
 
-def test_global_endpoint_is_stable_across_epoch_and_deep_home(tmp_path):
-    home = tmp_path / ('a' * 100) / ('b' * 100)
-    base = Path('/private/tmp' if Path('/private/tmp').is_dir() else tempfile.gettempdir())
-    with tempfile.TemporaryDirectory(prefix='r2g-', dir=base) as value:
-        path = API['global_socket'](home, 'instance', base=Path(value))
-        assert path == API['global_socket'](home, 'instance', base=Path(value))
-        assert len(os.fsencode(path)) < 104
-        assert path != API['global_socket'](home, 'other-instance', base=Path(value))
-
-
 def test_legacy_bootstrap_with_no_server_is_readonly_and_target_is_unavailable(endpoint):
     base=endpoint.parent
     def never_run(*args, **kwargs):
@@ -201,35 +164,11 @@ def test_linux_socket_reference_tracks_identity_lifetime_and_rejects_a_race(endp
     assert closed == [2, 1]
 
 
-def test_pure_legacy_home_needs_no_global_config_or_mutex(tmp_path, monkeypatch):
-    for key in ('AGENTSTACK_CLIENT_CONFIG', 'AGENTSTACK_GLOBAL_SERVER_CONFIG'):
-        monkeypatch.delenv(key, raising=False)
-    home = tmp_path / 'absent'
-    assert API['global_proofs'](home) == []
-    assert not home.exists()
-    home.mkdir(mode=0o755)
-    home.chmod(0o755)
-    assert API['global_proofs'](home) == []
-    assert not list(home.iterdir())
-
-
-def test_partial_global_root_is_not_proof_of_absence(tmp_path, monkeypatch):
-    home = tmp_path / 'home'; home.mkdir(mode=0o700)
-    clients = home / 'clients'; clients.mkdir(mode=0o700)
-    (clients / 'partial').mkdir(mode=0o700)
-    with pytest.raises(RuntimeError):
-        API['global_proofs'](home)
-    assert not list((clients / 'partial').iterdir())  # No new mutex or recovery journal.
-
-
-def test_capability_cli_does_not_select_an_owner_or_echo_secrets(monkeypatch, capsys):
-    client = runpy.run_path(str(ROOT / 'bin/lib/runtime_client.py'))
-    monkeypatch.setenv('CHILD_REGISTRATION_TOKEN', 'not-public')
-    assert client['main'](['tmux-capabilities']) == 0
+def test_capability_cli_reports_legacy_capabilities(capsys):
+    assert API['main'](['capabilities']) == 0
     value = json.loads(capsys.readouterr().out)
     assert value == {'contract': 'orrery-tmux-target-v1',
-                     'capabilities': ['legacy-transport', 'legacy-target-admission', 'legacy-target-diagnostics', 'legacy-window-target-admission', 'global-target-read', 'global-target-attach', 'global-target-compact']}
-    assert 'not-public' not in json.dumps(value)
+                     'capabilities': ['legacy-transport', 'legacy-target-admission', 'legacy-target-diagnostics', 'legacy-window-target-admission']}
 
 
 def test_actual_isolated_label_resolves_to_explicit_socket():
@@ -287,7 +226,8 @@ def start_cli_server(fixture):
 
 
 def run_cli(fixture,*arguments):
-    return subprocess.run([sys.executable,str(fixture.get('client_entry',ROOT/'bin/lib/runtime_client.py')),*arguments],
+    command=arguments[0].removeprefix('tmux-')
+    return subprocess.run([sys.executable,str(fixture.get('client_entry',ROOT/'bin/lib/runtime_tmux.py')),command,*arguments[1:]],
         env=fixture['env'],text=True,capture_output=True,timeout=15)
 
 
@@ -323,7 +263,7 @@ def test_installer_payload_actual_cli_keeps_transport_and_target_success(cli_fix
     from _installed_client_payload import copy_client_library
     installed=cli_fixture['base']/'installed'
     copy_client_library(installed)
-    cli_fixture['client_entry']=installed/'bin/lib/runtime_client.py'
+    cli_fixture['client_entry']=installed/'bin/lib/runtime_tmux.py'
     start_cli_server(cli_fixture)
     result=run_cli(cli_fixture,'tmux-legacy-transport')
     assert result.returncode==0,result.stdout+result.stderr
@@ -393,91 +333,12 @@ def test_initial_null_pin_accepts_one_verified_server_then_refuses_change():
         API['check_pinned_transport'](pin,{**first,'socket_path':'/fixture/other'})
 
 
-def test_cli_partial_root_diagnostics_identifies_repair_without_returning_credentials(cli_fixture):
-    home=Path(cli_fixture['env']['AGENTSTACK_HOME']);home.mkdir(mode=0o700)
-    clients=home/'clients';clients.mkdir(mode=0o700)
-    (clients/'partial').mkdir(mode=0o700)
-    result=run_cli(cli_fixture,'tmux-diagnostics')
-    assert result.returncode==0,result.stdout+result.stderr
-    assert json.loads(result.stdout)=={'contract':'orrery-tmux-target-v1','ok':True,'global_complete':False,
-        'diagnostics':[{'client_name':'partial','mail_instance_id':None,'check':'context','reason':'GLOBAL_ROOT_UNAVAILABLE'}]}
-    start_cli_server(cli_fixture)
-    result=run_cli(cli_fixture,'tmux-legacy-target','--session','Control','--operation','input')
-    assert result.returncode==2 and json.loads(result.stdout)=={'contract':'orrery-tmux-target-v1',
-        'ok':False,'allowed':False,'reason':'GLOBAL_TARGET_OWNERSHIP_UNKNOWN','failure_kind':'target'}
-
-
-@pytest.mark.parametrize('failure',[subprocess.TimeoutExpired('settings',5),KeyError('fixture'),TypeError('fixture'),RuntimeError('OBSERVATION_INCOMPLETE')])
-def test_inventory_read_fault_is_helper_unavailable_not_root_diagnostic(monkeypatch,capsys,tmp_path,failure):
-    def broken(*args,**kwargs):raise failure
-    monkeypatch.setenv('AGENTSTACK_HOME',str(tmp_path))
-    monkeypatch.setitem(API['global_inventory'].__globals__,'installed_hints',broken)
-    assert API['main'](['diagnostics'])==70
-    assert json.loads(capsys.readouterr().out)=={
-        'contract':'orrery-tmux-target-v1','ok':False,'allowed':False,
-        'reason':'TMUX_HELPER_FAILED','failure_kind':'helper'}
-
-
-def test_busy_observation_is_transient_helper_unavailable(monkeypatch,capsys,tmp_path):
-    def busy(*args,**kwargs):raise RuntimeError('OBSERVATION_BUSY')
-    monkeypatch.setenv('AGENTSTACK_HOME',str(tmp_path))
-    monkeypatch.setitem(API['global_inventory'].__globals__,'installed_hints',busy)
-    assert API['main'](['diagnostics'])==70
-    assert json.loads(capsys.readouterr().out)=={
-        'contract':'orrery-tmux-target-v1','ok':False,'allowed':False,
-        'reason':'TMUX_HELPER_FAILED','failure_kind':'helper'}
-
-
-
-def test_repeated_inventory_loads_code_once_but_observes_new_roots(tmp_path,monkeypatch):
-    api=runpy.run_path(str(ROOT/'bin/lib/runtime_tmux.py'))
-    original=runpy.run_path;loads=[]
-    def load(path,*args,**kwargs):
-        loads.append(Path(path).name)
-        return original(path,*args,**kwargs)
-    monkeypatch.setattr(runpy,'run_path',load)
-    home=tmp_path/'home';home.mkdir(mode=0o700)
-    assert api['global_inventory'](home)['global_complete'] is True
-    parent=home/'clients';parent.mkdir(mode=0o700)
-    (parent/'partial').mkdir(mode=0o700)
-    assert api['global_inventory'](home)['global_complete'] is False
-    assert loads.count('runtime_client.py')==1
-    assert loads.count('runtime_operator.py')==0
-    assert loads.count('runtime_observation.py')==0
-    for name in ('runtime_operator','runtime_observation'):
-        api['module_api'](name);api['module_api'](name)
-        assert loads.count(name+'.py')==1
-
-
-def test_installed_hint_cache_rechecks_file_metadata_and_content(tmp_path,monkeypatch):
-    from types import SimpleNamespace
-    api=runpy.run_path(str(ROOT/'bin/lib/runtime_tmux.py'))
-    home=tmp_path/'home';home.mkdir(mode=0o700)
-    path=home/'env.sh';path.write_text('legacy');calls=[]
-    def read(*args,**kwargs):
-        calls.append(1)
-        return SimpleNamespace(returncode=0,stdout='export AGENTSTACK_RUNTIME_MODE='+path.read_text()+'\n')
-    monkeypatch.setattr(subprocess,'run',read)
-    import time
-    assert api['installed_hints'](home,time.monotonic()+5)['AGENTSTACK_RUNTIME_MODE']=='legacy'
-    assert api['installed_hints'](home,time.monotonic()+5)['AGENTSTACK_RUNTIME_MODE']=='legacy'
-    assert len(calls)==1
-    path.write_text('global')
-    assert api['installed_hints'](home,time.monotonic()+5)['AGENTSTACK_RUNTIME_MODE']=='global'
-    assert len(calls)==2
-    path.chmod(0o666)
-    with pytest.raises(api['TargetError'],match='GLOBAL_TARGET_OWNERSHIP_UNKNOWN'):
-        api['installed_hints'](home,time.monotonic()+5)
-
-
-
 def test_window_selector_checks_every_current_pane_without_session_fallback(endpoint):
     transport,calls=fake_transport(endpoint,'$7\tMoved\t%1\t100\n$7\tMoved\t%4\t400\n')
-    with pytest.raises(ERROR,match='LEGACY_TARGET_IS_GLOBAL'):
-        API['legacy_admission'](transport,endpoint.parent,window='@8',operation='input',
-            api={'process_start':lambda *a,**kw:'start'},
-            proof_reader=lambda *a,**kw:[{'live':{'pane_id':'%4','pid':400,'process_start':'start'}}])
+    result=API['legacy_admission'](transport,endpoint.parent,window='@8',operation='input',
+        api={'process_start':lambda *a,**kw:'start'})
     assert calls[0][0][3:6]==['list-panes','-t','@8']
+    assert result['allowed'] is True and len(result['panes'])==2
 
 
 def test_window_selector_cli_success_has_literal_current_pane(cli_fixture):
@@ -491,15 +352,3 @@ def test_window_selector_cli_success_has_literal_current_pane(cli_fixture):
     assert value['allowed'] is True and value['operation']=='input'
     assert value['panes']==[{'session_id':'$0','session':'Control','pane_id':'%0',
         'pid':cli_fixture['pid'],'process_start':'fixture-start'}]
-
-
-@pytest.mark.parametrize('provider_state',['start-provider','absent'])
-def test_legacy_admission_rejects_the_global_runner_even_after_provider_exit(endpoint,provider_state):
-    transport,calls=fake_transport(endpoint,'$1\tAlpha\t%4\t310\n')
-    proof={'live':{'pane_id':'%4','pid':400,'process_start':'start-provider','launch_id':'launch','receipt_nonce':'nonce'},
-           'launch':{'launch_id':'launch','receipt_nonce':'nonce','execution':{'runner':{'pid':310,'process_start':'start-runner'}}}}
-    with pytest.raises(ERROR,match='^LEGACY_TARGET_IS_GLOBAL$'):
-        API['legacy_admission'](transport,endpoint.parent,session='Alpha',operation='input',
-            api={'process_start':lambda pid,**kw:'start-runner' if pid==310 else provider_state},
-            proof_reader=lambda *a,**kw:[proof])
-    assert len(calls)==1

@@ -119,8 +119,7 @@ def test_core_copy_leaves_provider_activation_to_the_gemini_transaction(tmp_path
         assert (ROOT / relative).is_file(), relative
         assert not (install_dir / relative).exists(), relative
     for relative in ("dashboard/server.py", "dashboard/display_cache.py", "dashboard/service_runner.py",
-                     "dashboard/global_page.py", "dashboard/global_shell.html", "dashboard/global_ui.js",
-                     "dashboard/global_ui.css", "dashboard/mail_flow.js", "dashboard/network_node.js", "dashboard/network_core.js",
+                     "dashboard/mail_flow.js", "dashboard/network_node.js", "dashboard/network_core.js",
                      "hooks/spawn_child.sh", "hooks/cleanup-child-agent.sh",
                      "hooks/project-context.sh"):
         assert (install_dir / relative).read_bytes() == (ROOT / relative).read_bytes(), relative
@@ -173,14 +172,8 @@ print(json.dumps(result))
         assert row["bytes"]>0 and row["sha256"]==hashlib.sha256(source.read_bytes()).hexdigest(), (logo,row)
     assert (install_dir / "dashboard" / "providers" / "codex_app.py").is_file()
     for source, installed in (
-        ("bin/lib/global-client-loader.sh", "global-client-loader.sh"),
         ("packages/agentstack_mail/src/agentstack_mail/schema_contract.py", "schema_contract.py"),
         ("packages/agentstack_mail/fixtures/global-server-s2a.json", "global-server-s2a.json"),
-        ("packages/agentstack_mail/src/agentstack_mail/global_s2b_contract.py", "global_s2b_contract.py"),
-        ("packages/agentstack_mail/src/agentstack_mail/global_s2c_contract.py", "global_s2c_contract.py"),
-        ("packages/agentstack_mail/fixtures/global-server-s2b.json", "global-server-s2b.json"),
-        ("packages/agentstack_mail/fixtures/global-server-s2c.json", "global-server-s2c.json"),
-        ("packages/agentstack_mail/fixtures/global-client-4b.json", "global-client-4b.json"),
     ):
         assert (install_dir / "bin/lib" / installed).read_bytes() == (ROOT / source).read_bytes()
 

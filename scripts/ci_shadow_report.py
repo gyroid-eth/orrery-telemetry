@@ -29,7 +29,6 @@ OS_MARKER = re.compile(
 EXTRA_MACOS_FILES = {
     "packages/agentstack_mail/tests/test_mail_p1_optimization.py",
     "packages/agentstack_mail/tests/test_mail_wake_param.py",
-    "tests/r2_tb_v3/test_classifier_v3_red.py",
     "tests/test_codex_reservation_guard.py",
     "tests/test_dashboard_graph_poll_cost.py",
     "tests/test_dashboard_theme_bridge.py",

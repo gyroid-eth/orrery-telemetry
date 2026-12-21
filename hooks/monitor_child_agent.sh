@@ -16,7 +16,6 @@
 
 set -euo pipefail
 _ags_monitor_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/../bin/lib" && pwd)"
-if [[ -f "$_ags_monitor_lib/global-client-loader.sh" ]]; then . "$_ags_monitor_lib/global-client-loader.sh"; fi
 if [[ -f "$_ags_monitor_lib/legacy-tmux-consumer.sh" ]]; then . "$_ags_monitor_lib/legacy-tmux-consumer.sh"; fi
 
 CHILD_NAME=""

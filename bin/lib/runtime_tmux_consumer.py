@@ -269,7 +269,8 @@ def main(argv):
         sys.stdout.write(result.stdout or '');sys.stderr.write(result.stderr or '')
         return result.returncode
     except api['TargetError'] as exc:
-        print(api['target_reason'](exc),file=sys.stderr)
+        reason=str(exc)
+        print(reason if reason in api['REASONS'] else 'TMUX_HELPER_FAILED',file=sys.stderr)
         return 2
     except (OSError,RuntimeError,ValueError,KeyError,TypeError):
         # Do not print the command/input or credentials in exception diagnostics.

@@ -973,8 +973,6 @@ def test_clean_home_install_uninstall_reinstall(tmp_path):
         check=True,
     )
 
-    shared_loader = install_dir / "src/agentstack_codex_app/_global-client-loader.sh"
-    assert shared_loader.read_bytes() == (ROOT / "bin/lib/global-client-loader.sh").read_bytes()
     env_file = install_dir / "env.sh"
     assert env_file.is_file()
     assert env_file.stat().st_mode & 0o777 == 0o600
@@ -1072,8 +1070,6 @@ def test_clean_home_install_uninstall_reinstall(tmp_path):
     assert not (cached / "src" / "agentstack_codex_app" / "mcp_server.py").exists()
     assert not (cached / "schemas").exists()
     assert (cached / "src" / "agentstack_codex_app" / "hook_entry.py").is_file()
-    assert (cached / "src" / "agentstack_codex_app" / "global_runtime.py").is_file()
-    assert (cached / "src" / "agentstack_codex_app" / "_global-client-loader.sh").is_file()
     assert (cached / "scripts" / "record-codex-session-index.py").is_file()
     assert (cached / "scripts" / "run-mcp.sh").is_file()
     assert str(install_dir) in (cached / "scripts" / "run-mcp.sh").read_text(encoding="utf-8")

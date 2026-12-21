@@ -368,7 +368,13 @@ def test_actual_renew_response_damage_is_refused(reserved,kind,damage):
 
 def test_old_hook_accepts_new_mail_response(reserved,tmp_path):
     hooks=tmp_path/'old-hooks';shutil.copytree(ROOT/'hooks',hooks)
-    (tmp_path/'bin').symlink_to(ROOT/'bin',target_is_directory=True)
+    bin_dir=tmp_path/'bin';lib_dir=bin_dir/'lib';lib_dir.mkdir(parents=True)
+    for entry in (ROOT/'bin').iterdir():
+        if entry.name!='lib':
+            (bin_dir/entry.name).symlink_to(entry)
+    for entry in (ROOT/'bin/lib').iterdir():
+        (lib_dir/entry.name).symlink_to(entry)
+    (lib_dir/'global-client-loader.sh').write_text('ags_client_entry() { return 125; }\n')
     # Last caller before #269. The frozen hook ignores the additive certificate.
     raw=(ROOT/'tests/fixtures/reservation-hook-before-269.sh').read_bytes()
     assert hashlib.sha256(raw).hexdigest()=='30fdcbb4f0f49481ff5c182fc31564b28e7af0dfb655d9e076cd4f0399a1b5a3'

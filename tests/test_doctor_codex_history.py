@@ -487,7 +487,7 @@ def test_unrelated_or_changed_hook_cannot_claim_protection(tmp_path, monkeypatch
 
 @pytest.mark.parametrize('missing', [
     'hooks/check-codex-file-reservation.py', 'hooks/codex_shell_targets.py',
-    'bin/lib/global-client-loader.sh', 'bin/lib/protected_roots.py', None,
+    'bin/lib/protected_roots.py', None,
 ])
 def test_trusted_metadata_cannot_hide_missing_core_files(tmp_path, monkeypatch, capsys, missing):
     import importlib.util
@@ -498,7 +498,7 @@ def test_trusted_metadata_cannot_hide_missing_core_files(tmp_path, monkeypatch, 
     core = tmp_path / 'core'
     for filename in (
         'hooks/check-codex-file-reservation.py', 'hooks/check-file-reservation.sh',
-        'hooks/codex_shell_targets.py', 'bin/lib/global-client-loader.sh', 'bin/lib/protected_roots.py',
+        'hooks/codex_shell_targets.py', 'bin/lib/protected_roots.py',
     ):
         if filename != missing:
             path = core / filename

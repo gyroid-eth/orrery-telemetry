@@ -1987,11 +1987,28 @@ def test_claude_rechecks_fold_target_before_paste(monkeypatch, tmp_path, change)
     assert len(loaded) == 1
 
 
+def _format_notification(message):
+    def line(value):
+        return ' '.join(str(value or '').replace('\x1b', '').split())
+    sender_row = message.get('sender')
+    sender = sender_row.get('name') if isinstance(sender_row, dict) else None
+    sender = sender or message.get('from') or message.get('sender_name') or message.get('sender_id')
+    ident = message.get('id')
+    number = int(ident) if isinstance(ident, (int, str)) and not isinstance(ident, bool) and str(ident).isdigit() else 0
+    tag = f" #{number}" if number > 0 else ""
+    text = f"ORRERY Mail notification: message{tag} from {line(sender)} [{line(message.get('importance', 'normal'))}]: {line(message.get('subject'))}."
+    body = message.get('body_md')
+    if isinstance(body, str) and len(body) <= 2000:
+        return text + ' Body (complete; no inbox fetch needed): ' + line(body.replace('\r', ' ').replace('\n', ' ⏎ '))
+    if isinstance(body, str):
+        return text + ' Body preview: ' + line(body[:2000].replace('\r', ' ').replace('\n', ' ⏎ ')) + ' Call the ORRERY Mail fetch_inbox tool to read the rest.'
+    return text + ' Please call the ORRERY Mail fetch_inbox tool to read it.'
+
+
 @pytest.mark.parametrize('length', [400, 1000, 2000, 2001])
 def test_claude_keeps_complete_mail_in_a_narrow_pane(monkeypatch, tmp_path, length):
-    formatter = runpy.run_path(str(ROOT / 'bin/lib/runtime_delivery.py'))['format_notification']
     body = '文' * (length - 1) + '終'
-    notice = formatter({'id': 42, 'from': 'Sender', 'subject': 'fixture', 'body_md': body})
+    notice = _format_notification({'id': 42, 'from': 'Sender', 'subject': 'fixture', 'body_md': body})
     result, pasted, waits = _submit_claude_at(
         monkeypatch, tmp_path, 85, 32, 3, notice, version='2.1.346', folded=length <= 2000)
     assert result == 'accepted' and not waits
@@ -2148,12 +2165,11 @@ def test_claude_shortens_the_subject_of_a_bodyless_notice_to_fit(monkeypatch, tm
 @pytest.mark.parametrize('hint_name', [None, 'NOTICE_PREVIEW_HINT', 'LEGACY_NOTICE_PREVIEW_HINT'])
 def test_claude_keeps_a_literal_preview_marker_in_a_complete_notice_subject(monkeypatch, tmp_path, hint_name):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
-    formatter = runpy.run_path(str(ROOT / 'bin/lib/runtime_delivery.py'))['format_notification']
     subject = 'Parser. Body preview: fixture'
     body = '確認してください。' * 100
     if hint_name:
         body += ' ' + submission[hint_name]
-    notice = formatter({'id':42, 'from':'Sender', 'importance':'high', 'subject':subject, 'body_md':body})
+    notice = _format_notification({'id':42, 'from':'Sender', 'importance':'high', 'subject':subject, 'body_md':body})
     head = 'ORRERY Mail notification: message #42 from Sender [high]: ' + subject
     assert notice == head + submission['NOTICE_COMPLETE'] + body
 
@@ -2257,9 +2273,8 @@ def test_notice_retry_can_verify_pre_upgrade_receipts(monkeypatch, tmp_path, sha
         old_source = old_text = header + '. ' + submission['LEGACY_NOTICE_FETCH_HINT']
         current_source = header + submission['NOTICE_FETCH']
     elif shape == 'runtime-preview-quoted-complete':
-        formatter = runpy.run_path(str(ROOT / 'bin/lib/runtime_delivery.py'))['format_notification']
         body = submission['NOTICE_COMPLETE'].strip() + ' ' + '確認してください。' * 300
-        current_source = formatter({'id':12, 'from':'Sender', 'subject':'Subject', 'body_md':body})
+        current_source = _format_notification({'id':12, 'from':'Sender', 'subject':'Subject', 'body_md':body})
         assert current_source.startswith(header + submission['NOTICE_PREVIEW'] + submission['NOTICE_COMPLETE'])
         assert current_source.endswith(' ' + new_hint)
         old_source = old_text = current_source.removesuffix(new_hint) + old_hint

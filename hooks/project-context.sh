@@ -111,8 +111,6 @@ PY
 # load env.sh with agentstack_load_installed_env, which keeps an explicit value
 # instead of letting env.sh overwrite it (issues #33 and #137).
 AGENTSTACK_INHERITED_SETTINGS="
-AGENTSTACK_RUNTIME_MODE
-AGENTSTACK_GLOBAL_SERVER_CONFIG
 AGENTSTACK_PROJECT_KEY
 AGENTSTACK_PROTECTED_ROOTS
 AGENTSTACK_EXTRA_PROTECTED_ROOTS
@@ -301,12 +299,7 @@ agentstack_load_top_level_env() {
     fi
     # Reject ambiguous legacy root declarations before the generic source.
     agentstack_installed_env_value AGENTSTACK_PROTECTED_ROOTS "$env_file" >/dev/null || return 1
-    if command -v ags_client_bootstrap >/dev/null 2>&1; then
-        shift
-        ags_client_bootstrap "$env_file" "$@" || return 1
-    else
-        agentstack_load_installed_env "$env_file" || return 1
-    fi
+    agentstack_load_installed_env "$env_file" || return 1
     # The legacy generic loader remains available to direct hooks/installers.
     # Managed launches use only EXTRAS as config, and retain incoming ROOTS
     # solely for the warning before replacing it with the resolved workspace.

@@ -61,7 +61,6 @@ def session_names() -> set[str] | None:
         api=_tmux_api(str(helper))
         home=Path(os.environ.get('AGENTSTACK_HOME',str(Path(__file__).resolve().parents[1])))
         consumer=api['LegacyConsumer'](home)
-        if not api['global_inventory'](home)['global_complete']:return None
         result=consumer.command(['list-sessions','-F','#{session_name}'])
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
         return None

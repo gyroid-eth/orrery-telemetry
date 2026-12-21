@@ -24,15 +24,6 @@ def test_own_page_local_clients_and_navigation_are_admitted(http_dashboard):
         assert request(port, path='/api/version', extra=headers)[0] == 200
 
 
-def test_global_static_shell_has_the_same_network_guard(http_dashboard, monkeypatch):
-    port, _ = http_dashboard
-    monkeypatch.setattr(dashboard, 'GLOBAL_MODE', True)
-    for path in ('/', '/theme_light.css'):
-        assert request(port, path=path, host=f'external.example:{port}')[0] == 403
-        assert request(port, path=path, origin='null')[0] == 403
-    assert request(port, path='/')[0] == 200
-
-
 def test_ambiguous_provenance_is_denied(http_dashboard):
     port, _ = http_dashboard
     for headers in ([('Sec-Fetch-Site', 'same-origin'), ('Sec-Fetch-Site', 'cross-site')],

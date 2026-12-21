@@ -1017,9 +1017,7 @@ report_wsl_anchor() {
     return 0
   fi
   local status_file="${AGENTSTACK_RUNTIME_DIR:-$INSTALL_DIR/runtime}/wsl-anchor/status.json"
-  if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" != legacy ]]; then
-    echo "note: WSL anchor is available in legacy dashboard mode"
-  elif [[ "${AGENTSTACK_WSL_ANCHOR:-1}" == "0" ]]; then
+  if [[ "${AGENTSTACK_WSL_ANCHOR:-1}" == "0" ]]; then
     echo "note: WSL anchor is off (AGENTSTACK_WSL_ANCHOR=0); keep an Ubuntu window open while agents work"
   else
     "$PYTHON_BIN" - "$status_file" <<'PYANCHOR'
@@ -1159,24 +1157,6 @@ PYEOF
   echo '<!-- What you did, what you expected, what you saw. Paste any error text. -->'
   echo
   echo "--- copy to here ---"
-fi
-
-# Local global-operation warnings remain available when Mail is offline.
-_ags_doctor_loader="$INSTALL_DIR/bin/lib/global-client-loader.sh"
-if [[ -f "$_ags_doctor_loader" ]]; then
-  . "$_ags_doctor_loader"
-  ags_client_select && _ags_doctor_rc=0 || _ags_doctor_rc=$?
-  if [[ "$_ags_doctor_rc" == 0 ]]; then
-    _ags_doctor_local="$(python3 "$INSTALL_DIR/bin/lib/runtime_client.py" doctor-local)" && _ags_doctor_local_rc=0 || _ags_doctor_local_rc=$?
-    if [[ "$_ags_doctor_local_rc" == 0 ]]; then
-      python3 -c 'import json,sys
-for item in json.loads(sys.argv[1]):
- target = {key:item[key] for key in ("launch_id","message_id") if key in item}
- print("WARN global operation: " + item["reason"] + "; target=" + json.dumps(target) + "; inspect with " + item["operation"] + ", then " + item["next"] + ". See docs/global-delivery-client.md")' "$_ags_doctor_local"
-    else
-      echo 'WARN global operation: local state could not be inspected'
-    fi
-  fi
 fi
 
 if [[ "$status" == 0 ]]; then
