@@ -26,7 +26,7 @@
  }
  const LANGUAGE_KEY='orrery.mobile.voice-language';
  const LANGUAGES=[
-  ['auto','自動','Auto language'],
+  ['auto','Auto','Auto language'],
   ['ja','JA','Japanese'],
   ['en','EN','English']
  ];

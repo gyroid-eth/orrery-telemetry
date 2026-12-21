@@ -356,7 +356,7 @@ async function runLanguage(){
  assert.equal(group?.role,'group');
  assert.equal(group['aria-label'],'Language');
  const pressed=s=>({auto:s.find('Auto language')['aria-pressed'],ja:s.find('Japanese')['aria-pressed'],en:s.find('English')['aria-pressed']});
- assert.equal(s1.find('Auto language').textContent,'自動');
+ assert.equal(s1.find('Auto language').textContent,'Auto');
  assert.equal(s1.find('Japanese').textContent,'JA');
  assert.equal(s1.find('English').textContent,'EN');
  assert.deepEqual(pressed(s1),{auto:'false',ja:'false',en:'false'});
