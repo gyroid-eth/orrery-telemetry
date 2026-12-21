@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 import pytest
 
@@ -352,3 +353,35 @@ def test_window_selector_cli_success_has_literal_current_pane(cli_fixture):
     assert value['allowed'] is True and value['operation']=='input'
     assert value['panes']==[{'session_id':'$0','session':'Control','pane_id':'%0',
         'pid':cli_fixture['pid'],'process_start':'fixture-start'}]
+
+
+def test_installed_runtime_tmux_exports_cockpit_compatibility_keys(tmp_path):
+    from _installed_client_payload import copy_client_library
+    installed = tmp_path / 'installed'
+    copy_client_library(installed)
+    api = runpy.run_path(str(installed / 'bin/lib/runtime_tmux.py'))
+    required = {
+        'legacy_transport',
+        'legacy_admission',
+        'result_schema',
+        'check_pinned_transport',
+        'global_proofs',
+        'REASONS',
+        'TargetError',
+        'installed_hints',
+        'Transport',
+        'panes',
+        'validate_socket',
+        'CONTRACT',
+        'CAPABILITIES',
+    }
+    assert required <= set(api), f'missing cockpit keys: {sorted(required - set(api))}'
+    assert {
+        'legacy-transport',
+        'legacy-target-admission',
+        'legacy-window-target-admission',
+    } <= set(api['CAPABILITIES'])
+    deadline = time.monotonic() + 5
+    assert api['installed_hints'](tmp_path, deadline) == {}
+    assert api['global_proofs'](tmp_path) == []
+    assert api['global_proofs'](tmp_path, api=None, deadline=deadline) == []

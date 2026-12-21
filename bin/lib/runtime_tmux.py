@@ -297,6 +297,17 @@ def panes(transport, *, session=None, pane=None, window=None, all_panes=False, d
     return rows
 
 
+# cockpit (gyroid-eth/orrery bridge/runtime_target.py) compatibility entry points; global storage no longer exists, so always empty.
+def installed_hints(home, deadline):
+    del home, deadline
+    return {}
+
+
+def global_proofs(client_home, *, api=None, deadline=None):
+    del client_home, api, deadline
+    return []
+
+
 def legacy_admission(transport, client_home, *, session=None, pane=None, window=None,
                      operation='capture', api=None, proof_reader=None, deadline=None):
     del client_home, proof_reader
