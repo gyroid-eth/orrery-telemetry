@@ -811,12 +811,12 @@ _AGY_QUOTA_RESET_RE = re.compile(
 )
 _AGY_QUOTA_CONTROLS_RE = re.compile(
     r"(?:keyboard:\s*)?↑/?↓\s+navigate\s+(?:[·•]\s+)?enter\s+(?:select|confirm)"
-    r"(?:\s+[·•]\s+esc\s+(?:cancel|exit|quit|back))?",
+    r"(?:\s+(?:[·•]\s+)?esc\s+(?:close|cancel|exit|quit|back))?",
     re.IGNORECASE,
 )
-_AGY_QUOTA_OPTION_RE = re.compile(r"([>›❯]\s+)?([1-9]\d?)[.)]\s+\S.*")
-_AGY_QUOTA_BAD_PREFIX_RE = re.compile(
-    r"^(?:[+❯›]|-(?!-)|@@\s|diff\s+--git\b|>(?!\s*[1-9]\d?[.)]\s))")
+_AGY_QUOTA_BAD_PREFIX_RE = re.compile(r"^(?:[+❯›]|-(?!-)|@@\s|diff\s+--git\b)")
+_AGY_QUOTA_DIVIDER_RE = re.compile(r"^[─━╭╮╰╯═]{8,}$")
+_AGY_QUOTA_CURSOR_RE = re.compile(r"^>\s+\S")
 
 
 def _strip_box(row):
@@ -826,78 +826,29 @@ def _strip_box(row):
     return text
 
 
-def _has_unmatched_fence(lines):
-    """True when a code fence is open or its opener was clipped off the top."""
-    fence = ""
-    for line in lines:
-        marker = _PANE_CODE_FENCE_RE.fullmatch(line)
-        if not marker or (marker[1][0] == "`" and "`" in marker[2]):
-            continue
-        delimiter, info = marker[1], marker[2].strip()
-        if fence and delimiter.startswith(fence) and not info:
-            fence = ""
-        elif not fence:
-            fence = delimiter
-    return bool(fence)
-
-
-def _has_framed_composer(lines):
-    """True when a framed prompt composer (empty or carrying a draft) appears."""
-    for index, raw in enumerate(lines):
-        if not re.fullmatch(r"[─━]{8,}", raw.strip()):
-            continue
-        inner = index + 1
-        while inner < len(lines) and not lines[inner].strip():
-            inner += 1
-        if inner >= len(lines) or not re.match(r"^[>❯›](?:\s|$)", lines[inner].strip()):
-            continue
-        end = inner + 1
-        while end < len(lines) and not re.fullmatch(r"[─━]{8,}", lines[end].strip()):
-            end += 1
-        if end < len(lines):
-            return True
-    return False
-
-
-def _agy_quota_menu_start(rows):
-    """Start index of the contiguous 1..N option list ending before controls."""
-    selected = 0
-    index = len(rows) - 1
-    numbers = []
-    while index > 0:
-        row = rows[index - 1]
-        match = _AGY_QUOTA_OPTION_RE.fullmatch(row)
-        if match:
-            index -= 1
-            selected += bool(match[1])
-            numbers.append(int(match[2]))
-            continue
-        if (index >= 2 and rows[index - 1]
-                and not _AGY_QUOTA_BAD_PREFIX_RE.match(row)
-                and not _AGY_QUOTA_HEADING_RE.search(row)
-                and not _AGY_QUOTA_BODY_RE.search(row)
-                and _AGY_QUOTA_OPTION_RE.fullmatch(rows[index - 2])):
-            index -= 1
-            continue
-        break
-    if selected == 1 and len(numbers) >= 2 and numbers == list(range(len(numbers), 0, -1)):
-        return index
+def _agy_quota_controls_start(indexed):
+    """Return the index in ``indexed`` where the trailing controls line starts."""
+    last = " ".join(indexed[-1][1].split()).replace(" • ", " · ")
+    if not _AGY_QUOTA_BAD_PREFIX_RE.match(indexed[-1][1]) and _AGY_QUOTA_CONTROLS_RE.fullmatch(last):
+        return len(indexed) - 1
+    if len(indexed) >= 2 and not _AGY_QUOTA_BAD_PREFIX_RE.match(indexed[-2][1]):
+        joined = " ".join(f"{indexed[-2][1]} {indexed[-1][1]}".split()).replace(" • ", " · ")
+        if _AGY_QUOTA_CONTROLS_RE.fullmatch(joined):
+            return len(indexed) - 2
     return None
 
 
 def agy_quota_limit(text):
     """Detect Antigravity CLI's active quota-limit selection screen.
 
-    Requires the modal's own navigation/select controls, a contiguous 1..N
-    option list with a single cursor, and the quota-limit notice directly above
-    those options.  Returns ``{"reset": <bounded time or "">}`` or ``None``.
+    Inspects only the trailing modal block below the input divider (ignoring
+    scrollback, code fences, and the composer above it).  Requires the modal's
+    own navigation/select controls, a quota-limit header at the top of that
+    block, and selectable choices with a single ``>`` cursor.
     """
     if not isinstance(text, str) or not text:
         return None
     lines = normalize(text).splitlines()
-    if _has_unmatched_fence(lines):
-        return None
-    fenced = pane_fenced_rows(lines)
     window_start = max(0, len(lines) - 45)
     indexed = [(i, _strip_box(lines[i])) for i in range(window_start, len(lines)) if lines[i].strip()]
     if not indexed:
@@ -907,62 +858,58 @@ def agy_quota_limit(text):
         indexed = indexed[:-1]
     if len(indexed) < 4:
         return None
-    tail_rows = [row for _, row in indexed]
-    if (agy_url_approval(tail_rows) or agy_mcp_approval(tail_rows)
-            or agy_command_approval(tail_rows) or approval_menu(lines[window_start:])):
+    controls_at = _agy_quota_controls_start(indexed)
+    if controls_at is None or controls_at == 0:
         return None
-    if any("esc to interrupt" in row.casefold() for row in tail_rows[-6:]):
-        return None
-    if _has_framed_composer(lines[max(0, len(lines) - 16):]):
-        return None
-    if (any(" ".join(row.split()).casefold() == "mcp servers" for row in tail_rows[-12:])
-            and re.search(r"\besc\s+exit\b", tail_rows[-1], re.I)):
-        return None
-    controls = " ".join(tail_rows[-1].split()).replace(" • ", " · ")
-    if not _AGY_QUOTA_CONTROLS_RE.fullmatch(controls):
-        return None
-    menu_start = _agy_quota_menu_start(tail_rows)
-    if menu_start is None or menu_start == 0:
-        return None
-    # Take only the contiguous header block directly above the options.
-    first_option_line = indexed[menu_start][0]
-    header_entries = []
+    # Walk upward only inside the trailing modal block, stopping at the divider
+    # below any composer, at 2+ consecutive blank lines, or after 20 rows.
+    first_controls_line = indexed[controls_at][0]
+    body_entries = []
     blank_gap = 0
-    cursor = first_option_line - 1
-    while cursor >= window_start and len(header_entries) < 6:
+    cursor = first_controls_line - 1
+    while cursor >= window_start and len(body_entries) < 20:
         raw = lines[cursor]
         if not raw.strip():
             blank_gap += 1
-            if header_entries or blank_gap > 1:
+            if blank_gap >= 2:
                 break
             cursor -= 1
             continue
         stripped = _strip_box(raw)
-        if re.fullmatch(r"[─━╭╮╰╯═]+", stripped):
+        if _AGY_QUOTA_DIVIDER_RE.fullmatch(stripped):
             break
-        header_entries.append((cursor, stripped))
+        blank_gap = 0
+        body_entries.append((cursor, stripped))
         cursor -= 1
-    header_entries.reverse()
-    if not header_entries:
+    body_entries.reverse()
+    if len(body_entries) < 3:
         return None
-    block_start = header_entries[0][0]
-    if any(i in fenced for i in range(block_start, indexed[-1][0] + 1)):
+    modal_entries = [*body_entries, *indexed[controls_at:]]
+    fenced = pane_fenced_rows(lines)
+    if any(i in fenced for i, _ in modal_entries):
         return None
-    option_entries = indexed[menu_start:-1]
-    for _, row in (*header_entries, *option_entries, indexed[-1]):
-        if _AGY_QUOTA_BAD_PREFIX_RE.match(row):
+    for _, row in modal_entries:
+        if _AGY_QUOTA_BAD_PREFIX_RE.match(row) or "esc to interrupt" in row.casefold():
             return None
-    header_text = " ".join(row for _, row in header_entries)
-    option_text = " ".join(row for _, row in option_entries)
-    body = _AGY_QUOTA_BODY_RE.search(header_text)
-    if body is None:
+    rows = [row for _, row in body_entries]
+    # Check only the top of the modal block for the heading/body lines.
+    top = rows[:3]
+    heading_idx = next((i for i, row in enumerate(top) if _AGY_QUOTA_HEADING_RE.fullmatch(row)), None)
+    body_idx = next((i for i, row in enumerate(top) if _AGY_QUOTA_BODY_RE.match(row)), None)
+    if body_idx is None:
         return None
-    heading_line = next((i for i, row in header_entries if _AGY_QUOTA_HEADING_RE.search(row)), None)
-    body_line = next((i for i, row in header_entries if _AGY_QUOTA_BODY_RE.search(row)), None)
-    reset_match = _AGY_QUOTA_RESET_RE.search(header_text) or _AGY_QUOTA_RESET_RE.search(option_text)
-    has_close_heading = (heading_line is not None
-                         and (body_line is None or abs(body_line - heading_line) <= 4))
-    if not has_close_heading and reset_match is None:
+    # Option lines sit below the heading/body; allow a wrapped reset line.
+    option_start = body_idx + 1
+    if option_start < len(rows) and not _AGY_QUOTA_CURSOR_RE.match(rows[option_start]):
+        if re.fullmatch(r"\d{1,2}:\d{2}(?:\s?(?:AM|PM))?(?:\s+[A-Z]{2,5})?", rows[option_start], re.I):
+            option_start += 1
+    option_rows = rows[option_start:]
+    if len(option_rows) < 2 or sum(1 for row in option_rows if _AGY_QUOTA_CURSOR_RE.match(row)) != 1:
+        return None
+    modal_text = " ".join(rows)
+    reset_match = _AGY_QUOTA_RESET_RE.search(modal_text)
+    has_close_heading = heading_idx is not None and 0 <= body_idx - heading_idx <= 2
+    if not has_close_heading and (body_idx != 0 or reset_match is None):
         return None
     reset = " ".join(reset_match.group(1).split())[:40] if reset_match else ""
     return {"reset": reset}

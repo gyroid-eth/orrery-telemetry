@@ -16,6 +16,7 @@ from hooks import gemini_interactive as agy
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 GEMINI_SPAWN = ROOT / "hooks" / "spawn_gemini_preregistered.sh"
 IDENTITY = "FixtureAgy|$1|1|2"
+REAL_QUOTA_PANE = (ROOT / "tests" / "fixtures" / "agy-quota-limit-pane.txt").read_text(encoding="utf-8")
 
 QUOTA_SCREEN = (
     "Antigravity CLI quota limit reached\n"
@@ -126,6 +127,31 @@ def _capture_exit_kills(monkeypatch, killed) -> None:
     monkeypatch.setattr(server, "os", SimpleNamespace(**{
         **vars(server.os), "kill": lambda pid, sig: killed.append((pid, sig)),
     }))
+
+
+def test_terminal_state_detects_real_wsl_quota_pane_fixture() -> None:
+    api = runpy.run_path(str(ROOT / "dashboard" / "terminal_state.py"))
+    detect = api["agy_quota_limit"]
+    assert detect(REAL_QUOTA_PANE) == {"reset": "11:25 AM"}
+    # An unclosed code fence earlier in scrollback must not hide the live modal.
+    assert detect("```\nold log\n" + REAL_QUOTA_PANE) == {"reset": "11:25 AM"}
+    # Cursor moved to another choice still matches.
+    moved = REAL_QUOTA_PANE.replace("> Upgrade your plan", "  Upgrade your plan").replace(
+        "  Not now", "> Not now"
+    )
+    assert detect(moved) == {"reset": "11:25 AM"}
+    # Wrapped controls footer in a narrow pane still matches.
+    wrapped_controls = REAL_QUOTA_PANE.replace(
+        "Keyboard: ↑/↓ Navigate  enter Select  esc Close",
+        "Keyboard: ↑/↓ Navigate\n  enter Select  esc Close",
+    )
+    assert detect(wrapped_controls) == {"reset": "11:25 AM"}
+    # Also recognized by human_wait as a quota_limit wait screen.
+    evidence = human_wait.observe(REAL_QUOTA_PANE, "agy", "wait")
+    assert evidence == human_wait.Screen(
+        "quota_limit",
+        ("Antigravity CLI quota limit reached", "Wait until quota resets 11:25 AM"),
+    )
 
 
 def test_terminal_state_detects_quota_screen_and_reset_time() -> None:
