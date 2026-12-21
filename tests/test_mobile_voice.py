@@ -334,7 +334,7 @@ def test_converse_voice_tag_turns():
         assert 'voice-turns ok' in result.stdout
 
 
-@pytest.mark.parametrize('case', ['accepted', 'refused', 'unknown', 'unsupported'])
+@pytest.mark.parametrize('case', ['accepted', 'refused', 'unknown', 'unsupported', 'expired', 'draft', 'null'])
 def test_converse_while_working(case):
     if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
         pytest.skip('Node with WebSocket required')
@@ -343,7 +343,7 @@ def test_converse_while_working(case):
         with serving(reader(upstream)) as port:
             subprocess.run(['node', str(Path(__file__).with_name('mobile_voice.mjs')), str(port), 'steer-' + case],
                            timeout=10, check=True)
-        assert gateway.frames.count('tts:say:Preston:Offline mode works.') == 1
+        assert gateway.frames.count('tts:say:Preston:Offline mode works.') == (2 if case == 'refused' else 1)
 
 
 def test_converse_mode_starts_without_confirmation():

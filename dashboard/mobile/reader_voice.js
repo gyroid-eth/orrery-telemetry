@@ -223,7 +223,7 @@
    details=false;
    if(s.chat===chat){paint();return}
    if(s.speech)diagnostic(s,'mode_change');
-   s.chat=chat;s.caption='';s.waiting=false;s.sending=false;s.next='';s.guided=false;s.interrupted=false;
+   s.chat=chat;s.caption='';s.reply=null;s.outbox=null;s.guided=false;s.interrupted=false;
    reader.playback(null);clearTimeout(s.poll);
    stopSource(s);s.speech=false;
    if(s.ready){
@@ -243,54 +243,90 @@
     else status(s,'Ready');
     return;
    }
-   let generation=s.generation;
-   const current=()=>valid(s)&&s.chat&&generation===s.generation;
-   if(s.sending){
-    s.next=(s.next?s.next+' ':'')+value;
-    status(s,'Thinking','Holding follow-up');
+   if(s.outbox){
+    s.outbox.text+=(s.outbox.text?' ':'')+value;
     return;
    }
-   // Keep capture live through prepare, commit and the reply wait. Only the
-   // newest utterance may start playback, even if an older poll was queued.
+   // A playback boundary advances the audio generation. It must not discard
+   // held speech. Mode changes explicitly invalidate the outbox instead.
+   const box=s.outbox={text:value};
+   const current=()=>s.outbox===box&&valid(s)&&s.chat;
+   const failed=note=>{
+    if(current()&&!s.speech){s.caption='';status(s,'Ready',note||'Not sent · Check terminal')}
+   };
+   try{
+    while(current()&&box.text){
+     // Keep one marker through a refused steer and its deferred retry.
+     const marker='[Voice '+crypto.randomUUID().slice(0,8);
+     const deadline=Date.now()+120000;
+     let followUp=!!s.reply||reader.working(),attempted=false,retries=0,draining=null;
+     while(current()){
+      if(Date.now()>=deadline)return failed();
+      const working=reader.working();
+      const wire=box.text+voiceTagSuffix(s,marker);
+      const steer=working&&!attempted&&reader.canSteer(wire);
+      followUp||=working;
+      if(working)draining=null;
+      else if(s.reply&&s.reply!==draining){
+       // The 350 ms reply check reads a local page. Give Reader one real
+       // history refresh after work ends before retiring the earlier reply.
+       draining=s.reply;
+       draining.after=Date.now();
+       draining.checked=false;
+      }
+      if(s.speech||!steer&&(working||s.reply&&!s.reply.checked)){
+       if(!s.speech)status(s,'Thinking','Waiting to send follow-up');
+       await new Promise(resolve=>setTimeout(resolve,350));
+       continue;
+      }
+      const body=box.text;
+      box.text='';s.caption=body;status(s,'Thinking');
+      const pending=await reader.send(body,current,wire,steer,followUp,()=>!s.speech&&Date.now()<deadline);
+      if(!current())return;
+      if(!pending||pending.note)return failed(pending?.note);
+      if(!pending.retry){
+       s.guided=true;s.interrupted=false;
+       watchReply(s,pending,followUp);
+       break;
+      }
+      if(!steer&&++retries>2)return failed();
+      box.text=body+(box.text?' '+box.text:'');
+      attempted=true;followUp=true;
+      if(!steer)await new Promise(resolve=>setTimeout(resolve,1000));
+     }
+    }
+   }finally{
+    if(s.outbox===box)s.outbox=null;
+   }
+  }
+  function watchReply(s,pending,followUp){
    clearTimeout(s.poll);reader.playback(null);
-   const marker='[Voice '+crypto.randomUUID().slice(0,8);
-   const wire=value+voiceTagSuffix(s,marker);
-   const continuing=s.waiting;
-   s.waiting=true;s.sending=true;s.caption=value;status(s,'Thinking');
-   const pending=await reader.send(value,current,continuing,()=>status(s,'Thinking','Waiting to send follow-up'),wire);
-   if(!current())return;
-   s.sending=false;
-   if(!pending){close('Auto-send stopped. Check the draft or receipt.');return}
-   if(!pending.unconfirmed){s.guided=true;s.interrupted=false;}
-   if(s.next){
-    const next=s.next;s.next='';
-    return deliver(s,next);
-   }
-   if(pending.unconfirmed){
-    s.waiting=false;s.caption='';status(s,'Ready','Delivery unconfirmed. Check the terminal.');
-    return;
-   }
-   status(s,'Thinking');
-   // Allow three history polls for a recorded prompt. A confirmed turn
-   // may take longer to finish.
+   const watch=s.reply={};
+   const current=()=>s.reply===watch&&valid(s)&&s.chat;
    const started=Date.now();
    function speak(text){
     if(!current()||s.speech)return;
     reader.playback(null);
-    s.waiting=false;s.speech=true;s.caption=text.slice(0,1800).replace(/[\uD800-\uDBFF]$/u,'');
+    s.reply=null;s.speech=true;s.caption=text.slice(0,1800).replace(/[\uD800-\uDBFF]$/u,'');
     s.ws.send('reply');boundary(s,'playback','pause');
     s.ws.send('tts:say:Preston:'+s.caption);watchClip(s);
    }
    function reply(){
     if(!current())return;
+    if(s.speech){s.poll=setTimeout(reply,350);return}
     const elapsed=Date.now()-started;
-    const text=reader.reply(pending,elapsed>=15000);
+    const historyAt=reader.historyAt();
+    watch.checked=!watch.after||historyAt==null||historyAt>=watch.after||Date.now()-watch.after>=6500;
+    const text=reader.reply(pending,elapsed>=(followUp?180000:15000));
     if(text===false||elapsed>=180000){
      // Discard queued speech on both ends before accepting another turn.
      boundary(s,'barge_in','listen');
-     generation=s.generation;
-     s.waiting=false;s.caption='';
-     reader.playback(value=>button('play','Play reply',()=>speak(value)));
+     s.reply=null;s.caption='';
+     const generation=s.generation;
+     reader.playback(value=>button('play','Play reply',()=>{
+      if(!valid(s)||!s.chat||generation!==s.generation||s.reply||s.outbox)return;
+      s.reply=watch;speak(value);
+     }));
      status(s,'Ready','Tap play on a reply.');
      return;
     }
@@ -405,7 +441,7 @@
    if(s.ws.bufferedAmount>64000){close('Audio connection stalled.');return}
    if(data.pcm){
     s.ws.send(data.pcm);
-    if(s.waiting)return;
+    if(s.reply||s.outbox)return;
     if(data.level>.018)s.lastVoice=Date.now();
     if(Date.now()-s.lastVoice<450)status(s,'Listening');
     else if(s.status==='Listening')status(s,'Ready');

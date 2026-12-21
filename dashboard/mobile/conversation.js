@@ -2109,7 +2109,15 @@ function voiceReply(item,promptExpired=false){
  if(!prompt)return promptExpired?false:null;
  const replies=arrivals.slice(arrivals.indexOf(prompt)+1)
   .filter(e=>e.role==='assistant'&&e.variant!=='update'&&e.text?.trim());
- return replies.length>1?false:replies[0]?.text.trim()||null;
+ if(replies.length>1){
+  // A working turn can emit several answers between Reader polls. Only
+  // combine new replies after the verified prompt, within one turn.
+  const span=latestPage.slice(latestPage.indexOf(prompt)+1,latestPage.indexOf(replies.at(-1))+1);
+  if(!item.voiceFollowUp||span.some(e=>item.before.has(e.id)||e.step_turn||e.step_boundary||
+     e.kind==='mail'||e.kind==='text'&&e.role==='user'))return false;
+  return replies.map(e=>e.text.trim()).join(' ');
+ }
+ return replies[0]?.text.trim()||null;
 }
 function finishPending(item,accepted,queueAction=null){
  if(!item||item.owner!==root||item.recorded)return;
@@ -2149,5 +2157,5 @@ document.addEventListener('visibilitychange',()=>{
   restore();poll();
  }
 });window.addEventListener('pagehide',unmount);
-window.OrreryMobileConversation={enabled,mount,element,unmount,addPending,beginPending,finishPending,voiceRecord,voiceReply,setVoicePlayback,restore,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection};
+window.OrreryMobileConversation={enabled,mount,element,unmount,addPending,beginPending,finishPending,voiceRecord,voiceReply,voiceHistoryAt:()=>lastRecordPoll,setVoicePlayback,restore,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection};
 })();

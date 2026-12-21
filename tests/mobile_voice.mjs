@@ -148,6 +148,10 @@ function olderPages(){
  assert.equal(delayed.voiceReply(waiting),'Current answer');
  delayed.append([base,...fresh,entry('extra','assistant','Another reply')],null);
  assert.equal(delayed.voiceReply(waiting),false);
+ waiting.voiceFollowUp=true;
+ assert.equal(delayed.voiceReply(waiting),'Current answer Another reply');
+ delayed.append([base,...fresh,{id:'end',kind:'system',step_turn:{phase:'end'}},entry('later','assistant','Different turn')],null);
+ assert.equal(delayed.voiceReply(waiting),false);
  delayed.append(fresh,null);
  assert.equal(delayed.voiceReply(waiting),false,'Refuse a page with no pre-send boundary');
 }
@@ -199,6 +203,7 @@ async function run(harness,peer,lang){
  const r=record();
  if(scenario!=='empty')r.append([entry('base','assistant','Earlier answer')],null);
  const history={enabled:async()=>true,mount(){},element:()=>new Element(),unmount(){},restore(){},voiceRecord:()=>[1,harness],
+  voiceHistoryAt:()=>scenario==='steer-refused'?state.historyAt||1:undefined,
   setVoicePlayback:r.setVoicePlayback,beginPending:r.beginPending,finishPending(item,ok){
    if(!follow)assert.ok(ok);
    r.finishPending(item,ok);
@@ -253,8 +258,8 @@ async function run(harness,peer,lang){
   },
   AGENTSTACK_DEMO:{portraitURL:()=>''},OrreryMobileConversation:history,
   OrreryMobileProfile:{target:()=>peer?{isRemote:true,baseName:name,relayPrefix:prefix,machine:{name:'East'}}:null},
-  OrreryMobileAgent:{forName:()=>({harness:scenario==='steer-unsupported'?'other':harness,
-   running:true,state:state.working?'work':'wait'})},
+  OrreryMobileAgent:{forName:()=>({harness:['steer-unsupported','steer-expired'].includes(scenario)?'other':harness,
+   running:true,state:state.working?'work':state.activity||'wait'})},
   fetch:async(url,options)=>{
    const op=url.split('/').pop(),body=options.body?JSON.parse(options.body):null;
    calls.push({op,url,body});
@@ -274,6 +279,7 @@ async function run(harness,peer,lang){
    if(state.modeSent&&['commit','status'].includes(op)){
     value.intent='i';
     if(scenario==='steer-refused')value.state='refused';
+    if(scenario==='steer-draft')Object.assign(value,{state:'refused',error:'editor-not-empty'});
     if(scenario==='steer-unknown'){value.state='unknown';delete value.commit_received_ms}
    }
    return {ok:true,text:async()=>JSON.stringify(value)};
@@ -386,6 +392,10 @@ async function run(harness,peer,lang){
   await wait(()=>state.asked);
   assert.equal(state.mode.mode,'listen');
   state.working=true;
+  if(scenario==='steer-null'){
+   const field=doc.querySelector('#terminal-text');
+   field.value='Manual draft';field.oninput();
+  }
   pcm();
   if(scenario==='steer-unsupported'||scenario==='steer-refused'){
    await wait(()=>sheet.find(e=>e.textContent==='Waiting to send follow-up'));
@@ -393,8 +403,45 @@ async function run(harness,peer,lang){
    assert.deepEqual(modes(),before);
    assert.equal(commits(),before.length);
    state.working=false;
-   await wait(()=>state.plays===1);
+   if(scenario==='steer-unsupported'){
+    state.activity='unknown';
+    pcm();
+   }else{
+    await delay(850);
+    assert.equal(commits(),before.length,'A local poll is not a history refresh');
+    state.historyAt=Date.now();
+    r.append([...r.events,entry('priorAnswer','assistant','Offline mode works.')],null);
+    await wait(()=>state.plays===1);
+    await delay(450);
+    assert.equal(commits(),before.length,'Do not send over the earlier reply');
+    for(let i=1;i<=3;i++){
+     state.source.onended();
+     await wait(()=>i===3?state.mode.mode==='listen':state.plays===i+1);
+    }
+   }
+   await wait(()=>state.plays===(scenario==='steer-refused'?4:1));
    assert.deepEqual(modes(),[...before,'normal']);
+   if(scenario==='steer-unsupported')assert.equal(calls.filter(c=>c.op==='prepare').at(-1).body.text.replace(VOICE_TAG,''),
+    'Check offline mode Check offline mode');
+  }else if(['steer-expired','steer-draft','steer-null'].includes(scenario)){
+   if(scenario==='steer-expired'){
+    await wait(()=>sheet.find(e=>e.textContent==='Waiting to send follow-up'));
+    state.elapsed=121000;
+   }
+   const note=scenario==='steer-draft'?'Check terminal draft':'Not sent · Check terminal';
+   await wait(()=>sheet.find(e=>e.textContent===note));
+   await delay(450);
+   assert.equal(commits(),scenario==='steer-draft'?2:1);
+   assert.ok(find('End voice'));
+   assert.ok(!track.stopped);
+   if(scenario==='steer-draft'||scenario==='steer-null'){
+    const field=doc.querySelector('#terminal-text');
+    field.value='';field.oninput();
+   }
+   state.working=false;
+   await state.ws.onmessage({data:JSON.stringify({generation:state.mode.generation,text:'Another question'})});
+   await wait(()=>state.plays===1);
+   assert.equal(calls.filter(c=>c.op==='prepare').at(-1).body.text.replace(VOICE_TAG,''),'Another question');
   }else if(scenario==='steer-unknown'){
    await wait(()=>sheet.find(e=>e.textContent==='Delivery unconfirmed. Check the terminal.'));
    assert.equal(calls.filter(c=>c.op==='status').length,1);

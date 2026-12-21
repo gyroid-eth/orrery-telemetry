@@ -1339,62 +1339,44 @@ function dictate(value){
  field.oninput();
  return true;
 }
-async function sendVoice(value,current,continuing,holding,wire=value){
+function canSteerVoice(value){
+ const candidate=currentSteerTarget(value);
+ return !!candidate&&!candidate.reason&&candidate.draft===value;
+}
+async function sendVoice(value,current,wire,steer,followUp,ready){
  // Keep an uncertain receipt available for inspection until the next utterance.
  if(phase==='unknown'&&receipt?.voiceFollowUp&&current()&&!operationController){
   receipt=null;phase='editing';sendFeedback?.reset();render();
  }
- const settleUntil=continuing&&!agentWorking()?Date.now()+2500:0;
- const waiting=agent=>agent?.running===true&&!agent.stale&&agent.state==='wait';
- let deferred=continuing||agentWorking(),attempted=false;
- while(current()){
-  if(text||attachments.length||attachmentController||pendingAttachmentSelection||replyReference||
-     !['editing','accepted','refused'].includes(phase))return null;
-  const agent=window.OrreryMobileAgent?.forName(name);
-  if(agent?.state==='work'||agent?.stale)deferred=true;
-  const candidate=!attempted&&currentSteerTarget(wire);
-  const steer=candidate&&!candidate.reason&&candidate.draft===wire;
-  if(deferred&&!steer&&(Date.now()<settleUntil||!waiting(agent))){
-   holding();
-   await new Promise(resolve=>setTimeout(resolve,350));
-   continue;
+ if(!current()||text||attachments.length||attachmentController||pendingAttachmentSelection||replyReference||
+    !['editing','accepted','refused'].includes(phase)||!validText(wire)||!dictate(value))return null;
+ const intent=await reviewInput(null,false,steer?'steer':null,current,wire);
+ if(!current())return null;
+ if(intent&&prepared===intent&&phase==='review'){
+  if(prepared.question||prepared.text!==wire||text!==value||attachments.length||replyReference){
+   cancelIntent();phase='editing';render();return null;
   }
-  if(!validText(wire)||!dictate(value))return null;
-  const intent=await reviewInput(null,false,steer?'steer':null,current,wire);
-  if(!current())return null;
-  if(intent&&prepared===intent&&phase==='review'){
-   if(prepared.question||prepared.text!==wire||text!==value||attachments.length||replyReference){
-    cancelIntent();phase='editing';render();return null;
-   }
-   if(!steer&&(deferred?!waiting(window.OrreryMobileAgent?.forName(name)):agentWorking())){
-    cancelIntent();phase='editing';
-   }else{
-    await send(true,deferred);
-    if(!current())return null;
-    // A read-only lookup can settle a lost acknowledgement. Never repeat an
-    // uncertain key. A receipt without a destination clock cannot drive TTS.
-    if(deferred&&phase==='unknown')await status();
-    if(!current())return null;
-    if(phase==='accepted')return receipt?.pending;
-    if(deferred&&phase==='unknown')return {unconfirmed:true};
-    if(!steer){
-     if(!deferred||phase!=='refused'||!receipt?.busy)return null;
-     holding();
-     await new Promise(resolve=>setTimeout(resolve,1000));
-     if(!current())return null;
-    }
-   }
-  }else if(!steer)return null;
-  // A refused steer restores its exact draft. Only reclaim that draft, never
-  // any text the user edited. Re-prepare normally once the same pane is idle.
-  if(text!==value||!['editing','refused'].includes(phase))return null;
-  cancelIntent();text='';phase='editing';message='';render();
-  attempted=true;deferred=true;
- }
- return null;
+  if(!ready()||steer!==agentWorking()){
+   cancelIntent();phase='editing';
+  }else{
+   await send(true,followUp);
+   if(!current())return null;
+   if(followUp&&phase==='unknown')await status();
+   if(!current())return null;
+   if(phase==='accepted')return receipt?.pending;
+   if(phase==='unknown')return {note:'Delivery unconfirmed. Check the terminal.'};
+   if(receipt?.error==='editor-not-empty')return {note:'Check terminal draft'};
+   if(!steer&&!(followUp&&phase==='refused'&&['input_busy','busy','editor-not-ready'].includes(receipt?.error)))return null;
+  }
+ }else if(!steer)return null;
+ // A refusal restores the draft. Only reclaim the original, untouched text.
+ if(text!==value||!['editing','refused'].includes(phase))return null;
+ cancelIntent();text='';phase='editing';message='';render();
+ return {retry:true};
 }
 const voice=window.OrreryReaderVoice?.create({target:voiceTarget,recipient:()=>name,
- draft:dictate,send:sendVoice,reply:(item,expired)=>conversation()?.voiceReply(item,expired),
+ draft:dictate,send:sendVoice,working:agentWorking,canSteer:canSteerVoice,
+ historyAt:()=>conversation()?.voiceHistoryAt?.(),reply:(item,expired)=>conversation()?.voiceReply(item,expired),
  playback:factory=>conversation()?.setVoicePlayback(factory)});
 const referenceCurrent=value=>!value||value.target===referenceTarget()&&value.value.isCurrent();
 const referenceError=()=>replyReference&&!referenceCurrent(replyReference)?'Target or conversation changed. Remove this reference and select again.':'';
@@ -2323,8 +2305,11 @@ async function send(voiceSend=false,followUp=false){
   const result=await request('commit',{epoch:p.epoch,intent:p.intent,confirmation:p.confirmation},controller,7000,p.mode==='steer');
   if(g!==generation||!sheet.open||document.hidden)return;
   if(result.intent!==p.intent||result.mode!==p.mode||result.target?.revision!==p.target.revision||!sameTarget(result.target))throw Error('unavailable');
-  if(voiceSend===true&&p.pending)p.pending.commitMs=result.commit_received_ms;
-  if(p.voiceFollowUp)p.busy=['input_busy','busy','editor-not-ready','editor-not-empty'].includes(result.error);
+  if(voiceSend===true&&p.pending){
+   p.pending.commitMs=result.commit_received_ms;
+   p.pending.voiceFollowUp=p.voiceFollowUp;
+  }
+  if(p.voiceFollowUp)p.error=result.error;
   phase=result.state==='accepted'?'accepted':result.state==='refused'||result.state==='cancelled'||result.state==='expired'?'refused':'unknown';
   showSendReceipt(p);
  }catch(_){if(g===generation&&sheet.open){phase=commitStarted?'unknown':'refused';showSendReceipt(p);}}
@@ -2365,6 +2350,7 @@ async function status(){
  try{const result=await request('status',{epoch:p.epoch,intent:p.intent},controller,8000,p.mode==='steer');
   if(g!==generation||!sheet.open)return;
   if(result.intent!==p.intent||result.mode!==p.mode||result.target?.revision!==p.target.revision||!sameTarget(result.target))throw Error('unavailable');
+  if(p.voiceFollowUp)p.error=result.error;
   phase=result.state==='accepted'?'accepted':result.state==='refused'||result.state==='cancelled'||result.state==='expired'?'refused':'unknown';
   showSendReceipt(p);
  }catch(_){if(g===generation&&sheet.open){message='Receipt unavailable. Input was not sent again.';render();}}
