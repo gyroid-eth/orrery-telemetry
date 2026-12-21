@@ -90,7 +90,7 @@ class Element{
  close(){this.open=false}
  find(test){if(test(this))return this;for(const child of this.children){const n=child?.find?.(test);if(n)return n}}
 }
-async function run(harness,peer){
+async function run(harness,peer,lang){
  const sheet=new Element(),calls=[],stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
  const track={getSettings:()=>({echoCancellation:true}),stop(){this.stopped=true},addEventListener(){}};
  const find=title=>sheet.find(e=>e.title===title);
@@ -98,7 +98,7 @@ async function run(harness,peer){
  const doc={querySelector:s=>s==='#terminal-sheet'?sheet:s.startsWith('#')?sheet.find(e=>e.id===s.slice(1))||new Element():null,
   querySelectorAll:()=>[],createElement:()=>new Element(),createElementNS:()=>new Element(),hidden:false,
   activeElement:new Element(),addEventListener(k,fn){(listeners[k]??=[]).push(fn)},documentElement:{dataset:{demoSync:'ready'}}};
- const state={plays:0,stops:0,streams:0},name='Atlas',prefix=peer?'/view/peer-relay/east':'';
+ const state={plays:0,stops:0,streams:0,sent:[]},name='Atlas',prefix=peer?'/view/peer-relay/east':'';
  const fresh=['hermes','codex'].includes(harness);
  const identity=fresh?{mail_instance_id:'a'.repeat(32),mail_agent_id:9}:{};
  const target={choice:'c'.repeat(64),revision:'d'.repeat(64),name,pane_label:'Pane 1',harness,...identity};
@@ -135,11 +135,21 @@ async function run(harness,peer){
   },
   AudioWorkletNode:class{constructor(){state.port=this.port={postMessage(data){state.mode=data}}}connect(){}disconnect(){}},
   WebSocket:class extends WebSocket{
-   send(data){if(typeof data==='string'&&data.startsWith('tts:say:'))state.spoken=data;super.send(data)}
+   send(data){
+    if(typeof data==='string'){
+     if(data.startsWith('tts:say:'))state.spoken=data;
+     state.sent.push(data);
+    }
+    super.send(data);
+   }
    constructor(url){
-   assert.equal(url,'wss://reader.example.ts.net/view/voice/ws');
-   super('ws://127.0.0.1:'+server.address().port+'/view/voice/ws');state.ws=this;
-  }},
+    assert.equal(url,'wss://reader.example.ts.net/view/voice/ws');
+    super('ws://127.0.0.1:'+server.address().port+'/view/voice/ws');state.ws=this;
+    this.addEventListener('open',()=>{state.opened=true});
+    this.addEventListener('message',ev=>{if(typeof ev.data==='string'&&JSON.parse(ev.data).ready)state.ready=true});
+    this.addEventListener('close',()=>{state.closed=true});
+   }
+  },
   AGENTSTACK_DEMO:{portraitURL:()=>''},OrreryMobileConversation:history,
   OrreryMobileProfile:{target:()=>peer?{isRemote:true,baseName:name,relayPrefix:prefix,machine:{name:'East'}}:null},
   OrreryMobileAgent:{forName:()=>({harness})},
@@ -155,6 +165,14 @@ async function run(harness,peer){
    if(op==='commit')Object.assign(value,{intent:'i',state:'accepted',commit_received_ms:scenario==='no-clock'?undefined:commitTime});
    return {ok:true,text:async()=>JSON.stringify(value)};
   }};
+ const store=new Map();
+ if(lang){
+  if(lang.initial!==undefined)store.set(lang.key,lang.initial);
+  context.localStorage={
+   getItem(k){if(lang.throws)throw Error('blocked');return store.has(k)?store.get(k):null},
+   setItem(k,v){if(lang.throws)throw Error('blocked');store.set(k,String(v))}
+  };
+ }
  context.window=context;
  vm.createContext(context);
  vm.runInContext(voice,context);
@@ -162,6 +180,11 @@ async function run(harness,peer){
  await delay(0);
  await context.OrreryMobileTerminal.open(peer?'Atlas@east':name,identity,'conversation');
  await delay(5);
+ if(lang){
+  find('Start voice').onclick();
+  await wait(()=>state.opened&&state.ready&&find('Voice details'));
+  return {sheet,find,sent:state.sent,store,async close(){find('End voice').onclick();await wait(()=>state.closed)}};
+ }
  assert.equal(state.streams,0);
  context.isSecureContext=false;
  find('Start voice').onclick();
@@ -321,66 +344,8 @@ async function run(harness,peer){
  console.log(harness,peer?'peer':'local','ok');
 }
 async function runLanguage(){
- const KEY='orrery.mobile.voice-language';
- async function session(initial,throws=false){
-  const store=new Map();
-  if(initial!==undefined)store.set(KEY,initial);
-  const sheet=new Element(),track={getSettings:()=>({echoCancellation:true}),stop(){this.stopped=true},addEventListener(){}};
-  const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
-  const find=title=>sheet.find(e=>e.title===title);
-  const doc={querySelector:s=>s==='#terminal-sheet'?sheet:s.startsWith('#')?sheet.find(e=>e.id===s.slice(1))||new Element():null,
-   querySelectorAll:()=>[],createElement:()=>new Element(),createElementNS:()=>new Element(),hidden:false,
-   activeElement:new Element(),addEventListener(){},documentElement:{dataset:{demoSync:'ready'}}};
-  const sent=[],onOpenEvents=[];
-  let ready=false,opened=false,closed=false;
-  const target={choice:'c'.repeat(64),revision:'d'.repeat(64),name:'Atlas',pane_label:'Pane 1',harness:'codex',
-   mail_instance_id:'a'.repeat(32),mail_agent_id:9};
-  const storage={
-   getItem(k){if(throws)throw Error('blocked');return store.has(k)?store.get(k):null},
-   setItem(k,v){if(throws)throw Error('blocked');store.set(k,String(v))}
-  };
-  const history={enabled:async()=>true,mount(){},element:()=>new Element(),unmount(){},restore(){},
-   voiceRecord:()=>[1,'codex'],setVoicePlayback(){},beginPending(){},finishPending(){},voiceReply:()=>null};
-  const context={console,Date,node:()=>new Element(),document:doc,TextEncoder,AbortController,MutationObserver:class{observe(){}},
-   innerHeight:844,queueMicrotask,setTimeout,clearTimeout,ArrayBuffer,Uint8Array,DataView,localStorage:storage,
-   addEventListener(){},scrollTo(){},history:{pushState(){}},location:{host:'reader.example.ts.net',protocol:'https:'},isSecureContext:true,
-   navigator:{mediaDevices:{addEventListener(){},removeEventListener(){},async getUserMedia(){return stream}}},
-   AudioContext:class{
-    state='running';currentTime=0;audioWorklet={addModule:async()=>{}};
-    async resume(){}async close(){}createMediaStreamSource(){return {connect(){},disconnect(){}}}
-   },
-   AudioWorkletNode:class{constructor(){this.port={postMessage(){}}}connect(){}disconnect(){}},
-   WebSocket:class extends WebSocket{
-    send(data){if(typeof data==='string')sent.push(data);super.send(data)}
-    constructor(url){
-     assert.equal(url,'wss://reader.example.ts.net/view/voice/ws');
-     super('ws://127.0.0.1:'+server.address().port+'/view/voice/ws');
-     this.addEventListener('open',()=>{opened=true;onOpenEvents.push(...sent)});
-     this.addEventListener('message',ev=>{if(typeof ev.data==='string'&&JSON.parse(ev.data).ready)ready=true});
-     this.addEventListener('close',()=>{closed=true});
-    }
-   },
-   AGENTSTACK_DEMO:{portraitURL:()=>''},OrreryMobileConversation:history,
-   OrreryMobileProfile:{target:()=>null},OrreryMobileAgent:{forName:()=>({harness:'codex'})},
-   fetch:async(url,options)=>{
-    const op=url.split('/').pop(),body=options.body?JSON.parse(options.body):null;
-    let value={contract:'orrery-mobile-pane-v1',epoch:'b'.repeat(32),target};
-    if(!body)Object.assign(value,{api:34,supported:'fresh-managed-pane',enabled:true,ack:'tmux-command-accepted'});
-    if(op==='targets')value.targets=[target];
-    if(op==='preview')value.text='';
-    return {ok:true,text:async()=>JSON.stringify(value)};
-   }};
-  context.window=context;
-  vm.createContext(context);
-  vm.runInContext(voice,context);
-  vm.runInContext('/* Common, opt-in pane terminal.'+terminal,context);
-  await delay(0);
-  await context.OrreryMobileTerminal.open('Atlas',{mail_instance_id:'a'.repeat(32),mail_agent_id:9},'conversation');
-  await delay(5);
-  find('Start voice').onclick();
-  await wait(()=>opened&&ready&&find('Voice details'));
-  return {sheet,find,sent,onOpenEvents,store,async close(){find('End voice').onclick();await wait(()=>closed)}};
- }
+ const key='orrery.mobile.voice-language';
+ const session=(initial,throws=false)=>run('codex',false,{key,initial,throws});
  const s1=await session();
  assert.deepEqual(s1.sent,[],'Unset language must send nothing on open');
  assert.equal(s1.find('Voice details')['aria-expanded'],'false');
@@ -388,59 +353,48 @@ async function runLanguage(){
  assert.equal(s1.find('Voice details')['aria-expanded'],'true');
  assert.ok(s1.sheet.find(e=>e.className==='voice-note'&&e.textContent==='Language'));
  const group=s1.sheet.find(e=>e.className==='voice-languages');
- assert.ok(group,'Missing language pill group');
- assert.equal(group.role,'group');
+ assert.equal(group?.role,'group');
  assert.equal(group['aria-label'],'Language');
- const pressed=()=>{
-  const btn=name=>s1.find(name);
-  return {auto:btn('Auto language')['aria-pressed'],ja:btn('Japanese')['aria-pressed'],en:btn('English')['aria-pressed']};
- };
+ const pressed=s=>({auto:s.find('Auto language')['aria-pressed'],ja:s.find('Japanese')['aria-pressed'],en:s.find('English')['aria-pressed']});
  assert.equal(s1.find('Auto language').textContent,'自動');
  assert.equal(s1.find('Japanese').textContent,'JA');
  assert.equal(s1.find('English').textContent,'EN');
- assert.deepEqual(pressed(),{auto:'false',ja:'false',en:'false'});
+ assert.deepEqual(pressed(s1),{auto:'false',ja:'false',en:'false'});
  s1.find('Japanese').onclick();
- assert.equal(s1.store.get(KEY),'ja');
- assert.deepEqual(pressed(),{auto:'false',ja:'true',en:'false'});
+ assert.equal(s1.store.get(key),'ja');
+ assert.deepEqual(pressed(s1),{auto:'false',ja:'true',en:'false'});
  assert.deepEqual(s1.sent,['language:ja']);
  s1.find('Japanese').onclick();
  assert.deepEqual(s1.sent,['language:ja'],'Clicking active language must not resend');
  s1.find('English').onclick();
- assert.equal(s1.store.get(KEY),'en');
- assert.deepEqual(pressed(),{auto:'false',ja:'false',en:'true'});
- assert.deepEqual(s1.sent,['language:ja','language:en']);
+ assert.equal(s1.store.get(key),'en');
+ assert.deepEqual(pressed(s1),{auto:'false',ja:'false',en:'true'});
  s1.find('Auto language').onclick();
- assert.equal(s1.store.get(KEY),'auto');
- assert.deepEqual(pressed(),{auto:'true',ja:'false',en:'false'});
+ assert.equal(s1.store.get(key),'auto');
+ assert.deepEqual(pressed(s1),{auto:'true',ja:'false',en:'false'});
  assert.deepEqual(s1.sent,['language:ja','language:en','language:auto']);
  await s1.close();
- const s2=await session('auto');
- await wait(()=>s2.sent.length===1);
- assert.deepEqual(s2.sent,['language:auto']);
- s2.find('Voice details').onclick();
- assert.equal(s2.find('Auto language')['aria-pressed'],'true');
- await s2.close();
- const s3=await session('ja');
- await wait(()=>s3.sent.length===1);
- assert.deepEqual(s3.sent,['language:ja']);
- s3.find('Voice details').onclick();
- assert.equal(s3.find('Japanese')['aria-pressed'],'true');
- await s3.close();
- const s4=await session('fr');
+ for(const [code,name] of [['auto','Auto language'],['ja','Japanese']]){
+  const s=await session(code);
+  await wait(()=>s.sent.length===1);
+  assert.deepEqual(s.sent,['language:'+code]);
+  s.find('Voice details').onclick();
+  assert.equal(s.find(name)['aria-pressed'],'true');
+  await s.close();
+ }
+ const bad=await session('fr');
  await delay(30);
- assert.deepEqual(s4.sent,[],'Invalid stored language must not be sent');
- s4.find('Voice details').onclick();
- assert.equal(s4.find('Auto language')['aria-pressed'],'false');
- assert.equal(s4.find('Japanese')['aria-pressed'],'false');
- assert.equal(s4.find('English')['aria-pressed'],'false');
- await s4.close();
- const s5=await session(undefined,true);
- assert.deepEqual(s5.sent,[]);
- s5.find('Voice details').onclick();
- s5.find('Japanese').onclick();
- assert.equal(s5.find('Japanese')['aria-pressed'],'true');
- assert.deepEqual(s5.sent,['language:ja']);
- await s5.close();
+ assert.deepEqual(bad.sent,[],'Invalid stored language must not be sent');
+ bad.find('Voice details').onclick();
+ assert.deepEqual(pressed(bad),{auto:'false',ja:'false',en:'false'});
+ await bad.close();
+ const blocked=await session(undefined,true);
+ assert.deepEqual(blocked.sent,[]);
+ blocked.find('Voice details').onclick();
+ blocked.find('Japanese').onclick();
+ assert.equal(blocked.find('Japanese')['aria-pressed'],'true');
+ assert.deepEqual(blocked.sent,['language:ja']);
+ await blocked.close();
  console.log('language ok');
 }
 try{

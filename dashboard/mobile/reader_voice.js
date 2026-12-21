@@ -33,14 +33,14 @@
  function validLanguage(value){
   return value==='auto'||value==='ja'||value==='en'?value:'';
  }
- function loadLanguage(){
-  try{return validLanguage(localStorage.getItem(LANGUAGE_KEY))}catch(_){return ''}
- }
- function saveLanguage(value){
-  try{localStorage.setItem(LANGUAGE_KEY,value)}catch(_){}
- }
  function create(reader){
-  let session=null,dock,mic,placeMic,notice='',details=false,rate=10,language=loadLanguage();
+  let session=null,dock,mic,placeMic,notice='',details=false,rate=10,memory='';
+  function currentLanguage(){
+   try{return validLanguage(localStorage.getItem(LANGUAGE_KEY))||memory}catch(_){return memory}
+  }
+  function saveLanguage(value){
+   try{localStorage.setItem(LANGUAGE_KEY,value);memory=''}catch(_){memory=value}
+  }
   function paint(){
    if(!dock)return;
    const s=session;
@@ -95,10 +95,10 @@
     const langGroup=element('div','voice-languages');
     langGroup.setAttribute('role','group');
     langGroup.setAttribute('aria-label','Language');
+    const language=currentLanguage();
     function chooseLanguage(code){
      if(!valid(s)||!validLanguage(code))return;
-     const changed=language!==code;
-     language=code;
+     const changed=currentLanguage()!==code;
      saveLanguage(code);
      if(changed&&s.ws?.readyState===WebSocket.OPEN)s.ws.send('language:'+code);
      paint();
@@ -369,7 +369,8 @@
     const ws=s.ws=new WebSocket('wss://'+location.host+'/view/voice/ws');
     ws.binaryType='arraybuffer';
     ws.onopen=()=>{
-     if(session===s&&language)ws.send('language:'+language);
+     const value=currentLanguage();
+     if(session===s&&value)ws.send('language:'+value);
     };
     ctx.onstatechange=()=>{
      if(session===s&&s.speech&&ctx.state!=='running')diagnostic(s,'context_interrupted');
@@ -381,11 +382,6 @@
     if(session===s)close(error.name==='NotAllowedError'?'Allow microphone access in browser settings.':problem);
    }
   }
-  window.addEventListener('storage',event=>{
-   if(event.key!==LANGUAGE_KEY)return;
-   language=validLanguage(event.newValue);
-   paint();
-  });
   document.addEventListener('visibilitychange',()=>{if(document.hidden)close()});
   window.addEventListener('pagehide',()=>close());
   return {mount,close,check};
