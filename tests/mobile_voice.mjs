@@ -320,8 +320,132 @@ async function run(harness,peer){
  assert.ok(track.stopped);
  console.log(harness,peer?'peer':'local','ok');
 }
+async function runLanguage(){
+ const KEY='orrery.mobile.voice-language';
+ async function session(initial,throws=false){
+  const store=new Map();
+  if(initial!==undefined)store.set(KEY,initial);
+  const sheet=new Element(),track={getSettings:()=>({echoCancellation:true}),stop(){this.stopped=true},addEventListener(){}};
+  const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
+  const find=title=>sheet.find(e=>e.title===title);
+  const doc={querySelector:s=>s==='#terminal-sheet'?sheet:s.startsWith('#')?sheet.find(e=>e.id===s.slice(1))||new Element():null,
+   querySelectorAll:()=>[],createElement:()=>new Element(),createElementNS:()=>new Element(),hidden:false,
+   activeElement:new Element(),addEventListener(){},documentElement:{dataset:{demoSync:'ready'}}};
+  const sent=[],onOpenEvents=[];
+  let ready=false,opened=false,closed=false;
+  const target={choice:'c'.repeat(64),revision:'d'.repeat(64),name:'Atlas',pane_label:'Pane 1',harness:'codex',
+   mail_instance_id:'a'.repeat(32),mail_agent_id:9};
+  const storage={
+   getItem(k){if(throws)throw Error('blocked');return store.has(k)?store.get(k):null},
+   setItem(k,v){if(throws)throw Error('blocked');store.set(k,String(v))}
+  };
+  const history={enabled:async()=>true,mount(){},element:()=>new Element(),unmount(){},restore(){},
+   voiceRecord:()=>[1,'codex'],setVoicePlayback(){},beginPending(){},finishPending(){},voiceReply:()=>null};
+  const context={console,Date,node:()=>new Element(),document:doc,TextEncoder,AbortController,MutationObserver:class{observe(){}},
+   innerHeight:844,queueMicrotask,setTimeout,clearTimeout,ArrayBuffer,Uint8Array,DataView,localStorage:storage,
+   addEventListener(){},scrollTo(){},history:{pushState(){}},location:{host:'reader.example.ts.net',protocol:'https:'},isSecureContext:true,
+   navigator:{mediaDevices:{addEventListener(){},removeEventListener(){},async getUserMedia(){return stream}}},
+   AudioContext:class{
+    state='running';currentTime=0;audioWorklet={addModule:async()=>{}};
+    async resume(){}async close(){}createMediaStreamSource(){return {connect(){},disconnect(){}}}
+   },
+   AudioWorkletNode:class{constructor(){this.port={postMessage(){}}}connect(){}disconnect(){}},
+   WebSocket:class extends WebSocket{
+    send(data){if(typeof data==='string')sent.push(data);super.send(data)}
+    constructor(url){
+     assert.equal(url,'wss://reader.example.ts.net/view/voice/ws');
+     super('ws://127.0.0.1:'+server.address().port+'/view/voice/ws');
+     this.addEventListener('open',()=>{opened=true;onOpenEvents.push(...sent)});
+     this.addEventListener('message',ev=>{if(typeof ev.data==='string'&&JSON.parse(ev.data).ready)ready=true});
+     this.addEventListener('close',()=>{closed=true});
+    }
+   },
+   AGENTSTACK_DEMO:{portraitURL:()=>''},OrreryMobileConversation:history,
+   OrreryMobileProfile:{target:()=>null},OrreryMobileAgent:{forName:()=>({harness:'codex'})},
+   fetch:async(url,options)=>{
+    const op=url.split('/').pop(),body=options.body?JSON.parse(options.body):null;
+    let value={contract:'orrery-mobile-pane-v1',epoch:'b'.repeat(32),target};
+    if(!body)Object.assign(value,{api:34,supported:'fresh-managed-pane',enabled:true,ack:'tmux-command-accepted'});
+    if(op==='targets')value.targets=[target];
+    if(op==='preview')value.text='';
+    return {ok:true,text:async()=>JSON.stringify(value)};
+   }};
+  context.window=context;
+  vm.createContext(context);
+  vm.runInContext(voice,context);
+  vm.runInContext('/* Common, opt-in pane terminal.'+terminal,context);
+  await delay(0);
+  await context.OrreryMobileTerminal.open('Atlas',{mail_instance_id:'a'.repeat(32),mail_agent_id:9},'conversation');
+  await delay(5);
+  find('Start voice').onclick();
+  await wait(()=>opened&&ready&&find('Voice details'));
+  return {sheet,find,sent,onOpenEvents,store,async close(){find('End voice').onclick();await wait(()=>closed)}};
+ }
+ const s1=await session();
+ assert.deepEqual(s1.sent,[],'Unset language must send nothing on open');
+ assert.equal(s1.find('Voice details')['aria-expanded'],'false');
+ s1.find('Voice details').onclick();
+ assert.equal(s1.find('Voice details')['aria-expanded'],'true');
+ assert.ok(s1.sheet.find(e=>e.className==='voice-note'&&e.textContent==='Language'));
+ const group=s1.sheet.find(e=>e.className==='voice-languages');
+ assert.ok(group,'Missing language pill group');
+ assert.equal(group.role,'group');
+ assert.equal(group['aria-label'],'Language');
+ const pressed=()=>{
+  const btn=name=>s1.find(name);
+  return {auto:btn('Auto language')['aria-pressed'],ja:btn('Japanese')['aria-pressed'],en:btn('English')['aria-pressed']};
+ };
+ assert.equal(s1.find('Auto language').textContent,'自動');
+ assert.equal(s1.find('Japanese').textContent,'JA');
+ assert.equal(s1.find('English').textContent,'EN');
+ assert.deepEqual(pressed(),{auto:'false',ja:'false',en:'false'});
+ s1.find('Japanese').onclick();
+ assert.equal(s1.store.get(KEY),'ja');
+ assert.deepEqual(pressed(),{auto:'false',ja:'true',en:'false'});
+ assert.deepEqual(s1.sent,['language:ja']);
+ s1.find('Japanese').onclick();
+ assert.deepEqual(s1.sent,['language:ja'],'Clicking active language must not resend');
+ s1.find('English').onclick();
+ assert.equal(s1.store.get(KEY),'en');
+ assert.deepEqual(pressed(),{auto:'false',ja:'false',en:'true'});
+ assert.deepEqual(s1.sent,['language:ja','language:en']);
+ s1.find('Auto language').onclick();
+ assert.equal(s1.store.get(KEY),'auto');
+ assert.deepEqual(pressed(),{auto:'true',ja:'false',en:'false'});
+ assert.deepEqual(s1.sent,['language:ja','language:en','language:auto']);
+ await s1.close();
+ const s2=await session('auto');
+ await wait(()=>s2.sent.length===1);
+ assert.deepEqual(s2.sent,['language:auto']);
+ s2.find('Voice details').onclick();
+ assert.equal(s2.find('Auto language')['aria-pressed'],'true');
+ await s2.close();
+ const s3=await session('ja');
+ await wait(()=>s3.sent.length===1);
+ assert.deepEqual(s3.sent,['language:ja']);
+ s3.find('Voice details').onclick();
+ assert.equal(s3.find('Japanese')['aria-pressed'],'true');
+ await s3.close();
+ const s4=await session('fr');
+ await delay(30);
+ assert.deepEqual(s4.sent,[],'Invalid stored language must not be sent');
+ s4.find('Voice details').onclick();
+ assert.equal(s4.find('Auto language')['aria-pressed'],'false');
+ assert.equal(s4.find('Japanese')['aria-pressed'],'false');
+ assert.equal(s4.find('English')['aria-pressed'],'false');
+ await s4.close();
+ const s5=await session(undefined,true);
+ assert.deepEqual(s5.sent,[]);
+ s5.find('Voice details').onclick();
+ s5.find('Japanese').onclick();
+ assert.equal(s5.find('Japanese')['aria-pressed'],'true');
+ assert.deepEqual(s5.sent,['language:ja']);
+ await s5.close();
+ console.log('language ok');
+}
 try{
  if(scenario==='older')olderPages();
+ else if(scenario==='language')await runLanguage();
  else if(scenario)await run('codex',false);
  else for(const harness of ['claude','codex','dsh','hermes','antigravity'])for(const peer of [false,true])await run(harness,peer);
 }finally{server.close()}
