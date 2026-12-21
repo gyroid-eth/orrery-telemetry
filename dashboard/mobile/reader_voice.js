@@ -229,7 +229,7 @@
    const marker='[Voice '+crypto.randomUUID().slice(0,8);
    const wire=value+voiceTagSuffix(s,marker);
    s.waiting=true;s.caption=value;capture(s,'pause');status(s,'Thinking');
-   const pending=await reader.send(wire,current);
+   const pending=await reader.send(value,current,wire);
    if(!current())return;
    if(!pending){close('Auto-send stopped. Check the draft or receipt.');return}
    s.guided=true;s.interrupted=false;
