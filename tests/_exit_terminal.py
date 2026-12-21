@@ -132,6 +132,8 @@ class ExitTerminal(ExitPane):
         result = super().command(args, **kwargs)
         if result is not None:
             return result
+        if args[0] == "capture-pane":
+            return subprocess.CompletedProcess(args, 0, self.render()[0], "")
         assert args[0] == "display-message", args
         if args[-1] == "#{pane_current_command}":
             stdout = self.pane_command

@@ -795,6 +795,126 @@ def spawn_prompt_ready(text):
     return suffix is not None and (not suffix or suffix.startswith('Try "'))
 
 
+_AGY_QUOTA_HEADING_RE = re.compile(
+    r"antigravity\s+cli\s+quota\s+limit\s+reached", re.IGNORECASE)
+_AGY_QUOTA_BODY_RE = re.compile(
+    r"quota\s+limit\s+reached(?:\s*\([^)\n]{1,64}\))?", re.IGNORECASE)
+_AGY_QUOTA_RESET_RE = re.compile(
+    r"\bwait\s+until\s+quota\s+resets(?:\s+at)?\s+"
+    r"("
+    r"(?:(?:[A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?,?(?:\s+\d{4})?\s+)|(?:today|tomorrow)\s+)?"
+    r"\d{1,2}:\d{2}(?:\s?(?:AM|PM))?"
+    r"(?:\s+(?-i:UTC|GMT|JST|KST|PST|PDT|MST|MDT|CST|CDT|EST|EDT|CET|CEST|BST|IST|AEST|AEDT))?"
+    r"|\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?"
+    r")",
+    re.IGNORECASE,
+)
+_AGY_QUOTA_CONTROLS_RE = re.compile(
+    r"(?:keyboard:\s*)?↑/?↓\s+navigate\s+(?:[·•]\s+)?enter\s+(?:select|confirm)"
+    r"(?:\s+(?:[·•]\s+)?esc\s+(?:close|cancel|exit|quit|back))?",
+    re.IGNORECASE,
+)
+_AGY_QUOTA_BAD_PREFIX_RE = re.compile(r"^(?:[+❯›]|-(?!-)|@@\s|diff\s+--git\b)")
+_AGY_QUOTA_DIVIDER_RE = re.compile(r"^[─━╭╮╰╯═]{8,}$")
+_AGY_QUOTA_CURSOR_RE = re.compile(r"^>\s+\S")
+
+
+def _strip_box(row):
+    text = row.strip()
+    if len(text) >= 2 and text[0] == "│" and text[-1] == "│":
+        return text[1:-1].strip()
+    return text
+
+
+def _agy_quota_controls_start(indexed):
+    """Return the index in ``indexed`` where the trailing controls line starts."""
+    last = " ".join(indexed[-1][1].split()).replace(" • ", " · ")
+    if not _AGY_QUOTA_BAD_PREFIX_RE.match(indexed[-1][1]) and _AGY_QUOTA_CONTROLS_RE.fullmatch(last):
+        return len(indexed) - 1
+    if len(indexed) >= 2 and not _AGY_QUOTA_BAD_PREFIX_RE.match(indexed[-2][1]):
+        joined = " ".join(f"{indexed[-2][1]} {indexed[-1][1]}".split()).replace(" • ", " · ")
+        if _AGY_QUOTA_CONTROLS_RE.fullmatch(joined):
+            return len(indexed) - 2
+    return None
+
+
+def agy_quota_limit(text):
+    """Detect Antigravity CLI's active quota-limit selection screen.
+
+    Inspects only the trailing modal block below the input divider (ignoring
+    scrollback, code fences, and the composer above it).  Requires the modal's
+    own navigation/select controls, a quota-limit header at the top of that
+    block, and selectable choices with a single ``>`` cursor.
+    """
+    if not isinstance(text, str) or not text:
+        return None
+    lines = normalize(text).splitlines()
+    window_start = max(0, len(lines) - 45)
+    indexed = [(i, _strip_box(lines[i])) for i in range(window_start, len(lines)) if lines[i].strip()]
+    if not indexed:
+        return None
+    # Peel off at most one trailing Antigravity status footer line.
+    if _agy_status_current([indexed[-1][1]]):
+        indexed = indexed[:-1]
+    if len(indexed) < 4:
+        return None
+    controls_at = _agy_quota_controls_start(indexed)
+    if controls_at is None or controls_at == 0:
+        return None
+    # Walk upward only inside the trailing modal block, stopping at the divider
+    # below any composer, at 2+ consecutive blank lines, or after 20 rows.
+    first_controls_line = indexed[controls_at][0]
+    body_entries = []
+    blank_gap = 0
+    cursor = first_controls_line - 1
+    while cursor >= window_start and len(body_entries) < 20:
+        raw = lines[cursor]
+        if not raw.strip():
+            blank_gap += 1
+            if blank_gap >= 2:
+                break
+            cursor -= 1
+            continue
+        stripped = _strip_box(raw)
+        if _AGY_QUOTA_DIVIDER_RE.fullmatch(stripped):
+            break
+        blank_gap = 0
+        body_entries.append((cursor, stripped))
+        cursor -= 1
+    body_entries.reverse()
+    if len(body_entries) < 3:
+        return None
+    modal_entries = [*body_entries, *indexed[controls_at:]]
+    fenced = pane_fenced_rows(lines)
+    if any(i in fenced for i, _ in modal_entries):
+        return None
+    for _, row in modal_entries:
+        if _AGY_QUOTA_BAD_PREFIX_RE.match(row) or "esc to interrupt" in row.casefold():
+            return None
+    rows = [row for _, row in body_entries]
+    # Check only the top of the modal block for the heading/body lines.
+    top = rows[:3]
+    heading_idx = next((i for i, row in enumerate(top) if _AGY_QUOTA_HEADING_RE.fullmatch(row)), None)
+    body_idx = next((i for i, row in enumerate(top) if _AGY_QUOTA_BODY_RE.match(row)), None)
+    if body_idx is None:
+        return None
+    # Option lines sit below the heading/body; allow a wrapped reset line.
+    option_start = body_idx + 1
+    if option_start < len(rows) and not _AGY_QUOTA_CURSOR_RE.match(rows[option_start]):
+        if re.fullmatch(r"\d{1,2}:\d{2}(?:\s?(?:AM|PM))?(?:\s+[A-Z]{2,5})?", rows[option_start], re.I):
+            option_start += 1
+    option_rows = rows[option_start:]
+    if len(option_rows) < 2 or sum(1 for row in option_rows if _AGY_QUOTA_CURSOR_RE.match(row)) != 1:
+        return None
+    modal_text = " ".join(rows)
+    reset_match = _AGY_QUOTA_RESET_RE.search(modal_text)
+    has_close_heading = heading_idx is not None and 0 <= body_idx - heading_idx <= 2
+    if not has_close_heading and (body_idx != 0 or reset_match is None):
+        return None
+    reset = " ".join(reset_match.group(1).split())[:40] if reset_match else ""
+    return {"reset": reset}
+
+
 if __name__=='__main__':
     import sys
     if sys.argv[1:]==['spawn-ready']:

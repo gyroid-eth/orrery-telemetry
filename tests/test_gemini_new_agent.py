@@ -1801,6 +1801,8 @@ def test_bash_adapter_separates_launch_configuration_from_the_selected_workspace
     for filename in ("gemini_interactive.py", "child_resume.py", "child_tools.py", "screen_state.py"):
         shutil.copy2(ROOT / "hooks" / filename, hooks / filename)
     (home / "dashboard").mkdir()
+    for filename in ("terminal_state.py", "question_screen.py"):
+        shutil.copy2(ROOT / "dashboard" / filename, home / "dashboard" / filename)
     (home / "dashboard/agy_history.py").write_text(
         "GROUP='fixture-reader'\nHOOKS=('SessionStart',)\n"
         "if __name__=='__main__': print('fixture-launch')\n")
