@@ -383,6 +383,8 @@ chmod 600 "$HOME/.config/orrery-muse/notify-webhook.token"
 
 ##### 2. Pair on Mac using `Pair MuseKnock.command`
 
+> **Temporary note (remove once merged upstream):** The “iPhone — Muse Link (no bond)” mode is not yet in upstream `Code-Hex/MuseKnock` ([PR #9](https://github.com/Code-Hex/MuseKnock/pull/9)). Until it is merged, use `Pair MuseKnock.command` from branch `feat/muse-link-pairing` of fork `gyroid-eth/MuseKnock-1`.
+
 1. Launch `Pair MuseKnock.command` from `MuseKnock` on your Mac.
 2. Select **“iPhone — Muse Link (no bond)”**.
 3. Enter the two tokens and click **Start pairing**.
@@ -396,7 +398,7 @@ chmod 600 "$HOME/.config/orrery-muse/notify-webhook.token"
 
 1. Open the settings link from the Muse side chat.
 2. Register a name (for example, `example-device`) and session ID (for example, `<session-id>`), and select it as the notification destination.
-3. Click **“Send one test notification”** and confirm it reaches your phone (this verifies `MuseKnock` itself).
+3. In the Muse side chat, ask **“Send one test notification and check its receipt.”** and confirm one notification reaches your phone (this verifies `MuseKnock` itself).
 
 ##### 4. Add two lines to the Muse server config, run `check`, and restart
 
