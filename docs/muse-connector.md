@@ -5,7 +5,7 @@
 Meta Muse を Custom Connector 経由で ORRERY Mail に接続し、Windows WSL2 や macOS 上の複数マシン（`@名前@機械`）と 5 ハーネス（Claude Code / Codex CLI / dsh / Hermes / Antigravity）のエージェントへ指示を送り、返信を読み、Dashboard に表示できる opt-in 機能だ。導入手順を踏まない利用者への影響はない。
 
 - **Windows WSL2 を先行対象とし、macOS でも同じ実装を使う。** 着信同期の Unix domain socket は `persistent/<MuseName>.sock` の絶対 path が 104 バイト未満（`< 104` バイト）でなければならず、超えると `dot wake socket path too long` で起動に失敗する。Windows WSL2 でも Linux 側の状態ディレクトリや runtime ディレクトリは短い path（例: `$HOME/.config/orrery-muse`・`$HOME/.agentstack/runtime`）に置く（`/mnt/c/...` 配下は権限管理 `0700`/`0600` と性能の面から使わない）。
-- 現行は `legacy` モードのみ対応する。`project` と `instance` の両スコープ、Mail 接続は `http_bearer_mode: "disabled"`、literal loopback HTTP のみを使える。`fresh` と `global` は非対応だ。
+- 現行は `legacy` モードのみ対応する。`project` と `instance` の両スコープ、Mail 接続は `http_bearer_mode: "disabled"`、literal loopback HTTP のみを使える。`fresh` と `global` は非対応だ。普通に入れた ORRERY は `legacy` で動くので、そのまま使える（`fresh` と `global` は、設定で明示したときだけ有効になる試作中の動かし方）。
 - Python 3.11 以上の仮想環境を使う。`agentstack_mail` の import には `sqlalchemy` などの依存が必要で、bare の `python3` では動かない。3 パッケージを `PYTHONPATH` に通す。
 
 ```sh
