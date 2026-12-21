@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import threading
 import time
@@ -250,7 +251,8 @@ def test_notify_webhook_delivery_headers_metadata_only_and_32kib_cap(tmp_path):
         req = callback.event_requests()[0]
         assert req["path"] == "/v1/hooks/custom"
         assert req["headers"]["authorization"] == "Bearer tok-headers-test-999"
-        assert req["headers"]["x-event-type"] == "orrery.mail.received"
+        assert req["headers"]["x-event-type"] == "orrery-mail-received"
+        assert re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", req["headers"]["x-event-type"])
         assert req["headers"]["idempotency-key"] == "evt_mail_test_77"
         assert req["headers"]["content-type"] == "application/json"
         assert len(req["body"]) <= 32 * 1024
@@ -553,9 +555,11 @@ def test_notify_webhook_end_to_end_with_event_sink_and_gateway(monkeypatch):
             time.sleep(0.05)
             reqs = callback.event_requests()
             assert len(reqs) == 1
+            assert reqs[0]["headers"]["x-event-type"] == "orrery-mail-received"
             assert b"TOP_SECRET_MAIL_BODY" not in reqs[0]["body"]
             assert b"Mallory" not in reqs[0]["body"]
             body = json.loads(reqs[0]["body"].decode("utf-8"))
+            assert body["event"] == "orrery.mail.received"
             assert body["message_id"] == 2
             assert body["subject"] == "Allowed Subject"
 
