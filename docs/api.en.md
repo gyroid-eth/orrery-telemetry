@@ -125,11 +125,11 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 - `version`: when the release was made (`YYYY.MM.DD`, or `YYYY.MM.DD.N` for another release on the same date; see the [CHANGELOG](../CHANGELOG.md)). It is not a compatibility promise
 - `api`: the **compatibility generation** for the programs that use this API ([ORRERY cockpit](https://github.com/gyroid-eth/orrery) and others). It goes up by one only when an endpoint or field those programs rely on is **added or changes meaning**, and a [changelog fragment](../changelog.d/) records it (collected into the CHANGELOG at release; see [Contributing](../CONTRIBUTING.md#changelog-fragments-and-releases)); it does not go up with every release. A program should decide whether a feature it needs is there from `api`, not from the date in `version` (the cockpit warns at startup when `api` is lower than it needs). This scheme starts at `api` 2; every earlier release reports 1, whatever it can do
 
-- `scope_mode` (since API 62) reports the Mail scope of the standard Dashboard. **`instance`** (new, default for fresh installs) identifies a single Mail roster with `mail_instance_id`; **`project`** (legacy, preserved on existing installs) uses per-project namespaces. Clients can treat a missing `scope_mode` field on older responses as `project` (legacy). Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`.
+- `scope_mode` (since API 62) reports the Mail scope of the standard Dashboard. **`instance`** (new, default for fresh installs) identifies a single Mail roster with `mail_instance_id`; **`project`** (legacy, preserved on existing installs) uses per-project namespaces. Clients can treat a missing `scope_mode` field on older responses as `project` (legacy). Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`. It does not return `runtime_mode` or `capabilities`.
 
 API 85 adds two loopback cockpit WebSocket routes over the existing authenticated Peer Mail relay, `/api/peer-relay/{machine}/voice/status` and `/api/peer-relay/{machine}/voice/ws`. Both require the `orrery-voice-v1` subprotocol. Update the sending dashboard, receiving Mail service and both cockpits. Phone access can stay off.
 
-The ChatGPT read-only adapter supports standard API generations 37–50, 52, 53 and 55–85, and fresh generations 34–50, 52, 53 and 55–85. It checks the generation before reading the selected scope.
+The ChatGPT read-only adapter supports standard API generations 37–50, 52, 53 and 55–85. It checks the generation before reading the selected scope.
 
 Before upgrading the Dashboard to API 85, update and restart the bundled MCP adapter. Older adapters that only support up to API 84 stop even read-only roster access on API 85.
 
@@ -867,6 +867,8 @@ Response:
 Only a real tmux session in the `running / finished` category is eligible. `warm-*` / `pending-*` are rejected. An attached session is not interrupted and gets `warn-attached` added to `actions`.
 
 On API 46, optional `history_session_id` requires the current tmux session to agree with the saved conversation, registration, and launch origin before exit.
+
+Sending `/exit` to an active Claude Code, Codex, Hermes, or Antigravity pane requires tmux 3.8 or later, which can report the pane's output generation before submission. When the server version is confirmed below 3.8, it refuses without sending `/exit` and tells the operator in English to update tmux and restart its server, or close the child from its terminal. When the version is unknown, or the pane's output generation cannot be verified on 3.8 or later, it says that Exit could not verify the pane's output generation and asks the operator to try Exit again. dsh uses a different check; Antigravity confirms the selected `/exit` in its candidate list, but falls back to the same tmux 3.8 message when the pane's output generation cannot be verified. This is not the product's overall tmux requirement.
 
 ## POST `/api/reactivate`
 

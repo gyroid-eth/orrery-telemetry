@@ -232,10 +232,6 @@ def test_unconfigured_legacy_binding_falls_back_or_fails_closed_for_send(tmp_pat
     with pytest.raises(ToolError) as exc:
         create_provider(legacy, dashboard, enable_send=True)
     assert exc.value.code == "dot_configuration_invalid"
-    fresh = Config("fresh", "http://127.0.0.1:1", 8792, state)
-    fresh_provider = create_provider(fresh, dashboard)
-    assert fresh_provider.read_only is True
-    fresh_provider.close()
 
 
 def test_list_agents_excludes_retired_and_orders_running_then_last_active(tmp_path):

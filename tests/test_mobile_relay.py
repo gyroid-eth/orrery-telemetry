@@ -1047,7 +1047,7 @@ def test_terminal_flags_require_policy_acknowledgement_without_starting_listener
     assert relay.main(['--check','--enable-terminal','--phone-policy-reviewed',*base])==0
 
 
-@pytest.mark.parametrize('api,supported,valid',[(31,'legacy-managed-pane',True),(34,'fresh-managed-pane',True),
+@pytest.mark.parametrize('api,supported,valid',[(31,'legacy-managed-pane',True),(34,'fresh-managed-pane',False),
     (31,'fresh-managed-pane',False),(34,'legacy-managed-pane',False),(33,'fresh-managed-pane',False)])
 def test_input_profiles_keep_identity_selectors_separate_and_targets_exact(api,supported,valid):
     from dashboard.mobile_input import InputClient,InputUnavailable,CONTRACT
@@ -1056,27 +1056,19 @@ def test_input_profiles_keep_identity_selectors_separate_and_targets_exact(api,s
     def post(operation,data):
         calls.append((operation,json.loads(data)))
         if operation=='capability':return dict(contract=CONTRACT,api=api,supported=supported,ack='tmux-command-accepted',epoch='b'*32,enabled=True)
-        return dict(contract=CONTRACT,epoch='b'*32,truncated=False,targets=[dict(name='Alpha',pane_label='Window 0 · pane 0',choice='c'*64,**(ref if api==34 else {}))])
+        return dict(contract=CONTRACT,epoch='b'*32,truncated=False,targets=[dict(name='Alpha',pane_label='Window 0 · pane 0',choice='c'*64)])
     client._post=post
     if not valid:
         with pytest.raises(InputUnavailable):client.call('capability')
         return
     client.call('capability')
     selector=dict(epoch='b'*32,name='Alpha',**ref)
-    if api==31:
-        with pytest.raises(InputUnavailable):client.call('targets',selector)
-        assert len(calls)==1
-        assert client.call('targets',dict(epoch='b'*32,name='Alpha'))['targets'][0]['name']=='Alpha'
-    else:
-        assert all(client.call('targets',selector)['targets'][0][k]==v for k,v in ref.items())
-        with pytest.raises(InputUnavailable):client.call('targets',dict(selector,mail_agent_id=8))
-        before=len(calls)
-        for bad in [dict(selector,mail_agent_id=True),dict(selector,owner='other'),dict(epoch='b'*32,name='Alpha',mail_instance_id='a'*32)]:
-            with pytest.raises(InputUnavailable):client.call('targets',bad)
-        assert len(calls)==before
+    with pytest.raises(InputUnavailable):client.call('targets',selector)
+    assert len(calls)==1
+    assert client.call('targets',dict(epoch='b'*32,name='Alpha'))['targets'][0]['name']=='Alpha'
 
 
-@pytest.mark.parametrize('case',['fresh','legacy','unknown','changed-id'])
+@pytest.mark.parametrize('case',['legacy','unknown'])
 def test_real_terminal_javascript_pins_mail_ref_through_review_and_once_send(case):
     from pathlib import Path
     import subprocess
@@ -1102,14 +1094,14 @@ q('#selected-name').textContent='Masked display name';
 q('#agent-picker').value='Alpha';
 const doc={querySelector:q,querySelectorAll:()=>[],createElement:t=>new Element(t),createElementNS:(ns,t)=>new Element(t),addEventListener(){},hidden:false,activeElement:new Element()};
 const timers=new Map();let timer=0;
-function target(){return {name:'Alpha',pane_label:'Window 0 · pane 0',choice:'c'.repeat(64),revision:'d'.repeat(64),...(kind==='legacy'?{}:ids)};}
+function target(){return {name:'Alpha',pane_label:'Window 0 · pane 0',choice:'c'.repeat(64),revision:'d'.repeat(64)};}
 const context={document:doc,console,TextEncoder,AbortController,MutationObserver:class{observe(){}},innerHeight:900,
  setTimeout(fn){timers.set(++timer,fn);return timer;},clearTimeout(id){timers.delete(id);},
  fetch:async(url,options)=>{const operation=url.split('/').pop(),payload=options.body?JSON.parse(options.body):null;calls.push({operation,payload});
  let value={contract:'orrery-mobile-pane-v1',epoch:'b'.repeat(32)};
- if(!payload)value={...value,api:kind==='legacy'?31:34,supported:kind==='legacy'?'legacy-managed-pane':'fresh-managed-pane',enabled:true,ack:'tmux-command-accepted'};
+ if(!payload)value={...value,api:31,supported:'legacy-managed-pane',enabled:true,ack:'tmux-command-accepted'};
  else if(operation==='targets')value={...value,targets:[target()],truncated:false};
- else if(operation==='preview')value={...value,target:{...target(),...(kind==='changed-id'?{mail_agent_id:8}:{})},text:'selected terminal',observed_at:1};
+ else if(operation==='preview')value={...value,target:target(),text:'selected terminal',observed_at:1};
  else value={...value,target:target(),intent:'e'.repeat(64),state:operation==='prepare'?'prepared':kind==='unknown'?'unknown':'accepted',
    ...(operation==='prepare'?{text:payload.text,expires_in:30,confirmation:'f'.repeat(64)}:{})};
  return {ok:true,text:async()=>JSON.stringify(value)};}};
@@ -1123,10 +1115,8 @@ function button(label){const visit=n=>{if(n.tag==='button'&&n.textContent===labe
  await context.OrreryMobileTerminal.open('Alpha',context.OrreryMobileIdentity.forName('Alpha'));await settle();
 const selected=calls.find(c=>c.operation==='targets').payload;
  assert.equal(selected.name,'Alpha');assert.equal('owner' in selected,false);
- if(kind!=='legacy'){assert.equal(selected.mail_instance_id,ids.mail_instance_id);assert.equal(selected.mail_agent_id,ids.mail_agent_id);}
- else assert.equal('mail_instance_id' in selected,false);
- if(kind==='changed-id'){assert.equal(calls.some(c=>c.operation==='prepare'),false);assert.ok(q('#terminal-review').disabled);}
- else{
+ assert.equal('mail_instance_id' in selected,false);
+ {
   const field=q('#terminal-text');field.value='literal selected input';field.oninput();assert.equal(q('#terminal-review').disabled,false);
   await q('#terminal-review').onclick();await settle();assert.ok(button('Send once'));
   await button('Send once').onclick();await settle();
@@ -1140,8 +1130,7 @@ const selected=calls.find(c=>c.operation==='targets').payload;
  await mailTo.onclick();await settle();
  const mailSelector=calls.filter(c=>c.operation==='targets').at(-1).payload;
  assert.equal(mailSelector.name,'Beta');
- if(kind!=='legacy'){assert.equal(mailSelector.mail_instance_id,ids.mail_instance_id);assert.equal(mailSelector.mail_agent_id,8);}
- else assert.equal('mail_agent_id' in mailSelector,false);
+ assert.equal('mail_agent_id' in mailSelector,false);
  console.log(JSON.stringify({case:kind,targets:selected,commits:calls.filter(c=>c.operation==='commit').length,ok:true}));
 })().catch(e=>{console.error(e);process.exitCode=1;});
 '''.replace('SOURCE',json.dumps(source)).replace('CASE',json.dumps(case))
@@ -2391,15 +2380,15 @@ def test_mobile_input_mail_identity(instance):
     valid = instance in ("ab" * 16, "12345678-9abc-4def-8123-456789abcdef")
     ref = dict(name="QuietBohr", mail_agent_id=7, mail_instance_id=instance)
     payload = dict(ref, epoch="a" * 32)
-    assert request_fields("targets", payload, fresh=True) is valid
+    assert request_fields("targets", payload, instance_identity=True) is valid
     assert request_fields("session", dict(payload, action="view")) is valid
     assert not request_fields("session", dict(payload, action="view", epoch="12345678-9abc-4def-8123-456789abcdef"))
     target = dict(ref, pane_label="sample", choice="a" * 64, revision="b" * 64)
     if valid:
-        assert _public_target(target, fresh=True) == target
+        assert _public_target(target, instance_identity=True) == target
     else:
         with pytest.raises(InputUnavailable):
-            _public_target(target, fresh=True)
+            _public_target(target, instance_identity=True)
 
 
 @pytest.mark.parametrize(
@@ -2411,7 +2400,7 @@ def test_mobile_input_mail_identity(instance):
         (31, 'legacy-managed-pane', {'instance_identity': 1}, False, False),
         (31, 'legacy-managed-pane', {'instance_identity': 'true'}, False, False),
         (31, 'legacy-managed-pane', {'instance_identity': None}, False, False),
-        (34, 'fresh-managed-pane', {}, True, False),
+        (34, 'fresh-managed-pane', {}, False, False),
         (34, 'fresh-managed-pane', {'instance_identity': True}, False, False),
         (34, 'fresh-managed-pane', {'instance_identity': False}, False, False),
     ],
@@ -2693,7 +2682,6 @@ def test_legacy_instance_identity_relay_and_client_end_to_end(instance_id):
         'image_mismatched_ids',
         'file_mismatched_ids',
         'normal_preview_unexpected_ids',
-        'fresh_with_header_non_regression',
     ],
 )
 def test_legacy_instance_identity_fail_closed_validation(case):
@@ -2716,9 +2704,6 @@ def test_legacy_instance_identity_fail_closed_validation(case):
         payload = json.loads(data)
         calls.append((operation, payload, kwargs))
         if operation == 'capability':
-            if case == 'fresh_with_header_non_regression':
-                return {'contract': CONTRACT, 'api': 34, 'supported': 'fresh-managed-pane',
-                        'enabled': True, 'ack': 'tmux-command-accepted', 'epoch': epoch}
             extra = {} if case in {'old_bridge_ignores_header', 'unmigrated_legacy_rejects_targets_ids'} else {'instance_identity': True}
             return {'contract': CONTRACT, 'api': 31, 'supported': 'legacy-managed-pane',
                     'enabled': True, 'ack': 'tmux-command-accepted', 'epoch': epoch, **extra}
@@ -2779,13 +2764,6 @@ def test_legacy_instance_identity_fail_closed_validation(case):
         with pytest.raises(InputUnavailable, match='input_request_invalid'):
             client.call('targets', {'epoch': epoch, 'name': 'Alpha', **ref})
         assert len(calls) == 1
-        return
-    if case == 'fresh_with_header_non_regression':
-        assert client.fresh is True and client.instance_identity is False
-        res = client.call('targets', {'epoch': epoch, 'name': 'Alpha', **ref}, instance_identity=True)
-        assert res['targets'][0]['mail_agent_id'] == 7
-        assert client.call('targets', {'epoch': epoch, 'name': 'Alpha', **ref})['targets'][0]['mail_agent_id'] == 7
-        assert client.call('preview', {'epoch': epoch, 'choice': choice})['target']['mail_agent_id'] == 7
         return
     if case in {'targets_missing_one_field', 'targets_invalid_agent_id', 'targets_uppercase_uuid'}:
         bad = {'epoch': epoch, 'name': 'Alpha', **ref}
@@ -3104,8 +3082,8 @@ def test_legacy_instance_identity_late_capability_does_not_rollback():
                 phase[0] = 'fast'
                 slow_started.set()
                 assert slow_release.wait(3)
-                # Old capability arrives late without instance_identity and with old epoch/api=34.
-                return {'contract': CONTRACT, 'api': 34, 'supported': 'fresh-managed-pane',
+                # Old capability arrives late without instance_identity and with old epoch.
+                return {'contract': CONTRACT, 'api': 31, 'supported': 'legacy-managed-pane',
                         'enabled': True, 'ack': 'tmux-command-accepted', 'epoch': epoch_1}
             if phase[0] == 'slow_same_epoch':
                 phase[0] = 'fast'
@@ -3148,7 +3126,7 @@ def test_legacy_instance_identity_late_capability_does_not_rollback():
     try:
         assert slow_started.wait(3)
         cap_new = client.call('capability')
-        assert cap_new['epoch'] == epoch_2 and client.instance_identity is True and client.fresh is False
+        assert cap_new['epoch'] == epoch_2 and client.instance_identity is True
         client.call('targets', {'epoch': epoch_2, 'name': 'Alpha', **ref})
         client.call('preview', {'epoch': epoch_2, 'choice': choice_2})
         client.call('prepare', {'epoch': epoch_2, 'choice': choice_2, 'revision': revision_2, 'text': 'hi'})
@@ -3157,7 +3135,6 @@ def test_legacy_instance_identity_late_capability_does_not_rollback():
         worker.join(3)
     assert outcome == [('err', 'input_epoch_changed')]
     assert client.epoch == epoch_2
-    assert client.fresh is False
     assert client.instance_identity is True
     assert choice_2 in client.identity_targets and intent_2 in client.identity_intents
 

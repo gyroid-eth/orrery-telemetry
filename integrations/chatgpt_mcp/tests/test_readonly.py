@@ -22,25 +22,30 @@ from orrery_chatgpt_mcp.server import Config, ConfigurationError, Gateway, Serve
 
 INSTANCE = "0123456789abcdef0123456789abcdef"
 PROJECT = "/fixture/selected"
+LEGACY = {"name": "orrery-telemetry", "version": "test", "api": 39}
+LEGACY_INSTANCE = {
+    "name": "orrery-telemetry", "version": "test", "api": 39,
+    "scope_mode": "instance", "mail_instance_id": INSTANCE,
+}
 FRESH = {
     "name": "orrery-telemetry", "version": "test", "api": 39, "runtime_mode": "fresh",
     "mail_instance_id": INSTANCE, "capabilities": {
         "roster": True, "mail": True, "spawn": True, "terminal": True
     },
 }
-LEGACY = {"name": "orrery-telemetry", "version": "test", "api": 39}
-AGENTS_FRESH = {
-    "mail_instance_id": INSTANCE, "observation_truncated": False, "agents": [
+AGENTS_INSTANCE = {
+    "scope_mode": "instance", "history_days": 30.0,
+    "mail_instance_id": INSTANCE, "agents": [
         {"mail_instance_id": INSTANCE, "mail_agent_id": 7, "name": "QuietBohr",
-         "program": "claude-code", "provider": "claude", "model": "opus",
+         "category": "agent", "program": "claude-code", "provider": "claude", "model": "opus",
          "running": True, "state": "active",
          "observation": {"state": "observed", "age_ms": 125, "reason": None},
          "cmd": "do not expose", "token": "do not expose", "transcript_path": "/private"},
         {"mail_instance_id": INSTANCE, "mail_agent_id": 8, "name": "LivelyCurie",
-         "program": "codex", "running": False, "state": "unknown",
+         "category": "agent", "program": "codex", "running": False, "state": "unknown",
          "observation": {"state": "unknown", "age_ms": None, "reason": "unobserved"}},
         {"mail_instance_id": INSTANCE, "mail_agent_id": 9, "name": "BrightTesla",
-         "program": "claude-code", "running": False, "state": "finished",
+         "category": "agent", "program": "claude-code", "running": False, "state": "finished",
          "observation": {"state": "observed", "age_ms": 43, "reason": None}},
     ],
 }
@@ -53,27 +58,27 @@ AGENTS_LEGACY = {"history_days": 30.0, "project_key": PROJECT, "agents": [
 
 class FakeDashboard:
     def __init__(self, version=None, agents=None):
-        self.version = FRESH.copy() if version is None else version
-        self.agents = AGENTS_FRESH.copy() if agents is None else agents
+        self.version = LEGACY_INSTANCE.copy() if version is None else version
+        self.agents = AGENTS_INSTANCE.copy() if agents is None else agents
         self.calls = []
 
     def read(self, route):
         self.calls.append(route)
         if route == "/api/version":
             return self.version
-        if route in ("/api/agents", "/api/agents?days=30"):
+        if route == "/api/agents?days=30":
             return self.agents
         raise AssertionError("unexpected call " + route)
 
 
 @pytest.mark.parametrize("api", [39, 55, 56, 57])
-def test_fresh_identity_and_unknown_agents_survive_projection(api):
-    dashboard = FakeDashboard(version={**FRESH, "api": api})
-    data = snapshot(dashboard, "fresh")
+def test_instance_identity_and_unknown_agents_survive_projection(api):
+    dashboard = FakeDashboard(version={**LEGACY_INSTANCE, "api": api})
+    data = snapshot(dashboard, "legacy")
     assert data.api == api
-    assert dashboard.calls == ["/api/version", "/api/agents"]
+    assert dashboard.calls == ["/api/version", "/api/agents?days=30"]
     assert data.instance == INSTANCE
-    assert data.capabilities["roster"] is True
+    assert data.capabilities["roster"] is None
     assert data.capabilities["worktree"] is None
     assert data.agents[0]["mail_agent_id"] == 7
     assert data.agents[1]["running"] is None  # Not observed is not proven stopped.
@@ -85,32 +90,32 @@ def test_fresh_identity_and_unknown_agents_survive_projection(api):
 
 
 def test_list_defaults_to_all_not_only_running():
-    result = invoke("orrery_list_agents", {}, FakeDashboard(), "fresh")
+    result = invoke("orrery_list_agents", {}, FakeDashboard(), "legacy")
     assert result["total"] == 3
     assert result["count"] == 3
     assert any(a["running"] is None for a in result["agents"])
-    running = invoke("orrery_list_agents", {"running_only": True}, FakeDashboard(), "fresh")
+    running = invoke("orrery_list_agents", {"running_only": True}, FakeDashboard(), "legacy")
     assert [a["name"] for a in running["agents"]] == ["QuietBohr"]
     with pytest.raises(ToolError) as exc:
-        invoke("orrery_list_agents", {"running_only": "true"}, FakeDashboard(), "fresh")
+        invoke("orrery_list_agents", {"running_only": "true"}, FakeDashboard(), "legacy")
     assert exc.value.code == "invalid_arguments"
 
 
 def test_get_by_exact_mail_identity_and_stale_name_rejected():
-    got = invoke("orrery_get_agent", {"mail_instance_id": INSTANCE, "mail_agent_id": 8}, FakeDashboard(), "fresh")
+    got = invoke("orrery_get_agent", {"mail_instance_id": INSTANCE, "mail_agent_id": 8}, FakeDashboard(), "legacy")
     assert got["agent"]["name"] == "LivelyCurie"
     with pytest.raises(ToolError) as exc:
         invoke("orrery_get_agent",
                {"name": "QuietBohr", "mail_instance_id": INSTANCE, "mail_agent_id": 8},
-               FakeDashboard(), "fresh")
+               FakeDashboard(), "legacy")
     assert exc.value.code == "not_found_or_ambiguous"
     with pytest.raises(ToolError):
-        invoke("orrery_get_agent", {"mail_agent_id": 8}, FakeDashboard(), "fresh")
+        invoke("orrery_get_agent", {"mail_agent_id": 8}, FakeDashboard(), "legacy")
 
 
 def test_status_reports_mode_and_unknown_coverage():
-    status = invoke("orrery_status", {}, FakeDashboard(), "fresh")
-    assert status["dashboard"]["runtime_mode"] == "fresh"
+    status = invoke("orrery_status", {}, FakeDashboard(), "legacy")
+    assert status["dashboard"]["runtime_mode"] == "legacy"
     assert status["dashboard"]["mail_instance_id"] == INSTANCE
     assert status["observations"]["unknown_running"] == 1
     assert status["adapter"]["spawn_enabled_on_server"] is False
@@ -118,12 +123,13 @@ def test_status_reports_mode_and_unknown_coverage():
 
 
 @pytest.mark.parametrize("version,mode,roster", [
-    (LEGACY, "fresh", AGENTS_FRESH),
-    (FRESH, "legacy", AGENTS_FRESH),
+    (LEGACY, "fresh", AGENTS_INSTANCE),
+    (LEGACY_INSTANCE, "fresh", AGENTS_INSTANCE),
+    (FRESH, "legacy", AGENTS_INSTANCE),
+    (FRESH, "fresh", AGENTS_INSTANCE),
     ({"name": "orrery-telemetry", "api": 34, "runtime_mode": "global"}, "legacy", AGENTS_LEGACY),
-    ({"name": "orrery-telemetry", "api": 34, "runtime_mode": "global"}, "fresh", AGENTS_FRESH),
-    ({**FRESH, "mail_instance_id": "other"}, "fresh", AGENTS_FRESH),
-    (LEGACY, "legacy", AGENTS_FRESH),
+    ({"name": "orrery-telemetry", "api": 34, "runtime_mode": "global"}, "fresh", AGENTS_INSTANCE),
+    (LEGACY, "legacy", AGENTS_INSTANCE),
 ])
 def test_unrecognized_or_mismatched_mode_fails_closed(version, mode, roster):
     with pytest.raises(DashboardError):
@@ -137,10 +143,10 @@ def test_unrecognized_or_mismatched_mode_fails_closed(version, mode, roster):
     {"observation": None},
     {"observation": {"state": "bad"}},
 ])
-def test_invalid_fresh_agent_identity_or_observation_fails_closed(changes):
-    rows = [dict(AGENTS_FRESH["agents"][0], **changes)]
+def test_invalid_instance_agent_identity_or_observation_fails_closed(changes):
+    rows = [dict(AGENTS_INSTANCE["agents"][0], **changes)]
     with pytest.raises(DashboardError):
-        snapshot(FakeDashboard(agents={**AGENTS_FRESH, "agents": rows}), "fresh")
+        snapshot(FakeDashboard(agents={**AGENTS_INSTANCE, "agents": rows}), "legacy")
 
 
 @pytest.mark.parametrize("scope_fields", [{}, {"scope_mode": "project"}])
@@ -186,7 +192,7 @@ def test_api_68_legacy_project_tools_exclude_display_only_child_records():
 @pytest.mark.parametrize("instance", [INSTANCE, "a0b1c2d3-1234-4567-abcd-123456789abc"])
 def test_legacy_instance_checks_scope_id_and_uniqueness(instance):
     version = {**LEGACY, "scope_mode": "instance", "mail_instance_id": instance}
-    registered = dict(AGENTS_FRESH["agents"][0], mail_instance_id=instance, category="agent")
+    registered = dict(AGENTS_INSTANCE["agents"][0], mail_instance_id=instance, category="agent")
     roster = {"scope_mode": "instance", "history_days": 30, "mail_instance_id": instance,
               "agents": [registered]}
     assert snapshot(FakeDashboard(version, roster), "legacy").agents[0]["mail_agent_id"] == 7
@@ -203,7 +209,7 @@ def test_legacy_instance_checks_scope_id_and_uniqueness(instance):
 def test_unknown_tool_raises_before_any_dashboard_read():
     stub = FakeDashboard()
     with pytest.raises(ToolError) as exc:
-        invoke("orrery_message_commit", {}, stub, "fresh")
+        invoke("orrery_message_commit", {}, stub, "legacy")
     assert exc.value.code == "unknown_tool"
     assert stub.calls == []
 
@@ -211,12 +217,13 @@ def test_unknown_tool_raises_before_any_dashboard_read():
 @pytest.mark.parametrize("values", [
     {},
     {"ORRERY_MCP_MODE": "global"},
-    {"ORRERY_MCP_MODE": "fresh", "ORRERY_MCP_ENABLE_MESSAGE": "1"},
+    {"ORRERY_MCP_MODE": "fresh"},
+    {"ORRERY_MCP_MODE": "legacy", "ORRERY_MCP_ENABLE_MESSAGE": "1"},
     {"ORRERY_MCP_MODE": "legacy", "ORRERY_MCP_ENABLE_SPAWN": "1"},
-    {"ORRERY_MCP_MODE": "fresh", "ORRERY_MCP_AUTH": "oauth"},
-    {"ORRERY_MCP_MODE": "fresh", "ORRERY_MCP_DASHBOARD_URL": "https://example.com"},
-    {"ORRERY_MCP_MODE": "fresh", "ORRERY_MCP_DASHBOARD_URL": "http://localhost:8770"},
-    {"ORRERY_MCP_MODE": "fresh", "ORRERY_MCP_PORT": "0"},
+    {"ORRERY_MCP_MODE": "legacy", "ORRERY_MCP_AUTH": "oauth"},
+    {"ORRERY_MCP_MODE": "legacy", "ORRERY_MCP_DASHBOARD_URL": "https://example.com"},
+    {"ORRERY_MCP_MODE": "legacy", "ORRERY_MCP_DASHBOARD_URL": "http://localhost:8770"},
+    {"ORRERY_MCP_MODE": "legacy", "ORRERY_MCP_PORT": "0"},
 ])
 def test_invalid_configuration_refused(values):
     with pytest.raises(ConfigurationError):
@@ -224,15 +231,15 @@ def test_invalid_configuration_refused(values):
 
 
 def test_default_separate_from_cockpit_and_override_wins():
-    assert Config.from_env({"ORRERY_MCP_MODE": "fresh"}).port == 8792
-    assert Config.from_env({"ORRERY_MCP_MODE": "fresh", "ORRERY_MCP_PORT": "8791"}).port == 8791
+    assert Config.from_env({"ORRERY_MCP_MODE": "legacy"}).port == 8792
+    assert Config.from_env({"ORRERY_MCP_MODE": "legacy", "ORRERY_MCP_PORT": "8791"}).port == 8791
 
 
 def test_serve_guides_operator_when_port_is_occupied(tmp_path, monkeypatch, capsys):
     config_dir = tmp_path / "state"
-    monkeypatch.setenv("ORRERY_MCP_MODE", "fresh")
+    monkeypatch.setenv("ORRERY_MCP_MODE", "legacy")
     monkeypatch.setenv("ORRERY_MCP_STATE_DIR", str(config_dir))
-    monkeypatch.delenv("ORRERY_MCP_PROJECT_KEY", raising=False)
+    monkeypatch.setenv("ORRERY_MCP_PROJECT_KEY", PROJECT)
     monkeypatch.setattr(server, "snapshot", lambda *args, **kwargs: None)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -247,7 +254,7 @@ def test_serve_guides_operator_when_port_is_occupied(tmp_path, monkeypatch, caps
 
 
 def test_pair_private_file_and_explicit_rotation(tmp_path):
-    config = Config("fresh", "http://127.0.0.1:8770", 8791, tmp_path / "state")
+    config = Config("legacy", "http://127.0.0.1:8770", 8791, tmp_path / "state", PROJECT)
     pair(config)
     token = read_secret(config)
     assert len(token) == 43
@@ -368,8 +375,8 @@ def request(port, secret, payload, *, path=None, headers=None):
 
 
 def test_http_protocol_read_only_and_unknown_commit(tmp_path):
-    with fake_http_server({"/api/version": FRESH, "/api/agents": AGENTS_FRESH}) as backend:
-        config = Config("fresh", f"http://127.0.0.1:{backend}", 8791, tmp_path / "state")
+    with fake_http_server({"/api/version": LEGACY_INSTANCE, "/api/agents?days=30": AGENTS_INSTANCE}) as backend:
+        config = Config("legacy", f"http://127.0.0.1:{backend}", 8791, tmp_path / "state")
         pair(config)
         with mcp_http_server(config) as (port, secret):
             code, answer = request(port, secret, {"jsonrpc": "2.0", "id": 1,
@@ -405,7 +412,7 @@ def test_http_protocol_read_only_and_unknown_commit(tmp_path):
             assert code == 403
 
 
-def test_http_legacy_mode_and_mode_mismatch(tmp_path):
+def test_http_legacy_mode_and_scope_mismatch(tmp_path):
     with fake_http_server({"/api/version": LEGACY, "/api/agents?days=30": AGENTS_LEGACY}) as backend:
         config = Config("legacy", f"http://127.0.0.1:{backend}", 8791, tmp_path / "state", PROJECT)
         pair(config)
@@ -414,21 +421,10 @@ def test_http_legacy_mode_and_mode_mismatch(tmp_path):
                 "method": "tools/call", "params": {"name": "orrery_status", "arguments": {}}})
             assert code == 200
             assert value["result"]["structuredContent"]["dashboard"]["runtime_mode"] == "legacy"
-            gateway = Gateway(Config("fresh", config.dashboard_url, port, config.state_dir))
+            gateway = Gateway(Config("legacy", config.dashboard_url, port, config.state_dir))
             response = gateway.rpc({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
                                     "params": {"name": "orrery_status"}})
             assert response[1]["result"]["structuredContent"]["error"]["code"] == "dashboard_unavailable"
-
-
-@pytest.mark.parametrize("api", [
-    34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 52, 53, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85,
-])
-def test_supported_fresh_generations_still_require_fresh_contract(api):
-    version = {**FRESH, "api": api}
-    data = snapshot(FakeDashboard(version, AGENTS_FRESH), "fresh")
-    assert data.scope["kind"] == "mail_instance"
-    assert data.scope["includes_retired"] is True
-    assert data.scope["includes_unobserved"] is True
 
 
 @pytest.mark.parametrize("api", [67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85])
@@ -437,25 +433,25 @@ def test_legacy_snapshot_accepts_recent_generations(api):
     assert data.scope["kind"] == "legacy_project"
 
 
-@pytest.mark.parametrize("api", [999, max(SUPPORTED_APIS["fresh"]) + 1, 54, 51, 33, True, "39", None])
-def test_unknown_fresh_generations_are_rejected_before_roster_read(api):
-    backend = FakeDashboard({**FRESH, "api": api}, AGENTS_FRESH)
+@pytest.mark.parametrize("api", [999, max(SUPPORTED_APIS["legacy"]) + 1, 54, 51, 36, 34, 33, True, "39", None])
+def test_unknown_legacy_generations_are_rejected_before_roster_read(api):
+    backend = FakeDashboard({**LEGACY_INSTANCE, "api": api}, AGENTS_INSTANCE)
     with pytest.raises(DashboardError):
-        snapshot(backend, "fresh")
+        snapshot(backend, "legacy")
     assert backend.calls == ["/api/version"]
 
 
-@pytest.mark.parametrize("mode", ["legacy", "fresh"])
+@pytest.mark.parametrize("scope", ["project", "instance"])
 @pytest.mark.parametrize("tool", ["orrery_status", "orrery_list_agents", "orrery_get_agent"])
-def test_api38_annotations_and_tasks_never_extend_public_projection(mode, tool):
-    version, roster = deepcopy((LEGACY, AGENTS_LEGACY) if mode == "legacy" else (FRESH, AGENTS_FRESH))
+def test_api38_annotations_and_tasks_never_extend_public_projection(scope, tool):
+    version, roster = deepcopy((LEGACY, AGENTS_LEGACY) if scope == "project" else (LEGACY_INSTANCE, AGENTS_INSTANCE))
     for row in roster["agents"]:
         row.update(annot={"role": "private-marker-role", "emoji": "private-marker-emoji",
                           "group": "private-marker-group", "task": "private-marker-override"},
                    task="private-marker-registered-task", future_field="private-marker-future")
     backend = FakeDashboard(version, roster)
     args = {"name": "QuietBohr"} if tool == "orrery_get_agent" else {}
-    result = invoke(tool, args, backend, mode, project_key=PROJECT if mode == "legacy" else None)
+    result = invoke(tool, args, backend, "legacy", project_key=PROJECT if scope == "project" else None)
     assert "private-marker" not in json.dumps(result)
     agents = result.get("agents", [result["agent"]] if "agent" in result else [])
     for agent in agents:
@@ -465,10 +461,10 @@ def test_api38_annotations_and_tasks_never_extend_public_projection(mode, tool):
 
 
 @pytest.mark.parametrize("name", ["A" * 65, "A" * 64 + "/escape", "A" * 64 + "\n"])
-def test_long_fresh_names_are_rejected_not_shortened(name):
-    rows = [{**AGENTS_FRESH["agents"][0], "name": name}]
+def test_long_instance_names_are_rejected_not_shortened(name):
+    rows = [{**AGENTS_INSTANCE["agents"][0], "name": name}]
     with pytest.raises(DashboardError):
-        snapshot(FakeDashboard(agents={**AGENTS_FRESH, "agents": rows}), "fresh")
+        snapshot(FakeDashboard(agents={**AGENTS_INSTANCE, "agents": rows}), "legacy")
 
 
 @pytest.mark.parametrize('raw',['gpt-6.1-sol','gpt-7-nova-preview2'])

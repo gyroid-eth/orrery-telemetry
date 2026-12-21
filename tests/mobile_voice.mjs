@@ -265,7 +265,7 @@ async function run(harness,peer,lang){
    const op=url.split('/').pop(),body=options.body?JSON.parse(options.body):null;
    calls.push({op,url,body});
    let value={contract:'orrery-mobile-pane-v1',epoch:'b'.repeat(32),target};
-   if(!body)Object.assign(value,{api:fresh?34:31,supported:fresh?'fresh-managed-pane':'legacy-managed-pane',enabled:true,ack:'tmux-command-accepted'});
+   if(!body)Object.assign(value,{api:31,supported:'legacy-managed-pane',enabled:true,ack:'tmux-command-accepted'});
    if(op==='terminal'&&follow)value.steer=true;
    if(op==='targets')value.targets=[target];
    if(op==='preview'&&state.previewFailed)throw Error('temporary preview outage');

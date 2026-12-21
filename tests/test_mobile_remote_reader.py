@@ -245,8 +245,8 @@ def _serve_remote_mobile_fixture():
                 return self._send(
                     {
                         "contract": "orrery-mobile-pane-v1",
-                        "api": 34,
-                        "supported": "fresh-managed-pane",
+                        "api": 31,
+                        "supported": "legacy-managed-pane",
                         "enabled": True,
                         "ack": "tmux-command-accepted",
                         "epoch": "b" * 32,
@@ -289,8 +289,8 @@ def _serve_remote_mobile_fixture():
                     return self._send(
                         {
                             "contract": "orrery-mobile-pane-v1",
-                            "api": 34,
-                            "supported": "fresh-managed-pane",
+                            "api": 31,
+                            "supported": "legacy-managed-pane",
                             "enabled": True,
                             "ack": "tmux-command-accepted",
                             "epoch": "c" * 32,
