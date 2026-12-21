@@ -10,6 +10,11 @@ const voice=script('reader_voice.js');
 const terminal=script('mobile.js').split('/* Common, opt-in pane terminal.')[1];
 const conversation=script('conversation.js');
 const scenario=process.argv[3];
+const VOICE_BASE='Reply briefly in spoken language.';
+const VOICE_GUIDANCE='Converse mode: reply in 1-3 spoken sentences of plain text with no markdown, lists, symbols, or code, using natural spoken phrasing such as katakana for English terms in Japanese. Before searching or running tools, say a short phrase like "Let me check." in the user\'s language first so the user does not wait in silence.';
+const VOICE_INTERRUPTED='Previous spoken reply was interrupted; treat any unplayed part as unheard.';
+const VOICE_TAG=/ \[Voice [a-f0-9]{8} · Reply briefly in spoken language\.(?: Converse mode: reply in 1-3 spoken sentences of plain text with no markdown, lists, symbols, or code, using natural spoken phrasing such as katakana for English terms in Japanese\. Before searching or running tools, say a short phrase like "Let me check\." in the user's language first so the user does not wait in silence\.)?(?: Previous spoken reply was interrupted; treat any unplayed part as unheard\.)?\]$/;
+const between=(a,b)=>conversation.slice(conversation.indexOf('function '+a+'('),conversation.indexOf('function '+b+'('));
 // Exercise real pending rows and page merging. Only drawing and scrolling are stubbed.
 function record(){
  const noop=()=>{};
@@ -19,12 +24,97 @@ function record(){
   MAX_KEPT:100,olderButton:{},CSS:{escape:x=>x},markdown:noop,replyMotion:noop,row:noop,eventRows:new Map(),syncFileChips:noop,
   atBottom:()=>false,loadThumbnails:noop,setStatus:noop,flyLandings:noop,releasePendingRow:noop,
   renderPending:noop,restore:noop,groupShellRows:noop,regroupTools:noop,refreshProfiles:noop,activity:noop};
- const between=(a,b)=>conversation.slice(conversation.indexOf('function '+a+'('),conversation.indexOf('function '+b+'('));
  vm.runInNewContext(conversation.slice(conversation.indexOf('let playbackButton='),conversation.indexOf('function refreshProfiles('))+
   between('keepPending','paintQueueAction')+between('settlePending','flyLandings')+
   between('append','reset')+between('beginPending','addPending'),ctx);
  ctx.row=e=>{if(e.role==='assistant')heads.push(ctx.speaker(e))};
  return ctx;
+}
+function allText(el){
+ return el?(el.textContent||'')+(el.children||[]).map(allText).join(''):'';
+}
+function voiceTagDisplay(){
+ const noop=()=>{};
+ const list=new Element();
+ const ctx={make:(_,cls)=>{const e=new Element();e.className=cls||'';return e},
+  clock:ts=>ts?'10:00':'',
+  markdown:()=>({commandRecord:text=>text.startsWith('<command-name>')?{}:null}),
+  replyReference:text=>text.startsWith('Ref: ')?{reply:text.slice(5)}:null,
+  referenceCard:()=>new Element(),
+  body:text=>{const e=new Element();e.className='conversation-text';e.textContent=text;return e},
+  speaker:()=>new Element(),
+  provider:'Claude',terminalCSI:/$^/,
+  list,pending:[],pendingRows:new WeakMap(),document:{activeElement:null,createElementNS:()=>new Element()},
+  keepPending:noop,activity:noop,paintQueueAction:noop,updateReferenceCards:noop,
+  chip:()=>new Element(),File:class{}};
+ const start=conversation.indexOf('const VOICE_TAG=');
+ assert.ok(start>=0,'conversation.js must define VOICE_TAG');
+ const end=conversation.indexOf('function chip(',start);
+ vm.runInNewContext(conversation.slice(start,end)+between('renderPending','settlePending'),ctx);
+ const base=' [Voice 0123abcd · '+VOICE_BASE;
+ const validCases=[
+  ['Check offline mode'+base+']',false],
+  ['Check offline mode'+base+' '+VOICE_GUIDANCE+']',false],
+  ['Check offline mode'+base+' '+VOICE_INTERRUPTED+']',false],
+  ['Check offline mode'+base+' '+VOICE_GUIDANCE+' '+VOICE_INTERRUPTED+']',false],
+  ['Check offline mode'+base+']',true],
+ ];
+ for(const [raw,hasRef] of validCases){
+  const res=ctx.stripVoiceTag(raw,hasRef);
+  assert.equal(res.voice,true,raw);
+  assert.equal(res.body,'Check offline mode',raw);
+ }
+ const invalidCases=[
+  [base.slice(1)+']',false],
+  ['[Sticker] hi'+base+']',false],
+  ['<command-name>/status</command-name>'+base+']',false],
+  ['Reference: quote'+base+']',false],
+  ['Check offline mode [Voice 0123abc · '+VOICE_BASE+']',false],
+  ['Check offline mode [Voice 0123ABCD · '+VOICE_BASE+']',false],
+  ['Check offline mode'+base+'] trailing',false],
+  ['Check offline mode'+base+' extra]',false],
+ ];
+ for(const [raw,hasRef] of invalidCases){
+  const res=ctx.stripVoiceTag(raw,hasRef);
+  assert.equal(res.voice,false,raw);
+  assert.equal(res.body,raw,raw);
+ }
+ const tagged='Check offline mode'+base+' '+VOICE_GUIDANCE+']';
+ // Recorded row() must strip the tag and render the voice badge (guards M7).
+ const recorded=ctx.row({id:'r1',kind:'text',role:'user',text:tagged,ts:'2030-01-01T10:00:00Z'});
+ assert.ok(!allText(recorded).includes('[Voice'),'row() leaked raw voice tag');
+ assert.ok(allText(recorded).includes('Check offline mode'));
+ assert.ok(recorded.classList.contains('conversation-voice'));
+ assert.ok(recorded.find(e=>e.className==='conversation-voice-source'));
+ // Recorded row() with reference must mark .conversation-reference-body.
+ const refRow=ctx.row({id:'r2',kind:'text',role:'user',text:'Ref: '+tagged,ts:'2030-01-01T10:00:00Z'});
+ assert.ok(!allText(refRow).includes('[Voice'),'reference row() leaked raw voice tag');
+ const refWash=refRow.find(e=>e.className==='conversation-reference-body');
+ assert.ok(refWash?.classList.contains('conversation-voice'));
+ assert.ok(refWash.find(e=>e.className==='conversation-voice-source'));
+ // renderPending() must strip the tag and render the voice badge (guards M8).
+ ctx.pending.push({displayText:tagged,attachments:[],at:Date.parse('2030-01-01T10:00:00Z'),accepted:false});
+ ctx.pending.push({displayText:'Typed message',attachments:[],at:Date.parse('2030-01-01T10:00:00Z'),accepted:false});
+ ctx.renderPending();
+ const [voicePending,typedPending]=list.children;
+ assert.ok(!allText(voicePending).includes('[Voice'),'renderPending() leaked raw voice tag');
+ assert.ok(allText(voicePending).includes('Check offline mode'));
+ assert.ok(voicePending.classList.contains('conversation-voice'));
+ assert.ok(voicePending.find(e=>e.className==='conversation-voice-source'));
+ assert.ok(!typedPending.classList.contains('conversation-voice'));
+ assert.ok(!typedPending.find(e=>e.className==='conversation-voice-source'));
+ const btn=recorded.find(e=>e.className==='conversation-voice-source');
+ assert.equal(recorded.dataset.demoCopyMasked,'');
+ assert.equal(btn.title,'Voice input');
+ assert.equal(btn['aria-label'],'Voice input');
+ assert.equal(btn['aria-expanded'],'false');
+ assert.equal(btn.dataset.detail,'Voice input · 10:00');
+ btn.onclick();
+ assert.equal(btn['aria-expanded'],'true');
+ assert.equal(btn['aria-label'],'Voice input · 10:00');
+ btn.onblur();
+ assert.equal(btn['aria-expanded'],'false');
+ console.log('voice-tag ok');
 }
 const commitTime=Date.parse('2030-01-01T10:00:00.500Z');
 const entry=(id,role,text)=>({id,role,text,kind:'text',ts:'2030-01-01T10:00:01Z'});
@@ -78,10 +168,13 @@ const wait=async fn=>{
 };
 class Element{
  constructor(){this.children=[];this.style={setProperty(){},getPropertyValue(){}};this.dataset={};this.isConnected=true;
-  this.classList={toggle(){},contains(){return false},add(){},remove(){}}}
+  const classes=new Set();
+  this.classList={toggle(k,on){on??=!classes.has(k);on?classes.add(k):classes.delete(k)},contains(k){return classes.has(k)},add(...ks){ks.forEach(k=>classes.add(k))},remove(...ks){ks.forEach(k=>classes.delete(k))}}}
  append(...nodes){this.children.push(...nodes)}
  replaceChildren(...nodes){this.children=nodes}
+ insertBefore(node,anchor){const i=anchor?this.children.indexOf(anchor):-1;if(i>=0)this.children.splice(i,0,node);else this.children.push(node)}
  setAttribute(k,v){this[k]=v}
+ getAttribute(k){return this[k]??null}
  addEventListener(){} remove(){} focus(){} after(){} closest(){} querySelectorAll(){return []}
  toggleAttribute(){} contains(){return false} matches(){return false}
  querySelector(s){return this.find(n=>s.startsWith('#')?n.id===s.slice(1):n.className?.split(' ').includes(s.slice(1)))||null}
@@ -123,7 +216,7 @@ async function run(harness,peer,lang){
    if(!scenario)assert.equal(r.voiceReply(item),null);
    r.append([...r.events,entry('reply'+key,'assistant','Offline mode works.')],null);
   },voiceReply:r.voiceReply};
- const context={console,Date:class extends Date{static now(){return Date.now()+(state.elapsed||0)}},node:()=>new Element(),document:doc,TextEncoder,AbortController,MutationObserver:class{observe(){}},
+ const context={console,crypto:globalThis.crypto,Date:class extends Date{static now(){return Date.now()+(state.elapsed||0)}},node:()=>new Element(),document:doc,TextEncoder,AbortController,MutationObserver:class{observe(){}},
   innerHeight:844,queueMicrotask,setTimeout,clearTimeout,ArrayBuffer,Uint8Array,DataView,
   addEventListener(){},scrollTo(){},history:{pushState(){}},location:{host:'reader.example.ts.net',protocol:'https:'},isSecureContext:true,
   navigator:{mediaDevices:{addEventListener(){},removeEventListener(){},async getUserMedia(){state.streams++;return stream}}},
@@ -308,14 +401,65 @@ async function run(harness,peer,lang){
   find('End voice').onclick();
   return;
  }
+ if(scenario==='voice-turns'){
+  const preps=()=>calls.filter(c=>c.op==='prepare').map(c=>c.body.text);
+  await wait(()=>state.plays===1);
+  // Turn 1: fresh Converse turn carries guidance and not interrupted; input box stays clean.
+  assert.equal(preps().length,1);
+  assert.match(preps()[0],VOICE_TAG);
+  assert.ok(preps()[0].includes(VOICE_GUIDANCE));
+  assert.ok(!preps()[0].includes(VOICE_INTERRUPTED));
+  assert.equal(doc.querySelector('#terminal-text').value,'','Sent draft must stay clean');
+  // Manual interrupt sets interrupted for turn 2 only (guards M5).
+  find('Interrupt playback').onclick();
+  pcm();
+  await wait(()=>state.plays===2);
+  assert.equal(preps().length,2);
+  assert.match(preps()[1],VOICE_TAG);
+  assert.ok(!preps()[1].includes(VOICE_GUIDANCE));
+  assert.ok(preps()[1].includes(VOICE_INTERRUPTED));
+  // Normal playback end leaves interrupted cleared on turn 3 (guards M9).
+  state.source.onended();
+  await wait(()=>state.plays===3);
+  state.source.onended();
+  await wait(()=>state.plays===4);
+  state.source.onended();
+  await wait(()=>state.mode.mode==='listen');
+  pcm();
+  await wait(()=>state.plays===5);
+  assert.equal(preps().length,3);
+  assert.match(preps()[2],VOICE_TAG);
+  assert.ok(!preps()[2].includes(VOICE_GUIDANCE));
+  assert.ok(!preps()[2].includes(VOICE_INTERRUPTED));
+  // Mode round-trip resets both guided and interrupted (guards M3).
+  find('Interrupt playback').onclick();
+  find('Dictation').onclick();
+  const genBefore=state.mode.generation;
+  find('Converse').onclick();
+  await wait(()=>state.mode.generation>genBefore&&state.mode.mode==='listen');
+  pcm();
+  await wait(()=>state.plays===6);
+  assert.equal(preps().length,4);
+  assert.match(preps()[3],VOICE_TAG);
+  assert.ok(preps()[3].includes(VOICE_GUIDANCE));
+  assert.ok(!preps()[3].includes(VOICE_INTERRUPTED));
+  find('Interrupt playback').onclick();
+  find('End voice').onclick();
+  console.log('voice-turns ok');
+  return;
+ }
  if(scenario){
   assert.equal(state.spoken,'tts:say:Preston:Offline mode works.');
   find('Interrupt playback').onclick();find('End voice').onclick();return;
  }
  assert.equal(calls.filter(c=>c.op==='commit').length,1);
- const prep=calls.find(c=>c.op==='prepare');
- assert.equal(prep.url,prefix+'/view/terminal/prepare');
- assert.equal(prep.body.text,'Check offline mode');
+ const preps=calls.filter(c=>c.op==='prepare');
+ assert.equal(preps[0].url,prefix+'/view/terminal/prepare');
+ assert.ok(preps[0].body.text.startsWith('Check offline mode [Voice '),preps[0].body.text);
+ assert.match(preps[0].body.text,VOICE_TAG);
+ assert.ok(preps[0].body.text.includes(VOICE_GUIDANCE),'First Converse turn must include guidance');
+ assert.ok(!preps[0].body.text.includes(VOICE_INTERRUPTED));
+ assert.ok(!String(sheet.find(e=>e.className==='voice-caption')?.textContent||'').includes('[Voice '));
  const prior=state.mode;
  const stale=new ArrayBuffer(12);new DataView(stale).setUint32(0,prior.generation-1);
  state.ws.onmessage({data:stale});
@@ -333,6 +477,11 @@ async function run(harness,peer,lang){
  state.port.onmessage({data:{generation:state.mode.generation,preRoll:[onset.buffer]}});
  await wait(()=>state.plays===2);
  assert.equal(calls.filter(c=>c.op==='commit').length,2);
+ const second=calls.filter(c=>c.op==='prepare')[1].body.text;
+ assert.ok(second.startsWith('Check offline mode [Voice '),second);
+ assert.match(second,VOICE_TAG);
+ assert.ok(!second.includes(VOICE_GUIDANCE),'Guided Converse turn must omit guidance');
+ assert.ok(second.includes(VOICE_INTERRUPTED),'Interrupted Converse turn must include interrupted notice');
  state.ws.onmessage({data:late});
  await delay(10);
  assert.equal(state.plays,2);
@@ -434,6 +583,7 @@ async function runLanguage(){
 try{
  if(scenario==='older')olderPages();
  else if(scenario==='language')await runLanguage();
+ else if(scenario==='voice-tag')voiceTagDisplay();
  else if(scenario)await run('codex',false);
  else for(const harness of ['claude','codex','dsh','hermes','antigravity'])for(const peer of [false,true])await run(harness,peer);
 }finally{server.close()}

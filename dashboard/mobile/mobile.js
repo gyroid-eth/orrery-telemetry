@@ -1339,12 +1339,12 @@ function dictate(value){
  field.oninput();
  return true;
 }
-async function sendVoice(value,current){
+async function sendVoice(value,current,wire=value){
  if(!current()||text||attachments.length||attachmentController||replyReference||agentWorking()||
-    !['editing','accepted','refused'].includes(phase)||!dictate(value))return null;
- const intent=await reviewInput(null,false,null,current);
+    !['editing','accepted','refused'].includes(phase)||!validText(wire)||!dictate(value))return null;
+ const intent=await reviewInput(null,false,null,current,wire);
  if(!intent||prepared!==intent||phase!=='review')return null;
- if(!current()||prepared.question||prepared.text!==value||
+ if(!current()||prepared.question||prepared.text!==wire||
     text!==value||attachments.length||replyReference||agentWorking()){
   cancelIntent();phase='editing';render();
   return null;
@@ -2206,7 +2206,7 @@ function queuedPromptAction(p){
   return nativeQueueRequest(action,p,target.choice,new AbortController());
  };
 }
-async function reviewInput(option,fromApproval=false,mode=null,voiceGuard=null){
+async function reviewInput(option,fromApproval=false,mode=null,voiceGuard=null,voiceWire=null){
  if(!voiceGuard)voice?.close();
  const steer=mode==='steer';
  const steerTarget=steer?currentSteerTarget():null;
@@ -2225,7 +2225,7 @@ async function reviewInput(option,fromApproval=false,mode=null,voiceGuard=null){
  if(phase==='refused'){cancelIntent();sendFeedback?.reset();}
  composer=false;
  clearTimeout(pollTimer);previewController?.abort();previewController=null;
- const draft=steer?steerTarget.draft:question?(selected.length?selected.map(item=>item.label).join(' · '):preview?.approval?(question.choices.find(item=>item.id===option)?.label||''):text):inputText();
+ const draft=steer?steerTarget.draft:question?(selected.length?selected.map(item=>item.label).join(' · '):preview?.approval?(question.choices.find(item=>item.id===option)?.label||''):text):voiceWire??inputText();
  const g=generation,t=target,reference=replyReference,controller=new AbortController();operationController=controller;phase='preparing';render();
  let reconnect=false;
  try{
@@ -2259,7 +2259,7 @@ async function send(voiceSend=false){
  sendFeedback?.begin(q('.reader-send-confirm'));
  const box=q('.terminal-exact')?.getBoundingClientRect();
  const origin=box&&{top:box.top,right:box.right,width:box.width};
- const display={text:steer?prepared.text:inputText(lineEndings(text).replace(/\n+$/u,''),draftText()),attachments:attachments.map(({kind,label,file})=>({kind,label,file}))};
+ const display={text:steer||voiceSend?prepared.text:inputText(lineEndings(text).replace(/\n+$/u,''),draftText()),attachments:attachments.map(({kind,label,file})=>({kind,label,file}))};
  const draft={text,reference:replyReference,attachments:attachments.map(({url,...attachment})=>attachment)};
  const p={epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
   text:prepared.text,mode:prepared.mode,nativeQueue:prepared.nativeQueue,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,

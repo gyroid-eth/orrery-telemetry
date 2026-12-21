@@ -1167,6 +1167,37 @@ function syncFileChips(){
  }
 }
 const terminalCSI=/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g;
+const VOICE_TAG=/ \[Voice [a-f0-9]{8} · Reply briefly in spoken language\.(?: Converse mode: reply in 1-3 spoken sentences of plain text with no markdown, lists, symbols, or code, using natural spoken phrasing such as katakana for English terms in Japanese\. Before searching or running tools, say a short phrase like "Let me check\." in the user's language first so the user does not wait in silence\.)?(?: Previous spoken reply was interrupted; treat any unplayed part as unheard\.)?\]$/;
+// Presentation only. Receipt reconciliation and voice matching need the wire text.
+function stripVoiceTag(raw,hasReference){
+ const tag=VOICE_TAG.exec(raw);
+ if(!tag||!tag.index||(!hasReference&&raw.startsWith('Reference: ')))return {body:raw,voice:false};
+ const clean=raw.slice(0,tag.index);
+ if(!clean.trim()||clean.startsWith('[Sticker]')||markdown()?.commandRecord(clean))return {body:raw,voice:false};
+ return {body:clean,voice:true};
+}
+function markVoice(row,content,at){
+ row.dataset.demoCopyMasked='';
+ content.classList.add('conversation-voice');
+ const button=make('button','conversation-voice-source');button.type='button';
+ button.title='Voice input';button.setAttribute('aria-label',button.title);
+ button.setAttribute('aria-expanded','false');
+ const time=clock(at);
+ button.dataset.detail=button.title+(time?' · '+time:'');
+ const ns='http://www.w3.org/2000/svg';
+ const svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+ svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+ path.setAttribute('d','M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6');
+ svg.append(path);button.append(svg);
+ const show=open=>{
+  button.setAttribute('aria-expanded',String(open));
+  button.setAttribute('aria-label',open?button.dataset.detail:'Voice input');
+ };
+ button.onclick=()=>{button.focus({preventScroll:true});show(button.getAttribute('aria-expanded')!=='true');};
+ button.onblur=()=>show(false);
+ button.onkeydown=e=>{if(e.key==='Escape'){e.stopPropagation();show(false);}};
+ content.append(button);
+}
 function localCommand(e){
  const text=e.input_display_text??e.text,command=markdown()?.commandRecord(text);
  const localOutput=command&&!command.shell&&command.outputs.length>0;
@@ -1193,13 +1224,18 @@ function row(e){
  if(command){if(command.shell)r.append(make('small','conversation-speaker','SHELL'));markdown().renderCommand(record.output,r);}
  else{
   const reference=human&&!e.truncated&&replyReference(visibleText,e.input_display_text!==undefined&&Boolean(e.files?.length));
+  const presentation=human&&!e.truncated
+   ?stripVoiceTag(reference?reference.reply:visibleText,Boolean(reference))
+   :{body:reference?reference.reply:visibleText,voice:false};
   if(e.role==='assistant')r.append(speaker(e));
-  const text=body(reference?reference.reply:visibleText,e.role==='assistant',e.markdown_images);
+  const text=body(presentation.body,e.role==='assistant',e.markdown_images);
+  let wash=r;
   if(reference){
    r.classList.add('conversation-has-reference');
-   const wash=make('div','conversation-reference-body');wash.append(text);
+   wash=make('div','conversation-reference-body');wash.append(text);
    r.append(referenceCard(reference),wash);
   }else r.append(text);
+  if(presentation.voice)markVoice(r,wash,e.ts);
  }
  if(command||e.role==='assistant')window.OrreryReaderReplyMotion?.enhanceCopies?.(r);
 
@@ -1748,8 +1784,9 @@ function renderPending(){
    const label=make('small','conversation-time'),dismiss=make('button','conversation-dismiss','Dismiss');
    label.setAttribute('role','status');dismiss.type='button';
    dismiss.onclick=()=>{list.focus({preventScroll:true});keepPending(x=>x!==p);renderPending();activity();};
-   const visibleText=reference?.reply??p.displayText;
+   const {body:visibleText,voice}=stripVoiceTag(reference?.reply??p.displayText,Boolean(reference));
    if(visibleText)wash.append(body(visibleText));
+   if(voice)markVoice(row,wash,p.at);
    const images=make('div','conversation-shown-files'),files=make('div','conversation-files'),urls=[];
    images.dataset.role='user';
    for(const attachment of p.attachments){
