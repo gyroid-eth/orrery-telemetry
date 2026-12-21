@@ -383,6 +383,8 @@ chmod 600 "$HOME/.config/orrery-muse/notify-webhook.token"
 
 ##### 2. Mac で `Pair MuseKnock.command` を開いてペアリングする
 
+> **一時注記（upstream 取り込み後に削除）:** 「iPhone — Muse Link (no bond)」方式はまだ upstream（`Code-Hex/MuseKnock`）に未取り込み（[PR #9](https://github.com/Code-Hex/MuseKnock/pull/9)）。取り込まれるまでは fork `gyroid-eth/MuseKnock-1` の branch `feat/muse-link-pairing` の `Pair MuseKnock.command` を使う。
+
 1. Mac で `MuseKnock` の `Pair MuseKnock.command` を起動する。
 2. 方式で **「iPhone — Muse Link (no bond)」** を選ぶ。
 3. 必要な token 2 つを入力し、**Start pairing** を押す。
@@ -396,7 +398,7 @@ chmod 600 "$HOME/.config/orrery-muse/notify-webhook.token"
 
 1. Muse のサイドチャットで settings link を開く。
 2. 任意の通知先名（例: `example-device`）とセッション ID（例: `<session-id>`）を登録し、通知先に選択する。
-3. **「Send one test notification」** を押し、スマホに 1 通届くことを確認する（ここまで通れば `MuseKnock` 単体は完了）。
+3. Muse のサイドチャットで **「Send one test notification and check its receipt.」** と頼み、スマホに 1 通届くことを確認する（ここまで通れば `MuseKnock` 単体は完了）。
 
 ##### 4. Muse 用サーバー設定に 2 行足して `check` → 再起動する
 
