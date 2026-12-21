@@ -4,7 +4,7 @@ This shared helper provides transport resolution, target protection, and isolate
 
 ## CLI and schema
 
-The entry is the existing `agentstack-runtime-client`. `bin/lib/runtime_tmux_contract.json` defines the JSON contract, validated by the existing `schema_contract.py`.
+`bin/lib/runtime_tmux.py` implements the shared helper, `bin/lib/runtime_tmux_contract.json` defines the JSON contract, and `schema_contract.py` validates it.
 
 | Command | Input | Output / use |
 |---|---|---|
@@ -15,7 +15,7 @@ The entry is the existing `agentstack-runtime-client`. `bin/lib/runtime_tmux_con
 
 A default startup without a server returns only its destination and a null server_pid. It creates no socket, server or mutex; target actions remain unavailable until an actual server is verified.
 
-All `tmux-*` commands are read-only. They accept no arbitrary socket/root argument, token or substitute for owner authorization. `environment_unset` is a delta removing `TMUX` and `TMUX_PANE`; output never contains inherited credentials or the full environment. Global owner `target`, `capture`, `attach`, `send-compact`, `end`, and `replay-end` run through separate authorized `agentstack-runtime-client` subcommands (`bin/lib/runtime_target.py`).
+All `tmux-*` commands are read-only. They accept no arbitrary socket/root argument, token or substitute for owner authorization. `environment_unset` is a delta removing `TMUX` and `TMUX_PANE`; output never contains inherited credentials or the full environment.
 
 Consumers pin socket_path / server_pid / argv at startup and repeat admission immediately before each operation. Because the CLI resolves from its environment, consumers must validate the reply schema and compare the returned transport to the startup pin before any side effect. The shared check_pinned_transport performs this comparison. Only an initial null server_pid may be pinned once to the first verified PID at the same socket/argv; later changes are refused. This pin is memory only. Append operations to the returned argv prefix and apply the environment removals. Retain explicit `-S`; never return to bare name targeting. Session destruction checks every constituent pane. A pane number or name prefix alone does not prove membership.
 
