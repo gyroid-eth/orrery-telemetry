@@ -369,6 +369,16 @@ def test_instance_delegation_matches_skill_and_recognizes_previous_block(env, pr
         assert endpoint in skill and endpoint in rules
     assert b'agentstack-preregister-child' not in rules
     assert b'/hooks/spawn_child.sh' not in rules
+    assert b'# Global preparation context' not in current.block
+    assert b'agentstack-runtime-client' not in current.block
+    assert b'# Global preparation context' not in current.project_template
+    assert b'agentstack-runtime-client' not in current.project_template
+    with_global = m.render(provider, m._with_global_context(current.template), str(current.install), '')
+    assert with_global != current.block and current.known(with_global, current.target)
+    project_with_global = m.render(provider, m._with_global_context(current.project_template),
+                                   str(current.install), env['AGENTSTACK_PROJECT_KEY'])
+    assert current.known(project_with_global, current.target)
+    assert not current.known(with_global.replace(b'## Showing Files', b'## Edited'), current.target)
     old = m._legacy_instance_provider_template(current.catalog, provider, current.project_template)
     assert m._instance_provider_template(current.catalog, provider, current.project_template) == current.template
     prior = m.render(provider, old, str(current.install), '')

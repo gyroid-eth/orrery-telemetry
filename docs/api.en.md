@@ -214,21 +214,6 @@ All mobile readers retain the loopback restriction. Events/revisions bind I; sco
 
 Fresh cockpit deployment manually sets AGENTSTACK_RUNTIME_MODE=fresh, a fixed loopback ORRERY_DASHBOARD_URL=http://127.0.0.1:<port>, and non-secret ORRERY_FRESH_MAIL_INSTANCE_ID=<I>. Existing /telemetry/mail/recent|message|thread use only this reader, never MAIL_PROJECT_KEY or SQLite fallback. Missing preparation, instance mismatch or upstream refusal is an error. Browser queries cannot provide credentials or an arbitrary endpoint. Unrelated legacy/global paths stay unchanged.
 
-### Isolated global backend (API 17)
-
-Explicit global mode applies operator capability admission to every non-static route, including `/api/version`. `capabilities.operator_http_admission`, `ui_read`, `global_spawn`, `instruction_migration` and `global_dashboard_ui` are 1. Gate the screen on its capability, never the API number alone. Standard payloads are unchanged; Host admission is described above.
-
-API 17 adds the global dashboard reply view and these admitted, read-only routes. Activation is false.
-
-| Route | Projection |
-| --- | --- |
-| `GET /api/instruction-migration?agent_id=ID&session_id=SESSION` | Optional session selector; canonical instruction findings from that identity’s fixed provider HOME. Unknown or ambiguous ownership returns `disk_state:unknown`, never the dashboard operator’s HOME. |
-| `GET /api/fs/dirs?path=PATH` | Existing spawn-root directory guard, independent of Mail identity and work-folder changes. |
-| `GET /api/deliverables` | `configured` and `items` keyed by agent name; only explicit `AGENTSTACK_DELIVERABLE_ROOTS`. Unset means an empty result. |
-
-Instruction `data` follows the shared [status schema](../bin/lib/instruction_contract.json): provider, target_path, findings, checked_at, disk_state, session_state, evidence_kind and reason. Findings are the existing canonical finding definition. Session-start candidate hashes do not prove effective instruction loading; a cwd change is not a reload. All three routes use the same operator admission as Mail reads.
-
-
 ### Bundled Mail identity (API 12)
 
 In API 12 distributions, bundled ORRERY Mail's MCP `health_check` returns `server_instance_id`, the same persistent UUID as management-socket inspect. It is neither a secret nor authentication. Daemons compare both transports with the operator-pinned connection UUID, refusing older builds without the field or mismatches. Existing `status`, `environment`, `http_host`, and `http_port` fields remain. This adds no dashboard HTTP route. See [daemon bindings and notifications](daemon-agents.en.md).

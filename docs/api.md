@@ -215,21 +215,6 @@ history は raw transcript、内部 transcript/context/binding path、現在の 
 
 cockpit の fresh 起動には `AGENTSTACK_RUNTIME_MODE=fresh`、固定 loopback の `ORRERY_DASHBOARD_URL=http://127.0.0.1:<port>`、非秘密の `ORRERY_FRESH_MAIL_INSTANCE_ID=<I>` を手順で指定します。既存 `/telemetry/mail/recent|message|thread` はこの reader だけを使い、旧 `MAIL_PROJECT_KEY`／SQLite へ fallback しません。未準備／I不一致／upstream拒否はエラーです。資格・任意 endpoint を browser query で指定できません。legacy/global の無関係な経路は変更しません。
 
-### 隔離 global backend（API 17）
-
-明示 global mode では static 以外の全 route に operator capability の admission を適用します。`/api/version` も認証が必要です。`capabilities` の `operator_http_admission`・`ui_read`・`global_spawn`・`instruction_migration`・`global_dashboard_ui` は1です。画面を API 番号だけで有効にせず、対応する capability を確認してください。旧 mode の payload は維持し、Host の検査は上記のとおりです。
-
-API 17 は global dashboard の返信表示と次の認可済み読取 route を追加します。既定は旧 mode、activation は false のままです。
-
-| Route | 投影 |
-| --- | --- |
-| `GET /api/instruction-migration?agent_id=ID&session_id=SESSION` | session は任意。その identity の固定 provider HOME から共通 finding を返します。所有を証明できない・曖昧な場合は `disk_state:unknown` とし、dashboard の利用者 HOME で代用しません。 |
-| `GET /api/fs/dirs?path=PATH` | 既存の spawn-root の directory guard。Mail identity や作業 folder の変更から独立しています。 |
-| `GET /api/deliverables` | `configured` と agent 名を key にした `items`。明示した `AGENTSTACK_DELIVERABLE_ROOTS` だけを使い、未設定なら空です。 |
-
-指示の `data` は共通の [status schema](../bin/lib/instruction_contract.json) の provider・target_path・findings・checked_at・disk_state・session_state・evidence_kind・reason です。finding は既存の1定義を参照します。起動時の候補 hash は実際に読み込まれた指示の証明ではなく、cwd の変更も再読込ではありません。3 route とも Mail 読取と同じ operator admission を通ります。
-
-
 ### 同梱 Mail の識別子（API 12）
 
 API 12の配布物では、同梱 ORRERY Mail の MCP `health_check` が `server_instance_id` を返します。これは管理 socket の inspect と同じ永続 UUID で、秘密や認証の代わりにはなりません。常駐 daemon は両方の transport の UUID と確認済みの connection pin を照合し、field の無い旧 build や不一致では停止します。既存の `status` / `environment` / `http_host` / `http_port` は維持します。これは dashboard の新しい HTTP route ではありません。[専用 binding と通知](daemon-agents.md)を参照してください。

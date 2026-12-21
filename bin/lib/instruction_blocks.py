@@ -173,6 +173,37 @@ def previous_sticker_templates(template):
             template.replace(section, closing, 1))
 
 
+_GLOBAL_CONTEXT_BLOCK = (
+    b'# Global preparation context\n\n'
+    b'When `AGENTSTACK_CLIENT_CONFIG` selects global mode, use the fixed client context and stable IDs. '
+    b'Do not apply the legacy project/name/raw-token registration procedure below. '
+    b'Child preparation uses `agentstack-preregister-child --child-client-name child_01 --name ChildAlpha '
+    b'--program codex --model explicit-model --task-description "Task summary" --prepare-only`; '
+    b'repeat the same command to recover its saved registration intent. '
+    b'Registration dispatch remains in `bin/lib/agentstack-register.sh`. '
+    b'Global child execution/proxy/wake uses the fixed launch handoff in '
+    b'`docs/global-delivery-client.md` / `docs/global-delivery-client.en.md`. '
+    b'Prepare-only never means a running child. Normal spawn/resume uses the common client; '
+    b'unknown execution requires explicit operator resolution. Never switch launchers to bypass a refusal. '
+    b'Codex hook trust requires prior human review; ordinary launch cannot approve it. '
+    b'Message writes use typed JSON through `agentstack-runtime-client call-json send_message` with '
+    b'`to_agent_ids`; replay saved message bytes with `replay-pending`. '
+    b'Follow the actual bound proxy schema when proxy tools are provided. '
+    b'See `docs/global-child-client.md` / `docs/global-child-client.en.md`.\n\n'
+)
+
+
+def _with_global_context(template):
+    anchor = b'This machine runs **ORRERY Telemetry**:'
+    if _GLOBAL_CONTEXT_BLOCK in template or anchor not in template:
+        return template
+    return template.replace(anchor, _GLOBAL_CONTEXT_BLOCK + anchor, 1)
+
+
+def _without_global_context(template):
+    return template.replace(_GLOBAL_CONTEXT_BLOCK, b'', 1)
+
+
 def _without_identity_diagnostics(template):
     return re.sub(
         rb'^If [^\n]+\nan ORRERY hook can report this diagnostic:\n\n'
@@ -224,6 +255,7 @@ def _with_current_delegation(template, provider, project_template):
     if provider == 'codex':
         skill = (b'- **delegate**', b'- **log**')
         template = _replace_section(template, skill, project_template[_section_slice(project_template, skill)])
+    template = _without_global_context(template)
     return template.replace(
         b' (Pre-registering a **child** with `agentstack-preregister-child` is a different identity'
         b' and stays allowed; see the delegate skill.)', b'', 1)
@@ -631,12 +663,15 @@ class Engine:
         # Deterministic selection also when a historical template did not use
         # every placeholder: separate-process plans must have identical bytes.
         candidates = sorted({self.project, self.legacy_project, str(path.parent), ''})
+        live_and_prior = (self.template, self.project_template,
+                          _with_global_context(self.template),
+                          _with_global_context(self.project_template))
         templates = ([{'template_id': sha(template), 'template': template.decode(),
                        'renderer_id': CURRENT_RENDERER}
-                      for template in dict.fromkeys((self.template, self.project_template,
+                      for template in dict.fromkeys((*live_and_prior,
                                                      *self.previous_instance_templates,
-                                                     *previous_sticker_templates(self.template),
-                                                     *previous_sticker_templates(self.project_template)))]
+                                                     *(old for base in live_and_prior
+                                                       for old in previous_sticker_templates(base))))]
                      if provider == self.provider else [])
         for item in self.catalog:
             if item['provider'] != provider:
