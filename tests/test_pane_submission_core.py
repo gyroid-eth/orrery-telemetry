@@ -193,3 +193,59 @@ def test_spinner_index_is_read_only_and_normalization_changes_only_the_live_row(
     assert screen == rows
     core.normalize_spinner_row(screen, 5)
     assert screen == [*rows[:2], core.AGY_SPINNER_NORMALIZED, *rows[3:]]
+
+
+def test_default_screen_parser_handles_dsh_leftover_and_scroll_markers():
+    import json
+
+    class DefaultParser(core.ScreenParser):
+        def frame_fields(self, composer):
+            return {}
+
+    parser = DefaultParser(submission["Frame"], normalize_agy_spinner=False)
+    assert parser.box_edge is parser.dsh_header
+    path = Path(__file__).with_name("fixtures") / "pane-frames/dsh-exit-leftover-80/frame.ansi"
+    header, *rows = path.read_text(encoding="utf-8").splitlines()
+    meta = json.loads(header)
+    assert next(row for row in rows if "commands ·" in row).endswith("e")
+    fields = ["/tmp/socket", "100", "%1", "200", str(meta["cursor_y"]), "0", str(meta["cursor_x"]), "1", "dsh"]
+    parsed = parser.parse(fields, rows, "%1")
+    assert parsed is not None and parsed.editor == "dsh"
+    assert parsed.selected_command == parsed.draft == "/exit"
+    assert parsed.command_menu.complete is True
+
+    scrolled_rows = [row + " ▾" if "commands ·" in row else row for row in rows]
+    scrolled = parser.parse(fields, scrolled_rows, "%1")
+    assert scrolled is not None and scrolled.selected_command == "/exit"
+    assert scrolled.command_menu.complete is False
+
+
+@pytest.mark.parametrize("row,expected", [
+    ("☤ gpt-4o-mini │ ctx --", True),
+    ("☤ fixture · 2%", True),
+    ("☤ fixture │ ⏱ 4s", True),
+    ("☤ ❯ /help", False),
+    ("☤ ❯", False),
+    ("☤ ❯ ", False),
+    ("model │ ☤ ❯ /help", False),
+])
+def test_hermes_status_excludes_busy_prompt(row, expected):
+    assert bool(core.HERMES_STATUS.match(row)) is expected
+
+
+@pytest.mark.parametrize("above,tail,menu,expected", [
+    (["⣷  Working..."], ["─" * 10, "plan"], False, True),
+    (["⣷  Generating..."], ["─" * 10, "plan"], False, True),
+    (["⣷  Running command... 4s"], ["─" * 10, "plan"], False, True),
+    ([], ["─" * 10, "● [12:34:56] shell running", "─" * 10, "plan"], False, True),
+    ([], ["─" * 10, "● [12:34:56] shell running", "─" * 10, "plan"], True, False),
+    ([], ["─" * 10, "● [12:34:56] shell running", "plan", "auto"], False, False),
+    ([], ["─" * 10, "● [12:34:56] shell running", "─" * 10], False, False),
+    ([], ["─" * 10, "● [12:34:56] shell done", "─" * 10, "plan"], False, False),
+    (["● [12:34:56] 20m timer running"], ["─" * 10, "plan"], False, False),
+    (["● [12:34:56] shell running"], ["─" * 10, "plan"], False, False),
+    ([], ["─" * 10, "esc to cancel   auto · model"], False, True),
+    ([], ["─" * 10, "esc to cancel   auto · model"], True, False),
+])
+def test_agy_running_matches_spinners_tool_rows_and_footer(above, tail, menu, expected):
+    assert core.agy_running(above, tail, menu=menu) is expected
