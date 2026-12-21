@@ -4,7 +4,7 @@
 
 ## CLI と schema
 
-入口は既存の `agentstack-runtime-client` です。JSON の正本は `bin/lib/runtime_tmux_contract.json`、検証は既存の `schema_contract.py` を共用します。
+`bin/lib/runtime_tmux.py` が共有 helper の実装で、JSON の正本は `bin/lib/runtime_tmux_contract.json`、検証は既存の `schema_contract.py` を共用します。
 
 | command | 入力 | 出力 / 用途 |
 |---|---|---|
@@ -15,7 +15,7 @@
 
 server がまだ無い既定の起動は、接続先だけを返し server_pid は null です。socket/server/mutex を作らず、対象への操作は server の実体が確認できるまで拒否します。
 
-`tmux-*` の全 command は読取専用です。任意 socket/root の CLI 引数、token、owner 認証の代用は受けません。返す `environment_unset` は `TMUX` と `TMUX_PANE` を消す差分です。親の全環境や credential を JSON に出しません。global owner の `target` / `capture` / `attach` / `send-compact` / `end` / `replay-end` は別の権限確認を伴う `agentstack-runtime-client` のサブコマンド（`bin/lib/runtime_target.py`）として提供します。
+`tmux-*` の全 command は読取専用です。任意 socket/root の CLI 引数、token、owner 認証の代用は受けません。返す `environment_unset` は `TMUX` と `TMUX_PANE` を消す差分です。親の全環境や credential を JSON に出しません。
 
 consumer は起動時に返った socket_path / server_pid / argv を固定し、各操作でその同じ transport の admission を直前に取り直します。CLI は環境から解決するので、consumer は応答を schema で確認したうえで、起動時の値と必ず比較します。違えば副作用前に拒否します。共通の check_pinned_transport がこの比較を行います。初期 server_pid が null の場合だけ、同じ socket/argv に現れた最初の実 server PID をメモリ内で一度固定でき、その後の変更は拒否します。返った argv prefix に操作を追加し、`environment_unset` を適用します。名前だけの bare tmux に戻らず、明示 `-S` を維持します。session を消す操作は対象 session の全 pane を照合します。pane番号単独や名前 prefix は所属の証明にしません。
 

@@ -185,7 +185,7 @@ Continue work or end the turn for a Mail notification. No inbox polling, pane-di
 
 For backup monitoring use the installed `hooks/monitor_child_agent.sh` with child, risk, resources, parent and auto mode. On exit 30 check for long silent tests before continuing, cancel periodic checks on false alarms, and on 40 decide whether to resume or terminate before escalation to 50 kills the session. Prompts, suggestions and benign cleanup can cause false alarms. A prompt never proves completion. Preserve approvals and report unresolved stops.
 
-Prefer automatic compaction. Only consider manual `/compact` at a saved, idle boundary with empty input. Never clear drafts or suggestions, interrupt active work or inject test characters. In global mode use `agentstack-runtime-client target --context <parent-context> --agent-id <child-id> --print` and `send-compact` with the returned `--confirm-state-digest`. On unknown outcome (exit 3), inspect and explicitly reconfirm before risking duplication.
+Prefer automatic compaction. Only consider manual `/compact` at a saved, idle boundary with empty input. Never clear drafts or suggestions, interrupt active work or inject test characters.
 
 ## 7. Completion and reuse
 
