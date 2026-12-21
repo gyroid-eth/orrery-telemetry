@@ -236,8 +236,9 @@ async function run(harness,peer,lang){
     super.send(data);
    }
    constructor(url){
-    assert.equal(url,'wss://reader.example.ts.net/view/voice/ws');
-    super('ws://127.0.0.1:'+server.address().port+'/view/voice/ws');state.ws=this;
+    assert.match(url,/^wss:\/\/reader\.example\.ts\.net\/view\/voice\/ws(?:\?language=(?:auto|ja|en))?$/);
+    const suffix=url.slice('wss://reader.example.ts.net'.length);
+    super('ws://127.0.0.1:'+server.address().port+suffix);state.ws=this;
     this.addEventListener('open',()=>{state.opened=true});
     this.addEventListener('message',ev=>{if(typeof ev.data==='string'&&JSON.parse(ev.data).ready)state.ready=true});
     this.addEventListener('close',()=>{state.closed=true});
@@ -275,6 +276,27 @@ async function run(harness,peer,lang){
  await delay(0);
  await context.OrreryMobileTerminal.open(peer?'Atlas@east':name,identity,'conversation');
  await delay(5);
+ if(lang?.kanaria){
+  const byText=t=>sheet.find(e=>e.textContent===t);
+  find('Start voice').onclick();
+  if(lang.kanaria==='kanaria-mandatory'){
+   await wait(()=>byText('Set up voice in cockpit first.'));
+   assert.ok(!byText('Install & Start'));
+   await wait(()=>state.closed);
+   console.log(lang.kanaria,'ok');
+   return {mode:'ok'};
+  }
+  await wait(()=>byText('Install Kanaria (JA) · ~350 MB'));
+  assert.ok(byText('Skip & use Whisper'));
+  assert.ok(byText('Install & Start'));
+  byText(lang.kanaria==='kanaria-skip'?'Skip & use Whisper':'Install & Start').onclick();
+  await wait(()=>sheet.find(e=>e.className==='voice-status')?.textContent==='Ready');
+  assert.ok(!sheet.find(e=>e.className==='voice-install'));
+  find('End voice').onclick();
+  await wait(()=>state.closed);
+  console.log(lang.kanaria,'ok');
+  return {mode:'ok'};
+ }
  if(lang){
   find('Start voice').onclick();
   await wait(()=>state.opened&&state.ready&&find('Voice details'));
@@ -580,10 +602,15 @@ async function runLanguage(){
  await jaOverrideEn.close();
  console.log('language ok');
 }
+async function runKanaria(mode){
+ const s=await run('codex',false,{key:'orrery.mobile.voice-language',languages:['ja-JP','en-US'],kanaria:mode});
+ assert.equal(s.mode,'ok');
+}
 try{
  if(scenario==='older')olderPages();
  else if(scenario==='language')await runLanguage();
  else if(scenario==='voice-tag')voiceTagDisplay();
+ else if(scenario?.startsWith('kanaria-'))await runKanaria(scenario);
  else if(scenario)await run('codex',false);
  else for(const harness of ['claude','codex','dsh','hermes','antigravity'])for(const peer of [false,true])await run(harness,peer);
 }finally{server.close()}

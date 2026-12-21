@@ -681,7 +681,8 @@ class Handler(BaseHTTPRequestHandler):
             if not (self.command in {'GET','HEAD'} and target==self.path=='/'
                     and site==['cross-site'] and mode==['navigate'] and dest==['document']):
                 return False
-        if self.headers.get_all('Upgrade') and not (self.command=='GET' and self.path=='/view/voice/ws'):return False
+        if self.headers.get_all('Upgrade') and not (
+                self.command=='GET' and re.fullmatch(r'/view/voice/ws(?:[?]language=(?:auto|ja|en))?', self.path)):return False
         if any(self.headers.get_all(h,[]) for h in ('Transfer-Encoding','X-HTTP-Method-Override','X-Method-Override','X-HTTP-Method')):return False
         lengths=self.headers.get_all('Content-Length',[])
         if write:
@@ -717,18 +718,23 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._admitted():
             self._send(403,{'ok':False,'error':'request_denied'});return
-        if self.path in {'/view/voice/ws', '/view/voice/worklet.js'}:
+        parts=urlsplit(self.path)
+        if parts.path in {'/view/voice/ws', '/view/voice/worklet.js'}:
             config = self.server.mobile_config
             if (self.command != 'GET' or not config.input_enabled or not config.history_enabled
                     or not self.server.mobile_can_send()):
                 self._send(404, {'error':'not_found'});return
-            if self.path.endswith('.js'):
+            if parts.path.endswith('.js'):
+                if parts.query:
+                    self._send(400, {'error':'invalid_query'});return
                 try:
                     data = Upstream(config.cockpit_port)._read('/voice_worklet.js',
                         ('text/javascript','application/javascript'), 128 * 1024)
                 except (OSError, ValueError):
                     self._send(503, {'error':'voice_unavailable'});return
                 self._send(200, data, 'text/javascript; charset=utf-8');return
+            if parts.query and not re.fullmatch(r'language=(?:auto|ja|en)', parts.query):
+                self._send(400, {'error':'invalid_query'});return
             if __package__:
                 from . import mobile_voice
             else:
