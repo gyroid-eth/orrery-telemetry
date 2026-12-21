@@ -201,8 +201,9 @@ async function run(harness,peer,lang){
  const identity=fresh?{mail_instance_id:'a'.repeat(32),mail_agent_id:9}:{};
  const target={choice:'c'.repeat(64),revision:'d'.repeat(64),name,pane_label:'Pane 1',harness,...identity};
  const r=record();
+ r.recordVersion=1;r.provider=harness;
  if(scenario!=='empty')r.append([entry('base','assistant','Earlier answer')],null);
- const history={enabled:async()=>true,mount(){},element:()=>new Element(),unmount(){},restore(){},voiceRecord:()=>[1,harness],
+ const history={enabled:async()=>true,mount(){},element:()=>new Element(),unmount(){},restore(){},voiceRecord:r.voiceRecord,
   voiceHistoryAt:()=>scenario==='steer-refused'?state.historyAt||1:undefined,
   setVoicePlayback:r.setVoicePlayback,beginPending:r.beginPending,finishPending(item,ok){
    if(!follow&&scenario!=='first-unknown')assert.ok(ok);
@@ -391,15 +392,15 @@ async function run(harness,peer,lang){
  }
  const sentGeneration=state.mode.generation;
  if(scenario==='recipient'){
-  history.voiceRecord=()=>null;
+  context.frameElement={closest:()=>true};
   await context.testPoll();
   assert.ok(sheet.find(e=>e.textContent==='Recipient changed'));
   assert.ok(track.stopped);
   assert.ok(!calls.some(c=>c.op==='commit'));
   return;
  }
- if(scenario==='revision'){
-  target.revision='e'.repeat(64);
+ if(scenario==='provider'){
+  r.provider='Claude';r.recordVersion++;
   await context.testPoll();
   assert.equal(sheet.find(e=>e.className==='voice-mode')?.textContent,'Dictation');
   assert.ok(sheet.find(e=>e.textContent==='Recipient changed · Dictation'));
@@ -412,7 +413,23 @@ async function run(harness,peer,lang){
   find('End voice').onclick();
   return;
  }
- if(scenario==='preview'){
+ if(scenario==='revision'){
+  target.revision='e'.repeat(64);
+  await context.testPoll();
+  assert.equal(sheet.find(e=>e.className==='voice-mode')?.textContent,'Converse');
+  assert.ok(!track.stopped);
+  pcm();
+ }else if(scenario==='history'){
+  r.recordConfirmed=false;r.recordVersion++;r.provider='';
+  await context.testPoll();
+  pcm();
+  await wait(()=>sheet.find(e=>e.textContent==='Waiting to send follow-up'));
+  assert.ok(!track.stopped);
+  assert.ok(!calls.some(c=>c.op==='prepare'));
+  r.recordVersion++;r.provider=harness;r.recordConfirmed=true;
+  await context.testPoll();
+  assert.equal(sheet.find(e=>e.className==='voice-mode')?.textContent,'Converse');
+ }else if(scenario==='preview'){
   state.previewFailed=true;
   await context.testPoll();await context.testPoll();
   pcm();
@@ -502,6 +519,13 @@ async function run(harness,peer,lang){
   }
   assert.equal(state.spoken,'tts:say:Preston:Offline mode works.');
   assert.equal(commits(),modes().length);
+  const wires=calls.filter(c=>c.op==='prepare').map(c=>c.body.text);
+  for(const [i,wire] of wires.entries()){
+   assert.match(wire,VOICE_TAG);
+   assert.equal(wire.includes(VOICE_GUIDANCE),i===0);
+   assert.equal(wire.split('[Voice ').length,2,'Only one tag per submission');
+  }
+  if(scenario==='steer-refused')assert.equal(wires[2],wires[1],'Retain the marker through fallback');
   find('Interrupt playback').onclick();find('End voice').onclick();
   return;
  }
@@ -615,6 +639,10 @@ async function run(harness,peer,lang){
   return;
  }
  if(scenario){
+  if(['history','revision'].includes(scenario)){
+   assert.equal(calls.filter(c=>c.op==='commit').length,1);
+   assert.equal(calls.find(c=>c.op==='prepare').body.revision,target.revision);
+  }
   assert.equal(state.spoken,'tts:say:Preston:Offline mode works.');
   find('Interrupt playback').onclick();find('End voice').onclick();return;
  }

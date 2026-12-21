@@ -1322,19 +1322,22 @@ function agentWorking(){
 }
 let replyReference=null,preparedReference=null;
 const referenceTarget=()=>target?JSON.stringify([name,target.epoch,target.choice,target.revision,selector?.mail_instance_id,selector?.mail_agent_id]):'';
-// A preview outage blocks sending, but does not change who owns the mic.
-const voiceReady=()=>previewOK&&!failures&&!!target&&target.choice===choice?.choice;
+// Missing history and preview outages block submission, not capture.
+const voiceReady=()=>previewOK&&!failures&&!!target&&target.choice===choice?.choice&&!!conversation()?.voiceRecord();
+let voiceProvider;
 function voiceTarget(){
  if(document.documentElement?.dataset?.workspaceComposer==='collapsed'||
     window.OrreryMobileComposer?.voiceVisible?.()===false)return '';
  if(document.hidden||!sheet.open||tab!=='conversation'||!history||!enabled||!target||!choice||
     !sameTarget(target)||singleLineInput()||
     (phase==='unknown'&&!receipt?.voiceSend)||(fresh()&&!selector)||document.documentElement?.dataset?.demoSync==='failed')return '';
+ if(window.frameElement?.closest('[hidden]'))return '';
+ // Compaction and reconnects can change the history version. Keep the
+ // last verified provider in the key until Reader confirms a new one.
  const record=conversation()?.voiceRecord();
- if(!record||window.frameElement?.closest('[hidden]'))return '';
- // A reconnect can renew the opaque choice for the same verified pane.
- return JSON.stringify([generation,relayPrefix,name,target.epoch,target.revision,
-  target.mail_instance_id,target.mail_agent_id,record]);
+ if(record)voiceProvider=record[1];
+ return JSON.stringify([generation,relayPrefix,name,target.epoch,target.pane_label,
+  target.mail_instance_id,target.mail_agent_id,voiceProvider]);
 }
 function dictate(value){
  const field=q('#terminal-text');
@@ -1380,7 +1383,7 @@ async function sendVoice(value,current,wire,steer,followUp,ready){
 }
 const voice=window.OrreryReaderVoice?.create({target:voiceTarget,ready:voiceReady,recipient:()=>name,
  draft:dictate,send:sendVoice,working:agentWorking,canSteer:canSteerVoice,
- historyAt:()=>conversation()?.voiceHistoryAt?.(),reply:(item,expired)=>conversation()?.voiceReply(item,expired),
+ historyAt:()=>conversation()?.voiceHistoryAt?.(),reply:(item,expired)=>conversation()?.voiceRecord()?conversation().voiceReply(item,expired):null,
  playback:factory=>conversation()?.setVoicePlayback(factory)});
 const referenceCurrent=value=>!value||value.target===referenceTarget()&&value.value.isCurrent();
 const referenceError=()=>replyReference&&!referenceCurrent(replyReference)?'Target or conversation changed. Remove this reference and select again.':'';
@@ -1767,10 +1770,10 @@ async function poll(reconnect=false){
   if(typeof data.history==='boolean'){pagingSupported=true;historyPossible=data.history===true;}
   else{pagingSupported=false;historyPossible=false;}
   if(target&&data.target.revision!==target.revision){
-   // A resize can change the revision, as can a replacement process. Only
-   // keep capture for the verified recipient. The changed voice key drops
-   // pending speech and switches to Dictation before any further submission.
-   if(!voice?.active()||target.epoch!==data.epoch||target.mail_instance_id!==data.target.mail_instance_id||
+   // A resize can renew the revision. Retain Converse for the same
+   // recipient, but never carry a prepared review across the change.
+   if(!voice?.active()||target.epoch!==data.epoch||(!fresh()&&target.choice!==data.target.choice)||
+      target.mail_instance_id!==data.target.mail_instance_id||
       target.mail_agent_id!==data.target.mail_agent_id||prepared||replyReference||attachments.length||attachmentController){
     invalidate('Pane changed. Refresh panes and review again.');return;
    }
