@@ -1,6 +1,6 @@
 # Shared boundary for tmux consumers
 
-This shared helper provides transport resolution, target protection, and isolated global target operations. It adds no public Mail tool or dashboard API. The standard runtime remains the default.
+This shared helper provides transport resolution, target protection, and isolated global target operations. It adds no public Mail tool or dashboard API.
 
 ## CLI and schema
 
@@ -21,7 +21,7 @@ Consumers pin socket_path / server_pid / argv at startup and repeat admission im
 
 ## Endpoint and target protection
 
-The default endpoint follows `TMUX_TMPDIR` and UID. An inherited custom `TMUX` must match a UID-owned socket in a private directory and the actual server PID. A new global fixed-directory endpoint is refused as a standard endpoint with `GLOBAL_TMUX_LEGACY_CONSUMER_REFUSED`. Standard tmux0660 sockets are accepted only beneath a same-UID0700 parent that prevents traversal by others. Existing sockets are never chmodded.
+The default endpoint follows `TMUX_TMPDIR` and UID. An inherited custom `TMUX` must match a UID-owned socket in a private directory and the actual server PID. A new global fixed-directory endpoint is refused as a consumer endpoint with `GLOBAL_TMUX_LEGACY_CONSUMER_REFUSED`. Standard tmux0660 sockets are accepted only beneath a same-UID0700 parent that prevents traversal by others. Existing sockets are never chmodded.
 
 The global endpoint derivation (`global_socket`) hashes canonical client home and Mail instance into a short absolute path. Epoch, TMPDIR and deep HOME do not change it, and there is no socket registry. Isolated global launch and delivery (`bin/lib/runtime_delivery.py`) call `global_socket` to create and resolve the dedicated socket.
 

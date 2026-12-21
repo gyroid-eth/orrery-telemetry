@@ -5,7 +5,7 @@
 Meta Muse を Custom Connector 経由で ORRERY Mail に接続し、Windows WSL2 や macOS 上の複数マシン（`@名前@機械`）と 5 ハーネス（Claude Code / Codex CLI / dsh / Hermes / Antigravity）のエージェントへ指示を送り、返信を読み、Dashboard に表示できる opt-in 機能だ。導入手順を踏まない利用者への影響はない。
 
 - **Windows WSL2 を先行対象とし、macOS でも同じ実装を使う。** 着信同期の Unix domain socket は `persistent/<MuseName>.sock` の絶対 path が 104 バイト未満（`< 104` バイト）でなければならず、超えると `dot wake socket path too long` で起動に失敗する。Windows WSL2 でも Linux 側の状態ディレクトリや runtime ディレクトリは短い path（例: `$HOME/.config/orrery-muse`・`$HOME/.agentstack/runtime`）に置く（`/mnt/c/...` 配下は権限管理 `0700`/`0600` と性能の面から使わない）。
-- 現行は通常の動かし方のみ対応する。`project` と `instance` の両スコープ、Mail 接続は `http_bearer_mode: "disabled"`、literal loopback HTTP のみを使える。`fresh` と `global` は非対応だ。
+- `project` と `instance` の両スコープ、Mail 接続は `http_bearer_mode: "disabled"`、literal loopback HTTP のみを使える。
 - Python 3.11 以上の仮想環境を使う。`agentstack_mail` の import には `sqlalchemy` などの依存が必要で、bare の `python3` では動かない。3 パッケージを `PYTHONPATH` に通す。
 
 ```sh
@@ -488,7 +488,7 @@ Phase B（承認後の Step 2–3）:
 
 ### 既知の制約
 
-- 対応は通常の動かし方（`project` / `instance` スコープ、`http_bearer_mode: "disabled"`、loopback HTTP）のみで、`fresh` / `global` は非対応だ。
+- 対応は `project` / `instance` スコープ、`http_bearer_mode: "disabled"`、loopback HTTP のみ。
 - Meta Muse は MCP Events webhook に非対応のため、`ORRERY_MCP_DISABLE_EVENTS=1` が必須となる。着信確認は都度 `orrery_read_inbox` を呼ぶか、Muse 側の定期確認で行う。
 - Quick Tunnel（`trycloudflare.com`）は初回暖機タイムアウトや再起動による URL 変更があるため、試験用途に留め、常駐運用は固定ホスト名（Named Cloudflare Tunnel や Tailscale Funnel 等）を使う。
 - 遠隔宛先への送信は Peer Mail が名前ベースのため、`identity_guarantee: precheck_only` にとどまる。受理は相手の実行完了を保証しない。

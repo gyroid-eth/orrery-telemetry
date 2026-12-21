@@ -18,7 +18,7 @@
 | `strata` / 画面では Local | `dsh` | 既存 adapter に合う API と資格の参照、設定済みの正式 model ID が必要。任意の Local server を保証しない |
 | `strata` / 画面では Local | `hermes` | Chat Completions / Anthropic Messages の route を明示設定する。手動 effort の能力公開と、実 Local server の受理・効果の確認は別 |
 
-API を使う6組の実機確認について、macOS では DeepSeek / Local の4組を通常の接続方式で確認し、OpenCode Go は dsh と Hermes の両方で実キーを使った往復を確認しています。実 Ubuntu WSL では、`OpenCode Go` × `dsh` のみ Secret Service 参照・実キーを使った子の起動、作業実行、ORRERY Mail の往復、終了までを確認済みです。残りの5組（`OpenCode Go` × `Hermes`、`DeepSeek` × `dsh` / `Hermes`、`Local` × `dsh` / `Hermes`）および標準設定例からの新規導入・resume の通し受け入れは未確認で、詳細は次節と[現在の制限](#現在の制限)に記載します。同じ backend の `models`（未指定なら `model` 1件）にある正式 ID を主・補助 model の候補とし、選んだ model × harness ごとに利用可否を検査します。別 provider の資格や未設定の model を推測して補いません。
+API を使う6組の実機確認について、macOS では DeepSeek / Local の4組を確認し、OpenCode Go は dsh と Hermes の両方で実キーを使った往復を確認しています。実 Ubuntu WSL では、`OpenCode Go` × `dsh` のみ Secret Service 参照・実キーを使った子の起動、作業実行、ORRERY Mail の往復、終了までを確認済みです。残りの5組（`OpenCode Go` × `Hermes`、`DeepSeek` × `dsh` / `Hermes`、`Local` × `dsh` / `Hermes`）および標準設定例からの新規導入・resume の通し受け入れは未確認で、詳細は次節と[現在の制限](#現在の制限)に記載します。同じ backend の `models`（未指定なら `model` 1件）にある正式 ID を主・補助 model の候補とし、選んだ model × harness ごとに利用可否を検査します。別 provider の資格や未設定の model を推測して補いません。
 
 [Codex App Bridge](https://github.com/gyroid-eth/orrery/blob/master/docs/codex-app.md) は Desktop 向けの任意統合です。対応する provider と harness の組合せは上の表を参照してください。
 
@@ -102,7 +102,7 @@ PR の検証は fake HTTP と偽の資格によるものです。実資格・実
 ## 現在の制限
 
 - **手動設定**: B（runtime 参照入りの非有効な例の配布）と A（既存 agent による非秘密設定の補助）は、[日本語 README](../examples/native-harnesses/README.md)・[English README](../examples/native-harnesses/README.en.md) に案内があります。コピー後の参照整合、本人の秘密入力と有効化承認が必要です。実資格・標準例を使う Mac / WSL の全 DeepSeek / Local × dsh / Hermes の組合せは通し受け入れ前で、共通 provider ログイン CLI はありません。
-- **OS と画面**: API 起動の catalog は通常の接続方式に限定されます。Mac に加え Linux の明示した Secret Service 経路を静的に検査しますが、実 Ubuntu WSL で確認済みなのは `OpenCode Go` × `dsh`（Secret Service 参照・実キーを使った子の起動、作業実行、ORRERY Mail の往復、終了まで）のみです。残りの5組（`OpenCode Go` × `Hermes`、`DeepSeek` × `dsh` / `Hermes`、`Local` × `dsh` / `Hermes`）および標準設定例からの新規導入・resume の通し受け入れは未確認で、Linux 全般の動作保証ではありません。既存 Claude Code / Codex CLI の WSL2 手順や同梱 NEW AGENT の候補表示を、API 経路全体の対応証拠にはしません。
+- **OS と画面**: Mac に加え Linux の明示した Secret Service 経路を静的に検査しますが、実 Ubuntu WSL で確認済みなのは `OpenCode Go` × `dsh`（Secret Service 参照・実キーを使った子の起動、作業実行、ORRERY Mail の往復、終了まで）のみです。残りの5組（`OpenCode Go` × `Hermes`、`DeepSeek` × `dsh` / `Hermes`、`Local` × `dsh` / `Hermes`）および標準設定例からの新規導入・resume の通し受け入れは未確認で、Linux 全般の動作保証ではありません。既存 Claude Code / Codex CLI の WSL2 手順や同梱 NEW AGENT の候補表示を、API 経路全体の対応証拠にはしません。
 - **Local effort**: Hermes の manual 4段は要求を組み立てる能力です。実 Local server の受理・効果は未受け入れです。固定版は temperature を1、出力上限を budget+4096 以上にするため、context 制約で拒否される場合があります。fallback して会話が続いたことを、選んだ effort が効いた証拠にしません。
 - **Localの接続条件**: キーを保存・参照しない構成は現在非対応です。dshは固定adapterと互換のHTTP/HTTPS API、HermesはHTTPSと対応するAPI形式が必要です。キー不要・HTTPのみのサーバーを、任意のharnessでそのまま使えるものではありません。[初期設定の条件](https://github.com/gyroid-eth/orrery/blob/master/docs/native-setup.md#1-最初に使う組合せを選ぶ)を確認してください。
 - **記憶と resume**: Hermes の新しい子は project と canonical 名ごとの安定した独立 HOME を使い、正規 resume は保存 pin と exact native session ID を照合して同じ HOME を使います。旧共有 HOME の pin は `native_resume_legacy_profile` で停止し、旧データや pin は自動移行しません。合成 provider を使う実 CLI で native store の保存・同 HOME / ID の復帰・別子との非共有を確認しています。resume 時に最新 memory を初回 system prompt へ再注入するものではなく、実 provider・full Mail の通し受け入れは未完です。会話履歴の resume と memory の分離・復帰は別の確認です。

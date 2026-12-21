@@ -457,7 +457,7 @@ API 41 から利用できます。前後の空白を除いた `q` をフォル�
 
 API 52 の旧運用の `GET /api/agents` は、起動記録のない稼働中の Claude Code／Codex CLI の状態を `permission_source: "process"` とともに返します。対象の引数と子孫プロセスからローカルの Cua Driver と Codex の Chrome DevTools を確認し、Claude では明示の `--chrome`／`--no-chrome` を読みます。プロセスや引数、画面 relay のモード、Claude の Chrome フラグを確認できない場合、`computer_use` または `browser_use` が `null` になり、短い英語の `computer_use_reason`／`browser_use_reason` が付きます。スマホの Reader にも現在値と理由が届きます。観測の対象は指定のローカルの道具と起動フラグです。接続状態、OS の許可、他の MCP サーバーは観測の対象外です。
 
-API 60 の `GET /api/agents` は、起動を照合できる行に `session_action_revision` を返します。対応する通常の `GET /api/version` と fresh の `GET /api/version` には `session_action_revision: true` が付きます。通常の動かし方では `session_action_pane` で停止後に残った同じ端末も照合できます。Cockpit が確認した `session_action_revision` を `expected_start` として `POST /api/exit` または権限変更の `POST /api/jump` に渡すと、実行側が現在の起動を照合します。権限変更で tmux セッションのない停止状態を確認した場合は `expected_start: "stopped"` を渡せます。
+API 60 の `GET /api/agents` は、起動を照合できる行に `session_action_revision` を返します。対応する `GET /api/version` には `session_action_revision: true` が付きます。`session_action_pane` で停止後に残った同じ端末も照合できます。Cockpit が確認した `session_action_revision` を `expected_start` として `POST /api/exit` または権限変更の `POST /api/jump` に渡すと、実行側が現在の起動を照合します。権限変更で tmux セッションのない停止状態を確認した場合は `expected_start: "stopped"` を渡せます。
 
 API 63 の roster は、両方の権限を変更できる行に `permission_batch: true` を返します。`POST /api/jump` の `permission` に `history_session_id` とともに `computer_use` と `browser_mode` を渡すと、1回の検証と1回の再開で両方を適用します。片方の変更と旧形式の `browser_use` も引き続き使えます。
 
@@ -488,7 +488,7 @@ API 53 の Antigravity は `permission_source: "launch"` とともに権限を�
   モデル応答の出力 token と呼び出しの経過時間を使います。どちらも照合済みの
   会話と現在の起動に属するサイドカーのみを読み、`decode_source: "request"` と
   `decode_active: false` を返します。Antigravity の時間は観測値のため
-  `decode_estimated: true` です。ヘッドレスの記録は保存され、通常の
+  `decode_estimated: true` です。ヘッドレスの記録は保存され、
   対話 roster には含まれません。
 
 <a id="コンテキスト交代の根拠データlegacyenvelope-version-1"></a>

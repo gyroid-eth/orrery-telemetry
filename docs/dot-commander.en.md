@@ -5,7 +5,7 @@
 This is an opt-in feature that lets you use OpenAI dots as a commander to exchange ORRERY Mail with agents on multiple machines (`@name@machine`) and across five harnesses (Claude Code / Codex CLI / dsh / Hermes / Antigravity), receive automatic arrival notifications, and show the dot on the Dashboard. Environments that do not follow the setup are unaffected.
 
 - macOS and Windows WSL2 use the same implementation. The Unix domain socket for arrival notifications requires the absolute path of `persistent/<DotName>.sock` to be under 104 bytes (`< 104` bytes); otherwise startup fails with `dot wake socket path too long`. Use shorter state and runtime directory paths when the default path is too deep.
-- Only the standard runtime mode is supported. Both `project` and `instance` scopes work, the Mail connection must use `http_bearer_mode: "disabled"` and literal loopback HTTP. `fresh` and `global` are unsupported.
+- Both `project` and `instance` scopes work, and the Mail connection must use `http_bearer_mode: "disabled"` and literal loopback HTTP.
 - Use a Python 3.11+ virtual environment. Importing `agentstack_mail` requires dependencies such as `sqlalchemy`, so a bare `python3` is not enough. Put these three packages on `PYTHONPATH`.
 
 ```sh
@@ -251,7 +251,7 @@ Phase B (Step 2-3 after approval):
 
 ### Known limitations
 
-- Only the standard runtime mode (`project` and `instance` scopes, `http_bearer_mode: "disabled"`, loopback HTTP) is supported; `fresh` and `global` are unsupported.
+- Supports `project` and `instance` scopes, `http_bearer_mode: "disabled"`, and loopback HTTP only.
 - Remote delivery is name-based in Peer Mail, so the Dashboard peer snapshot and numeric ID provide only a precheck before sending (`identity_guarantee: precheck_only`). Acceptance does not prove the recipient executed the request.
 - Inbox sync fetches a window of `limit=1000` per call. A full window is recorded in `window_overflow` and `gap_count` to show that messages may have been missed. Each `orrery_read_inbox` response returns at most 50 messages.
 - `close` waits for background sync and delivery threads to join (the event worker joins with a 12-second timeout; event-sink threads are joined until they exit). Shutdown can wait while a network call is in progress.

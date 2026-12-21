@@ -161,7 +161,7 @@ def ego_harness_reason(provider, *, legacy_new_spawn=True, sandbox=None, standal
     if provider not in {"claude", "codex", "dsh", "hermes", "antigravity"}:
         return "ego lite on WSL2 requires a supported managed child launcher."
     if not (legacy_new_spawn or managed_resume):
-        return "ego lite on WSL2 requires a managed legacy launch."
+        return "ego lite on WSL2 requires a managed launch."
     if managed_resume and provider == "claude":
         return "ego lite on WSL2 is unavailable on Claude resume; start a new managed child."
     if sandbox is None:

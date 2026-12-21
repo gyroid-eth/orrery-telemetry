@@ -1,6 +1,6 @@
 # tmux consumer の共有境界
 
-この共有 helper は、通常の consumer の transport 固定と対象保護、および隔離 global 向けの target 操作を提供します。公開 Mail tool・dashboard API は増えません。既定は通常の動かし方です。
+この共有 helper は、consumer の transport 固定と対象保護、および隔離 global 向けの target 操作を提供します。公開 Mail tool・dashboard API は増えません。
 
 ## CLI と schema
 
@@ -21,7 +21,7 @@ consumer は起動時に返った socket_path / server_pid / argv を固定し�
 
 ## 既定 endpoint と対象の保護
 
-既定 endpoint は `TMUX_TMPDIR` と UID から決めます。継承した custom `TMUX` は UID所有/private directory の socket と実 server PID の一致を確認します。新しい global 固定 directory を通常の consumer の endpoint として使う起動は `GLOBAL_TMUX_LEGACY_CONSUMER_REFUSED` で拒否します。socket は tmux 標準の0660も許容しますが、親 directory は同 UID の0700を必須にして他者の到達を遮断します。既存 socket の chmod は行いません。
+既定 endpoint は `TMUX_TMPDIR` と UID から決めます。継承した custom `TMUX` は UID所有/private directory の socket と実 server PID の一致を確認します。新しい global 固定 directory を consumer の endpoint として使う起動は `GLOBAL_TMUX_LEGACY_CONSUMER_REFUSED` で拒否します。socket は tmux 標準の0660も許容しますが、親 directory は同 UID の0700を必須にして他者の到達を遮断します。既存 socket の chmod は行いません。
 
 global 専用 endpoint の導出関数（`global_socket`）は、canonical client home と Mail instance の hash から短い絶対 path を作ります。epoch/TMPDIR/深いHOMEで endpoint を変えず、socket registry は作りません。隔離 global の起動・配送経路（`bin/lib/runtime_delivery.py`）がこの関数を呼び出して専用 socket を作成・参照します。
 

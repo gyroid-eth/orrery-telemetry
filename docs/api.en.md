@@ -218,7 +218,7 @@ Fresh cockpit deployment manually sets AGENTSTACK_RUNTIME_MODE=fresh, a fixed lo
 
 Explicit global mode applies operator capability admission to every non-static route, including `/api/version`. `capabilities.operator_http_admission`, `ui_read`, `global_spawn`, `instruction_migration` and `global_dashboard_ui` are 1. Gate the screen on its capability, never the API number alone. Standard payloads are unchanged; Host admission is described above.
 
-API 17 adds the global dashboard reply view and these admitted, read-only routes. The standard runtime remains the default; activation is false.
+API 17 adds the global dashboard reply view and these admitted, read-only routes. Activation is false.
 
 | Route | Projection |
 | --- | --- |
@@ -447,7 +447,7 @@ In API 52, a running Claude Code or Codex CLI agent without a launch record can 
 
 In API 53, Antigravity reports permissions with `permission_source: "launch"`. For a running session with a verified launch generation, computer use reports the current relay mode with `computer_use_source: "relay"`. A saved ORRERY selection carries `computer_use_source: "launch"` or `browser_use_source: "launch"` for the corresponding tool. Unknown values are `null` and carry a reason.
 
-API 60 adds `session_action_revision` to `GET /api/agents` rows with a verified launch and `session_action_pane` to eligible rows. Supporting standard and fresh versions advertise `session_action_revision: true` in `GET /api/version`. Cockpit sends the confirmed revision as `expected_start` to `POST /api/exit` or a permission-changing `POST /api/jump`. Telemetry checks the running launch before acting. For permission changes where Cockpit confirmed that the tmux session is absent, it can send `expected_start: "stopped"`.
+API 60 adds `session_action_revision` to `GET /api/agents` rows with a verified launch and `session_action_pane` to eligible rows. Supporting versions advertise `session_action_revision: true` in `GET /api/version`. Cockpit sends the confirmed revision as `expected_start` to `POST /api/exit` or a permission-changing `POST /api/jump`. Telemetry checks the running launch before acting. For permission changes where Cockpit confirmed that the tmux session is absent, it can send `expected_start: "stopped"`.
 
 In API 63, roster rows advertise `permission_batch: true` when both settings can be changed. `POST /api/jump` accepts `computer_use` and `browser_mode` together with the `history_session_id` in `permission`. Telemetry validates the joint selection and applies it in one resume. Single-setting requests and the older `browser_use` field are still accepted.
 
@@ -514,7 +514,7 @@ python3 -m dashboard.context_rotation_evidence \
 
 Run this from the checkout or installed package root. Use the physical absolute path of the existing runtime directory. The helper atomically records a mode-`0600` receipt in the owner-only `context-rotation-checkpoints` subdirectory of the runtime. Deleting that numeric-agent receipt withdraws the checkpoint. Pass `--workdir` with a trusted local Git working directory to include its Git snapshot. The Git flag covers worktree and index changes. Unsaved editor buffers require separate confirmation. The roster request only reads evidence.
 
-### Instance-scope reads (standard runtime, API 62)
+### Instance-scope reads (API 62)
 
 `/api/agents` reports `scope_mode` in the full response and with `scope=live`. Instance responses carry `mail_instance_id` at the top level and on each row. Rows also carry `mail_agent_id` and `observation`. The full response includes unregistered tmux rows with `mail_agent_id: null`. A same-name pane leaves a registered ID visible. Its observation remains `unknown` until the pane is linked to that registration. The live roster and per-agent `history-binding` check the same launch evidence. Read clients check that the roster and `/api/version` identify the same Mail instance and look up a numeric ID only when it identifies a unique registration. The `days` query still selects the history window.
 

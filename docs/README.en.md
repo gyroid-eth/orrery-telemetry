@@ -54,7 +54,7 @@ Background architecture notes, provider/platform design decisions, and third-par
 ## Migration Plans & Legacy Guide URLs
 
 <details>
-<summary>Migration and acceptance plans (6 internal history docs)</summary>
+<summary>Migration and acceptance plans (5 internal history docs)</summary>
 
 Internal rollout plans, low-level preflight reference, and acceptance contracts from the `project scope` (legacy) → `instance scope` (new) transition. For the standard cutover procedure, see [Switch from project scope to instance scope](instance-scope-cutover.en.md) above.
 
@@ -62,7 +62,6 @@ Internal rollout plans, low-level preflight reference, and acceptance contracts 
 - [Preflight and low-level scope migration reference](scope-migration-preflight.en.md)
 - [Candidate migration of Mail and delivery state](namespace-state-migration.en.md)
 - [Absolute reservation candidate (PR2)](absolute-reservations.en.md)
-- [R2-Tb v3: 起動・終了 lifecycle と red fixture (Japanese)](r2-tb-lifecycle-plan-v3.md)
 - [Storage-origin B1 (unpublished)](storage-origin-b1.en.md)
 
 </details>
