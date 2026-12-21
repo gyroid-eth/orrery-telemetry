@@ -5,7 +5,7 @@
 This opt-in feature connects Meta Muse to ORRERY Mail through a Custom Connector so Muse can send instructions to agents across multiple machines (`@name@machine`) and all five harnesses (Claude Code / Codex CLI / dsh / Hermes / Antigravity), read replies, and appear on the Dashboard. Environments that do not follow the setup are unaffected.
 
 - **Windows WSL2 is the primary target, and macOS uses the same implementation.** The Unix domain socket for local arrival sync requires the absolute path of `persistent/<MuseName>.sock` to be under 104 bytes (`< 104` bytes); otherwise startup fails with `dot wake socket path too long`. On Windows WSL2, keep state and runtime directories on the Linux filesystem with short paths (for example `$HOME/.config/orrery-muse` and `$HOME/.agentstack/runtime`) rather than under `/mnt/c/...`, where `0700`/`0600` permissions and performance are problematic.
-- Only `legacy` mode is supported. Both `project` and `instance` scopes work, and the Mail connection must use `http_bearer_mode: "disabled"` and literal loopback HTTP. `fresh` and `global` are unsupported.
+- Both `project` and `instance` scopes work, and the Mail connection must use `http_bearer_mode: "disabled"` and literal loopback HTTP.
 - Use a Python 3.11+ virtual environment. Importing `agentstack_mail` requires dependencies such as `sqlalchemy`, so a bare `python3` is not enough. Put these three packages on `PYTHONPATH`.
 
 ```sh
@@ -488,7 +488,7 @@ Phase B (Step 2-3 after approval):
 
 ### Known limitations
 
-- Only `legacy` mode (`project` / `instance` scopes, `http_bearer_mode: "disabled"`, loopback HTTP) is supported; `fresh` and `global` are unsupported.
+- Supports `project` / `instance` scopes, `http_bearer_mode: "disabled"`, and loopback HTTP only.
 - Because Meta Muse does not support MCP Events webhooks, `ORRERY_MCP_DISABLE_EVENTS=1` is required; new mail is checked via `orrery_read_inbox` on demand or periodic checks on the Muse side.
 - Quick Tunnels (`trycloudflare.com`) can experience an initial warm-up timeout and change URLs across restarts; use a fixed hostname (Named Cloudflare Tunnel, Tailscale Funnel, etc.) for persistent operation.
 - Remote delivery uses name-based Peer Mail (`identity_guarantee: precheck_only`); acceptance does not prove execution completion.

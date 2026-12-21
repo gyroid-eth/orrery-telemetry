@@ -19,7 +19,7 @@ response body は、画像と HTML を除き JSON です。dashboard 自体に l
 
 fresh terminalのhost検査は、同じ保護client contextを指定したdashboardとCockpitの同一host・同一UID間のprivate Unix socketで行います。要求ごとに本人と現在targetを再確認します。資格や内部socket pathをbrowserへ返しません。dashboard再起動後はCockpitも再起動し、DBの差替え・復旧はdashboard停止後に行ってから再起動してください。
 
-legacy mode は全メソッド・全パスで固定の `Host` を検査し、不信・欠落・重複・不正な Host や重複 Origin、絶対形式 request-target の authority 不一致を dispatch 前に HTTP 403 で拒否します。既定の許可先は実待受ポートの `127.0.0.1` / `localhost` / `[::1]` です。LAN / VPN 向けの固定 origin は [`AGENTSTACK_DASHBOARD_ALLOWED_ORIGINS`](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-configuration.md#lan--vpn-から使う場合の-host-設定) に明示します。Host は認証の代わりにはなりません。
+全メソッド・全パスで固定の `Host` を検査し、不信・欠落・重複・不正な Host や重複 Origin、絶対形式 request-target の authority 不一致を dispatch 前に HTTP 403 で拒否します。既定の許可先は実待受ポートの `127.0.0.1` / `localhost` / `[::1]` です。LAN / VPN 向けの固定 origin は [`AGENTSTACK_DASHBOARD_ALLOWED_ORIGINS`](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-configuration.md#lan--vpn-から使う場合の-host-設定) に明示します。Host は認証の代わりにはなりません。
 
 全メソッド・全パスで、存在する Origin は検証済み Host に対応する origin と照合します。`Sec-Fetch-Site: cross-site` は navigation 以外を拒否します。CLI・hook・proxy は Origin を送らず利用できます。global mode の公開 static GET/HEAD にも同じ要求元検査を適用し、その他の global route は既存の operator capability 検査を継続します。[ローカル HTTP の信頼境界](local-http-security.md)も参照してください。
 
@@ -99,7 +99,7 @@ Linux／WSL で `/tmp` が tmpfs としてマウントされている場合、`p
 API 42 の computer use は、標準の子が `orrery-screen` を選択したときに利用できます。[準備と確認手順](https://github.com/gyroid-eth/orrery/blob/master/docs/computer-use.md)
 
 同じ `computer_use`／`browser_mode` の値を送る permission は、値を変えずに再起動する要求として扱います。
-macOS の legacy `POST /api/spawn` は、生成する Claude Code、Codex CLI、dsh、Hermes、Antigravity CLI で `tools.screen` の `read`／`operate` を既存の `orrery-screen` に割り当てます。サーバー名省略、`orrery-screen`、従来の `cua-driver` 指定で同じ経路を使います。`tools.mcp:["orrery-screen"]` は初期値 Off です。
+macOS の `POST /api/spawn` は、生成する Claude Code、Codex CLI、dsh、Hermes、Antigravity CLI で `tools.screen` の `read`／`operate` を既存の `orrery-screen` に割り当てます。サーバー名省略、`orrery-screen`、従来の `cua-driver` 指定で同じ経路を使います。`tools.mcp:["orrery-screen"]` は初期値 Off です。
 
 | Method | Path | 資格 | Request と Response |
 | --- | --- | --- | --- |
@@ -259,7 +259,7 @@ dsh opt-inが有効な時だけ `providers` に `provider: "dsh"` を加える�
 
 ## GET `/api/spawn-names`
 
-標準の legacy ダッシュボードで名前が Auto、Browser と Computer use が両方 Off の場合は `GET /api/spawn-names?view=models` を使えます。名前・フォルダ・道具の探索を省き、通常と同じ providers を返します。旧版や Fresh では通常の応答も受け入れてください。起動時の検証は共通です。
+標準のダッシュボードで名前が Auto、Browser と Computer use が両方 Off の場合は `GET /api/spawn-names?view=models` を使えます。名前・フォルダ・道具の探索を省き、通常と同じ providers を返します。旧版や Fresh では通常の応答も受け入れてください。起動時の検証は共通です。
 
 API 65 は作業フォルダを制限した接続に `workspace_restricted: true` を返します。許可フォルダの外での `POST /api/spawn` は `connection_workspace_not_allowed` を返します。`GET /api/quotas` は OpenCode Go が設定されている場合に `opencode-go` の `rolling`・`weekly`・`monthly` の枠を返します。
 
@@ -431,11 +431,12 @@ API 41 から利用できます。前後の空白を除いた `q` をフォル�
 
 ## GET `/api/agents`
 
-`last_active` は最後に記録された活動の時刻です。API 57 から、稼働中の legacy tmux agent では tmux session、Mail の活動、紐づけを確認済みの会話記録のうち最も新しい時刻を返します。Claude・Codex・dsh・Antigravity は履歴ファイルの更新時刻、Hermes は該当する SQLite session の最後のメッセージ時刻を使います。会話記録の時刻を確認できないときは tmux と Mail の時刻を使います。`last_active_rel` はその相対表示です。現在の作業状態は `running` と nullable な `act_state` で確認できます。稼働中の行は `act_state=work` を所要時間やコンテキスト使用率が無い場合も返します。長い処理の間に記録が書き込まれないと、最終活動時刻は進まない場合があります。
+`last_active` は最後に記録された活動の時刻です。API 57 から、稼働中の tmux agent では tmux session、Mail の活動、紐づけを確認済みの会話記録のうち最も新しい時刻を返します。Claude・Codex・dsh・Antigravity は履歴ファイルの更新時刻、Hermes は該当する SQLite session の最後のメッセージ時刻を使います。会話記録の時刻を確認できないときは tmux と Mail の時刻を使います。`last_active_rel` はその相対表示です。現在の作業状態は `running` と nullable な `act_state` で確認できます。稼働中の行は `act_state=work` を所要時間やコンテキスト使用率が無い場合も返します。長い処理の間に記録が書き込まれないと、最終活動時刻は進まない場合があります。
 
-### エージェントの実行情報（legacy、API 41）
+<a id="エージェントの実行情報legacyapi-41"></a>
+### エージェントの実行情報（API 41）
 
-legacy の各エージェント行に以下の表示用フィールドを追加します。`scope=live` にも含まれます。根拠のない値は `null` です。既存の担当ラベルは `annot.role`、使用率は `ctx_used` を使います。
+各エージェント行に以下の表示用フィールドを追加します。`scope=live` にも含まれます。根拠のない値は `null` です。既存の担当ラベルは `annot.role`、使用率は `ctx_used` を使います。
 
 稼働中の Claude Code と Codex CLI では、現在の起動に紐づく会話を確認できた場合、Claude の同梱 statusLine helper が現行 transcript に対して記録した使用率、または Codex の現在の起動・compact・rollback 以降にある直近の有効な `token_count` を優先します。取得できない場合はペインの表示を使います。`/api/graph` でも同じ情報源を使います。
 
@@ -456,13 +457,14 @@ legacy の各エージェント行に以下の表示用フィールドを追加�
 
 API 52 の旧運用の `GET /api/agents` は、起動記録のない稼働中の Claude Code／Codex CLI の状態を `permission_source: "process"` とともに返します。対象の引数と子孫プロセスからローカルの Cua Driver と Codex の Chrome DevTools を確認し、Claude では明示の `--chrome`／`--no-chrome` を読みます。プロセスや引数、画面 relay のモード、Claude の Chrome フラグを確認できない場合、`computer_use` または `browser_use` が `null` になり、短い英語の `computer_use_reason`／`browser_use_reason` が付きます。スマホの Reader にも現在値と理由が届きます。観測の対象は指定のローカルの道具と起動フラグです。接続状態、OS の許可、他の MCP サーバーは観測の対象外です。
 
-API 60 の `GET /api/agents` は、起動を照合できる行に `session_action_revision` を返します。対応する legacy と fresh の `GET /api/version` には `session_action_revision: true` が付きます。legacy では `session_action_pane` で停止後に残った同じ端末も照合できます。Cockpit が確認した `session_action_revision` を `expected_start` として `POST /api/exit` または legacy の権限変更 `POST /api/jump` に渡すと、実行側が現在の起動を照合します。legacy の権限変更で tmux セッションのない停止状態を確認した場合は `expected_start: "stopped"` を渡せます。
+API 60 の `GET /api/agents` は、起動を照合できる行に `session_action_revision` を返します。対応する `GET /api/version` には `session_action_revision: true` が付きます。`session_action_pane` で停止後に残った同じ端末も照合できます。Cockpit が確認した `session_action_revision` を `expected_start` として `POST /api/exit` または権限変更の `POST /api/jump` に渡すと、実行側が現在の起動を照合します。権限変更で tmux セッションのない停止状態を確認した場合は `expected_start: "stopped"` を渡せます。
 
-API 63 の legacy roster は、両方の権限を変更できる行に `permission_batch: true` を返します。legacy の `POST /api/jump` の `permission` に `history_session_id` とともに `computer_use` と `browser_mode` を渡すと、1回の検証と1回の再開で両方を適用します。片方の変更と旧形式の `browser_use` も引き続き使えます。
+API 63 の roster は、両方の権限を変更できる行に `permission_batch: true` を返します。`POST /api/jump` の `permission` に `history_session_id` とともに `computer_use` と `browser_mode` を渡すと、1回の検証と1回の再開で両方を適用します。片方の変更と旧形式の `browser_use` も引き続き使えます。
 
 API 53 の Antigravity は `permission_source: "launch"` とともに権限を返します。稼働中で現在の起動世代と照合できたときの画面権限は relay の実効値で、`computer_use_source: "relay"` が付きます。保存した選択を使う場合は `computer_use_source: "launch"`、ブラウザーの選択には `browser_use_source: "launch"` が付きます。値を確定できない場合は `null` と理由を返します。
 
-### 生成速度（legacy、API 67）
+<a id="生成速度legacyapi-67"></a>
+### 生成速度（API 67）
 
 照合済みの会話に新しい測定値があれば、`decode_tps`、`decode_avg_tps`、
 `decode_source`（`stream`、`engine`、`request`）、`decode_at`（UTC epoch 秒）、
@@ -486,12 +488,13 @@ API 53 の Antigravity は `permission_source: "launch"` とともに権限を�
   モデル応答の出力 token と呼び出しの経過時間を使います。どちらも照合済みの
   会話と現在の起動に属するサイドカーのみを読み、`decode_source: "request"` と
   `decode_active: false` を返します。Antigravity の時間は観測値のため
-  `decode_estimated: true` です。ヘッドレスの記録は保存され、legacy の
+  `decode_estimated: true` です。ヘッドレスの記録は保存され、
   対話 roster には含まれません。
 
-### コンテキスト交代の根拠データ（legacy、envelope version 1）
+<a id="コンテキスト交代の根拠データlegacyenvelope-version-1"></a>
+### コンテキスト交代の根拠データ（envelope version 1）
 
-POSIX の legacy Dashboard では、`GET /api/agents?scope=live` に `X-Orrery-Context-Rotation: 1` ヘッダーを付けると、応答のトップレベルに `context_rotation_evidence_version: 1` を返します。このヘッダーがなければ、従来の応答フィールドと観測経路を使います。根拠データの version は Dashboard 全体の API 世代とは独立しています。fresh と global ではこの根拠データは利用できません。
+POSIX の Dashboard では、`GET /api/agents?scope=live` に `X-Orrery-Context-Rotation: 1` ヘッダーを付けると、応答のトップレベルに `context_rotation_evidence_version: 1` を返します。このヘッダーがなければ、従来の応答フィールドと観測経路を使います。根拠データの version は Dashboard 全体の API 世代とは独立しています。fresh と global ではこの根拠データは利用できません。
 
 `context_rotation_evidence` は、稼働中で管理下にある一時的な子、その現在の親・Mail 所有者・プロセス世代、および未完了の担当に対する安全な区切りの明示記録を照合できた行に付きます。常駐、独立セッション、子孫のいる親、作業中・停止済み・退役済み・停止状態・圧縮中・承認待ち・質問中は対象外です。入力待ちの表示だけでは担当の状態や区切りを確認できません。
 
@@ -530,7 +533,8 @@ legacyの応答全体に `project_key` を追加します。これはtmuxのな�
 
 対象projectを絞る読み取り利用側は、応答全体と各行を別々に照合し、nullを許可対象として扱わないでください。既存の行の採否・並び・生存判定・UI・書込み認可は変えません。scope=liveでも同じ応答全体のproject keyを返します。freshはinstance/agent IDの既存契約のままで、legacy projectを加えません。
 
-### 会話の記録の binding（legacy、API 35）
+<a id="会話の記録の-bindinglegacyapi-35"></a>
+### 会話の記録の binding（API 35）
 
 Claude / Claude Code・dsh・Hermes は、検証した本人の会話だけを次の共通 field で返します。記録の形式は既存の `program` と provider の条件で判断し、別の format field は追加しません。
 
@@ -558,7 +562,7 @@ receipt の時刻が現在の tmux `session_created` より古ければ `stale` 
 
 #### Codex CLI
 
-API 70 の Telemetry legacy `GET /api/history` は、既存 receipt と同じ場所・basename の `.jsonl.zst` を検証し、サーバー側で展開して正規化したイベントを返します。`transcript_path` を直接読むクライアントは圧縮ファイルの展開を担当します。両形式があれば `.jsonl` を優先し、会話は一件として扱います。展開には Python の `compression.zstd`、`zstandard`、`zstd` コマンドの順で利用できるものを使います。展開手段がなければ `zstd_unavailable`、圧縮履歴が壊れているか読めなければ `compressed_history_invalid` を `history_binding_reason_code` と `resume_capability` に返します。
+API 70 の Telemetry `GET /api/history` は、既存 receipt と同じ場所・basename の `.jsonl.zst` を検証し、サーバー側で展開して正規化したイベントを返します。`transcript_path` を直接読むクライアントは圧縮ファイルの展開を担当します。両形式があれば `.jsonl` を優先し、会話は一件として扱います。展開には Python の `compression.zstd`、`zstandard`、`zstd` コマンドの順で利用できるものを使います。展開手段がなければ `zstd_unavailable`、圧縮履歴が壊れているか読めなければ `compressed_history_invalid` を `history_binding_reason_code` と `resume_capability` に返します。
 
 Codex の `history_binding` が `bound` のときは、照合済みの `history_session_id` を返します。再開時に新しいフックを待っている間は、その再開に使った旧 receipt と会話ログを照合して同じ ID を返します。
 
@@ -574,13 +578,13 @@ Codex の `history_binding` が `bound` のときは、照合済みの `history_
 
 #### Antigravity（API 48）
 
-legacy の管理された対話型起動は、公式 hook による会話 UUID と `transcript.jsonl` または `transcript_full.jsonl` の path を、現在の Mail 登録と tmux 起動に結びます。通常の binding field を使い、path は bound のときだけ返します。top-level TUI の statusLine は authoritative で、`/new`・再ログイン・`/resume` などで top-level の UUID が変わると receipt を新しい会話へ rebind します。subagent の SessionStart/PreInvocation が別 UUID を送っても、statusLine が bound した receipt を置き換えたり `session_conflict` にしたりしません。statusLine による binding がまだ無い hook-only の起動で複数の UUID を受けた場合は、従来どおり `unbound` と `session_conflict` を返します。headless の結果ログはこの binding の対象外です。
+管理された対話型起動は、公式 hook による会話 UUID と `transcript.jsonl` または `transcript_full.jsonl` の path を、現在の Mail 登録と tmux 起動に結びます。通常の binding field を使い、path は bound のときだけ返します。top-level TUI の statusLine は authoritative で、`/new`・再ログイン・`/resume` などで top-level の UUID が変わると receipt を新しい会話へ rebind します。subagent の SessionStart/PreInvocation が別 UUID を送っても、statusLine が bound した receipt を置き換えたり `session_conflict` にしたりしません。statusLine による binding がまだ無い hook-only の起動で複数の UUID を受けた場合は、従来どおり `unbound` と `session_conflict` を返します。headless の結果ログはこの binding の対象外です。
 
 ### その他の agent 表示 field
 
 API 世代24では dsh/Hermes の稼働中 row と `/api/graph` node の `act_state` が、確認できた現在の操作表示から `work`・`question`・`ask` を返します。完全な入力欄の形があり、作業・質問・承認の印が無い場合は `wait` です。非表示・不完全・未対応の形は `null`（不明）とし、単なる表示の欠如を入力待ちにしません。生存・終了・停止可能性の判定には使いません。既存 Claude/Codex の分類は不変です。[対応する native 表示と制限](native-capabilities.md#activity-classification-boundary)を参照してください。
 
-API 世代19では legacy の稼働中 Codex CLI row と `/api/graph` node に nullable な `provider_stall` を追加します。停止中は `{kind: "model_capacity", since: <UTC epoch秒>, error: <エラー1行>, notification_status: <状態>}`。通知状態は `sent`、`no_parent`、`parent_unverified`、`delivery_unknown`、`failed` です。停止しても `act_state` の既存の意味は変えません。provider での停止は独立した field です。
+API 世代19では稼働中の Codex CLI row と `/api/graph` node に nullable な `provider_stall` を追加します。停止中は `{kind: "model_capacity", since: <UTC epoch秒>, error: <エラー1行>, notification_status: <状態>}`。通知状態は `sent`、`no_parent`、`parent_unverified`、`delivery_unknown`、`failed` です。停止しても `act_state` の既存の意味は変えません。provider での停止は独立した field です。
 
 dashboard の常駐 worker が現在の capacity エラーを別の capture で2回確認し、検証済みの子 identity から `PARENT_AGENT` へ1回だけ通知します。GET に送信の副作用はありません。作業再開、または同じ pane で「前の停止→提出済みの新入力→新しい容量エラー」の追記を特定して2回確認した場合に、次の停止を通知します。履歴の境界が曖昧なら元の停止を維持します。送達不明なら再送せず `delivery_unknown` を保持します。global は未対応・後続です。詳しくは [provider 停止](https://github.com/gyroid-eth/orrery/blob/master/docs/dashboard.md#provider-停止の自動通知legacy) を参照してください。
 
@@ -613,7 +617,7 @@ response:
 
 会話だけの再開は `resume_mode: conversation_only`、`mail_status: unavailable`、固定 `mail_reason`（`credential_absent` / `retention_expired` / `mail_schema_unsupported`）と「この agent は ORRERY Mail を送受信できない」旨の `mail_message` を返します。NETWORK のラベル・詳細パネルにも表示し、起動端末にも1行出します。`resume_capability: ready` は会話再開の検査結果であり、Mail の owner 認証成功を意味しません。
 
-API 70 の legacy 一覧では、現在の project に属する旧子状態が resume に必要な metadata を欠く場合、`legacy_state_incomplete` を返します。対応する Mail 登録と terminal がなければ、状態ファイルの更新時刻を使って過去表示の期間を適用し、`display_only: true` の `gone` 行を返します。その行の `program` は空です。MCP 読み取りアダプターの登録件数・一覧・個別取得は、この参照用行を除外します。既存の Claude 移行は、登録・会話・資格の確認を満たす場合に適用されます。
+API 70 の一覧では、現在の project に属する旧子状態が resume に必要な metadata を欠く場合、`legacy_state_incomplete` を返します。対応する Mail 登録と terminal がなければ、状態ファイルの更新時刻を使って過去表示の期間を適用し、`display_only: true` の `gone` 行を返します。その行の `program` は空です。MCP 読み取りアダプターの登録件数・一覧・個別取得は、この参照用行を除外します。既存の Claude 移行は、登録・会話・資格の確認を満たす場合に適用されます。
 
 API 世代4からの追加 field です。GET `/api/agents` / `/api/graph` の Claude row にも `mail_status` / `mail_reason` / `mail_message` を表示します。field が無い旧 client/row の Mail 到達性は未報告であり、認証成功を保証しません。明示 purge は拒否のまま、保持期限切れの Claude は安全性検査後に会話だけ再開可能です。Codex の期限切れ拒否は変わりません。
 
@@ -918,7 +922,7 @@ API 43 から、停止した Claude の `resume_mode: conversation_only` でも�
 {"session":"SampleAgent","open":false,"tools":{"browser":{"device":"browser-device-id"},"screen":{"server":"orrery-screen","access":"operate"}}}
 ```
 
-API 54 の legacy roster は、権限を表示する行に `permission_controls` を返します。`computer_use` と `browser_use` のそれぞれに、現在の `value`（不明時は null）、根拠の `source` と `observation_reason`、操作可否の `can_change` と `change_reason`、反映方法の `action`（`restart`・`resume`・null）があります。サーバーは操作時に対象と起動設定を改めて検証します。
+API 54 の roster は、権限を表示する行に `permission_controls` を返します。`computer_use` と `browser_use` のそれぞれに、現在の `value`（不明時は null）、根拠の `source` と `observation_reason`、操作可否の `can_change` と `change_reason`、反映方法の `action`（`restart`・`resume`・null）があります。サーバーは操作時に対象と起動設定を改めて検証します。
 
 `browser_use.mode` は `off`、`temporary`（Temporary Chrome）、`personal`（My Browser）、または方式が不明な場合の null です。`browser_use.options` は起動時に選べる方式を返し、操作できない行では空になります。
 
@@ -936,7 +940,7 @@ Claude Channels で起動したエージェントと、登録済みの常駐エ�
 
 稼働中の対象には、まず `check_only:true` を付けてリクエストします。`history_binding: bound` の `history_session_id` と変更欄を一つ指定します。`computer_use` は `off`、`view`、`control`、API 54 の `browser_mode` は `off`、`temporary`、`personal` です。従来のクライアントは引き続き真偽値の `browser_use` を指定できます。この確認に成功すると、起動設定や Mail 登録を変更せずに `{"ok":true,"action":"validated"}` を返します。
 
-API 84 以降の legacy では、単独変更と一括変更のどちらでも、`permission` に `"browser_mode":"ego"` と `"browser_auth":"public"` または `"browser_auth":"login"` を指定できます。ログイン候補が複数ある場合は `browser_profile` に ID も指定します。ID だけでも認証種別を解決できます。設定と実在の照合は起動時と同じです。既存の ego を同じ設定で再起動する場合は両方省略できます。WSL2 の Claude 再開や新規の管理下への移行には使えません。モバイル入力の `browser_mode` アクションでは `value: "ego"` と同じ階層に、`permissions` では `value` 内の `browser_mode` と同じ階層に認証種別と ID を置きます。
+API 84 以降では、単独変更と一括変更のどちらでも、`permission` に `"browser_mode":"ego"` と `"browser_auth":"public"` または `"browser_auth":"login"` を指定できます。ログイン候補が複数ある場合は `browser_profile` に ID も指定します。ID だけでも認証種別を解決できます。設定と実在の照合は起動時と同じです。既存の ego を同じ設定で再起動する場合は両方省略できます。WSL2 の Claude 再開や新規の管理下への移行には使えません。モバイル入力の `browser_mode` アクションでは `value: "ego"` と同じ階層に、`permissions` では `value` 内の `browser_mode` と同じ階層に認証種別と ID を置きます。
 
 ```json
 {"session":"SampleAgent","open":false,"check_only":true,"permission":{"history_session_id":"01234567-1234-1234-1234-012345678901","browser_mode":"temporary"}}
@@ -968,7 +972,7 @@ API 46 の旧運用では `history_session_id` を指定できます。指定す
 
 ## POST `/api/reactivate`
 
-legacy の稼働中の agent の Mail 受信を戻します。JSON body に `{"session":"<name>"}` を指定します。dashboard は tmux session の生存を確認してから ORRERY Mail で退役を解除します。
+稼働中の agent の Mail 受信を戻します。JSON body に `{"session":"<name>"}` を指定します。dashboard は tmux session の生存を確認してから ORRERY Mail で退役を解除します。
 
 ## POST `/api/kill`
 
@@ -1019,7 +1023,7 @@ taskの上書きだけを外す例（省略したrole・groupは維持）:
 
 ## POST `/api/spawn`
 
-WSL の legacy instance モードでは、`dir` が `AGENTSTACK_SPAWN_ROOTS` 内の実在ディレクトリであることを確認してから起動します。既定は Linux の `$HOME` です。Windows 側で起動する場合は、`/mnt/c/...` のようなマウント済みパスを明示してください。
+WSL の instance モードでは、`dir` が `AGENTSTACK_SPAWN_ROOTS` 内の実在ディレクトリであることを確認してから起動します。既定は Linux の `$HOME` です。Windows 側で起動する場合は、`/mnt/c/...` のようなマウント済みパスを明示してください。
 
 通常起動の Browser を外すには、既定の `base` のまま `tools.browser_off: true`（CLI の `--tools no-browser`）を指定します。ハーネスの標準の道具は使えます。`GET /api/spawn-names` の `supports_browser_off: true` で対応を確認できます。
 
@@ -1256,7 +1260,7 @@ API 25: 旧 managed の `attempt_id` による起動・状態照会は廃止し�
 | --- | --- |
 | `GET /api/mobile-serve` | WSL のローカル dashboard でスマホ用 Serve の追加・解除を preview |
 | `POST /api/mobile-serve` | preview の `action` と `revision` を JSON で確認。WSL の同一 origin のローカルブラウザーが対象 |
-| `GET /api/wsl-anchor` | legacy dashboard の WSL 保持状態と更新経過時間を表示 |
+| `GET /api/wsl-anchor` | dashboard の WSL 保持状態と更新経過時間を表示 |
 | `POST /api/wsl-anchor/lease` | 表示中の dashboard ページが `id` で保持を更新し、`release` で解放 |
 
 画面での操作は [スマホ用画面](https://github.com/gyroid-eth/orrery/blob/master/docs/mobile.md) と [WSL の診断](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-troubleshooting.md) を参照してください。
@@ -1273,7 +1277,7 @@ API 67 では、稼働中の agent の速度が有限の 0.1〜5000 tok/s で、
 
 API 47 の旧運用では、稼働中の Claude Code・Codex CLI・dsh・Hermes の現在の tmux 画面に compact の操作表示を確認できた場合、`/api/agents` とスマホの snapshot の該当行に `reader_phase: "compacting"` を含めます。経過表示があれば `reader_phase_elapsed`（例 `2m 05s`）も含めます。既存の画面観測を使い、スマホには状態と経過表示だけを渡します。
 
-`GET /api/mobile-mail?window=<period>`はlegacy modeのloopback専用metadata endpointです。期間の既定は`day`（24h）。`all`、`day`、`15m`と、15〜43200の15の倍数を表す`m<N>`（分）だけを受け付け、先頭ゼロや小数は拒否します。既存のHost admissionを維持します。DB不在・project/schema/読取失敗は503、global modeは明示拒否（admission通過後501、または既存global admissionの拒否）です。globalから旧DBへfallbackしません。不明・重複queryは400です。
+`GET /api/mobile-mail?window=<period>`はloopback専用metadata endpointです。期間の既定は`day`（24h）。`all`、`day`、`15m`と、15〜43200の15の倍数を表す`m<N>`（分）だけを受け付け、先頭ゼロや小数は拒否します。既存のHost admissionを維持します。DB不在・project/schema/読取失敗は503、global modeは明示拒否（admission通過後501、または既存global admissionの拒否）です。globalから旧DBへfallbackしません。不明・重複queryは400です。
 
 200応答は`status: available`、`window`、`observed_at`、`edges`、`events`、`events_truncated`、`edges_truncated`、`invalid_timestamps`、`degraded`を返します。`edges`は実際の期間で集計したsource/target/kind/count/last_tsで最大10,000行。件数は方向別のto/cc宛先行数で、bcc・別projectの端点を除きます。`events`は最新200宛先行までで、安定した不透明`key`とsource/target/kind/count1/event_atを持ち、時刻・message id・recipient idの降順です。SQLはmetadataだけを読み、件名・本文・read/ack更新を含みません。不正時刻は除外してdegradedとして報告します。正常な空結果と取得不能は別です。
 
@@ -1285,7 +1289,7 @@ snapshotは`schema:1`・観測時刻・window・`period`（秒幅、活動時刻
 
 `GET /view/peer-snapshot`は、手元のdashboardの`GET /api/peer-snapshot`を最大9秒で読み取り、no-storeで返します。引数があれば400、上流から取得できなければ503を返します。リレーは肖像の取得に使うリモートエージェントの有効な名前を、直近のスナップショットから最大200件保持します。
 
-`GET /view/portrait?name=<NAME>&window=<period>`は、同期間の公開済rosterに含まれる正規名と、直近のピアのスナップショットから保持した有効名を受け付けます。固定loopbackの`GET /api/mobile-portrait?name=<NAME>`で既存のcase-insensitive custom map/overlay解決を試し、無効/欠落なら最長一致する同梱科学者suffixへfallbackします。私有pathやmapは返しません。PNGは512KiB・幅高1〜1024・signature/IHDRを検査し、2秒を上限にします。任意SVG/HTMLは返さず、取得/decode失敗はイニシャルへ。画像もno-store。loopback肖像APIもlegacy限定で、不正名/queryは400、画像なし/無効は404、globalは明示拒否です。
+`GET /view/portrait?name=<NAME>&window=<period>`は、同期間の公開済rosterに含まれる正規名と、直近のピアのスナップショットから保持した有効名を受け付けます。固定loopbackの`GET /api/mobile-portrait?name=<NAME>`で既存のcase-insensitive custom map/overlay解決を試し、無効/欠落なら最長一致する同梱科学者suffixへfallbackします。私有pathやmapは返しません。PNGは512KiB・幅高1〜1024・signature/IHDRを検査し、2秒を上限にします。任意SVG/HTMLは返さず、取得/decode失敗はイニシャルへ。画像もno-store。loopback肖像APIはglobalでは利用できず、不正名/queryは400、画像なし/無効は404、globalは明示拒否です。
 
 API30ではmetadataに不透明な`scope`と`next_cursor`を追加します。`GET /view/mail?window=<period>&cursor=<token>`は200宛先行の次ページで、内容を含みません。Graphのpair一覧は`a=<NAME>&b=<NAME>&direction=both|forward|reverse`を同経路へ追加し、最初だけcursorを省略できます。2名は同期間の公開済みrosterに必要です。方向/pairはSQLのLIMIT前に絞ります。keysetは時刻/message id/recipient idの降順。cursorはscope/period/pair/direction/boundaryと10分期限へ結び、最大256、relayの発行済eventは最大2000です。不正・重複queryは400、未知/失効event・cursorは410、取得不能は503です。ブラウザーは現在200行・最大20位置を保持し、定期pollで古いページを上書きしません。
 
@@ -1360,6 +1364,6 @@ Codex の Read 詳細は native MCP の Read 完了記録が対象です。通�
 
 API 64 では、Resume 対応の Cockpit に接続した Phone Reader の `GET /view/terminal` に `session_resume: true` が付きます。本人認証と Send from phone が有効なら、`POST /view/terminal/session` の `action: "view"` に `resume: true` を渡すと、停止済み会話の `can_resume` と `resume_reason` を受け取れます。同じ応答に `permission_batch: true` が付く場合もあります。Reader では一度の確認で、変更を選んだ権限か、変更のない場合は保存済みの権限で再開します。保存済みの権限で再開する場合、確認後の `action: "resume"` に同じ `epoch` と一度だけ使える `ticket` を渡します。
 
-対応する legacy Telemetry は `GET /api/version` に `resume_target_proof: true` を返します。Cockpit は desktop と同じ `POST /api/jump` に `open: false` と `resume_expected: {program, category, history_session_id, session_action_revision}` を渡します。起動の照合値は端末が残る `finished` ではハッシュ、端末がない `gone` と `retired` では `null` です。Telemetry は現在の会話と起動を照合し、確認済みの端末に限り置き換えます。照合情報は Cockpit と Telemetry の間で扱います。
+対応する Telemetry は `GET /api/version` に `resume_target_proof: true` を返します。Cockpit は desktop と同じ `POST /api/jump` に `open: false` と `resume_expected: {program, category, history_session_id, session_action_revision}` を渡します。起動の照合値は端末が残る `finished` ではハッシュ、端末がない `gone` と `retired` では `null` です。Telemetry は現在の会話と起動を照合し、確認済みの端末に限り置き換えます。照合情報は Cockpit と Telemetry の間で扱います。
 
 Phone access のファイル preview は、cockpit が発行した文書参照を relay の `document` ID に置き換えます。cockpit は起点の Markdown を含む最寄りの Obsidian vault、Git リポジトリ、ファイルのあるフォルダの順で閲覧範囲を決めます。リンク先にも同じ範囲が適用され、Markdown、PNG、JPEG、GIF、WebP、PDF、対応動画を開けます。本人認証と History を通った `POST /view/conversation/document` は `name` と `document` に加え、`links` の解決、`target` の閲覧、または `target/wiki/media` の添付指定を受け付けます。`links` には Wiki 形式の宛先を文字列で、通常の相対リンクの宛先を `{"target":"../guide.md"}` の形で入れます。相対リンクを開くときは `target` に `"wiki":false` を添えます。relay は Wiki 形式と相対リンクの解決を別々に問い合わせるので、旧版の cockpit でも Wiki リンクを使えます。ノートと PNG の返却には既存 preview の上限を使います。PDF・動画には agent に紐づく `media_ref` が付き、`GET /view/conversation/document-media?name=…&ref=…` が HEAD と単一 Range を中継します。文書 ID と media ID は relay の上限256件の表で保持し、600秒で失効します。cockpit が元の会話の紐付けを照合し、配信前に添付が発行時と同じファイルかを確認します。

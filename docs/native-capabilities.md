@@ -80,7 +80,7 @@ TUI approval and question screens.
 
 The existing Claude/Codex classification is unchanged. No new watcher, native
 patch, status file or provider call is introduced.
-These additions apply to legacy agent rows and graph nodes; the global runtime
+These additions apply to agent rows and graph nodes; the global runtime
 observation route is unchanged.
 
 The input shapes are observed in real idle/work/resume pane captures and

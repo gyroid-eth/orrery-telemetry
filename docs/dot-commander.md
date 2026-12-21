@@ -5,7 +5,7 @@
 OpenAI dots を司令塔にして、複数マシン（`@名前@機械`）と 5 ハーネス（Claude Code / Codex CLI / dsh / Hermes / Antigravity）のエージェントに ORRERY Mail で指示を送り、返信を読み、着信を自動通知し、Dashboard に表示できる opt-in 機能だ。導入手順を踏まない利用者への影響はない。
 
 - macOS と Windows WSL2 で同じ実装を使う。着信通知の Unix domain socket は `persistent/<DotName>.sock` の絶対 path が 104 バイト未満（`< 104` バイト）でなければならず、超えると `dot wake socket path too long` で起動に失敗する。状態ディレクトリや runtime ディレクトリが深い場合は短い path にする。
-- 現行は `legacy` モードのみ対応する。`project` と `instance` の両スコープ、Mail 接続は `http_bearer_mode: "disabled"`、literal loopback HTTP のみを使える。`fresh` と `global` は非対応だ。
+- `project` と `instance` の両スコープ、Mail 接続は `http_bearer_mode: "disabled"`、literal loopback HTTP のみを使える。
 - Python 3.11 以上の仮想環境を使う。`agentstack_mail` の import には `sqlalchemy` などの依存が必要で、bare の `python3` では動かない。3 パッケージを `PYTHONPATH` に通す。
 
 ```sh
@@ -251,7 +251,7 @@ Phase B（承認後の Step 2–3）:
 
 ### 既知の制約
 
-- 対応は `legacy` モード（`project` / `instance` スコープ、`http_bearer_mode: "disabled"`、loopback HTTP）のみで、`fresh` / `global` は非対応だ。
+- 対応は `project` / `instance` スコープ、`http_bearer_mode: "disabled"`、loopback HTTP のみ。
 - 遠隔宛先への送信は Peer Mail が名前ベースのため、Dashboard の peer snapshot と数値 ID による事前検査にとどまる（`identity_guarantee: precheck_only`）。受理は相手の実行完了を保証しない。
 - 受信箱の同期は 1 回の fetch が `limit=1000` の窓を使う。窓が満杯なら `window_overflow` と `gap_count` に記録され、取りこぼしの可能性を表す。`orrery_read_inbox` の 1 回の返却は最大 50 件だ。
 - 終了処理の `close` はバックグラウンドの同期・配送スレッドの join を待つ（event worker は最大 12 秒の timeout 付き、event-sink のスレッドは終了まで join）。処理中のネットワーク呼び出しがあると終了が待つ。

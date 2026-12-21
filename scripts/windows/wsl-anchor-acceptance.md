@@ -1,8 +1,8 @@
 # WSL 自動保持・再起動の実機確認 / WSL hold and restart acceptance
 
-Windows 11 / WSL2 の試験用 Ubuntu を使います。systemd と Windows interop を有効にし、従来モードで Mail と dashboard を導入します。再現時と同じ条件にするなら、作業を保存してから `.wslconfig` の負の idle timeout を試験中だけ外し、次に `wsl --shutdown` で設定を反映します。dashboard のページは閉じておきます。以下の port、unit 名、リポジトリ位置は試験環境に合わせます。
+Windows 11 / WSL2 の試験用 Ubuntu を使います。systemd と Windows interop を有効にし、Mail と dashboard を導入します。再現時と同じ条件にするなら、作業を保存してから `.wslconfig` の負の idle timeout を試験中だけ外し、次に `wsl --shutdown` で設定を反映します。dashboard のページは閉じておきます。以下の port、unit 名、リポジトリ位置は試験環境に合わせます。
 
-Use a test Ubuntu distro on Windows 11 / WSL2 with systemd and Windows interop enabled. Use a legacy-mode install of Mail and the dashboard. To match the original reproduction, save all WSL work, temporarily remove any negative idle timeouts from `.wslconfig` and apply the change with `wsl --shutdown`. Close dashboard pages. Adjust the port, unit names and checkout location for the test installation.
+Use a test Ubuntu distro on Windows 11 / WSL2 with systemd and Windows interop enabled. Install Mail and the dashboard. To match the original reproduction, save all WSL work, temporarily remove any negative idle timeouts from `.wslconfig` and apply the change with `wsl --shutdown`. Close dashboard pages. Adjust the port, unit names and checkout location for the test installation.
 
 ## Windows 側の起動関数 / Windows launcher
 

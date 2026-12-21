@@ -417,8 +417,8 @@ def test_wsl_spawn_preflight_matches_catalog_policy(wsl_ego, monkeypatch, tmp_pa
 
 @pytest.mark.parametrize("legacy,sandbox,standalone,allowed,reason", [
     (True, "off", False, True, ""), (True, "on", False, False, "sandbox enabled"),
-    (True, "on", True, True, ""), (False, "off", False, False, "managed legacy launch"),
-    (False, "on", True, False, "managed legacy launch"),
+    (True, "on", True, True, ""), (False, "off", False, False, "managed launch"),
+    (False, "on", True, False, "managed launch"),
 ])
 def test_wsl_catalog_and_claude_launch_modes(wsl_ego, monkeypatch, tmp_path, legacy, sandbox,
                                            standalone, allowed, reason):
@@ -428,13 +428,13 @@ def test_wsl_catalog_and_claude_launch_modes(wsl_ego, monkeypatch, tmp_path, leg
     modes = child_tools.launch_browser_modes({}, home=tmp_path, unavailable=unavailable,
                                              legacy_new_spawn=legacy, sandbox=sandbox, standalone=standalone)
     assert ("ego" in modes["claude-code"]) is allowed
-    # Codex and dsh follow the managed legacy launch, not a narrower sandbox.
+    # Codex and dsh follow the managed launch, not a narrower sandbox.
     for key in ("codex", "dsh"):
         assert ("ego" in modes[key]) is legacy
     assert all("ego" not in modes[key] for key in ("hermes", "antigravity"))
     assert reason in unavailable["ego"]["reason"]
     assert unavailable["ego"]["harness_reasons"]["hermes"]
-    with pytest.raises(child_tools.ToolsError, match="managed legacy launch"):
+    with pytest.raises(child_tools.ToolsError, match="managed launch"):
         child_tools.claude_plan(_ego_spec(), cwd=str(tmp_path), chrome=False,
                                 claude_json=str(tmp_path / "claude.json"))
 
