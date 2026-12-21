@@ -1,8 +1,8 @@
 # ORRERY Telemetry Developer Documentation
 
-[日本語](README.md) · [Telemetry README](../README.en.md) · [ORRERY User Guides](https://github.com/gyroid-eth/orrery/blob/master/docs/en/README.md) · [Contributing](../CONTRIBUTING.md) · [Changelog](../CHANGELOG.md)
+[日本語](README.md) · [Telemetry README](../README.en.md) · [System Architecture Map](https://github.com/gyroid-eth/orrery/blob/master/docs/en/SYSTEM_MAP.md) · [ORRERY User Guides](https://github.com/gyroid-eth/orrery/blob/master/docs/en/README.md) · [Contributing](../CONTRIBUTING.md) · [Changelog](../CHANGELOG.md)
 
-> **New to ORRERY?** End-user setup, daily workflow guides, and mobile access live in the [ORRERY user guides](https://github.com/gyroid-eth/orrery/blob/master/docs/en/README.md). This index covers **ORRERY Telemetry’s internal APIs, runtime contracts, hooks, and architecture notes**.
+> **New to ORRERY?** End-user setup, daily workflow guides, and mobile access live in the [ORRERY user guides](https://github.com/gyroid-eth/orrery/blob/master/docs/en/README.md), and the single-screen overview across both repositories, multi-machine hosts, and external connectors lives in the [ORRERY System Architecture Map](https://github.com/gyroid-eth/orrery/blob/master/docs/en/SYSTEM_MAP.md). This index covers **ORRERY Telemetry’s internal APIs, runtime contracts, hooks, and architecture notes**.
 
 ---
 

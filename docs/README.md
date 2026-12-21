@@ -1,8 +1,8 @@
 # ORRERY Telemetry 開発者向けドキュメント
 
-[English](README.en.md) · [Telemetry README](../README.md) · [ORRERY 利用者向けガイド](https://github.com/gyroid-eth/orrery/blob/master/docs/README.md) · [開発と試験](../CONTRIBUTING.md) · [変更履歴](../CHANGELOG.md)
+[English](README.en.md) · [Telemetry README](../README.md) · [全体アーキテクチャ地図](https://github.com/gyroid-eth/orrery/blob/master/docs/SYSTEM_MAP.md) · [ORRERY 利用者向けガイド](https://github.com/gyroid-eth/orrery/blob/master/docs/README.md) · [開発と試験](../CONTRIBUTING.md) · [変更履歴](../CHANGELOG.md)
 
-> **はじめて ORRERY を使う方へ**: 導入・日常操作・スマホ閲覧などの利用者向けガイドは [ORRERY 本体のドキュメント](https://github.com/gyroid-eth/orrery/blob/master/docs/README.md) に集約されています。この目次では **ORRERY Telemetry の内部 API・実行契約・フック・設計文書** を案内します。
+> **はじめて ORRERY を使う方へ**: 導入・日常操作・スマホ閲覧などの利用者向けガイドは [ORRERY 本体のドキュメント](https://github.com/gyroid-eth/orrery/blob/master/docs/README.md)、両リポジトリ・複数台・外部連携を 1 枚で見渡す入口は [ORRERY 全体アーキテクチャ地図](https://github.com/gyroid-eth/orrery/blob/master/docs/SYSTEM_MAP.md) を参照してください。この目次では **ORRERY Telemetry の内部 API・実行契約・フック・設計文書** を案内します。
 
 ---
 
