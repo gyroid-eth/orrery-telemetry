@@ -168,6 +168,8 @@ async function run(harness,peer,lang){
  const store=new Map();
  if(lang){
   if(lang.initial!==undefined)store.set(lang.key,lang.initial);
+  if(lang.languages!==undefined)context.navigator.languages=lang.languages;
+  if(lang.language!==undefined)context.navigator.language=lang.language;
   context.localStorage={
    getItem(k){if(lang.throws)throw Error('blocked');return store.has(k)?store.get(k):null},
    setItem(k,v){if(lang.throws)throw Error('blocked');store.set(k,String(v))}
@@ -345,7 +347,7 @@ async function run(harness,peer,lang){
 }
 async function runLanguage(){
  const key='orrery.mobile.voice-language';
- const session=(initial,throws=false)=>run('codex',false,{key,initial,throws});
+ const session=(initial,throws=false,locale={})=>run('codex',false,{key,initial,throws,...locale});
  const s1=await session();
  assert.deepEqual(s1.sent,[],'Unset language must send nothing on open');
  assert.equal(s1.find('Voice details')['aria-expanded'],'false');
@@ -398,6 +400,35 @@ async function runLanguage(){
  assert.equal(blocked.find('Japanese')['aria-pressed'],'true');
  assert.deepEqual(blocked.sent,['language:ja']);
  await blocked.close();
+ // Japanese browser locale defaults to JA when unset; explicit choice still wins.
+ const jaDefault=await session(undefined,false,{languages:['ja-JP','en-US']});
+ await wait(()=>jaDefault.sent.length===1);
+ assert.deepEqual(jaDefault.sent,['language:ja']);
+ jaDefault.find('Voice details').onclick();
+ assert.deepEqual(pressed(jaDefault),{auto:'false',ja:'true',en:'false'});
+ await jaDefault.close();
+ const jaFallback=await session(undefined,false,{languages:[],language:'ja'});
+ await wait(()=>jaFallback.sent.length===1);
+ assert.deepEqual(jaFallback.sent,['language:ja']);
+ await jaFallback.close();
+ const enDefault=await session(undefined,false,{languages:['en-US','ja']});
+ await delay(30);
+ assert.deepEqual(enDefault.sent,[],'Non-ja primary locale must send nothing when unset');
+ enDefault.find('Voice details').onclick();
+ assert.deepEqual(pressed(enDefault),{auto:'false',ja:'false',en:'false'});
+ await enDefault.close();
+ const jaOverrideAuto=await session('auto',false,{languages:['ja-JP']});
+ await wait(()=>jaOverrideAuto.sent.length===1);
+ assert.deepEqual(jaOverrideAuto.sent,['language:auto']);
+ jaOverrideAuto.find('Voice details').onclick();
+ assert.deepEqual(pressed(jaOverrideAuto),{auto:'true',ja:'false',en:'false'});
+ await jaOverrideAuto.close();
+ const jaOverrideEn=await session('en',false,{languages:['ja-JP']});
+ await wait(()=>jaOverrideEn.sent.length===1);
+ assert.deepEqual(jaOverrideEn.sent,['language:en']);
+ jaOverrideEn.find('Voice details').onclick();
+ assert.deepEqual(pressed(jaOverrideEn),{auto:'false',ja:'false',en:'true'});
+ await jaOverrideEn.close();
  console.log('language ok');
 }
 try{

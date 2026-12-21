@@ -33,10 +33,16 @@
  function validLanguage(value){
   return value==='auto'||value==='ja'||value==='en'?value:'';
  }
+ function browserDefaultLanguage(){
+  try{
+   const first=navigator.languages?.[0]||navigator.language||'';
+   return /^ja(?:$|[-_])/i.test(String(first))?'ja':'';
+  }catch(_){return ''}
+ }
  function create(reader){
   let session=null,dock,mic,placeMic,notice='',details=false,rate=10,memory='';
   function currentLanguage(){
-   try{return validLanguage(localStorage.getItem(LANGUAGE_KEY))||memory}catch(_){return memory}
+   try{return validLanguage(localStorage.getItem(LANGUAGE_KEY))||memory||browserDefaultLanguage()}catch(_){return memory||browserDefaultLanguage()}
   }
   function saveLanguage(value){
    try{localStorage.setItem(LANGUAGE_KEY,value);memory=''}catch(_){memory=value}

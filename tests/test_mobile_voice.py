@@ -153,6 +153,10 @@ def test_voice_language_selection_and_persistence():
             'language:auto',
             'language:ja',
             'language:ja',
+            'language:ja',
+            'language:ja',
+            'language:auto',
+            'language:en',
         ]
         assert all(f == b'' for f in gateway.frames if isinstance(f, bytes))
 
