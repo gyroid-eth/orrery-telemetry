@@ -352,9 +352,9 @@ async function runLanguage(){
  s1.find('Voice details').onclick();
  assert.equal(s1.find('Voice details')['aria-expanded'],'true');
  const dock=s1.sheet.find(e=>e.className==='voice-dock');
- const rows=dock.children.filter(e=>e.className==='voice-row');
- assert.ok(rows[1].find(e=>e.className==='voice-note'&&e.textContent==='Language'),'Language row must appear before Reply speed');
- assert.ok(rows[2].find(e=>e.className==='voice-note'&&String(e.textContent).startsWith('Reply speed')));
+ assert.ok(dock.children[1].find(e=>e.className==='voice-note'&&e.textContent==='Language'),'Language row must appear first');
+ assert.equal(dock.children[2].className,'voice-note','Echo cancellation note must appear between Language and Reply speed');
+ assert.ok(dock.children[3].find(e=>e.className==='voice-note'&&String(e.textContent).startsWith('Reply speed')),'Reply speed must appear last');
  const group=s1.sheet.find(e=>e.className==='voice-languages');
  assert.equal(group?.role,'group');
  assert.equal(group['aria-label'],'Language');
