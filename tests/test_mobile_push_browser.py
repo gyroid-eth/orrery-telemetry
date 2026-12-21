@@ -175,33 +175,6 @@ def test_notification_reload_discards_existing_input_draft():
     finally:fixture.close()
 
 
-def test_notification_dispatch_passes_fresh_mail_identity(monkeypatch):
-    original=browser.ThreadingHTTPServer
-    def server(address,parent):
-        class Handler(parent):
-            def send(self,data,*args,**kwargs):
-                if isinstance(data,dict) and data.get('api')==31:
-                    data={**data,'api':34,'supported':'fresh-managed-pane'}
-                return super().send(data,*args,**kwargs)
-        return original(address,Handler)
-    monkeypatch.setattr(browser,'ThreadingHTTPServer',server)
-    fixture=browser.phone.__wrapped__(SimpleNamespace(param=(390,844)))
-    client,js,wait,state=next(fixture)
-    try:
-        identity=dict(mail_instance_id='a'*32,mail_agent_id=1)
-        state['snapshot']['agents'][0].update(identity)
-        state['targets']=[dict(choice='fixture-choice',name='SampleAgent',pane_label='Window 0 · pane 0',revision='fixture-revision',**identity)]
-        state['calls'].clear();js('OrreryMobileTerminal.close(true);sessionStorage.clear()')
-        js("location.hash='notify=SampleAgent';document.querySelector('#time-window').dispatchEvent(new Event('input'))")
-        wait("document.querySelector('#terminal-sheet').open&&location.hash===''")
-        wait("document.querySelector('.reader-input-bar button')!==null")
-        targets=[p for op,p in state['calls'] if op=='targets']
-        assert len(targets)==1 and all(targets[0][k]==v for k,v in identity.items())
-        assert not js("document.querySelector('#terminal-sheet').textContent.includes('A unique Mail identity is required')")
-        capture(client,'fresh-notification-reader-open')
-    finally:fixture.close()
-
-
 def test_service_worker_only_notifies_and_clicks_same_origin(tmp_path):
     # Exercise the actual worker handlers without publishing or OS delivery.
     script="""const fs=require('fs'),vm=require('vm'),assert=require('assert');

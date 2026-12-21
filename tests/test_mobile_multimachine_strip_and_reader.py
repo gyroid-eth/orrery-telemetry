@@ -872,11 +872,11 @@ const sandbox = {
     }
     if (url === '/view/peer-snapshot') return okJson(peerSnapPayload);
     if (url === '/view/history') return okJson({enabled: true, page_events: 40});
-    if (url === '/view/terminal') return okJson({contract: 'orrery-mobile-pane-v1', api: 34, supported: 'fresh-managed-pane', enabled: true, ack: 'tmux-command-accepted', epoch: 'b'.repeat(32), steer: true});
+    if (url === '/view/terminal') return okJson({contract: 'orrery-mobile-pane-v1', api: 31, supported: 'legacy-managed-pane', enabled: true, ack: 'tmux-command-accepted', epoch: 'b'.repeat(32), steer: true});
     if (url.startsWith('/view/peer-relay/host-b/')) {
       if (peerOffline) return okJson({ok: false, error: 'peer_relay_unavailable'}, 503);
       if (url === '/view/peer-relay/host-b/view/terminal') {
-        return okJson({contract: 'orrery-mobile-pane-v1', api: 34, supported: 'fresh-managed-pane', enabled: true, ack: 'tmux-command-accepted', epoch: 'c'.repeat(32), steer: true});
+        return okJson({contract: 'orrery-mobile-pane-v1', api: 31, supported: 'legacy-managed-pane', enabled: true, ack: 'tmux-command-accepted', epoch: 'c'.repeat(32), steer: true});
       }
       if (url === '/view/peer-relay/host-b/view/terminal/targets') {
         return okJson({contract: 'orrery-mobile-pane-v1', epoch: 'c'.repeat(32), targets: [{name: 'RemoteBeta', pane_label: 'Main', choice: 'd'.repeat(64), mail_instance_id: 'e'.repeat(32), mail_agent_id: 9}], truncated: false});

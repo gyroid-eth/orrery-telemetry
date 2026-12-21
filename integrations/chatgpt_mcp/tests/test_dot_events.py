@@ -41,17 +41,17 @@ from orrery_chatgpt_mcp.model import ToolError
 from orrery_chatgpt_mcp.server import Config, Server, pair, read_secret
 
 INSTANCE = "0123456789abcdef0123456789abcdef"
-FRESH_VERSION = {
+INSTANCE_VERSION = {
     "name": "orrery-telemetry",
     "version": "test",
     "api": 81,
-    "runtime_mode": "fresh",
+    "scope_mode": "instance",
     "mail_instance_id": INSTANCE,
-    "capabilities": {"roster": True, "mail": True, "spawn": True, "terminal": True},
 }
-FRESH_AGENTS = {
+INSTANCE_AGENTS = {
+    "scope_mode": "instance",
+    "history_days": 30,
     "mail_instance_id": INSTANCE,
-    "observation_truncated": False,
     "agents": [],
 }
 CALLBACK_URL = "https://callback.test/hook"
@@ -62,15 +62,15 @@ SECRET_C = "whsec_" + base64.b64encode(bytes(range(160, 184))).decode("ascii")
 
 class FakeDashboard:
     def __init__(self, version=None, agents=None):
-        self.version = dict(version or FRESH_VERSION)
-        self.agents = dict(agents or FRESH_AGENTS)
+        self.version = dict(version or INSTANCE_VERSION)
+        self.agents = dict(agents or INSTANCE_AGENTS)
         self.calls = []
 
     def read(self, route):
         self.calls.append(route)
         if route == "/api/version":
             return self.version
-        if route == "/api/agents":
+        if route == "/api/agents?days=30":
             return self.agents
         raise AssertionError("unexpected call " + route)
 
@@ -244,7 +244,12 @@ def stub_callback():
 
 
 def make_config(tmp_path, port=8792):
-    return Config("fresh", "http://127.0.0.1:8770", port, tmp_path / "state")
+    return Config("legacy", "http://127.0.0.1:1", port, tmp_path / "state")
+
+
+def pair_instance(config):
+    with fake_dashboard_http() as dashboard_port:
+        pair(Config(config.mode, f"http://127.0.0.1:{dashboard_port}", config.port, config.state_dir))
 
 
 def subscribe_params(url=CALLBACK_URL, secret=SECRET_A, arguments=None, ttl_ms=None):
@@ -332,7 +337,7 @@ def dot_http_server(config, *, dashboard=None, broker=None, tool_provider=None):
 
 def test_initialize_and_events_list_over_http(tmp_path):
     config = make_config(tmp_path)
-    pair(config)
+    pair_instance(config)
     with dot_http_server(config) as (port, secret, gateway):
         code, answer = request_http(
             port,
@@ -523,7 +528,7 @@ def test_subscribe_challenge_identity_errors_and_restart(tmp_path, stub_callback
 
 def test_challenge_mismatch_through_jsonrpc(tmp_path, stub_callback):
     config = make_config(tmp_path)
-    pair(config)
+    pair_instance(config)
     transport = StubTransport(stub_callback)
     broker = DotEventBroker(config.state_dir, webhook_client=transport.client)
     stub_callback.responder = lambda request: (200, {"challenge": "nope"}, {})
@@ -1002,7 +1007,7 @@ def test_expiry_cancels_waiting_retry_and_marks_expired(tmp_path, stub_callback)
 
 def test_pause_stops_http_and_outbound_then_resume(tmp_path, stub_callback):
     config = make_config(tmp_path)
-    pair(config)
+    pair_instance(config)
     transport = StubTransport(stub_callback)
     broker = DotEventBroker(
         config.state_dir,
@@ -1076,7 +1081,7 @@ def test_pause_stops_http_and_outbound_then_resume(tmp_path, stub_callback):
 
 def test_cli_pause_and_resume_files(tmp_path, monkeypatch, capsys):
     config = make_config(tmp_path)
-    monkeypatch.setenv("ORRERY_MCP_MODE", "fresh")
+    monkeypatch.setenv("ORRERY_MCP_MODE", "legacy")
     monkeypatch.setenv("ORRERY_MCP_STATE_DIR", str(config.state_dir))
     assert dot_server.main(["pause"]) == 0
     assert json.loads(capsys.readouterr().out.strip()) == {"paused": True}
@@ -1502,7 +1507,7 @@ def test_http_pause_after_body_read_rejects_before_rpc(
     tmp_path, monkeypatch, stub_callback
 ):
     config = make_config(tmp_path)
-    pair(config)
+    pair_instance(config)
     dashboard = FakeDashboard()
     with dot_http_server(config, dashboard=dashboard) as (port, secret, gateway):
         real_loads = json.loads
@@ -1760,10 +1765,10 @@ def test_emit_test_event_keeps_running_serve_wake_port(
     tmp_path, monkeypatch, capsys, stub_callback
 ):
     config = make_config(tmp_path)
-    monkeypatch.setenv("ORRERY_MCP_MODE", "fresh")
+    monkeypatch.setenv("ORRERY_MCP_MODE", "legacy")
     monkeypatch.setenv("ORRERY_MCP_STATE_DIR", str(config.state_dir))
     monkeypatch.setenv("ORRERY_MCP_PORT", str(config.port))
-    pair(config)
+    pair_instance(config)
     capsys.readouterr()
     transport = StubTransport(stub_callback)
     running = DotEventBroker(config.state_dir, webhook_client=transport.client)
@@ -1867,9 +1872,9 @@ def fake_dashboard_http():
     class Api(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path == "/api/version":
-                payload = FRESH_VERSION
-            elif self.path == "/api/agents":
-                payload = FRESH_AGENTS
+                payload = INSTANCE_VERSION
+            elif self.path == "/api/agents?days=30":
+                payload = INSTANCE_AGENTS
             else:
                 self.send_response(404)
                 self.end_headers()
@@ -1897,20 +1902,20 @@ def fake_dashboard_http():
 
 def test_cli_pair_check_and_emit_test_event(tmp_path, monkeypatch, capsys, stub_callback):
     config = make_config(tmp_path)
-    monkeypatch.setenv("ORRERY_MCP_MODE", "fresh")
+    monkeypatch.setenv("ORRERY_MCP_MODE", "legacy")
     monkeypatch.setenv("ORRERY_MCP_STATE_DIR", str(config.state_dir))
     monkeypatch.setenv("ORRERY_MCP_PORT", str(config.port))
-    assert dot_server.main(["pair"]) == 0
-    capsys.readouterr()
-    secret = read_secret(config)
     with fake_dashboard_http() as dashboard_port:
         monkeypatch.setenv(
             "ORRERY_MCP_DASHBOARD_URL", f"http://127.0.0.1:{dashboard_port}"
         )
+        assert dot_server.main(["pair"]) == 0
+        capsys.readouterr()
+        secret = read_secret(config)
         assert dot_server.main(["check"]) == 0
         check_output = json.loads(capsys.readouterr().out.strip())
         assert check_output["dashboard"]["reachable"] is True
-        assert check_output["mode"] == "fresh"
+        assert check_output["mode"] == "legacy"
         assert check_output["events"]["subscription_state"] == "none"
         assert check_output["paused"] is False
         assert secret not in json.dumps(check_output)

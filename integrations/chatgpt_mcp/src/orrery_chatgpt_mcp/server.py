@@ -65,8 +65,8 @@ class Config:
     ) -> "Config":
         env = dict(os.environ if values is None else values)
         mode = env.get("ORRERY_MCP_MODE")
-        if mode not in ("fresh", "legacy"):
-            raise ConfigurationError("set ORRERY_MCP_MODE explicitly to fresh or legacy")
+        if mode != "legacy":
+            raise ConfigurationError("set ORRERY_MCP_MODE explicitly to legacy")
         project_key = env.get("ORRERY_MCP_PROJECT_KEY")
         try:
             validate_scope(mode, project_key)

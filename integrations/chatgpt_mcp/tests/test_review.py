@@ -106,8 +106,10 @@ def test_legacy_requires_a_project_key_when_dashboard_reports_project_scope():
     assert config.project_key == PROJECT
 
 
-def test_fresh_config_rejects_a_project_key():
-    with pytest.raises(ConfigurationError, match="unset ORRERY_MCP_PROJECT_KEY"):
+def test_fresh_config_is_rejected():
+    with pytest.raises(ConfigurationError, match="set ORRERY_MCP_MODE explicitly to legacy"):
+        Config.from_env({"ORRERY_MCP_MODE": "fresh"})
+    with pytest.raises(ConfigurationError, match="set ORRERY_MCP_MODE explicitly to legacy"):
         Config.from_env({"ORRERY_MCP_MODE": "fresh", "ORRERY_MCP_PROJECT_KEY": PROJECT})
 
 

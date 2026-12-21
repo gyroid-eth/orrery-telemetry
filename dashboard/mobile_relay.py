@@ -1085,9 +1085,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('input_header_invalid')
             timeout={'file':60,'image':20}.get(operation,5)
             payload=self._request_json(mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES),timeout)
-            snapshot=getattr(self.server.mobile_input,'state_snapshot',None)
-            fresh=snapshot()[0] if callable(snapshot) else getattr(self.server.mobile_input,'fresh',None)
-            if not mobile_input.request_fields(operation,payload,fresh=fresh,steer=bool(steer),instance_identity=bool(instance_identity)):raise ValueError('input_json_invalid')
+            if not mobile_input.request_fields(operation,payload,steer=bool(steer),instance_identity=bool(instance_identity)):raise ValueError('input_json_invalid')
         except (ValueError,OSError):
             self._send(400,{'error':'input_request_invalid'});return
         try:

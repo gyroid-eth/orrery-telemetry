@@ -29,14 +29,13 @@ def test_reload_does_not_silently_replace_fresh_identity_with_same_name(phone):
     client,js,wait,state=phone
     identity=dict(mail_instance_id='a'*32,mail_agent_id=7)
     state['snapshot']['agents'][0].update(identity)
-    state['targets']=[dict(choice='fresh-choice',name='SampleAgent',pane_label='Window 0 · pane 0',revision='fixture-revision',**identity)]
-    client.call('Page.addScriptToEvaluateOnNewDocument',source="""const realFetch=window.fetch;window.fetch=async(url,options)=>{const r=await realFetch(url,options);if(url==='/view/terminal'){const v=await r.json();v.api=34;v.supported='fresh-managed-pane';return new Response(JSON.stringify(v),{headers:{'Content-Type':'application/json'}})}return r};""")
+    state['targets']=[dict(choice='legacy-choice',name='SampleAgent',pane_label='Window 0 · pane 0',revision='fixture-revision')]
     client.call('Page.reload',ignoreCache=True)
     wait("typeof OrreryMobileTerminal!=='undefined'&&document.querySelector('body>header>span').textContent==='History · Terminal'&&OrreryMobileIdentity.forName('SampleAgent')!==null")
     # Select the original fresh identity explicitly before testing a reload.
     js("OrreryMobileTerminal.open('SampleAgent',OrreryMobileIdentity.forName('SampleAgent'))")
     wait("document.querySelector('#terminal-text')?.disabled===false")
-    assert [p for op,p in state['calls'] if op=='targets'][-1]['mail_agent_id']==7
+    assert js("JSON.parse(sessionStorage.getItem('orrery-mobile-view-v1')).mail_agent_id")==7
     identity2=dict(mail_instance_id='b'*32,mail_agent_id=8)
     state['snapshot']['agents'][0].update(identity2)
     state['targets']=[dict(choice='different-agent-choice',name='SampleAgent',pane_label='Window 0 · pane 0',revision='different-agent-revision',**identity2)]
@@ -80,9 +79,8 @@ def test_one_changed_fresh_identity_field_prevents_restore(phone,which):
     saved=dict(agent='SampleAgent',tab='conversation',mail_instance_id='a'*32,mail_agent_id=7)
     current=dict(mail_instance_id='b'*32 if which=='instance' else 'a'*32,mail_agent_id=8 if which=='agent' else 7)
     state['snapshot']['agents'][0].update(current)
-    state['targets']=[dict(choice='fresh-choice',name='SampleAgent',pane_label='Window 0 · pane 0',revision='fixture-revision',**current)]
+    state['targets']=[dict(choice='legacy-choice',name='SampleAgent',pane_label='Window 0 · pane 0',revision='fixture-revision')]
     js('dispatchEvent(new PageTransitionEvent("pagehide"));sessionStorage.setItem("orrery-mobile-view-v1",'+json.dumps(json.dumps(saved))+')')
-    client.call('Page.addScriptToEvaluateOnNewDocument',source="""const realFetch=fetch;window.fetch=async(u,o)=>{const r=await realFetch(u,o);if(u!=='/view/terminal')return r;const d=await r.json();d.api=34;d.supported='fresh-managed-pane';return new Response(JSON.stringify(d),{headers:{'Content-Type':'application/json'}})};""")
     before=len(state['calls']);client.call('Page.reload',ignoreCache=True)
     wait("typeof OrreryMobileTerminal!=='undefined'&&OrreryMobileIdentity?.forName('SampleAgent')!==null&&document.querySelector('body>header>span').textContent==='History · Terminal'")
     time.sleep(.2)
@@ -124,7 +122,7 @@ def test_fresh_saved_identity_is_checked_when_phone_sending_is_disabled(phone):
     client,js,wait,state=phone
     state['snapshot']['agents'][0].update(mail_instance_id='b'*32,mail_agent_id=8)
     js("dispatchEvent(new PageTransitionEvent('pagehide'));sessionStorage.setItem('orrery-mobile-view-v1',JSON.stringify({agent:'SampleAgent',tab:'conversation',mail_instance_id:'a'.repeat(32),mail_agent_id:7}))")
-    client.call('Page.addScriptToEvaluateOnNewDocument',source="""const realFetch=fetch;window.fetch=async(u,o)=>{const r=await realFetch(u,o);if(u!=='/view/terminal')return r;const d=await r.json();d.api=34;d.supported='fresh-managed-pane';d.enabled=false;return new Response(JSON.stringify(d),{headers:{'Content-Type':'application/json'}})};""")
+    client.call('Page.addScriptToEvaluateOnNewDocument',source="""const realFetch=fetch;window.fetch=async(u,o)=>{const r=await realFetch(u,o);if(u!=='/view/terminal')return r;const d=await r.json();d.api=31;d.supported='legacy-managed-pane';d.enabled=false;return new Response(JSON.stringify(d),{headers:{'Content-Type':'application/json'}})};""")
     client.call('Page.reload',ignoreCache=True)
     wait("typeof OrreryMobileTerminal!=='undefined'&&document.querySelector('body>header>span').textContent==='History enabled'&&OrreryMobileIdentity.forName('SampleAgent')!==null")
     time.sleep(.3)
@@ -141,7 +139,7 @@ def test_saved_identity_rule_survives_mode_changes_and_repeated_reload(phone,mod
         state['snapshot']['agents'][0].update(mail_instance_id=('a' if roster=='same' else 'b')*32,mail_agent_id=7 if roster=='same' else 8)
     js('dispatchEvent(new PageTransitionEvent("pagehide"));sessionStorage.setItem("orrery-mobile-view-v1",'+json.dumps(json.dumps(saved))+')')
     if mode=='disabled':
-        client.call('Page.addScriptToEvaluateOnNewDocument',source="""const realFetch=fetch;window.fetch=async(u,o)=>{const r=await realFetch(u,o);if(u!=='/view/terminal')return r;const d=await r.json();d.api=34;d.supported='fresh-managed-pane';d.enabled=false;return new Response(JSON.stringify(d),{headers:{'Content-Type':'application/json'}})};""")
+        client.call('Page.addScriptToEvaluateOnNewDocument',source="""const realFetch=fetch;window.fetch=async(u,o)=>{const r=await realFetch(u,o);if(u!=='/view/terminal')return r;const d=await r.json();d.api=31;d.supported='legacy-managed-pane';d.enabled=false;return new Response(JSON.stringify(d),{headers:{'Content-Type':'application/json'}})};""")
     for _ in range(2):
         before=len(state['calls'])
         client.call('Page.reload',ignoreCache=True)

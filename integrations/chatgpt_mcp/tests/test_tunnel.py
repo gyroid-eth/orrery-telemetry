@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from orrery_chatgpt_mcp.server import Config, pair
-from test_readonly import AGENTS_FRESH, FRESH, fake_http_server, mcp_http_server, request
+from test_readonly import AGENTS_INSTANCE, LEGACY_INSTANCE, fake_http_server, mcp_http_server, request
 
 
 def post(url, method, params=None, identity=1):
@@ -44,8 +44,8 @@ def test_real_tunnel_client_initialize_discovery_and_read_only(tmp_path):
     if not binary:
         pytest.skip("set ORRERY_MCP_TEST_TUNNEL_CLIENT for an isolated real tunnel-client test")
     assert Path(binary).is_file(), "configured tunnel-client binary does not exist"
-    with fake_http_server({"/api/version": FRESH, "/api/agents": AGENTS_FRESH}) as backend:
-        config = Config("fresh", f"http://127.0.0.1:{backend}", 8791, tmp_path / "state")
+    with fake_http_server({"/api/version": LEGACY_INSTANCE, "/api/agents?days=30": AGENTS_INSTANCE}) as backend:
+        config = Config("legacy", f"http://127.0.0.1:{backend}", 8791, tmp_path / "state")
         pair(config)
         with mcp_http_server(config) as (port, secret):
             env = {key: value for key, value in os.environ.items()
