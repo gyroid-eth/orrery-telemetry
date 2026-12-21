@@ -54,22 +54,14 @@ Background architecture notes, provider/platform design decisions, and third-par
 ## Migration Plans & Legacy Guide URLs
 
 <details>
-<summary>Migration and acceptance plans (14 internal history docs)</summary>
+<summary>Migration and acceptance plans (6 internal history docs)</summary>
 
-Internal rollout plans, low-level preflight reference, and acceptance contracts from the `project scope` (legacy) → `instance scope` (new) transition and isolated global testing. For the standard cutover procedure, see [Switch from project scope to instance scope](instance-scope-cutover.en.md) above.
+Internal rollout plans, low-level preflight reference, and acceptance contracts from the `project scope` (legacy) → `instance scope` (new) transition. For the standard cutover procedure, see [Switch from project scope to instance scope](instance-scope-cutover.en.md) above.
 
 - [Project removal contract and migration plan (PR1)](project-removal-plan.en.md)
 - [Preflight and low-level scope migration reference](scope-migration-preflight.en.md)
-- [Switch to an empty Mail instance (in preparation)](fresh-global-update.en.md)
 - [Candidate migration of Mail and delivery state](namespace-state-migration.en.md)
 - [Absolute reservation candidate (PR2)](absolute-reservations.en.md)
-- [Global server S1 / S2a preparation](global-server.en.md)
-- [Isolated global messages and notifications (S2b)](global-messages.en.md)
-- [Isolated global reservations and contact welcome (S2c)](global-reservations.en.md)
-- [Global runtime client PR4a preparation](global-runtime-client.en.md)
-- [Isolated global client launch and delivery](global-delivery-client.en.md)
-- [Preparing global child clients and resume](global-child-client.en.md)
-- [global 子 client の契約表 (Japanese)](global-child-client-contract.md)
 - [R2-Tb v3: 起動・終了 lifecycle と red fixture (Japanese)](r2-tb-lifecycle-plan-v3.md)
 - [Storage-origin B1 (unpublished)](storage-origin-b1.en.md)
 

@@ -41,11 +41,6 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", metavar="PORT", type=int, help="HTTP listen port")
     parser.add_argument("--path", metavar="PATH", help="MCP HTTP path")
     parser.add_argument(
-        "--global-config",
-        metavar="FILE",
-        help="explicit isolated global S1 preparation configuration",
-    )
-    parser.add_argument(
         "--peer-mail-config",
         metavar="FILE",
         help="Peer Mail mTLS runtime configuration JSON (overrides auto-discovery)",
@@ -89,16 +84,11 @@ def _resolve_peer_mail_config(
 def main(argv: Sequence[str] | None = None) -> None:
     """Run the exact contract MCP boundary on its isolated HTTP endpoint."""
     args = _parser().parse_args(argv)
-    explicit_peer_config = _resolve_peer_mail_config(args.peer_mail_config, database_url=None)
-    if args.global_config is not None and explicit_peer_config is not None:
-        raise RuntimeError("--global-config and --peer-mail-config cannot be combined")
     settings = get_settings()
     database_obj = getattr(settings, "database", None)
     database_url = getattr(database_obj, "url", None) if database_obj is not None else None
-    peer_mail_config = (
-        None
-        if args.global_config is not None
-        else _resolve_peer_mail_config(args.peer_mail_config, database_url=database_url)
+    peer_mail_config = _resolve_peer_mail_config(
+        args.peer_mail_config, database_url=database_url
     )
     host = (
         args.host if args.host is not None else settings.http.host
@@ -149,12 +139,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             except Exception:
                 peer_runtime.stop()
                 raise
-    elif args.global_config is None:
-        server = _build_mcp_server()
     else:
-        from .global_server import build_global_server
-
-        server = build_global_server(args.global_config)
+        server = _build_mcp_server()
     add_managed_liveness_route(server)
     try:
         server.run(

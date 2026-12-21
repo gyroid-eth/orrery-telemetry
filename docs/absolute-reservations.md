@@ -8,7 +8,7 @@ instance scope の Mail は、ローカルの APFS／HFS+ で同一の名前と�
 
 ## 適用範囲
 
-共通 normalizer と明示した proxy/hook/CLI adapter を提供します。候補予約の唯一の server は [S2c の SQLite runtime](global-reservations.md)です。PR2 の in-memory ReservationServer・PersistentReservations の copy/flush・reservation_activity の probe/collector は削除しました。既定の Mail・proxy・hook は旧 mode のままで、activation=false。明示した fixture transport でだけ候補 adapter を接続します。
+共通 normalizer と明示した proxy/hook/CLI adapter を提供します。PR2 の in-memory ReservationServer・PersistentReservations の copy/flush・reservation_activity の probe/collector、および試作 S2c SQLite runtime は削除しました。既定の Mail・proxy・hook は旧 mode のままで、activation=false。明示した transport でだけ候補 adapter を接続します。
 
 既定の bound proxy も、managed `workspace-v1` guard と一致する物理絶対 path で取得・更新・解放できます。これは下記の候補 normalizer の有効化とは別です。既定 proxy は相対 path / glob を絶対化せずそのまま渡します。[共通 proxy の契約](https://github.com/gyroid-eth/orrery/blob/master/docs/codex-app.md#agent-の利用手順)を参照してください。
 
@@ -50,6 +50,6 @@ server の batch acquire は競合が1件でもあれば全件拒否します。
 
 ## 期限と解放
 
-S2c は未解放かつ期限前だけを ACTIVE とします。期限切れは導出だけで、履歴の解放時刻や revision を書き換えません。活動 probe、Git activity、grace と collector はありません。renew は現在の期限へ延長秒数を足し、期限切れを復活させません。owner の明示解放・退役時の ACTIVE 解放・管理 force のみが状態を変えます。詳細と旧 mode との差、試験移設は [S2c の契約](global-reservations.md)を参照してください。
+未解放かつ期限前だけを ACTIVE とします。期限切れは導出だけで、履歴の解放時刻や revision を書き換えません。活動 probe、Git activity、grace と collector はありません。renew は現在の期限へ延長秒数を足し、期限切れを復活させません。owner の明示解放・退役時の ACTIVE 解放・管理 force のみが状態を変えます。
 
 既定 app の活動/liveness と57-path performance gateは別の既存実装として維持します。実 client/hook の結線は後続 4b/4c、運用切替は PR7 です。

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def runtime_contract_sources() -> tuple[str, ...]:
     text = (ROOT / "scripts/install.sh").read_text()
     declaration = re.search(
-        r"^RUNTIME_SCHEMA_SOURCE=.*\nRUNTIME_FIXTURE_SOURCE=.*\n"
+        r"^RUNTIME_SCHEMA_SOURCE=.*\n"
         r"RUNTIME_CLIENT_CONTRACT_SOURCES=\(\n.*?^\)\n",
         text, re.MULTILINE | re.DOTALL,
     )

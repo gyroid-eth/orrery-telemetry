@@ -314,15 +314,9 @@ The operator-only CLI in [daemon-agents.en.md](daemon-agents.en.md) reuses the b
 
 The API for trusting only the target Codex plugin hooks and the `/hooks` review fallback are documented in [reusing Codex plugin installation](codex-plugin-lifecycle.md#hook-の定義確認と信頼).
 
-`check-file-reservation.sh` dispatches explicit `fresh` and `global` contexts ahead of the legacy path, and `reservation-common.sh` automatically invokes `instance-reservation.py` (`$AGENTSTACK_HOME/protected-roots.json`) when `$AGENTSTACK_HOME/connections/local.json` is present (falling back to the project-mode resolver otherwise). See [absolute reservations](absolute-reservations.en.md) for the path normalizer and reservation adapter design.
-
-For preparing isolated global child clients and resume, see [global child client](global-child-client.en.md). Legacy remains the default.
-
-For explicit isolated launch, delivery and operator recovery, see [global delivery client](global-delivery-client.en.md). Legacy remains the default.
+`reservation-common.sh` automatically invokes `instance-reservation.py` (`$AGENTSTACK_HOME/protected-roots.json`) when `$AGENTSTACK_HOME/connections/local.json` is present (falling back to the project-mode resolver otherwise). See [absolute reservations](absolute-reservations.en.md) for the path normalizer and reservation adapter design.
 
 For participating Claude Code sessions, SessionStart lists each instruction file that needs review, the warning type, and what the operator can do. Bare sessions do not register with Mail. Editing guards keep their policy. [Instruction migration](https://github.com/gyroid-eth/orrery/blob/master/docs/en/instruction-migration.md#legacy-blocks)
-
-For new isolated-global launches, SessionEnd does not prove provider exit. The wait runner saves the actual outcome and completes the single report intent before cleanup. Existing standalone hooks retain their behavior. See [dedicated launch and termination recovery](global-delivery-client.en.md#dedicated-launch-and-termination-recovery).
 
 ## Keep model credential reads out of the agent shell
 

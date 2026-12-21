@@ -1,4 +1,4 @@
-"""Focused tests for the optional wake parameter across legacy Mail, global S2b, and dashboard spawn."""
+"""Focused tests for the optional wake parameter across legacy Mail and dashboard spawn."""
 
 from __future__ import annotations
 
@@ -7,18 +7,11 @@ import importlib.util
 from pathlib import Path
 import sys
 from typing import Any
-import uuid
 
 from fastmcp import Client
 import pytest
 
 from agentstack_mail import app, config, db
-from agentstack_mail.global_s2b import S2bRuntime
-from agentstack_mail.global_s2b_contract import make_intent, resume_intent
-from agentstack_mail.global_server import GlobalError
-from agentstack_mail.namespace_store import changed
-
-from test_global_server_s2b import owner, prepared_for, send
 
 
 def _configure_legacy_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
@@ -263,142 +256,6 @@ def test_legacy_invalid_wake_raises_invalid_argument(
     finally:
         db.reset_database_state()
         config.clear_settings_cache()
-
-
-@pytest.fixture
-def s2b_prepared(monkeypatch: pytest.MonkeyPatch):
-    for state in prepared_for(monkeypatch):
-        runtime = S2bRuntime(state["config_path"])
-        # Make agents 2, 3, and 4 active and open so sender 1 can target to/cc/bcc.
-        with runtime.transaction(write=True) as conn:
-            conn.execute("UPDATE agents SET contact_policy='open' WHERE id IN (2, 3)")
-            conn.execute(
-                "UPDATE agents SET retired_at=NULL, contact_policy='open', "
-                "registration_token='fixture-owner-four', credential_generation=1 WHERE id=4"
-            )
-            changed(conn)
-        yield state
-
-
-def _dirty_recipients(runtime: S2bRuntime, message_id: int) -> list[int]:
-    with runtime.transaction() as conn:
-        rows = conn.execute(
-            "SELECT recipient_agent_id FROM global_signal_dirty WHERE message_id=? ORDER BY recipient_agent_id",
-            (message_id,),
-        ).fetchall()
-    return [row[0] for row in rows]
-
-
-@pytest.mark.parametrize(
-    "wake_extra,expected_dirty",
-    [
-        ({}, [2, 3, 4]),
-        ({"wake": None}, [2, 3, 4]),
-        ({"wake": "all"}, [2, 3, 4]),
-        ({"wake": "to"}, [2]),
-        ({"wake": "none"}, []),
-    ],
-)
-def test_global_s2b_send_and_reply_wake_modes(
-    s2b_prepared: dict[str, Any],
-    wake_extra: dict[str, Any],
-    expected_dirty: list[int],
-) -> None:
-    runtime = S2bRuntime(s2b_prepared["config_path"])
-
-    sent = runtime.apply(
-        "send_message",
-        send(
-            s2b_prepared,
-            cc_agent_ids=[3],
-            bcc_agent_ids=[4],
-            **wake_extra,
-        ),
-    )
-    mid = sent["message_id"]
-    assert _dirty_recipients(runtime, mid) == expected_dirty
-    runtime.reconcile(batch_limit=100)
-    for aid in (2, 3, 4):
-        sig = runtime.runtime_root / "signals/agents" / str(aid) / f"{mid}.signal"
-        assert sig.exists() is (aid in expected_dirty)
-        # All recipients still see the message via search_messages.
-        page = runtime.apply(
-            "search_messages",
-            {
-                "expected_server_instance_id": s2b_prepared["config"]["mail_instance_id"],
-                "candidate_generation": s2b_prepared["config"]["candidate_generation"],
-                "authority_epoch": s2b_prepared["config"]["authority_epoch"],
-                "agent_id": aid,
-                "registration_token": {
-                    2: "fixture-owner-two",
-                    3: "fixture-owner-three",
-                    4: "fixture-owner-four",
-                }[aid],
-                "expected_credential_generation": {2: 9, 3: 2, 4: 1}[aid],
-                "query": "",
-                "limit": 10,
-            },
-        )
-        assert any(item["id"] == mid for item in page["items"])
-
-    replied = runtime.apply(
-        "reply_message",
-        owner(
-            s2b_prepared,
-            1,
-            message_id=mid,
-            body_md="reply wake check",
-            to_agent_ids=[2],
-            cc_agent_ids=[3],
-            bcc_agent_ids=[4],
-            request_id=str(uuid.uuid4()),
-            **wake_extra,
-        ),
-    )
-    reply_mid = replied["message_id"]
-    assert _dirty_recipients(runtime, reply_mid) == expected_dirty
-    runtime.reconcile(batch_limit=100)
-    for aid in (2, 3, 4):
-        sig = runtime.runtime_root / "signals/agents" / str(aid) / f"{reply_mid}.signal"
-        assert sig.exists() is (aid in expected_dirty)
-
-
-def test_global_s2b_invalid_wake_and_intent_normalization(s2b_prepared: dict[str, Any]) -> None:
-    runtime = S2bRuntime(s2b_prepared["config_path"])
-
-    with pytest.raises(GlobalError, match="ARGUMENTS_UNSUPPORTED"):
-        runtime.apply("send_message", send(s2b_prepared, wake="quiet"))
-
-    with pytest.raises(GlobalError, match="ARGUMENTS_UNSUPPORTED"):
-        runtime.apply(
-            "reply_message",
-            owner(
-                s2b_prepared,
-                2,
-                message_id=101,
-                body_md="bad wake",
-                wake="quiet",
-                request_id=str(uuid.uuid4()),
-            ),
-        )
-
-    # Omitted wake and wake=None normalize identically in canonical_intent/request_hash.
-    rid = str(uuid.uuid4())
-    base = owner(
-        s2b_prepared,
-        1,
-        request_id=rid,
-        subject="hello",
-        body_md="body",
-        to_agent_ids=[2],
-    )
-    omitted = make_intent("send_message", base)
-    explicit_none = make_intent("send_message", {**base, "wake": None})
-    explicit_all = make_intent("send_message", {**base, "wake": "all"})
-    assert omitted["canonical_intent"]["wake"] == "all"
-    assert omitted["request_hash"] == explicit_none["request_hash"] == explicit_all["request_hash"]
-    resumed = resume_intent(explicit_none, owner(s2b_prepared, 1))
-    assert resumed["wake"] == "all"
 
 
 def test_dashboard_spawn_task_mail_passes_wake_to(
