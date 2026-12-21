@@ -18,7 +18,7 @@
 | `strata` / 画面では Local | `dsh` | 既存 adapter に合う API と資格の参照、設定済みの正式 model ID が必要。任意の Local server を保証しない |
 | `strata` / 画面では Local | `hermes` | Chat Completions / Anthropic Messages の route を明示設定する。手動 effort の能力公開と、実 Local server の受理・効果の確認は別 |
 
-API を使う6組の実機確認について、macOS では DeepSeek / Local の4組を通常の接続方式（`legacy` mode。`global` mode ではない方）で確認し、OpenCode Go は dsh と Hermes の両方で実キーを使った往復を確認しています。実 Ubuntu WSL では、`OpenCode Go` × `dsh` のみ Secret Service 参照・実キーを使った子の起動、作業実行、ORRERY Mail の往復、終了までを確認済みです。残りの5組（`OpenCode Go` × `Hermes`、`DeepSeek` × `dsh` / `Hermes`、`Local` × `dsh` / `Hermes`）および標準設定例からの新規導入・resume の通し受け入れは未確認で、詳細は次節と[現在の制限](#現在の制限)に記載します。同じ backend の `models`（未指定なら `model` 1件）にある正式 ID を主・補助 model の候補とし、選んだ model × harness ごとに利用可否を検査します。別 provider の資格や未設定の model を推測して補いません。
+API を使う6組の実機確認について、macOS では DeepSeek / Local の4組を通常の接続方式で確認し、OpenCode Go は dsh と Hermes の両方で実キーを使った往復を確認しています。実 Ubuntu WSL では、`OpenCode Go` × `dsh` のみ Secret Service 参照・実キーを使った子の起動、作業実行、ORRERY Mail の往復、終了までを確認済みです。残りの5組（`OpenCode Go` × `Hermes`、`DeepSeek` × `dsh` / `Hermes`、`Local` × `dsh` / `Hermes`）および標準設定例からの新規導入・resume の通し受け入れは未確認で、詳細は次節と[現在の制限](#現在の制限)に記載します。同じ backend の `models`（未指定なら `model` 1件）にある正式 ID を主・補助 model の候補とし、選んだ model × harness ごとに利用可否を検査します。別 provider の資格や未設定の model を推測して補いません。
 
 [Codex App Bridge](https://github.com/gyroid-eth/orrery/blob/master/docs/codex-app.md) は Desktop 向けの任意統合です。対応する provider と harness の組合せは上の表を参照してください。
 

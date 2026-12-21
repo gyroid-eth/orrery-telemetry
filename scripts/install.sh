@@ -241,7 +241,7 @@ Options:
                          Keep normal-finished Claude/Codex child resume credentials
                          for this many days (default: existing env.sh, else 30;
                          0 restores full deletion)
-  --no-wsl-anchor        WSL (legacy dashboard): turn off the automatic hold.
+  --no-wsl-anchor        WSL: turn off the automatic hold.
                          The default holds WSL while agents work and releases
                          the hold after 60 idle seconds. The choice is saved in
                          env.sh; --wsl-anchor restores the hold.

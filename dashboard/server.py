@@ -13367,7 +13367,7 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
         spec["tools"] = _resolve_ego_profile(spec["tools"], selection, check_live=not managed_ego)
     if managed_ego:
         if adopt:
-            raise ValueError("ego lite on WSL2 requires an existing managed legacy launch.")
+            raise ValueError("ego lite on WSL2 requires an existing managed launch.")
         if provider in harness_runtime.HARNESSES:
             document = module.native_resume_input(runtime, state)
             if approval:
@@ -14486,7 +14486,7 @@ def _spawn_browser_catalog():
             tools.ego_harness_reason("hermes", legacy_new_spawn=legacy, sandbox="local") or ego["reason"])
     if wsl and ego["state"] == "ready":
         ego_catalog["reason"] = (unavailable.get("ego", {}).get("reason") or
-                                 "On WSL2, ego lite uses a private Windows shim for supported legacy launches.")
+                                 "On WSL2, ego lite uses a private Windows shim for supported launches.")
     prefs = _browser_prefs()
     browser = prefs.get("personal_browser", "chrome")
     catalog = {"browser_modes": modes,
@@ -20139,13 +20139,13 @@ class Handler(BaseHTTPRequestHandler):
                                                "resume_expected", "open")):
                     result = {"ok": False, "error": "effort cannot be combined with a resume"}
                 elif body.get("runtime_mode") not in (None, "legacy"):
-                    result = {"ok": False, "error": "Effort changes require a legacy CLI agent"}
+                    result = {"ok": False, "error": "Effort changes require a standard CLI agent"}
                 else:
                     result = apply_effort_change(session, body["effort"], body.get("expected_start"))
             elif "resume_expected" in body and body.get("runtime_mode") not in (None, "legacy"):
-                result = {"ok": False, "error": "Stopped conversation proof requires a legacy CLI agent"}
+                result = {"ok": False, "error": "Stopped conversation proof requires a standard CLI agent"}
             elif ("permission" in body or "check_only" in body) and body.get("runtime_mode") not in (None, "legacy"):
-                result = {"ok": False, "error": "Permission changes require a legacy CLI agent"}
+                result = {"ok": False, "error": "Permission changes require a standard CLI agent"}
             elif body.get('runtime_mode') == 'global':
                 result = global_child_resume(body)
             elif "open" in body and type(body["open"]) is not bool:
@@ -20158,7 +20158,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = do_jump(session, **options)
         elif path == "/api/exit":
             if "history_session_id" in body and body.get("runtime_mode") not in (None, "legacy"):
-                result = {"ok": False, "error": "Permission changes require a legacy CLI agent"}
+                result = {"ok": False, "error": "Permission changes require a standard CLI agent"}
             else:
                 result = do_exit(session, **{key: body[key] for key in ("history_session_id", "expected_start") if key in body})
         elif path == "/api/annotate":
