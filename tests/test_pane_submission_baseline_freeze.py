@@ -118,9 +118,50 @@ def test_busy_hermes_clipped_help_has_no_selection_proof():
     assert not api["ready"](observed, "/help")
 
 
-def test_agy_generating_spinner_does_not_set_running():
+def test_busy_hermes_help_slash_menu_is_not_misread_as_clipped_draft():
+    # Exact layout from hermes slash-busy capture: busy prompt `☤ ❯ /help`
+    # above the lower rule and styled `/help` menu below it.
+    rows = [
+        "\x1b[2;3mInitializing agent...\x1b[0m",
+        "",
+        "\x1b[38;5;250m\x1b[48;5;234m ☤ \x1b[1m\x1b[38;5;220mgpt-4o-mini\x1b[0m"
+        "\x1b[38;5;101m\x1b[48;5;234m │ ctx -- │ [░░░░░░░░░░] -- │ 53s │ ⏲ 0s"
+        "\x1b[38;5;250m \x1b[39m\x1b[49m",
+        "\x1b[38;5;173m" + "─" * 112,
+        "\x1b[3m\x1b[38;5;136m☤ ❯ \x1b[0m/help",
+        "\x1b[38;5;173m" + "─" * 112,
+        "\x1b[38;5;230m\x1b[48;5;234m /help \x1b[38;5;136m Show available commands"
+        " (/help skills lists skill commands, /help <text> filters) (usage: /help [sk..."
+        " \x1b[38;5;230m\x1b[48;5;238m",
+    ]
+    observed = view(screen("python3.14", rows, 4, 9, width=112))
+    assert observed.editor == "hermes" and observed.draft == "/help"
+    assert observed.selected is True and observed.selected_command == "/help"
+    assert observed.hermes_busy is True
+    assert observed.bottom_clipped is False and observed.scrolled is False
+    assert api["completion_problem"](observed, "/help") is None
+    assert api["ready"](observed, "/help")
+
+
+def test_agy_generating_spinner_sets_running():
     observed = view(screen("agy", ["⣷  Generating...", RULE, "> ", RULE, "plan"], 2, 2))
-    assert observed.editor == "agy" and observed.empty and not observed.running
+    assert observed.editor == "agy" and observed.empty and observed.running is True
+
+    # Also verify the slash-busy agy layout with `⣾  Generating...` sets running.
+    slash_busy = [
+        "⣾  Generating...",
+        "└ Tip: To disable tips, toggle Show Tips in /settings.",
+        "─" * 112,
+        "> /help",
+        "─" * 112,
+        "> /help  \x1b[2mShow available commands and keybindings\x1b[0m",
+        "",
+        "  \x1b[1m↑/↓\x1b[0m Navigate · \x1b[1menter\x1b[0m Select · \x1b[1mtab\x1b[0m Complete",
+        "esc to cancel" + " " * 72 + "auto\x1b[2m · Gemini 4 Neon · high",
+    ]
+    busy = view(screen("agy", slash_busy, 3, 7, width=112))
+    assert busy.editor == "agy" and busy.draft == "/help" and busy.selected_command == "/help"
+    assert busy.running is True
 
 
 def test_agy_spinner_guards_picker_navigation_and_effect(submit):
@@ -132,16 +173,31 @@ def test_agy_spinner_guards_picker_navigation_and_effect(submit):
     def timed(snapshot, seconds):
         return screen("bash", [f"⣷  Running command... {seconds}s", *snapshot["lines"]], 2, 6)
 
-    # PR 3 pre-fix baseline. A timed spinner permits Down but is part of the compared screen.
+    # Timed spinners now set running=True, so Telemetry refuses picker navigation
+    # while allow_running_agy_nav=False.
     picker = timed(case["view"], 4)
     before = view(picker)
     moved = timed(case["moves"][0], 5)
-    assert api["picker_key"](before, "/log") == "Down"
-    assert api["picker_effect_matches"](before, view(timed(case["moves"][0], 4)), "Down")
+    assert before.running is True
+    assert api["picker_key"](before, "/log") is None
+    assert not api["picker_effect_matches"](before, view(timed(case["moves"][0], 4)), "Down")
     assert not api["picker_effect_matches"](before, view(moved), "Down")
     result, waits, effects, _ = submit("/log", picker, [("", moved)])
     assert result == "unknown" and waits == ["completion_mismatch"]
-    assert effects == ["load-buffer", "paste-buffer", "if-shell Down", "delete-buffer"]
+    assert effects == ["load-buffer", "paste-buffer", "delete-buffer"]
+
+    # When running-agy navigation is opted in, the unnormalized spinner stays literal.
+    core = api["_core"]
+    assert core.slash_navigation_matches(before, view(timed(case["moves"][0], 4)), "Down",
+                                         allow_running_agy_nav=True)
+    assert not core.slash_navigation_matches(before, view(moved), "Down",
+                                             allow_running_agy_nav=True)
+
+    # Non-running picker navigation and effect matching remain intact.
+    idle_before = view(case["view"])
+    assert not idle_before.running
+    assert api["picker_key"](idle_before, "/log") == "Down"
+    assert api["picker_effect_matches"](idle_before, view(case["moves"][0]), "Down")
 
 
 @pytest.mark.parametrize("preview,matches", [("A🧪   B…", True), ("A🧪 C…", False)])

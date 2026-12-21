@@ -128,6 +128,7 @@ _hermes_top_menu = _core._hermes_top_menu
 _slash_view = _core._slash_view
 _hermes_compact_hint = _core._hermes_compact_hint
 _row_width = _core._row_width
+_box_edge = _core._box_edge
 bare_slash = _core.bare_slash
 _bare_codex_skill = _core._bare_codex_skill
 _sensitive_slash_prefix = _core._sensitive_slash_prefix
@@ -398,19 +399,6 @@ def _claude_fold_target(view):
     return None
 
 
-def _box_edge(row):
-    """A box border through its closing corner.
-
-    tmux can leave one character of the previous frame beyond the right edge
-    of a redrawn box. That character is outside the box, so it is not box
-    content; the row inside the borders is still checked unchanged.
-    """
-    row = row.strip()
-    corner = min((index for index in (row.find('╮'), row.find('╯')) if index >= 0),
-                 default=-1)
-    return row[:corner + 1] if corner >= 0 else row
-
-
 def _hermes_clipped_draft(lines, plain, cursor):
     """Read the last composer when the caret row was clipped out of its frame.
 
@@ -495,7 +483,6 @@ def frame(metadata, lines, pane):
 
 
 class _TelemetryParser(_core.ScreenParser):
-    box_edge = dsh_header = staticmethod(_box_edge)
     colorless_scroll = True
 
     def __init__(self, size):
@@ -544,10 +531,7 @@ class _TelemetryParser(_core.ScreenParser):
             or (editor == 'claude' and any(' · esc to interrupt' in row for row in tail[1:]))
             or (editor == 'codex' and any(CODEX_WORKING.match(row.strip()) for row in plain[max(0,start-16):start]))
             or (editor == 'dsh' and 'esc to interrupt' in tail[1:])
-            or (editor == 'agy' and (
-                any(AGY_WORKING.fullmatch(row.strip()) for row in composer.above[-3:])
-                or (not composer.menu and any(row.startswith('esc to cancel') and
-                    (AGY_MODE.match(row) or AGY_MODE_ONLY.fullmatch(row)) for row in tail[1:]))))
+            or (editor == 'agy' and _core.agy_running(composer.above, tail, menu=composer.menu))
         )
         size = self.size
         return dict(
