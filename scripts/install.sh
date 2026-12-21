@@ -2769,6 +2769,7 @@ RUNTIME_CLIENT_CONTRACT_SOURCES=(
   "$REPO_ROOT/packages/agentstack_mail/src/agentstack_mail/reservation_paths.py"
   "$REPO_ROOT/bin/lib/runtime_tmux.py"
   "$REPO_ROOT/bin/lib/pane_submission.py"
+  "$REPO_ROOT/bin/lib/pane_submission_core.py"
   "$REPO_ROOT/bin/lib/mail_read_state.py"
   "$REPO_ROOT/bin/lib/runtime_tmux_consumer.py"
   "$REPO_ROOT/bin/lib/legacy_consumer.py"

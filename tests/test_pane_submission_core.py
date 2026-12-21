@@ -1,0 +1,195 @@
+"""Deployment and client policy boundaries for the shared pane parser."""
+
+from dataclasses import replace
+import inspect
+from pathlib import Path
+import runpy
+import shutil
+import stat
+import subprocess
+import sys
+from textwrap import dedent
+from types import SimpleNamespace
+
+import pytest
+
+from _installed_client_payload import copy_client_library
+
+
+LIB = Path(__file__).resolve().parents[1] / "bin/lib"
+submission = runpy.run_path(str(LIB / "pane_submission.py"))
+core = submission["_core"]
+RULE = "─" * 60
+SPINNER = "⣷  Running command... 4s"
+
+
+def isolated(directory, script):
+    subprocess.run([sys.executable, "-I", "-S", "-B", "-c", dedent(script)],
+                   cwd=directory, check=True, timeout=15)
+
+
+def test_standalone_core_uses_only_stdlib_and_defers_fcntl(tmp_path):
+    shutil.copy2(LIB / "pane_submission_core.py", tmp_path)
+    isolated(tmp_path, """
+        import ast, runpy, sys
+        from pathlib import Path
+
+        path = Path("pane_submission_core.py")
+        api = runpy.run_path(str(path))
+        assert "fcntl" not in sys.modules
+        assert not {"mobile_input", "question_screen", "agentstack_mail"} & sys.modules.keys()
+        assert api["_row_width"]("a界") == 3
+        assert callable(api["try_lock"])
+        # Include imports inside callbacks and platform-specific branches.
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom):
+                assert not node.level and node.module.split(".")[0] in sys.stdlib_module_names
+            if isinstance(node, ast.Import):
+                assert all(item.name.split(".")[0] in sys.stdlib_module_names for item in node.names)
+    """)
+
+
+def test_installed_facade_loads_its_sibling_with_both_loaders(tmp_path):
+    copy_client_library(tmp_path)
+    isolated(tmp_path, r"""
+        import pickle, runpy, sys
+        from pathlib import Path
+
+        lib = Path("bin/lib").resolve()
+        original_path = sys.path.copy()
+        sys.modules["pane_submission_core"] = None
+        direct = runpy.run_path(str(lib / "pane_submission.py"))
+        runtime = runpy.run_path(str(lib / "runtime_tmux.py"))
+        cached = runtime["module_api"]("pane_submission")
+        assert sys.path == original_path
+        assert direct["SlashMenu"] is cached["SlashMenu"]
+        menu = direct["SlashMenu"](True, "/log")
+        assert pickle.loads(pickle.dumps(menu)) == menu
+        assert Path(sys.modules[menu.__module__].__file__) == lib / "pane_submission_core.py"
+        metadata = f"{lib / 'socket'}\t100\t%1\t200\t1\t0\t2\t1\tagy"
+        for api in (direct, cached):
+            frame = api["frame"](metadata, ["─" * 60, "> ", "─" * 60, "plan"], "%1")
+            assert frame.editor == "agy" and frame.empty
+    """)
+
+
+def test_future_annotations_and_pickle_work_after_runpy_returns(tmp_path):
+    shutil.copy2(LIB / "pane_submission.py", tmp_path)
+    source = (LIB / "pane_submission_core.py").read_text(encoding="utf-8")
+    (tmp_path / "pane_submission_core.py").write_text(
+        "from __future__ import annotations\n" + source, encoding="utf-8")
+    isolated(tmp_path, r"""
+        import pickle, runpy
+        from pathlib import Path
+
+        api = runpy.run_path("pane_submission.py")
+        metadata = f"{Path('socket').resolve()}\t100\t%1\t200\t1\t0\t6\t1\tagy"
+        rule = "─" * 60
+        rows = [rule, "> /log", rule, "> /log  Record", api["AGY_COMMAND_HELP"], "plan"]
+        again = runpy.run_path("pane_submission.py")
+        assert api["SlashMenu"] is again["SlashMenu"]
+        for loaded in (api, again):
+            frame = loaded["frame"](metadata, rows, "%1")
+            assert frame.selected_command == "/log"
+            assert isinstance(frame.command_menu, api["SlashMenu"])
+            assert pickle.loads(pickle.dumps(frame.command_menu)) == frame.command_menu
+    """)
+
+
+@pytest.mark.parametrize("source, error", [
+    (None, ImportError),
+    ("raise RuntimeError('broken core')", RuntimeError),
+    ("raise FileNotFoundError('unrelated file')", FileNotFoundError),
+])
+def test_failed_sibling_load_leaves_no_partial_module(tmp_path, source, error):
+    facade = shutil.copy2(LIB / "pane_submission.py", tmp_path)
+    if source is not None:
+        (tmp_path / "pane_submission_core.py").write_text(source, encoding="utf-8")
+    before = {name for name in sys.modules if name.startswith("_orrery_pane_submission_core_")}
+    with pytest.raises(error):
+        runpy.run_path(facade)
+    assert {name for name in sys.modules if name.startswith("_orrery_pane_submission_core_")} == before
+
+
+@pytest.mark.parametrize("function, flag, args, kwargs", [
+    (core._agy_slash_menu, "normalize_agy_spinner", ([], [], 0, 0), {}),
+    (core.ScreenParser, "normalize_agy_spinner", (submission["Frame"],), {}),
+    (core._navigation_menu, "allow_running_agy_nav", (None,), {}),
+    (core.slash_navigation_key, "allow_running_agy_nav", (None, "/log"), {}),
+    (core.slash_navigation_matches, "allow_running_agy_nav", (None, None), {}),
+    (core.picker_key, "allow_running_agy_nav", (None, "/log"), {"legacy_picker_key": None}),
+    (core.picker_effect_matches, "allow_running_agy_nav", (None, None),
+     {"agy_guarded": None, "agy_completed": None}),
+    (core._matches_paste_summary, "dsh_preview_check", (None, ""), {}),
+    (core.ready, "dsh_preview_check", (None, ""), {"legacy_ready": None, "clipped_matches": None}),
+])
+def test_core_requires_explicit_client_policy(function, flag, args, kwargs):
+    assert inspect.signature(function).parameters[flag].kind is inspect.Parameter.KEYWORD_ONLY
+    with pytest.raises(TypeError, match=flag):
+        function(*args, **kwargs)
+
+
+def test_terminal_input_check_uses_the_facade_process_hooks(monkeypatch):
+    check = submission["_editor_has_terminal_input"]
+    monkeypatch.setitem(check.__globals__, "sys", SimpleNamespace(platform="linux"))
+    devices = {
+        "/proc/200/fd/0": SimpleNamespace(st_mode=stat.S_IFCHR, st_rdev=3),
+        "/dev/pts/3": SimpleNamespace(st_rdev=3),
+        "/dev/pts/4": SimpleNamespace(st_rdev=4),
+    }
+    monkeypatch.setitem(check.__globals__, "os", SimpleNamespace(stat=devices.__getitem__))
+    assert check(200, "pts/3")
+    assert not check(200, "pts/4")
+
+
+def test_spinner_and_running_navigation_are_independent_opt_ins(tmp_path):
+    class RunningParser(core.ScreenParser):
+        def frame_fields(self, composer):
+            return dict(running=True)
+
+    def menu(spinner, moved=False, tip="Tip", *, parser=None):
+        fields = [str(tmp_path / "socket"), "100", "%1", "200", "3", "0", "6", "1", "agy"]
+        rows = [spinner, tip, RULE, "> /log", RULE,
+                ("  " if moved else "> ") + "/logout  Log out",
+                ("> " if moved else "  ") + "/log     Record a session",
+                core.AGY_COMMAND_HELP, "plan"]
+        if parser is None:
+            return submission["frame"]("\t".join(fields), rows, "%1")
+        view = parser.parse(fields, rows, "%1")
+        return replace(view, key_state="17:100:%1:200:3:6:60:9:0:0:0")
+
+    changed = "⣯  \x1b[90mGenerating...\x1b[39m"
+    before, after = menu(SPINNER), menu(changed, True)
+    assert before.command_menu.screen[0] == SPINNER
+    assert not submission["picker_effect_matches"](before, after, "Down")
+
+    literal = RunningParser(submission["Frame"], normalize_agy_spinner=False)
+    assert menu(SPINNER, parser=literal).command_menu.screen[0] == SPINNER
+    parser = RunningParser(submission["Frame"], normalize_agy_spinner=True)
+    before, after = menu(SPINNER, parser=parser), menu(changed, True, parser=parser)
+    assert before.command_menu.screen[0] == core.AGY_SPINNER_NORMALIZED
+    assert core.slash_navigation_key(before, "/log", allow_running_agy_nav=False) is None
+    assert core.slash_navigation_key(before, "/log", allow_running_agy_nav=True) == "Down"
+    assert core.slash_navigation_key(replace(before, key_state=None), "/log", allow_running_agy_nav=True) is None
+    assert core.slash_navigation_matches(before, after, "Down", allow_running_agy_nav=True)
+    other = menu(changed, True, "Different tip", parser=parser)
+    assert not core.slash_navigation_matches(before, other, "Down", allow_running_agy_nav=True)
+
+
+@pytest.mark.parametrize("above", [
+    [" " + SPINNER], ["⣷   Working..."], [SPINNER, "⣷ Working…"], [SPINNER, "a", "b", "c"],
+])
+def test_spinner_normalization_preserves_unrelated_or_ambiguous_rows(above):
+    screen = [*above, RULE, "> /log"]
+    assert core.spinner_index(screen, len(above) + 1) is None
+    core.normalize_spinner_row(screen, len(above) + 1)
+    assert screen == [*above, RULE, "> /log"]
+
+
+def test_spinner_index_is_read_only_and_normalization_changes_only_the_live_row():
+    rows = [SPINNER, "transcript", SPINNER + "  ", "tip", RULE, "> draft  ", RULE, "plan"]
+    screen = rows.copy()
+    assert core.spinner_index(screen, 5) == 2
+    assert screen == rows
+    core.normalize_spinner_row(screen, 5)
+    assert screen == [*rows[:2], core.AGY_SPINNER_NORMALIZED, *rows[3:]]
