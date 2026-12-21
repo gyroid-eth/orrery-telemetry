@@ -99,30 +99,6 @@ def test_fresh_identity_projection_and_same_name_instance_change_do_not_merge():
     assert 'mail_instance_id' not in degraded and 'mail_agent_id' not in degraded
 
 
-def test_actual_fresh_instance_roster_projection_preserves_identity_bytes(tmp_path):
-    import asyncio
-    from uuid import UUID,uuid4
-    from agentstack_mail.fresh_runtime import FreshRuntime
-    async def run():
-        runtime=await FreshRuntime.initialize(tmp_path/'fresh-instance')
-        try:
-            registered=await runtime.register_local(request_id=str(uuid4()),name='ProjectionAgent',
-                program='claude-code',model='fixture-model')
-            instance=runtime.config['instance_id']
-            assert UUID(instance).hex==instance and len(instance)==32
-            row=dict(name=registered['name'],program='claude-code',model='fixture-model',
-                mail_instance_id=instance,mail_agent_id=registered['agent_id'],state='unknown',running=None,retired=False)
-            result=project_agents({'mail_instance_id':instance,'agents':[row]})[0]
-            assert result['mail_instance_id']==instance and result['mail_agent_id']==registered['agent_id']
-            hyphenated=project_agents({'mail_instance_id':str(UUID(instance)),'agents':[{**row,'mail_instance_id':str(UUID(instance))}]})[0]
-            assert hyphenated['mail_instance_id']==instance and hyphenated['mail_agent_id']==registered['agent_id']
-            for invalid in (str(UUID(instance)).upper(),'A'+instance[1:],'g'*32,'x',instance+'0',instance[:8]+'-'+instance[8:]):
-                degraded=project_agents({'agents':[{**row,'mail_instance_id':invalid}]})[0]
-                assert 'mail_instance_id' not in degraded and 'mail_agent_id' not in degraded
-        finally:await runtime.close()
-    asyncio.run(run())
-
-
 def test_content_store_cannot_resolve_a_never_issued_event():
     from dashboard import mobile_projection as projection
     class Source:

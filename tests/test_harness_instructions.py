@@ -109,8 +109,6 @@ def test_all_harnesses_receive_the_same_refusal_rule(tmp_path):
     rule = b'Do not use another tool, a shell command, or another application to carry out\nthe refused action.'
     shared = renderer.tool_refusal_block()
     assert shared in render()
-    fresh = harness_child.fresh_instructions(tmp_path / 'state', ROOT)
-    assert shared in fresh.read_bytes()
     workspace = tmp_path / 'workspace'
     workspace.mkdir()
     gemini_interactive.write_tool_refusal_rule(workspace)
@@ -118,9 +116,8 @@ def test_all_harnesses_receive_the_same_refusal_rule(tmp_path):
     assert agy_rule.read_bytes() == gemini_interactive.RULE_HEADER + shared
     assert agy_rule.read_bytes().startswith(b'---\ntrigger: always_on\n---\n')
     assert shared.count(rule) == 1
-    for prefix in (ROOT, ROOT / 'templates/fresh'):
-        assert (prefix / 'claude/CLAUDE.md').read_bytes().count(rule) == 1
-        assert (prefix / 'codex/AGENTS.md').read_bytes().count(rule) == 1
+    assert (ROOT / 'claude/CLAUDE.md').read_bytes().count(rule) == 1
+    assert (ROOT / 'codex/AGENTS.md').read_bytes().count(rule) == 1
 
 
 @pytest.mark.parametrize('start,end', re.findall(

@@ -88,14 +88,7 @@ _MAIL_READ_STATE = _runtime_runpy.run_path(
     str(Path(__file__).resolve().parents[1] / "bin/lib/mail_read_state.py")
 )
 _read_instance_scope = _SCOPE_API["read_scope"]
-FRESH_MODE = os.environ.get('AGENTSTACK_RUNTIME_MODE') == 'fresh'
-if os.environ.get('AGENTSTACK_FRESH_CLIENT_CONTEXT') is not None and not FRESH_MODE:
-    raise ValueError('FRESH_CONTEXT_REQUIRES_EXPLICIT_MODE')
-if FRESH_MODE and (not os.environ.get('AGENTSTACK_FRESH_CLIENT_CONTEXT') or
-                  os.environ.get('AGENTSTACK_CLIENT_CONFIG') or os.environ.get('AGENTSTACK_GLOBAL_SERVER_CONFIG')):
-    raise ValueError('FRESH_CONTEXT_REQUIRED')
-_MODE_SELECTION = ({'mode':'fresh','server_config':None} if FRESH_MODE else
-                   _MODE_API['selected'](bootstrap=__name__ == '__main__'))
+_MODE_SELECTION = _MODE_API['selected'](bootstrap=__name__ == '__main__')
 GLOBAL_MODE = _MODE_SELECTION['mode'] == 'global'
 GLOBAL_SERVER_CONFIG = str(_MODE_SELECTION['server_config'] or '')
 if __name__ == '__main__':
@@ -292,7 +285,7 @@ THEME_ASSETS = {
     "/tour_cue.js": (os.path.join(HERE, "tour_cue.js"), "text/javascript; charset=utf-8"),
     "/tour_cue.css": (os.path.join(HERE, "tour_cue.css"), "text/css; charset=utf-8"),
 }
-DB_PATH = "" if GLOBAL_MODE or FRESH_MODE else _resolve_mail_db()
+DB_PATH = "" if GLOBAL_MODE else _resolve_mail_db()
 MAIL_ENV_PATH = _env_path("AGENTSTACK_MAIL_ENV", "~/.agentstack/mail/.env")
 MAIL_HTTP_BEARER_MODE = _env_text(
     "AGENTSTACK_MAIL_HTTP_BEARER_MODE", "auto"
@@ -304,7 +297,7 @@ TERMINAL_SETTING = _env_text("AGENTSTACK_TERMINAL", "auto").lower()
 HOOKS_DIR = _env_path("AGENTSTACK_HOOKS_DIR", "~/.agentstack/hooks")
 # The POSIX cutover replaces the descriptor with the legacy services stopped.
 # Keep the selected scope for this process so removal cannot downgrade it.
-_INSTANCE_SCOPE = (None if GLOBAL_MODE or FRESH_MODE or os.name == "nt" else
+_INSTANCE_SCOPE = (None if GLOBAL_MODE or os.name == "nt" else
                    _read_instance_scope(os.environ.get("AGENTSTACK_HOME") or Path(HOOKS_DIR).parent))
 RUNTIME_DIR = _env_path("AGENTSTACK_RUNTIME_DIR", "~/.agentstack/runtime")
 PERSISTENT_PROFILES_DIR = _env_path(
@@ -1708,7 +1701,7 @@ class _AgentsAnswer:
     rotation = None
 
     def __init__(self, history_days: float | None, live_first: bool = False, *, rotation: bool = False) -> None:
-        defer = live_first and not GLOBAL_MODE and not FRESH_MODE
+        defer = live_first and not GLOBAL_MODE
         if rotation:
             self.rotation = context_rotation_evidence.Evidence(
                 RUNTIME_DIR, open_mail=_db, read_private=_card_private_mapping,
@@ -2950,7 +2943,7 @@ def _history_binding_fields(row: dict, *, now: float, claude_index=None, session
     program = row.get("program")
     if (versioned_stopped and registration is not None and program and row.get("running") is False
             and session_state is None and row.get("category") in {"gone", "retired"}
-            and not include_activity and not include_decode and not (FRESH_MODE or GLOBAL_MODE)):
+            and not include_activity and not include_decode and not GLOBAL_MODE):
         key = (DB_PATH, row.get("mail_instance_id"), registration["project_key"], registration["agent_id"],
                registration["program"], registration.get("model"), row["name"], program, row.get("category"),
                row.get("created"), row.get("retired"), row.get("surface"),
@@ -2970,12 +2963,12 @@ def _history_binding_fields(row: dict, *, now: float, claude_index=None, session
             cacheable=cacheable,
         )
     if program in agy_history.PROGRAMS:
-        if FRESH_MODE or GLOBAL_MODE:
+        if GLOBAL_MODE:
             return agy_history.unbound("protected_history_required")
         return agy_history.binding(RUNTIME_DIR, row["name"],
                                    _resume_registration(row["name"], agy_history.PROGRAMS), session_state,
                                    include_decode=include_decode)
-    if reuse_stopped and program and row.get("running") is False and not (FRESH_MODE or GLOBAL_MODE):
+    if reuse_stopped and program and row.get("running") is False and not GLOBAL_MODE:
         # A new Mail registration may have the same display name, category
         # and created=0. Check the poll's registration before reusing a path.
         owner = _resume_registration(row["name"], {program})
@@ -3086,7 +3079,7 @@ def _is_legacy_child_state(state: dict, name: str, project_key: str) -> bool:
 
 
 def _legacy_child_state(path: Path, project_key: str) -> dict:
-    if not _valid(path.stem) or not project_key or FRESH_MODE or GLOBAL_MODE:
+    if not _valid(path.stem) or not project_key or GLOBAL_MODE:
         return {}
     state = _card_private_mapping(path)
     return state if _is_legacy_child_state(state, path.stem, project_key) else {}
@@ -3105,7 +3098,7 @@ def _incomplete_legacy_resume_state(name: str, program: str) -> bool:
 
 def _unregistered_legacy_children(project_key: str, excluded: set[str], *, cutoff: float | None = None):
     """Display local records without introducing a Mail or launch identity."""
-    if not project_key or FRESH_MODE or GLOBAL_MODE:
+    if not project_key or GLOBAL_MODE:
         return
     directory = Path(RUNTIME_DIR) / "child-agents"
     if directory.is_symlink():
@@ -3555,7 +3548,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
                     "effort": status.get("effort") or plan.get("effort"),
                     "efforts": levels,
                     "effort_live": bool(levels and row.get("running") is True
-                                        and not (FRESH_MODE or GLOBAL_MODE)),
+                                        and not GLOBAL_MODE),
                     "act_state": status.get("activity"),
                     "parent_state": "top" if plan.get("standalone") is True else "child",
                     "parent_agent": state.get("parent_agent"),
@@ -3720,7 +3713,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
         levels = _live_effort_levels(kind, model or row.get("model"))
         if levels:
             effort_extra.update({"efforts": list(levels), "effort_live":
-                                 not (FRESH_MODE or GLOBAL_MODE)})
+                                 not GLOBAL_MODE})
     if (row.get("running") and kind in (None, "claude") and session.get("mail_disabled") == "1"
             and session.get("mail_disabled_reason") in _CLAUDE_MAIL_UNAVAILABLE):
         marker = session.get("claude_conversation_tools", "")
@@ -4523,7 +4516,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     cache_scope = (DB_PATH, physical_db, poll_fs.directory_identity(physical_db) if physical_db else None, project_key,
                    getattr(_INSTANCE_SCOPE, "mail_instance_id", None),
                    getattr(_INSTANCE_SCOPE, "internal_keys", None),
-                   RUNTIME_DIR, SESSION_INDEX_DIR, CODEX_LAUNCH_DIR, CLAUDE_PROJECTS, FRESH_MODE, GLOBAL_MODE)
+                   RUNTIME_DIR, SESSION_INDEX_DIR, CODEX_LAUNCH_DIR, CLAUDE_PROJECTS, GLOBAL_MODE)
     browser_catalog_loaded = False
 
     @functools.cache
@@ -4795,11 +4788,11 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             if bound:
                 forecast["codex_meta"] = codex_meta
                 resume_inputs += (codex_meta,)
-        elif stopped is not None and kind == "antigravity" and not (FRESH_MODE or GLOBAL_MODE):
+        elif stopped is not None and kind == "antigravity" and not GLOBAL_MODE:
             forecast["read_antigravity_sid"] = lambda: row.get("history_session_id") if bound else None
         if (stopped is not None and (kind is not None or program == "selftest")
                 and not stopped.forecast_is_dynamic(launch_path)
-                and not (kind == "antigravity" and (FRESH_MODE or GLOBAL_MODE))):
+                and not (kind == "antigravity" and GLOBAL_MODE)):
             row.update(_FINISHED_RESUME.get((*stopped.key, resume_inputs),
                                             stopped.version_reader(stopped.resume_version, forecast_path, launch_path),
                                             resume_fields))
@@ -4869,7 +4862,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             continue
         # A historical row with no current runtime cannot become live through
         # card enrichment. Preserve its category/name for the retired list.
-        if (defer_history and not GLOBAL_MODE and not FRESH_MODE
+        if (defer_history and not GLOBAL_MODE
                 and registrations is not None
                 and row["category"] in {"gone", "retired"} and not row["running"]
                 and row["name"] not in sessions and row["name"] not in codex_apps):
@@ -8560,9 +8553,6 @@ def _native_resume_launcher_ready():
 
 def _hermes_history_binding(session, *, session_created=None, tools_generation=None, include_activity=False,
                             include_decode=False):
-    # Fresh history remains receipt-mediated; never expose legacy provider paths.
-    if FRESH_MODE:
-        return hermes_history.unbound('fresh_history_provider_unavailable')
     return hermes_history.history_binding(RUNTIME_DIR, Path(HOOKS_DIR).parent, session,
                                          _resume_registration(session, {'hermes'}),
                                          session_created=session_created, tools_generation=tools_generation,
@@ -9711,7 +9701,7 @@ def _resume_registration(session: str, programs: set[str] | None) -> dict | None
 
 
 def _dsh_history_binding(session: str, *, session_created=None) -> dict:
-    if FRESH_MODE or GLOBAL_MODE:
+    if GLOBAL_MODE:
         return dsh_history.unbound('protected_history_required')
     return dsh_history.binding(RUNTIME_DIR, session, _resume_registration(session, {'dsh'}),
                                session_created=session_created)
@@ -11726,7 +11716,7 @@ def _scan_stuck_mail_drafts():
 
 def _start_provider_stall_monitor():
     global _provider_monitor, _provider_thread
-    if FRESH_MODE or GLOBAL_MODE or os.name == "nt" or _provider_monitor is not None:
+    if GLOBAL_MODE or os.name == "nt" or _provider_monitor is not None:
         return
     _provider_stop.clear()
     _provider_monitor = provider_stalls.Monitor(Path(RUNTIME_DIR) / "provider-stalls.json",
@@ -11761,7 +11751,7 @@ def _stop_provider_stall_monitor():
 
 def _start_turn_stall_monitor():
     global _turn_stall_monitor, _turn_stall_thread, _turn_stall_startup
-    if FRESH_MODE or GLOBAL_MODE or os.name == "nt" or _turn_stall_monitor is not None:
+    if GLOBAL_MODE or os.name == "nt" or _turn_stall_monitor is not None:
         return
     _turn_stall_stop.clear()
     _turn_stall_monitor = turn_stalls.Monitor(Path(RUNTIME_DIR) / "turn-stalls.json",
@@ -13034,7 +13024,7 @@ def _native_effort_card(launch, state, effort, running):
             fields["effort_source"] = "observed"
     elif levels:
         fields["effort_source"] = "observed" if effort else "config"
-    if (live and not (FRESH_MODE or GLOBAL_MODE) and len(levels or ()) > 1
+    if (live and not GLOBAL_MODE and len(levels or ()) > 1
             and (launch["program"] == "hermes" or evidence.get("live"))):
         fields["effort_live"] = True
     return effort, fields
@@ -13094,7 +13084,7 @@ def apply_effort_change(session: str, value, expected=None) -> dict:
         return {"ok": False, "error_code": "effort_not_live",
                 "error": "This harness applies effort at launch"}
     if kind in harness_runtime.HARNESSES:
-        if FRESH_MODE or GLOBAL_MODE:
+        if GLOBAL_MODE:
             return {"ok": False, "error_code": "effort_not_live",
                     "error": "Effort changes require a legacy CLI agent"}
         if kind == "dsh":
@@ -13185,7 +13175,7 @@ def do_jump(session: str, *, open_terminal: bool | None = None,
     requested = base is not _TOOLS_UNSET or tools is not _TOOLS_UNSET
     resume_options = {}
     if resume_expected is not _TOOLS_UNSET:
-        if (FRESH_MODE or GLOBAL_MODE or requested or permission is not _TOOLS_UNSET or open_terminal is not False
+        if (GLOBAL_MODE or requested or permission is not _TOOLS_UNSET or open_terminal is not False
                 or not _valid_resume_expected(resume_expected)):
             return {"ok": False, "error": "Invalid stopped conversation proof"}
         resume_options["resume_expected"] = resume_expected
@@ -13199,7 +13189,7 @@ def do_jump(session: str, *, open_terminal: bool | None = None,
         if not _valid_permission_request(permission):
             return {"ok": False, "error": "permission requires a history_session_id and valid permission settings"}
         if "approval_mode" in permission and (
-                FRESH_MODE or GLOBAL_MODE or open_terminal is not False
+                GLOBAL_MODE or open_terminal is not False
                 or (check_only is True and ("review" in permission or not isinstance(expected_start, str)
                                             or expected_start == "stopped"))
                 or (check_only is not True and ("review" not in permission or expected_start != "stopped"))):
@@ -13419,7 +13409,7 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
         # WSL check_ego_launch below already probes the live profile list.
         spec["tools"] = _resolve_ego_profile(spec["tools"], selection, check_live=not managed_ego)
     if managed_ego:
-        if FRESH_MODE or GLOBAL_MODE or adopt:
+        if GLOBAL_MODE or adopt:
             raise ValueError("ego lite on WSL2 requires an existing managed legacy launch.")
         if provider in harness_runtime.HARNESSES:
             document = module.native_resume_input(runtime, state)
@@ -13866,16 +13856,10 @@ def _agent_name_comparison_key(name: str) -> str:
 
 
 def _spawn_name_keys(name: str):
-    if FRESH_MODE:
-        from agentstack_mail.storage_origin_contract import name_keys
-        return name_keys(name)
     return (_agent_name_comparison_key(name),)
 
 
 def _spawn_occupied_name_keys() -> set[str] | None:
-    if FRESH_MODE:
-        roster = asyncio.run(_fresh_backend().roster())
-        return {key for agent in roster["agents"] for key in _spawn_name_keys(agent["name"])}
     if not os.path.exists(DB_PATH):
         return None
     try:
@@ -14189,11 +14173,6 @@ def _spawn_scientist_statuses(
     adjective/scientist combination in Python.  This remains one SQL query even
     when the vocabulary grows beyond SQLite's traditional parameter limit.
     """
-    if FRESH_MODE:
-        from agentstack_mail.storage_origin_contract import name_keys
-        roster = asyncio.run(_fresh_backend().roster())
-        occupied = set().union(*(set(name_keys(a['name'])) for a in roster['agents']))
-        return {s:'available' if any(not occupied.intersection(name_keys(a+'-'+s)) for a in adjectives) else 'occupied' for s in scientists}
     if not adjectives or not scientists or not os.path.exists(DB_PATH):
         return {scientist: "unknown" for scientist in scientists}
     try:
@@ -14249,7 +14228,7 @@ def _spawn_catalog_providers():
     # Share launcher configuration checks and the I5 capability evidence.
     return _standard_catalog_module().standard_catalog(
         os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"),
-        mode="fresh" if FRESH_MODE else "global" if GLOBAL_MODE else "legacy")
+        mode="global" if GLOBAL_MODE else "legacy")
 
 
 def _spawn_harness_setup_hint(harness, reason):
@@ -14448,7 +14427,7 @@ def _managed_personal_status(browser, *, allow_cached):
 
 
 def _managed_personal_browser_supported():
-    return not (FRESH_MODE or GLOBAL_MODE) and (sys.platform == "darwin" or _is_wsl())
+    return not GLOBAL_MODE and (sys.platform == "darwin" or _is_wsl())
 
 
 def _managed_personal_catalog(browser, tools, modes, config=None, *, allow_cached=True, readiness=None):
@@ -14526,7 +14505,7 @@ def _spawn_browser_catalog():
     unavailable = {}
     # The shared New agent catalog includes standalone launches, as used by Mobile.
     wsl = tools.ego_on_wsl()
-    legacy = not (FRESH_MODE or GLOBAL_MODE)
+    legacy = not GLOBAL_MODE
     modes = tools.launch_browser_modes(
         config, unavailable=unavailable, legacy_new_spawn=legacy,
         standalone=True, ego_sandboxes=_ego_launch_sandboxes(standalone=True) if wsl else None)
@@ -14599,7 +14578,7 @@ def _permission_browser_catalog():
     tools = _child_tools_module()
     config = tools.native_codex_config(resume=_child_resume_module())
     unavailable = {}
-    resume = tools.ego_on_wsl() and not (FRESH_MODE or GLOBAL_MODE)
+    resume = tools.ego_on_wsl() and not GLOBAL_MODE
     modes = tools.launch_browser_modes(
         config, unavailable=unavailable, legacy_new_spawn=False, managed_resume=resume,
         # Keep app readiness shared. A saved Hermes policy can override either child default.
@@ -14651,14 +14630,14 @@ def _browser_control_options(browser_kind, modes, unavailable, personal_status, 
 
 def _spawn_computer_catalog():
     if _is_wsl():
-        reason = ("Computer use is unavailable in this launch mode." if FRESH_MODE or GLOBAL_MODE else
+        reason = ("Computer use is unavailable in this launch mode." if GLOBAL_MODE else
                   _screen_http().wsl_computer_use_reason(_env_path("AGENTSTACK_HOME", "~/.agentstack"), HOOKS_DIR))
         return {"computer_use": not reason, "computer_use_transport": "orrery-screen",
                 "computer_modes": ["off"] if reason else ["off", "view", "control"],
                 **({"computer_use_reason": reason} if reason else {})}
-    if sys.platform == "darwin" and not FRESH_MODE:
+    if sys.platform == "darwin":
         return {"computer_use": True, "computer_modes": ["off", "view", "control"]}
-    return {"computer_use": sys.platform == "darwin",
+    return {"computer_use": False,
             "computer_use_reason": "Computer use is unavailable in this launch mode."}
 
 
@@ -14688,7 +14667,7 @@ def _spawn_picker_fields(has_native: bool) -> dict:
     statuses = _spawn_scientist_statuses(adjectives, scientists)
     # Keep ~ symbolic for the catalog. The launcher expands it when needed.
     # The legacy fallback starts in the project, with home as a second chip.
-    dirs = _spawn_directory_presets() or (["~"] if FRESH_MODE else [d for d in (PROJECT_KEY, "~") if d])
+    dirs = _spawn_directory_presets() or [d for d in (PROJECT_KEY, "~") if d]
     return {
         **_spawn_computer_catalog(),
         "names": [{"name": name, "portrait": bool(_portrait_file(name, False)),
@@ -14696,12 +14675,11 @@ def _spawn_picker_fields(has_native: bool) -> dict:
         "adjectives": adjectives,
         "naming": "adjective-scientist",
         "dirs": dirs,
-        "native_browser_dirs": _native_browser_directories(dirs) if has_native and not FRESH_MODE else [],
-        "supports_browser_off": not FRESH_MODE,
-        "supports_hermes_permission": not FRESH_MODE,
-        "supports_efficient_file_io": not (FRESH_MODE or GLOBAL_MODE),
-        **(_spawn_browser_catalog() if not FRESH_MODE else {
-            "dsh_approval_default": _standard_catalog_module().CONNECTIONS["resolve_dsh_approval_mode"]()}),
+        "native_browser_dirs": _native_browser_directories(dirs) if has_native else [],
+        "supports_browser_off": True,
+        "supports_hermes_permission": True,
+        "supports_efficient_file_io": not GLOBAL_MODE,
+        **_spawn_browser_catalog(),
     }
 
 
@@ -14715,7 +14693,7 @@ def spawn_names_payload(*, models_only=False) -> dict:
     claude_models = list(claude_catalog.models)
     claude_default = _claude_default_model(claude_models)
     local_catalog = _standard_catalog_module().discover_catalog(_spawn_catalog_providers(),
-        os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), mode="fresh" if FRESH_MODE else "global" if GLOBAL_MODE else "legacy")
+        os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), mode="global" if GLOBAL_MODE else "legacy")
     return {
         **({} if models_only else _spawn_picker_fields(bool(local_catalog))),
         "api": API_GENERATION,
@@ -15505,12 +15483,6 @@ def _spawn_correction(payload: dict, result: dict) -> dict:
 
 def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
     """Validate the provider-independent NEW AGENT fields of a payload."""
-    if FRESH_MODE:
-        try:
-            _fresh_backend().validate(payload, _spawn_roots())
-            return dict(payload), None
-        except Exception as exc:
-            return None, _fresh_failure(exc)
     allowed = _spawn_fields(payload)
     unknown = sorted(set(payload) - allowed)
     if unknown:
@@ -15673,7 +15645,7 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
             sandbox = _ego_launch_sandboxes(
                 standalone=standalone, dsh_approval_mode=payload.get("dsh_approval_mode"),
                 install_home=install_home).get(key)
-            reason = tools_module.ego_harness_reason(provider, legacy_new_spawn=not (FRESH_MODE or GLOBAL_MODE),
+            reason = tools_module.ego_harness_reason(provider, legacy_new_spawn=not GLOBAL_MODE,
                                                      sandbox=sandbox, standalone=standalone)
             if reason:
                 return (), reason
@@ -15755,14 +15727,6 @@ def do_spawn(payload: dict) -> dict:
             return {"ok": False, "error": "Choose workspace-write or danger-full-access",
                     "error_code": "invalid_hermes_permission"}
         hermes_permission = payload["hermes_permission"]
-    if FRESH_MODE:
-        if payload.get("require_spawn_root") is True and not _spawn_root_matches(payload.get("dir")):
-            return {"ok": False, "error": _spawn_root_error(), "error_code": "launch_directory"}
-        try:
-            _fresh_backend().validate(payload, _spawn_roots())
-            if not payload.get('name'):
-                payload = dict(payload, name=_suggest_any_spawn_name())
-        except Exception as exc:return _fresh_failure(exc)
     if "attempt_id" in payload:
         return {"ok": False, "error": "attempt requests are no longer supported; use standard spawn",
                 "error_code": "unsupported_attempt"}
@@ -15816,8 +15780,8 @@ def do_spawn(payload: dict) -> dict:
         if payload.get(field) is not None and not isinstance(payload[field], str):
             return {"ok": False, "error": f"{field} must be a string"}
     # Metadata is resolved here; launcher arguments only come from our spec.
-    payload = dict(payload) if FRESH_MODE else {k: v for k, v in payload.items() if k not in ("harness", "helper_model")}
-    if (not FRESH_MODE and "base" not in payload and "tools" not in payload
+    payload = {k: v for k, v in payload.items() if k not in ("harness", "helper_model")}
+    if ("base" not in payload and "tools" not in payload
             and connection.get('relayed')):
         payload["base"] = "mail-only"
     unavailable = _spawn_unavailable_error()
@@ -15926,7 +15890,7 @@ def do_spawn(payload: dict) -> dict:
                         or not re.fullmatch(r'[0-9a-f]{64}', payload['url_key'])):
                     raise ValueError('url_selection_required')
                 _standard_catalog_module().dynamic_selection(os.environ.get('AGENTSTACK_MANAGED_SPAWN_CONFIG'),
-                    mode='fresh' if FRESH_MODE else 'global' if GLOBAL_MODE else 'legacy', backend=provider, harness=harness,
+                    mode='global' if GLOBAL_MODE else 'legacy', backend=provider, harness=harness,
                     model=model, url_index=payload.get('url_index'), url_key=payload.get('url_key'),
                     effort=effort or None, dsh_approval_mode=dsh_approval_mode)
             except (ValueError, OSError, TypeError, KeyError) as exc:
@@ -15955,7 +15919,7 @@ def do_spawn(payload: dict) -> dict:
                         "error_code": "spawn_pair_unavailable"}
             if effort and effort not in (selected.get("efforts") or []):
                 return {"ok": False, "error": "effort not supported for model and harness"}
-            if dsh_approval_mode is not None and not FRESH_MODE:
+            if dsh_approval_mode is not None:
                 try:
                     _standard_catalog_module().thin_launcher().selection(
                         os.environ.get('AGENTSTACK_MANAGED_SPAWN_CONFIG'), harness, provider, model,
@@ -16004,11 +15968,6 @@ def spawn_with_launch_spec(payload: dict, spec: SpawnLaunchSpec) -> dict:
     """
     if not isinstance(spec, SpawnLaunchSpec):
         raise TypeError("spawn_with_launch_spec requires a SpawnLaunchSpec")
-    if FRESH_MODE:
-        try:
-            return asyncio.run(_fresh_backend().spawn(
-                payload, spec, _spawn_roots(), cwd_allowed=_spawn_root_matches))
-        except Exception as exc:return _fresh_failure(exc)
     handoff = {"transferred": False}
 
     def discard_handoff() -> None:
@@ -17327,26 +17286,6 @@ def is_public_static(path):
     if path == "/assets/deepseek.svg" and not _dsh_enabled():
         return False
     return path == '/' or path in THEME_ASSETS
-
-
-_FRESH_BACKEND = None
-_FRESH_BACKEND_LOCK = threading.Lock()
-
-
-def _fresh_backend():
-    global _FRESH_BACKEND
-    with _FRESH_BACKEND_LOCK:
-        if _FRESH_BACKEND is None:
-            try:from dashboard.fresh_backend import Backend
-            except ModuleNotFoundError:from fresh_backend import Backend
-            _FRESH_BACKEND = Backend(os.environ['AGENTSTACK_FRESH_CLIENT_CONTEXT'], Path(HERE).parent)
-        return _FRESH_BACKEND
-
-
-def _fresh_failure(exc):
-    try:from dashboard.fresh_backend import failure
-    except ModuleNotFoundError:from fresh_backend import failure
-    return failure(exc)
 
 
 def _screen_http():
@@ -19362,11 +19301,6 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._send(403, b'{"ok":false,"error":"loopback_only"}', "application/json; charset=utf-8")
             return
-        if machine_request and FRESH_MODE:
-            self.close_connection = True
-            self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}',
-                       "application/json; charset=utf-8")
-            return
         cfg = _load_peer_snapshot_config()
         if cfg is None:
             self._send(404, b'{"ok":false,"error":"peer_mail_unconfigured"}', "application/json; charset=utf-8")
@@ -19530,89 +19464,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         result = mobile_serve.confirm(body)
         reply(200 if result['ok'] else 409, result)
-
-    def _fresh_get(self, path):
-        from agentstack_mail.storage_origin_contract import B1Error
-        # Explicit allow-list: no unknown fresh read enters a legacy Mail,
-        # process, credential or project lookup. API2 fills the remaining routes.
-        if path in {'/api/quotas','/api/fs/dirs','/api/fs/dir-search','/api/mobile-portrait','/api/custom-portraits'} or path.startswith('/api/portrait'):
-            return False
-        if not path.startswith('/api/'):return False
-        query=parse_qs(urlparse(self.path).query,keep_blank_values=True)
-        try:
-            if any(len(v)!=1 for v in query.values()):raise ValueError('duplicate_query')
-            try:from dashboard.fresh_readers import ROUTES
-            except ModuleNotFoundError:from fresh_readers import ROUTES
-            if path in {'/api/term','/api/history'}:
-                def read_events(file,provider,limit):
-                    parser=_codex_line_events if provider=='codex' else _claude_line_events
-                    # Reuse the provider parser with an explicit byte window;
-                    # old name-based transcript discovery is never consulted.
-                    with open(file,'rb') as stream:
-                        stream.seek(0,os.SEEK_END);size=stream.tell();start=max(0,size-2*1024*1024)
-                        stream.seek(start);raw=stream.read(2*1024*1024)
-                    lines=raw.splitlines()[1:] if start else raw.splitlines()
-                    events=[event for line in lines for event in parser(line.decode('utf-8',errors='replace'))
-                            if event.get('role') in {'user','assistant'} and event.get('kind')=='text']
-                    return events[-limit:],bool(start or len(events)>limit)
-                payload=asyncio.run(_fresh_backend().target_read(path,{k:v[0] for k,v in query.items()},read_events=read_events))
-            elif path in ROUTES:
-                if path.startswith('/api/mobile-'):
-                    import ipaddress
-                    if not ipaddress.ip_address(self.client_address[0]).is_loopback:
-                        self._send(403,b'{"error":"loopback_only"}','application/json; charset=utf-8');return True
-                if set(query)-ROUTES[path]-{'mail_instance_id'}:raise ValueError('invalid_query')
-                payload=asyncio.run(_fresh_backend().read(path,{k:v[0] for k,v in query.items()}))
-            elif path=='/api/version':
-                from agentstack_mail.fresh_runtime import read_config
-                _, config=read_config(Path(_fresh_backend().client.context['root'])/'config.json')
-                try:from dashboard.fresh_backend import CAPABILITIES
-                except ModuleNotFoundError:from fresh_backend import CAPABILITIES
-                payload=dict(name='orrery-telemetry',version=_resolve_version(),api=API_GENERATION,
-                             runtime_mode='fresh',mail_instance_id=config['instance_id'],
-                             capabilities=CAPABILITIES,session_action_revision=True)
-            elif path=='/api/agents':
-                if set(query)-{'days','scope'}:raise ValueError('invalid_query')
-                _parse_history_days(query.get('days',[''])[0])
-                payload=asyncio.run(_fresh_backend().roster())
-            elif path=='/api/spawn-names':
-                payload=spawn_names_payload()
-                payload['capabilities']={'worktree':False,'browser':False,'tools':False,'terminal_open':False,'annotations':False}
-                payload['browser']={'temporary':{'reason':'ORRERY Browser is unavailable in Fresh mode.'}}
-            elif path=='/api/browser-profiles':
-                payload={'profiles':_browser_profiles_cached(),'ego':_browser_ego_state(profile_status=True)}
-            elif path=='/api/browser-prefs':
-                payload={**_browser_prefs(), "managed_personal_browser": False}
-            elif path=='/api/name-status':
-                payload=dict(name=query.get('name',[''])[0],status=_spawn_name_status(query.get('name',[''])[0]))
-            elif path=='/api/suggest-name':
-                scientist = query.get('scientist', [''])[0]
-                if query.get('choices') == ['1']:
-                    choices = suggest_spawn_adjectives(scientist)
-                    if choices is None:raise ValueError('name_unavailable')
-                    payload = dict(adjectives=choices)
-                else:
-                    payload = dict(name=suggest_spawn_name(scientist))
-                    if not payload['name']:raise ValueError('name_unavailable')
-            elif path=='/api/spawn-status':
-                if set(query)-{'name','mail_instance_id','mail_agent_id'}:raise ValueError('invalid_query')
-                ref=None
-                if 'mail_instance_id' in query or 'mail_agent_id' in query:
-                    ref=dict(mail_instance_id=query['mail_instance_id'][0],mail_agent_id=int(query['mail_agent_id'][0]))
-                payload=asyncio.run(_fresh_backend().spawn_status(query.get('name',[None])[0],ref))
-            else:
-                self._send(501,b'{"status":"unavailable","error":"fresh_route_not_connected"}', 'application/json; charset=utf-8')
-                return True
-            self._send(200,json.dumps(payload,ensure_ascii=False).encode(),'application/json; charset=utf-8')
-        except B1Error as exc:
-            self._send(409,json.dumps(_fresh_failure(exc)).encode(),'application/json; charset=utf-8')
-        except LookupError:
-            self._send(404 if path=='/api/mail/message' else 410,b'{"error":"mail_event_or_cursor_expired"}','application/json; charset=utf-8')
-        except ValueError:
-            self._send(400,b'{"error":"invalid_mail_query"}','application/json; charset=utf-8')
-        except Exception as exc:
-            self._send(409,json.dumps(_fresh_failure(exc)).encode(),'application/json; charset=utf-8')
-        return True
 
     def parse_request(self):
         self._legacy_origins = frozenset()
@@ -19801,22 +19652,21 @@ class Handler(BaseHTTPRequestHandler):
                 status, payload = 200, {'allowed': _spawn_workspace_allowed(query['provider'][0], query['dir'][0])}
             self._send(status, json.dumps(payload).encode(), "application/json; charset=utf-8")
             return
-        if (FRESH_MODE or GLOBAL_MODE) and _HISTORY_BINDING_PATH.fullmatch(path):
-            # A legacy-only route (API 36): fresh and global answer it as
-            # missing before their own handlers (which would say 501 or 503).
+        if GLOBAL_MODE and _HISTORY_BINDING_PATH.fullmatch(path):
+            # A legacy-only route (API 36): global answers it as
+            # missing before its own handlers (which would say 501 or 503).
             self._send(404, b'{"ok":false,"error":"agent_unavailable"}', "application/json; charset=utf-8")
             return
-        if (FRESH_MODE or GLOBAL_MODE) and path == "/api/wsl-anchor":
+        if GLOBAL_MODE and path == "/api/wsl-anchor":
             self._send(404, b'{"ok":false,"state":"unsupported"}', "application/json; charset=utf-8")
             return
         if path == machine_resources.GET_PATH:
-            if FRESH_MODE or GLOBAL_MODE or not machine_resources.SUPPORTED:
+            if GLOBAL_MODE or not machine_resources.SUPPORTED:
                 self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}', "application/json; charset=utf-8")
             else:
                 payload = _MACHINE_RESOURCES.snapshot()
                 self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8")
             return
-        if FRESH_MODE and self._fresh_get(path):return
         if path in {"/api/mobile-mail","/api/mobile-portrait","/api/mobile-message","/api/mobile-mail-page","/api/mobile-cache-page"} and GLOBAL_MODE:
             self._send(501, b'{"status":"unavailable","error":"mobile_global_unsupported"}', "application/json; charset=utf-8")
             return
@@ -20258,7 +20108,7 @@ class Handler(BaseHTTPRequestHandler):
             mobile_stickers.internal(self, DB_PATH, _db, _deliver_sticker)
             return
         close_browser = path == machine_resources.CLOSE_PATH
-        if close_browser and (FRESH_MODE or GLOBAL_MODE or not machine_resources.SUPPORTED):
+        if close_browser and (GLOBAL_MODE or not machine_resources.SUPPORTED):
             self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}', "application/json; charset=utf-8")
             return
         if close_browser and not _is_loopback_client(self.client_address[0]):
@@ -20305,7 +20155,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/peer-style":
             self._handle_peer_style("POST")
             return
-        if not close_browser and not (path == "/api/browser-prefs" and not FRESH_MODE) and path not in (
+        if not close_browser and path != "/api/browser-prefs" and path not in (
                         "/api/jump", "/api/kill", "/api/exit",
                         "/api/annotate", "/api/agent-role", "/api/spawn", "/api/reactivate",
                         "/api/jserr", "/api/wsl-anchor/lease", "/api/connection-efforts"):
@@ -20338,7 +20188,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
         try:
-            if FRESH_MODE or close_browser or path == "/api/agent-role":
+            if close_browser or path == "/api/agent-role":
                 lengths=self.headers.get_all('Content-Length',[])
                 if (len(lengths)!=1 or not lengths[0].isascii() or not lengths[0].isdigit()
                         or not 0<int(lengths[0])<=(512 if close_browser else 131072)
@@ -20412,44 +20262,27 @@ class Handler(BaseHTTPRequestHandler):
                        "application/json; charset=utf-8")
             return
         if path == "/api/spawn":
-            result = do_spawn(body) if FRESH_MODE else do_spawn_held(body)
+            result = do_spawn_held(body)
             if not result.get("ok") and "failure" not in result:
                 result = _spawn_failure_noted(
                     str(result.get("child_name") or body.get("name") or ""),
                     str(result.get("provider") or body.get("provider") or ""), result)
-                if not FRESH_MODE and result["failure"]["stage"] == "settings":
+                if result["failure"]["stage"] == "settings":
                     result.update(_spawn_correction(body, result))
-            if FRESH_MODE:
-                status = 200 if result.get("ok") else 409
-            elif result.get("ok"):
+            if result.get("ok"):
                 status = 202 if result.get("managed") else 200
             else:
                 status = 409 if result.get("error_code") in ("profile_busy", "attempt_conflict") else 400
-            self._send(status, json.dumps(result, ensure_ascii=FRESH_MODE).encode(),
+            self._send(status, json.dumps(result, ensure_ascii=False).encode(),
                        "application/json; charset=utf-8")
             return
-        if path == "/api/agent-role" and not FRESH_MODE:
+        if path == "/api/agent-role":
             if not _is_loopback_client(self.client_address[0]):
                 self._send(403, b'{"ok":false,"error":"loopback_only"}', "application/json; charset=utf-8")
                 return
             status, result = _update_agent_role(body)
             self._send(status, json.dumps(result, ensure_ascii=False).encode(),
                        "application/json; charset=utf-8")
-            return
-        if FRESH_MODE:
-            if path == "/api/jump" and "resume_expected" in body:
-                result = {"ok": False, "error": "Stopped conversation proof requires a legacy CLI agent"}
-            elif (path == "/api/jump" and ("permission" in body or "check_only" in body)
-                    or path == "/api/jump" and "effort" in body
-                    or path == "/api/exit" and "history_session_id" in body):
-                result = {"ok": False, "error": "This change requires a legacy CLI agent"}
-            elif path in {'/api/jump','/api/exit','/api/kill'}:
-                try:
-                    result=asyncio.run(_fresh_backend().target_action(path,body,opener=_open_terminal_tmux,
-                        open_default=_resume_opens_terminal()))
-                except Exception as exc:result=_fresh_failure(exc)
-            else:result={'ok':False,'error':'fresh_route_not_connected'}
-            self._send(200 if result.get('ok') else 409,json.dumps(result).encode(),'application/json; charset=utf-8')
             return
         session = body.get("session", "")
         if path == "/api/jump":
@@ -20893,7 +20726,7 @@ def _wsl_anchor_work() -> tuple[dict, list, bool]:
 
 def wsl_anchor_status() -> dict:
     """Header / doctor view. Only meaningful under WSL with the anchor on."""
-    if GLOBAL_MODE or FRESH_MODE or not _is_wsl():
+    if GLOBAL_MODE or not _is_wsl():
         return {"ok": True, "state": "unsupported"}
     anchor = _wsl_anchor_module()
     if not anchor.enabled():
@@ -21061,34 +20894,16 @@ class DashboardHTTPServer(ThreadingHTTPServer):
 
 
 def main():
-    if GLOBAL_MODE or FRESH_MODE:
+    if GLOBAL_MODE:
         # Isolation-only global backend starts no legacy maintenance, providers
         # or child processes. Request failures never fall back.
-        if FRESH_MODE:
-            legacy_http_admission.configured_origins(os.environ.get(legacy_http_admission.SETTING, ""))
-            asyncio.run(_fresh_backend().roster())
         srv = DashboardHTTPServer((BIND_HOST, PORT), Handler)
-        host = None
-        previous_term = None
         try:
-            if FRESH_MODE:
-                try:from dashboard.fresh_host import Host
-                except ModuleNotFoundError as exc:
-                    if exc.name != 'dashboard':raise
-                    from fresh_host import Host
-                host = Host(_fresh_backend())
-                host.start()
-                previous_term = signal.getsignal(signal.SIGTERM)
-                def stop_fresh(_signum, _frame):
-                    raise KeyboardInterrupt
-                signal.signal(signal.SIGTERM, stop_fresh)
             print(f'agent-dashboard {_MODE_SELECTION["mode"]} backend on http://{BIND_HOST}:{PORT}/',flush=True)
             srv.serve_forever()
         except KeyboardInterrupt:pass
         finally:
-            if previous_term is not None:signal.signal(signal.SIGTERM, previous_term)
             srv.server_close()
-            if host is not None:host.close()
         return
     legacy_http_admission.configured_origins(os.environ.get(legacy_http_admission.SETTING, ""))
     _start_supervisor_watchdog()

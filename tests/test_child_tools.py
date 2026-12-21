@@ -526,15 +526,6 @@ def test_claude_child_respects_web_rules(tmp_path, monkeypatch, scope, rule):
     assert child_tools.claude_child_web_settings(cwd) == {}
 
 
-@pytest.mark.parametrize("child", [False, True])
-def test_fresh_claude_web_grants_apply_only_to_children(tmp_path, child):
-    from agentstack_mail.fresh_launch import command
-    (tmp_path / "settings.json").write_text(json.dumps({"permissions": {"ask": ["WebSearch"]}}))
-    command(ROOT, tmp_path, "claude", "claude", {}, tmp_path, tmp_path, None, child=child)
-    settings = json.loads((tmp_path / "hooks.json").read_text())
-    assert settings.get("permissions") == ({"allow": ["WebFetch"]} if child else None)
-
-
 def test_browser_read_cannot_approve_host_file_output_arguments():
     config = {"mcp_servers": {"chrome-devtools": dict(CHROME_DEVTOOLS)}}
     child_tools.codex_apply(config, _spec(None, {

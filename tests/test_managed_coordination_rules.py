@@ -129,10 +129,6 @@ def test_notification_shapes_in_the_blocks_match_the_watcher():
         assert '`FetchInboxMessage` reads the Remote Control `session-inbox`' in section
         assert 'Always use the ORRERY Mail `fetch_inbox` tool' in section
 
-    for path in ('templates/fresh/claude/CLAUDE.md', 'templates/fresh/codex/AGENTS.md'):
-        assert '`FetchInboxMessage` reads the Remote Control `session-inbox`' in _read(path)
-        assert 'Always use the ORRERY Mail `fetch_inbox` tool' in _read(path)
-
 
 def test_delegate_skill_reads_bare_model_words_as_models_not_names():
     """2026-09-07: a WSL parent given `/delegate codex terra <task>` registered a

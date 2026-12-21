@@ -255,20 +255,6 @@ test('unavailable locator, flush failure and mismatched header stay unbound', as
   } finally {f.clean();}
 });
 
-test('fresh callbacks keep the protected hook and never inject legacy history', async () => {
-  const f = fixture();
-  try {
-    const handlers = new Map(); let hooked = false;
-    f.config.env.AGENTSTACK_RUNTIME_MODE='fresh';
-    apply({on:(n,fn)=>handlers.set(n,fn),inject:()=>assert.fail('legacy dependency in fresh')},f.config,
-      async () => {hooked=true;return {ok:true};});
-    await handlers.get('agent/created')({agent:f.agent});
-    assert.equal(hooked,true);
-    await saveHistoryBinding(f.agent,f.config,f.persistence);
-    assert.equal(fs.existsSync(f.receipt),false);
-  } finally {f.clean();}
-});
-
 test('installed native backend + real Cordis injection, no model/provider call', {
   skip:!process.env.DSH_HISTORY_TEST_RUNTIME,
 }, async () => {

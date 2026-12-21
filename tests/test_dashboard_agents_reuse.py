@@ -213,7 +213,6 @@ def test_stopped_binding_cache_is_scoped_to_the_mail_owner(monkeypatch):
     monkeypatch.setattr(server, "_codex_history_binding",
                         lambda name, now=None: calls.append(name) or {
                             "history_binding": "bound", "call": len(calls)})
-    monkeypatch.setattr(server, "FRESH_MODE", False)
     monkeypatch.setattr(server, "GLOBAL_MODE", False)
     monkeypatch.setattr(server, "DB_PATH", "/fixture/mail-a.sqlite3")
     stopped = {"name": "Old", "program": "codex", "category": "gone",

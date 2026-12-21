@@ -54,8 +54,6 @@ HERMES_OPT_IN=""
 DSH_NODE="${AGENTSTACK_DSH_NODE:-}"
 MANAGED_SPAWN_CONFIG_SETTING="${AGENTSTACK_MANAGED_SPAWN_CONFIG:-}"
 RUNTIME_MODE_SETTING="${AGENTSTACK_RUNTIME_MODE:-}"
-FRESH_CONTEXT_SETTING="${AGENTSTACK_FRESH_CLIENT_CONTEXT:-}"
-FRESH_SOCKET_SETTING="${AGENTSTACK_FRESH_DASHBOARD_SOCKET:-}"
 DASHBOARD_ALLOWED_ORIGINS_SETTING="${AGENTSTACK_DASHBOARD_ALLOWED_ORIGINS:-}"
 HARNESS_CACHE="${AGENTSTACK_HARNESS_CACHE:-}"
 INSTALL_DIR="${AGENTSTACK_HOME:-$HOME/.agentstack}"
@@ -599,7 +597,7 @@ fi
 AGENTSTACK_LEGACY_PROJECT_KEY="$(agentstack_installed_env_value AGENTSTACK_PROJECT_KEY "$INSTALL_DIR/env.sh")"
 export AGENTSTACK_LEGACY_PROJECT_KEY
 PROJECT_KEY="$(agentstack_resolve_project_key "" "$INSTALL_DIR/env.sh" 0)"
-if [[ -z "$PROJECT_KEY" && "${AGENTSTACK_RUNTIME_MODE:-$(agentstack_installed_env_value AGENTSTACK_RUNTIME_MODE "$INSTALL_DIR/env.sh")}" != fresh ]]; then
+if [[ -z "$PROJECT_KEY" ]]; then
   echo "error: project key is required on first install; pass --project-key /absolute/path/to/project or set AGENTSTACK_PROJECT_KEY" >&2
   exit 2
 fi
@@ -790,8 +788,6 @@ resolve_setting PORT AGENTSTACK_PORT 8770
 resolve_setting DSH_NODE AGENTSTACK_DSH_NODE "" kept
 resolve_setting MANAGED_SPAWN_CONFIG_SETTING AGENTSTACK_MANAGED_SPAWN_CONFIG ""
 resolve_setting RUNTIME_MODE_SETTING AGENTSTACK_RUNTIME_MODE legacy kept
-resolve_setting FRESH_CONTEXT_SETTING AGENTSTACK_FRESH_CLIENT_CONTEXT "" kept
-resolve_setting FRESH_SOCKET_SETTING AGENTSTACK_FRESH_DASHBOARD_SOCKET "" kept
 resolve_setting DASHBOARD_ALLOWED_ORIGINS_SETTING AGENTSTACK_DASHBOARD_ALLOWED_ORIGINS ""
 resolve_setting LABEL_PREFIX AGENTSTACK_LABEL_PREFIX org.agentstack kept
 LABEL_PREFIX_SOURCE="$SETTING_SOURCE"
@@ -1813,11 +1809,6 @@ mcp_endpoint_listening() {
 }
 
 preflight_agent_mail_port() {
-  if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" == fresh ]]; then
-    # Resolve the endpoint from the prepared context before probing it. The
-    # legacy default port is not evidence about a fresh installation.
-    return
-  fi
   if [[ "$PREFLIGHT_SKIP_PORT" == "1" ]]; then
     say "preflight: ORRERY Mail port check skipped by AGENTSTACK_PREFLIGHT_SKIP_PORT=1"
     return
@@ -2009,99 +2000,7 @@ raise SystemExit(1)
 PY
 }
 
-fresh_environment_json() {
-  if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" != fresh ]]; then printf '%s\n' '{}'; return; fi
-  "$PYTHON_BIN" - "$INSTALL_DIR" "$FRESH_CONTEXT_SETTING" "$FRESH_SOCKET_SETTING" \
-    "${AGENTSTACK_FRESH_SERVER_CONFIG:-}" "${ORRERY_FRESH_MAIL_INSTANCE_ID:-}" <<'PY'
-import json,sys
-home,context,socket,config,instance=sys.argv[1:]
-print(json.dumps(dict(AGENTSTACK_HOME=home,AGENTSTACK_RUNTIME_MODE='fresh',
-    AGENTSTACK_FRESH_CLIENT_CONTEXT=context,AGENTSTACK_FRESH_DASHBOARD_SOCKET=socket,
-    AGENTSTACK_FRESH_SERVER_CONFIG=config,ORRERY_FRESH_MAIL_INSTANCE_ID=instance)))
-PY
-}
-
-prepare_fresh_install() {
-  [[ -n "$FRESH_CONTEXT_SETTING" && -n "$FRESH_SOCKET_SETTING" ]] || die FRESH_HOST_PREPARATION_REQUIRED
-  [[ -z "${AGENTSTACK_CLIENT_CONFIG:-}" && -z "${AGENTSTACK_GLOBAL_SERVER_CONFIG:-}" ]] || die FRESH_CONTEXT_CONFLICT
-  # The same configured Python runs the installed dashboard, watcher and
-  # host wrapper. A source-only projection cannot prove that runtime exists.
-  "$PYTHON_BIN" -c 'from agentstack_mail.fresh_client import startup_projection; from agentstack_mail.fresh_targets import Targets' \
-    >/dev/null 2>&1 || die FRESH_RUNTIME_PYTHON_UNAVAILABLE
-  local projected
-  projected="$(PYTHONPATH="$REPO_ROOT/packages/agentstack_mail/src" "$PYTHON_BIN" - \
-    "$FRESH_CONTEXT_SETTING" "$FRESH_SOCKET_SETTING" "$REPO_ROOT/bin/lib/runtime_tmux.py" \
-    "${AGENTSTACK_MCP_URL:-}" <<'PY'
-import runpy,shlex,sys
-from pathlib import Path
-from agentstack_mail.fresh_client import startup_projection
-try:
-    p=startup_projection(sys.argv[1])
-    if sys.argv[4] and sys.argv[4]!=p['endpoint']:raise ValueError
-    runpy.run_path(sys.argv[3])['validate_socket'](Path(sys.argv[2]))
-except Exception:
-    raise SystemExit('FRESH_INSTALL_PREPARATION_INVALID') from None
-for k,v in dict(AGENTSTACK_FRESH_SERVER_CONFIG=p['server_config'],
-    ORRERY_FRESH_MAIL_INSTANCE_ID=p['mail_instance_id'],MCP_URL=p['endpoint'],
-    NATIVE_MAIL_STATE_ROOT=str(Path(p['server_config']).parent)).items():
-    print('export '+k+'='+shlex.quote(v))
-PY
-)" || die FRESH_INSTALL_PREPARATION_INVALID
-  eval "$projected"
-  export AGENTSTACK_RUNTIME_MODE=fresh AGENTSTACK_FRESH_CLIENT_CONTEXT="$FRESH_CONTEXT_SETTING"
-  export AGENTSTACK_FRESH_DASHBOARD_SOCKET="$FRESH_SOCKET_SETTING"
-  export AGENTSTACK_INSTALL_FRESH_ENV="$(fresh_environment_json)"
-}
-
-resolve_fresh_mail_connection() {
-  local render_id saved_env saved_mode saved_deployment
-  NATIVE_MAIL_ENROLL_AVAILABLE=false
-  MAIL_DB="$NATIVE_MAIL_STATE_ROOT/storage.sqlite3"
-  render_id="$(native_mail_render_id "$NATIVE_MAIL_SOURCE_ID" "$NATIVE_MAIL_VENV" "$MCP_URL" "$NATIVE_MAIL_STATE_ROOT")"
-  NATIVE_MAIL_ENV="$NATIVE_MAIL_SERVICE_ROOT/renders/fresh-$NATIVE_MAIL_SOURCE_ID-$render_id/service.env"
-  NATIVE_MAIL_RUNNER="$(dirname "$NATIVE_MAIL_ENV")/run-agentstack-mail.sh"
-  NATIVE_MAIL_DEPLOYMENT="$(dirname "$NATIVE_MAIL_ENV")/deployment.json"
-  NATIVE_MAIL_EXISTING=false
-  PROVISION_NATIVE_MAIL=true
-  if mcp_endpoint_listening; then
-    saved_mode="$(agentstack_installed_env_value AGENTSTACK_RUNTIME_MODE "$ENV_FILE")"
-    saved_env="$(agentstack_installed_env_value AGENTSTACK_MAIL_ENV "$ENV_FILE")"
-    [[ "$saved_mode" == fresh && -n "$saved_env" ]] || die FRESH_SERVICE_FOREIGN_ENDPOINT
-    [[ "$(agentstack_installed_env_value AGENTSTACK_FRESH_SERVER_CONFIG "$ENV_FILE")" == "$AGENTSTACK_FRESH_SERVER_CONFIG" ]] || die FRESH_SERVICE_CONFIG_MISMATCH
-    [[ "$MAIL_UPDATE_MODE" == keep ]] || die FRESH_MAIL_UPDATE_REQUIRES_OPERATOR_STOP
-    NATIVE_MAIL_ENV="$saved_env";NATIVE_MAIL_RUNNER="$(dirname "$saved_env")/run-agentstack-mail.sh"
-    NATIVE_MAIL_DEPLOYMENT="$(dirname "$saved_env")/deployment.json"
-    native_mailctl "$NATIVE_MAIL_ENV" "$NATIVE_MAIL_RUNNER" status >/dev/null || die FRESH_SERVICE_FOREIGN_ENDPOINT
-    saved_deployment="$("$PYTHON_BIN" - "$NATIVE_MAIL_DEPLOYMENT" "$NATIVE_MAIL_ENV" \
-      "$NATIVE_MAIL_STATE_ROOT" "$MCP_URL" "$AGENTSTACK_FRESH_SERVER_CONFIG" "$ORRERY_FRESH_MAIL_INSTANCE_ID" <<'PY'
-import shlex,sys
-from pathlib import Path
-from agentstack_mail.fresh_runtime import _read_private
-try:
-    value=_read_private(Path(sys.argv[1]))
-    if (value['kind'],value['runtime_mode'],value['service_env'],value['state_root'],value['mcp_url'],
-            value['fresh_config'],value['mail_instance_id'])!=('orrery-mail-deployment-v1','fresh',*sys.argv[2:]):raise ValueError
-    candidate=Path(value['candidate_venv'])
-    if not candidate.is_absolute() or not (candidate/'bin/python').is_file():raise ValueError
-    fields=dict(NATIVE_MAIL_VENV=str(candidate),NATIVE_MAIL_SOURCE_ID=value['source_id'])
-except Exception:raise SystemExit('FRESH_SERVICE_DEPLOYMENT_INVALID') from None
-for key,item in fields.items():print('export '+key+'='+shlex.quote(item))
-PY
-)" || die FRESH_SERVICE_DEPLOYMENT_INVALID
-    eval "$saved_deployment"
-    NATIVE_MAIL_ENROLL_BIN=""
-    NATIVE_MAIL_EXISTING=true
-    PROVISION_NATIVE_MAIL=false
-  fi
-  MAIL_ENV="$NATIVE_MAIL_ENV"
-  AGENT_MAIL_ENV_RESULT="$MAIL_ENV"
-}
-
 resolve_native_mail_connection() {
-  if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" == fresh ]]; then
-    resolve_fresh_mail_connection
-    return
-  fi
   local expected_db resolved_db database_url explicit_db render_id explicit_mail_env
   expected_db="$(normalize_path "$NATIVE_MAIL_STATE_ROOT/storage.sqlite3")"
   NATIVE_MAIL_STATE_ROOT="$(normalize_path "$NATIVE_MAIL_STATE_ROOT")"
@@ -2509,10 +2408,8 @@ validate_repo_assets() {
     [[ -f "$REPO_ROOT/claude/CLAUDE.md" ]] || die "missing claude/CLAUDE.md"
     [[ -f "$SCRIPT_DIR/install-codex-app-integration.sh" && -f "$SCRIPT_DIR/lib/codex-app-integration.sh" ]] \
       || die "missing Codex plugin installer library"
-    for source in templates/fresh/claude/CLAUDE.md templates/fresh/codex/AGENTS.md \
-        integrations/codex_app/schemas/migrations/001_delivery_state.sql; do
-      [[ -f "$REPO_ROOT/$source" ]] || die "missing fresh preparation payload: $source"
-    done
+    [[ -f "$REPO_ROOT/integrations/codex_app/schemas/migrations/001_delivery_state.sql" ]] \
+      || die "missing Codex plugin migration: integrations/codex_app/schemas/migrations/001_delivery_state.sql"
   fi
   [[ -f "$MERGE_SETTINGS_SCRIPT" ]] || die "missing scripts/lib/merge_settings.py"
   [[ -f "$MERGE_CLAUDE_MCP_SCRIPT" ]] || die "missing scripts/lib/merge_claude_mcp.py"
@@ -3120,8 +3017,7 @@ install_payload() {
     copy_tree "$REPO_ROOT/skills" "$SKILLS_DIR"
     copy_tree "$REPO_ROOT/codex" "$INSTALL_DIR/codex"
     copy_tree "$REPO_ROOT/claude" "$INSTALL_DIR/claude"
-    copy_tree "$REPO_ROOT/templates/fresh" "$INSTALL_DIR/templates/fresh"
-    plan "install explicit fresh hook preparation helpers -> $INSTALL_DIR/scripts"
+    plan "install Codex plugin helper scripts -> $INSTALL_DIR/scripts"
     if [[ "$DRY_RUN" != true ]]; then
       mkdir -p "$INSTALL_DIR/scripts"
       cp "$SCRIPT_DIR/codex_plugin_trust.py" "$SCRIPT_DIR/build-codex-app-marketplace.py" "$INSTALL_DIR/scripts/"
@@ -3549,9 +3445,6 @@ safe_merge_gemini_mcp() {
   if [[ "$TIER" != "tier1" ]]; then
     return
   fi
-  if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" == "fresh" ]]; then
-    return
-  fi
   local configured=false approved=false
   if [[ -x "$BIN_DIR/agentstack-gemini-setup" ]] && \
      AGENTSTACK_HOME="$INSTALL_DIR" AGENTSTACK_PYTHON="${PYTHON_BIN:-}" \
@@ -3710,13 +3603,10 @@ write_env_file() {
   if [[ "$DRY_RUN" == true ]]; then
     return
   fi
-  local fresh_env='{}'
-  if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" == fresh ]]; then fresh_env="$(fresh_environment_json)"; fi
   umask 077
   AGENTSTACK_INSTALL_EXTRA_PROTECTED_ROOTS="${EXTRA_PROTECTED_ROOTS-}" \
   AGENTSTACK_INSTALL_LEGACY_PROTECTED_ROOTS="${LEGACY_PROTECTED_ROOTS-}" \
   AGENTSTACK_INSTALL_PRESERVE_LEGACY_PROTECTED_ROOTS="${PRESERVE_LEGACY_PROTECTED_ROOTS:-false}" \
-  AGENTSTACK_INSTALL_FRESH_ENV="$fresh_env" \
   AGENTSTACK_INSTALL_CODEX_DEFAULT_MODEL="${CODEX_DEFAULT_MODEL_SETTING:-}" \
   AGENTSTACK_INSTALL_CODEX_DEFAULT_EFFORT="${CODEX_DEFAULT_EFFORT_SETTING:-}" \
   AGENTSTACK_INSTALL_GEMINI_MODEL="${GEMINI_MODEL_SETTING:-}" \
@@ -3810,9 +3700,6 @@ for key in """$MAIL_ENV_OVERRIDE_KEYS""".split():
         values[key] = os.environ[key]
 if os.environ["AGENTSTACK_INSTALL_PRESERVE_LEGACY_PROTECTED_ROOTS"] == "true":
     values.update({"AGENTSTACK_PROTECTED_ROOTS": os.environ["AGENTSTACK_INSTALL_LEGACY_PROTECTED_ROOTS"]})
-if values['AGENTSTACK_RUNTIME_MODE']=='fresh':
-    values.update(__import__('json').loads(os.environ['AGENTSTACK_INSTALL_FRESH_ENV']))
-    values['AGENTSTACK_MAIL_RUNNER'] = "$NATIVE_MAIL_RUNNER"
 lines = ["# Generated by ORRERY Telemetry install.sh", "# Do not put secrets in this file.", ""]
 for key, value in values.items():
     lines.append(f"export {key}={shlex.quote(value)}")
@@ -3992,7 +3879,7 @@ write_enrollment_connection_profile() {
     plan "leave local operator enrollment connection profile unchanged (enrollment unavailable)"
     return
   fi
-  if [[ "$DRY_RUN" != true && "${AGENTSTACK_RUNTIME_MODE:-legacy}" != fresh ]]; then
+  if [[ "$DRY_RUN" != true ]]; then
     verify_native_mail_scope_consistency
   fi
   plan "write local operator enrollment connection profile $profile"
@@ -4153,42 +4040,6 @@ align_project_key_with_instance_descriptor() {
   fi
 }
 
-write_fresh_mail_runner() {
-  local mail_env_dir
-  plan "render prepared fresh Mail runner $NATIVE_MAIL_RUNNER"
-  [[ "$DRY_RUN" != true ]] || return
-  umask 077
-  mkdir -p "$(dirname "$NATIVE_MAIL_ENV")" "$NATIVE_MAIL_SERVICE_ROOT/runtime"
-  mail_env_dir="$(dirname "$NATIVE_MAIL_ENV")"
-  if [[ ! -d "$mail_env_dir" || -L "$mail_env_dir" || ! -O "$mail_env_dir" ]]; then
-    die "refusing to use an unsafe Mail service directory: $mail_env_dir"
-  fi
-  chmod 700 "$mail_env_dir"
-  if [[ -n "${MAIL_DB:-}" && -n "${NATIVE_MAIL_STATE_ROOT:-}" && \
-        -f "$MAIL_DB" && -d "$NATIVE_MAIL_STATE_ROOT/archive" && \
-        -n "${SIGNALS_DIR:-}" && ! -d "$SIGNALS_DIR" ]]; then
-    # Existing state root: create the signal tree privately before the service
-    # restarts. A first install has no state root yet, and creating `signals`
-    # early would make initialize_native_mail_state reject it as partial.
-    (umask 077 && mkdir -p "$SIGNALS_DIR")
-    if [[ ! -d "$SIGNALS_DIR" || -L "$SIGNALS_DIR" || ! -O "$SIGNALS_DIR" ]]; then
-      die "refusing to use an unsafe signals directory: $SIGNALS_DIR"
-    fi
-    chmod 700 "$SIGNALS_DIR"
-  fi
-  "$PYTHON_BIN" - "$NATIVE_MAIL_ENV" "$AGENTSTACK_FRESH_SERVER_CONFIG" "$ORRERY_FRESH_MAIL_INSTANCE_ID" <<'PY'
-from pathlib import Path
-import sys
-path=Path(sys.argv[1])
-payload='AGENTSTACK_RUNTIME_MODE=fresh\nAGENTSTACK_FRESH_SERVER_CONFIG='+sys.argv[2]+'\nORRERY_FRESH_MAIL_INSTANCE_ID='+sys.argv[3]+'\n'
-payload+='AGENTSTACK_MAIL_LOG_RICH_ENABLED=false\nAGENTSTACK_MAIL_TOOLS_LOG_ENABLED=false\n'
-if '\n' in sys.argv[2] or '\r' in sys.argv[2]:raise SystemExit('FRESH_SERVICE_CONFIG_INVALID')
-if path.exists() and path.read_text()!=payload:raise SystemExit('FRESH_SERVICE_RENDER_CONFLICT')
-path.write_text(payload);path.chmod(0o600)
-PY
-  render_native_mail_runner
-}
-
 render_native_mail_runner() {
   local managed_checkout_build=false
   if [[ -z "${NATIVE_MAIL_VENV_EXPLICIT:-}" &&
@@ -4204,7 +4055,7 @@ render_native_mail_runner() {
     "$NATIVE_MAIL_VENV/bin/agentstack-mail" "$NATIVE_MAIL_ENV" \
     "$NATIVE_MAIL_STATE_ROOT" "$NATIVE_MAIL_SOURCE_ID" "$NATIVE_MAIL_VENV" \
     "$MCP_URL" "$NATIVE_MAIL_ENROLL_BIN" "$NATIVE_MAIL_DEPLOYMENT" "$BIN_DIR/lib/runtime_client.py" "$PYTHON_BIN" "${AGENTSTACK_RUNTIME_MODE:-legacy}" \
-    "${AGENTSTACK_FRESH_SERVER_CONFIG:-}" "${ORRERY_FRESH_MAIL_INSTANCE_ID:-}" \
+    "" "" \
     "$managed_checkout_build" <<'PY'
 import json
 import pathlib
@@ -4240,11 +4091,6 @@ command = [
 ]
 if runtime_mode == "global":
     command = [python_bin, runtime_client, "service-exec", *command]
-elif runtime_mode == 'fresh':
-    from urllib.parse import urlsplit
-    port=urlsplit(mcp_url).port
-    command=[service,'foreground','--server-executable',str(pathlib.Path(candidate_venv)/'bin/python'),
-        '--env-file',env_file,'--state-root',state_root,'--fresh-config',fresh_config,'--fresh-port',str(port)]
 payload = "\n".join([
     "#!/usr/bin/env bash",
     "set -u",
@@ -4295,8 +4141,6 @@ deployment = {
     "state_root": state_root,
     "mcp_url": mcp_url,
 }
-if runtime_mode == 'fresh':
-    deployment.update(runtime_mode='fresh',fresh_config=fresh_config,mail_instance_id=fresh_instance)
 # The previous installer wrote this exact JSON without a capability map. Keep
 # it as an accepted immutable record so a re-run can reuse the render; it must
 # not be rewritten to add a capability the old build never proved.
@@ -4933,14 +4777,6 @@ update_native_mail() {
 
 ensure_native_agentstack_mail() {
   AGENT_MAIL_NAME_CAPABILITY_JSON='{"status":"honored","evidence":"agentstack-cutover-profile","enforcement_mode":"passthrough","mail_dir":"","detail":"ORRERY Mail service env requires passthrough","warning":""}'
-  if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" == fresh ]]; then
-    if [[ "$NATIVE_MAIL_EXISTING" != true ]]; then
-      ensure_native_mail_candidate
-      write_fresh_mail_runner
-      if [[ "$DRY_RUN" != true ]]; then native_mailctl "$NATIVE_MAIL_ENV" "$NATIVE_MAIL_RUNNER" start; fi
-    fi
-    return
-  fi
   if [[ "$NATIVE_MAIL_EXISTING" == true ]]; then
     # The scope check is read-only, so a dry run must report a database and
     # profile that disagree instead of exiting zero.
@@ -5535,10 +5371,6 @@ AGENTSTACK_RUNTIME_DIR=$RUNTIME_DIR
 AGENTSTACK_RUNTIME_MODE=${AGENTSTACK_RUNTIME_MODE:-legacy}
 AGENTSTACK_GLOBAL_SERVER_CONFIG=${AGENTSTACK_GLOBAL_SERVER_CONFIG:-}
 ENVLIST
-  if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" == fresh ]]; then
-    printf 'AGENTSTACK_FRESH_SERVER_CONFIG=%s\n' "$AGENTSTACK_FRESH_SERVER_CONFIG"
-    printf 'AGENTSTACK_PYTHON=%s\n' "$PYTHON_BIN"
-  fi
 } # end mail_watcher_environment
 
 render_mail_watcher_unit() {
@@ -5578,9 +5410,6 @@ plist = {
     "StandardErrorPath": logfile,
     "EnvironmentVariables": env,
 }
-if env.get('AGENTSTACK_RUNTIME_MODE')=='fresh':
-    plist['ProgramArguments'] = ['/usr/bin/env','-u','AGENTSTACK_FRESH_CLIENT_CONTEXT',
-        *plist['ProgramArguments'],'--fresh-config',env['AGENTSTACK_FRESH_SERVER_CONFIG']]
 path = pathlib.Path(dst)
 tmp = path.with_suffix(path.suffix + ".tmp")
 tmp.write_bytes(plistlib.dumps(plist))
@@ -5611,9 +5440,6 @@ for line in env_blob.splitlines():
         key, value = line.split("=", 1)
         print(f"Environment={key}={quote(value)}")
 arguments='/bin/bash '+quote(script)
-values=dict(line.split('=',1) for line in env_blob.splitlines() if '=' in line)
-if values.get('AGENTSTACK_RUNTIME_MODE')=='fresh':
-    arguments = '/usr/bin/env -u AGENTSTACK_FRESH_CLIENT_CONTEXT '+arguments+' --fresh-config '+quote(values['AGENTSTACK_FRESH_SERVER_CONFIG'])
 print('ExecStart='+arguments)
 PY_UNIT
     printf 'Restart=always\nRestartSec=5\n'
@@ -5887,11 +5713,6 @@ repl["__CLAUDE_MODELS__"] = os.environ.get("AGENTSTACK_CLAUDE_MODELS", "")
 text = src.read_text(encoding="utf-8")
 for key, value in repl.items():
     text = text.replace(key, xml.sax.saxutils.escape(value))
-if repl.get('__RUNTIME_MODE__')=='fresh':
-    import json,plistlib
-    data=plistlib.loads(text.encode())
-    data['EnvironmentVariables'].update(json.loads(os.environ['AGENTSTACK_INSTALL_FRESH_ENV']))
-    text=plistlib.dumps(data).decode()
 tmp = dst.with_suffix(dst.suffix + ".tmp")
 tmp.write_text(text, encoding="utf-8")
 tmp.replace(dst)
@@ -5978,8 +5799,6 @@ if distro := os.environ.get("WSL_DISTRO_NAME"):
     wt_dir = os.path.dirname(os.environ["AGENTSTACK_INSTALL_WSL_WT"])
     if wt_dir and wt_dir not in env["PATH"].split(os.pathsep):
         env["PATH"] += os.pathsep + wt_dir
-if env['AGENTSTACK_RUNTIME_MODE']=='fresh':
-    env.update(__import__('json').loads(os.environ['AGENTSTACK_INSTALL_FRESH_ENV']))
 def esc(v):
     # Numeric characters avoid double interpretation by this shell heredoc.
     # Environment= performs systemd percent specifier expansion, not $ expansion.
@@ -6291,9 +6110,7 @@ install_gemini_provider() {
   fi
   plan "install Gemini integration files and record ownership"
   if [[ "$DRY_RUN" == true ]]; then
-    if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" != fresh ]]; then
-      plan "Gemini Mail uses its own consent, or reuses the Claude answer when both are new; AGENTS.md uses the normal managed-setup preview and prompt"
-    fi
+    plan "Gemini Mail uses its own consent, or reuses the Claude answer when both are new; AGENTS.md uses the normal managed-setup preview and prompt"
     return 0
   fi
   # Gemini records ownership before activating its entry point. On a fresh
@@ -6304,9 +6121,7 @@ install_gemini_provider() {
   fi
   AGENTSTACK_PYTHON="$PYTHON_BIN" /bin/bash "$SCRIPT_DIR/install-gemini-provider.sh" \
     --install-dir "$INSTALL_DIR"
-  if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" != fresh ]]; then
-    configure_gemini_after_provider
-  fi
+  configure_gemini_after_provider
 }
 
 write_manifest() {
@@ -6362,7 +6177,6 @@ write_manifest() {
   AGENTSTACK_INSTALL_EXTRA_PROTECTED_ROOTS="${EXTRA_PROTECTED_ROOTS-}" \
   AGENTSTACK_INSTALL_MAIL_ORIGIN_CAPABLE="$mail_origin_capable" \
   AGENTSTACK_INSTALL_MAIL_UPDATE="$mail_update" \
-  AGENTSTACK_INSTALL_FRESH_ENV="${AGENTSTACK_INSTALL_FRESH_ENV:-}" \
   AGENTSTACK_INSTALL_DASHBOARD_PYTHON="$PYTHON_BIN" \
   AGENTSTACK_INSTALL_CODEX_DEFAULT_MODEL="${CODEX_DEFAULT_MODEL_SETTING:-}" \
   AGENTSTACK_INSTALL_CODEX_DEFAULT_EFFORT="${CODEX_DEFAULT_EFFORT_SETTING:-}" \
@@ -6424,10 +6238,9 @@ for rel in ("hooks", "skills", "dashboard", "bin", "codex", "claude", "integrati
                 continue
             if path.is_file() or path.is_symlink():
                 owned_files.append(str(path))
-# Only these fresh preparation files are core-owned; other templates/scripts
-# under the install root may belong to the operator or optional installers.
-for rel in ("templates/fresh/claude/CLAUDE.md", "templates/fresh/codex/AGENTS.md",
-            "scripts/codex_plugin_trust.py", "scripts/build-codex-app-marketplace.py",
+# Only these helper scripts under the install root are core-owned; other
+# scripts under the install root may belong to the operator or optional installers.
+for rel in ("scripts/codex_plugin_trust.py", "scripts/build-codex-app-marketplace.py",
             "scripts/lib/scope_migrate_apply.py"):
     path = install_dir / rel
     if path.is_file() or path.is_symlink():
@@ -6759,8 +6572,6 @@ manifest["env"].update({
 example_spec = importlib.util.spec_from_file_location("install_examples", sys.argv[20])
 example_module = importlib.util.module_from_spec(example_spec)
 example_spec.loader.exec_module(example_module)
-if os.environ.get('AGENTSTACK_INSTALL_FRESH_ENV'):
-    manifest['env'].update(json.loads(os.environ['AGENTSTACK_INSTALL_FRESH_ENV']))
 example_module.write_manifest(manifest, manifest_path, repo=sys.argv[21], python=sys.executable)
 PY
 }
@@ -6863,18 +6674,14 @@ main() {
   validate_repo_assets
   # Select once before installer probes or lifecycle actions. Live/global
   # cutover is still a later operator procedure, never a legacy install.
-  if [[ "$RUNTIME_MODE_SETTING" == fresh ]]; then
-    export AGENTSTACK_RUNTIME_MODE=fresh
-  else
-    . "$REPO_ROOT/bin/lib/global-client-loader.sh"
-    ags_client_bootstrap "$ENV_FILE" --literal --system "$@" || return $?
-    ags_client_select && _ags_install_rc=0 || _ags_install_rc=$?
-    if [[ "$_ags_install_rc" == 0 ]]; then
-      printf '%s\n' GLOBAL_INSTALL_REQUIRES_PR7 >&2
-      return 2
-    fi
-    [[ "$_ags_install_rc" == 125 ]] || return "$_ags_install_rc"
+  . "$REPO_ROOT/bin/lib/global-client-loader.sh"
+  ags_client_bootstrap "$ENV_FILE" --literal --system "$@" || return $?
+  ags_client_select && _ags_install_rc=0 || _ags_install_rc=$?
+  if [[ "$_ags_install_rc" == 0 ]]; then
+    printf '%s\n' GLOBAL_INSTALL_REQUIRES_PR7 >&2
+    return 2
   fi
+  [[ "$_ags_install_rc" == 125 ]] || return "$_ags_install_rc"
   resolve_codex_install_setting
   say "ORRERY Telemetry core installer"
   say "tier: $TIER"
@@ -6925,7 +6732,6 @@ PY
     say "Phase 3a note: Tier2 project enable is a placeholder; no project settings are modified."
   fi
   check_dependencies
-  if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" == fresh ]]; then prepare_fresh_install; fi
   if [[ "$PREFLIGHT_OS" == "Linux" ]]; then
     SYSTEMD_DASHBOARD_PREVIOUS_PYTHON="$(agentstack_installed_env_value AGENTSTACK_PYTHON "$ENV_FILE")"
   fi
@@ -6938,11 +6744,9 @@ PY
   # A legacy listener can answer health_check but report its database relative
   # to its own working directory. Honor the explicit retirement choice before
   # treating that listener as a reusable ORRERY Mail service.
-  if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" != fresh ]]; then retire_legacy_mail_services; fi
+  retire_legacy_mail_services
   resolve_native_mail_connection
-  if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" != fresh ]]; then
-    align_project_key_with_instance_descriptor
-  fi
+  align_project_key_with_instance_descriptor
   if ! check_agent_mail_provisioning_dependencies; then
     exit 1
   fi
@@ -6984,11 +6788,9 @@ PY
   enable_mail_autostart
   enable_mail_watcher
   report_wsl_anchor
-  if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" != fresh ]]; then
-    safe_merge_claude_mcp
-    safe_merge_settings
-    safe_managed_doc_setups
-  fi
+  safe_merge_claude_mcp
+  safe_merge_settings
+  safe_managed_doc_setups
   install_gemini_provider
   start_service "$service_kind"
   write_manifest "${ACTIVE_SERVICE_KIND:-manual}" "${SERVICE_PATH:-}" \
@@ -7064,7 +6866,6 @@ print_mail_stale_notice() {
 # policy. Updaters use --scope-migration-preflight for the strict exit code.
 report_scope_migration_plan() {
   [[ "$DRY_RUN" == true ]] || return 0
-  [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" != fresh ]] || return 0
   [[ "$TIER" != tier0 ]] || return 0
   local args=(plan --home "$INSTALL_DIR" --mail-mode "$MAIL_UPDATE_MODE")
   if [[ -n "$MAIL_UPDATE_MODE_EXPLICIT" && "$MAIL_UPDATE_MODE" == keep ]]; then

@@ -9,8 +9,6 @@ Before upgrading the Dashboard to API 85, update and restart the bundled MCP ada
 <a id="compatibility-and-exposed-scope"></a><a id="public-fields"></a><a id="manual-operation"></a><a id="secure-mcp-tunnel-configuration"></a>
 <a id="prove-the-connected-endpoint-is-read-only"></a><a id="tests-and-verification-boundaries"></a>
 
-For instructions to a test fresh Mail instance, see the separate [phase-two adapter](FRESH_MESSAGES.en.md). The original entrypoint remains read-only.
-
 To send to bundled Mail in project or instance scope, see [Send MCP instructions to bundled ORRERY Mail](BUNDLED_MESSAGES.en.md).
 
 For manual setup of OpenAI dot integration, see the [dot commander guide](../../docs/dot-commander.en.md).

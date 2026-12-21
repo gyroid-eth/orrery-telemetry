@@ -57,7 +57,6 @@ MACOS_TESTS = {
         "packages/agentstack_mail/tests/test_archive*.py",
         "packages/agentstack_mail/tests/test_native_archive_commit.py",
         "packages/agentstack_mail/tests/test_runtime_contract.py", "tests/test_agentstack_mail_contract.py",
-        "tests/test_fresh_install_payload.py",
     ),
     "dashboard": (
         "tests/test_chrome_readiness.py", "tests/test_dashboard_agent_card.py",
@@ -68,16 +67,15 @@ MACOS_TESTS = {
     "mcp": (
         "integrations/codex_app/tests/test_*.py", "tests/test_codex_app*.py", "tests/test_child_mcp_config.py",
         "tests/test_child_tools*.py", "tests/test_codex_reservation_guard.py", "tests/test_mcp_readonly_contract.py",
-        "tests/test_native_child_resume.py", "tests/test_daemon_service.py", "tests/test_fresh_install_payload.py",
+        "tests/test_native_child_resume.py", "tests/test_daemon_service.py",
         "tests/test_mail_notice_measure.py", "tests/test_reservation_conflict_http.py",
         "tests/test_runtime_defaults.py", "tests/test_spawn_child_parent_lineage.py",
-        "packages/agentstack_mail/tests/test_show_files.py", "packages/agentstack_mail/tests/test_fresh_*mcp.py",
+        "packages/agentstack_mail/tests/test_show_files.py",
     ),
     "hooks": (
         "tests/test_macos_consent_guard.py", "tests/test_llm_key_read_guard.py",
         "tests/test_gemini_interactive.py", "tests/test_runtime_defaults.py",
         "tests/test_global_runtime_delivery.py", "tests/test_native_child_resume.py",
-        "packages/agentstack_mail/tests/test_fresh_guard.py",
     ),
     "provider": (
         "tests/test_human_wait.py", "tests/test_provider_stall*.py", "tests/test_turn_*.py",
@@ -86,7 +84,7 @@ MACOS_TESTS = {
         "tests/r2_tb_v3/test_operator_confirmation.py",
     ),
     "installer": (
-        "tests/test_install*.py", "tests/test_fresh_install_payload.py", "tests/test_runtime_defaults.py",
+        "tests/test_install*.py", "tests/test_runtime_defaults.py",
         "tests/test_claude_mcp_registration.py", "tests/test_gemini_core_install_boundary.py",
         "tests/test_llm_key_read_guard.py", "tests/test_settings_*.py", "tests/test_*uninstall*.py",
     ),
@@ -109,7 +107,6 @@ DOC_IMAGE = re.compile(rb"docs/(?:[^/\0]+/)*[^/\0]+\.(?:png|gif|jpg|jpeg|svg|web
 INPUT_DOCUMENT = re.compile(
     rb"(?:"
     rb"claude/CLAUDE\.md|codex/AGENTS\.md|"
-    rb"templates/fresh/(?:claude/CLAUDE|codex/AGENTS)\.md|"
     rb"bin/lib/harness_instructions\.md|"
     rb"skills/[^/\0]+/SKILL\.md|"
     rb"integrations/codex_app/plugin/skills/[^/\0]+/SKILL\.md|"

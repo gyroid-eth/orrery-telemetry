@@ -636,8 +636,8 @@ def _parse_foreground_options(
     arguments: list[str] | None,
     *,
     verify_interpreter: bool = True,
-) -> tuple[str, str, str, str] | None:
-    """Return (env_file, server_executable, fresh_config, fresh_port) for foreground invocations."""
+) -> tuple[str, str] | None:
+    """Return (env_file, server_executable) for foreground invocations."""
     if not arguments or len(arguments) < 4:
         return None
     needs_shebang_check = False
@@ -654,7 +654,7 @@ def _parse_foreground_options(
     idx = 1
     while idx < len(rest):
         arg = rest[idx]
-        for key in ("--env-file", "--server-executable", "--fresh-config", "--fresh-port"):
+        for key in ("--env-file", "--server-executable"):
             if arg == key and idx + 1 < len(rest):
                 opts[key] = rest[idx + 1]
                 idx += 1
@@ -671,68 +671,7 @@ def _parse_foreground_options(
     return (
         env_file,
         opts.get("--server-executable", ""),
-        opts.get("--fresh-config", ""),
-        opts.get("--fresh-port", ""),
     )
-
-
-def _matches_same_venv_python(child_exec: str, server_exec: str) -> bool:
-    if not child_exec or not server_exec or not os.path.isabs(child_exec) or not os.path.isabs(server_exec):
-        return False
-    if not (_is_python_exe(child_exec) and _is_python_exe(server_exec)):
-        return False
-    # Resolve only the parent directory so venv/bin/python symlinks do not collapse
-    # onto the base system interpreter shared by unrelated processes.
-    try:
-        child_dir = Path(os.path.realpath(os.path.dirname(child_exec)))
-        server_dir = Path(os.path.realpath(os.path.dirname(server_exec)))
-    except OSError:
-        return False
-    if child_dir == server_dir and os.path.basename(child_exec) == os.path.basename(server_exec):
-        return True
-    fw_root = _framework_version_root(child_exec, require_app=True)
-    return fw_root is not None and _framework_version_root(server_exec) == fw_root
-
-
-def _matches_fresh_server(
-    child_argv: list[str] | None,
-    server_exec: str,
-    fresh_config: str,
-    fresh_port: str,
-) -> bool:
-    if not child_argv or not fresh_config or not fresh_port or not os.path.isabs(fresh_config):
-        return False
-    if len(child_argv) < 8:
-        return False
-    if not _matches_same_venv_python(child_argv[0], server_exec):
-        return False
-    if child_argv[1:4] != ["-m", "agentstack_mail.fresh_cli", "serve"]:
-        return False
-    cfg_arg = ""
-    port_arg = ""
-    idx = 4
-    while idx < len(child_argv):
-        arg = child_argv[idx]
-        if arg == "--config" and idx + 1 < len(child_argv):
-            cfg_arg = child_argv[idx + 1]
-            idx += 2
-        elif arg.startswith("--config="):
-            cfg_arg = arg.split("=", 1)[1]
-            idx += 1
-        elif arg == "--port" and idx + 1 < len(child_argv):
-            port_arg = child_argv[idx + 1]
-            idx += 2
-        elif arg.startswith("--port="):
-            port_arg = arg.split("=", 1)[1]
-            idx += 1
-        else:
-            return False
-    if not cfg_arg or port_arg != fresh_port or not os.path.isabs(cfg_arg):
-        return False
-    try:
-        return os.path.realpath(cfg_arg) == os.path.realpath(fresh_config)
-    except OSError:
-        return False
 
 
 def _matches_server_executable(child_argv: list[str] | None, server_exec: str) -> bool:
@@ -782,14 +721,12 @@ def _is_managed_cross_session_child(
     opts = _parse_foreground_options(parent.argv, verify_interpreter=False)
     if not opts:
         return False
-    svc_env, server_exec, fresh_config, fresh_port = opts
+    svc_env, server_exec = opts
     if require_owned_env:
         if service_root is None or not _owns_render_artifact(svc_env, "service.env", service_root, trusted_renders, exact_env):
             return False
     if parent.argv and _is_python_exe(parent.argv[0]) and not _entry_matches_interpreter(parent.argv[0], parent.argv[1]):
         return False
-    if fresh_config or fresh_port:
-        return _matches_fresh_server(child.argv, server_exec, fresh_config, fresh_port)
     return _matches_server_executable(child.argv, server_exec)
 
 

@@ -61,7 +61,6 @@ def dsh_catalog(monkeypatch, dsh_runtime, tmp_path):
     script.touch()
     monkeypatch.setenv('AGENTSTACK_MANAGED_SPAWN_CONFIG', str(dsh_runtime.manifest))
     for module in (server, provider_server):
-        monkeypatch.setattr(module, 'FRESH_MODE', False)
         monkeypatch.setattr(module, '_is_wsl', lambda: False)
         monkeypatch.setattr(module, 'SPAWN_SCRIPT', str(script))
         monkeypatch.setattr(module, 'RUNTIME_DIR', str(tmp_path / 'runtime'))
@@ -115,14 +114,6 @@ def test_hermes_permission_rejects_other_harnesses(spawn_http, dsh_catalog, dsh_
     status, result = spawn_http(payload)
     assert status == 400
     assert result['error_code'] == 'invalid_hermes_permission'
-
-
-def test_fresh_backend_rejects_hermes_permission(tmp_path):
-    from dashboard.fresh_backend import Backend
-    payload = dict(standalone=True, task='Fixture', dir=str(tmp_path), provider='strata',
-                   harness='hermes', hermes_permission='danger-full-access')
-    with pytest.raises(Exception, match='FRESH_SPAWN_FIELDS_INVALID'):
-        Backend.validate(payload, [str(tmp_path)])
 
 
 @pytest.mark.parametrize('mode', ['', None, 'never', {}, True])
@@ -293,83 +284,6 @@ def test_machine_dsh_default_applies_to_prepare(
         monkeypatch.setenv('AGENTSTACK_DSH_APPROVAL_MODE', configured)
     directory = harness_child.prepare(args)
     assert harness_child.read(directory / 'input.json')['dsh_approval_mode'] == expected
-
-
-def test_fresh_dsh_reuses_the_managed_approval_choice(tmp_path, monkeypatch, dsh_runtime):
-    monkeypatch.syspath_prepend(str(ROOT / 'packages/agentstack_mail/src'))
-    from agentstack_mail import fresh_harness, fresh_proxy
-
-    async def owner(_):
-        return {'agent_name': 'FixtureChild'}
-
-    monkeypatch.setattr(fresh_proxy, 'verified_owner', owner)
-    monkeypatch.setenv('AGENTSTACK_CLAUDE_JSON', str(tmp_path / 'no-settings.json'))
-    selection = dict(manifest_file=str(dsh_runtime.manifest.resolve()), backend_id='strata',
-                     dsh_approval_mode='auto-review')
-    runner, _, pins = fresh_harness.selection(ROOT, 'dsh', dsh_runtime.doc['model'], selection)
-    settings = {'model': dsh_runtime.doc['model'], 'spec': {'selection': selection, 'pins': pins}, 'runner': runner}
-    client = SimpleNamespace(path=tmp_path / 'context.json')
-    for index, session_id in enumerate((None, 'fixture-session')):
-        run = tmp_path / ('run-' + str(index))
-        run.mkdir()
-        plan = fresh_harness.plan(client, ROOT, 'dsh', settings, run, tmp_path, '', session_id, child=True)
-        assert plan['env']['DSH_PERMISSION_MODE'] == DEFAULT
-        rows = harness_child.read(Path(plan['config_dir']) / 'native.patch.json')
-        assert any(item['id'] == 'auto-review' for row in rows for item in row.get('insert', []))
-        if session_id:
-            assert plan['argv'][-2:] == ['--resume', session_id]
-    with pytest.raises(fresh_harness.B1Error, match='FRESH_HARNESS_CONFIGURE_REQUIRED'):
-        fresh_harness.selection(ROOT, 'dsh', dsh_runtime.doc['model'], dict(selection, dsh_approval_mode=True))
-
-
-def test_fresh_dsh_plan_uses_the_machine_default(tmp_path, monkeypatch, dsh_runtime):
-    monkeypatch.syspath_prepend(str(ROOT / 'packages/agentstack_mail/src'))
-    from agentstack_mail import fresh_harness, fresh_proxy
-
-    async def owner(_):
-        return {'agent_name': 'FixtureChild'}
-
-    monkeypatch.setattr(fresh_proxy, 'verified_owner', owner)
-    monkeypatch.setenv('AGENTSTACK_CLAUDE_JSON', str(tmp_path / 'no-settings.json'))
-    monkeypatch.setenv('AGENTSTACK_DSH_APPROVAL_MODE', 'danger-full-access')
-    selection = dict(manifest_file=str(dsh_runtime.manifest.resolve()), backend_id='strata')
-    runner, _, pins = fresh_harness.selection(ROOT, 'dsh', dsh_runtime.doc['model'], selection)
-    settings = {'model': dsh_runtime.doc['model'], 'spec': {'selection': selection, 'pins': pins}, 'runner': runner}
-    client = SimpleNamespace(path=tmp_path / 'context.json')
-    run = tmp_path / 'run'
-    run.mkdir()
-    plan = fresh_harness.plan(client, ROOT, 'dsh', settings, run, tmp_path, '', None, child=True)
-    assert plan['env']['DSH_PERMISSION_MODE'] == 'danger-full-access'
-    assert harness_child.read(run / 'managed/input.json')['fresh_child'] is True
-    resumed = tmp_path / 'resumed'
-    resumed.mkdir()
-    legacy = fresh_harness.plan(client, ROOT, 'dsh', settings, resumed, tmp_path, '', 'fixture-session', child=True)
-    assert legacy['env']['DSH_PERMISSION_MODE'] == 'workspace-write'
-
-
-def test_fresh_spawn_rejects_missing_reviewer_before_registration(tmp_path, monkeypatch, dsh_runtime):
-    monkeypatch.syspath_prepend(str(ROOT / 'packages/agentstack_mail/src'))
-    from dashboard import fresh_backend
-
-    async def roster():
-        return {'agents': []}
-
-    async def prepare(*args, **kwargs):
-        pytest.fail('invalid reviewer configuration reached registration')
-
-    monkeypatch.setattr(fresh_backend, 'prepare', prepare)
-    monkeypatch.setenv('AGENTSTACK_MANAGED_SPAWN_CONFIG', str(dsh_runtime.manifest))
-    backend = object.__new__(fresh_backend.Backend)
-    backend.client = SimpleNamespace()
-    backend.root = ROOT
-    backend.roster = roster
-    model = dsh_runtime.doc['model']
-    spec = server.SpawnLaunchSpec('strata', 'dsh', model, 'unused')
-    payload = dict(standalone=True, name='FixtureChild', task='Fixture', dir=str(tmp_path),
-                   provider='strata', model=model, harness='dsh', dsh_approval_mode='auto-review')
-    dsh_runtime.reviewer.unlink()
-    with pytest.raises(fresh_backend.B1Error, match='FRESH_HARNESS_CONFIGURE_REQUIRED'):
-        asyncio.run(backend.spawn(payload, spec, [tmp_path]))
 
 
 def test_approval_control_preserves_the_dashboard_theme_inventory():

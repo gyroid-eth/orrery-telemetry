@@ -1,11 +1,8 @@
 """A confirmed session action must reach only the launch the user saw."""
-import asyncio
 from types import SimpleNamespace
 
 import pytest
 
-from agentstack_mail.fresh_targets import Targets
-from agentstack_mail.storage_origin_contract import B1Error
 from dashboard import server
 
 
@@ -52,21 +49,3 @@ def test_legacy_exit_refuses_a_replacement_without_typing(monkeypatch, replace):
 def test_stopped_permission_request_does_not_match_a_new_tmux_session(monkeypatch):
     monkeypatch.setattr(server, "tmux_state", lambda: {SESSION:PANE})
     assert not server._expected_action_launch(SESSION, "stopped", "codex", allow_stopped=True)
-
-
-@pytest.mark.parametrize("ended", [False, True])
-def test_fresh_exit_refuses_another_launch_of_the_same_mail_agent(ended):
-    target = Targets.__new__(Targets)
-    row = dict(session=SESSION, mail_instance_id="1"*32, mail_agent_id=7)
-    effects = []
-
-    async def current(query):
-        assert query == row
-        return SimpleNamespace(signature="b"*64, ended=object() if ended else None)
-
-    target.select = current
-    target.pane = lambda *_: effects.append("pane")
-    target.cleanup = lambda *_a, **_kw: effects.append("cleanup")
-    with pytest.raises(B1Error, match="FRESH_TMUX_TARGET_CHANGED"):
-        asyncio.run(target.exit(row, expected_start="a"*64))
-    assert effects == []

@@ -15,7 +15,6 @@ from hooks import child_tools, screen_state
 @pytest.fixture(autouse=True)
 def clear_probe_cache(monkeypatch):
     screen_state._PROBE_CACHE.clear()
-    monkeypatch.delenv("AGENTSTACK_FRESH_PYTHON", raising=False)
     monkeypatch.delenv("AGENTSTACK_MAIL_ENROLL_BIN", raising=False)
     monkeypatch.delenv("AGENTSTACK_MAIL_ENV", raising=False)
 

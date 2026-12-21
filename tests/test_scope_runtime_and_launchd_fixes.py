@@ -1318,8 +1318,6 @@ def test_explicit_candidate_venv_stays_unmanaged_across_two_installs(tmp_path):
             f"BIN_DIR={shlex.quote(str(render_dir / 'lib'))}",
             f"PYTHON_BIN={shlex.quote(sys.executable)}",
             "AGENTSTACK_RUNTIME_MODE=legacy",
-            "AGENTSTACK_FRESH_SERVER_CONFIG=''",
-            "ORRERY_FRESH_MAIL_INSTANCE_ID=''",
             render,
             "render_native_mail_runner",
             # Second install has no explicit flag, but it adopts the same venv;
@@ -1416,8 +1414,6 @@ def test_managed_candidate_venv_provenance_survives_a_new_render(tmp_path):
             f"BIN_DIR={shlex.quote(str(render_dir / 'lib'))}",
             f"PYTHON_BIN={shlex.quote(sys.executable)}",
             "AGENTSTACK_RUNTIME_MODE=legacy",
-            "AGENTSTACK_FRESH_SERVER_CONFIG=''",
-            "ORRERY_FRESH_MAIL_INSTANCE_ID=''",
             render,
             "render_native_mail_runner",
             "NATIVE_MAIL_DEPLOYMENT_IDENTIFIED=true",

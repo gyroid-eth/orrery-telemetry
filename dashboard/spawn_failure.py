@@ -149,24 +149,6 @@ _DETAIL_CODES = (
 )
 _REQUEST_ERRORS = re.compile(r"^(?:unknown spawn fields\b|\w+ must be (?:a |an )?\w+$"
                              r"|task (?:description |is )?required|parent name invalid|resources required)")
-_FRESH_ERRORS = {
-    "FRESH_SPAWN_DIRECTORY_REQUIRED": "launch_folder",
-    "FRESH_SPAWN_DIRECTORY_INVALID": "launch_folder",
-    "FRESH_SPAWN_DIRECTORY_OUTSIDE_ROOTS": "launch_folder",
-    "FRESH_SPAWN_NAME_REQUIRED": "agent_name",
-    "FRESH_SPAWN_NAME_INVALID": "agent_name",
-    "FRESH_SPAWN_NAME_OCCUPIED": "agent_name",
-    "FRESH_SPAWN_FIELDS_INVALID": "request_rejected",
-    "FRESH_SPAWN_ARGUMENTS_INVALID": "request_rejected",
-    "FRESH_SPAWN_FEATURE_UNAVAILABLE": "request_rejected",
-    "FRESH_SPAWN_ANNOTATION_UNAVAILABLE": "request_rejected",
-    "FRESH_LOGICAL_PARENT_CONFLICT": "request_rejected",
-    "FRESH_LOGICAL_PARENT_REQUIRED": "request_rejected",
-    "FRESH_CHILD_TASK_INVALID": "request_rejected",
-    "FRESH_CHILD_RESOURCES_REQUIRED": "request_rejected",
-    "FRESH_SPAWN_PREPARED_NOT_CONFIRMED": "launch_unconfirmed",
-    "FRESH_DASHBOARD_UNAVAILABLE": "dashboard_unavailable",
-}
 _RESULT_ERROR_CODES = {
     "launch_directory": "launch_folder",
     "connection_workspace_not_allowed": "launch_folder",
@@ -207,8 +189,6 @@ def from_log(text: str) -> dict | None:
 
 
 def _code_from_error(error: str) -> str:
-    if error in _FRESH_ERRORS:
-        return _FRESH_ERRORS[error]
     if error == "not_running":
         return "browser_setup"
     for prefixes, code in _ERROR_CODES:
