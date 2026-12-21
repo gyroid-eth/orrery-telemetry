@@ -63,3 +63,16 @@
  .mobile .conversation-voice-source[aria-expanded=true]::after{animation:voice-detail-in 150ms ease-out}
  @keyframes voice-detail-in{from{opacity:0;transform:translateY(4px)}}
 }
+.voice-install {padding:2px var(--voice-inset) 4px}
+.voice-install .voice-note {padding-inline:0;margin-bottom:6px;color:var(--ink)}
+.voice-install-actions {display:flex;gap:8px;flex-wrap:wrap}
+.mobile .voice-install-btn {
+ flex:1 1 auto;min-height:var(--voice-hit);padding:0 12px;border-radius:10px;
+ border:1px solid var(--hair);background:var(--bg);color:var(--ink);
+ font:600 13px/1 var(--reader-sans);touch-action:manipulation;white-space:nowrap;
+}
+.mobile .voice-install-primary {
+ border-color:color-mix(in srgb,var(--amber) 55%,var(--hair));
+ background:color-mix(in srgb,var(--amber) 16%,transparent);color:var(--amber);
+}
+.mobile .voice-install-btn:active {transform:scale(.97)}

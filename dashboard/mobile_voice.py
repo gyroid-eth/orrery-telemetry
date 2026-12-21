@@ -14,10 +14,13 @@ import socket
 import sys
 import threading
 from contextlib import closing, suppress
+from urllib.parse import urlsplit
 
 WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 COMMANDS = {b'barge_in', b'playback', b'playback_end', b'reply', b'tts:on', b'tts:off',
             b'tts:next', b'language:auto', b'language:ja', b'language:en'}
+OPTIONAL_INSTALL_COMMANDS = {b'install', b'skip_install'}
+LANGUAGE_QUERY = re.compile(r'language=(?:auto|ja|en)')
 
 
 def valid_upgrade(headers):
@@ -56,7 +59,83 @@ PLAYBACK_EVENTS = {b'playback_failed', b'tts_failed', b'session_closed', b'sessi
                    b'mode_change', b'confirmation_timeout', b'clip_timeout', b'context_interrupted', b'generation_mismatch'}
 
 
-def upload(reader, upstream):
+class _OptionalInstallGate:
+    """Allow one `install` or `skip_install` only after an unfragmented optional install event."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._allowed = False
+        self._buf = bytearray()
+        self._skip = 0
+
+    def consume(self):
+        with self._lock:
+            if not self._allowed:
+                return False
+            self._allowed = False
+            return True
+
+    def observe(self, chunk):
+        # Parse complete, unfragmented server->client frames only. Fragmented,
+        # oversized (>8192), or masked frames fail closed (never grant install).
+        if self._skip < 0:
+            return
+        view = memoryview(chunk)
+        pos = 0
+        while pos < len(view):
+            if self._skip:
+                take = min(self._skip, len(view) - pos)
+                self._skip -= take
+                pos += take
+                continue
+            self._buf.extend(view[pos:])
+            pos = len(view)
+            while len(self._buf) >= 2:
+                b0, b1 = self._buf[0], self._buf[1]
+                if b1 & 0x80:
+                    self._skip = -1
+                    self._buf.clear()
+                    return
+                fin = bool(b0 & 0x80)
+                opcode = b0 & 0x0F
+                length = b1 & 0x7F
+                head = 2
+                if length == 126:
+                    if len(self._buf) < 4:
+                        break
+                    length = int.from_bytes(self._buf[2:4], 'big')
+                    head = 4
+                elif length == 127:
+                    if len(self._buf) < 10:
+                        break
+                    length = int.from_bytes(self._buf[2:10], 'big')
+                    head = 10
+                if len(self._buf) < head + length:
+                    if head + length > 8192:
+                        self._skip = head + length - len(self._buf)
+                        self._buf.clear()
+                    break
+                payload = bytes(self._buf[head:head + length])
+                del self._buf[:head + length]
+                if fin and opcode == 1:
+                    self._handle_text(payload)
+
+    def _handle_text(self, payload):
+        try:
+            event = json.loads(payload)
+        except (ValueError, UnicodeDecodeError):
+            return
+        if not isinstance(event, dict):
+            return
+        if event.get('install') and event.get('optional') is True:
+            with self._lock:
+                self._allowed = True
+        elif 'install' in event or 'ready' in event or 'error' in event or 'restart_cpu' in event:
+            with self._lock:
+                self._allowed = False
+
+
+def upload(reader, upstream, gate=None):
     active = False
     reported = set()
 
@@ -76,12 +155,12 @@ def upload(reader, upstream):
                 active = False
 
     try:
-        _upload(reader, upstream, report)
+        _upload(reader, upstream, report, gate)
     finally:
         report(b'disconnected')
 
 
-def _upload(reader, upstream, report):
+def _upload(reader, upstream, report, gate=None):
     while True:
         header = reader.read(2)
         if len(header) != 2 or not header[1] & 128:
@@ -113,8 +192,11 @@ def _upload(reader, upstream, report):
                 continue  # Local diagnostics never reach the cockpit.
             if command in {b'playback', b'playback_end', b'barge_in'}:
                 report(b'manual_interrupt' if command == b'barge_in' else command)
-            if command not in COMMANDS and not command.startswith(b'tts:say:Preston:'):
-                return  # In particular, no model installs from the phone.
+            if command in OPTIONAL_INSTALL_COMMANDS:
+                if gate is None or not gate.consume():
+                    return
+            elif command not in COMMANDS and not command.startswith(b'tts:say:Preston:'):
+                return  # In particular, no unprompted model installs from the phone.
         upstream.sendall(header + body)
         if kind == 136:
             return
@@ -122,6 +204,7 @@ def _upload(reader, upstream, report):
 
 def tunnel(handler, upstream, stream):
     done = threading.Event()
+    gate = _OptionalInstallGate()
 
     def shutdown():
         done.set()
@@ -142,7 +225,7 @@ def tunnel(handler, upstream, stream):
 
     def pump():
         try:
-            upload(handler.rfile, upstream)
+            upload(handler.rfile, upstream, gate)
         except OSError:
             pass
         finally:
@@ -156,6 +239,7 @@ def tunnel(handler, upstream, stream):
     sender.start()
     try:
         while data := stream.read1(65536):
+            gate.observe(data)
             handler.wfile.write(data)
     finally:
         shutdown()
@@ -171,10 +255,12 @@ def connect(handler):
     key = handler.headers['Sec-WebSocket-Key']
     accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode('ascii')).digest()).decode('ascii')
     started = False
+    query = urlsplit(handler.path).query
+    suffix = '?' + query if LANGUAGE_QUERY.fullmatch(query) else ''
     try:
         token = ticket(port, origin)
         with socket.create_connection(('127.0.0.1', port), timeout=5) as upstream:
-            upstream.sendall((f'GET /voice/ws HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n'
+            upstream.sendall((f'GET /voice/ws{suffix} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n'
                               'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
                               f'Sec-WebSocket-Key: {key}\r\n\r\n').encode('ascii'))
             with http.client.HTTPResponse(upstream) as response:

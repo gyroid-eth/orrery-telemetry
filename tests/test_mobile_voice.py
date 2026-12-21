@@ -67,7 +67,7 @@ class Gateway(BaseHTTPRequestHandler):
         if self.path == '/voice_worklet.js':
             self.respond(b'// capture', 'text/javascript')
             return
-        if self.path != '/voice/ws':
+        if self.path.split('?', 1)[0] != '/voice/ws':
             self.send_error(404)
             return
         assert self.headers['Origin'] == 'http://' + self.headers['Host']
@@ -113,7 +113,7 @@ def reader(port, enabled=True):
     return relay.make_server(config, store=Store(), test_port=0)
 
 
-@pytest.mark.parametrize('command', [b'install', b'tts:install', b'unknown', b'tts:say:Other:hello', b'language:fr'])
+@pytest.mark.parametrize('command', [b'install', b'skip_install', b'tts:install', b'unknown', b'tts:say:Other:hello', b'language:fr'])
 def test_no_model_management_from_phone(command):
     from dashboard.mobile_voice import upload
     # A masked installation request must never reach the cockpit.
@@ -161,6 +161,108 @@ def test_voice_language_selection_and_persistence():
         assert all(f == b'' for f in gateway.frames if isinstance(f, bytes))
 
 
+def _server_text(event, fin=True):
+    body = json.dumps(event).encode()
+    assert len(body) < 126
+    return bytes([(0x80 if fin else 0x00) | 1, len(body)]) + body
+
+
+def _client_text(command):
+    return bytes([129, 128 + len(command)]) + bytes(4) + command
+
+
+def test_optional_install_gate_allows_only_once():
+    from dashboard.mobile_voice import _OptionalInstallGate, upload
+
+    for command in (b'install', b'skip_install'):
+        gate = _OptionalInstallGate()
+        sent = []
+
+        class Upstream:
+            def sendall(self, data):
+                sent.append(data)
+
+        # Unprompted, mandatory, fragmented, or superseded by ready: all blocked.
+        upload(io.BytesIO(_client_text(command)), Upstream(), gate)
+        assert sent == []
+        gate.observe(_server_text({'install': '1.6 GB'}))
+        upload(io.BytesIO(_client_text(command)), Upstream(), gate)
+        assert sent == []
+        gate.observe(_server_text({'install': '350 MB', 'optional': True}, fin=False))
+        upload(io.BytesIO(_client_text(command)), Upstream(), gate)
+        assert sent == []
+        gate.observe(_server_text({'install': '350 MB', 'optional': True}))
+        gate.observe(_server_text({'ready': 'MLX'}))
+        upload(io.BytesIO(_client_text(command)), Upstream(), gate)
+        assert sent == []
+        # Skip an oversized binary frame (>8192) then accept one optional install event.
+        big_len = 9000
+        gate.observe(bytes([130, 126]) + big_len.to_bytes(2, 'big') + bytes(4000))
+        gate.observe(bytes(5000) + _server_text({'install': '350 MB', 'optional': True}))
+        # First command passes; second is immediately rejected.
+        upload(io.BytesIO(_client_text(command) + _client_text(command)), Upstream(), gate)
+        assert sent == [_client_text(command)]
+
+
+@pytest.mark.parametrize('case', ['kanaria-skip', 'kanaria-install', 'kanaria-mandatory'])
+def test_kanaria_install_and_skip_round_trip(case):
+    if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
+        pytest.skip('Node with WebSocket required')
+
+    class KanariaGateway(Gateway):
+        def do_GET(self):
+            if self.path == '/voice_worklet.js':
+                self.respond(b'// capture', 'text/javascript')
+                return
+            assert self.path == '/voice/ws?language=ja', self.path
+            self.server.paths.append(self.path)
+            key = self.headers['Sec-WebSocket-Key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+            self.send_response(101)
+            self.send_header('Upgrade', 'websocket')
+            self.send_header('Connection', 'Upgrade')
+            self.send_header('Sec-WebSocket-Accept', base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())
+            self.end_headers()
+            self.close_connection = True
+            self.connection.settimeout(6)
+            assert frame(self.rfile) == 'a' * 43
+            if case == 'kanaria-mandatory':
+                self.send({'install': '1.6 GB'})
+                return
+            self.send({'install': '350 MB', 'optional': True})
+            while (value := frame(self.rfile)) is not None:
+                self.server.frames.append(value)
+                if value == 'language:ja':
+                    continue
+                if value == 'skip_install':
+                    self.send({'progress': 'Japanese model skipped · using Whisper'})
+                elif value == 'install':
+                    self.send({'progress': 'Downloading Kanaria'})
+                    self.send({'progress': 'Japanese model unavailable (RuntimeError) · using Whisper'})
+                else:
+                    return
+                self.send({'ready': 'CPU-Light'})
+                break
+            while (nxt := frame(self.rfile)) is not None:
+                self.server.frames.append(nxt)
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), KanariaGateway) as gateway, serving(gateway) as upstream:
+        gateway.frames = []
+        gateway.paths = []
+        with serving(reader(upstream)) as port:
+            result = subprocess.run(
+                ['node', str(Path(__file__).with_name('mobile_voice.mjs')), str(port), case],
+                capture_output=True, text=True, timeout=15, check=True)
+        assert case + ' ok' in result.stdout
+        assert gateway.paths == ['/voice/ws?language=ja']
+        texts = [f for f in gateway.frames if isinstance(f, str)]
+        if case == 'kanaria-skip':
+            assert texts == ['language:ja', 'skip_install']
+        elif case == 'kanaria-install':
+            assert texts == ['language:ja', 'install']
+        else:
+            assert texts == []
+
+
 def test_only_authenticated_reader_can_upgrade():
     with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as gateway, serving(gateway) as upstream:
         for enabled in [True, False]:
@@ -191,6 +293,12 @@ def test_only_authenticated_reader_can_upgrade():
                 if enabled:
                     assert result.read() == b'// capture'
                 conn.close()
+                for bad_path in ['/view/voice/ws?language=fr', '/view/voice/ws?language=ja&x=1',
+                                 '/view/voice/worklet.js?language=ja']:
+                    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+                    conn.request('GET', bad_path, headers=HEADERS)
+                    assert conn.getresponse().status in (400, 403, 404)
+                    conn.close()
 
 
 def test_reader_voice_matrix():

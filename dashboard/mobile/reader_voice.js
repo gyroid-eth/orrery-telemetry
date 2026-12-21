@@ -74,9 +74,9 @@
     return;
    }
    const line=element('div','voice-row'),summary=element('div','voice-summary');
-   const status=element('strong','voice-status',s.status);
-   status.setAttribute('role','status');
-   summary.append(status,element('span','voice-mode',s.chat?'Converse':'Dictation'));
+   const stateLabel=element('strong','voice-status',s.status);
+   stateLabel.setAttribute('role','status');
+   summary.append(stateLabel,element('span','voice-mode',s.chat?'Converse':'Dictation'));
    const meter=element('div','voice-meter');
    s.bars=[5,11,18,10,24,16,8,14,5].map(height=>{
     const bar=element('i','');bar.style.height=(s.speech?height:3)+'px';meter.append(bar);return bar;
@@ -94,7 +94,27 @@
    settingsButton.setAttribute('aria-expanded',String(details));
    line.append(summary,meter,modes,settingsButton);
    dock.append(line);
-   if(details){
+   if(s.optionalInstall){
+    const prompt=element('div','voice-install');
+    prompt.append(element('div','voice-note','Install Kanaria (JA) · ~'+s.optionalInstall));
+    const actions=element('div','voice-install-actions');
+    function respond(command,note,timeoutMs){
+     if(!valid(s)||!s.optionalInstall||s.ws?.readyState!==WebSocket.OPEN)return;
+     s.optionalInstall='';
+     clearTimeout(s.timeout);
+     s.timeout=setTimeout(()=>{if(session===s)close('Voice startup timed out.')},timeoutMs);
+     s.ws.send(command);
+     status(s,'Starting',note);
+     paint();
+    }
+    const skip=element('button','voice-install-btn','Skip & use Whisper');
+    skip.type='button';skip.onclick=()=>respond('skip_install','Loading models',300000);
+    const install=element('button','voice-install-btn voice-install-primary','Install & Start');
+    install.type='button';install.onclick=()=>respond('install','Preparing voice setup',1800000);
+    actions.append(skip,install);
+    prompt.append(actions);
+    dock.append(prompt);
+   }else if(details){
     const options=element('div','voice-row');
     function speed(delta){
      rate=Math.max(5,Math.min(20,rate+delta));
@@ -296,8 +316,26 @@
    }
    const event=JSON.parse(data);
    if(event.error||event.restart_cpu){close('Voice unavailable. Check cockpit.');return}
-   if(event.install){close('Set up voice in cockpit first.');return}
+   if(event.install){
+    if(event.optional===true&&typeof event.install==='string'){
+     s.optionalInstall=event.install;
+     clearTimeout(s.timeout);
+     s.timeout=setTimeout(()=>{if(session===s)close('Voice startup timed out.')},300000);
+     status(s,'Starting');
+     paint();
+     return;
+    }
+    close('Set up voice in cockpit first.');
+    return;
+   }
+   if(event.progress){
+    clearTimeout(s.timeout);
+    s.timeout=setTimeout(()=>{if(session===s)close('Voice startup timed out.')},1800000);
+    status(s,'Starting',String(event.progress));
+    return;
+   }
    if(event.ready&&!s.ready){
+    s.optionalInstall='';
     s.ready=true;clearTimeout(s.timeout);
     if(s.chat)prepareSpeech(s);
     else{capture(s,'listen');status(s,'Ready')}
@@ -386,7 +424,8 @@
     node.port.onmessage=({data})=>{
      try{audio(s,data)}catch(_){if(session===s){diagnostic(s,'playback_failed');close('Voice interrupted. Check Reader.')}}
     };
-    const ws=s.ws=new WebSocket('wss://'+location.host+'/view/voice/ws');
+    const lang=currentLanguage();
+    const ws=s.ws=new WebSocket('wss://'+location.host+'/view/voice/ws'+(lang?'?language='+lang:''));
     ws.binaryType='arraybuffer';
     ws.onopen=()=>{
      const value=currentLanguage();
