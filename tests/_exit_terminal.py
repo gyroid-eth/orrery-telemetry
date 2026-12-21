@@ -119,7 +119,7 @@ class ExitPane:
 
 class ExitTerminal(ExitPane):
     def __init__(self, monkeypatch, server, name, *, created=17, **options):
-        tmux = server._MODE_API["runtime_tmux_api"]()
+        tmux = server._runtime_tmux_api()
         submission = tmux["module_api"]("pane_submission")
         super().__init__(submission, **options)
         self.name = name

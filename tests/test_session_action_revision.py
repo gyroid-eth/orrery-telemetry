@@ -43,7 +43,7 @@ def test_legacy_exit_refuses_a_replacement_without_typing(monkeypatch, replace):
     monkeypatch.setattr(server, "lookup_agent", lambda name: dict(category="agent", program="codex"))
     monkeypatch.setattr(server, "_tmux", lambda args: f"{SESSION}|1200|52|%7")
     monkeypatch.setattr(server, "_tmux_run", lambda *a, **kw: SimpleNamespace(stdout="codex"))
-    monkeypatch.setitem(server._MODE_API, "runtime_tmux_api", lambda: {"submit_terminal_exit": submit})
+    monkeypatch.setattr(server, "_runtime_tmux_api", lambda: {"submit_terminal_exit": submit})
 
     assert server.do_exit(SESSION, expected_start=expected)["ok"] is False
     assert effects == []

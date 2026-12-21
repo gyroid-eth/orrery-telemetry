@@ -882,16 +882,20 @@ def submit_terminal_text(command, admit, pane, text, *, activity=None):
     return _text_refusal(reason)
 
 
+def _digest(value):
+    encoded = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
 def identity_digest(target,principal,proof):
-    return module_api('runtime_delivery')['digest'](
-        dict(version=1,target=target,principal=principal,proof=proof))
+    return _digest(dict(version=1,target=target,principal=principal,proof=proof))
 
 
 def target_digest(target,principal,proof,readiness,screen=None,provider=None):
     """Compact binds input/context evidence, never unrelated terminal prose."""
     suffix = (module_api('terminal_state')['prompt_suffix'](screen,provider)
               if screen is not None else None)
-    return module_api('runtime_delivery')['digest'](dict(
+    return _digest(dict(
         version=1,identity_sha256=identity_digest(target,principal,proof),
         readiness=readiness,input_suffix=suffix))
 
