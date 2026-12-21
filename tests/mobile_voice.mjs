@@ -44,7 +44,7 @@ function voiceTagDisplay(){
   body:text=>{const e=new Element();e.className='conversation-text';e.textContent=text;return e},
   speaker:()=>new Element(),
   provider:'Claude',terminalCSI:/$^/,
-  list,pending:[],pendingRows:new WeakMap(),document:{activeElement:null},
+  list,pending:[],pendingRows:new WeakMap(),document:{activeElement:null,createElementNS:()=>new Element()},
   keepPending:noop,activity:noop,paintQueueAction:noop,updateReferenceCards:noop,
   chip:()=>new Element(),File:class{}};
  const start=conversation.indexOf('const VOICE_TAG=');

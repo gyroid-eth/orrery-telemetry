@@ -1184,7 +1184,11 @@ function markVoice(row,content,at){
  button.setAttribute('aria-expanded','false');
  const time=clock(at);
  button.dataset.detail=button.title+(time?' · '+time:'');
- button.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></svg>';
+ const ns='http://www.w3.org/2000/svg';
+ const svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+ svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+ path.setAttribute('d','M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6');
+ svg.append(path);button.append(svg);
  const show=open=>{
   button.setAttribute('aria-expanded',String(open));
   button.setAttribute('aria-label',open?button.dataset.detail:'Voice input');
