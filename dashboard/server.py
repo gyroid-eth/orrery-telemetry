@@ -17048,40 +17048,42 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
 
     if pane_cmd in _SHELL_PROCS and target["category"] == "finished" and not agent_proc:
         return {"ok": False, "error": "The agent has already exited. Close the remaining shell from its terminal."}
-    if program.startswith("antigravity"):
-        quota_capture = _tmux_run(
-            ['capture-pane', '-p', '-t', pane],
-            timeout=3, capture_output=True, text=True,
-        )
-        if (quota_capture.returncode == 0
-                and terminal_state.agy_quota_limit(quota_capture.stdout or "") is not None):
-            provider_pid = _fresh_agent_process_pid(session, program)
-            if provider_pid is None or observed_target() != observed or not same_launch():
-                return {
-                    "ok": False,
-                    "error": "Antigravity process could not be revalidated; refusing to signal",
-                }
-            try:
-                os.kill(provider_pid, signal.SIGTERM)
-            except ProcessLookupError:
-                return {
-                    "ok": False,
-                    "error": "Antigravity process exited before the terminate signal could be sent",
-                }
-            except OSError as exc:
-                return {"ok": False, "error": f"Antigravity terminate failed: {exc}"}
-            actions.extend(["quota-limit", "terminate-sent"])
-            return {"ok": True, "session": session, "actions": actions}
     interrupt_key = None
     if verified_program in harness_runtime.HARNESSES:
         interrupt_key = "C-c" if program == "hermes" else "Escape"
-    error, interrupted = _MODE_API['runtime_tmux_api']()['submit_terminal_exit'](
+    tmux_api = _MODE_API['runtime_tmux_api']()
+    error, interrupted = tmux_api['submit_terminal_exit'](
         lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
         lambda: observed_target() == observed and same_launch(), pane, interrupt_key=interrupt_key,
         activity=lambda screen: harness_activity.parse_activity(screen, program),
         on_refusal=lambda reason, frame: _write_exit_refusal_frame(
             session, reason, frame, harness=program))
     if error:
+        if (program.startswith("antigravity")
+                and error == tmux_api['EXIT_INPUT_UNCONFIRMED']):
+            quota_capture = _tmux_run(
+                ['capture-pane', '-p', '-t', pane],
+                timeout=3, capture_output=True, text=True,
+            )
+            if (quota_capture.returncode == 0
+                    and terminal_state.agy_quota_limit(quota_capture.stdout or "") is not None):
+                provider_pid = _fresh_agent_process_pid(session, program)
+                if provider_pid is None or observed_target() != observed or not same_launch():
+                    return {
+                        "ok": False,
+                        "error": "Antigravity process could not be revalidated; refusing to signal",
+                    }
+                try:
+                    os.kill(provider_pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    return {
+                        "ok": False,
+                        "error": "Antigravity process exited before the terminate signal could be sent",
+                    }
+                except OSError as exc:
+                    return {"ok": False, "error": f"Antigravity terminate failed: {exc}"}
+                actions.extend(["quota-limit", "terminate-sent"])
+                return {"ok": True, "session": session, "actions": actions}
         return {"ok": False, "error": error}
     if interrupted:
         actions.append("interrupted")

@@ -796,9 +796,9 @@ def spawn_prompt_ready(text):
 
 
 _AGY_QUOTA_HEADING_RE = re.compile(
-    r"\bantigravity\s+cli\s+quota\s+limit\s+reached\b", re.IGNORECASE)
+    r"antigravity\s+cli\s+quota\s+limit\s+reached", re.IGNORECASE)
 _AGY_QUOTA_BODY_RE = re.compile(
-    r"\bquota\s+limit\s+reached(?:\s*\([^)\n]{1,64}\))?", re.IGNORECASE)
+    r"quota\s+limit\s+reached(?:\s*\([^)\n]{1,64}\))?", re.IGNORECASE)
 _AGY_QUOTA_RESET_RE = re.compile(
     r"\bwait\s+until\s+quota\s+resets(?:\s+at)?\s+"
     r"("
@@ -809,55 +809,160 @@ _AGY_QUOTA_RESET_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
+_AGY_QUOTA_CONTROLS_RE = re.compile(
+    r"(?:keyboard:\s*)?↑/?↓\s+navigate\s+(?:[·•]\s+)?enter\s+(?:select|confirm)"
+    r"(?:\s+[·•]\s+esc\s+(?:cancel|exit|quit|back))?",
+    re.IGNORECASE,
+)
+_AGY_QUOTA_OPTION_RE = re.compile(r"([>›❯]\s+)?([1-9]\d?)[.)]\s+\S.*")
+_AGY_QUOTA_BAD_PREFIX_RE = re.compile(
+    r"^(?:[+❯›]|-(?!-)|@@\s|diff\s+--git\b|>(?!\s*[1-9]\d?[.)]\s))")
 
 
-def _has_composer_or_work_after(lines):
-    """True when active work or a framed prompt composer sits below a message."""
+def _strip_box(row):
+    text = row.strip()
+    if len(text) >= 2 and text[0] == "│" and text[-1] == "│":
+        return text[1:-1].strip()
+    return text
+
+
+def _has_unmatched_fence(lines):
+    """True when a code fence is open or its opener was clipped off the top."""
+    fence = ""
+    for line in lines:
+        marker = _PANE_CODE_FENCE_RE.fullmatch(line)
+        if not marker or (marker[1][0] == "`" and "`" in marker[2]):
+            continue
+        delimiter, info = marker[1], marker[2].strip()
+        if fence and delimiter.startswith(fence) and not info:
+            fence = ""
+        elif not fence:
+            fence = delimiter
+    return bool(fence)
+
+
+def _has_framed_composer(lines):
+    """True when a framed prompt composer (empty or carrying a draft) appears."""
     for index, raw in enumerate(lines):
-        row = raw.strip()
-        if "esc to interrupt" in row.casefold():
-            return True
-        if (re.fullmatch(r">\s?", row)
-                and index > 0 and index + 1 < len(lines)
-                and re.fullmatch(r"[─━]{8,}", lines[index - 1].strip())
-                and re.fullmatch(r"[─━]{8,}", lines[index + 1].strip())):
+        if not re.fullmatch(r"[─━]{8,}", raw.strip()):
+            continue
+        inner = index + 1
+        while inner < len(lines) and not lines[inner].strip():
+            inner += 1
+        if inner >= len(lines) or not re.match(r"^[>❯›](?:\s|$)", lines[inner].strip()):
+            continue
+        end = inner + 1
+        while end < len(lines) and not re.fullmatch(r"[─━]{8,}", lines[end].strip()):
+            end += 1
+        if end < len(lines):
             return True
     return False
 
 
-def agy_quota_limit(text):
-    """Detect Antigravity CLI's quota-limit selection screen.
+def _agy_quota_menu_start(rows):
+    """Start index of the contiguous 1..N option list ending before controls."""
+    selected = 0
+    index = len(rows) - 1
+    numbers = []
+    while index > 0:
+        row = rows[index - 1]
+        match = _AGY_QUOTA_OPTION_RE.fullmatch(row)
+        if match:
+            index -= 1
+            selected += bool(match[1])
+            numbers.append(int(match[2]))
+            continue
+        if (index >= 2 and rows[index - 1]
+                and not _AGY_QUOTA_BAD_PREFIX_RE.match(row)
+                and not _AGY_QUOTA_HEADING_RE.search(row)
+                and not _AGY_QUOTA_BODY_RE.search(row)
+                and _AGY_QUOTA_OPTION_RE.fullmatch(rows[index - 2])):
+            index -= 1
+            continue
+        break
+    if selected == 1 and len(numbers) >= 2 and numbers == list(range(len(numbers), 0, -1)):
+        return index
+    return None
 
-    Returns ``{"reset": <bounded time or "">}`` when the screen is active, or
-    ``None``.  Reads only visible terminal text and ignores fenced code blocks
-    and text followed by active work or a framed input prompt.
+
+def agy_quota_limit(text):
+    """Detect Antigravity CLI's active quota-limit selection screen.
+
+    Requires the modal's own navigation/select controls, a contiguous 1..N
+    option list with a single cursor, and the quota-limit notice directly above
+    those options.  Returns ``{"reset": <bounded time or "">}`` or ``None``.
     """
     if not isinstance(text, str) or not text:
         return None
     lines = normalize(text).splitlines()
-    window_start = max(0, len(lines) - 45)
+    if _has_unmatched_fence(lines):
+        return None
     fenced = pane_fenced_rows(lines)
-    visible = [lines[i] for i in range(window_start, len(lines)) if i not in fenced]
-    if not visible:
+    window_start = max(0, len(lines) - 45)
+    indexed = [(i, _strip_box(lines[i])) for i in range(window_start, len(lines)) if lines[i].strip()]
+    if not indexed:
         return None
-    joined = " ".join(line.strip() for line in visible if line.strip())
-    if _AGY_QUOTA_BODY_RE.search(joined) is None:
+    # Peel off at most one trailing Antigravity status footer line.
+    if _agy_status_current([indexed[-1][1]]):
+        indexed = indexed[:-1]
+    if len(indexed) < 4:
         return None
-    heading = _AGY_QUOTA_HEADING_RE.search(joined)
-    reset_match = _AGY_QUOTA_RESET_RE.search(joined)
-    if heading is None and reset_match is None:
+    tail_rows = [row for _, row in indexed]
+    if (agy_url_approval(tail_rows) or agy_mcp_approval(tail_rows)
+            or agy_command_approval(tail_rows) or approval_menu(lines[window_start:])):
         return None
-    marker_idx = -1
-    for i, raw in enumerate(visible):
-        stripped = raw.strip()
-        if (_AGY_QUOTA_BODY_RE.search(stripped)
-                or _AGY_QUOTA_HEADING_RE.search(stripped)
-                or _AGY_QUOTA_RESET_RE.search(stripped)):
-            marker_idx = i
-    if marker_idx >= 0:
-        if _has_composer_or_work_after(visible[marker_idx + 1:]):
+    if any("esc to interrupt" in row.casefold() for row in tail_rows[-6:]):
+        return None
+    if _has_framed_composer(lines[max(0, len(lines) - 16):]):
+        return None
+    if (any(" ".join(row.split()).casefold() == "mcp servers" for row in tail_rows[-12:])
+            and re.search(r"\besc\s+exit\b", tail_rows[-1], re.I)):
+        return None
+    controls = " ".join(tail_rows[-1].split()).replace(" • ", " · ")
+    if not _AGY_QUOTA_CONTROLS_RE.fullmatch(controls):
+        return None
+    menu_start = _agy_quota_menu_start(tail_rows)
+    if menu_start is None or menu_start == 0:
+        return None
+    # Take only the contiguous header block directly above the options.
+    first_option_line = indexed[menu_start][0]
+    header_entries = []
+    blank_gap = 0
+    cursor = first_option_line - 1
+    while cursor >= window_start and len(header_entries) < 6:
+        raw = lines[cursor]
+        if not raw.strip():
+            blank_gap += 1
+            if header_entries or blank_gap > 1:
+                break
+            cursor -= 1
+            continue
+        stripped = _strip_box(raw)
+        if re.fullmatch(r"[─━╭╮╰╯═]+", stripped):
+            break
+        header_entries.append((cursor, stripped))
+        cursor -= 1
+    header_entries.reverse()
+    if not header_entries:
+        return None
+    block_start = header_entries[0][0]
+    if any(i in fenced for i in range(block_start, indexed[-1][0] + 1)):
+        return None
+    option_entries = indexed[menu_start:-1]
+    for _, row in (*header_entries, *option_entries, indexed[-1]):
+        if _AGY_QUOTA_BAD_PREFIX_RE.match(row):
             return None
-    elif _has_composer_or_work_after(visible[-6:]):
+    header_text = " ".join(row for _, row in header_entries)
+    option_text = " ".join(row for _, row in option_entries)
+    body = _AGY_QUOTA_BODY_RE.search(header_text)
+    if body is None:
+        return None
+    heading_line = next((i for i, row in header_entries if _AGY_QUOTA_HEADING_RE.search(row)), None)
+    body_line = next((i for i, row in header_entries if _AGY_QUOTA_BODY_RE.search(row)), None)
+    reset_match = _AGY_QUOTA_RESET_RE.search(header_text) or _AGY_QUOTA_RESET_RE.search(option_text)
+    has_close_heading = (heading_line is not None
+                         and (body_line is None or abs(body_line - heading_line) <= 4))
+    if not has_close_heading and reset_match is None:
         return None
     reset = " ".join(reset_match.group(1).split())[:40] if reset_match else ""
     return {"reset": reset}

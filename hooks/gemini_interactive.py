@@ -91,10 +91,9 @@ def history_helper():
 
 
 def _terminal_state():
-    path = _home() / "dashboard" / "terminal_state.py"
-    if not path.is_file():
-        path = _home() / "bin" / "lib" / "terminal_state.py"
-    return runpy.run_path(str(path))
+    root = _home()
+    library = root / "bin" / "lib" / "terminal_state.py"
+    return runpy.run_path(str(library if library.is_file() else root / "dashboard" / "terminal_state.py"))
 
 
 def _history():
@@ -928,6 +927,7 @@ def _deliver_first_task(process, pane, identity, task_file, menu_file, receipt, 
     menu_visible = False
     mail_state = "unseen"
     quota_limit = _terminal_state()["agy_quota_limit"]
+    next_confirm_capture = 0.0
 
     def check_quota(capture):
         if capture.returncode != 0:
@@ -952,7 +952,10 @@ def _deliver_first_task(process, pane, identity, task_file, menu_file, receipt, 
         if stage == "confirming":
             if receipt.is_file():
                 return
-            check_quota(tmux("capture-pane", "-p", "-t", pane))
+            now = time.monotonic()
+            if now >= next_confirm_capture:
+                check_quota(tmux("capture-pane", "-p", "-t", pane))
+                next_confirm_capture = now + 1.0
             time.sleep(0.15)
             continue
         if not same_pane():

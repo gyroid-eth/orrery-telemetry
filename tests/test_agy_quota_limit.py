@@ -37,8 +37,83 @@ QUOTA_SCREEN_WRAPPED = (
     "Antigravity CLI quota limit reached\n"
     "Quota limit reached (Google AI Ultra) … Wait until quota resets\n"
     "11:25 AM\n"
+    "> 1. Wait until quota resets\n"
+    "  2. Switch model\n"
     "↑/↓ Navigate · enter Select\n"
 )
+
+QUOTA_SCREEN_RESET_IN_OPTION = (
+    "Antigravity CLI quota limit reached\n"
+    "Quota limit reached (Google AI Ultra)\n"
+    "> 1. Wait until quota resets 11:25 AM\n"
+    "  2. Switch model\n"
+    "↑/↓ Navigate · enter Select\n"
+)
+
+FALSE_POSITIVE_SCREENS = [
+    pytest.param(
+        "────────────────────────────────\n"
+        "> Antigravity CLI quota limit reached\n"
+        "  Quota limit reached (Google AI Ultra) … Wait until quota resets 11:25 AM\n"
+        "────────────────────────────────\n"
+        "? for shortcuts  auto · Gemini 4 Helium · high\n",
+        id="draft-in-framed-composer",
+    ),
+    pytest.param(
+        "Task: Fix Antigravity CLI quota limit reached\n"
+        "Quota limit reached (Google AI Ultra) … Wait until quota resets 11:25 AM\n",
+        id="prompt-or-task-display",
+    ),
+    pytest.param(
+        "diff --git a/dashboard/terminal_state.py b/dashboard/terminal_state.py\n"
+        "+Antigravity CLI quota limit reached\n"
+        "+Quota limit reached (Google AI Ultra) … Wait until quota resets 11:25 AM\n"
+        "+> 1. Wait until quota resets\n"
+        "+  2. Switch model\n"
+        "+↑/↓ Navigate · enter Select\n",
+        id="pr-diff-or-log",
+    ),
+    pytest.param(
+        QUOTA_SCREEN
+        + "Run this command?\n"
+        "> 1. Yes, run command\n"
+        "  2. No, cancel\n"
+        "↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\n"
+        "auto · Gemini 4 Helium · high\n",
+        id="approval-below-old-quota-text",
+    ),
+    pytest.param(
+        QUOTA_SCREEN
+        + "MCP Servers\n"
+        "✓ orrery-mail  Tools: send_message\n"
+        "Keyboard: ↑/↓ Navigate  enter Actions  esc Exit\n",
+        id="mcp-menu-below-old-quota-text",
+    ),
+    pytest.param(
+        "Antigravity CLI quota limit reached\n"
+        + ("unrelated output line\n" * 20)
+        + "Quota limit reached (Google AI Ultra)\n"
+        + ("unrelated output line\n" * 10)
+        + "Wait until quota resets 11:25 AM\n"
+        "> 1. Option A\n"
+        "  2. Option B\n"
+        "↑/↓ Navigate · enter Select\n",
+        id="scattered-20-lines-apart",
+    ),
+    pytest.param(
+        "Antigravity CLI quota limit reached\n"
+        + ("unrelated output line\n" * 20)
+        + "Quota limit reached (Google AI Ultra)\n"
+        "> 1. Option A\n"
+        "  2. Option B\n"
+        "↑/↓ Navigate · enter Select\n",
+        id="heading-20-lines-above-body-without-reset",
+    ),
+    pytest.param(
+        QUOTA_SCREEN + "```\n",
+        id="top-clipped-code-fence",
+    ),
+]
 
 
 def _bash_function(name: str, path: pathlib.Path = GEMINI_SPAWN) -> str:
@@ -59,7 +134,15 @@ def test_terminal_state_detects_quota_screen_and_reset_time() -> None:
     assert detect(QUOTA_SCREEN) == {"reset": "11:25 AM"}
     assert detect(QUOTA_SCREEN_NO_RESET) == {"reset": ""}
     assert detect(QUOTA_SCREEN_WRAPPED) == {"reset": "11:25 AM"}
+    assert detect(QUOTA_SCREEN_RESET_IN_OPTION) == {"reset": "11:25 AM"}
     assert detect("\x1b[1;31m" + QUOTA_SCREEN + "\x1b[0m") == {"reset": "11:25 AM"}
+    assert detect(QUOTA_SCREEN + "auto · Gemini 4 Helium · high\n") == {"reset": "11:25 AM"}
+
+
+@pytest.mark.parametrize("screen", FALSE_POSITIVE_SCREENS)
+def test_terminal_state_rejects_review_false_positives(screen: str) -> None:
+    api = runpy.run_path(str(ROOT / "dashboard" / "terminal_state.py"))
+    assert api["agy_quota_limit"](screen) is None
 
 
 @pytest.mark.parametrize("screen", [
@@ -163,8 +246,11 @@ def test_gemini_spawn_script_emits_quota_limit_launch_failure(ready_text: str, e
 
 def test_human_wait_reports_quota_limit_once_with_reset_time(tmp_path) -> None:
     evidence = human_wait.observe(QUOTA_SCREEN, "agy", "wait")
+    evidence_no_reset = human_wait.observe(QUOTA_SCREEN_NO_RESET, "agy", "wait")
     assert isinstance(evidence, human_wait.Screen)
+    assert isinstance(evidence_no_reset, human_wait.Screen)
     assert evidence.kind == "quota_limit"
+    assert evidence_no_reset.kind == "quota_limit"
     assert human_wait.choice_wait(evidence) is True
 
     sent = []
@@ -179,10 +265,15 @@ def test_human_wait_reports_quota_limit_once_with_reset_time(tmp_path) -> None:
         "project_key": "/fixture",
         "generation": "101:$1:17:23",
         "parent": "FixtureParent",
-        "human_wait": evidence,
     }
-    for capture in (0, 10, 20, 30, 40):
-        monitor.tick([{**sample, "capture_id": capture}])
+    for capture, current in (
+        (0, evidence),
+        (10, evidence_no_reset),
+        (20, evidence),
+        (30, evidence_no_reset),
+        (40, evidence),
+    ):
+        monitor.tick([{**sample, "capture_id": capture, "human_wait": current}])
     assert len(sent) == 1
     subject, body = sent[0]
     assert "quota_limit" in subject
@@ -215,6 +306,36 @@ def test_do_exit_terminates_interactive_antigravity_at_quota_screen(monkeypatch,
     assert terminal.mutations == []
 
 
+def test_do_exit_tries_normal_exit_before_quota_termination(monkeypatch, tmp_path) -> None:
+    from _exit_terminal import ExitTerminal
+
+    killed: list[tuple[int, signal.Signals]] = []
+    captures: list[list[str]] = []
+    terminal = ExitTerminal(monkeypatch, server, "FixtureHelium", editor="agy")
+    original_command = terminal.command
+
+    def command(args, **kwargs):
+        if args[0] == "capture-pane":
+            captures.append(list(args))
+        return original_command(args, **kwargs)
+
+    monkeypatch.setattr(server, "_tmux_run", command)
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "lookup_agent", lambda _: {"category": "agent", "attached": False})
+    monkeypatch.setattr(server, "_agent_program", lambda _: "antigravity")
+    monkeypatch.setattr(server, "_tmux_session_env", lambda _s, k: "1" if k in {
+        "AGENTSTACK_RESERVED_IDENTITY", "AGENTSTACK_GEMINI_INTERACTIVE"} else "")
+    monkeypatch.setattr(server, "_fresh_agent_process_pid", lambda *_: 73010)
+    _capture_exit_kills(monkeypatch, killed)
+
+    result = server.do_exit("FixtureHelium")
+
+    assert result["ok"] is True
+    assert "exit-sent" in result["actions"]
+    assert killed == []
+    assert captures == []
+
+
 def test_do_exit_refuses_quota_termination_when_pid_missing(monkeypatch, tmp_path) -> None:
     from _exit_terminal import ExitTerminal
 
@@ -236,3 +357,58 @@ def test_do_exit_refuses_quota_termination_when_pid_missing(monkeypatch, tmp_pat
     assert "could not be revalidated" in result["error"]
     assert killed == []
     assert terminal.mutations == []
+
+
+def test_terminal_state_prefers_bin_lib_over_dashboard(monkeypatch, tmp_path) -> None:
+    bin_lib = tmp_path / "bin" / "lib"
+    dashboard = tmp_path / "dashboard"
+    bin_lib.mkdir(parents=True)
+    dashboard.mkdir(parents=True)
+    (bin_lib / "terminal_state.py").write_text("SOURCE = 'bin_lib'\n", encoding="utf-8")
+    (dashboard / "terminal_state.py").write_text("SOURCE = 'dashboard'\n", encoding="utf-8")
+    monkeypatch.setattr(agy, "_home", lambda: tmp_path)
+    assert agy._terminal_state()["SOURCE"] == "bin_lib"
+    (bin_lib / "terminal_state.py").unlink()
+    assert agy._terminal_state()["SOURCE"] == "dashboard"
+
+
+def test_first_task_throttles_confirming_quota_captures(monkeypatch, tmp_path) -> None:
+    menu, task, receipt = tmp_path / "menu", tmp_path / "task", tmp_path / "acknowledged"
+    clock = [0.0]
+    confirm_captures = 0
+    menu_open = False
+    submitted = False
+
+    def tmux(argv, **kwargs):
+        nonlocal confirm_captures, menu_open, submitted
+        operation = argv[1] if argv[0] == "tmux" else argv[2]
+        if operation == "display-message":
+            return SimpleNamespace(returncode=0, stdout=IDENTITY)
+        if operation == "capture-pane":
+            if submitted:
+                confirm_captures += 1
+                return SimpleNamespace(returncode=0, stdout="? for shortcuts  Gemini 4 Helium · high")
+            if menu_open:
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout="MCP Servers\n✓ orrery-mail  Tools: send_message\nKeyboard: ↑/↓ Navigate  esc Exit",
+                )
+            return SimpleNamespace(returncode=0, stdout="? for shortcuts  Gemini 4 Helium · high")
+        if operation == "submit-input" and argv[-1] == str(menu):
+            menu_open = True
+        elif operation == "send-keys":
+            menu_open = False
+        elif operation == "submit-input" and argv[-1] == str(task):
+            submitted = True
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(agy.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(agy.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(agy.subprocess, "run", tmux)
+    with pytest.raises(ValueError, match="did not acknowledge its first task"):
+        agy._deliver_first_task(
+            SimpleNamespace(poll=lambda: None), "%4", IDENTITY,
+            task, menu, receipt, {"orrery-mail"}, 3.5,
+        )
+    # 0.15s ticks over ~3s would capture ~20 times; throttled to ~1.0s it captures <= 4.
+    assert 1 <= confirm_captures <= 4

@@ -256,11 +256,6 @@ def observe(text, program, activity):
     rows = [line.strip() for line in lines if line.strip()][-45:]
     if not rows:
         return None
-    if program == "agy" and (quota := agy_quota_limit(text)) is not None:
-        notice = ("Antigravity CLI quota limit reached",)
-        if quota["reset"]:
-            notice += (f"Wait until quota resets {quota['reset']}",)
-        return Screen("quota_limit", notice)
     choice = _CHOICE.get(program)
     if choice and (screen := choice(rows)):
         if not isinstance(screen, Screen) or len(rows) - 1 not in pane_fenced_rows(rows):
@@ -293,6 +288,11 @@ def observe(text, program, activity):
                 return Screen("approval", ("Allow calling this tool?", AGY_MCP_APPROVAL_CONTROLS))
             if agy_command_approval(rows):
                 return Screen("approval", ("Run this command?",))
+    if program == "agy" and (quota := agy_quota_limit(text)) is not None:
+        notice = ("Antigravity CLI quota limit reached",)
+        if quota["reset"]:
+            notice += (f"Wait until quota resets {quota['reset']}",)
+        return Screen("quota_limit", notice)
     if (choice and activity not in {"work", "question"} and (screen := _unfamiliar_choice(rows))
             and len(rows) - 1 not in pane_fenced_rows(rows)):
         return screen
@@ -303,6 +303,11 @@ def observe(text, program, activity):
                 and re.fullmatch(r">(?:\s.*)?", rows[-3])):
             return "clear"
     return None
+
+
+def _episode_screen(evidence):
+    """Deduplication key for a Screen; ignores fluctuating quota reset text."""
+    return ["quota_limit"] if evidence.kind == "quota_limit" else [evidence.kind, *evidence.lines]
 
 
 class Monitor:
@@ -330,11 +335,18 @@ class Monitor:
             if not isinstance(evidence, Screen):
                 continue
             screen, first, last = self.pending.get(key, (evidence, capture, capture))
-            if evidence != screen or capture - last > WAIT_SECONDS:
+            if _episode_screen(evidence) != _episode_screen(screen) or capture - last > WAIT_SECONDS:
                 first = capture
-            pending[key] = (evidence, first, max(last, capture))
+                saved_evidence = evidence
+            elif evidence.kind == "quota_limit" and len(screen.lines) > len(evidence.lines):
+                # Keep the reset-time line if an earlier capture in this episode had it.
+                saved_evidence = screen
+            else:
+                saved_evidence = evidence
+            pending[key] = (saved_evidence, first, max(last, capture))
             if capture - first >= WAIT_SECONDS:
-                ready.append((key, sample, [evidence.kind, *evidence.lines], first))
+                ready.append((key, {**sample, "human_wait": saved_evidence},
+                              _episode_screen(saved_evidence), first))
         self.pending = pending
         if not ready or (not os.path.lexists(self.path) and all(screen is None for _, _, screen, _ in ready)):
             return
