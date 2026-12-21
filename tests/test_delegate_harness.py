@@ -185,3 +185,16 @@ else:
     else:
         assert result.returncode != 0
         assert len(events) == 1  # No automatic replacement POST or false status lookup.
+
+
+def test_task_template_omits_project_key_and_keeps_project_scope_note():
+    skill = SKILL.read_text()
+    section = skill.split('## 2. Prepare The Child Task', 1)[1].split(START, 1)[0]
+    template = re.search(r'```markdown\n(.*?)\n```', section, re.S)[1]
+    assert 'project_key' not in template
+    assert 'PROJECT_KEY' not in template
+    after_template = section.split('```', 2)[2]
+    assert 'only in project scope' in after_template
+    assert '$PROJECT_KEY' in after_template
+    assert '$AGENTSTACK_PROJECT_KEY' in after_template
+    assert 'In instance scope, omit it' in after_template
