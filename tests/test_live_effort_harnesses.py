@@ -77,7 +77,7 @@ def _live_server(monkeypatch, *, program, model, expected="a" * 64):
     monkeypatch.setattr(server, "tmux_state", lambda: {
         "Worker": {"session_id": "$4", "created": 17, "server_pid": 19}})
     monkeypatch.setattr(server, "_tmux", lambda args: "Worker|17|19|%41")
-    monkeypatch.setitem(server._MODE_API, "runtime_tmux_api",
+    monkeypatch.setattr(server, "_runtime_tmux_api",
                         lambda: {"submit_terminal_text": submit})
     return sent
 

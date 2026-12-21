@@ -4,8 +4,8 @@ from pathlib import Path
 
 from . import server
 from .bundled_messages import BundledMessages
-from .fresh_messages import message_tools
-from .fresh_server import MessageGateway, run
+from .message_gateway import MessageGateway, run
+from .message_requests import message_tools
 from .model import LEGACY_MAIL_INSTANCE, ToolError, snapshot
 
 

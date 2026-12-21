@@ -1,12 +1,13 @@
 """Fixed operator-prepared daemon binding for the bundled Mail protocol."""
 from pathlib import Path
 
-from .fresh_messages import MessageRequests, digest, positive
+from .message_requests import MessageRequests, digest, message_tools, positive
 from .message_state import MessageState, read_private_json
-from .model import ToolError
+from .model import LEGACY_MAIL_INSTANCE, ToolError
 
 
 class BundledMessages(MessageRequests):
+    tool_definitions = message_tools('bundled', LEGACY_MAIL_INSTANCE.pattern)
     def __init__(self, profile_path: Path, state_dir: Path, project_key: str | None):
         from agentstack_codex_app.daemon_runtime import DaemonRuntime, connection_at, profile_at
 

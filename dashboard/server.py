@@ -63,6 +63,24 @@ API_GENERATION = 85
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
+_PROCESS_API = _runtime_runpy.run_path(
+    str(Path(__file__).resolve().parents[1] / "bin/lib/process_observation.py")
+)
+_TMUX_API = None
+_TMUX_API_LOCK = threading.Lock()
+
+
+def _runtime_tmux_api():
+    global _TMUX_API
+    if _TMUX_API is None:
+        with _TMUX_API_LOCK:
+            if _TMUX_API is None:
+                _TMUX_API = _runtime_runpy.run_path(
+                    str(Path(__file__).resolve().parents[1] / "bin/lib/runtime_tmux.py")
+                )
+    return _TMUX_API
+
+
 _SCOPE_API = _runtime_runpy.run_path(
     str(Path(__file__).resolve().parents[1] / "bin/lib/instance_scope.py")
 )
@@ -783,14 +801,14 @@ def _tmux_consumer_key():
     process): a retargeted TMUX_TMPDIR alias or another TMUX is another key.
     None when it cannot be told this way; then nothing is kept."""
     try:
-        api = _MODE_API['runtime_tmux_api']() if 'runtime_tmux_api' in _MODE_API else None
+        api = _runtime_tmux_api()
         endpoint = api.get('legacy_endpoint') if isinstance(api, dict) else None
         if endpoint is None:
             return None
         path, server_pid = endpoint(environ=os.environ)
     except Exception:
         return None
-    return (HOOKS_DIR, os.environ.get('AGENTSTACK_HOME'), str(path), server_pid, id(_MODE_API))
+    return (HOOKS_DIR, os.environ.get('AGENTSTACK_HOME'), str(path), server_pid, id(_runtime_tmux_api))
 
 
 def _consumer_matches_key(consumer, key) -> bool:
@@ -834,7 +852,7 @@ def _build_legacy_tmux_consumer(entry=None):
     if entry is None:
         return None
     path, has_factory = entry
-    api=(_MODE_API['runtime_tmux_api']() if 'runtime_tmux_api' in _MODE_API else _runtime_runpy.run_path(str(path)))
+    api = _runtime_tmux_api()
     home=Path(os.environ.get('AGENTSTACK_HOME',str(Path(HOOKS_DIR).parent)))
     if 'LegacyConsumer' in api:return api['LegacyConsumer'](home)
     factory=path.with_name('legacy_consumer.py')
@@ -13048,7 +13066,7 @@ def _apply_live_effort_text(session, kind, program, value, expected):
     def admit():
         return observed_target() == observed and _expected_action_launch(session, expected, program)
 
-    error = _MODE_API['runtime_tmux_api']()['submit_terminal_text'](
+    error = _runtime_tmux_api()['submit_terminal_text'](
         lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
         admit, pane, _live_effort_command(kind, value),
         activity=lambda screen: harness_activity.parse_activity(screen, program))
@@ -17018,7 +17036,7 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
                 "error": "Antigravity process could not be revalidated; refusing to signal",
             }
         try:
-            _MODE_API['request_provider_exit'](send=None,
+            _PROCESS_API['request_provider_exit'](send=None,
                 interrupt=lambda signum: os.kill(provider_pid, signum),
                 delegated_antigravity=True)
         except ProcessLookupError:
@@ -17062,7 +17080,7 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
     interrupt_key = None
     if verified_program in harness_runtime.HARNESSES:
         interrupt_key = "C-c" if program == "hermes" else "Escape"
-    tmux_api = _MODE_API['runtime_tmux_api']()
+    tmux_api = _runtime_tmux_api()
     error, interrupted = tmux_api['submit_terminal_exit'](
         lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
         lambda: observed_target() == observed and same_launch(), pane, interrupt_key=interrupt_key,
@@ -20816,7 +20834,7 @@ def _notify_machine_saturation(values, reasons, heavy, roster):
 
 
 _MACHINE_RESOURCES = machine_resources.Monitor(
-    _machine_agents, _MODE_API["process_start"], _machine_owner_absent, _worktree_root,
+    _machine_agents, _PROCESS_API["process_start"], _machine_owner_absent, _worktree_root,
 )
 
 

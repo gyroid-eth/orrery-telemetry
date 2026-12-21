@@ -125,13 +125,13 @@ def test_exit_sends_slash_exit_to_codex_behind_a_bash_wrapper(monkeypatch):
 ])
 def test_tmux_version_comparison_uses_the_numeric_part(value, expected):
     server = _load_server()
-    runtime = server._MODE_API["runtime_tmux_api"]()
+    runtime = server._runtime_tmux_api()
     assert runtime["tmux_version_at_least_38"](value) is expected
 
 
 def test_exit_explains_tmux_38_requirement_before_pasting(monkeypatch, caplog):
     server = _load_server()
-    runtime = server._MODE_API["runtime_tmux_api"]()
+    runtime = server._runtime_tmux_api()
     result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent",
                              empty_generation_after=0, version="3.6")
     assert not result["ok"]
@@ -142,7 +142,7 @@ def test_exit_explains_tmux_38_requirement_before_pasting(monkeypatch, caplog):
 
 def test_exit_unknown_server_version_uses_the_unreadable_message(monkeypatch):
     server = _load_server()
-    runtime = server._MODE_API["runtime_tmux_api"]()
+    runtime = server._runtime_tmux_api()
     result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent",
                              empty_generation_after=0, version="not-a-version")
     assert not result["ok"] and sent == []
@@ -155,7 +155,7 @@ def test_exit_unknown_server_version_uses_the_unreadable_message(monkeypatch):
 ], ids=['missing-generation', 'missing-key-state'])
 def test_exit_new_tmux_without_a_generation_uses_the_unreadable_message(monkeypatch, options):
     server = _load_server()
-    runtime = server._MODE_API["runtime_tmux_api"]()
+    runtime = server._runtime_tmux_api()
     result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent",
                              version="3.8", **options)
     assert not result["ok"] and sent == []
@@ -166,7 +166,7 @@ def test_exit_new_tmux_with_a_lost_generation_uses_the_unreadable_message(monkey
     # The first capture reports a generation, then it disappears. The server
     # is new, so the missing field is not evidence of an old tmux.
     server = _load_server()
-    runtime = server._MODE_API["runtime_tmux_api"]()
+    runtime = server._runtime_tmux_api()
     result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent",
                              empty_generation_after=1, version="3.8")
     assert not result["ok"] and sent == []
@@ -180,7 +180,7 @@ def test_exit_transport_gap_on_new_tmux_uses_the_unreadable_message(monkeypatch)
     server = _load_server()
     terminal = ExitTerminal(monkeypatch, server, "SandyTuring", pane_command="bash",
                             generation_missing_before=2, version="3.8")
-    runtime = server._MODE_API["runtime_tmux_api"]()
+    runtime = server._runtime_tmux_api()
     error, interrupted = runtime["submit_terminal_exit"](
         lambda *args, **kwargs: terminal.command(list(args), **kwargs),
         lambda: True, "%41", interrupt_key=None)
@@ -195,7 +195,7 @@ def test_exit_reports_tmux_38_without_a_refusal_callback(monkeypatch):
     server = _load_server()
     terminal = ExitTerminal(monkeypatch, server, "SandyTuring",
                             pane_command="bash", empty_generation_after=0, version="3.6")
-    runtime = server._MODE_API["runtime_tmux_api"]()
+    runtime = server._runtime_tmux_api()
     error, interrupted = runtime["submit_terminal_exit"](
         lambda *args, **kwargs: terminal.command(list(args), **kwargs),
         lambda: True, "%41")
@@ -207,7 +207,7 @@ def test_unavailable_exit_capture_is_reported_without_sending_keys(monkeypatch, 
     server = _load_server()
     monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
     result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent", fail_capture=True)
-    runtime = server._MODE_API["runtime_tmux_api"]()
+    runtime = server._runtime_tmux_api()
     assert not result["ok"] and not sent
     assert result["error"] == runtime["EXIT_INPUT_UNCONFIRMED"]
     assert "Exit refused session=SandyTuring reason=input_not_found frame unavailable" in caplog.text
@@ -339,7 +339,7 @@ while True:
                         shlex.join([sys.executable, "-I", "-c", tui, str(received), screen])],
                        env=env, check=True, capture_output=True, text=True, timeout=5)
         try:
-            api = server._MODE_API["runtime_tmux_api"]()
+            api = server._runtime_tmux_api()
             transport = api["Transport"](pathlib.Path(directory) / "s")
             generation = transport.command("display-message", "-p", "-t", "ExitProbe",
                                            "#{pane_output_generation}")
