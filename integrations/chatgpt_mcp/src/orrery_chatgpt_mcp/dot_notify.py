@@ -33,6 +33,10 @@ MAX_NOTIFY_BODY_BYTES = 32 * 1024
 MAX_TOKEN_FILE_BYTES = 4096
 MAX_QUEUE = 256
 _MAX_SEEN_IDS = 4096
+# Webhook receivers such as MuseKnock validate X-Event-Type against
+# /^[a-z0-9][a-z0-9_-]{0,63}$/ (dots are rejected with HTTP 400).
+# The JSON body "event" field retains EVENT_NAME ("orrery.mail.received").
+WEBHOOK_EVENT_TYPE = "orrery-mail-received"
 
 
 def _read_bearer_token_file(raw_path: str) -> str:
@@ -254,7 +258,7 @@ class NotifyWebhookSender:
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.config.token}",
-            "X-Event-Type": EVENT_NAME,
+            "X-Event-Type": WEBHOOK_EVENT_TYPE,
             "Idempotency-Key": event_id,
         }
         for delay in (0.0, *self.retry_delays):

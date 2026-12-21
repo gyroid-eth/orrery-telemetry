@@ -364,7 +364,81 @@ Set up an ORRERY Mail inbox check schedule using connector <connector-name>:
   - 設定（両方必須・片方のみや不正値は `ConfigurationError` で起動失敗）:
     - `ORRERY_MCP_NOTIFY_WEBHOOK_URL`: 公開 HTTPS（443 番ポートのみ・SSRF 防御で非公開 IP とリダイレクトを拒否）URL。
     - `ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE`: 所有者限定 `0600`・非 symlink・link 数 1 の通常ファイルのパス（Bearer トークンを格納。unit/plist/ログへ直書きしない）。
-  - 動作: `ORRERY_MCP_DISABLE_EVENTS=1` 時のみ有効化でき（`ORRERY_MCP_DISABLE_EVENTS=0` との併用は起動時拒否）、`DotMailStore` の `outbox_records`（`scope_policy` 適用済み）から**本文を含まないメタデータのみ**（`message_id`, `from`, `machine`, `subject`, `thread_id`, `importance`, `received_at`）を非同期送信する（`Content-Type: application/json`、`Authorization: Bearer <token>`、`X-Event-Type: orrery.mail.received`、`Idempotency-Key: <event_id>`、32 KiB 以下、毎分 20 件上限、`1/2/4/8` 秒リトライ・`400/401/403/410/413` 即打切り、`dot_server pause` で即時遮断）。起動後にトークンファイルが削除・権限変更されても `dot_server pause` / `resume` は常に成功する。`orrery_status` / `dot_server check` には `notify_webhook` の非秘密状態（`enabled`・`delivery_ready`・`last_error`）のみ表示され、URL とトークンは出力しない。
+  - 動作: `ORRERY_MCP_DISABLE_EVENTS=1` 時のみ有効化でき（`ORRERY_MCP_DISABLE_EVENTS=0` との併用は起動時拒否）、`DotMailStore` の `outbox_records`（`scope_policy` 適用済み）から**本文を含まないメタデータのみ**（`message_id`, `from`, `machine`, `subject`, `thread_id`, `importance`, `received_at`）を非同期送信する（`Content-Type: application/json`、`Authorization: Bearer <token>`、`X-Event-Type: orrery-mail-received`、`Idempotency-Key: <event_id>`、32 KiB 以下、毎分 20 件上限、`1/2/4/8` 秒リトライ・`400/401/403/410/413` 即打切り、`dot_server pause` で即時遮断）。なお JSON 本文の `event` フィールドは互換性維持のため `orrery.mail.received` のままだが、`X-Event-Type` ヘッダは MuseKnock の制約（`/^[a-z0-9][a-z0-9_-]{0,63}$/`、`.` 不可）に合わせて `orrery-mail-received` を送る。起動後にトークンファイルが削除・権限変更されても `dot_server pause` / `resume` は常に成功する。`orrery_status` / `dot_server check` には `notify_webhook` の非秘密状態（`enabled`・`delivery_ready`・`last_error`）のみ表示され、URL とトークンは出力しない。
+
+#### `MuseKnock` リアルタイム Push の最短セットアップ手順
+
+**結論:** `MuseKnock` の Worker 準備 → Mac でのペアリング（iPhone 方式）→ Muse 側での通知先登録とテスト通知 → Muse 用サーバー設定への 2 行追加と再起動 → **2 通目の試験 Mail** で到達確認、の順で進めれば最短で開通する。以下はすべて例の値（`<worker>`・`<user-home>`・`<checkout-root>` など）であり、実際の値に置き換える。
+
+##### 1. MuseKnock Worker を deploy し、`HOOK_TOKEN` を 0600 ファイルに置く
+
+1. `MuseKnock` の Worker を deploy し、管理用の `MCP_ADMIN_TOKEN` とは別の専用 **`HOOK_TOKEN`** を Worker の secret に登録する。
+2. 同じ `HOOK_TOKEN` の値を、所有者だけが読める `0600` の通常ファイル（symlink 不可・hardlink なし）に保存する。
+
+```sh
+umask 077
+printf '%s\n' '<hook-token>' > "$HOME/.config/orrery-muse/notify-webhook.token"
+chmod 600 "$HOME/.config/orrery-muse/notify-webhook.token"
+```
+
+##### 2. Mac で `Pair MuseKnock.command` を開いてペアリングする
+
+1. Mac で `MuseKnock` の `Pair MuseKnock.command` を起動する。
+2. 方式で **「iPhone — Muse Link (no bond)」** を選ぶ。
+3. 必要な token 2 つを入力し、**Start pairing** を押す。
+4. スマホの Muse アプリで **Settings → Devices → ＋** を開き、表示された gadget を選ぶ。
+5. スマホ側が承認待ちの表示になってから、Mac 側の **Allow** を押す。
+
+- **詰まりどころ（Cancel 後）:** 途中で **Cancel** を押すと pair 用ローカルサーバーが終了する。古いブラウザタブのまま操作すると `Failed to fetch` になるため、`Pair MuseKnock.command` を開き直してからやり直す。
+- **既知の未解決事項:** **Android / Xiaomi** の方式は identity の段階で停止した（未解決）。現行は **「iPhone — Muse Link (no bond)」** を使う。
+
+##### 3. Muse 側で通知先を登録し、テスト通知を確認する
+
+1. Muse のサイドチャットで settings link を開く。
+2. 任意の通知先名（例: `example-device`）とセッション ID（例: `<session-id>`）を登録し、通知先に選択する。
+3. **「Send one test notification」** を押し、スマホに 1 通届くことを確認する（ここまで通れば `MuseKnock` 単体は完了）。
+
+##### 4. Muse 用サーバー設定に 2 行足して `check` → 再起動する
+
+1. Muse 用サーバーの起動設定（例: `<user-home>/.config/orrery-muse/serve.env`）に次の 2 行を追加する（`ORRERY_MCP_DISABLE_EVENTS=1` と `ORRERY_DOT_RUNTIME_DIR` も有効であること）。
+
+```ini
+ORRERY_MCP_NOTIFY_WEBHOOK_URL=https://<worker>/v1/hooks/custom
+ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE=<user-home>/.config/orrery-muse/notify-webhook.token
+```
+
+2. `dot_server check` を実行し、`notify_webhook.configured` と `notify_webhook.delivery_ready` の両方が `true` であることを確認する。
+
+```sh
+"$PY" -m orrery_chatgpt_mcp.dot_server check
+```
+
+3. Muse 用サーバー（`dot_server serve`）を再起動する。
+
+- **詰まりどころ（API 世代不一致）:** Muse 用サーバーの checkout が古いと、新しい Dashboard の API 世代に合わず起動に失敗する。checkout を更新してから再起動する。
+
+##### 5. 試験の Mail を送り、2 通目で到達を確認する
+
+1. `scope_policy` で許可済みの送信元から、Muse 宛てに試験の Mail を送る。
+2. **1 通目は基準合わせのため送られない仕様**（有効化直後・URL 変更直後に既存分と未同期分をスキップするため）なので、**2 通目**を送って通知が届くことを確認する。
+3. 届かない場合は、Muse に `orrery_status` の `notify_webhook.last_error` を聞く。
+
+##### `notify_webhook.last_error` の主な値と対処
+
+`notify_webhook.last_error` は秘密を含めないため、HTTP 失敗時はステータスコード（`http_<code>`）のみを返す。
+
+| `last_error` | 主な意味 | 確認・対処 |
+| --- | --- | --- |
+| `http_400` | リクエスト形式が受信側で拒否された（再試行なし） | `X-Event-Type` が `/^[a-z0-9][a-z0-9_-]{0,63}$/` を満たすか（古い checkout だと `orrery.mail.received` の `.` で弾かれる）、URL が `/v1/hooks/custom` か、Worker ログを確認する |
+| `http_401` | Bearer トークン不一致または欠落（再試行なし） | Worker の secret `HOOK_TOKEN` と `ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE` の値が一致しているか確認する（`MCP_ADMIN_TOKEN` を使っていないか） |
+| `http_403` | 受信側ポリシーやアクセス制限で拒否（再試行なし） | Worker / WAF 側の制限設定を確認する |
+| `http_410` | 宛先または登録が失効している（再試行なし） | Muse 側の通知先登録やペアリング状態を確認する |
+| `http_413` | 送信本文が受信側の上限を超えた（再試行なし） | 長すぎる件名などで 32 KiB 付近になっていないか確認する |
+| `http_429` | 受信側のレート制限（有限リトライあり） | 送信頻度を下げる。通知はベストエフォートのため `orrery_read_inbox` で正本を確認する |
+| `http_503`（・その他の `http_5xx`） | 受信側 Worker や上流が一時的に利用不可・応答失敗（`1/2/4/8` 秒で有限リトライ） | Worker の deploy 状態・ログ・ペアリング済みセッション状態を確認し、改善後に再送を待つ（取りこぼしは `orrery_read_inbox` で確認する） |
+| `dot_paused` | `dot_server pause` 中のため送信停止 | 再開してよい場合だけ `dot_server resume` を実行する |
+| `rate_limited` | 送信側の毎分 20 件上限に到達 | 1 分待ってから再確認する（取りこぼしは `orrery_read_inbox` で確認する） |
+| `non_public_address` / `redirect_not_allowed` / `dns_failed` / `timeout` | SSRF 防御による拒否、または名前解決・通信タイムアウト | URL が公開 HTTPS（443 番、リダイレクトなし）か確認する |
 
 ### エージェントに読ませて導入するプロンプト例
 

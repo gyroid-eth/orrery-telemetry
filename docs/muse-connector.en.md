@@ -364,7 +364,81 @@ ORRERY Mail の着信確認スケジュールを設定してください（コ�
   - Configuration (both required; setting only one or an invalid value fails closed with `ConfigurationError`):
     - `ORRERY_MCP_NOTIFY_WEBHOOK_URL`: public HTTPS URL (port 443 only; SSRF checks reject non-public IPs and redirects).
     - `ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE`: path to an owner-only (`0600`), non-symlink regular file (`nlink == 1`) holding the Bearer token (never embed tokens in unit/plist files or logs).
-  - Behavior: allowed only with `ORRERY_MCP_DISABLE_EVENTS=1` (rejected at startup if combined with `ORRERY_MCP_DISABLE_EVENTS=0`); asynchronously dispatches **metadata only without message bodies** (`message_id`, `from`, `machine`, `subject`, `thread_id`, `importance`, `received_at`) from `DotMailStore` `outbox_records` (with `scope_policy` enforced), sending `Content-Type: application/json`, `Authorization: Bearer <token>`, `X-Event-Type: orrery.mail.received`, and `Idempotency-Key: <event_id>` (`<= 32 KiB`, 20/min limit, `1/2/4/8` s retries, immediate stop on `400/401/403/410/413`, immediate stop on `dot_server pause`). `dot_server pause` and `resume` always succeed even if the token file is deleted or has altered permissions after startup. `orrery_status` and `dot_server check` expose only non-secret `notify_webhook` status (`enabled`, `delivery_ready`, `last_error`) and never print the URL or token.
+  - Behavior: allowed only with `ORRERY_MCP_DISABLE_EVENTS=1` (rejected at startup if combined with `ORRERY_MCP_DISABLE_EVENTS=0`); asynchronously dispatches **metadata only without message bodies** (`message_id`, `from`, `machine`, `subject`, `thread_id`, `importance`, `received_at`) from `DotMailStore` `outbox_records` (with `scope_policy` enforced), sending `Content-Type: application/json`, `Authorization: Bearer <token>`, `X-Event-Type: orrery-mail-received`, and `Idempotency-Key: <event_id>` (`<= 32 KiB`, 20/min limit, `1/2/4/8` s retries, immediate stop on `400/401/403/410/413`, immediate stop on `dot_server pause`). The JSON body's `event` field stays `orrery.mail.received` for compatibility, while the `X-Event-Type` header uses `orrery-mail-received` to satisfy MuseKnock's `/^[a-z0-9][a-z0-9_-]{0,63}$/` rule (dots are rejected with HTTP 400). `dot_server pause` and `resume` always succeed even if the token file is deleted or has altered permissions after startup. `orrery_status` and `dot_server check` expose only non-secret `notify_webhook` status (`enabled`, `delivery_ready`, `last_error`) and never print the URL or token.
+
+#### Quickest step-by-step setup for `MuseKnock` real-time push
+
+**Summary:** Deploy the `MuseKnock` Worker → pair on Mac (`iPhone — Muse Link (no bond)`) → register the destination in Muse and send one test notification → add two lines to the Muse server config and restart → verify with a **2nd test Mail**. All URLs, IDs, and paths below are example placeholders (`<worker>`, `<user-home>`, `<checkout-root>`, etc.); replace them with your own values.
+
+##### 1. Deploy the MuseKnock Worker and store `HOOK_TOKEN` in a `0600` file
+
+1. Deploy the `MuseKnock` Worker and set a dedicated **`HOOK_TOKEN`** (separate from `MCP_ADMIN_TOKEN`) as a Worker secret.
+2. Save the exact same `HOOK_TOKEN` value to an owner-only `0600` regular file (no symlink, `nlink == 1`).
+
+```sh
+umask 077
+printf '%s\n' '<hook-token>' > "$HOME/.config/orrery-muse/notify-webhook.token"
+chmod 600 "$HOME/.config/orrery-muse/notify-webhook.token"
+```
+
+##### 2. Pair on Mac using `Pair MuseKnock.command`
+
+1. Launch `Pair MuseKnock.command` from `MuseKnock` on your Mac.
+2. Select **“iPhone — Muse Link (no bond)”**.
+3. Enter the two tokens and click **Start pairing**.
+4. In the Muse phone app, open **Settings → Devices → ＋** and select the gadget.
+5. Wait until the phone shows pending approval, then click **Allow** on the Mac.
+
+- **Pitfall (after Cancel):** Clicking **Cancel** shuts down the local pairing server. Keeping the old browser tab open produces `Failed to fetch` — reopen `Pair MuseKnock.command` and start again.
+- **Known unresolved issue:** The **Android / Xiaomi** pairing mode stalled after the identity step (unresolved). Use **“iPhone — Muse Link (no bond)”**.
+
+##### 3. Register the destination in Muse and send a test notification
+
+1. Open the settings link from the Muse side chat.
+2. Register a name (for example, `example-device`) and session ID (for example, `<session-id>`), and select it as the notification destination.
+3. Click **“Send one test notification”** and confirm it reaches your phone (this verifies `MuseKnock` itself).
+
+##### 4. Add two lines to the Muse server config, run `check`, and restart
+
+1. Add these two lines to your Muse server startup config (for example, `<user-home>/.config/orrery-muse/serve.env`), keeping `ORRERY_MCP_DISABLE_EVENTS=1` and `ORRERY_DOT_RUNTIME_DIR` enabled:
+
+```ini
+ORRERY_MCP_NOTIFY_WEBHOOK_URL=https://<worker>/v1/hooks/custom
+ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE=<user-home>/.config/orrery-muse/notify-webhook.token
+```
+
+2. Run `dot_server check` and confirm both `notify_webhook.configured` and `notify_webhook.delivery_ready` are `true`.
+
+```sh
+"$PY" -m orrery_chatgpt_mcp.dot_server check
+```
+
+3. Restart `dot_server serve`.
+
+- **Pitfall (API generation mismatch):** If the Muse server checkout is older than the running Dashboard's API generation, startup fails. Update the checkout first, then restart.
+
+##### 5. Send test Mail and verify with the 2nd message
+
+1. Send a test Mail to Muse from a sender allowed by `scope_policy`.
+2. **The 1st message after enabling (or changing the URL) is intentionally skipped for baseline alignment**, so send a **2nd message** to confirm push delivery.
+3. If no push arrives, ask Muse for `notify_webhook.last_error` from `orrery_status`.
+
+##### Common `notify_webhook.last_error` values
+
+To avoid leaking secrets from remote error bodies, `notify_webhook.last_error` records only the HTTP status code (`http_<code>`) for non-2xx responses.
+
+| `last_error` | Meaning | What to check |
+| --- | --- | --- |
+| `http_400` | Request rejected by the receiver (no retry) | Check that `X-Event-Type` matches `/^[a-z0-9][a-z0-9_-]{0,63}$/` (older checkouts send `orrery.mail.received` with dots and trigger 400), confirm the path is `/v1/hooks/custom`, and inspect Worker logs |
+| `http_401` | Bearer token missing or mismatch (no retry) | Confirm the Worker secret `HOOK_TOKEN` matches `ORRERY_MCP_NOTIFY_WEBHOOK_TOKEN_FILE` (do not use `MCP_ADMIN_TOKEN`) |
+| `http_403` | Blocked by receiver policy or access rules (no retry) | Check Worker / WAF access rules |
+| `http_410` | Destination or registration is gone/expired (no retry) | Check the registered notification destination and pairing state in Muse |
+| `http_413` | Payload exceeded receiver size limit (no retry) | Check whether an overly long subject pushed the body near 32 KiB |
+| `http_429` | Receiver rate limit hit (bounded retry) | Reduce send rate; use `orrery_read_inbox` as the source of truth |
+| `http_503` (or other `http_5xx`) | Receiver Worker or upstream temporarily unavailable/failing (bounded retries at `1/2/4/8` s) | Check Worker deployment status, logs, and paired session state; use `orrery_read_inbox` for any missed notifications |
+| `dot_paused` | Outbound delivery blocked by `dot_server pause` | Run `dot_server resume` only when ready to resume |
+| `rate_limited` | Sender 20/minute cap reached | Wait a minute and retry; use `orrery_read_inbox` as the source of truth |
+| `non_public_address` / `redirect_not_allowed` / `dns_failed` / `timeout` | Blocked by SSRF guard, DNS failure, or timeout | Confirm the URL is public HTTPS on port 443 without redirects |
 
 ### Example prompt for an agent to read and perform setup
 
