@@ -54,22 +54,14 @@
 ## 移行計画・旧 URL（折りたたみ）
 
 <details>
-<summary>移行計画・受け入れ設計メモ（14 件・内部開発履歴）</summary>
+<summary>移行計画・受け入れ設計メモ（6 件・内部開発履歴）</summary>
 
-`project scope`（古い方式）から `instance scope`（新しい方式）への移行計画、低レベル事前検査、隔離 global テスト・受け入れ契約の文書です。通常の切り替え手順は上の [project scope → instance scope の切り替え](instance-scope-cutover.md) を参照してください。
+`project scope`（古い方式）から `instance scope`（新しい方式）への移行計画、低レベル事前検査、受け入れ契約の文書です。通常の切り替え手順は上の [project scope → instance scope の切り替え](instance-scope-cutover.md) を参照してください。
 
 - [project 廃止の契約と移行計画（PR1）](project-removal-plan.md)
 - [project scope → instance scope の事前検査と低レベル仕様](scope-migration-preflight.md)
-- [空の Mail へ切り替える手順（準備中）](fresh-global-update.md)
 - [Mail と配送の記録を統合する候補](namespace-state-migration.md)
 - [絶対 path の正規化と予約 adapter](absolute-reservations.md)
-- [global server の S1 / S2a 準備](global-server.md)
-- [隔離 global server の message と通知（S2b）](global-messages.md)
-- [隔離 global 予約・contact welcome（S2c）](global-reservations.md)
-- [global runtime client の 4a 準備](global-runtime-client.md)
-- [隔離 global client の起動と配送](global-delivery-client.md)
-- [global client の子・再開の準備](global-child-client.md)
-- [global 子 client の契約表](global-child-client-contract.md)
 - [R2-Tb v3: 起動・終了 lifecycle と red fixture](r2-tb-lifecycle-plan-v3.md)
 - [保存元を維持する B1（未公開）](storage-origin-b1.md)
 

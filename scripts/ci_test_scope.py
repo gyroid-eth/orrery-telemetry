@@ -112,9 +112,7 @@ INPUT_DOCUMENT = re.compile(
     rb"tests/fixtures/managed_blocks/[^/\0]+\.md|"
     rb"packages/agentstack_mail/(?:README|NOTICE)\.md|"
     rb"integrations/codex_app/README\.md|"
-    rb"docs/fresh-global-update\.md|"
-    rb"docs/agentstack-mail\.en\.md|"
-    rb"docs/global-delivery-client(?:\.en)?\.md"
+    rb"docs/agentstack-mail\.en\.md"
     rb")"
 )
 

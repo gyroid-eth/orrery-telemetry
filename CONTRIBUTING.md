@@ -68,9 +68,8 @@ them as input: `claude/CLAUDE.md`, `codex/AGENTS.md`,
 `templates/fresh/{claude/CLAUDE,codex/AGENTS}.md`,
 `bin/lib/harness_instructions.md`, `skills/*/SKILL.md` and the package
 metadata read when a distribution is built, including
-`integrations/codex_app/README.md`. So do the guides that tests parse:
-`docs/fresh-global-update.md`, `docs/agentstack-mail.en.md` and
-`docs/global-delivery-client{,.en}.md`. The WSL anchor and configuration
+`integrations/codex_app/README.md`. So is `docs/agentstack-mail.en.md`, which
+tests parse. The WSL anchor and configuration
 helpers, the Codex App MCP server and its launcher also use the full workflow
 because they support multiple components.
 The `selected tests passed` check verifies each planned job, including each

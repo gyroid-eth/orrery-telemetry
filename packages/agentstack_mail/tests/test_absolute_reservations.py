@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
 import json
 import os
 import subprocess
@@ -9,8 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from test_global_server_s2c import prepared as prepared
-from fixtures.sql_reservations import SQLTransport
 from agentstack_mail.reservation_clients import (
     Binding,
     ReservationClient,
@@ -19,6 +18,7 @@ from agentstack_mail.reservation_clients import (
 )
 from agentstack_mail.reservation_paths import (
     ReservationError,
+    ReservationPath,
     normalize_path,
     paths_overlap,
 )
@@ -44,10 +44,128 @@ def authenticate(name, token):
     return name
 
 
+@dataclass(frozen=True)
+class _FakeLease:
+    id: int
+    owner: str
+    path: ReservationPath
+    exclusive: bool
+    expires: float
+    released: bool = False
+
+
+class _InMemoryReservationTransport:
+    """Minimal in-memory dispatch backend for ReservationClient/hook unit tests."""
+
+    def __init__(self, clock, tokens=None):
+        self._now = clock
+        self._tokens = dict(tokens or {"alpha": "test-alpha", "beta": "test-beta"})
+        self._leases: dict[int, _FakeLease] = {}
+        self._next_id = 1
+
+    def _auth(self, args) -> str:
+        name = args.get("agent_name")
+        token = args.get("registration_token")
+        if name not in self._tokens or token != self._tokens[name]:
+            raise ReservationError("AUTHENTICATION_REQUIRED")
+        return name
+
+    def _active(self, lease: _FakeLease, now: float) -> bool:
+        return not lease.released and lease.expires > now
+
+    def _select(self, owner: str, args, now: float, *, include_expired: bool = False) -> list[_FakeLease]:
+        ids = args.get("file_reservation_ids")
+        paths = args.get("paths")
+        if ids is not None:
+            selected = []
+            for lease_id in ids:
+                lease = self._leases.get(lease_id)
+                if lease is None:
+                    continue
+                if lease.owner != owner:
+                    raise ReservationError("LEASE_OWNER_REQUIRED")
+                if not lease.released and (include_expired or self._active(lease, now)):
+                    selected.append(lease)
+            return selected
+        if paths is not None:
+            targets = [normalize_path(raw) for raw in paths]
+            return [
+                lease
+                for lease in self._leases.values()
+                if lease.owner == owner
+                and self._active(lease, now)
+                and any(lease.path == target for target in targets)
+            ]
+        return [
+            lease
+            for lease in self._leases.values()
+            if lease.owner == owner and self._active(lease, now)
+        ]
+
+    def dispatch(self, operation: str, arguments):
+        owner = self._auth(arguments)
+        now = self._now()
+        if operation in {"reserve_files", "file_reservation_paths"}:
+            ttl = arguments.get("ttl_seconds", 3600)
+            if type(ttl) is not int or not 60 <= ttl <= 86400:
+                raise ReservationError("TTL_INVALID")
+            exclusive = arguments.get("exclusive", True)
+            requested = [normalize_path(raw) for raw in arguments.get("paths", ())]
+            for path in requested:
+                for lease in self._leases.values():
+                    if not self._active(lease, now):
+                        continue
+                    if (exclusive or lease.exclusive) and paths_overlap(lease.path, path):
+                        raise ReservationError("CONFLICT")
+            granted = []
+            for path in requested:
+                lease = _FakeLease(
+                    id=self._next_id,
+                    owner=owner,
+                    path=path,
+                    exclusive=exclusive,
+                    expires=now + ttl,
+                )
+                self._leases[lease.id] = lease
+                self._next_id += 1
+                granted.append(lease)
+            return granted
+        if operation == "check_reservations":
+            requested = [normalize_path(raw) for raw in arguments.get("paths", ())]
+            return all(
+                any(
+                    self._active(lease, now)
+                    and lease.owner == owner
+                    and lease.exclusive
+                    and paths_overlap(lease.path, path)
+                    for lease in self._leases.values()
+                )
+                for path in requested
+            )
+        if operation in {"renew_reservations", "renew_file_reservations"}:
+            extend = arguments.get("extend_seconds", 600)
+            if type(extend) is not int or not 60 <= extend <= 86400:
+                raise ReservationError("TTL_INVALID")
+            updated = []
+            for lease in self._select(owner, arguments, now):
+                renewed = replace(lease, expires=lease.expires + extend)
+                self._leases[lease.id] = renewed
+                updated.append(renewed)
+            return updated
+        if operation in {"release_reservations", "release_file_reservations"}:
+            released = []
+            for lease in self._select(owner, arguments, now, include_expired=True):
+                done = replace(lease, released=True)
+                self._leases[lease.id] = done
+                released.append(done)
+            return released
+        raise ReservationError("UNKNOWN_RESERVATION_OPERATION")
+
+
 @pytest.fixture
-def server(prepared):
+def server():
     now = [time.time()]
-    return SQLTransport(prepared, lambda: now[0]), now
+    return _InMemoryReservationTransport(lambda: now[0]), now
 
 
 def client(server, cwd, owner="alpha"):

@@ -121,7 +121,6 @@ Antigravity では `worktree` が未指定または true の子と、サンド�
 - **Bash・script での書込み:** Claude の予約 hook は `Edit` / `Write` だけが対象です。予約した file はそれらで編集してください。`Bash`・script・別 tool で書く場合は予約の確認も自動解放も働かないため、書き終えた直後に自分で解放します（bound proxy は `release_reservations`、raw/direct は `release_file_reservations`）。
 - **欠損・障害:** worker が配布されていなければ同期の即時 release に fallback します。HTTP 406、接続不能、JSON-RPC / MCP error などの解放失敗は `$AGENTSTACK_RUNTIME_DIR/release-failures.log` に1行記録します。hook 自体は edit 完了や session 終了を失敗扱いにしません。
 - **SessionEnd の境界:** `release-all-reservations.sh` は reservation だけを解放します。agent を retire しないため、crash / resume でも irreversible な identity 変更を起こしません。
-- **隔離 global の wait runner:** 新しい launch の SessionEnd は process 終了の証拠にしません。runner の wait 結果を保存し、同じ報告 intent の確定後に後片付けします。既存 standalone の hook は維持します。中断後の `target` / `replay-end` は [global delivery client](global-delivery-client.md#専用起動と終了の回収) を参照してください。
 
 ### service outage と unmanaged session（2つの別々の問い）
 
@@ -320,11 +319,7 @@ Codex の子で「Hooks need review」を一度承認すれば、以後の子で
 
 Codex plugin の対象 hook だけを承認する API と未確認時の `/hooks` 案内は [導入処理の再利用](codex-plugin-lifecycle.md#hook-の定義確認と信頼) に記載しています。
 
-`check-file-reservation.sh` は legacy 経路より前に明示的な `fresh` / `global` コンテキストへ分岐し、`reservation-common.sh` は `$AGENTSTACK_HOME/connections/local.json` が存在する場合に `instance-reservation.py`（`$AGENTSTACK_HOME/protected-roots.json`）を自動で呼び出します（project mode では従来の resolver を使います）。絶対 path の正規化と予約 adapter の設計は[絶対 path の予約](absolute-reservations.md)を参照してください。
-
-隔離 global client の準備は [global child client](global-child-client.md) を参照してください。既定の旧運用は維持します。
-
-明示的な隔離起動・配送と operator の復旧は [global delivery client](global-delivery-client.md) を参照してください。既定は旧 mode のままです。
+`reservation-common.sh` は `$AGENTSTACK_HOME/connections/local.json` が存在する場合に `instance-reservation.py`（`$AGENTSTACK_HOME/protected-roots.json`）を自動で呼び出します（project mode では従来の resolver を使います）。絶対 path の正規化と予約 adapter の設計は[絶対 path の予約](absolute-reservations.md)を参照してください。
 
 ORRERY に参加する Claude Code の SessionStart は、指示ファイルの移行で確認が必要なファイル、警告の種類、利用者が行う確認手順を表示します。bare session の Mail 登録は行わず、編集 guard の方針は保持します。[指示ファイルの移行](https://github.com/gyroid-eth/orrery/blob/master/docs/instruction-migration.md#legacy-blocks)
 

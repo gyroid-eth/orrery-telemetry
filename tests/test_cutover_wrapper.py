@@ -1288,7 +1288,6 @@ def _run_installer_helpers(
         "MERGE_SETTINGS_SCRIPT": str(ROOT / "scripts/lib/merge_settings.py"),
         "MERGE_CLAUDE_MCP_SCRIPT": str(ROOT / "scripts/lib/merge_claude_mcp.py"),
         "RUNTIME_SCHEMA_SOURCE": str(ROOT / "packages/agentstack_mail/src/agentstack_mail/schema_contract.py"),
-        "RUNTIME_FIXTURE_SOURCE": str(ROOT / "packages/agentstack_mail/fixtures/global-server-s2a.json"),
         "NATIVE_MAIL_PACKAGE_SOURCE": str(ROOT / "packages/agentstack_mail"),
         "NATIVE_MAIL_SERVICE_ROOT": str(install_dir / "mail-service"),
         "NATIVE_MAIL_STATE_ROOT": str(mail_db.parent),

@@ -8,7 +8,7 @@ Delayed release after an edit uses the reservation IDs checked before the edit, 
 
 ## Scope
 
-Shared normalization and explicit proxy/hook/CLI adapters remain. The only candidate reservation server is the [S2c SQLite runtime](global-reservations.en.md). PR2's in-memory ReservationServer, PersistentReservations copy/flush and reservation_activity probe/collector are removed. Default Mail/proxy/hooks remain legacy with activation=false. Candidate adapters require explicit fixture transport injection.
+Shared normalization and explicit proxy/hook/CLI adapters remain. PR2's in-memory ReservationServer, PersistentReservations copy/flush, reservation_activity probe/collector, and the prototype S2c SQLite runtime have been removed. Default Mail/proxy/hooks remain legacy with activation=false. Candidate adapters require explicit transport injection.
 
 The default bound proxy also supports acquiring, renewing, and releasing physical absolute paths matching the managed `workspace-v1` guard. This is separate from activating the candidate normalizer below. The default proxy forwards relative paths and globs unchanged without making them absolute. See [the shared proxy contract](https://github.com/gyroid-eth/orrery/blob/master/docs/en/codex-app.md#agent-usage).
 
@@ -50,6 +50,6 @@ Batch acquire rejects the whole batch on any conflict. Shared leases coexist; ei
 
 ## Expiration and release
 
-S2c derives ACTIVE from unreleased rows whose expiry is in the future. Expiration never rewrites history, release timestamps or revisions. There are no activity probes, Git activity checks, grace periods or collectors. Renewal adds seconds to existing expiry without resurrecting expired rows. Explicit owner release, ACTIVE-only retirement and operator force change state. See [S2c](global-reservations.en.md) for the complete contract, legacy differences and test migration.
+Only unreleased rows whose expiry is in the future are derived as ACTIVE. Expiration never rewrites history, release timestamps or revisions. There are no activity probes, Git activity checks, grace periods or collectors. Renewal adds seconds to existing expiry without resurrecting expired rows. Explicit owner release, ACTIVE-only retirement and operator force change state.
 
 The legacy app's independent activity/liveness implementation and 57-path performance gate remain. Runtime client/hook wiring belongs to 4b/4c; activation belongs to PR7.

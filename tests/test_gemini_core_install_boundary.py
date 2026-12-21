@@ -171,11 +171,9 @@ print(json.dumps(result))
         assert row["status"]==200 and row["mime"]=="image/svg+xml", (logo,row)
         assert row["bytes"]>0 and row["sha256"]==hashlib.sha256(source.read_bytes()).hexdigest(), (logo,row)
     assert (install_dir / "dashboard" / "providers" / "codex_app.py").is_file()
-    for source, installed in (
-        ("packages/agentstack_mail/src/agentstack_mail/schema_contract.py", "schema_contract.py"),
-        ("packages/agentstack_mail/fixtures/global-server-s2a.json", "global-server-s2a.json"),
-    ):
-        assert (install_dir / "bin/lib" / installed).read_bytes() == (ROOT / source).read_bytes()
+    assert (install_dir / "bin/lib" / "schema_contract.py").read_bytes() == (
+        ROOT / "packages/agentstack_mail/src/agentstack_mail/schema_contract.py"
+    ).read_bytes()
 
 
     monkeypatch.setattr(service_runner, "HERE", install_dir / "dashboard")
