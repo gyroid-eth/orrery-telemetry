@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import stat
 import subprocess
@@ -472,13 +473,49 @@ def test_mail_task_entrypoints_use_the_route_aware_prompt_builder() -> None:
     assert "First, if ${REREGISTER_HELPER" not in text
 
 
-def test_generated_task_mail_uses_connection_specific_project_and_renewal() -> None:
+def _write_scope_descriptor(agentstack_home: pathlib.Path, descriptor: dict | str) -> None:
+    path = agentstack_home / "connections" / "local.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = descriptor if isinstance(descriptor, str) else json.dumps(descriptor)
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o600)
+
+
+def _extract_shell_section(start_marker: str, end_marker: str) -> str:
     text = SPAWN.read_text(encoding="utf-8")
-    start = text.index('BODY_MD="## Task')
-    end = text.index("\n\nSEND_ARGS=", start)
-    assignment = text[start:end]
+    start = text.index(start_marker)
+    end = text.index(end_marker, start)
+    return text[start:end]
+
+
+@pytest.mark.parametrize("scope_mode", ["absent", "project", "instance"])
+def test_generated_task_mail_uses_connection_specific_project_and_renewal(
+    tmp_path: pathlib.Path, scope_mode: str,
+) -> None:
+    agentstack_home = tmp_path / "agentstack"
+    if scope_mode == "project":
+        _write_scope_descriptor(agentstack_home, {"scope_mode": "project"})
+    elif scope_mode == "instance":
+        _write_scope_descriptor(
+            agentstack_home,
+            {
+                "scope_mode": "instance",
+                "canonical_project_key": "/fixture/canonical-project",
+                "expected_server_instance_id": "inst-fixture",
+            },
+        )
+    helper = _extract_shell_section("is_instance_scope() {", "\n\nbuild_embedded_task_prompt() {")
+    assignment = _extract_shell_section("PROJECT_KEY_NOTE=\"\"", "\n\nSEND_ARGS=")
+    script = (
+        f'LAUNCHER_ROOT={shlex.quote(str(ROOT))}\n'
+        f'AGENTSTACK_HOME_DIR={shlex.quote(str(agentstack_home))}\n'
+        + helper
+        + "\n"
+        + assignment
+        + '\nprintf \'%s\' "$BODY_MD"\n'
+    )
     result = subprocess.run(
-        ["/bin/bash", "-c", assignment + '\nprintf \'%s\' "$BODY_MD"\n'],
+        ["/bin/bash", "-c", script],
         cwd=ROOT,
         env={
             **os.environ,
@@ -497,13 +534,114 @@ def test_generated_task_mail_uses_connection_specific_project_and_renewal() -> N
     )
     assert result.returncode == 0, result.stderr
     body = result.stdout
-    assert "`/fixture/canonical-project` is the canonical ORRERY Mail project_key" in body
-    assert "raw/direct MCP, use this value where the actual schema accepts" in body
-    assert "bound proxy, do not add caller identity or project fields" in body
+    if scope_mode == "instance":
+        assert "project_key" not in body
+        assert "PROJECT_KEY" not in body
+        assert "ensure_project" not in body
+    else:
+        assert "`/fixture/canonical-project` is the canonical ORRERY Mail project_key" in body
+        assert "raw/direct MCP, use this value where the actual schema accepts" in body
+        assert "bound proxy, do not add caller identity or project fields" in body
     assert "Do not acquire the same paths again" in body
     assert "bound proxy uses `renew_reservations`" in body
     assert "raw/direct MCP uses `renew_file_reservations`" in body
     assert "prefer renew_file_reservations" not in body
+
+
+def test_generated_task_mail_and_embedded_prompt_fail_closed_on_invalid_scope(
+    tmp_path: pathlib.Path,
+) -> None:
+    agentstack_home = tmp_path / "agentstack"
+    _write_scope_descriptor(agentstack_home, "{invalid-json")
+    helper = _extract_shell_section("is_instance_scope() {", "\n\nbuild_embedded_task_prompt() {")
+    assignment = _extract_shell_section("PROJECT_KEY_NOTE=\"\"", "\n\nSEND_ARGS=")
+    script = (
+        f'LAUNCHER_ROOT={shlex.quote(str(ROOT))}\n'
+        f'AGENTSTACK_HOME_DIR={shlex.quote(str(agentstack_home))}\n'
+        + helper
+        + "\n"
+        + assignment
+    )
+    result = subprocess.run(
+        ["/bin/bash", "-c", script],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "TASK": "fixture task",
+            "PARENT_NAME": "ParentAgent",
+            "WORK_DIR": "/fixture/worktree",
+            "RESOURCE_NOTE": "",
+            "WORKTREE_NOTE": "",
+            "PROJECT_KEY": "/fixture/canonical-project",
+            "RESOURCE_TTL": "600",
+        },
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "SCOPE_STATE_INVALID" in result.stderr
+
+    prompt_fn = _extract_shell_section("is_instance_scope() {", "\n\n# The Claude child's tmux command.")
+    prompt_script = (
+        f'LAUNCHER_ROOT={shlex.quote(str(ROOT))}\n'
+        f'AGENTSTACK_HOME_DIR={shlex.quote(str(agentstack_home))}\n'
+        'parent_mail_recipient() { printf "%s" "$1"; }\n'
+        + prompt_fn
+        + '\nbuild_embedded_task_prompt Child Parent "2026-12-21T09:00 JST" "/fixture/canonical-project" "task"\n'
+    )
+    prompt_result = subprocess.run(
+        ["/bin/bash", "-c", prompt_script],
+        cwd=ROOT,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    assert prompt_result.returncode != 0
+    assert "SCOPE_STATE_INVALID" in prompt_result.stderr
+
+
+@pytest.mark.parametrize("scope_mode", ["absent", "project", "instance"])
+def test_embedded_task_prompt_includes_project_key_only_in_project_scope(
+    tmp_path: pathlib.Path, scope_mode: str,
+) -> None:
+    agentstack_home = tmp_path / "agentstack"
+    if scope_mode == "project":
+        _write_scope_descriptor(agentstack_home, {"scope_mode": "project"})
+    elif scope_mode == "instance":
+        _write_scope_descriptor(
+            agentstack_home,
+            {
+                "scope_mode": "instance",
+                "canonical_project_key": "/fixture/canonical-project",
+                "expected_server_instance_id": "inst-fixture",
+            },
+        )
+    prompt_fn = _extract_shell_section("is_instance_scope() {", "\n\n# The Claude child's tmux command.")
+    script = (
+        f'LAUNCHER_ROOT={shlex.quote(str(ROOT))}\n'
+        f'AGENTSTACK_HOME_DIR={shlex.quote(str(agentstack_home))}\n'
+        'parent_mail_recipient() { printf "%s" "$1"; }\n'
+        + prompt_fn
+        + '\nbuild_embedded_task_prompt Child Parent "2026-12-21T09:00 JST" "/fixture/canonical-project" "task"\n'
+    )
+    result = subprocess.run(
+        ["/bin/bash", "-c", script],
+        cwd=ROOT,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    prompt = result.stdout
+    if scope_mode == "instance":
+        assert "project_key" not in prompt
+        assert "現在時刻: 2026-12-21T09:00 JST。以下のタスクが正本です。" in prompt
+    else:
+        assert "現在時刻: 2026-12-21T09:00 JST。project_key は /fixture/canonical-project。以下のタスクが正本です。" in prompt
 
 
 def test_unreadable_task_file_fails_clearly(tmp_path: pathlib.Path) -> None:

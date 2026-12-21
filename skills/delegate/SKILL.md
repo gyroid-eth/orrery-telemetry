@@ -60,7 +60,6 @@ If you disagree or suggest an alternative, give a one-line conclusion, supportin
 - <Catalog reason for any requested tool unavailable on this launch.>
 
 ## Coordination
-- Use project_key from `$PROJECT_KEY` or `$AGENTSTACK_PROJECT_KEY`: <value if known>.
 - Use the assigned registration and follow the startup instructions to read the canonical task.
 - Do not modify files outside the declared scope.
 - Before reporting, call `show_files` with the reports, figures or screenshots the parent or the person should look at.
@@ -71,6 +70,8 @@ If you disagree or suggest an alternative, give a one-line conclusion, supportin
 Propose at least one idea of your own. You may replace all of these examples.
 <parent's ideas>
 ```
+
+Add `- Use project_key from \`$PROJECT_KEY\` or \`$AGENTSTACK_PROJECT_KEY\`: <value if known>.` under Coordination only in project scope. In instance scope, omit it because the instance supplies its scope.
 
 If you know either side has a restrictive contact policy, use the available contact tools or coordinate approval with the operator. You usually **cannot confirm** either side's policy. **Unknown (the usual case), or both open:** proceed with the spawn. If Mail rejects a message, report its exact error and resolve it through the contact approval process. Do not change your own or the child's `contact_policy` on your own.
 

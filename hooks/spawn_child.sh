@@ -3285,14 +3285,42 @@ parent_mail_recipient() {
     printf '%s' "$name"
 }
 
+is_instance_scope() {
+    local install="${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}"
+    local descriptor="$install/connections/local.json"
+    [[ -e "$descriptor" || -L "$descriptor" ]] || return 1
+    local helper="$LAUNCHER_ROOT/bin/lib/instance_scope.py"
+    "${AGENTSTACK_PYTHON:-python3}" - "$helper" "$install" <<'PY'
+import runpy, sys
+try:
+    scope = runpy.run_path(sys.argv[1])["read_scope"](sys.argv[2])
+except Exception as exc:
+    print(f"Error: {exc}", file=sys.stderr)
+    sys.exit(2)
+sys.exit(0 if scope is not None else 1)
+PY
+}
+
 build_embedded_task_prompt() {
     local child_name="$1"
     local parent_name="$2"
     local spawned_at="$3"
     local project_key="$4"
     local task_text="$5"
-    printf 'あなたは %s（親: %s）。この起動は --embed-task mode です。ORRERY Mail への登録は親が完了済み・儀式不要です。ensure_project・register_agent は実行しないでください。起動時の確認として fetch_inbox を実行する必要はありません。後から届く ORRERY Mail の通知が途中で切れているか本文を含まず、本文を読む必要がある場合は fetch_inbox を使ってください。現在時刻: %s。project_key は %s。以下のタスクが正本です。直ちに開始し、完了したら ORRERY Mail の send_message（Claude Code の SendMessage ではない）で %s に報告してください:\n\n%s' \
-        "$child_name" "$parent_name" "$spawned_at" "$project_key" \
+    local project_note=""
+    local scope_status=0
+    if is_instance_scope; then
+        scope_status=0
+    else
+        scope_status=$?
+    fi
+    if [[ "$scope_status" -eq 1 ]]; then
+        project_note="project_key は ${project_key}。"
+    elif [[ "$scope_status" -ne 0 ]]; then
+        return "$scope_status"
+    fi
+    printf 'あなたは %s（親: %s）。この起動は --embed-task mode です。ORRERY Mail への登録は親が完了済み・儀式不要です。ensure_project・register_agent は実行しないでください。起動時の確認として fetch_inbox を実行する必要はありません。後から届く ORRERY Mail の通知が途中で切れているか本文を含まず、本文を読む必要がある場合は fetch_inbox を使ってください。現在時刻: %s。%s以下のタスクが正本です。直ちに開始し、完了したら ORRERY Mail の send_message（Claude Code の SendMessage ではない）で %s に報告してください:\n\n%s' \
+        "$child_name" "$parent_name" "$spawned_at" "$project_note" \
         "$(parent_mail_recipient "$parent_name")" "$task_text"
 }
 
@@ -4811,6 +4839,20 @@ if [[ "$USE_WORKTREE" == true ]]; then
     fi
 fi
 
+PROJECT_KEY_NOTE=""
+_project_key_scope_status=0
+if is_instance_scope; then
+    _project_key_scope_status=0
+else
+    _project_key_scope_status=$?
+fi
+if [[ "$_project_key_scope_status" -eq 1 ]]; then
+    PROJECT_KEY_NOTE="
+- **\`${PROJECT_KEY}\` is the canonical ORRERY Mail project_key**, not the current working directory. This is especially important in worktree mode. The tmux \$PROJECT_KEY env var has the same value. On confirmed raw/direct MCP, use this value where the actual schema accepts a project key; do not call ensure_project(human_key=cwd). On a bound proxy, do not add caller identity or project fields that its schema does not accept."
+elif [[ "$_project_key_scope_status" -ne 0 ]]; then
+    exit "$_project_key_scope_status"
+fi
+
 BODY_MD="## Task
 
 ${TASK}
@@ -4818,8 +4860,7 @@ ${TASK}
 ## Context
 
 - Parent agent: ${PARENT_NAME}
-- Working directory: ${WORK_DIR}${RESOURCE_NOTE}${WORKTREE_NOTE}
-- **\`${PROJECT_KEY}\` is the canonical ORRERY Mail project_key**, not the current working directory. This is especially important in worktree mode. The tmux \$PROJECT_KEY env var has the same value. On confirmed raw/direct MCP, use this value where the actual schema accepts a project key; do not call ensure_project(human_key=cwd). On a bound proxy, do not add caller identity or project fields that its schema does not accept.
+- Working directory: ${WORK_DIR}${RESOURCE_NOTE}${WORKTREE_NOTE}${PROJECT_KEY_NOTE}
 - File reservation TTL: ${RESOURCE_TTL} seconds
 - The parent pre-reserved the resources above under your agent name. Do not acquire the same paths again; use the existing reservations through the tools provided by your connection schema.
 - If you are worried about remaining TTL, renew through the provided schema: bound proxy uses \`renew_reservations\`; raw/direct MCP uses \`renew_file_reservations\`.
