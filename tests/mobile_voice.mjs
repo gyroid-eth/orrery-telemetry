@@ -148,6 +148,10 @@ function olderPages(){
  assert.equal(delayed.voiceReply(waiting),'Current answer');
  delayed.append([base,...fresh,entry('extra','assistant','Another reply')],null);
  assert.equal(delayed.voiceReply(waiting),false);
+ waiting.voiceFollowUp=true;
+ assert.equal(delayed.voiceReply(waiting),'Current answer Another reply');
+ delayed.append([base,...fresh,{id:'end',kind:'system',step_turn:{phase:'end'}},entry('later','assistant','Different turn')],null);
+ assert.equal(delayed.voiceReply(waiting),false);
  delayed.append(fresh,null);
  assert.equal(delayed.voiceReply(waiting),false,'Refuse a page with no pre-send boundary');
 }
@@ -191,16 +195,25 @@ async function run(harness,peer,lang){
  const doc={querySelector:s=>s==='#terminal-sheet'?sheet:s.startsWith('#')?sheet.find(e=>e.id===s.slice(1))||new Element():null,
   querySelectorAll:()=>[],createElement:()=>new Element(),createElementNS:()=>new Element(),hidden:false,
   activeElement:new Element(),addEventListener(k,fn){(listeners[k]??=[]).push(fn)},documentElement:{dataset:{demoSync:'ready'}}};
- const state={plays:0,stops:0,streams:0,sent:[]},name='Atlas',prefix=peer?'/view/peer-relay/east':'';
+ const follow=scenario?.startsWith('steer-');
+ const state={working:false,plays:0,stops:0,streams:0,sent:[]},name='Atlas',prefix=peer?'/view/peer-relay/east':'';
  const fresh=['hermes','codex'].includes(harness);
  const identity=fresh?{mail_instance_id:'a'.repeat(32),mail_agent_id:9}:{};
  const target={choice:'c'.repeat(64),revision:'d'.repeat(64),name,pane_label:'Pane 1',harness,...identity};
  const r=record();
+ r.recordVersion=1;r.provider=harness;
  if(scenario!=='empty')r.append([entry('base','assistant','Earlier answer')],null);
- const history={enabled:async()=>true,mount(){},element:()=>new Element(),unmount(){},restore(){},voiceRecord:()=>[1,harness],
+ const history={enabled:async()=>true,mount(){},element:()=>new Element(),unmount(){},restore(){},voiceRecord:r.voiceRecord,
+  voiceHistoryAt:()=>scenario==='steer-refused'?state.historyAt||1:undefined,
   setVoicePlayback:r.setVoicePlayback,beginPending:r.beginPending,finishPending(item,ok){
-   assert.ok(ok);
+   if(!follow&&scenario!=='first-unknown')assert.ok(ok);
    r.finishPending(item,ok);
+   if(!ok)return;
+   if(follow&&!state.asked){
+    state.asked=true;
+    r.append([...r.events,entry('first','user',item.text)],null);
+    return;
+   }
    const key=String(r.events.length);
    if(scenario==='race'){
     r.append([...r.events,{...entry('other','user',item.text),ts:'2030-01-01T10:00:00.499Z'},
@@ -246,17 +259,34 @@ async function run(harness,peer,lang){
   },
   AGENTSTACK_DEMO:{portraitURL:()=>''},OrreryMobileConversation:history,
   OrreryMobileProfile:{target:()=>peer?{isRemote:true,baseName:name,relayPrefix:prefix,machine:{name:'East'}}:null},
-  OrreryMobileAgent:{forName:()=>({harness})},
+  OrreryMobileAgent:{forName:()=>({harness:['steer-unsupported','steer-expired'].includes(scenario)?'other':harness,
+   running:true,state:state.working?'work':state.activity||'wait'})},
   fetch:async(url,options)=>{
    const op=url.split('/').pop(),body=options.body?JSON.parse(options.body):null;
    calls.push({op,url,body});
    let value={contract:'orrery-mobile-pane-v1',epoch:'b'.repeat(32),target};
    if(!body)Object.assign(value,{api:fresh?34:31,supported:fresh?'fresh-managed-pane':'legacy-managed-pane',enabled:true,ack:'tmux-command-accepted'});
+   if(op==='terminal'&&follow)value.steer=true;
    if(op==='targets')value.targets=[target];
+   if(op==='preview'&&state.previewFailed)throw Error('temporary preview outage');
    if(op==='preview')value.text='';
    if(op==='prepare'&&scenario==='prepare')await new Promise(resolve=>state.release=resolve);
+   if(op==='prepare')state.modeSent=body.mode;
+   if(state.modeSent&&['prepare','commit','status'].includes(op)){
+    assert.equal(options.headers['X-ORRERY-Mobile-Steer'],'1');
+    value.mode=state.modeSent;
+   }
    if(op==='prepare')Object.assign(value,{intent:'i',confirmation:'x',text:body.text,state:'prepared',expires_in:30});
    if(op==='commit')Object.assign(value,{intent:'i',state:'accepted',commit_received_ms:scenario==='no-clock'?undefined:commitTime});
+   if(scenario==='first-unknown'&&['commit','status'].includes(op)&&calls.filter(c=>c.op==='commit').length===1){
+    Object.assign(value,{intent:'i',state:'unknown'});delete value.commit_received_ms;
+   }
+   if(state.modeSent&&['commit','status'].includes(op)){
+    value.intent='i';
+    if(scenario==='steer-refused')value.state='refused';
+    if(scenario==='steer-draft')Object.assign(value,{state:'refused',error:'editor-not-empty'});
+    if(scenario==='steer-unknown'){value.state='unknown';delete value.commit_received_ms}
+   }
    return {ok:true,text:async()=>JSON.stringify(value)};
   }};
  const store=new Map();
@@ -272,7 +302,8 @@ async function run(harness,peer,lang){
  context.window=context;
  vm.createContext(context);
  vm.runInContext(voice,context);
- vm.runInContext('/* Common, opt-in pane terminal.'+terminal,context);
+ vm.runInContext('/* Common, opt-in pane terminal.'+
+  terminal.replace('window.OrreryMobileTerminal={','window.testPoll=poll;window.OrreryMobileTerminal={'),context);
  await delay(0);
  await context.OrreryMobileTerminal.open(peer?'Atlas@east':name,identity,'conversation');
  await delay(5);
@@ -360,7 +391,144 @@ async function run(harness,peer,lang){
   return;
  }
  const sentGeneration=state.mode.generation;
- pcm();
+ if(scenario==='recipient'){
+  context.frameElement={closest:()=>true};
+  await context.testPoll();
+  assert.ok(sheet.find(e=>e.textContent==='Recipient changed'));
+  assert.ok(track.stopped);
+  assert.ok(!calls.some(c=>c.op==='commit'));
+  return;
+ }
+ if(scenario==='provider'){
+  r.provider='Claude';r.recordVersion++;
+  await context.testPoll();
+  assert.equal(sheet.find(e=>e.className==='voice-mode')?.textContent,'Dictation');
+  assert.ok(sheet.find(e=>e.textContent==='Recipient changed · Dictation'));
+  assert.ok(!track.stopped);
+  assert.equal(state.mode.mode,'listen');
+  await state.ws.onmessage({data:JSON.stringify({generation:sentGeneration,text:'Late speech'})});
+  pcm();
+  await wait(()=>doc.querySelector('#terminal-text').value==='Check offline mode');
+  assert.ok(!calls.some(c=>c.op==='commit'));
+  find('End voice').onclick();
+  return;
+ }
+ if(scenario==='revision'){
+  target.revision='e'.repeat(64);
+  await context.testPoll();
+  assert.equal(sheet.find(e=>e.className==='voice-mode')?.textContent,'Converse');
+  assert.ok(!track.stopped);
+  pcm();
+ }else if(scenario==='history'){
+  r.recordConfirmed=false;r.recordVersion++;r.provider='';
+  await context.testPoll();
+  pcm();
+  await wait(()=>sheet.find(e=>e.textContent==='Waiting to send follow-up'));
+  assert.ok(!track.stopped);
+  assert.ok(!calls.some(c=>c.op==='prepare'));
+  r.recordVersion++;r.provider=harness;r.recordConfirmed=true;
+  await context.testPoll();
+  assert.equal(sheet.find(e=>e.className==='voice-mode')?.textContent,'Converse');
+ }else if(scenario==='preview'){
+  state.previewFailed=true;
+  await context.testPoll();await context.testPoll();
+  pcm();
+  await wait(()=>sheet.find(e=>e.textContent==='Waiting to send follow-up'));
+  assert.ok(!track.stopped);
+  assert.ok(!calls.some(c=>c.op==='prepare'));
+  state.previewFailed=false;
+  await context.testPoll(true);
+ }else pcm();
+ if(scenario==='first-unknown'){
+  await wait(()=>sheet.find(e=>e.textContent==='Delivery unconfirmed. Check the terminal.'));
+  assert.ok(!track.stopped);
+  assert.equal(calls.filter(c=>c.op==='status').length,1);
+  assert.equal(calls.filter(c=>c.op==='commit').length,1);
+  await state.ws.onmessage({data:JSON.stringify({generation:sentGeneration,text:'Another question'})});
+  assert.equal(calls.filter(c=>c.op==='commit').length,2);
+  assert.equal(calls.filter(c=>c.op==='prepare').at(-1).body.text.replace(VOICE_TAG,''),'Another question');
+ }
+ if(follow){
+  const modes=()=>calls.filter(c=>c.op==='prepare').map(c=>c.body.mode||'normal');
+  const commits=()=>calls.filter(c=>c.op==='commit').length;
+  await wait(()=>state.asked);
+  assert.equal(state.mode.mode,'listen');
+  state.working=true;
+  if(scenario==='steer-null'){
+   const field=doc.querySelector('#terminal-text');
+   field.value='Manual draft';field.oninput();
+  }
+  pcm();
+  if(scenario==='steer-unsupported'||scenario==='steer-refused'){
+   await wait(()=>sheet.find(e=>e.textContent==='Waiting to send follow-up'));
+   const before=scenario==='steer-refused'?['normal','steer']:['normal'];
+   assert.deepEqual(modes(),before);
+   assert.equal(commits(),before.length);
+   state.working=false;
+   if(scenario==='steer-unsupported'){
+    state.activity='unknown';
+    pcm();
+   }else{
+    await delay(850);
+    assert.equal(commits(),before.length,'A local poll is not a history refresh');
+    state.historyAt=Date.now();
+    r.append([...r.events,entry('priorAnswer','assistant','Offline mode works.')],null);
+    await wait(()=>state.plays===1);
+    await delay(450);
+    assert.equal(commits(),before.length,'Do not send over the earlier reply');
+    for(let i=1;i<=3;i++){
+     state.source.onended();
+     await wait(()=>i===3?state.mode.mode==='listen':state.plays===i+1);
+    }
+   }
+   await wait(()=>state.plays===(scenario==='steer-refused'?4:1));
+   assert.deepEqual(modes(),[...before,'normal']);
+   if(scenario==='steer-unsupported')assert.equal(calls.filter(c=>c.op==='prepare').at(-1).body.text.replace(VOICE_TAG,''),
+    'Check offline mode Check offline mode');
+  }else if(['steer-expired','steer-draft','steer-null'].includes(scenario)){
+   if(scenario==='steer-expired'){
+    await wait(()=>sheet.find(e=>e.textContent==='Waiting to send follow-up'));
+    state.elapsed=121000;
+   }
+   const note=scenario==='steer-draft'?'Check terminal draft':'Not sent · Check terminal';
+   await wait(()=>sheet.find(e=>e.textContent===note));
+   await delay(450);
+   assert.equal(commits(),scenario==='steer-draft'?2:1);
+   assert.ok(find('End voice'));
+   assert.ok(!track.stopped);
+   if(scenario==='steer-draft'||scenario==='steer-null'){
+    const field=doc.querySelector('#terminal-text');
+    field.value='';field.oninput();
+   }
+   state.working=false;
+   await state.ws.onmessage({data:JSON.stringify({generation:state.mode.generation,text:'Another question'})});
+   await wait(()=>state.plays===1);
+   assert.equal(calls.filter(c=>c.op==='prepare').at(-1).body.text.replace(VOICE_TAG,''),'Another question');
+  }else if(scenario==='steer-unknown'){
+   await wait(()=>sheet.find(e=>e.textContent==='Delivery unconfirmed. Check the terminal.'));
+   assert.equal(calls.filter(c=>c.op==='status').length,1);
+   assert.deepEqual(modes(),['normal','steer']);
+   assert.equal(commits(),2);
+   state.working=false;
+   await state.ws.onmessage({data:JSON.stringify({generation:sentGeneration,text:'Another question'})});
+   await wait(()=>state.plays===1);
+   assert.equal(calls.filter(c=>c.op==='prepare').at(-1).body.text.replace(VOICE_TAG,''),'Another question');
+  }else{
+   await wait(()=>state.plays===1);
+   assert.deepEqual(modes(),['normal','steer']);
+  }
+  assert.equal(state.spoken,'tts:say:Preston:Offline mode works.');
+  assert.equal(commits(),modes().length);
+  const wires=calls.filter(c=>c.op==='prepare').map(c=>c.body.text);
+  for(const [i,wire] of wires.entries()){
+   assert.match(wire,VOICE_TAG);
+   assert.equal(wire.includes(VOICE_GUIDANCE),i===0);
+   assert.equal(wire.split('[Voice ').length,2,'Only one tag per submission');
+  }
+  if(scenario==='steer-refused')assert.equal(wires[2],wires[1],'Retain the marker through fallback');
+  find('Interrupt playback').onclick();find('End voice').onclick();
+  return;
+ }
  if(scenario==='prepare'){
   await wait(()=>state.release);
   find('Dictation').onclick();
@@ -471,6 +639,10 @@ async function run(harness,peer,lang){
   return;
  }
  if(scenario){
+  if(['history','revision'].includes(scenario)){
+   assert.equal(calls.filter(c=>c.op==='commit').length,1);
+   assert.equal(calls.find(c=>c.op==='prepare').body.revision,target.revision);
+  }
   assert.equal(state.spoken,'tts:say:Preston:Offline mode works.');
   find('Interrupt playback').onclick();find('End voice').onclick();return;
  }
