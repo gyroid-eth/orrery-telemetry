@@ -63,6 +63,51 @@ def managed(tmp_path, monkeypatch, request):
     return runtime, cwd, state
 
 
+def test_dashboard_reuses_only_code_and_reloads_replaced_files(tmp_path, monkeypatch):
+    helper = tmp_path / "hooks/gemini_interactive.py"
+    history = tmp_path / "dashboard/agy_history.py"
+    scope = tmp_path / "bin/lib/instance_scope.py"
+    descriptor = tmp_path / "connections/local.json"
+    for path in (helper, history, scope, descriptor):
+        path.parent.mkdir(parents=True)
+    helper.write_bytes(Path(agy.__file__).read_bytes())
+    history.write_text("GROUP = 'first'\n")
+    scope.write_bytes((Path(agy.__file__).parents[1] / "bin/lib/instance_scope.py").read_bytes())
+    monkeypatch.setenv("AGENTSTACK_HOME", str(tmp_path))
+    monkeypatch.setattr(server, "_child_resume_module", lambda: child_resume)
+    monkeypatch.setattr(server, "_child_tools_module", lambda: agy.child_tools)
+    module = server._gemini_interactive_module(str(helper))
+    assert module is server._gemini_interactive_module(str(helper))
+    first = module["_history"]()
+    assert first is module["_history"]()
+    history.with_suffix(".new").write_text("GROUP = 'other'\n")
+    history.with_suffix(".new").replace(history)
+    assert module["_history"]()["GROUP"] == "other"
+    child_resume._atomic_json(descriptor, {"scope_mode": "project"})
+    assert not module["_instance_active"]()
+    child_resume._atomic_json(descriptor, {"scope_mode": "instance", "canonical_project_key": str(tmp_path),
+                                            "expected_server_instance_id": "fixture"})
+    assert module["_instance_active"]()
+    scope.write_text("def read_scope(install): return None\n")
+    assert not module["_instance_active"]()
+    helper.write_text("updated = True\n")
+    assert server._gemini_interactive_module(str(helper))["updated"]
+
+
+def test_dashboard_rechecks_the_workspace_and_saved_hooks(managed, monkeypatch):
+    _, cwd, state = managed
+    monkeypatch.setattr(server, "_child_tools_module", lambda: agy.child_tools)
+    module = server._gemini_interactive_module(agy.__file__)
+    monkeypatch.setitem(module["validate_plan"].__globals__, "history_helper", agy.history_helper)
+    plan = state["gemini_launch"]
+    assert module["validate_plan"](plan) == cwd
+    with pytest.raises(ValueError, match="workspace"):
+        module["validate_plan"](dict(plan, workspace_file_id=[0, 0]))
+    child_resume._atomic_json(cwd / ".agents/hooks.json", {})
+    with pytest.raises(ValueError, match="reservation hook"):
+        module["validate_plan"](plan)
+
+
 def test_orchestrator_command_omits_the_effort_option(managed, monkeypatch, tmp_path):
     _, cwd, state = managed
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -1674,13 +1719,13 @@ def test_standalone_resume_reports_new_incompatible_mcp_before_start(standalone_
     monkeypatch.setattr(server, "_child_tools_module", lambda: agy.child_tools)
     monkeypatch.setattr(server, "_mcp_call", lambda *_: pytest.fail("resume touched Mail"))
     monkeypatch.setattr(server, "_launch_claude_resume_tmux", lambda *_a, **_k: pytest.fail("resume started tmux"))
-    server._gemini_interactive_module.cache_clear()
+    server._cached_gemini_code.cache_clear()
     try:
         result = server._do_resume_gemini(NAME, open_terminal=False)
         assert result["ok"] is False and result["resume_capability"] == "config_unrestorable"
         assert "Disable the global Antigravity MCP server 'cua-driver'" in result["error"]
     finally:
-        server._gemini_interactive_module.cache_clear()
+        server._cached_gemini_code.cache_clear()
 
 
 @pytest.mark.parametrize("standalone,saved,overrides,expected", [
