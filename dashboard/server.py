@@ -19755,8 +19755,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if body is not None:
                 name = (q.get("similar_to") or [""])[0]
-                if not spawn_only and (name or q.get("similarity") == ["1"]):
-                    body = similarity.answer(body, name)
+                mode = q.get("similarity")
+                if not spawn_only and (name or mode in (["1"], ["only"])):
+                    body = similarity.answer(body, name, only=mode == ["only"])
                 self._send(
                     200,
                     body,

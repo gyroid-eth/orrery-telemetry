@@ -33942,7 +33942,7 @@ function ncSyncRow(row){
 function refreshNetWork(){
   return netWork.refresh(async()=>{
     const qs=gWin==='all'?'all=1':'days='+gWin;
-    const r=await fetch('/api/graph?'+qs+'&similarity=1');
+    const r=await fetch('/api/graph?'+qs+'&similarity=only');
     if(!r.ok)throw Error(r.status);
     return (await r.json()).similarity;
   },()=>{if(SIM){simHot=90;runSim();}});

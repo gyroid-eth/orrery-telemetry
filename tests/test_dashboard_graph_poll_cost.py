@@ -400,6 +400,7 @@ def test_similarity_is_opt_in_and_shares_graph_cache(http, monkeypatch):
 
     calls = []
     nodes = [dict(name=name, task="図の作成", running=True) for name in ("One", "Two")]
+    nodes.append(dict(name="Internal", task="図の作成", running=True, program="agentstack-selftest"))
 
     def graph(days, show_all, spawn_only):
         calls.append(spawn_only)
@@ -411,7 +412,12 @@ def test_similarity_is_opt_in_and_shares_graph_cache(http, monkeypatch):
     monkeypatch.setattr(server, "_GRAPH_REUSE", server._DisplayReuse(30.))
     assert "similarity" not in http("/api/graph")
     assert not server.similarity.result
-    assert http("/api/graph?similarity=1")["similarity"]["pairs"] == [["One", "Two", 1.]]
+    short = http("/api/graph?similarity=only")
+    full = http("/api/graph?similarity=1")
+    assert short == {"similarity": full["similarity"]}
+    assert short["similarity"]["eligible"] == ["One", "Two"]
+    assert short["similarity"]["pairs"] == [["One", "Two", 1.]]
+    assert "similarity" not in http("/api/graph?spawn_only=1&similarity=only")
     assert http("/api/graph?similar_to=One")["matches"] == [["Two", 1.]]
     assert "similarity" not in http("/api/graph?spawn_only=1&similarity=1")
     assert calls == [False, True]

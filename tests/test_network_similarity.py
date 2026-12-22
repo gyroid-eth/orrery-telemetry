@@ -74,3 +74,47 @@ assert.equal(node.get('d').grp.children.length,0);
 w.clear();
 assert.ok([...node.values()].every(o=>!o.grp.children.length&&o.grp.face.style.opacity===''));
 """], cwd=Path(__file__).resolve().parents[1], check=True)
+
+
+def test_reuse_across_peer_polls_and_response_shapes():
+    cache = ns.Similarity()
+    body = json.dumps({"nodes": [row("A"), dict(row("Test"), program="agentstack-selftest")]}).encode()
+    cache.observe({"agents": []})
+    short = cache.answer(body, only=True)
+    full = cache.answer(body)
+    assert set(json.loads(short)) == {"similarity"}
+    assert json.loads(short)["similarity"]["eligible"] == ["A"]
+    with patch.object(ns.json, "loads", side_effect=AssertionError("decoded a cached graph")):
+        cache.observe({"agents": []})
+        assert cache.answer(body) is full
+        assert cache.answer(body, only=True) is short
+        cache.observe({"agents": [dict(row("A"), isLocal=True)]})
+        assert cache.answer(body, only=True) is short
+
+    remote = dict(row("B"), isLocal=False, qualified_name="B@east", shareable=True)
+    test = dict(remote, qualified_name="Test@east", program="agentstack-selftest")
+    cache.observe({"agents": [remote, test]})
+    visible = cache.answer(body, only=True)
+    assert json.loads(visible)["similarity"]["eligible"] == ["A", "B@east"]
+    assert json.loads(visible)["similarity"]["pairs"] == [["A", "B@east", 1.]]
+    with patch.object(ns, "description", side_effect=AssertionError("eager peer computation")):
+        cache.observe({"agents": [test, dict(remote, ctx_used=72)]})
+    assert cache.answer(body, only=True) is visible
+    cache.observe({"agents": [dict(remote, task="配色")]})
+    assert json.loads(cache.answer(body, only=True))["similarity"]["pairs"] == []
+    cache.observe({"agents": [dict(remote, shareable=False)]})
+    assert json.loads(cache.answer(body, only=True))["similarity"]["eligible"] == ["A"]
+
+
+def test_dashboard_drag_loads_only_similarity():
+    html = (Path(__file__).resolve().parents[1] / "dashboard/index.html").read_text()
+    start = html.index("function refreshNetWork()")
+    subprocess.run(["node", "-e", html[start:html.index("\n}", start)+2] + r"""
+const assert=require('node:assert/strict');
+const gWin=1,netWork={refresh:load=>load()};
+const fetch=async path=>{
+  assert.equal(path,'/api/graph?days=1&similarity=only');
+  return {ok:true,json:async()=>({similarity:{eligible:[],pairs:[]}})};
+};
+refreshNetWork().then(data=>assert.deepEqual(data,{eligible:[],pairs:[]}));
+"""], check=True)

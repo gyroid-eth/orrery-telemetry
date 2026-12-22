@@ -9,6 +9,8 @@ from collections import Counter
 
 
 def description(row):
+    if row.get("program") == "agentstack-selftest":
+        return ""
     annot = row["annot"] if isinstance(row.get("annot"), dict) else {}
     parts = (annot.get(k) or row.get(k) or "" for k in ("role", "task"))
     return " ".join(str(p).strip()[:512] for p in parts).strip()
@@ -36,21 +38,27 @@ class Similarity:
         self.text = {}
         self.vectors = {}
         self.result = {}
-        self.cached = (None, None, None)
+        self.cached = (None, None, None, {})
 
     def observe(self, snapshot):
         # Only use already projected public rows. Never initiate peer traffic.
         self.peers = (time.monotonic(), snapshot.get("agents", ()))
 
-    def project(self, nodes):
-        rows = {r["name"]: r for r in nodes if r.get("running") and "@" not in r["name"]}
+    def _peer_text(self):
+        # Read one snapshot. A newer timestamp extends freshness but is not
+        # part of the cache key. Presence counters and local rows are irrelevant.
         stamp, peers = self.peers
-        if time.monotonic() - stamp < 30:
-            for r in peers:
-                if (r.get("isLocal") is False and r.get("shareable") is True
-                        and r.get("running") and not r.get("stale") and r.get("qualified_name")):
-                    rows[r["qualified_name"]] = r
-        text = {name: value for name, row in rows.items() if (value := description(row))}
+        if time.monotonic() - stamp >= 30:
+            return {}
+        return {r["qualified_name"]: value for r in peers
+                if r.get("isLocal") is False and r.get("shareable") is True
+                and r.get("running") and not r.get("stale") and r.get("qualified_name")
+                and (value := description(r))}
+
+    def project(self, nodes, peer_text=None):
+        text = {r["name"]: value for r in nodes
+                if r.get("running") and "@" not in r["name"] and (value := description(r))}
+        text.update(self._peer_text() if peer_text is None else peer_text)
         with self.lock:
             if text == self.text and self.result:
                 return self.result
@@ -72,25 +80,26 @@ class Similarity:
             self.result = {"eligible": eligible, "pairs": sorted(pairs), "version": str(time.time_ns())}
             return self.result
 
-    def answer(self, body, name=""):
-        # The existing display cache shares graph bytes. Keep at most one
-        # projection, including serialization, across simultaneous viewers.
-        prior, prior_peers, encoded = self.cached
-        peers = self.peers
-        if not name and body is prior and peers is prior_peers and (
-                not peers[1] or time.monotonic() - peers[0] < 30):
-            return encoded
-        graph = json.loads(body)
-        result = self.project(graph.get("nodes", ()))
+    def answer(self, body, name="", *, only=False):
+        # Both representations share a projection of the display cache's bytes.
+        prior, prior_peers, result, replies = self.cached
+        peers = self._peer_text()
+        graph = None
+        if body is not prior or peers != prior_peers:
+            graph = json.loads(body)
+            result = self.project(graph.get("nodes", ()), peers)
+            replies = {}
+            self.cached = (body, peers, result, replies)
         if name:
             matches = [(b if a == name else a, s) for a, b, s in result["pairs"] if name in (a, b)]
             reply = {"name": name, "eligible": name in result["eligible"],
                      "matches": sorted(matches, key=lambda item: -item[1])[:5]}
             return json.dumps(reply, ensure_ascii=False).encode()
-        graph["similarity"] = result
-        encoded = json.dumps(graph, ensure_ascii=False, separators=(",", ":")).encode()
-        self.cached = (body, peers, encoded)
-        return encoded
+        if only not in replies:
+            reply = {} if only else (graph if graph is not None else json.loads(body))
+            reply["similarity"] = result
+            replies[only] = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode()
+        return replies[only]
 
 
 similarity = Similarity()
