@@ -1,7 +1,7 @@
 # Project removal contract and migration plan (PR1)
 
 Absolute reservations are validated by [the PR2 candidate contract](absolute-reservations.en.md). PR1 activation remains false.
-DB and delivery migration are validated by [the isolated PR3 candidate](namespace-state-migration.en.md); production cutover is deferred.
+For the live preflight and scope migration contract, see [scope-migration-preflight.en.md](scope-migration-preflight.en.md).
 
 [日本語](project-removal-plan.md)
 
