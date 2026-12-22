@@ -120,6 +120,80 @@ def test_windows_catalog_probe_reports_a_running_but_unanswering_daemon(tmp_path
     assert log.read_text().splitlines() == ["started", '["check_permissions", {"prompt": false}]']
 
 
+@pytest.mark.parametrize(("phase", "outcome", "cleanup_kind", "expected"), [
+    ("open", "timeout", "broken", "not_answering"),
+    ("call", "timeout", "broken", "not_answering"),
+    ("open", "screen_error", "broken", "incompatible"),
+    ("call", "ok", "broken", 0),
+    ("open", "file_not_found", "broken", FileNotFoundError),
+    ("open", "cancelled", "broken", asyncio.CancelledError),
+    ("call", "timeout", "cancelled", asyncio.CancelledError),
+    ("call", "timeout", "cancelled_group", BaseExceptionGroup),
+])
+def test_windows_catalog_probe_preserves_verdict_and_cancellation_on_cleanup_error(
+        monkeypatch, phase, outcome, cleanup_kind, expected):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    import anyio
+    from agentstack_mail.screen_mcp import ScreenError
+    from dashboard import screen_driver_probe as mod
+
+    cleanup_order = []
+
+    def make_outcome():
+        return {
+            "ok": None,
+            "timeout": TimeoutError("timed out"),
+            "screen_error": ScreenError("incompatible"),
+            "file_not_found": FileNotFoundError("missing driver"),
+            "cancelled": asyncio.CancelledError(),
+        }[outcome]
+
+    def make_cleanup():
+        if cleanup_kind == "broken":
+            return ExceptionGroup("late reply", [anyio.BrokenResourceError()])
+        if cleanup_kind == "cancelled":
+            return asyncio.CancelledError()
+        return BaseExceptionGroup("cancelled", [asyncio.CancelledError()])
+
+    @asynccontextmanager
+    async def failing_transport():
+        try:
+            yield
+        finally:
+            cleanup_order.append("transport")
+            raise make_cleanup()
+
+    async def fake_call(name, arguments):
+        assert (name, arguments) == ("check_permissions", {"prompt": False})
+        error = make_outcome()
+        if error is not None:
+            raise error
+        return SimpleNamespace(isError=False, structuredContent={"effect": "ok"})
+
+    async def fake_open(self, stack):
+        stack.callback(cleanup_order.append, "diagnostics")
+        await stack.enter_async_context(failing_transport())
+        if phase == "open":
+            raise make_outcome()
+        self.session = SimpleNamespace(call_tool=fake_call)
+
+    monkeypatch.setattr(Relay, "_open", fake_open)
+    params = StdioServerParameters(command=sys.executable, args=[])
+    expected_value = {
+        "not_answering": mod.DRIVER_NOT_ANSWERING,
+        "incompatible": mod.DRIVER_INCOMPATIBLE,
+    }.get(expected, expected)
+    if isinstance(expected_value, type) and issubclass(expected_value, BaseException):
+        with pytest.raises(expected_value) as caught:
+            asyncio.run(mod.probe(params))
+        if expected_value is BaseExceptionGroup:
+            assert any(isinstance(exc, asyncio.CancelledError) for exc in caught.value.exceptions)
+    else:
+        assert asyncio.run(mod.probe(params)) == expected_value
+    assert cleanup_order == ["transport", "diagnostics"]
+
+
 def test_fixed_list_and_live_permissions(upstream):
     asyncio.run(_fixed_list_and_live_permissions(upstream))
 
