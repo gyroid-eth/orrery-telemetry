@@ -322,13 +322,21 @@ const cases={
  },
  // The screen goes off, or another app comes to the front, while a reply plays.
  async hidden(){
-  for(const away of [2000,60000,600000]){
+  for(const away of [2000,60000,115000,125000,1200000]){
    const p=phone();await p.open();assert.equal(p.locks,1);
    p.agent.plan([[2400,'say','Checking now.'],[3000,'say','The second of the replies.'],[3000,'tools',90],[1000,'say','It is done.']]);
    await p.talk('How is it?');await p.until(()=>p.started.length===2&&p.speaking);
    p.hide();await p.pass(100);
    assert.equal(p.microphones,0,'A hidden page must not keep the microphone');assert.equal(p.locks,0);assert.ok(!p.speaking);
-   await p.pass(away);p.show();await p.pass(60000);
+   await p.pass(away);p.show();
+   if(away>120000){
+    // Neither the microphone nor the voice comes back by itself, even after another look.
+    const connections=p.connections;
+    await p.pass(30000);p.hide();await p.pass(3000);p.show();await p.pass(30000);
+    assert.equal(p.connections,connections);assert.equal(p.microphones,0);assert.equal(p.started.length,2);
+    p.click('Continue voice');
+   }
+   await p.pass(60000);
    assert.deepEqual(p.heard,['Checking now.','The second of the replies.','It is done.'],away+JSON.stringify(p.log));
    assert.equal(p.microphones,1);assert.equal(p.locks,1);
    assert.deepEqual(p.log.map(x=>x[1]),['paused_hidden','resumed','reply_resumed']);
@@ -350,7 +358,7 @@ const cases={
  async waiting(){
   const p=phone();await p.open();
   p.agent.plan([[9000,'say','Checking now.'],[3000,'say','It is done.']]);
-  await p.talk('How is it?');await p.pass(1500);p.hide();await p.pass(300000);p.show();await p.pass(40000);
+  await p.talk('How is it?');await p.pass(1500);p.hide();await p.pass(100000);p.show();await p.pass(40000);
   assert.deepEqual(p.heard,['Checking now.','It is done.'],JSON.stringify(p.log));
  },
  async network(){

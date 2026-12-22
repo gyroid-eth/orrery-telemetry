@@ -224,7 +224,7 @@
   }
   async function recover(s,tapped=false){
    clearTimeout(s.retry);
-   if(session!==s||!s.down||s.down.busy||document.hidden)return;
+   if(session!==s||!s.down||s.down.busy||document.hidden||s.down.tap&&!tapped)return;
    if(Date.now()-s.down.at>1800000)return close('Voice paused too long. Start it again.');
    const later=()=>{
     if(!document.hidden)s.retry=setTimeout(()=>recover(s),Math.min(10000,500*2**s.down.tries++));
@@ -241,8 +241,11 @@
    if(session!==s||s.down!==down||!failed)return;   // settled() goes on.
    s.down={...down,busy:false};release(s);
    if(failed==='NotAllowedError'||failed==='suspended'){
-    s.down.tap=true;diagnostic(s,'resume_blocked');status(s,'Paused','Tap the mic to continue.');paint();
+    diagnostic(s,'resume_blocked');askTap(s);
    }else later();
+  }
+  function askTap(s){
+   s.down.tap=true;status(s,'Paused','Tap the mic to continue.');paint();
   }
   function settled(s){
    s.preparing=false;capture(s,'listen');status(s,'Ready');
@@ -695,10 +698,18 @@
    });
   }
   document.addEventListener('visibilitychange',()=>{
-   if(!session)return;
-   if(!document.hidden)void recover(session);
-   else if(!session.down)pause(session,'paused_hidden');
-   else{session.down={...session.down,busy:false};clearTimeout(session.retry);release(session)}
+   const s=session;
+   if(!s)return;
+   if(document.hidden){
+    s.hiddenAt=Date.now();
+    if(!s.down)pause(s,'paused_hidden');
+    else{s.down={...s.down,busy:false};clearTimeout(s.retry);release(s)}
+   }else if(s.down){
+    // After a longer time the phone can be anywhere. Its owner decides when it
+    // listens and speaks again.
+    if(Date.now()-s.hiddenAt>120000)askTap(s);
+    void recover(s);
+   }
   });
   window.addEventListener('online',()=>{if(session?.down)void recover(session)});
   window.addEventListener('offline',()=>{if(session&&!session.down)pause(session,'paused_connection','Reconnecting')});
