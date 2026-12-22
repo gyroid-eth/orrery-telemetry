@@ -3693,6 +3693,12 @@ def main() -> int:
         elif args.command == "prune-leases":
             prune_leases(runtime)
         elif args.command == "write-lease":
+            # SessionStart also sweeps stale leases. A failed sweep must
+            # not prevent recording the live CLI under the lease lock.
+            try:
+                prune_leases(runtime)
+            except OSError:
+                pass
             write_lease(runtime, args.agent_name, args.pid)
         elif args.command == "live-lease":
             if not SAFE_NAME.fullmatch(args.agent_name):

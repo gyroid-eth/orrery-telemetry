@@ -28,6 +28,7 @@ class _Mail(http.server.BaseHTTPRequestHandler):
     """Simulate a profile read and the effect of re-registering its name."""
 
     calls: list[str] = []
+    echo_token = True
     profile: dict
 
     def do_POST(self) -> None:  # noqa: N802
@@ -51,6 +52,8 @@ class _Mail(http.server.BaseHTTPRequestHandler):
                 "id": AGENT_ID, "name": args.get("name"),
                 "registration_token": args.get("registration_token", ""),
             }}
+            if not _Mail.echo_token:
+                del result["structuredContent"]["registration_token"]
         else:
             result = None
         body = json.dumps(
@@ -239,6 +242,36 @@ def test_claude_nested_in_agy_preserves_the_live_parent(mail: str, tmp_path: Pat
     monkeypatch.setattr(server, "_provider_stall_view", lambda *_: None)
     graph = server.graph_payload(days=7, show_all=False)
     assert [(node["name"], node["state"]) for node in graph["nodes"]] == [(CHILD, "run")]
+
+
+@pytest.mark.parametrize("source, echo_token", [("startup", False), ("startup", True), ("resume", True)])
+def test_reserved_child_refreshes_owner_and_index(mail, tmp_path, monkeypatch, source, echo_token):
+    monkeypatch.setattr(_Mail, "echo_token", echo_token)
+    _, runtime, transcript = _run_child_session_start(
+        tmp_path, mail, source=source,
+        extra_env={"PARENT_AGENT": "Parent", "CLAUDE_CHILD_MCP_CONFIG": "fixture"})
+    assert _Mail.calls.count("whois") == _Mail.calls.count("register_agent") == 1
+    assert ("health_check" in _Mail.calls) == ("ensure_project" in _Mail.calls) == (source == "resume")
+    assert _Mail.register_args[0]["registration_token"] == "tok-child"
+    record = json.loads((runtime / "session_index" / f"{AGENT_ID}.json").read_text())
+    assert record["transcript_path"] == str(transcript)
+
+
+def test_child_wrong_provider_never_touches_lease_or_registration(mail, tmp_path):
+    _Mail.profile = {"program": "codex"}
+    _, runtime, _ = _run_child_session_start(
+        tmp_path, mail, extra_env={"PARENT_AGENT": "Parent", "CLAUDE_CHILD_MCP_CONFIG": "fixture"})
+    assert _Mail.calls == ["whois"]
+    assert not (runtime / "live-sessions").exists()
+
+
+def test_child_unconfirmed_profile_keeps_liveness_diagnostic(mail, tmp_path):
+    _Mail.profile = {}
+    result, runtime, _ = _run_child_session_start(
+        tmp_path, mail, extra_env={"PARENT_AGENT": "Parent", "CLAUDE_CHILD_MCP_CONFIG": "fixture"})
+    assert "health_check" in _Mail.calls and "register_agent" not in _Mail.calls
+    assert "provider を確認できなかった" in result.stdout
+    assert not (runtime / "live-sessions").exists()
 
 
 def test_unconfirmed_provider_skips_registration(mail: str, tmp_path: Path) -> None:
