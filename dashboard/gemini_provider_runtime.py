@@ -857,11 +857,11 @@ def _install_catalog(base: Any, integration: _Integration) -> None:
 def _install_spawn(base: Any, integration: _Integration) -> None:
     original = base.do_spawn
 
-    def do_spawn(payload: dict) -> dict:
+    def do_spawn(payload: dict, *, model_only: bool = False) -> dict:
         raw_provider = payload.get("provider") if isinstance(payload, dict) else None
         if not isinstance(raw_provider, str) or raw_provider.strip().lower() != PROVIDER_ID:
             # Claude, Codex, and malformed payloads keep the canonical path.
-            return original(payload)
+            return original(payload, **({"model_only": True} if model_only else {}))
 
         unavailable = base._spawn_unavailable_error()
         if unavailable:
@@ -946,6 +946,8 @@ def _install_spawn(base: Any, integration: _Integration) -> None:
                         f"model not allowed for provider gemini at effort {effort}: {resolved_model}"
                     )}
                 model = resolved_model
+        if model_only:
+            return {"ok": True, "model": model, "effort": effort}
         if request["standalone"]:
             if payload.get("resources") not in (None, ""):
                 return {"ok": False, "error": "resources require a parent for provider gemini"}

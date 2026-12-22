@@ -7007,7 +7007,7 @@ def _claude_resume_tools_capability(session: str, sid: str, transcript: str) -> 
 def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: bool = False,
               conversation_tools: dict | None = None, expected_history_session_id: str | None = None,
               permission_husk: str | None = None, confirmed_resume: dict | None = None,
-              confirmed_husk: str | None = None) -> dict:
+              confirmed_husk: str | None = None, launch_model: str | None = None) -> dict:
     """retire 済み / 過去セッションを tmux 再開する。
 
     Claude は `claude --resume <sid>`、Codex は `codex resume <sid>`。
@@ -7051,7 +7051,9 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
             return _do_resume_codex(session, open_terminal=open_terminal,
                                     expected_history_session_id=expected_history_session_id,
                                     **({"permission_husk": permission_husk} if permission_husk else {}))
-        return _do_resume_codex(session) if open_terminal is None else _do_resume_codex(session, open_terminal=open_terminal)
+        options = {"launch_model": launch_model} if launch_model else {}
+        return _do_resume_codex(session, **options) if open_terminal is None else _do_resume_codex(
+            session, open_terminal=open_terminal, **options)
     if not program.startswith("claude"):
         return {
             "ok": False,
@@ -7145,6 +7147,8 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
             # Restore the launch's browser approvals without changing MCP scope.
             allowed = _child_tools_module().claude_chrome_allowed_tools()
             inner += ' --allowed-tools ' + shlex.quote(','.join(allowed))
+    if launch_model:
+        inner += f" --model {shlex.quote(launch_model)}"
 
     mail_was_retired = False
     mail_restore_attempted = False
@@ -7154,6 +7158,8 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
     resume_started = False
     try:
         registration, token, child_state = _claude_resume_material(session)
+        if launch_model:
+            registration = {**registration, "model": launch_model}
         legacy = child_state is not None and "_legacy_sha256" in child_state
         if child_state is not None:
             module = _child_resume_module()
@@ -9326,7 +9332,7 @@ def _unconfirmed_codex_permission_resume(session, registration, tmux_identity):
 def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
                      expected_history_session_id: str | None = None,
                      permission_husk: str | None = None, confirmed_history: str | None = None,
-                     confirmed_husk: str | None = None) -> dict:
+                     confirmed_husk: str | None = None, launch_model: str | None = None) -> dict:
     """Codex agent を `codex resume <sid>` で tmux 再開する。
 
     rollout の先頭にある session_meta.payload の
@@ -9427,6 +9433,9 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
         f'export AGENTSTACK_CODEX_RESUME_SESSION_ID={shlex.quote(sid)}; '
         f'export AGENTSTACK_CODEX_LAUNCH_ORIGIN={shlex.quote(launch_origin)}; '
     )
+    if launch_model:
+        launch_prefix += f'export AGENTSTACK_CODEX_MODEL={shlex.quote(launch_model)}; '
+        launch_flags += f' -m {shlex.quote(launch_model)}'
     if launch_origin == "child":
         generation = _child_resume_module().tools_change_generation()
         if generation:
@@ -12524,6 +12533,13 @@ def _runtime_screen(target, program=None):
     return _capture_pane(['-p', '-J', '-t', target, *_runtime_capture_suffix(program)], timeout=3)
 
 
+def _dsh_superseded_model(session):
+    """dsh's status line names the model its log recorded at launch, so after a change it lags one launch."""
+    state = _card_private_mapping(Path(RUNTIME_DIR) / "child-agents" / f"{session}.json")
+    launch = _card_private_mapping(Path(state.get("harness_state_dir") or os.devnull) / "input.json")
+    return (launch.get("model_switch") or {}).get("from")
+
+
 def _native_context_runtime(session, created, session_id, program, *, screen=_READ_RUNTIME_PANE):
     """Capture current context and activity, retaining only a verified model within its generation."""
     generation = (program, _runtime_generation(created, session_id))
@@ -12543,7 +12559,7 @@ def _native_context_runtime(session, created, session_id, program, *, screen=_RE
             if screen is not None:
                 result = harness_context.parse_context(screen, program)
                 model = harness_context.parse_model(_model_screen_rows(screen), program)
-                if model:
+                if model and not (program == 'dsh' and model == _dsh_superseded_model(session)):
                     result['pane_model'] = model
                 result['act_state'], elapsed = harness_activity.observe_activity(screen, program)
                 if elapsed is not None:
@@ -13242,7 +13258,81 @@ def _apply_native_effort(session, kind, value, expected):
             "revision": written["revision"]}
 
 
-def do_jump(session: str, *, open_terminal: bool | None = None,
+def _launch_model_choice(session, state, document, model):
+    """Check a stopped agent's next model exactly as New agent does, without launching."""
+    program = state["program"]
+    fields = {"model": model, "provider": "gemini" if program == "antigravity" else
+              "codex" if program in _CODEX_PROGRAMS else "claude"}
+    suffix = model.rpartition("-")[2]
+    if program == "antigravity" and suffix in ("low", "medium", "high", "xhigh", "max"):
+        fields["effort"] = suffix  # The model ID names its own effort.
+    native = program in harness_runtime.HARNESSES
+    if native:
+        fields.update(provider=document["backend_id"], harness=program, dir=document["cwd"])
+        # A Local model lives on a server: stay on the current one if it has the model.
+        catalog = _standard_catalog_module().discover_catalog(
+            _spawn_catalog_providers(), os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), mode="legacy")
+        rows = [row for provider in catalog if provider.get("id") == fields["provider"]
+                for row in provider.get("models") or [] if row.get("id") == model and row.get("url_key")]
+        if rows:
+            row = next((row for row in rows if row["url_key"] == document.get("url_key")), rows[0])
+            fields.update(url_index=row["url_index"], url_key=row["url_key"])
+    checked = do_spawn({**fields, "standalone": True, "task": "model check", "dry_run": True}, model_only=True)
+    if not checked.get("ok"):
+        unavailable = checked.get("error") in (
+            "configured URL/model selection is unavailable", "model and harness are unavailable")
+        raise ValueError(f"{model} is not available for {session}. Choose a model that New agent lists for the same harness"
+                         if unavailable else checked.get("error") or "This model is not available")
+    chosen = {"model": checked["model"], "effort": checked.get("effort") or None}
+    if native:
+        manifest = os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG") or document["manifest_file"]
+        runner = _standard_catalog_module().thin_launcher().selection(
+            manifest, program, fields["provider"], chosen["model"], chosen["effort"],
+            fields.get("url_index"), None, fields.get("url_key"), document.get("dsh_approval_mode"))
+        chosen["connection"] = {key: runner[key] for key in ("url_index", "server_url", "url_key") if key in runner}
+    return chosen
+
+
+def _claude_asks_first(session):
+    """Claude's footer after a start. A model without auto mode falls back to asking, silently."""
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        mode = re.search(r"(?m)^\s*(?:⏵⏵|⏸)\s+(\S.{0,40}?) on\b", "\n".join(
+            (_runtime_screen(f"={session}:") or "").rstrip().splitlines()[-4:]))
+        if mode:
+            return mode[1] == "manual mode"
+        time.sleep(0.5)
+    return False
+
+
+def _jump_with_model(session, module, model, *, open_terminal):
+    """Resume a stopped agent's conversation, under the same name, on another model of its harness."""
+    runtime, found = Path(RUNTIME_DIR), lookup_agent(session)
+    state = _card_private_mapping(runtime / "child-agents" / f"{session}.json")
+    program = state.get("program")
+    if _child_session_live(session, module.boot_time()) is not False and (
+            program == "antigravity" or (found or {}).get("category") != "finished"):
+        return {"ok": False, "error": f"{session} is still open. Exit it first, then resume it on {model}"}
+    capability = _resume_capability(session, program, category=(found or {}).get("category") or "gone", open_terminal=False)
+    if capability != "ready":
+        return _resume_unavailable(capability)
+    document = module.native_resume_input(runtime, state) if program in harness_runtime.HARNESSES else {}
+    chosen = _launch_model_choice(session, state, document, model)
+    if program == "antigravity":  # Its resume only authenticates the Mail row, and keeps the old model name.
+        row = _resume_registration(session, {program})
+        _register_claude_resume(session, {**row, "model": chosen["model"]}, state["registration_token"])
+    module.set_launch_model(runtime, session, chosen["model"], effort=chosen["effort"], connection=chosen.get("connection"))
+    flag = {} if document or program == "antigravity" else {"launch_model": chosen["model"]}
+    result = _do_jump(session, open_terminal=open_terminal, **flag)
+    if result.get("ok"):
+        result["model"] = chosen["model"]
+        if program in {"claude", "claude-code"} and _claude_asks_first(session):
+            result["warning"] = "; ".join(filter(None, (
+                result.get("warning"), "Permissions are now in manual mode: the agent stops and asks before edits and commands")))
+    return result
+
+
+def do_jump(session: str, *, open_terminal: bool | None = None, model=_TOOLS_UNSET,
             base=_TOOLS_UNSET, tools=_TOOLS_UNSET, permission=_TOOLS_UNSET, check_only=_TOOLS_UNSET,
             expected_start=_TOOLS_UNSET, resume_expected=_TOOLS_UNSET) -> dict:
     """A tools request selects tools for a stopped agent's next launch."""
@@ -13286,7 +13376,10 @@ def do_jump(session: str, *, open_terminal: bool | None = None,
             print("[orrery action] " + json.dumps(event), file=sys.stderr, flush=True)
         return result
 
-    if not requested and not os.path.lexists(os.path.join(RUNTIME_DIR, "child-agents", f"{session}.json")):
+    managed = os.path.lexists(os.path.join(RUNTIME_DIR, "child-agents", f"{session}.json"))
+    if model is not _TOOLS_UNSET and (requested or resume_options or not isinstance(model, str) or not model or not managed):
+        return {"ok": False, "error": "model needs a model name and an agent that ORRERY started, without other changes"}
+    if not requested and not managed:
         return _do_jump(session, open_terminal=open_terminal, **resume_options)
     try:
         module = _child_resume_module()
@@ -13296,6 +13389,8 @@ def do_jump(session: str, *, open_terminal: bool | None = None,
                                                permission=None if permission is _TOOLS_UNSET else permission,
                                                open_terminal=open_terminal, check_only=check_only is True, audit=audit,
                                                **({"expected_start": expected_start} if expected_start is not _TOOLS_UNSET else {})))
+            if model is not _TOOLS_UNSET:
+                return _jump_with_model(session, module, model, open_terminal=open_terminal)
             return _do_jump(session, open_terminal=open_terminal, **resume_options)
     except _ResumeCapabilityError as exc:
         return report(_resume_unavailable(exc.code))
@@ -13621,7 +13716,8 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
 
 
 def _do_jump(session: str, *, open_terminal: bool | None = None,
-             conversation_tools: dict | None = None, resume_expected: dict | None = None) -> dict:
+             conversation_tools: dict | None = None, resume_expected: dict | None = None,
+             launch_model: str | None = None) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_.\-]+", session or ""):
         return {"ok": False, "error": "invalid session name"}
     # Codex App lives outside tmux and its provider owns the safe activation
@@ -13643,6 +13739,8 @@ def _do_jump(session: str, *, open_terminal: bool | None = None,
     resume_options = dict(preference)
     if conversation_tools is not None:
         resume_options["conversation_tools"] = conversation_tools
+    if launch_model:
+        resume_options["launch_model"] = launch_model
     has_session = _has_session(session) if resume_expected is None else resume_expected["category"] == "finished"
     if not has_session:
         # tmux セッションが無い = retire済み/過去セッション(gone)。
@@ -13693,7 +13791,7 @@ def _do_jump(session: str, *, open_terminal: bool | None = None,
         if program.startswith("claude") or program in harness_runtime.HARNESSES:
             return do_resume(session, replace_husk=True, **resume_options)
         _tmux_run(['kill-session', '-t', f'={session}'], capture_output=True)
-        return do_resume(session, **preference)
+        return do_resume(session, **resume_options)
 
     if resume_expected is not None:
         return _resume_target_changed()
@@ -15785,8 +15883,11 @@ def dynamic_effort_error(provider: str, model: str, effort: str, helper_model, u
     return None
 
 
-def do_spawn(payload: dict) -> dict:
+def do_spawn(payload: dict, *, model_only: bool = False) -> dict:
     """spawn フォーム payload から子エージェントを spawn して child name を返す。
+
+    ``model_only`` answers whether the model can be chosen. An existing agent
+    keeps its folder, so the rules for a new agent's folder do not apply.
 
     payload: {parent?, standalone?, name?, dir?, role?, group?, task,
               provider?, model?, effort?, claude_chrome?, claude_chrome_device?,
@@ -16043,6 +16144,8 @@ def do_spawn(payload: dict) -> dict:
         if provider == "antigravity":
             hint += ' Antigravity is the Gemini harness. Use "provider": "gemini".'
         return {"ok": False, "error": f"provider not allowed: {provider}. {hint}"}
+    if model_only:
+        return {"ok": True, "model": spec.model, "effort": spec.effort}
     return spawn_with_launch_spec(payload, spec)
 
 
@@ -20256,13 +20359,16 @@ class Handler(BaseHTTPRequestHandler):
                 result = {"ok": False, "error": "Stopped conversation proof requires a standard CLI agent"}
             elif ("permission" in body or "check_only" in body) and body.get("runtime_mode") not in (None, "legacy"):
                 result = {"ok": False, "error": "Permission changes require a standard CLI agent"}
+            elif "model" in body and body.get("runtime_mode") not in (None, "legacy"):
+                result = {"ok": False, "error": "A model change requires a standard CLI agent"}
             elif body.get('runtime_mode') == 'global':
                 result = global_child_resume(body)
             elif "open" in body and type(body["open"]) is not bool:
                 result = {"ok": False, "error": "open must be a boolean"}
             else:
                 options = {key: body[key] for key in
-                           ("base", "tools", "permission", "check_only", "expected_start", "resume_expected") if key in body}
+                           ("model", "base", "tools", "permission", "check_only", "expected_start", "resume_expected")
+                           if key in body}
                 if "open" in body:
                     options["open_terminal"] = body["open"]
                 result = do_jump(session, **options)

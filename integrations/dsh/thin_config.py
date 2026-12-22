@@ -465,6 +465,8 @@ def generate(document):
         guard_config['dsh_approval_mode'] = approval_mode
     if 'history_binding' in document:
         guard_config['history_binding'] = document['history_binding']
+    if 'model_switch' in document:
+        guard_config['model_switch'] = document['model_switch']
     # In native patches, `name` is a match predicate, not a replacement.
     # Disable the bundled file/env source and insert our credentials service.
     # Go's translated Messages routes reject DeepSeek-specific telemetry.

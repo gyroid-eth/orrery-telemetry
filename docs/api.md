@@ -63,7 +63,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/mail-watcher-health` | なし | watcher / signal health |
 | GET | `/portrait` | `name`, `hi` | PNG または fallback SVG |
 | GET | `/assets/<file>` | `.svg` / `.png` の basename | static asset |
-| POST | `/api/jump` | `{session, open?, base?, tools?, resume_expected?}` | open / focus / resume action |
+| POST | `/api/jump` | `{session, open?, model?, base?, tools?, resume_expected?}` | open / focus / resume action |
 | POST | `/api/exit` | `{session}` | graceful exit action |
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
@@ -792,6 +792,18 @@ overlay、高解像度 bundle、64px bundle の順で PNG を探します。安�
 ## POST `/api/jump`
 
 ファイルの予約は終了したときに外れ、再開しても戻りません。再開後の最初の Mail 通知の末尾に、取り直すよう 1 行付きます。
+
+### 別のモデルで再開する
+
+終了した子を `model` 付きで再開すると、同じ名前と会話のまま、同じハーネスの別のモデルで始まります。Claude Code・Codex・Antigravity・dsh・Hermes で使えます。コマンドは `agentstack-resume <名前> --model <モデル>` です。
+
+- 開いている agent は断ります。先に `/api/exit` で終了します
+- 選べないモデルは、起動の前に断ります。New Agent と同じ検査です
+- 起動に失敗したときは閉じたままです。元のモデル名を `model` に渡せば、元に戻せます
+- effort は新しいモデルの既定になります。次に `model` なしで再開しても、新しいモデルのままです
+- Claude Code が確認を求める設定（manual mode）で始まったときは、応答の `warning` に書きます。auto に対応しないモデルで起こります
+- Codex は、古いモデルを指定すると新しいモデルを勧める画面を出し、選ぶまで待つことがあります
+- dsh の端末の下の行は、次に再開するまで前のモデル名のままです
 
 ### API 83 の承認設定
 

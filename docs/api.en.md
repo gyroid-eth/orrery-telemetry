@@ -62,7 +62,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/mail-watcher-health` | none | watcher / signal health |
 | GET | `/portrait` | `name`, `hi` | PNG or fallback SVG |
 | GET | `/assets/<file>` | `.svg` / `.png` basename | static asset |
-| POST | `/api/jump` | `{session, open?, base?, tools?, resume_expected?}` | open / focus / resume action |
+| POST | `/api/jump` | `{session, open?, model?, base?, tools?, resume_expected?}` | open / focus / resume action |
 | POST | `/api/exit` | `{session}` | graceful exit action |
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
@@ -779,6 +779,18 @@ Only basenames immediately under `dashboard/assets` are served. Allowed extensio
 ## POST `/api/jump`
 
 File reservations end when the agent exits, and a resume does not bring them back. The first Mail notice after a resume ends with one line that asks the agent to reserve its files again.
+
+### Resume on another model
+
+With `model`, a stopped child resumes the same conversation under the same name on another model of its harness: Claude Code, Codex, Antigravity, dsh or Hermes. The command is `agentstack-resume <name> --model <model>`.
+
+- An open agent is refused. Close it with `/api/exit` first.
+- A model that cannot be chosen is refused before the start, by the same checks as New Agent.
+- After a failed start the agent stays closed. Pass the previous model name as `model` to go back.
+- Effort becomes the new model's default. A later resume without `model` stays on the new model.
+- If Claude Code starts in manual mode, where it asks before acting, the response says so in `warning`. This happens on models without auto mode.
+- For an older model, Codex can offer a newer one and wait for a choice.
+- The status line in dsh's own terminal keeps the previous model name until the next resume.
 
 ### Approval settings in API 83
 
