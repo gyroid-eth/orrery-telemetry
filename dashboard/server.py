@@ -156,6 +156,7 @@ except ModuleNotFoundError:  # direct script execution
 
 try:
     from dashboard import agent_card, agent_process, legacy_http_admission, claude_history, agy_history, machine_resources
+    from dashboard.graph_data import _listener_mail_db
 except ModuleNotFoundError:  # direct script execution
     import agent_card
     import agent_process
@@ -163,6 +164,7 @@ except ModuleNotFoundError:  # direct script execution
     import claude_history
     import agy_history
     import machine_resources
+    from graph_data import _listener_mail_db
 
 
 def _same_origin_request(handler) -> bool:
@@ -190,58 +192,6 @@ def _env_int(name: str, default: int) -> int:
 
 def _env_text(name: str, default: str = "") -> str:
     return (os.environ.get(name, default) or default).strip()
-
-
-def _listener_mail_db() -> str:
-    """Return the SQLite file opened by the configured live mail listener.
-
-    Both native and legacy databases can remain on disk, so existence alone is
-    not evidence of which one is current.  Installed services receive an
-    explicit ``AGENTSTACK_MAIL_DB``; this probe protects direct dashboard runs.
-    """
-    endpoint = _env_text(
-        "AGENTSTACK_MCP_URL", "http://127.0.0.1:18765/mcp"
-    )
-    try:
-        port = urlparse(endpoint).port or 8765
-    except ValueError:
-        return ""
-    lsof = shutil.which("lsof")
-    if not lsof and os.path.isfile("/usr/sbin/lsof"):
-        lsof = "/usr/sbin/lsof"
-    if not lsof:
-        return ""
-    try:
-        listeners = subprocess.run(
-            [lsof, "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    if listeners.returncode != 0:
-        return ""
-    databases: set[str] = set()
-    for pid in listeners.stdout.split():
-        if not pid.isdigit():
-            continue
-        try:
-            opened = subprocess.run(
-                [lsof, "-a", "-p", pid, "-Fn"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if opened.returncode != 0:
-            continue
-        for line in opened.stdout.splitlines():
-            path = line[1:] if line.startswith("n") else ""
-            if path.endswith(".sqlite3") and os.path.isfile(path):
-                databases.add(os.path.realpath(path))
-    return next(iter(databases)) if len(databases) == 1 else ""
 
 
 def _resolve_mail_db() -> str:
