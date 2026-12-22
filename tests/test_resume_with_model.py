@@ -9,6 +9,10 @@ import pytest
 import dashboard.provider_server as provided
 from dashboard import server
 from hooks import child_resume
+import test_claude_resume_mail as claude_mail
+from test_claude_resume_mail import resume  # noqa: F401 - fixture
+import test_codex_resume_flags as codex_flags
+from test_codex_resume_flags import policy_env  # noqa: F401 - fixture
 from test_native_child_resume import child as native_child
 
 SID = "11111111-2222-4333-8444-555555555555"
@@ -97,12 +101,77 @@ def test_a_model_that_is_not_offered_is_refused_before_any_change(stopped, monke
     assert stopped.resumed == [] and stopped.mail == [] and stopped.saved().get("model") != "next-model"
 
 
-def test_after_a_failed_start_the_previous_model_can_be_chosen_again(stopped):
+@pytest.mark.parametrize("failure", ["answer", "exception"])
+def test_a_failed_start_puts_the_saved_model_and_effort_back(stopped, monkeypatch, failure):
+    before = stopped.saved()
     stopped.resume = {"ok": False, "error": "fixture failure"}
-    assert server.do_jump(stopped.name, model="next-model")["error"] == "fixture failure"
-    stopped.resume = {"ok": True, "action": "resumed"}
-    assert server.do_jump(stopped.name, model="fixture-model")["ok"]
-    assert stopped.program in FLAGGED or stopped.saved()["model"] == "fixture-model"
+    if failure == "exception":
+        monkeypatch.setattr(server, "_do_jump", lambda *_a, **_k: (_ for _ in ()).throw(ValueError("fixture failure")))
+    assert not server.do_jump(stopped.name, model="next-model")["ok"]
+    after = stopped.saved()
+    switch = after.pop("model_switch", None)  # dsh's log may already name the model that failed.
+    assert after == before and (switch or {}).get("model") == (before["model"] if stopped.program == "dsh" else None)
+
+
+def test_a_start_that_may_be_open_keeps_the_new_model(stopped):
+    stopped.resume = {"ok": False, "error": "check its terminal", "resume_confirmation_pending": True}
+    server.do_jump(stopped.name, model="next-model")
+    assert stopped.program in FLAGGED or stopped.saved()["model"] == "next-model"
+
+
+@pytest.mark.parametrize("mail", [True, False])
+def test_claude_starts_with_the_model(resume, monkeypatch, mail):  # noqa: F811
+    runtime, registration, launches, calls = resume
+    claude_mail.child(runtime, registration)
+    if not mail:
+        (runtime / f"agent_token_{claude_mail.NAME}").unlink()
+    monkeypatch.setattr(server, "lookup_agent", lambda _name: {"category": "gone", "program": "claude-code"})
+    monkeypatch.setattr(server, "_has_session", lambda _name: False)
+    monkeypatch.setattr(server, "_child_session_live", lambda *_a: False)
+    monkeypatch.setattr(server, "_claude_asks_first", lambda _name: False)
+    monkeypatch.setattr(server, "_launch_model_choice", lambda *_a: {"model": "next-model", "effort": None})
+    result = server.do_jump(claude_mail.NAME, model="next-model", open_terminal=False)
+    assert result["ok"] and result["model"] == "next-model", result
+    assert (result.get("resume_mode") == "conversation_only") is not mail
+    assert "--model next-model" in launches[0][-1]
+    assert [args["model"] for method, args in calls if method == "register_agent"] == (["next-model"] if mail else [])
+
+
+@pytest.mark.parametrize("shell_left", [False, True])
+def test_codex_starts_with_the_model(policy_env, monkeypatch, shell_left):  # noqa: F811
+    tmp_path, project = policy_env
+    runtime = tmp_path / "runtime"
+    codex_flags._seed_child_identity(runtime, project)
+    monkeypatch.setattr(server, "lookup_agent", lambda _name: {
+        "category": "finished" if shell_left else "gone", "program": "codex-cli"})
+    monkeypatch.setattr(server, "_agent_program", lambda _name: "codex-cli")
+    monkeypatch.setattr(server, "_has_session", lambda _name: shell_left)
+    monkeypatch.setattr(server, "_child_session_live", lambda *_a: shell_left)
+    monkeypatch.setattr(server, "_tmux_run", lambda *_a, **_k: subprocess.CompletedProcess([], 0, "", ""))
+    monkeypatch.setattr(server, "_resume_capability", lambda *_a, **_k: "ready")
+    monkeypatch.setattr(server, "_launch_model_choice", lambda *_a: {"model": "next-model", "effort": None})
+    result, launches = codex_flags._invoke_resume_entry(
+        monkeypatch, tmp_path, project, runtime,
+        start=lambda name: server.do_jump(name, model="next-model", open_terminal=False))
+    assert result["ok"] and result["model"] == "next-model", result
+    command = " ".join(launches[0])
+    assert " -m next-model" in command and "AGENTSTACK_CODEX_MODEL=next-model" in command
+
+
+@pytest.mark.parametrize("model,effort", [
+    ("gemini-next-minimal", "minimal"), ("gemini-next-ultra", "ultra"), ("gemini-next-high", "high"),
+    ("gemini-plain", "high"), ("gemini-pro-orchestrator", None), ("gemini-pro-orchestrator-high", None)])
+def test_antigravity_takes_every_model_new_agent_lists(monkeypatch, tmp_path, model, effort):
+    agy = tmp_path / "agy"
+    agy.write_text("#!/bin/sh\n")
+    agy.chmod(0o755)
+    monkeypatch.setenv("AGENTSTACK_GEMINI_BIN", str(agy))
+    monkeypatch.setenv("AGENTSTACK_GEMINI_MODELS", "gemini-next-minimal,gemini-next-ultra,gemini-next-high,"
+                       "gemini-plain,gemini-pro-orchestrator,gemini-pro-orchestrator-high")
+    monkeypatch.setattr(provided, "_INSTANCE_SCOPE", object())
+    monkeypatch.setattr(provided, "_is_wsl", lambda: True)
+    assert provided._launch_model_choice("FirstAgent", {"program": "antigravity"}, {}, model) == {
+        "model": model, "effort": effort}
 
 
 @pytest.mark.parametrize("program,model", [

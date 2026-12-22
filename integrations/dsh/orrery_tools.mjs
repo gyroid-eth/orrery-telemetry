@@ -450,7 +450,8 @@ export function apply(ctx, config, runHook = callHook) {
   // dsh resumes on the model its own log records, whatever the launch selects.
   // After a model switch, replace that recorded model until one request has
   // carried the new one. From then on the log itself records it, so a later
-  // resume, or a /model choice made in the terminal, is left alone.
+  // resume is left alone. Within this launch the recorded model stays replaced:
+  // /model in the terminal can pick any other model, but not that one.
   const switched = config.model_switch;
   const switchedFile = switched && config.state_dir ? path.join(config.state_dir, 'model-switch-applied.json') : null;
   let supersededModel, switchApplied = !switchedFile;

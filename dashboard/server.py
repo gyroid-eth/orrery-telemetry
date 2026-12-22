@@ -7089,6 +7089,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
             return _launch_claude_conversation(session, sid, path, cwd, conversation_reason,
                                                open_terminal=open_terminal, replace_husk=replace_husk,
                                                tools=conversation_tools,
+                                               **({"launch_model": launch_model} if launch_model else {}),
                                                **({"expected_husk": confirmed_husk} if confirmed_husk else {}))
         if conversation_tools is not None:
             raise _ResumeCapabilityError("identity_mismatch", "Claude resume prerequisites changed")
@@ -8022,7 +8023,8 @@ def _conversation_mail_fields(reason: str) -> dict:
 
 def _launch_claude_conversation(session: str, sid: str, path: str, cwd: str, reason: str, *,
                                 open_terminal: bool | None, replace_husk: bool,
-                                tools: dict | None, expected_husk: str | None = None) -> dict:
+                                tools: dict | None, expected_husk: str | None = None,
+                                launch_model: str | None = None) -> dict:
     module = _child_resume_module()
     selection = _child_tools_module()
     # Use the restrictive Claude plan for approvals and Chrome's opt-in flag.
@@ -8097,7 +8099,7 @@ def _launch_claude_conversation(session: str, sid: str, path: str, cwd: str, rea
                 index = flags.index("--settings")
                 settings.update(json.loads(flags[index + 1]))
                 flags = flags[:index] + flags[index + 2:]
-            command = [ABS_CLAUDE, "--resume", sid, "-n", session,
+            command = [ABS_CLAUDE, "--resume", sid, "-n", session, *(["--model", launch_model] if launch_model else []),
                        "--strict-mcp-config", "--mcp-config", config,
                        "--settings", json.dumps(settings, separators=(",", ":")), *flags,
                        *(["--chrome"] if chrome else []), "--append-system-prompt", prompt]
@@ -13263,9 +13265,6 @@ def _launch_model_choice(session, state, document, model):
     program = state["program"]
     fields = {"model": model, "provider": "gemini" if program == "antigravity" else
               "codex" if program in _CODEX_PROGRAMS else "claude"}
-    suffix = model.rpartition("-")[2]
-    if program == "antigravity" and suffix in ("low", "medium", "high", "xhigh", "max"):
-        fields["effort"] = suffix  # The model ID names its own effort.
     native = program in harness_runtime.HARNESSES
     if native:
         fields.update(provider=document["backend_id"], harness=program, dir=document["cwd"])
@@ -13321,9 +13320,15 @@ def _jump_with_model(session, module, model, *, open_terminal):
     if program == "antigravity":  # Its resume only authenticates the Mail row, and keeps the old model name.
         row = _resume_registration(session, {program})
         _register_claude_resume(session, {**row, "model": chosen["model"]}, state["registration_token"])
-    module.set_launch_model(runtime, session, chosen["model"], effort=chosen["effort"], connection=chosen.get("connection"))
+    previous = module.set_launch_model(runtime, session, chosen["model"], effort=chosen["effort"],
+                                       connection=chosen.get("connection"))
     flag = {} if document or program == "antigravity" else {"launch_model": chosen["model"]}
-    result = _do_jump(session, open_terminal=open_terminal, **flag)
+    result = {}
+    try:
+        result = _do_jump(session, open_terminal=open_terminal, **flag)
+    finally:  # An unconfirmed start may be open on the new model.
+        if previous and not (result.get("ok") or result.get("resume_confirmation_pending")):
+            module.set_launch_model(runtime, session, **previous)
     if result.get("ok"):
         # Claude and Codex get only the model as a flag, so their CLI picks the effort.
         result.update(model=chosen["model"], effort="default" if flag else chosen["effort"] or "default")

@@ -786,7 +786,7 @@ With `model`, a stopped child resumes the same conversation under the same name 
 
 - An open agent is refused. Close it with `/api/exit` first.
 - A model that cannot be chosen is refused before the start, by the same checks as New Agent.
-- After a failed start the agent stays closed. Pass the previous model name as `model` to go back.
+- After a failed start the agent stays closed, and its model and effort settings go back to what they were.
 - Effort becomes the new model's default. `effort` in the response is the value passed at the start, or `default` when the CLI picks it, as it always does for Claude Code and Codex. A later resume without `model` stays on the new model.
 - If Claude Code starts in manual mode, where it asks before acting, the response says so in `warning`. This happens on models without auto mode.
 - For an older model, Codex can offer a newer one and wait for a choice.

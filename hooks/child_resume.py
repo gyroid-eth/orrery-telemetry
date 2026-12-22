@@ -1165,8 +1165,11 @@ _MODEL_ROUTE_KEYS = ("effort", "url_index", "server_url", "url_key",
 
 
 def set_launch_model(runtime: Path, name: str, model: str, *, effort: str | None = None,
-                     connection: dict | None = None) -> None:
-    """Rewrite a stopped child's saved launch. Claude and Codex take the model as a flag instead."""
+                     connection: dict | None = None) -> dict[str, Any] | None:
+    """Rewrite a stopped child's saved launch, and return the arguments that put it back.
+
+    Claude and Codex take the model as a flag instead, so nothing is saved for them.
+    """
     state_path, _token, _home, _mcp, lock = _paths(runtime, name)
     with _AgentLock(lock, exclusive=True):
         state = _load_state(state_path)
@@ -1179,9 +1182,13 @@ def set_launch_model(runtime: Path, name: str, model: str, *, effort: str | None
             if state["program"] == "dsh":  # Its log names the old model until a request carries the new one.
                 document["model_switch"] = {"id": secrets.token_hex(8), "model": model, "from": saved.get("model")}
             _atomic_json(source, document)
-        elif state.get("gemini_launch"):
-            state["gemini_launch"] = {**state["gemini_launch"], "model": model, "effort": effort}
+            return {"model": saved["model"], "connection": {key: saved[key] for key in _MODEL_ROUTE_KEYS if key in saved}}
+        if state.get("gemini_launch"):
+            saved = state["gemini_launch"]
+            state["gemini_launch"] = {**saved, "model": model, "effort": effort}
             _atomic_json(state_path, state)
+            return {"model": saved["model"], "effort": saved.get("effort")}
+    return None
 
 
 def native_resume_input(runtime_dir: Path, state: dict[str, Any], *, approval_sid: str | None = None) -> dict[str, Any]:

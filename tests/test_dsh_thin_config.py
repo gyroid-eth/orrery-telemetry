@@ -107,6 +107,13 @@ class ThinTests(unittest.TestCase):
         return {**self.doc, 'backend_id': 'opencode-go', 'cwd': str(workspace),
                 'model': 'deepseek-v4.1-flash'}
 
+    def test_a_model_switch_reaches_the_adapter(self):
+        switch = {'id': 'one', 'model': 'b', 'from': 'a'}
+        for document, expected in ((self.doc, None), ({**self.doc, 'model_switch': switch}, switch)):
+            adapter = next(item for row in self.rows(thin.generate(document)) for item in row.get('insert', [])
+                           if item['id'] == 'orrery-tools')
+            self.assertEqual(adapter['config'].get('model_switch'), expected)
+
     def test_go_child_uses_keyless_search_only_without_a_search_selection(self):
         doc = self.go_document()
         def search(**overrides):
