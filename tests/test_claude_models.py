@@ -58,14 +58,14 @@ def test_freshest_cli_cache_is_selected_not_merged(profile):
     desktop = document("claude-desktop-9", fetched=400)
     desktop["catalog"]["surface"] = "ccd"
     write(profile, desktop, "desktop.json")
-    assert catalog.resolve_catalog(FALLBACK, bundled_overflow=()) == catalog.ModelCatalog((*FALLBACK, "claude-new-9"), "local_cache")
+    assert catalog.resolve_catalog(FALLBACK, bundled_overflow=()) == catalog.ModelCatalog(("claude-new-9", *FALLBACK), "local_cache")
 
 
 def test_cache_refresh_and_expiry_apply_without_restart(profile):
     path = write(profile, document("claude-new-9"))
-    assert catalog.resolve_catalog(FALLBACK).models == (*FALLBACK, "claude-new-9")
+    assert catalog.resolve_catalog(FALLBACK).models == ("claude-new-9", *FALLBACK)
     path.write_text(json.dumps(document("claude-new-10", fetched=200)))
-    assert catalog.resolve_catalog(FALLBACK).models == (*FALLBACK, "claude-new-10")
+    assert catalog.resolve_catalog(FALLBACK).models == ("claude-new-10", *FALLBACK)
     path.write_text(json.dumps(document("claude-new-10", stale=NOW)))
     assert catalog.resolve_catalog(FALLBACK, bundled_overflow=()) == catalog.ModelCatalog(FALLBACK, "bundled")
 
@@ -102,7 +102,7 @@ def test_broken_or_oversized_cache_is_bounded(profile, content):
 def test_newest_broken_cache_does_not_hide_older_valid_cache(profile):
     write(profile, document("claude-valid-9"))
     write(profile, [], "other.json")
-    assert catalog.resolve_catalog(FALLBACK).models == (*FALLBACK, "claude-valid-9")
+    assert catalog.resolve_catalog(FALLBACK).models == ("claude-valid-9", *FALLBACK)
 
 
 @pytest.mark.parametrize("setting", [None, "", "   "])
@@ -113,7 +113,7 @@ def test_default_profile_for_missing_or_empty_setting(monkeypatch, tmp_path, set
     else:
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", setting)
     write(tmp_path / ".claude", document("claude-home-9"))
-    assert catalog.resolve_catalog(FALLBACK).models == (*FALLBACK, "claude-home-9")
+    assert catalog.resolve_catalog(FALLBACK).models == ("claude-home-9", *FALLBACK)
 
 
 def test_relative_profile_never_searches_working_directory(monkeypatch, tmp_path):
@@ -150,7 +150,7 @@ def test_discovery_only_opens_catalog_files(monkeypatch, profile):
         assert Path(target) == path
         return original(target, flags, *args, **kwargs)
     monkeypatch.setattr(catalog.os, "open", checked_open)
-    assert catalog.resolve_catalog(FALLBACK).models == (*FALLBACK, "claude-new-9")
+    assert catalog.resolve_catalog(FALLBACK).models == ("claude-new-9", *FALLBACK)
     assert opened == [path]
 
 
@@ -159,9 +159,9 @@ def test_unresolvable_profile_home_falls_back(monkeypatch):
     assert catalog.resolve_catalog(FALLBACK).models == FALLBACK
 
 
-def test_discovery_adds_candidates_without_reordering_or_removing_bundled(profile):
+def test_discovery_orders_catalog_before_bundled_without_removing(profile):
     write(profile, document("claude-new-9", FALLBACK[1], FALLBACK[0]))
-    assert catalog.resolve_catalog(FALLBACK).models == (*FALLBACK, "claude-new-9")
+    assert catalog.resolve_catalog(FALLBACK).models == ("claude-new-9", FALLBACK[1], FALLBACK[0])
 
 
 @pytest.mark.parametrize("value,valid", [
@@ -186,7 +186,7 @@ def test_fresh_sections_decide_the_fold(profile):
                                ("claude-sonnet-4-6", "overflow")]))
     resolved = catalog.resolve_catalog(FALLBACK, bundled_overflow=())
     assert resolved.source == "local_cache"
-    assert resolved.models == ("claude-sonnet-5", "claude-opus-5-5", "claude-opus-4-8", "claude-sonnet-4-6")
+    assert resolved.models == ("claude-opus-5-5", "claude-opus-4-8", "claude-sonnet-4-6", "claude-sonnet-5")
     assert resolved.overflow == ("claude-opus-4-8", "claude-sonnet-4-6")
 
 
@@ -439,3 +439,177 @@ def test_the_shared_script_answers_for_the_child_and_is_remembered(monkeypatch, 
     monkeypatch.setattr(catalog.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError("no shell")))
     assert catalog.bind_child_cli_path(str(hooks)) is None
     assert catalog._bound_child_path is None
+
+
+_DEFAULT = object()
+_OMIT = object()
+
+
+def _opus_56_catalog(*, fetched=100, stale=2000, alias_targets=_DEFAULT, extra_rows=(), opus_min_version=None):
+    opus_row = {"id": "claude-opus-5-6", "section": "main", "short_name": "Opus"}
+    if opus_min_version is not None:
+        opus_row["min_claude_code_version"] = opus_min_version
+    rows = [
+        opus_row,
+        {"id": "claude-opus-5-5", "section": "main", "short_name": "Opus"},
+        {"id": "claude-fable-5-2", "section": "main", "short_name": "Fable"},
+        {"id": "claude-sonnet-5-6", "section": "main", "short_name": "Sonnet"},
+        {"id": "claude-sonnet-5-5", "section": "main", "short_name": "Sonnet"},
+        {"id": "claude-haiku-5-5", "section": "main", "short_name": "Haiku"},
+        {"id": "claude-fable-5-1", "section": "overflow", "short_name": "Fable"},
+        {"id": "claude-haiku-4-5-20251001", "section": "overflow", "short_name": "Haiku"},
+        {"id": "claude-sonnet-5", "section": "overflow", "short_name": "Sonnet"},
+        {"id": "claude-opus-5", "section": "overflow", "short_name": "Opus"},
+        {"id": "claude-fable-5", "section": "overflow", "short_name": "Fable"},
+        {"id": "claude-opus-4-8", "section": "overflow", "short_name": "Opus"},
+        {"id": "claude-opus-4-7", "section": "overflow", "short_name": "Opus"},
+        {"id": "claude-opus-4-6", "section": "overflow", "short_name": "Opus"},
+        {"id": "claude-sonnet-4-6", "section": "deprecated", "short_name": "Sonnet", "disabled": True},
+        *extra_rows,
+    ]
+    targets = {
+        "opus": {"default": "claude-opus-5-6", "per_provider": {"bedrock": "claude-opus-9-9"}},
+        "sonnet": {"default": "claude-sonnet-5-6", "per_provider": {"vertex": "claude-sonnet-9-9"}},
+        "fable": {"default": "claude-fable-5-2", "per_provider": {"foundry": "claude-fable-9-9"}},
+        "haiku": {"default": "claude-haiku-5-5", "per_provider": {"gateway": "claude-haiku-9-9"}},
+    } if alias_targets is _DEFAULT else alias_targets
+    config = {"models": rows}
+    if targets is not _OMIT:
+        config["provider_alias_targets"] = targets
+    return {"version": 2, "fetchedAt": fetched, "staleAt": stale,
+            "catalog": {"surface": "cc", "config": config}}
+
+
+def test_provider_alias_targets_win_over_multiple_main_rows_and_ignore_per_provider(profile):
+    write(profile, _opus_56_catalog())
+    resolved = {family: catalog.resolve_alias(family, cli_version=_new_cli) for family in catalog.BUNDLED_ALIASES}
+    assert {family: target.model for family, target in resolved.items()} == {
+        "opus": "claude-opus-5-6",
+        "sonnet": "claude-sonnet-5-6",
+        "fable": "claude-fable-5-2",
+        "haiku": "claude-haiku-5-5",
+    }
+    assert {target.source for target in resolved.values()} == {"local_catalog"}
+    assert {target.note for target in resolved.values()} == {""}
+
+
+def test_provider_alias_targets_still_honor_min_claude_code_version(profile):
+    write(profile, _opus_56_catalog(opus_min_version="2.2.0"))
+    older = catalog.resolve_alias("opus", cli_version=lambda: (2, 1, 290))
+    assert (older.model, older.source) == (catalog.BUNDLED_ALIASES["opus"], "bundled")
+    assert older.note == "claude-opus-5-6 needs Claude Code 2.2.0; installed 2.1.290"
+    assert catalog.resolve_alias("opus", cli_version=lambda: (2, 2, 0)).model == "claude-opus-5-6"
+    assert catalog.resolve_alias("opus", cli_version=lambda: None).model == "claude-opus-5-6"
+
+
+@pytest.mark.parametrize("entry,extra_rows", [
+    ({"default": "claude-sonnet-5-6"}, ()),
+    ({"default": "../bad"}, ()),
+    ({"default": ""}, ()),
+    ({"default": None}, ()),
+    ({"default": "claude-opus-9-9"}, ()),
+    ({"default": "claude-opus-4-5"}, ({"id": "claude-opus-4-5", "section": "deprecated"},)),
+    ({"default": "claude-opus-4-5"}, ({"id": "claude-opus-4-5", "section": "main", "disabled": True},)),
+    ({"default": "claude-opus-4-5"}, ({"id": "claude-opus-4-5", "section": "main", "min_claude_code_version": "two"},)),
+    ({"default": "claude-opus-4-5"}, ({"id": "claude-opus-4-5", "section": "main", "min_claude_code_version": 2.2},)),
+    (None, ()),
+    ("claude-opus-5-6", ()),
+    ([], ()),
+])
+def test_invalid_provider_alias_targets_fail_closed_without_main_fallback(profile, entry, extra_rows):
+    # Single "main" fable row stays usable; invalid "opus" target must NOT fall back to a "main" row.
+    data = _aliased([("claude-opus-6", "main", "Opus", None), ("claude-fable-6", "main", "Fable", None)])
+    data["catalog"]["config"]["models"].extend(extra_rows)
+    data["catalog"]["config"]["provider_alias_targets"] = {"opus": entry}
+    write(profile, data)
+    opus = catalog.resolve_alias("opus", cli_version=_new_cli)
+    assert (opus.model, opus.source) == (catalog.BUNDLED_ALIASES["opus"], "bundled")
+    assert opus.note == "local catalog names no current opus model"
+    assert catalog.resolve_alias("fable", cli_version=_new_cli).model == "claude-fable-6"
+
+
+@pytest.mark.parametrize("bad_targets", [_OMIT, [], "invalid", None])
+def test_missing_or_non_dict_provider_alias_targets_keep_main_inference(profile, bad_targets):
+    write(profile, _opus_56_catalog(alias_targets=bad_targets))
+    # Two non-disabled "main" rows remain ambiguous without provider_alias_targets.
+    assert catalog.resolve_alias("opus", cli_version=_new_cli).source == "bundled"
+    assert catalog.resolve_alias("sonnet", cli_version=_new_cli).source == "bundled"
+    # Single "main" rows still resolve.
+    assert catalog.resolve_alias("fable", cli_version=_new_cli).model == "claude-fable-5-2"
+    assert catalog.resolve_alias("haiku", cli_version=_new_cli).model == "claude-haiku-5-5"
+
+
+def test_disabled_main_row_is_skipped_in_main_inference_and_excluded_from_models(profile):
+    data = _aliased([
+        ("claude-opus-5-6", "main", "Opus", None),
+        ("claude-opus-5-5", "main", "Opus", None),
+    ])
+    data["catalog"]["config"]["models"][1]["disabled"] = True
+    write(profile, data)
+    assert catalog.resolve_alias("opus", cli_version=_new_cli).model == "claude-opus-5-6"
+    resolved = catalog.resolve_catalog(("claude-opus-5-5", "claude-sonnet-5"), bundled_overflow=())
+    assert resolved.models == ("claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5")
+    assert resolved.overflow == ("claude-opus-5-5",)
+
+
+def test_catalog_orders_main_then_unsectioned_then_overflow_and_hides_deprecated(profile):
+    data = {
+        "version": 2, "fetchedAt": 100, "staleAt": 2000,
+        "catalog": {"surface": "cc", "config": {"models": [
+            {"id": "claude-sonnet-4-6", "section": "deprecated", "disabled": True},
+            {"id": "claude-opus-4-8", "section": "overflow"},
+            {"id": "claude-custom-1"},
+            {"id": "claude-opus-5-6", "section": "main"},
+            {"id": "claude-opus-5-5", "section": "main"},
+            {"id": "claude-opus-4-7", "section": "overflow"},
+            {"id": "claude-disabled-1", "section": "overflow", "disabled": True},
+        ]}},
+    }
+    write(profile, data)
+    resolved = catalog.resolve_catalog(("claude-sonnet-5", "claude-opus-5-5"), bundled_overflow=())
+    assert resolved.models == (
+        "claude-opus-5-6", "claude-opus-5-5", "claude-custom-1",
+        "claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-5",
+    )
+    assert resolved.overflow == ("claude-opus-4-8", "claude-opus-4-7")
+
+
+@pytest.mark.parametrize("stale_at", [2000, 500])
+def test_deprecated_bundled_fallback_model_is_folded_into_overflow(profile, stale_at):
+    write(profile, _opus_56_catalog(
+        stale=stale_at,
+        extra_rows=({"id": "claude-sonnet-5-5-old", "section": "deprecated"},
+                    {"id": "claude-sonnet-5", "section": "deprecated", "disabled": True}),
+    ))
+    resolved = catalog.resolve_catalog(("claude-opus-5-5", "claude-sonnet-5"), bundled_overflow=())
+    assert "claude-sonnet-5" in resolved.overflow
+    assert "claude-sonnet-5-5-old" not in resolved.models
+    assert "claude-sonnet-5-5-old" not in resolved.overflow
+
+
+def test_all_deprecated_fresh_catalog_still_folds_bundled_fallback(profile):
+    data = {
+        "version": 2, "fetchedAt": 100, "staleAt": 2000,
+        "catalog": {"surface": "cc", "config": {"models": [
+            {"id": "claude-sonnet-5", "section": "deprecated", "disabled": True},
+        ]}},
+    }
+    write(profile, data)
+    resolved = catalog.resolve_catalog(FALLBACK, bundled_overflow=())
+    assert resolved.models == FALLBACK
+    assert resolved.source == "bundled"
+    assert resolved.overflow == ("claude-sonnet-5",)
+
+
+def test_opus_56_missing_unreadable_or_malformed_falls_back_to_bundled(profile):
+    assert catalog.resolve_alias("opus", cli_version=_new_cli).model == "claude-opus-5-5"
+    assert catalog.resolve_catalog(FALLBACK, bundled_overflow=()).models == FALLBACK
+    path = write(profile, _opus_56_catalog())
+    path.write_text("{", encoding="utf-8")
+    assert catalog.resolve_alias("opus", cli_version=_new_cli).model == "claude-opus-5-5"
+    assert catalog.resolve_catalog(FALLBACK, bundled_overflow=()).models == FALLBACK
+    bad = _opus_56_catalog()
+    bad["catalog"]["config"]["models"].append({"id": "../bad", "section": "overflow"})
+    path.write_text(json.dumps(bad), encoding="utf-8")
+    assert catalog.resolve_alias("opus", cli_version=_new_cli).model == "claude-opus-5-5"
+    assert catalog.resolve_catalog(FALLBACK, bundled_overflow=()).models == FALLBACK
