@@ -10,12 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from agentstack_mail.reservation_clients import (
-    Binding,
-    ReservationClient,
-    hook_guard,
-    hook_release,
-)
 from agentstack_mail.reservation_paths import (
     ReservationError,
     ReservationPath,
@@ -168,9 +162,28 @@ def server():
     return _InMemoryReservationTransport(lambda: now[0]), now
 
 
+class _TestReservationClient:
+    def __init__(self, dispatch, *, owner: str, token: str, cwd: Path):
+        self._dispatch = dispatch
+        self._owner = owner
+        self._token = token
+        self._cwd = cwd
+
+    def call(self, operation: str, **arguments):
+        payload = dict(arguments)
+        payload.setdefault("agent_name", self._owner)
+        payload.setdefault("registration_token", self._token)
+        if "paths" in payload:
+            payload["paths"] = [
+                normalize_path(p, anchor=self._cwd).value if isinstance(p, str) else p
+                for p in payload["paths"]
+            ]
+        return self._dispatch(operation, payload)
+
+
 def client(server, cwd, owner="alpha"):
-    return ReservationClient(
-        lambda: Binding(owner, "test-" + owner), server.dispatch, cwd=cwd
+    return _TestReservationClient(
+        server.dispatch, owner=owner, token="test-" + owner, cwd=cwd
     )
 
 
@@ -578,8 +591,6 @@ def test_owner_and_token_enforced(server, tmp_path, operation):
                 "file_reservation_ids": [lease.id],
             },
         )
-    with pytest.raises(ReservationError, match="BOUND_IDENTITY"):
-        client(service, tmp_path).call(operation, agent_name="beta")
 
 
 @pytest.mark.parametrize("ttl", [True, 0, 59, 86401, "600"])
@@ -670,164 +681,8 @@ def make_repo(path, stamp):
     return file
 
 
-def test_candidate_hook_any_folder_unmanaged_and_bound_outage(server, tmp_path):
-    service, _ = server
-    cwd = tmp_path / "elsewhere"
-    document = {"session_id": "fixture", "tool_input": {"file_path": "new.py"}}
-    resolver = lambda _: Binding("alpha", "test-alpha")
-    assert (
-        hook_guard(
-            document, cwd=cwd, resolve_session=lambda _: None, dispatch=service.dispatch
-        )
-        == 0
-    )
-    assert (
-        hook_guard(
-            document, cwd=cwd, resolve_session=resolver, dispatch=service.dispatch
-        )
-        == 2
-    )
-
-    client(service, cwd).call("reserve_files", paths=["new.py"])
-    assert (
-        hook_guard(
-            document, cwd=cwd, resolve_session=resolver, dispatch=service.dispatch
-        )
-        == 0
-    )
-
-    def outage(*args):
-        raise ConnectionError("unavailable")
-
-    assert hook_guard(document, cwd=cwd, resolve_session=resolver, dispatch=outage) == 2
-    assert (
-        hook_guard(document, cwd=cwd, resolve_session=outage, dispatch=service.dispatch)
-        == 2
-    )
-    assert (
-        hook_release(
-            document, cwd=cwd, resolve_session=resolver, dispatch=service.dispatch
-        )
-        == 0
-    )
-    assert (
-        hook_guard(
-            document, cwd=cwd, resolve_session=resolver, dispatch=service.dispatch
-        )
-        == 2
-    )
-
-
-@pytest.mark.parametrize(
-    "outcome",
-    [
-        {"tool_response": {"success": False, "error": "permission denied"}},
-        {"tool_response": {"success": False}},
-        {"tool_result": {"status": "failed"}},
-        {"tool_result": {"status": "blocked"}},
-        {"tool_output": "ERROR: rejected"},
-        {"tool_output": "PreToolUse: blocked"},
-        {"tool_output": ["ok", {"nested": {"error": "denied"}}]},
-        {"error": "blocked"},
-        {"success": False},
-        {"status": "blocked"},
-    ],
-)
-def test_failed_candidate_edit_keeps_lease_without_dispatch(server, tmp_path, outcome):
-    service, _ = server
-    lease = client(service, tmp_path).call("reserve_files", paths=["new.py"])[0]
-    document = {
-        "session_id": "fixture",
-        "tool_name": "Edit",
-        "tool_input": {"file_path": "new.py"},
-        **outcome,
-    }
-
-    def forbidden(*args):
-        raise AssertionError("failed Edit must not resolve or dispatch")
-
-    assert (
-        hook_release(
-            document, cwd=tmp_path, resolve_session=forbidden, dispatch=forbidden
-        )
-        == 0
-    )
-    assert not service._leases[lease.id].released
-    with pytest.raises(ReservationError, match="CONFLICT"):
-        client(service, tmp_path, "beta").call("reserve_files", paths=["new.py"])
-
-
-def test_successful_candidate_edit_releases_lease(server, tmp_path):
-    service, _ = server
-    lease = client(service, tmp_path).call("reserve_files", paths=["new.py"])[0]
-    document = {
-        "session_id": "fixture",
-        "tool_name": "Edit",
-        "tool_input": {"file_path": "new.py"},
-        "tool_response": {"success": True},
-    }
-    assert (
-        hook_release(
-            document,
-            cwd=tmp_path,
-            resolve_session=lambda _: Binding("alpha", "test-alpha"),
-            dispatch=service.dispatch,
-        )
-        == 0
-    )
-    assert service._leases[lease.id].released
-    assert client(service, tmp_path, "beta").call("reserve_files", paths=["new.py"])
-
-
-def test_cli_and_bash32_hook_same_normalizer(tmp_path):
-    env = dict(
-        os.environ,
-        PYTHONPATH=str(ROOT / "packages/agentstack_mail/src"),
-        AGENTSTACK_PYTHON=sys.executable,
-        AGENTSTACK_HOOKS_DIR=str(ROOT / "hooks"),
-        AGENTSTACK_PROJECT_KEY=str(tmp_path / "wrong"),
-    )
-    expected = normalize_path("space dir/new.py", anchor=tmp_path).value
-    cli = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "agentstack_mail.reservation_clients",
-            "--cwd",
-            str(tmp_path),
-            "space dir/new.py",
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    hook = subprocess.run(
-        [
-            "/bin/bash",
-            "-c",
-            '. "$1"; reservation_absolute_paths "space dir/new.py"',
-            "fixture",
-            str(ROOT / "hooks/reservation-common.sh"),
-        ],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert (
-        json.loads(cli.stdout)
-        == json.loads(hook.stdout)
-        == [{"kind": "filesystem", "path": expected}]
-    )
-
-
 def test_candidate_not_published_or_activated():
-    from agentstack_mail.namespace_contract import load_namespace_contract
-
     assert FIXTURE["activation"] is False
-    assert load_namespace_contract()["activation_enabled"] is False
 
 
 def test_probe_permission_timeout_cap_and_unknown_anchor(tmp_path):

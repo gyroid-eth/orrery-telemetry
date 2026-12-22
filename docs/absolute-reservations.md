@@ -1,4 +1,4 @@
-# 絶対 path の正規化と予約 adapter
+# 絶対 path の正規化と予約
 
 [English](absolute-reservations.en.md)
 
@@ -8,7 +8,7 @@ instance scope の Mail は、ローカルの APFS／HFS+ で同一の名前と�
 
 ## 適用範囲
 
-共通 normalizer と明示した proxy/hook/CLI adapter を提供します。PR2 の in-memory ReservationServer・PersistentReservations の copy/flush・reservation_activity の probe/collector、および試作 S2c SQLite runtime は削除しました。既定の Mail・proxy・hook は旧 mode のままで、activation=false。明示した transport でだけ候補 adapter を接続します。
+共通 normalizer（`reservation_paths.py`）を提供します。PR2 の in-memory ReservationServer・PersistentReservations の copy/flush・reservation_activity の probe/collector、試作 S2c SQLite runtime、および未使用だった `reservation_clients` / `candidate_reservations` / `reservation_absolute_paths` 候補 adapter は削除しました。
 
 既定の bound proxy も、managed `workspace-v1` guard と一致する物理絶対 path で取得・更新・解放できます。これは下記の候補 normalizer の有効化とは別です。既定 proxy は相対 path / glob を絶対化せずそのまま渡します。[共通 proxy の契約](https://github.com/gyroid-eth/orrery/blob/master/docs/codex-app.md#agent-の利用手順)を参照してください。
 
@@ -20,14 +20,7 @@ instance scope の Mail は、ローカルの APFS／HFS+ で同一の名前と�
 
 glob を含む末尾の `..`、不明な symlink anchor、曖昧な separator は診断で拒否します。`tool://`・`resource://`・`service://` は filesystem と別型の exact match です。POSIX の `~` や Windows drive を推測で展開しません。Windows drive は確認済みの WSL mapping を client に明示し、Mail server と同じ filesystem の `/mnt/...` へ変換します。別 host の filesystem は対象外です。
 
-正規化だけを試す CLI（Mail へ接続せず、予約を作りません）:
-
-```sh
-python -m agentstack_mail.reservation_clients --cwd /workspace/repo 'src/new file.py'
-python -m agentstack_mail.reservation_clients --wsl-drive c=/mnt/c 'C:\workspace\new.py'
-```
-
-## 候補の呼出経路
+## 正規化規則
 
 新規 file の ASCII case の比較も、同じ volume の既存 directory に case alias があると確認できた場合だけ同一視します。名前の末尾は書き換えず、case-sensitive volume は別名として扱います。Unicode の無条件な casefold/NFC 変換はしません。
 
@@ -40,9 +33,7 @@ profileはASCIIと、Unicode3.2で割当済みの次の範囲です: CJK記号 `
 
 根拠はUnicode公式の [CaseFolding-9.0.0](https://raw.githubusercontent.com/unicode-org/unicodetools/main/unicodetools/data/ucd/9.0.0-Update/CaseFolding.txt) のC+F mapping（取得data SHA256 `37d40cf8c2c35637f4a04e746814e1fc4eb764c272bed9238a87ee96a4866857`）です。profileの割当済み27,978文字では上記全角Latin26件以外にcase写像がなく、NFDの結果もprofile内に留まることを静的確認しています。APFS FAQは退役資料なので、この根拠と現在の実Mac一時領域での受入を区別します。全Unicode tableの配布依存を追加したものではなく、任意Unicode名／全FS／WSL Windows側の受入を意味しません。既定の旧modeは変更しません。
 
-`ReservationClient` は authenticated binding resolver と candidate dispatch を必須とし、acquire/check/renew/release で同じ正規化を使います。既存 proxy の `candidate_reservations()` は、既存 `_resolve()` で各呼出の binding/token を確認し、観測した cwd と明示した backend でこの client を作ります。既定の `tools/call` には接続しません。既定 proxy は物理絶対 path と従来の相対 path / glob を候補の正規化なしで受け付けます。
-
-`hook_guard()` と `hook_release()` は同じ client を使います。resolver が未参加と確認した session は noop、認証済みの参加 session はどのフォルダでも予約を要求します。binding 不明、認証失敗、通信断は block です。勝手な登録や token 探索は行いません。共通 shell の `reservation_absolute_paths()` は同じ CLI に明示した cwd を渡す候補 helper で、既存 hook からの呼出はありません。sandbox、OS の権限、Codex add-dir、閲覧許可は変更しません。
+既定 proxy は物理絶対 path と従来の相対 path / glob を候補の正規化なしで受け付けます。sandbox、OS の権限、Codex add-dir、閲覧許可は変更しません。
 
 release adapter は旧 hook と同じ失敗結果の判定を保ちます。tool_result/tool_response/tool_output の error、success:false、failed/blocked status、エラー文字列（入れ子を含む）は noop で、binding 解決と release の dispatch を行いません。成功した Edit の後は解放でき、失敗後の再試行では予約を維持します。
 

@@ -61,8 +61,7 @@
 - [project 廃止の契約と移行計画（PR1）](project-removal-plan.md)
 - [project scope → instance scope の事前検査と低レベル仕様](scope-migration-preflight.md)
 - [Mail と配送の記録を統合する候補](namespace-state-migration.md)
-- [絶対 path の正規化と予約 adapter](absolute-reservations.md)
-- [保存元を維持する B1（未公開）](storage-origin-b1.md)
+- [絶対 path の正規化と予約](absolute-reservations.md)
 
 </details>
 

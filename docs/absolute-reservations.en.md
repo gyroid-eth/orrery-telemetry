@@ -1,4 +1,4 @@
-# Absolute reservation candidate (PR2)
+# Absolute reservation normalization
 
 [日本語](absolute-reservations.md)
 
@@ -8,7 +8,7 @@ Delayed release after an edit uses the reservation IDs checked before the edit, 
 
 ## Scope
 
-Shared normalization and explicit proxy/hook/CLI adapters remain. PR2's in-memory ReservationServer, PersistentReservations copy/flush, reservation_activity probe/collector, and the prototype S2c SQLite runtime have been removed. Default Mail/proxy/hooks remain unchanged with activation=false. Candidate adapters require explicit transport injection.
+Shared normalization (`reservation_paths.py`) remains. PR2's in-memory ReservationServer, PersistentReservations copy/flush, reservation_activity probe/collector, the prototype S2c SQLite runtime, and the unused `reservation_clients` / `candidate_reservations` / `reservation_absolute_paths` candidate adapters have been removed.
 
 The default bound proxy also supports acquiring, renewing, and releasing physical absolute paths matching the managed `workspace-v1` guard. This is separate from activating the candidate normalizer below. The default proxy forwards relative paths and globs unchanged without making them absolute. See [the shared proxy contract](https://github.com/gyroid-eth/orrery/blob/master/docs/en/codex-app.md#agent-usage).
 
@@ -20,14 +20,7 @@ Existing parent symlinks and `..` are resolved while missing leaves are preserve
 
 Parent traversal after a wildcard, unknown symlink anchors and ambiguous separators are rejected. `tool://`, `resource://` and `service://` are separate exact-match virtual types. Tilde expansion and Windows drive mapping are never guessed. A client must supply a verified WSL mapping into the filesystem visible to the local Mail server. Remote hosts with separate filesystems are outside this contract.
 
-The CLI only normalizes; it does not contact Mail or acquire reservations:
-
-```sh
-python -m agentstack_mail.reservation_clients --cwd /workspace/repo 'src/new file.py'
-python -m agentstack_mail.reservation_clients --wsl-drive c=/mnt/c 'C:\workspace\new.py'
-```
-
-## Candidate routes
+## Normalization rules
 
 ASCII case aliases for missing leaves are recognized only after proving an existing directory alias on the same volume. Leaf spelling is retained; case-sensitive volumes keep distinct names. Unicode casefold/NFC is never applied universally.
 
@@ -40,9 +33,7 @@ The profile includes ASCII and characters assigned in Unicode 3.2 within these r
 
 The pinned source is Unicode's official [CaseFolding-9.0.0](https://raw.githubusercontent.com/unicode-org/unicodetools/main/unicodetools/data/ucd/9.0.0-Update/CaseFolding.txt) C+F mappings (downloaded data SHA256 `37d40cf8c2c35637f4a04e746814e1fc4eb764c272bed9238a87ee96a4866857`). Static analysis of the profile's 27,978 assigned characters found no other case mappings, and NFD remains within the profile. The APFS FAQ is retired documentation: distinguish this source evidence from acceptance on a current Mac's private temporary filesystem. No full Unicode table distribution dependency is added. This is not acceptance of arbitrary Unicode names, all filesystems, or Windows-side WSL folders. Default operation is unchanged.
 
-`ReservationClient` requires an authenticated binding resolver and candidate dispatch, sharing normalization across acquire/check/renew/release. The existing proxy's explicit `candidate_reservations()` factory uses `_resolve()` on each call and requires observed cwd and backend injection. It is not connected to default `tools/call`; the default proxy accepts physical absolute paths and legacy relative/glob patterns without candidate normalization.
-
-`hook_guard()` and `hook_release()` use that client. Confirmed nonparticipants are noops. Bound participants require reservations in any folder; unknown binding, authentication failure and transport errors block. The adapters never register identities or search for credentials. The shell's explicit `reservation_absolute_paths()` helper uses the same CLI with observed cwd; existing hooks do not call it. Sandbox, OS access, Codex add-dir and browsing permissions remain unchanged.
+The default proxy accepts physical absolute paths and legacy relative/glob patterns without candidate normalization. Sandbox, OS access, Codex add-dir and browsing permissions remain unchanged.
 
 Release retains the installed hook's failed-result boundary. Errors, success:false, failed/blocked status and error strings in tool_result/tool_response/tool_output, including nested results, are noops without binding resolution or release dispatch. Successful edits release; failed edits keep their reservation for retry.
 

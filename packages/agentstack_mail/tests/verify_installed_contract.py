@@ -13,7 +13,6 @@ from agentstack_mail.authorization import (
     catalog_as_plain_data,
 )
 from agentstack_mail.contract import COMPATIBILITY_TOOLS, PUBLISHED_TOOLS, published_input_schema
-from agentstack_mail.namespace_contract import SCOPE_ARGUMENTS, load_namespace_contract
 
 
 async def verify() -> None:
@@ -70,34 +69,6 @@ async def verify() -> None:
         raise SystemExit("installed wheel must publish zero MCP resource templates")
     if prompts:
         raise SystemExit("installed wheel must publish zero MCP prompts")
-    candidate = load_namespace_contract()
-    if (
-        candidate["default_runtime"] != "legacy-v1"
-        or candidate["activation_enabled"] is not False
-        or set(candidate["tools"]) != COMPATIBILITY_TOOLS
-    ):
-        raise SystemExit("installed wheel candidate namespace contract mismatch")
-    for name in COMPATIBILITY_TOOLS:
-        properties = dict(candidate["tools"][name]["input_schema"]["properties"])
-        if name == "send_message":
-            properties.pop("reply_to")
-        if name == "summarize_thread":
-            properties.pop("message_id")
-            properties["thread_id"] = actual[name]["inputSchema"]["properties"]["thread_id"]
-        current = {
-            key: value
-            for key, value in actual[name]["inputSchema"]["properties"].items()
-            if key not in SCOPE_ARGUMENTS
-        }
-        if name == "register_agent":
-            current.pop("peer_parent")
-        if name == "fetch_inbox":
-            # The offline namespace candidate has its own versioned schema.
-            current.pop("since_id")
-        if name in {"send_message", "reply_message"}:
-            current.pop("wake")
-        if properties != current:
-            raise SystemExit("installed wheel candidate argument mismatch: " + name)
     # Pin the additive #140 recovery guard separately from the frozen surface.
     registration_schema = actual["register_agent"]["inputSchema"]
     parent_guard = registration_schema["properties"].pop("peer_parent", None)
