@@ -729,6 +729,44 @@ def test_unversioned_aliases_follow_the_local_claude_catalog(tmp_path, raw, expe
     assert result.stdout.strip() == expected
 
 
+@pytest.mark.parametrize("raw,expected", [
+    ("", "claude-opus-5-6"),
+    ("opus", "claude-opus-5-6"),
+    ("sonnet", "claude-sonnet-5-6"),
+    ("fable", "claude-fable-5-2"),
+    ("haiku", "claude-haiku-5-5"),
+])
+def test_launcher_uses_provider_alias_targets_with_multiple_main_rows(tmp_path, raw, expected):
+    import time
+    now = int(time.time() * 1000)
+    data = {
+        "version": 2, "fetchedAt": now - 1000, "staleAt": now + 3_600_000,
+        "catalog": {"surface": "cc", "config": {
+            "provider_alias_targets": {
+                "opus": {"default": "claude-opus-5-6", "per_provider": {"bedrock": "claude-opus-9-9"}},
+                "sonnet": {"default": "claude-sonnet-5-6", "per_provider": {"vertex": "claude-sonnet-9-9"}},
+                "fable": {"default": "claude-fable-5-2", "per_provider": {"foundry": "claude-fable-9-9"}},
+                "haiku": {"default": "claude-haiku-5-5", "per_provider": {"gateway": "claude-haiku-9-9"}},
+            },
+            "models": [
+                {"id": "claude-opus-5-6", "section": "main", "short_name": "Opus"},
+                {"id": "claude-opus-5-5", "section": "main", "short_name": "Opus"},
+                {"id": "claude-fable-5-2", "section": "main", "short_name": "Fable"},
+                {"id": "claude-sonnet-5-6", "section": "main", "short_name": "Sonnet"},
+                {"id": "claude-sonnet-5-5", "section": "main", "short_name": "Sonnet"},
+                {"id": "claude-haiku-5-5", "section": "main", "short_name": "Haiku"},
+                {"id": "claude-sonnet-4-6", "section": "deprecated", "short_name": "Sonnet", "disabled": True},
+            ],
+        }},
+    }
+    path = tmp_path / "claude" / "cache" / "model-catalog" / "opus56-cc.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    result = _model_call("normalize_claude_model", raw, extra_env={"CLAUDE_CONFIG_DIR": str(tmp_path / "claude")})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
+
+
 def test_warm_pool_identities_and_report_follow_the_same_resolution(tmp_path):
     profile = _claude_catalog_profile(tmp_path, _NEWER, stale_in_ms=-1)
     result = _model_call(

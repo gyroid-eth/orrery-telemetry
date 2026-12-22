@@ -13780,9 +13780,10 @@ def _claude_catalog():
     if catalog.source == "override" or catalog.error:
         return catalog  # An explicit allow-list is never widened.
     # What the aliases launch is a candidate even when the catalog that named
-    # it has gone stale, so the picker's default matches the launcher's.
+    # it has gone stale, so the picker's default matches the launcher's and
+    # newer alias defaults appear ahead of bundled fallback models.
     extra = tuple(model for model in _claude_alias_models() if model not in catalog.models)
-    return _dataclass_replace(catalog, models=catalog.models + extra) if extra else catalog
+    return _dataclass_replace(catalog, models=extra + catalog.models) if extra else catalog
 
 
 def _claude_models() -> list[str]:

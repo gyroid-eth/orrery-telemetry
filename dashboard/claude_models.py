@@ -130,7 +130,8 @@ class _Snapshot:
     models: tuple[str, ...]
     main: tuple[str, ...]
     overflow: tuple[str, ...]
-    # family -> (model, min_claude_code_version or ""), from "main" rows only.
+    # family -> (model, min_claude_code_version or ""), from
+    # provider_alias_targets.<family>.default first, else a single "main" row.
     current: tuple[tuple[str, tuple[str, str]], ...] = ()
 
 
@@ -160,14 +161,66 @@ def _read_catalog(path: Path, now_ms: float) -> _Snapshot | None:
     rows = config.get("models") if isinstance(config, dict) else None
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         return None
-    models = _model_ids([row.get("id") for row in rows])
-    if not models:
+    if not _model_ids([row.get("id") for row in rows]):
         return None
-    main = tuple(row["id"] for row in rows if row.get("section") == "main")
-    overflow = tuple(row["id"] for row in rows if row.get("section") == "overflow")
-    current: dict[str, tuple[str, str] | None] = {}
+    deprecated_ids = {
+        row["id"] for row in rows
+        if row.get("section") == "deprecated" or row.get("disabled") is True
+    }
+    rows_by_id: dict[str, dict] = {}
     for row in rows:
-        if row.get("section") != "main":
+        rows_by_id.setdefault(row["id"], row)
+    main = tuple(dict.fromkeys(
+        row["id"] for row in rows
+        if row.get("section") == "main" and row["id"] not in deprecated_ids
+    ))
+    other = tuple(dict.fromkeys(
+        row["id"] for row in rows
+        if row.get("section") not in ("main", "overflow", "deprecated") and row["id"] not in deprecated_ids
+    ))
+    overflow_active = tuple(dict.fromkeys(
+        row["id"] for row in rows
+        if row.get("section") == "overflow" and row["id"] not in deprecated_ids
+    ))
+    deprecated = tuple(dict.fromkeys(
+        row["id"] for row in rows if row["id"] in deprecated_ids
+    ))
+    models = tuple(dict.fromkeys((*main, *other, *overflow_active)))
+    # Include deprecated/disabled IDs in the folding tuple so any bundled
+    # fallback model marked deprecated/disabled is folded into overflow.
+    overflow = tuple(dict.fromkeys((*overflow_active, *deprecated)))
+    alias_targets = config.get("provider_alias_targets")
+    if not isinstance(alias_targets, dict):
+        alias_targets = {}
+    current: dict[str, tuple[str, str] | None] = {}
+    for family in BUNDLED_ALIASES:
+        if family not in alias_targets:
+            continue
+        entry = alias_targets[family]
+        if not isinstance(entry, dict):
+            current[family] = None
+            continue
+        # Ignore per_provider overrides (bedrock/vertex/foundry/gateway/etc.):
+        # ORRERY does not inspect Claude Code's provider/account routing
+        # settings, so reading only `default` avoids guessing a mismatched
+        # third-party provider override.
+        target_id = entry.get("default")
+        if (not is_model_id(target_id)
+                or not target_id.startswith(f"claude-{family}-")
+                or target_id in deprecated_ids):
+            current[family] = None
+            continue
+        row = rows_by_id.get(target_id)
+        if row is None:
+            current[family] = None
+            continue
+        minimum = row.get("min_claude_code_version")
+        if minimum is not None and not (isinstance(minimum, str) and _VERSION_RE.fullmatch(minimum)):
+            current[family] = None
+            continue
+        current[family] = (target_id, minimum or "")
+    for row in rows:
+        if row.get("section") != "main" or row["id"] in deprecated_ids:
             continue
         family = row.get("short_name")
         if family is None:
@@ -177,7 +230,7 @@ def _read_catalog(path: Path, now_ms: float) -> _Snapshot | None:
             family = family.strip().lower()
         else:
             continue
-        if family not in BUNDLED_ALIASES:
+        if family not in BUNDLED_ALIASES or family in alias_targets:
             continue
         if family in current:
             current[family] = None  # Two current models: ambiguous, so not used.
@@ -270,7 +323,7 @@ def resolve_catalog(
             return ModelCatalog((), "override", "AGENTSTACK_CLAUDE_MODELS contains invalid model IDs")
         return ModelCatalog(models, "override")
     models, main, overflow, stale_overflow = discover_catalog()
-    candidates = tuple(dict.fromkeys((*fallback, *models))) if models else fallback
+    candidates = tuple(dict.fromkeys((*models, *fallback))) if models else fallback
     folded = _display_overflow(candidates, main, overflow, stale_overflow, bundled_overflow)
     return ModelCatalog(candidates, "local_cache" if models else "bundled", overflow=folded)
 
@@ -376,17 +429,19 @@ class AliasTarget:
 def resolve_alias(family: str, now_ms: float | None = None, cli_version=None) -> AliasTarget:
     """Formal ID for an unversioned family alias (opus / sonnet / haiku / fable).
 
-    The newest local catalog's single "main" row for the family wins (on
-    the machine where this was written, Claude Code 2.1.287 resolved
-    `--model sonnet` to the same model; provider settings and model
-    overrides can make the CLI differ). Unlike candidate discovery, a stale
-    catalog still counts: Claude Code marks it stale an hour after fetching,
-    which would otherwise send most launches to the bundled table. A stale
-    catalog that names an older generation than the bundled table loses.
-    The bundled table is also used when no catalog names exactly one current
-    model of the family, or when the Claude Code a child runs is older than
-    the row requires. The catalog is the newest in the profile directory; it
-    is not checked against the account currently signed in.
+    The newest local catalog's `provider_alias_targets.<family>.default` wins
+    when present (ignoring `per_provider` overrides); otherwise a single
+    non-disabled "main" row for the family is used (on the machine where this
+    was written, Claude Code 2.1.287 resolved `--model sonnet` to the same
+    model; provider settings and model overrides can make the CLI differ).
+    Unlike candidate discovery, a stale catalog still counts: Claude Code
+    marks it stale an hour after fetching, which would otherwise send most
+    launches to the bundled table. A stale catalog that names an older
+    generation than the bundled table loses. The bundled table is also used
+    when no catalog names a valid current model of the family, or when the
+    Claude Code a child runs is older than the row requires. The catalog is
+    the newest in the profile directory; it is not checked against the account
+    currently signed in.
     """
     family = family.strip().lower()
     if family not in BUNDLED_ALIASES:

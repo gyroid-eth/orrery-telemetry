@@ -337,7 +337,7 @@ def test_claude_catalog_adds_picker_choices_without_changing_default(monkeypatch
     monkeypatch.setattr(server, "spawn_with_launch_spec", lambda payload, spec: {"model": spec.model, "program": spec.program})
     data = server.spawn_names_payload()
     claude = next(p for p in data["providers"] if p["id"] == "claude")
-    assert data["models"] == claude["models"] == [*server._SPAWN_MODELS, "claude-future-9"]
+    assert data["models"] == claude["models"] == ["claude-future-9", *server._SPAWN_MODELS]
     assert data["default_model"] == claude["default_model"] == "claude-opus-5-5"
     assert claude["model_source"] == "local_cache"
     assert server.do_spawn({"parent": "Parent", "task": "work", "model": "claude-future-9"}) == {
@@ -355,10 +355,114 @@ def test_claude_overflow_models_are_listed_without_the_default(monkeypatch):
     monkeypatch.setattr(server, "_spawn_scientist_statuses", lambda *a: {})
     claude = next(p for p in server.spawn_names_payload()["providers"] if p["id"] == "claude")
     assert claude["default_model"] == "claude-opus-5-5"
-    # opus-4-8 from the catalog; opus-5 and sonnet-5 from the bundled table
-    # (the catalog does not list them as main); the default is never folded.
-    assert claude["overflow_models"] == ["claude-sonnet-5", "claude-opus-5", "claude-opus-4-8"]
+    # opus-4-8 from the catalog comes before bundled fallback entries; opus-5
+    # and sonnet-5 from the bundled table (not listed as main); default never folded.
+    assert claude["overflow_models"] == ["claude-opus-4-8", "claude-sonnet-5", "claude-opus-5"]
     assert "claude-opus-4-8" in claude["models"]
+
+
+def _write_opus_56_catalog(root, *, stale_at=2000):
+    data = {
+        "version": 2, "fetchedAt": 100, "staleAt": stale_at,
+        "catalog": {"surface": "cc", "config": {
+            "provider_alias_targets": {
+                "opus": {"default": "claude-opus-5-6", "per_provider": {"bedrock": "claude-opus-9-9"}},
+                "sonnet": {"default": "claude-sonnet-5-6", "per_provider": {"vertex": "claude-sonnet-9-9"}},
+                "fable": {"default": "claude-fable-5-2", "per_provider": {"foundry": "claude-fable-9-9"}},
+                "haiku": {"default": "claude-haiku-5-5", "per_provider": {"gateway": "claude-haiku-9-9"}},
+            },
+            "models": [
+                {"id": "claude-opus-5-6", "section": "main", "short_name": "Opus"},
+                {"id": "claude-opus-5-5", "section": "main", "short_name": "Opus"},
+                {"id": "claude-fable-5-2", "section": "main", "short_name": "Fable"},
+                {"id": "claude-sonnet-5-6", "section": "main", "short_name": "Sonnet"},
+                {"id": "claude-sonnet-5-5", "section": "main", "short_name": "Sonnet"},
+                {"id": "claude-haiku-5-5", "section": "main", "short_name": "Haiku"},
+                {"id": "claude-fable-5-1", "section": "overflow", "short_name": "Fable"},
+                {"id": "claude-haiku-4-5-20251001", "section": "overflow", "short_name": "Haiku"},
+                {"id": "claude-sonnet-5", "section": "overflow", "short_name": "Sonnet"},
+                {"id": "claude-opus-5", "section": "overflow", "short_name": "Opus"},
+                {"id": "claude-fable-5", "section": "overflow", "short_name": "Fable"},
+                {"id": "claude-opus-4-8", "section": "overflow", "short_name": "Opus"},
+                {"id": "claude-opus-4-7", "section": "overflow", "short_name": "Opus"},
+                {"id": "claude-opus-4-6", "section": "overflow", "short_name": "Opus"},
+                {"id": "claude-sonnet-4-6", "section": "deprecated", "short_name": "Sonnet", "disabled": True},
+            ],
+        }},
+    }
+    path = root / "cache" / "model-catalog" / "opus56-cc.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def test_opus_56_fresh_catalog_sets_default_order_overflow_and_hides_deprecated(monkeypatch, tmp_path):
+    from dashboard import claude_models
+    root = tmp_path / "opus56-profile"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(root))
+    monkeypatch.setattr(claude_models.time, "time", lambda: 1.0)
+    monkeypatch.setattr(claude_models, "_probe_cli_version", lambda: (2, 2, 0))
+    monkeypatch.setattr(server.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "Sunny\n\036Curie\n"})())
+    monkeypatch.setattr(server, "_spawn_scientist_statuses", lambda *a: {})
+    monkeypatch.setattr(server, "spawn_with_launch_spec", lambda payload, spec: {"model": spec.model, "program": spec.program})
+    _write_opus_56_catalog(root)
+
+    expected_main = [
+        "claude-opus-5-6", "claude-opus-5-5", "claude-fable-5-2",
+        "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5",
+    ]
+    expected_overflow = [
+        "claude-fable-5-1", "claude-haiku-4-5-20251001", "claude-sonnet-5", "claude-opus-5",
+        "claude-fable-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
+    ]
+    data = server.spawn_names_payload()
+    claude = next(p for p in data["providers"] if p["id"] == "claude")
+    assert data["default_model"] == claude["default_model"] == "claude-opus-5-6"
+    assert claude["model_source"] == "local_cache"
+    assert data["models"] == claude["models"] == expected_main + expected_overflow
+    assert claude["overflow_models"] == expected_overflow
+    assert "claude-sonnet-4-6" not in claude["models"]
+    assert "claude-sonnet-4-6" not in claude["overflow_models"]
+    assert server.do_spawn({"parent": "Parent", "task": "work"})["model"] == "claude-opus-5-6"
+    assert server.do_spawn({"parent": "Parent", "task": "work", "model": "claude-sonnet-4-6"})["model"] == "claude-sonnet-4-6"
+
+
+def test_opus_56_stale_catalog_puts_live_default_ahead_of_bundled(monkeypatch, tmp_path):
+    from dashboard import claude_models
+    root = tmp_path / "opus56-stale-profile"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(root))
+    monkeypatch.setattr(claude_models.time, "time", lambda: 1.0)
+    monkeypatch.setattr(claude_models, "_probe_cli_version", lambda: (2, 2, 0))
+    monkeypatch.setattr(server.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "Sunny\n\036Curie\n"})())
+    monkeypatch.setattr(server, "_spawn_scientist_statuses", lambda *a: {})
+    _write_opus_56_catalog(root, stale_at=500)
+
+    data = server.spawn_names_payload()
+    claude = next(p for p in data["providers"] if p["id"] == "claude")
+    assert data["default_model"] == claude["default_model"] == "claude-opus-5-6"
+    assert claude["model_source"] == "bundled"
+    assert claude["models"][0] == "claude-opus-5-6"
+    assert claude["models"].index("claude-opus-5-6") < claude["models"].index("claude-opus-5-5")
+
+
+def test_opus_56_deprecated_bundled_model_is_folded_in_picker(monkeypatch, tmp_path):
+    from dashboard import claude_models
+    root = tmp_path / "opus56-deprecated-profile"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(root))
+    monkeypatch.setattr(claude_models.time, "time", lambda: 1.0)
+    monkeypatch.setattr(claude_models, "_probe_cli_version", lambda: (2, 2, 0))
+    monkeypatch.setattr(server.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "Sunny\n\036Curie\n"})())
+    monkeypatch.setattr(server, "_spawn_scientist_statuses", lambda *a: {})
+    path = _write_opus_56_catalog(root)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["catalog"]["config"]["models"].append(
+        {"id": "claude-opus-5-5", "section": "deprecated", "disabled": True}
+    )
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    claude = next(p for p in server.spawn_names_payload()["providers"] if p["id"] == "claude")
+    assert claude["default_model"] == "claude-opus-5-6"
+    assert "claude-opus-5-5" in claude["overflow_models"]
 
 
 @pytest.mark.parametrize("cache_state", ["expired", "missing", "malformed"])
