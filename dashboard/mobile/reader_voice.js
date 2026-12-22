@@ -443,9 +443,10 @@
   // agent's name, or Preston. Only voices that this session's cockpit listed
   // count. An older cockpit lists none and refuses the longer key.
   function speaker(s){
-   const {name,remote}=reader.speaker(),{off,own}=s.voices||{};
-   if(window.OrreryDemo?.on||off===true||!s.scientists?.length)return 'Preston';
+   const {name,remote}=reader.speaker(),{off,own}=s.voices||{},demo=window.OrreryDemo;
    const base=name.split('@',1)[0];
+   // Demo hides a name only when the person added it to the hidden words.
+   if(demo?.on&&demo.mask?.(base)!==base||off===true||!s.scientists?.length)return 'Preston';
    // A choice is for an agent on this machine. Another may have the same name.
    const chosen=remote||name!==base||!Array.isArray(own)?null:own.find(row=>row?.[0]===base)?.[1];
    const wanted=chosen??s.scientists.filter(x=>base.endsWith(x)).sort((a,b)=>b.length-a.length)[0];

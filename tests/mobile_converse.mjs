@@ -116,7 +116,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   navigator:{mediaDevices:{getUserMedia:async()=>open()},
    wakeLock:{request:async()=>{locks++;return {release:async()=>{locks--}}}},languages:['ja']},location:{host:'reader',protocol:'https:'},
   isSecureContext:true,addEventListener:on,crypto:globalThis.crypto,setTimeout,clearTimeout,Date:Clock,WebSocket,
-  ArrayBuffer,DataView,Uint8Array,console,OrreryDemo:{on:demo},
+  ArrayBuffer,DataView,Uint8Array,console,OrreryDemo:{on:!!demo,mask:text=>demo&&text===demo?'hidden':text},
   fetch:async path=>{assert.equal(path,'/view/voice/voices');if(!voices)throw Error('offline');return {ok:true,json:async()=>voices}},
   AudioContext:class{
    get state(){return blocked?'suspended':'running'}audioWorklet={addModule:async()=>{}};constructor(){context=this}
@@ -449,7 +449,8 @@ const cases={
    [{name:'MistyPlanck',scientists,voices:{off:true,own}},'Preston'],
    [{name:'MistyPlanck@studio',scientists,voices:{off:false,own}},'Preston+Planck'],
    [{name:'MistyPlanck',remote:true,scientists,voices:{off:false,own}},'Preston+Planck'],
-   [{name:'MistyPlanck',scientists,demo:true},'Preston'],
+   [{name:'MistyPlanck',scientists,demo:true},'Preston+Planck'],
+   [{name:'MistyPlanck',scientists,demo:'MistyPlanck'},'Preston'],
   ]){
    const p=phone(options);await p.open();p.agent.plan([[2400,'say','It is done.']]);
    await p.talk('How is it?');await p.pass(20000);
