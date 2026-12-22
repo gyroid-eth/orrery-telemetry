@@ -31,8 +31,10 @@ def _listener_mail_db() -> str:
         "AGENTSTACK_MCP_URL", "http://127.0.0.1:18765/mcp"
     ).strip()
     try:
-        port = urlparse(endpoint).port or 8765
+        port = urlparse(endpoint).port
     except ValueError:
+        return ""
+    if port is None:
         return ""
     lsof = shutil.which("lsof")
     if not lsof and os.path.isfile("/usr/sbin/lsof"):
