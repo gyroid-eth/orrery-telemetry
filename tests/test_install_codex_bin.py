@@ -75,7 +75,11 @@ def test_install_reports_codex_hook_review_in_the_launcher_context(tmp_path):
                             env=env, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert "ORRERY Codex hook needs review in /hooks" in result.stdout
-    assert "Next: /bin/bash" in result.stdout
+    assert f"Where: shared CODEX_HOME ({codex_home}) -> /hooks" in result.stdout
+    next_line = next(line for line in result.stdout.splitlines() if line.startswith("Next: "))
+    tokens = shlex.split(next_line[len("Next: "):])
+    assert tokens[0] == f"CODEX_HOME={codex_home}"
+    assert "/bin/bash" in tokens
     assert "Open /hooks, review/approve the ORRERY hooks once" in result.stdout
 
 

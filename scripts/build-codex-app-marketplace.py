@@ -23,20 +23,81 @@ class SymlinkPathError(RuntimeError):
     pass
 
 
+def _write_executable(path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    path.chmod(0o755)
+
+
 def write_mcp_launcher(plugin_destination: Path, integration_root: Path) -> None:
     """Keep the cached MCP entry stable while MCP code lives in the install."""
     runner = integration_root / "plugin" / "scripts" / "run-mcp.sh"
-    launcher = plugin_destination / "scripts" / "run-mcp.sh"
-    launcher.write_text(
+    _write_executable(
+        plugin_destination / "scripts" / "run-mcp.sh",
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
         "if [[ -z \"${AGENTSTACK_CODEX_APP_INSTALL_DIR:-}\" ]]; then\n"
         f"  export AGENTSTACK_CODEX_APP_INSTALL_DIR={shlex.quote(str(integration_root))}\n"
         "fi\n"
         f"exec /bin/bash {shlex.quote(str(runner))} \"$@\"\n",
-        encoding="utf-8",
     )
-    launcher.chmod(0o755)
+
+
+def write_thin_launchers(plugin_destination: Path, integration_root: Path) -> None:
+    """Emit deterministic thin launchers so the cached snapshot stays immutable."""
+    scripts_dir = plugin_destination / "scripts"
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    write_mcp_launcher(plugin_destination, integration_root)
+    plugin_scripts = integration_root / "plugin" / "scripts"
+    q_install = shlex.quote(str(integration_root))
+    _write_executable(
+        scripts_dir / "run-hook.sh",
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "if [[ -z \"${AGENTSTACK_CODEX_APP_INSTALL_DIR:-}\" ]]; then\n"
+        f"  export AGENTSTACK_CODEX_APP_INSTALL_DIR={q_install}\n"
+        "fi\n"
+        f"_ags_target={shlex.quote(str(plugin_scripts / 'run-hook.sh'))}\n"
+        "if [[ -f \"$_ags_target\" && -r \"$_ags_target\" ]]; then\n"
+        "  exec /bin/bash \"$_ags_target\" \"$@\"\n"
+        "fi\n"
+        "echo \"agentstack codex hook runner unavailable: $_ags_target\" >&2\n"
+        "exit 0\n",
+    )
+    _write_executable(
+        scripts_dir / "run-reservation-guard.sh",
+        "#!/bin/bash\n"
+        f"_ags_target={shlex.quote(str(plugin_scripts / 'run-reservation-guard.sh'))}\n"
+        "if [[ -f \"$_ags_target\" && -r \"$_ags_target\" ]]; then\n"
+        "  exec /bin/bash \"$_ags_target\" \"$@\"\n"
+        "fi\n"
+        "echo \"CODEX RESERVATION GUARD unavailable: refresh the core installation and plugin, then review /hooks.\" >&2\n"
+        "exit 2\n",
+    )
+    _write_executable(
+        scripts_dir / "run-key-read-guard.sh",
+        "#!/bin/bash\n"
+        f"_ags_target={shlex.quote(str(plugin_scripts / 'run-key-read-guard.sh'))}\n"
+        "if [[ -f \"$_ags_target\" && -r \"$_ags_target\" ]]; then\n"
+        "  exec /bin/bash \"$_ags_target\" \"$@\"\n"
+        "fi\n"
+        "PAYLOAD=\"$(cat)\"\n"
+        "case \"$PAYLOAD\" in\n"
+        "  *find-generic-password*-w*|*find-generic-password*-g*|*secret-tool*lookup*|*secret-tool*search*)\n"
+        "    echo 'LOCAL_MODEL_KEY_READ_UNAVAILABLE: refresh the core installation and review /hooks.' >&2\n"
+        "    exit 2 ;;\n"
+        "esac\n"
+        "exit 0\n",
+    )
+    _write_executable(
+        scripts_dir / "run-shell-reservation-guard.sh",
+        "#!/bin/bash\n"
+        f"_ags_target={shlex.quote(str(plugin_scripts / 'run-shell-reservation-guard.sh'))}\n"
+        "if [[ -f \"$_ags_target\" && -r \"$_ags_target\" ]]; then\n"
+        "  exec /bin/bash \"$_ags_target\" \"$@\"\n"
+        "fi\n"
+        "echo \"Codex shell reservation guard unavailable: $_ags_target\" >&2\n"
+        "exit 0\n",
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -45,20 +106,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("destination", type=Path)
     parser.add_argument("--marketplace-name", default="agentstack-local")
     return parser.parse_args()
-
-
-def copy_tree(source: Path, destination: Path) -> None:
-    shutil.copytree(
-        source,
-        destination,
-        dirs_exist_ok=True,
-        ignore=shutil.ignore_patterns(
-            "__pycache__",
-            "*.pyc",
-            ".pytest_cache",
-            ".DS_Store",
-        ),
-    )
 
 
 def build(
@@ -79,6 +126,7 @@ def build(
     for required in (
         plugin_source / ".codex-plugin" / "plugin.json",
         plugin_source / ".mcp.json",
+        plugin_source / "hooks" / "hooks.json",
         plugin_source / "scripts" / "run-mcp.sh",
         source_package / "agentstack_codex_app" / "mcp_server.py",
         schemas / "migrations" / "001_delivery_state.sql",
@@ -92,23 +140,27 @@ def build(
     ):
         raise SystemExit("marketplace name must use lowercase letters, digits, and hyphens")
 
-    if destination.exists():
-        shutil.rmtree(destination)
-    plugin_destination = destination / "plugins" / PLUGIN_NAME
-    copy_tree(plugin_source, plugin_destination)
-    hook_package = plugin_destination / "src" / "agentstack_codex_app"
-    hook_package.mkdir(parents=True, exist_ok=True)
-    for name in HOOK_MODULES:
-        shutil.copyfile(source_package / "agentstack_codex_app" / name, hook_package / name)
-    write_mcp_launcher(plugin_destination, integration_root)
-
     manifest = json.loads(
-        (plugin_destination / ".codex-plugin" / "plugin.json").read_text(
-            encoding="utf-8"
-        )
+        (plugin_source / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8")
     )
     if manifest.get("name") != PLUGIN_NAME:
         raise SystemExit("plugin manifest name does not match bundle directory")
+    manifest.pop("skills", None)
+
+    if destination.exists():
+        shutil.rmtree(destination)
+    plugin_destination = destination / "plugins" / PLUGIN_NAME
+    (plugin_destination / ".codex-plugin").mkdir(parents=True, exist_ok=True)
+    (plugin_destination / ".codex-plugin" / "plugin.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
+    shutil.copyfile(plugin_source / ".mcp.json", plugin_destination / ".mcp.json")
+    (plugin_destination / "hooks").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(
+        plugin_source / "hooks" / "hooks.json",
+        plugin_destination / "hooks" / "hooks.json",
+    )
+    write_thin_launchers(plugin_destination, integration_root)
 
     marketplace = destination / ".agents" / "plugins" / "marketplace.json"
     marketplace.parent.mkdir(parents=True, exist_ok=True)

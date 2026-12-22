@@ -2863,7 +2863,7 @@ for name in ("plugin", "src", "schemas"):
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(src, dst, ignore=ignore)
 PY
-  chmod +x "$dest_dir/plugin/scripts/run-mcp.sh" 2>/dev/null || true
+  chmod +x "$dest_dir/plugin/scripts/"*.sh "$dest_dir/plugin/scripts/record-codex-session-index.py" 2>/dev/null || true
 }
 
 # Register the already-copied plugin with Codex. This is deliberately not the
@@ -2923,28 +2923,57 @@ print(f"{state}\t{value or 'agentstack-local'}")
 PY
 )" || manifest_status=$?
     if [[ "$manifest_status" -ne 0 || "$manifest_info" == error$'\t'* ]]; then
+      CODEX_PLUGIN_SKIP_REASON="existing integration manifest could not be read"
       warn "Codex plugin registration skipped: existing integration manifest could not be read."
       return 0
     fi
     local manifest_state="${manifest_info%%$'\t'*}"
     marketplace_name="${manifest_info#*$'\t'}"
     if [[ "$manifest_state" == "disabled" ]]; then
-      say "Codex plugin: disabled; left unchanged (agentstack-codex-app@$marketplace_name). Enable it in Codex and review /hooks."
-      return 0
+      local codex_enabled=""
+      codex_enabled="$("$PYTHON_BIN" - "$codex_home/config.toml" "agentstack-codex-app@$marketplace_name" <<'PY'
+import pathlib, sys
+try:
+    import tomllib
+    cfg = tomllib.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+except Exception:
+    raise SystemExit(0)
+entry = (cfg.get("plugins") or {}).get(sys.argv[2])
+if isinstance(entry, dict) and entry.get("enabled") is True:
+    print("enabled")
+PY
+)" || codex_enabled=""
+      if [[ "$codex_enabled" != "enabled" ]]; then
+        CODEX_PLUGIN_SKIP_REASON=""
+        say "Codex plugin: disabled; left unchanged (agentstack-codex-app@$marketplace_name). Enable it in Codex and review /hooks."
+        return 0
+      fi
     fi
   fi
   local args=(--plugin-only --install-dir "$integration" --marketplace-name "$marketplace_name"
               --shared-codex-home "$codex_home" --codex-bin "$CODEX_BIN_SETTING" --python-bin "$PYTHON_BIN")
   [[ "$DRY_RUN" != true ]] || args+=(--dry-run)
   local output="" status=0
-  output="$("$SCRIPT_DIR/install-codex-app-integration.sh" "${args[@]}")" || status=$?
+  if [[ -n "${CHILD_SHELL:-}" && -x "${CHILD_SHELL:-}" && -n "${CODEX_CHILD_PATH_SETUP:-}" ]]; then
+    output="$("$CHILD_SHELL" -lc "$CODEX_CHILD_PATH_SETUP"'; exec "$0" "$@"' \
+      "$SCRIPT_DIR/install-codex-app-integration.sh" "${args[@]}")" || status=$?
+  else
+    output="$("$SCRIPT_DIR/install-codex-app-integration.sh" "${args[@]}")" || status=$?
+  fi
   [[ -z "$output" ]] || printf '%s\n' "$output"
   if [[ "$status" -ne 0 ]]; then
+    CODEX_PLUGIN_SKIP_REASON="refresh failed (exit $status)"
     warn "Codex plugin was not installed; Codex children can start, but Reader history stays hidden until the ORRERY installer succeeds."
     return 0
   fi
   case "$output" in
-    *"Codex plugin: installed "*|*"Codex plugin: refreshed "*) CODEX_PLUGIN_INSTALLED=true ;;
+    *"Codex plugin: installed "*|*"Codex plugin: refreshed "*)
+      CODEX_PLUGIN_INSTALLED=true
+      CODEX_PLUGIN_SKIP_REASON=""
+      ;;
+    *"Codex plugin: skipped "*)
+      CODEX_PLUGIN_SKIP_REASON="$(printf '%s\n' "$output" | sed -n '/^Codex plugin:/{p;q;}')"
+      ;;
   esac
 }
 
@@ -3225,6 +3254,24 @@ install_claude_skill_links() {
 
 install_codex_skill_links() {
   install_skill_links_for "Codex" "$CODEX_SKILLS_DIR"
+  [[ "$TIER" != "tier0" ]] || return 0
+  [[ ! -e "$CODEX_SKILLS_DIR" || -d "$CODEX_SKILLS_DIR" ]] || return 0
+  local coord_source="$INSTALL_DIR/integrations/codex_app/plugin/skills/coordinate"
+  if [[ "$DRY_RUN" == true && ! -f "$coord_source/SKILL.md" ]]; then
+    coord_source="$REPO_ROOT/integrations/codex_app/plugin/skills/coordinate"
+  fi
+  [[ -f "$coord_source/SKILL.md" ]] || return 0
+  local coord_link="$CODEX_SKILLS_DIR/coordinate"
+  if [[ -e "$coord_link" || -L "$coord_link" ]]; then
+    if [[ -L "$coord_link" ]] && symlink_points_to "$coord_link" "$coord_source"; then
+      plan "reuse Codex skill link $coord_link -> $coord_source"
+    else
+      warn "Codex skill 'coordinate' already exists; leaving it untouched: $coord_link"
+    fi
+    return 0
+  fi
+  plan "link Codex skill $coord_link -> $coord_source"
+  run "$PYTHON_BIN" "$REPO_ROOT/bin/lib/bundled_skill_links.py" "$INSTALL_DIR" "$coord_link" "$coord_source"
 }
 
 install_gemini_skill_links() {
@@ -5832,18 +5879,26 @@ report_codex_hook_review() {
      [[ "$(basename "$codex_home")" == *.codex-home && "$(basename "$(dirname "$codex_home")")" == "child-agents" ]]; then
     return 0
   fi
+  local diag_args=(--codex-binary "$CODEX_BIN_SETTING" --codex-home "$codex_home" --cwd "$PWD")
+  local codex_integration_dir="${AGENTSTACK_CODEX_APP_INSTALL_DIR:-${INSTALL_DIR:+${INSTALL_DIR}/integrations/codex_app}}"
+  local expected_root="${codex_integration_dir:+${codex_integration_dir}/marketplace/plugins/agentstack-codex-app}"
+  [[ -z "$expected_root" || ! -d "$expected_root" ]] || diag_args+=(--expected-plugin-root "$expected_root")
+  diag_args+=(--lifecycle-only)
   local output="" status=0
   output="$(env CLAUDECODE=1 AGENTSTACK_RESERVED_IDENTITY=1 AGENTSTACK_CODEX_BIN="$CODEX_BIN_SETTING" \
     "$CHILD_SHELL" -lc "$CODEX_CHILD_PATH_SETUP"'; exec "$0" "$@"' \
-    "$PYTHON_BIN" -B "$SCRIPT_DIR/codex-reservation-status.py" \
-    --codex-binary "$CODEX_BIN_SETTING" --codex-home "$codex_home" --cwd "$PWD" --lifecycle-only)" || status=$?
+    "$PYTHON_BIN" -B "$SCRIPT_DIR/codex-reservation-status.py" "${diag_args[@]}")" || status=$?
+  [[ -z "${CODEX_PLUGIN_SKIP_REASON:-}" ]] || printf 'warn: Codex plugin refresh skipped/failed (%s).\n' "$CODEX_PLUGIN_SKIP_REASON"
   [[ -z "$output" ]] || printf '%s\n' "$output"
-  if [[ "$status" -ne 0 ]] || \
+  if [[ -n "${CODEX_PLUGIN_SKIP_REASON:-}" ]] || [[ "$status" -ne 0 ]] || \
+     [[ "$output" == *"warn:"* ]] || \
      [[ -n "$output" && "$output" != *"All "*"trusted"* ]] || \
      [[ -z "$output" && "${CODEX_PLUGIN_INSTALLED:-false}" == true ]]; then
-    local launch_command
-    launch_command="$(printf '%q' "$CODEX_BIN_SETTING")"
+    local launch_command=""
+    [[ "$codex_home" == "$HOME/.codex" ]] || launch_command="CODEX_HOME=$(printf '%q' "$codex_home") "
+    launch_command+="$(printf '%q' "$CODEX_BIN_SETTING")"
     [[ -z "${PROJECT_KEY:-}" ]] || launch_command+=" -C $(printf '%q' "$PROJECT_KEY")"
+    printf 'Where: shared CODEX_HOME (%s) -> /hooks\n' "$codex_home"
     printf 'Next: %s\n' "$launch_command"
     printf '%s\n' 'Open /hooks, review/approve the ORRERY hooks once, then start a new Codex process.'
   fi
