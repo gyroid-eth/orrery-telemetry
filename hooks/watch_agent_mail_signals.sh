@@ -1020,6 +1020,9 @@ deliver_worker() {
     else
         prompt="ORRERY Mail notification: message${notice_id} from ${from} [${importance}]: ${subject}. Please call the ORRERY Mail fetch_inbox tool to read it."
     fi
+    if [[ "$(run_to "$TMUX_TIMEOUT" tmux show-options -qv -t "=$session_name:" @orrery-resumed 2>/dev/null)" == 1 ]]; then
+        prompt+=" [ORRERY: you were closed and resumed. Your file reservations have ended; reserve files again before you edit.]"
+    fi
 
     # 本文は bracketed paste で渡す。send-keys -l は 1 文字ずつの打鍵として届くため、
     # 受け側の読み取りが遅れる（機械の飽和など）と本文と C-m が同じ読み取りに入り、
@@ -1144,6 +1147,7 @@ deliver_worker() {
 
     state_mark_result "$agent_name" "$msg_key" "success" "watcher"
     release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
+    run_to "$TMUX_TIMEOUT" tmux set-option -qu -t "=$session_name:" @orrery-resumed 2>/dev/null || true
     log "  Injected notification into '$agent_name' (session: $session_name)"
     # Per-message files are watcher-owned (each represents one delivery); unlink
     # them on success, keeping the recipient directory's inotify watch. Legacy

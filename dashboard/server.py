@@ -20266,6 +20266,9 @@ class Handler(BaseHTTPRequestHandler):
                 if "open" in body:
                     options["open_terminal"] = body["open"]
                 result = do_jump(session, **options)
+                if result.get("action") == "resumed" or result.get("resume_confirmation_pending"):  # Either way it is open.
+                    # The Mail watcher adds one line to the first notice after this.
+                    _tmux_run(["set-option", "-t", f"={session}:", "@orrery-resumed", "1"], capture_output=True)
         elif path == "/api/exit":
             if "history_session_id" in body and body.get("runtime_mode") not in (None, "legacy"):
                 result = {"ok": False, "error": "Permission changes require a standard CLI agent"}

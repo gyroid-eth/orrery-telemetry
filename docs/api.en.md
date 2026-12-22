@@ -766,6 +766,8 @@ Only basenames immediately under `dashboard/assets` are served. Allowed extensio
 
 ## POST `/api/jump`
 
+File reservations end when the agent exits, and a resume does not bring them back. The first Mail notice after a resume ends with one line that asks the agent to reserve its files again.
+
 ### Approval settings in API 83
 
 **New dsh agents default to Full access when no mode is configured.** Tools can write outside the workspace with your operating system permissions. Choose Workspace in New Agent or set `AGENTSTACK_DSH_APPROVAL_MODE=workspace-write` in env.sh to restrict writes. Existing conversations keep their saved mode. Older records without a mode resume in Workspace. Hermes defaults are unchanged.
