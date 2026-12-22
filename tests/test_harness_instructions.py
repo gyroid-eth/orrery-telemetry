@@ -45,6 +45,13 @@ def test_bound_child_only_replaces_current_unmodified_instructions(tmp_path, mon
                  b'show_files', b'send_sticker', b'600', b'reserve_files', b'On conflict'):
         assert rule in short
     assert b'automatically releases' not in short
+    assert b'agentstack-protected-roots' not in short
+    if instance:
+        assert b'No lookup command is required' in short
+        assert b'Never edit without a confirmed reservation' in short
+    for rule in (b'physical absolute paths', b'resolve symlinks first', b'ttl_seconds',
+                 b'renew_reservations', b'release_reservations'):
+        assert rule in short
     prefix, suffix = b'\xef\xbb\xbf@personal.md\r\n', '個人文'.encode()
     original = prefix + engine.block + suffix
     path.write_bytes(original)

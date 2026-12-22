@@ -1084,7 +1084,17 @@ def codex_child_instructions(home, project):
 Stay on task. If identity or connection is unresolved, stop coordination and
 report the exact failure to your parent or operator. Editing guards still apply.""")
     release = b'Release all reservations yourself, including shell edits.'
-    if not instance:
+    if instance:
+        start = short.index(b'Find the protected folder')
+        end = short.index(b'By default, the hook automatically releases', start)
+        short = short[:start] + b"""Before editing, call `reserve_files` with physical absolute paths (resolve symlinks first)
+and `ttl_seconds` of at least 600. Use the same paths for `renew_reservations`
+and `release_reservations`. The proxy does not infer a working directory.
+No lookup command is required. If a path utility is missing, resolve the path
+with another local method. Never edit without a confirmed reservation.
+
+""" + short[end:]
+    else:
         release += b'\n\nOn conflict, stop and coordinate with the holder.'
     short = paragraph(short, b'By default, the hook automatically releases', release)
     short = paragraph(short, b'## Messaging Other Agents', b"""## Messaging Other Agents
