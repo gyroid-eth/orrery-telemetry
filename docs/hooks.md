@@ -47,6 +47,7 @@ file と tool argument の境界を変えません。旧 Keychain service は既
 
 - **発火:** すべての `SessionStart` source。startup だけでなく resume、`/clear`、compact 後にも走ります。
 - **入れ子の起動:** macOS・Linux 共通の `ps` で shell wrapper を越えて祖先をたどり、Claude が別の Claude または Codex の内側にいると確認できた場合は、SessionStart の登録・owner token・セッション索引の更新を省きます。内側の Claude の会話は続行します。祖先から確認できない起動では、通常どおり identity の解決へ進みます。
+- **名前を引き継いだ外部の起動:** エージェントから開いた別のアプリなどが `AGENT_NAME` や `TMUX_PANE` を引き継いで Claude を起動した場合も、登録・セッション索引・稼働記録（lease）・identity の案内を省きます。解決した名前の tmux pane のプロセスが祖先にいないとき、または同じ名前の稼働記録を別の生きているプロセスが持っているときに、外部の起動と判定します。
 - 従来の shell 登録経路では、Mail が応答したら同じ project・名前のプロフィールを `whois` で確認します。登録済みの `program` が `claude` または `claude-code` の場合にだけ shell から再登録します。非 Claude の名前を継承した場合やプロフィールを確認できない場合は、owner token やセッション索引、稼働記録に触れる前にフックを終えます。
 - 再登録時のモデルは `CLAUDE_CHILD_MODEL`、`AGENTSTACK_CLAUDE_MODEL`、SessionStart のモデル ID、確認済みプロフィールのモデル ID の順に選びます。いずれも無い場合は `claude-code` を使います。
 - **動作:** identity を `AGENT_NAME` → pane metadata → exact tmux session の順で解決し、ORRERY Mail の liveness を確認します。確認済みの Claude identity を owner token で shell 側から再登録します。そのうえで、登録済み・儀式不要を明示した embedded task、提供 tool schema が示す bound proxy、raw/direct 接続の順に最初に一致した経路だけを使うよう案内します。embedded task は parent の有無だけで除外しません。shell 登録と raw MCP tool session の認証は別です。
@@ -209,7 +210,7 @@ SessionStart の shell 登録成功時も、同じ writer にその event の pa
 
 `record-codex-session-index.py` が identity に使う runtime 値は SessionStart stdin の `session_id` だけです。`CODEX_THREAD_ID`、`CODEX_SESSION_ID`、cwd、時刻、候補数は使いません。payload path の実体が通常 file で、先頭 `session_meta` ID が一致し、launch metadata の project・数値 ID・name・program と launcher がこの process に渡した `launch_id` がすべて一致したときだけ `provider: codex` の receipt を書きます。provenance は launcher が `standalone`、または `child` と有効な MCP profile の組を明示した場合だけコピーし、矛盾する metadata は invalid binding として拒否します。receipt は通常 cleanup が削除する state / token / child home の外に残るため、dashboard は cleanup 済み child、製品起動の top-level session、origin 不明の session を名前から推測せず区別できます。provenance 導入前の receipt はどちらにも昇格しません。recorder は trusted plugin runner と同梱し、index の runtime root は launch metadata path から導出します。login shell が親の `AGENTSTACK_RUNTIME_DIR` を復元しても保存先をすり替えられません。内蔵 subagent event は別 CLI process ではなく root ID を共有するため除外します。
 
-この recorder は `agentstack-codex-app` の SessionStart hook plugin が導入・有効で、かつ Codex でその lifecycle hooks が承認されている場合にだけ呼ばれます。Codex CLI と既存の Codex home がある環境では、core install/update が local marketplace と plugin を `codex plugin` 経由で登録・更新します。disabled の plugin は自動で有効化せず、hook の承認も自動化しません。レビュー待ちの場合は、Codex の `/hooks` で現在の ORRERY hooks をレビューして承認します。有効な plugin を持つ legacy の子は、tmux セッションを開く前に、子が使う Codex home の承認状態を確認します。plugin が無い/disabled の子は起動を止めず、stderr・doctor・Reader の理由で知らせます。plugin cache には hook 実行に必要な `hooks.json`、hook script、`hook_entry.py` とその依存モジュール、stable な MCP launcher だけを置き、MCP server・daemon・wake・schema は install 先の source から実行します。MCP/daemon の更新では cache の内容が変わらず再承認は要りませんが、hook script や `hook_entry.py` とその依存が変わり、hook 定義が一致していても、Codex は再承認を求めることがあります。
+この recorder は `agentstack-codex-app` の SessionStart hook plugin が導入・有効で、かつ Codex でその lifecycle hooks が承認されている場合にだけ呼ばれます。Codex CLI と既存の Codex home がある環境では、core install/update が local marketplace と plugin を `codex plugin` 経由で登録・更新します。disabled の plugin は自動で有効化せず、hook の承認も自動化しません。有効かどうかは Codex の `config.toml` の値で判断します。レビュー待ちの場合は、Codex の `/hooks` で現在の ORRERY hooks をレビューして承認します。有効な plugin を持つ legacy の子は、tmux セッションを開く前に、子が使う Codex home の承認状態を確認します。plugin が無い/disabled の子は起動を止めず、stderr・doctor・Reader の理由で知らせます。plugin cache に置くのは、plugin の定義、`hooks.json` と、install 先の script を呼ぶだけの小さな launcher です。hook script、`hook_entry.py`、MCP server、daemon、schema は install 先から実行するので、これらの更新では cache が変わらず、再承認は要りません。`hooks.json` や launcher、install 先の場所が変わると、再承認が要ることがあります。`coordinate` skill は plugin に含めず、installer が `~/.codex/skills/coordinate` にリンクします。同じ名前の skill が既にあれば変更しません。
 
 launcher と recorder は同じ agent-ID lock を取ります。launch metadata は最初の `session_id` を一方向に claim し、別 ID を一度でも検出するとその generation を競合状態に固定します。各 callback は fresh receipt nonce を launch metadata に先に書き、index は同じ nonce を持つときだけ有効です。したがって index の削除に失敗しても古い receipt は通らず、新 launch まで別 ID、`clear`、再入力、`compact` で自動復旧しません。新 launch を記録した後に旧 callback が遅着しても current `launch_id` と一致せず、現在の receipt を上書きしません。SessionStart hook 自体は fail-open で CLI を止めませんが、`no_transcript`、`id_mismatch`、`write_failed` 等を launch metadata / stderr に残します。dashboard は約10秒の表示猶予後も current receipt が無ければ詳細表示に `? UNBOUND`、明示的に履歴保存なしなら `— NO HISTORY` を表示し、理由は History tab だけに出します。
 
@@ -263,7 +264,7 @@ guard方式の変更を反映する更新では、旧watcherと配送workerを�
 
 Claude Code の会話圧縮中は貼り付けと送信を待機します。貼り付け済みの通知を入力欄で照合できる場合は、次の試行で送信を再開します。編集中の下書きはそのまま残ります。更新前から残った折りたたみ通知や、画面がスクロールして末尾しか見えない通知は、`mail delayed` で宛先を確認し、端末で本文を確かめてから手動で送信してください。
 
-照合できた通知が3分以上滞留すると、dashboard と デスクトップクライアント に宛先が表示され、親エージェントへの Mail またはデスクトップ通知を試みます。どちらにも届かなかったと確認できた場合は、1分以上あけて再試行します。
+照合できた通知が3分以上滞留すると、dashboard と デスクトップクライアント に宛先が表示され、親エージェントへの Mail またはデスクトップ通知を試みます。どちらにも届かなかったと確認できた場合は、1分以上あけて再試行します。端末に入力欄が見つからず同じ通知が3回以上保留された場合も、同じ経路で1回知らせます。許可や質問などの確認画面で止まっていると判別できる間は、この知らせを出しません。
 
 端末への送信試行ごとに、同じ `attempt` を持つ3行の `Submission` を watcher log に記録します。`paste` は tmux への貼り付け、`submit` は送信キー、`confirm` は入力欄の確認結果です。`sent` は tmux がキー送信を受理したことを示します。`empty_stable` は入力欄が空になったことを確認できた状態で、`empty_unconfirmed` は一時的に空に見えた状態です。記録項目は宛先、メッセージ ID、試行 ID と各段の結果です。
 
@@ -289,13 +290,15 @@ shell hook は、ファイルへの直接の出力リダイレクト、`tee` の
 
 保護が有効になるのは plugin が導入・有効で、**現在の hook 定義を人が `/hooks` でレビュー・承認した新しい Codex process**だけです。core を更新し、[plugin-only refresh](https://github.com/gyroid-eth/orrery/blob/master/docs/codex-app.md#core-更新後の既存-plugin-refresh) 後に現在の hook 定義を確認してください。起動や更新は hook を自動承認しません。`agentstack-doctor` は読み取り専用の `hooks/list` で、`apply_patch` と管理された shell の hook の承認状態を個別に報告します。警告時は編集前に予約を明示的に確認してください。 必須の core ファイルが未配備なら、信頼済みの hook も非稼働として表示します。
 
+2026.12.22 以前から更新すると、PC ごとに1回、`/hooks` での再承認が必要です。plugin に入る hook のスクリプトが、導入済みの本体を呼ぶだけの短いものに変わるためです。以後は本体のスクリプトやスキルが更新されても承認は残り、hook の定義か plugin 内のスクリプトが変わったときだけ再承認します。
+
 公式 `SessionStart` hook は引き続き履歴 receipt に使います。Claude Code の registration `PostToolUse` とは別で、`mark-agent-registered.sh` は走りません。`agent-start-codex` は bootstrap で identity 登録、tmux rename、launch expectation を済ませ、予約済み child/resume と reregister は応答名不一致で停止します。direct spawn は警告後に応答名を採用し、raw MCP 登録は自動検出されません。managed `~/.codex/AGENTS.md` の reserve / renew / release 指示は引き続き必要です。mail watcher と ORRERY Mail registry は両 CLI 共通です。
 
 Codex Desktop はさらに別の plugin hook / Bridge lifecycle を使います。詳しくは [Codex App 統合](https://github.com/gyroid-eth/orrery/blob/master/docs/codex-app.md)を参照してください。
 
 ### plugin を更新したら `/hooks` で承認し直す
 
-ORRERY plugin の `PreToolUse` は次の 3 つです。plugin を更新して hook が変わると、Codex は承認をやり直すよう求めます。更新の後は Codex の `/hooks` で 3 つとも承認し、新しい Codex process を起動してください。承認するまで、これらの確認は働きません。
+ORRERY plugin の `PreToolUse` は次の 3 つです。plugin の更新で hook の定義か plugin 内の launcher が変わると、Codex は承認をやり直すよう求めます。そのときは Codex の `/hooks` で ORRERY の hook をすべて承認し、新しい Codex process を起動してください。承認するまで、これらの確認は働きません。
 
 | matcher | 確認すること |
 | --- | --- |

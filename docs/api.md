@@ -50,7 +50,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/peer-snapshot` | なし | 接続コンピューター・エージェント・メッセージと `parent_party`（API 73） |
 | GET / POST | `/api/computer-use` | operator capability | [起動世代の権限](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | なし | `{ok, agent}`（1人分の会話の記録の binding、API 36） |
-| GET | `/api/graph` | `days`, `all` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
+| GET | `/api/graph` | `days`, `all`, `similarity`, `similar_to` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
 | GET | `/api/history` | `session`, `limit` | transcript events |
 | GET | `/api/agent-history` | `name` または `names`, `hours`, `include_pane_states` | agent event timeline |
 | GET | `/api/edge-messages` | `a`, `b`, `limit` | 二者間 messages |
@@ -108,6 +108,8 @@ macOS の `POST /api/spawn` は、生成する Claude Code、Codex CLI、dsh、H
 | POST | `/api/computer-use/child/events` | 世代の子資格 | relay が開始と終了を記録する。権限の変更には使えない。 |
 
 対象4項目は `project`、`runtime`、`agent`、`generation` です。`source` は初期 Off の `default`、起動時に指定した `launch`、人が変更した `operator` のいずれかです。資格は HTTP `Authorization: Bearer …` に渡します。対象が一致しなければ HTTP 404、資格が異なれば HTTP 403 です。operator に返す直近の記録は全体で200件までで、各行は `call_id`、`agent`、`tool`、`started`、`finished`、`result` を含みます。終了が受信できなければ `finished` と `result` は null になります。
+
+`orrery-screen` の道具は、引数が定義に合わないときと合計 64 KiB を超えるときに、引数名と守る条件（型・範囲・件数・必須の引数など）を返します。文末の「許可の問題ではありません。」は、承認ではなく引数を直せばよいという意味です。渡した文字列や定義に無い引数の名前は応答に含めません。記録の `result` はこれまでどおり `denied` です。
 
 ## GET `/api/version`
 
@@ -214,6 +216,8 @@ curl -s http://127.0.0.1:8770/api/spawn-names
 cross-origin 呼び出しは CLI を起動する前に拒否します。上記のローカル `curl`
 は従来どおり利用できます。
 
+Antigravity の `model_source` は `override`（`AGENTSTACK_GEMINI_MODELS`）/ `cli`（`agy models`）/ `bundled` です。`default_model` は候補の先頭で、`model_efforts` は候補の model ID の末尾から作ります。
+
 
 ```json
 {
@@ -264,7 +268,7 @@ scientist rail の `status` は、その scientist と134語の adjective の組
 
 adjective は ORRERY Mail の正典 `SIMPLE_ADJECTIVES` Round 3 と逐語同期し、launcher・catalog・suggestion API が同じ source を使います。独自追加は strict deployment の name validation と乖離するため禁止です。
 
-Codex は同梱候補にCLIローカルcacheの公開候補（visibility=list）を追加します。取得から300秒を過ぎても公開IDを一覧と別名の解決に使います。既定に astra などの別名を設定した場合も、許可された公開候補のうち版番号が最大のものを選びます。期限切れの情報で推論の段の指定、同梱候補の非表示は行いません。`AGENTSTACK_CODEX_MODELS` 明示時はその許可リストだけを使い、不正設定は `model_error` に返します。`model_source` は `bundled` / `local_cache` / `override` です。既定設定がない場合のモデル省略の候補は、起動対象 CLI が 0.159.0 以上なら `gpt-6.1-sol`、古い版なら `gpt-6-sol`、版不明なら新鮮な catalog で初期判定します。その ID が選択された `CODEX_HOME` の cache に無ければ、`gpt-6.1-sol` → `gpt-6-sol` → `gpt-6-luna` → `gpt-5.6-terra` → `gpt-5.6-luna` の順で次の掲載候補へ下げます。既定を下げる判断には期限切れの cache も使いますが、古い CLI を GPT-6.1 Sol へ上げることはありません。使える cache や次の候補が無ければ従来の既定を維持します。正式 ID の明示要求は置き換えません。provider の `model_note` は優先する既定から変更が無ければ空文字列で、変更があれば変更前後と理由を伝え、期限切れの場合は取得日時と `codex` 起動による更新案内も含みます。cache の `identity` は現在のログインと照合しておらず、fallback は利用権限の証明ではありません。provider の `model_efforts` と `model_effort_defaults` はモデルIDをkeyとする辞書で、UIはこちらを優先します。空のeffort一覧はCLI既定を使うため、effortを省略してください。詳細は [設定](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-configuration.md#codex-model-catalog) を参照してください。
+Codex は同梱候補にCLIローカルcacheの公開候補（visibility=list）を追加します。取得から300秒を過ぎても公開IDを一覧と別名の解決に使います。既定に astra などの別名を設定した場合も、許可された公開候補のうち版番号が最大のものを選びます。期限切れの情報で推論の段の指定、同梱候補の非表示は行いません。`AGENTSTACK_CODEX_MODELS` 明示時はその許可リストだけを使い、不正設定は `model_error` に返します。`model_source` は `bundled` / `local_cache` / `override` です。既定設定も許可リストもなく、起動対象 CLI が 0.159.0 以上か版不明なら、省略時のモデルは cache の公開候補の先頭（cache の `priority` 順）です。期限切れの cache でも同じです。公開候補が無い、CLI が古い、または許可リストがある場合は、CLI が 0.159.0 以上なら `gpt-6.1-sol`、古い版なら `gpt-6-sol`、版不明なら新鮮な catalog で初期判定します。その ID が選択された `CODEX_HOME` の cache に無ければ、`gpt-6.1-sol` → `gpt-6-sol` → `gpt-6-luna` → `gpt-5.6-terra` → `gpt-5.6-luna` の順で次の掲載候補へ下げます。既定を下げる判断には期限切れの cache も使いますが、古い CLI を GPT-6.1 Sol へ上げることはありません。使える cache や次の候補が無ければ従来の既定を維持します。正式 ID の明示要求は置き換えません。provider の `model_note` は優先する既定から変更が無ければ空文字列で、変更があれば変更前後と理由を伝え、期限切れの場合は取得日時と `codex` 起動による更新案内も含みます。cache の `identity` は現在のログインと照合しておらず、fallback は利用権限の証明ではありません。provider の `model_efforts` と `model_effort_defaults` はモデルIDをkeyとする辞書で、UIはこちらを優先します。新鮮な cache に新しい effort の段があれば、それも一覧に加えます。空のeffort一覧はCLI既定を使うため、effortを省略してください。詳細は [設定](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-configuration.md#codex-model-catalog) を参照してください。
 
 ## GET `/api/name-status`
 
@@ -557,7 +561,7 @@ response:
 
 ## GET `/api/graph`
 
-`similarity=1` は応答に `similarity` を追加します。`similarity=only` は同じ `similarity` 項目だけを返します。どちらも試験用の `agentstack-selftest` を比較対象から除きます。`eligible` は比較できる稼働中の名前、`pairs` は正の値がある組の `[名前, 名前, コサイン類似度]`、`version` は同じ結果を再利用するための文字列です。比較できる 2 体の組が無ければ値は 0 です。空の説明など比較できない相手には値がありません。通常の取得と `spawn_only=1` では計算しません。
+`similarity=1` は応答に `similarity` を追加します。`similarity=only` は同じ `similarity` 項目だけを返します。どちらも試験用の `agentstack-selftest` を比較対象から除きます。`eligible` は比較できる稼働中の名前、`pairs` は正の値がある組の `[名前, 名前, コサイン類似度]`、`version` は同じ結果を再利用するための文字列です。`eligible` にある 2 体の組が `pairs` に無ければ、値は 0 です。空の説明など比較できない相手には値がありません。通常の取得と `spawn_only=1` では計算しません。
 
 `GET /api/graph?similar_to=UnitA` は `{"name":"UnitA","eligible":true,"matches":[["UnitB",0.23]]}` の形で、正の値が高い順に最大 5 件を返します。指定名が比較対象外なら `eligible` は false で `matches` は空です。
 
@@ -571,6 +575,8 @@ query:
 | --- | --- | --- |
 | `days` | `4` | mail / spawn history の期間 |
 | `all` | `0` | `1` / `true` で全 agent を含める |
+| `similarity` | なし | `1` は応答に `similarity` を追加、`only` は `similarity` だけを返す |
+| `similar_to` | なし | agent 名。仕事が近い相手を最大 5 件返す |
 
 ```bash
 curl -s 'http://127.0.0.1:8770/api/graph?days=4&all=0'
@@ -911,6 +917,8 @@ request:
 
 Peer Mail の `GET /v1/agents` とダッシュボードの `GET /api/peer-snapshot` は、親の参照がある子の行に `parent_party` を返します。`{"name":"ParentAgent","machine_id":"peer-node-b"}` の `name` と `machine_id` は、snapshot 内の親の行の同名フィールドに対応します。同じコンピューターの親にもこの形を使います。
 
+`GET /api/peer-snapshot` は、接続先の名簿の取得が時間切れになっても、最後に取得してから 10 秒までは前の名簿を接続中として返し、3 秒後から取り直します。認証エラーや接続拒否はすぐに反映します。
+
 `POST /api/peer-relay/<machine>/api/agent-role` の `<machine>` は対象行の `peer_id` です。手元のダッシュボードの loopback から `{"name":"WorkerAgent","role":"reviewer"}` を JSON で送ると、Peer Mail の mTLS 経由で相手のダッシュボードが role を保存します。空文字で role を解除でき、group と task は保持されます。成功時は HTTP 200 と `/api/annotate` と同じ `annot` または `removed` を返します。対象が見つからない場合は HTTP 404、loopback 外の要求は HTTP 403 です。
 
 ## POST `/api/annotate`
@@ -1014,7 +1022,7 @@ request:
 | `web_search` | no | native の dsh / Hermes だけ。`exa` または `searxng` で今回の検索先を上書きする。URL・資格の参照は managed spawn manifest の共通 `web_search` を使う。省略時は共通設定、共通設定も無ければ従来どおり。既存 API 世代の任意 field |
 | `model` | DeepSeek / Local / OpenCode Go 必須 | 正式 ID。DeepSeek / Local は選択した provider と harness の有効な catalog entry と一致必須。Claude / Codex は既存の省略時の既定を維持 |
 | `url_index`, `url_key` | 動的Local必須 | 選択model行の両値をそのまま送る。indexは0以上の整数、keyは設定URLと束縛。URL変更・並べ替えは拒否し、再取得・再選択が必要。固定model・他providerには指定不可 |
-| `effort` | Antigravity のみ必須 | Antigravity は選択したモデルで catalog が示す値（`low`、`medium`、`high`、対応モデルでは `xhigh`）を明示する。Claude / Codex は `model_efforts` / `model_effort_defaults`、DeepSeek / Local は選択した model × harness の能力に従う。値が確かめられないときは推測しない。省略できる provider では省略時に CLI や harness の既定を使う |
+| `effort` | Antigravity のみ必須 | Antigravity は選択したモデルの `model_efforts` にある値（`low`、`medium`、`high` など）を明示する。Claude / Codex は `model_efforts` / `model_effort_defaults`、DeepSeek / Local は選択した model × harness の能力に従う。値が確かめられないときは推測しない。省略できる provider では省略時に CLI や harness の既定を使う |
 | `role` | no | 最大40文字 |
 | `group` | no | 最大24文字 |
 | `worktree` | no | isolated worktree |
@@ -1024,7 +1032,7 @@ request:
 | `base` | Claude / Codex / dsh / Hermes | `"default"`（明示すると installer の道具の既定を適用しない）または `"mail-only"`（ORRERY Mail と `tools` で選んだものだけ）。api 7 から |
 | `dsh_approval_mode` | dsh only | `"workspace-write"`、`"auto-review"`、または `"danger-full-access"`。省略時はマシンごとの `AGENTSTACK_DSH_APPROVAL_MODE`（未設定なら `danger-full-access`、不正なら `workspace-write`）に従い、明示値が優先。他ハーネスや不正値は拒否 |
 | `hermes_permission` | Hermes only | `"workspace-write"` または `"danger-full-access"`。省略時は `AGENTSTACK_CHILD_SANDBOX` に従う。他ハーネスや不正値は `invalid_hermes_permission`、fresh モードでは `FRESH_SPAWN_FIELDS_INVALID` で拒否 |
-| `tools` | Claude / Codex / dsh / Hermes | object。`browser`（`true` は Claude/Codex、`{"device": "<deviceId>"}` の deviceId は Claude only）、`screen`（`"read"` / `"operate"` または `{"access": ..., "server": "<name>"}`。macOS で server を省くと `orrery-screen`）、`mcp`（server 名の配列。tool は承認しない）、`approve_all`（`mcp` のうち全 tool を承認する server。表に無い版は拒否）。`claude_chrome_device` と deviceId が食い違えば拒否。api 7 から。[子に渡す道具を選ぶ](https://github.com/gyroid-eth/orrery/blob/master/docs/delegation.md#子に渡す道具を選ぶ--base----tools) |
+| `tools` | Claude / Codex / dsh / Hermes | object。`browser`（`true` は Claude/Codex、`{"device": "<deviceId>"}` の deviceId は Claude only）、`screen`（`"read"` / `"operate"` または `{"access": ..., "server": "<name>"}`。macOS で server を省くと `orrery-screen`）、`mcp`（server 名の配列。tool は承認しない）、`approve_all`（`mcp` のうち全 tool を承認する server。表に無い版は拒否）、`claude_extras`（Claude only。`true` で[省いた道具](#claude-の子で省く道具)を戻す）。`claude_chrome_device` と deviceId が食い違えば拒否。api 7 から。[子に渡す道具を選ぶ](https://github.com/gyroid-eth/orrery/blob/master/docs/delegation.md#子に渡す道具を選ぶ--base----tools) |
 
 OpenCode Go も native 接続です。`provider` に `opencode-go` を送り、`harness`（`dsh` / `hermes`）と `model` を必須にします。model は接続先が返す一覧の有料の会話 model から選び、無料の model と会話用でない model は選べません。
 
@@ -1037,6 +1045,9 @@ API 41 から、標準の `/api/spawn` で `base` と `tools` を両方省略す
 API 81 から、親付きの起動の成功応答は `tools_defaulted`、`browser_use`、`browser_mode`、`computer_use` を返します。`tools_defaulted` は `tools` を省略したときに `true` となり、従来の起動設定を適用します。値は ORRERY が渡した道具を示します。`browser_use` は真偽値、`computer_use` は `off` / `view` / `control` です。判定できない値は `null` で、非同期起動では `GET /api/spawn-status` の `ready` 時の `result` で確認できます。記録した値は `GET /api/agents` にも反映します。親なしの起動応答と dry-run は従来どおりです。
 
 API 75 から、Claude Code・Codex・Antigravity・dsh・Hermes の標準起動で `tools.efficient_file_io`（真偽値）を指定できます。`true` でファイルの読み方と予約を伴う一括編集の指示を追加します。既定はオフです。`GET /api/spawn-names` の `api` が互換の世代を返し、`supports_efficient_file_io` が標準起動での対応を示します。
+
+<a id="claude-の子で省く道具"></a>
+親のある Claude の子は、起動と再開のどちらでも Workflow、ScheduleWakeup、ReportFindings、ListAgents と Artifact 関連の道具を省きます。使わせるときは `{"tools":{"claude_extras":true}}`（CLI は `--tools claude-extras`）を指定します。選択は起動記録に残り、再開後も使えます。`tools` を渡して再開すると全置換になるため、続けて使う場合は `claude_extras` も含めます。Claude 以外では拒否します。`standalone: true` で起動した Claude では、これらの道具を省きません。
 
 API 44 から、Codex child の `/api/spawn` と道具を変更する `/api/jump` で `{"tools":{"chrome_extension":true}}` を指定すると、設定済みの `chrome@openai-bundled` を有効にします。macOS では `orrery-screen` と併用できます。
 

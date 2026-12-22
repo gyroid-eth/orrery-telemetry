@@ -139,6 +139,12 @@ loopback の直接接続（Claude の top-level 直接接続など）は、互�
 | `summarize_thread` | `summarize_thread` | 親なし 28 のみ | 自動承認外 | `project_key` |
 | `unretire_agent` | `unretire_agent` | 親なし 28 のみ | 自動承認外 | `project_key`, `agent_name`, `registration_token`（自分のみ） |
 
+### 宛先の重複
+
+`send_message` と `reply_message` で同じ宛先を `to`・`cc`・`bcc` の複数に入れると、`to`、`cc`、`bcc` の順で先にあるものだけを残し、1 通だけ配送します。大文字と小文字の違いは同じ宛先とみなし、`名前` と `名前@ラベル` は別の宛先として扱います。別のコンピューターの宛先は `bcc` だけに指定できず、`INVALID_ARGUMENT` を返します。
+
+DB の制約違反は `DATABASE_INTEGRITY_ERROR`（`recoverable: false`）で返します。同じ引数で再試行しても直りません。
+
 ### Mail のスコープ（instance scope と旧 project scope）
 
 ORRERY Mail は **instance scope**（新しい方式）を本線とします。新規 install では、installer が空の Mail DB を初期化する時点で単一の canonical project と `namespace_metadata.scope_mode=instance` を書き込み、最初から **instance scope** で始まります（切り替え作業は不要です）。

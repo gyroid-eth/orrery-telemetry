@@ -49,7 +49,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/peer-snapshot` | none | Peer machines, agents, messages, and `parent_party` (API 73) |
 | GET / POST | `/api/computer-use` | Operator capability | [Launch permission](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | none | `{ok, agent}` (one agent's conversation-record binding, API 36) |
-| GET | `/api/graph` | `days`, `all` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
+| GET | `/api/graph` | `days`, `all`, `similarity`, `similar_to` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
 | GET | `/api/history` | `session`, `limit` | transcript events |
 | GET | `/api/agent-history` | `name` or `names`, `hours`, `include_pane_states` | agent event timeline |
 | GET | `/api/edge-messages` | `a`, `b`, `limit` | messages between two agents |
@@ -107,6 +107,8 @@ On macOS, `POST /api/spawn` maps `tools.screen` with `read` or `operate` to the 
 | POST | `/api/computer-use/child/events` | Launch-bound child | Records a relay call’s start or finish. Permission changes require the operator credential. |
 
 The target fields are `project`, `runtime`, `agent` and `generation`. The `source` is `default` for initial Off, `launch` for an explicit initial permission, or `operator` after a human changes it. Send the credential as `Authorization: Bearer …`. A mismatched target returns HTTP 404 and a mismatched credential returns HTTP 403. The service keeps up to 200 recent calls across targets. Each entry includes `call_id`, `agent`, `tool`, `started`, `finished` and `result`. The last two fields are null until a finish arrives.
+
+When arguments do not match an `orrery-screen` tool's definition, or exceed 64 KiB in total, the tool answers in Japanese with the argument name and the rule to follow (type, range, count, required argument and so on). The closing sentence 「許可の問題ではありません。」 means that the arguments need fixing and approval is not the problem. The answer never repeats the strings passed in or the names of undefined arguments. The recorded `result` is still `denied`.
 
 ## GET `/api/version`
 
@@ -202,6 +204,8 @@ For browser requests, this endpoint requires a same-origin context (like
 `agy models` CLI. Cross-origin browser requests are rejected before CLI access;
 non-browser local clients can still use the example above.
 
+For Antigravity, `model_source` is `override` (`AGENTSTACK_GEMINI_MODELS`), `cli` (`agy models`) or `bundled`. `default_model` is the first candidate, and `model_efforts` comes from the endings of the candidate model IDs.
+
 
 ```json
 {
@@ -252,7 +256,7 @@ The scientist rail's `status` indicates whether at least one pairing of that sci
 
 The adjectives are synchronized word-for-word with ORRERY Mail's canonical `SIMPLE_ADJECTIVES` Round 3 list, and the launcher, catalog, and suggestion API use the same source. Custom additions are prohibited because they diverge from name validation in strict deployments.
 
-Codex augments bundled candidates with local CLI cache entries fetched within 300 seconds. Explicit `AGENTSTACK_CODEX_MODELS` restricts candidates to that allowlist; invalid configuration appears in `model_error`. `model_source` is `bundled`, `local_cache`, or `override`. With no configured default, the initial default for omission is `gpt-6.1-sol` with selected CLI 0.159.0+, otherwise `gpt-6-sol`; unknown versions use fresh catalog evidence. If that ID is absent from the selected `CODEX_HOME` cache, choose the next cached candidate in order: `gpt-6.1-sol` → `gpt-6-sol` → `gpt-6-luna` → `gpt-5.6-terra` → `gpt-5.6-luna`. Expired snapshots can lower the default too, but an older CLI never moves up to GPT-6.1 Sol. Without a usable cache or next candidate, the existing default remains. Explicit formal IDs are never substituted. Provider `model_note` is empty when the preferred default is unchanged, otherwise it reports both IDs and the reason; a stale snapshot also supplies its timestamp and guidance to start `codex` to refresh it. Cache `identity` is not checked against the current login, and fallback does not prove account authorization. Provider dictionaries `model_efforts` and `model_effort_defaults`, keyed by model ID, take precedence in the UI. An empty effort list means omit effort and use the CLI default. See [configuration](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-configuration.md#codex-model-catalog).
+Codex augments bundled candidates with the entries its local CLI cache lists publicly (`visibility=list`). Entries fetched more than 300 seconds ago still count for the model list and aliases, but not for effort choices or for hiding bundled candidates. Explicit `AGENTSTACK_CODEX_MODELS` restricts candidates to that allowlist; invalid configuration appears in `model_error`. `model_source` is `bundled`, `local_cache`, or `override`. With no configured default and no allowlist, and with selected CLI 0.159.0+ or an unknown version, omission uses the first publicly listed model in the cache (by its `priority`), even from an expired snapshot. When no model is listed, the CLI is older, or an allowlist is set, the initial default is `gpt-6.1-sol` with CLI 0.159.0+, otherwise `gpt-6-sol`; unknown versions use fresh catalog evidence. If that ID is absent from the selected `CODEX_HOME` cache, choose the next cached candidate in order: `gpt-6.1-sol` → `gpt-6-sol` → `gpt-6-luna` → `gpt-5.6-terra` → `gpt-5.6-luna`. Expired snapshots can lower the default too, but an older CLI never moves up to GPT-6.1 Sol. Without a usable cache or next candidate, the existing default remains. Explicit formal IDs are never substituted. Provider `model_note` is empty when the preferred default is unchanged, otherwise it reports both IDs and the reason; a stale snapshot also supplies its timestamp and guidance to start `codex` to refresh it. Cache `identity` is not checked against the current login, and fallback does not prove account authorization. Provider dictionaries `model_efforts` and `model_effort_defaults`, keyed by model ID, take precedence in the UI. New effort levels in a fresh cache are added to the lists. An empty effort list means omit effort and use the CLI default. See [configuration](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-configuration.md#codex-model-catalog).
 
 ## GET `/api/name-status`
 
@@ -544,6 +548,12 @@ Response:
 
 ## GET `/api/graph`
 
+`similarity=1` adds `similarity` to the response. `similarity=only` returns that field alone. Both leave out the test agent `agentstack-selftest`. `eligible` lists the running names that can be compared, `pairs` holds `[name, name, cosine similarity]` for each pair with a positive value, and `version` identifies a result so clients can reuse it. When two `eligible` names have no entry in `pairs`, their value is 0. A name that cannot be compared, such as one with an empty description, has no value. Ordinary requests and `spawn_only=1` skip the calculation.
+
+`GET /api/graph?similar_to=UnitA` returns up to five matches, highest value first, as `{"name":"UnitA","eligible":true,"matches":[["UnitB",0.23]]}`. If the name cannot be compared, `eligible` is false and `matches` is empty.
+
+Telemetry on each computer normalizes the first 512 characters of the role and of the task description (annotations take priority), then compares the log frequencies of consecutive two- and three-character sequences. The provider makes no difference. Agents on other computers are included only from a peer snapshot less than 30 seconds old, and only if they are running, shareable and current. They appear as `name@computer-slug`. A similarity request never contacts another computer. Older versions omit these fields.
+
 API generation 26 adds the unnormalized `model_raw` field to `/api/graph` nodes. The dashboard displays `provider=strata` / `locality=local` with the existing Local hexagon and prefers `model_raw` when selecting a maker such as Qwen. Unknown makers keep an empty hexagon. Provider and locality meanings are unchanged.
 
 Query:
@@ -552,6 +562,8 @@ Query:
 | --- | --- | --- |
 | `days` | `4` | Period for mail / spawn history |
 | `all` | `0` | Include every agent with `1` / `true` |
+| `similarity` | none | `1` adds `similarity` to the response. `only` returns `similarity` alone |
+| `similar_to` | none | Agent name. Returns up to five agents doing similar work |
 
 ```bash
 curl -s 'http://127.0.0.1:8770/api/graph?days=4&all=0'
@@ -892,6 +904,8 @@ The parent's machine requires a version of ORRERY Mail that supports `GET /v1/re
 
 Peer Mail `GET /v1/agents` and dashboard `GET /api/peer-snapshot` expose `parent_party` on child rows when a parent reference is available. For `{"name":"ParentAgent","machine_id":"peer-node-b"}`, `name` and `machine_id` match those fields on the parent's row in the snapshot. The same shape applies to parents on the child's machine.
 
+When fetching a peer's roster times out, `GET /api/peer-snapshot` keeps returning the previous roster as connected for up to 10 seconds after the last successful fetch, and tries again after three seconds. Authentication errors and refused connections show at once.
+
 For `POST /api/peer-relay/<machine>/api/agent-role`, use the target row's `peer_id` as `<machine>`. Send JSON such as `{"name":"WorkerAgent","role":"reviewer"}` to the local dashboard over loopback. It forwards the write over Peer Mail mTLS so the target dashboard saves the role. An empty string clears the role. The saved group and task are preserved. A successful request returns HTTP 200 and the same `annot` or `removed` response as `/api/annotate`. A missing agent returns HTTP 404, and requests from outside loopback return HTTP 403.
 
 ## POST `/api/annotate`
@@ -995,7 +1009,7 @@ Request:
 | `web_search` | no | Native dsh / Hermes only. Set `exa` or `searxng` to override the search provider for this launch. The shared `web_search` setting in the managed spawn manifest supplies the URL and credential reference. Omission uses the shared settings if present, or keeps the existing behavior |
 | `model` | DeepSeek / Local / OpenCode Go required | Formal ID matching an available provider/model/harness catalog entry. Existing Claude/Codex omitted-model defaults are unchanged |
 | `url_index`, `url_key` | dynamic Local required | Copy both from the selected model row. Index is a nonnegative integer; key binds the configured URL. A changed/reordered URL is refused and requires refreshed selection. These fields are not accepted for fixed-model or other providers |
-| `effort` | Required only for Antigravity | For Antigravity, send a value offered for the selected model (`low`, `medium`, `high`, or `xhigh` where supported). Claude / Codex use `model_efforts` / `model_effort_defaults`. DeepSeek / Local use the selected model and harness capabilities. Send known values. Where omission is allowed, the CLI or harness default applies |
+| `effort` | Required only for Antigravity | For Antigravity, send a value from the selected model's `model_efforts` (such as `low`, `medium` or `high`). Claude / Codex use `model_efforts` / `model_effort_defaults`. DeepSeek / Local use the selected model and harness capabilities. Send known values. Where omission is allowed, the CLI or harness default applies |
 | `role` | no | At most 40 characters |
 | `group` | no | At most 24 characters |
 | `worktree` | no | Isolated worktree |
@@ -1005,7 +1019,7 @@ Request:
 | `base` | Claude / Codex / dsh / Hermes | `"default"` (explicitly suppresses installer tool defaults) or `"mail-only"` (ORRERY Mail and only what `tools` selects). Since api 7 |
 | `dsh_approval_mode` | dsh only | `"workspace-write"`, `"auto-review"`, or `"danger-full-access"`. Omitted follows the machine's `AGENTSTACK_DSH_APPROVAL_MODE` (unset = `danger-full-access`, invalid = `workspace-write`); an explicit value wins. Rejected for other harnesses or invalid values |
 | `hermes_permission` | Hermes only | `"workspace-write"` or `"danger-full-access"`. Omitted follows `AGENTSTACK_CHILD_SANDBOX`. Rejected with `invalid_hermes_permission` for other harnesses or invalid values, and with `FRESH_SPAWN_FIELDS_INVALID` in fresh mode |
-| `tools` | Claude / Codex / dsh / Hermes | Object: `browser` (`true` for Claude/Codex, `{"device": "<deviceId>"}` with a Claude-only deviceId), `screen` (`"read"` / `"operate"` or `{"access": ..., "server": "<name>"}`; macOS uses `orrery-screen` when no server is specified), `mcp` (array of server names; no tool is approved), `approve_all` (servers in `mcp` whose every tool is approved; rejected for a version not in the table). Rejected when its deviceId differs from `claude_chrome_device`. Since api 7. See [Choosing the tools a child gets](https://github.com/gyroid-eth/orrery/blob/master/docs/en/delegation.md#choosing-the-tools-a-child-gets---base----tools) |
+| `tools` | Claude / Codex / dsh / Hermes | Object: `browser` (`true` for Claude/Codex, `{"device": "<deviceId>"}` with a Claude-only deviceId), `screen` (`"read"` / `"operate"` or `{"access": ..., "server": "<name>"}`; macOS uses `orrery-screen` when no server is specified), `mcp` (array of server names; no tool is approved), `approve_all` (servers in `mcp` whose every tool is approved; rejected for a version not in the table), `claude_extras` (Claude only; `true` restores the [tools left out by default](#tools-left-out-for-claude-children)). Rejected when its deviceId differs from `claude_chrome_device`. Since api 7. See [Choosing the tools a child gets](https://github.com/gyroid-eth/orrery/blob/master/docs/en/delegation.md#choosing-the-tools-a-child-gets---base----tools) |
 
 OpenCode Go is also a native connection. Send `opencode-go` as `provider`; `harness` (`dsh` or `hermes`) and `model` are required. Choose a paid chat model from the list the connection returns; free models and models that are not for conversation cannot be selected.
 
@@ -1018,6 +1032,9 @@ Since API 41, the standard `/api/spawn` applies the installer's `AGENTSTACK_CHIL
 Since API 81, a successful delegated launch reports `tools_defaulted`, `browser_use`, `browser_mode`, and `computer_use`. Omitting `tools` sets `tools_defaulted: true` and keeps the existing launch behavior. The values describe tools assigned by ORRERY. `browser_use` is a boolean and `computer_use` is `off`, `view`, or `control`. Unconfirmed values are `null`. For an asynchronous launch, read the effective values from `result` in `GET /api/spawn-status` once the state is `ready`. The saved values also appear in `GET /api/agents`. Standalone and dry-run responses are unchanged.
 
 API 75 accepts `tools.efficient_file_io` (boolean) for standard Claude Code, Codex, Antigravity, dsh and Hermes launches. `true` adds guidance on reading files and making reserved batch edits. The default is off. `GET /api/spawn-names` includes the compatibility generation in `api` and advertises standard support through `supports_efficient_file_io`.
+
+<a id="tools-left-out-for-claude-children"></a>
+Claude children with a parent start and resume without Workflow, ScheduleWakeup, ReportFindings, ListAgents and the Artifact tools. Send `{"tools":{"claude_extras":true}}` (`--tools claude-extras` on the CLI) to restore them. The launch record keeps this choice for later resumes. Passing `tools` on a resume replaces the whole selection, so include `claude_extras` again to keep them. Other providers reject it. Claude agents started with `standalone: true` keep these tools.
 
 Since API 44, `{"tools":{"chrome_extension":true}}` enables the configured `chrome@openai-bundled` plugin for a Codex child in `/api/spawn` and tool-changing `/api/jump`. macOS supports combining it with `orrery-screen`.
 
