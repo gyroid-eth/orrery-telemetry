@@ -617,6 +617,102 @@ def test_a_real_choice_below_the_echoed_prompt_still_stops_the_launch(tmp_path):
     assert _keys(calls) == []
 
 
+# Fictionalized from a live Claude Code 2.1.354 (Opus 5.6) WSL launch where the
+# child had already called MCP tools and started shell commands, yet the wait
+# loop aborted with code=cli_screen.
+WORKING_OPUS_21354_TAIL = (
+    "● Calling orrery-mail, running 2 shell commands…\n"
+    "  ⎿  $ git diff 11111111..22222222 -- bin/example-tool\n"
+    "     dashboard/server.py hooks/example_resume.py scripts/install.sh\n"
+    "✻ Seasoning… (14s · ↓ 1.2k tokens · thinking with high effort)\n"
+    "  tmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and re…\n"
+    "────────────────────────────────────────────────────────────────────────────────\n"
+    "❯ \n"
+    "────────────────────────────────────────────────────────────────────────────────\n"
+    "  [Opus 5.6] | ctx: 12% used | 5h 83% left | 7d 55% left\n"
+    "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt\n"
+)
+
+
+@pytest.mark.parametrize("prefix", [
+    pytest.param("", id="prompt-echo-scrolled-off"),
+    pytest.param(
+        "❯ Diff excerpt from earlier tool output:\n"
+        "  wrapped continuation line at same column\n",
+        id="scrolled-echo-with-non-matching-cursor-above",
+    ),
+    pytest.param(
+        "❯\u00a0Child agent startup. AGENT_NAME=Probe-Curie; parent=ParentAgent. Follow the\n"
+        "  child-agent startup procedure in CLAUDE.md and start the task immediately.\n",
+        id="wrapped-prompt-echo-with-nbsp",
+    ),
+    pytest.param(
+        "❯ Custom launch prompt whose prefix does not match echo head\n"
+        "  wrapped continuation line from the same prompt\n",
+        id="wrapped-prompt-echo-with-unmatched-prefix",
+    ),
+])
+def test_working_claude_21354_screen_never_aborts_as_cli_screen(tmp_path, prefix):
+    result, calls, polls, incidents = _launch(tmp_path, [prefix + WORKING_OPUS_21354_TAIL])
+    assert result.returncode == 0, result.stderr
+    assert "unrecognised choice screen" not in incidents
+    assert _keys(calls) == []
+    assert polls <= 2
+
+
+# Full 21-line shape captured from Claude Code 2.1.354 (Opus 5.6) on WSL
+# (fictionalized names, message ID, SHAs, and paths; no NBSP characters):
+# 5-line scrolled Tools tail + 6-line wrapped ORRERY Mail notification + 10-line
+# active composer/status tail.
+WORKING_OPUS_21354_FULL_MAIL_NOTIFY = (
+    "  Tools:\n"
+    "  - Use the bound ORRERY Mail proxy to send_message to ParentAgent.\n"
+    "  - Reserve edited files before writing and release them when finished.\n"
+    "  - Run focused tests in an isolated temp HOME before reporting.\n"
+    "  - Do not touch live ports, user config, or unrelated worktrees.\n"
+    "❯ ORRERY Mail notification: message #9001 from ParentAgent [high]: Review\n"
+    "  changes in branch feat/example-review (11111111..22222222). Body preview:\n"
+    "  Please inspect bin/example-tool, dashboard/server.py,\n"
+    "  hooks/example_resume.py, and scripts/install.sh for edge cases and\n"
+    "  report findings back over ORRERY Mail with high importance. Call the\n"
+    "  ORRERY Mail fetch_inbox tool to read the rest.\n"
+    + WORKING_OPUS_21354_TAIL
+)
+
+
+def test_working_claude_21354_full_mail_notification_screen_is_ready(tmp_path):
+    assert len(WORKING_OPUS_21354_FULL_MAIL_NOTIFY.splitlines()) == 21
+    assert "\u00a0" not in WORKING_OPUS_21354_FULL_MAIL_NOTIFY
+    result, calls, polls, incidents = _launch(tmp_path, [WORKING_OPUS_21354_FULL_MAIL_NOTIFY])
+    assert result.returncode == 0, result.stderr
+    assert "unrecognised choice screen" not in incidents
+    assert _keys(calls) == []
+    assert polls <= 2
+
+
+def test_real_choice_with_esc_to_interrupt_above_still_aborts(tmp_path):
+    """'esc to interrupt' in older output above must not hide a real choice."""
+    screen = "  previous status · esc to interrupt\n" + UNKNOWN_CHOICE
+    result, calls, _polls, incidents = _launch(tmp_path, [screen])
+    assert result.returncode != 0
+    assert "unrecognised choice screen" in incidents
+    assert _keys(calls) == []
+
+
+def test_composer_with_confirm_footer_still_aborts(tmp_path):
+    """A confirm/cancel footer below the composer rules is a dialog, not work."""
+    screen = (
+        "❯ Non-matching dialog option A\n"
+        "  Dialog option B\n"
+        + WORKING_OPUS_21354_TAIL
+        + "Enter to confirm\n"
+    )
+    result, calls, _polls, incidents = _launch(tmp_path, [screen])
+    assert result.returncode != 0
+    assert "unrecognised choice screen" in incidents
+    assert _keys(calls) == []
+
+
 # From the incident log of a fresh Windows/WSL machine, 2.1.289 (2026-10-04):
 # the child answered its launch prompt, then Claude offered the new renderer.
 # WSL draws the reply row with "●"; macOS draws "⏺".
