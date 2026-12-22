@@ -3318,6 +3318,9 @@ claude_child_system_prompt() {
         fi
         printf 'This Claude Code session is the ORRERY child agent %s. The ORRERY launcher (spawn_child.sh) started it on this machine because its parent agent %s delegated a task to it; ORRERY delegation is set up on this machine by the person who runs it. %s Carry out the task using your usual judgment. %s Report to %s with mcp__orrery-mail__send_message, not with any other messaging tool.' \
             "$child_name" "$parent_name" "$initial_task" "$mail" "$(parent_mail_recipient "$parent_name")"
+        if [[ "${CHILD_TOOLS_SPEC:-}" != *'"claude_extras":true'* ]]; then
+            printf ' Workflow, Artifact tools, ScheduleWakeup, ReportFindings and ListAgents are disabled. If needed, tell your parent via Mail to request --tools claude-extras (API tools.claude_extras=true).'
+        fi
     else
         printf 'This Claude Code session is the standalone ORRERY agent %s. The ORRERY launcher (spawn_child.sh) started it on this machine; ORRERY is set up on this machine by the person who runs it. The first user message is its task. Carry it out, using your usual judgment. %s' \
             "$child_name" "$mail"

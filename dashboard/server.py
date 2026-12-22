@@ -15615,6 +15615,8 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
         args += ["--tools", "no-browser"]
     if "browser_mode" in tools:
         args += ["--tools", "browser-mode:" + tools["browser_mode"]]
+    if tools.get("claude_extras"):
+        args += ["--tools", "claude-extras"]
     if "efficient_file_io" in tools:
         mode = "on" if tools["efficient_file_io"] else "off"
         args += ["--tools", "efficient-file-io:" + mode]
