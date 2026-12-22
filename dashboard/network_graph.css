@@ -727,7 +727,7 @@ body.replay-on :is(#net, .miniorrery.telemetry-physics).state-layer { display:no
 
 /* ── Light theme adjustments ──────────────────────────────── */
 /* Keep faint amber digits readable on paper, including mid-drag theme switches. */
-html[data-color-theme="light"] .node .work-score {
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .work-score {
   opacity: var(--score-light-opacity);
 }
 
