@@ -719,7 +719,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._admitted():
             self._send(403,{'ok':False,'error':'request_denied'});return
         parts=urlsplit(self.path)
-        if parts.path in {'/view/voice/ws', '/view/voice/worklet.js'}:
+        if parts.path in {'/view/voice/ws', '/view/voice/worklet.js', '/view/voice/voices'}:
             config = self.server.mobile_config
             if (self.command != 'GET' or not config.input_enabled or not config.history_enabled
                     or not self.server.mobile_can_send()):
@@ -733,12 +733,21 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, ValueError):
                     self._send(503, {'error':'voice_unavailable'});return
                 self._send(200, data, 'text/javascript; charset=utf-8');return
-            if parts.query and not re.fullmatch(r'language=(?:auto|ja|en)', parts.query):
-                self._send(400, {'error':'invalid_query'});return
             if __package__:
                 from . import mobile_voice
             else:
                 import mobile_voice
+            if parts.path.endswith('/voices'):
+                if parts.query:
+                    self._send(400, {'error':'invalid_query'});return
+                try:
+                    voices = mobile_voice.chosen_voices(Upstream(config.cockpit_port)._read(
+                        '/telemetry/prefs', 'application/json', 1024 * 1024))
+                except (OSError, ValueError, AttributeError):
+                    self._send(503, {'error':'voice_unavailable'});return
+                self._send(200, voices);return
+            if parts.query and not re.fullmatch(r'language=(?:auto|ja|en)', parts.query):
+                self._send(400, {'error':'invalid_query'});return
             if not self.headers.get_all('Origin') or not mobile_voice.valid_upgrade(self.headers):
                 self._send(403, {'error':'request_denied'});return
             mobile_voice.connect(self);return

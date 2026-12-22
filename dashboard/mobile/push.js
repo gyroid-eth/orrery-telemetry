@@ -41,9 +41,9 @@ function draw(){
   const enable=make('button','push-enable','Enable on this phone');enable.type='button';enable.disabled=busy||!available;enable.onclick=enablePhone;panel.append(enable);
  }else panel.append(make('p','push-enabled','✓ Enabled on this phone'));
  for(const [key,label,description]of[['reply_needed','Reply needed','All agents · Questions and approvals'],['finished','Work finished','This agent · End of a turn'],['previews','Message previews','Show a short part of questions and replies']]){
-  const hidden=key==='previews'&&demo();
-  const row=make('label','push-row'),copy=make('span','push-copy'),input=make('input');input.type='checkbox';input.checked=hidden?false:current[key];input.disabled=busy||!current.enabled||hidden;input.dataset.setting=key;
-  copy.append(make('strong','',label),make('small','',hidden?'Previews are hidden in Demo.':description));row.append(copy,input,make('span','push-switch'));input.onchange=()=>change(key,input.checked);panel.append(row);
+  const hidden=key==='previews'&&demo();  // The server leaves the text out. The choice stays free.
+  const row=make('label','push-row'),copy=make('span','push-copy'),input=make('input');input.type='checkbox';input.checked=current[key];input.disabled=busy||!current.enabled;input.dataset.setting=key;
+  copy.append(make('strong','',label),make('small','',hidden?'Not shown while Demo is on.':description));row.append(copy,input,make('span','push-switch'));input.onchange=()=>change(key,input.checked);panel.append(row);
  }
  panel.append(make('p','push-footnote','Previews are off by default. Notifications pause while this computer sleeps.'));
  if(sub){const off=make('button','push-disable','Disable on this phone');off.type='button';off.disabled=busy;off.onclick=disablePhone;panel.append(off);}
@@ -77,7 +77,7 @@ async function enablePhone(){
  finally{if(panel===own){busy=false;draw();}}
 }
 async function change(key,value){
- if(busy||!sub||key==='previews'&&demo())return;const own=panel,name=agent,change={...current,[key]:value};busy=true;message='Saving…';draw();
+ if(busy||!sub)return;const own=panel,name=agent,change={...current,[key]:value};busy=true;message='Saving…';draw();
  try{const result=await request('save',{subscription:sub.toJSON(),agent:name,reply_needed:change.reply_needed,finished:change.finished,previews:change.previews});if(panel!==own)return;current=result;updateBells(name,current);message='Saved for this phone.';}
  catch(e){message=explain(e.message);}finally{if(panel===own){busy=false;draw();}}
 }

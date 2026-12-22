@@ -813,6 +813,21 @@ def compact_readiness(text,provider):
     elif state=='wait':state='idle'
     return dict(state=state,input_empty=None if suffix is None or ambiguous else not bool(suffix),context_used_percent=context_used(text))
 
+def codex_conversation_open(text):
+    """A resumed Codex shows its conversation: the status row under its empty input names a model.
+
+    While it still loads, that row has only key hints. A turn may already run,
+    because waiting Mail is delivered at once.
+    """
+    text = normalize(text)
+    rows = text.splitlines()
+    fenced = pane_fenced_rows(rows)
+    index = next((i for i in range(len(rows) - 1, -1, -1) if i not in fenced and re.match(r"[›»](?:\s|$)", rows[i])), None)
+    if index is None or not _codex_empty_prompt(rows[index][1:].strip()) or activity(text) not in ("wait", "work"):
+        return False
+    below = [row for row in rows[index + 1:] if row.strip() and not re.fullmatch(r"─{8,}", row.strip())]
+    return bool(below and CODEX_STATUS_MODEL_RE.match(below[0]))
+
 def compact_refusal(readiness):
     if readiness['state']!='idle' or readiness['input_empty'] is None:return 'TMUX_TARGET_NOT_IDLE'
     if not readiness['input_empty']:return 'TMUX_TARGET_INPUT_NOT_EMPTY'

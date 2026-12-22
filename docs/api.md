@@ -785,6 +785,8 @@ overlay、高解像度 bundle、64px bundle の順で PNG を探します。安�
 
 ## POST `/api/jump`
 
+ファイルの予約は終了したときに外れ、再開しても戻りません。再開後の最初の Mail 通知の末尾に、取り直すよう 1 行付きます。
+
 ### API 83 の承認設定
 
 **新しい dsh は設定がなければ Full access で起動します。** OS ユーザーの権限で作業フォルダ外にも書き込めます。制限するには New Agent で Workspace を選ぶか、env.sh に `AGENTSTACK_DSH_APPROVAL_MODE=workspace-write` を設定します。既存の会話は保存値を維持し、古い記録に値がなければ Workspace を使います。Hermes の既定は変わりません。

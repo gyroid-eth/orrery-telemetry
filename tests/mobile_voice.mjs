@@ -116,9 +116,11 @@ function voiceTagDisplay(){
  assert.equal(btn['aria-expanded'],'false');
  console.log('voice-tag ok');
 }
+const plain=value=>JSON.parse(JSON.stringify(value));  // From another realm.
 const commitTime=Date.parse('2030-01-01T10:00:00.500Z');
 const entry=(id,role,text)=>({id,role,text,kind:'text',ts:'2030-01-01T10:00:01Z'});
 function olderPages(){
+ const told=(r,item,...replies)=>assert.deepEqual(plain(r.voiceReply(item)),{replies,ended:false});
  const r=record(),base=entry('baseline','assistant','Earlier answer');
  r.append([base],null);
  const ask='Run again',pending=r.beginPending(ask);
@@ -129,10 +131,10 @@ function olderPages(){
  assert.equal(r.voiceReply(pending),null,'Show older must not match the pending request');
  const fresh=[entry('new','user',ask),entry('result','assistant','Current answer')];
  r.append([base,...fresh],null);
- assert.equal(r.voiceReply(pending),'Current answer');
+ told(r,pending,'Current answer');
  const duplicate=r.beginPending(ask);duplicate.commitMs=commitTime;
  r.append([...fresh,entry('a','user',ask),entry('b','user',ask),entry('c','assistant','Ambiguous')],null);
- assert.equal(r.voiceReply(duplicate),false);
+ assert.deepEqual(plain(r.voiceReply(duplicate)),{lost:'prompt_ambiguous'});
  const reloaded=record();
  reloaded.append([base],null);
  const next=reloaded.beginPending(ask);next.commitMs=commitTime;
@@ -143,17 +145,33 @@ function olderPages(){
  const waiting=delayed.beginPending(ask);waiting.commitMs=commitTime;
  delayed.append([base,fresh[0]],null);
  delayed.append([old[1],base,fresh[0]],null);
- assert.equal(delayed.voiceReply(waiting),null,'A late backfill must not be spoken after the prompt was matched');
+ told(delayed,waiting);  // A late backfill must not be spoken after the prompt was matched.
  delayed.append([base,...fresh],null);
- assert.equal(delayed.voiceReply(waiting),'Current answer');
+ told(delayed,waiting,'Current answer');
  delayed.append([base,...fresh,entry('extra','assistant','Another reply')],null);
- assert.equal(delayed.voiceReply(waiting),false);
- waiting.voiceFollowUp=true;
- assert.equal(delayed.voiceReply(waiting),'Current answer Another reply');
+ told(delayed,waiting,'Current answer','Another reply');
+ // The page can move past the prompt, and a rewritten record can rename its events.
+ delayed.append([entry('extra','assistant','Another reply'),entry('third','assistant','Third reply')],null);
+ told(delayed,waiting,'Current answer','Another reply','Third reply');
+ delayed.append(fresh.map(e=>({...e,id:e.id+'-renamed'})),null);
+ told(delayed,waiting,'Current answer','Another reply','Third reply');
  delayed.append([base,...fresh,{id:'end',kind:'system',step_turn:{phase:'end'}},entry('later','assistant','Different turn')],null);
- assert.equal(delayed.voiceReply(waiting),false);
- delayed.append(fresh,null);
- assert.equal(delayed.voiceReply(waiting),false,'Refuse a page with no pre-send boundary');
+ assert.deepEqual(plain(delayed.voiceReply(waiting)),{replies:['Current answer','Another reply','Third reply'],ended:true});
+ const late=delayed.beginPending(ask);late.commitMs=commitTime;
+ delayed.append([entry('newer','user',ask)],null);
+ assert.deepEqual(plain(delayed.voiceReply(late)),{lost:'reply_boundary'},'Refuse a page with no pre-send boundary');
+ // The agent can take a spoken prompt together with a queued notice.
+ const spoken=ask+' [Voice 0123abcd · Reply briefly in spoken language.]',merged=delayed.beginPending(spoken);
+ merged.commitMs=commitTime;
+ delayed.append([entry('merged','user',spoken+'\n\nA notice'),entry('merged-reply','assistant','Merged reply')],null);
+ told(delayed,merged,'Merged reply');
+ // Whole seconds can put a new prompt before the moment it was sent.
+ for(const [ts,found] of [['10:00:00Z',true],['10:00:00.499Z',false],['09:59:59Z',false]]){
+  const rounded=record();rounded.append([base],null);
+  const asked=rounded.beginPending(ask);asked.commitMs=commitTime;
+  rounded.append([base,{...entry('rounded','user',ask),ts:'2030-01-01T'+ts},entry('answer','assistant','Current answer')],null);
+  if(found)told(rounded,asked,'Current answer');else assert.equal(rounded.voiceReply(asked),null,ts);
+ }
 }
 const server=net.createServer(client=>{
  const upstream=net.connect(+process.argv[2],'127.0.0.1');
@@ -226,7 +244,7 @@ async function run(harness,peer,lang){
    if(scenario==='no-zone')prompt.ts='2030-01-01T11:00:00';
    r.append([...r.events,prompt,
     {...entry('progress'+key,'assistant','Working'),variant:'update'}],null);
-   if(!scenario)assert.equal(r.voiceReply(item),null);
+   if(!scenario)assert.deepEqual(plain(r.voiceReply(item)),{replies:[],ended:false});
    r.append([...r.events,entry('reply'+key,'assistant','Offline mode works.')],null);
   },voiceReply:r.voiceReply};
  const context={console,crypto:globalThis.crypto,Date:class extends Date{static now(){return Date.now()+(state.elapsed||0)}},node:()=>new Element(),document:doc,TextEncoder,AbortController,MutationObserver:class{observe(){}},

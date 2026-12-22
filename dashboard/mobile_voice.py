@@ -14,11 +14,12 @@ import socket
 import sys
 import threading
 from contextlib import closing, suppress
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 COMMANDS = {b'barge_in', b'playback', b'playback_end', b'reply', b'tts:on', b'tts:off',
-            b'tts:next', b'language:auto', b'language:ja', b'language:en'}
+            b'tts:next', b'mark:1', b'language:auto', b'language:ja', b'language:en'}
 OPTIONAL_INSTALL_COMMANDS = {b'install', b'skip_install'}
 LANGUAGE_QUERY = re.compile(r'language=(?:auto|ja|en)')
 
@@ -54,9 +55,31 @@ def unmask(data, mask):
     return bytes(b ^ mask[i % 4] for i, b in enumerate(data))
 
 
+# The English voice, and maybe a scientist's for Japanese.
+SAY = re.compile(rb'tts:say:Preston(?:\+[A-Za-z]{2,32})?:')
 # Only fixed categories and a bounded, rounded worklet level may be logged.
 PLAYBACK_EVENTS = {b'playback_failed', b'tts_failed', b'session_closed', b'session_error',
                    b'mode_change', b'confirmation_timeout', b'clip_timeout', b'context_interrupted', b'generation_mismatch'}
+# Why a reply was not read, or was read again. These also happen between playbacks.
+REPLY_EVENTS = {b'reader_changed', b'reply_unverified', b'reply_boundary', b'reply_undated', b'prompt_missing',
+                b'prompt_ambiguous', b'reply_timeout', b'reply_skipped', b'reply_resumed', b'talk_limit',
+                b'unread_hidden', b'unread_closed', b'history_gap',
+                b'paused_hidden', b'paused_connection', b'resumed', b'resume_blocked', b'send_unconfirmed',
+                b'language_noted', b'speech_unclear'}
+
+
+def chosen_voices(raw):
+    """Only the voice choices in the cockpit's preferences. Everything else stays there."""
+    prefs = json.loads(raw).get('prefs')
+    prefs = prefs if isinstance(prefs, dict) else {}
+    try:
+        own = json.loads(prefs.get('oc-voice-own') or '[]')
+    except (TypeError, ValueError):
+        own = []
+    own = [row for row in own if isinstance(row, list) and len(row) == 2
+           and isinstance(row[0], str) and 1 <= len(row[0]) <= 128
+           and isinstance(row[1], str) and re.fullmatch('[A-Za-z]{2,32}', row[1])] if isinstance(own, list) else []
+    return {'off': prefs.get('oc-voice-scientists') == 'off', 'own': own[-200:]}
 
 
 class _OptionalInstallGate:
@@ -141,16 +164,17 @@ def upload(reader, upstream, gate=None):
 
     def report(reason):
         nonlocal active
+        event, _, peak = reason.partition(b':')
         if reason == b'playback':
             active = True
             reported.clear()
-        elif active:
-            event, _, peak = reason.partition(b':')
+        elif active or event in REPLY_EVENTS:
             if event not in reported:
                 reported.add(event)
                 suffix = ' peak_rms=' + peak.decode('ascii') if peak else ''
-                print('[reader voice] ' + event.decode('ascii') + suffix, file=sys.stderr, flush=True)
-            if event not in {b'echo_resume', b'generation_mismatch', b'context_interrupted',
+                at = datetime.now(timezone.utc).isoformat(timespec='milliseconds')
+                print('[reader voice] ' + event.decode('ascii') + suffix + ' at=' + at, file=sys.stderr, flush=True)
+            if event not in REPLY_EVENTS and event not in {b'echo_resume', b'generation_mismatch', b'context_interrupted',
                              b'confirmation_timeout', b'clip_timeout'}:
                 active = False
 
@@ -185,7 +209,7 @@ def _upload(reader, upstream, report, gate=None):
             command = unmask(body[4:], body[:4])
             if command.startswith(b'diag:'):
                 reason = command[5:]
-                if reason not in PLAYBACK_EVENTS and not re.fullmatch(
+                if reason not in PLAYBACK_EVENTS | REPLY_EVENTS and not re.fullmatch(
                         rb'(barge_in|echo_resume)(?::(?:0\.[0-9]{4}|1\.0000))?', reason):
                     return
                 report(reason)
@@ -195,7 +219,7 @@ def _upload(reader, upstream, report, gate=None):
             if command in OPTIONAL_INSTALL_COMMANDS:
                 if gate is None or not gate.consume():
                     return
-            elif command not in COMMANDS and not command.startswith(b'tts:say:Preston:'):
+            elif command not in COMMANDS and not SAY.match(command):
                 return  # In particular, no unprompted model installs from the phone.
         upstream.sendall(header + body)
         if kind == 136:

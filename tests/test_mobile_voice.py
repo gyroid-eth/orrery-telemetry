@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import wave
@@ -113,7 +114,7 @@ def reader(port, enabled=True):
     return relay.make_server(config, store=Store(), test_port=0)
 
 
-@pytest.mark.parametrize('command', [b'install', b'skip_install', b'tts:install', b'unknown', b'tts:say:Other:hello', b'language:fr'])
+@pytest.mark.parametrize('command', [b'install', b'skip_install', b'tts:install', b'unknown', b'tts:say:Other:hello', b'tts:say:Preston+:hello', b'tts:say:Preston+Pl4nck:hello', b'tts:say:Preston+Planck+Curie:hello', b'language:fr'])
 def test_no_model_management_from_phone(command):
     from dashboard.mobile_voice import upload
     # A masked installation request must never reach the cockpit.
@@ -313,6 +314,56 @@ def test_reader_voice_matrix():
         assert gateway.frames.count('tts:say:Preston:Offline mode works.') == 20
 
 
+def test_scientist_voice_passes_the_relay():
+    from dashboard.mobile_voice import upload
+
+    def masked(data):
+        return bytes([129, 128 + len(data)]) + bytes(4) + data
+
+    sent = []
+
+    class Upstream:
+        def sendall(self, data):
+            sent.append(data)
+
+    said = [masked(b'tts:say:Preston+Planck:hello'), masked(b'tts:say:Preston:hello')]
+    upload(io.BytesIO(b''.join(said)), Upstream())
+    assert sent == said
+
+
+def test_voice_choices_are_all_that_leaves_the_preferences():
+    prefs = {'oc-voice-own': json.dumps([['MistyPlanck', 'Curie'], ['Bad', '../x'], ['x' * 200, 'Curie'], 'row']),
+             'oc-voice-scientists': 'off', 'oc-secret': 'private'}
+
+    class Cockpit(Gateway):
+        body = json.dumps({'rev': 1, 'prefs': prefs}).encode()
+
+        def do_GET(self):
+            assert self.path == '/telemetry/prefs'
+            self.respond(self.body, 'application/json')
+
+    def ask(port, path='/view/voice/voices', **changes):
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+        conn.request('GET', path, headers={'Host': HOST, 'Tailscale-User-Login': OWNER, **changes})
+        response = conn.getresponse()
+        body = response.read()
+        conn.close()
+        return response.status, json.loads(body) if response.status == 200 else None
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Cockpit) as cockpit, serving(cockpit) as upstream:
+        with serving(reader(upstream)) as port:
+            assert ask(port) == (200, {'off': True, 'own': [['MistyPlanck', 'Curie']]})
+            assert ask(port, '/view/voice/voices?all=1')[0] == 400
+            assert ask(port, **{'Tailscale-User-Login': 'other'})[0] == 403
+            for body, expected in [(b'{"rev":0,"prefs":{}}', (200, {'off': False, 'own': []})),
+                                   (b'{"prefs":{"oc-voice-own":"not json"}}', (200, {'off': False, 'own': []})),
+                                   (b'[]', (503, None))]:
+                Cockpit.body = body
+                assert ask(port) == expected
+        with serving(reader(upstream, enabled=False)) as port:
+            assert ask(port)[0] == 404
+
+
 def test_converse_voice_tag_display():
     if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
         pytest.skip('Node with WebSocket required')
@@ -391,5 +442,44 @@ def test_playback_log_is_local_and_bounded(event, expected, capsys):
 
     upload(io.BytesIO(masked(b'playback') + (masked(event) if event else b'')), Upstream())
     lines = capsys.readouterr().err.splitlines()
-    assert lines[0] == '[reader voice] ' + expected
-    assert all(line in (lines[0], '[reader voice] disconnected') for line in lines)
+    stamp = r' at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00'
+    assert re.fullmatch(re.escape('[reader voice] ' + expected) + stamp, lines[0])
+    assert all(re.fullmatch(r'\[reader voice\] (' + expected + '|disconnected)' + stamp, line) for line in lines)
+
+
+def test_unread_replies_are_logged_outside_playback(capsys):
+    from dashboard.mobile_voice import PLAYBACK_EVENTS, REPLY_EVENTS, upload
+
+    def masked(data):
+        return bytes([129, 128 + len(data)]) + bytes(4) + data
+
+    class Upstream:
+        def sendall(self, _):
+            raise AssertionError('Diagnostics must stay on this machine')
+
+    upload(io.BytesIO(masked(b'diag:prompt_missing') + masked(b'diag:prompt_missing') + masked(b'diag:unread_hidden')
+                      + masked(b'diag:some reply text')), Upstream())
+    lines = capsys.readouterr().err.splitlines()
+    assert [line.split(' at=')[0] for line in lines[:2]] == ['[reader voice] prompt_missing', '[reader voice] unread_hidden']
+    assert 'reply text' not in ''.join(lines)
+    # A name the relay does not know ends the voice, so it must know all that the phone sends.
+    mobile = Path(__file__).resolve().parents[1] / 'dashboard/mobile'
+    voice = (mobile / 'reader_voice.js').read_text()
+    calls = re.findall(r"\b(?:diagnostic|pause)\(s,([^;\n]*)|\blose\(([^;\n]*)", voice)
+    names = {name for call in calls for name in re.findall(r"'([a-z]+(?:_[a-z]+)+)'", ''.join(call))}
+    names |= set(re.findall(r"\blost:'([a-z_]+)'", (mobile / 'conversation.js').read_text()))
+    assert len(names) > 20 and 'mode_change' in names
+    known = {name.decode() for name in PLAYBACK_EVENTS | REPLY_EVENTS}
+    assert names - known - {'barge_in', 'echo_resume'} == set()
+
+
+@pytest.mark.parametrize('case', ['single', 'together', 'apart', 'scrolled', 'burst', 'notice', 'offline', 'noise', 'echo', 'question',
+                                  'talking', 'recognition', 'interrupt', 'reread', 'whole',
+                                  'hidden', 'flicking', 'waiting', 'network', 'unsent', 'blocked', 'voices', 'stays_closed', 'long',
+                                  'language', 'hearing', 'joined'])
+def test_converse_reads_every_reply(case):
+    if not shutil.which('node'):
+        pytest.skip('Node required')
+    result = subprocess.run(['node', str(Path(__file__).with_name('mobile_converse.mjs')), case],
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr

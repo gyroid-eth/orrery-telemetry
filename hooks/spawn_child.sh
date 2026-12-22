@@ -3600,7 +3600,11 @@ CLAUDE_CHROME_LAUNCH_ID=""
 CLAUDE_CHROME_PENDING_RECORD=""
 prepare_claude_launch_record() {
     CLAUDE_CHROME_TMUX_ENV=()
-    [[ "$CLAUDE_CHILD_CHROME" == true || "$CHILD_TOOLS_RESTRICTIVE" == true ]] || return 0
+    local record_tools="$CHILD_TOOLS_RESTRICTIVE"
+    if [[ "$STANDALONE" != true && "$CHILD_TOOLS_SPEC" == *'"claude_extras":true'* ]]; then
+        record_tools=true
+    fi
+    [[ "$CLAUDE_CHILD_CHROME" == true || "$record_tools" == true ]] || return 0
     local launch_id
     launch_id="$("${AGENTSTACK_PYTHON:-python3}" -c 'import uuid; print(uuid.uuid4())')" || return 1
     CLAUDE_CHROME_LAUNCH_ID="$launch_id"
@@ -3608,7 +3612,7 @@ prepare_claude_launch_record() {
     mkdir -p "$CHILD_STATE_DIR" || return 1
     chmod 700 "$CHILD_STATE_DIR" 2>/dev/null || true
     local tools_args=()
-    if [[ "$CHILD_TOOLS_RESTRICTIVE" == true ]]; then
+    if [[ "$record_tools" == true ]]; then
         tools_args=("$([[ "$CLAUDE_CHILD_CHROME" == true ]] && echo 1 || echo 0)" "$CHILD_TOOLS_SPEC")
     fi
     "${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/claude_chrome_policy.py" prepare "$CHILD_STATE_DIR" "$CHILD_NAME" \

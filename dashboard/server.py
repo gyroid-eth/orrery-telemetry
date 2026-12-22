@@ -7193,9 +7193,18 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
                 session, registration, parent=child_state.get("parent_agent"),
                 standalone=child_state.get("standalone") is True,
                 servers=servers)
+            if tools_plan is None and child_state.get("parent_agent"):
+                # Default launches have no tools record. Rebuild their skill
+                # overrides too. Legacy Chrome approvals were restored above.
+                tools_plan = tools.claude_plan(tools.normalize(), cwd=cwd, chrome=False,
+                                               claude_json=_env_path("AGENTSTACK_CLAUDE_JSON", "~/.claude.json"))
             tool_flags = tools_plan["flags"] if tools_plan is not None else tools.claude_native_screen_flags()
             if child_state.get("parent_agent"):
-                tool_flags = tools.claude_sandbox_flags(tool_flags, sandbox=_child_sandbox_mode() == "on", cwd=cwd)
+                # Older launches with only claude-extras had no session record.
+                # Only the extras bit is consulted here, never MCP permissions.
+                tool_flags = tools.claude_child_flags(
+                    tool_flags, tools_spec or child_state.get("spawn_tools") or {},
+                    sandbox=_child_sandbox_mode() == "on", cwd=cwd)
             flags = "".join(" " + shlex.quote(flag) for flag in tool_flags)
             inner = inner.replace(" --resume ", f" --mcp-config {shlex.quote(mcp_config)} --strict-mcp-config{flags} --resume ", 1)
         if not legacy:
@@ -9270,7 +9279,8 @@ def _await_codex_permission_resume(session, registration, sid, tmux_identity, *,
                     pane = _tmux_run(["capture-pane", "-p", "-t", target], capture_output=True,
                                      text=True, timeout=min(remaining, 2))
                     if (pane.returncode == 0
-                            and compact_refusal(compact_readiness(pane.stdout or "", "codex")) is None
+                            and (compact_refusal(compact_readiness(pane.stdout or "", "codex")) is None
+                                 or terminal_state.codex_conversation_open(pane.stdout or ""))
                             and _card_private_mapping(launch_file) == launch
                             and time.monotonic() <= deadline):
                         return True
@@ -20256,6 +20266,9 @@ class Handler(BaseHTTPRequestHandler):
                 if "open" in body:
                     options["open_terminal"] = body["open"]
                 result = do_jump(session, **options)
+                if result.get("action") == "resumed" or result.get("resume_confirmation_pending"):  # Either way it is open.
+                    # The Mail watcher adds one line to the first notice after this.
+                    _tmux_run(["set-option", "-t", f"={session}:", "@orrery-resumed", "1"], capture_output=True)
         elif path == "/api/exit":
             if "history_session_id" in body and body.get("runtime_mode") not in (None, "legacy"):
                 result = {"ok": False, "error": "Permission changes require a standard CLI agent"}
