@@ -263,7 +263,7 @@ guard方式の変更を反映する更新では、旧watcherと配送workerを�
 
 Claude Code の会話圧縮中は貼り付けと送信を待機します。貼り付け済みの通知を入力欄で照合できる場合は、次の試行で送信を再開します。編集中の下書きはそのまま残ります。更新前から残った折りたたみ通知や、画面がスクロールして末尾しか見えない通知は、`mail delayed` で宛先を確認し、端末で本文を確かめてから手動で送信してください。
 
-照合できた通知が3分以上滞留すると、dashboard と デスクトップクライアント に宛先が表示され、親エージェントへの Mail またはデスクトップ通知を試みます。どちらにも届かなかったと確認できた場合は、1分以上あけて再試行します。
+照合できた通知が3分以上滞留すると、dashboard と デスクトップクライアント に宛先が表示され、親エージェントへの Mail またはデスクトップ通知を試みます。どちらにも届かなかったと確認できた場合は、1分以上あけて再試行します。端末に入力欄が見つからず同じ通知が3回以上保留された場合も、同じ経路で1回知らせます。許可や質問などの確認画面で止まっていると判別できる間は、この知らせを出しません。
 
 端末への送信試行ごとに、同じ `attempt` を持つ3行の `Submission` を watcher log に記録します。`paste` は tmux への貼り付け、`submit` は送信キー、`confirm` は入力欄の確認結果です。`sent` は tmux がキー送信を受理したことを示します。`empty_stable` は入力欄が空になったことを確認できた状態で、`empty_unconfirmed` は一時的に空に見えた状態です。記録項目は宛先、メッセージ ID、試行 ID と各段の結果です。
 
@@ -288,6 +288,8 @@ shell hook は、ファイルへの直接の出力リダイレクト、`tee` の
 読み取り、入力リダイレクト、ファイル記述子の複製、標準ストリームや `/dev/null` への出力に予約は不要です。スクリプト、インタープリター、上記以外の shell 操作で書き込む場合は明示的に予約してください。shell hook は管理された CLI 起動に適用されます。管理外の shell はそのまま利用でき、古い core と組み合わせた場合は更新案内を表示します。モデルの鍵読取 guard は別の hook として承認します。
 
 保護が有効になるのは plugin が導入・有効で、**現在の hook 定義を人が `/hooks` でレビュー・承認した新しい Codex process**だけです。core を更新し、[plugin-only refresh](https://github.com/gyroid-eth/orrery/blob/master/docs/codex-app.md#core-更新後の既存-plugin-refresh) 後に現在の hook 定義を確認してください。起動や更新は hook を自動承認しません。`agentstack-doctor` は読み取り専用の `hooks/list` で、`apply_patch` と管理された shell の hook の承認状態を個別に報告します。警告時は編集前に予約を明示的に確認してください。 必須の core ファイルが未配備なら、信頼済みの hook も非稼働として表示します。
+
+2026.12.22 以前から更新すると、PC ごとに1回、`/hooks` での再承認が必要です。plugin に入る hook のスクリプトが、導入済みの本体を呼ぶだけの短いものに変わるためです。以後は本体のスクリプトやスキルが更新されても承認は残り、hook の定義か plugin 内のスクリプトが変わったときだけ再承認します。
 
 公式 `SessionStart` hook は引き続き履歴 receipt に使います。Claude Code の registration `PostToolUse` とは別で、`mark-agent-registered.sh` は走りません。`agent-start-codex` は bootstrap で identity 登録、tmux rename、launch expectation を済ませ、予約済み child/resume と reregister は応答名不一致で停止します。direct spawn は警告後に応答名を採用し、raw MCP 登録は自動検出されません。managed `~/.codex/AGENTS.md` の reserve / renew / release 指示は引き続き必要です。mail watcher と ORRERY Mail registry は両 CLI 共通です。
 
