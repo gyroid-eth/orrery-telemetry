@@ -3129,6 +3129,15 @@ def _state_marks_standalone(runtime_dir: Path, child: str) -> bool:
     return isinstance(state, dict) and state.get("standalone") is True
 
 
+def _codex_child_instructions(source: Path, project_key: str) -> bytes | None:
+    """Keep normal discovery when the installed block cannot be verified."""
+    module = Path(__file__).resolve().parents[1] / "bin/lib/instruction_blocks.py"
+    try:
+        return runpy.run_path(str(module))["codex_child_instructions"](source, project_key)
+    except Exception:
+        return None
+
+
 def _build_home_unlocked(
     *,
     home: Path,
@@ -3254,9 +3263,9 @@ def _build_home_unlocked(
                     if recorded.is_file():
                         entry = Path(recorded.read_text(encoding="utf-8").rstrip("\n")) / entry.name
                 if parent_agent and not standalone_binding:
-                    short = tools.child_instructions("codex", entry.parent, project_key)
+                    short = _codex_child_instructions(entry.parent, project_key)
                     if short:
-                        _atomic_bytes(temporary / entry.name, short[1])
+                        _atomic_bytes(temporary / entry.name, short)
                         continue
             os.symlink(entry, temporary / entry.name)
 

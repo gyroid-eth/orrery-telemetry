@@ -20,49 +20,41 @@ def render(template=SHARED):
     return renderer.render('harness', template, '/fixture/install', '/fixture/project')
 
 
-@pytest.mark.parametrize('provider', ['claude', 'codex'])
 @pytest.mark.parametrize('instance', [True, False])
-def test_bound_child_only_replaces_current_unmodified_instructions(tmp_path, monkeypatch, provider, instance):
-    from hooks import child_tools
+def test_bound_child_only_replaces_current_unmodified_instructions(tmp_path, monkeypatch, instance):
+    from hooks import child_resume
     home = tmp_path / 'config'
     home.mkdir()
     monkeypatch.setenv('AGENTSTACK_HOME', str(tmp_path))
     monkeypatch.setenv('AGENTSTACK_TEMPLATE_HOME', str(ROOT))
     monkeypatch.setenv('AGENTSTACK_PROJECT_KEY', '/p')
-    monkeypatch.setenv('CLAUDE_CONFIG_DIR' if provider == 'claude' else 'CODEX_HOME', str(home))
+    monkeypatch.setenv('CODEX_HOME', str(home))
     if instance:
         (tmp_path / 'connections').mkdir()
         (tmp_path / 'connections/local.json').write_text(
             '{"scope_mode":"instance","canonical_project_key":"/p","expected_server_instance_id":"fixture"}')
-    engine = renderer.Engine(provider)
+    engine = renderer.Engine('codex')
     path = engine.target
     path.write_bytes(engine.block)
     path.chmod(0o600)
     def plan():
-        return child_tools.child_instructions(provider, home, '/p')
-    target, short = plan()
-    assert target == path and len(short) < len(engine.block)
+        return child_resume._codex_child_instructions(home, '/p')
+    short = plan()
+    assert len(short) < len(engine.block)
     for rule in (b'Never type into another agent', b'POST /api/spawn', b'POST /api/exit',
                  b'show_files', b'send_sticker', b'600', b'reserve_files', b'On conflict'):
         assert rule in short
-    assert (b'automatically releases' in short) == (provider == 'claude')
+    assert b'automatically releases' not in short
     prefix, suffix = b'\xef\xbb\xbf@personal.md\r\n', '個人文'.encode()
     original = prefix + engine.block + suffix
     path.write_bytes(original)
-    if provider == 'codex':
-        assert plan() == (path, prefix + short + suffix)
-    else:
-        assert plan() is None
+    assert plan() == prefix + short + suffix
     assert path.read_bytes() == original
     for changed in (engine.block.replace(b'## Coordination', b'## Custom'), engine.block * 2):
         path.write_bytes(changed)
         assert plan() is None and path.read_bytes() == changed
     path.write_bytes(engine.block)
-    if provider == 'codex':
-        (home / 'AGENTS.override.md').write_text('override')
-    else:
-        home = home.rename(tmp_path / 'config[1]')
-        monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(home))
+    (home / 'AGENTS.override.md').write_text('override')
     assert plan() is None
 
 

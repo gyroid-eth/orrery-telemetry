@@ -69,10 +69,7 @@ def _arrange_child_state(tmp_path: Path, *, fail_method=None):
             "AGENTSTACK_MCP_URL": "http://127.0.0.1:1/mcp",
         }
     )
-    guidance = [Path(str(mcp_config) + suffix) for suffix in (".system.md", ".subagent.json")]
-    for path in guidance:
-        path.write_text("fixture")
-    artifacts = [state_file, token_file, mcp_config, *guidance, codex_home]
+    artifacts = [state_file, token_file, mcp_config, codex_home]
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             request=json.loads(self.rfile.read(int(self.headers['Content-Length'])))

@@ -1414,7 +1414,8 @@ def claude_native_screen_flags(platform=None) -> list[str]:
     return ["--settings", deny, "--disallowed-tools", f"mcp__{BUILTIN_SCREEN}"]
 
 
-def _claude_settings_files(cwd, config_dir=None):
+def claude_child_web_settings(cwd, *, config_dir=None) -> dict:
+    """Keep even domain-specific ask/deny rules out of blanket tool grants."""
     home = Path(config_dir or os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     directory = Path(cwd).resolve()
     roots = [home]
@@ -1422,25 +1423,21 @@ def _claude_settings_files(cwd, config_dir=None):
         roots.append(parent / ".claude")
         if (parent / ".git").exists() or parent == Path.home():
             break
-    return [root / name for root in dict.fromkeys(roots) for name in ("settings.json", "settings.local.json")]
-
-
-def claude_child_web_settings(cwd, *, config_dir=None) -> dict:
-    """Keep even domain-specific ask/deny rules out of blanket tool grants."""
     grants = ["WebSearch", "WebFetch"]
-    for path in _claude_settings_files(cwd, config_dir):
-        try:
-            permissions = _load_claude_settings(str(path)).get("permissions", {})
-        except ToolsError:
-            return {}
-        if not isinstance(permissions, dict):
-            return {}
-        for key in ("deny", "ask"):
-            rules = permissions.get(key, [])
-            if not isinstance(rules, list) or not all(isinstance(rule, str) for rule in rules):
+    for root in dict.fromkeys(roots):
+        for filename in ("settings.json", "settings.local.json"):
+            try:
+                permissions = _load_claude_settings(str(root / filename)).get("permissions", {})
+            except ToolsError:
                 return {}
-            blocked = {rule.partition("(")[0].strip() for rule in rules}
-            grants = [tool for tool in grants if tool not in blocked and "*" not in blocked]
+            if not isinstance(permissions, dict):
+                return {}
+            for key in ("deny", "ask"):
+                rules = permissions.get(key, [])
+                if not isinstance(rules, list) or not all(isinstance(rule, str) for rule in rules):
+                    return {}
+                blocked = {rule.partition("(")[0].strip() for rule in rules}
+                grants = [tool for tool in grants if tool not in blocked and "*" not in blocked]
     return {"permissions": {"allow": grants}} if grants else {}
 
 
@@ -2566,51 +2563,6 @@ def _defaults_codex_config(path: str, overlay: str, *, resume=None) -> dict:
 # --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
-def child_instructions(provider: str, home: Path | None, project: str):
-    """Missing templates, uncertain ownership or changed files keep normal discovery."""
-    module = Path(__file__).resolve().parents[1] / "bin/lib/instruction_blocks.py"
-    try:
-        return runpy.run_path(str(module))["bound_child_instructions"](provider, home, project)
-    except Exception:
-        return None
-
-
-def claude_bound_flags(flags, cwd, project, config, startup):
-    """Return a complete replacement argv only after both prompt files exist."""
-    short = child_instructions("claude", None, project)
-    if not short or "--settings" not in flags:
-        return None
-    path, body = short
-    policy = Path("/Library/Application Support/ClaudeCode" if sys.platform == "darwin" else "/etc/claude-code")
-    if (policy / "managed-settings.json").exists() or (policy / "managed-settings.d").exists():
-        return None
-    for source in _claude_settings_files(cwd):
-        settings = _load_claude_settings(str(source))
-        if settings.get("disableAllHooks") or settings.get("allowManagedHooksOnly"):
-            return None
-    index = flags.index("--settings") + 1
-    settings = json.loads(flags[index])
-    prompt = Path(config + ".system.md")
-    hook = Path(config + ".subagent.json")
-    if __package__:
-        from .child_resume import _atomic_bytes
-    else:
-        from child_resume import _atomic_bytes
-    try:
-        write_private_json(str(hook), {"hookSpecificOutput": {
-            "hookEventName": "SubagentStart", "additionalContext": body.decode()}})
-        _atomic_bytes(prompt, startup.encode() + b"\n\n" + body)
-    except OSError:
-        hook.unlink(missing_ok=True)
-        prompt.unlink(missing_ok=True)
-        raise
-    settings["claudeMdExcludes"] = [str(path)]
-    settings.setdefault("hooks", {}).setdefault("SubagentStart", []).append({
-        "hooks": [{"type": "command", "command": "/bin/cat " + shlex.quote(str(hook))}]})
-    flags[index] = json.dumps(settings, separators=(",", ":"))
-    return [*flags, "--append-system-prompt-file", str(prompt)]
-
-
 def _launch_prompt(spec: dict, provider: str, standalone: bool, tools_only: bool = False) -> str:
     blocks = [prompt_text(spec, provider, standalone)]
     if not tools_only:
@@ -2666,9 +2618,6 @@ def main(argv: list[str]) -> int:
     plan.add_argument("--claude-json", default=os.path.expanduser("~/.claude.json"))
     plan.add_argument("--child-sandbox", choices=("on", "off"))
     plan.add_argument("--ego-legacy-spawn", action="store_true")
-    bound = sub.add_parser("claude-bound")
-    for key in ("flags", "cwd", "project", "config"):
-        bound.add_argument("--" + key, required=True)
     cfg = sub.add_parser("claude-config")
     cfg.add_argument("--spec", default='{}')
     cfg.add_argument("--cwd", default="")
@@ -2750,12 +2699,6 @@ def main(argv: list[str]) -> int:
             return 0
         if args.command == "check-personal-browser":
             check_personal_browser(_spec_arg(args.spec)["tools"].get("personal_browser"))
-            return 0
-        if args.command == "claude-bound":
-            flags = claude_bound_flags(shlex.split(args.flags), args.cwd, args.project,
-                                       args.config, sys.stdin.read())
-            if flags:
-                print(shlex.join(flags))
             return 0
         if args.command == "claude-plan":
             spec = _spec_arg(args.spec)

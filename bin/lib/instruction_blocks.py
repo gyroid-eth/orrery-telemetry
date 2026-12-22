@@ -1060,33 +1060,23 @@ def instruction_observation(provider, home, wrapper, cwd):
                           for f in result['findings'] if f['block_sha256']]}
 
 
-def bound_child_instructions(provider, home, project):
-    """Replace only a current managed block in a private launch copy."""
-    env = dict(os.environ, AGENTSTACK_PROJECT_KEY=project)
-    if provider == 'codex':
-        if os.path.lexists(home / 'AGENTS.override.md'):
-            return None
-        env['CODEX_HOME'] = str(home)
-    engine = Engine(provider, env=env)
-    path = engine.target
+def codex_child_instructions(home, project):
+    """Replace only a current managed block in a private Codex launch copy."""
+    if os.path.lexists(home / 'AGENTS.override.md'):
+        return None
+    env = dict(os.environ, AGENTSTACK_PROJECT_KEY=project, CODEX_HOME=str(home))
+    engine = Engine('codex', env=env)
     if engine.target_entry['link_chain']:
         return None
-    data = path.read_bytes()
+    data = engine.target.read_bytes()
     if block_bytes(data) != engine.block:
         return None
-    # Excluding an entire Claude file would also hide personal text or imports.
-    if provider == 'claude' and (data != engine.block or not re.fullmatch(r'[/\w. -]+', str(path))):
-        return None
-    shared = (engine.template_home / 'codex/AGENTS.md').read_bytes()
-    short = render('harness', shared, str(engine.install), engine.project,
+    short = render('harness', engine.project_template, str(engine.install), engine.project,
                    instance=instance_scope_active(engine.install))
-    # The native harnesses have different delegation and reservation lifecycles.
+    # Codex reservations are released manually, unlike native harness hooks.
     start = short.index(b'By default, the hook automatically releases')
     end = short.index(b'\n\n', start)
-    if provider == 'codex':
-        short = short[:start] + b'Release all reservations yourself, including shell edits.' + short[end:]
-    else:
-        short = short[:end] + b' Prefer Edit/Write. Release shell edits manually.' + short[end:]
+    short = short[:start] + b'Release all reservations yourself, including shell edits.' + short[end:]
     rules = b"""
 For a task sent by Mail, fetch only your own inbox with bodies. On identity mismatch
 stop and report expected and actual non-secret identities. An empty inbox is normal.
@@ -1099,12 +1089,11 @@ agents, teams, SendMessage or ListAgents. Exit only your own child via POST /api
 verify its state and leave retirement to cleanup. Send long tasks by file pointer.
 For session logs use __AGENTSTACK_HOME__/skills/log/SKILL.md. Daemon creation and
 enrollment require operator approval.
+Invoke $delegate or $log when requested.
 """
-    if provider == 'codex':
-        rules += b'Invoke $delegate or $log when requested.\n'
     short = short.removesuffix(END + b'\n') + rules.replace(
         b'__AGENTSTACK_HOME__', os.fsencode(engine.install)) + END + b'\n'
-    return path, replace_block(data, short)
+    return replace_block(data, short)
 
 
 def provider_instructions(home, provider, wrapper, project, *, configure=False, template_home=None):

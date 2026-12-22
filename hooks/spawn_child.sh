@@ -312,7 +312,6 @@ CHILD_TOOLS_RESTRICTIVE=false
 CHILD_TOOLS_FROM_DEFAULTS=false
 CHILD_DEFAULT_TOOLS_NOTICE=""
 CLAUDE_CHILD_TOOL_FLAGS=""
-CLAUDE_BOUND_FILES=false
 CLAUDE_CHILD_EGO_BIN_DIR=""
 CLAUDE_CHILD_EGO_RECEIPT=""
 WORKTREE_BASE="${AGENTSTACK_WORKTREE_ROOT:-${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}/worktrees}"
@@ -3431,9 +3430,7 @@ claude_child_launch_command() {
         inner+=' --chrome'
     fi
     if [[ "${CLAUDE_CHILD_ARGV_PROMPT:-false}" == true ]]; then
-        if [[ "${CLAUDE_BOUND_FILES:-false}" != true ]]; then
-            inner+=' --append-system-prompt "$CLAUDE_CHILD_SYSTEM_PROMPT"'
-        fi
+        inner+=' --append-system-prompt "$CLAUDE_CHILD_SYSTEM_PROMPT"'
         inner+=' "$(cat "$CLAUDE_CHILD_PROMPT_FILE"; rm -f "$CLAUDE_CHILD_PROMPT_FILE")"'
     fi
     inner+='; /bin/bash "$AGENTSTACK_HOOKS_DIR/cleanup-child-agent.sh"'
@@ -3495,23 +3492,6 @@ claude_tools_plan() {
         ${sandbox_args[@]+"${sandbox_args[@]}"} ${ego_args[@]+"${ego_args[@]}"})" || return 1
     # child_tools emits a shell-quoted argv from a validated tool selection.
     CLAUDE_CHILD_TOOL_FLAGS="$flags"
-}
-
-prepare_claude_system_prompt() {
-    local flags
-    CLAUDE_CHILD_SYSTEM_PROMPT="$(claude_child_system_prompt "$CHILD_NAME" "$PARENT_NAME" "$CHILD_MCP_CONFIG" "$EMBED_TASK")"
-    [[ -n "$PARENT_NAME" && "$STANDALONE" != true && -n "$CHILD_MCP_CONFIG" &&
-       -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/CLAUDE.md" ]] || return 0
-    flags="$(printf '%s' "$CLAUDE_CHILD_SYSTEM_PROMPT" |
-        "${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" claude-bound \
-            --flags="$CLAUDE_CHILD_TOOL_FLAGS" --project "$PROJECT_KEY" \
-            --config "$CHILD_MCP_CONFIG" --cwd "$WORK_DIR")" || return 0
-    # Never exclude the original until both the main and subagent inputs exist.
-    if [[ -n "$flags" && -s "$CHILD_MCP_CONFIG.system.md" && -s "$CHILD_MCP_CONFIG.subagent.json" ]]; then
-        CLAUDE_CHILD_TOOL_FLAGS="$flags"
-        CLAUDE_CHILD_SYSTEM_PROMPT=""
-        CLAUDE_BOUND_FILES=true
-    fi
 }
 
 # Installer defaults are best effort. Explicit selections never enter this
@@ -3918,9 +3898,6 @@ if [[ -n "$PRE_REGISTERED" ]]; then
             fi
         fi
         discard_claude_ego_shim
-        if [[ "$CLAUDE_BOUND_FILES" == true ]]; then
-            rm -f "$CHILD_MCP_CONFIG.system.md" "$CHILD_MCP_CONFIG.subagent.json"
-        fi
         discard_claude_launch_record
         cleanup_worktree
         if [[ "$PRE_REGISTERED_MANAGED_ADDED" == true && -f "$MANAGED_FILE" ]]; then
@@ -4319,7 +4296,7 @@ ${TASK}"
             fi
             CLAUDE_CHILD_ARGV_PROMPT=true
             CLAUDE_READY_PROMPT_ECHO="$(claude_prompt_echo_head "$CHILD_PROMPT" "$CHILD_NAME")"
-            prepare_claude_system_prompt
+            CLAUDE_CHILD_SYSTEM_PROMPT="$(claude_child_system_prompt "$CHILD_NAME" "$PARENT_NAME" "$CHILD_MCP_CONFIG" "$EMBED_TASK")"
             CLAUDE_LAUNCH_EPOCH="$(date +%s)"
             tmux new-session -d -s "$CHILD_NAME" \
                 -c "$WORK_DIR" \
@@ -5166,7 +5143,7 @@ else
     fi
     CLAUDE_CHILD_ARGV_PROMPT=true
     CLAUDE_READY_PROMPT_ECHO="$(claude_prompt_echo_head "$CHILD_PROMPT" "$CHILD_NAME")"
-    prepare_claude_system_prompt
+    CLAUDE_CHILD_SYSTEM_PROMPT="$(claude_child_system_prompt "$CHILD_NAME" "$PARENT_NAME" "$CHILD_MCP_CONFIG" "$EMBED_TASK")"
     CHILD_SESSION_START_PENDING=true
     CLAUDE_LAUNCH_EPOCH="$(date +%s)"
     tmux new-session -d -s "$CHILD_NAME" \
