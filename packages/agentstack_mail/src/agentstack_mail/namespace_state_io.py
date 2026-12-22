@@ -5,10 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 import sqlite3
 from contextlib import contextmanager
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
@@ -127,14 +126,6 @@ def atomic_json(path: Path, document: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def backup(source: Path, target: Path) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    target.unlink(missing_ok=True)
-    with connection(source) as original, connection(target, write=True) as candidate:
-        original.backup(candidate)
-    target.chmod(0o600)
-
-
 @dataclass(frozen=True)
 class SourceBundle:
     mail: Path
@@ -159,50 +150,3 @@ class SourceBundle:
             for key in ("bindings", "config")
         }
         return {"databases": databases, "trees": trees, "files": files}
-
-    def snapshot(self, target: Path) -> SourceBundle:
-        destination = target.resolve()
-        for source in asdict(self).values():
-            original = Path(source).resolve()
-            if (
-                destination == original
-                or destination in original.parents
-                or original in destination.parents
-            ):
-                raise StateMigrationError("SOURCE_SNAPSHOT_OVERLAP")
-        before = self.manifest()
-        ownership = fingerprint(
-            {key: str(value.resolve()) for key, value in asdict(self).items()}
-        )
-        if target.exists():
-            marker = target / ".namespace-snapshot-owned"
-            if (
-                not marker.is_file()
-                or marker.is_symlink()
-                or marker.read_text() != ownership
-            ):
-                raise StateMigrationError("SNAPSHOT_TARGET_NOT_OWNED")
-            shutil.rmtree(target)
-        target.mkdir(parents=True, mode=0o700)
-        marker = target / ".namespace-snapshot-owned"
-        marker.write_text(ownership)
-        marker.chmod(0o600)
-        for name in ("mail", "delivery"):
-            backup(getattr(self, name), target / (name + ".sqlite3"))
-        for name in ("archive", "signals", "history"):
-            shutil.copytree(getattr(self, name), target / name)
-        for name in ("bindings", "config"):
-            shutil.copyfile(getattr(self, name), target / (name + ".json"))
-            (target / (name + ".json")).chmod(0o600)
-        result = SourceBundle(
-            target / "mail.sqlite3",
-            target / "delivery.sqlite3",
-            target / "archive",
-            target / "signals",
-            target / "history",
-            target / "bindings.json",
-            target / "config.json",
-        )
-        if self.manifest() != before or result.manifest() != before:
-            raise StateMigrationError("SOURCE_CHANGED_DURING_SNAPSHOT")
-        return result

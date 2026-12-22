@@ -304,5 +304,9 @@ supervision and verify project-scope Mail before resuming clients.
 - Drain the signal tree and any generation-bound bridge delivery leases
   before apply. The isolated runner additionally exercises translation of
   outstanding signals and generation-bound receipts.
+  `read_source_signal_envelopes` preserves metadata-omitted signals with
+  `message=None` / `needs_inbox=True` without enriching sender, subject, or
+  body, and requires the filename ID to match `message.id` and belong to the
+  target recipient (otherwise migration stops).
 - Apply refuses a present SQLite rollback journal (`-journal`). Gracefully
   close the writer and resolve any outstanding journal before retrying.
