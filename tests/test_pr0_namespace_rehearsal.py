@@ -8,7 +8,6 @@ Native authentication and Windows-mounted paths are measured separately.
 
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -552,44 +551,6 @@ def test_dashboard_instance_inherits_only_configured_legacy_log_roots(monkeypatc
     assert server._deliverable_roots() == [str(vault / "logs")]
     monkeypatch.setenv("AGENTSTACK_DELIVERABLE_ROOTS", str(cwd / "logs"))
     assert server._deliverable_roots() == [str(cwd / "logs")]
-
-
-def test_candidate_migration_changes_schema_as_well_as_values(tmp_path):
-    from agentstack_mail.namespace_migration import NamespaceMigration, bundle_at
-    from agentstack_mail.namespace_plan import FenceEvidence
-    from agentstack_codex_app.wake import read_signal_messages
-
-    path = ROOT / "packages/agentstack_mail/tests/fixtures/namespace_state.py"
-    spec = importlib.util.spec_from_file_location("pr0_source_fixture", path)
-    fixture = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(fixture)
-    source, choices = fixture.build(tmp_path / "source")
-    before = source.manifest()
-    assert len(read_signal_messages(source.signals, "two", "Alpha")) == 1
-    assert read_signal_messages(source.signals, "one", "Alpha") == []
-    migration = NamespaceMigration(source, tmp_path / "candidate", choices)
-
-    def fence(generation, roster):
-        return FenceEvidence(
-            generation, roster, {key: "stopped" for key in roster}, True, True, True, 0,
-        )
-
-    phase = migration.resume(fence=fence)["phase"]
-    result = bundle_at(migration.workspace / "candidate")
-    with closing(sqlite3.connect(result.mail)) as database:
-        project_tables = [row[0] for row in database.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('projects','legacy_projects')"
-        )]
-        summary = database.execute("SELECT cache_valid FROM message_summaries").fetchone()[0]
-        attachment = database.execute("SELECT legacy_path, path FROM namespace_attachment_map").fetchone()
-        assert summary == 0
-    assert phase == "committed" and project_tables == ["legacy_projects"]
-    assert source.manifest() == before
-    mapping = json.loads((migration.workspace / "candidate" / "mapping.json").read_text())["files"]
-    assert attachment == ("attachments/proof.txt", mapping["archive/projects/one/attachments/proof.txt"])
-    observe(12, simulated_fence=True, project_tables=project_tables,
-            source_unchanged=True, phase=phase, summary_cache_invalidated=True,
-            attachment_mapped_by_old_slug=True, original_signal_resolved_by_old_slug=True)
 
 
 def test_current_root_resolution_has_no_candidate_blacklist(monkeypatch, tmp_path):

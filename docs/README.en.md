@@ -61,8 +61,7 @@ Internal rollout plans, low-level preflight reference, and acceptance contracts 
 - [Project removal contract and migration plan (PR1)](project-removal-plan.en.md)
 - [Preflight and low-level scope migration reference](scope-migration-preflight.en.md)
 - [Candidate migration of Mail and delivery state](namespace-state-migration.en.md)
-- [Absolute reservation candidate (PR2)](absolute-reservations.en.md)
-- [Storage-origin B1 (unpublished)](storage-origin-b1.en.md)
+- [Absolute reservation normalization](absolute-reservations.en.md)
 
 </details>
 

@@ -1109,15 +1109,9 @@ REQUIRED_RUNTIME_MODULES = {
     "show_files.py",
     "screen_contract.py",
     "screen_mcp.py",
-    "storage_origin_contract.py",
-    "storage_origin_directory.py",
-    "storage_origin_core.py",
-    "storage_origin_candidate.py",
     "namespace_state_io.py",
     "namespace_transform.py",
-    "namespace_migration.py",
     "namespace_store.py",
-    "namespace_delivery.py",
     "schema_contract.py",
     "__init__.py",
     "app.py",
@@ -1139,12 +1133,10 @@ REQUIRED_RUNTIME_MODULES = {
     "migration.py",
     "model_normalize.py",
     "models.py",
-    "namespace_contract.py",
     "namespace_plan.py",
     "namespace_replies.py",
     "reservation_paths.py",
     "single_scope.py",
-    "reservation_clients.py",
     "path_alias.py",
     "peer_mail.py",
     "peer_stickers.py",
@@ -1164,7 +1156,6 @@ REQUIRED_RUNTIME_MODULES = {
 }
 
 WHEEL_REQUIRED_SUFFIXES = {
-    "agentstack_mail/fixtures/storage-origin-b1.json",
     ".dist-info/entry_points.txt",
     ".dist-info/licenses/AGENTSTACK_LICENSE",
     ".dist-info/licenses/UPSTREAM_LICENSE",
@@ -1183,10 +1174,6 @@ WHEEL_REQUIRED_SUFFIXES = {
 } | {f"agentstack_mail/{module}" for module in REQUIRED_RUNTIME_MODULES}
 
 SDIST_REQUIRED_SUFFIXES = {
-    "/fixtures/storage-origin-b1.json",
-    "/tests/test_storage_origin_b1.py",
-    "/tests/test_namespace_state_migration.py",
-    "/tests/test_namespace_state_runtime.py",
     "/tests/fixtures/namespace_state.py",
     "/fixtures/namespace-state-v2.json",
     "/fixtures/namespace-legacy-delivery-v1.sql",
@@ -1214,7 +1201,6 @@ SDIST_REQUIRED_SUFFIXES = {
     "/tests/test_pending_decision_d10.py",
     "/tests/test_pending_decision_d11_d12.py",
     "/tests/test_migration.py",
-    "/tests/test_namespace_contract_plan.py",
     "/tests/test_absolute_reservations.py",
     "/tests/test_restore_acceptance.py",
     "/tests/test_consumer.py",
