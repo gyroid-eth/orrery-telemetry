@@ -1831,10 +1831,17 @@ _WATCH_HARNESS = r"""
 let now=0;
 Date.now=()=>now;
 globalThis.setTimeout=(fn,ms)=>{now+=ms||0;Promise.resolve().then(fn);return 0;};
-let verdictAt=Infinity,fetches=0;
+let verdictAt=Infinity,fetches=0,latency=0,inFlight=false;
 const toasts=[];
-globalThis.fetch=async()=>{fetches++;
-  return {json:async()=>({ok:true,state:now>=verdictAt?'ready':'launching'})};};
+globalThis.fetch=async()=>{
+  if(inFlight)throw Error('overlapping polls');
+  inFlight=true;fetches++;
+  return {json:async()=>{
+    await Promise.resolve();
+    now+=latency;inFlight=false;
+    return {ok:true,state:now>=verdictAt?'ready':'launching'};
+  }};
+};
 function toast(title,msg,err){toasts.push([title,msg,!!err]);}
 function clearSpawnTaskDraft(){}
 function tick(){}
@@ -1843,11 +1850,16 @@ let view='deck';
 async function run(pending,verdictSeconds,wslWarning){
   now=0;fetches=0;toasts.length=0;verdictAt=verdictSeconds*1000;
   await watchSpawnLaunch('QuietCurie','/repo',spawnWatchLimitMs(pending),wslWarning);
-  return {toasts:toasts.slice(),elapsed:now};
+  return {toasts:toasts.slice(),elapsed:now,fetches};
 }
 (async()=>{
   const out={};
   out.groupWorst=await run({verdict_deadline_seconds:GROUP_DEADLINE},GROUP_WORST);
+  out.quick=await run({},1.1);
+  out.slow=await run({},6);
+  latency=1600;
+  out.busy=await run({},5);
+  latency=0;
   out.groupWithoutDeadline=await run({},GROUP_WORST);
   out.canonicalWorst=await run({verdict_deadline_seconds:CANONICAL_DEADLINE},CANONICAL_WORST);
   out.canonicalLate=await run({verdict_deadline_seconds:CANONICAL_DEADLINE},CANONICAL_DEADLINE+10);
@@ -1910,6 +1922,11 @@ def test_rendered_watcher_waits_for_the_server_verdict_deadline():
     # A process-group launcher's worst-case verdict lands inside its deadline,
     # where the old fixed 140s watch had already given up.
     assert out["groupWorst"]["toasts"] == spawned
+    assert out["quick"]["fetches"] == 3
+    assert out["slow"]["fetches"] == 9
+    # Responses arrive at 2.1, 4.2 and 7.8 seconds, then netTick after 300 ms.
+    assert out["busy"]["fetches"] == 3
+    assert out["busy"]["elapsed"] == 8100
     assert out["wslWarning"]["toasts"] == [[
         "▸ SPAWNED · WSL NOT KEPT",
         "> QuietCurie :: tmux session ready · powershell timed out · keep an Ubuntu window open", True,

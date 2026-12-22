@@ -2237,11 +2237,31 @@ wait_for_claude_ready() {
     local session_name="$1" log_prefix="$2"
     local waited=0 pane_text="" last_seen="" trust_attempts=0 trust_max=5 choice_since=-1 state last choice_kind
     local answered notice_title
+    # Quarter-second ticks keep the sleep budget exact even on Bash 3.
+    # Also bound slow terminal probes by wall time.
+    local ticks=0 delay remaining wall_left deadline=$((SECONDS + CLAUDE_READY_WAIT_MAX))
+    local next_progress=$CLAUDE_PROGRESS_EVERY
+    local ready_seen=false
     # Each failure records the screen first and prints its short reason and
     # what to do last: the dashboard shows only the tail of the launcher log.
-    while [[ $waited -lt $CLAUDE_READY_WAIT_MAX ]]; do
-        sleep 2
-        waited=$((waited + 2))
+    while (( waited < CLAUDE_READY_WAIT_MAX && SECONDS < deadline )); do
+        # Poll at 0.25, 0.5, 1, 2, 4, ... seconds. Keep the usual two
+        # seconds between choice screens and promptly confirm a ready cue.
+        delay=8
+        if (( choice_since < 0 )); then
+            if [[ "$ready_seen" == true ]] || (( ticks < 2 )); then delay=1
+            elif (( ticks < 4 )); then delay=2
+            elif (( ticks < 8 )); then delay=4
+            fi
+        fi
+        remaining=$((4 * CLAUDE_READY_WAIT_MAX - ticks))
+        wall_left=$((4 * (deadline - SECONDS)))
+        if (( wall_left <= 0 )); then break; fi
+        if (( remaining > wall_left )); then remaining=$wall_left; fi
+        if (( delay > remaining )); then delay=$remaining; fi
+        sleep "$((delay / 4)).$((delay % 4 * 25))"
+        ticks=$((ticks + delay))
+        waited=$((ticks / 4))
         CLAUDE_READY_WAITED=$waited
         pane_text=$(tmux capture-pane -t "$session_name" -p 2>/dev/null || true)
         # Keep the last screen actually seen: once the session is gone, the
@@ -2286,6 +2306,7 @@ wait_for_claude_ready() {
             return 1
         fi
         if [[ "$choice_kind" == trust-* ]]; then
+            ready_seen=false
             if [[ "$USE_WORKTREE" == true && ( -z "${WORKTREE_DIR:-}" || ! "$WORK_DIR" -ef "$WORKTREE_DIR" ) ]]; then
                 launch_failure "code=cli_question cli=Claude"
                 spawn_reason "Claude's working directory does not match the launch worktree."
@@ -2304,6 +2325,7 @@ wait_for_claude_ready() {
         fi
         state=starting
         if [[ "$choice_kind" == other ]]; then
+            ready_seen=false
             # An active turn behind an empty composer box ("esc to interrupt")
             # can still leave a non-matching "❯" line visible above (scrolled
             # prompt echo, NBSP/wrapping mismatch, or tool output). Never abort
@@ -2313,8 +2335,8 @@ wait_for_claude_ready() {
                 return 0
             fi
             state=choice
-            [[ $choice_since -lt 0 ]] && choice_since=$waited
-            if [[ $((waited - choice_since)) -ge $CLAUDE_CHOICE_WAIT_MAX ]]; then
+            [[ $choice_since -lt 0 ]] && choice_since=$ticks
+            if (( ticks - choice_since >= 4 * CLAUDE_CHOICE_WAIT_MAX )); then
                 claude_record_failure "$session_name" "Claude showed an unrecognised choice screen; not answered by the launcher" "$last_seen"
                 echo "[$log_prefix] Aborting: Claude has shown a choice screen ORRERY does not recognise for ${CLAUDE_CHOICE_WAIT_MAX}s. No key was sent. If it is expected, answer it once in a normal 'claude' session, then launch the child again." >&2
                 return 1
@@ -2324,7 +2346,12 @@ wait_for_claude_ready() {
             # A choice screen wins over the weak ready cues (an empty input row
             # or the shortcuts footer can stay visible under a dialog).
             if claude_pane_ready "$pane_text"; then
-                return 0
+                # During initial paint the empty composer can precede a dialog.
+                # Re-run all dialog checks on a second independent capture.
+                if [[ "$ready_seen" == true ]]; then return 0; fi
+                ready_seen=true
+            else
+                ready_seen=false
             fi
         fi
         # Only status 1 says the session is gone. An unknown answer is not a
@@ -2338,7 +2365,8 @@ wait_for_claude_ready() {
             echo "[$log_prefix] Aborting: Claude terminated before readiness." >&2
             return 1
         fi
-        if [[ $((waited % CLAUDE_PROGRESS_EVERY)) -eq 0 ]]; then
+        if (( waited >= next_progress )); then
+            next_progress=$((next_progress + CLAUDE_PROGRESS_EVERY))
             last="$(printf '%s' "$pane_text" | pane_normalize_nbsp | pane_nonblank_tail 1 | cut -c1-120)"
             echo "[$log_prefix] Waiting for Claude (${waited}s): ${state}; last line: ${last:-<empty>}" >&2
         fi
@@ -2730,8 +2758,13 @@ codex_watch_initial_task() {
     local end_by="${CODEX_WATCH_END_BY:-105}"
     (( deadline > end_by )) && deadline=$end_by
     while (( waited < wait_max && SECONDS < deadline )); do
-        sleep 3
-        waited=$((waited + 3))
+        # One early receipt-only check. Keep pane observations (including
+        # trust handling and the unverified screen fallback) on the old cadence.
+        case "$waited" in
+            0) sleep 1; waited=1 ;;
+            1) sleep 2; waited=3 ;;
+            *) sleep 3; waited=$((waited + 3)) ;;
+        esac
         # This launch's verified receipt/rollout does not need process or pane
         # access. Check it before any target observation, including in a parent
         # sandbox that cannot run ps. A screen is never a substitute receipt.
@@ -2748,6 +2781,7 @@ codex_watch_initial_task() {
         esac
         # Once target observation is unavailable, never retry it or answer a
         # trust screen. Only this launch's receipt is checked until deadline.
+        if (( waited == 1 )); then continue; fi
         [[ "$CODEX_TARGET_OBSERVATION_UNAVAILABLE" == true ]] && continue
         # A successful admitted capture proves presence for this poll; do not
         # repeat the same socket/PID/root proof through has-session.

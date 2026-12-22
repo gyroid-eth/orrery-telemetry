@@ -174,12 +174,18 @@ def _launch(tmp_path, screens, *, die_after=0, unknown=False, worktree=False):
         "    else echo ParentAgent; fi ;;\n"
         "esac\n",
     )
-    _executable(bindir / "sleep", "#!/bin/bash\nexit 0\n")
+    _executable(bindir / "sleep", '#!/bin/bash\nif [[ -f "$FAKE_DIR/alive" ]]; then echo "$1" >> "$FAKE_DIR/delays"; fi\n')
     _executable(bindir / "claude", "#!/bin/bash\nexit 0\n")
     if worktree:
         _executable(bindir / "git", """#!/bin/bash
 case "$3" in
-  rev-parse) [[ "$4" == --git-dir ]] || exit 1; echo .git ;;
+  rev-parse)
+    case "$4" in
+      --git-dir) echo .git ;;
+      --show-toplevel) echo "$2" ;;
+      --git-common-dir) echo "$FAKE_DIR/work" ;;
+      *) exit 1 ;;
+    esac ;;
   show-ref) exit 1 ;;
   worktree) if [[ "$4" == add ]]; then mkdir -p "$5"; fi ;;
 esac
@@ -239,6 +245,22 @@ def _keys_with_screens(tmp_path):
 
 def _keys(calls):
     return [c for c in calls if c.startswith("send-keys")]
+
+
+def test_transient_composer_does_not_hide_a_notice(tmp_path):
+    result, calls, polls, _ = _launch(tmp_path, [READY, CHROME_NOTICE])
+    assert result.returncode != 0
+    assert polls == 2 and not _keys(calls)
+    assert "one-time question" in result.stderr
+
+
+def test_ready_requires_consecutive_observations(tmp_path):
+    result, calls, polls, _ = _launch(tmp_path, [READY, LOADING, READY, READY])
+    assert result.returncode == 0, result.stderr
+    assert polls == 4 and not _keys(calls)
+    delays = list(map(float, (tmp_path / "delays").read_text().splitlines()))
+    assert delays[:4] == [0.25, 0.25, 0.5, 0.25]
+    assert delays[4] == 1  # keep the post-ready liveness window
 
 
 def test_chrome_question_leaves_the_child_alive_without_any_key(tmp_path):
@@ -480,7 +502,7 @@ def test_unrecognised_choice_screen_stops_after_ten_seconds(tmp_path):
     result, calls, polls, incidents = _launch(tmp_path, [UNKNOWN_CHOICE])
     assert result.returncode != 0
     assert _keys(calls) == []
-    # 2s per poll: first seen at 2s, stopped once it has stayed 10s.
+    # First seen at 0.25s, then every two seconds until 10.25s.
     assert polls == 6
     assert "choice screen ORRERY does not recognise for 10s" in result.stderr
     assert "unrecognised choice screen; not answered by the launcher" in incidents
@@ -512,7 +534,8 @@ def test_timeout_records_the_screen_and_reports_progress(tmp_path):
     result, calls, polls, incidents = _launch(tmp_path, [LOADING])
     assert result.returncode != 0
     assert _keys(calls) == []
-    assert polls == 30
+    assert polls == 33  # 0.25, 0.5, 1, then 2 through 60 in steps of two.
+    assert sum(map(float, (tmp_path / "delays").read_text().splitlines()[:33])) == 60
     assert "Claude readiness timeout (60s)" in result.stderr
     for second in (10, 20, 30, 40, 50):
         assert f"Waiting for Claude ({second}s): starting; last line:   loading plugins" in result.stderr
