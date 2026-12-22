@@ -18,7 +18,7 @@ Finish composing and tap the up arrow to reply. Enter never sends. The × dismis
 - Mail verifies the sender and saves the request before attempting desktop display. WSL works without the desktop app. Update Mail, the dashboard and the phone relay together. Desktop synchronization also requires an app that implements the contract below.
 - The ledger retains question and detail until resolution. It excludes the attachment and its path. A reply persists as ordinary Mail addressed to the originating agent itself. A receipt remains after resolution to prevent duplicates.
 - The existing roster carries peer counts. The local snapshot carries the count and latest summary. Stale marks the last known count while a machine is disconnected and actions on that machine are disabled. More loads the next 50 per machine.
-- Enable Reply needed on the originating computer for background notifications. The first observation skips the backlog. With previews off or Demo on, the notification shows only ORRERY and Reply needed. Opening it fetches pending stickers after owner authentication. Failed notifications leave the ledger intact.
+- Enable Reply needed on the originating computer for background notifications. The first observation skips the backlog. With previews off, Demo on, or Demo status unavailable, the notification shows only ORRERY and Reply needed. When Demo status is unavailable, the question is hidden because the relay cannot check whether Demo should mask it. Opening it fetches pending stickers after owner authentication. Failed notifications leave the ledger intact.
 
 ### Integration contract
 
