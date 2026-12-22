@@ -257,6 +257,31 @@ def test_reserved_child_refreshes_owner_and_index(mail, tmp_path, monkeypatch, s
     assert record["transcript_path"] == str(transcript)
 
 
+def test_child_stalled_profile_probe_returns_to_health_check(mail, tmp_path, monkeypatch):
+    original = _Mail.do_POST
+    disconnected = []
+
+    def stall_first_request(self):
+        if _Mail.calls:
+            return original(self)
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        _Mail.calls.append(request["params"]["name"])
+        # Bound even a regression to a few seconds. Only the client can
+        # close first here: the server never sends a response.
+        self.connection.settimeout(3)
+        try:
+            disconnected.append(self.connection.recv(1) == b"")
+        except TimeoutError:
+            disconnected.append(False)
+
+    monkeypatch.setattr(_Mail, "do_POST", stall_first_request)
+    _run_child_session_start(
+        tmp_path, mail, extra_env={"PARENT_AGENT": "Parent", "CLAUDE_CHILD_MCP_CONFIG": "fixture"})
+    assert disconnected == [True]
+    assert _Mail.calls[:3] == ["whois", "health_check", "whois"]
+    assert _Mail.calls.count("register_agent") == 1
+
+
 def test_child_wrong_provider_never_touches_lease_or_registration(mail, tmp_path):
     _Mail.profile = {"program": "codex"}
     _, runtime, _ = _run_child_session_start(

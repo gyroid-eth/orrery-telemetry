@@ -215,6 +215,11 @@ raise SystemExit(0 if has_project(root) else 1)
 }
 
 ags_mcp_call() {
+  ags_mcp_call_with_timeout 30 "$@"
+}
+
+ags_mcp_call_with_timeout() {
+  local max_time="$1"; shift
   [[ "${AGENTSTACK_MAIL_DISABLED:-0}" != "1" ]] || return 1
   local tool="$1"; shift
   local mcp_url="${AGENTSTACK_MCP_URL:-${MCP_URL:-http://127.0.0.1:18765/mcp}}"
@@ -256,7 +261,7 @@ PY
       ags_registration_diag_write_file "$AGS_MCP_DIAG_FILE" "$diag_stage" "unknown"
       return 1
     }
-    if http_status="$(printf '%s' "$payload" | curl -sS --max-time 30 -X POST "$mcp_url" \
+    if http_status="$(printf '%s' "$payload" | curl -sS --max-time "$max_time" -X POST "$mcp_url" \
       -H "Content-Type: application/json" -H "Accept: application/json" -H "Connection: close" \
       ${auth[@]+"${auth[@]}"} \
       --output "$response_file" --write-out '%{http_code}' \
@@ -284,7 +289,7 @@ PY
   # `${auth[@]+"${auth[@]}"}` — macOS bash 3.2 treats a plain `"${auth[@]}"` on
   # an empty array as an unbound variable under `set -u`, so a tokenless call
   # would abort here instead of sending no Authorization header.
-  printf '%s' "$payload" | curl -sf --max-time 30 -X POST "$mcp_url" \
+  printf '%s' "$payload" | curl -sf --max-time "$max_time" -X POST "$mcp_url" \
     -H "Content-Type: application/json" -H "Accept: application/json" -H "Connection: close" \
     ${auth[@]+"${auth[@]}"} \
     --data-binary @- 2>/dev/null
@@ -647,7 +652,7 @@ ags_sanitize_agent_name() {
 
 ags_registered_profile() {
   local response
-  response="$(ags_mcp_call whois "project_key=$1" "agent_name=$2" include_recent_commits=false)" || return 1
+  response="$(ags_mcp_call_with_timeout "${3:-30}" whois "project_key=$1" "agent_name=$2" include_recent_commits=false)" || return 1
   [[ "$(printf '%s' "$response" | ags_classify_mcp_response)" == "ok" ]] || return 1
   printf '%s' "$response" | "${AGENTSTACK_PYTHON:-python3}" -c '
 import json, re, sys
@@ -909,8 +914,7 @@ ags_register_session() {
   AGS_REQUESTED_AGENT_NAME="$agent_name"
 
   local verified=0
-  if [[ "${8:-}" == 1 && "$program" == claude-code && "$requested_mode" == reserved &&
-        -n "$requested_name" && -n "${CHILD_REGISTRATION_TOKEN:-}" ]]; then
+  if [[ "${8:-}" == 1 ]]; then
     verified=1
   elif ! ags_mcp_call_diagnosed "ensure_project" "ensure_project" "human_key=$project_key"; then
     return 1

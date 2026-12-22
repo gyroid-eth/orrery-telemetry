@@ -467,7 +467,8 @@ if [[ "${SESSION_START_SOURCE:-}" == startup && "$RESOLVED_AGENT_SRC" == env &&
       -z "${AGENTSTACK_MCP_HEALTH_URL:-}${MCP_AGENT_MAIL_HEALTH_URL:-}" ]] &&
    REGISTER_LIB="$(find_register_lib)" && . "$REGISTER_LIB"; then
     ags_mail_load_token
-    if REGISTERED_PROFILE="$(ags_registered_profile "$PROJECT_KEY" "$RESOLVED_AGENT" 2>/dev/null)"; then
+    # Give the speculative lookup one second before the usual health check.
+    if REGISTERED_PROFILE="$(ags_registered_profile "$PROJECT_KEY" "$RESOLVED_AGENT" 1 2>/dev/null)"; then
         IFS=$'\t' read -r REGISTERED_PROGRAM REGISTERED_MODEL <<< "$REGISTERED_PROFILE"
         case "$REGISTERED_PROGRAM" in claude|claude-code) ;; *) exit 0 ;; esac
         child_profile_verified=1
