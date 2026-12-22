@@ -240,7 +240,16 @@ def _legacy_instance_provider_template(catalog, provider, project_template):
 
 def _instance_provider_template(catalog, provider, project_template):
     previous = _legacy_instance_provider_template(catalog, provider, project_template)
-    return _with_current_delegation(previous, provider, project_template)
+    template = _with_current_delegation(previous, provider, project_template)
+    return _with_current_reservations(template, provider, project_template)
+
+
+def _with_current_reservations(template, provider, project_template):
+    if provider == 'codex':
+        guard = (b'Doctor reports missing,', b'Before you Edit/Write')
+        template = _replace_section(template, guard, project_template[_section_slice(project_template, guard)])
+    return template.replace(b'agentstack-protected-roots status --json\n  --check-path <file>',
+                            b'"__AGENTSTACK_HOME__/bin/agentstack-protected-roots" status --json --check-path "<file>"')
 
 
 def _with_current_delegation(template, provider, project_template):
@@ -629,11 +638,17 @@ class Engine:
         self.project_template = (self.template_home / provider / name).read_bytes()
         self.template = self.project_template
         self.previous_instance_templates = ()
+        prior_project = self.project_template.replace(
+            b'\nAfter reserving, prefer `apply_patch`. For shell writes, use the reserved absolute path literally.\n',
+            b' Shell writes are\noutside this guard in both CLIs. ')
+        self.prior_templates = (prior_project,)
         self.catalog = json.loads(Path(__file__).with_name('instruction_templates.json').read_bytes())
         if instance_scope_active(self.install):
             previous = _legacy_instance_provider_template(self.catalog, provider, self.project_template)
             self.previous_instance_templates = (previous, *previous_sticker_templates(previous))
-            self.template = _with_current_delegation(previous, provider, self.project_template)
+            prior = _with_current_delegation(previous, provider, self.project_template)
+            self.prior_templates += (prior,)
+            self.template = _with_current_reservations(prior, provider, self.project_template)
             self.project = ''
         self.block = render(provider, self.template, str(self.install), self.project)
         self.target_entry, _ = snapshot(self.target)
@@ -663,9 +678,8 @@ class Engine:
         # Deterministic selection also when a historical template did not use
         # every placeholder: separate-process plans must have identical bytes.
         candidates = sorted({self.project, self.legacy_project, str(path.parent), ''})
-        live_and_prior = (self.template, self.project_template,
-                          _with_global_context(self.template),
-                          _with_global_context(self.project_template))
+        bases = (self.template, self.project_template, *self.prior_templates)
+        live_and_prior = (*bases, *map(_with_global_context, bases))
         templates = ([{'template_id': sha(template), 'template': template.decode(),
                        'renderer_id': CURRENT_RENDERER}
                       for template in dict.fromkeys((*live_and_prior,

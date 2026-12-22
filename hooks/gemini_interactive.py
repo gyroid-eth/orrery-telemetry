@@ -1590,8 +1590,13 @@ def _user_instruction_alternatives():
         for instance in (False, True):
             for project in projects:
                 try:
-                    blocks.add(renderer["render"]("gemini", template, str(install),
-                                                  "" if instance else project, instance=instance))
+                    block = renderer["render"]("gemini", template, str(install),
+                                               "" if instance else project, instance=instance)
+                    blocks.add(block)
+                    if instance:
+                        blocks.add(block.replace(
+                            f'"{install}/bin/agentstack-protected-roots" status --json --check-path "<file>"'.encode(),
+                            b'agentstack-protected-roots status --json --check-path <file>'))
                 except Exception:
                     continue
     return blocks

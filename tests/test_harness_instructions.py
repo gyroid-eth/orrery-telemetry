@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -18,6 +19,21 @@ SHARED = (ROOT / 'codex/AGENTS.md').read_bytes()
 
 def render(template=SHARED):
     return renderer.render('harness', template, '/fixture/install', '/fixture/project')
+
+
+def test_rendered_helper_commands_use_installed_executables():
+    catalog = json.loads((ROOT / 'bin/lib/instruction_templates.json').read_bytes())
+    for provider in ('claude', 'codex', 'gemini', 'harness'):  # dsh and Hermes share harness
+        template = (ROOT / 'claude/CLAUDE.md').read_bytes() if provider == 'claude' else SHARED
+        if provider in ('claude', 'codex'):
+            template = renderer._instance_provider_template(catalog, provider, template)
+        block = renderer.render(provider, template, str(ROOT), '', instance=True).decode()
+        assert ('After reserving, prefer `apply_patch`' in block) == (provider == 'codex')
+        assert f'`"{ROOT}/bin/agentstack-protected-roots" status --json --check-path "<file>"`' in block
+        for match in re.finditer(r'\bagentstack-[\w-]+(?="? )', block):
+            command = ROOT / 'bin' / match.group()
+            assert block[:match.end()].endswith(str(command)), match.group()
+            assert command.is_file() and os.access(command, os.X_OK)
 
 
 def test_native_task_rules_are_short_and_omit_orrery_child_creation_procedures():
