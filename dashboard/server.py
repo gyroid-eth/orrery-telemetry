@@ -14348,7 +14348,7 @@ def _browser_probe(cache, key, probe, allow_cached, unknown):
         hit = cache.get(key)
         if hit and time.monotonic() - hit[0] < _PERSONAL_BROWSER_CACHE_TTL:
             return hit[1]
-        pending = (math.inf, hit[1] if hit else unknown)
+        pending = (time.monotonic() + 45, hit[1] if hit else unknown)
         threading.Thread(target=refresh, daemon=True).start()
         cache[key] = pending
         return pending[1]

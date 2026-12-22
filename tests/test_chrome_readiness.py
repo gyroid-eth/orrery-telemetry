@@ -297,3 +297,26 @@ def test_background_check_cannot_replace_a_live_result(monkeypatch, probes):
     assert check("chrome", allow_cached=False)["reason"] == "live"
     probes.pop()()
     assert check("chrome", allow_cached=True)["reason"] == "live"
+
+
+def test_stuck_display_probe_retries_once_after_one_minute(monkeypatch, probes):
+    now = [100.]
+    monkeypatch.setattr(server.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(server, "_is_wsl", lambda: True)
+    reasons = iter(["previous", "retry", "late"])
+    monkeypatch.setattr(chrome_readiness, "personal_browser_status",
+                        lambda *a, **kw: _unavailable_status(next(reasons)))
+    check = server._managed_personal_status
+    check("chrome", allow_cached=False)
+    now[0] = 116.
+    assert check("chrome", allow_cached=True)["reason"] == "previous"
+    now[0] = 175.9
+    assert check("chrome", allow_cached=True)["reason"] == "previous"
+    assert len(probes) == 1
+    now[0] = 176.
+    for _ in range(5):
+        assert check("chrome", allow_cached=True)["reason"] == "previous"
+    assert len(probes) == 2
+    probes.pop()()
+    probes.pop()()
+    assert check("chrome", allow_cached=True)["reason"] == "retry"
