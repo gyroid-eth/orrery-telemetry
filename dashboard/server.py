@@ -7193,9 +7193,18 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
                 session, registration, parent=child_state.get("parent_agent"),
                 standalone=child_state.get("standalone") is True,
                 servers=servers)
+            if tools_plan is None and child_state.get("parent_agent"):
+                # Default launches have no tools record. Rebuild their skill
+                # overrides too. Legacy Chrome approvals were restored above.
+                tools_plan = tools.claude_plan(tools.normalize(), cwd=cwd, chrome=False,
+                                               claude_json=_env_path("AGENTSTACK_CLAUDE_JSON", "~/.claude.json"))
             tool_flags = tools_plan["flags"] if tools_plan is not None else tools.claude_native_screen_flags()
             if child_state.get("parent_agent"):
-                tool_flags = tools.claude_sandbox_flags(tool_flags, sandbox=_child_sandbox_mode() == "on", cwd=cwd)
+                # Older launches with only claude-extras had no session record.
+                # Only the extras bit is consulted here, never MCP permissions.
+                tool_flags = tools.claude_child_flags(
+                    tool_flags, tools_spec or child_state.get("spawn_tools") or {},
+                    sandbox=_child_sandbox_mode() == "on", cwd=cwd)
             flags = "".join(" " + shlex.quote(flag) for flag in tool_flags)
             inner = inner.replace(" --resume ", f" --mcp-config {shlex.quote(mcp_config)} --strict-mcp-config{flags} --resume ", 1)
         if not legacy:

@@ -161,7 +161,7 @@ def assert_conversation_only_roster(monkeypatch, launch, project):
                "mail_disabled_reason": environment["AGENTSTACK_MAIL_DISABLED_REASON"]}
     with monkeypatch.context() as roster:
         roster.setattr(server, "_project_key", lambda: project)
-        roster.setattr(server, "tmux_state", lambda: {NAME: session})
+        roster.setattr(server, "_display_tmux_state", lambda: {NAME: session})
         roster.setattr(server, "_process_tree_snapshot", lambda: None)
         roster.setattr(server, "_agent_runtime", lambda *_args: {})
         roster.setattr(server, "_provider_stall_view", lambda *_args: None)
