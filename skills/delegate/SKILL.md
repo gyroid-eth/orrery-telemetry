@@ -181,7 +181,7 @@ Save `child_name`. The API delivers the initial task. `ok: true, pending: true` 
 
 ## 4. Worktree mode
 
-All providers share `DELEGATE_WORKTREE`: `true` (optional `DELEGATE_WORKTREE_BASE`) for edits, tests or a commit; `false`/omit for read-only or vault work. Keep worktree/branch until verified; remove only when authorized.
+All providers share `DELEGATE_WORKTREE`: use `true` (optional `DELEGATE_WORKTREE_BASE`) for edits, tests, commits, or 2+ editing children in one repo (omitting shares the checkout, including Antigravity); `false`/omit for read-only or vault work. Keep until verified; remove only when authorized.
 
 ## 5. Annotate the dashboard
 
@@ -193,7 +193,7 @@ Continue work or end the turn for a Mail notification. No inbox polling, pane-di
 
 For backup monitoring use the installed `hooks/monitor_child_agent.sh` with child, risk, resources, parent and auto mode. On exit 30 check for long silent tests before continuing, cancel periodic checks on false alarms, and on 40 decide whether to resume or terminate before escalation to 50 kills the session. Prompts, suggestions and benign cleanup can cause false alarms. A prompt never proves completion. Preserve approvals and report unresolved stops.
 
-Prefer automatic compaction. Only consider manual `/compact` at a saved, idle boundary with empty input. Never clear drafts or suggestions, interrupt active work or inject test characters.
+Prefer automatic compaction; use manual `/compact` only at a saved, idle boundary with empty input. Never clear drafts, interrupt active work or inject test characters.
 
 ## 7. Completion and reuse
 
@@ -205,4 +205,4 @@ Prefer automatic compaction. Only consider manual `/compact` at a saved, idle bo
 6. Release your reservations.
 7. Report the verified outcome to the user. Call `show_files` for reports, figures and screenshots. Preserve uncertainty, partial results and skipped checks.
 
-Reuse the same child for related work via `send_message` while context permits. Send paths and a short summary, keep long instructions in an accessible file. When truly done, POST `/api/exit` with `{"session":"<child_name>"}` only for your explicitly identified child and confirm its state. Leave retirement to cleanup.
+Reuse the same child via `send_message` while context permits. Send paths and a summary; keep long instructions in a file. When done, POST `/api/exit` with `{"session":"<child_name>"}` only for your child and confirm its state. Leave retirement to cleanup.
