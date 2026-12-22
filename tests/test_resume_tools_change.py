@@ -1050,7 +1050,12 @@ def test_permission_stopped_terminal_accepts_only_the_single_idle_shell(monkeypa
     assert server._permission_stopped_terminal(NAME, sessions) is None
 
 
-def test_codex_permission_readiness_waits_for_own_binding_and_prompt(stopped, monkeypatch):
+@pytest.mark.parametrize("opened", [
+    "› Ask Codex to do anything\n  gpt-5.5 high\n  ? for shortcuts",
+    # Codex 0.179: a rule on both sides of the input, and hints for agents below.
+    f"{'─' * 80}\n› Ask Codex to do anything\n{'─' * 80}\n  GPT-6.3-Astra low · ~/work · A title\n  ← for agents · ? for shortcuts",
+], ids=["plain", "0.179"])
+def test_codex_permission_readiness_waits_for_own_binding_and_prompt(stopped, monkeypatch, opened):
     runtime, _, provider, state = stopped
     if provider != "codex":
         pytest.skip("Codex has a separate readiness path")
@@ -1061,7 +1066,7 @@ def test_codex_permission_readiness_waits_for_own_binding_and_prompt(stopped, mo
     times = iter([0, 0, 0, 0, 1, 1, 1])
     monkeypatch.setattr(server.time, "monotonic", lambda: next(times))
     monkeypatch.setattr(server.time, "sleep", lambda _: None)
-    screens = iter(["Use existing model", "› Ask Codex to do anything\n  gpt-5.5 high\n  ? for shortcuts"])
+    screens = iter(["Use existing model", opened])
     calls = []
 
     def tmux(args, **kwargs):

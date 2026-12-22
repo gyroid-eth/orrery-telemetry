@@ -9279,7 +9279,8 @@ def _await_codex_permission_resume(session, registration, sid, tmux_identity, *,
                     pane = _tmux_run(["capture-pane", "-p", "-t", target], capture_output=True,
                                      text=True, timeout=min(remaining, 2))
                     if (pane.returncode == 0
-                            and compact_refusal(compact_readiness(pane.stdout or "", "codex")) is None
+                            and (compact_refusal(compact_readiness(pane.stdout or "", "codex")) is None
+                                 or terminal_state.codex_conversation_open(pane.stdout or ""))
                             and _card_private_mapping(launch_file) == launch
                             and time.monotonic() <= deadline):
                         return True
