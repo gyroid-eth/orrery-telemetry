@@ -261,7 +261,9 @@ def ensure_native(install, path, source):
     # Standalone generator checks also run against source trees. Only an
     # installed product owns links to its own bundled skills directory.
     manifest = install / 'install-state.json'
-    if not manifest.is_symlink() and manifest.is_file() and source == install / 'skills' / path.name:
+    allowed = {install / 'skills' / path.name,
+               install / 'integrations' / 'codex_app' / 'plugin' / 'skills' / path.name}
+    if not manifest.is_symlink() and manifest.is_file() and source in allowed:
         if not create(install, path, source, native=True) and not points_to(path, source):
             raise ValueError('owned_link_conflict')
     else:
@@ -295,7 +297,8 @@ def check(install, record, *, remove=False):
     path = Path(record['path']).expanduser().absolute()
     source = Path(record['target']).expanduser().absolute()
     skills = Path(install).absolute() / 'skills'
-    if source.name != path.name or not _same_path(source.parent, skills):
+    codex_skills = Path(install).absolute() / 'integrations' / 'codex_app' / 'plugin' / 'skills'
+    if source.name != path.name or not (_same_path(source.parent, skills) or _same_path(source.parent, codex_skills)):
         return 'unverified'
     try:
         parent = path.parent.resolve(strict=True)

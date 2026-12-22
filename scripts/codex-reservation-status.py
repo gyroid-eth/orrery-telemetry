@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import re
 
-from codex_plugin_trust import AppServer, TrustUnavailable, plugin_hooks
+from codex_plugin_trust import AppServer, TrustUnavailable, payload_digest, plugin_hooks
 
 
 def reservation_status(hooks: list[dict] | None, matcher: str = '^apply_patch$',
@@ -49,15 +50,44 @@ def reservation_status(hooks: list[dict] | None, matcher: str = '^apply_patch$',
 
 
 def lifecycle_report(hooks: list[dict] | None) -> str:
-    states = [(h.get('eventName'), h.get('trustStatus')) for h in hooks or []
-              if h.get('source') == 'plugin']
-    review = [f'{event} ({state})' for event, state in states
-              if isinstance(event, str) and event.isidentifier() and state in ('modified', 'untrusted')]
+    states = [(h.get('eventName'), h.get('trustStatus'),
+               Path(str(h.get('command', (h.get('handler') or {}).get('command', ''))).strip('"\'')).name)
+              for h in hooks or [] if h.get('source') == 'plugin']
+    review = [
+        f'{event}:{script} ({state})' if re.fullmatch(r'[A-Za-z0-9._-]+', script) else f'{event} ({state})'
+        for event, state, script in states
+        if isinstance(event, str) and event.isidentifier() and state in ('modified', 'untrusted')
+    ]
     if review:
         return f'warn: {len(review)} ORRERY Codex hooks need review in /hooks — ' + ', '.join(review)
-    if hooks and len(states) == len(hooks) and all(state == 'trusted' for _, state in states):
+    if hooks and len(states) == len(hooks) and all(state == 'trusted' for _, state, _ in states):
         return f'ok: All {len(hooks)} discovered ORRERY Codex hooks are trusted'
     return 'note: Codex lifecycle hook approval is unknown. Inspect the ORRERY hooks in /hooks.'
+
+
+def stale_cache_report(hooks: list[dict] | None, expected_root: Path | None) -> str | None:
+    if not hooks or expected_root is None or not expected_root.is_dir():
+        return None
+    roots = set()
+    for hook in hooks:
+        source = hook.get('sourcePath')
+        if hook.get('source') == 'plugin' and isinstance(source, str) and Path(source).is_absolute():
+            path = Path(source)
+            if path.name == 'hooks.json' and path.parent.name == 'hooks':
+                roots.add(path.parent.parent)
+    try:
+        expected_digest = payload_digest(expected_root)
+    except (OSError, TrustUnavailable):
+        return None
+    for cached in sorted(roots):
+        try:
+            actual_digest = payload_digest(cached)
+        except (OSError, TrustUnavailable):
+            return f'warn: cached ORRERY Codex plugin is unreadable ({cached}). Refresh the plugin and review /hooks.'
+        if actual_digest != expected_digest:
+            return (f'warn: cached ORRERY Codex plugin is stale ({cached}; '
+                    f'payload_digest differs from {expected_root}). Refresh the plugin and review /hooks.')
+    return None
 
 
 def main():
@@ -68,6 +98,7 @@ def main():
     parser.add_argument('--plugin-id')
     parser.add_argument('--core-home', type=Path, default=Path(
         os.environ.get('AGENTSTACK_HOME') or Path.home() / '.agentstack'))
+    parser.add_argument('--expected-plugin-root', type=Path)
     parser.add_argument('--lifecycle-only', action='store_true')
     args = parser.parse_args()
     if args.plugin_id is None and not args.lifecycle_only:
@@ -80,6 +111,9 @@ def main():
     if args.lifecycle_only and hooks == []:
         return
     print(lifecycle_report(hooks))
+    stale = stale_cache_report(hooks, args.expected_plugin_root)
+    if stale:
+        print(stale)
     if args.lifecycle_only:
         return
     for tool, state in (

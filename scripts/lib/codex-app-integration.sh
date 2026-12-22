@@ -391,9 +391,11 @@ build_marketplace() {
   fi
   [[ "$status" -eq 0 ]] || die "could not build marketplace snapshot"
   chmod +x \
+    "$MARKETPLACE_ROOT/plugins/agentstack-codex-app/scripts/run-mcp.sh" \
     "$MARKETPLACE_ROOT/plugins/agentstack-codex-app/scripts/run-hook.sh" \
-    "$MARKETPLACE_ROOT/plugins/agentstack-codex-app/scripts/record-codex-session-index.py" \
-    "$MARKETPLACE_ROOT/plugins/agentstack-codex-app/scripts/run-mcp.sh"
+    "$MARKETPLACE_ROOT/plugins/agentstack-codex-app/scripts/run-reservation-guard.sh" \
+    "$MARKETPLACE_ROOT/plugins/agentstack-codex-app/scripts/run-shell-reservation-guard.sh" \
+    "$MARKETPLACE_ROOT/plugins/agentstack-codex-app/scripts/run-key-read-guard.sh"
 }
 
 inspect_refresh_registry() {
@@ -555,6 +557,12 @@ validate_refresh_payload() {
     || die "installed plugin hooks are missing"
   [[ -x "$INSTALL_DIR/plugin/scripts/run-hook.sh" ]] \
     || die "installed plugin runner is missing or not executable"
+  [[ -x "$INSTALL_DIR/plugin/scripts/run-reservation-guard.sh" ]] \
+    || die "installed reservation guard is missing or not executable"
+  [[ -x "$INSTALL_DIR/plugin/scripts/run-shell-reservation-guard.sh" ]] \
+    || die "installed shell reservation guard is missing or not executable"
+  [[ -x "$INSTALL_DIR/plugin/scripts/run-key-read-guard.sh" ]] \
+    || die "installed key read guard is missing or not executable"
   [[ -x "$INSTALL_DIR/plugin/scripts/record-codex-session-index.py" ]] \
     || die "installed Codex session recorder is missing or not executable"
 }
@@ -564,7 +572,7 @@ verify_refreshed_plugin() {
   local plugin_id="agentstack-codex-app@$MARKETPLACE_NAME"
   AGENTSTACK_REFRESH_INSTALL_JSON="$install_json" "$PYTHON_BIN" - \
     "$MARKETPLACE_ROOT/plugins/agentstack-codex-app" \
-    "$plugin_id" "$MARKETPLACE_NAME" <<'PY'
+    "$plugin_id" "$MARKETPLACE_NAME" "$SCRIPT_DIR" <<'PY'
 import json
 import os
 import pathlib
@@ -577,7 +585,7 @@ def fail(message: str) -> None:
     raise SystemExit(1)
 
 
-expected_value, plugin_id, marketplace_name = sys.argv[1:]
+expected_value, plugin_id, marketplace_name, script_dir = sys.argv[1:]
 try:
     result = json.loads(os.environ["AGENTSTACK_REFRESH_INSTALL_JSON"])
 except (OSError, ValueError, json.JSONDecodeError) as exc:
@@ -619,21 +627,22 @@ for key in ("name", "version"):
 if result.get("version") != expected_manifest.get("version"):
     fail("CLI selected version does not match the rebuilt marketplace")
 
-for relative in (
-    "hooks/hooks.json",
-    "scripts/run-hook.sh",
-    "scripts/run-key-read-guard.sh",
-    "scripts/record-codex-session-index.py",
-):
-    expected_file = expected / relative
-    installed_file = installed / relative
-    try:
-        if expected_file.read_bytes() != installed_file.read_bytes():
-            fail(f"selected {relative} does not match the rebuilt marketplace")
-    except OSError as exc:
-        fail(f"could not read selected {relative}: {exc}")
+sys.path.insert(0, script_dir)
+from codex_plugin_trust import TrustUnavailable, payload_digest
 
-for relative in ("scripts/run-hook.sh", "scripts/run-key-read-guard.sh", "scripts/record-codex-session-index.py"):
+try:
+    if payload_digest(expected) != payload_digest(installed):
+        fail("selected payload digest does not match the rebuilt marketplace")
+except (OSError, TrustUnavailable) as exc:
+    fail(f"could not verify selected payload digest: {exc}")
+
+for relative in (
+    "scripts/run-mcp.sh",
+    "scripts/run-hook.sh",
+    "scripts/run-reservation-guard.sh",
+    "scripts/run-shell-reservation-guard.sh",
+    "scripts/run-key-read-guard.sh",
+):
     selected_file = installed / relative
     try:
         mode = selected_file.stat().st_mode
@@ -725,8 +734,42 @@ refresh_plugin_only() {
   [[ "${ORRERY_UPDATE_REPORT_HOOK_STATUS:-0}" != 1 ]] || return "$check_status"
 }
 
+sync_plugin_manifest() {
+  local manifest="$INSTALL_DIR/install-state.json"
+  [[ -f "$manifest" && -n "${PLUGIN_SELECTED_PATH:-}" ]] || return 0
+  "$PYTHON_BIN" -B - "$manifest" "$PLUGIN_SELECTED_PATH" "$SCRIPT_DIR" <<'PY'
+import json
+import pathlib
+import sys
+
+manifest_path, selected_path, script_dir = sys.argv[1:]
+path = pathlib.Path(manifest_path)
+try:
+    data = json.loads(path.read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    raise SystemExit(0)
+if not isinstance(data, dict) or data.get("tool") != "agentstack-codex-app":
+    raise SystemExit(0)
+plugin = data.get("plugin")
+if not isinstance(plugin, dict):
+    raise SystemExit(0)
+sys.path.insert(0, script_dir)
+from codex_plugin_trust import atomic_json, payload_digest
+
+selected = pathlib.Path(selected_path)
+digest = payload_digest(selected)
+if (plugin.get("enabled") is True and plugin.get("selected_path") == str(selected)
+        and plugin.get("payload_digest") == digest):
+    raise SystemExit(0)
+plugin["enabled"] = True
+plugin["selected_path"] = str(selected)
+plugin["payload_digest"] = digest
+atomic_json(path, data)
+PY
+}
+
 plugin_only() {
-  local registry_state state build_status=0
+  local registry_state state reason build_status=0
   [[ "$NO_PLUGIN" != true ]] || die "--plugin-only cannot be combined with --no-plugin"
   [[ "$INSTALL_DIR" == /* ]] || die "--install-dir must be an absolute path"
   [[ "$MARKETPLACE_NAME" =~ ^[a-z0-9-]+$ ]] || die "invalid marketplace name"
@@ -735,13 +778,14 @@ plugin_only() {
 
   registry_state="$(inspect_refresh_registry plugin-only)"
   state="${registry_state%%$'\t'*}"
+  reason="${registry_state#*$'\t'}"
   case "$state" in
     skip)
-      say "Codex plugin: disabled; left unchanged (agentstack-codex-app@$MARKETPLACE_NAME). Enable it in Codex and review /hooks."
+      say "Codex plugin: disabled; left unchanged (agentstack-codex-app@$MARKETPLACE_NAME: ${reason:-disabled}). Enable it in Codex and review /hooks."
       return 0
       ;;
     foreign)
-      say "Codex plugin: skipped (agentstack-codex-app@$MARKETPLACE_NAME is registered by another installation)."
+      say "Codex plugin: skipped (agentstack-codex-app@$MARKETPLACE_NAME: ${reason:-registered by another installation})."
       return 0
       ;;
     install|ready) ;;
@@ -761,6 +805,7 @@ plugin_only() {
     fi
     [[ "$build_status" -eq 0 ]] || die "could not build marketplace snapshot"
     install_plugin
+    sync_plugin_manifest
     say "Codex plugin: installed (agentstack-codex-app@$MARKETPLACE_NAME)."
   else
     if [[ "$DRY_RUN" == true ]]; then
@@ -775,6 +820,7 @@ plugin_only() {
     fi
     [[ "$build_status" -eq 0 ]] || die "could not build marketplace snapshot"
     plugin_add_and_verify refresh
+    sync_plugin_manifest
     say "Codex plugin: refreshed (agentstack-codex-app@$MARKETPLACE_NAME)."
   fi
 }
