@@ -776,7 +776,7 @@ def terminal_settings(home, sandbox: bool | None, *, managed_child=False):
             grants.append("execute_url(*)")
         allow = list(dict.fromkeys([*permissions.get("allow", ()), *grants]))
         permissions = {**permissions, "allow": allow}
-    settings = {}
+    settings = {"showFeedbackSurvey": False}
     if sandbox is not None:
         settings["enableTerminalSandbox"] = sandbox
     elif "enableTerminalSandbox" in configured:
@@ -814,6 +814,24 @@ def top_level_mode():
 
 def ego_sandbox(standalone):
     return {True: "on", False: "off", None: "inherit"}[_terminal_sandbox(standalone)]
+
+
+def _git_metadata_read_rules(cwd, explicit):
+    """Allow reading only the workspace's own .git entry when not explicitly restricted."""
+    base = Path(cwd)
+    dotgit = base / ".git"
+    target = str(dotgit)
+    if not target.isprintable() or any(ch in target for ch in "()*?[\r\n"):
+        return []
+    try:
+        if dotgit.is_symlink() or not dotgit.exists():
+            return []
+    except OSError:
+        return []
+    rule = f"read_file({target})"
+    blocked = {"read_file(*)", "read_file(.)", "read_file(.git)", "read_file(.git/**)",
+               f"read_file({base})", rule, f"read_file({target}/**)"}
+    return [] if explicit & blocked else [rule]
 
 
 def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, screen_mode=None, parent=None,
@@ -854,6 +872,7 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
     if standalone:
         managed_rules = [rule for rule in managed_rules if rule not in explicit]
     managed_rules.extend(rule for rule in browser_rules if rule not in explicit)
+    managed_rules.extend(_git_metadata_read_rules(cwd, explicit))
     settings["permissions"] = {**permissions, "allow": list(dict.fromkeys(
         [*permissions.get("allow", ()), *managed_rules]
     ))}
@@ -896,8 +915,9 @@ def top_level_argv(binary, cwd, model, effort):
                   if _matches_managed_mcp(home, cwd, None, "orrery-mail", _mail_server(),
                                           PARENTLESS_MAIL_APPROVED_TOOLS) else [])
     explicit = set(permissions.get("deny", ())) | set(permissions.get("ask", ()))
+    git_rules = _git_metadata_read_rules(cwd, explicit)
     settings["permissions"] = {**permissions, "allow": list(dict.fromkeys([
-        *permissions.get("allow", ()), *(rule for rule in mail_rules if rule not in explicit),
+        *permissions.get("allow", ()), *(rule for rule in mail_rules if rule not in explicit), *git_rules,
     ]))}
     arguments = [binary, *top_level_mode(), "--settings",
                  json.dumps(settings, separators=(",", ":"))]
@@ -1336,8 +1356,11 @@ def status(runtime, name, payload):
                if isinstance(value, str) and value and all(c.isprintable() for c in value)]
     identity = os.environ["AGENTSTACK_GEMINI_TMUX_IDENTITY"]
     old = read_status(runtime, name, identity)
+    pending = payload.get("tool_confirmation_pending") is True
+    activity = "ask" if pending else ACTIVITY.get(payload.get("agent_state"))
     record = {"tmux": identity,
-              "activity": ACTIVITY.get(payload.get("agent_state")),
+              "activity": activity,
+              "tool_confirmation_pending": pending,
               "model_id": str(model.get("id") or "")[:128], "effort": str(effort)[:20],
               "conversation": old.get("conversation"),
               "conversation_source": old.get("conversation_source"),

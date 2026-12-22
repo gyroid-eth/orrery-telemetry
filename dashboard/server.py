@@ -11242,6 +11242,9 @@ _rt_lock = threading.Lock()
 # Kept separately so provider-specific evidence does not change runtime parsing.
 _provider_captures: dict[str, tuple[str, float, dict]] = {}
 _human_wait_captures: dict[str, tuple[str, float, dict]] = {}
+# Maps agent name -> (human_wait_generation, active_bool, cleared_epoch_or_None).
+_human_wait_screen_state: dict[str, tuple[str, bool, float | None]] = {}
+_human_wait_live_generations: dict[str, str] | None = None
 _provider_monitor = None
 _provider_thread = None
 _provider_stop = threading.Event()
@@ -11329,18 +11332,36 @@ def _stall_parent(name: str, generation: str) -> str | None:
     return parent
 
 
+def _agy_confirmation_pending(name: str, session: dict) -> bool:
+    """True when Antigravity's own statusLine reports a pending tool confirmation."""
+    if not _valid(name):
+        return False
+    pid = session.get("tmux_pid") or session.get("server_pid")
+    sid, created = session.get("session_id"), session.get("created")
+    if not (pid and sid and created is not None):
+        return False
+    identity = f"{name}|{sid}|{created}|{pid}"
+    status = _card_private_mapping(Path(RUNTIME_DIR) / "child-agents" / f"{name}.agy-status.json")
+    return status.get("tmux") == identity and status.get("tool_confirmation_pending") is True
+
+
 @_with_registration_batch
 def _provider_stall_samples(human_samples=None):
+    global _human_wait_live_generations
     samples = []
     # Each monitor tick needs a fresh inventory, including when a session name
     # is reused. Older installations can still use the ordinary tmux reads.
     if _display_tmux_identity() is None:
         sessions = tmux_state()
+        complete = bool(sessions) or mail_signals.session_names() is not None
     else:
         sessions, complete = _observe_display_tmux()
         if not complete:
             # A session with no matching pane witness cannot supply evidence.
             sessions = {name: row for name, row in sessions.items() if row["pane_pid"]}
+    _human_wait_live_generations = (
+        {sname: _human_wait_generation(srow) for sname, srow in sessions.items()} if complete else None
+    )
     try:
         agents, _ = agentmail_state(instruction_names=())
     except TypeError:
@@ -11358,7 +11379,7 @@ def _provider_stall_samples(human_samples=None):
             parent = _stall_parent(name, _provider_generation(session))
             if parent is None:
                 continue
-            human = human_samples is not None and parent and session.get("mail_disabled") != "1"
+            human = human_samples is not None and session.get("mail_disabled") != "1"
             if not human and native != "codex":
                 continue
             registration = (_codex_registration(name) if native == "codex"
@@ -11373,6 +11394,7 @@ def _provider_stall_samples(human_samples=None):
             with _rt_lock:
                 captured = _provider_captures.get(name)
                 observed = _human_wait_captures.get(name)
+                cached_rt = _rt_cache.get(name)
             generation = _runtime_generation(session.get("created"), session.get("session_id"))
             owner = dict(name=name, agent_id=registration["agent_id"],
                          project_key=registration["project_key"], parent=parent)
@@ -11380,9 +11402,15 @@ def _provider_stall_samples(human_samples=None):
                 samples.append(dict(**owner, generation=_provider_generation(session),
                                     capture_id=captured[1], evidence=captured[2]))
             if human and observed and observed[0] == generation:
+                evidence = observed[2].get(native)
+                act = cached_rt[2].get("act_state") if (cached_rt and cached_rt[1] == generation) else None
+                idle_composer = act == "wait" and evidence == "clear"
+                if (native == "agy" and not isinstance(evidence, human_wait.Screen)
+                        and not idle_composer and _agy_confirmation_pending(name, session)):
+                    evidence = human_wait.Screen("approval", ("Tool confirmation pending",))
                 human_samples.append(dict(**owner, generation=_human_wait_generation(session),
                                           program=program, capture_id=observed[1],
-                                          human_wait=observed[2].get(native)))
+                                          human_wait=evidence))
         except Exception:
             logging.warning("Provider-stop sample unavailable for %s", name)
     with _parent_env_lock:
@@ -11432,7 +11460,7 @@ def _child_observation_mail(row: dict, subject: str, body: str, *, human=False,
     recipient = f"@{parent}" if peer_parent else parent
     result = _mcp_call("send_message", dict(project_key=row["project_key"],
         sender_name=name, sender_token=token, to=[recipient], importance="high",
-        subject=subject, body_md=body), timeout=3)
+        subject=subject, body_md=body), timeout=15 if peer_parent else 3)
     # An HTTP failure may occur after Mail commits. Never create a second send.
     if result.get("ok"):
         data = result.get("data")
@@ -11510,6 +11538,47 @@ def _human_wait_send(row, screen):
     return _child_observation_mail(row, *screen.message(row["name"]), human=True)
 
 
+def _local_sticker_machine_label() -> str:
+    tag = "Mac" if sys.platform == "darwin" else "WSL" if _is_wsl() else "Linux" if sys.platform.startswith("linux") else sys.platform
+    label = str((_load_peer_snapshot_config() or {}).get("self_label") or "").strip()
+    return f"{tag}/{label}" if label and len(label) <= 32 and label.isprintable() and label.casefold() != tag.casefold() else tag
+
+
+def _sticker_rpc(project: str, name: str, req_id: str, timeout: int, **fields) -> tuple[str, bool]:
+    token = _runtime_agent_token(name) if (_valid(name) and project and req_id) else None
+    if not token:
+        return "sender_unavailable", False
+    payload = dict(project_key=project, sender_name=name, sender_token=token, request_id=req_id, **fields)
+    result = _mcp_call("send_sticker", payload, require_sender_token=True, timeout=timeout)
+    data = result.get("data")
+    if not result.get("ok") or not isinstance(data, dict):
+        return ("failed" if result.get("rejected") else "unconfirmed"), False
+    status = data.get("status")
+    return (status if isinstance(status, str) and status else "unconfirmed"), bool(data.get("stored"))
+
+
+def _human_wait_sticker_close(project: str, name: str, req_id: str) -> str:
+    status, _ = _sticker_rpc(project, name, req_id, 5, question="Close", close=True)
+    return "unconfirmed" if status == "failed" else status
+
+
+def _human_wait_sticker_send(row: dict, screen, req_id: str) -> str:
+    """Show one sticker for a verified parentless agent."""
+    name, project = row["name"], row["project_key"]
+    session = tmux_state().get(name) if _valid(name) and not row.get("parent") else None
+    if not session or _human_wait_generation(session) != row["generation"] or session.get("mail_disabled") == "1":
+        return "parent_unverified"
+    env = _tmux_observed(["show-environment", "-t", "=" + name, "PARENT_AGENT"])
+    reg = _resume_registration(name, {row["program"]}) if env is not None and env.strip() in ("", "-PARENT_AGENT") else None
+    if not reg or reg["agent_id"] != row["agent_id"] or reg["project_key"] != project:
+        return "parent_unverified"
+    question, detail = screen.sticker(name, _local_sticker_machine_label())
+    status, stored = _sticker_rpc(project, name, req_id, 10, question=question, detail=detail, color="coral")
+    if status not in human_wait.STICKER_KEEP_STATUSES and stored:
+        _human_wait_sticker_close(project, name, req_id)
+    return status
+
+
 def _notify_stuck_mail_operator(name: str) -> str:
     title = "ORRERY Mail delayed"
     body = f"A Mail notification is still in {name}'s terminal input."
@@ -11572,6 +11641,39 @@ def _send_stuck_mail_notice(name, signal, *, subject, body):
     return status
 
 
+def _record_human_wait_screens(humans, *, now: float | None = None):
+    """Track sessions currently on a screen handled by human_wait (child Mail or parentless sticker)."""
+    seen_at = time.time() if now is None else now
+    active = {
+        row["name"]: row["generation"] for row in humans
+        if isinstance(row.get("human_wait"), human_wait.Screen)
+        and (row.get("parent") or row["human_wait"].kind != "quota_limit")
+    }
+    with _rt_lock:
+        for name, (gen, was_active, cleared_at) in list(_human_wait_screen_state.items()):
+            if name in active:
+                continue
+            if was_active:
+                _human_wait_screen_state[name] = (gen, False, seen_at)
+            elif cleared_at is None or seen_at - cleared_at > mail_signals.STALLED_OBSERVATION_TTL:
+                del _human_wait_screen_state[name]
+        for name, gen in active.items():
+            _human_wait_screen_state[name] = (gen, True, None)
+
+
+def _human_wait_owns_no_input(agent: str, session: dict, items: list) -> bool:
+    """True when human_wait owns this child's screen (or just cleared before the watcher retried)."""
+    with _rt_lock:
+        state = _human_wait_screen_state.get(agent)
+    if not state or state[0] != _human_wait_generation(session):
+        return False
+    _gen, active, cleared_at = state
+    if active:
+        return True
+    latest_attempt = max(int(entry.get("last_attempt_epoch") or 0) for _, entry in items)
+    return cleared_at is not None and latest_attempt <= cleared_at
+
+
 def _scan_stuck_mail_drafts():
     now = time.time()
     state = mail_signals.read_notification_state(NOTIFY_STATE_FILE)
@@ -11611,32 +11713,39 @@ def _scan_stuck_mail_drafts():
             continue
         recipients.setdefault(signal.agent, []).append((signal, entry))
     for agent, items in recipients.items():
-        episode = min(entry["editor_blocked_since_epoch"] for _, entry in items)
+        order = {'draft': 0, 'fit': 1, 'no_input': 2, 'unconfirmed': 3}
+        ranked = sorted(items, key=lambda item: order[mail_signals.stalled_kind(item[1])])
+        signal, entry = ranked[0]
+        kind = mail_signals.stalled_kind(entry)
+        if kind == 'no_input' and _human_wait_owns_no_input(agent, sessions[agent], items):
+            continue
+        episode = min(item["editor_blocked_since_epoch"] for _, item in items)
         # One notice per recipient for the whole unresolved episode, even when
         # several of its notifications failed independently.
         if not mail_signals.update_stalled_alert(NOTIFY_STATE_FILE, agent, episode, now):
             continue
-        order = {'draft': 0, 'fit': 1, 'unconfirmed': 2}
-        ranked = sorted(items, key=lambda item: order[mail_signals.stalled_kind(item[1])])
-        signal, entry = ranked[0]
-        kind = mail_signals.stalled_kind(entry)
         reason = entry.get("wait_reason") or "unknown"
-        attempts = max(int(item.get("wait_count") or 0) for _, item in items)
+        since_text = datetime.fromtimestamp(episode).astimezone().isoformat(timespec="seconds")
         if kind == 'draft':
             subject = f"{agent} の端末入力欄に未送信の Mail 通知が残っています"
             body = ("Mail の通知が端末入力欄に残ったままで、送信を確認できません。"
-                    f"理由: {reason}、{attempts} 回。"
+                    f"理由: {reason}、停止開始: {since_text}。"
                     "Dashboard または Cockpit で宛先を確認できます。")
         elif kind == 'fit':
             subject = f"{agent} の Mail 通知が入力欄に収まらず届いていません"
             body = ("Mail の通知が端末の入力欄に収まらず、送信できません。"
-                    f"理由: {reason}、{attempts} 回。"
+                    f"理由: {reason}、停止開始: {since_text}。"
                     "入力欄を広げるか、通知を短くしてください。"
+                    "Dashboard または Cockpit で宛先を確認できます。")
+        elif kind == 'no_input':
+            subject = f"{agent} の端末で入力欄が開かず Mail 通知が届いていません"
+            body = ("端末の入力欄が見つからない、または別の画面で止まっているため Mail 通知を送れていません。"
+                    f"理由: {reason}、停止開始: {since_text}。"
                     "Dashboard または Cockpit で宛先を確認できます。")
         else:
             subject = f"{agent} の Mail 通知が届いたか確かめられません"
             body = ("Mail の通知を端末へ送りましたが、届いたか確認できません。"
-                    f"理由: {reason}、{attempts} 回。入力欄は空です。"
+                    f"理由: {reason}、停止開始: {since_text}。入力欄は空です。"
                     "Dashboard または Cockpit で宛先を確認できます。")
         _send_stuck_mail_notice(agent, signal, subject=subject, body=body)
 
@@ -11648,19 +11757,26 @@ def _start_provider_stall_monitor():
     _provider_stop.clear()
     _provider_monitor = provider_stalls.Monitor(Path(RUNTIME_DIR) / "provider-stalls.json",
         _provider_stall_send, session_names=mail_signals.session_names)
-    waits = human_wait.Monitor(Path(RUNTIME_DIR) / "human-waits.json", _human_wait_send)
+    waits = human_wait.Monitor(Path(RUNTIME_DIR) / "human-waits.json", _human_wait_send,
+        sticker_send=_human_wait_sticker_send, sticker_close=_human_wait_sticker_close)
 
     def observe():
+        global _human_wait_live_generations
+        humans = []
+        _human_wait_live_generations = None
+        capacity = _provider_stall_samples(humans)
+        try:
+            waits.tick(humans, live_generations=_human_wait_live_generations)
+        except (OSError, ValueError):
+            logging.exception("Human-wait observation failed")
+            with _rt_lock:
+                _human_wait_screen_state.clear()
+        else:
+            _record_human_wait_screens(humans)
         try:
             _scan_stuck_mail_drafts()
         except (OSError, ValueError):
             logging.exception("Stuck Mail draft observation failed")
-        humans = []
-        capacity = _provider_stall_samples(humans)
-        try:
-            waits.tick(humans)
-        except (OSError, ValueError):
-            logging.exception("Human-wait observation failed")
         return capacity
 
     _provider_thread = threading.Thread(target=_provider_monitor.run,
@@ -12372,9 +12488,14 @@ def _roster_runtime(name, session, program, screens):
     native = human_wait.PROGRAMS.get(program)
     with _rt_lock:
         observed = _human_wait_captures.get(name)
-        if (observed and observed[0] == _runtime_generation(*args[1:])
-                and human_wait.choice_wait(observed[2].get(native))):
-            return {**runtime, "act_state": "ask"}
+        evidence = (observed[2].get(native)
+                    if observed and observed[0] == _runtime_generation(*args[1:]) else None)
+    if human_wait.choice_wait(evidence):
+        return {**runtime, "act_state": "ask"}
+    idle_composer = runtime.get("act_state") == "wait" and evidence == "clear"
+    if (native == "agy" and runtime.get("act_state") not in {"ask", "question"}
+            and not idle_composer and _agy_confirmation_pending(name, session)):
+        return {**runtime, "act_state": "ask"}
     return runtime
 
 

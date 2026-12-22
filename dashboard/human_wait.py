@@ -6,13 +6,16 @@ import json
 import logging
 import os
 import re
+import secrets
 
 try:
     from .provider_stalls import locked_events, save_events
     from .question_screen import parse_question
     from .terminal_state import (
+        AGY_FILE_APPROVAL_CONTROLS, AGY_FILE_APPROVAL_TITLE,
         AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE,
-        agy_command_approval, agy_mcp_approval, agy_quota_limit, agy_url_approval,
+        _agy_status_current, agy_command_approval, agy_file_approval,
+        agy_mcp_approval, agy_quota_limit, agy_url_approval,
         approval_menu, claude_chrome_question,
         current_modal_activity, normalize, pane_fenced_rows,
     )
@@ -20,18 +23,35 @@ except ImportError:  # executable dashboard/server.py
     from provider_stalls import locked_events, save_events
     from question_screen import parse_question
     from terminal_state import (
+        AGY_FILE_APPROVAL_CONTROLS, AGY_FILE_APPROVAL_TITLE,
         AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE,
-        agy_command_approval, agy_mcp_approval, agy_quota_limit, agy_url_approval,
+        _agy_status_current, agy_command_approval, agy_file_approval,
+        agy_mcp_approval, agy_quota_limit, agy_url_approval,
         approval_menu, claude_chrome_question,
         current_modal_activity, normalize, pane_fenced_rows,
     )
 
 
 WAIT_SECONDS = 20
+APPROVAL_WAIT_SECONDS = 120
+PARENTLESS_STICKER_WAIT_SECONDS = 240
+STICKER_KEEP_STATUSES = frozenset({"shown", "app_offline", "display_failed", "helper_unavailable", "unconfirmed"})
+_INTERACTIVE_WAIT_KINDS = frozenset({"approval", "question"})
+_STICKER_KIND_LABELS = {
+    "approval": "許可確認", "question": "質問の入力待ち",
+    "trust": "フォルダ信頼の確認", "login": "ログイン確認",
+    "consent": "同意確認", "choice": "選択肢の確認", "other": "操作確認",
+}
+_STICKER_DETAIL = "端末または ORRERY の画面で確認してください。この付箋への返信では許可になりません（進んだら自動で閉じます）。"
 PROGRAMS = {
     "claude": "claude", "claude-code": "claude", "codex": "codex", "codex-cli": "codex",
     "dsh": "dsh", "hermes": "hermes", "antigravity": "agy",
 }
+
+
+def wait_seconds(kind: str) -> int:
+    """Wait longer for mid-task approvals/questions so a watching human can act first."""
+    return APPROVAL_WAIT_SECONDS if kind in _INTERACTIVE_WAIT_KINDS else WAIT_SECONDS
 
 
 @dataclass(frozen=True)
@@ -44,9 +64,18 @@ class Screen:
         quote = "\n".join("> " + line for line in self.lines)
         if not quote:
             quote = "端末の選択肢を確認してください。自動応答はしていません。"
+        seconds = wait_seconds(self.kind)
+        duration = f"{seconds // 60}分" if seconds % 60 == 0 else f"{seconds}秒"
         return (f"{name} が人の操作待ち（{self.kind}）",
                 f"ORRERY Dashboard の自動通知です。子 `{name}` が `{self.kind}` の画面で"
-                f"{WAIT_SECONDS}秒以上待っています。\n\n{quote}")
+                f"{duration}以上待っています。\n\n{quote}")
+
+    def sticker(self, name: str, machine: str = "") -> tuple[str, str]:
+        """Short non-sensitive sticker copy: agent name, PC label, wait kind only."""
+        label = _STICKER_KIND_LABELS.get(self.kind, "操作確認")
+        place = f"（{machine}）" if machine else ""
+        question = f"{name}{place} が{label}で待機中"[:120]
+        return question, _STICKER_DETAIL
 
 
 _CODEX_QUIT = "enter continue · esc quit"
@@ -92,7 +121,7 @@ def _unfamiliar_choice(rows):
     start = _menu_start(rows)
     if start is not None:
         # Do not reinterpret incomplete known approvals as a different wait.
-        if any(row.startswith(("Trust this folder?", "Hooks need review", "Allow access to this URL?", "Allow calling this tool?"))
+        if any(row.startswith(("Trust this folder?", "Hooks need review", AGY_URL_APPROVAL_TITLE, AGY_FILE_APPROVAL_TITLE, "Allow calling this tool?"))
                for row in rows[max(0, start - 8):start]):
             return None
         return Screen("choice", ())
@@ -173,12 +202,14 @@ def _claude_choice(rows):
     footer = rows[-1]
     controls = _controls(footer)
     if (re.fullmatch(r"enter (?:to )?confirm(?: · esc (?:to )?(?:cancel|exit))?", controls)
-            and any(_controls(row).startswith("quick safety check") for row in rows[:-3])):
+            and any(_controls(row).startswith(("quick safety check", "trust this folder?")) for row in rows[:-3])):
         options = rows[-3:-1]
         if (sum(row.startswith("❯ ") for row in options) == 1
                 and {re.sub(r"^(?:❯ )?(?:[12]\. )?", "", _controls(row)) for row in options}
                 == {"no, exit", "yes, i trust this folder"}):
-            return Screen("trust", ("Quick safety check",))
+            title = ("Quick safety check" if any(_controls(row).startswith("quick safety check") for row in rows[:-3])
+                     else "Trust this folder?")
+            return Screen("trust", (title,))
     if (len(rows) >= 3 and rows[-2:] == ["Yes", "No"]
             and re.fullmatch(r"Do you trust .*folder[?]", rows[-3])):
         return Screen("trust", ("Do you trust",))
@@ -299,12 +330,14 @@ def observe(text, program, activity):
         if program == "codex" and rows[-1] == "enter confirm · esc skip" and current_modal_activity(lines) == "ask":
             return Screen("trust", ("Hooks need review", "enter confirm · esc skip"))
         if program == "claude":
-            if (rows[-1].endswith("Enter to confirm · Esc to cancel")
+            if (rows[-1].casefold().endswith("enter to confirm · esc to cancel")
                     and any(row.startswith("Computer use needs macOS permissions") for row in rows[-32:])):
                 return Screen("approval", ("Computer use needs macOS permissions",))
         if program == "agy" and len(rows) >= 3:
             if agy_url_approval(rows):
                 return Screen("approval", (AGY_URL_APPROVAL_TITLE, AGY_MCP_APPROVAL_CONTROLS))
+            if agy_file_approval(rows):
+                return Screen("approval", (AGY_FILE_APPROVAL_TITLE, AGY_FILE_APPROVAL_CONTROLS))
             if agy_mcp_approval(rows):
                 return Screen("approval", ("Allow calling this tool?", AGY_MCP_APPROVAL_CONTROLS))
             if agy_command_approval(rows):
@@ -314,8 +347,9 @@ def observe(text, program, activity):
         if quota["reset"]:
             notice += (f"Wait until quota resets {quota['reset']}",)
         return Screen("quota_limit", notice)
-    if (choice and activity not in {"work", "question"} and (screen := _unfamiliar_choice(rows))
-            and len(rows) - 1 not in pane_fenced_rows(rows)):
+    choice_rows = rows[:-1] if program == "agy" and len(rows) >= 4 and _agy_status_current([rows[-1]]) else rows
+    if (choice and activity not in {"work", "question"} and (screen := _unfamiliar_choice(choice_rows))
+            and len(choice_rows) - 1 not in pane_fenced_rows(choice_rows)):
         return screen
     if activity in {"wait", "work", "question"}:
         return "clear"
@@ -332,27 +366,35 @@ def _episode_screen(evidence):
 
 
 class Monitor:
-    """Pending timers live in memory. A private journal claims each Mail before send."""
+    """Pending timers live in memory. A private journal claims each Mail or sticker before send."""
 
-    def __init__(self, path, send):
+    def __init__(self, path, send, *, sticker_send=None, sticker_close=None):
         self.path = path
         self.send = send
+        self.sticker_send = sticker_send
+        self.sticker_close = sticker_close
         self.pending = {}
+        # Check persisted open stickers on the first tick after a restart.
+        self._check_open_stickers = sticker_close is not None
 
-    def tick(self, samples):
+    def tick(self, samples, *, live_generations=None):
         ready = []
         pending = {}
         for sample in samples:
-            if not sample["parent"]:
+            parent = sample["parent"]
+            parentless = not parent
+            if parentless and self.sticker_send is None:
                 continue
-            key = json.dumps([sample["project_key"], sample["agent_id"], sample["generation"], sample["parent"]])
+            key = json.dumps([sample["project_key"], sample["agent_id"], sample["generation"], parent])
             evidence, capture = sample["human_wait"], sample["capture_id"]
             previous_sample = self.pending.get(key)
             if previous_sample and capture < previous_sample[2]:
                 pending[key] = previous_sample
                 continue
+            if parentless and isinstance(evidence, Screen) and evidence.kind == "quota_limit":
+                evidence = "clear"
             if evidence == "clear":
-                ready.append((key, sample, None, capture))
+                ready.append((key, sample, None, capture, parentless))
             if not isinstance(evidence, Screen):
                 continue
             screen, first, last = self.pending.get(key, (evidence, capture, capture))
@@ -365,16 +407,20 @@ class Monitor:
             else:
                 saved_evidence = evidence
             pending[key] = (saved_evidence, first, max(last, capture))
-            if capture - first >= WAIT_SECONDS:
+            threshold = PARENTLESS_STICKER_WAIT_SECONDS if parentless else wait_seconds(saved_evidence.kind)
+            if capture - first >= threshold:
                 ready.append((key, {**sample, "human_wait": saved_evidence},
-                              _episode_screen(saved_evidence), first))
+                              _episode_screen(saved_evidence), first, parentless))
         self.pending = pending
-        if not ready or (not os.path.lexists(self.path) and all(screen is None for _, _, screen, _ in ready)):
+        if not ready and not (self._check_open_stickers and self.sticker_close is not None):
+            return
+        if not os.path.lexists(self.path) and all(screen is None for _, _, screen, _, _ in ready):
+            self._check_open_stickers = False
             return
 
-        claimed = []
+        claimed, claimed_stickers, to_close = [], [], []
         with locked_events(self.path) as (events, previous):
-            for key, sample, screen, first in ready:
+            for key, sample, screen, first, parentless in ready:
                 capture = sample["capture_id"]
                 old = events.get(key)
                 if old is None and screen is None:
@@ -386,10 +432,32 @@ class Monitor:
                     # from our first observation after that recorded boundary.
                     self.pending[key] = (sample["human_wait"], capture, capture)
                     continue
-                events[key] = {"screen": screen, "capture": capture}
-                if screen is not None:
+                entry = {"screen": screen, "capture": capture}
+                old_sticker = old.get("sticker") if (parentless and old and self.sticker_close is not None) else None
+                if parentless and screen is None and old_sticker:
+                    entry["sticker"] = old_sticker
+                elif parentless and screen is not None:
+                    if old_sticker:
+                        to_close.append((key, sample["project_key"], *old_sticker))
+                    req_id = "hw-" + secrets.token_hex(8)
+                    entry["sticker"] = [sample["name"], req_id]
+                    claimed_stickers.append((key, sample, req_id))
+                elif screen is not None:
                     claimed.append(sample)
+                events[key] = entry
+
+            if self.sticker_close is not None:
+                claimed_keys = {k for k, _, _ in claimed_stickers}
+                for key, entry in events.items():
+                    sticker = entry.get("sticker") if isinstance(entry, dict) else None
+                    if not sticker or key in claimed_keys:
+                        continue
+                    proj, _aid, gen, _parent = json.loads(key)
+                    if entry.get("screen") is None or (live_generations is not None and live_generations.get(sticker[0]) != gen):
+                        entry["screen"] = None
+                        to_close.append((key, proj, sticker[0], sticker[1]))
             save_events(self.path, events, previous)
+            self._check_open_stickers = any(isinstance(e, dict) and e.get("sticker") for e in events.values())
 
         for sample in claimed:
             try:
@@ -398,3 +466,33 @@ class Monitor:
                 status = "delivery_unknown"
             if status not in {"sent", "launch_failed"}:
                 logging.warning("Human-wait Mail for %s: %s", sample["name"], status)
+
+        done = []
+        for key, project, agent_name, req_id in to_close:
+            try:
+                status = self.sticker_close(project, agent_name, req_id)
+            except Exception:
+                status = "unconfirmed"
+            if status in {"closed", "not_found", "sender_unavailable"}:
+                done.append((key, agent_name, req_id))
+            else:
+                logging.warning("Human-wait sticker close for %s: %s", agent_name, status)
+
+        for key, sample, req_id in claimed_stickers:
+            try:
+                status = self.sticker_send(sample, sample["human_wait"], req_id)
+            except Exception:
+                status = "unconfirmed"
+            if status not in {"shown", "app_offline", "disabled", "unconfigured"}:
+                logging.warning("Human-wait sticker for %s: %s", sample["name"], status)
+            if status not in STICKER_KEEP_STATUSES:
+                done.append((key, sample["name"], req_id))
+
+        if done:
+            with locked_events(self.path) as (events, previous):
+                for key, agent_name, req_id in done:
+                    entry = events.get(key)
+                    if isinstance(entry, dict) and entry.get("sticker") == [agent_name, req_id]:
+                        entry.pop("sticker", None)
+                save_events(self.path, events, previous)
+                self._check_open_stickers = any(isinstance(e, dict) and e.get("sticker") for e in events.values())
