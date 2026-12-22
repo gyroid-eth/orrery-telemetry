@@ -378,6 +378,7 @@ def test_permission_options_use_the_saved_browser_when_chrome_is_stopped(
     monkeypatch.setattr(chrome_readiness, "personal_browser_status", readiness)
     monkeypatch.setattr(chrome_readiness, "personal_browser_reason",
                         lambda **_: ("Chrome is stopped", True))
+    server._managed_personal_status(browser, allow_cached=False)
     modes, unavailable, statuses = server._permission_browser_catalog()
     assert probed == [(browser, False)]
     for harness in ("claude-code", "codex"):
@@ -418,6 +419,7 @@ def test_temporary_only_devtools_does_not_hide_available_managed_permission(pref
     monkeypatch.setattr(child_tools, "ego_state", lambda *_: {"state": "not_installed"})
     assert server._patch_browser_prefs({"personal_browser": "brave"})[0] == 200
     monkeypatch.setattr(chrome_readiness, "_mac_state", lambda browser: state if browser == "brave" else "stopped")
+    server._managed_personal_status("brave", allow_cached=False)
     modes, unavailable, statuses = server._permission_browser_catalog()
     assert modes["codex"] == ["off", "temporary"]
     assert statuses["codex"]["state"] == state

@@ -14327,34 +14327,44 @@ def _reset_personal_browser_cache():
         _MANAGED_BROWSER_CACHE.clear()
 
 
-def _personal_browser_readiness(wsl, *, allow_cached):
-    """The platform probe result, reused briefly by display polling."""
-    key = (wsl, chrome_readiness.personal_browser_reason)
-    if allow_cached:
+def _browser_probe(cache, key, probe, allow_cached, unknown):
+    if not allow_cached:
+        result = probe()
         with _PERSONAL_BROWSER_CACHE_LOCK:
-            hit = _PERSONAL_BROWSER_CACHE.get(key)
-        if hit is not None and time.monotonic() - hit[0] < _PERSONAL_BROWSER_CACHE_TTL:
-            return hit[1]
-    # Spawn, Restart, and preflight always take this live path and refresh the
-    # display cache, so a Chrome setting change is visible immediately.
-    result = chrome_readiness.personal_browser_reason(wsl=wsl)
+            cache[key] = (time.monotonic(), result)
+        return result
+
+    def refresh():
+        try:
+            result = probe()
+        except Exception:
+            result = unknown
+        with _PERSONAL_BROWSER_CACHE_LOCK:
+            # A synchronous check or reset supersedes this display poll.
+            if cache.get(key) is pending:
+                cache[key] = (time.monotonic(), result)
+
     with _PERSONAL_BROWSER_CACHE_LOCK:
-        _PERSONAL_BROWSER_CACHE[key] = (time.monotonic(), result)
-    return result
+        hit = cache.get(key)
+        if hit and time.monotonic() - hit[0] < _PERSONAL_BROWSER_CACHE_TTL:
+            return hit[1]
+        pending = (math.inf, hit[1] if hit else unknown)
+        threading.Thread(target=refresh, daemon=True).start()
+        cache[key] = pending
+        return pending[1]
+
+
+def _personal_browser_readiness(wsl, *, allow_cached):
+    probe = chrome_readiness.personal_browser_reason
+    return _browser_probe(_PERSONAL_BROWSER_CACHE, (wsl, probe), lambda: probe(wsl=wsl),
+                          allow_cached, ("Browser readiness unknown", True))
 
 
 def _managed_personal_status(browser, *, allow_cached):
     wsl = _is_wsl()
-    key = (wsl, browser, chrome_readiness.personal_browser_status)
-    if allow_cached:
-        with _PERSONAL_BROWSER_CACHE_LOCK:
-            hit = _MANAGED_BROWSER_CACHE.get(key)
-        if hit is not None and time.monotonic() - hit[0] < _PERSONAL_BROWSER_CACHE_TTL:
-            return hit[1]
-    result = chrome_readiness.personal_browser_status(browser, wsl=wsl)
-    with _PERSONAL_BROWSER_CACHE_LOCK:
-        _MANAGED_BROWSER_CACHE[key] = (time.monotonic(), result)
-    return result
+    probe = chrome_readiness.personal_browser_status
+    return _browser_probe(_MANAGED_BROWSER_CACHE, (wsl, browser, probe), lambda: probe(browser, wsl=wsl),
+                          allow_cached, {"state": "unknown", "reason": "Browser readiness unknown", "unavailable": True})
 
 
 def _managed_personal_browser_supported():
