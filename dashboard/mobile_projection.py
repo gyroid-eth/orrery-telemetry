@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import json
 import re
+import sys
 import threading
 import time
 from collections import OrderedDict, deque
@@ -55,14 +56,37 @@ def pips(index, count):
 # Codex models carry six steps (or fewer) from the catalog; every other harness
 # uses the levels the desktop offers it (Claude's come from claude_models).
 CODEX_STANDARD = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+GEMINI_FALLBACK_EFFORTS = ('low', 'medium', 'high', 'xhigh')
 try:
-    from dashboard.codex_models import BUNDLED_EFFORTS as _CODEX_POLICY
+    if __package__:
+        from . import codex_models as _CODEX_MODELS
+    else:
+        import codex_models as _CODEX_MODELS
+    _CODEX_POLICY = _CODEX_MODELS.BUNDLED_EFFORTS
 except Exception:  # pragma: no cover - the catalog is optional at import time
+    _CODEX_MODELS = None
     _CODEX_POLICY = {}
 try:
-    from dashboard import claude_models as _CLAUDE_MODELS
+    if __package__:
+        from . import claude_models as _CLAUDE_MODELS
+    else:
+        import claude_models as _CLAUDE_MODELS
 except Exception:  # pragma: no cover
     _CLAUDE_MODELS = None
+
+
+def _gemini_runtime_module():
+    mod = sys.modules.get('_orrery_provider_dashboard_gemini')
+    if mod is not None:
+        return mod
+    try:
+        if __package__:
+            from . import gemini_provider_runtime as mod
+        else:
+            import gemini_provider_runtime as mod
+        return mod
+    except Exception:  # pragma: no cover - optional provider extension
+        return None
 
 
 def effort_levels(harness, model, efforts=None):
@@ -74,13 +98,29 @@ def effort_levels(harness, model, efforts=None):
     if isinstance(efforts, list) and efforts:
         return tuple(efforts)
     if harness == 'codex':
+        if _CODEX_MODELS is not None:
+            try:
+                catalog = _CODEX_MODELS.resolve_catalog(launcher=_CODEX_MODELS.LauncherPolicy())
+                policy = catalog.efforts.get(model or '')
+                if policy and policy.supported:
+                    return tuple(policy.supported)
+            except Exception:
+                pass
         policy = _CODEX_POLICY.get(model or '')
         return tuple(policy.supported) if policy else CODEX_STANDARD
     if harness == 'claude' and _CLAUDE_MODELS is not None:
         levels, _default = _CLAUDE_MODELS.effort_policy(model or '')
         return tuple(levels) or tuple(_CLAUDE_MODELS.EFFORT_LEVELS)
+    if harness == 'antigravity':
+        gemini_mod = _gemini_runtime_module()
+        if gemini_mod is not None and hasattr(gemini_mod, 'model_efforts_for'):
+            try:
+                return tuple(gemini_mod.model_efforts_for(model or None))
+            except Exception:
+                pass
+        return GEMINI_FALLBACK_EFFORTS
     if _CLAUDE_MODELS is not None:
-        # Antigravity, dsh and Hermes show the same low..max footer.
+        # dsh and Hermes show the same low..max footer.
         return tuple(_CLAUDE_MODELS.EFFORT_LEVELS)
     return ('low', 'medium', 'high', 'xhigh', 'max')
 

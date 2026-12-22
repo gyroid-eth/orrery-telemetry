@@ -65,7 +65,7 @@ Usage: spawn_gemini_child.sh [options] --resources "path1,path2" "<task>" [WORKD
 Options:
   --model MODEL           Antigravity model slug (default gemini-4-neon-high)
   --tools SPEC            macOS Computer use (screen, screen:read, or mcp:orrery-screen)
-  --effort LEVEL          low, medium, or high (default high)
+  --effort LEVEL          effort token such as low, medium, high, xhigh (default high)
   --resources CSV         resources to reserve before launch (required)
   --resource-ttl SEC      reservation TTL (default 14400)
   --worktree-base REV     worktree base revision (default current HEAD)
@@ -128,10 +128,15 @@ if [[ "$USE_WORKTREE" == false ]]; then
     exit 2
   fi
 fi
-case "$EFFORT" in
-  low|medium|high) ;;
-  *) echo "$PROG: invalid effort '$EFFORT' (expected low, medium, or high)" >&2; exit 2 ;;
-esac
+_ags_effort_ok() {
+  local LC_ALL=C
+  local re='^[a-z][a-z0-9_-]{0,31}$'
+  [[ "$1" =~ $re ]]
+}
+if ! _ags_effort_ok "$EFFORT"; then
+  echo "$PROG: invalid effort '$EFFORT' (expected lowercase effort token)" >&2
+  exit 2
+fi
 case "$RESOURCE_TTL" in
   ''|*[!0-9]*) echo "$PROG: --resource-ttl must be an integer" >&2; exit 2 ;;
 esac

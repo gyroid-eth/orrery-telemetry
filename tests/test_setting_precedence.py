@@ -287,8 +287,8 @@ def test_gemini_cli_default_validation_does_not_write(tmp_path, key, value):
     assert env_file.read_bytes() == before
 
 
-def test_gemini_saved_xhigh_can_be_cleared_without_disabling_launch_overrides(tmp_path):
-    home, chosen = _previous_install(tmp_path, GEMINI_EFFORT_SETTING="xhigh")
+def test_gemini_saved_invalid_effort_can_be_cleared_without_disabling_launch_overrides(tmp_path):
+    home, chosen = _previous_install(tmp_path, GEMINI_EFFORT_SETTING="INVALID")
     env_file = home / ".agentstack/env.sh"
     before = env_file.read_bytes()
     refused = _dry_run(home)
@@ -299,7 +299,7 @@ def test_gemini_saved_xhigh_can_be_cleared_without_disabling_launch_overrides(tm
 
     for args, environment in (
         ((), {"AGENTSTACK_GEMINI_EFFORT": ""}),
-        (("--reset-settings",), {"AGENTSTACK_GEMINI_EFFORT": "xhigh"}),
+        (("--reset-settings",), {"AGENTSTACK_GEMINI_EFFORT": "INVALID"}),
     ):
         recovered = _dry_run(home, *args, **environment)
         assert recovered.returncode == 0, recovered.stdout + recovered.stderr
@@ -308,10 +308,11 @@ def test_gemini_saved_xhigh_can_be_cleared_without_disabling_launch_overrides(tm
 
     argv = [str(ROOT / "bin" / "agent-start-gemini"), "--dry-run", chosen["PROJECT_KEY"]]
     invalid = subprocess.run(argv, env=_scrubbed_env(home), capture_output=True, text=True)
-    assert invalid.returncode != 0 and "expected low, medium, or high" in invalid.stderr
-    launch = subprocess.run(argv, env=_scrubbed_env(home, AGENTSTACK_GEMINI_EFFORT="medium"),
-                            capture_output=True, text=True, check=True)
-    assert "--effort medium" in launch.stdout
+    assert invalid.returncode != 0 and "expected lowercase effort token" in invalid.stderr
+    for override in ("medium", "xhigh"):
+        launch = subprocess.run(argv, env=_scrubbed_env(home, AGENTSTACK_GEMINI_EFFORT=override),
+                                capture_output=True, text=True, check=True)
+        assert f"--effort {override}" in launch.stdout
 
 
 @pytest.mark.parametrize("saved,args,live,expected", [

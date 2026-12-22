@@ -10,7 +10,7 @@
 # Env:
 #   AGENTSTACK_GEMINI_BIN      Antigravity CLI binary (default: agy)
 #   AGENTSTACK_GEMINI_MODEL    model slug (default: gemini-4-neon-high)
-#   AGENTSTACK_GEMINI_EFFORT   low|medium|high (default: high)
+#   AGENTSTACK_GEMINI_EFFORT   effort token (default: high)
 #
 # The launcher deliberately does not override Antigravity permission/sandbox
 # settings. Those remain user-owned in ~/.gemini/antigravity-cli/settings.json.
@@ -39,10 +39,14 @@ if [[ "${1:-}" == "--dry-run" ]]; then
   shift
 fi
 
-case "$GEMINI_EFFORT" in
-  low|medium|high) ;;
-  *) ags_die "invalid AGENTSTACK_GEMINI_EFFORT '$GEMINI_EFFORT' (expected low, medium, or high)" ;;
-esac
+_ags_effort_ok() {
+  local LC_ALL=C
+  local re='^[a-z][a-z0-9_-]{0,31}$'
+  [[ "$1" =~ $re ]]
+}
+if ! _ags_effort_ok "$GEMINI_EFFORT"; then
+  ags_die "invalid AGENTSTACK_GEMINI_EFFORT '$GEMINI_EFFORT' (expected lowercase effort token)"
+fi
 
 build_gemini_cmd() {
   local out

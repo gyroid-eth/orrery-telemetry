@@ -267,7 +267,8 @@ def test_spawn_catalog_exposes_gemini_provider(monkeypatch, tmp_path, platform, 
                        "default": cli_available, "reason": None if cli_available else "runtime_not_prepared"}],
         "models": ["gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low"],
         "default_model": "gemini-4-neon-high",
-        "efforts": ["low", "medium", "high", "xhigh"],
+        "model_source": "bundled",
+        "efforts": ["low", "medium", "high"],
         "model_efforts": {model: ["low", "medium", "high"] for model in (
             "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low")},
         "effort_default": "high",
@@ -2175,6 +2176,106 @@ def test_gemini_unsuffixed_model_rejects_xhigh_before_registration(gemini_env, m
         "ok": False, "error": "effort not allowed for provider gemini: xhigh"}
     assert not gemini_env.launches.mcp_calls
     assert not gemini_env.launches.launched
+
+
+def test_gemini_cli_order_model_source_and_dynamic_efforts(gemini_env, monkeypatch):
+    from dashboard import mobile_projection
+    discovered = (
+        "gemini-5-argon-high", "gemini-5-argon-max", "gemini-5-argon-low", "gemini-4-neon-high")
+    monkeypatch.setattr(server.codex_models, "resolve_launcher", lambda: server.codex_models.LauncherPolicy())
+    monkeypatch.setattr(gemini_runtime, "_discover_models", lambda: discovered)
+    monkeypatch.setattr(
+        server,
+        "_spawn_scientist_statuses",
+        lambda _adjectives, scientists: {name: "unknown" for name in scientists},
+    )
+    provider = next(p for p in server.spawn_names_payload(models_only=True)["providers"] if p["id"] == "gemini")
+    assert provider["model_source"] == "cli"
+    assert provider["default_model"] == "gemini-5-argon-high"
+    assert provider["models"][0] == "gemini-5-argon-high"
+    assert provider["model_efforts"]["gemini-5-argon-high"] == ["low", "high", "max"]
+    assert provider["efforts"] == ["low", "high", "max"]
+    assert provider["effort_default"] == "high"
+
+    # Poll helpers read in-memory cache with zero subprocess discovery calls.
+    monkeypatch.setattr(
+        gemini_runtime, "_discover_models",
+        lambda: pytest.fail("model_efforts_for(discover=False) must not spawn discovery"),
+    )
+    monkeypatch.setattr(gemini_runtime, "_CLI_CATALOG_CACHE", (("fixture", 0, 0), 1e12, discovered))
+    assert server._live_effort_levels("antigravity", "gemini-5-argon-high") == ("low", "high", "max")
+    assert mobile_projection.effort_levels("antigravity", "gemini-5-argon-high") == ("low", "high", "max")
+    assert gemini_runtime.model_efforts_for("gemini-unknown") == ("low", "high", "max")
+    assert gemini_runtime.model_efforts_for(None) == ("low", "high", "max")
+
+    # Empty cache falls back cleanly to _EFFORTS without spawning discovery.
+    monkeypatch.setattr(gemini_runtime, "_CLI_CATALOG_CACHE", None)
+    assert gemini_runtime.model_efforts_for("gemini-unknown") == gemini_runtime._EFFORTS
+    assert gemini_runtime.model_efforts_for(None) == gemini_runtime._EFFORTS
+
+    monkeypatch.setattr(gemini_runtime, "_discover_models", lambda: discovered)
+    result = server.do_spawn(_gemini_payload(
+        gemini_env, model="gemini-5-argon-high", effort="max", dry_run=True))
+    assert result["ok"] is True
+    assert result["model"] == "gemini-5-argon-max"
+    assert result["effort"] == "max"
+
+
+def test_gemini_shell_scripts_accept_dynamic_efforts_and_reject_unsafe(tmp_path):
+    repo = _make_repo(tmp_path)
+    home = tmp_path / "install"
+    fake_bin = tmp_path / "bin"
+    _executable(fake_bin / "agy", "#!/bin/sh\n")
+    _executable(fake_bin / "tmux", "#!/bin/sh\n")
+    hooks = home / "hooks"
+    hooks.mkdir(parents=True)
+    for helper in ("agentstack-gemini-child-mail", "agentstack-gemini-stream", "agentstack-gemini-mcp"):
+        _executable(home / "bin" / helper, "#!/bin/sh\n")
+    _executable(home / "bin/agentstack-preregister-child", "#!/bin/sh\nprintf '%s\\n' FixtureAgent\n")
+    _executable(hooks / "spawn_gemini_preregistered.sh", "#!/bin/sh\nexit 0\n")
+    base_env = {
+        **{k: v for k, v in os.environ.items() if not k.startswith("AGENTSTACK_")},
+        "HOME": str(tmp_path),
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "PARENT_AGENT": "FixtureParent",
+        "AGENTSTACK_HOME": str(home),
+        "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.gemini-adapter",
+        "AGENTSTACK_HOOKS_DIR": str(hooks),
+        "AGENTSTACK_RUNTIME_DIR": str(tmp_path / "runtime"),
+        "AGENTSTACK_PROJECT_KEY": "/fixture-project",
+        "AGENTSTACK_PYTHON": sys.executable,
+    }
+    child_script = ROOT / "hooks" / "spawn_gemini_child.sh"
+    start_script = ROOT / "bin" / "agent-start-gemini"
+    for good in ("xhigh", "max", "none"):
+        r_child = _REAL_RUN(
+            ["/bin/bash", str(child_script), "--effort", good, "--resources", "src/**", "task", str(repo)],
+            env=base_env, text=True, capture_output=True, timeout=15)
+        assert r_child.returncode == 0, f"spawn_gemini_child rejected {good}: {r_child.stderr}"
+        r_start = _REAL_RUN(
+            ["/bin/bash", str(start_script), "--dry-run", str(repo)],
+            env={**base_env, "AGENTSTACK_GEMINI_EFFORT": good}, text=True, capture_output=True, timeout=15)
+        assert r_start.returncode == 0, f"agent-start-gemini rejected {good}: {r_start.stderr}"
+        prereg_dir = tmp_path / f"prereg-{good}"
+        prereg_dir.mkdir()
+        r_prereg = _adapter_run(prereg_dir, "src/**,/etc/**", effort=good)
+        _out, err = r_prereg.proc.communicate(timeout=15)
+        assert "invalid effort" not in err, f"spawn_gemini_preregistered rejected {good}: {err}"
+    for bad in ("bad;rm", "HIGH", "a b", ""):
+        r_child = _REAL_RUN(
+            ["/bin/bash", str(child_script), "--effort", bad, "--resources", "src/**", "task", str(repo)],
+            env=base_env, text=True, capture_output=True, timeout=15)
+        assert r_child.returncode == 2, f"spawn_gemini_child accepted {bad!r}"
+        if bad:
+            r_start = _REAL_RUN(
+                ["/bin/bash", str(start_script), "--dry-run", str(repo)],
+                env={**base_env, "AGENTSTACK_GEMINI_EFFORT": bad}, text=True, capture_output=True, timeout=15)
+            assert r_start.returncode != 0, f"agent-start-gemini accepted {bad!r}"
+    prereg_bad_dir = tmp_path / "prereg-bad"
+    prereg_bad_dir.mkdir()
+    r_prereg_bad = _adapter_run(prereg_bad_dir, "src/**", effort="bad;rm")
+    _out, err = r_prereg_bad.proc.communicate(timeout=15)
+    assert r_prereg_bad.proc.returncode == 2 and "invalid effort" in err
 
 
 @pytest.mark.parametrize("model", [

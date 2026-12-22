@@ -824,13 +824,15 @@ def test_harness_and_effort_cross_the_projection_only_as_known_values():
     ('claude', 'claude-opus-4-5-20251101', 'xhigh', 5, 3),
     ('claude', 'claude-sonnet-4-6-20260101', 'high', 4, 2),
     ('codex', 'gpt-6-sol', 'xhigh', 6, 3),
-    ('antigravity', 'gemini-3-pro', 'high', 5, 2),
+    ('antigravity', 'gemini-3-pro', 'high', 4, 2),
     ('dsh', 'deepseek-v4', 'high', 5, 2),
     ('hermes', 'hermes-4-70b', 'high', 5, 2),
 ])
-def test_scrubber_stops_come_from_the_model_ladder(harness, model, effort, count, index):
+def test_scrubber_stops_come_from_the_model_ladder(monkeypatch, harness, model, effort, count, index):
     """The thumb sits on the same ladder the header's pips are drawn from."""
+    from dashboard import gemini_provider_runtime
     from dashboard.mobile_projection import project_agent
+    monkeypatch.setattr(gemini_provider_runtime, '_discover_models', lambda: ())
     projected = project_agent(dict(name='Alpha', harness_kind=harness, model=model, model_raw=model,
                                    effort=effort, running=True))
     assert projected['effort_count'] == count

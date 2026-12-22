@@ -45,14 +45,14 @@ def cache(rows=None, *, age=0, **extra):
     return path
 
 
-def test_fresh_cache_adds_gpt6_and_unknown_future_models_without_changing_default():
+def test_fresh_cache_adds_gpt6_and_unknown_future_models_and_follows_top_model():
     cache([row("gpt-9-future.1"), row("gpt-6-luna", ("low", "medium", "high", "xhigh", "max")), row()])
     catalog = models.resolve_catalog()
     assert catalog.source == "local_cache"
-    assert "gpt-9-future.1" in catalog.models
+    assert catalog.models[0] == "gpt-9-future.1"
     assert "gpt-6-sol" in catalog.models and "gpt-6-luna" in catalog.models
     provider = models.provider_catalog()
-    assert provider["default_model"] == "gpt-6.1-sol"
+    assert provider["default_model"] == "gpt-9-future.1"
     assert "ultra" not in provider["model_efforts"]["gpt-6-luna"]
     assert "ultra" in provider["model_efforts"]["gpt-6-sol"]
 
@@ -138,7 +138,7 @@ def test_listed_models_come_first_and_use_stable_cache_priority(use_priority):
     assert catalog.models[:len(expected)] == tuple(expected)
     assert "gpt-6-luna" in catalog.models[len(expected):]
     assert "gpt-hidden" not in catalog.models
-    assert catalog.default_model == models.DEFAULT_MODEL
+    assert catalog.default_model == expected[0]
 
 
 def test_discovery_uses_only_selected_catalog_file(monkeypatch):
@@ -395,17 +395,57 @@ def test_changed_effort_schema_never_advertises_unvalidated_tiers(bad_levels):
     assert "gpt-future" not in models.resolve_catalog().models
 
 
-def test_unknown_reasoning_tier_keeps_the_model_and_is_not_advertised():
-    cache([row("gpt-9-astra", ("low", "high", "xhigh", "persistent")),
+def test_discovered_reasoning_tiers_are_kept_and_invalid_tokens_dropped():
+    cache([row("gpt-9-astra", ("low", "high", "xhigh", "persistent", "bad;rm", "UPPER", "has space")),
            row("gpt-9-perpetual", ("persistent",))])
     catalog = models.resolve_catalog()
     assert "gpt-9-astra" in catalog.models and "gpt-9-perpetual" in catalog.models
     assert catalog.efforts["gpt-9-astra"] == models.EffortPolicy(
-        ("low", "high", "xhigh"), models.DEFAULT_EFFORT)
-    assert catalog.efforts["gpt-9-perpetual"] == models.EffortPolicy((), "")
+        ("low", "high", "xhigh", "persistent"), models.DEFAULT_EFFORT)
+    assert catalog.efforts["gpt-9-perpetual"] == models.EffortPolicy(("persistent",), "persistent")
     provider = models.provider_catalog()
-    assert "persistent" not in provider["model_efforts"]["gpt-9-astra"]
-    assert provider["model_efforts"]["gpt-9-perpetual"] == []
+    assert "persistent" in provider["efforts"]
+    assert provider["model_efforts"]["gpt-9-astra"] == ["low", "high", "xhigh", "persistent"]
+    assert provider["model_efforts"]["gpt-9-perpetual"] == ["persistent"]
+    assert models.resolve_effort("gpt-9-astra", "persistent") == "persistent"
+    with pytest.raises(ValueError, match="reasoning effort"):
+        models.resolve_effort("gpt-9-astra", "bad;rm")
+
+
+def test_top_priority_future_model_sets_default_and_exposes_live_efforts(monkeypatch):
+    from dashboard import mobile_projection, server as core_server
+    cache([
+        row("gpt-6.1-sol", priority=2),
+        row("gpt-7-nova", ("low", "medium", "high", "xhigh", "max", "ultra", "persistent", "hyper", "bad;rm"), priority=1),
+    ], client_version="0.159.1")
+    catalog = models.resolve_catalog()
+    provider = models.provider_catalog()
+    assert catalog.default_model == "gpt-7-nova"
+    assert catalog.models[0] == "gpt-7-nova"
+    assert provider["default_model"] == "gpt-7-nova"
+    assert provider["model_source"] == "local_cache"
+    assert "persistent" in provider["efforts"] and "hyper" in provider["efforts"]
+    assert "bad;rm" not in provider["efforts"]
+    assert provider["model_efforts"]["gpt-7-nova"] == [
+        "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "hyper"]
+    assert models.resolve_effort("gpt-7-nova", "persistent") == "persistent"
+    assert models.resolve_effort("gpt-7-nova", "hyper") == "hyper"
+    with pytest.raises(ValueError, match="reasoning effort"):
+        models.resolve_effort("gpt-7-nova", "bad;rm")
+    assert "persistent" in core_server._live_effort_levels("codex", "gpt-7-nova")
+    assert "hyper" in core_server._live_effort_levels("codex", "gpt-7-nova")
+    assert "persistent" in mobile_projection.effort_levels("codex", "gpt-7-nova")
+    assert "hyper" in mobile_projection.effort_levels("codex", "gpt-7-nova")
+    # Old CLI must not upgrade default beyond FALLBACK_MODEL from a newer cache.
+    monkeypatch.setattr(models, "cli_version", lambda: (0, 158, 0))
+    old_catalog = models.resolve_catalog()
+    assert old_catalog.default_model == models.FALLBACK_MODEL
+    # Fresh cache hiding DEFAULT_MODEL while listing gpt-7-nova drops DEFAULT_MODEL from models.
+    monkeypatch.setattr(models, "cli_version", lambda: (0, 159, 1))
+    cache([row("gpt-7-nova", priority=1), row(models.DEFAULT_MODEL, visibility="hide")], client_version="0.159.1")
+    hidden_catalog = models.resolve_catalog()
+    assert hidden_catalog.default_model == "gpt-7-nova"
+    assert models.DEFAULT_MODEL not in hidden_catalog.models
 
 
 @pytest.mark.parametrize("efforts, default, expected", [
@@ -539,9 +579,11 @@ def test_fresh_cache_hiding_bundled_models_removes_them_from_menu_and_fold():
     assert "gpt-6-astra" in catalog.models  # not mentioned by the cache: bundled candidate stays
 
 
-def test_hidden_default_stays_as_the_fixed_contract():
+def test_hidden_default_is_suppressed_when_cache_lists_another_model():
     cache([row("gpt-6-astra"), row(models.DEFAULT_MODEL, visibility="hide")])
-    assert models.DEFAULT_MODEL in models.resolve_catalog().models
+    catalog = models.resolve_catalog()
+    assert catalog.default_model == "gpt-6-astra"
+    assert models.DEFAULT_MODEL not in catalog.models
 
 
 def test_expired_cache_does_not_hide_bundled_models():
@@ -585,36 +627,29 @@ def test_cli_version_caps_default_and_cache_can_lower_it(monkeypatch, version):
 
 
 @pytest.mark.parametrize("age", [0, models.CACHE_TTL_SECONDS, models.CACHE_TTL_SECONDS + 1, 86_400])
-def test_free_account_cache_lowers_implicit_default_and_notifies(age):
-    path = cache([row("gpt-5.6-luna"), row("gpt-5.6-terra"), row("gpt-6-luna"),
-                  row("gpt-reserve"), row("gpt-5.5"), {"slug": "codex-auto-review"}],
-                 age=age, identity="opaque-free-account")
+def test_free_account_cache_follows_top_listed_model(age):
+    cache([row("gpt-5.6-luna"), row("gpt-5.6-terra"), row("gpt-6-luna"),
+           row("gpt-reserve"), row("gpt-5.5"), {"slug": "codex-auto-review"}],
+          age=age, identity="opaque-free-account")
     catalog = models.resolve_catalog()
-    assert models.normalize_model() == "gpt-6-luna"
+    assert models.normalize_model() == "gpt-5.6-luna"
     if age <= models.CACHE_TTL_SECONDS:
         with pytest.raises(ValueError, match="no eligible sol"):
             models.normalize_model(" SoL ")
     else:
         assert models.normalize_model(" SoL ") == models.DEFAULT_MODEL
-    assert catalog.default_model == models.provider_catalog()["default_model"] == "gpt-6-luna"
+    assert catalog.default_model == models.provider_catalog()["default_model"] == "gpt-5.6-luna"
     assert catalog.default_model not in catalog.overflow
-    assert "from gpt-6.1-sol to gpt-6-luna" in catalog.note
-    assert "does not contain" in catalog.note
-    assert models.provider_catalog()["model_note"] == catalog.note
-    if age > models.CACHE_TTL_SECONDS:
-        assert "stale" in catalog.note
-        assert json.loads(path.read_text())["fetched_at"] in catalog.note
-        assert "Start codex once" in catalog.note
-        assert "gpt-reserve" in catalog.models
-        assert catalog.source == "local_cache"
-    else:
-        assert "fresh" in catalog.note
-        assert "gpt-reserve" in catalog.models
+    assert catalog.note == ""
+    assert models.provider_catalog()["model_note"] == ""
+    assert "gpt-reserve" in catalog.models
+    assert catalog.source == "local_cache"
 
 
 @pytest.mark.parametrize("age", [0, 86_400])
-def test_paid_account_cache_keeps_preferred_default(age):
-    cache([row("gpt-6-luna"), row("gpt-6-sol"), row(), row("gpt-6-astra")],
+def test_paid_account_cache_follows_cache_priority_order(age):
+    cache([row("gpt-6-luna", priority=3), row("gpt-6-sol", priority=2),
+           row(priority=1), row("gpt-6-astra", priority=4)],
           age=age, identity="opaque-paid-account")
     assert models.normalize_model() == models.normalize_model("sol") == models.DEFAULT_MODEL
     assert models.provider_catalog()["model_note"] == ""
@@ -654,8 +689,8 @@ def test_stale_snapshot_adds_only_ids_without_hiding_bundled_models_or_overridin
     cache([row("gpt-6-luna", ("medium",)), row("gpt-6-sol", visibility="hide"),
            row("gpt-new-cache-only")], age=86_400)
     catalog = models.resolve_catalog()
-    # Presence includes hidden IDs, so the next Sol is preferred over Luna.
-    assert catalog.default_model == "gpt-6-sol"
+    # Stale listed choices put the top-priority listed model first without stale effort overrides.
+    assert catalog.default_model == "gpt-6-luna"
     assert "gpt-new-cache-only" in catalog.models
     assert "gpt-6-sol" in catalog.models
     assert catalog.efforts["gpt-6-luna"] == models.BUNDLED_EFFORTS["gpt-6-luna"]

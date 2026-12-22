@@ -34,6 +34,8 @@ _DEFAULT_MODELS = (
 )
 _UNSUFFIXED_EFFORTS = ("low", "medium", "high")
 _EFFORTS = (*_UNSUFFIXED_EFFORTS, "xhigh")
+_EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+_EFFORT_TOKEN_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # Adjustable Dashboard models require an explicit effort.
 CAPABILITIES = {
     "effort": True,
@@ -168,32 +170,102 @@ def _discover_models() -> tuple[str, ...]:
 # --------------------------------------------------------------------------- #
 # Catalog / model policy
 # --------------------------------------------------------------------------- #
-def _gemini_models(base: Any, *, discover: bool = True) -> tuple[list[str], str]:
-    """Return suggested models, or the explicit operator allow-list."""
+def _override_models() -> list[str]:
     values: list[str] = []
     for raw in os.environ.get("AGENTSTACK_GEMINI_MODELS", "").split(","):
         value = raw.strip()
         if value and value not in values:
             values.append(value)
+    return values
+
+
+def _ordered_efforts(values: list[str] | tuple[str, ...]) -> list[str]:
+    known = [effort for effort in _EFFORT_ORDER if effort in values]
+    extra: list[str] = []
+    for effort in values:
+        if effort not in _EFFORT_ORDER and effort not in extra:
+            extra.append(effort)
+    return known + extra
+
+
+def _derive_efforts(models: list[str]) -> tuple[dict[str, list[str]], list[str]]:
+    family_suffixes: dict[str, list[str]] = {}
+    family_has_known: set[str] = set()
+    for model in models:
+        if _fixed_effort(model):
+            continue
+        family, separator, suffix = model.rpartition("-")
+        if not separator or not family or _EFFORT_TOKEN_RE.fullmatch(suffix) is None:
+            continue
+        suffixes = family_suffixes.setdefault(family, [])
+        if suffix not in suffixes:
+            suffixes.append(suffix)
+        if suffix in _EFFORT_ORDER:
+            family_has_known.add(family)
+    model_efforts: dict[str, list[str]] = {}
+    discovered_all: list[str] = []
+    for model in models:
+        if _fixed_effort(model):
+            model_efforts[model] = []
+            continue
+        family, separator, suffix = model.rpartition("-")
+        if (separator and family in family_has_known
+                and _EFFORT_TOKEN_RE.fullmatch(suffix) is not None):
+            levels = _ordered_efforts(family_suffixes[family])
+        else:
+            levels = list(_UNSUFFIXED_EFFORTS)
+        model_efforts[model] = levels
+        for level in levels:
+            if level not in discovered_all:
+                discovered_all.append(level)
+    efforts = _ordered_efforts(discovered_all) if discovered_all else list(_EFFORTS)
+    return model_efforts, efforts
+
+
+def _cached_models() -> tuple[str, ...]:
+    with _CLI_CATALOG_LOCK:
+        cached = _CLI_CATALOG_CACHE
+        return cached[2] if cached is not None else ()
+
+
+def model_efforts_for(model: str | None = None, *, discover: bool = False) -> tuple[str, ...]:
+    """Return catalog-derived efforts for model without spawning a CLI probe by default."""
+    override = _override_models()
+    if override:
+        catalog_models = override
+        has_catalog = True
+    else:
+        discovered = _discover_models() if discover else _cached_models()
+        catalog_models = list(discovered or _DEFAULT_MODELS)
+        has_catalog = bool(discovered)
+    model_efforts, efforts = _derive_efforts(catalog_models)
+    if model and model in model_efforts:
+        return tuple(model_efforts[model]) if _fixed_effort(model) else tuple(model_efforts[model] or _EFFORTS)
+    return tuple(efforts) if has_catalog else tuple(_EFFORTS)
+
+
+def _gemini_models_with_source(base: Any, *, discover: bool = True) -> tuple[list[str], str, str]:
+    """Return suggested models, error, and model source."""
+    values = _override_models()
     discovered = _discover_models() if discover and not values else ()
-    if discovered:
-        # Keep the familiar default first when the CLI offers it. The account
-        # catalog is authoritative when a fallback model has been withdrawn.
-        preferred = (model for model in _DEFAULT_MODELS if model in discovered)
-        discovered = tuple(dict.fromkeys((*preferred, *discovered)))
-    models = values or list(discovered or _DEFAULT_MODELS)
+    if values:
+        models, source = values, "override"
+    elif discovered:
+        models, source = list(discovered), "cli"
+    else:
+        models, source = list(_DEFAULT_MODELS), "bundled"
     native = (
         ("claude", set(base._SPAWN_MODELS)),
         ("codex", set(base._codex_models())),
     )
     for model in models:
         if _MODEL_RE.fullmatch(model) is None:
-            return [], f"invalid model id for provider gemini: {model!r}"
+            return [], f"invalid model id for provider gemini: {model!r}", source
         if model.startswith("gpt-"):
             return [], (
                 "model allow-list for provider gemini collides with "
                 f"provider codex: {model}"
-            )
+            ), source
         for provider, ids in native:
             if model in ids or (provider == "claude" and model.startswith("claude-")):
                 # A shared id would make the model string ambiguous for every
@@ -201,26 +273,25 @@ def _gemini_models(base: Any, *, discover: bool = True) -> tuple[list[str], str]
                 return [], (
                     "model allow-list for provider gemini collides with "
                     f"provider {provider}: {model}"
-                )
-    return models, ""
+                ), source
+    return models, "", source
+
+
+def _gemini_models(base: Any, *, discover: bool = True) -> tuple[list[str], str]:
+    """Return suggested models, or the explicit operator allow-list."""
+    models, error, _source = _gemini_models_with_source(base, discover=discover)
+    return models, error
 
 
 def _fixed_effort(model: str) -> bool:
     return model == "gemini-pro-orchestrator" or model.startswith("gemini-pro-orchestrator-")
 
 
-def _catalog_item(models: list[str]) -> dict:
-    available = set(models)
+def _catalog_item(models: list[str], *, model_source: str = "bundled") -> dict:
     cli_available = bool(_gemini_cli())
-    model_efforts = {}
-    for model in models:
-        if _fixed_effort(model):
-            model_efforts[model] = []
-            continue
-        family, separator, level = model.rpartition("-")
-        model_efforts[model] = ([effort for effort in _EFFORTS
-                                 if f"{family}-{effort}" in available]
-                                if separator and level in _EFFORTS else list(_UNSUFFIXED_EFFORTS))
+    model_efforts, efforts = _derive_efforts(models)
+    first_efforts = model_efforts.get(models[0], ()) if models else ()
+    effort_default = "high" if "high" in first_efforts else (first_efforts[0] if first_efforts else "")
     return {
         "id": PROVIDER_ID,
         "label": "Antigravity",
@@ -229,11 +300,12 @@ def _catalog_item(models: list[str]) -> dict:
                        "default": cli_available, "reason": None if cli_available else "runtime_not_prepared"}],
         "models": list(models),
         "default_model": models[0],
-        "efforts": list(_EFFORTS),
+        "model_source": model_source,
+        "efforts": efforts,
         "model_efforts": model_efforts,
         # A required effort can still have a catalog default: the New agent
         # controls preselect it, while validation keeps refusing an omitted one.
-        "effort_default": "high",
+        "effort_default": effort_default,
         "provider_key": "google",
         "capabilities": {**CAPABILITIES, "standalone": sys.platform in {"darwin", "linux"},
                          "worktree_required": sys.platform not in {"darwin", "linux"}},
@@ -740,15 +812,20 @@ class _Integration:
             self._ui_key, self._ui_error = key, error
         return error
 
-    def availability(self, *, discover: bool = True) -> tuple[list[str], str]:
-        """Return the models, or why Gemini fails closed."""
-        models, error = _gemini_models(self.base, discover=discover)
+    def availability_with_source(self, *, discover: bool = True) -> tuple[list[str], str, str]:
+        """Return the models, error, and model source."""
+        models, error, source = _gemini_models_with_source(self.base, discover=discover)
         if not error:
             error = self.ui_error()
         if error:
             self.report(error)
-            return [], error
-        return models, ""
+            return [], error, source
+        return models, "", source
+
+    def availability(self, *, discover: bool = True) -> tuple[list[str], str]:
+        """Return the models, or why Gemini fails closed."""
+        models, error, _source = self.availability_with_source(discover=discover)
+        return models, error
 
 
 def _install_catalog(base: Any, integration: _Integration) -> None:
@@ -763,10 +840,10 @@ def _install_catalog(base: Any, integration: _Integration) -> None:
         if any(isinstance(item, dict) and item.get("id") == PROVIDER_ID
                for item in providers):
             return payload
-        models, error = integration.availability()
+        models, error, source = integration.availability_with_source()
         if error:
             return payload
-        provider = _catalog_item(models)
+        provider = _catalog_item(models, model_source=source)
         if provider["harnesses"][0]["available"]:
             _, reason = _runtime_requirements(base)
             if reason:
@@ -840,9 +917,26 @@ def _install_spawn(base: Any, integration: _Integration) -> None:
                                 "missing": ["effort", "resources"]}
                     return {"ok": False, "error": "effort required for provider gemini"}
                 effort = "high"
+            if _EFFORT_TOKEN_RE.fullmatch(effort) is None:
+                return {"ok": False, "error": f"effort not allowed for provider gemini: {effort}"}
+            model_efforts, catalog_efforts = _derive_efforts(models)
             family, separator, model_effort = model.rpartition("-")
-            suffixed = bool(separator) and model_effort in _EFFORTS
-            if effort not in (_EFFORTS if suffixed else _UNSUFFIXED_EFFORTS):
+            suffixed = bool(separator) and (
+                model_effort in _EFFORT_ORDER
+                or (model in model_efforts and model_effort in model_efforts[model])
+            )
+            if suffixed:
+                if verified:
+                    allowed_efforts = set(model_efforts.get(model, ())) | set(catalog_efforts) | set(_EFFORT_ORDER)
+                elif model in model_efforts:
+                    allowed_efforts = set(model_efforts[model])
+                else:
+                    allowed_efforts = set(catalog_efforts) | set(_EFFORT_ORDER)
+            elif model in model_efforts:
+                allowed_efforts = set(model_efforts[model])
+            else:
+                allowed_efforts = set(catalog_efforts) | set(_EFFORT_ORDER)
+            if effort not in allowed_efforts:
                 return {"ok": False, "error": f"effort not allowed for provider gemini: {effort}"}
             # The UI keeps a native catalog ID for each model family.
             if suffixed:
