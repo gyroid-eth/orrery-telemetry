@@ -972,6 +972,10 @@ API 71 では、New Agent または `POST /api/spawn` で `harness: "dsh"` を�
 - `auto-review` は実験的な reviewer を読み込み、Workspace で開始します。dsh 内で `/permission auto` を実行すると、対象 tool 呼び出しごとにモデルへのリクエストを追加します。許可された操作は dsh の sandbox なしで実行され、reviewer が拒否した操作は人に承認を求めます。
 - `danger-full-access` （新規起動の既定）は dsh の sandbox と承認プロンプトを外します。操作は OS ユーザーの権限で実行されます。
 
+<a id="dsh-worktree-git"></a>
+
+`workspace-write` の dsh の子を worktree で起動すると、`git add` と `git commit` にも承認が必要です。worktree の git の記録は元のリポジトリの `.git` にあり、作業フォルダの外への書き込みになるためです。Codex の子はこの `.git` を書き込み先に加えて起動するので、`workspace-write` でも commit できます。現在の dsh には、書き込み先を加える設定がありません。commit は親が行うか、子を `danger-full-access` で起動してください。
+
 managed resume では保存した起動モードを復元します。Auto review は native 履歴に Auto が記録されていればそのセッションで復元し、それ以外は Workspace から開始します。新しいセッションでは改めて `/permission auto` を実行します。
 
 `harness: "hermes"` では任意フィールド `hermes_permission` を指定できます。値は次の 2 つです。省略時は `AGENTSTACK_CHILD_SANDBOX` の設定に従います（既定は off = ローカル端末、New Agent の表示は「Use setting」）。ほかのハーネスでの指定や、`null` を含む不正な値は起動前に `invalid_hermes_permission` で拒否します。

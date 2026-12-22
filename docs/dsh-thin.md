@@ -38,7 +38,7 @@ New Agent の **DSH APPROVALS** と [spawn API](api.md#post-apispawn) は、Work
 
 Auto review は固定版に同梱された `@deepseek-ai/dsh-experimental-auto-review` を profile に追加します。起動時は Workspace で、画面で `/permission auto` を実行すると有効になります。Auto が保存された native セッションは、同じ reviewer を読み込んで再開します。新規セッションや Auto が記録されていないセッションは Workspace で始まります。reviewer の登録が失われたり、Auto review で起動したセッションが Full access に切り替わったりした場合は tool の実行を拒否します。
 
-Full access（`danger-full-access`）は新規起動の既定で、dsh の sandbox と承認プロンプトを外します。制限するには New Agent で Workspace を選ぶか、env.sh で `AGENTSTACK_DSH_APPROVAL_MODE=workspace-write` を設定します。作業フォルダ外の承認が頻出するときは、子が実際に変更するファイルを含むフォルダを cwd に選ぶと、sandbox の拡張要求を減らせます。
+Full access（`danger-full-access`）は新規起動の既定で、dsh の sandbox と承認プロンプトを外します。制限するには New Agent で Workspace を選ぶか、env.sh で `AGENTSTACK_DSH_APPROVAL_MODE=workspace-write` を設定します。作業フォルダ外の承認が頻出するときは、子が実際に変更するファイルを含むフォルダを cwd に選ぶと、sandbox の拡張要求を減らせます。Workspace の子が worktree で commit するときは、[git の承認](api.md#dsh-worktree-git)が必要です。
 
 ## モデルの画像入力
 

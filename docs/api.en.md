@@ -959,6 +959,10 @@ API 71 adds optional `dsh_approval_mode` to New Agent and `POST /api/spawn` for 
 - `auto-review` loads the experimental reviewer and starts in Workspace mode. Run `/permission auto` in dsh to activate it. The reviewer adds a model request per supported tool call. Approved calls execute without the dsh sandbox. A reviewer denial asks the operator for approval.
 - `danger-full-access` is the default for new launches. It disables the dsh sandbox and approval prompts. Tools run with the OS user's permissions.
 
+<a id="dsh-worktree-git"></a>
+
+A dsh child launched in a worktree with `workspace-write` also needs approval for `git add` and `git commit`. A worktree keeps its Git data in the source repository's `.git`, which is outside the working directory. Codex children are launched with that `.git` as an extra writable directory, so they can commit in `workspace-write`. The current dsh has no setting for extra writable directories. Have the parent commit, or launch the child with `danger-full-access`.
+
 Managed resume restores the saved launch choice. Auto review resumes active when the native session recorded Auto as its current preset. Otherwise it starts in Workspace mode. Run `/permission auto` again in a new session.
 
 For `harness: "hermes"`, New Agent and `POST /api/spawn` accept optional `hermes_permission`. When omitted, Hermes follows `AGENTSTACK_CHILD_SANDBOX` (default off = local terminal; the UI label is **Use setting**). Specifying `hermes_permission` for another harness or passing any value outside the two below (including `null`) is rejected before launch with `invalid_hermes_permission`.
