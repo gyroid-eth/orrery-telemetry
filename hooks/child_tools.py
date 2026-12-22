@@ -1451,6 +1451,17 @@ def claude_sandbox_flags(flags: list[str], *, sandbox: bool, cwd: str) -> list[s
     return [*flags[:index], json.dumps(settings, separators=(",", ":")), *flags[index + 1:]]
 
 
+def claude_child_flags(flags: list[str], spec: dict, *, sandbox: bool, cwd: str) -> list[str]:
+    """Apply the same delegated-only policy on launch and resume."""
+    flags = claude_sandbox_flags(flags, sandbox=sandbox, cwd=cwd)
+    if spec.get("tools", {}).get("claude_extras") is not True:
+        if "--disallowed-tools" in flags:
+            flags[flags.index("--disallowed-tools") + 1] += "," + ",".join(CLAUDE_EXTRAS)
+        else:
+            flags += ["--disallowed-tools", ",".join(CLAUDE_EXTRAS)]
+    return flags
+
+
 def claude_chrome_allowed_tools() -> list[str]:
     """Known Claude in Chrome tools approved only for a Chrome launch."""
     return [f"mcp__claude-in-chrome__{tool}" for tool in CLAUDE_CHROME_TOOLS]
@@ -2707,12 +2718,7 @@ def main(argv: list[str]) -> int:
                                  legacy_ego_spawn=args.ego_legacy_spawn)
             flags = result["flags"]
             if args.child_sandbox is not None:
-                flags = claude_sandbox_flags(flags, sandbox=args.child_sandbox == "on", cwd=args.cwd)
-                if not spec["tools"].get("claude_extras"):
-                    if "--disallowed-tools" in flags:
-                        flags[flags.index("--disallowed-tools") + 1] += "," + ",".join(CLAUDE_EXTRAS)
-                    else:
-                        flags += ["--disallowed-tools", ",".join(CLAUDE_EXTRAS)]
+                flags = claude_child_flags(flags, spec, sandbox=args.child_sandbox == "on", cwd=args.cwd)
             sys.stdout.write(shlex.join(flags) + "\n")
             return 0
         if args.command in ("ego-prepare", "ego-shell-prefix"):

@@ -4,8 +4,8 @@ or with a tools selection (--base / --tools, hooks/child_tools.py).
 
 A record says "this Claude conversation was started with --chrome, and this is
 the browser it was told to use", and (version 3) which base and tools it was
-given. Version 4 records an explicit resume replacement, including an empty
-selection. It holds no credential. Version 2 records (Chrome only) are still read;
+given. Version 4 also records non-restrictive selections (extras alone or
+an explicit reset). It holds no credential. Version 2 records (Chrome only) are still read;
 their base is "default".
 
 Records are bound to one conversation, never to an agent name alone, so a later
@@ -56,7 +56,7 @@ import sys
 import tempfile
 
 VERSION = 2          # Chrome only (unchanged, still written without a selection)
-RESUME_TOOLS_VERSION = 4  # explicit replacement, including an empty selection
+RESUME_TOOLS_VERSION = 4  # explicit selection, including extras alone or an empty replacement
 TOOLS_VERSION = 3    # adds claude_chrome false/true, base and tools
 DEVICE_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 TOKEN_RE = re.compile(r"[A-Za-z0-9-]{8,128}")
@@ -318,9 +318,12 @@ def prepare(directory: str, agent: str, launch_id: str, device: str,
                 tools.merge_chrome(spec, chrome, device)
         except (ValueError, AttributeError, tools.ToolsError) as exc:
             raise RecordError(f"invalid tools: {exc}") from exc
-        if not chrome and not tools.restrictive(spec):
+        # Explicit extras alone select tools without restricting MCP servers.
+        restrictive = tools.restrictive(spec)
+        extras_only = not restrictive and spec["tools"].get("claude_extras")
+        if not chrome and not restrictive and not extras_only:
             raise RecordError("nothing to record")
-        state.update(version=TOOLS_VERSION, claude_chrome=chrome,
+        state.update(version=RESUME_TOOLS_VERSION if extras_only else TOOLS_VERSION, claude_chrome=chrome,
                      chrome_device=device if chrome else "", **spec)
     _write(pending_path(directory, agent, launch_id), state)
 

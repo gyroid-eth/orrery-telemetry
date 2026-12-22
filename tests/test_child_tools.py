@@ -928,7 +928,7 @@ def test_launcher_default_disables_the_claude_sandbox(tmp_path):
     assert any("--tools claude-extras" in item for item in _new_session(env))
 
 
-def test_delegator_can_restore_claude_extras(tmp_path):
+def test_delegator_can_restore_claude_extras(tmp_path, monkeypatch):
     payload = {"tools": {"claude_extras": True}}
     flags, error = server._spawn_tools_args(payload, "claude", False, "")
     assert not error and flags == ("--tools", "claude-extras")
@@ -938,6 +938,12 @@ def test_delegator_can_restore_claude_extras(tmp_path):
     assert result.returncode == 0, result.stderr
     assert all(name not in _inner(env) for name in child_tools.CLAUDE_EXTRAS)
     assert not any("--tools claude-extras" in item for item in _new_session(env))
+    record, = _records(env, "ExtraChild")
+    launch = json.loads(record.read_text())["launch_id"]
+    assert _policy("session", str(record.parent), "ExtraChild", SID, launch).returncode == 0
+    monkeypatch.setattr(server, "RUNTIME_DIR", env["AGENTSTACK_RUNTIME_DIR"])
+    spec, error = server._claude_child_tools("ExtraChild", SID)
+    assert not error and spec == _spec(tools={"claude_extras": True})
 
 
 def test_defaults_keep_available_browser_and_omit_only_unavailable_tools(tmp_path):
@@ -1631,10 +1637,28 @@ def test_claude_resume_checks_current_web_rules(resume, tmp_path, parented):
     settings = tmp_path / ".claude" / "settings.local.json"
     settings.parent.mkdir()
     settings.write_text(json.dumps({"permissions": {"deny": ["WebFetch"]}}))
+    (tmp_path / "skills/ego-browser").mkdir(parents=True)
     result = server.do_resume(NAME)
     assert result["ok"], result
     assert ("WebSearch" in launches[0][-1]) == parented
     assert "WebFetch" not in launches[0][-1]
+    assert ('"ego-browser":"off"' in launches[0][-1]) == parented
+    assert all((name in launches[0][-1]) == parented for name in child_tools.CLAUDE_EXTRAS)
+
+
+@pytest.mark.parametrize("saved,expected", [(None, True), ({}, False), ({"claude_extras": True}, True)])
+def test_claude_resume_extras_follow_latest_selection(resume, saved, expected):
+    runtime, registration, launches, _ = resume
+    child(runtime, {**registration, "parent_agent": "Parent",
+                    "spawn_tools": _spec(tools={"claude_extras": True})})
+    if saved is not None:
+        _bound_tools_record(runtime, _spec("mail-only", saved))
+    result = server.do_resume(NAME)
+    assert result["ok"], result
+    flags = shlex.split(launches[0][-1])
+    assert flags.count("--disallowed-tools") <= 1
+    denied = flags[flags.index("--disallowed-tools") + 1].split(",") if "--disallowed-tools" in flags else []
+    assert all((name not in denied) == expected for name in child_tools.CLAUDE_EXTRAS)
 
 
 def test_resume_rebuilds_the_selected_config_and_flags(resume, monkeypatch, tmp_path):
