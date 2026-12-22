@@ -1081,6 +1081,8 @@ function paint(gmap,gEls,NSIZE=13,stretchClouds=false){
       }
     }
   }
+  gEls.positions=gmap;gEls.nodeScale=nsc;
+  gEls.positionScores?.();
   if(gEls.labelLayer)raiseLabelLayer(gEls.labelLayer);
   if(gEls.clouds&&gEls.clouds.length){
     const byMachine=new Map();
@@ -1404,6 +1406,64 @@ function summarizeAgentCounts(localAgents,peerSnapshot){
   return {multiMachine:groups.length>1,totalWorking,totalWaiting,groups};
 }
 
+// Measure the fixed label geometry once per drag. During motion only the
+// simulation coordinates change, including when Mini refits the viewBox.
+function trackWorkScores(els,scores){
+  const svg=scores[0].grp.ownerSVGElement;
+  const nodes=[],markedKeys=new Set();
+  for(const [key,{grp,lbl}] of els.node){
+    const label=lbl?.getBBox();
+    const role=grp.querySelector('.annot-pill')?.getBBox();
+    if(grp.querySelector('.askbub,.qbub'))markedKeys.add(key);
+    nodes.push({key,
+      half:Math.max(label?.width||0,role?.width||0)/2+2,
+      bottom:Math.max(32,label?label.y+label.height:0,role?role.y+role.height:0)+2});
+  }
+  // Leave the upper right free for the full bounce of ! and ?.
+  const side=[[-42,-16],[42,-16],[-42,0],[42,0],[-42,10],[42,10]];
+  const above=[[0,-33],[-16,-33],[16,-33],...side];
+  const marked=[[-16,-33],[0,-41],...side];
+  function position(){
+    // A graph refresh can rebuild the nodes before their first paint.
+    if(!els.positions){
+      for(const score of scores)score.text.style.display='none';
+      return;
+    }
+    const scale=els.nodeScale;
+    const view=svg.viewBox.baseVal;
+    const blocked=[];
+    for(const n of nodes){
+      const g=els.positions.get(n.key);
+      if(!g)continue;
+      const x=g.x/scale,y=g.y/scale;
+      blocked.push([x-24,y-24,x+24,y+24],[x-n.half,y+17,x+n.half,y+n.bottom]);
+      if(markedKeys.has(n.key))blocked.push([x+1,y-32,x+23,y]);
+    }
+    for(const score of scores){
+      const g=els.positions.get(score.key);
+      if(!g)continue;
+      let offset=null;
+      for(const candidate of markedKeys.has(score.key)?marked:above){
+        const x=g.x/scale+candidate[0],y=g.y/scale+candidate[1];
+        const l=x-17,r=x+17,t=y-8,b=y+8;
+        if(view.width&&(l*scale<view.x||r*scale>view.x+view.width||
+          t*scale<view.y||b*scale>view.y+view.height))continue;
+        if(blocked.some(box=>l<box[2]&&r>box[0]&&t<box[3]&&b>box[1]))continue;
+        blocked.push([l,t,r,b]);offset=candidate;break;
+      }
+      if(score.offset===offset)continue;
+      score.offset=offset;
+      score.text.style.display=offset?'':'none';
+      if(offset)score.text.setAttribute('transform','translate('+offset[0]+' '+offset[1]+')');
+    }
+  }
+  els.positionScores=position;
+  position();
+  const observer=new MutationObserver(position);
+  observer.observe(svg,{attributes:true,attributeFilter:['viewBox']});
+  return ()=>{observer.disconnect();delete els.positionScores;};
+}
+
 // One per view. The server owns text and cosine computation. Preserve the
 // last applied force for comparison so successive small edits can accumulate.
 function workSimilarity(){
@@ -1469,7 +1529,7 @@ function workSimilarity(){
   function highlight(els,name,show,minimum){
     clear();
     if(!eligible.has(name)||!els?.node)return false;
-    const related=scores.get(name);
+    const related=scores.get(name),visible=[];
     for(const [key,{grp,lbl}] of els.node){
       if(!eligible.has(key))continue;
       const s=key===name?1:related?.get(key)||0;
@@ -1481,14 +1541,19 @@ function workSimilarity(){
       if(!show||name===key)continue;
       const value=(Math.round(s*100)/100).toFixed(2);
       if(+value===0||+value<minimum)continue;
-      // Keep the score inside the portrait, between the provider seat and
-      // the question glyph. No additional layout reads as the node moves.
-      const badge=svgEl('g',{'pointer-events':'none',class:'work-score',opacity:.5+.5*q});
-      badge.appendChild(svgEl('rect',{x:-11,y:-7,width:22,height:9,rx:2,fill:'#12343c',stroke:'#79dcca'}));
-      const text=svgEl('text',{x:0,y:.6,textLength:20,lengthAdjust:'spacingAndGlyphs','text-anchor':'middle',style:'font:700 9px system-ui;fill:white;stroke:none'});
+      const text=svgEl('text',{class:'work-score','pointer-events':'none',
+        'text-anchor':'middle',y:4,textLength:28,lengthAdjust:'spacingAndGlyphs',
+        opacity:.72+.28*q,style:'font:700 12px system-ui;letter-spacing:0;fill:var(--theme-status-question,#76f6e1)'});
       text.textContent=value;
-      badge.appendChild(text);grp.appendChild(badge);
-      undo.push(()=>badge.remove());
+      visible.push({key,grp,text});
+    }
+    if(visible.length){
+      visible.sort((a,b)=>related.get(b.key)-related.get(a.key));
+      undo.push(trackWorkScores(els,visible));
+      for(const {grp,text} of visible){
+        grp.appendChild(text);
+        undo.push(()=>text.remove());
+      }
     }
     return true;
   }
