@@ -1488,10 +1488,14 @@ function workSimilarity(){
       const scale=transforms.numberOfItems>1?transforms.getItem(1).matrix.a:1;
       const room=pos&&view.height?(pos.f-view.y)/scale:Infinity;
       const marked=grp.querySelector('.askbub,.qbub');
+      // Fixed midpoint for all drags. Equal displayed scores get the same shade.
+      const square=Number(value)**2,strength=square/(square+.225**2);
       const text=svgEl('text',{class:'work-score','pointer-events':'none',
         'text-anchor':'middle',x:marked?-16:0,y:Math.max(-29,12-room),
-        textLength:28,lengthAdjust:'spacingAndGlyphs',opacity:.72+.28*q,
-        style:'font:700 12px system-ui;letter-spacing:0;fill:var(--theme-status-question,#76f6e1)'});
+        textLength:28,lengthAdjust:'spacingAndGlyphs',opacity:.62+.38*strength,
+        style:'font:700 12px system-ui;letter-spacing:0;'+
+          `--score-light-opacity:${.82+.18*strength};`+
+          `fill:color-mix(in srgb,var(--amber),var(--ink) ${25+35*strength}%)`});
       text.textContent=value;
       grp.appendChild(text);
       undo.push(()=>text.remove());
