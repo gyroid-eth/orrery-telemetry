@@ -30,11 +30,9 @@
   ['ja','JA','Japanese'],
   ['en','EN','English']
  ];
- // Written and spoken for the person who used the language, so in that language.
- const SOUNDS={
-  ja:['日本語に聞こえます','日本語に聞こえます。画面で切り替えられます。'],
-  en:['Sounds like English','This sounds like English. You can switch on the screen.']
- };
+ // Written for the person who used the language, so in that language.
+ const SOUNDS={ja:'日本語に聞こえます',en:'Sounds like English'};
+ const MARK='<svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.6"/><path d="M8 4.4v4.4M8 11.4v.01"/></svg>';
  function validLanguage(value){
   return value==='auto'||value==='ja'||value==='en'?value:'';
  }
@@ -64,16 +62,15 @@
   function chooseLanguage(s,code){
    if(!valid(s)||!validLanguage(code))return;
    const changed=currentLanguage()!==code;
-   saveLanguage(code);s.sounds='';s.tell='';
+   saveLanguage(code);s.sounds='';
    if(changed&&s.ws?.readyState===WebSocket.OPEN)s.ws.send('language:'+code);
    paint();
   }
-  // Say it once in a conversation, on the screen and before the next reply.
-  // Only the person switches the language.
+  // Show it once in a conversation, until the person's next words. Only the
+  // person switches the language.
   function noteLanguage(s,code){
    if(!SOUNDS[code]||s.languageNoted||currentLanguage()===code)return;
    s.languageNoted=true;s.sounds=code;diagnostic(s,'language_noted');
-   if(s.chat)s.tell=SOUNDS[code][1];
    paint();
   }
   function languageButton(s,code){
@@ -103,7 +100,13 @@
    const line=element('div','voice-row'),summary=element('div','voice-summary');
    const stateLabel=element('strong','voice-status',s.status);
    stateLabel.setAttribute('role','status');
-   summary.append(stateLabel,element('span','voice-mode',s.chat?'Converse':'Dictation'));
+   const noted=s.sounds&&!details,under=element('span',noted?'voice-mode voice-sounds':'voice-mode',noted?undefined:s.chat?'Converse':'Dictation');
+   if(noted){
+    const mark=element('span',''),words=element('span','',SOUNDS[s.sounds]);
+    mark.innerHTML=MARK;words.lang=s.sounds;
+    under.setAttribute('role','status');under.append(mark,words);
+   }
+   summary.append(stateLabel,under);
    const meter=element('div','voice-meter');
    s.bars=[5,11,18,10,24,16,8,14,5].map(height=>{
     const bar=element('i','');bar.style.height=(s.speech?height:3)+'px';meter.append(bar);return bar;
@@ -119,15 +122,8 @@
    modes.append(pencil,chat);
    const settingsButton=button('settings','Voice details',()=>{details=!details;paint()});
    settingsButton.setAttribute('aria-expanded',String(details));
-   line.append(summary,meter,modes,settingsButton);
+   line.append(summary,noted?languageButton(s,s.sounds):meter,modes,settingsButton);
    dock.append(line);
-   if(s.sounds&&!details){
-    const row=element('div','voice-row voice-sounds');
-    const text=element('span','voice-note',SOUNDS[s.sounds][0]);
-    text.lang=s.sounds;text.setAttribute('role','status');
-    row.append(text,languageButton(s,s.sounds),button('close','Dismiss',()=>{s.sounds='';paint()}));
-    dock.append(row);
-   }
    if(s.optionalInstall){
     const prompt=element('div','voice-install');
     prompt.append(element('div','voice-note','Install Kanaria (JA) · ~'+s.optionalInstall));
@@ -339,7 +335,7 @@
    if(!valid(s))return;
    details=false;
    if(s.chat===chat){paint();return}
-   if(s.speech)diagnostic(s,'mode_change');
+   if(s.speech)diagnostic(s,'underchange');
    s.chat=chat;s.caption='';s.reply=null;s.outbox=null;s.guided=false;s.interrupted=false;
    reader.playback(null);clearTimeout(s.poll);
    stopSource(s);s.speech=false;
@@ -458,11 +454,11 @@
     if(response.ok)s.voices=await response.json();
    }catch(_){}                                      // The name still gives a voice.
   }
-  function speak(s,text,warning=false){
+  function speak(s,text){
    reader.playback(null);
-   s.warning=warning;s.speech=true;s.caption=text;s.used=Date.now();
+   s.speech=true;s.caption=text;s.used=Date.now();
    s.ws.send('reply');boundary(s,'playback','pause');
-   s.ws.send('tts:say:'+(warning?'Preston':speaker(s))+':'+s.caption);watchClip(s);
+   s.ws.send('tts:say:'+speaker(s)+':'+s.caption);watchClip(s);
   }
   // Reads every reply to one prompt in order, until the next question or the
   // end of the agent's turn. A reply counts as read when its playback ends.
@@ -515,10 +511,6 @@
      diagnostic(s,'talk_limit');
     }
     held=0;
-    if(s.tell){
-     const text=s.tell;s.tell='';
-     return speak(s,text,true);
-    }
     if(watch.starts===3){
      // Something keeps breaking this reply off. Go on with the next one.
      diagnostic(s,'reply_skipped');
@@ -612,7 +604,7 @@
     }
     if(event.tts==='end'&&event.generation===s.generation&&s.speech){
      clearTimeout(s.watch);s.speech=false;s.caption='';
-     if(s.reply&&!s.warning){s.reply.next++;s.reply.starts=0}
+     if(s.reply){s.reply.next++;s.reply.starts=0}
      boundary(s,'playback_end','listen');status(s,'Ready');
     }
     return;
@@ -620,6 +612,7 @@
    if(!s.ready||s.preparing||s.speech||event.generation!==s.generation)return;
    if(event.hearing!==undefined){s.hearing=event.hearing!==null;return}
    if(event.unheard){diagnostic(s,'speech_unclear');status(s,'Ready','Could not make that out. Please repeat.');return}
+   if(s.sounds&&event.text?.trim()){s.sounds='';paint()}
    if(event.sounds)noteLanguage(s,event.sounds);
    if(event.too_long)status(s,'Ready','Try a shorter phrase.');
    else if(event.text?.trim()){s.voiced=0;await deliver(s,event.text.trim())}

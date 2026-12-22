@@ -193,27 +193,26 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
 }
 
 const cases={
- // Speech in another language than the chosen one: said once, never switched by itself.
+ // Speech in another language than the chosen one: shown once until the next
+ // words, never spoken, never switched by itself.
  async language(){
-  const spokenJa='日本語に聞こえます。画面で切り替えられます。',shown='日本語に聞こえます';
+  const shown='日本語に聞こえます';
   const p=phone({language:'en',scientists:['Planck'],name:'VastPlanck'});await p.open();p.commands.length=0;
-  p.agent.plan([[2400,'say','It is done.'],[3000,'say','One more.']]);p.agent.plan([[2400,'say','Again.']]);
+  p.agent.plan([[2400,'say','It is done.'],[3000,'say','One more.']]);p.agent.plan([[2400,'say','Again.']]);p.agent.plan([[2400,'say','Third.']]);
   await p.talk('one',1500,500,{sounds:'ja'});
   assert.ok(p.screen.includes(shown)&&p.screen.includes('JA'));
   await p.pass(40000);
-  assert.deepEqual(p.heard,[spokenJa,'It is done.','One more.']);assert.deepEqual(p.spoke,['Preston','Preston+Planck','Preston+Planck']);
+  assert.deepEqual(p.heard,['It is done.','One more.']);assert.deepEqual(p.spoke,['Preston+Planck','Preston+Planck']);
   assert.ok(p.screen.includes(shown));assert.deepEqual(p.commands,[]);
-  p.click('Japanese');assert.deepEqual(p.commands,['language:ja']);assert.ok(!p.screen.includes(shown));
-  // Once in a conversation, also for the language it came from.
-  await p.talk('two',1500,500,{sounds:'en'});await p.pass(40000);
-  assert.deepEqual(p.heard.slice(3),['Again.']);assert.ok(!p.screen.includes('Sounds like English'));
+  // The next words take it away, and it does not come back in this conversation.
+  await p.talk('two',1500,500,{sounds:'ja'});assert.ok(!p.screen.includes(shown));await p.pass(40000);
+  assert.deepEqual(p.heard.slice(2),['Again.']);
 
-  // Talking over the warning loses no reply.
-  const q=phone({language:'ja'});await q.open();q.agent.plan([[2400,'say','It is done.']]);
-  await q.talk('one',1500,500,{sounds:'en'});assert.ok(q.screen.includes('Sounds like English')&&q.screen.includes('EN'));
-  await q.until(()=>q.speaking);await q.over();await q.sound(3000,0);await q.pass(30000);
-  assert.deepEqual(q.heard,['It is done.']);
-  q.click('Dismiss');assert.ok(!q.screen.includes('Sounds like English'));
+  // One tap switches the language.
+  const q=phone({language:'en'});await q.open();q.commands.length=0;q.agent.plan([[2400,'say','It is done.']]);
+  await q.talk('one',1500,500,{sounds:'ja'});q.click('Japanese');
+  assert.deepEqual(q.commands,['language:ja']);assert.ok(!q.screen.includes(shown));
+  await q.pass(30000);assert.deepEqual(q.heard,['It is done.']);
 
   // The chosen language, and dropped speech.
   const r=phone({language:'ja'});await r.open();r.agent.plan([[2400,'say','It is done.']]);
@@ -222,6 +221,8 @@ const cases={
   await r.talk('',1500,500);r.tell({text:'',unheard:true});
   assert.ok(r.screen.includes('Could not make that out. Please repeat.'));assert.equal(r.sent.length,1);
   assert.ok(r.log.some(x=>x[1]==='speech_unclear'));
+  const e=phone({language:'ja'});await e.open();e.agent.plan([[2400,'say','It is done.']]);
+  await e.talk('one',1500,500,{sounds:'en'});assert.ok(e.screen.includes('Sounds like English')&&e.screen.includes('EN'));
  },
  // A cockpit that follows marks says how long it needs for the words.
  async hearing(){
