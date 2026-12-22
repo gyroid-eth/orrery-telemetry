@@ -1481,14 +1481,20 @@ function workSimilarity(){
       if(!show||name===key)continue;
       const value=(Math.round(s*100)/100).toFixed(2);
       if(+value===0||+value<minimum)continue;
-      // Keep the score inside the portrait, between the provider seat and
-      // the question glyph. No additional layout reads as the node moves.
-      const badge=svgEl('g',{'pointer-events':'none',class:'work-score',opacity:.5+.5*q});
-      badge.appendChild(svgEl('rect',{x:-11,y:-7,width:22,height:9,rx:2,fill:'#12343c',stroke:'#79dcca'}));
-      const text=svgEl('text',{x:0,y:.6,textLength:20,lengthAdjust:'spacingAndGlyphs','text-anchor':'middle',style:'font:700 9px system-ui;fill:white;stroke:none'});
+      // Read paint's translate/scale once. Keep this offset for the drag,
+      // even if a neighbour moves across it. Reserve 12 units above the baseline.
+      const transforms=grp.transform.baseVal,view=grp.ownerSVGElement.viewBox.baseVal;
+      const pos=transforms.numberOfItems?transforms.getItem(0).matrix:null;
+      const scale=transforms.numberOfItems>1?transforms.getItem(1).matrix.a:1;
+      const room=pos&&view.height?(pos.f-view.y)/scale:Infinity;
+      const marked=grp.querySelector('.askbub,.qbub');
+      const text=svgEl('text',{class:'work-score','pointer-events':'none',
+        'text-anchor':'middle',x:marked?-16:0,y:Math.max(-29,12-room),
+        textLength:28,lengthAdjust:'spacingAndGlyphs',opacity:.72+.28*q,
+        style:'font:700 12px system-ui;letter-spacing:0;fill:var(--theme-status-question,#76f6e1)'});
       text.textContent=value;
-      badge.appendChild(text);grp.appendChild(badge);
-      undo.push(()=>badge.remove());
+      grp.appendChild(text);
+      undo.push(()=>text.remove());
     }
     return true;
   }

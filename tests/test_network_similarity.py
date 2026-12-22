@@ -56,7 +56,11 @@ const map=new Map([['a',u],['b',v]]);
 w.pull(map,0);assert.equal(u.vx,0);
 w.pull(map,1);assert.ok(u.vx>0);assert.equal(u.vx,-v.vx);
 u.fixed=true;const speed=u.vx;w.pull(map,1);assert.equal(u.vx,speed);
-function el(){return {style:{opacity:''},children:[],setAttribute(){},
+const matrix={e:100,f:100};
+function el(){return {style:{opacity:''},children:[],
+ transform:{baseVal:{numberOfItems:1,getItem:()=>({matrix})}},
+ ownerSVGElement:{viewBox:{baseVal:{x:0,y:0,height:400}}},
+ setAttribute(k,v){if(k!=='style')this[k]=v},querySelector(){return null},
  appendChild(child){child.parent=this;this.children.push(child)},
  remove(){this.parent.children=this.parent.children.filter(x=>x!==this)},
  querySelectorAll(){return [this.face]}}}
@@ -65,11 +69,20 @@ const node=new Map(['a','b','c','d','e'].map(k=>[k,{grp:{...el(),face:el()},lbl:
 w.highlight({node},'a',false,.10);
 assert.ok([...node.values()].every(o=>!o.grp.children.length));
 w.highlight({node},'a',true,.10);
-assert.equal(node.get('b').grp.children[0].children[1].textContent,'0.10');
+const score=node.get('b').grp.children[0];
+assert.equal(score.textContent,'0.10');
+assert.deepEqual([score.x,score.y],[0,-29]);
+matrix.f=35;
+assert.equal(score.y,-29);
 assert.equal(node.get('c').grp.children.length,0);
 assert.equal(node.get('e').grp.style.opacity,'');
 assert.ok(node.get('b').grp.face.style.opacity>node.get('c').grp.face.style.opacity);
 w.highlight({node},'a',true,0);
+assert.equal(node.get('b').grp.children[0].y,-23);
+matrix.f=100;
+node.get('b').grp.querySelector=()=>({});
+w.highlight({node},'a',true,0);
+assert.equal(node.get('b').grp.children[0].x,-16);
 assert.equal(node.get('d').grp.children.length,0);
 w.clear();
 assert.ok([...node.values()].every(o=>!o.grp.children.length&&o.grp.face.style.opacity===''));
