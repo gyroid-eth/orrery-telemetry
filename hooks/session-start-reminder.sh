@@ -207,6 +207,45 @@ if [ -f "$HOOKS_DIR/resolve-agent-name.sh" ]; then
     source "$HOOKS_DIR/resolve-agent-name.sh"
 fi
 
+# Reject external AGENT_NAME/TMUX_PANE inheritance or deep nested CLIs.
+is_external_session_hijack() {
+    local name="${RESOLVED_AGENT:-}" pane_pid="" pid="$PPID" depth row parent comm cli_pid=""
+    local ancestors=" " helper lease_python
+    if [ -n "$name" ]; then
+        pane_pid="$(tmux display-message -t "=$name:" -p '#{pane_pid}' 2>/dev/null || true)"
+    fi
+    if [ -z "$pane_pid" ] && [ -n "${TMUX_PANE:-}" ]; then
+        pane_pid="$(tmux display-message -t "$TMUX_PANE" -p '#{pane_pid}' 2>/dev/null || true)"
+    fi
+    case "$pane_pid" in ''|*[!0-9]*|0|1) pane_pid="" ;; esac
+    for ((depth = 0; pid > 1 && depth < 32; depth++)); do
+        ancestors+="${pid} "
+        row="$(ps -ww -p "$pid" -o ppid= -o comm= 2>/dev/null)" || return 1
+        read -r parent comm <<< "$row"
+        case "$parent" in ''|*[!0-9]*) return 1 ;; esac
+        if [ -z "$cli_pid" ]; then
+            comm="${comm##*/}"; comm="${comm#-}"
+            case "$comm" in ''|bash|sh|zsh|dash|fish|ksh|tcsh|csh) ;; *) cli_pid="$pid" ;; esac
+        fi
+        pid="$parent"
+    done
+    [ -n "$pane_pid" ] && [[ "$ancestors" != *" ${pane_pid} "* ]] && return 0
+    if [ -n "$name" ] && [ -n "$cli_pid" ]; then
+        case "$name" in *[!A-Za-z0-9_.-]*) return 1 ;; esac
+        helper="${AGENTSTACK_CHILD_RESUME_HELPER:-$HOOKS_DIR/child_resume.py}"
+        lease_python="${AGENTSTACK_PYTHON:-$(agentstack_installed_env_value AGENTSTACK_PYTHON 2>/dev/null)}"
+        lease_python="${lease_python:-python3}"
+        if [ -f "$helper" ] && "$lease_python" "$helper" live-lease \
+            --runtime-dir "$RUNTIME_DIR" --agent-name "$name" --exclude-pid "$cli_pid" >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
+    return 1
+}
+if [ -n "${RESOLVED_AGENT:-}" ] && is_external_session_hijack; then
+    exit 0
+fi
+
 # Keep the exact SessionStart fields available to a later Bash recovery even
 # when Mail is not up yet. This is session-local provider state, not a receipt
 # or proof of registration. Do not discover a transcript from an old receipt.
