@@ -557,6 +557,12 @@ response:
 
 ## GET `/api/graph`
 
+`similarity=1` は応答に `similarity` を追加します。`similarity=only` は同じ `similarity` 項目だけを返します。どちらも試験用の `agentstack-selftest` を比較対象から除きます。`eligible` は比較できる稼働中の名前、`pairs` は正の値がある組の `[名前, 名前, コサイン類似度]`、`version` は同じ結果を再利用するための文字列です。比較できる 2 体の組が無ければ値は 0 です。空の説明など比較できない相手には値がありません。通常の取得と `spawn_only=1` では計算しません。
+
+`GET /api/graph?similar_to=UnitA` は `{"name":"UnitA","eligible":true,"matches":[["UnitB",0.23]]}` の形で、正の値が高い順に最大 5 件を返します。指定名が比較対象外なら `eligible` は false で `matches` は空です。
+
+各端末の Telemetry 内で、役割と作業説明（注釈を優先）の各先頭 512 文字を正規化し、連続する 2・3 文字の対数頻度で比較します。provider による区別はありません。他の端末は直近 30 秒以内の peer snapshot に含まれる共有可能な稼働中の行だけを、古い情報を除いて `名前@端末slug` で区別します。類似度の取得から他の端末への問い合わせは発生しません。旧版では追加項目がありません。
+
 API 世代26では `/api/graph` の node に正規化前の `model_raw` を追加します。`provider=strata` / `locality=local` を既存の Local 六角形で表示し、`model_raw` を優先して Qwen などの maker を選びます。未知の maker は空の六角形です。provider / locality の意味は変わりません。
 
 query:

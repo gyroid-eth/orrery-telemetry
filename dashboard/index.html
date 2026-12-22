@@ -2506,6 +2506,15 @@
           <span class="lab">Link force</span><span class="val"></span>
           <input type="range" min="0" max="0.15" step="0.005" aria-label="Link spring">
         </div>
+        <div class="st-row" data-p="SIM">
+          <span class="lab">Work similarity</span><span class="val"></span>
+          <input type="range" min="0" max="2" step="0.01" aria-label="Work similarity attraction">
+        </div>
+        <label><input type="checkbox" id="net-scores"> Show similarity while dragging</label>
+        <div class="st-row" data-p="SIM_MIN" hidden>
+          <span class="lab">Minimum score</span><span class="val"></span>
+          <input type="range" min="0" max="1" step="0.01" aria-label="Minimum displayed score">
+        </div>
         <div class="st-row" data-p="FRAME">
           <span class="lab">Frame repel</span><span class="val"></span>
           <input type="range" min="0" max="1.5" step="0.05" aria-label="Frame repel">
@@ -32811,6 +32820,8 @@ const NR=13;  // 肖像ノード半径（基準値。表示サイズは NSIZE/NR
    NSIZE はノード<g>全体への scale(NSIZE/NR) として適用するので、リング・HPゲージ・
    状態バッジ(!/?/z)・名前・役割チップが全て一体で拡縮し協調する（座標固定要素も追従）。 */
 const NETP_DEF=window.OrreryNetworkCore.defaults;
+const netWork=window.OrreryNetworkCore.workSimilarity?.();
+let SIM=0,SIM_MIN=.10,SIM_SHOW=false;
 let NSIZE=NETP_DEF.NSIZE, L=NETP_DEF.L, LWMUL=NETP_DEF.LWMUL,
     KR=NETP_DEF.KR, GR=NETP_DEF.GR, KS=NETP_DEF.KS, FRAME=NETP_DEF.FRAME,
     MGAP=NETP_DEF.MGAP, MREPEL=NETP_DEF.MREPEL, MCOHESION=NETP_DEF.MCOHESION,
@@ -32818,6 +32829,11 @@ let NSIZE=NETP_DEF.NSIZE, L=NETP_DEF.L, LWMUL=NETP_DEF.LWMUL,
 (function loadNetParams(){
   try{
     const s=JSON.parse(localStorage.getItem('agentdash.netparams')||'{}');
+    if(netWork){
+      SIM=Math.min(2,Math.max(0,+s.SIM||0));
+      SIM_MIN=Number.isFinite(s.SIM_MIN)?Math.min(1,Math.max(0,s.SIM_MIN)):.10;
+      SIM_SHOW=!!s.SIM_SHOW;
+    }
     if(typeof s.NSIZE==='number'&&isFinite(s.NSIZE))NSIZE=s.NSIZE;
     if(typeof s.L==='number'&&isFinite(s.L))L=s.L;
     if(typeof s.LWMUL==='number'&&isFinite(s.LWMUL))LWMUL=s.LWMUL;
@@ -32879,7 +32895,7 @@ async function netTick(){
     const seq=netTick.seq=(netTick.seq||0)+1;
     const qs=gWin==="all"?"all=1":"days="+gWin;
     const [r,peerSnap]=await Promise.all([
-      fetch('/api/graph?'+qs),
+      fetch('/api/graph?'+qs+(SIM?'&similarity=1':'')),
       fetch('/api/peer-snapshot').then(pr=>pr.ok?pr.json():null).catch(()=>null)
     ]);
     if(netSuspended)return;
@@ -32974,6 +32990,7 @@ async function netTick(){
     syncMultiMachineControls(peerSnap);
     graphStateAt=Date.now();
     refreshPanelButtons();
+    const workChanged=SIM&&netWork.update(j.similarity);
     const previousEdges=gedges, previousSpawn=gspawn;
     gedges=peerMerged.edges.filter(e=>gmap.has(e.source)&&gmap.has(e.target));
     gspawn=peerMerged.spawn.filter(e=>gmap.has(e.source)&&gmap.has(e.target));
@@ -33041,7 +33058,9 @@ async function netTick(){
       }
       netRenderKey=gmap.size+':'+gedges.length+':'+gspawn.length;
       if(rebuilt)fitAnnotPills(shapeChanged);
+      if(workChanged){simHot=90;runSim();}
     }
+    if(drag?.moved&&!drag.selMode)netWork?.highlight(gEls,drag.name,SIM_SHOW,SIM_MIN);
   }catch(e){
     netTicker.stop();
     if(!netTicker.settled){
@@ -33611,7 +33630,7 @@ function pinchStart(){
          wx:gView.vx+(g.mx-r.left)/gView.k,
          wy:gView.vy+(g.my-r.top)/gView.k};
   pan=null;
-  if(drag){ if(drag.lpTimer)clearTimeout(drag.lpTimer); drag=null; }
+  cancelNetDrag();
   tipHide&&tipHide();
 }
 function pinchMove(){
@@ -33757,6 +33776,12 @@ function onMove(ev){
   }
   // 動き始めた = drag 扱い、長押しタイマーは取り消し
   if(drag.lpTimer){clearTimeout(drag.lpTimer);drag.lpTimer=null;}
+  if(!drag.moved&&netWork){
+    const current=drag;
+    refreshNetWork().then(()=>{
+      if(current===drag)netWork.highlight(gEls,drag.name,SIM_SHOW,SIM_MIN);
+    });
+  }
   drag.moved=true;
   const g=gmap.get(drag.name);if(!g)return;
   g.fixed=true;
@@ -33766,7 +33791,7 @@ function onMove(ev){
 }
 function onUp(ev){
   if(!drag)return;
-  const d=drag;drag=null;
+  const d=drag;drag=null;netWork?.clear();
   if(d.lpTimer){clearTimeout(d.lpTimer);d.lpTimer=null;}
   if(d.selMode){
     // 選択モード: 移動でない単独タップ → 選択 toggle (移動なら無視)
@@ -33781,6 +33806,16 @@ function onUp(ev){
   }
   openPanel(d.name);   // 通常タップ = 詳細パネル
 }
+function cancelNetDrag(){
+  if(!drag)return;
+  clearTimeout(drag.lpTimer);
+  const node=gmap.get(drag.name);
+  if(node&&drag.moved&&!drag.selMode)node.fixed=false;
+  drag=null;
+  netWork?.clear();
+}
+window.addEventListener('pointercancel',cancelNetDrag);
+window.addEventListener('blur',cancelNetDrag);
 window.addEventListener('pointermove',onMove);
 window.addEventListener('pointerup',onUp);
 // 長押し中の iOS Safari のテキスト選択メニュー / コンテキストメニューを抑制
@@ -33795,7 +33830,9 @@ window.addEventListener('pointerdown',ev=>{
 });
 
 function step(){
-  return window.OrreryNetworkCore.step(gmap,gedges,gspawn,netDims(),{L,KR,GR,KS,FRAME,MGAP,MREPEL,MCOHESION,XLEN,XSPRING},simCool);
+  const linked=SIM&&netWork.pull(gmap,SIM);
+  const moved=window.OrreryNetworkCore.step(gmap,gedges,gspawn,netDims(),{L,KR,GR,KS,FRAME,MGAP,MREPEL,MCOHESION,XLEN,XSPRING},simCool);
+  return linked?Math.max(moved,window.OrreryNetworkCore.separateNodes(gmap,NSIZE*3.1)):moved;
 }
 
 function paint(){
@@ -33869,6 +33906,8 @@ const NC_CFG=window.OrreryNetworkCore.tuning({
   XLEN:{get:()=>XLEN,set:v=>XLEN=v},
   XSPRING:{get:()=>XSPRING,set:v=>XSPRING=v}
 });
+NC_CFG.SIM={get:()=>SIM,set:v=>SIM=v,apply:'similarity',fmt:v=>v.toFixed(2)};
+NC_CFG.SIM_MIN={get:()=>SIM_MIN,set:v=>SIM_MIN=v,apply:'display',fmt:v=>v.toFixed(2)};
 let lastPeerSnap=null;
 function isMultiMachineActive(peerSnap=lastPeerSnap){
   const core=window.OrreryNetworkCore;
@@ -33889,7 +33928,7 @@ function syncMultiMachineControls(peerSnap=lastPeerSnap){
 }
 function saveNetParams(){
   try{localStorage.setItem('agentdash.netparams',
-    JSON.stringify({NSIZE,L,LWMUL,KR,GR,KS,FRAME,MGAP,MREPEL,MCOHESION,XLEN,XSPRING}));}catch(e){}
+    JSON.stringify({NSIZE,L,LWMUL,KR,GR,KS,FRAME,MGAP,MREPEL,MCOHESION,XLEN,XSPRING,SIM,SIM_MIN,SIM_SHOW}));}catch(e){}
 }
 function ncSyncRow(row){
   const cfg=NC_CFG[row.dataset.p];
@@ -33900,8 +33939,18 @@ function ncSyncRow(row){
   const pct=((v-(+inp.min))/((+inp.max)-(+inp.min)))*100;
   inp.style.setProperty('--fill',Math.max(0,Math.min(100,pct)).toFixed(1)+'%');
 }
+function refreshNetWork(){
+  return netWork.refresh(async()=>{
+    const qs=gWin==='all'?'all=1':'days='+gWin;
+    const r=await fetch('/api/graph?'+qs+'&similarity=only');
+    if(!r.ok)throw Error(r.status);
+    return (await r.json()).similarity;
+  },()=>{if(SIM){simHot=90;runSim();}});
+}
 function ncApply(mode){
   saveNetParams();
+  if(mode==='display')return;
+  if(mode==='similarity'&&netBooted&&SIM)refreshNetWork();
   if(!netBooted)return;            // net view 未起動なら次回 netTick で反映される
   if(mode==='repaint'){paint();if(!viewUserAdjusted&&gmap.size)fitView();return;}          // node scale: 再描画のみ（再構築不要）
   if(mode==='rebuild'){buildEls();simHot=Math.max(simHot,80);}
@@ -33913,6 +33962,18 @@ function initNetCtl(){
   // the floating Tune panel is gone.
   const rows=document.getElementById('nctl-rows');
   if(!rows)return;
+  const show=rows.querySelector?.('#net-scores');
+  function syncScores(){
+    if(!show)return;
+    show.checked=SIM_SHOW;
+    rows.querySelector('[data-p="SIM_MIN"]').hidden=!SIM_SHOW;
+  }
+  if(show&&!netWork){
+    show.parentElement.hidden=true;
+    rows.querySelector('[data-p="SIM"]').hidden=true;
+  }
+  syncScores();
+  if(show)show.onchange=()=>{SIM_SHOW=show.checked;syncScores();saveNetParams();};
   rows.querySelectorAll('.st-row').forEach(row=>{
     const cfg=NC_CFG[row.dataset.p];
     const inp=row.querySelector('input');
@@ -33924,6 +33985,7 @@ function initNetCtl(){
     });
   });
   document.getElementById('nc-reset').addEventListener('click',()=>{
+    SIM=0;SIM_MIN=.10;SIM_SHOW=false;syncScores();
     for(const k of Object.keys(NETP_DEF))NC_CFG[k].set(NETP_DEF[k]);
     rows.querySelectorAll('.st-row').forEach(ncSyncRow);
     saveNetParams();

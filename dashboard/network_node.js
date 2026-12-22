@@ -187,6 +187,74 @@ function providerBadge(provider,x,y,size=14){
   return badge;
 }
 
+// WebKit repaints the graph for an animated SVG text transform. Animate a
+// pointer-transparent HTML wrapper instead, keeping the labelled ring in SVG.
+const stateLayers=new WeakMap();
+function mountStateGlyph(glyph){
+  const graph=glyph.ownerSVGElement;
+  if(!glyph.isConnected||!graph?.matches('#gsvg, #orrery.telemetry-physics'))return;
+  if(!glyph.closest('.node.act-ask,.node.act-question'))return;
+  const existing=stateLayers.get(graph);
+  if(existing){existing.add(glyph);return;}
+  const doc=graph.ownerDocument,items=new Map();
+  const layer=doc.createElement('div');
+  layer.className='miniorrery telemetry-physics state-layer';
+  layer.setAttribute('aria-hidden','true');
+  graph.after(layer);
+  function add(text){
+    const anchor=doc.createElement('div'),motion=doc.createElement('div');
+    const copy=svgEl('svg',{viewBox:'-48 -48 96 96'});
+    const bubble=text.parentNode.cloneNode(false);
+    bubble.removeAttribute('role');
+    bubble.removeAttribute('aria-label');
+    bubble.appendChild(text.cloneNode(true));
+    copy.appendChild(bubble);
+    motion.className=text.classList.contains('bx')?'state-ask':'state-question';
+    motion.appendChild(copy);
+    anchor.appendChild(motion);
+    layer.appendChild(anchor);
+    items.set(text,{anchor,motion});
+    text.classList.add('state-source');
+  }
+  function sync(){
+    const positions=[];
+    for(const [text,item] of items){
+      if(!graph.contains(text)){
+        text.classList.remove('state-source');
+        item.anchor.remove();
+        items.delete(text);
+        continue;
+      }
+      const m=text.parentNode.getCTM();
+      if(!m)continue;
+      const [x,y]=doc.defaultView.getComputedStyle(text).transformOrigin.split(' ').map(parseFloat);
+      const opacity=doc.defaultView.getComputedStyle(text.parentNode.parentNode).opacity;
+      positions.push([item,opacity,'matrix('+[m.a,m.b,m.c,m.d,m.e,m.f]+')',(48+x)+'px '+(48+y)+'px']);
+    }
+    if(!items.size){
+      changes.disconnect();
+      resize.disconnect();
+      stateLayers.delete(graph);
+      layer.remove();
+      return;
+    }
+    for(const key of ['width','height']){
+      if(layer.style[key]!==graph.style[key])layer.style[key]=graph.style[key];
+    }
+    for(const [item,opacity,transform,origin] of positions){
+      if(item.anchor.style.opacity!==opacity)item.anchor.style.opacity=opacity;
+      if(item.transform!==transform)item.anchor.style.transform=item.transform=transform;
+      if(item.origin!==origin)item.motion.style.transformOrigin=item.origin=origin;
+    }
+  }
+  const changes=new MutationObserver(sync),resize=new ResizeObserver(sync);
+  changes.observe(graph,{subtree:true,childList:true,attributeFilter:['transform','viewBox','class','style']});
+  if(graph.id==='gsvg')changes.observe(graph.parentElement,{attributeFilter:['class']});
+  resize.observe(graph);
+  stateLayers.set(graph,{add});
+  add(glyph);
+}
+
 function renderLiveStateBubble(grp,actState){
   // buildEls normally creates a fresh node group, but explicit removal keeps
   // the helper correct if a caller ever updates one group in place.
@@ -221,6 +289,9 @@ function renderLiveStateBubble(grp,actState){
   glyph.textContent=question?'?':'!';
   bubble.appendChild(glyph);
   grp.appendChild(bubble);
+  // Both renderers assemble detached groups before mounting them in this turn.
+  if(typeof ResizeObserver!=='undefined'&&typeof MutationObserver!=='undefined')
+    queueMicrotask(()=>mountStateGlyph(glyph));
   return bubble;
 }
 
