@@ -223,6 +223,30 @@ def test_dynamic_go_spawn_passes_declared_effort_http(dynamic_spawn_http, tmp_pa
         managed_catalog.thin_launcher().selection(path, 'dsh', 'opencode-go', payload['model'], effort='low')
 
 
+def test_dynamic_go_spawn_uses_cached_server_efforts_and_allows_unrestricted_manifest(dynamic_spawn_http, tmp_path):
+    post, payload, path = dynamic_spawn_http
+    workspace = (tmp_path / 'workspace').resolve()
+    subprocess.run(['git', 'init', '--quiet', str(workspace)], check=True)
+    document = json.loads(path.read_text())
+    document['backends']['opencode-go'] = {
+        'kind': 'deepseek', 'model_source': 'opencode-go', 'credential_ref': {'fixture': True},
+        'allowed_workspaces': [str(workspace)],
+        'workspace_git_pins': {str(workspace): managed_catalog.CONNECTIONS['git_workspace_pin'](workspace)},
+    }
+    path.write_text(json.dumps(document))
+    del payload['url_index'], payload['url_key']
+    managed_catalog._server_efforts[(str(path), 'opencode-go', None)] = {
+        payload['model']: ['none', 'low', 'medium', 'high'],
+    }
+    try:
+        status, result = post(dict(payload, provider='opencode-go', dir=str(workspace), effort='medium'))
+        assert status == 200 and result['effort'] == 'medium', result
+        status, refused = post(dict(payload, provider='opencode-go', dir=str(workspace), effort='max'))
+        assert status == 400 and refused['error_code'] == 'effort_not_declared'
+    finally:
+        managed_catalog._server_efforts.pop((str(path), 'opencode-go', None), None)
+
+
 def test_connection_view_and_save_patch_only_the_effort_keys(tmp_path, monkeypatch):
     path = manifest(tmp_path, credential_ref={'store': 'keychain', 'service': 'x', 'account': 'y'})
     original = json.loads(path.read_text())

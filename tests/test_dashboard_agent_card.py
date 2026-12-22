@@ -157,11 +157,34 @@ def test_claude_card_uses_newest_local_effort_until_next_turn(tmp_path, monkeypa
     {"message": {"content": [{"type": "text", "text": "/effort max"}]}},
     _effort_receipt("unknown"),
 ])
-def test_claude_ignores_unconfirmed_effort(tmp_path, fields):
+def test_claude_ignores_unconfirmed_effort(tmp_path, monkeypatch, fields):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     path = tmp_path / "session.jsonl"
     records = [_assistant("session", "claude-opus-5-5", "medium"), {**_effort_receipt("max"), **fields}]
     path.write_text("".join(json.dumps(record) + "\n" for record in records))
     assert agent_card.claude_turn(path, "session") == ("claude-opus-5-5", "medium", None)
+
+
+def test_claude_accepts_catalog_discovered_effort_receipt(tmp_path, monkeypatch):
+    from dashboard import claude_models
+    root = tmp_path / "claude"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(root))
+    monkeypatch.setattr(claude_models.time, "time", lambda: 1.0)
+    catalog = root / "cache" / "model-catalog" / "cc.json"
+    catalog.parent.mkdir(parents=True)
+    catalog.write_text(json.dumps({
+        "version": 2, "fetchedAt": 100, "staleAt": 2000,
+        "catalog": {"surface": "cc", "config": {"models": [
+            {"id": "claude-nova-6", "section": "main",
+             "runtime": {"effort_levels": ["low", "medium", "high", "ultra"], "default_effort": "high"}},
+        ]}},
+    }))
+    path = tmp_path / "session.jsonl"
+    path.write_text(json.dumps(_effort_receipt("ultra")) + "\n")
+    assert agent_card.claude_turn(path, "session") == (None, "ultra", None)
+    unknown = tmp_path / "unknown.jsonl"
+    unknown.write_text(json.dumps(_effort_receipt("unknown")) + "\n")
+    assert agent_card.claude_turn(unknown, "session") == (None, None, None)
 
 
 def test_claude_bound_turn_skips_sidechains_and_refreshes_after_append(tmp_path):

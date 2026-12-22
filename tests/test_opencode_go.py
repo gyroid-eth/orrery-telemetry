@@ -148,3 +148,97 @@ def test_go_worker_and_quota_projection_use_all_three_windows(tmp_path, monkeypa
         ('rolling', 70.0), ('weekly', 0.0), ('monthly', 87.5),
     ]
     assert snapshot.buckets[0].resets_at is not None
+
+
+def test_go_catalog_wires_api_reasoning_efforts_and_caches_server_efforts(tmp_path, monkeypatch):
+    payload = {'data': [
+        {'id': 'deepseek-v4.1-flash', 'name': 'DeepSeek V4.1 Flash', 'type': 'chat',
+         'limit': {'context': 128000, 'output': 64000},
+         'capabilities': {'reasoning': {'supported': True, 'effort': ['low', 'medium', 'high'], 'toggle': True}}},
+        {'id': 'no-think', 'name': 'No Think', 'type': 'chat',
+         'limit': {'context': 64000},
+         'capabilities': {'reasoning': {'supported': False}}},
+    ]}
+    manifest = tmp_path / 'manifest.json'
+    manifest.write_text(json.dumps({'enabled': True, 'backends': {
+        'opencode-go': {'kind': 'deepseek', 'label': 'OpenCode Go', 'model_source': 'opencode-go',
+                        'credential_ref': {'fixture': True}, 'allowed_workspaces': [str(tmp_path)],
+                        'workspace_git_pins': {str(tmp_path): {'root': [1, 2], 'git_common_dir': [1, 3]}}},
+    }}))
+    models_api = managed_catalog.thin_launcher().opencode_go_models
+    monkeypatch.setattr(managed_catalog, 'dynamic_selection', lambda *args, **kwargs: {})
+    monkeypatch.setattr(models_api, 'read_models', lambda *args, **kwargs: models_api.parse_models(payload))
+    monkeypatch.setenv('AGENTSTACK_MANAGED_SPAWN_CONFIG', str(manifest))
+    try:
+        rows = managed_catalog.standard_catalog(manifest, mode='legacy')
+        result, = managed_catalog.discover_catalog(rows, manifest, mode='legacy')
+        flash, no_think = result['models']
+        expected = ['none', 'low', 'medium', 'high']
+        assert flash['efforts'] == expected and flash['effort_source'] == 'server'
+        for harness in flash['harnesses']:
+            assert harness['efforts'] == expected and harness['effort_source'] == 'server'
+        assert 'efforts' not in no_think
+        assert server.dynamic_effort_error('opencode-go', 'deepseek-v4.1-flash', 'medium', None) is None
+        assert server.dynamic_effort_error('opencode-go', 'deepseek-v4.1-flash', 'max', None)['error_code'] == 'effort_not_declared'
+        assert server.dynamic_effort_error('opencode-go', 'no-think', 'low', None)['error_code'] == 'effort_not_declared'
+    finally:
+        managed_catalog._server_efforts.pop((str(manifest), 'opencode-go', None), None)
+
+
+def test_go_prelaunch_enforces_api_reasoning_efforts_and_manifest_intersection(tmp_path, monkeypatch):
+    payload = {'data': [
+        {'id': 'deepseek-v4.1-flash', 'name': 'DeepSeek V4.1 Flash', 'type': 'chat',
+         'limit': {'context': 128000, 'output': 64000},
+         'capabilities': {'reasoning': {'supported': True, 'effort': ['low', 'medium', 'high'], 'toggle': True}}},
+        {'id': 'no-think', 'name': 'No Think', 'type': 'chat',
+         'limit': {'context': 64000},
+         'capabilities': {'reasoning': {'supported': False}}},
+    ]}
+    config = {'credential_ref': {'fixture': True}, 'model_source': 'opencode-go'}
+    monkeypatch.setattr(opencode_go_models.llm_secret_reader, 'read_ref', lambda ref: 'fixture-token')
+    monkeypatch.setattr(opencode_go_models.native_server_models, 'model_payload', lambda *a, **k: payload)
+    monkeypatch.setattr(harness_child.native_connections, 'read_manifest', lambda path: {})
+    monkeypatch.setattr(harness_child.native_connections, 'resolve_connection', lambda *args: ('deepseek', config))
+    monkeypatch.setattr(harness_child.native_connections, 'require_workspace', lambda *args: None)
+    monkeypatch.setattr(harness_child, 'selection', lambda *args: {'ok': True})
+    source = {'manifest_file': str(tmp_path / 'manifest.json'), 'backend_id': 'opencode-go',
+              'cwd': str(tmp_path), 'program': 'dsh', 'model': 'deepseek-v4.1-flash', 'effort': 'medium'}
+    assert harness_child.dynamic_prelaunch(source) == {'ok': True}
+    assert source['server_efforts'] == ['none', 'low', 'medium', 'high']
+    with pytest.raises(ValueError, match='^effort_not_declared$'):
+        harness_child.dynamic_prelaunch({**source, 'effort': 'max'})
+    with pytest.raises(ValueError, match='^effort_not_declared$'):
+        harness_child.dynamic_prelaunch({**source, 'model': 'no-think', 'effort': 'low'})
+    config['efforts'] = ['low', 'high']
+    with pytest.raises(ValueError, match='^effort_not_declared$'):
+        harness_child.dynamic_prelaunch({**source, 'effort': 'medium'})
+
+
+def test_go_catalog_falls_back_default_model_to_first_available_chat(tmp_path, monkeypatch):
+    payload = {'data': [
+        {'id': 'embed', 'type': 'embedding'},
+        {'id': 'free-chat', 'type': 'chat',
+         'cost': {'text': {'input': {'price': 0}, 'output': {'price': 0}}}},
+        {'id': 'replacement-chat', 'name': 'Replacement Chat', 'type': 'chat',
+         'limit': {'context': 128000}},
+        {'id': 'second-chat', 'name': 'Second Chat', 'type': 'chat',
+         'limit': {'context': 128000}},
+    ]}
+    manifest = tmp_path / 'manifest.json'
+    manifest.write_text(json.dumps({'enabled': True, 'backends': {
+        'opencode-go': {'kind': 'deepseek', 'label': 'OpenCode Go', 'model_source': 'opencode-go',
+                        'credential_ref': {'fixture': True}, 'allowed_workspaces': [str(tmp_path)],
+                        'workspace_git_pins': {str(tmp_path): {'root': [1, 2], 'git_common_dir': [1, 3]}}},
+    }}))
+    models_api = managed_catalog.thin_launcher().opencode_go_models
+    monkeypatch.setattr(managed_catalog, 'dynamic_selection', lambda *args, **kwargs: {})
+    monkeypatch.setattr(models_api, 'read_models', lambda *args, **kwargs: models_api.parse_models(payload))
+    try:
+        rows = managed_catalog.standard_catalog(manifest, mode='legacy')
+        result, = managed_catalog.discover_catalog(rows, manifest, mode='legacy')
+        assert result['default_model'] == 'replacement-chat'
+        assert {row['id']: row['default'] for row in result['models']} == {
+            'embed': False, 'free-chat': False, 'replacement-chat': True, 'second-chat': False,
+        }
+    finally:
+        managed_catalog._server_efforts.pop((str(manifest), 'opencode-go', None), None)

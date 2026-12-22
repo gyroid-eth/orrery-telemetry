@@ -82,10 +82,80 @@ _VERSION_RE = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6}){0,3}")
 # support effort, so they get no levels: nothing is guessed for them.
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 _EFFORT_ID_RE = re.compile(r"claude-(fable|opus|sonnet|haiku)-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?")
+_EFFORT_TOKEN_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 
 
-def effort_policy(model: str) -> tuple[tuple[str, ...], str]:
-    """(levels, model default) for a Claude model ID; ((), "") when unsupported."""
+def _valid_effort_token(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    token = value.strip().lower()
+    return token if _EFFORT_TOKEN_RE.fullmatch(token) else None
+
+
+def _row_effort_policy(row: dict) -> tuple[tuple[str, ...], str] | None:
+    """Extract (levels, default) from a catalog row, or None when absent/malformed."""
+    runtime = row.get("runtime")
+    thinking = row.get("thinking")
+    levels: tuple[str, ...] | None = None
+    explicit_none = False
+    if isinstance(runtime, dict) and "effort_levels" in runtime:
+        raw_levels = runtime["effort_levels"]
+        if isinstance(raw_levels, list):
+            if not raw_levels:
+                return (), ""
+            valid: list[str] = []
+            for item in raw_levels:
+                token = _valid_effort_token(item)
+                if token is not None and token not in valid:
+                    valid.append(token)
+                    if len(valid) == 32:
+                        break
+            if valid:
+                levels = tuple(valid)
+        elif raw_levels is None:
+            explicit_none = True
+    if levels is None and isinstance(thinking, dict) and isinstance(thinking.get("effort_options"), list):
+        options = thinking["effort_options"]
+        if not options:
+            return (), ""
+        valid = []
+        for opt in options:
+            if not isinstance(opt, dict):
+                continue
+            token = _valid_effort_token(opt.get("id"))
+            if token is not None and token not in valid:
+                valid.append(token)
+                if len(valid) == 32:
+                    break
+        if valid:
+            levels = tuple(valid)
+    if levels is None:
+        return ((), "") if explicit_none else None
+    default = ""
+    if isinstance(runtime, dict):
+        candidate = _valid_effort_token(runtime.get("default_effort"))
+        if candidate in levels:
+            default = candidate
+    if not default and isinstance(thinking, dict) and isinstance(thinking.get("effort_options"), list):
+        for opt in thinking["effort_options"]:
+            if not isinstance(opt, dict):
+                continue
+            token = _valid_effort_token(opt.get("id"))
+            if token not in levels:
+                continue
+            badge = opt.get("badge")
+            badge_recommended = (
+                isinstance(badge, dict)
+                and str(badge.get("message") or "").strip().lower() == "recommended"
+            )
+            if opt.get("recommended") is True or badge_recommended:
+                default = token
+                break
+    return levels, default
+
+
+def _bundled_effort_policy(model: str) -> tuple[tuple[str, ...], str]:
+    """Static fallback (levels, model default) from the Claude Code docs table."""
     match = _EFFORT_ID_RE.fullmatch(str(model).removesuffix("[1m]"))
     if match is None:
         return (), ""
@@ -106,6 +176,58 @@ def effort_policy(model: str) -> tuple[tuple[str, ...], str]:
     else:
         default = "high"
     return levels, default
+
+
+def _effort_policy_from_map(
+    model: str,
+    snapshot_efforts: dict[str, tuple[tuple[str, ...], str]],
+) -> tuple[tuple[str, ...], str]:
+    raw = str(model)
+    for key in (raw, raw.removesuffix("[1m]")):
+        if key in snapshot_efforts:
+            return snapshot_efforts[key]
+    return _bundled_effort_policy(model)
+
+
+def effort_policy(model: str) -> tuple[tuple[str, ...], str]:
+    """(levels, model default) for a Claude model ID; ((), "") when unsupported."""
+    fresh, newest = _newest_snapshots()
+    snapshot = fresh or newest
+    return _effort_policy_from_map(model, dict(snapshot.efforts) if snapshot else {})
+
+
+def catalog_efforts(models) -> tuple[tuple[str, ...], dict[str, tuple[str, ...]], dict[str, str]]:
+    """(provider union, model->levels, model->default) from one catalog scan."""
+    fresh, newest = _newest_snapshots()
+    snapshot = fresh or newest
+    effort_map = dict(snapshot.efforts) if snapshot else {}
+    model_efforts: dict[str, tuple[str, ...]] = {}
+    model_defaults: dict[str, str] = {}
+    for model in models:
+        levels, default = _effort_policy_from_map(model, effort_map)
+        model_efforts[model] = levels
+        model_defaults[model] = default
+    discovered = {level for levels in model_efforts.values() for level in levels}
+    if not discovered:
+        return EFFORT_LEVELS, model_efforts, model_defaults
+    ordered_known = [level for level in EFFORT_LEVELS if level in discovered]
+    extras = [
+        level
+        for levels in model_efforts.values()
+        for level in levels
+        if level not in EFFORT_LEVELS
+    ]
+    return tuple(dict.fromkeys((*ordered_known, *extras))), model_efforts, model_defaults
+
+
+def known_effort_levels() -> tuple[str, ...]:
+    """Known bundled plus catalog-discovered effort tokens for receipt checks."""
+    fresh, newest = _newest_snapshots()
+    snapshot = fresh or newest
+    return tuple(dict.fromkeys((
+        *EFFORT_LEVELS,
+        *(lvl for _, (lvls, _) in (snapshot.efforts if snapshot else ()) for lvl in lvls),
+    )))
 
 
 def resolve_effort(model: str, raw: object = "") -> str:
@@ -133,6 +255,8 @@ class _Snapshot:
     # family -> (model, min_claude_code_version or ""), from
     # provider_alias_targets.<family>.default first, else a single "main" row.
     current: tuple[tuple[str, tuple[str, str]], ...] = ()
+    # model -> (levels, default), from runtime/thinking catalog metadata.
+    efforts: tuple[tuple[str, tuple[tuple[str, ...], str]], ...] = ()
 
 
 def _read_catalog(path: Path, now_ms: float) -> _Snapshot | None:
@@ -242,7 +366,12 @@ def _read_catalog(path: Path, now_ms: float) -> _Snapshot | None:
             continue
         current[family] = (row["id"], minimum or "")
     usable = tuple((family, value) for family, value in current.items() if value is not None)
-    return _Snapshot(fetched, now_ms < stale, models, main, overflow, usable)
+    efforts = tuple(
+        (model_id, policy)
+        for model_id, row in rows_by_id.items()
+        if (policy := _row_effort_policy(row)) is not None
+    )
+    return _Snapshot(fetched, now_ms < stale, models, main, overflow, usable, efforts)
 
 
 def _newest_snapshots(

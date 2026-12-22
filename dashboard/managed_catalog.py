@@ -128,8 +128,10 @@ def declared_efforts_for(config_file, backend, model, url_key=None):
         _, spec = CONNECTIONS['resolve_connection'](manifest, backend)
     except (OSError, ValueError, KeyError, TypeError):
         return None, None
-    if spec.get('model_source') == 'server':
-        reports = _server_efforts.get((str(config_file), backend, url_key), {})
+    source = spec.get('model_source')
+    if source in DISCOVERED_MODEL_SOURCES:
+        cache_key = (str(config_file), backend, url_key if source == 'server' else None)
+        reports = _server_efforts.get(cache_key, {})
         return local_spawn_efforts(spec, model, reports.get(model))[:2]
     return declared_efforts(spec, model)
 
@@ -320,8 +322,11 @@ def _go_catalog(provider, config, config_file, *, mode):
             statuses[harness] = None
         except (ValueError, OSError, ImportError, KeyError, TypeError, subprocess.SubprocessError) as error:
             statuses[harness] = str(error) if re.fullmatch(r'[a-z_]+', str(error)) else 'runtime_not_prepared'
+    catalog_models = models_api.read_models(config, public_if_key_missing=True)
+    _server_efforts[str(config_file), provider['id'], None] = {
+        m['id']: m['efforts'] for m in catalog_models.values() if 'efforts' in m}
     models = []
-    for model in models_api.read_models(config, public_if_key_missing=True).values():
+    for model in catalog_models.values():
         harnesses = []
         for harness, status in statuses.items():
             reason = models_api.harness_reason(model, harness) or status
@@ -332,17 +337,24 @@ def _go_catalog(provider, config, config_file, *, mode):
                'default': model['id'] == provider['default_model'], 'context': model['context'],
                'context_source': 'server' if model['context'] else 'unreported',
                'vision': model['vision'], 'harnesses': harnesses}
-        levels, default_effort = declared_efforts(config, model['id'])
-        if not levels:
-            levels, default_effort = known_model_efforts(model['id'])
-            source = 'harness'
-        else:
-            source = 'config'
+        levels, default_effort, source = local_spawn_efforts(config, model['id'], model.get('efforts'))
+        levels = [level for level in (levels or ()) if level in SPAWN_EFFORTS]
         if levels:
-            row.update({'efforts': levels, 'default_effort': default_effort,
-                        'effort_source': source})
+            row.update(efforts=levels, effort_source=source,
+                       default_effort=default_effort if default_effort in levels else None)
+            for harness in harnesses:
+                harness.update({key: row[key] for key in UNKNOWN})
         models.append(row)
-    return {**provider, 'models': models, 'model_error': None}
+    default_model = provider['default_model']
+    available_ids = [row['id'] for row in models if any(h['available'] for h in row['harnesses'])]
+    if default_model not in available_ids:
+        if available_ids:
+            default_model = available_ids[0]
+        elif models and not any(row['id'] == default_model for row in models):
+            default_model = models[0]['id']
+    for row in models:
+        row['default'] = row['id'] == default_model
+    return {**provider, 'default_model': default_model, 'models': models, 'model_error': None}
 
 
 def discover_catalog(providers, config_file, *, mode):

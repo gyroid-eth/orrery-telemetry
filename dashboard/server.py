@@ -14651,6 +14651,7 @@ def spawn_names_payload(*, models_only=False) -> dict:
     claude_default = _claude_default_model(claude_models)
     local_catalog = _standard_catalog_module().discover_catalog(_spawn_catalog_providers(),
         os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), mode="legacy")
+    claude_efforts, claude_model_efforts, claude_model_effort_defaults = claude_models_mod.catalog_efforts(claude_models)
     return {
         **({} if models_only else _spawn_picker_fields(bool(local_catalog))),
         "api": API_GENERATION,
@@ -14660,9 +14661,9 @@ def spawn_names_payload(*, models_only=False) -> dict:
             {"id": "claude", "label": "Claude", "program": "claude-code", "models": list(claude_models), "default_model": claude_default,
              "harnesses": [{"id": "claude-code", "label": "Claude Code", "available": claude_available,
                             "default": claude_available, "reason": None if claude_available else "runtime_not_prepared"}],
-             "efforts": list(claude_models_mod.EFFORT_LEVELS), "effort_default": "",
-             "model_efforts": {m: list(claude_models_mod.effort_policy(m)[0]) for m in claude_models},
-             "model_effort_defaults": {m: claude_models_mod.effort_policy(m)[1] for m in claude_models},
+             "efforts": list(claude_efforts), "effort_default": "",
+             "model_efforts": {m: list(v) for m, v in claude_model_efforts.items()},
+             "model_effort_defaults": dict(claude_model_effort_defaults),
              "model_source": claude_catalog.source, "model_error": claude_catalog.error,
              "overflow_models": [m for m in claude_catalog.overflow if m != claude_default]},
             codex_models.provider_catalog(),

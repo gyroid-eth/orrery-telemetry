@@ -6,6 +6,7 @@ temporary HOME, a fake tmux and a stand-in ORRERY Mail on a free port.
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import subprocess
 import sys
@@ -21,6 +22,21 @@ from test_spawn_child_legacy_claude import (  # noqa: E402,F401
 from dashboard import claude_models, server  # noqa: E402
 
 ALL = ("low", "medium", "high", "xhigh", "max")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_claude_catalog(monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+
+
+def _write_cc_catalog(tmp_path, rows, *, fetched=100, stale=2000):
+    path = tmp_path / "claude" / "cache" / "model-catalog" / "cc.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "version": 2, "fetchedAt": fetched, "staleAt": stale,
+        "catalog": {"surface": "cc", "config": {"models": rows}},
+    }), encoding="utf-8")
+    return path
 
 
 @pytest.mark.parametrize("model, levels, default", [
@@ -141,3 +157,81 @@ def test_launcher_refuses_an_unsupported_effort_before_starting(tmp_path, mail_f
     assert "effort not supported for model" in result.stderr
     log = pathlib.Path(env["FAKE_TMUX_LOG"])
     assert not log.exists() or not _new_session(env)
+
+
+def test_catalog_runtime_efforts_override_bundled_and_support_new_models(monkeypatch, tmp_path):
+    monkeypatch.setattr(claude_models.time, "time", lambda: 1.0)
+    _write_cc_catalog(tmp_path, [
+        {"id": "claude-fable-5-2", "section": "main",
+         "runtime": {"effort_levels": ["low", "medium", "high", "xhigh", "max"], "default_effort": "medium"}},
+        {"id": "claude-nova-6", "section": "main",
+         "runtime": {"effort_levels": ["low", "medium", "high", "ultra"], "default_effort": "high"}},
+    ])
+    assert claude_models.effort_policy("claude-fable-5-2") == (ALL, "medium")
+    assert claude_models.effort_policy("claude-nova-6") == (("low", "medium", "high", "ultra"), "high")
+    assert claude_models.effort_policy("claude-nova-6[1m]") == (("low", "medium", "high", "ultra"), "high")
+    assert claude_models.resolve_effort("claude-nova-6", " ULTRA ") == "ultra"
+    with pytest.raises(ValueError, match="not supported for claude-nova-6"):
+        claude_models.resolve_effort("claude-nova-6", "max")
+
+
+def test_catalog_thinking_effort_options_fallback_and_recommended_default(monkeypatch, tmp_path):
+    monkeypatch.setattr(claude_models.time, "time", lambda: 1.0)
+    _write_cc_catalog(tmp_path, [
+        {"id": "claude-nova-7", "section": "main", "thinking": {"effort_options": [
+            {"id": "low"},
+            {"id": "medium", "badge": {"message": "Recommended"}},
+            {"id": "high"},
+        ]}},
+        {"id": "claude-nova-8", "section": "main", "thinking": {"effort_options": [
+            {"id": "low"},
+            {"id": "max", "recommended": True},
+        ]}},
+    ])
+    assert claude_models.effort_policy("claude-nova-7") == (("low", "medium", "high"), "medium")
+    assert claude_models.effort_policy("claude-nova-8") == (("low", "max"), "max")
+
+
+def test_catalog_explicit_unsupported_overrides_bundled_regex(monkeypatch, tmp_path):
+    monkeypatch.setattr(claude_models.time, "time", lambda: 1.0)
+    _write_cc_catalog(tmp_path, [
+        {"id": "claude-opus-5-5", "section": "main",
+         "runtime": {"effort_levels": None}, "thinking": {"effort_options": []}},
+        {"id": "claude-sonnet-5-5", "section": "main",
+         "runtime": {"effort_levels": []}},
+    ])
+    assert claude_models.effort_policy("claude-opus-5-5") == ((), "")
+    assert claude_models.effort_policy("claude-sonnet-5-5") == ((), "")
+
+
+def test_catalog_stale_and_malformed_effort_metadata(monkeypatch, tmp_path):
+    monkeypatch.setattr(claude_models.time, "time", lambda: 1.0)
+    _write_cc_catalog(tmp_path, [
+        {"id": "claude-nova-6", "section": "main",
+         "runtime": {"effort_levels": ["low", "bad!", "ultra", "low"], "default_effort": "bogus"}},
+        {"id": "claude-opus-5-5", "section": "main",
+         "runtime": {"effort_levels": "not-a-list"}},
+        {"id": "claude-sonnet-5-5", "section": "main",
+         "runtime": {"effort_levels": ["!!!"]}},
+    ], stale=500)
+    assert claude_models.effort_policy("claude-nova-6") == (("low", "ultra"), "")
+    assert claude_models.effort_policy("claude-opus-5-5") == (ALL, "medium")
+    assert claude_models.effort_policy("claude-sonnet-5-5") == (ALL, "medium")
+
+
+def test_spawn_payload_and_cli_expose_catalog_discovered_effort(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(claude_models.time, "time", lambda: 1.0)
+    _write_cc_catalog(tmp_path, [
+        {"id": "claude-nova-6", "section": "main",
+         "runtime": {"effort_levels": ["low", "medium", "high", "ultra"], "default_effort": "high"}},
+    ])
+    monkeypatch.setattr(server, "_claude_catalog", lambda: claude_models.ModelCatalog(("claude-nova-6",), "local_cache"))
+    monkeypatch.setattr(server, "_spawn_scientist_statuses", lambda *_: {})
+    provider = server.spawn_names_payload()["providers"][0]
+    assert provider["efforts"] == ["low", "medium", "high", "ultra"]
+    assert provider["model_efforts"] == {"claude-nova-6": ["low", "medium", "high", "ultra"]}
+    assert provider["model_effort_defaults"] == {"claude-nova-6": "high"}
+    assert claude_models.main(["effort", "claude-nova-6", "ultra"]) == 0
+    assert capsys.readouterr().out.strip() == "ultra"
+    assert claude_models.main(["effort", "claude-nova-6", "max"]) == 1
+    assert "not supported for claude-nova-6" in capsys.readouterr().err

@@ -32,7 +32,7 @@ _PEER_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 _CLAUDE_TAIL_CHUNK = 16 * 1024
 _CLAUDE_TAIL_LIMIT = 256 * 1024
 _CLAUDE_EFFORT_RECEIPT = re.compile(
-    r"<local-command-stdout>Set effort level to ([a-z]+)"
+    r"<local-command-stdout>Set effort level to ([a-z][a-z0-9_-]{0,31})"
     r" \(this session only\): [^<>\r\n]+</local-command-stdout>")
 
 
@@ -121,7 +121,7 @@ def _claude_local_effort(record):
     message = record.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     match = _CLAUDE_EFFORT_RECEIPT.fullmatch(content) if isinstance(content, str) else None
-    return match[1] if match and match[1] in claude_models.EFFORT_LEVELS else None
+    return match[1] if match and match[1] in claude_models.known_effort_levels() else None
 
 
 def _last_claude_turn(lines, session_id):

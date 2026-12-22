@@ -139,8 +139,14 @@ def selection(manifest, harness, backend, model, effort=None, url_index=None, se
         if backend_spec.get('model_source') == native_connections.GO_MODEL_SOURCE:
             native_server_models.model_id(model)
             if effort is not None:
+                overrides = backend_spec.get('model_efforts', {})
+                if not isinstance(overrides, dict):
+                    raise ValueError('invalid_effort')
                 levels, _ = native_connections.declared_efforts(backend_spec, model)
-                if effort not in (levels or ()):
+                if levels is not None:
+                    if effort not in levels:
+                        raise ValueError('invalid_effort')
+                elif model in overrides or backend_spec.get('efforts', []) != []:
                     raise ValueError('invalid_effort')
         else:
             models = backend_spec.get('models', [backend_spec.get('model')])
@@ -582,6 +588,10 @@ def dynamic_prelaunch(source):
                                source['model'], source.get('effort'), None, None, None,
                                source.get('dsh_approval_mode'))
             model = opencode_go_models.require_model(spec, source['model'], source['program'])
+            if source.get('effort') is not None:
+                levels, _, _ = native_connections.local_spawn_efforts(spec, source['model'], model.get('efforts'))
+                if source['effort'] not in (levels or ()):
+                    raise ValueError('effort_not_declared')
             source['server_context'] = {'n_ctx': model['context']}
             if model.get('output') is not None:
                 source['server_output'] = model['output']
