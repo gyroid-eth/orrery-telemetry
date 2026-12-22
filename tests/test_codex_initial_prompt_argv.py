@@ -187,7 +187,7 @@ def _watch(tmp_path, screens: list[str], statuses: list[str] | None = None, aliv
         (tmp_path / f"status{i}").write_text(status, encoding="utf-8")
     calls = tmp_path / "calls"
     script = (
-        # The screen moves on only at a poll boundary (`sleep 3`), so the extra
+        # The screen moves on only at a pane poll boundary, so the extra
         # captures a handler makes within one poll see the same screen.
         f"SCREENS={len(screens)}; STATUSES={len(statuses)}; DIR={shlex.quote(str(tmp_path))}\n"
         'printf -- -1 > "$DIR/idx"; printf 0 > "$DIR/sidx"\n'
@@ -204,7 +204,7 @@ def _watch(tmp_path, screens: list[str], statuses: list[str] | None = None, aliv
         "    has-session) " + ("return 0" if alive else "return 1") + " ;;\n"
         "  esac\n"
         "}\n"
-        'sleep() { [[ "$1" == 3 ]] && : > "$DIR/advance"; return 0; }\n'
+        'sleep() { [[ "$1" == 2 || "$1" == 3 ]] && : > "$DIR/advance"; return 0; }\n'
         "codex_initial_task_status() {\n"
         '  local i; i="$(cat "$DIR/sidx")"; cat "$DIR/status$i"\n'
         '  if (( i + 1 < STATUSES )); then printf %s "$((i + 1))" > "$DIR/sidx"; fi\n'
@@ -219,7 +219,8 @@ def _watch(tmp_path, screens: list[str], statuses: list[str] | None = None, aliv
     )
     result = subprocess.run(["/bin/bash", "-c", script], env=dict(os.environ, PROMPT=prompt),
                             capture_output=True, text=True, timeout=60)
-    keys = [line for line in calls.read_text().splitlines() if not line.startswith(("capture-pane", "has-session", "display-message"))]
+    keys = [line for line in (calls.read_text().splitlines() if calls.exists() else [])
+            if not line.startswith(("capture-pane", "has-session", "display-message"))]
     notes = (tmp_path / "notes").read_text() if (tmp_path / "notes").exists() else ""
     return result, keys, notes
 
@@ -795,7 +796,7 @@ def test_target_observation_failure_keeps_child_and_never_retries_or_sends_keys(
 
 def test_verified_rollout_start_does_not_need_pane_or_process_observation(tmp_path):
     script = (
-        "sleep() { :; }\n"
+        "sleep() { echo sleep=$1; }\n"
         + 'tmux() { echo forbidden-pane-or-process-probe >&2; return 99; }\n'
         + "codex_initial_task_status() { echo started; }\n"
         + 'spawn_note() { printf "%s\\n" "$*"; }\n'
@@ -806,6 +807,7 @@ def test_verified_rollout_start_does_not_need_pane_or_process_observation(tmp_pa
     assert result.returncode == 0, result.stderr
     assert "VERIFIED=true" in result.stdout
     assert "forbidden" not in result.stderr
+    assert result.stdout.splitlines()[0] == "sleep=1"
 
 
 @pytest.mark.parametrize("diagnostic", ["can't find session: Child", "no sessions", "no server running on /private/tmp/test/default", "error connecting to /private/tmp/test/default (No such file or directory)"])
@@ -852,7 +854,7 @@ def test_capture_failure_can_recover_through_the_same_launch_receipt(tmp_path,pr
     script=(
         'sleep() { :; }\n'
         + 'tmux() { printf "%s\\n" "$1" >> "$CALLS"; if [[ "$1" == has-session && "$PRESENT" == true ]]; then return 0; fi; echo TMUX_TARGET_UNAVAILABLE >&2; return 2; }\n'
-        + 'codex_initial_task_status() { local n; n=$(cat "$COUNTER"); n=$((n+1)); echo "$n" > "$COUNTER"; if [[ "$n" == 3 ]]; then echo started; else echo unknown; fi; }\n'
+        + 'codex_initial_task_status() { local n; n=$(cat "$COUNTER"); n=$((n+1)); echo "$n" > "$COUNTER"; if [[ "$n" == 4 ]]; then echo started; else echo unknown; fi; }\n'
         + 'spawn_note() { printf "%s\\n" "$*"; }\n'
         + _extract('codex_session_alive')+'\n'+_launcher_functions()
         + '\nINJECTION_VERIFIED=false; codex_watch_initial_task Child task test /l id; printf "VERIFIED=%s\\n" "$INJECTION_VERIFIED"\n'

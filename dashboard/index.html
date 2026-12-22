@@ -37337,7 +37337,9 @@ async function watchSpawnLaunch(name,dir,limitMs=SPAWN_WATCH_DEFAULT_MS,wslWarni
   const started=Date.now();
   let phase=null;
   while(Date.now()-started<limitMs){
-    await new Promise(r=>setTimeout(r,2000));
+    // Schedule only after the previous response (including JSON) has settled.
+    const delay=Date.now()-started<4000?500:2000;
+    await new Promise(r=>setTimeout(r,delay));
     let j=null;
     try{
       const r=await fetch('/api/spawn-status?name='+encodeURIComponent(name),{cache:'no-store'});
