@@ -2134,7 +2134,12 @@ async def _commit_direct(
         # Async commits can otherwise overlap across worker threads and restore
         # the wrong cwd even when they target different repositories.
         with _GITPYTHON_INDEX_OPERATION_LOCK:
-            if sys.platform == "darwin":
+            # Older Linux Git may ignore core.hooksPath or maintenance.auto.
+            # Keep the previous path there so hooks cannot run twice.
+            native = sys.platform == "darwin" or (
+                sys.platform == "linux" and target_repo.git.version_info >= (2, 30)
+            )
+            if native:
                 _stage_archive_bytes(target_repo, rel_paths)
             elif sys.platform == "win32":
                 # GitPython's IndexFile.add() calls os.lstat() on each relative
@@ -2170,7 +2175,7 @@ async def _commit_direct(
                 final_message = message
                 if trailers:
                     final_message = message + "\n\n" + "\n".join(trailers) + "\n"
-                if sys.platform == "darwin":
+                if native:
                     # Match IndexFile.commit's three hooks and failure semantics:
                     # native Git otherwise adds prepare-commit-msg and ignores
                     # a failed post-commit. These helpers never read index entries.

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from git import Repo
+from git import Git, Repo
 
 from agentstack_mail import app, config, storage
 
@@ -496,10 +496,12 @@ def test_startup_config_write_failure_still_recovers(
             storage.clear_repo_cache()
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="real macOS native archive commit path")
+@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="requires native archive commits")
 def test_native_archive_commit_burst_does_not_spawn_implicit_maintenance(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    if sys.platform == "linux" and Git().version_info < (2, 30):
+        pytest.skip("Linux uses GitPython on older Git")
     _settings(monkeypatch, tmp_path)
     monkeypatch.setenv("AGENTSTACK_MAIL_ARCHIVE_COMMIT_ASYNC", "false")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)

@@ -1,4 +1,4 @@
-"""macOS archive commits match GitPython without rewriting its Python index."""
+"""Linux and macOS archive commits match GitPython without rewriting its Python index."""
 from __future__ import annotations
 
 import asyncio
@@ -17,8 +17,8 @@ SETTINGS = SimpleNamespace(storage=SimpleNamespace(
     git_author_name=ACTOR.name, git_author_email=ACTOR.email))
 
 
-@pytest.fixture
-def isolated(monkeypatch, tmp_path):
+@pytest.fixture(params=["linux", "darwin"])
+def isolated(monkeypatch, tmp_path, request):
     for name in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
                  'GIT_ALTERNATE_OBJECT_DIRECTORIES'):
         monkeypatch.delenv(name, raising=False)
@@ -29,7 +29,9 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setenv('GIT_AUTHOR_NAME', 'Ambient Author')
     monkeypatch.setenv('GIT_COMMITTER_NAME', 'Ambient Committer')
     # Keep the host platform visible to filelock and GitPython.
-    monkeypatch.setattr(storage, 'sys', SimpleNamespace(platform='darwin'))
+    monkeypatch.setattr(storage, 'sys', SimpleNamespace(platform=request.param))
+    if request.param == "linux" and Git().version_info < (2, 30):
+        pytest.skip("Linux uses GitPython on older Git")
     return tmp_path
 
 
@@ -49,6 +51,30 @@ def direct(root, message, paths):
 def snapshot(repo):
     return [(c.tree.hexsha, c.message, str(c.author), str(c.committer))
             for c in repo.iter_commits(reverse=True)]
+
+
+def test_first_commit_matches_gitpython_and_can_revert_to_it(isolated):
+    name = "-日本語 space\tline\nbreak.md"
+    subject = "mail: Sender -> Other | 報告"
+    commits = []
+    for backend in ("legacy", "native"):
+        root = isolated / backend
+        root.mkdir()
+        with Repo.init(root) as repo:
+            (root / name).write_bytes(b"one\r\ntwo\r")
+            if backend == "legacy":
+                repo.index.add([name])
+                repo.index.commit(subject + "\n\nAgent: Sender\n", author=ACTOR, committer=ACTOR)
+            else:
+                direct(root, subject, [name])
+            first = repo.head.commit
+            assert not first.parents
+            (root / "next.md").write_bytes(b"next")
+            repo.index.add(["next.md"])
+            second = repo.index.commit("next", author=ACTOR, committer=ACTOR)
+            assert second.parents == [first]
+            commits.append((first.tree[name].hexsha, first.tree.hexsha, first.hexsha, second.hexsha))
+    assert commits[0] == commits[1]
 
 
 def test_archive_content_identity_trailers_and_order_match_gitpython(isolated):
@@ -88,6 +114,11 @@ def test_archive_content_identity_trailers_and_order_match_gitpython(isolated):
         assert 'untracked.md' not in native.head.commit.tree
         assert native.head.commit.tree['tracked.md'].data_stream.read() == b'before\n'
         assert (after / 'tracked.md').read_bytes() == (before / 'tracked.md').read_bytes()
+        for repo, root in ((legacy, before), (native, after)):
+            (root / 'rollback.md').write_bytes(b'back to GitPython')
+            repo.index.add(['rollback.md'])
+            repo.index.commit('rollback', author=ACTOR, committer=ACTOR)
+        assert native.head.commit.hexsha == legacy.head.commit.hexsha
 
 
 def test_native_commit_runs_existing_commit_hooks(isolated):
@@ -219,13 +250,13 @@ def test_transient_native_index_lock_uses_existing_retry(isolated, monkeypatch):
         assert repo.head.commit.message == 'retried'
 
 
-@pytest.mark.parametrize('platform', ['linux', 'win32'])
-def test_non_mac_commit_branch_is_unchanged(tmp_path, monkeypatch, platform):
+@pytest.mark.parametrize('platform', ['linux', 'win32', 'freebsd'])
+def test_old_linux_git_and_other_commit_branches_are_unchanged(tmp_path, monkeypatch, platform):
     calls = []
     fake = SimpleNamespace(
         index=SimpleNamespace(add=lambda paths: calls.append(('index.add', list(paths))),
                               commit=lambda *a, **k: calls.append(('index.commit', a, k))),
-        git=SimpleNamespace(add=lambda *args: calls.append(('git.add', args))),
+        git=SimpleNamespace(version_info=(2, 29, 5), add=lambda *args: calls.append(('git.add', args))),
         is_dirty=lambda **kwargs: True, close=lambda: None)
     monkeypatch.setattr(storage, 'Repo', lambda *a: fake)
     monkeypatch.setattr(storage, 'sys', SimpleNamespace(platform=platform))
@@ -235,7 +266,7 @@ def test_non_mac_commit_branch_is_unchanged(tmp_path, monkeypatch, platform):
     assert calls[1][0:2] == ('index.commit', ('unchanged',))
 
 
-@pytest.mark.parametrize("hook_name,committed", [("pre-commit", False), ("post-commit", True)])
+@pytest.mark.parametrize("hook_name,committed", [("pre-commit", False), ("commit-msg", False), ("post-commit", True)])
 def test_rejecting_hooks_preserve_legacy_failure_and_commit_state(isolated, hook_name, committed):
     results = []
     for backend in ("legacy", "native"):
@@ -354,7 +385,7 @@ def test_modes_symlinks_and_empty_files_match_legacy(isolated, scope):
     for backend in ("legacy", "native"):
         root = isolated / backend
         with make_repo(root) as repo:
-            directory = root / "events"
+            directory = root / "日本語 events"
             directory.mkdir()
             for name, mode, content in (("run.sh", 0o755, b"echo audit\r\n"),
                                         ("group-exec", 0o654, b"group executable only"),
@@ -363,13 +394,14 @@ def test_modes_symlinks_and_empty_files_match_legacy(isolated, scope):
                 file.write_bytes(content)
                 file.chmod(mode)
             (directory / "link").symlink_to("run.sh")
-            paths = ["events"] if scope == "directory" else ["events/"+n for n in ("run.sh", "group-exec", "empty", "link")]
+            paths = [directory.name] if scope == "directory" else [
+                f"{directory.name}/{n}" for n in ("run.sh", "group-exec", "empty", "link")]
             if backend == "legacy":
                 repo.index.add(paths)
                 repo.index.commit("modes", author=ACTOR, committer=ACTOR)
             else:
                 direct(root, "modes", paths)
             tree = repo.head.commit.tree
-            results.append((tree.hexsha, [(tree["events/"+name].mode, tree["events/"+name].hexsha)
+            results.append((tree.hexsha, [(tree[f"{directory.name}/{name}"].mode, tree[f"{directory.name}/{name}"].hexsha)
                                          for name in ("run.sh", "group-exec", "empty", "link")]))
     assert results[0] == results[1]
