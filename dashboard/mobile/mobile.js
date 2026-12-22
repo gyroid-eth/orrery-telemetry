@@ -1364,7 +1364,7 @@ async function sendVoice(value,current,wire,steer,followUp,ready){
   if(!ready()||!voiceReady()||steer!==agentWorking()){
    cancelIntent();phase='editing';
   }else{
-   await send(true,followUp);
+   await send(true);
    if(!current())return null;
    if(phase==='unknown')await status();
    if(!current())return null;
@@ -2274,7 +2274,7 @@ async function reviewInput(option,fromApproval=false,mode=null,voiceGuard=null,v
  }catch(_){if(g===generation&&sheet.open){prepared=null;phase='editing';message='Could not review input. Try again.';reconnect=!(voiceGuard&&steer);render();}}
  finally{if(g===generation){operationController=null;if(reconnect)poll(true);else schedulePoll();}}
 }
-async function send(voiceSend=false,followUp=false){
+async function send(voiceSend=false){
  if(phase!=='review'||!prepared||!previewOK)return;
  const steer=prepared.mode==='steer',steerTarget=steer?currentSteerTarget(voiceSend===true?prepared.text:text):null;
  if(steer&&(!steerTarget||steerTarget.reason||steerTarget.draft!==prepared.text)){
@@ -2291,7 +2291,7 @@ async function send(voiceSend=false,followUp=false){
  const display={text:steer||voiceSend?prepared.text:inputText(lineEndings(text).replace(/\n+$/u,''),draftText()),attachments:attachments.map(({kind,label,file})=>({kind,label,file}))};
  const draft={text,reference:replyReference,attachments:attachments.map(({url,...attachment})=>attachment)};
  const p={epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
-  text:prepared.text,mode:prepared.mode,voiceSend:voiceSend===true,voiceFollowUp:voiceSend===true&&followUp,nativeQueue:prepared.nativeQueue,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
+  text:prepared.text,mode:prepared.mode,voiceSend:voiceSend===true,nativeQueue:prepared.nativeQueue,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
   approvalTell:approvalTell&&Boolean(prepared.question)};
  prepared=null;preparedReference=replyReference=null;receipt=p;text='';clearAttachments();clearTimeout(expiryTimer);clearTimeout(pollTimer);previewController?.abort();previewController=null;
  const g=generation,controller=new AbortController();operationController=controller;phase='sending';message='';
@@ -2313,7 +2313,6 @@ async function send(voiceSend=false,followUp=false){
   if(result.intent!==p.intent||result.mode!==p.mode||result.target?.revision!==p.target.revision)throw Error('unavailable');
   if(voiceSend===true&&p.pending){
    p.pending.commitMs=result.commit_received_ms;
-   p.pending.voiceFollowUp=p.voiceFollowUp;
   }
   if(p.voiceSend)p.error=result.error;
   phase=result.state==='accepted'?'accepted':result.state==='refused'||result.state==='cancelled'||result.state==='expired'?'refused':'unknown';

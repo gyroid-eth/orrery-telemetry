@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import wave
@@ -391,5 +392,33 @@ def test_playback_log_is_local_and_bounded(event, expected, capsys):
 
     upload(io.BytesIO(masked(b'playback') + (masked(event) if event else b'')), Upstream())
     lines = capsys.readouterr().err.splitlines()
-    assert lines[0] == '[reader voice] ' + expected
-    assert all(line in (lines[0], '[reader voice] disconnected') for line in lines)
+    stamp = r' at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00'
+    assert re.fullmatch(re.escape('[reader voice] ' + expected) + stamp, lines[0])
+    assert all(re.fullmatch(r'\[reader voice\] (' + expected + '|disconnected)' + stamp, line) for line in lines)
+
+
+def test_unread_replies_are_logged_outside_playback(capsys):
+    from dashboard.mobile_voice import upload
+
+    def masked(data):
+        return bytes([129, 128 + len(data)]) + bytes(4) + data
+
+    class Upstream:
+        def sendall(self, _):
+            raise AssertionError('Diagnostics must stay on this machine')
+
+    upload(io.BytesIO(masked(b'diag:prompt_missing') + masked(b'diag:prompt_missing') + masked(b'diag:unread_hidden')
+                      + masked(b'diag:some reply text')), Upstream())
+    lines = capsys.readouterr().err.splitlines()
+    assert [line.split(' at=')[0] for line in lines[:2]] == ['[reader voice] prompt_missing', '[reader voice] unread_hidden']
+    assert 'reply text' not in ''.join(lines)
+
+
+@pytest.mark.parametrize('case', ['single', 'together', 'apart', 'scrolled', 'burst', 'notice', 'offline', 'noise', 'echo', 'question',
+                                  'talking', 'recognition', 'interrupt', 'reread', 'whole', 'long'])
+def test_converse_reads_every_reply(case):
+    if not shutil.which('node'):
+        pytest.skip('Node required')
+    result = subprocess.run(['node', str(Path(__file__).with_name('mobile_converse.mjs')), case],
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr

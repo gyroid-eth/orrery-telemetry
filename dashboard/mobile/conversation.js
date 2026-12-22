@@ -499,6 +499,7 @@ const replyMotion=()=>window.OrreryReaderReplyMotion;
 let lastRecordPoll=null;
 let recordVersion=0,recordConfirmed=false,replySelection=null;
 let latestPage=[];
+let spoken=null,spokenAt=0;  // The prompt whose replies are being read aloud.
 const referenceCards=new WeakMap();
 const referenceClock=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const missingReference='The quoted message is not in the loaded part of this conversation.';
@@ -2017,7 +2018,8 @@ async function poll(){
    recordConfirmed=true;provider=({claude:'Claude',codex:'Codex',dsh:'dsh',hermes:'Hermes',antigravity:'Antigravity'})[v.provider]||'';
    failures=0;slow(false);if(!events.length&&v.omitted===true)list.insertBefore(gap(),list.querySelector(':scope > .conversation-pending'));
    const replySince=lastRecordPoll===null?null:Math.max(lastRecordPoll,started-2*POLL)-POLL;
-   append(v.events,replySince);lastRecordPoll=started;
+   const page=await joinedPage(v);if(g!==gen)return;
+   append(page,replySince);lastRecordPoll=started;
    // The latest page's older token stays valid only while the oldest shown
    // message is still in that page; it is renewed on every such poll.
    if(events.length&&v.events.some(e=>e.id===events[0].id))older=v.older;
@@ -2088,36 +2090,74 @@ function beginPending(text,origin,display,accepted=false,at=Date.now()){
 function voiceRecord(){
  return recordConfirmed?[recordVersion,provider]:null;
 }
+// Every reply to one spoken prompt, oldest first. An agent often answers, runs
+// tools and answers again. A page holds only its latest events, so those
+// replies can come together, one by one, or after the prompt has left the page.
 function voiceReply(item,promptExpired=false){
- if(!item||item.owner!==root||!recordConfirmed||!item.tailId||
-    !Number.isSafeInteger(item.commitMs)||item.commitMs<=0)return false;
- const tail=latestPage.findIndex(e=>e.id===item.tailId);
- if(tail<0)return false;
- // Pending-row animation matches text alone. Independently verify the turn
- // against the destination clock. The adapter supplies no transcript ID.
- const arrivals=latestPage.slice(tail+1).filter(e=>e.kind==='text'&&!item.before.has(e.id));
- let prompt=null;
- for(const event of arrivals){
-  if(event.role!=='user')continue;
-  if(prompt)return false;
-  if((markdown()?.submissionText(event.text)||event.text).trim()!==item.text.trim())continue;
-  if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(event.ts))return false;
-  const at=Date.parse(event.ts);
-  if(!Number.isFinite(at))return false;
-  if(at>=item.commitMs)prompt=event;
+ spoken=item;spokenAt=Date.now();
+ if(!item||item.owner!==root||!recordConfirmed)return {lost:'reader_changed'};
+ // The random marker identifies a spoken prompt, even when the agent took it
+ // together with a queued notice, or filled the page before it took it.
+ const marked=/ \[Voice [a-f0-9]{8} · /.test(item.text),asked=item.text.trim();
+ const ours=e=>e.kind==='text'&&e.role==='user'&&
+  ((markdown()?.submissionText(e.text)||e.text).trim()===asked||marked&&e.text.includes(asked));
+ const turn=item.voiceTurn??={prompt:'',at:0,id:null,seen:new Set(),replies:[],ended:false};
+ if(!turn.prompt){
+  if(!item.tailId||!Number.isSafeInteger(item.commitMs)||item.commitMs<=0)return {lost:'reply_unverified'};
+  const tail=latestPage.findIndex(e=>e.id===item.tailId);
+  if(tail<0&&!marked)return {lost:'reply_boundary'};
+  // Pending-row animation matches text alone. Independently verify the turn
+  // against the destination clock. The adapter supplies no transcript ID.
+  const prompts=[];
+  for(const event of latestPage.slice(tail+1)){
+   if(item.before.has(event.id)||!ours(event))continue;
+   const at=/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(event.ts)?Date.parse(event.ts):NaN;
+   if(!Number.isFinite(at))return {lost:'reply_undated'};
+   // Antigravity records whole seconds.
+   if(at>=(event.ts.includes('.')?item.commitMs:Math.floor(item.commitMs/1000)*1000))prompts.push([event,at]);
+  }
+  if(!prompts.length)return promptExpired?{lost:'prompt_missing'}:null;
+  if(prompts.length>1)return {lost:'prompt_ambiguous'};
+  [[{id:turn.prompt},turn.at]]=prompts;
+  const open=latestPage.slice(0,latestPage.findIndex(e=>e.id===turn.prompt)).findLast(e=>e.step_turn)?.step_turn;
+  if(open?.phase==='start')turn.id=open.id;
  }
- if(!prompt)return promptExpired?false:null;
- const replies=arrivals.slice(arrivals.indexOf(prompt)+1)
-  .filter(e=>e.role==='assistant'&&e.variant!=='update'&&e.text?.trim());
- if(replies.length>1){
-  // A working turn can emit several answers between Reader polls. Only
-  // combine new replies after the verified prompt, within one turn.
-  const span=latestPage.slice(latestPage.indexOf(prompt)+1,latestPage.indexOf(replies.at(-1))+1);
-  if(!item.voiceFollowUp||span.some(e=>item.before.has(e.id)||e.step_turn||e.step_boundary||
-     e.kind==='mail'||e.kind==='text'&&e.role==='user'))return false;
-  return replies.map(e=>e.text.trim()).join(' ');
+ // A rewritten record can give the same events new IDs.
+ let from=latestPage.findIndex(e=>e.id===turn.prompt||ours(e)&&Date.parse(e.ts)===turn.at);
+ if(from<0)from=latestPage.findLastIndex(e=>turn.seen.has(e.id));
+ for(const e of latestPage.slice(from+1)){
+  if(turn.ended)break;
+  if(turn.seen.has(e.id)||from<0&&!(Date.parse(e.ts)>=turn.at))continue;
+  turn.seen.add(e.id);
+  if(e.step_turn){
+   const {phase,id}=e.step_turn;
+   if(phase==='start'){
+    if(turn.id===null&&!turn.replies.length)turn.id=id;
+    else if(id!==turn.id)turn.ended=true;
+   }else if(turn.id===null||!id||id===turn.id)turn.ended=true;
+  }else if(e.kind==='text'&&e.role==='user')turn.ended=true;
+  else if(e.kind==='text'&&e.variant!=='update'&&e.text?.trim()&&!item.before.has(e.id)){
+   const copy=e.ts+'\n'+e.text;
+   if(!turn.seen.has(copy))turn.replies.push(e.text.trim());
+   turn.seen.add(copy);
+  }
  }
- return replies[0]?.text.trim()||null;
+ return {replies:turn.replies,ended:turn.ended,...item.voiceGap&&{gap:true}};
+}
+// More events than one page holds can arrive between two refreshes. While
+// replies are read aloud, fetch the pages between the last one and this one.
+async function joinedPage(v){
+ const item=spoken,known=new Set(latestPage.map(e=>e.id));
+ let page=v.events,token=v.older;
+ const apart=()=>page.length&&!page.some(e=>known.has(e.id));
+ if(!known.size||!item||item.owner!==root||item.voiceTurn?.ended||Date.now()-spokenAt>2000)return page;
+ for(let i=0;i<5&&token&&apart();i++){
+  const more=await request(token,'spoken').catch(()=>null);
+  if(more?.ok!==true)break;
+  page=more.events.concat(page);token=more.older;
+ }
+ if(apart())item.voiceGap=true;
+ return page;
 }
 function finishPending(item,accepted,queueAction=null){
  if(!item||item.owner!==root||item.recorded)return;

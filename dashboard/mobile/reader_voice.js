@@ -163,6 +163,17 @@
   function diagnostic(s,reason){
    if(s.ws?.readyState===WebSocket.OPEN)s.ws.send('diag:'+reason);
   }
+  // Sound that may still become words. Playback would make the gateway drop it.
+  // It hears speech in three voiced frames, ends it after a second of quiet and
+  // then recognizes it, which takes longer for longer speech. Count frames: a
+  // busy phone can deliver them late.
+  function talking(s){
+   return s.voiced>=3&&s.quiet<150+s.voiced*.3;
+  }
+  function sound(s,voiced){
+   if(!voiced){s.quiet++;return}
+   s.voiced=(s.quiet<50?s.voiced:0)+1;s.quiet=0;
+  }
   function position(s){
    return s.offset+(s.ctx.currentTime-s.started)*(s.source.playbackRate?.value??1);
   }
@@ -177,6 +188,7 @@
    session=null;notice=reason;details=false;
    if(s){
     if(s.speech)diagnostic(s,reason?'session_error':'session_closed');
+    if(s.reply&&(!s.reply.heard||s.reply.next<s.reply.known))diagnostic(s,document.hidden?'unread_hidden':'unread_closed');
     reader.playback(null);
     clearTimeout(s.timeout);clearTimeout(s.poll);
     navigator.mediaDevices.removeEventListener?.('devicechange',s.changed);
@@ -220,11 +232,16 @@
     // On confirmation the worklet continues directly into listen. Reserve
     // its next generation now to avoid resetting the buffered onset.
     capture(s,'confirm',s.generation+1);
-    s.watch=setTimeout(()=>{if(valid(s)&&s.pendingClip)diagnostic(s,'confirmation_timeout')},3000);
+    s.watch=setTimeout(()=>{
+     if(!valid(s)||!s.pendingClip)return;
+     diagnostic(s,'confirmation_timeout');
+     const {buffer,offset}=s.pendingClip;s.pendingClip=null;
+     startClip(s,buffer,offset);
+    },3000);
     return;
    }
    if(s.chat)s.interrupted=true;
-   stopSource(s);s.speech=false;s.caption='';
+   stopSource(s);s.speech=false;s.caption='';s.reply=null;
    boundary(s,'barge_in','listen');
    status(s,'Ready');
   }
@@ -252,6 +269,12 @@
     if(!reader.draft(value))status(s,'Ready','Check the draft and try again.');
     else status(s,'Ready');
     return;
+   }
+   // New words end the reading of earlier replies. While the agent still works,
+   // only what it said so far is over.
+   if(s.reply?.heard){
+    if(reader.working())s.reply.next=s.reply.known;
+    else s.reply=null;
    }
    if(s.outbox){
     s.outbox.text+=(s.outbox.text?' ':'')+value;
@@ -309,45 +332,90 @@
     if(s.outbox===box)s.outbox=null;
    }
   }
+  // The gateway takes 1800 UTF-16 units at a time. Split longer replies after a
+  // sentence, or at least between words.
+  function parts(text){
+   const found=[];
+   for(text=text.trim();text.length>1800;text=text.slice(found.at(-1).length).trimStart()){
+    const head=text.slice(0,1800);
+    const at=[/^[^]*(?:[。！？\n]|[.!?](?=\s))/,/^[^]*\s/].map(rule=>head.match(rule)?.[0].trimEnd().length||0).find(n=>n>=600);
+    found.push(at?head.slice(0,at):head.replace(/[\uD800-\uDBFF]$/,''));
+   }
+   if(text)found.push(text);
+   return found;
+  }
+  function speak(s,text){
+   reader.playback(null);
+   s.speech=true;s.caption=text;
+   s.ws.send('reply');boundary(s,'playback','pause');
+   s.ws.send('tts:say:Preston:'+s.caption);watchClip(s);
+  }
+  // Reads every reply to one prompt in order, until the next question or the
+  // end of the agent's turn. A reply counts as read when its playback ends.
   function watchReply(s,pending,followUp){
+   read(s,expired=>reader.reply(pending,expired),followUp);
+  }
+  function read(s,source,followUp=false){
    clearTimeout(s.poll);reader.playback(null);
-   const watch=s.reply={};
-   const current=()=>s.reply===watch&&valid(s)&&s.chat;
+   const watch=s.reply={next:0,known:0,starts:0,heard:false};
    const started=Date.now();
-   function speak(text){
-    if(!current()||s.speech)return;
-    reader.playback(null);
-    s.reply=null;s.speech=true;s.caption=text.slice(0,1800).replace(/[\uD800-\uDBFF]$/u,'');
-    s.ws.send('reply');boundary(s,'playback','pause');
-    s.ws.send('tts:say:Preston:'+s.caption);watchClip(s);
+   let active=started,held=0;
+   function lose(reason){
+    diagnostic(s,reason);
+    // Discard queued speech on both ends before accepting another turn.
+    boundary(s,'barge_in','listen');
+    s.reply=null;s.caption='';
+    const generation=s.generation;
+    reader.playback(value=>button('play','Play reply',()=>{
+     if(!valid(s)||!s.chat||generation!==s.generation||s.reply||s.outbox)return;
+     read(s,()=>({replies:[value],ended:true}));
+    }));
+    status(s,'Ready','Tap play on a reply.');
    }
    function reply(){
-    if(!current())return;
-    if(s.speech){s.poll=setTimeout(reply,350);return}
-    const elapsed=Date.now()-started;
-    const historyAt=reader.historyAt();
-    watch.checked=!watch.after||historyAt==null||historyAt>=watch.after||Date.now()-watch.after>=6500;
-    const text=reader.reply(pending,elapsed>=(followUp?180000:15000));
-    if(text===false||elapsed>=180000){
-     // Discard queued speech on both ends before accepting another turn.
-     boundary(s,'barge_in','listen');
-     s.reply=null;s.caption='';
-     const generation=s.generation;
-     reader.playback(value=>button('play','Play reply',()=>{
-      if(!valid(s)||!s.chat||generation!==s.generation||s.reply||s.outbox)return;
-      s.reply=watch;speak(value);
-     }));
-     status(s,'Ready','Tap play on a reply.');
+    if(s.reply!==watch||!valid(s)||!s.chat)return;
+    s.poll=setTimeout(reply,350);
+    const now=Date.now(),historyAt=reader.historyAt();
+    if(s.speech||reader.working())active=now;
+    watch.checked=!watch.after||historyAt==null||historyAt>=watch.after||now-watch.after>=6500;
+    // A slow or lost connection shows nothing new. That is not a missing prompt.
+    const found=source((historyAt??now)-started>=(followUp?180000:15000));
+    const replies=found?.replies?.flatMap(parts);
+    if(replies)watch.known=replies.length;
+    if(found?.gap&&!watch.gap){watch.gap=true;diagnostic(s,'history_gap')}
+    if(s.speech)return;
+    if(found?.lost)return lose(found.lost);
+    if(watch.next>=watch.known){
+     if(found?.ended||watch.heard&&now-active>=15000&&(historyAt==null||historyAt>=active)){
+      s.reply=null;clearTimeout(s.poll);
+      if(!watch.heard)status(s,'Ready');
+     }else if(!watch.heard&&now-active>=180000)lose('reply_timeout');
      return;
     }
-    if(!text){s.poll=setTimeout(reply,350);return}
-    speak(text);
+    if(talking(s)){
+     held||=now;
+     if(now-held<60000)return;
+     diagnostic(s,'talk_limit');
+    }
+    held=0;
+    if(watch.starts===3){
+     // Something keeps breaking this reply off. Go on with the next one.
+     diagnostic(s,'reply_skipped');
+     watch.next++;watch.starts=0;return;
+    }
+    if(watch.starts++){diagnostic(s,'reply_resumed');s.interrupted=false}
+    watch.heard=true;
+    speak(s,replies[watch.next]);
    }
    reply();
   }
   function watchClip(s){
    clearTimeout(s.watch);
-   s.watch=setTimeout(()=>{if(valid(s)&&s.speech)diagnostic(s,'clip_timeout')},95000);
+   s.watch=setTimeout(()=>{
+    if(!valid(s)||!s.speech)return;
+    diagnostic(s,'clip_timeout');
+    s.speech=false;s.caption='';boundary(s,'barge_in','listen');status(s,'Ready');
+   },95000);
   }
   async function play(s,data){
    const generation=s.generation;
@@ -414,13 +482,15 @@
      mode(s,false);status(s,'Ready','Set up playback in cockpit. Dictation only.');
     }
     if(event.tts==='end'&&event.generation===s.generation&&s.speech){
-     clearTimeout(s.watch);s.speech=false;s.caption='';boundary(s,'playback_end','listen');status(s,'Ready');
+     clearTimeout(s.watch);s.speech=false;s.caption='';
+     if(s.reply){s.reply.next++;s.reply.starts=0}
+     boundary(s,'playback_end','listen');status(s,'Ready');
     }
     return;
    }
    if(!s.ready||s.preparing||s.speech||event.generation!==s.generation)return;
    if(event.too_long)status(s,'Ready','Try a shorter phrase.');
-   else if(event.text?.trim())await deliver(s,event.text.trim());
+   else if(event.text?.trim()){s.voiced=0;await deliver(s,event.text.trim())}
   }
   function audio(s,data){
    if(!valid(s)||!s.ready||s.ws.readyState!==WebSocket.OPEN||s.preparing)return;
@@ -437,7 +507,8 @@
      return;
     }
     if(s.chat)s.interrupted=true;
-    s.generation++;s.speech=false;s.caption='';
+    // Noise brings no words. The watch then reads this reply again.
+    s.generation++;s.speech=false;s.caption='';s.voiced=3;s.quiet=0;
     s.ws.send('barge_in');status(s,'Ready');
     for(const frame of data.preRoll)s.ws.send(frame);
     return;
@@ -451,7 +522,8 @@
    if(s.ws.bufferedAmount>64000){close('Audio connection stalled.');return}
    if(data.pcm){
     s.ws.send(data.pcm);
-    if(s.reply||s.outbox)return;
+    sound(s,new Uint8Array(data.pcm)[0]);
+    if(s.reply&&!s.reply.heard||s.outbox)return;
     if(data.level>.018)s.lastVoice=Date.now();
     if(Date.now()-s.lastVoice<450)status(s,'Listening');
     else if(s.status==='Listening')status(s,'Ready');
@@ -464,7 +536,7 @@
    if(!navigator.mediaDevices?.getUserMedia)return close('Microphone access unavailable.');
    const target=reader.target();
    if(!target||!reader.ready())return close('Wait for a verified conversation.');
-   const s=session={target,generation:0,clip:0,chat:false,guided:false,interrupted:false,lastVoice:0,levels:Array(9).fill(3)};
+   const s=session={target,generation:0,clip:0,chat:false,guided:false,interrupted:false,lastVoice:0,voiced:0,quiet:0,levels:Array(9).fill(3)};
    status(s,'Starting');
    let problem='Audio unavailable in this browser.';
    try{

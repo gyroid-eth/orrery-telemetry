@@ -14,6 +14,7 @@ import socket
 import sys
 import threading
 from contextlib import closing, suppress
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
@@ -57,6 +58,10 @@ def unmask(data, mask):
 # Only fixed categories and a bounded, rounded worklet level may be logged.
 PLAYBACK_EVENTS = {b'playback_failed', b'tts_failed', b'session_closed', b'session_error',
                    b'mode_change', b'confirmation_timeout', b'clip_timeout', b'context_interrupted', b'generation_mismatch'}
+# Why a reply was not read, or was read again. These also happen between playbacks.
+REPLY_EVENTS = {b'reader_changed', b'reply_unverified', b'reply_boundary', b'reply_undated', b'prompt_missing',
+                b'prompt_ambiguous', b'reply_timeout', b'reply_skipped', b'reply_resumed', b'talk_limit',
+                b'unread_hidden', b'unread_closed', b'history_gap'}
 
 
 class _OptionalInstallGate:
@@ -141,16 +146,17 @@ def upload(reader, upstream, gate=None):
 
     def report(reason):
         nonlocal active
+        event, _, peak = reason.partition(b':')
         if reason == b'playback':
             active = True
             reported.clear()
-        elif active:
-            event, _, peak = reason.partition(b':')
+        elif active or event in REPLY_EVENTS:
             if event not in reported:
                 reported.add(event)
                 suffix = ' peak_rms=' + peak.decode('ascii') if peak else ''
-                print('[reader voice] ' + event.decode('ascii') + suffix, file=sys.stderr, flush=True)
-            if event not in {b'echo_resume', b'generation_mismatch', b'context_interrupted',
+                at = datetime.now(timezone.utc).isoformat(timespec='milliseconds')
+                print('[reader voice] ' + event.decode('ascii') + suffix + ' at=' + at, file=sys.stderr, flush=True)
+            if event not in REPLY_EVENTS and event not in {b'echo_resume', b'generation_mismatch', b'context_interrupted',
                              b'confirmation_timeout', b'clip_timeout'}:
                 active = False
 
@@ -185,7 +191,7 @@ def _upload(reader, upstream, report, gate=None):
             command = unmask(body[4:], body[:4])
             if command.startswith(b'diag:'):
                 reason = command[5:]
-                if reason not in PLAYBACK_EVENTS and not re.fullmatch(
+                if reason not in PLAYBACK_EVENTS | REPLY_EVENTS and not re.fullmatch(
                         rb'(barge_in|echo_resume)(?::(?:0\.[0-9]{4}|1\.0000))?', reason):
                     return
                 report(reason)
