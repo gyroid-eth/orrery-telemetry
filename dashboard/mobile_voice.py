@@ -61,7 +61,8 @@ PLAYBACK_EVENTS = {b'playback_failed', b'tts_failed', b'session_closed', b'sessi
 # Why a reply was not read, or was read again. These also happen between playbacks.
 REPLY_EVENTS = {b'reader_changed', b'reply_unverified', b'reply_boundary', b'reply_undated', b'prompt_missing',
                 b'prompt_ambiguous', b'reply_timeout', b'reply_skipped', b'reply_resumed', b'talk_limit',
-                b'unread_hidden', b'unread_closed', b'history_gap'}
+                b'unread_hidden', b'unread_closed', b'history_gap',
+                b'paused_hidden', b'paused_connection', b'resumed', b'resume_blocked', b'send_unconfirmed'}
 
 
 class _OptionalInstallGate:

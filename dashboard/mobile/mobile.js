@@ -1379,7 +1379,10 @@ async function sendVoice(value,current,wire,steer,followUp,ready){
  cancelIntent();text='';phase='editing';message='';render();
  return {retry:true};
 }
-const voice=window.OrreryReaderVoice?.create({target:voiceTarget,ready:voiceReady,recipient:()=>name,
+const voice=window.OrreryReaderVoice?.create({target:voiceTarget,ready:voiceReady,
+ // The same agent after the page was hidden, which starts a new generation.
+ identity:()=>JSON.stringify([relayPrefix,name,target?.mail_instance_id,target?.mail_agent_id]),
+ recipient:()=>name,
  draft:dictate,send:sendVoice,working:agentWorking,canSteer:canSteerVoice,
  historyAt:()=>conversation()?.voiceHistoryAt?.(),reply:(item,expired)=>conversation()?.voiceRecord()?conversation().voiceReply(item,expired):null,
  playback:factory=>conversation()?.setVoicePlayback(factory)});

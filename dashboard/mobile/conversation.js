@@ -499,7 +499,7 @@ const replyMotion=()=>window.OrreryReaderReplyMotion;
 let lastRecordPoll=null;
 let recordVersion=0,recordConfirmed=false,replySelection=null;
 let latestPage=[];
-let spoken=null,spokenAt=0;  // The prompt whose replies are being read aloud.
+let spoken=null;  // The prompt whose replies are being read aloud.
 const referenceCards=new WeakMap();
 const referenceClock=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const missingReference='The quoted message is not in the loaded part of this conversation.';
@@ -2094,7 +2094,7 @@ function voiceRecord(){
 // tools and answers again. A page holds only its latest events, so those
 // replies can come together, one by one, or after the prompt has left the page.
 function voiceReply(item,promptExpired=false){
- spoken=item;spokenAt=Date.now();
+ spoken=item;
  if(!item||item.owner!==root||!recordConfirmed)return {lost:'reader_changed'};
  // The random marker identifies a spoken prompt, even when the agent took it
  // together with a queued notice, or filled the page before it took it.
@@ -2150,7 +2150,7 @@ async function joinedPage(v){
  const item=spoken,known=new Set(latestPage.map(e=>e.id));
  let page=v.events,token=v.older;
  const apart=()=>page.length&&!page.some(e=>known.has(e.id));
- if(!known.size||!item||item.owner!==root||item.voiceTurn?.ended||Date.now()-spokenAt>2000)return page;
+ if(!known.size||!item||item.owner!==root||item.voiceTurn?.ended)return page;
  for(let i=0;i<5&&token&&apart();i++){
   const more=await request(token,'spoken').catch(()=>null);
   if(more?.ok!==true)break;

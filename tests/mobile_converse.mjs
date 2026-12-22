@@ -30,14 +30,14 @@ export function phone({page=40,poll=5000,steps=false}={}){
   append(...n){this.children.push(...n)}replaceChildren(...n){this.children=n}setAttribute(){}
  }
  // --- the phone's history page, refreshed as the Reader does ---
- const root={},reader={latestPage:[],recordConfirmed:true,root,markdown:()=>null,Date:Clock,spoken:null,spokenAt:0,
+ const root={},reader={latestPage:[],recordConfirmed:true,root,markdown:()=>null,Date:Clock,spoken:null,
   // A token is the number of events before the page it opens.
   request:async token=>older?{ok:true,events:record.slice(Math.max(0,token-page),token),older:Math.max(0,token-page)||null}:{ok:false}};
  vm.createContext(reader);
  vm.runInContext(conversation.slice(conversation.indexOf('function voiceReply('),conversation.indexOf('function finishPending(')),reader);
- let historyAt=now,online=true,older=true,cut=0;
+ let historyAt=now,online=true,history=true,older=true,cut=0;
  const refresh=async()=>{
-  if(online){
+  if(online&&history&&!page_.document.hidden){
    const at=now,start=Math.max(0,record.length-page);
    reader.latestPage=await reader.joinedPage({events:record.slice(start),older:start||null});historyAt=at;
   }
@@ -68,7 +68,7 @@ export function phone({page=40,poll=5000,steps=false}={}){
  }
  // --- the gateway: one clip for each sentence, one second for ten characters ---
  let socket,port,context,capture={},source=null,clips=[],generation=0,text='';
- const listen=data=>socket.onmessage({data});
+ const connections=[],listen=data=>online&&socket.readyState===1&&socket.onmessage?.({data});
  const event=value=>setTimeout(()=>{if(socket.readyState===1)listen(JSON.stringify(value))},5);
  const clip=()=>{
   const g=generation;
@@ -82,10 +82,17 @@ export function phone({page=40,poll=5000,steps=false}={}){
  };
  class WebSocket{
   static OPEN=1;readyState=1;bufferedAmount=0;
-  constructor(){socket=this;setTimeout(()=>{this.onopen?.();event({ready:'fixture'})},5)}
+  constructor(){
+   connections.push(now);socket=this;
+   setTimeout(()=>{
+    if(!online)return this.drop();
+    generation=0;clips=[];this.onopen?.();event({ready:'fixture'});
+   },5);
+  }
+  drop(){if(this.readyState===3)return;this.readyState=3;this.onclose?.()}
   close(){this.readyState=3}
   send(data){
-   if(typeof data!=='string')return;
+   if(typeof data!=='string'||!online)return;
    if(data.startsWith('diag:'))log.push([Math.round((now-START)/1000),data.slice(5)]);
    else if(data==='tts:on')event({tts:'ready'});
    else if(['playback','barge_in','playback_end'].includes(data)){generation++;clips=[]}
@@ -95,16 +102,22 @@ export function phone({page=40,poll=5000,steps=false}={}){
    }else if(data==='tts:next'){if(!clips.length)heard.push(text);clip()}
   }
  }
- const track={getSettings:()=>({echoCancellation:true}),stop(){}};
- const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
- const page_={document:{hidden:false,createElement:()=>new Element(),addEventListener(){}},
-  navigator:{mediaDevices:{getUserMedia:async()=>stream},languages:['ja']},location:{host:'reader',protocol:'https:'},
-  isSecureContext:true,addEventListener(){},crypto:globalThis.crypto,setTimeout,clearTimeout,Date:Clock,WebSocket,
+ let microphones=0,locks=0,blocked=false;
+ const open=()=>{
+  microphones++;let live=true;
+  const track={getSettings:()=>({echoCancellation:true}),stop(){if(live)microphones--;live=false}};
+  return {getTracks:()=>[track],getAudioTracks:()=>[track]};
+ };
+ const listeners={},on=(name,f)=>(listeners[name]??=[]).push(f),fire=name=>{for(const f of listeners[name]||[])f()};
+ const page_={document:{hidden:false,createElement:()=>new Element(),addEventListener:on},
+  navigator:{mediaDevices:{getUserMedia:async()=>open()},
+   wakeLock:{request:async()=>{locks++;return {release:async()=>{locks--}}}},languages:['ja']},location:{host:'reader',protocol:'https:'},
+  isSecureContext:true,addEventListener:on,crypto:globalThis.crypto,setTimeout,clearTimeout,Date:Clock,WebSocket,
   ArrayBuffer,DataView,Uint8Array,console,
   AudioContext:class{
-   state='running';audioWorklet={addModule:async()=>{}};constructor(){context=this}
+   get state(){return blocked?'suspended':'running'}audioWorklet={addModule:async()=>{}};constructor(){context=this}
    get currentTime(){return (now-START)/1000}
-   async resume(){}async close(){}createMediaStreamSource(){return {connect(){}}}
+   resume(){return blocked?new Promise(()=>{}):Promise.resolve()}async close(){}createMediaStreamSource(){return {connect(){},disconnect(){}}}
    async decodeAudioData(data){return {data}}
    createBufferSource(){
     let done;
@@ -120,9 +133,9 @@ export function phone({page=40,poll=5000,steps=false}={}){
  ArrayBuffer.prototype.slice=new Proxy(ArrayBuffer.prototype.slice,{apply(f,self,args){
   const copy=Reflect.apply(f,self,args);copy.sentence=self.sentence;return copy}});
  page_.window=page_;vm.createContext(page_);vm.runInContext(voice,page_);
- let play=null,recipient='here';
+ let play=null,recipient='here',visits=0;
  const ui=page_.OrreryReaderVoice.create({
-  target:()=>recipient,ready:()=>true,recipient:()=>'Atlas',draft:()=>true,working:()=>working,canSteer:()=>steer,
+  target:()=>page_.document.hidden?'':recipient+visits,identity:()=>recipient,ready:()=>true,recipient:()=>'Atlas',draft:()=>true,working:()=>working,canSteer:()=>steer,
   historyAt:()=>historyAt,reply:(item,late)=>reader.voiceReply(item,late),
   playback:factory=>{play=factory},
   async send(body,current,wire,steered){
@@ -141,14 +154,18 @@ export function phone({page=40,poll=5000,steps=false}={}){
  // The microphone delivers 20 ms frames all the time.
  let voiced=0;
  (function hear(){
-  if(capture.mode==='listen')port.onmessage({data:{pcm:frame(voiced),level:voiced?.1:0,generation:capture.generation}});
+  if(microphones&&capture.mode==='listen')port.onmessage({data:{pcm:frame(voiced),level:voiced?.1:0,generation:capture.generation}});
   setTimeout(hear,20);
  })();
  const sound=async(ms,on=1)=>{voiced=on;await pass(ms);voiced=0};
  return {
-  pass,agent,log,heard,started,sent,record,sound,write,click,
+  pass,agent,log,heard,started,sent,record,sound,write,
   get play(){return play},get now(){return now-START},get speaking(){return !!source},get active(){return ui.active()},
-  set online(v){online=v},set steer(v){steer=v},set page(v){page=v},set older(v){older=v},
+  get microphones(){return microphones},get locks(){return locks},get connections(){return connections.length},
+  set online(v){online=v},set history(v){history=v},set blocked(v){blocked=v},set recipient(v){recipient=v},click,
+  drop(){socket.drop()},
+  hide(){page_.document.hidden=true;historyAt=null;fire('visibilitychange')},
+  show(){page_.document.hidden=false;visits++;fire('visibilitychange')},set steer(v){steer=v},set page(v){page=v},set older(v){older=v},
   async open(){click('Start voice');await pass(100);click('Converse');await pass(100)},
   // Talk for a moment. The gateway answers with the words, or with nothing for noise.
   async talk(words,ms=1000,recognition=500){
@@ -220,11 +237,11 @@ const cases={
  async offline(){
   const p=phone();await p.open();
   p.agent.plan([[2400,'say','Checking now.'],[4000,'say','It is done.']]);
-  p.online=false;await p.talk('How is it?');await p.pass(25000);
-  assert.deepEqual(p.heard,[]);p.online=true;await p.pass(30000);
+  p.history=false;await p.talk('How is it?');await p.pass(25000);
+  assert.deepEqual(p.heard,[]);p.history=true;await p.pass(30000);
   assert.deepEqual(p.heard,['Checking now.','It is done.'],JSON.stringify(p.log));
   p.agent.plan([[2400,'say','Looking again.'],[9000,'tools',60],[4000,'say','Still fine.'],[4000,'tools',60],[4000,'say','All good.']]);
-  await p.talk('And now?');await p.until(()=>p.heard.length===3);p.online=false;await p.pass(30000);p.online=true;await p.pass(30000);
+  await p.talk('And now?');await p.until(()=>p.heard.length===3);p.history=false;await p.pass(30000);p.history=true;await p.pass(30000);
   assert.deepEqual(p.heard.slice(2),['Looking again.','Still fine.','All good.'],JSON.stringify(p.log));
  },
  // Noise that brings no words must not cost a reply, nor repeat it for ever.
@@ -301,6 +318,81 @@ const cases={
   p.agent.plan([[2400,'say','Checking now.'],[3000,'say','It is done.']]);
   await p.talk('How is it?');await p.until(()=>p.speaking);p.click('Interrupt playback');await p.pass(40000);
   assert.deepEqual(p.heard,[]);assert.equal(p.started.length,1);
+ },
+ // The screen goes off, or another app comes to the front, while a reply plays.
+ async hidden(){
+  for(const away of [2000,60000,600000]){
+   const p=phone();await p.open();assert.equal(p.locks,1);
+   p.agent.plan([[2400,'say','Checking now.'],[3000,'say','The second of the replies.'],[3000,'tools',90],[1000,'say','It is done.']]);
+   await p.talk('How is it?');await p.until(()=>p.started.length===2&&p.speaking);
+   p.hide();await p.pass(100);
+   assert.equal(p.microphones,0,'A hidden page must not keep the microphone');assert.equal(p.locks,0);assert.ok(!p.speaking);
+   await p.pass(away);p.show();await p.pass(60000);
+   assert.deepEqual(p.heard,['Checking now.','The second of the replies.','It is done.'],away+JSON.stringify(p.log));
+   assert.equal(p.microphones,1);assert.equal(p.locks,1);
+   assert.deepEqual(p.log.map(x=>x[1]),['paused_hidden','resumed','reply_resumed']);
+   p.agent.plan([[2400,'say','Still here.']]);await p.talk('And now?');await p.pass(20000);
+   assert.equal(p.heard.at(-1),'Still here.');
+  }
+ },
+ // Another look at the phone before the voice is back.
+ async flicking(){
+  const p=phone();await p.open();
+  p.agent.plan([[2400,'say','Checking now.'],[3000,'say','It is done.']]);
+  await p.talk('How is it?');await p.until(()=>p.speaking);
+  for(const shown of [0,3,8,12,300,2]){p.hide();await p.pass(400);p.show();await p.pass(shown)}
+  await p.pass(12000);
+  assert.deepEqual(p.heard,['Checking now.','It is done.'],JSON.stringify(p.log));
+  assert.equal(p.microphones,1);assert.equal(p.locks,1);
+ },
+ // Hidden before any reply came.
+ async waiting(){
+  const p=phone();await p.open();
+  p.agent.plan([[9000,'say','Checking now.'],[3000,'say','It is done.']]);
+  await p.talk('How is it?');await p.pass(1500);p.hide();await p.pass(300000);p.show();await p.pass(40000);
+  assert.deepEqual(p.heard,['Checking now.','It is done.'],JSON.stringify(p.log));
+ },
+ async network(){
+  for(const away of [1000,4000,30000,120000])for(const quiet of [false,true]){
+   const p=phone();await p.open();
+   p.agent.plan([[2400,'say','Checking now.'],[3000,'say','One part. Another part. The last part of it.'],[1000,'say','It is done.']]);
+   await p.talk('How is it?');await p.until(()=>p.started.length===2&&p.speaking);
+   p.online=false;if(!quiet)p.drop();              // A dead connection can also stay open.
+   await p.pass(away);p.online=true;await p.pass(120000);
+   assert.deepEqual(p.heard,['Checking now.','One part. Another part. The last part of it.','It is done.'],[away,quiet]+JSON.stringify(p.log));
+   assert.equal(p.microphones,1);
+   p.agent.plan([[2400,'say','Still here.']]);await p.talk('And now?');await p.pass(20000);
+   assert.equal(p.heard.at(-1),'Still here.');
+  }
+ },
+ // Words spoken just before the connection dropped are still sent.
+ async unsent(){
+  const p=phone();await p.open();
+  p.agent.plan([[2400,'say','Working on it.'],[20000,'say','First is done.']]);p.agent.plan([[2400,'say','Second is done.']]);
+  await p.talk('First?');await p.until(()=>p.heard.length===1);await p.talk('Second?');
+  p.drop();await p.pass(60000);
+  assert.deepEqual(p.sent,['First?','Second?']);assert.equal(p.heard.at(-1),'Second is done.',JSON.stringify([p.heard,p.log]));
+ },
+ // Some browsers need a touch before they play again. The replies wait for it.
+ async blocked(){
+  const p=phone();await p.open();
+  p.agent.plan([[2400,'say','Checking now.'],[3000,'say','It is done.']]);
+  await p.talk('How is it?');await p.until(()=>p.speaking);p.hide();p.blocked=true;await p.pass(20000);
+  p.show();await p.pass(30000);assert.deepEqual(p.heard,[]);assert.equal(p.microphones,0);
+  p.blocked=false;p.click('Continue voice');await p.pass(40000);
+  assert.deepEqual(p.heard,['Checking now.','It is done.'],JSON.stringify(p.log));
+ },
+ // Never continue with another agent, reopen an unused session, or resume Dictation.
+ async stays_closed(){
+  let p=phone();await p.open();p.hide();p.recipient='elsewhere';await p.pass(5000);p.show();await p.pass(20000);
+  assert.ok(!p.active);assert.equal(p.microphones,0);
+  p=phone();await p.open();await p.pass(1700000);p.drop();await p.pass(20000);assert.ok(!p.active);assert.equal(p.connections,1);
+  p=phone();await p.open();p.click('Dictation');p.hide();await p.pass(5000);p.show();await p.pass(20000);
+  assert.ok(!p.active);assert.equal(p.microphones,0);assert.equal(p.locks,0);
+  p=phone();await p.open();p.hide();await p.pass(1000);p.show();await p.pass(5000);p.click('End voice');await p.pass(20000);
+  assert.ok(!p.active);assert.equal(p.microphones,0);assert.equal(p.locks,0);
+  p=phone();await p.open();p.online=false;p.drop();await p.pass(3000);p.click('End voice');p.online=true;await p.pass(60000);
+  assert.ok(!p.active);assert.equal(p.microphones,0);
  },
  // Thirty-six exchanges without a touch: tools, long answers, notices, noise and interruptions.
  async long(){
