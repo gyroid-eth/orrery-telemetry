@@ -238,15 +238,9 @@ def _partition_peer_recipients(
     bcc_list: Sequence[str],
 ) -> tuple[list[str], list[str], list[str], list[tuple[str, str, str]]]:
     """Split recipient lists into local addresses and unique remote (name, peer_label, kind) targets."""
-    for addr in bcc_list:
-        if runtime.parse_address(addr) is not None:
-            raise ToolExecutionError(
-                "INVALID_ARGUMENT",
-                "Remote peer delivery does not support bcc recipients.",
-                recoverable=True,
-            )
     local_to: list[str] = []
     local_cc: list[str] = []
+    local_bcc: list[str] = []
     remote: list[tuple[str, str, str]] = []
     seen_remote: set[tuple[str, str]] = set()
     for kind, src, dst in (("to", to_list, local_to), ("cc", cc_list, local_cc)):
@@ -259,7 +253,18 @@ def _partition_peer_recipients(
                     remote.append((parsed[0], parsed[1], kind))
             else:
                 dst.append(addr)
-    return local_to, local_cc, list(bcc_list), remote
+    for addr in bcc_list:
+        parsed = runtime.parse_address(addr)
+        if parsed is not None:
+            if (parsed[0].lower(), parsed[1].lower()) in seen_remote:
+                continue
+            raise ToolExecutionError(
+                "INVALID_ARGUMENT",
+                "Remote peer delivery does not support bcc recipients.",
+                recoverable=True,
+            )
+        local_bcc.append(addr)
+    return local_to, local_cc, local_bcc, remote
 
 
 from .utils import (
@@ -830,7 +835,11 @@ def _instrument_tool(
                 error_msg = str(exc)
 
                 # Try to categorize common error patterns
-                if "database" in error_msg.lower() or "sqlite" in error_msg.lower():
+                if isinstance(exc, IntegrityError):
+                    error_category = "DATABASE_INTEGRITY_ERROR"
+                    friendly_msg = "A database constraint failed. Retrying with the same arguments will not fix it."
+                    recoverable = False
+                elif "database" in error_msg.lower() or "sqlite" in error_msg.lower():
                     error_category = "DATABASE_ERROR"
                     friendly_msg = "A database error occurred. This may be a transient issue - try again."
                     recoverable = True
@@ -5698,9 +5707,20 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         bcc_names = _unique(bcc_names)
         combined_names = [*to_names, *cc_names, *bcc_names]
         agent_map = recipient_map if recipient_map is not None else await _get_agents_batch(project, combined_names)
-        to_agents = [agent_map[name] for name in to_names]
-        cc_agents = [agent_map[name] for name in cc_names]
-        bcc_agents = [agent_map[name] for name in bcc_names]
+        seen_agent_ids: set[int] = set()
+
+        def _dedupe_agents(agents: Sequence[Agent]) -> list[Agent]:
+            ordered: list[Agent] = []
+            for agent in agents:
+                key = agent.id if agent.id is not None else id(agent)
+                if key not in seen_agent_ids:
+                    seen_agent_ids.add(key)
+                    ordered.append(agent)
+            return ordered
+
+        to_agents = _dedupe_agents([agent_map[name] for name in to_names])
+        cc_agents = _dedupe_agents([agent_map[name] for name in cc_names])
+        bcc_agents = _dedupe_agents([agent_map[name] for name in bcc_names])
         recipient_records: list[tuple[Agent, str]] = [(agent, "to") for agent in to_agents]
         recipient_records.extend((agent, "cc") for agent in cc_agents)
         recipient_records.extend((agent, "bcc") for agent in bcc_agents)
