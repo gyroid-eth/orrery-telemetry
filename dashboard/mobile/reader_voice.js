@@ -30,6 +30,11 @@
   ['ja','JA','Japanese'],
   ['en','EN','English']
  ];
+ // Written and spoken for the person who used the language, so in that language.
+ const SOUNDS={
+  ja:['日本語に聞こえます','日本語に聞こえます。画面で切り替えられます。'],
+  en:['Sounds like English','This sounds like English. You can switch on the screen.']
+ };
  function validLanguage(value){
   return value==='auto'||value==='ja'||value==='en'?value:'';
  }
@@ -55,6 +60,27 @@
   }
   function saveLanguage(value){
    try{localStorage.setItem(LANGUAGE_KEY,value);memory=''}catch(_){memory=value}
+  }
+  function chooseLanguage(s,code){
+   if(!valid(s)||!validLanguage(code))return;
+   const changed=currentLanguage()!==code;
+   saveLanguage(code);s.sounds='';s.tell='';
+   if(changed&&s.ws?.readyState===WebSocket.OPEN)s.ws.send('language:'+code);
+   paint();
+  }
+  // Say it once in a conversation, on the screen and before the next reply.
+  // Only the person switches the language.
+  function noteLanguage(s,code){
+   if(!SOUNDS[code]||s.languageNoted||currentLanguage()===code)return;
+   s.languageNoted=true;s.sounds=code;diagnostic(s,'language_noted');
+   if(s.chat)s.tell=SOUNDS[code][1];
+   paint();
+  }
+  function languageButton(s,code){
+   const [,label,title]=LANGUAGES.find(row=>row[0]===code),b=element('button','voice-lang',label);
+   b.type='button';b.title=title;b.setAttribute('aria-label',title);
+   b.onclick=()=>chooseLanguage(s,code);
+   return b;
   }
   function paint(){
    if(!dock)return;
@@ -95,6 +121,13 @@
    settingsButton.setAttribute('aria-expanded',String(details));
    line.append(summary,meter,modes,settingsButton);
    dock.append(line);
+   if(s.sounds&&!details){
+    const row=element('div','voice-row voice-sounds');
+    const text=element('span','voice-note',SOUNDS[s.sounds][0]);
+    text.lang=s.sounds;text.setAttribute('role','status');
+    row.append(text,languageButton(s,s.sounds),button('close','Dismiss',()=>{s.sounds='';paint()}));
+    dock.append(row);
+   }
    if(s.optionalInstall){
     const prompt=element('div','voice-install');
     prompt.append(element('div','voice-note','Install Kanaria (JA) · ~'+s.optionalInstall));
@@ -132,18 +165,9 @@
     langGroup.setAttribute('role','group');
     langGroup.setAttribute('aria-label','Language');
     const language=currentLanguage();
-    function chooseLanguage(code){
-     if(!valid(s)||!validLanguage(code))return;
-     const changed=currentLanguage()!==code;
-     saveLanguage(code);
-     if(changed&&s.ws?.readyState===WebSocket.OPEN)s.ws.send('language:'+code);
-     paint();
-    }
-    for(const [code,label,title] of LANGUAGES){
-     const b=element('button','voice-lang',label);
-     b.type='button';b.title=title;b.setAttribute('aria-label',title);
+    for(const [code] of LANGUAGES){
+     const b=languageButton(s,code);
      b.setAttribute('aria-pressed',String(language===code));
-     b.onclick=()=>chooseLanguage(code);
      langGroup.append(b);
     }
     langRow.append(element('span','voice-note','Language'),langGroup);
@@ -169,8 +193,9 @@
   // It hears speech in three voiced frames, ends it after a second of quiet and
   // then recognizes it, which takes longer for longer speech. Count frames: a
   // busy phone can deliver them late.
+  // A cockpit that follows marks says itself when it is done with the words.
   function talking(s){
-   return s.voiced>=3&&s.quiet<150+s.voiced*.3;
+   return s.voiced>=3&&s.quiet<(s.marks?50:150+s.voiced*.3)||!!s.marks&&s.hearing;
   }
   function sound(s,voiced){
    if(!voiced){s.quiet++;return}
@@ -224,7 +249,7 @@
   }
   async function recover(s,tapped=false){
    clearTimeout(s.retry);
-   if(session!==s||!s.down||s.down.busy||document.hidden)return;
+   if(session!==s||!s.down||s.down.busy||document.hidden||s.down.tap&&!tapped)return;
    if(Date.now()-s.down.at>1800000)return close('Voice paused too long. Start it again.');
    const later=()=>{
     if(!document.hidden)s.retry=setTimeout(()=>recover(s),Math.min(10000,500*2**s.down.tries++));
@@ -241,8 +266,11 @@
    if(session!==s||s.down!==down||!failed)return;   // settled() goes on.
    s.down={...down,busy:false};release(s);
    if(failed==='NotAllowedError'||failed==='suspended'){
-    s.down.tap=true;diagnostic(s,'resume_blocked');status(s,'Paused','Tap the mic to continue.');paint();
+    diagnostic(s,'resume_blocked');askTap(s);
    }else later();
+  }
+  function askTap(s){
+   s.down.tap=true;status(s,'Paused','Tap the mic to continue.');paint();
   }
   function settled(s){
    s.preparing=false;capture(s,'listen');status(s,'Ready');
@@ -281,7 +309,7 @@
     stoppedAt:mode==='confirm'?s.ctx.currentTime+(s.ctx.outputLatency||0):undefined});
   }
   function boundary(s,command,mode){
-   s.generation++;
+   s.generation++;s.hearing=false;
    capture(s,mode);s.ws.send(command);
   }
   function interrupt(s,detected){
@@ -415,9 +443,10 @@
   // agent's name, or Preston. Only voices that this session's cockpit listed
   // count. An older cockpit lists none and refuses the longer key.
   function speaker(s){
-   const {name,remote}=reader.speaker(),{off,own}=s.voices||{};
-   if(window.OrreryDemo?.on||off===true||!s.scientists?.length)return 'Preston';
+   const {name,remote}=reader.speaker(),{off,own}=s.voices||{},demo=window.OrreryDemo;
    const base=name.split('@',1)[0];
+   // Demo hides a name only when the person added it to the hidden words.
+   if(demo?.on&&demo.mask?.(base)!==base||off===true||!s.scientists?.length)return 'Preston';
    // A choice is for an agent on this machine. Another may have the same name.
    const chosen=remote||name!==base||!Array.isArray(own)?null:own.find(row=>row?.[0]===base)?.[1];
    const wanted=chosen??s.scientists.filter(x=>base.endsWith(x)).sort((a,b)=>b.length-a.length)[0];
@@ -429,11 +458,11 @@
     if(response.ok)s.voices=await response.json();
    }catch(_){}                                      // The name still gives a voice.
   }
-  function speak(s,text){
+  function speak(s,text,warning=false){
    reader.playback(null);
-   s.speech=true;s.caption=text;s.used=Date.now();
+   s.warning=warning;s.speech=true;s.caption=text;s.used=Date.now();
    s.ws.send('reply');boundary(s,'playback','pause');
-   s.ws.send('tts:say:'+speaker(s)+':'+s.caption);watchClip(s);
+   s.ws.send('tts:say:'+(warning?'Preston':speaker(s))+':'+s.caption);watchClip(s);
   }
   // Reads every reply to one prompt in order, until the next question or the
   // end of the agent's turn. A reply counts as read when its playback ends.
@@ -486,6 +515,10 @@
      diagnostic(s,'talk_limit');
     }
     held=0;
+    if(s.tell){
+     const text=s.tell;s.tell='';
+     return speak(s,text,true);
+    }
     if(watch.starts===3){
      // Something keeps breaking this reply off. Go on with the next one.
      diagnostic(s,'reply_skipped');
@@ -568,6 +601,8 @@
     if(!s.chat||event.epoch!==undefined&&event.epoch!==s.epoch)return;
     if(event.tts==='ready'){
      s.scientists=Array.isArray(event.scientists)?event.scientists.filter(x=>/^[A-Za-z]{2,32}$/.test(x)):[];
+     s.marks=event.marks===true;s.hearing=false;
+     if(s.marks)s.ws.send('mark:1');
      settled(s);
     }
     if(event.tts==='install'||event.tts==='failed'){
@@ -577,12 +612,15 @@
     }
     if(event.tts==='end'&&event.generation===s.generation&&s.speech){
      clearTimeout(s.watch);s.speech=false;s.caption='';
-     if(s.reply){s.reply.next++;s.reply.starts=0}
+     if(s.reply&&!s.warning){s.reply.next++;s.reply.starts=0}
      boundary(s,'playback_end','listen');status(s,'Ready');
     }
     return;
    }
    if(!s.ready||s.preparing||s.speech||event.generation!==s.generation)return;
+   if(event.hearing!==undefined){s.hearing=event.hearing!==null;return}
+   if(event.unheard){diagnostic(s,'speech_unclear');status(s,'Ready','Could not make that out. Please repeat.');return}
+   if(event.sounds)noteLanguage(s,event.sounds);
    if(event.too_long)status(s,'Ready','Try a shorter phrase.');
    else if(event.text?.trim()){s.voiced=0;await deliver(s,event.text.trim())}
   }
@@ -602,7 +640,7 @@
     }
     if(s.chat)s.interrupted=true;
     // Noise brings no words. The watch then reads this reply again.
-    s.generation++;s.speech=false;s.caption='';s.voiced=3;s.quiet=0;
+    s.generation++;s.hearing=false;s.speech=false;s.caption='';s.voiced=3;s.quiet=0;
     s.ws.send('barge_in');status(s,'Ready');
     for(const frame of data.preRoll)s.ws.send(frame);
     return;
@@ -695,10 +733,18 @@
    });
   }
   document.addEventListener('visibilitychange',()=>{
-   if(!session)return;
-   if(!document.hidden)void recover(session);
-   else if(!session.down)pause(session,'paused_hidden');
-   else{session.down={...session.down,busy:false};clearTimeout(session.retry);release(session)}
+   const s=session;
+   if(!s)return;
+   if(document.hidden){
+    s.hiddenAt=Date.now();
+    if(!s.down)pause(s,'paused_hidden');
+    else{s.down={...s.down,busy:false};clearTimeout(s.retry);release(s)}
+   }else if(s.down){
+    // After a longer time the phone can be anywhere. Its owner decides when it
+    // listens and speaks again.
+    if(Date.now()-s.hiddenAt>120000)askTap(s);
+    void recover(s);
+   }
   });
   window.addEventListener('online',()=>{if(session?.down)void recover(session)});
   window.addEventListener('offline',()=>{if(session&&!session.down)pause(session,'paused_connection','Reconnecting')});
