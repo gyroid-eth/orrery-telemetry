@@ -114,7 +114,7 @@ def reader(port, enabled=True):
     return relay.make_server(config, store=Store(), test_port=0)
 
 
-@pytest.mark.parametrize('command', [b'install', b'skip_install', b'tts:install', b'unknown', b'tts:say:Other:hello', b'language:fr'])
+@pytest.mark.parametrize('command', [b'install', b'skip_install', b'tts:install', b'unknown', b'tts:say:Other:hello', b'tts:say:Preston+:hello', b'tts:say:Preston+Pl4nck:hello', b'tts:say:Preston+Planck+Curie:hello', b'language:fr'])
 def test_no_model_management_from_phone(command):
     from dashboard.mobile_voice import upload
     # A masked installation request must never reach the cockpit.
@@ -314,6 +314,56 @@ def test_reader_voice_matrix():
         assert gateway.frames.count('tts:say:Preston:Offline mode works.') == 20
 
 
+def test_scientist_voice_passes_the_relay():
+    from dashboard.mobile_voice import upload
+
+    def masked(data):
+        return bytes([129, 128 + len(data)]) + bytes(4) + data
+
+    sent = []
+
+    class Upstream:
+        def sendall(self, data):
+            sent.append(data)
+
+    said = [masked(b'tts:say:Preston+Planck:hello'), masked(b'tts:say:Preston:hello')]
+    upload(io.BytesIO(b''.join(said)), Upstream())
+    assert sent == said
+
+
+def test_voice_choices_are_all_that_leaves_the_preferences():
+    prefs = {'oc-voice-own': json.dumps([['MistyPlanck', 'Curie'], ['Bad', '../x'], ['x' * 200, 'Curie'], 'row']),
+             'oc-voice-scientists': 'off', 'oc-secret': 'private'}
+
+    class Cockpit(Gateway):
+        body = json.dumps({'rev': 1, 'prefs': prefs}).encode()
+
+        def do_GET(self):
+            assert self.path == '/telemetry/prefs'
+            self.respond(self.body, 'application/json')
+
+    def ask(port, path='/view/voice/voices', **changes):
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+        conn.request('GET', path, headers={'Host': HOST, 'Tailscale-User-Login': OWNER, **changes})
+        response = conn.getresponse()
+        body = response.read()
+        conn.close()
+        return response.status, json.loads(body) if response.status == 200 else None
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Cockpit) as cockpit, serving(cockpit) as upstream:
+        with serving(reader(upstream)) as port:
+            assert ask(port) == (200, {'off': True, 'own': [['MistyPlanck', 'Curie']]})
+            assert ask(port, '/view/voice/voices?all=1')[0] == 400
+            assert ask(port, **{'Tailscale-User-Login': 'other'})[0] == 403
+            for body, expected in [(b'{"rev":0,"prefs":{}}', (200, {'off': False, 'own': []})),
+                                   (b'{"prefs":{"oc-voice-own":"not json"}}', (200, {'off': False, 'own': []})),
+                                   (b'[]', (503, None))]:
+                Cockpit.body = body
+                assert ask(port) == expected
+        with serving(reader(upstream, enabled=False)) as port:
+            assert ask(port)[0] == 404
+
+
 def test_converse_voice_tag_display():
     if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
         pytest.skip('Node with WebSocket required')
@@ -416,7 +466,7 @@ def test_unread_replies_are_logged_outside_playback(capsys):
 
 @pytest.mark.parametrize('case', ['single', 'together', 'apart', 'scrolled', 'burst', 'notice', 'offline', 'noise', 'echo', 'question',
                                   'talking', 'recognition', 'interrupt', 'reread', 'whole',
-                                  'hidden', 'flicking', 'waiting', 'network', 'unsent', 'blocked', 'stays_closed', 'long'])
+                                  'hidden', 'flicking', 'waiting', 'network', 'unsent', 'blocked', 'voices', 'stays_closed', 'long'])
 def test_converse_reads_every_reply(case):
     if not shutil.which('node'):
         pytest.skip('Node required')

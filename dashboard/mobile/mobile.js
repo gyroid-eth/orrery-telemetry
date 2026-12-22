@@ -1379,7 +1379,8 @@ async function sendVoice(value,current,wire,steer,followUp,ready){
  cancelIntent();text='';phase='editing';message='';render();
  return {retry:true};
 }
-const voice=window.OrreryReaderVoice?.create({target:voiceTarget,ready:voiceReady,
+const voice=window.OrreryReaderVoice?.create({target:voiceTarget,
+ speaker:()=>({name:baseName||name,remote:!!relayPrefix||!!remoteMachine}),ready:voiceReady,
  // The same agent after the page was hidden, which starts a new generation.
  identity:()=>JSON.stringify([relayPrefix,name,target?.mail_instance_id,target?.mail_agent_id]),
  recipient:()=>name,

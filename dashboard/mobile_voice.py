@@ -55,6 +55,8 @@ def unmask(data, mask):
     return bytes(b ^ mask[i % 4] for i, b in enumerate(data))
 
 
+# The English voice, and maybe a scientist's for Japanese.
+SAY = re.compile(rb'tts:say:Preston(?:\+[A-Za-z]{2,32})?:')
 # Only fixed categories and a bounded, rounded worklet level may be logged.
 PLAYBACK_EVENTS = {b'playback_failed', b'tts_failed', b'session_closed', b'session_error',
                    b'mode_change', b'confirmation_timeout', b'clip_timeout', b'context_interrupted', b'generation_mismatch'}
@@ -63,6 +65,20 @@ REPLY_EVENTS = {b'reader_changed', b'reply_unverified', b'reply_boundary', b'rep
                 b'prompt_ambiguous', b'reply_timeout', b'reply_skipped', b'reply_resumed', b'talk_limit',
                 b'unread_hidden', b'unread_closed', b'history_gap',
                 b'paused_hidden', b'paused_connection', b'resumed', b'resume_blocked', b'send_unconfirmed'}
+
+
+def chosen_voices(raw):
+    """Only the voice choices in the cockpit's preferences. Everything else stays there."""
+    prefs = json.loads(raw).get('prefs')
+    prefs = prefs if isinstance(prefs, dict) else {}
+    try:
+        own = json.loads(prefs.get('oc-voice-own') or '[]')
+    except (TypeError, ValueError):
+        own = []
+    own = [row for row in own if isinstance(row, list) and len(row) == 2
+           and isinstance(row[0], str) and 1 <= len(row[0]) <= 128
+           and isinstance(row[1], str) and re.fullmatch('[A-Za-z]{2,32}', row[1])] if isinstance(own, list) else []
+    return {'off': prefs.get('oc-voice-scientists') == 'off', 'own': own[-200:]}
 
 
 class _OptionalInstallGate:
@@ -202,7 +218,7 @@ def _upload(reader, upstream, report, gate=None):
             if command in OPTIONAL_INSTALL_COMMANDS:
                 if gate is None or not gate.consume():
                     return
-            elif command not in COMMANDS and not command.startswith(b'tts:say:Preston:'):
+            elif command not in COMMANDS and not SAY.match(command):
                 return  # In particular, no unprompted model installs from the phone.
         upstream.sendall(header + body)
         if kind == 136:
