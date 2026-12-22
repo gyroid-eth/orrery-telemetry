@@ -13,8 +13,8 @@ from PIL import Image
 
 from agentstack_mail import screen_contract as contract
 from agentstack_mail.screen_mcp import (
-    MAX_BYTES, MAX_TEXT_BYTES, Relay, SCHEMAS, ScreenServer, TRUNCATED,
-    bound_result, driver_parameters, public_schema,
+    MAX_ARGUMENT_BYTES, MAX_BYTES, MAX_TEXT_BYTES, Relay, SCHEMAS, ScreenServer, TRUNCATED,
+    _describe_argument_error, bound_result, driver_parameters, public_schema,
 )
 
 
@@ -282,3 +282,94 @@ def test_driver_receives_opt_outs_after_executable_change(monkeypatch, tmp_path,
     output = subprocess.check_output([params.command, *params.args], env=params.env, text=True)
 
     assert output.splitlines() == [version, "false", "false"]
+
+
+def test_argument_errors_explain_limit_and_never_echo_secrets(upstream):
+    asyncio.run(_argument_errors_explain_limit_and_never_echo_secrets(upstream))
+
+
+async def _argument_errors_explain_limit_and_never_echo_secrets(upstream):
+    config, log = upstream
+    authority = Authority()
+    authority.mode = "view"
+    relay = Relay(SCHEMAS["darwin"], authority, lambda: config("normal"), timeout=4)
+    server = ScreenServer(relay)
+
+    async def call_err(name, args):
+        result = await server._call_tool_mcp(name, args)
+        assert result.isError
+        return result.content[0].text
+
+    async with server._lifespan_manager():
+        msg = await call_err("get_window_state", {"pid": 2, "window_id": 3, "max_elements": 1500})
+        assert msg == "`max_elements` は 250 以下にしてください（指定は 1500）。許可の問題ではありません。"
+
+        msg = await call_err("get_window_state", {"pid": 2, "window_id": 3, "max_depth": 0})
+        assert "`max_depth`" in msg and "1" in msg and "0" in msg and "許可の問題ではありません。" in msg
+
+        msg = await call_err("check_permissions", {"prompt": True})
+        assert "`prompt`" in msg and "false" in msg and "許可の問題ではありません。" in msg
+
+        msg = await call_err("get_window_state", {
+            "pid": 2, "window_id": 3, "screenshot_out_file": "/tmp/secret-capture.png",
+        })
+        assert "`screenshot_out_file`" in msg and "許可の問題ではありません。" in msg
+        assert "secret-capture" not in msg
+
+        msg = await call_err("get_window_state", {
+            "pid": 2, "window_id": 3, "secret_key_xyz": "secret_val_xyz",
+        })
+        assert "定義にない引数" in msg and "許可の問題ではありません。" in msg
+        assert "secret_key_xyz" not in msg and "secret_val_xyz" not in msg
+
+        msg = await call_err("get_window_state", {
+            "pid": 2, "window_id": 3, "tree_format": "SECRET_TOKEN_999",
+        })
+        assert "`tree_format`" in msg and "markdown" in msg and "許可の問題ではありません。" in msg
+        assert "SECRET_TOKEN_999" not in msg
+
+        msg = await call_err("get_window_state", {"pid": 2, "window_id": 3, "max_elements": True})
+        assert "`max_elements`" in msg and "型" in msg and "許可の問題ではありません。" in msg
+        assert "True" not in msg
+
+        msg = await call_err("get_window_state", {"pid": 2})
+        assert "必須引数 `window_id`" in msg and "許可の問題ではありません。" in msg
+
+        big = {"pid": 2, "window_id": 3, "extra": "SECRET_BIG_" * 7000}
+        msg = await call_err("get_window_state", big)
+        expected_bytes = len(json.dumps(big, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode())
+        assert expected_bytes > MAX_ARGUMENT_BYTES
+        assert str(MAX_ARGUMENT_BYTES) in msg and str(expected_bytes) in msg
+        assert "許可の問題ではありません。" in msg and "SECRET_BIG_" not in msg
+
+        msg = await call_err("get_window_state", {"pid": 2, "window_id": 3, "max_elements": float("nan")})
+        assert "形式が無効" in msg and "許可の問題ではありません。" in msg
+
+        msg = await call_err("hotkey", {"pid": 2, "keys": [123]})
+        assert "`keys[0]`" in msg and "string" in msg and "許可の問題ではありません。" in msg
+
+        msg = await call_err("click", {"pid": 2, "target": {"x": "bad"}})
+        assert "必須引数 `target.kind`" in msg and "許可の問題ではありません。" in msg
+
+    assert not log.exists()
+    assert all(ev[3] == "denied" for ev in authority.events if ev[2] == "finish")
+
+    # Exercise minItems / maxItems / maxLength / minLength directly via Draft202012Validator.
+    from jsonschema import Draft202012Validator
+
+    item_validator = Draft202012Validator({
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "minLength": 2, "maxLength": 4},
+            "keys": {"type": "array", "minItems": 2, "maxItems": 3},
+        },
+        "additionalProperties": False,
+    })
+    too_short = _describe_argument_error("t", item_validator, {"text": "x"})
+    assert "`text`" in too_short and "2" in too_short and "1" in too_short and "x" not in too_short.replace("`text`", "")
+    too_long = _describe_argument_error("t", item_validator, {"text": "SECRET_LONG"})
+    assert "`text`" in too_long and "4" in too_long and "11" in too_long and "SECRET_LONG" not in too_long
+    too_few = _describe_argument_error("t", item_validator, {"keys": ["a"]})
+    assert "`keys`" in too_few and "2" in too_few and "1" in too_few
+    too_many = _describe_argument_error("t", item_validator, {"keys": ["a", "b", "c", "d"]})
+    assert "`keys`" in too_many and "3" in too_many and "4" in too_many
