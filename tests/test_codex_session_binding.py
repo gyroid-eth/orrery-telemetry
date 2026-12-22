@@ -392,9 +392,11 @@ def _adopt_child_handoff(
 
     spawn = (ROOT / "hooks" / "spawn_child.sh").read_text(encoding="utf-8")
     start = spawn.index("child_token_file_path() {")
-    end = spawn.index("\n# Verify that a Codex token", start)
+    end = spawn.index("\nprepare_claude_child_resume_state() {", start)
     sidecar = token.with_name(token.name + ".binding.json")
     script = (
+        'set -eu\n'
+        'HARNESS="" STANDALONE=false PARENT_NAME=Parent CODEX_MCP_PROFILE=inherit\n'
         f'RUNTIME_DIR="{runtime}"\n'
         f'HOOKS_DIR="{ROOT / "hooks"}"\n'
         f'PROJECT_KEY="{project_key}"\n'
@@ -416,6 +418,9 @@ def _adopt_child_handoff(
         "token": str(token),
         "sidecar": str(sidecar),
     }
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state["parent_agent"] == "Parent"
+    assert state["codex_mcp_profile"] == "inherit"
     return state_path
 
 
