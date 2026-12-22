@@ -2239,6 +2239,7 @@ def test_gemini_shell_scripts_accept_dynamic_efforts_and_reject_unsafe(tmp_path)
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
         "PARENT_AGENT": "FixtureParent",
         "AGENTSTACK_HOME": str(home),
+        "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.gemini-adapter",
         "AGENTSTACK_HOOKS_DIR": str(hooks),
         "AGENTSTACK_RUNTIME_DIR": str(tmp_path / "runtime"),
         "AGENTSTACK_PROJECT_KEY": "/fixture-project",
