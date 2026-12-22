@@ -91,6 +91,7 @@ _read_instance_scope = _SCOPE_API["read_scope"]
 # in the tests.  Support both import roots without coupling callers to cwd.
 try:
     from dashboard import decode_rate
+    from dashboard.network_similarity import similarity
     from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, terminal_state, turn_outcome, turn_stalls
     from dashboard.display_cache import (
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
@@ -99,6 +100,7 @@ try:
     from dashboard import context_observation, context_rotation_evidence
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import decode_rate
+    from network_similarity import similarity
     import chrome_readiness
     import codex_models
     import mail_signals
@@ -19682,6 +19684,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, body, "application/json; charset=utf-8")
         elif path == "/api/peer-snapshot":
             payload = _peer_snapshot_payload()
+            similarity.observe(payload)
             self._send(
                 200,
                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
@@ -19751,6 +19754,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(503, b'{"error":"mail_instance_scope_unavailable"}', "application/json; charset=utf-8")
                 return
             if body is not None:
+                name = (q.get("similar_to") or [""])[0]
+                if not spawn_only and (name or q.get("similarity") == ["1"]):
+                    body = similarity.answer(body, name)
                 self._send(
                     200,
                     body,

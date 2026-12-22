@@ -1404,7 +1404,98 @@ function summarizeAgentCounts(localAgents,peerSnapshot){
   return {multiMachine:groups.length>1,totalWorking,totalWaiting,groups};
 }
 
-const api={defaults,parameters,tuning,svgEl,createDefs,PEER_TONE_COLOR,PEER_TONE_RGB,EMOJI_FONT_STACK,normalizeHexColor,hexToRgbString,resolveToneToken,resolveMachineColor,resolveMachineStyle,machineShapeEl,machineBadgeHtml,machineBadgeNode,mergePeerSnapshot,collectMachines,summarizeAgentCounts,buildElements,paintMailCounts,mailPairKey,mailTotals,mailStroke,detachNodeLabels,syncNodeLabel,raiseLabelLayer,step,paint,carryCloudRasters,rasterizeClouds,invalidateCloudRastersForZoom,separateNodes,fit};
+// One per view. The server owns text and cosine computation. Preserve the
+// last applied force for comparison so successive small edits can accumulate.
+function workSimilarity(){
+  let links=[],applied=new Map(),scores=new Map(),eligible=new Set(),undo=[],expires=0,pending,version;
+  function update(data){
+    expires=Date.now()+10000;
+    if(data?.version&&data.version===version)return false;
+    version=data?.version;
+    eligible=new Set(data?.eligible||[]);
+    scores=new Map();
+    const next=[],mass=new Map();
+    for(const [a,b,s] of data?.pairs||[]){
+      if(!scores.has(a))scores.set(a,new Map());
+      if(!scores.has(b))scores.set(b,new Map());
+      scores.get(a).set(b,s);scores.get(b).set(a,s);
+      const weight=1/(1+(.22/s)**4);
+      // Even at maximum strength this contributes <0.01px per 1000px.
+      if(weight<.00001)continue;
+      next.push({a,b,weight});
+      for(const id of [a,b])mass.set(id,(mass.get(id)||0)+weight);
+    }
+    // Bound the net spring for a large set of identical descriptions.
+    for(const e of next)e.weight/=Math.max(1,mass.get(e.a)/2,mass.get(e.b)/2);
+    // Changes below the force tolerance, including a newly nonzero pair,
+    // still update drag scores but do not restart a settled graph.
+    const current=new Map(next.map(e=>[e.a+'\0'+e.b,e.weight]));
+    const differs=(a,b)=>{for(const [key,w] of a)if(Math.abs(w-(b.get(key)||0))>=.005)return true;return false;};
+    links=next;
+    if(!differs(current,applied)&&!differs(applied,current))return false;
+    applied=current;
+    return true;
+  }
+  function refresh(load,done){
+    if(Date.now()<expires)return Promise.resolve();
+    if(!pending)pending=load().then(data=>{if(update(data))done();})
+      .catch(()=>{expires=Date.now()+3000;}).finally(()=>{pending=null;});
+    return pending;
+  }
+  function pull(map,strength){
+    let linked=false;
+    for(const {a,b,weight} of links){
+      const u=map.get(a),v=map.get(b);
+      if(!u||!v)continue;
+      linked=true;
+      const dx=v.x-u.x,dy=v.y-u.y,d=Math.hypot(dx,dy);
+      if(d<=48)continue;
+      const k=.38*strength*weight*(1-48/d);
+      if(!u.fixed){u.vx+=dx*k;u.vy+=dy*k;}
+      if(!v.fixed){v.vx-=dx*k;v.vy-=dy*k;}
+    }
+    return linked;
+  }
+  function clear(){
+    for(const restore of undo)restore();
+    undo=[];
+  }
+  function opacity(el,value){
+    if(!el)return;
+    const old=el.style.opacity;
+    el.style.opacity=value;
+    undo.push(()=>{el.style.opacity=old;});
+  }
+  function highlight(els,name,show,minimum){
+    clear();
+    if(!eligible.has(name)||!els?.node)return false;
+    const related=scores.get(name);
+    for(const [key,{grp,lbl}] of els.node){
+      if(!eligible.has(key))continue;
+      const s=key===name?1:related?.get(key)||0;
+      const q=1-Math.exp(-((s/.155)**2));
+      // Override adjacency dimming only. Never fade the status layers.
+      opacity(grp,1);
+      for(const face of grp.querySelectorAll('.pimg,.dot'))opacity(face,.19+.81*q);
+      opacity(lbl,.36+.64*q);
+      if(!show||name===key)continue;
+      const value=(Math.round(s*100)/100).toFixed(2);
+      if(+value===0||+value<minimum)continue;
+      // Keep the score inside the portrait, between the provider seat and
+      // the question glyph. No additional layout reads as the node moves.
+      const badge=svgEl('g',{'pointer-events':'none',class:'work-score',opacity:.5+.5*q});
+      badge.appendChild(svgEl('rect',{x:-11,y:-7,width:22,height:9,rx:2,fill:'#12343c',stroke:'#79dcca'}));
+      const text=svgEl('text',{x:0,y:.6,textLength:20,lengthAdjust:'spacingAndGlyphs','text-anchor':'middle',style:'font:700 9px system-ui;fill:white;stroke:none'});
+      text.textContent=value;
+      badge.appendChild(text);grp.appendChild(badge);
+      undo.push(()=>badge.remove());
+    }
+    return true;
+  }
+  return {update,refresh,pull,highlight,clear};
+}
+
+const api={workSimilarity,defaults,parameters,tuning,svgEl,createDefs,PEER_TONE_COLOR,PEER_TONE_RGB,EMOJI_FONT_STACK,normalizeHexColor,hexToRgbString,resolveToneToken,resolveMachineColor,resolveMachineStyle,machineShapeEl,machineBadgeHtml,machineBadgeNode,mergePeerSnapshot,collectMachines,summarizeAgentCounts,buildElements,paintMailCounts,mailPairKey,mailTotals,mailStroke,detachNodeLabels,syncNodeLabel,raiseLabelLayer,step,paint,carryCloudRasters,rasterizeClouds,invalidateCloudRastersForZoom,separateNodes,fit};
 root.OrreryNetworkCore=api;
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);
