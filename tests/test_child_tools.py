@@ -224,6 +224,19 @@ def test_cli_forms(values, expected):
     assert _spec(None, child_tools.parse_cli(values)) == {"base": "default", "tools": expected}
 
 
+@pytest.mark.parametrize("provider", ["claude", "codex", "dsh", "hermes"])
+@pytest.mark.parametrize("target", ["standalone", "child"])
+def test_combined_tool_prompt_matches_separate_command(provider, target, capsys):
+    argv = ["tools", "parse", "--provider", provider, "--tools", "no-screen,efficient-file-io:on"]
+    assert child_tools.main(argv + ["--launch-prompt", target]) == 0
+    row, prompt = capsys.readouterr().out.split("\n", 1)
+    assert child_tools.main(argv) == 0
+    assert capsys.readouterr().out == row + "\n"
+    assert child_tools.main(["tools", "prompt", "--spec", row.split("\t")[0], "--provider", provider,
+                             "--standalone", "1" if target == "standalone" else "0"]) == 0
+    assert prompt and prompt == capsys.readouterr().out
+
+
 @pytest.mark.parametrize("base, tools, message", [
     ("everything", {}, "base must be"),
     (None, {"shell": True}, "unknown tools"),

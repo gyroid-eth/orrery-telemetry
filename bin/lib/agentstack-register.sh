@@ -215,6 +215,11 @@ raise SystemExit(0 if has_project(root) else 1)
 }
 
 ags_mcp_call() {
+  ags_mcp_call_with_timeout 30 "$@"
+}
+
+ags_mcp_call_with_timeout() {
+  local max_time="$1"; shift
   [[ "${AGENTSTACK_MAIL_DISABLED:-0}" != "1" ]] || return 1
   local tool="$1"; shift
   local mcp_url="${AGENTSTACK_MCP_URL:-${MCP_URL:-http://127.0.0.1:18765/mcp}}"
@@ -256,7 +261,7 @@ PY
       ags_registration_diag_write_file "$AGS_MCP_DIAG_FILE" "$diag_stage" "unknown"
       return 1
     }
-    if http_status="$(printf '%s' "$payload" | curl -sS --max-time 30 -X POST "$mcp_url" \
+    if http_status="$(printf '%s' "$payload" | curl -sS --max-time "$max_time" -X POST "$mcp_url" \
       -H "Content-Type: application/json" -H "Accept: application/json" -H "Connection: close" \
       ${auth[@]+"${auth[@]}"} \
       --output "$response_file" --write-out '%{http_code}' \
@@ -284,7 +289,7 @@ PY
   # `${auth[@]+"${auth[@]}"}` — macOS bash 3.2 treats a plain `"${auth[@]}"` on
   # an empty array as an unbound variable under `set -u`, so a tokenless call
   # would abort here instead of sending no Authorization header.
-  printf '%s' "$payload" | curl -sf --max-time 30 -X POST "$mcp_url" \
+  printf '%s' "$payload" | curl -sf --max-time "$max_time" -X POST "$mcp_url" \
     -H "Content-Type: application/json" -H "Accept: application/json" -H "Connection: close" \
     ${auth[@]+"${auth[@]}"} \
     --data-binary @- 2>/dev/null
@@ -647,7 +652,7 @@ ags_sanitize_agent_name() {
 
 ags_registered_profile() {
   local response
-  response="$(ags_mcp_call whois "project_key=$1" "agent_name=$2" include_recent_commits=false)" || return 1
+  response="$(ags_mcp_call_with_timeout "${3:-30}" whois "project_key=$1" "agent_name=$2" include_recent_commits=false)" || return 1
   [[ "$(printf '%s' "$response" | ags_classify_mcp_response)" == "ok" ]] || return 1
   printf '%s' "$response" | "${AGENTSTACK_PYTHON:-python3}" -c '
 import json, re, sys
@@ -864,6 +869,26 @@ ags_pick_available_agent_name() {
   return 1
 }
 
+# The bundled server returns a structured row without a token. Keep the
+# existing extractors for legacy shapes, token rotation and mixed replies.
+ags_child_registration_row() {
+  "${AGENTSTACK_PYTHON:-python3}" -c '
+import json, sys
+raw = sys.stdin.read()
+msg = json.loads(raw)
+result = msg["result"]
+row = result["structuredContent"]
+if ("registration_token" in raw or "jsonrpc" not in msg or "id" in result or
+        any(key in obj for obj in (msg, result) for key in ("name", "agent_name"))):
+    sys.exit(1)
+name, uid, retired = row["name"], row["id"], row.get("retired_at") or ""
+if type(uid) is not int or uid <= 0 or not name or any(
+        not isinstance(s, str) or any(c in s for c in "\0\n\r\t") for s in (name, retired)):
+    sys.exit(1)
+print(name, uid, retired, sep="\t")
+' 2>/dev/null
+}
+
 ags_register_session() {
   local project_key="$1" program="$2" model="$3" prefix="$4" work_dir="$5" requested_name="${6:-}" requested_mode="${7:-reserved}"
   AGS_REGISTERED_AGENT_NAME=""
@@ -888,10 +913,12 @@ ags_register_session() {
   fi
   AGS_REQUESTED_AGENT_NAME="$agent_name"
 
-  if ! ags_mcp_call_diagnosed "ensure_project" "ensure_project" "human_key=$project_key"; then
+  local verified=0
+  if [[ "${8:-}" == 1 ]]; then
+    verified=1
+  elif ! ags_mcp_call_diagnosed "ensure_project" "ensure_project" "human_key=$project_key"; then
     return 1
-  fi
-  if ! printf '%s' "$AGS_MCP_RESPONSE" | ags_mcp_response_has_project; then
+  elif ! printf '%s' "$AGS_MCP_RESPONSE" | ags_mcp_response_has_project; then
     ags_registration_diag_set "ensure_project" "invalid-response"
     return 1
   fi
@@ -927,7 +954,13 @@ ags_register_session() {
     return 1
   fi
   result="$AGS_MCP_RESPONSE"
-  registered="$(printf '%s' "$result" | ags_extract_agent_name)"
+  local row=""
+  if [[ "$verified" == 1 ]] && row="$(printf '%s' "$result" | ags_child_registration_row)"; then
+    IFS=$'\t' read -r registered AGS_REGISTERED_AGENT_ID AGS_REGISTERED_RETIRED_AT <<< "$row"
+    registered_token="$registration_token"
+  else
+    registered="$(printf '%s' "$result" | ags_extract_agent_name)"
+  fi
   if [[ -z "$registered" ]]; then
     ags_registration_diag_set "response-parse" "invalid-response"
     return 1
@@ -945,7 +978,9 @@ ags_register_session() {
       return 2
     fi
   fi
-  registered_token="$(printf '%s' "$result" | ags_extract_registration_token)"
+  if [[ -z "$row" ]]; then
+    registered_token="$(printf '%s' "$result" | ags_extract_registration_token)"
+  fi
   [[ -n "$registered_token" ]] || registered_token="$registration_token"
   if [[ -n "$registered_token" ]]; then
     CHILD_REGISTRATION_TOKEN="$registered_token"
@@ -955,8 +990,10 @@ ags_register_session() {
     ags_apply_contact_policy "$project_key" "$registered" "$registered_token"
   fi
   AGS_REGISTERED_AGENT_NAME="$registered"
-  AGS_REGISTERED_AGENT_ID="$(printf '%s' "$result" | ags_extract_agent_id)"
-  AGS_REGISTERED_RETIRED_AT="$(printf '%s' "$result" | ags_extract_retired_at)"
+  if [[ -z "$row" ]]; then
+    AGS_REGISTERED_AGENT_ID="$(printf '%s' "$result" | ags_extract_agent_id)"
+    AGS_REGISTERED_RETIRED_AT="$(printf '%s' "$result" | ags_extract_retired_at)"
+  fi
   printf '%s\n' "$registered"
 }
 

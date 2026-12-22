@@ -951,6 +951,30 @@ def test_real_resume_command_can_cleanup_and_resume_again(
     assert second_register < second_unretire < second_retire
 
 
+@pytest.mark.parametrize("program", ["claude-code", "codex"])
+def test_stage_and_activate_preserves_state_and_rolls_back_failure(tmp_path, program):
+    state = tmp_path / "child-agents" / f"{AGENT}.json"
+    previous = json.dumps(dict(agent_name=AGENT, agent_id=AGENT_ID, project_key=PROJECT,
+                               program=program, registration_token=TOKEN, model_switches=[1],
+                               retired_at="2026-01-01", resume_in_progress_at="2026-01-02"))
+    _private(state, previous)
+    cmd = [sys.executable, str(ROOT / "hooks/child_resume.py"), "stage-registration",
+           "--activate", "--runtime-dir", str(tmp_path), "--agent-name", AGENT, "--program", program,
+           "--generation", "b" * 32, "--project-key", PROJECT, "--mcp-profile", "orrery-only",
+           "--standalone", "0", "--parent-agent"]
+    bad = subprocess.run(cmd + ["bad/parent"], capture_output=True)
+    assert bad.returncode and not bad.stdout
+    assert state.read_text() == previous
+    assert not (tmp_path / ("agent_token_" + AGENT)).exists()
+    assert not list(state.parent.glob("*.registration-pending.json"))
+    subprocess.run(cmd + ["ValidParent"], capture_output=True, check=True)
+    active = json.loads(state.read_text())
+    assert active["model_switches"] == [1] and active["retired_at"] is None
+    assert "resume_in_progress_at" not in active and active["parent_agent"] == "ValidParent"
+    if program == "codex":
+        assert active["codex_mcp_profile"] == "orrery-only" and not active["codex_standalone"]
+
+
 def test_explicit_purge_also_removes_a_private_preregistration_undo_record(tmp_path):
     from hooks import child_resume
     runtime = tmp_path / 'runtime'

@@ -307,6 +307,7 @@ CODEX_MCP_PROFILE_CLI=false
 CHILD_TOOLS_BASE=""
 CHILD_TOOLS_ARGS=()
 CHILD_TOOLS_SPEC=""
+CHILD_TOOLS_PROMPT=""
 CHILD_TOOLS_RESTRICTIVE=false
 CHILD_TOOLS_FROM_DEFAULTS=false
 CHILD_DEFAULT_TOOLS_NOTICE=""
@@ -562,7 +563,9 @@ if [[ -n "$CHILD_TOOLS_BASE" || ${#CHILD_TOOLS_ARGS[@]} -gt 0 ]]; then
         fi
         CODEX_MCP_PROFILE="orrery-only"
     fi
-    if ! CHILD_TOOLS_PARSED="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" parse \
+    prompt_target=child
+    [[ "$STANDALONE" != true ]] || prompt_target=standalone
+    if ! CHILD_TOOLS_PARSED="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" parse --launch-prompt "$prompt_target" \
             --provider "${HARNESS:-$([[ "$USE_CODEX" == true ]] && echo codex || echo claude)}" \
             --base "$CHILD_TOOLS_BASE" ${CHILD_TOOLS_ARGS[@]+"${CHILD_TOOLS_ARGS[@]}"} \
             --chrome "$([[ "$CLAUDE_CHILD_CHROME" == true ]] && echo 1 || echo 0)" \
@@ -570,6 +573,9 @@ if [[ -n "$CHILD_TOOLS_BASE" || ${#CHILD_TOOLS_ARGS[@]} -gt 0 ]]; then
         exit 1
     fi
     IFS=$'\t' read -r CHILD_TOOLS_SPEC CHILD_TOOLS_RESTRICTIVE _tools_chrome _tools_device <<< "$CHILD_TOOLS_PARSED"
+    if [[ "$CHILD_TOOLS_PARSED" == *$'\n'* ]]; then
+        CHILD_TOOLS_PROMPT="${CHILD_TOOLS_PARSED#*$'\n'}"
+    fi
     if [[ "$CHILD_TOOLS_SPEC" == *'"personal_browser":'* ]] &&
             ! python3 "$HOOKS_DIR/child_tools.py" check-personal-browser --spec "$CHILD_TOOLS_SPEC"; then
         exit 1
@@ -629,6 +635,10 @@ stage_child_registration() {
         source_args=(--source "$source_file" --binding "${source_file}.binding.json")
     elif [[ -n "$legacy_agent_id" ]]; then
         source_args=(--legacy-agent-id "$legacy_agent_id")
+    fi
+    if [[ -z "$HARNESS" ]]; then
+        source_args+=(--activate --parent-agent "$(recordable_parent_name)" --mcp-profile "$CODEX_MCP_PROFILE"
+            --standalone "$([[ "$STANDALONE" == true ]] && echo 1 || echo 0)")
     fi
     "${AGENTSTACK_PYTHON:-python3}" "$helper" stage-registration \
         --runtime-dir "$RUNTIME_DIR" --agent-name "$agent_name" \
@@ -3511,7 +3521,7 @@ resolve_child_default_tools() {
 # On WSL, warn when a selected screen server would run in Windows session 0
 # (no desktop). Never stops the launch; see child_tools.windows_session_warning.
 warn_windows_screen_session() {
-    [[ "$CHILD_TOOLS_RESTRICTIVE" == true ]] || return 0
+    [[ "$CHILD_TOOLS_RESTRICTIVE" == true && "$CHILD_TOOLS_SPEC" == *'"screen":'* ]] || return 0
     "${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" windows-session --spec "$CHILD_TOOLS_SPEC" || true
 }
 
@@ -3521,6 +3531,11 @@ child_tools_prompt_block() {
         printf '\n\n%s' "$CHILD_DEFAULT_TOOLS_NOTICE"
     fi
     [[ "$CHILD_TOOLS_RESTRICTIVE" == true || "$CHILD_TOOLS_SPEC" == *'"efficient_file_io":true'* ]] || return 0
+    # Defaults can replace the parsed selection. Ego also asks for a tools-only variant.
+    if [[ -n "$CHILD_TOOLS_PROMPT" && "$CHILD_TOOLS_FROM_DEFAULTS" != true && $# == 0 ]]; then
+        printf '\n\n%s' "$CHILD_TOOLS_PROMPT"
+        return
+    fi
     local text
     text="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" prompt --spec "$CHILD_TOOLS_SPEC" \
         --provider "${HARNESS:-$([[ "$USE_CODEX" == true ]] && echo codex || echo claude)}" \
@@ -3936,6 +3951,9 @@ PY
             echo "[spawn_child/pre-reg] $CHILD_NAME was started by an earlier version; ORRERY Mail confirmed its owner (agent $LEGACY_CLAUDE_AGENT_ID), adopting its state" >&2
         fi
     fi
+    # Cover a helper interrupted between staging and activation. Rollback
+    # checks this launch's unique generation and leaves other attempts alone.
+    if [[ -z "$HARNESS" ]]; then PRE_REGISTERED_ADOPTION_PENDING=true; fi
     if ! CHILD_TOKEN_FILE="$(stage_child_registration "$CHILD_NAME" "$REGISTRATION_PROGRAM" "$ONE_SHOT_TOKEN_FILE" "$LEGACY_CLAUDE_AGENT_ID")"; then
         echo "Error: canonical $REGISTRATION_LABEL registration metadata is missing, invalid, or does not match the child token for $CHILD_NAME" >&2
         echo "  Preserve the credential and supply its matching formal .binding.json receipt before retrying." >&2
@@ -3964,15 +3982,6 @@ PY
             echo "  Re-run agentstack-preregister-child for this project and launch the exact returned name." >&2
             echo "  For an existing one-shot handoff, pass --child-token-file <path> with its matching .binding.json sidecar." >&2
             echo "  A legacy token-only runtime entry cannot be promoted to a verified history binding." >&2
-            exit 1
-        fi
-        if ! prepare_codex_child_resume_state "$CHILD_NAME" "$CODEX_MCP_PROFILE"; then
-            echo "Error: could not prepare retained Codex child state for $CHILD_NAME" >&2
-            exit 1
-        fi
-    else
-        if ! prepare_claude_child_resume_state "$CHILD_NAME"; then
-            echo "Error: verified Claude child registration metadata is unavailable for $CHILD_NAME" >&2
             exit 1
         fi
     fi

@@ -170,36 +170,23 @@ raise SystemExit(1)
 # identity that already exists, and tells an established session it is nobody.
 if [ ! -t 0 ]; then
     SESSION_START_INPUT="$(cat)"
-    AGENTSTACK_SESSION_ID="$(printf '%s' "$SESSION_START_INPUT" | python3 -c '
-import json, sys
-try:
-    value = json.loads(sys.stdin.read(262144)).get("session_id", "")
-    print(value if isinstance(value, str) else "")
-except Exception:
-    print("")
-' 2>/dev/null || echo "")"
-    export AGENTSTACK_SESSION_ID
-    SESSION_START_SOURCE="$(printf '%s' "$SESSION_START_INPUT" | python3 -c '
-import json, sys
-try:
-    value = json.loads(sys.stdin.read(262144)).get("source", "")
-    print(value if isinstance(value, str) else "")
-except Exception:
-    print("")
-' 2>/dev/null || echo "")"
-    # The model of this session, as Claude Code reports it to SessionStart
-    # (2.1.286 sends it; older versions do not). Only a model id is used:
-    # Anthropic ids, Bedrock ARNs ("arn:aws:bedrock:...:application-inference-
-    # profile/x") and Vertex ids ("claude-...@20250929") pass; whitespace,
-    # quotes and shell metacharacters do not.
-    SESSION_START_MODEL="$(printf '%s' "$SESSION_START_INPUT" | python3 -c '
+    # Separate fields with NUL so a missing id cannot shift source or model.
+    {
+        IFS= read -r -d '' AGENTSTACK_SESSION_ID || AGENTSTACK_SESSION_ID=""
+        IFS= read -r -d '' SESSION_START_SOURCE || SESSION_START_SOURCE=""
+        IFS= read -r -d '' SESSION_START_MODEL || SESSION_START_MODEL=""
+    } < <(printf '%s' "$SESSION_START_INPUT" | python3 -c '
 import json, re, sys
-try:
-    value = json.loads(sys.stdin.read(262144)).get("model", "")
-except Exception:
-    value = ""
-print(value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,255}", value) else "")
-' 2>/dev/null || echo "")"
+data = json.loads(sys.stdin.read(262144))
+for field in ("session_id", "source", "model"):
+    value = data.get(field, "")
+    if not isinstance(value, str) or "\0" in value:
+        value = ""
+    if field == "model" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,255}", value):
+        value = ""
+    sys.stdout.write(value + "\0")
+' 2>/dev/null)
+    export AGENTSTACK_SESSION_ID
 fi
 
 if [ -f "$HOOKS_DIR/resolve-agent-name.sh" ]; then
@@ -326,7 +313,7 @@ shell_register_resolved_agent() {
     [ -n "$model" ] || model="${SESSION_START_MODEL:-}"
     [ -n "$model" ] || model="${REGISTERED_MODEL:-}"
     [ -n "$model" ] || model="claude-code"
-    ags_register_session "$PROJECT_KEY" "claude-code" "$model" "cc" "$work_dir" "$RESOLVED_AGENT" "reserved" >/dev/null 2>&1
+    ags_register_session "$PROJECT_KEY" "claude-code" "$model" "cc" "$work_dir" "$RESOLVED_AGENT" "reserved" "$child_profile_verified" >/dev/null 2>&1
     register_status=$?
     if [ "$register_status" -ne 0 ]; then
         if [ "$register_status" -eq 2 ] && [ "${AGS_AGENT_NAME_SUBSTITUTED:-0}" = "1" ]; then
@@ -400,9 +387,7 @@ write_live_session_lease() {
     # every identity, so they do not pile up (#152 review P3-a).
     # Also leases from before this machine booted: their PID may now be an
     # unrelated process (child_resume.py prune-leases).
-    if [ -f "$helper" ]; then
-        "$lease_python" "$helper" prune-leases --runtime-dir "$RUNTIME_DIR" >/dev/null 2>&1 || :
-    else
+    if [ ! -f "$helper" ]; then
         for lease in "$RUNTIME_DIR"/live-sessions/*/*; do
             [ -f "$lease" ] || continue
             case "${lease##*/}" in ''|*[!0-9]*) continue ;; esac
@@ -410,7 +395,7 @@ write_live_session_lease() {
         done
         rmdir "$RUNTIME_DIR"/live-sessions/*/ 2>/dev/null
     fi
-    case "$name" in ''|*[!A-Za-z0-9_.-]*) return 0 ;; esac
+    case "$name" in ''|*[!A-Za-z0-9_.-]*) pid="" ;; esac
     while [ "$depth" -lt 6 ] && [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
         comm="$(ps -o comm= -p "$pid" 2>/dev/null)"
         comm="${comm##*/}"; comm="${comm#-}"
@@ -432,6 +417,10 @@ write_live_session_lease() {
         pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
         depth=$((depth + 1))
     done
+    # write-lease also prunes. Without a CLI pid we still need the sweep.
+    if [ -f "$helper" ]; then
+        "$lease_python" "$helper" prune-leases --runtime-dir "$RUNTIME_DIR" >/dev/null 2>&1 || :
+    fi
     return 0
 }
 
@@ -469,7 +458,25 @@ print(json.dumps({
 
 MAIL_SERVER_ANSWERING=0
 CLAUDE_REGISTRATION_CONFIRMED=0
-if mail_server_is_answering; then
+child_profile_verified=0
+# A fresh child can prove service and project availability with the same
+# provider lookup. The owner credential is still authenticated below.
+if [[ "${SESSION_START_SOURCE:-}" == startup && "$RESOLVED_AGENT_SRC" == env &&
+      "${AGENTSTACK_RESERVED_IDENTITY:-}" == 1 && -n "${PARENT_AGENT:-}" &&
+      -n "$PROJECT_KEY" && -n "$RESOLVED_AGENT" && -n "${CLAUDE_CHILD_MCP_CONFIG:-}" &&
+      -z "${AGENTSTACK_MCP_HEALTH_URL:-}${MCP_AGENT_MAIL_HEALTH_URL:-}" ]] &&
+   REGISTER_LIB="$(find_register_lib)" && . "$REGISTER_LIB"; then
+    ags_mail_load_token
+    # Give the speculative lookup one second before the usual health check.
+    if REGISTERED_PROFILE="$(ags_registered_profile "$PROJECT_KEY" "$RESOLVED_AGENT" 1 2>/dev/null)"; then
+        IFS=$'\t' read -r REGISTERED_PROGRAM REGISTERED_MODEL <<< "$REGISTERED_PROFILE"
+        case "$REGISTERED_PROGRAM" in claude|claude-code) ;; *) exit 0 ;; esac
+        child_profile_verified=1
+        MAIL_SERVER_ANSWERING=1
+        CLAUDE_REGISTRATION_CONFIRMED=1
+    fi
+fi
+if [[ "$child_profile_verified" == 0 ]] && mail_server_is_answering; then
     MAIL_SERVER_ANSWERING=1
     if [ -n "$RESOLVED_AGENT" ] && [ -n "$PROJECT_KEY" ] && REGISTER_LIB="$(find_register_lib)"; then
         # shellcheck disable=SC1090

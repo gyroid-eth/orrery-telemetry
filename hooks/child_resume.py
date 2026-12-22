@@ -3555,6 +3555,10 @@ def main() -> int:
     stage.add_argument("--source")
     stage.add_argument("--binding")
     stage.add_argument("--legacy-agent-id", type=int)
+    stage.add_argument("--activate", action="store_true")
+    stage.add_argument("--parent-agent")
+    stage.add_argument("--standalone", choices=("0", "1"))
+    stage.add_argument("--mcp-profile", choices=sorted(MCP_PROFILES), default="inherit")
     finish = sub.add_parser("finish-registration")
     finish.add_argument("--runtime-dir", required=True)
     finish.add_argument("--agent-name", required=True)
@@ -3651,12 +3655,26 @@ def main() -> int:
                 standalone=None if args.standalone is None else args.standalone == "1",
             )
         elif args.command == "stage-registration":
+            if args.activate and (args.standalone is None or args.parent_agent is None):
+                parser.error("activation requires standalone and parent-agent")
             if bool(args.source) != bool(args.binding):
                 parser.error("source and binding must be supplied together")
-            print(stage_registration(runtime, args.agent_name, project_key=args.project_key,
-                                     program=args.program, generation=args.generation, source=Path(args.source) if args.source else None,
-                                     binding=Path(args.binding) if args.binding else None,
-                                     legacy_agent_id=args.legacy_agent_id))
+            path = stage_registration(
+                runtime, args.agent_name, project_key=args.project_key, program=args.program,
+                generation=args.generation, source=Path(args.source) if args.source else None,
+                binding=Path(args.binding) if args.binding else None, legacy_agent_id=args.legacy_agent_id)
+            if args.activate:
+                # Restore the original files even when invoked without the launcher's EXIT trap.
+                try:
+                    prepare_active_state(
+                        runtime, args.agent_name, project_key=args.project_key, program=args.program,
+                        generation=args.generation, parent_agent=args.parent_agent,
+                        mcp_profile=args.mcp_profile, codex_standalone=args.standalone == "1",
+                        standalone=args.standalone == "1")
+                except BaseException:
+                    finish_registration(runtime, args.agent_name, generation=args.generation, rollback=True)
+                    raise
+            print(path)
         elif args.command == "finish-registration":
             spawn_tools = args.spawn_tools
             if spawn_tools is not None:
@@ -3675,6 +3693,12 @@ def main() -> int:
         elif args.command == "prune-leases":
             prune_leases(runtime)
         elif args.command == "write-lease":
+            # SessionStart also sweeps stale leases. A failed sweep must
+            # not prevent recording the live CLI under the lease lock.
+            try:
+                prune_leases(runtime)
+            except OSError:
+                pass
             write_lease(runtime, args.agent_name, args.pid)
         elif args.command == "live-lease":
             if not SAFE_NAME.fullmatch(args.agent_name):
