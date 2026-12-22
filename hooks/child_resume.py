@@ -3246,6 +3246,18 @@ def _build_home_unlocked(
                 continue
             if entry.name == "archived_sessions" and not archive_linked:
                 continue
+            if entry.name == "AGENTS.md":
+                # A shell inside a child may itself start a standalone CLI.
+                # Do not inherit its private compact copy as user guidance.
+                if managed_source and not entry.is_symlink():
+                    recorded = source / CODEX_SOURCE_HOME_RECORD
+                    if recorded.is_file():
+                        entry = Path(recorded.read_text(encoding="utf-8").rstrip("\n")) / entry.name
+                if parent_agent and not standalone_binding:
+                    short = tools.child_instructions("codex", entry.parent, project_key)
+                    if short:
+                        _atomic_bytes(temporary / entry.name, short[1])
+                        continue
             os.symlink(entry, temporary / entry.name)
 
         lines: list[str] = []

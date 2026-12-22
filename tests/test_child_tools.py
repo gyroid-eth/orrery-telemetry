@@ -928,6 +928,46 @@ def test_launcher_default_disables_the_claude_sandbox(tmp_path):
     assert any("--tools claude-extras" in item for item in _new_session(env))
 
 
+@pytest.mark.parametrize("mode", ["bound", "direct", "hooks-off", "personal", "missing-hook"])
+def test_only_bound_claude_launch_with_both_files_excludes_original(tmp_path, mode):
+    import runpy
+    env, workdir = _env(tmp_path, proxy=mode != "direct")
+    env["AGENTSTACK_TEMPLATE_HOME"] = str(ROOT)
+    env["CLAUDE_CONFIG_DIR"] = str(tmp_path / "config")
+    engine = runpy.run_path(str(ROOT / "bin/lib/instruction_blocks.py"))["Engine"]("claude", env=env)
+    engine.target.parent.mkdir()
+    original = engine.block + (b'@personal.md' if mode == "personal" else b'')
+    engine.target.write_bytes(original)
+    engine.target.chmod(0o600)
+    if mode == "hooks-off":
+        (engine.target.parent / "settings.json").write_text('{"disableAllHooks":true}')
+    if mode == "missing-hook":
+        (pathlib.Path(env["AGENTSTACK_RUNTIME_DIR"]) / "child-agents" /
+         "PromptChild.mcp.json.subagent.json").mkdir(parents=True)
+    result = _launch(tmp_path, env, workdir, "PromptChild")
+    assert result.returncode == 0, result.stderr
+    flags = shlex.split(_inner(env))
+    assert flags.count("--settings") == 1
+    settings = json.loads(flags[flags.index("--settings") + 1])
+    assert "sandbox" in settings and "Workflow" in _inner(env)
+    assert engine.target.read_bytes() == original
+    assert all("Never type into another agent" not in arg for arg in _new_session(env))
+    if mode != "bound":
+        assert "claudeMdExcludes" not in settings and "hooks" not in settings
+        assert "--append-system-prompt" in flags and "--append-system-prompt-file" not in flags
+        return
+    assert settings["claudeMdExcludes"] == [str(engine.target)]
+    assert "--append-system-prompt" not in flags
+    prompt = pathlib.Path(flags[flags.index("--append-system-prompt-file") + 1])
+    cmd = settings["hooks"]["SubagentStart"][0]["hooks"][0]["command"]
+    hook = json.loads(subprocess.check_output(shlex.split(cmd)))["hookSpecificOutput"]
+    assert hook["hookEventName"] == "SubagentStart"
+    assert "Never type into another agent" in hook["additionalContext"]
+    assert prompt.read_text().count(hook["additionalContext"]) == 1
+    assert "already bound to the name PromptChild" in prompt.read_text()
+    assert prompt.stat().st_mode & 0o777 == 0o600
+
+
 def test_delegator_can_restore_claude_extras(tmp_path):
     payload = {"tools": {"claude_extras": True}}
     flags, error = server._spawn_tools_args(payload, "claude", False, "")
