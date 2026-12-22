@@ -659,10 +659,17 @@ def test_shared_legacy_sweep_observes_children_before_the_first_turn(monkeypatch
     waits = []
     server._provider_stall_samples(waits)
 
-    [child] = waits
-    assert child["human_wait"] == observed(text, native)
-    assert child["name"] == "ChildCurie" and child["parent"] == "ParentNewton"
+    by_name = {row["name"]: row for row in waits}
+    assert set(by_name) == {"ChildCurie", "Standalone"}
+    assert by_name["ChildCurie"]["human_wait"] == observed(text, native)
+    assert by_name["ChildCurie"]["parent"] == "ParentNewton"
+    assert by_name["Standalone"]["human_wait"] == observed(text, native)
+    assert by_name["Standalone"]["parent"] == ""
     assert sum("ChildCurie" in " ".join(args) for args in captures) == 1
+    assert sum("Standalone" in " ".join(args) for args in captures) == 1
+    assert server._human_wait_live_generations == {
+        "ChildCurie": "101:$1:17:23", "Standalone": "101:$1:17:23",
+    }
 
 
 @pytest.mark.parametrize("parent, owner, disabled, generation_ok", [
@@ -1081,3 +1088,331 @@ def test_peer_parent_observation_mail_uses_longer_timeout(
     [(tool, args, kw)] = recorded
     assert tool == "send_message" and args["to"] == [expected_to]
     assert kw["timeout"] == expected_timeout
+
+
+@pytest.mark.parametrize("case_id, program, active, dismissed, secret", [
+    (
+        "claude-parentless",
+        "claude",
+        " │ Hook PreToolUse:Bash requires confirmation for this command:\n"
+        " │ SECRET_PARENTLESS_CLAUDE\n"
+        " Do you want to proceed?\n"
+        " ❯ 1. Yes\n"
+        "   2. No\n"
+        " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel\n",
+        next(c["dismissed"] for c in APPROVALS if c["program"] == "claude"),
+        "SECRET_PARENTLESS_CLAUDE",
+    ),
+    (
+        "codex-parentless",
+        "codex",
+        next(c["active"] for c in APPROVALS if c["program"] == "codex"),
+        next(c["dismissed"] for c in APPROVALS if c["program"] == "codex"),
+        "ORRERY_FIXTURE",
+    ),
+    (
+        "agy-parentless",
+        "agy",
+        AGY_FILE_APPROVAL,
+        next(c["dismissed"] for c in APPROVALS if c["program"] == "agy"),
+        "secret-repo",
+    ),
+    (
+        "dsh-parentless",
+        "dsh",
+        next(c["active"] for c in APPROVALS if c["program"] == "dsh"),
+        next(c["dismissed"] for c in APPROVALS if c["program"] == "dsh"),
+        "fixture",
+    ),
+    (
+        "hermes-parentless",
+        "hermes",
+        next(c["active"] for c in APPROVALS if c["program"] == "hermes"),
+        next(c["dismissed"] for c in APPROVALS if c["program"] == "hermes"),
+        "fixture",
+    ),
+], ids=lambda v: v if isinstance(v, str) and "-parentless" in v else "")
+def test_all_five_harnesses_parentless_sticker_shows_after_4m_and_autocloses(
+        tmp_path, monkeypatch, case_id, program, active, dismissed, secret):
+    state, evidence = _capture(monkeypatch, program, active)
+    assert state == "ask" and isinstance(evidence, human_wait.Screen)
+    question, detail = evidence.sticker("SoloAgent", "WSL")
+    assert "SoloAgent" in question and "WSL" in question and "許可確認" in question
+    assert "返信では許可になりません" in detail
+    assert secret not in question and secret not in detail
+    assert "\n" not in question and "\n" not in detail and len(question) <= 120 and len(detail) <= 240
+
+    opened, closed = [], []
+    monitor = human_wait.Monitor(
+        tmp_path / "human-waits.json",
+        lambda *args: pytest.fail("parentless must not send parent Mail"),
+        sticker_send=lambda row, screen, req_id: opened.append((row["capture_id"], req_id, screen)) or "shown",
+        sticker_close=lambda proj, name, req_id: closed.append((proj, name, req_id)) or "closed",
+    )
+    wait = human_wait.PARENTLESS_STICKER_WAIT_SECONDS
+    for capture in (*range(0, wait, 10), wait - 1):
+        monitor.tick([sample(capture, evidence, name="SoloAgent", parent="", program=program)])
+    assert not opened and not closed
+    monitor.tick([sample(wait, evidence, name="SoloAgent", parent="", program=program)])
+    monitor.tick([sample(wait + 10, evidence, name="SoloAgent", parent="", program=program)])
+    assert len(opened) == 1 and opened[0][0] == wait
+    first_id = opened[0][1]
+    # Progress auto-closes the opened sticker.
+    monitor.tick([sample(wait + 20, observed(dismissed, program), name="SoloAgent", parent="", program=program)])
+    assert closed == [("/fixture", "SoloAgent", first_id)]
+    # A new wait episode later gets a new request_id after another full 4 minutes.
+    for capture in range(wait + 30, wait + 30 + wait + 10, 10):
+        monitor.tick([sample(capture, evidence, name="SoloAgent", parent="", program=program)])
+    assert len(opened) == 2 and opened[1][1] != first_id
+
+
+def test_parentless_startup_trust_also_waits_full_four_minutes(tmp_path):
+    evidence = observed(TRUST, "codex")
+    assert evidence.kind == "trust"
+    opened = []
+    monitor = human_wait.Monitor(
+        tmp_path / "human-waits.json",
+        lambda *args: pytest.fail("unexpected parent Mail"),
+        sticker_send=lambda row, screen, req_id: opened.append(row["capture_id"]) or "shown",
+        sticker_close=lambda *args: "closed",
+    )
+    for capture in (0, 10, 20, 30, 60):
+        monitor.tick([sample(capture, evidence, name="SoloAgent", parent="")])
+    assert not opened
+
+
+def test_parentless_quota_limit_never_opens_sticker_and_closes_prior_sticker(tmp_path):
+    quota = human_wait.Screen("quota_limit", ("Antigravity CLI quota limit reached",))
+    approval = observed(AGY_FILE_APPROVAL, "agy")
+    mail_sent, opened, closed = [], [], []
+    monitor = human_wait.Monitor(
+        tmp_path / "human-waits.json",
+        lambda row, screen: mail_sent.append((row["name"], screen.kind)) or "sent",
+        sticker_send=lambda row, screen, req_id: opened.append((row["name"], screen.kind, req_id)) or "shown",
+        sticker_close=lambda proj, name, req_id: closed.append((name, req_id)) or "closed",
+    )
+    wait = human_wait.PARENTLESS_STICKER_WAIT_SECONDS
+    # Parentless quota_limit never triggers a sticker even well past 4 minutes.
+    for capture in range(0, wait + 60, 10):
+        monitor.tick([sample(capture, quota, name="SoloAgent", parent="", program="antigravity")])
+    assert not opened and not mail_sent
+    # Child quota_limit continues to notify the parent via Mail at 20s.
+    for capture in (0, 10, 20):
+        monitor.tick([sample(capture, quota, name="ChildAgy", parent="ParentNewton", program="antigravity")])
+    assert mail_sent == [("ChildAgy", "quota_limit")]
+    # Moving from an open approval sticker into quota_limit closes the approval sticker.
+    for capture in range(wait + 70, 2 * wait + 80, 10):
+        monitor.tick([sample(capture, approval, name="SoloAgent", parent="", program="antigravity")])
+    assert len(opened) == 1
+    monitor.tick([sample(2 * wait + 90, quota, name="SoloAgent", parent="", program="antigravity")])
+    assert closed == [("SoloAgent", opened[0][2])]
+
+
+def test_parentless_sticker_dismissed_by_user_does_not_reopen_or_fail_close(tmp_path):
+    journal = tmp_path / "human-waits.json"
+    evidence = observed(AGY_FILE_APPROVAL, "agy")
+    # Simulate server-side sticker ledger states: pending -> dismissed (user clicked x) -> closed.
+    ledger = {}
+    opened, closed = [], []
+
+    def send(row, screen, req_id):
+        opened.append(req_id)
+        ledger[req_id] = "pending"
+        return "app_offline"
+
+    def close(proj, name, req_id):
+        closed.append((req_id, ledger.get(req_id)))
+        if req_id not in ledger:
+            return "not_found"
+        # Matches Mail's _close_own_sticker: already-dismissed stickers return status="closed".
+        if ledger[req_id] == "pending":
+            ledger[req_id] = "dismissed"
+        return "closed"
+
+    make = lambda: human_wait.Monitor(
+        journal,
+        lambda *args: pytest.fail("unexpected parent Mail"),
+        sticker_send=send,
+        sticker_close=close,
+    )
+    wait = human_wait.PARENTLESS_STICKER_WAIT_SECONDS
+    first = make()
+    for capture in range(0, wait + 10, 10):
+        first.tick([sample(capture, evidence, name="SoloAgent", parent="", program="antigravity")],
+                   live_generations={"SoloAgent": "101:$1:17:23"})
+    assert len(opened) == 1
+    req_id = opened[0]
+
+    # User dismisses the sticker with x while the agent stays on the exact same confirmation.
+    ledger[req_id] = "dismissed"
+    for capture in range(wait + 10, 2 * wait + 20, 10):
+        first.tick([sample(capture, evidence, name="SoloAgent", parent="", program="antigravity")],
+                   live_generations={"SoloAgent": "101:$1:17:23"})
+    # Even after a Dashboard restart while still stuck, no second sticker is emitted.
+    restarted = make()
+    for capture in range(2 * wait + 20, 3 * wait + 40, 10):
+        restarted.tick([sample(capture, evidence, name="SoloAgent", parent="", program="antigravity")],
+                       live_generations={"SoloAgent": "101:$1:17:23"})
+    assert opened == [req_id] and closed == []
+
+    # When the agent finally moves on, close=True succeeds cleanly on the dismissed row and re-arms.
+    restarted.tick([sample(3 * wait + 50, "clear", name="SoloAgent", parent="", program="antigravity")],
+                   live_generations={"SoloAgent": "101:$1:17:23"})
+    assert closed == [(req_id, "dismissed")]
+    saved = json.loads(journal.read_text())["events"]
+    assert all("sticker" not in entry for entry in saved.values())
+
+
+def test_parentless_sticker_survives_dashboard_restart_without_duplicate_or_leak(tmp_path):
+    journal = tmp_path / "human-waits.json"
+    evidence = observed(AGY_FILE_APPROVAL, "agy")
+    opened, closed = [], []
+    make = lambda: human_wait.Monitor(
+        journal,
+        lambda *args: pytest.fail("unexpected parent Mail"),
+        sticker_send=lambda row, screen, req_id: opened.append(req_id) or "shown",
+        sticker_close=lambda proj, name, req_id: closed.append((name, req_id)) or "closed",
+    )
+    wait = human_wait.PARENTLESS_STICKER_WAIT_SECONDS
+    first = make()
+    for capture in range(0, wait + 10, 10):
+        first.tick([sample(capture, evidence, name="SoloAgent", parent="", program="antigravity")],
+                   live_generations={"SoloAgent": "101:$1:17:23"})
+    assert len(opened) == 1
+    req_id = opened[0]
+
+    # Dashboard restarts while still stuck: no duplicate, no premature close.
+    second = make()
+    for capture in range(wait + 10, 2 * wait + 20, 10):
+        second.tick([sample(capture, evidence, name="SoloAgent", parent="", program="antigravity")],
+                    live_generations={"SoloAgent": "101:$1:17:23"})
+    assert opened == [req_id] and closed == []
+
+    # Incomplete tmux inventory must not close an open sticker.
+    second.tick([], live_generations=None)
+    assert closed == []
+
+    # Another restart, then the agent clears: closes the original persisted sticker.
+    third = make()
+    third.tick([sample(2 * wait + 30, "clear", name="SoloAgent", parent="", program="antigravity")],
+               live_generations={"SoloAgent": "101:$1:17:23"})
+    assert closed == [("SoloAgent", req_id)]
+
+    # Open a second sticker, then the session exits across a Dashboard restart -> auto-close.
+    for capture in range(2 * wait + 40, 3 * wait + 50, 10):
+        third.tick([sample(capture, evidence, name="SoloAgent", parent="", program="antigravity")],
+                   live_generations={"SoloAgent": "101:$1:17:23"})
+    assert len(opened) == 2
+    req_id_2 = opened[1]
+    fourth = make()
+    fourth.tick([], live_generations={})
+    assert closed == [("SoloAgent", req_id), ("SoloAgent", req_id_2)]
+
+
+@pytest.mark.parametrize("terminal_status", ["closed", "not_found", "sender_unavailable"])
+def test_parentless_sticker_close_retries_until_confirmed_or_sender_gone(tmp_path, terminal_status):
+    journal = tmp_path / "human-waits.json"
+    evidence = observed(AGY_FILE_APPROVAL, "agy")
+    responses = ["unconfirmed", "unconfirmed", "unconfirmed", "unconfirmed", terminal_status]
+    close_calls = []
+    monitor = human_wait.Monitor(
+        journal,
+        lambda *args: pytest.fail("unexpected parent Mail"),
+        sticker_send=lambda row, screen, req_id: "shown",
+        sticker_close=lambda proj, name, req_id: close_calls.append(req_id) or responses.pop(0),
+    )
+    wait = human_wait.PARENTLESS_STICKER_WAIT_SECONDS
+    for capture in range(0, wait + 10, 10):
+        monitor.tick([sample(capture, evidence, name="SoloAgent", parent="", program="antigravity")])
+    monitor.tick([sample(wait + 20, "clear", name="SoloAgent", parent="", program="antigravity")])
+    for capture in range(wait + 30, wait + 80, 10):
+        monitor.tick([sample(capture, "clear", name="SoloAgent", parent="", program="antigravity")])
+    assert len(close_calls) == 5
+    # Once settled, later ticks stop calling sticker_close.
+    monitor.tick([], live_generations={})
+    assert len(close_calls) == 5
+
+
+@pytest.mark.parametrize("send_status, stored, expected_calls, expect_kept", [
+    ("shown", True, 1, True),
+    ("app_offline", True, 1, True),
+    ("display_failed", True, 1, True),
+    ("helper_unavailable", True, 1, True),
+    ("unconfirmed", False, 1, True),
+    ("disabled", True, 2, False),
+    ("disabled", False, 1, False),
+    ("unconfigured", True, 2, False),
+    ("mac_required", True, 2, False),
+])
+def test_parentless_sticker_send_keeps_offline_for_phone_and_closes_disabled(
+        tmp_path, monkeypatch, send_status, stored, expected_calls, expect_kept):
+    owner_file = tmp_path / "agent_token_SoloAgent"
+    owner_file.write_text("fixture-owner")
+    owner_file.chmod(0o600)
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {"self_label": "pro"})
+    monkeypatch.setattr(server.sys, "platform", "darwin")
+    session = dict(created=101, session_id="$1", pane_pid=17, server_pid="23")
+    monkeypatch.setattr(server, "tmux_state", lambda: {"SoloAgent": session})
+    monkeypatch.setattr(server, "_tmux_observed", lambda argv: "-PARENT_AGENT\n")
+    monkeypatch.setattr(server, "_resume_registration", lambda name, programs: {
+        "agent_id": 2, "project_key": "/fixture"})
+
+    calls = []
+
+    def fake_mcp(tool, args, **kw):
+        calls.append((tool, args, kw))
+        assert tool == "send_sticker" and kw.get("require_sender_token") is True
+        if args.get("close"):
+            return {"ok": True, "data": {"status": "closed", "verified_sender": True}}
+        return {"ok": True, "data": {"status": send_status, "stored": stored}}
+
+    monkeypatch.setattr(server, "_mcp_call", fake_mcp)
+    screen = human_wait.Screen("approval", ("tab to amend · esc to cancel",))
+    journal = tmp_path / "human-waits.json"
+    monitor = human_wait.Monitor(
+        journal,
+        lambda *args: pytest.fail("unexpected parent Mail"),
+        sticker_send=server._human_wait_sticker_send,
+        sticker_close=server._human_wait_sticker_close,
+    )
+    wait = human_wait.PARENTLESS_STICKER_WAIT_SECONDS
+    for capture in range(0, wait + 20, 10):
+        monitor.tick([sample(capture, screen, name="SoloAgent", parent="", program="claude-code")],
+                     live_generations={"SoloAgent": "101:$1:17:23"})
+
+    assert len(calls) == expected_calls
+    first_args = calls[0][1]
+    assert first_args["sender_name"] == "SoloAgent"
+    assert "SoloAgent（Mac/pro）" in first_args["question"]
+    assert "許可確認" in first_args["question"]
+    assert "返信では許可になりません" in first_args["detail"]
+    assert "tab to amend" not in first_args["question"] and "tab to amend" not in first_args["detail"]
+
+    # When kept (shown/app_offline/display_failed/unconfirmed), clearing auto-closes it.
+    # When disabled/unconfigured, it was already dropped so clearing makes no extra MCP call.
+    before_clear = len(calls)
+    monitor.tick([sample(wait + 30, "clear", name="SoloAgent", parent="", program="claude-code")],
+                 live_generations={"SoloAgent": "101:$1:17:23"})
+    if expect_kept:
+        assert len(calls) == before_clear + 1 and calls[-1][1].get("close") is True
+    else:
+        assert len(calls) == before_clear
+
+
+def test_parentless_sticker_send_rejects_child_or_unverified_session(tmp_path, monkeypatch):
+    owner_file = tmp_path / "agent_token_SoloAgent"
+    owner_file.write_text("fixture-owner")
+    owner_file.chmod(0o600)
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    session = dict(created=101, session_id="$1", pane_pid=17, server_pid="23")
+    monkeypatch.setattr(server, "tmux_state", lambda: {"SoloAgent": session})
+    monkeypatch.setattr(server, "_resume_registration", lambda *args: {"agent_id": 2, "project_key": "/fixture"})
+    calls = []
+    monkeypatch.setattr(server, "_mcp_call", lambda *args, **kw: calls.append(1) or {})
+    screen = human_wait.Screen("approval", ("tab to amend · esc to cancel",))
+    row = sample(240, screen, name="SoloAgent", parent="", program="claude-code")
+
+    monkeypatch.setattr(server, "_tmux_observed", lambda argv: "PARENT_AGENT=ParentNewton\n")
+    assert server._human_wait_sticker_send(row, screen, "hw-0001") == "parent_unverified"
+    assert not calls

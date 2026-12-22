@@ -11244,6 +11244,7 @@ _provider_captures: dict[str, tuple[str, float, dict]] = {}
 _human_wait_captures: dict[str, tuple[str, float, dict]] = {}
 # Maps agent name -> (human_wait_generation, active_bool, cleared_epoch_or_None).
 _human_wait_screen_state: dict[str, tuple[str, bool, float | None]] = {}
+_human_wait_live_generations: dict[str, str] | None = None
 _provider_monitor = None
 _provider_thread = None
 _provider_stop = threading.Event()
@@ -11346,16 +11347,21 @@ def _agy_confirmation_pending(name: str, session: dict) -> bool:
 
 @_with_registration_batch
 def _provider_stall_samples(human_samples=None):
+    global _human_wait_live_generations
     samples = []
     # Each monitor tick needs a fresh inventory, including when a session name
     # is reused. Older installations can still use the ordinary tmux reads.
     if _display_tmux_identity() is None:
         sessions = tmux_state()
+        complete = bool(sessions) or mail_signals.session_names() is not None
     else:
         sessions, complete = _observe_display_tmux()
         if not complete:
             # A session with no matching pane witness cannot supply evidence.
             sessions = {name: row for name, row in sessions.items() if row["pane_pid"]}
+    _human_wait_live_generations = (
+        {sname: _human_wait_generation(srow) for sname, srow in sessions.items()} if complete else None
+    )
     try:
         agents, _ = agentmail_state(instruction_names=())
     except TypeError:
@@ -11373,7 +11379,7 @@ def _provider_stall_samples(human_samples=None):
             parent = _stall_parent(name, _provider_generation(session))
             if parent is None:
                 continue
-            human = human_samples is not None and parent and session.get("mail_disabled") != "1"
+            human = human_samples is not None and session.get("mail_disabled") != "1"
             if not human and native != "codex":
                 continue
             registration = (_codex_registration(name) if native == "codex"
@@ -11532,6 +11538,47 @@ def _human_wait_send(row, screen):
     return _child_observation_mail(row, *screen.message(row["name"]), human=True)
 
 
+def _local_sticker_machine_label() -> str:
+    tag = "Mac" if sys.platform == "darwin" else "WSL" if _is_wsl() else "Linux" if sys.platform.startswith("linux") else sys.platform
+    label = str((_load_peer_snapshot_config() or {}).get("self_label") or "").strip()
+    return f"{tag}/{label}" if label and len(label) <= 32 and label.isprintable() and label.casefold() != tag.casefold() else tag
+
+
+def _sticker_rpc(project: str, name: str, req_id: str, timeout: int, **fields) -> tuple[str, bool]:
+    token = _runtime_agent_token(name) if (_valid(name) and project and req_id) else None
+    if not token:
+        return "sender_unavailable", False
+    payload = dict(project_key=project, sender_name=name, sender_token=token, request_id=req_id, **fields)
+    result = _mcp_call("send_sticker", payload, require_sender_token=True, timeout=timeout)
+    data = result.get("data")
+    if not result.get("ok") or not isinstance(data, dict):
+        return ("failed" if result.get("rejected") else "unconfirmed"), False
+    status = data.get("status")
+    return (status if isinstance(status, str) and status else "unconfirmed"), bool(data.get("stored"))
+
+
+def _human_wait_sticker_close(project: str, name: str, req_id: str) -> str:
+    status, _ = _sticker_rpc(project, name, req_id, 5, question="Close", close=True)
+    return "unconfirmed" if status == "failed" else status
+
+
+def _human_wait_sticker_send(row: dict, screen, req_id: str) -> str:
+    """Show one sticker for a verified parentless agent."""
+    name, project = row["name"], row["project_key"]
+    session = tmux_state().get(name) if _valid(name) and not row.get("parent") else None
+    if not session or _human_wait_generation(session) != row["generation"] or session.get("mail_disabled") == "1":
+        return "parent_unverified"
+    env = _tmux_observed(["show-environment", "-t", "=" + name, "PARENT_AGENT"])
+    reg = _resume_registration(name, {row["program"]}) if env is not None and env.strip() in ("", "-PARENT_AGENT") else None
+    if not reg or reg["agent_id"] != row["agent_id"] or reg["project_key"] != project:
+        return "parent_unverified"
+    question, detail = screen.sticker(name, _local_sticker_machine_label())
+    status, stored = _sticker_rpc(project, name, req_id, 10, question=question, detail=detail, color="coral")
+    if status not in human_wait.STICKER_KEEP_STATUSES and stored:
+        _human_wait_sticker_close(project, name, req_id)
+    return status
+
+
 def _notify_stuck_mail_operator(name: str) -> str:
     title = "ORRERY Mail delayed"
     body = f"A Mail notification is still in {name}'s terminal input."
@@ -11595,11 +11642,12 @@ def _send_stuck_mail_notice(name, signal, *, subject, body):
 
 
 def _record_human_wait_screens(humans, *, now: float | None = None):
-    """Track child sessions currently on a screen recognized by human_wait."""
+    """Track sessions currently on a screen handled by human_wait (child Mail or parentless sticker)."""
     seen_at = time.time() if now is None else now
     active = {
         row["name"]: row["generation"] for row in humans
-        if row.get("parent") and isinstance(row.get("human_wait"), human_wait.Screen)
+        if isinstance(row.get("human_wait"), human_wait.Screen)
+        and (row.get("parent") or row["human_wait"].kind != "quota_limit")
     }
     with _rt_lock:
         for name, (gen, was_active, cleared_at) in list(_human_wait_screen_state.items()):
@@ -11709,13 +11757,16 @@ def _start_provider_stall_monitor():
     _provider_stop.clear()
     _provider_monitor = provider_stalls.Monitor(Path(RUNTIME_DIR) / "provider-stalls.json",
         _provider_stall_send, session_names=mail_signals.session_names)
-    waits = human_wait.Monitor(Path(RUNTIME_DIR) / "human-waits.json", _human_wait_send)
+    waits = human_wait.Monitor(Path(RUNTIME_DIR) / "human-waits.json", _human_wait_send,
+        sticker_send=_human_wait_sticker_send, sticker_close=_human_wait_sticker_close)
 
     def observe():
+        global _human_wait_live_generations
         humans = []
+        _human_wait_live_generations = None
         capacity = _provider_stall_samples(humans)
         try:
-            waits.tick(humans)
+            waits.tick(humans, live_generations=_human_wait_live_generations)
         except (OSError, ValueError):
             logging.exception("Human-wait observation failed")
             with _rt_lock:
