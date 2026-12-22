@@ -1115,9 +1115,19 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 return b''
 
         original = text
+        # Codex can position the cursor inside a cluster of spacing marks
+        # (e.g. বাং) in tmux, overwriting part of the draft. Use the watcher's
+        # fetch form before pasting; never tolerate stray cells on readback.
+        codex_fetch = False
+        if (before.editor == 'codex' and claim_handoff is not None
+                and NOTICE_HEAD.match(text) and any(category(c) == 'Mc' for c in text)):
+            header, separator, _ = text.partition(']: ')
+            if separator and not any(category(c) == 'Mc' for c in header):
+                text = header + ']' + NOTICE_FETCH
+                codex_fetch = True
         variants = (_claude_notice_variants(text, resuming=resuming)
                     if before.editor == 'claude' and claim_handoff is not None else ())
-        if resuming and NOTICE_HEAD.match(original):
+        if resuming and not codex_fetch and NOTICE_HEAD.match(original):
             legacy = _legacy_notice_text(original)
             if (variants or legacy != original) and (stored := stored_digest()):
                 originals = dict.fromkeys((original, legacy))
@@ -1144,6 +1154,10 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
         def same_draft(view):
             if view.editor != before.editor or view.waiting or view.selected:
                 return False
+            if codex_fetch:
+                # Different originals can share this header. Require our
+                # receipt on retries and a fully visible, unchanged draft.
+                return (not resuming or stored_digest() == digest) and same_notice(view, text)
             if view.scrolled or view.dsh_clipped or view.bottom_clipped:
                 # A clipped draft hides part of its text. Claim it only when
                 # this pane's lock records that we pasted this exact notice:
