@@ -234,7 +234,8 @@ def _expected_child_settings_flags(*, sandbox=False):
     settings = json.loads(flags[1]) if flags else {}
     settings["sandbox"] = {"enabled": sandbox}
     settings["permissions"] = {"allow": ["WebSearch", "WebFetch"]}
-    return ["--settings", json.dumps(settings, separators=(",", ":")), *flags[2:]]
+    denied = ([flags[3]] if flags else []) + list(child_tools.CLAUDE_EXTRAS)
+    return ["--settings", json.dumps(settings, separators=(",", ":")), "--disallowed-tools", ",".join(denied)]
 
 
 def test_default_spawn_preserves_pre_chrome_launch_and_prompt_with_child_settings(tmp_path):

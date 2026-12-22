@@ -335,8 +335,10 @@ def test_concurrent_shutdown_keeps_started_native_git_locked(monkeypatch, tmp_pa
         assert not lock.exists()
         assert repo.git.show("HEAD:" + rel) == "probe started.md"
 
-    if storage.sys.platform != "darwin":
-        pytest.skip("native archive staging is macOS-specific")
+    if storage.sys.platform != "darwin" and not (
+        storage.sys.platform == "linux" and repo.git.version_info >= (2, 30)
+    ):
+        pytest.skip("requires native archive staging")
     asyncio.run(run())
 
 

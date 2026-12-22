@@ -451,11 +451,12 @@ queue が上限の100件に達すると、超過分をメモリに保持し、�
 挙動に戻せます。この kill switch は、deployment で queue や commit の
 失敗が観測された場合に備えて残してあります。
 
-macOS では archive の stage と commit に native Git を使い、大きな index を
+macOS と Git 2.30 以降の Linux（WSL を含む）では archive の stage と commit に native Git を使い、大きな index を
 Python で読み書きする CPU 負荷を減らします。author・committer・message・
 Agent trailer と commit の順序、既存の commit hook の呼び出しと失敗の扱いは
-維持します。非同期 queue・batch のまとめ方・lock・retry と、macOS 以外の
-分岐は変更しません。index の形式や利用者の global Git 設定は変更しません。
+維持します。古い Git の Linux では従来の GitPython 経路を使います。
+非同期 queue・batch のまとめ方・lock・retry と Windows の処理は変わりません。
+index の形式や利用者の global Git 設定は変更しません。
 監査fileはignoreやtext/clean filterを通さず、生bytesとfile modeをindexへ登録します。
 
 trade-off は Git の projection に限られます。process や machine の

@@ -85,7 +85,12 @@ BROWSER_MODES = ("off", "temporary", "personal", "ego")
 BROWSER_AUTHS = ("public", "login")
 TOOL_KINDS = ("browser", "browser_mode", "browser_profile", "browser_auth",
               "personal_browser", "browser_off", "chrome_extension", "screen", "screen_off", "mcp", "approve_all",
-              "efficient_file_io")
+              "efficient_file_io", "claude_extras")
+CLAUDE_EXTRAS = ("Workflow", "ScheduleWakeup", "ReportFindings", "ListAgents",
+                 "Artifact", "ArtifactData", "ArtifactCheck", "ArtifactComments",
+                 "mcp__claude-artifacts__get_artifact", "mcp__claude-artifacts__guide",
+                 "mcp__claude-artifacts__list_artifacts", "mcp__claude-artifacts__publish_files",
+                 "mcp__claude-artifacts__read_artifact")
 # profiles() ids are short labels (e.g. "Profile 5"), never shell or prompt text.
 PROFILE_ID_RE = re.compile(r"[^,\"'\\\x00-\x1f]{1,64}")
 _EGO_CACHE: dict[tuple[str, str, bool], tuple[float, dict]] = {}
@@ -929,10 +934,11 @@ def normalize_selection(base: Any = None, tools: Any = None) -> dict:
     if unknown:
         raise ToolsError(f"unknown tools: {', '.join(unknown)}")
     result: dict[str, Any] = {}
-    if "efficient_file_io" in tools:
-        if type(tools["efficient_file_io"]) is not bool:
-            raise ToolsError("tools.efficient_file_io must be a boolean")
-        result["efficient_file_io"] = tools["efficient_file_io"]
+    for key in ("efficient_file_io", "claude_extras"):
+        if key in tools:
+            if type(tools[key]) is not bool:
+                raise ToolsError(f"tools.{key} must be a boolean")
+            result[key] = tools[key]
     if "browser_mode" in tools:
         mode = tools["browser_mode"]
         if mode not in BROWSER_MODES or any(key in tools for key in ("browser", "browser_off", "chrome_extension")):
@@ -1087,6 +1093,10 @@ def parse_cli(values: list[str]) -> dict:
                 if "browser" in tools:
                     raise ToolsError("--tools browser given twice")
                 tools["browser"] = {"device": rest}
+            elif item == "claude-extras":
+                if "claude_extras" in tools:
+                    raise ToolsError("--tools claude-extras given twice")
+                tools["claude_extras"] = True
             elif kind == "efficient-file-io" and rest in ("on", "off"):
                 if "efficient_file_io" in tools:
                     raise ToolsError("Select one efficient-file-io setting")
@@ -1143,11 +1153,13 @@ def parse_cli(values: list[str]) -> dict:
 
 def restrictive(spec: dict) -> bool:
     """True when the launch must fail closed."""
-    return spec["base"] == "mail-only" or bool(spec["tools"].keys() - {"efficient_file_io"})
+    return spec["base"] == "mail-only" or bool(spec["tools"].keys() - {"efficient_file_io", "claude_extras"})
 
 
 def check_provider(spec: dict, provider: str) -> None:
     tools = spec["tools"]
+    if "claude_extras" in tools and provider != "claude":
+        raise ToolsError("claude-extras is available only for Claude children")
     if tools.get("browser_mode") == "ego" and (reason := ego_harness_reason(provider)):
         raise ToolsError(reason)
     if "chrome_extension" in tools:
@@ -2662,9 +2674,10 @@ def main(argv: list[str]) -> int:
                                       claude_json=args.claude_json, codex_config=config)
             spec = result["spec"]
             if args.requested_spec:
-                override = _spec_arg(args.requested_spec)["tools"].get("efficient_file_io")
-                if override is not None:
-                    spec["tools"]["efficient_file_io"] = override
+                requested = _spec_arg(args.requested_spec)["tools"]
+                for key in ("efficient_file_io", "claude_extras"):
+                    if key in requested:
+                        spec["tools"][key] = requested[key]
             sys.stdout.write("|".join((
                 json.dumps(spec, sort_keys=True, separators=(",", ":")),
                 "1" if result["chrome"] else "0", result["device"],
@@ -2688,12 +2701,18 @@ def main(argv: list[str]) -> int:
             check_personal_browser(_spec_arg(args.spec)["tools"].get("personal_browser"))
             return 0
         if args.command == "claude-plan":
-            result = claude_plan(_spec_arg(args.spec), cwd=args.cwd,
+            spec = _spec_arg(args.spec)
+            result = claude_plan(spec, cwd=args.cwd,
                                  chrome=args.chrome == "1", claude_json=args.claude_json,
                                  legacy_ego_spawn=args.ego_legacy_spawn)
             flags = result["flags"]
             if args.child_sandbox is not None:
                 flags = claude_sandbox_flags(flags, sandbox=args.child_sandbox == "on", cwd=args.cwd)
+                if not spec["tools"].get("claude_extras"):
+                    if "--disallowed-tools" in flags:
+                        flags[flags.index("--disallowed-tools") + 1] += "," + ",".join(CLAUDE_EXTRAS)
+                    else:
+                        flags += ["--disallowed-tools", ",".join(CLAUDE_EXTRAS)]
             sys.stdout.write(shlex.join(flags) + "\n")
             return 0
         if args.command in ("ego-prepare", "ego-shell-prefix"):

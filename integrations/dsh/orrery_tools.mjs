@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const name = 'orrery-tools';
-export const inject = ['tools', 'workingDirectory'];
+export const inject = ['tools', 'workingDirectory', 'systemPrompt'];
 
 // All callbacks for one native CLI launch share this latch. It prevents a
 // contender's failed marker write from being forgotten by the lock owner.
@@ -374,6 +374,12 @@ function autoReviewPolicy(ctx, exec) {
 }
 
 export function apply(ctx, config, runHook = callHook) {
+  // Keep the same user role as workspace instructions, outside their byte
+  // budget. dsh restores required context on resume and after compaction.
+  if (config.instructions) ctx.systemPrompt.context({
+    name: 'orrery:instructions', order: 0, required: true,
+    interpolate: false, text: config.instructions,
+  });
   const env = {...process.env, ...config.env};
   const hook = name => path.join(config.hooks_dir, name);
   const approvalMode = config.dsh_approval_mode;

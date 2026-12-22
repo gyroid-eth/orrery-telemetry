@@ -96,8 +96,16 @@ def _terminal_state():
     return runpy.run_path(str(library if library.is_file() else root / "dashboard" / "terminal_state.py"))
 
 
+if "_load_code" not in globals():
+    def _load_code(path, loader):
+        return loader(path)
+
+
 def _history():
-    path = history_helper()
+    return _load_code(history_helper(), _load_history)
+
+
+def _load_history(path):
     # The optional Reader also runs as a CLI, so its sibling imports resolve
     # relative to dashboard/ when the launcher loads it in-process.
     sys.path.insert(0, str(path.parent))
@@ -1442,7 +1450,7 @@ def _instance_active():
     install = Path(os.environ.get("AGENTSTACK_HOME") or _home())
     if not os.path.lexists(install / "connections/local.json"):
         return False
-    read_scope = runpy.run_path(str(_home() / "bin/lib/instance_scope.py"))["read_scope"]
+    read_scope = _load_code(str(_home() / "bin/lib/instance_scope.py"), runpy.run_path)["read_scope"]
     return read_scope(install) is not None
 
 

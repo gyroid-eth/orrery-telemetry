@@ -5,6 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import {apply, payloadFor, saveSession, callHook} from '../integrations/dsh/orrery_tools.mjs';
 
+test('shared instructions are required literal context outside workspace limits', () => {
+  const contributions = [];
+  const instructions = 'ORRERY {{literal}}';
+  apply({on() {}, systemPrompt: {context: item => contributions.push(item)}}, {instructions});
+  assert.deepEqual(contributions, [{name: 'orrery:instructions', order: 0,
+    required: true, interpolate: false, text: instructions}]);
+});
+
 function fixture(run, approvalMode, permissionPresets) {
   const handlers = new Map();
   const permissionHandlers = new Map();

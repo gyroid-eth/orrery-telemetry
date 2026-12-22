@@ -8715,10 +8715,25 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
             **({'warning': launched['warning']} if launched.get('warning') else {})}
 
 
-@functools.lru_cache(maxsize=4)
-def _gemini_interactive_module(path):
+def _load_gemini_interactive(path):
     return _runtime_runpy.run_path(path, init_globals={
+        "_load_code": _gemini_code,
         "child_resume": _child_resume_module(), "child_tools": _child_tools_module()})
+
+
+@functools.lru_cache(maxsize=4)
+def _cached_gemini_code(path, version, loader):
+    return loader(path)
+
+
+def _gemini_code(path, loader):
+    # Share only code across roster rows. Re-read scope and workspace data on every check.
+    version = file_version(path, follow_symlinks=True)
+    return loader(path) if version is None else _cached_gemini_code(path, version, loader)
+
+
+def _gemini_interactive_module(path):
+    return _gemini_code(path, _load_gemini_interactive)
 
 
 def _gemini_resume_material(session, *, live=None, allow_cached_screen=False, read_saved_sid=None):
@@ -15600,6 +15615,8 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
         args += ["--tools", "no-browser"]
     if "browser_mode" in tools:
         args += ["--tools", "browser-mode:" + tools["browser_mode"]]
+    if tools.get("claude_extras"):
+        args += ["--tools", "claude-extras"]
     if "efficient_file_io" in tools:
         mode = "on" if tools["efficient_file_io"] else "off"
         args += ["--tools", "efficient-file-io:" + mode]
