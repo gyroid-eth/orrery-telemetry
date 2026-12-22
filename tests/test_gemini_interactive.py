@@ -1944,3 +1944,108 @@ def test_permission_restart_uses_bound_conversation_and_projects_only_selected_t
         assert_card("off")
         assert not (cwd / ".agents").exists()
         assert not child_resume._tools_journal(state_path).exists()
+
+
+def test_concurrent_shared_workspace_children_keep_private_configs_and_leave_user_agents_untouched(
+        tmp_path, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    cwd = (tmp_path / "shared workspace").resolve()
+    user_rules = cwd / ".agents" / "rules" / "user-note.md"
+    user_hooks = cwd / ".agents" / "hooks.json"
+    user_custom = cwd / ".agents" / "custom.json"
+    user_rules.parent.mkdir(parents=True)
+    user_files = {
+        user_rules: b"# User note\nDo not modify.\n",
+        user_hooks: b'{"user-hook": {"PreInvocation": []}}\n',
+        user_custom: b'{"custom": true}\n',
+    }
+    for path, content in user_files.items():
+        path.write_bytes(content)
+    initial_tree = sorted(p.relative_to(cwd) for p in cwd.rglob("*"))
+
+    history = tmp_path / "history.py"
+    (tmp_path / "agy_fixture_sibling.py").write_text("GROUP = 'orrery-reader'\n")
+    history.write_text("from agy_fixture_sibling import GROUP\n"
+                       "from dashboard.agy_history import DECODE_GROUP, decode_hooks\n"
+                       "HOOKS = ('SessionStart', 'PreInvocation')\n"
+                       "def binding(*args): return {}\n")
+    monkeypatch.setattr(agy, "history_helper", lambda: history)
+    monkeypatch.setenv("AGENTSTACK_PROJECT_KEY", PROJECT)
+    monkeypatch.setenv("TMUX_PANE", "%4")
+    monkeypatch.chdir(cwd)
+
+    runtime = tmp_path / "runtime"
+    children = ("ChildA", "ChildB")
+    tasks = {}
+    for index, name in enumerate(children):
+        source = tmp_path / f"{name}.token"
+        source.write_text(f"credential-{name}")
+        source.chmod(0o600)
+        child_resume._atomic_json(
+            Path(str(source) + ".binding.json"),
+            {"agent_id": 100 + index, "agent_name": name, "project_key": PROJECT, "program": "antigravity"},
+        )
+        agy.prepare(runtime, name, PROJECT, "FixtureParent", source=source, cwd=cwd,
+                    binary=sys.executable, model="gemini-fixture", effort="high",
+                    standalone=False, worktree=False)
+        task = tmp_path / f"handoff-{name}.json"
+        child_resume._atomic_json(task, {"message": {"content": f"Task for {name}"}})
+        tasks[name] = task
+
+    expected_dirs = {name: (runtime / "child-agents" / f"{name}.agy-config").resolve() for name in children}
+    assert expected_dirs["ChildA"] != expected_dirs["ChildB"]
+
+    barrier = threading.Barrier(2, timeout=5)
+    lock = threading.Lock()
+    local = threading.local()
+    observed = {}
+    errors = {}
+
+    def fake_check_output(argv, *, env=None, **_):
+        if argv[0] == "tmux":
+            return f"{local.name}|$8|1000|123\towner"
+        return f"history-{env['AGENT_NAME']}"
+
+    def fake_run(argv, *, env, **_):
+        if argv[0] == "/bin/bash":
+            return SimpleNamespace(returncode=0)
+        name = env["AGENT_NAME"]
+        config_dir = Path(argv[argv.index("--add-dir") + 1]).resolve()
+        with lock:
+            observed[name] = config_dir
+        # Both children must hold distinct private launch dirs simultaneously.
+        barrier.wait()
+        for other_dir in expected_dirs.values():
+            assert other_dir.is_dir()
+        for path, content in user_files.items():
+            assert path.read_bytes() == content
+        assert sorted(p.relative_to(cwd) for p in cwd.rglob("*")) == initial_tree
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(agy.subprocess, "check_output", fake_check_output)
+    monkeypatch.setattr(agy.subprocess, "run", fake_run)
+    monkeypatch.setattr(agy, "_run_first_task", lambda argv, *, env, **kwargs: fake_run(argv, env=env).returncode)
+
+    def worker(name):
+        local.name = name
+        try:
+            assert agy.run(runtime, name, task_file=tasks[name]) == 0
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+            errors[name] = exc
+
+    threads = [threading.Thread(target=worker, args=(name,)) for name in children]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+
+    assert errors == {}
+    assert observed == expected_dirs
+    for path, content in user_files.items():
+        assert path.read_bytes() == content
+    assert sorted(p.relative_to(cwd) for p in cwd.rglob("*")) == initial_tree
+    for config_dir in expected_dirs.values():
+        assert not config_dir.exists()

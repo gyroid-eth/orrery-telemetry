@@ -791,12 +791,12 @@ def _install_spawn(base: Any, integration: _Integration) -> None:
             return unavailable
         if "worktree" in payload and not isinstance(payload["worktree"], bool):
             return {"ok": False, "error": "worktree must be boolean"}
-        if "worktree" not in payload and not payload.get("standalone"):
+        standalone_supported = sys.platform in {"darwin", "linux"}
+        if "worktree" not in payload and not payload.get("standalone") and not standalone_supported:
             payload = {**payload, "worktree": True}
         request, error = base._spawn_request(payload)
         if error:
             return error
-        standalone_supported = sys.platform in {"darwin", "linux"}
         if request["standalone"] and not standalone_supported:
             return {"ok": False, "error": "standalone not supported for provider gemini"}
         if not request["worktree"] and request["worktree_base"]:

@@ -168,6 +168,8 @@ def gemini_env(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "SPAWN_SCRIPT", str(claude_launcher))
     monkeypatch.setattr(server, "RUNTIME_DIR", str(runtime))
     monkeypatch.setattr(server, "HERE", str(tmp_path))
+    monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
+    monkeypatch.setattr(child_tools.Path, "home", lambda: home)
     monkeypatch.setattr(server, "_project_key", lambda: "/project")
     monkeypatch.setattr(server, "_spawn_name_status", lambda _: "available")
     monkeypatch.setattr(server, "_mcp_call", launches.mcp)
@@ -209,7 +211,7 @@ def test_gemini_dry_run_does_not_create_handoffs_or_launch(monkeypatch, gemini_e
 
     monkeypatch.setattr(server.subprocess, "run", read_only_run)
     before = sorted(gemini_env.tmp.rglob("*"))
-    result = server.do_spawn(_gemini_payload(gemini_env, dry_run=True, **{"async": True}))
+    result = server.do_spawn(_gemini_payload(gemini_env, dry_run=True, worktree=True, **{"async": True}))
     assert result["ok"] is True and result["dry_run"] is True
     assert result["provider"] == "gemini"
     assert result["model"] == "gemini-4-neon-medium"
@@ -1055,9 +1057,9 @@ def test_preflight_failures_do_not_register_junk_identities(gemini_env, monkeypa
 
     plain = tmp_path / "plain"
     plain.mkdir()
-    attempt("git", dir=str(plain))
-    attempt("base", worktree_base="no-such-rev")
-    attempt("base-option", worktree_base="--output=/tmp/x")
+    attempt("git", dir=str(plain), worktree=True)
+    attempt("base", worktree=True, worktree_base="no-such-rev")
+    attempt("base-option", worktree=True, worktree_base="--output=/tmp/x")
     attempt("parent", parent="Missing")
 
     gemini_env.adapter.chmod(0o644)
@@ -1093,7 +1095,7 @@ def test_gemini_spawn_dispatches_existing_preregistered_adapter(gemini_env, monk
             "roster_observed": True, "roster_stale": False,
         })
         monkeypatch.setattr(server, "_mtls_get_peer_recipient", lambda *args: {"name": "Lead", "id": 87})
-    result = server.do_spawn(_gemini_payload(gemini_env, parent=parent, resources=resources))
+    result = server.do_spawn(_gemini_payload(gemini_env, parent=parent, resources=resources, worktree=True))
 
     assert result["ok"] is True
     assert result["provider"] == "gemini"
@@ -1144,6 +1146,26 @@ def test_gemini_delegated_spawn_accepts_a_shared_non_git_workspace(gemini_env, m
     assert "--no-worktree" in args and args[-1] == str(workspace)
     assert kwargs["env"]["PARENT_AGENT"] == "Parent"
     assert "AGENTSTACK_SPAWN_PHASE_FILE" not in kwargs["env"]
+
+
+@pytest.mark.parametrize("platform, expected_worktree, expected_flag", [
+    ("darwin", False, "--no-worktree"),
+    ("linux", False, "--no-worktree"),
+    ("win32", True, "--worktree"),
+])
+def test_gemini_omitted_worktree_default_matches_platform(gemini_env, monkeypatch, platform,
+                                                         expected_worktree, expected_flag):
+    from hooks import child_tools
+    monkeypatch.setattr(gemini_runtime, "sys", types.SimpleNamespace(platform=platform))
+    monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
+    monkeypatch.setattr(child_tools.Path, "home", lambda: gemini_env.home)
+    payload = _gemini_payload(gemini_env)
+    assert "worktree" not in payload
+    result = server.do_spawn({**payload, "dry_run": True})
+    assert result["ok"] is True, result
+    assert result["worktree"] is expected_worktree
+    assert expected_flag in result["argv"]
+    assert ("--worktree" in result["argv"]) is expected_worktree
 
 
 @pytest.mark.parametrize("platform", ["darwin", "linux"])

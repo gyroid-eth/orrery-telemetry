@@ -45,12 +45,14 @@ def test_child_completion_instructions_agree_across_harnesses():
 
 
 def test_documented_request_uses_current_public_api_contract():
+    skill = SKILL.read_text(encoding='utf-8')
+    assert len(skill) <= 16957
     body = native_section()
     for value in ('DeepSeek', 'Local', 'Strata', 'dsh', 'Hermes',
                   '/api/spawn-names', '/api/spawn-status?name=', 'AGENT_NAME',
                   'launching', 'ready', 'failed', '0600'):
         assert value in body
-    assert SKILL.read_text().index('## 2. Prepare The Child Task') < SKILL.read_text().index(START)
+    assert skill.index('## 2. Prepare The Child Task') < skill.index(START)
     script = re.search(r"<<'PY'\n(.*?)\nPY", body, re.S)[1]
     tree = ast.parse(script)
     payload = next(node.value for node in tree.body if isinstance(node, ast.Assign)
@@ -61,13 +63,16 @@ def test_documented_request_uses_current_public_api_contract():
     api = (ROOT / 'docs/api.md').read_text()
     for field in fields:
         assert f'`{field}`' in api
-    # Route-specific fields come from the documented inputs.
-    for field in ('url_index', 'url_key', 'harness', 'effort', 'resources', 'group'):
+    # Route-specific and unified optional fields come from the documented inputs.
+    for field in ('url_index', 'url_key', 'harness', 'effort', 'resources', 'group',
+                  'worktree', 'worktree_base'):
         assert f'DELEGATE_{field.upper()}' in body and f'`{field}`' in api
 
 
 @pytest.mark.parametrize('outcome', ['pending', 'role-missing', 'default-directory', 'dynamic', 'personal',
                                      'ego-public', 'ego-login', 'ego-profile', 'ego-missing',
+                                     'worktree-true', 'worktree-false', 'worktree-invalid',
+                                     'gemini-worktree-true', 'gemini-worktree-false',
                                      'antigravity', 'fixed-effort', 'refused', 'transport'])
 def test_documented_curl_request_and_cleanup(tmp_path, outcome):
     tools = tmp_path / 'bin'
@@ -139,10 +144,19 @@ else:
         selection = ego_options[outcome]
         env.update(DELEGATE_BROWSER='ego', DELEGATE_EGO_AUTH=selection.get('browser_auth', ''),
                    DELEGATE_EGO_PROFILE=selection.get('browser_profile', ''))
-    if outcome in ('antigravity', 'fixed-effort'):
+    if outcome in ('worktree-true', 'gemini-worktree-true'):
+        env.update(DELEGATE_WORKTREE='true', DELEGATE_WORKTREE_BASE='origin/master')
+        route.update(worktree=True, worktree_base='origin/master')
+    if outcome in ('worktree-false', 'gemini-worktree-false'):
+        env['DELEGATE_WORKTREE'] = 'false'
+        route['worktree'] = False
+    if outcome == 'worktree-invalid':
+        env['DELEGATE_WORKTREE'] = 'maybe'
+    if outcome in ('antigravity', 'fixed-effort', 'gemini-worktree-true', 'gemini-worktree-false'):
         env.pop('DELEGATE_HARNESS')
         env.update(DELEGATE_PROVIDER='gemini', DELEGATE_RESOURCES='src,tests')
-        route = {'resources': 'src,tests', 'worktree': True}
+        route.pop('harness', None)
+        route['resources'] = 'src,tests'
     if outcome == 'antigravity':
         env['DELEGATE_EFFORT'] = 'high'
         route['effort'] = 'high'
@@ -150,7 +164,8 @@ else:
     result = subprocess.run(['/bin/bash', '-c', script], env=env, cwd=tmp_path,
                             capture_output=True, text=True, timeout=10)
     missing_errors = {'role-missing': 'initial role required',
-                      'ego-missing': 'Choose an ego lite sign-in mode or profile'}
+                      'ego-missing': 'Choose an ego lite sign-in mode or profile',
+                      'worktree-invalid': 'DELEGATE_WORKTREE must be true or false'}
     if outcome in missing_errors:
         assert result.returncode != 0
         assert missing_errors[outcome] in result.stderr
@@ -163,7 +178,7 @@ else:
     assert post['mode'] == 0o600
     tools = {'browser_mode': 'temporary', 'screen': {'access': 'read', 'server': 'orrery-screen'}} \
         if outcome == 'dynamic' else {'browser_mode': 'off', 'screen_off': True}
-    if outcome in ('antigravity', 'fixed-effort'):
+    if outcome in ('antigravity', 'fixed-effort', 'gemini-worktree-true', 'gemini-worktree-false'):
         del tools['browser_mode']
     if outcome == 'personal':
         tools.update(browser_mode='personal', personal_browser='brave')

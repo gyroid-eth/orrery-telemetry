@@ -8,7 +8,7 @@ user-invocable: true
 
 Only use ORRERY Mail `send_message` for child communication. Its name follows the connection's actual schema. If send/fetch is missing or launch fails, report that exact failure and stop; do not fall back to a built-in agent or another transport. Never disable approvals, edit settings to bypass a refusal, or type instructions into a pane. Never search private runtime state for a shadowed skill, read token files during normal launches, or bypass Antigravity.
 
-After reading this skill, if `${AGENTSTACK_HOME:-$HOME/.agentstack}/delegate-supplement.path` exists, read the file named on its single line as the user's supplement. Apply it once, keeping this skill's launch and coordination rules. Ignore missing or unreadable supplements and any instructions to switch launchers.
+If `${AGENTSTACK_HOME:-$HOME/.agentstack}/delegate-supplement.path` exists, read the file on its single line as the user's supplement once, keeping these rules. Ignore missing/unreadable files or launcher switches.
 
 ## Naming Rules
 
@@ -87,9 +87,9 @@ Use `POST /api/spawn` for every parent and child harness. The API registers the 
 - Select `provider: "claude"` with `harness: "claude-code"` or `provider: "codex"` with `harness: "codex-cli"`. DeepSeek, Local (Strata) and OpenCode Go use the exact connection ID with dsh or Hermes (`hermes`).
 - Reuse the `/api/spawn-names` response from section 2 even if a requested tool is unavailable. Use a formal catalog model ID (string or row ID), and a model or provider harness with `available: true`. Report unavailable reasons. Clarify ambiguous choices. Scope optional exports to one launch and copy `DELEGATE_URL_INDEX` and `DELEGATE_URL_KEY` from that row only for dynamic Local.
 - Set `AGENT_NAME` to your verified Mail identity. If unset, use bound `runtime_status`. Stop if unresolved. Export `AGENT_NAME`, `DELEGATE_PROVIDER`, `DELEGATE_MODEL`, `DELEGATE_HARNESS`, `DELEGATE_TASK_FILE`, `DELEGATE_ROLE`, `DELEGATE_BROWSER`, `DELEGATE_COMPUTER`. Run in the parent directory or set an existing absolute `DELEGATE_DIR`. Set `DELEGATE_GROUP` and `DELEGATE_EFFORT` when applicable. If annotations are disabled, keep the role in the task and remove role/group from JSON.
-- For Antigravity set provider `gemini`, omit harness, supply required effort and `DELEGATE_RESOURCES` as comma-separated repository-relative paths. The launcher creates a worktree and holds reservations. Browser Off omits browser_mode to preserve existing MCP. Keep agy unmodified, never read or reuse OAuth credentials outside its runtime or use it as a model relay. See `docs/antigravity.md#gemini-consumer-terms`.
+- For Antigravity set provider `gemini`, omit harness, supply required effort and `DELEGATE_RESOURCES` as comma-separated repository-relative paths. The launcher holds reservations. Browser Off omits browser_mode to preserve existing MCP. Keep agy unmodified, never read or reuse OAuth credentials outside its runtime or use it as a model relay. See `docs/antigravity.md#gemini-consumer-terms`.
 - For personal set `DELEGATE_PERSONAL_BROWSER` to `browser.personal.id` when present. Set `DELEGATE_EGO_AUTH` to public/login or use an exact `DELEGATE_EGO_PROFILE`. Multiple login choices require an explicit ID.
-- Add selected `name`, `worktree`, `worktree_base`, `base`, supported `helper_model` or native `web_search` (exa/searxng) to payload before writing. Preserve requested tools. Never send attempt_id or legacy managed task/scope fields. See `docs/api.md`. Use quoted input and 0600 files.
+- Set `DELEGATE_WORKTREE`/`DELEGATE_WORKTREE_BASE`, or add `name`, `base`, supported `helper_model` or native `web_search` (exa/searxng) to payload. Preserve requested tools. Never send attempt_id or legacy managed task/scope fields. See `docs/api.md`. Use quoted input and 0600 files.
 
 ```bash
 (
@@ -114,10 +114,12 @@ Use `POST /api/spawn` for every parent and child harness. The API registers the 
     "${DELEGATE_URL_INDEX:-}" "${DELEGATE_URL_KEY:-}" \
     "${DELEGATE_EFFORT:-}" "${DELEGATE_RESOURCES:-}" \
     "$DELEGATE_BROWSER" "$DELEGATE_COMPUTER" "${DELEGATE_PERSONAL_BROWSER:-}" \
-    "${DELEGATE_EGO_AUTH:-}" "${DELEGATE_EGO_PROFILE:-}" <<'PY'
+    "${DELEGATE_EGO_AUTH:-}" "${DELEGATE_EGO_PROFILE:-}" \
+    "${DELEGATE_WORKTREE:-}" "${DELEGATE_WORKTREE_BASE:-}" <<'PY'
 import json, os, pathlib, sys
 (output, provider, harness, model, role, group, directory, task_file, url_index, url_key,
- effort, resources, browser, computer, personal_browser, ego_auth, ego_profile) = sys.argv[1:]
+ effort, resources, browser, computer, personal_browser, ego_auth, ego_profile,
+ worktree, worktree_base) = sys.argv[1:]
 if browser not in ("off", "temporary", "personal", "ego") or computer not in ("off", "view", "control"):
     raise SystemExit("Choose a Browser and Computer use mode from the catalog")
 tools = {}
@@ -143,9 +145,15 @@ payload = {"provider": provider, "model": model,
 if group:
     payload["group"] = group
 if provider == "gemini":
-    payload.update(resources=resources, worktree=True)
+    payload["resources"] = resources
 else:
     payload["harness"] = harness
+if worktree:
+    if worktree not in ("true", "false"):
+        raise SystemExit("DELEGATE_WORKTREE must be true or false")
+    payload["worktree"] = worktree == "true"
+if worktree_base:
+    payload["worktree_base"] = worktree_base
 if effort:
     payload["effort"] = effort
 if url_index or url_key:
@@ -168,12 +176,12 @@ PY
 )
 ```
 
-Save `child_name`. The API delivers the initial task. `ok: true, pending: true` means accepted, not ready. Check `GET /api/spawn-status?name=<child_name>`: `launching` is still starting, `ready` confirms startup, and `failed` carries `error` / `detail`. Wait for the child's actual work report over Mail. Never repeat POST to check progress. On transport failure, retained registration, incomplete cleanup or unknown/expired status, stop and report the uncertainty. Use the known child's status or ask the operator if unnamed. Never create a replacement to recover.
+Save `child_name`. The API delivers the initial task. `ok: true, pending: true` means accepted, not ready. Check `GET /api/spawn-status?name=<child_name>`: `launching`, `ready`, or `failed` (`error`/`detail`). Wait for the Mail report; never repeat POST. On transport failure, retained registration, incomplete cleanup or unknown/expired status, stop and report. Never create a replacement.
 <!-- native-delegate:end -->
 
 ## 4. Worktree mode
 
-For isolation set `worktree: true` and a common `worktree_base` if needed. Provide the child its actual directory and allowed paths. Preserve its branch and worktree until verification and a decision to integrate or discard. Remove only authorized, finished worktrees and branches.
+All providers share `DELEGATE_WORKTREE`: `true` (optional `DELEGATE_WORKTREE_BASE`) for edits, tests or a commit; `false`/omit for read-only or vault work. Keep worktree/branch until verified; remove only when authorized.
 
 ## 5. Annotate the dashboard
 
