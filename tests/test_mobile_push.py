@@ -734,6 +734,64 @@ def test_non_closed_history_errors_do_not_send_work_finished(env,code):
     assert env.state['calls']==[]
 
 
+def test_slow_history_reads_stop_before_staleness_and_keep_reply_needed(env):
+    from dashboard import mobile_history
+    agents=[
+        dict(env.agent,name='Slow0',mail_agent_id=1,act_state='wait'),
+        dict(env.agent,name='Slow1',mail_agent_id=2,act_state='wait'),
+        dict(env.agent,name='AskAgent',mail_agent_id=3,act_state='wait'),
+    ]
+    env.state['agents']=agents
+    for agent in agents:
+        env.service.call('save',dict(subscription=env.sub,agent=agent['name'],reply_needed=True,finished=True,previews=False))
+    env.tick()
+    agents[2]['act_state']='ask'
+    env.tick()
+    reads=[]
+    def slow_history(name):
+        reads.append(name)
+        env.state['now']+=15
+        raise mobile_history.HistoryUnavailable('history_slow')
+    def slow_demo():
+        env.state['now']+=2
+        raise TimeoutError('demo_timeout')
+    env.service.history=slow_history
+    env.service.demo=slow_demo
+    agents[0]['act_state']=agents[1]['act_state']='work'
+    env.tick()
+    assert len(env.state['calls'])==1
+    assert len(reads)==1
+    assert env.state['calls'][0][1]['title']=='AskAgent — Reply needed'
+    assert env.state['calls'][0][1]['body']=='Approval requested'
+
+
+def test_closed_cockpit_delivers_work_finished_for_more_than_eight_agents(env):
+    from dashboard import mobile_history
+    agents=[dict(env.agent,name=f'Agent{i}',mail_agent_id=i+1,act_state='wait') for i in range(12)]
+    env.state['agents']=agents
+    for agent in agents:
+        env.service.call('save',dict(subscription=env.sub,agent=agent['name'],reply_needed=False,finished=True,previews=False))
+    reads=[]
+    def closed_history(name):
+        reads.append(name)
+        raise mobile_history.HistoryUnavailable('history_unavailable',closed=True)
+    env.service.history=closed_history
+    env.service.demo=lambda:None
+    env.tick()
+    for agent in agents:agent['act_state']='work'
+    env.tick()
+    reads.clear()
+    for agent in agents:agent['act_state']='wait'
+    env.tick(count=2)
+    wait_reads=len(reads)
+    env.tick(count=3)
+    titles={p['title'] for _,p in env.state['calls']}
+    assert len(env.state['calls'])==12
+    assert wait_reads==2
+    assert titles=={f'Agent{i} — Work finished' for i in range(12)}
+    assert all(p['body']=='' for _,p in env.state['calls'])
+
+
 def test_demo_is_rechecked_for_each_device_in_the_same_tick(env):
     env.save(previews=True);_,sub=recipient('b')
     env.service.call('save',dict(subscription=sub,agent='SampleAgent',reply_needed=True,finished=False,previews=True))
