@@ -667,3 +667,15 @@ def test_a_notice_that_does_not_fit_is_reported_once_with_fit_wording(tmp_path, 
     assert '収まらず' in subject and '未送信' not in subject
     assert 'notice_will_not_fit' in body and '入力欄に収まらず' in body
     assert '入力欄は空です' not in body
+
+
+def test_input_not_found_reports_truthful_no_input_wording_once(tmp_path, monkeypatch):
+    _now, _state, alerts = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'input_not_found')})
+    server._scan_stuck_mail_drafts()
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+    subject, body = alerts[0]
+    assert '入力欄が開かず' in subject and '未送信' not in subject
+    assert 'input_not_found' in body and '入力欄が見つからない' in body
+    assert '入力欄は空です' not in body

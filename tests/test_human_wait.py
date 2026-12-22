@@ -149,13 +149,15 @@ def test_real_approval_notifies_once_and_dismissed_or_stale_does_not(case, tmp_p
     mail = []
     monitor = human_wait.Monitor(tmp_path / "human-waits.json",
                                 lambda row, screen: mail.append((row["parent"], screen)) or "sent")
-    for second in (0, 10, 19):
+    wait = human_wait.wait_seconds(evidence.kind)
+    assert wait == human_wait.APPROVAL_WAIT_SECONDS
+    for second in (*range(0, wait, 10), wait - 1):
         monitor.tick([sample(second, evidence)])
     assert not mail
-    for second in (20, 30, 40):
+    for second in (wait, wait + 10, wait + 20):
         monitor.tick([sample(second, evidence)])
     assert mail == [("ParentNewton", evidence)]
-    for second in (50, 60, 70):
+    for second in (wait + 30, wait + 40, wait + 50):
         monitor.tick([sample(second, observed(case["dismissed"], program))])
     assert mail == [("ParentNewton", evidence)]
 
@@ -173,9 +175,11 @@ def test_native_choices_require_the_current_complete_frame(case, tmp_path):
 
     sent = []
     monitor = human_wait.Monitor(tmp_path / "human-waits.json", lambda *args: sent.append(args) or "sent")
-    for capture, evidence in ((0, screen), (10, screen), (20, screen), (30, screen), (40, "clear")):
-        monitor.tick([sample(capture, evidence)])
-    assert len(sent) == 1 and sent[0][0]["capture_id"] == 20
+    wait = human_wait.wait_seconds(screen.kind)
+    for capture in range(0, wait + 20, 10):
+        monitor.tick([sample(capture, screen)])
+    monitor.tick([sample(wait + 20, "clear")])
+    assert len(sent) == 1 and sent[0][0]["capture_id"] == wait
 
 
 @pytest.mark.parametrize("case", NATIVE_WAITS["negative"], ids=lambda c: c["id"])
@@ -857,4 +861,223 @@ def test_claude_approval_footer_accepts_report_clause_and_rejects_unknown():
     footer = "Esc to cancel · Tab to amend · ctrl+x r to report unwanted prompt"
     body = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"
     assert observed(body + footer, "claude") == human_wait.Screen("approval", (footer,))
+    lower = "tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"
+    assert observed(body + lower, "claude") == human_wait.Screen("approval", (lower,))
+    assert server._parse_runtime(body + lower)["act_state"] == "ask"
     assert observed(body + "Esc to cancel · Tab to amend · unknown clause", "claude") is None
+    assert observed(body + "Esc to cancel · esc to cancel", "claude") is None
+
+
+def test_claude_2_1_355_folder_trust_screen_is_detected(monkeypatch):
+    screen = (
+        "────────────────────────────────────────────────────────────\n"
+        " Trust this folder?\n"
+        " /fixture/private/workspace\n"
+        " Files here can run code without asking. Learn more\n"
+        " ❯ No, exit\n"
+        "   Yes, I trust this folder\n"
+        " enter to confirm · esc to cancel\n"
+    )
+    state, evidence = _capture(monkeypatch, "claude", screen)
+    assert state == "ask"
+    assert evidence == human_wait.Screen("trust", ("Trust this folder?",))
+    assert "/fixture/private/workspace" not in evidence.message("ChildCurie")[1]
+
+
+AGY_FILE_APPROVAL = (
+    "● Explored 1 file (HEAD) (ctrl+o to expand)\n"
+    "File access\n"
+    "────────────────────────────────────────────────────────────\n"
+    "Read: /fixture/secret-repo/worktree/.git/HEAD\n"
+    "Allow access to this file?\n"
+    "> 1. Yes, allow access\n"
+    "  2. No, deny access\n"
+    "  ↑/↓ Navigate\n"
+    "accept-edits · Gemini Fixture (High) · high\n"
+)
+
+
+def test_agy_file_approval_detects_wide_and_wrapped_without_quoting_path():
+    expected = human_wait.Screen(
+        "approval", (human_wait.AGY_FILE_APPROVAL_TITLE, human_wait.AGY_FILE_APPROVAL_CONTROLS))
+    for width in (None, 50, 36):
+        capture = AGY_FILE_APPROVAL if width is None else _wrap_pane(AGY_FILE_APPROVAL, width)
+        assert server._parse_runtime(capture)["act_state"] == "ask", width
+        screen = observed(capture, "agy")
+        assert screen == expected, width
+        assert "/fixture/secret-repo" not in screen.message("ChildCurie")[1]
+        assert not isinstance(observed(capture + "\n● later output", "agy"), human_wait.Screen), width
+    assert observed(AGY_FILE_APPROVAL.replace("> 1.", "  1.").replace("  2.", "> 2."), "agy") == expected
+    for broken in (
+        AGY_FILE_APPROVAL.replace("File access\n", ""),
+        AGY_FILE_APPROVAL.replace("  2. No, deny access\n", ""),
+        AGY_FILE_APPROVAL.replace("  ↑/↓ Navigate\n", ""),
+    ):
+        assert not isinstance(observed(broken, "agy"), human_wait.Screen)
+
+
+def test_agy_status_tool_confirmation_pending_reaches_roster_and_parent_once(tmp_path, monkeypatch):
+    session = dict(created=101, session_id="$1", pane_pid=17, server_pid="23", tmux_pid=23)
+    status_path = tmp_path / "child-agents" / "ChildCurie.agy-status.json"
+    status_path.parent.mkdir(parents=True)
+    status_path.write_text(json.dumps({
+        "tmux": "ChildCurie|$1|101|23",
+        "activity": "ask",
+        "tool_confirmation_pending": True,
+    }))
+    status_path.chmod(0o600)
+
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "_display_tmux_identity", lambda: None)
+    monkeypatch.setattr(server, "tmux_state", lambda: {"ChildCurie": session})
+    monkeypatch.setattr(server, "agentmail_state", lambda: ({"ChildCurie": {"program": "antigravity"}}, {}))
+    monkeypatch.setattr(server, "_process_tree_snapshot", lambda: {})
+    monkeypatch.setattr(server, "_tmux_row_state", lambda *args: ("antigravity", "agent", True, None))
+    monkeypatch.setattr(server, "_stall_parent", lambda name, gen: "ParentNewton")
+    monkeypatch.setattr(server, "_resume_registration", lambda *args: {"agent_id": 2, "project_key": "/fixture"})
+    for attr in ("_rt_cache", "_NATIVE_CONTEXT_CACHE", "_provider_captures", "_human_wait_captures"):
+        monkeypatch.setattr(server, attr, {})
+
+    unrecognized_modal = (
+        "● Working on step\n"
+        "New confirmation prompt\n"
+        "  secret-token-should-never-appear\n"
+        "accept-edits · Gemini Fixture (High) · high\n"
+    )
+    monkeypatch.setattr(server, "_tmux_run", lambda args, **kw: SimpleNamespace(returncode=0, stdout=unrecognized_modal))
+
+    rt = server._roster_runtime("ChildCurie", session, "antigravity", {"ChildCurie": unrecognized_modal})
+    assert rt["act_state"] == "ask"
+
+    waits = []
+    server._provider_stall_samples(waits)
+    [child] = waits
+    assert child["human_wait"] == human_wait.Screen("approval", ("Tool confirmation pending",))
+    assert "secret-token" not in child["human_wait"].message("ChildCurie")[1]
+
+    # Wrong tmux identity must not trigger ask or approval.
+    status_path.write_text(json.dumps({
+        "tmux": "ChildCurie|$99|101|23",
+        "activity": "ask",
+        "tool_confirmation_pending": True,
+    }))
+    server._rt_cache.clear()
+    server._human_wait_captures.clear()
+    waits_wrong = []
+    server._provider_stall_samples(waits_wrong)
+    assert not isinstance(waits_wrong[0]["human_wait"], human_wait.Screen)
+
+    # Idle composer clears even if status file lagged.
+    status_path.write_text(json.dumps({
+        "tmux": "ChildCurie|$1|101|23",
+        "activity": "ask",
+        "tool_confirmation_pending": True,
+    }))
+    idle_agy = next(case["dismissed"] for case in APPROVALS if case["program"] == "agy")
+    server._rt_cache.clear()
+    server._human_wait_captures.clear()
+    monkeypatch.setattr(server, "_tmux_run", lambda args, **kw: SimpleNamespace(returncode=0, stdout=idle_agy))
+    rt_idle = server._roster_runtime("ChildCurie", session, "antigravity", {"ChildCurie": idle_agy})
+    assert rt_idle["act_state"] == "wait"
+    waits_idle = []
+    server._provider_stall_samples(waits_idle)
+    assert waits_idle[0]["human_wait"] == "clear"
+
+
+@pytest.mark.parametrize("case_id, program, active, dismissed, secret", [
+    (
+        "claude-2.1.355-hook",
+        "claude",
+        " │ Hook PreToolUse:Bash requires confirmation for this command:\n"
+        " │ PRIVATE_SECRET_TOKEN_CLAUDE\n"
+        " Do you want to proceed?\n"
+        " ❯ 1. Yes\n"
+        "   2. No\n"
+        " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel\n",
+        next(c["dismissed"] for c in APPROVALS if c["program"] == "claude"),
+        "PRIVATE_SECRET_TOKEN_CLAUDE",
+    ),
+    (
+        "codex-command",
+        "codex",
+        next(c["active"] for c in APPROVALS if c["program"] == "codex"),
+        next(c["dismissed"] for c in APPROVALS if c["program"] == "codex"),
+        "ORRERY_FIXTURE",
+    ),
+    (
+        "agy-file-access",
+        "agy",
+        AGY_FILE_APPROVAL,
+        next(c["dismissed"] for c in APPROVALS if c["program"] == "agy"),
+        "secret-repo",
+    ),
+    (
+        "dsh-approval",
+        "dsh",
+        next(c["active"] for c in APPROVALS if c["program"] == "dsh"),
+        next(c["dismissed"] for c in APPROVALS if c["program"] == "dsh"),
+        "fixture",
+    ),
+    (
+        "hermes-approval",
+        "hermes",
+        next(c["active"] for c in APPROVALS if c["program"] == "hermes"),
+        next(c["dismissed"] for c in APPROVALS if c["program"] == "hermes"),
+        "fixture",
+    ),
+], ids=lambda v: v if isinstance(v, str) and "-" in v else "")
+def test_all_five_harnesses_approval_wait_notifies_parent_after_threshold(
+        tmp_path, monkeypatch, case_id, program, active, dismissed, secret):
+    state, evidence = _capture(monkeypatch, program, active)
+    assert state == "ask"
+    assert isinstance(evidence, human_wait.Screen) and evidence.kind == "approval"
+    sent = []
+    monitor = human_wait.Monitor(
+        tmp_path / "human-waits.json",
+        lambda row, screen: sent.append((row["capture_id"], screen.message(row["name"]))) or "sent",
+    )
+    wait = human_wait.APPROVAL_WAIT_SECONDS
+    for capture in range(0, wait, 10):
+        monitor.tick([sample(capture, evidence, program=program)])
+    assert not sent
+    monitor.tick([sample(wait, evidence, program=program)])
+    monitor.tick([sample(wait + 10, evidence, program=program)])
+    assert len(sent) == 1 and sent[0][0] == wait
+    subject, body = sent[0][1]
+    assert "2分以上" in body and secret not in subject and secret not in body
+    monitor.tick([sample(wait + 20, observed(dismissed, program), program=program)])
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("parent, expected_to, expected_timeout", [
+    ("PeerParent@remote", "@PeerParent@remote", 15),
+    ("ParentNewton", "ParentNewton", 3),
+])
+def test_peer_parent_observation_mail_uses_longer_timeout(
+        tmp_path, monkeypatch, parent, expected_to, expected_timeout):
+    state_dir = tmp_path / "child-agents"
+    state_dir.mkdir()
+    state = state_dir / "ChildCurie.json"
+    state.write_text(json.dumps(dict(agent_id=2, agent_name="ChildCurie", project_key="/fixture",
+                                     program="claude", launch_origin="child", parent_agent=parent,
+                                     registration_token="fixture-owner")))
+    state.chmod(0o600)
+    owner_file = tmp_path / "agent_token_ChildCurie"
+    owner_file.write_text("fixture-owner")
+    owner_file.chmod(0o600)
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    session = dict(created=101, session_id="$1", pane_pid=17, server_pid="23")
+    monkeypatch.setattr(server, "tmux_state", lambda: {"ChildCurie": session})
+    monkeypatch.setattr(server, "_tmux", lambda argv: f"PARENT_AGENT={parent}\n")
+    monkeypatch.setattr(server, "_resume_registration", lambda name, programs: {
+        "agent_id": 2 if name == "ChildCurie" else 1, "project_key": "/fixture"})
+    recorded = []
+    monkeypatch.setattr(server, "_mcp_call", lambda tool, args, **kw: recorded.append((tool, args, kw)) or {
+        "ok": True, "data": {"count": 1, "deliveries": [{"payload": {"status": "Delivered"}}], "verified_sender": True}})
+
+    screen = human_wait.Screen("approval", ("tab to amend · esc to cancel",))
+    row = sample(120, screen, program="claude", parent=parent)
+    assert server._human_wait_send(row, screen) == "sent"
+    [(tool, args, kw)] = recorded
+    assert tool == "send_message" and args["to"] == [expected_to]
+    assert kw["timeout"] == expected_timeout

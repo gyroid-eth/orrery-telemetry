@@ -11,8 +11,10 @@ try:
     from .provider_stalls import locked_events, save_events
     from .question_screen import parse_question
     from .terminal_state import (
+        AGY_FILE_APPROVAL_CONTROLS, AGY_FILE_APPROVAL_TITLE,
         AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE,
-        agy_command_approval, agy_mcp_approval, agy_quota_limit, agy_url_approval,
+        _agy_status_current, agy_command_approval, agy_file_approval,
+        agy_mcp_approval, agy_quota_limit, agy_url_approval,
         approval_menu, claude_chrome_question,
         current_modal_activity, normalize, pane_fenced_rows,
     )
@@ -20,18 +22,27 @@ except ImportError:  # executable dashboard/server.py
     from provider_stalls import locked_events, save_events
     from question_screen import parse_question
     from terminal_state import (
+        AGY_FILE_APPROVAL_CONTROLS, AGY_FILE_APPROVAL_TITLE,
         AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE,
-        agy_command_approval, agy_mcp_approval, agy_quota_limit, agy_url_approval,
+        _agy_status_current, agy_command_approval, agy_file_approval,
+        agy_mcp_approval, agy_quota_limit, agy_url_approval,
         approval_menu, claude_chrome_question,
         current_modal_activity, normalize, pane_fenced_rows,
     )
 
 
 WAIT_SECONDS = 20
+APPROVAL_WAIT_SECONDS = 120
+_INTERACTIVE_WAIT_KINDS = frozenset({"approval", "question"})
 PROGRAMS = {
     "claude": "claude", "claude-code": "claude", "codex": "codex", "codex-cli": "codex",
     "dsh": "dsh", "hermes": "hermes", "antigravity": "agy",
 }
+
+
+def wait_seconds(kind: str) -> int:
+    """Wait longer for mid-task approvals/questions so a watching human can act first."""
+    return APPROVAL_WAIT_SECONDS if kind in _INTERACTIVE_WAIT_KINDS else WAIT_SECONDS
 
 
 @dataclass(frozen=True)
@@ -44,9 +55,11 @@ class Screen:
         quote = "\n".join("> " + line for line in self.lines)
         if not quote:
             quote = "端末の選択肢を確認してください。自動応答はしていません。"
+        seconds = wait_seconds(self.kind)
+        duration = f"{seconds // 60}分" if seconds % 60 == 0 else f"{seconds}秒"
         return (f"{name} が人の操作待ち（{self.kind}）",
                 f"ORRERY Dashboard の自動通知です。子 `{name}` が `{self.kind}` の画面で"
-                f"{WAIT_SECONDS}秒以上待っています。\n\n{quote}")
+                f"{duration}以上待っています。\n\n{quote}")
 
 
 _CODEX_QUIT = "enter continue · esc quit"
@@ -92,7 +105,7 @@ def _unfamiliar_choice(rows):
     start = _menu_start(rows)
     if start is not None:
         # Do not reinterpret incomplete known approvals as a different wait.
-        if any(row.startswith(("Trust this folder?", "Hooks need review", "Allow access to this URL?", "Allow calling this tool?"))
+        if any(row.startswith(("Trust this folder?", "Hooks need review", AGY_URL_APPROVAL_TITLE, AGY_FILE_APPROVAL_TITLE, "Allow calling this tool?"))
                for row in rows[max(0, start - 8):start]):
             return None
         return Screen("choice", ())
@@ -173,12 +186,14 @@ def _claude_choice(rows):
     footer = rows[-1]
     controls = _controls(footer)
     if (re.fullmatch(r"enter (?:to )?confirm(?: · esc (?:to )?(?:cancel|exit))?", controls)
-            and any(_controls(row).startswith("quick safety check") for row in rows[:-3])):
+            and any(_controls(row).startswith(("quick safety check", "trust this folder?")) for row in rows[:-3])):
         options = rows[-3:-1]
         if (sum(row.startswith("❯ ") for row in options) == 1
                 and {re.sub(r"^(?:❯ )?(?:[12]\. )?", "", _controls(row)) for row in options}
                 == {"no, exit", "yes, i trust this folder"}):
-            return Screen("trust", ("Quick safety check",))
+            title = ("Quick safety check" if any(_controls(row).startswith("quick safety check") for row in rows[:-3])
+                     else "Trust this folder?")
+            return Screen("trust", (title,))
     if (len(rows) >= 3 and rows[-2:] == ["Yes", "No"]
             and re.fullmatch(r"Do you trust .*folder[?]", rows[-3])):
         return Screen("trust", ("Do you trust",))
@@ -299,12 +314,14 @@ def observe(text, program, activity):
         if program == "codex" and rows[-1] == "enter confirm · esc skip" and current_modal_activity(lines) == "ask":
             return Screen("trust", ("Hooks need review", "enter confirm · esc skip"))
         if program == "claude":
-            if (rows[-1].endswith("Enter to confirm · Esc to cancel")
+            if (rows[-1].casefold().endswith("enter to confirm · esc to cancel")
                     and any(row.startswith("Computer use needs macOS permissions") for row in rows[-32:])):
                 return Screen("approval", ("Computer use needs macOS permissions",))
         if program == "agy" and len(rows) >= 3:
             if agy_url_approval(rows):
                 return Screen("approval", (AGY_URL_APPROVAL_TITLE, AGY_MCP_APPROVAL_CONTROLS))
+            if agy_file_approval(rows):
+                return Screen("approval", (AGY_FILE_APPROVAL_TITLE, AGY_FILE_APPROVAL_CONTROLS))
             if agy_mcp_approval(rows):
                 return Screen("approval", ("Allow calling this tool?", AGY_MCP_APPROVAL_CONTROLS))
             if agy_command_approval(rows):
@@ -314,8 +331,9 @@ def observe(text, program, activity):
         if quota["reset"]:
             notice += (f"Wait until quota resets {quota['reset']}",)
         return Screen("quota_limit", notice)
-    if (choice and activity not in {"work", "question"} and (screen := _unfamiliar_choice(rows))
-            and len(rows) - 1 not in pane_fenced_rows(rows)):
+    choice_rows = rows[:-1] if program == "agy" and len(rows) >= 4 and _agy_status_current([rows[-1]]) else rows
+    if (choice and activity not in {"work", "question"} and (screen := _unfamiliar_choice(choice_rows))
+            and len(choice_rows) - 1 not in pane_fenced_rows(choice_rows)):
         return screen
     if activity in {"wait", "work", "question"}:
         return "clear"
@@ -365,7 +383,7 @@ class Monitor:
             else:
                 saved_evidence = evidence
             pending[key] = (saved_evidence, first, max(last, capture))
-            if capture - first >= WAIT_SECONDS:
+            if capture - first >= wait_seconds(saved_evidence.kind):
                 ready.append((key, {**sample, "human_wait": saved_evidence},
                               _episode_screen(saved_evidence), first))
         self.pending = pending

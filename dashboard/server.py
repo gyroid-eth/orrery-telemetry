@@ -11329,6 +11329,19 @@ def _stall_parent(name: str, generation: str) -> str | None:
     return parent
 
 
+def _agy_confirmation_pending(name: str, session: dict) -> bool:
+    """True when Antigravity's own statusLine reports a pending tool confirmation."""
+    if not _valid(name):
+        return False
+    pid = session.get("tmux_pid") or session.get("server_pid")
+    sid, created = session.get("session_id"), session.get("created")
+    if not (pid and sid and created is not None):
+        return False
+    identity = f"{name}|{sid}|{created}|{pid}"
+    status = _card_private_mapping(Path(RUNTIME_DIR) / "child-agents" / f"{name}.agy-status.json")
+    return status.get("tmux") == identity and status.get("tool_confirmation_pending") is True
+
+
 @_with_registration_batch
 def _provider_stall_samples(human_samples=None):
     samples = []
@@ -11373,6 +11386,7 @@ def _provider_stall_samples(human_samples=None):
             with _rt_lock:
                 captured = _provider_captures.get(name)
                 observed = _human_wait_captures.get(name)
+                cached_rt = _rt_cache.get(name)
             generation = _runtime_generation(session.get("created"), session.get("session_id"))
             owner = dict(name=name, agent_id=registration["agent_id"],
                          project_key=registration["project_key"], parent=parent)
@@ -11380,9 +11394,15 @@ def _provider_stall_samples(human_samples=None):
                 samples.append(dict(**owner, generation=_provider_generation(session),
                                     capture_id=captured[1], evidence=captured[2]))
             if human and observed and observed[0] == generation:
+                evidence = observed[2].get(native)
+                act = cached_rt[2].get("act_state") if (cached_rt and cached_rt[1] == generation) else None
+                idle_composer = act == "wait" and evidence == "clear"
+                if (native == "agy" and not isinstance(evidence, human_wait.Screen)
+                        and not idle_composer and _agy_confirmation_pending(name, session)):
+                    evidence = human_wait.Screen("approval", ("Tool confirmation pending",))
                 human_samples.append(dict(**owner, generation=_human_wait_generation(session),
                                           program=program, capture_id=observed[1],
-                                          human_wait=observed[2].get(native)))
+                                          human_wait=evidence))
         except Exception:
             logging.warning("Provider-stop sample unavailable for %s", name)
     with _parent_env_lock:
@@ -11432,7 +11452,7 @@ def _child_observation_mail(row: dict, subject: str, body: str, *, human=False,
     recipient = f"@{parent}" if peer_parent else parent
     result = _mcp_call("send_message", dict(project_key=row["project_key"],
         sender_name=name, sender_token=token, to=[recipient], importance="high",
-        subject=subject, body_md=body), timeout=3)
+        subject=subject, body_md=body), timeout=15 if peer_parent else 3)
     # An HTTP failure may occur after Mail commits. Never create a second send.
     if result.get("ok"):
         data = result.get("data")
@@ -11616,7 +11636,7 @@ def _scan_stuck_mail_drafts():
         # several of its notifications failed independently.
         if not mail_signals.update_stalled_alert(NOTIFY_STATE_FILE, agent, episode, now):
             continue
-        order = {'draft': 0, 'fit': 1, 'unconfirmed': 2}
+        order = {'draft': 0, 'fit': 1, 'no_input': 2, 'unconfirmed': 3}
         ranked = sorted(items, key=lambda item: order[mail_signals.stalled_kind(item[1])])
         signal, entry = ranked[0]
         kind = mail_signals.stalled_kind(entry)
@@ -11632,6 +11652,11 @@ def _scan_stuck_mail_drafts():
             body = ("Mail の通知が端末の入力欄に収まらず、送信できません。"
                     f"理由: {reason}、{attempts} 回。"
                     "入力欄を広げるか、通知を短くしてください。"
+                    "Dashboard または Cockpit で宛先を確認できます。")
+        elif kind == 'no_input':
+            subject = f"{agent} の端末で入力欄が開かず Mail 通知が届いていません"
+            body = ("端末の入力欄が見つからない、または別の画面で止まっているため Mail 通知を送れていません。"
+                    f"理由: {reason}、{attempts} 回。"
                     "Dashboard または Cockpit で宛先を確認できます。")
         else:
             subject = f"{agent} の Mail 通知が届いたか確かめられません"
@@ -12372,9 +12397,14 @@ def _roster_runtime(name, session, program, screens):
     native = human_wait.PROGRAMS.get(program)
     with _rt_lock:
         observed = _human_wait_captures.get(name)
-        if (observed and observed[0] == _runtime_generation(*args[1:])
-                and human_wait.choice_wait(observed[2].get(native))):
-            return {**runtime, "act_state": "ask"}
+        evidence = (observed[2].get(native)
+                    if observed and observed[0] == _runtime_generation(*args[1:]) else None)
+    if human_wait.choice_wait(evidence):
+        return {**runtime, "act_state": "ask"}
+    idle_composer = runtime.get("act_state") == "wait" and evidence == "clear"
+    if (native == "agy" and runtime.get("act_state") not in {"ask", "question"}
+            and not idle_composer and _agy_confirmation_pending(name, session)):
+        return {**runtime, "act_state": "ask"}
     return runtime
 
 

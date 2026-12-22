@@ -190,6 +190,7 @@ STALLED_WAIT_COUNT = 3
 STALLED_OBSERVATION_TTL = _positive_env("AGENTSTACK_MAIL_STALL_TTL", 600)
 # These reasons mean the watcher actually read a draft in the editor.
 DRAFT_REASONS = frozenset({'draft_not_confirmed', 'editor_not_empty'})
+NO_INPUT_REASONS = frozenset({'input_not_found'})
 
 
 def stalled_attempts(signals, state, now, *, read_receipt=None):
@@ -232,6 +233,8 @@ def stalled_kind(entry):
         return 'draft'
     if entry.get('wait_reason') == 'notice_will_not_fit':
         return 'fit'
+    if entry.get('wait_reason') in NO_INPUT_REASONS:
+        return 'no_input'
     return 'unconfirmed'
 
 

@@ -1356,8 +1356,11 @@ def status(runtime, name, payload):
                if isinstance(value, str) and value and all(c.isprintable() for c in value)]
     identity = os.environ["AGENTSTACK_GEMINI_TMUX_IDENTITY"]
     old = read_status(runtime, name, identity)
+    pending = payload.get("tool_confirmation_pending") is True
+    activity = "ask" if pending else ACTIVITY.get(payload.get("agent_state"))
     record = {"tmux": identity,
-              "activity": ACTIVITY.get(payload.get("agent_state")),
+              "activity": activity,
+              "tool_confirmation_pending": pending,
               "model_id": str(model.get("id") or "")[:128], "effort": str(effort)[:20],
               "conversation": old.get("conversation"),
               "conversation_source": old.get("conversation_source"),

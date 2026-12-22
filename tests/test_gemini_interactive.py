@@ -1006,6 +1006,28 @@ def test_status_uses_agy_1_5_21_fields_and_resolves_an_omitted_transcript(tmp_pa
     assert len(calls) == 1
 
 
+def test_status_maps_tool_confirmation_pending_to_ask_and_clears(tmp_path, monkeypatch):
+    runtime, _home, workspace, _nonce = _agy_status_fixture(tmp_path, monkeypatch)
+    agy.status(runtime, NAME, {
+        "agent_state": "tool_use",
+        "tool_confirmation_pending": True,
+        "model": {"id": "gemini-current"},
+        "cwd": str(workspace),
+    })
+    pending = agy.read_status(runtime, NAME, IDENTITY)
+    assert pending["activity"] == "ask"
+    assert pending["tool_confirmation_pending"] is True
+
+    agy.status(runtime, NAME, {
+        "agent_state": "working",
+        "model": {"id": "gemini-current"},
+        "cwd": str(workspace),
+    })
+    resumed = agy.read_status(runtime, NAME, IDENTITY)
+    assert resumed["activity"] == "work"
+    assert resumed["tool_confirmation_pending"] is False
+
+
 def test_status_waits_for_an_omitted_transcript_then_binds_it(tmp_path, monkeypatch):
     runtime, home, workspace, nonce = _agy_status_fixture(tmp_path, monkeypatch)
     payload = {"agent_state": "idle", "model": {"id": "gemini-current"},
