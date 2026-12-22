@@ -276,6 +276,43 @@ def build_personal_farm(source_root, target_home, *, include_ego):
     os.chmod(target_home, 0o700)
     return target_home
 
+def instruction_context(source, cwd, home):
+    text = source.read_text(encoding='utf-8')
+    if not text.strip():
+        raise ValueError('empty_harness_instructions')
+    # Retire the old generated copy on resume without unlinking personal files.
+    old = home / 'AGENTS.md'
+    if old.is_file() and not old.is_symlink() and old.stat().st_size <= 1048576:
+        previous = old.read_bytes()
+        if previous == source.read_bytes() or (
+                previous.startswith(b'<!-- >>> claude-agent-stack (managed: agentstack-harness-setup) -->\n')
+                and previous.endswith(b'<!-- <<< claude-agent-stack -->\n')):
+            old.unlink()
+    # dsh reports omissions within its 64 KiB rendered budget, but drops
+    # individual sources over 1 MiB before it builds that report.
+    dirs = []
+    for directory in (cwd, *cwd.parents):
+        dirs.append(directory)
+        if (directory / '.git').exists():
+            break
+    else:
+        dirs = [cwd]
+    files = [old, Path.home() / '.agents/AGENTS.md']
+    files.extend(d / name for d in dirs for name in
+                 ('AGENTS.md', 'CLAUDE.md', 'AGENTS.local.md', 'CLAUDE.local.md'))
+    for file in files:
+        try:
+            if file.stat().st_size <= 1048576:
+                continue
+        except FileNotFoundError:
+            continue
+        except OSError:
+            text += f'\ndsh could not check an instruction file: {json.dumps(str(file))}\n'
+            continue
+        text += f'\ndsh skipped an instruction file larger than 1 MiB: {json.dumps(str(file))}\n'
+    return text
+
+
 def personal_skills(document, facts, product_root):
     """Read the optional root and build the farm dsh will use as agents home."""
     personal = document.get('personal_skills_home')
@@ -382,8 +419,7 @@ def generate(document):
     # An owned explicit profile has no user/plugin MCP client rows. dsh-base's
     # mcp-resources row consumes existing clients; it does not discover servers.
     save(profile / 'cordis.patch.yml', [])
-    shutil.copyfile(absolute(document['instructions_file']), home / 'AGENTS.md')
-    (home / 'AGENTS.md').chmod(0o600)
+    instructions = instruction_context(absolute(document['instructions_file']), cwd, home)
     skill_roots = document.get('skill_roots', [])
     if not isinstance(skill_roots, list):
         raise ValueError('invalid_skill_roots')
@@ -424,7 +460,7 @@ def generate(document):
         route['reasoningEffort'] = document['effort']
         tui['effort'] = document['effort']
     guard_config = {'cwd': str(cwd), 'state_dir': str(state), 'hooks_dir': str(facts['root'] / 'hooks'),
-                    'env': document.get('env', {})}
+                    'instructions': instructions, 'env': document.get('env', {})}
     if approval_mode is not None:
         guard_config['dsh_approval_mode'] = approval_mode
     if 'history_binding' in document:

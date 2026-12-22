@@ -652,7 +652,9 @@ def test_real_dsh_generator_round_trip_preserves_owned_native_session(tmp_path, 
     directory = native.prepare(args)
     first = native.read(directory / 'launch.json')
     instructions = (directory / 'instructions.md').read_bytes()
-    assert (Path(first['env']['DSH_HOME']) / 'AGENTS.md').read_bytes() == instructions
+    old_copy = Path(first['env']['DSH_HOME']) / 'AGENTS.md'
+    assert not old_copy.exists()
+    old_copy.write_bytes(instructions)  # Profile left by an older launcher.
     runtime = Path(args.runtime_dir)
     resume.finish_registration(runtime, args.agent_name, generation=args.generation, rollback=False)
     resume._atomic_json(directory / 'native-session.json', {
@@ -676,12 +678,14 @@ def test_real_dsh_generator_round_trip_preserves_owned_native_session(tmp_path, 
     resumed = native.read(directory / 'launch.json')
     assert resumed['env']['DSH_HOME'] == first['env']['DSH_HOME']
     assert (directory / 'instructions.md').read_bytes() == instructions
-    assert (Path(resumed['env']['DSH_HOME']) / 'AGENTS.md').read_bytes() == instructions
+    assert not old_copy.exists()
     assert resumed['argv'][-2:] == ['--resume', 'exact-owned-id']
     source = native.read(directory / 'input.json')
     assert source['backend_id'] == backend
     assert Path(source['prompt_file']).read_text() == ''
     blocks = native.read(directory / 'dsh-config/native.patch.json')
+    guard = next(row for block in blocks for row in block.get('insert', []) if row['id'] == 'orrery-tools')
+    assert guard['config']['instructions'].encode() == instructions
     proxy = next(row for block in blocks for row in block.get('insert', [])
                  if row['id'] == 'orrery-mcp-orrery-mail')
     assert proxy['config']['env']['AGENTSTACK_PROXY_PROGRAM'] == 'dsh'
