@@ -335,7 +335,7 @@
    if(!valid(s))return;
    details=false;
    if(s.chat===chat){paint();return}
-   if(s.speech)diagnostic(s,'underchange');
+   if(s.speech)diagnostic(s,'mode_change');
    s.chat=chat;s.caption='';s.reply=null;s.outbox=null;s.guided=false;s.interrupted=false;
    reader.playback(null);clearTimeout(s.poll);
    stopSource(s);s.speech=false;

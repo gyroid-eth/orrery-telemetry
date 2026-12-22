@@ -448,7 +448,7 @@ def test_playback_log_is_local_and_bounded(event, expected, capsys):
 
 
 def test_unread_replies_are_logged_outside_playback(capsys):
-    from dashboard.mobile_voice import upload
+    from dashboard.mobile_voice import PLAYBACK_EVENTS, REPLY_EVENTS, upload
 
     def masked(data):
         return bytes([129, 128 + len(data)]) + bytes(4) + data
@@ -462,6 +462,15 @@ def test_unread_replies_are_logged_outside_playback(capsys):
     lines = capsys.readouterr().err.splitlines()
     assert [line.split(' at=')[0] for line in lines[:2]] == ['[reader voice] prompt_missing', '[reader voice] unread_hidden']
     assert 'reply text' not in ''.join(lines)
+    # A name the relay does not know ends the voice, so it must know all that the phone sends.
+    mobile = Path(__file__).resolve().parents[1] / 'dashboard/mobile'
+    voice = (mobile / 'reader_voice.js').read_text()
+    calls = re.findall(r"\b(?:diagnostic|pause)\(s,([^;\n]*)|\blose\(([^;\n]*)", voice)
+    names = {name for call in calls for name in re.findall(r"'([a-z]+(?:_[a-z]+)+)'", ''.join(call))}
+    names |= set(re.findall(r"\blost:'([a-z_]+)'", (mobile / 'conversation.js').read_text()))
+    assert len(names) > 20 and 'mode_change' in names
+    known = {name.decode() for name in PLAYBACK_EVENTS | REPLY_EVENTS}
+    assert names - known - {'barge_in', 'echo_resume'} == set()
 
 
 @pytest.mark.parametrize('case', ['single', 'together', 'apart', 'scrolled', 'burst', 'notice', 'offline', 'noise', 'echo', 'question',
