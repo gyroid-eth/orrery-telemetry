@@ -3468,7 +3468,7 @@ claude_tools_plan() {
     local flags spec
     local sandbox_args=() ego_args=()
     if [[ "$STANDALONE" != true ]]; then
-        sandbox_args=(--child-sandbox "$AGENTSTACK_CHILD_SANDBOX")
+        sandbox_args=(--child-sandbox "$AGENTSTACK_CHILD_SANDBOX" --child-project "$PROJECT_KEY")
     fi
     spec="$CHILD_TOOLS_SPEC"
     # Legacy --claude-chrome requests have no parsed base/tools selection.
@@ -3491,7 +3491,19 @@ claude_tools_plan() {
         --claude-json "${AGENTSTACK_CLAUDE_JSON:-$HOME/.claude.json}" \
         ${sandbox_args[@]+"${sandbox_args[@]}"} ${ego_args[@]+"${ego_args[@]}"})" || return 1
     # child_tools emits a shell-quoted argv from a validated tool selection.
-    CLAUDE_CHILD_TOOL_FLAGS="$flags"
+    CLAUDE_CHILD_TOOL_FLAGS="${flags%%$'\n'*}"
+    CLAUDE_BOUND_PLAN=""
+    if [[ "$flags" == *$'\n'* ]]; then
+        CLAUDE_BOUND_PLAN="${flags#*$'\n'}"
+    fi
+}
+
+prepare_claude_system_prompt() {
+    CLAUDE_CHILD_SYSTEM_PROMPT="$(claude_child_system_prompt "$CHILD_NAME" "$PARENT_NAME" "$CHILD_MCP_CONFIG" "$EMBED_TASK")"
+    if [[ -n "$CHILD_MCP_CONFIG" && "$STANDALONE" != true && -n "$PARENT_NAME" && "$CLAUDE_BOUND_PLAN" == *$'\n'* ]]; then
+        CLAUDE_CHILD_TOOL_FLAGS="${CLAUDE_BOUND_PLAN%%$'\n'*}"
+        CLAUDE_CHILD_SYSTEM_PROMPT+=$'\n\n'"${CLAUDE_BOUND_PLAN#*$'\n'}"
+    fi
 }
 
 # Installer defaults are best effort. Explicit selections never enter this
@@ -4296,7 +4308,7 @@ ${TASK}"
             fi
             CLAUDE_CHILD_ARGV_PROMPT=true
             CLAUDE_READY_PROMPT_ECHO="$(claude_prompt_echo_head "$CHILD_PROMPT" "$CHILD_NAME")"
-            CLAUDE_CHILD_SYSTEM_PROMPT="$(claude_child_system_prompt "$CHILD_NAME" "$PARENT_NAME" "$CHILD_MCP_CONFIG" "$EMBED_TASK")"
+            prepare_claude_system_prompt
             CLAUDE_LAUNCH_EPOCH="$(date +%s)"
             tmux new-session -d -s "$CHILD_NAME" \
                 -c "$WORK_DIR" \
@@ -5143,7 +5155,7 @@ else
     fi
     CLAUDE_CHILD_ARGV_PROMPT=true
     CLAUDE_READY_PROMPT_ECHO="$(claude_prompt_echo_head "$CHILD_PROMPT" "$CHILD_NAME")"
-    CLAUDE_CHILD_SYSTEM_PROMPT="$(claude_child_system_prompt "$CHILD_NAME" "$PARENT_NAME" "$CHILD_MCP_CONFIG" "$EMBED_TASK")"
+    prepare_claude_system_prompt
     CHILD_SESSION_START_PENDING=true
     CLAUDE_LAUNCH_EPOCH="$(date +%s)"
     tmux new-session -d -s "$CHILD_NAME" \

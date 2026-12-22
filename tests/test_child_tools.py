@@ -921,6 +921,27 @@ def test_launcher_default_disables_the_claude_sandbox(tmp_path):
     assert any("--tools claude-extras" in item for item in _new_session(env))
 
 
+@pytest.mark.parametrize("proxy", [False, True])
+def test_only_bound_claude_launch_excludes_pristine_managed_file(tmp_path, proxy):
+    import runpy
+    env, workdir = _env(tmp_path, proxy=proxy)
+    env["AGENTSTACK_TEMPLATE_HOME"] = str(ROOT)
+    env["CLAUDE_CONFIG_DIR"] = str(tmp_path / "config")
+    engine = runpy.run_path(str(ROOT / "bin/lib/instruction_blocks.py"))["Engine"]("claude", env=env)
+    engine.target.parent.mkdir()
+    engine.target.write_bytes(engine.block)
+    engine.target.chmod(0o600)
+    result = _launch(tmp_path, env, workdir, "PromptChild")
+    assert result.returncode == 0, result.stderr
+    flags = shlex.split(_inner(env))
+    assert flags.count("--settings") == 1
+    settings = json.loads(flags[flags.index("--settings") + 1])
+    assert settings.get("claudeMdExcludes") == ([str(engine.target)] if proxy else None)
+    assert "sandbox" in settings and "Workflow" in _inner(env)
+    assert any("Never type into another agent" in arg for arg in _new_session(env)) == proxy
+    assert engine.target.read_bytes() == engine.block
+
+
 def test_delegator_can_restore_claude_extras(tmp_path):
     payload = {"tools": {"claude_extras": True}}
     flags, error = server._spawn_tools_args(payload, "claude", False, "")

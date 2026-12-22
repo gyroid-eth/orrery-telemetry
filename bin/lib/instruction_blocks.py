@@ -1060,6 +1060,48 @@ def instruction_observation(provider, home, wrapper, cwd):
                           for f in result['findings'] if f['block_sha256']]}
 
 
+def bound_child_instructions(provider, home, project):
+    """Launch-only replacement for a pristine managed file. Never migrate here."""
+    env = dict(os.environ, AGENTSTACK_PROJECT_KEY=project)
+    if provider == 'codex':
+        if os.path.lexists(home / 'AGENTS.override.md'):
+            return None
+        env['CODEX_HOME'] = str(home)
+    engine = Engine(provider, env=env)
+    path = engine.target
+    if engine.target_entry['link_chain'] or path.read_bytes() != engine.block:
+        return None
+    if provider == 'claude' and not re.fullmatch(r'[/\w. -]+', str(path)):
+        return None  # claudeMdExcludes interprets glob patterns.
+    shared = (engine.template_home / 'codex/AGENTS.md').read_bytes()
+    short = render('harness', shared, str(engine.install), engine.project,
+                   instance=instance_scope_active(engine.install))
+    # The native harnesses have different delegation and reservation lifecycles.
+    start = short.index(b'By default, the hook automatically releases')
+    end = short.index(b'\n\n', start)
+    if provider == 'codex':
+        short = short[:start] + b'Release all reservations yourself, including shell edits.' + short[end:]
+    else:
+        short = short[:end] + b' Prefer Edit/Write. Release shell edits manually.' + short[end:]
+    rules = b"""
+For a task sent by Mail, fetch only your own inbox with bodies. On identity mismatch
+stop and report expected and actual non-secret identities. An empty inbox is normal.
+Follow hook failures exactly. Never retry a refusal or start a replacement child.
+Reserve every shared edit even without hooks. Use the current physical workspace
+and explicit protected roots, never a previous workspace or the project key.
+Renew long reservations and release unused ones. Coordinate any conflict first.
+Use the delegate skill and POST /api/spawn for delegation. Never substitute built-in
+agents, teams, SendMessage or ListAgents. Exit only your own child via POST /api/exit,
+verify its state and leave retirement to cleanup. Send long tasks by file pointer.
+For session logs use __AGENTSTACK_HOME__/skills/log/SKILL.md. Daemon creation and
+enrollment require operator approval. Wait for an approval decision before reporting.
+"""
+    if provider == 'codex':
+        rules += b'Invoke $delegate or $log when requested. Hook protection is optional.\n'
+    return path, short.removesuffix(END + b'\n') + rules.replace(
+        b'__AGENTSTACK_HOME__', os.fsencode(engine.install)) + END + b'\n'
+
+
 def provider_instructions(home, provider, wrapper, project, *, configure=False, template_home=None):
     if provider not in ('claude','codex'):return
     name='CLAUDE.md' if provider=='claude' else 'AGENTS.md'

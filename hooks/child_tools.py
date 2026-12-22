@@ -2560,6 +2560,15 @@ def _defaults_codex_config(path: str, overlay: str, *, resume=None) -> dict:
 # --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
+def child_instructions(provider: str, home: Path | None, project: str):
+    """Missing templates, uncertain ownership or changed files keep normal discovery."""
+    module = Path(__file__).resolve().parents[1] / "bin/lib/instruction_blocks.py"
+    try:
+        return runpy.run_path(str(module))["bound_child_instructions"](provider, home, project)
+    except Exception:
+        return None
+
+
 def _launch_prompt(spec: dict, provider: str, standalone: bool, tools_only: bool = False) -> str:
     blocks = [prompt_text(spec, provider, standalone)]
     if not tools_only:
@@ -2614,6 +2623,7 @@ def main(argv: list[str]) -> int:
     plan.add_argument("--chrome", default="0")
     plan.add_argument("--claude-json", default=os.path.expanduser("~/.claude.json"))
     plan.add_argument("--child-sandbox", choices=("on", "off"))
+    plan.add_argument("--child-project")
     plan.add_argument("--ego-legacy-spawn", action="store_true")
     cfg = sub.add_parser("claude-config")
     cfg.add_argument("--spec", default='{}')
@@ -2710,7 +2720,20 @@ def main(argv: list[str]) -> int:
                         flags[flags.index("--disallowed-tools") + 1] += "," + ",".join(CLAUDE_EXTRAS)
                     else:
                         flags += ["--disallowed-tools", ",".join(CLAUDE_EXTRAS)]
+            if any("\n" in flag for flag in flags):
+                raise ToolsError("unexpected newline in Claude flags")
             sys.stdout.write(shlex.join(flags) + "\n")
+            # Keep the first line for direct Mail. Only select this second
+            # plan once the launcher has actually created a bound proxy.
+            if args.child_sandbox is not None and args.child_project is not None:
+                short = child_instructions("claude", None, args.child_project)
+                if short:
+                    path, body = short
+                    index = flags.index("--settings") + 1
+                    settings = json.loads(flags[index])
+                    settings["claudeMdExcludes"] = [str(path)]
+                    flags[index] = json.dumps(settings, separators=(",", ":"))
+                    sys.stdout.write(shlex.join(flags) + "\n" + body.decode())
             return 0
         if args.command in ("ego-prepare", "ego-shell-prefix"):
             prepare = prepare_ego_shim if args.command == "ego-prepare" else ego_shell_prefix

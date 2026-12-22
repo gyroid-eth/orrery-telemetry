@@ -1,9 +1,8 @@
 # Applicability
 
-Use your canonical task or runtime binding for identity, program and model.
-Stay within the assigned task and use your existing identity. If identity or
-connection is unresolved, stop coordination and report the exact failure to
-your parent or, when standalone, the operator. Editing guards still apply.
+Use the canonical task or runtime binding's identity, program and model.
+Stay on task. If identity or connection is unresolved, stop coordination and
+report the exact failure to your parent or operator. Editing guards still apply.
 
 ## Coordination (ORRERY Mail)
 
@@ -28,6 +27,7 @@ By default, the hook automatically releases a file's reservation about 90
 seconds after the last successful `Write` or `Edit` regardless of TTL, so
 reserve the file again before editing it after a pause.
 This releases the entire legacy glob reservation covering that file.
+
 On conflict, stop and coordinate with the holder.
 
 Your private scratch needs no project reservation. Ask your parent before
@@ -36,14 +36,15 @@ guards.
 
 ## Messaging Other Agents
 
+Never type into another agent's pane (including `tmux send-keys`). Use ORRERY Mail `send_message`.
+
 <!-- include: - **Send pointers, not files.** A message body is a path plus what changed UNTIL - **Instruct children over mail only.** Use `send_message` to the child's -->
 
 ## Waiting For Replies
 
 After sending your completion report or a question that blocks your work, end your turn and keep the session open. Replies arrive as ORRERY Mail notifications. Do not wait in a sleep loop.
 
-Use a documented wait or save progress and end the turn. Do not use fetch
-polling, custom watchers or pane input to wait for or deliver messages.
+Use documented waits or end the turn. No polling, custom watchers or pane input.
 
 <!-- include: ## Reading Notifications UNTIL ## Skills -->
 

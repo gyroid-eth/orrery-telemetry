@@ -528,6 +528,7 @@ def test_policy_reaches_every_first_prompt(tmp_path, mode):
     result = _spawn(tmp_path, env, workdir, f"Prompt{mode.title()}", *flags, task=task)
     assert result.returncode == 0, result.stderr
     log = _log_text(env)
+    assert ("Workflow" in _new_session(env)[-1]) == (mode != "standalone")
     assert "The browser to use is deviceId win-brave" in log
     assert "use no browser tool except list_connected_browsers" in log
     assert "Never fall back to another browser" in log

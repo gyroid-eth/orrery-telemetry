@@ -3246,6 +3246,11 @@ def _build_home_unlocked(
                 continue
             if entry.name == "archived_sessions" and not archive_linked:
                 continue
+            if entry.name == "AGENTS.md" and parent_agent and not standalone_binding:
+                short = tools.child_instructions("codex", source, project_key)
+                if short:
+                    _atomic_bytes(temporary / entry.name, short[1])
+                    continue
             os.symlink(entry, temporary / entry.name)
 
         lines: list[str] = []

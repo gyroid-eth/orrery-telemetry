@@ -92,7 +92,7 @@ def test_recording_refuses_a_parent_the_proxy_cannot_carry(tmp_path):
 
 @pytest.mark.parametrize("parent", [PARENT, f"{PARENT}@peer-b", None],
                          ids=["child", "remote-parent", "standalone"])
-def test_a_resumed_codex_home_names_the_recorded_parent(tmp_path, parent):
+def test_a_resumed_codex_home_names_the_recorded_parent(tmp_path, parent, monkeypatch):
     """The dashboard's Codex resume rebuilds the home without naming a parent."""
     runtime = tmp_path / "runtime"
     private(runtime / f"agent_token_{NAME}", TOKEN)
@@ -103,6 +103,15 @@ def test_a_resumed_codex_home_names_the_recorded_parent(tmp_path, parent):
     child_resume.prepare_active_state(runtime, NAME, project_key="/p", program="codex", parent_agent=parent)
     source = tmp_path / "codex-home"
     source.mkdir()
+    import runpy
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.setenv("AGENTSTACK_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENTSTACK_TEMPLATE_HOME", str(root))
+    monkeypatch.setenv("AGENTSTACK_PROJECT_KEY", "/p")
+    monkeypatch.setenv("CODEX_HOME", str(source))
+    engine = runpy.run_path(str(root / "bin/lib/instruction_blocks.py"))["Engine"]("codex")
+    engine.target.write_bytes(engine.block)
+    engine.target.chmod(0o600)
     runner = tmp_path / "run-mcp.sh"
     runner.write_text("#!/bin/bash\nexit 0\n")
     runner.chmod(0o755)
@@ -113,6 +122,9 @@ def test_a_resumed_codex_home_names_the_recorded_parent(tmp_path, parent):
         mail_env="", runtime_dir=runtime, bearer_mode="disabled", python_bin="", mcp_profile="inherit",
     )
 
+    assert (home / "AGENTS.md").is_symlink() == (parent is None)
+    assert (b'Never type into another agent' in (home / "AGENTS.md").read_bytes()) or not parent
+    assert engine.target.read_bytes() == engine.block
     servers = tomllib.loads((home / "config.toml").read_text())["mcp_servers"]
     proxies = [server["env"] for server in servers.values() if "AGENTSTACK_PROXY_AGENT_NAME" in server.get("env", {})]
     assert proxies
