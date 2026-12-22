@@ -1012,6 +1012,8 @@ def _deliver_first_task(process, pane, identity, task_file, menu_file, receipt, 
                          f"stop={stop} elapsed_s={elapsed:.1f} menu_after_s={menu_after} "
                          f"menu_visible={menu_visible} last_menu_mail={mail_state} capture_errors={capture_errors}")
     if stage == "confirming":
+        if receipt.is_file():
+            return
         raise ValueError("Antigravity did not acknowledge its first task in PreInvocation.")
     if resume:
         raise ValueError("Antigravity did not open its MCP manager after resuming.")

@@ -1170,6 +1170,75 @@ def test_first_task_waits_for_same_panes_mcp_tools(monkeypatch, tmp_path, browse
         assert actions == [("submit-input", str(menu))]
 
 
+@pytest.mark.parametrize(("acknowledged", "stop", "during"), [
+    (True, "exit", "capture"),
+    (True, "deadline", "capture"),
+    (True, "exit", "sleep"),
+    (False, "exit", "capture"),
+    (False, "deadline", "capture"),
+])
+def test_first_task_rechecks_receipt_after_confirming_loop_stops(
+        monkeypatch, tmp_path, acknowledged, stop, during):
+    menu, task = tmp_path / "menu", tmp_path / "task"
+    receipt = tmp_path / "acknowledged"
+    pane = "%4"
+    deadline = 10.0
+    now = 0.0
+    exited = False
+    submitted = False
+    confirm_captured = False
+    ready_menu = "\n".join([
+        "MCP Servers",
+        "✓ orrery-mail  Tools: send_message",
+        "Keyboard: ↑/↓ Navigate  enter Actions  esc Exit",
+    ])
+    states = iter(["? for shortcuts  Gemini Fixture · low", ready_menu, "ready"])
+
+    def trigger_stop():
+        nonlocal exited, now
+        if acknowledged:
+            receipt.touch()
+        if stop == "exit":
+            exited = True
+        else:
+            now = deadline
+
+    def fake_sleep(seconds):
+        nonlocal now
+        now += seconds
+        if during == "sleep" and confirm_captured:
+            trigger_stop()
+
+    def tmux(argv, **kwargs):
+        nonlocal submitted, confirm_captured
+        operation = argv[1] if argv[0] == "tmux" else argv[2]
+        if operation == "display-message":
+            return SimpleNamespace(returncode=0, stdout=IDENTITY)
+        if operation == "capture-pane":
+            if submitted:
+                confirm_captured = True
+                if during == "capture":
+                    trigger_stop()
+                return SimpleNamespace(returncode=0, stdout="working")
+            return SimpleNamespace(returncode=0, stdout=next(states))
+        if operation == "submit-input" and argv[-1] == str(task):
+            submitted = True
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(agy.time, "monotonic", lambda: now)
+    monkeypatch.setattr(agy.time, "sleep", fake_sleep)
+    monkeypatch.setattr(agy.subprocess, "run", tmux)
+    process = SimpleNamespace(poll=lambda: 0 if exited else None)
+    args = (process, pane, IDENTITY, task, menu, receipt, {"orrery-mail"}, deadline)
+    if acknowledged:
+        agy._deliver_first_task(*args)
+    else:
+        with pytest.raises(ValueError) as caught:
+            agy._deliver_first_task(*args)
+        assert str(caught.value) == "Antigravity did not acknowledge its first task in PreInvocation."
+    assert confirm_captured
+
+
 @pytest.mark.parametrize("screen,expected", [
     ("private draft", "last_menu_mail=unseen"),
     ("MCP Servers\n◌ orrery-mail  private draft\nKeyboard: ↑/↓ Navigate  esc Exit",
