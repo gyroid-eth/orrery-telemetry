@@ -61,7 +61,7 @@ settings, credentials or hook trust to bypass a refusal.
 ## File reservations — REQUIRED before editing
 
 Find the protected folder and physical absolute key with
-`agentstack-protected-roots status --json --check-path <file>`. Reserve the key
+`"__AGENTSTACK_HOME__/bin/agentstack-protected-roots" status --json --check-path "<file>"`. Reserve the key
 before editing, with a TTL of at least 600 seconds. Reuse it to renew or release.
 
 Follow the tool schema. A bound proxy uses `reserve_files`,
