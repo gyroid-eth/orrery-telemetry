@@ -163,8 +163,9 @@ that same identity; do not substitute a new name.
 Claude agents have a PreToolUse reservation guard. Codex `apply_patch` has the
 same guard only when the current optional ORRERY plugin is installed, enabled,
 and its hooks have been reviewed and approved by the human in `/hooks`.
-Doctor reports missing, disabled, or unverified protection. Shell writes are
-outside this guard in both CLIs. You must reserve before every shared edit
+Doctor reports missing, disabled, or unverified protection.
+After reserving, prefer `apply_patch`. For shell writes, use the reserved absolute path literally.
+You must reserve before every shared edit
 regardless of hook availability; never approve your own production hooks.
 Before you Edit/Write any file under the actual workspace or an explicit shared root, use the same connection route
 selected above to take a reservation so another agent does not clobber it:

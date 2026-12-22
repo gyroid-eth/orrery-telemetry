@@ -105,7 +105,9 @@ _CLAUDE_CHROME_CHOICE_RE = re.compile(
 )
 _AGY_COMMAND_APPROVAL_CONTROLS = "↑/↓ Navigate · tab Amend · ctrl+g edit/expand command"
 AGY_MCP_APPROVAL_CONTROLS = "↑/↓ Navigate · tab Amend"
+AGY_FILE_APPROVAL_CONTROLS = "↑/↓ Navigate"
 AGY_URL_APPROVAL_TITLE = "Allow access to this URL?"
+AGY_FILE_APPROVAL_TITLE = "Allow access to this file?"
 # A narrow pane clips the trailing effort, e.g. "accept-edits · Gemini 4 Neon (Medium".
 _AGY_MCP_STATUS_KEY = re.compile(
     r"(?:auto|plan|accept-edits)·[^·]+·(?:low|medium|high|xhigh|max)")
@@ -372,6 +374,35 @@ def agy_mcp_approval(rows):
             and choices == [_agy_choice_key(choice) for choice in expected])
 
 
+def agy_file_approval(rows):
+    """Match Antigravity's current file access consent menu, including wraps."""
+    controls = _agy_controls_index(rows, AGY_FILE_APPROVAL_CONTROLS)
+    if controls is None:
+        controls = _agy_controls_index(rows, AGY_MCP_APPROVAL_CONTROLS)
+    if controls is None:
+        return False
+    menu = rows[:controls]
+    index = next((i for i in range(len(menu) - 1, 1, -1)
+                  if menu[i] == AGY_FILE_APPROVAL_TITLE), None)
+    if index is None:
+        return False
+    border = index - 1
+    while border >= 0 and not re.fullmatch(r"─{8,}", menu[border]):
+        border -= 1
+    if border < 1 or menu[border - 1] != "File access":
+        return False
+    if not any(row.strip() for row in menu[border + 1:index]):
+        return False
+    options = _AGY_APPROVAL_OPTION_BREAK_RE.split("\n".join(menu[index + 1:]))
+    choices = [_agy_choice_key(option.removeprefix("> ")) for option in options]
+    if sum(option.startswith("> ") for option in options) != 1 or len(choices) < 2:
+        return False
+    return (choices[0] == _agy_choice_key("1. Yes, allow access")
+            and choices[-1] == _agy_choice_key(f"{len(choices)}. No, deny access")
+            and all(re.fullmatch(rf"{num}\.(?:Yes|No),.+", choice)
+                    for num, choice in enumerate(choices[1:-1], 2)))
+
+
 def agy_command_approval(rows):
     """Match Antigravity's current command consent menu, including clipped footers."""
     controls = _agy_controls_index(
@@ -406,14 +437,15 @@ def current_modal_activity(current):
     # granted it shrinks to that setting and "Try again".
     if ("Computer use needs macOS permissions " in permission
             and " Open System Settings → " in permission
-            and permission.endswith(" Try again Enter to confirm · Esc to cancel")):
+            and permission.casefold().endswith(" try again enter to confirm · esc to cancel")):
         return "ask"
 
     # These footer controls must still be current. Looking at the last control
     # rather than reversing work/ask priority also preserves new work after an
     # answered modal that remains in the scrollback.
     rows = [row.strip() for row in current[-40:] if row.strip()]
-    if agy_url_approval(rows) or agy_mcp_approval(rows) or agy_command_approval(rows):
+    if (agy_url_approval(rows) or agy_mcp_approval(rows)
+            or agy_command_approval(rows) or agy_file_approval(rows)):
         return "ask"
     if approval_menu(current):
         return "ask"
@@ -454,7 +486,7 @@ def current_modal_activity(current):
 
 
 _APPROVAL_OPTION_RE = re.compile(r" {0,4}([❯›] )?([1-9])\. (\S.*)")
-_CLAUDE_APPROVAL_HINTS = {"Esc to cancel", "Tab to amend", "ctrl+x r to report unwanted prompt"}
+_CLAUDE_APPROVAL_HINTS = {"esc to cancel", "tab to amend", "ctrl+x r to report unwanted prompt"}
 
 
 def _approval_options(rows, cursor):
@@ -482,8 +514,8 @@ def approval_menu(current):
     footer = next(tail, "").strip()
     if _CODEX_APPROVAL_FOOTER.endswith(" " + footer):
         footer = f"{next(tail, '').strip()} {footer}"
-    hints = footer.split(" · ") if "Esc to cancel" in footer else ()
-    claude = "Esc to cancel" in hints and len(hints) == len(set(hints)) and _CLAUDE_APPROVAL_HINTS.issuperset(hints)
+    hints = [part.casefold() for part in footer.split(" · ")] if "esc to cancel" in footer.casefold() else []
+    claude = "esc to cancel" in hints and len(hints) == len(set(hints)) and _CLAUDE_APPROVAL_HINTS.issuperset(hints)
     if not (claude or _ASK_CODEX_RE.fullmatch(footer)) or len(current) - 1 in pane_fenced_rows(current):
         return None
     rows = list(islice(tail, 95))[::-1]

@@ -34,7 +34,11 @@ def approval_notifies_parent(text, program, tmp_path):
                                 lambda row, evidence: mail.append((row["parent"], evidence)) or "sent")
     sample = dict(name="ChildCurie", program=program, agent_id=2, project_key="/fixture",
                   generation="101:$1:17:23", parent="ParentNewton", human_wait=screen)
-    for capture in (0, 19, 20, 30):
+    wait = human_wait.wait_seconds(screen.kind)
+    for capture in (*range(0, wait, 10), wait - 1):
+        monitor.tick([{**sample, "capture_id": capture}])
+    assert not mail
+    for capture in (wait, wait + 10):
         monitor.tick([{**sample, "capture_id": capture}])
     assert mail == [("ParentNewton", screen)]
     return screen

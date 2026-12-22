@@ -821,6 +821,49 @@ deliver_worker "$1/777.signal" ProbeAgent 777 Sender "fixture" normal 0 "" 0 lea
     assert 0 < row["editor_blocked_since_epoch"] <= row["last_attempt_epoch"]
 
 
+def test_input_not_found_alone_opens_a_blocked_episode_and_clears_on_success(tmp_path):
+    source = WATCHER.read_text(encoding="utf-8")
+    script = _function(source, "state_mark_result") + _function(source, "deliver_worker") + r'''
+set -euo pipefail
+STATE_FILE="$1/state.json"
+STATE_DIR="$1"
+TMPDIR="$1"
+PERSISTENT_DELIVER="$1/missing-headless-helper"
+TMUX_TIMEOUT=5
+run_to() { shift; "$@"; }
+sleep() { :; }
+release_delivery_lease() { :; }
+log() { printf '%s\n' "$*"; }
+tmux() {
+    case "$1" in
+        list-sessions) echo ProbeAgent ;;
+        capture-pane) echo 'Antigravity' ;;
+        display-message) printf '300|$1|ProbeAgent|1700000000|%%1|400\n' ;;
+        show-environment) : ;;
+        submit-input)
+            if [[ -z "$REASON" ]]; then return 0; fi
+            printf '%s\n' "$REASON" >&2
+            return 3
+            ;;
+    esac
+}
+REASON="input_not_found"
+deliver_worker "$1/777.signal" ProbeAgent 777 Sender "fixture" normal 0 "" 0 lease "12:34:56:78"
+cp "$STATE_FILE" "$1/blocked.json"
+REASON=""
+deliver_worker "$1/777.signal" ProbeAgent 777 Sender "fixture" normal 0 "" 0 lease "12:34:56:78"
+'''
+    result = subprocess.run(["/bin/bash", "-c", script, "fixture", str(tmp_path)],
+                            capture_output=True, text=True, check=True, timeout=12)
+    assert "reason=input_not_found" in result.stdout
+    blocked = json.loads((tmp_path / "blocked.json").read_text())["ProbeAgent:777"]
+    assert blocked["wait_reason"] == "input_not_found"
+    assert 0 < blocked["editor_blocked_since_epoch"] <= blocked["last_attempt_epoch"]
+    cleared = json.loads((tmp_path / "state.json").read_text())["ProbeAgent:777"]
+    assert cleared["last_result"] == "success"
+    assert "editor_blocked_since_epoch" not in cleared
+
+
 def test_the_three_notice_shapes_keep_the_message_id_before_from(tmp_path):
     source = WATCHER.read_text(encoding="utf-8")
 

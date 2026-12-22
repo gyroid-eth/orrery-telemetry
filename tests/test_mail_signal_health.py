@@ -667,3 +667,124 @@ def test_a_notice_that_does_not_fit_is_reported_once_with_fit_wording(tmp_path, 
     assert '収まらず' in subject and '未送信' not in subject
     assert 'notice_will_not_fit' in body and '入力欄に収まらず' in body
     assert '入力欄は空です' not in body
+
+
+def test_input_not_found_reports_truthful_no_input_wording_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, '_human_wait_screen_state', {})
+    now, state_path, alerts = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'input_not_found')})
+    # High wait_count must not leak as a noisy retry count; show stop start time instead.
+    stored = server.mail_signals.read_notification_state(state_path)
+    stored['FixtureChild:7']['wait_count'] = 5483
+    state_path.write_text(json.dumps(stored))
+    server._scan_stuck_mail_drafts()
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+    subject, body = alerts[0]
+    assert '入力欄が開かず' in subject and '未送信' not in subject
+    assert 'input_not_found' in body and '入力欄が見つからない' in body
+    assert '入力欄は空です' not in body
+    assert '停止開始:' in body and '5483' not in body and '回。' not in body
+    expected_since = server.datetime.fromtimestamp(now - 90).astimezone().isoformat(timespec='seconds')
+    assert expected_since in body
+
+
+def test_recognized_human_wait_defers_no_input_and_never_silences_unknown_screens(tmp_path, monkeypatch):
+    from dashboard import human_wait
+
+    monkeypatch.setattr(server, '_human_wait_screen_state', {})
+    now, state_path, alerts = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 73, 'input_not_found')})
+    gen = '1:$1:200:100'
+    approval = human_wait.Screen('approval', ('tab to amend · esc to cancel',))
+
+    # 1. While human_wait recognizes the screen, no_input stays silent (no 73s alert, no claim).
+    server._record_human_wait_screens([dict(name='FixtureChild', parent='FixtureParent',
+                                            generation=gen, human_wait=approval)], now=now)
+    server._scan_stuck_mail_drafts()
+    assert alerts == []
+    assert 'stalled_alert_since' not in server.mail_signals.read_notification_state(state_path)['FixtureChild:7']
+
+    # 2. If the approval clears (Esc/Yes) before the watcher's next retry, stale pre-clear
+    # input_not_found attempts must not trigger a spurious alert.
+    server._record_human_wait_screens([dict(name='FixtureChild', parent='FixtureParent',
+                                            generation=gen, human_wait='clear')], now=now + 10)
+    server._scan_stuck_mail_drafts()
+    assert alerts == []
+
+    # 3. If the child is actually stuck on an unrecognized screen (human_wait=None) and the
+    # watcher fails again after clear, no_input fires so neither detector is silent.
+    stored = server.mail_signals.read_notification_state(state_path)
+    stored['FixtureChild:7'].update(last_attempt_epoch=now + 15, wait_count=4)
+    state_path.write_text(json.dumps(stored))
+    monkeypatch.setattr(server.time, 'time', lambda: now + 20)
+    server._record_human_wait_screens([dict(name='FixtureChild', parent='FixtureParent',
+                                            generation=gen, human_wait=None)], now=now + 20)
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+    assert '入力欄が開かず' in alerts[0][0]
+
+
+def test_recognized_human_wait_never_suppresses_draft_or_new_generation(tmp_path, monkeypatch):
+    from dashboard import human_wait
+
+    monkeypatch.setattr(server, '_human_wait_screen_state', {})
+    now, _state_path, alerts = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'draft_not_confirmed')})
+    approval = human_wait.Screen('approval', ('tab to amend · esc to cancel',))
+    server._record_human_wait_screens([dict(name='FixtureChild', parent='FixtureParent',
+                                            generation='1:$1:200:100', human_wait=approval)], now=now)
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1 and '未送信' in alerts[0][0]
+
+    # Generation mismatch must never suppress no_input either.
+    monkeypatch.setattr(server, '_human_wait_screen_state', {})
+    now2, _state_path2, alerts2 = _stalled_fixture(
+        tmp_path / 'gen', monkeypatch, {'FixtureChild:7': (7, 90, 'input_not_found')})
+    server._record_human_wait_screens([dict(name='FixtureChild', parent='FixtureParent',
+                                            generation='999:$9:200:100', human_wait=approval)], now=now2)
+    server._scan_stuck_mail_drafts()
+    assert len(alerts2) == 1 and '入力欄が開かず' in alerts2[0][0]
+
+
+def test_parentless_recognized_confirmation_defers_no_input_but_quota_and_unknown_do_not(tmp_path, monkeypatch):
+    from dashboard import human_wait
+
+    monkeypatch.setattr(server, '_human_wait_screen_state', {})
+    now, state_path, _alerts = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 73, 'input_not_found')})
+    monkeypatch.setattr(server, '_stall_parent', lambda *_: '')
+    desktop = []
+    monkeypatch.setattr(server, '_notify_stuck_mail_operator', lambda name: desktop.append(name) or 'desktop')
+    gen = '1:$1:200:100'
+    approval = human_wait.Screen('approval', ('tab to amend · esc to cancel',))
+    quota = human_wait.Screen('quota_limit', ('Antigravity CLI quota limit reached',))
+
+    # Parentless approval is handled by the sticker path -> defer no_input desktop notice.
+    server._record_human_wait_screens([dict(name='FixtureChild', parent='',
+                                            generation=gen, human_wait=approval)], now=now)
+    server._scan_stuck_mail_drafts()
+    assert desktop == []
+    assert 'stalled_alert_since' not in server.mail_signals.read_notification_state(state_path)['FixtureChild:7']
+
+    # Parentless quota_limit does NOT open a sticker -> once a new attempt fails, no_input fires.
+    stored = server.mail_signals.read_notification_state(state_path)
+    stored['FixtureChild:7'].update(last_attempt_epoch=now + 15, wait_count=4)
+    state_path.write_text(json.dumps(stored))
+    monkeypatch.setattr(server.time, 'time', lambda: now + 20)
+    server._record_human_wait_screens([dict(name='FixtureChild', parent='',
+                                            generation=gen, human_wait=quota)], now=now + 10)
+    server._scan_stuck_mail_drafts()
+    assert desktop == ['FixtureChild']
+
+    # Unrecognized screen (None) from the start on a parentless agent also fires no_input.
+    monkeypatch.setattr(server, '_human_wait_screen_state', {})
+    now2, _state_path2, _alerts2 = _stalled_fixture(
+        tmp_path / 'unknown', monkeypatch, {'FixtureChild:7': (7, 90, 'input_not_found')})
+    monkeypatch.setattr(server, '_stall_parent', lambda *_: '')
+    desktop2 = []
+    monkeypatch.setattr(server, '_notify_stuck_mail_operator', lambda name: desktop2.append(name) or 'desktop')
+    server._record_human_wait_screens([dict(name='FixtureChild', parent='',
+                                            generation=gen, human_wait=None)], now=now2)
+    server._scan_stuck_mail_drafts()
+    assert desktop2 == ['FixtureChild']
