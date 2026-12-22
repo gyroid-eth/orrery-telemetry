@@ -777,6 +777,44 @@ def test_peer_snapshot_blackhole_peer_fast_timeout_cooldown_and_isolation(
         httpd.server_close()
 
 
+@pytest.mark.parametrize("failure", [TimeoutError(), ConnectionRefusedError(), ssl.SSLError(),
+                                     server._PeerSnapshotError(403, "denied")])
+def test_only_timeouts_reuse_recent_display_roster(monkeypatch, tmp_path, failure):
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_CACHE", {})
+    monkeypatch.setattr(server, "_PEER_LAST_LIVE_ROSTER", {})
+    peer = {"label": "fixture", "base_url": "https://fixture.invalid", "cert_sha256": "a" * 64}
+    calls = []
+    now = [100.]
+    monkeypatch.setattr(server.time, "monotonic", lambda: now[0])
+
+    def fetch(*args):
+        calls.append(now[0])
+        if len(calls) > 1:
+            raise failure
+        return dict(machine_label="fixture", agents=[dict(name="Worker", running=True)],
+                    roster_observed=True, roster_stale=False, mail_instance_id="ab" * 16)
+
+    monkeypatch.setattr(server, "_mtls_get_peer_agents", fetch)
+    first = server._fetch_peer_roster({}, peer)
+    now[0] = 104.
+    result = server._fetch_peer_roster({}, peer)
+    if not isinstance(failure, TimeoutError):
+        assert result["state"] == "degraded" and result["stale"]
+        assert result["auth"] == ("verified" if isinstance(failure, ConnectionRefusedError) else "failed")
+        return
+    assert result == first
+    for instant in (106.9, 107., 109.9):
+        now[0] = instant
+        assert server._fetch_peer_roster({}, peer) == first
+    assert calls == [100., 104., 107.]
+    assert server._deadline_fallback_roster({}, peer) == first
+    now[0] = 110.
+    assert server._deadline_fallback_roster({}, peer)["state"] == "degraded"
+    assert server._fetch_peer_roster({}, peer)["stale"]
+    assert calls[-1] == 110.
+
+
 def test_peer_snapshot_stale_retention_backoff_recovery_and_singleflight(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -814,9 +852,9 @@ def test_peer_snapshot_stale_retention_backoff_recovery_and_singleflight(
     assert res_live["mail_instance_id"] == "cd" * 16
     assert state["calls"] == 1
 
-    # 2. Positive cache expires and peer sleeps -> stale retention + negative cache
+    # 2. A sleeping peer beyond the timeout grace enters normal backoff.
     cache_key = server._peer_cache_key({}, peer)
-    server._PEER_SNAPSHOT_CACHE[cache_key]["fetched_at"] -= (server._PEER_SNAPSHOT_TTL + 1.0)
+    server._PEER_SNAPSHOT_CACHE[cache_key]["fetched_at"] -= server._PEER_TIMEOUT_GRACE
     state["down"] = True
     res_deg = server._fetch_peer_roster({}, peer, 1010)
     assert state["calls"] == 2
