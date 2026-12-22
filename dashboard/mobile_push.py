@@ -579,6 +579,7 @@ class PushService:
                     reads.append((old.get('history_attempted',0),agent))
             for _,agent in sorted(reads,key=lambda item:item[0])[:8]:
                 if self.stop.is_set():return
+                if closed or self.clock()-observed>10:break
                 latest[agent['name']]=self._latest(agent['name'],require_tail=agent['act_state']!='work',closed=closed)
                 self.previous[identity(agent)]['history_attempted']=self.clock()
                 if not self._fresh(observed):return
@@ -623,7 +624,7 @@ class PushService:
                 fresh_id=event_id if event_id and event_id!='-' and event_id!=old['baseline'] else old['cycle']
                 self._event(agent,'reply',[act,fresh_id],body,act)
             elif act == 'wait' and old['armed']:
-                if agent['name'] in closed:
+                if closed:
                     self._event(agent,'finished',old['cycle'],'',act)
                     old['armed'] = False
                     continue
