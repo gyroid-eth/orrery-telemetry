@@ -898,6 +898,10 @@ def _launched(extra: str = "", *, keep_interop=False) -> str:
             args += ["--disallowed-tools", "mcp__computer-use"]
     settings_args = ["--settings", json.dumps(settings, separators=(",", ":"))]
     args = [*settings_args, *args] if sys.platform == "darwin" else [*args, *settings_args]
+    if "--disallowed-tools" in args:
+        args[args.index("--disallowed-tools") + 1] += "," + ",".join(child_tools.CLAUDE_EXTRAS)
+    else:
+        args += ["--disallowed-tools", ",".join(child_tools.CLAUDE_EXTRAS)]
     extra = " " + shlex.join([*args, *(["--chrome"] if chrome else [])])
     command = PRE_CHROME_INNER.replace('"${MCP_ARGS[@]}";', '"${MCP_ARGS[@]}"' + extra + ARGV_PROMPT + ";")
     return with_ego_environment(command, keep_interop=keep_interop)
@@ -913,6 +917,27 @@ def test_launcher_default_disables_the_claude_sandbox(tmp_path):
     assert result.returncode == 0, result.stderr
     assert _inner(env) == _launched()
     assert _records(env, "PlainChild") == []
+    flags = shlex.split(_inner(env))
+    assert flags.count("--disallowed-tools") == 1
+    denied = set(flags[flags.index("--disallowed-tools") + 1].split(","))
+    assert {"Workflow", "ScheduleWakeup", "ReportFindings", "ListAgents",
+            "Artifact", "ArtifactData", "ArtifactCheck", "ArtifactComments"} <= denied
+    assert {name for name in denied if name.startswith("mcp__claude-artifacts")} == {
+        "mcp__claude-artifacts__" + name for name in
+        ("get_artifact", "guide", "list_artifacts", "publish_files", "read_artifact")}
+    assert any("--tools claude-extras" in item for item in _new_session(env))
+
+
+def test_delegator_can_restore_claude_extras(tmp_path):
+    payload = {"tools": {"claude_extras": True}}
+    flags, error = server._spawn_tools_args(payload, "claude", False, "")
+    assert not error and flags == ("--tools", "claude-extras")
+    assert server._spawn_tools_args(payload, "codex", False, "")[1]
+    env, workdir = _env(tmp_path)
+    result = _launch(tmp_path, env, workdir, "ExtraChild", *flags)
+    assert result.returncode == 0, result.stderr
+    assert all(name not in _inner(env) for name in child_tools.CLAUDE_EXTRAS)
+    assert not any("--tools claude-extras" in item for item in _new_session(env))
 
 
 def test_defaults_keep_available_browser_and_omit_only_unavailable_tools(tmp_path):
