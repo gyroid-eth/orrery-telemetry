@@ -425,7 +425,7 @@ No extra tools or special arguments are required:
 
 ### Isolated Loopback Verification Harness
 
-Run a self-contained two-server mTLS loopback check (never touching `~/.agentstack`, repo root, or live ports `8765`/`8770`/`8791`/`18765`/`18766`/`18767`/`8781`/`9443`). Each isolated server reads its own dashboard URL (normally nothing listens there) and never queries the live dashboard on `8770`. Run it from the ORRERY Telemetry source folder:
+Run a self-contained two-server mTLS loopback check (never touching `~/.agentstack`, repo root, or live ports `8765` (older explicit Mail) / `8770` (Dashboard) / `8791` (cockpit) / `18765` (default Mail for new installs) / `18766`–`18767` (peer mTLS) / `8781` (Mobile Relay) / `9443` (Tailscale Serve)). Each isolated server reads its own dashboard URL (normally nothing listens there) and never queries the live dashboard on `8770`. Run it from the ORRERY Telemetry source folder:
 
 ```bash
 ./scripts/peer-mail-isolated-pair.sh self-test-loopback

@@ -57,7 +57,7 @@ Meta Muse の Custom Connector は OpenAI dot と同じ `dot_server` / `dot_bind
 
 以下は汎用のプレースホルダだけを使う。`<checkout-root>` はリポジトリの置き場所、`<project-key>` は `project` スコープなら exact project、`instance` スコープなら `canonical_project_key`、`<muse-name>` は ASCII 英字で始まる正規の名前、`<mail-instance-id>` は Mail の固定 ID、`<tunnel-host>` は公開 HTTPS トンネルのホスト名（ポート表記なし、または `:443` なしの実 `Host` ヘッダ値）、`<recipient-name>` はテスト宛先の名前だ。値は推測せず、運用中の環境で確認したものを使う。
 
-共通の環境変数は次のとおりだ。ポート `8793` は空きポートの例で、live の `8765`・`8770`・`8781`・`8791`・`18765` は待受に使わない。使う前に `lsof -nP -iTCP:8793 -sTCP:LISTEN` などで空きを確認する。Windows WSL2 でも Linux 側のシェルで同様に実行する。
+共通の環境変数は次のとおりだ。ポート `8793` は空きポートの例で、live の `8765`（旧来の明示指定 Mail）・`8770`（Dashboard）・`8781`（Mobile Relay）・`8791`（cockpit）・`18765`（新規インストールの既定 Mail）は待受に使わない（`chatgpt_mcp` 自体の `DEFAULT_PORT` は `8792`）。使う前に `lsof -nP -iTCP:8793 -sTCP:LISTEN` などで空きを確認する。Windows WSL2 でも Linux 側のシェルで同様に実行する。
 
 ```sh
 umask 077
