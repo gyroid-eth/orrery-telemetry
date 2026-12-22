@@ -11242,6 +11242,8 @@ _rt_lock = threading.Lock()
 # Kept separately so provider-specific evidence does not change runtime parsing.
 _provider_captures: dict[str, tuple[str, float, dict]] = {}
 _human_wait_captures: dict[str, tuple[str, float, dict]] = {}
+# Maps agent name -> (human_wait_generation, active_bool, cleared_epoch_or_None).
+_human_wait_screen_state: dict[str, tuple[str, bool, float | None]] = {}
 _provider_monitor = None
 _provider_thread = None
 _provider_stop = threading.Event()
@@ -11592,6 +11594,38 @@ def _send_stuck_mail_notice(name, signal, *, subject, body):
     return status
 
 
+def _record_human_wait_screens(humans, *, now: float | None = None):
+    """Track child sessions currently on a screen recognized by human_wait."""
+    seen_at = time.time() if now is None else now
+    active = {
+        row["name"]: row["generation"] for row in humans
+        if row.get("parent") and isinstance(row.get("human_wait"), human_wait.Screen)
+    }
+    with _rt_lock:
+        for name, (gen, was_active, cleared_at) in list(_human_wait_screen_state.items()):
+            if name in active:
+                continue
+            if was_active:
+                _human_wait_screen_state[name] = (gen, False, seen_at)
+            elif cleared_at is None or seen_at - cleared_at > mail_signals.STALLED_OBSERVATION_TTL:
+                del _human_wait_screen_state[name]
+        for name, gen in active.items():
+            _human_wait_screen_state[name] = (gen, True, None)
+
+
+def _human_wait_owns_no_input(agent: str, session: dict, items: list) -> bool:
+    """True when human_wait owns this child's screen (or just cleared before the watcher retried)."""
+    with _rt_lock:
+        state = _human_wait_screen_state.get(agent)
+    if not state or state[0] != _human_wait_generation(session):
+        return False
+    _gen, active, cleared_at = state
+    if active:
+        return True
+    latest_attempt = max(int(entry.get("last_attempt_epoch") or 0) for _, entry in items)
+    return cleared_at is not None and latest_attempt <= cleared_at
+
+
 def _scan_stuck_mail_drafts():
     now = time.time()
     state = mail_signals.read_notification_state(NOTIFY_STATE_FILE)
@@ -11631,37 +11665,39 @@ def _scan_stuck_mail_drafts():
             continue
         recipients.setdefault(signal.agent, []).append((signal, entry))
     for agent, items in recipients.items():
-        episode = min(entry["editor_blocked_since_epoch"] for _, entry in items)
-        # One notice per recipient for the whole unresolved episode, even when
-        # several of its notifications failed independently.
-        if not mail_signals.update_stalled_alert(NOTIFY_STATE_FILE, agent, episode, now):
-            continue
         order = {'draft': 0, 'fit': 1, 'no_input': 2, 'unconfirmed': 3}
         ranked = sorted(items, key=lambda item: order[mail_signals.stalled_kind(item[1])])
         signal, entry = ranked[0]
         kind = mail_signals.stalled_kind(entry)
+        if kind == 'no_input' and _human_wait_owns_no_input(agent, sessions[agent], items):
+            continue
+        episode = min(item["editor_blocked_since_epoch"] for _, item in items)
+        # One notice per recipient for the whole unresolved episode, even when
+        # several of its notifications failed independently.
+        if not mail_signals.update_stalled_alert(NOTIFY_STATE_FILE, agent, episode, now):
+            continue
         reason = entry.get("wait_reason") or "unknown"
-        attempts = max(int(item.get("wait_count") or 0) for _, item in items)
+        since_text = datetime.fromtimestamp(episode).astimezone().isoformat(timespec="seconds")
         if kind == 'draft':
             subject = f"{agent} の端末入力欄に未送信の Mail 通知が残っています"
             body = ("Mail の通知が端末入力欄に残ったままで、送信を確認できません。"
-                    f"理由: {reason}、{attempts} 回。"
+                    f"理由: {reason}、停止開始: {since_text}。"
                     "Dashboard または Cockpit で宛先を確認できます。")
         elif kind == 'fit':
             subject = f"{agent} の Mail 通知が入力欄に収まらず届いていません"
             body = ("Mail の通知が端末の入力欄に収まらず、送信できません。"
-                    f"理由: {reason}、{attempts} 回。"
+                    f"理由: {reason}、停止開始: {since_text}。"
                     "入力欄を広げるか、通知を短くしてください。"
                     "Dashboard または Cockpit で宛先を確認できます。")
         elif kind == 'no_input':
             subject = f"{agent} の端末で入力欄が開かず Mail 通知が届いていません"
             body = ("端末の入力欄が見つからない、または別の画面で止まっているため Mail 通知を送れていません。"
-                    f"理由: {reason}、{attempts} 回。"
+                    f"理由: {reason}、停止開始: {since_text}。"
                     "Dashboard または Cockpit で宛先を確認できます。")
         else:
             subject = f"{agent} の Mail 通知が届いたか確かめられません"
             body = ("Mail の通知を端末へ送りましたが、届いたか確認できません。"
-                    f"理由: {reason}、{attempts} 回。入力欄は空です。"
+                    f"理由: {reason}、停止開始: {since_text}。入力欄は空です。"
                     "Dashboard または Cockpit で宛先を確認できます。")
         _send_stuck_mail_notice(agent, signal, subject=subject, body=body)
 
@@ -11676,16 +11712,20 @@ def _start_provider_stall_monitor():
     waits = human_wait.Monitor(Path(RUNTIME_DIR) / "human-waits.json", _human_wait_send)
 
     def observe():
-        try:
-            _scan_stuck_mail_drafts()
-        except (OSError, ValueError):
-            logging.exception("Stuck Mail draft observation failed")
         humans = []
         capacity = _provider_stall_samples(humans)
         try:
             waits.tick(humans)
         except (OSError, ValueError):
             logging.exception("Human-wait observation failed")
+            with _rt_lock:
+                _human_wait_screen_state.clear()
+        else:
+            _record_human_wait_screens(humans)
+        try:
+            _scan_stuck_mail_drafts()
+        except (OSError, ValueError):
+            logging.exception("Stuck Mail draft observation failed")
         return capacity
 
     _provider_thread = threading.Thread(target=_provider_monitor.run,
