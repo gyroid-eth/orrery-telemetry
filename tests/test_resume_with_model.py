@@ -65,6 +65,7 @@ def stopped(request, monkeypatch, tmp_path):
 def test_each_harness_resumes_on_the_chosen_model(stopped):
     result = server.do_jump(stopped.name, model="next-model", open_terminal=False)
     assert result["ok"] and result["model"] == "next-model" and "warning" not in result
+    assert result["effort"] == "default"
     flagged = stopped.program in FLAGGED  # The others read their saved launch.
     assert stopped.resumed == [("next-model", None) if flagged else (None, "next-model")]
     assert stopped.spawned[0]["dry_run"] is True and stopped.spawned[0]["standalone"] is True
@@ -73,6 +74,13 @@ def test_each_harness_resumes_on_the_chosen_model(stopped):
         saved = stopped.saved()
         assert saved["url_key"] == "old-server" and "effort" not in saved
         assert ("model_switch" in saved) is (stopped.program == "dsh")
+
+
+def test_the_answer_names_an_effort_only_when_the_start_gets_it(stopped, monkeypatch):
+    monkeypatch.setattr(server, "do_spawn", lambda payload, **_k: {"ok": True, "model": payload["model"], "effort": "high"})
+    result = server.do_jump(stopped.name, model="next-model", open_terminal=False)
+    assert result["effort"] == ("default" if stopped.program in FLAGGED else "high")
+    assert stopped.program in FLAGGED or stopped.saved()["effort"] == "high"
 
 
 def test_an_open_agent_is_refused_and_nothing_changes(stopped):

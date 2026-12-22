@@ -13325,7 +13325,8 @@ def _jump_with_model(session, module, model, *, open_terminal):
     flag = {} if document or program == "antigravity" else {"launch_model": chosen["model"]}
     result = _do_jump(session, open_terminal=open_terminal, **flag)
     if result.get("ok"):
-        result["model"] = chosen["model"]
+        # Claude and Codex get only the model as a flag, so their CLI picks the effort.
+        result.update(model=chosen["model"], effort="default" if flag else chosen["effort"] or "default")
         if program in {"claude", "claude-code"} and _claude_asks_first(session):
             result["warning"] = "; ".join(filter(None, (
                 result.get("warning"), "Permissions are now in manual mode: the agent stops and asks before edits and commands")))
