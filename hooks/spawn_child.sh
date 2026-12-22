@@ -2191,6 +2191,48 @@ claude_prompt_echo_head() {
     printf '%s%s' "${first_line%%"$child_name"*}" "$child_name"
 }
 
+# True when the bottom of the pane shows Claude's live empty composer box
+# (horizontal rule / empty "❯" / horizontal rule) with an active-turn
+# "esc to interrupt" status bar below the closing rule and no confirm/cancel
+# dialog footer below the closing rule.
+claude_working_composer_present() {
+    printf '%s\n' "$1" | pane_normalize_nbsp | LC_ALL=C awk '
+        function trim(t) { sub(/^[[:space:]]+/, "", t); sub(/[[:space:]]+$/, "", t); return t }
+        function is_rule(t,   s) {
+            s = trim(t)
+            # U+2500 (─) and U+2501 (━) are 3 UTF-8 bytes each; require >= 8 chars.
+            return (length(s) >= 24 && s ~ /^(\342\224\200|\342\224\201)+$/)
+        }
+        {
+            if (trim($0) != "") nb[++m] = $0
+        }
+        END {
+            if (m < 4) exit 1
+            start = (m > 8 ? m - 8 : 1)
+            glyph = "\342\235\257"   # U+276F
+            bot = 0
+            for (i = m - 1; i >= start + 1; i--) {
+                if (trim(nb[i]) == glyph && is_rule(nb[i - 1]) && is_rule(nb[i + 1])) {
+                    bot = i + 1
+                    break
+                }
+            }
+            if (bot == 0) exit 1
+            active = 0
+            for (i = bot + 1; i <= m; i++) {
+                t = tolower(trim(nb[i]))
+                if (t ~ /^enter[[:space:]]+(to[[:space:]]+)?confirm([[:space:]]|$)/ ||
+                    t ~ /^esc[[:space:]]+(to[[:space:]]+)?(cancel|exit)([[:space:]]|$)/) {
+                    exit 1
+                }
+                if (t ~ /(^|[[:space:]]|\302\267|\342\200\242)esc to interrupt([[:space:]]|\302\267|\342\200\242|$)/) {
+                    active = 1
+                }
+            }
+            exit (active ? 0 : 1)
+        }'
+}
+
 wait_for_claude_ready() {
     local session_name="$1" log_prefix="$2"
     local waited=0 pane_text="" last_seen="" trust_attempts=0 trust_max=5 choice_since=-1 state last choice_kind
@@ -2205,6 +2247,7 @@ wait_for_claude_ready() {
         # Keep the last screen actually seen: once the session is gone, the
         # capture fails and would leave an empty record.
         [[ -n "$pane_text" ]] && last_seen="$pane_text"
+        pane_text="$(printf '%s' "$pane_text" | pane_normalize_nbsp)"
         answered=false
         claude_answered_launch_prompt "$pane_text" && answered=true
         pane_text="$(claude_strip_prompt_echo "$pane_text")"
@@ -2261,6 +2304,14 @@ wait_for_claude_ready() {
         fi
         state=starting
         if [[ "$choice_kind" == other ]]; then
+            # An active turn behind an empty composer box ("esc to interrupt")
+            # can still leave a non-matching "❯" line visible above (scrolled
+            # prompt echo, NBSP/wrapping mismatch, or tool output). Never abort
+            # a child that is already working.
+            if claude_working_composer_present "$pane_text"; then
+                choice_since=-1
+                return 0
+            fi
             state=choice
             [[ $choice_since -lt 0 ]] && choice_since=$waited
             if [[ $((waited - choice_since)) -ge $CLAUDE_CHOICE_WAIT_MAX ]]; then
