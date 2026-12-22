@@ -343,7 +343,7 @@ If neither launchd nor systemd is available, the installer says so explicitly
 rather than skipping quietly, because a missing autostart is invisible until the
 machine actually reboots. That is not hypothetical: on 2026-08-16 a reboot on the
 maintainer's Mac came back with the dashboard running, no mail server, and a
-stale legacy service holding port 8765 — every agent registered afterwards wrote
+stale legacy service holding port 8765 (new installs default to `18765`, while older installs may still use an explicit `8765` endpoint) — every agent registered afterwards wrote
 to the wrong database, and nothing reported an error.
 
 `agentstack-uninstall` removes the trigger — both the launchd/systemd job and the

@@ -55,7 +55,7 @@ Automatic notifications for `orrery.mail.received` send only metadata to OpenAI/
 
 Use generic placeholders only. `<checkout-root>` is the repository location, `<project-key>` is the exact project for `project` scope or `canonical_project_key` for `instance` scope, `<dot-name>` is a canonical name starting with an ASCII letter, `<mail-instance-id>` is the pinned Mail ID, and `<recipient-name>` and `<machine-label>` are the test recipient's name and machine label. Never guess values; use those confirmed in the running environment.
 
-The shared environment variables follow. Port `8793` is an example free port; do not use the live ports `8765`, `8770`, `8781`, `8791`, or `18765` for listening. Check availability first, for example with `lsof -nP -iTCP:8793 -sTCP:LISTEN`.
+The shared environment variables follow. Port `8793` is an example free port; do not use the live ports `8765` (older explicit Mail), `8770` (Dashboard), `8781` (Mobile Relay), `8791` (cockpit), or `18765` (default Mail for new installs) for listening (`chatgpt_mcp` itself uses `DEFAULT_PORT = 8792`). Check availability first, for example with `lsof -nP -iTCP:8793 -sTCP:LISTEN`.
 
 ```sh
 umask 077

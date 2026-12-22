@@ -340,7 +340,7 @@ launchd も systemd も使えない場合、installer は黙って skip する�
 なく明示的にそう伝えます。autostart の欠落は、machine が実際に reboot
 するまで見えないからです。これは仮定の話ではありません。2026-08-16、
 maintainer の Mac で reboot した後、dashboard は動いているのに mail
-server はなく、古い legacy service が port 8765 を握ったままでした——
+server はなく、古い legacy service が port 8765 を握ったままでした（新規インストールでは既定ポートは `18765` で、旧来の環境では明示指定の `8765` が残る場合があります）——
 その後に登録されたすべての agent は間違った database に書き込み、何も
 error を報告しませんでした。
 

@@ -57,7 +57,7 @@ Other protections and limits:
 
 Use generic placeholders only: `<checkout-root>` is the repository directory, `<project-key>` is the exact project for `project` scope or `canonical_project_key` for `instance` scope, `<muse-name>` is a canonical ASCII-leading name, `<mail-instance-id>` is the pinned Mail ID, `<tunnel-host>` is the public HTTPS tunnel hostname (exact `Host` header value), and `<recipient-name>` is the test recipient name. Never guess values; use those confirmed in the running environment.
 
-Shared environment variables (port `8793` is an example free port; never listen on live `8765`, `8770`, `8781`, `8791`, or `18765`, and check availability with `lsof -nP -iTCP:8793 -sTCP:LISTEN` first; run from your WSL2 shell on Windows or terminal on macOS):
+Shared environment variables (port `8793` is an example free port; never listen on live `8765` (older explicit Mail), `8770` (Dashboard), `8781` (Mobile Relay), `8791` (cockpit), or `18765` (default Mail for new installs); `chatgpt_mcp` itself uses `DEFAULT_PORT = 8792`; check availability with `lsof -nP -iTCP:8793 -sTCP:LISTEN` first; run from your WSL2 shell on Windows or terminal on macOS):
 
 ```sh
 umask 077

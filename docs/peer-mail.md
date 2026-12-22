@@ -427,7 +427,7 @@ ORRERY Mail は既定で Peer Mail が **オフ** であり、MCP ツール一�
 
 ### 隔離ループバック検証ハーネス
 
-稼働中の `~/.agentstack` やライブポート（`8765` / `8770` / `8791` / `18765` / `18766` / `18767` / `8781` / `9443`）に一切触れず、一時ディレクトリ上で 2 台の隔離 Mail サーバーを起動して送受信・`.signal`・返信を一貫検証できます。隔離サーバーはそれぞれ自分専用の（通常は動いていない）dashboard の URL を読み、稼働中の dashboard（`8770`）には問い合わせません。ORRERY Telemetry のソースフォルダーで実行します。
+稼働中の `~/.agentstack` やライブポート（`8765` 旧来の明示指定 Mail / `8770` Dashboard / `8791` cockpit / `18765` 新規インストールの既定 Mail / `18766`・`18767` peer mTLS / `8781` Mobile Relay / `9443` Tailscale Serve）に一切触れず、一時ディレクトリ上で 2 台の隔離 Mail サーバーを起動して送受信・`.signal`・返信を一貫検証できます。隔離サーバーはそれぞれ自分専用の（通常は動いていない）dashboard の URL を読み、稼働中の dashboard（`8770`）には問い合わせません。ORRERY Telemetry のソースフォルダーで実行します。
 
 ```bash
 ./scripts/peer-mail-isolated-pair.sh self-test-loopback
