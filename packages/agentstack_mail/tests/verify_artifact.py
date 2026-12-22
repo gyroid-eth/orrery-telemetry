@@ -1162,10 +1162,7 @@ WHEEL_REQUIRED_SUFFIXES = {
     "agentstack_mail/fixtures/compatibility-tools-v1.json",
     f"agentstack_mail/fixtures/{DIVERGENCE_MANIFEST}",
     "agentstack_mail/fixtures/live-tools-list.json",
-    "agentstack_mail/fixtures/namespace-tools-v2.json",
-    "agentstack_mail/fixtures/namespace-plan-v1.json",
     "agentstack_mail/fixtures/absolute-reservations-v1.json",
-    "agentstack_mail/fixtures/namespace-state-v2.json",
     "agentstack_mail/fixtures/namespace-legacy-delivery-v1.sql",
     "agentstack_mail/screen_schemas.json",
     "agentstack_mail/screen_schemas.LICENSE",
@@ -1173,7 +1170,6 @@ WHEEL_REQUIRED_SUFFIXES = {
 
 SDIST_REQUIRED_SUFFIXES = {
     "/tests/fixtures/namespace_state.py",
-    "/fixtures/namespace-state-v2.json",
     "/fixtures/namespace-legacy-delivery-v1.sql",
     "/AGENTSTACK_LICENSE",
     "/UPSTREAM_LICENSE",
@@ -1183,8 +1179,6 @@ SDIST_REQUIRED_SUFFIXES = {
     "/fixtures/compatibility-tools-v1.json",
     f"/fixtures/{DIVERGENCE_MANIFEST}",
     "/fixtures/live-tools-list.json",
-    "/fixtures/namespace-tools-v2.json",
-    "/fixtures/namespace-plan-v1.json",
     "/fixtures/absolute-reservations-v1.json",
     "/pyproject.toml",
     "/tests/test_decision_manifest.py",
