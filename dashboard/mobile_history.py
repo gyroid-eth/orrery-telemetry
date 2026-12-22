@@ -309,6 +309,8 @@ def project_event(raw, text_limit=MAX_TEXT, mail_limit=MAX_MAIL_BODY, issue=None
             raw.get('step_boundary') is True and kind == 'text' and role == 'user'):
         # System notices are displayed as tools, so retain their boundary here.
         result['step_boundary'] = True
+    if kind == 'text' and role == 'user' and (raw.get('queue_delivery') or raw.get('queue_attachment')):
+        result['joined'] = True  # Claude took these words during a running turn.
     if raw.get('step_wrapper') is True and kind == 'tool':
         result['step_wrapper'] = True
     mail = [m for m in (project_mail(x, mail_limit) for x in (raw.get('mail') or [])[:8]) if m] if isinstance(raw.get('mail'), list) else []

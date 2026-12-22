@@ -2135,7 +2135,13 @@ function voiceReply(item,promptExpired=false){
     if(turn.id===null&&!turn.replies.length)turn.id=id;
     else if(id!==turn.id)turn.ended=true;
    }else if(turn.id===null||!id||id===turn.id)turn.ended=true;
-  }else if(e.kind==='text'&&e.role==='user')turn.ended=true;
+  }else if(e.kind==='text'&&e.role==='user'){
+   // Words that the agent takes while it works do not end its turn: the reply
+   // that follows still answers the speech. A sticker's answer never starts
+   // another conversation. Only one more spoken question takes over.
+   if(/ \[Voice [a-f0-9]{8} · /.test(e.text)||
+      !(e.text.startsWith('[Sticker] ')||e.joined===true||turn.id!==null))turn.ended=true;
+  }
   else if(e.kind==='text'&&e.variant!=='update'&&e.text?.trim()&&!item.before.has(e.id)){
    const copy=e.ts+'\n'+e.text;
    if(!turn.seen.has(copy))turn.replies.push(e.text.trim());

@@ -467,7 +467,7 @@ def test_unread_replies_are_logged_outside_playback(capsys):
 @pytest.mark.parametrize('case', ['single', 'together', 'apart', 'scrolled', 'burst', 'notice', 'offline', 'noise', 'echo', 'question',
                                   'talking', 'recognition', 'interrupt', 'reread', 'whole',
                                   'hidden', 'flicking', 'waiting', 'network', 'unsent', 'blocked', 'voices', 'stays_closed', 'long',
-                                  'language', 'hearing'])
+                                  'language', 'hearing', 'joined'])
 def test_converse_reads_every_reply(case):
     if not shutil.which('node'):
         pytest.skip('Node required')

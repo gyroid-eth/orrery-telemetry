@@ -329,6 +329,23 @@ const cases={
   await p.talk('How is it?');await p.until(()=>p.speaking);await p.over(false);await p.pass(30000);
   assert.deepEqual(p.heard,['Checking now.','It is done.']);
  },
+ // A sticker's answer, or typed words that join the turn, arrive before the reply.
+ async joined(){
+  for(const [text,extra,steps] of [['[Sticker] Yes',{},false],['[Sticker] Yes',{},true],['Also this',{joined:true},false],['Also this',{},true]]){
+   for(const at of [1000,4000]){
+    const p=phone({steps});await p.open();
+    p.agent.plan([[2400,'say','Checking now.'],[500,'tools',2],[5000,'say','It is done.']]);
+    await p.talk('How is it?');await p.pass(at);p.write('text','user',text,extra);await p.pass(40000);
+    assert.deepEqual(p.heard,['Checking now.','It is done.'],JSON.stringify([text,extra,steps,at,p.log]));
+   }
+  }
+  // Typed words that start their own turn, and speech from another device, take over.
+  for(const [text,extra] of [['Something else',{}],['Other [Voice 0123abcd · Reply briefly.]',{joined:true}]]){
+   const p=phone();await p.open();p.agent.plan([[6000,'say','Not for this phone.']]);
+   await p.talk('How is it?');await p.pass(3000);p.write('text','user',text,extra);await p.pass(30000);
+   assert.deepEqual(p.heard,[],text);
+  }
+ },
  // A new question ends the replies to the earlier one.
  async question(){
   const p=phone();await p.open();
@@ -449,12 +466,14 @@ const cases={
    [{name:'MistyPlanck',scientists,voices:{off:true,own}},'Preston'],
    [{name:'MistyPlanck@studio',scientists,voices:{off:false,own}},'Preston+Planck'],
    [{name:'MistyPlanck',remote:true,scientists,voices:{off:false,own}},'Preston+Planck'],
-   [{name:'MistyPlanck',scientists,demo:true},'Preston+Planck'],
    [{name:'MistyPlanck',scientists,demo:'MistyPlanck'},'Preston'],
   ]){
-   const p=phone(options);await p.open();p.agent.plan([[2400,'say','It is done.']]);
-   await p.talk('How is it?');await p.pass(20000);
-   assert.deepEqual(p.spoke,[voice],JSON.stringify(options));
+   // Demo hides words. It changes no voice, unless the name itself is hidden.
+   for(const demo of options.demo?[options.demo]:[false,true]){
+    const p=phone({...options,demo});await p.open();p.agent.plan([[2400,'say','It is done.']]);
+    await p.talk('How is it?');await p.pass(20000);
+    assert.deepEqual(p.spoke,[voice],JSON.stringify({...options,demo}));
+   }
   }
  },
  // Never continue with another agent, reopen an unused session, or resume Dictation.
