@@ -1071,12 +1071,26 @@ def codex_child_instructions(home, project):
     data = engine.target.read_bytes()
     if block_bytes(data) != engine.block:
         return None
+    instance = instance_scope_active(engine.install)
     short = render('harness', engine.project_template, str(engine.install), engine.project,
-                   instance=instance_scope_active(engine.install))
-    # Codex reservations are released manually, unlike native harness hooks.
-    start = short.index(b'By default, the hook automatically releases')
-    end = short.index(b'\n\n', start)
-    short = short[:start] + b'Release all reservations yourself, including shell edits.' + short[end:]
+                   instance=instance)
+    # Adapt only this launch copy. The other providers also use the shared
+    # template to recognise their installed instructions during updates.
+    def paragraph(text, prefix, replacement):
+        start = text.index(prefix)
+        return text[:start] + replacement + text[text.index(b'\n\n', start):]
+
+    short = paragraph(short, b'Use your canonical task', b"""Use the canonical task or runtime binding's identity, program and model.
+Stay on task. If identity or connection is unresolved, stop coordination and
+report the exact failure to your parent or operator. Editing guards still apply.""")
+    release = b'Release all reservations yourself, including shell edits.'
+    if not instance:
+        release += b'\n\nOn conflict, stop and coordinate with the holder.'
+    short = paragraph(short, b'By default, the hook automatically releases', release)
+    short = paragraph(short, b'## Messaging Other Agents', b"""## Messaging Other Agents
+
+Never type into another agent's pane (including `tmux send-keys`). Use ORRERY Mail `send_message`.""")
+    short = paragraph(short, b'Use a documented wait', b'No polling, custom watchers or pane input.')
     rules = b"""
 For a task sent by Mail, fetch only your own inbox with bodies. On identity mismatch
 stop and report expected and actual non-secret identities. An empty inbox is normal.
