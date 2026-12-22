@@ -8,9 +8,9 @@ const source=name=>readFileSync(new URL('../dashboard/mobile/'+name,import.meta.
 const voice=source('reader_voice.js'),conversation=source('conversation.js');
 const START=Date.parse('2030-01-01T10:00:00Z');
 
-export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atlas',remote=false,demo=false}={}){
+export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atlas',remote=false,demo=false,marks=false,language}={}){
  let now=START,serial=0;
- const timers=new Map(),log=[],heard=[],started=[],spoke=[],sent=[],record=[];
+ const timers=new Map(),log=[],heard=[],started=[],spoke=[],sent=[],record=[],commands=[];
  const setTimeout=(f,ms=0)=>{timers.set(++serial,{at:now+Math.max(0,ms),f});return serial};
  const clearTimeout=id=>timers.delete(id);
  const settle=async()=>{for(let i=0;i<25;i++)await null};
@@ -94,7 +94,8 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   send(data){
    if(typeof data!=='string'||!online)return;
    if(data.startsWith('diag:'))log.push([Math.round((now-START)/1000),data.slice(5)]);
-   else if(data==='tts:on')event({tts:'ready',...scientists&&{scientists}});
+   else if(data==='tts:on')event({tts:'ready',...scientists&&{scientists},...marks&&{marks}});
+   else if(/^(language|mark):/.test(data))commands.push(data);
    else if(['playback','barge_in','playback_end'].includes(data)){generation++;clips=[]}
    else if(data.startsWith('tts:say:')){
     text=data.split(':').slice(3).join(':');started.push(text);spoke.push(data.split(':')[2]);
@@ -109,7 +110,9 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   return {getTracks:()=>[track],getAudioTracks:()=>[track]};
  };
  const listeners={},on=(name,f)=>(listeners[name]??=[]).push(f),fire=name=>{for(const f of listeners[name]||[])f()};
- const page_={document:{hidden:false,createElement:()=>new Element(),addEventListener:on},
+ const saved=new Map(language?[['orrery.mobile.voice-language',language]]:[]);
+ const page_={localStorage:{getItem:key=>saved.get(key)??null,setItem:(key,value)=>saved.set(key,value)},
+  document:{hidden:false,createElement:()=>new Element(),addEventListener:on},
   navigator:{mediaDevices:{getUserMedia:async()=>open()},
    wakeLock:{request:async()=>{locks++;return {release:async()=>{locks--}}}},languages:['ja']},location:{host:'reader',protocol:'https:'},
   isSecureContext:true,addEventListener:on,crypto:globalThis.crypto,setTimeout,clearTimeout,Date:Clock,WebSocket,
@@ -151,6 +154,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
  const dock=new Element(),row=new Element();ui.mount(dock,row);
  const find=(node,title)=>node.title===title?node:node.children?.map(x=>find(x,title)).find(Boolean);
  const click=title=>(find(dock,title)||find(row,title)).onclick();
+ const texts=node=>[node.textContent,...(node.children||[]).flatMap(texts)].filter(Boolean);
  const frame=voiced=>{const data=new Uint8Array(641);data[0]=voiced;return data.buffer};
  // The microphone delivers 20 ms frames all the time.
  let voiced=0;
@@ -160,7 +164,9 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
  })();
  const sound=async(ms,on=1)=>{voiced=on;await pass(ms);voiced=0};
  return {
-  pass,agent,log,heard,started,spoke,sent,record,sound,write,
+  pass,agent,log,heard,started,spoke,sent,record,sound,write,commands,
+  get screen(){return texts(dock)},
+  tell:value=>listen(JSON.stringify({generation:capture.generation,...value})),
   get play(){return play},get now(){return now-START},get speaking(){return !!source},get active(){return ui.active()},
   get microphones(){return microphones},get locks(){return locks},get connections(){return connections.length},
   set online(v){online=v},set history(v){history=v},set blocked(v){blocked=v},set recipient(v){recipient=v},click,
@@ -169,9 +175,9 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   show(){page_.document.hidden=false;visits++;fire('visibilitychange')},set steer(v){steer=v},set page(v){page=v},set older(v){older=v},
   async open(){click('Start voice');await pass(100);click('Converse');await pass(100)},
   // Talk for a moment. The gateway answers with the words, or with nothing for noise.
-  async talk(words,ms=1000,recognition=500){
+  async talk(words,ms=1000,recognition=500,note={}){
    await sound(ms);await sound(1000+recognition,0);
-   if(words){listen(JSON.stringify({generation:capture.generation,text:words}));await pass(10)}
+   if(words){listen(JSON.stringify({generation:capture.generation,text:words,...note}));await pass(10)}
   },
   // Sound over a playing reply. The worklet reports it, then confirms speech or an echo.
   async over(confirmed=true){
@@ -187,6 +193,45 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
 }
 
 const cases={
+ // Speech in another language than the chosen one: said once, never switched by itself.
+ async language(){
+  const spokenJa='日本語に聞こえます。画面で切り替えられます。',shown='日本語に聞こえます';
+  const p=phone({language:'en',scientists:['Planck'],name:'VastPlanck'});await p.open();p.commands.length=0;
+  p.agent.plan([[2400,'say','It is done.'],[3000,'say','One more.']]);p.agent.plan([[2400,'say','Again.']]);
+  await p.talk('one',1500,500,{sounds:'ja'});
+  assert.ok(p.screen.includes(shown)&&p.screen.includes('JA'));
+  await p.pass(40000);
+  assert.deepEqual(p.heard,[spokenJa,'It is done.','One more.']);assert.deepEqual(p.spoke,['Preston','Preston+Planck','Preston+Planck']);
+  assert.ok(p.screen.includes(shown));assert.deepEqual(p.commands,[]);
+  p.click('Japanese');assert.deepEqual(p.commands,['language:ja']);assert.ok(!p.screen.includes(shown));
+  // Once in a conversation, also for the language it came from.
+  await p.talk('two',1500,500,{sounds:'en'});await p.pass(40000);
+  assert.deepEqual(p.heard.slice(3),['Again.']);assert.ok(!p.screen.includes('Sounds like English'));
+
+  // Talking over the warning loses no reply.
+  const q=phone({language:'ja'});await q.open();q.agent.plan([[2400,'say','It is done.']]);
+  await q.talk('one',1500,500,{sounds:'en'});assert.ok(q.screen.includes('Sounds like English')&&q.screen.includes('EN'));
+  await q.until(()=>q.speaking);await q.over();await q.sound(3000,0);await q.pass(30000);
+  assert.deepEqual(q.heard,['It is done.']);
+  q.click('Dismiss');assert.ok(!q.screen.includes('Sounds like English'));
+
+  // The chosen language, and dropped speech.
+  const r=phone({language:'ja'});await r.open();r.agent.plan([[2400,'say','It is done.']]);
+  await r.talk('one',1500,500,{sounds:'ja'});assert.ok(!r.screen.includes(shown));await r.pass(30000);
+  assert.deepEqual(r.heard,['It is done.']);
+  await r.talk('',1500,500);r.tell({text:'',unheard:true});
+  assert.ok(r.screen.includes('Could not make that out. Please repeat.'));assert.equal(r.sent.length,1);
+  assert.ok(r.log.some(x=>x[1]==='speech_unclear'));
+ },
+ // A cockpit that follows marks says how long it needs for the words.
+ async hearing(){
+  const p=phone({marks:true});await p.open();assert.deepEqual(p.commands.filter(x=>x.startsWith('mark')),['mark:1']);
+  p.agent.plan([[2400,'say','Checking now.'],[9000,'say','It is done.']]);
+  await p.talk('one');await p.until(()=>p.heard.length===1);await p.pass(1000);
+  const talk=p.sound(3000);await p.pass(200);p.tell({hearing:1});await talk;
+  await p.sound(15000,0);assert.equal(p.started.length,1);
+  p.tell({hearing:null});await p.pass(20000);assert.deepEqual(p.heard,['Checking now.','It is done.']);
+ },
  async single(){
   const p=phone();await p.open();p.agent.plan([[2400,'say','It is done.']]);
   await p.talk('How is it?');await p.pass(30000);assert.deepEqual(p.heard,['It is done.']);assert.equal(p.play,null);

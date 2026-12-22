@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 COMMANDS = {b'barge_in', b'playback', b'playback_end', b'reply', b'tts:on', b'tts:off',
-            b'tts:next', b'language:auto', b'language:ja', b'language:en'}
+            b'tts:next', b'mark:1', b'language:auto', b'language:ja', b'language:en'}
 OPTIONAL_INSTALL_COMMANDS = {b'install', b'skip_install'}
 LANGUAGE_QUERY = re.compile(r'language=(?:auto|ja|en)')
 
@@ -64,7 +64,8 @@ PLAYBACK_EVENTS = {b'playback_failed', b'tts_failed', b'session_closed', b'sessi
 REPLY_EVENTS = {b'reader_changed', b'reply_unverified', b'reply_boundary', b'reply_undated', b'prompt_missing',
                 b'prompt_ambiguous', b'reply_timeout', b'reply_skipped', b'reply_resumed', b'talk_limit',
                 b'unread_hidden', b'unread_closed', b'history_gap',
-                b'paused_hidden', b'paused_connection', b'resumed', b'resume_blocked', b'send_unconfirmed'}
+                b'paused_hidden', b'paused_connection', b'resumed', b'resume_blocked', b'send_unconfirmed',
+                b'language_noted', b'speech_unclear'}
 
 
 def chosen_voices(raw):
