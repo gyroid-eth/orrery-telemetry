@@ -447,11 +447,13 @@ Set
 behavior; this kill switch remains available if a deployment observes queue or
 commit failures.
 
-On macOS, archive staging and commits use native Git to avoid reading and
+Archive staging and commits use native Git on macOS and on Linux
+(including WSL) running Git 2.30 or later. This avoids reading and
 rewriting a large index in Python. Author, committer, message, Agent trailers,
 commit order, and existing commit-hook invocation and failure behavior are
-preserved. The asynchronous queue, batching policy, locks, retries, and
-non-macOS branches stay the same. This does not change the index format or
+preserved. Linux with older Git versions retains the GitPython path.
+The asynchronous queue, batching policy, locks, retries, and Windows
+behavior stay the same. This does not change the index format or
 the user’s global Git configuration.
 Staging records original audit bytes and file modes without ignore rules or text/clean filters.
 
