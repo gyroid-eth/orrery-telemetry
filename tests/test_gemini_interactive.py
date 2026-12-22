@@ -1147,6 +1147,9 @@ def test_first_task_waits_for_same_panes_mcp_tools(monkeypatch, tmp_path, browse
             return SimpleNamespace(returncode=0, stdout=next(states, "\n".join(ready_menu)))
         actions.append((operation, argv[-1]))
         if operation == "submit-input" and argv[-1] == str(task):
+            # Only the incomplete browser row costs a poll. Both successful
+            # menu transitions should be inspected immediately.
+            assert now == pytest.approx(0.15)
             if acknowledged:
                 receipt.touch()
             return SimpleNamespace(returncode=4 if startup_screen.startswith(">") else 0)

@@ -982,6 +982,8 @@ def _deliver_first_task(process, pane, identity, task_file, menu_file, receipt, 
                 if tmux("send-keys", "-t", pane, "Escape").returncode:
                     raise ValueError("Antigravity's MCP manager could not be closed")
                 stage = "submitting"
+                if not resume:
+                    continue  # Recheck the pane now; poll normally if the menu is still open.
         elif stage == "opening":
             # submit-input already checks the actual editor and refuses while
             # agy is restoring its UI or while an operator has a draft.
@@ -993,7 +995,9 @@ def _deliver_first_task(process, pane, identity, task_file, menu_file, receipt, 
             # cannot confirm that Enter opened it.
             if result.returncode in (0, 4):
                 stage = "waiting"
-        elif stage == "submitting" and not _mcp_menu(rows):
+                if not resume:
+                    continue  # The menu may already show all required tools.
+        elif stage == "submitting" and not capture.returncode and not menu_visible:
             if resume:
                 return
             result = tmux("submit-input", pane, str(task_file))
