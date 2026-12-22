@@ -481,6 +481,7 @@
   opacity: .95;
 }
 
+:is(#net, .miniorrery.telemetry-physics).state-layer :is(.askbub .bx, .qbub .bq),
 :is(#net, .miniorrery.telemetry-physics) .node :is(.askbub .bx, .qbub .bq) {
   font: italic 600 16px var(--serif, 'Fraunces', Georgia, serif);
   letter-spacing: -.04em;
@@ -490,16 +491,19 @@
   stroke-linejoin: round;
 }
 
+:is(#net, .miniorrery.telemetry-physics).state-layer .askbub .bx,
 :is(#net, .miniorrery.telemetry-physics) .node .askbub .bx {
   fill: #ff8a7d;
   filter: drop-shadow(0 0 5px rgba(255, 106, 93, .7));
 }
 
+:is(#net, .miniorrery.telemetry-physics).state-layer .qbub .bq,
 :is(#net, .miniorrery.telemetry-physics) .node .qbub .bq {
   fill: #7ceeff;
   filter: drop-shadow(0 0 5px rgba(54, 232, 255, .65));
 }
 
+:is(#net, .miniorrery.telemetry-physics).state-layer :is(.state-ask, .state-question),
 :is(#net, .miniorrery.telemetry-physics) .node.act-question .qbub .bq,
 :is(#net, .miniorrery.telemetry-physics) .node.act-ask .askbub .bx {
   animation: statebounce 1.25s cubic-bezier(.3, 1.5, .5, 1) infinite;
@@ -507,8 +511,22 @@
   transform-origin: center;
 }
 
+:is(#net, .miniorrery.telemetry-physics).state-layer .state-question,
 :is(#net, .miniorrery.telemetry-physics) .node.act-question .qbub .bq {
   animation-duration: 1.6s;
+}
+
+/* The layer shares the SVG scroll origin. The copy must never intercept a drag. */
+:is(#net, .miniorrery.telemetry-physics).state-layer { position:absolute; inset:0; overflow:hidden; pointer-events:none; }
+:is(#net, .miniorrery.telemetry-physics).state-layer > div { position:absolute; left:0; top:0; transform-origin:0 0; }
+:is(#net, .miniorrery.telemetry-physics).state-layer > div > div { width:96px; height:96px; margin:-48px; }
+:is(#net, .miniorrery.telemetry-physics).state-layer > div > div > svg { position:static; display:block; width:96px; height:96px; overflow:visible; }
+:is(#net, .miniorrery.telemetry-physics) .state-source { visibility:hidden; animation:none !important; }
+#orrery.dense + :is(#net, .miniorrery.telemetry-physics).state-layer,
+#net.dense :is(#net, .miniorrery.telemetry-physics).state-layer,
+body.replay-on :is(#net, .miniorrery.telemetry-physics).state-layer { display:none; }
+@media (prefers-reduced-motion: reduce) {
+  :is(#net, .miniorrery.telemetry-physics).state-layer > div > div { animation:none !important; }
 }
 
 @keyframes statebounce {
@@ -708,6 +726,11 @@
 }
 
 /* ── Light theme adjustments ──────────────────────────────── */
+/* Keep faint amber digits readable on paper, including mid-drag theme switches. */
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .work-score {
+  opacity: var(--score-light-opacity);
+}
+
 html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .portrait-shade {
   fill: var(--ink, #25231f);
   opacity: .025;

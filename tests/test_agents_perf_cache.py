@@ -281,6 +281,8 @@ def mixed_roster(roster_world, monkeypatch):
         monkeypatch.setattr(server._child_tools_module(), "running_in_wsl", lambda: False)
         monkeypatch.setattr(server._child_tools_module(), "ego_on_wsl", lambda: False)
         monkeypatch.setattr(server.chrome_readiness, "personal_browser_reason", lambda **_: ("", False))
+        monkeypatch.setattr(server, "_managed_personal_status", lambda *a, **kw: {
+            "state": "stopped", "unavailable": True, "reason": "Fixture browser stopped"})
         Path(server.ABS_CLAUDE).touch()
         launcher = project / "launch-native"
         launcher.write_text("NATIVE_RESUME_CONTRACT=1\n")

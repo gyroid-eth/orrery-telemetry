@@ -258,7 +258,7 @@ document.getElementById=()=>info;
 const gmap=new Map(),gEls={node:new Map()};
 let gWin='all',gWinLabel='',graphStateAt,gedges=[],gspawn=[],netRenderKey='';
 let drag=null,pan=null,fitPending=false,viewUserAdjusted=true,simHot=0;
-const LWMUL=1;
+const LWMUL=1,SIM=0;
 const netDims=()=>({w:800,h:600}),refreshPanelButtons=()=>{},esc=String;
 const runSim=()=>{},fitView=()=>{},scheduleFit=()=>{},fitAnnotPills=()=>{};
 const spawnMurmur=()=>{},pickMurmur=()=>'',renderCrew=()=>{},syncPeerLegend=()=>{},syncMultiMachineControls=()=>{};

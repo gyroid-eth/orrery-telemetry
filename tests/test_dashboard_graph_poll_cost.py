@@ -71,7 +71,7 @@ def roster(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "SESSION_INDEX_DIR", str(tmp_path / "session-index"))
     monkeypatch.setattr(server, "ABS_CLAUDE", str(claude))
     monkeypatch.setattr(server, "_raw_graph", lambda **kwargs: graph)
-    for name, value in (("tmux_state", {}), ("_codex_app_runtimes", {}), ("_deliverables_index", {}),
+    for name, value in (("tmux_state", {}), ("_display_tmux_state", {}), ("_codex_app_runtimes", {}), ("_deliverables_index", {}),
                         ("_name_substitutions", {}), ("_persistent_profiles", {}), ("_annotations", {})):
         monkeypatch.setattr(server, name, lambda value=value: value)
     monkeypatch.setattr(server, "_project_key", lambda: "fixture-project")
@@ -338,7 +338,7 @@ let gWin='all',gWinLabel='',graphStateAt,gedges=[],gspawn=[],netSignalLost=false
 let netTicker={settled:false,running:false,start(){},settle(){},stop(){},setStage(){}};
 let netRenderKey=JSON.stringify([[],[],[]]);
 let netSuspended=false,fitPending=false,viewUserAdjusted=false;
-const LWMUL=1,NSIZE=13;
+const LWMUL=1,NSIZE=13,SIM=0,drag=null;
 const netDims=()=>({w:800,h:600}),refreshPanelButtons=()=>{};
 const renderCrew=()=>{},syncPeerLegend=()=>{},syncMultiMachineControls=()=>{};
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
@@ -393,3 +393,31 @@ def test_live_first_defers_historical_card_details_until_full_request(roster, ht
     assert full["ts"] == live["ts"]
     assert http("/api/agents?days=all&scope=live") == live
     assert len(calls) == ROWS
+
+
+def test_similarity_is_opt_in_and_shares_graph_cache(http, monkeypatch):
+    from dashboard.network_similarity import Similarity
+
+    calls = []
+    nodes = [dict(name=name, task="図の作成", running=True) for name in ("One", "Two")]
+    nodes.append(dict(name="Internal", task="図の作成", running=True, program="agentstack-selftest"))
+
+    def graph(days, show_all, spawn_only):
+        calls.append(spawn_only)
+        return {"nodes": [] if spawn_only else nodes, "edges": [], "spawn": []}
+
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "_graph_response", graph)
+    monkeypatch.setattr(server, "similarity", Similarity())
+    monkeypatch.setattr(server, "_GRAPH_REUSE", server._DisplayReuse(30.))
+    assert "similarity" not in http("/api/graph")
+    assert not server.similarity.result
+    short = http("/api/graph?similarity=only")
+    full = http("/api/graph?similarity=1")
+    assert short == {"similarity": full["similarity"]}
+    assert short["similarity"]["eligible"] == ["One", "Two"]
+    assert short["similarity"]["pairs"] == [["One", "Two", 1.]]
+    assert "similarity" not in http("/api/graph?spawn_only=1&similarity=only")
+    assert http("/api/graph?similar_to=One")["matches"] == [["Two", 1.]]
+    assert "similarity" not in http("/api/graph?spawn_only=1&similarity=1")
+    assert calls == [False, True]

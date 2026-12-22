@@ -91,6 +91,7 @@ _read_instance_scope = _SCOPE_API["read_scope"]
 # in the tests.  Support both import roots without coupling callers to cwd.
 try:
     from dashboard import decode_rate
+    from dashboard.network_similarity import similarity
     from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, terminal_state, turn_outcome, turn_stalls
     from dashboard.display_cache import (
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
@@ -99,6 +100,7 @@ try:
     from dashboard import context_observation, context_rotation_evidence
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import decode_rate
+    from network_similarity import similarity
     import chrome_readiness
     import codex_models
     import mail_signals
@@ -14325,34 +14327,44 @@ def _reset_personal_browser_cache():
         _MANAGED_BROWSER_CACHE.clear()
 
 
-def _personal_browser_readiness(wsl, *, allow_cached):
-    """The platform probe result, reused briefly by display polling."""
-    key = (wsl, chrome_readiness.personal_browser_reason)
-    if allow_cached:
+def _browser_probe(cache, key, probe, allow_cached, unknown):
+    if not allow_cached:
+        result = probe()
         with _PERSONAL_BROWSER_CACHE_LOCK:
-            hit = _PERSONAL_BROWSER_CACHE.get(key)
-        if hit is not None and time.monotonic() - hit[0] < _PERSONAL_BROWSER_CACHE_TTL:
-            return hit[1]
-    # Spawn, Restart, and preflight always take this live path and refresh the
-    # display cache, so a Chrome setting change is visible immediately.
-    result = chrome_readiness.personal_browser_reason(wsl=wsl)
+            cache[key] = (time.monotonic(), result)
+        return result
+
+    def refresh():
+        try:
+            result = probe()
+        except Exception:
+            result = unknown
+        with _PERSONAL_BROWSER_CACHE_LOCK:
+            # A synchronous check or reset supersedes this display poll.
+            if cache.get(key) is pending:
+                cache[key] = (time.monotonic(), result)
+
     with _PERSONAL_BROWSER_CACHE_LOCK:
-        _PERSONAL_BROWSER_CACHE[key] = (time.monotonic(), result)
-    return result
+        hit = cache.get(key)
+        if hit and time.monotonic() - hit[0] < _PERSONAL_BROWSER_CACHE_TTL:
+            return hit[1]
+        pending = (time.monotonic() + 45, hit[1] if hit else unknown)
+        threading.Thread(target=refresh, daemon=True).start()
+        cache[key] = pending
+        return pending[1]
+
+
+def _personal_browser_readiness(wsl, *, allow_cached):
+    probe = chrome_readiness.personal_browser_reason
+    return _browser_probe(_PERSONAL_BROWSER_CACHE, (wsl, probe), lambda: probe(wsl=wsl),
+                          allow_cached, ("Browser readiness unknown", True))
 
 
 def _managed_personal_status(browser, *, allow_cached):
     wsl = _is_wsl()
-    key = (wsl, browser, chrome_readiness.personal_browser_status)
-    if allow_cached:
-        with _PERSONAL_BROWSER_CACHE_LOCK:
-            hit = _MANAGED_BROWSER_CACHE.get(key)
-        if hit is not None and time.monotonic() - hit[0] < _PERSONAL_BROWSER_CACHE_TTL:
-            return hit[1]
-    result = chrome_readiness.personal_browser_status(browser, wsl=wsl)
-    with _PERSONAL_BROWSER_CACHE_LOCK:
-        _MANAGED_BROWSER_CACHE[key] = (time.monotonic(), result)
-    return result
+    probe = chrome_readiness.personal_browser_status
+    return _browser_probe(_MANAGED_BROWSER_CACHE, (wsl, browser, probe), lambda: probe(browser, wsl=wsl),
+                          allow_cached, {"state": "unknown", "reason": "Browser readiness unknown", "unavailable": True})
 
 
 def _managed_personal_browser_supported():
@@ -17225,6 +17237,7 @@ def _screen_http():
 
 
 _PEER_SNAPSHOT_TTL = 3.0
+_PEER_TIMEOUT_GRACE = 10.0
 _PEER_SNAPSHOT_TIMEOUT = 1.5
 _PEER_SNAPSHOT_OVERALL_TIMEOUT = 1.8
 _PEER_OPERATION_TIMEOUT = 8.0
@@ -17773,7 +17786,7 @@ def _mtls_get_peer_json(cfg: dict, peer: dict, timeout: float, path: str) -> dic
             if resp.status != 200:
                 try:
                     error = json.loads(resp.read(4096))
-                except ValueError:
+                except (ValueError, TimeoutError):
                     error = None
                 code = error.get("error") if isinstance(error, dict) else None
                 raise _PeerSnapshotError(int(resp.status), f"HTTP {resp.status}", code=code)
@@ -18407,11 +18420,20 @@ class _PeerDeadlineUnstarted(Exception):
     """Raised when the request deadline expired before probing the peer."""
 
 
-def _deadline_fallback_roster(cfg: dict, peer: dict) -> dict:
+def _recent_peer_roster(cached, now, *, timeout=False):
+    if not cached or cached.get("failed") or "agents" not in cached:
+        return False
+    age = now - float(cached.get("fetched_at", -1e9))
+    return age < _PEER_SNAPSHOT_TTL or (
+        not cached.get("directory_stale") and age < _PEER_TIMEOUT_GRACE
+        and (timeout or now < cached.get("retry_after_timeout", 0)))
+
+
+def _deadline_fallback_roster(cfg: dict, peer: dict, *, timeout=True, epoch_for=None) -> dict:
     cache_key = _peer_cache_key(cfg, peer)
     with _PEER_SNAPSHOT_LOCK:
-        now_epoch = int(time.time())
         now_mono = time.monotonic()
+        now_epoch = epoch_for(now_mono) if epoch_for else int(time.time())
         cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
         last_live = _get_last_live_roster(peer)
         last_meta = _get_peer_meta(peer)
@@ -18419,7 +18441,7 @@ def _deadline_fallback_roster(cfg: dict, peer: dict) -> dict:
             if cached.get("failed"):
                 if now_mono < float(cached.get("cooldown_until") or 0.0):
                     return _build_failure_roster_result(peer, cached, last_live, last_meta)
-            elif "agents" in cached and (now_mono - float(cached.get("fetched_at", -1e9))) < _PEER_SNAPSHOT_TTL:
+            elif _recent_peer_roster(cached, now_mono, timeout=timeout):
                 return _build_positive_cached_roster(peer, cached)
         ephemeral_entry = _build_failure_entry(
             cached if isinstance(cached, dict) else None,
@@ -18467,7 +18489,7 @@ def _fetch_peer_roster(
             if cached.get("failed"):
                 if now_mono < float(cached.get("cooldown_until") or 0.0):
                     return _build_failure_roster_result(peer, cached, last_live, last_meta)
-            elif "agents" in cached and (now_mono - float(cached.get("fetched_at", -1e9))) < _PEER_SNAPSHOT_TTL:
+            elif _recent_peer_roster(cached, now_mono):
                 return _build_positive_cached_roster(peer, cached)
         inflight = _PEER_SNAPSHOT_INFLIGHT.get(cache_key)
         if inflight is None:
@@ -18479,28 +18501,8 @@ def _fetch_peer_roster(
             wait_limit = max(0.0, effective_deadline - time.monotonic())
             shared = inflight.result(timeout=wait_limit)
             return _clone_roster_result(shared)
-        except Exception:
-            with _PEER_SNAPSHOT_LOCK:
-                fail_mono = time.monotonic()
-                fail_epoch = _epoch_for(fail_mono)
-                cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
-                last_live = _get_last_live_roster(peer)
-                last_meta = _get_peer_meta(peer)
-            if isinstance(cached, dict) and cached.get("failed"):
-                return _build_failure_roster_result(peer, cached, last_live, last_meta)
-            return _build_failure_roster_result(
-                peer,
-                _build_failure_entry(
-                    cached if isinstance(cached, dict) else None,
-                    last_live,
-                    last_meta,
-                    auth="unknown",
-                    fail_epoch=fail_epoch,
-                    fail_mono=fail_mono,
-                ),
-                last_live,
-                last_meta,
-            )
+        except Exception as exc:
+            return _deadline_fallback_roster(cfg, peer, timeout=isinstance(exc, TimeoutError), epoch_for=_epoch_for)
 
     result_to_publish: dict | None = None
     try:
@@ -18653,30 +18655,8 @@ def _fetch_peer_roster(
         }
         return result_to_publish
     except _PeerDeadlineUnstarted:
-        with _PEER_SNAPSHOT_LOCK:
-            now_mono = time.monotonic()
-            now_ep = _epoch_for(now_mono)
-            cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
-            last_live = _get_last_live_roster(peer)
-            last_meta = _get_peer_meta(peer)
-            if isinstance(cached, dict):
-                if cached.get("failed") and now_mono < float(cached.get("cooldown_until") or 0.0):
-                    result_to_publish = _build_failure_roster_result(peer, cached, last_live, last_meta)
-                    return result_to_publish
-                if (not cached.get("failed") and "agents" in cached
-                        and (now_mono - float(cached.get("fetched_at", -1e9))) < _PEER_SNAPSHOT_TTL):
-                    result_to_publish = _build_positive_cached_roster(peer, cached)
-                    return result_to_publish
-            ephemeral_entry = _build_failure_entry(
-                cached if isinstance(cached, dict) else None,
-                last_live,
-                last_meta,
-                auth="unknown",
-                fail_epoch=now_ep,
-                fail_mono=now_mono,
-            )
-            result_to_publish = _build_failure_roster_result(peer, ephemeral_entry, last_live, last_meta)
-            return result_to_publish
+        result_to_publish = _deadline_fallback_roster(cfg, peer, epoch_for=_epoch_for)
+        return result_to_publish
     except Exception as exc:
         auth = "failed" if (getattr(exc, "status", None) == 403 or isinstance(exc, ssl.SSLError)) else "unknown"
         with _PEER_SNAPSHOT_LOCK:
@@ -18685,6 +18665,11 @@ def _fetch_peer_roster(
             last_live = _get_last_live_roster(peer)
             last_meta = _get_peer_meta(peer)
             current_cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
+            if isinstance(exc, TimeoutError) and _recent_peer_roster(current_cached, fail_mono, timeout=True):
+                # Retry after one poll interval. Never move the last successful observation.
+                current_cached["retry_after_timeout"] = fail_mono + _PEER_SNAPSHOT_TTL
+                result_to_publish = _build_positive_cached_roster(peer, current_cached)
+                return result_to_publish
             prev = current_cached if isinstance(current_cached, dict) else cached_snapshot
             failure_entry = _build_failure_entry(
                 prev if isinstance(prev, dict) else None,
@@ -18798,7 +18783,7 @@ def _peer_snapshot_payload() -> dict:
                 try:
                     results[lbl] = fut.result()
                 except Exception:
-                    results[lbl] = _deadline_fallback_roster(cfg, peers[lbl])
+                    results[lbl] = _deadline_fallback_roster(cfg, peers[lbl], timeout=False)
             for fut in not_done:
                 lbl = futs[fut]
                 fut.cancel()
@@ -19682,6 +19667,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, body, "application/json; charset=utf-8")
         elif path == "/api/peer-snapshot":
             payload = _peer_snapshot_payload()
+            similarity.observe(payload)
             self._send(
                 200,
                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
@@ -19751,6 +19737,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(503, b'{"error":"mail_instance_scope_unavailable"}', "application/json; charset=utf-8")
                 return
             if body is not None:
+                name = (q.get("similar_to") or [""])[0]
+                mode = q.get("similarity")
+                if not spawn_only and (name or mode in (["1"], ["only"])):
+                    body = similarity.answer(body, name, only=mode == ["only"])
                 self._send(
                     200,
                     body,

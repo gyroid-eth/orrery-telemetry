@@ -2551,6 +2551,13 @@ def _defaults_codex_config(path: str, overlay: str, *, resume=None) -> dict:
 # --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
+def _launch_prompt(spec: dict, provider: str, standalone: bool, tools_only: bool = False) -> str:
+    blocks = [prompt_text(spec, provider, standalone)]
+    if not tools_only:
+        blocks.append(efficient_file_io_prompt(spec["tools"]))
+    return "\n\n".join(filter(None, blocks))
+
+
 def _spec_arg(text: str) -> dict:
     try:
         data = json.loads(text)
@@ -2577,6 +2584,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--chrome", default="0")
     p.add_argument("--chrome-device", default="")
     p.add_argument("--gemini-interactive", action="store_true")
+    p.add_argument("--launch-prompt", choices=("child", "standalone"))
     check_personal = sub.add_parser("check-personal-browser")
     check_personal.add_argument("--spec", required=True)
     validate_defaults = sub.add_parser("validate-defaults")
@@ -2673,6 +2681,8 @@ def main(argv: list[str]) -> int:
             sys.stdout.write(json.dumps(spec, sort_keys=True, separators=(",", ":"))
                              + "\t" + ("true" if restrictive(spec) else "false")
                              + "\t" + ("1" if chrome else "0") + "\t" + device + "\n")
+            if args.launch_prompt:
+                sys.stdout.write(_launch_prompt(spec, args.provider, args.launch_prompt == "standalone"))
             return 0
         if args.command == "check-personal-browser":
             check_personal_browser(_spec_arg(args.spec)["tools"].get("personal_browser"))
@@ -2760,10 +2770,7 @@ def main(argv: list[str]) -> int:
             return 0
         if args.command == "prompt":
             spec = _spec_arg(args.spec)
-            blocks = [prompt_text(spec, args.provider, args.standalone == "1")]
-            if not args.tools_only:
-                blocks.append(efficient_file_io_prompt(spec["tools"]))
-            sys.stdout.write("\n\n".join(filter(None, blocks)))
+            sys.stdout.write(_launch_prompt(spec, args.provider, args.standalone == "1", args.tools_only))
             return 0
     except ToolsError as exc:
         print(f"Error: {exc}", file=sys.stderr)

@@ -54,13 +54,11 @@
 ## 移行計画・旧 URL（折りたたみ）
 
 <details>
-<summary>移行計画・受け入れ設計メモ（5 件・内部開発履歴）</summary>
+<summary>移行計画・受け入れ設計メモ（2 件・内部開発履歴）</summary>
 
 `project scope`（古い方式）から `instance scope`（新しい方式）への移行計画、低レベル事前検査、受け入れ契約の文書です。通常の切り替え手順は上の [project scope → instance scope の切り替え](instance-scope-cutover.md) を参照してください。
 
-- [project 廃止の契約と移行計画（PR1）](project-removal-plan.md)
 - [project scope → instance scope の事前検査と低レベル仕様](scope-migration-preflight.md)
-- [Mail と配送の記録を統合する候補](namespace-state-migration.md)
 - [絶対 path の正規化と予約](absolute-reservations.md)
 
 </details>

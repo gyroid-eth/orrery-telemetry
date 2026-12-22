@@ -14,7 +14,8 @@ DRIVER_NOT_ANSWERING = 5
 
 async def probe(parameters):
     relay = Relay(SCHEMAS["windows"], None, lambda: parameters, timeout=3)
-    async with AsyncExitStack() as stack:
+    stack = AsyncExitStack()
+    try:
         try:
             await relay._open(stack)
         except ScreenError:
@@ -36,6 +37,12 @@ async def probe(parameters):
         if result.isError or effect in ("refused", "partial", "suspected_noop", "unverifiable"):
             return DRIVER_UNAVAILABLE
         return 0
+    finally:
+        try:
+            await stack.aclose()
+        except Exception:
+            # Keep the decided verdict (or original failure) if cleanup sees a late reply.
+            pass
 
 
 def main():

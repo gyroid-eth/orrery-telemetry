@@ -264,5 +264,8 @@ AGENTSTACK_PYTHON="$PWD/.venv/bin/python" bin/agentstack-scope-migrate rollback 
   サービスの監視設定と再起動は操作者が担当します。ローカルで所有する物理パスを使ってください。
 - 実行前に通知シグナルと世代に結び付いたブリッジの配送リースを処理してください。
   隔離 runner では、未処理シグナルと世代に結び付いた配送記録の変換も検証します。
+  `read_source_signal_envelopes` は metadata を省略した signal を送信者・件名・本文で
+  補完せず `message=None` / `needs_inbox=True` のまま保持し、file 名の message ID が
+  `message.id` と一致し対象受信者に属することを検証します（不一致・不在は停止）。
 - SQLite の rollback journal（`-journal`）が残っていれば停止します。書き込み元を
   正常に終了し、ジャーナルの状態を解消してから再実行してください。

@@ -1100,6 +1100,63 @@ def test_claude_records_a_capsule_that_appears_after_the_initial_render_budget(m
 
 
 @pytest.mark.parametrize('editor', ['agy', 'claude', 'codex', 'dsh', 'hermes'])
+def test_spacing_marks_in_mail_use_a_bound_fetch_hint_only_in_codex(monkeypatch, tmp_path, editor):
+    api = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = api['submit']
+    scope = submit.__globals__
+    lock = tmp_path / 'pane.lock'
+    monkeypatch.setitem(scope, 'try_lock', lambda _: os.open(lock, os.O_RDWR | os.O_CREAT, 0o600))
+    ticks = itertools.count()
+    monkeypatch.setitem(scope, 'time', SimpleNamespace(
+        monotonic=lambda: next(ticks) * .05, sleep=lambda _: None))
+    head = 'ORRERY Mail notification: message #619 from Fixture [normal]'
+    notice = head + ': Demo' + api['NOTICE_COMPLETE'] + 'বাংলা العربية'
+    expected = head + api['NOTICE_FETCH'] if editor == 'codex' else notice
+    draft = ''
+    actions = []
+
+    def capture(*args, **kwargs):
+        return api['Frame'](Path('/tmp/fixture.sock'), 100, '%1', 200, draft, False,
+                            editor=editor, bracketed=True)
+
+    def command(*args, input=None):
+        nonlocal draft
+        if args[0] == 'load-buffer':
+            assert input == expected
+        elif args[0] == 'paste-buffer':
+            actions.append('paste')
+            draft = expected + ' human edit'
+        elif args[0] == 'send-keys':
+            actions.append(args[-1])
+            draft = ''
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    def attempt(text=notice):
+        return submit(command, lambda: True, '%1', text, claim_handoff=lambda **_: True)
+
+    monkeypatch.setitem(scope, 'capture', capture)
+    assert attempt() == 'unknown'
+    assert attempt() == 'refused'
+    assert draft == expected + ' human edit'
+    draft = expected
+    assert attempt(notice + ' changed') == 'refused'
+    if editor == 'codex':
+        receipt = lock.read_bytes()
+        lock.write_bytes(b'')
+        assert attempt() == 'refused'
+        lock.write_bytes(receipt)
+    assert actions == ['paste']
+    assert attempt() == 'accepted'
+    assert actions == ['paste', 'C-m']
+    waits = []
+    assert submit(command, lambda: True, '%1', notice, claim_handoff=lambda **_: True,
+                  enter_handoff=SimpleNamespace(enter_attempted=lambda: True),
+                  on_wait=waits.append) == 'unknown'
+    assert waits == ['prior_delivery_unconfirmed']
+    assert actions == ['paste', 'C-m']
+
+
+@pytest.mark.parametrize('editor', ['agy', 'claude', 'codex', 'dsh', 'hermes'])
 def test_retry_does_not_paste_again_after_an_operator_clears_the_owned_draft(
     monkeypatch, tmp_path, editor,
 ):

@@ -298,3 +298,62 @@ def test_signal_target_must_match_the_saved_recipient():
         assert not (runner.root / "migrated").exists()
         assert tree_manifest(source.signals) == before
         assert bytes_of(backup) == backup_bytes
+
+
+@pytest.mark.parametrize("mid", [999, 102])
+def test_read_source_signal_envelopes_rejects_missing_metadata_unavailable_message(mid):
+    from agentstack_mail.namespace_transform import read_source_signal_envelopes
+
+    with isolated_backup_runner() as runner:
+        source, _ = legacy_fixture(runner)
+        prepare_old_signals(source)
+        old = source.signals / "projects/two/agents/Beta/103.signal"
+        payload = json.loads(old.read_text())
+        payload.pop("message")
+        old.unlink()
+        target = old.with_name(f"{mid}.signal")
+        target.write_text(json.dumps(payload))
+        with closing(sqlite3.connect(source.mail)) as database:
+            names = {str(row[0]): row[1] for row in database.execute("SELECT id,name FROM agents")}
+        resolved = {"names": names, "instance_id": "fixture-instance"}
+        problems = []
+        result = read_source_signal_envelopes(source.mail, source.signals, resolved, problems=problems)
+        rel = f"projects/two/agents/Beta/{mid}.signal"
+        assert rel not in result
+        assert problems == [{"path": rel, "reason": "SIGNAL_MESSAGE_UNAVAILABLE"}]
+        with pytest.raises(StateMigrationError, match="SIGNAL_MESSAGE_UNAVAILABLE"):
+            read_source_signal_envelopes(source.mail, source.signals, resolved)
+
+
+def test_read_source_signal_envelopes_checks_id_mismatch_and_omitted_metadata():
+    from agentstack_mail.namespace_transform import read_source_signal_envelopes
+
+    with isolated_backup_runner() as runner:
+        source, _ = legacy_fixture(runner)
+        prepare_old_signals(source)
+        with closing(sqlite3.connect(source.mail)) as database:
+            names = {str(row[0]): row[1] for row in database.execute("SELECT id,name FROM agents")}
+        resolved = {"names": names, "instance_id": "fixture-instance"}
+        target = source.signals / "projects/two/agents/Beta/103.signal"
+        original = json.loads(target.read_text())
+
+        # Filename ID vs message.id mismatch must fail closed.
+        mismatch = json.loads(json.dumps(original))
+        mismatch["message"]["id"] = 104
+        target.write_text(json.dumps(mismatch))
+        problems = []
+        read_source_signal_envelopes(source.mail, source.signals, resolved, problems=problems)
+        rel = "projects/two/agents/Beta/103.signal"
+        assert problems == [{"path": rel, "reason": "SIGNAL_IDENTITY_MISMATCH"}]
+        with pytest.raises(StateMigrationError, match="SIGNAL_IDENTITY_MISMATCH"):
+            read_source_signal_envelopes(source.mail, source.signals, resolved)
+
+        # Valid metadata-omitted signal must not be enriched with sender/subject/body.
+        omitted = {k: v for k, v in original.items() if k != "message"}
+        target.write_text(json.dumps(omitted))
+        envelopes = read_source_signal_envelopes(source.mail, source.signals, resolved)
+        payload = envelopes[rel]["payload"]
+        assert payload["message_id"] == 103
+        assert payload["message"] is None
+        assert payload["needs_inbox"] is True
+        assert "from" not in payload and "subject" not in payload and "body" not in payload

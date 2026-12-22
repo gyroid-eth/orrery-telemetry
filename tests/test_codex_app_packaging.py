@@ -246,9 +246,11 @@ def _read_generated_env(path: Path) -> dict[str, str]:
 def test_installer_guides_hook_review_after_plugin_install(tmp_path):
     home = _prepare_home(tmp_path)
     codex_binary, codex_log = _fake_codex(tmp_path)
+    install_dir = home / ".agentstack/integrations/codex_app"
+    shutil.copytree(ROOT / "integrations/codex_app", install_dir)
     selected = home / ".codex/plugins/cache/agentstack-local/agentstack-codex-app/0.1.0"
     subprocess.run([sys.executable, str(MARKETPLACE_BUILDER),
-                    str(ROOT / "integrations/codex_app"), str(tmp_path / "fixture-market")], check=True)
+                    str(install_dir), str(tmp_path / "fixture-market")], check=True)
     shutil.copytree(tmp_path / "fixture-market/plugins/agentstack-codex-app", selected)
     environment = _environment(home)
     environment.update(
@@ -402,17 +404,20 @@ def test_refresh_plugin_only_replaces_same_version_cache_without_bridge_side_eff
     )
     assert refreshed.returncode == 0, refreshed.stderr
     assert f"Plugin refresh complete: {PLUGIN_ID} -> {cached}" in refreshed.stdout
-    assert "open /hooks" in refreshed.stdout
-    assert "review/approve the AgentStack lifecycle hooks" in refreshed.stdout
-    assert "start a new Codex process" in refreshed.stdout
-    assert (cached / "scripts" / "run-hook.sh").read_bytes() == (
-        current_plugin / "scripts" / "run-hook.sh"
-    ).read_bytes()
-    cached_recorder = cached / "scripts" / "record-codex-session-index.py"
-    assert cached_recorder.read_bytes() == (
-        current_plugin / "scripts" / "record-codex-session-index.py"
-    ).read_bytes()
-    assert cached_recorder.stat().st_mode & 0o111
+    assert not (cached / "skills").exists()
+    assert not (cached / "src").exists()
+    assert not (cached / "scripts" / "record-codex-session-index.py").exists()
+    for launcher in (
+        "run-mcp.sh",
+        "run-hook.sh",
+        "run-reservation-guard.sh",
+        "run-shell-reservation-guard.sh",
+        "run-key-read-guard.sh",
+    ):
+        entry = cached / "scripts" / launcher
+        assert entry.is_file() and (entry.stat().st_mode & 0o111)
+        assert str(install_dir / "plugin" / "scripts" / launcher) in entry.read_text(encoding="utf-8")
+    assert (install_dir / "plugin" / "scripts" / "record-codex-session-index.py").is_file()
     for path, value in sentinels.items():
         assert path.read_bytes() == value
 
@@ -420,22 +425,20 @@ def test_refresh_plugin_only_replaces_same_version_cache_without_bridge_side_eff
         updated_hooks = discover()
         before = {hook["key"]: hook["currentHash"].split("/") for hook in old_hooks}
         after = {hook["key"]: hook["currentHash"].split("/") for hook in updated_hooks}
-        assert before.keys() == after.keys()
-        assert all(before[key][0] == after[key][0] and before[key][1] != after[key][1] for key in before)
-        assert all(hook["trustStatus"] == "modified" for hook in updated_hooks)
-        assert "ORRERY Codex hooks need review." in refreshed.stdout
+        assert before == after
+        assert all(hook["trustStatus"] == "trusted" for hook in updated_hooks)
+        assert "Current ORRERY Codex hook approval verified." in refreshed.stdout
+        assert "review/approve" not in refreshed.stdout
         paired_env = {**environment, "ORRERY_UPDATE_REPORT_HOOK_STATUS": "1"}
-        before_review = config.read_bytes()
-        pending = subprocess.run(refresh_args, env=paired_env, capture_output=True, text=True)
-        assert pending.returncode == 20, (pending.stdout, pending.stderr)
-        assert config.read_bytes() == before_review
-        fixture_approvals(original_config, updated_hooks)
         approved_config = config.read_bytes()
         unchanged = subprocess.run(refresh_args, env=paired_env, capture_output=True, text=True)
         assert unchanged.returncode == 0, unchanged.stderr
         assert "Current ORRERY Codex hook approval verified." in unchanged.stdout
-        assert "review/approve" not in unchanged.stdout
         assert config.read_bytes() == approved_config
+    else:
+        assert "open /hooks" in refreshed.stdout
+        assert "review/approve the AgentStack lifecycle hooks" in refreshed.stdout
+        assert "start a new Codex process" in refreshed.stdout
 
 
 @needs_codex_cli
@@ -617,7 +620,7 @@ def test_refresh_plugin_only_rejects_a_cache_payload_mismatch(tmp_path: Path) ->
     )
 
     assert result.returncode != 0
-    assert "selected scripts/run-hook.sh does not match" in result.stderr
+    assert "selected payload digest does not match" in result.stderr
     assert codex_log.read_text(encoding="utf-8").splitlines() == [
         "plugin list -m agentstack-local --json",
         f"plugin add {PLUGIN_ID} --json",
@@ -705,6 +708,19 @@ def test_hook_approval_tracks_hook_bundle_not_non_hook_source(tmp_path: Path):
     hook_runner = install_dir / "plugin/scripts/run-hook.sh"
     hook_runner.write_text(hook_runner.read_text(encoding="utf-8") + "\n# hook change\n",
                            encoding="utf-8")
+    refreshed = subprocess.run(
+        [*_refresh_args(home, install_dir, codex_binary), "--project-key", str(cwd)],
+        env=environment, capture_output=True, text=True, check=False,
+    )
+    assert refreshed.returncode == 0, refreshed.stdout + refreshed.stderr
+    after_runner = discover()
+    assert all(hook["trustStatus"] == "trusted" for hook in after_runner)
+    assert {hook["key"]: hook["currentHash"] for hook in after_runner} == approved_hashes
+
+    hooks_json = install_dir / "plugin/hooks/hooks.json"
+    hooks_data = json.loads(hooks_json.read_text(encoding="utf-8"))
+    hooks_data["hooks"]["SessionStart"][0]["hooks"][0]["timeoutSec"] = 9
+    hooks_json.write_text(json.dumps(hooks_data, indent=2) + "\n", encoding="utf-8")
     refreshed = subprocess.run(
         [*_refresh_args(home, install_dir, codex_binary), "--project-key", str(cwd)],
         env=environment, capture_output=True, text=True, check=False,
@@ -1067,11 +1083,19 @@ def test_clean_home_install_uninstall_reinstall(tmp_path):
         / "agentstack-codex-app"
         / "0.1.0"
     )
-    assert not (cached / "src" / "agentstack_codex_app" / "mcp_server.py").exists()
+    assert not (cached / "src").exists()
+    assert not (cached / "skills").exists()
     assert not (cached / "schemas").exists()
-    assert (cached / "src" / "agentstack_codex_app" / "hook_entry.py").is_file()
-    assert (cached / "scripts" / "record-codex-session-index.py").is_file()
-    assert (cached / "scripts" / "run-mcp.sh").is_file()
+    assert not (cached / "scripts" / "record-codex-session-index.py").exists()
+    for launcher in (
+        "run-mcp.sh",
+        "run-hook.sh",
+        "run-reservation-guard.sh",
+        "run-shell-reservation-guard.sh",
+        "run-key-read-guard.sh",
+    ):
+        assert (cached / "scripts" / launcher).is_file()
+        assert (cached / "scripts" / launcher).stat().st_mode & 0o111
     assert str(install_dir) in (cached / "scripts" / "run-mcp.sh").read_text(encoding="utf-8")
     mcp = subprocess.run(
         [str(cached / "scripts" / "run-mcp.sh")],
@@ -1701,3 +1725,225 @@ def test_export_gate_builds_allowlisted_token_free_artifact(tmp_path):
     assert exported_recorder.stat().st_mode & 0o111
     assert not list(destination.rglob("*.sqlite3"))
     assert not list(destination.rglob("__pycache__"))
+
+
+@needs_codex_cli
+def test_thin_launcher_snapshot_stability_invariant(tmp_path: Path) -> None:
+    from scripts.codex_plugin_trust import payload_digest
+
+    home = _prepare_home(tmp_path)
+    environment = _environment(home)
+    install_dir = home / ".agentstack" / "integrations" / "codex_app"
+    shutil.copytree(ROOT / "integrations" / "codex_app", install_dir)
+    marketplace = install_dir / "marketplace"
+    plug = marketplace / "plugins" / "agentstack-codex-app"
+    codex_binary = shutil.which("codex")
+    assert codex_binary is not None
+    cwd = home / "project"
+
+    def build():
+        subprocess.run(
+            [sys.executable, str(MARKETPLACE_BUILDER), str(install_dir), str(marketplace)],
+            check=True,
+            capture_output=True,
+        )
+
+    def discover_hashes():
+        with AppServer(codex_binary, home / ".codex", cwd, environment=environment) as server:
+            return {h["key"]: h["currentHash"] for h in plugin_hooks(server, cwd, PLUGIN_ID)}
+
+    build()
+    expected_files = sorted([
+        ".codex-plugin/plugin.json",
+        ".mcp.json",
+        "hooks/hooks.json",
+        "scripts/run-hook.sh",
+        "scripts/run-key-read-guard.sh",
+        "scripts/run-mcp.sh",
+        "scripts/run-reservation-guard.sh",
+        "scripts/run-shell-reservation-guard.sh",
+    ])
+    assert sorted(str(p.relative_to(plug)) for p in plug.rglob("*") if p.is_file()) == expected_files
+    assert "skills" not in json.loads((plug / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
+    digest_before = payload_digest(plug)
+
+    subprocess.run([codex_binary, "plugin", "marketplace", "add", str(marketplace), "--json"],
+                   env=environment, check=True, capture_output=True)
+    subprocess.run([codex_binary, "plugin", "add", PLUGIN_ID, "--json"],
+                   env=environment, check=True, capture_output=True)
+    hashes_before = discover_hashes()
+    assert len(hashes_before) == 9
+
+    for relative in (
+        "plugin/skills/coordinate/SKILL.md",
+        "src/agentstack_codex_app/hook_entry.py",
+        "src/agentstack_codex_app/protocol.py",
+        "plugin/scripts/record-codex-session-index.py",
+        "plugin/scripts/run-hook.sh",
+        "plugin/scripts/run-reservation-guard.sh",
+        "plugin/scripts/run-shell-reservation-guard.sh",
+        "plugin/scripts/run-key-read-guard.sh",
+    ):
+        target = install_dir / relative
+        target.write_text(target.read_text(encoding="utf-8") + "\n# mutated\n", encoding="utf-8")
+    core_hook = home / ".agentstack" / "hooks" / "check-codex-file-reservation.py"
+    core_hook.parent.mkdir(parents=True, exist_ok=True)
+    core_hook.write_text("# mutated core hook\n", encoding="utf-8")
+
+    build()
+    assert payload_digest(plug) == digest_before
+    subprocess.run([codex_binary, "plugin", "add", PLUGIN_ID, "--json"],
+                   env=environment, check=True, capture_output=True)
+    assert discover_hashes() == hashes_before
+
+    hooks_json = install_dir / "plugin" / "hooks" / "hooks.json"
+    data = json.loads(hooks_json.read_text(encoding="utf-8"))
+    data["hooks"]["SessionStart"][0]["hooks"][0]["timeoutSec"] = 8
+    hooks_json.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    build()
+    assert payload_digest(plug) != digest_before
+    subprocess.run([codex_binary, "plugin", "add", PLUGIN_ID, "--json"],
+                   env=environment, check=True, capture_output=True)
+    assert discover_hashes() != hashes_before
+
+
+def test_thin_launcher_fallbacks_when_targets_are_missing(tmp_path: Path) -> None:
+    home = _prepare_home(tmp_path)
+    environment = _environment(home)
+    install_dir = home / ".agentstack" / "integrations" / "codex_app"
+    shutil.copytree(ROOT / "integrations" / "codex_app", install_dir)
+    marketplace = install_dir / "marketplace"
+    subprocess.run(
+        [sys.executable, str(MARKETPLACE_BUILDER), str(install_dir), str(marketplace)],
+        check=True,
+        capture_output=True,
+    )
+    scripts = marketplace / "plugins" / "agentstack-codex-app" / "scripts"
+    for name in (
+        "run-hook.sh",
+        "run-reservation-guard.sh",
+        "run-key-read-guard.sh",
+        "run-shell-reservation-guard.sh",
+    ):
+        (install_dir / "plugin" / "scripts" / name).unlink()
+
+    hook_res = subprocess.run([str(scripts / "run-hook.sh")], input="{}", env=environment,
+                              capture_output=True, text=True, check=False)
+    assert hook_res.returncode == 0 and "unavailable" in hook_res.stderr
+
+    res_guard = subprocess.run([str(scripts / "run-reservation-guard.sh")], input="{}", env=environment,
+                               capture_output=True, text=True, check=False)
+    assert res_guard.returncode == 2 and "CODEX RESERVATION GUARD unavailable" in res_guard.stderr
+
+    key_block = subprocess.run([str(scripts / "run-key-read-guard.sh")],
+                               input="security find-generic-password -w svc", env=environment,
+                               capture_output=True, text=True, check=False)
+    assert key_block.returncode == 2 and "LOCAL_MODEL_KEY_READ_UNAVAILABLE" in key_block.stderr
+
+    key_ok = subprocess.run([str(scripts / "run-key-read-guard.sh")], input="echo ok", env=environment,
+                            capture_output=True, text=True, check=False)
+    assert key_ok.returncode == 0
+
+    shell_missing = subprocess.run([str(scripts / "run-shell-reservation-guard.sh")], input="{}",
+                                   env=environment, capture_output=True, text=True, check=False)
+    assert shell_missing.returncode == 0
+    assert "Codex shell reservation guard unavailable" in shell_missing.stderr
+
+    # An unreadable (0o000) key-read guard target must still fall back to fail-closed exit 2.
+    unreadable_target = install_dir / "plugin" / "scripts" / "run-key-read-guard.sh"
+    unreadable_target.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+    unreadable_target.chmod(0o000)
+    try:
+        key_unreadable = subprocess.run(
+            [str(scripts / "run-key-read-guard.sh")],
+            input="security find-generic-password -w svc",
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        unreadable_target.chmod(0o755)
+    assert key_unreadable.returncode == 2
+    assert "LOCAL_MODEL_KEY_READ_UNAVAILABLE" in key_unreadable.stderr
+
+
+def test_verify_refreshed_plugin_catches_missing_shell_guard(tmp_path: Path) -> None:
+    home = _prepare_home(tmp_path)
+    install_dir = home / ".agentstack" / "integrations" / "codex_app"
+    shutil.copytree(ROOT / "integrations" / "codex_app", install_dir)
+    marketplace = install_dir / "marketplace"
+    subprocess.run(
+        [sys.executable, str(MARKETPLACE_BUILDER), str(install_dir), str(marketplace)],
+        check=True,
+        capture_output=True,
+    )
+    cached = tmp_path / "cached-missing-shell-guard"
+    shutil.copytree(marketplace / "plugins" / "agentstack-codex-app", cached)
+    (cached / "scripts" / "run-shell-reservation-guard.sh").unlink()
+
+    lib = (ROOT / "scripts" / "lib" / "codex-app-integration.sh").read_text(encoding="utf-8")
+    start = lib.index("verify_refreshed_plugin() {")
+    fn = lib[start:lib.index("\n}\n", start) + 3]
+    payload = json.dumps({
+        "pluginId": PLUGIN_ID,
+        "name": "agentstack-codex-app",
+        "marketplaceName": "agentstack-local",
+        "version": "0.1.0",
+        "installedPath": str(cached),
+    })
+    result = subprocess.run(
+        ["/bin/bash", "-c", fn + "\nverify_refreshed_plugin " + shlex.quote(payload)],
+        env={
+            "PYTHON_BIN": sys.executable,
+            "MARKETPLACE_NAME": "agentstack-local",
+            "MARKETPLACE_ROOT": str(marketplace),
+            "SCRIPT_DIR": str(ROOT / "scripts"),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "payload digest" in result.stderr
+
+
+@needs_codex_cli
+def test_reservation_status_reports_script_basename_and_stale_cache(tmp_path: Path) -> None:
+    home = _prepare_home(tmp_path)
+    environment = _environment(home)
+    install_dir = home / ".agentstack" / "integrations" / "codex_app"
+    shutil.copytree(ROOT / "integrations" / "codex_app", install_dir)
+    marketplace = install_dir / "marketplace"
+    other_market = tmp_path / "other-market"
+    codex_binary = shutil.which("codex")
+    assert codex_binary is not None
+    subprocess.run([sys.executable, str(MARKETPLACE_BUILDER), str(install_dir), str(marketplace)],
+                   check=True, capture_output=True)
+    subprocess.run([sys.executable, str(MARKETPLACE_BUILDER), str(install_dir), str(other_market)],
+                   check=True, capture_output=True)
+    stale_marker = other_market / "plugins" / "agentstack-codex-app" / "scripts" / "run-hook.sh"
+    stale_marker.write_text(stale_marker.read_text(encoding="utf-8") + "\n# expected newer\n", encoding="utf-8")
+    subprocess.run([codex_binary, "plugin", "marketplace", "add", str(marketplace), "--json"],
+                   env=environment, check=True, capture_output=True)
+    subprocess.run([codex_binary, "plugin", "add", PLUGIN_ID, "--json"],
+                   env=environment, check=True, capture_output=True)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(ROOT / "scripts" / "codex-reservation-status.py"),
+            "--codex-binary", codex_binary,
+            "--codex-home", str(home / ".codex"),
+            "--cwd", str(home / "project"),
+            "--expected-plugin-root", str(other_market / "plugins" / "agentstack-codex-app"),
+            "--lifecycle-only",
+        ],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "preToolUse:run-key-read-guard.sh (untrusted)" in result.stdout
+    assert "warn: cached ORRERY Codex plugin is stale" in result.stdout

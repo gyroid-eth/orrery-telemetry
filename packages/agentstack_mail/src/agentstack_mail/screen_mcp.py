@@ -11,6 +11,7 @@ import http.client
 import io
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import shutil
@@ -102,6 +103,78 @@ class DriverDiagnostics:
 
 def json_bytes(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _verified_field(schema, path) -> tuple[str | None, bool]:
+    parts: list[str] = []
+    node = schema
+    for seg in path:
+        if isinstance(seg, int) and isinstance(node, dict) and isinstance(node.get("items"), dict):
+            parts.append(f"[{seg}]")
+            node = node["items"]
+        elif (isinstance(seg, str) and isinstance(node, dict)
+              and isinstance(node.get("properties"), dict) and seg in node["properties"]):
+            parts.append(f".{seg}" if parts else seg)
+            node = node["properties"][seg]
+        else:
+            return ("".join(parts) or None, False)
+    return ("".join(parts) or None, True)
+
+
+def _describe_argument_error(name, validator, arguments) -> str | None:
+    """Return a safe, field-specific validation error without echoing caller secrets."""
+    suffix = "許可の問題ではありません。"
+    try:
+        raw = json_bytes(arguments)
+    except (ValueError, OverflowError, RecursionError):
+        return f"引数の形式が無効です。{suffix}"
+    if len(raw) > MAX_ARGUMENT_BYTES:
+        return f"引数の合計サイズは {MAX_ARGUMENT_BYTES} バイト以下にしてください（指定は {len(raw)} バイト）。{suffix}"
+    err = next(validator.iter_errors(arguments), None)
+    if err is None:
+        return None
+    field, exact = _verified_field(validator.schema, err.path)
+    subject = f"`{field}` " if field else "引数"
+    if not exact:
+        return f"{subject}が引数の定義に合いません。{suffix}"
+    val = err.instance
+    num = (val if isinstance(val, (int, float)) and not isinstance(val, bool)
+           and math.isfinite(val) and len(str(val)) <= 32 else None)
+    kind = err.validator
+    limit = err.validator_value
+    if kind in ("maximum", "minimum"):
+        word = "以下" if kind == "maximum" else "以上"
+        detail = f"（指定は {num}）" if num is not None else ""
+        return f"{subject}は {limit} {word}にしてください{detail}。{suffix}"
+    if kind in ("maxLength", "minLength") and isinstance(val, str):
+        word = "以下" if kind == "maxLength" else "以上"
+        return f"{subject}は {limit} 文字{word}にしてください（指定は {len(val)} 文字）。{suffix}"
+    if kind in ("maxItems", "minItems") and isinstance(val, list):
+        word = "以下" if kind == "maxItems" else "以上"
+        return f"{subject}は {limit} 件{word}にしてください（指定は {len(val)} 件）。{suffix}"
+    if kind == "const":
+        return f"{subject}は {json.dumps(limit, ensure_ascii=False)} のみ指定できます。{suffix}"
+    if kind == "enum":
+        choices = ", ".join(json.dumps(v, ensure_ascii=False) for v in limit)
+        return f"{subject}は次のいずれかを指定してください: {choices}。{suffix}"
+    if kind == "type":
+        expected = "/".join(limit) if isinstance(limit, list) else str(limit)
+        return f"{subject}の型は {expected} にしてください。{suffix}"
+    if kind == "required":
+        err_props = err.schema.get("properties") if isinstance(err.schema, dict) else None
+        err_props = err_props if isinstance(err_props, dict) else {}
+        missing = [k for k in (limit if isinstance(limit, list) else ())
+                   if isinstance(k, str) and k in err_props and (not isinstance(val, dict) or k not in val)]
+        if missing:
+            missing_name = f"{field}.{missing[0]}" if field else missing[0]
+            return f"必須引数 `{missing_name}` が不足しています。{suffix}"
+    if kind == "additionalProperties":
+        if not err.path and isinstance(val, dict):
+            hidden = [k for k in sorted(HIDDEN_ARGUMENTS.get(name, ())) if k in val]
+            if hidden:
+                return f"`{hidden[0]}` はこの proxy では指定できません。{suffix}"
+        return f"定義にない引数が含まれています。ツール定義の引数名を確認してください。{suffix}"
+    return f"{subject}が引数の定義に合いません。{suffix}"
 
 
 def _text(value):
@@ -428,13 +501,9 @@ class Relay:
         try:
             if tool == "unknown":
                 return _error("この道具は orrery-screen の一覧にありません。")
-            try:
-                valid = (len(json_bytes(job.arguments)) <= MAX_ARGUMENT_BYTES
-                         and self.validators[name].is_valid(job.arguments))
-            except (ValueError, OverflowError, RecursionError):
-                valid = False
-            if not valid:
-                return _error("道具の引数が承認済みの定義または量の上限に合いません。")
+            arg_error = _describe_argument_error(name, self.validators[name], job.arguments)
+            if arg_error is not None:
+                return _error(arg_error)
             self._check_mode(name, await self.authority.status())
             if self.failure:
                 outcome = "upstream_error"
