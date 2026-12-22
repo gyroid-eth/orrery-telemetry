@@ -135,6 +135,12 @@ Direct loopback connections (such as top-level Claude Code connected directly to
 | `summarize_thread` | `summarize_thread` | Parentless 28 only | Prompted | `project_key` |
 | `unretire_agent` | `unretire_agent` | Parentless 28 only | Prompted | `project_key`, `agent_name`, `registration_token` (self only) |
 
+### Repeated recipients
+
+When the same recipient appears in more than one of `to`, `cc` and `bcc` on `send_message` or `reply_message`, Mail keeps the first of `to`, `cc`, `bcc` in that order and delivers one copy. Names that differ only in case are the same recipient, while `Name` and `Name@label` are different recipients. A recipient on another computer cannot be in `bcc` alone; that returns `INVALID_ARGUMENT`.
+
+A database constraint failure returns `DATABASE_INTEGRITY_ERROR` (`recoverable: false`). Retrying with the same arguments does not fix it.
+
 ### Mail scope (`instance scope` and legacy `project scope`)
 
 **instance scope** (new) is the standard mode for ORRERY Mail. New installations start in **instance scope**: when the installer initializes an empty Mail database it writes one canonical project and `namespace_metadata.scope_mode=instance`, so no cutover is needed.

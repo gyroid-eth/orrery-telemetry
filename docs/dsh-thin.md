@@ -20,6 +20,8 @@ install の opt-in は従来どおり `--enable-dsh`。同じ固定版でも新�
 
 native session 作成イベントから本人の `harness_state_dir/native-session.json` に ID を保存します。subagent の ID で上書きせず、保存失敗で起動は止めません。再開は `resume_session_id` を native `--resume` へ渡し、その子の profile/履歴を再利用します。MRU で本人の ID を推測しません。指示は共有 renderer の出力を読み、skill は共通の元へ link します。Claude の子と同じ利用者の skill（`$CLAUDE_CONFIG_DIR/skills`、未設定なら `~/.claude/skills`）が使えれば、`DSH_AGENTS_HOME` に Claude の設定 dir を渡して探させ、dsh の filesystem provider が有効と認めた frontmatter の名前で一致する場合は、個人 skill を優先します。起動計画を作る間に root が消失・変更したり、一覧を読めなかったりしたときは、製品 skill の link で起動し、理由を `personal-skills.json` に残します。dsh-tui の preset は host の `skill-filesystem` の設定を使わないので、個人 skill の探索には `DSH_AGENTS_HOME` が必要です。
 
+ORRERY の共通指示は、作業フォルダの指示ファイルとは別の必須の context として渡します。作業フォルダの `AGENTS.md` や `CLAUDE.md` が長くても、共通指示は dsh の読み込み量の上限で削られません。再開と会話の圧縮の後も残ります。dsh は 1 MiB を超える指示ファイルを読み飛ばすので、該当するファイルのパスを共通指示の末尾で子に知らせます。
+
 legacy の会話記録用 receipt は native の保存先と inode を照合して発行します。TUI は最初の作業まで保存を遅らせるため、作成時に記録がまだ無ければ session の flush と turn 終了でも再試行します。同じ session の再試行は直列に処理し、発行済み receipt の inode と時刻は固定します。別の root、古い launch、lock・conflict の検査は再試行にも適用します。
 
 再開時の任意入力 `native_profile_env: {DSH_HOME: 元の dir}` が生成予定と違う場合は、file/link を書く前に `native_resume_profile_changed` で拒否します。入力がない新規起動は従来どおりです。

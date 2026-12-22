@@ -108,6 +108,8 @@ On macOS, `POST /api/spawn` maps `tools.screen` with `read` or `operate` to the 
 
 The target fields are `project`, `runtime`, `agent` and `generation`. The `source` is `default` for initial Off, `launch` for an explicit initial permission, or `operator` after a human changes it. Send the credential as `Authorization: Bearer …`. A mismatched target returns HTTP 404 and a mismatched credential returns HTTP 403. The service keeps up to 200 recent calls across targets. Each entry includes `call_id`, `agent`, `tool`, `started`, `finished` and `result`. The last two fields are null until a finish arrives.
 
+When arguments do not match an `orrery-screen` tool's definition, or exceed 64 KiB in total, the tool answers in Japanese with the argument name and the rule to follow (type, range, count, required argument and so on). The closing sentence 「許可の問題ではありません。」 means that the arguments need fixing and approval is not the problem. The answer never repeats the strings passed in or the names of undefined arguments. The recorded `result` is still `denied`.
+
 ## GET `/api/version`
 
 ```bash
@@ -201,6 +203,8 @@ For browser requests, this endpoint requires a same-origin context (like
 `/api/quotas`), because discovery of Antigravity models may start an authenticated
 `agy models` CLI. Cross-origin browser requests are rejected before CLI access;
 non-browser local clients can still use the example above.
+
+For Antigravity, `model_source` is `override` (`AGENTSTACK_GEMINI_MODELS`), `cli` (`agy models`) or `bundled`. `default_model` is the first candidate, and `model_efforts` comes from the endings of the candidate model IDs.
 
 
 ```json
@@ -899,6 +903,8 @@ Standard dashboard `POST /api/spawn` accepts `name@machine` for `parent`. The pa
 The parent's machine requires a version of ORRERY Mail that supports `GET /v1/recipient`. If that endpoint is missing, spawn refuses the launch before registering the child and returns the `remote_parent_upgrade_required` failure code with instructions to update the parent's machine.
 
 Peer Mail `GET /v1/agents` and dashboard `GET /api/peer-snapshot` expose `parent_party` on child rows when a parent reference is available. For `{"name":"ParentAgent","machine_id":"peer-node-b"}`, `name` and `machine_id` match those fields on the parent's row in the snapshot. The same shape applies to parents on the child's machine.
+
+When fetching a peer's roster times out, `GET /api/peer-snapshot` keeps returning the previous roster as connected for up to 10 seconds after the last successful fetch, and tries again after three seconds. Authentication errors and refused connections show at once.
 
 For `POST /api/peer-relay/<machine>/api/agent-role`, use the target row's `peer_id` as `<machine>`. Send JSON such as `{"name":"WorkerAgent","role":"reviewer"}` to the local dashboard over loopback. It forwards the write over Peer Mail mTLS so the target dashboard saves the role. An empty string clears the role. The saved group and task are preserved. A successful request returns HTTP 200 and the same `annot` or `removed` response as `/api/annotate`. A missing agent returns HTTP 404, and requests from outside loopback return HTTP 403.
 

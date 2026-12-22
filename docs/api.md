@@ -109,6 +109,8 @@ macOS の `POST /api/spawn` は、生成する Claude Code、Codex CLI、dsh、H
 
 対象4項目は `project`、`runtime`、`agent`、`generation` です。`source` は初期 Off の `default`、起動時に指定した `launch`、人が変更した `operator` のいずれかです。資格は HTTP `Authorization: Bearer …` に渡します。対象が一致しなければ HTTP 404、資格が異なれば HTTP 403 です。operator に返す直近の記録は全体で200件までで、各行は `call_id`、`agent`、`tool`、`started`、`finished`、`result` を含みます。終了が受信できなければ `finished` と `result` は null になります。
 
+`orrery-screen` の道具は、引数が定義に合わないときと合計 64 KiB を超えるときに、引数名と守る条件（型・範囲・件数・必須の引数など）を返します。文末の「許可の問題ではありません。」は、承認ではなく引数を直せばよいという意味です。渡した文字列や定義に無い引数の名前は応答に含めません。記録の `result` はこれまでどおり `denied` です。
+
 ## GET `/api/version`
 
 ```bash
@@ -213,6 +215,8 @@ curl -s http://127.0.0.1:8770/api/spawn-names
 起動する場合があります。そのため `/api/quotas` と同様、ブラウザー経由の
 cross-origin 呼び出しは CLI を起動する前に拒否します。上記のローカル `curl`
 は従来どおり利用できます。
+
+Antigravity の `model_source` は `override`（`AGENTSTACK_GEMINI_MODELS`）/ `cli`（`agy models`）/ `bundled` です。`default_model` は候補の先頭で、`model_efforts` は候補の model ID の末尾から作ります。
 
 
 ```json
@@ -912,6 +916,8 @@ request:
 親のコンピューターには `GET /v1/recipient` に対応した ORRERY Mail が必要です。このエンドポイントが無い peer には子を登録せず、spawn の失敗コード `remote_parent_upgrade_required` で親のコンピューターの更新を案内します。
 
 Peer Mail の `GET /v1/agents` とダッシュボードの `GET /api/peer-snapshot` は、親の参照がある子の行に `parent_party` を返します。`{"name":"ParentAgent","machine_id":"peer-node-b"}` の `name` と `machine_id` は、snapshot 内の親の行の同名フィールドに対応します。同じコンピューターの親にもこの形を使います。
+
+`GET /api/peer-snapshot` は、接続先の名簿の取得が時間切れになっても、最後に取得してから 10 秒までは前の名簿を接続中として返し、3 秒後から取り直します。認証エラーや接続拒否はすぐに反映します。
 
 `POST /api/peer-relay/<machine>/api/agent-role` の `<machine>` は対象行の `peer_id` です。手元のダッシュボードの loopback から `{"name":"WorkerAgent","role":"reviewer"}` を JSON で送ると、Peer Mail の mTLS 経由で相手のダッシュボードが role を保存します。空文字で role を解除でき、group と task は保持されます。成功時は HTTP 200 と `/api/annotate` と同じ `annot` または `removed` を返します。対象が見つからない場合は HTTP 404、loopback 外の要求は HTTP 403 です。
 
