@@ -48,11 +48,13 @@ def test_cli_catalog_excludes_unavailable_fallbacks_and_other_providers(monkeypa
             "gpt-oss-120b-medium\tGPT\n"
             "gemini-invalid model\tInvalid\n")
     _fake_cli(monkeypatch, tmp_path, f"import sys\nsys.stdout.write({rows!r})")
-    models, error = gemini._gemini_models(BASE)
-    assert error == ""
+    models, error, source = gemini._gemini_models_with_source(BASE)
+    assert error == "" and source == "cli"
     assert models == ["gemini-4-argon-medium", "gemini-4-argon-high", "gemini-4-argon-low"]
-    assert gemini._catalog_item(models)["default_model"] == "gemini-4-argon-medium"
-    assert gemini._catalog_item(models)["model_efforts"]["gemini-4-argon-medium"] == [
+    item = gemini._catalog_item(models, model_source=source)
+    assert item["model_source"] == "cli"
+    assert item["default_model"] == "gemini-4-argon-medium"
+    assert item["model_efforts"]["gemini-4-argon-medium"] == [
         "low", "medium", "high"]
 
 
@@ -117,7 +119,7 @@ def test_cache_coalesces_concurrent_queries_and_override_skips_cli(monkeypatch, 
     assert counter.read_text().splitlines() == ["call"]
 
     monkeypatch.setenv("AGENTSTACK_GEMINI_MODELS", "custom-model")
-    assert gemini._gemini_models(BASE) == (["custom-model"], "")
+    assert gemini._gemini_models_with_source(BASE) == (["custom-model"], "", "override")
     assert counter.read_text().splitlines() == ["call"]
 
 
@@ -126,7 +128,7 @@ def test_failure_recovers_soon_and_keeps_last_success(monkeypatch, tmp_path):
               "if os.environ.get('AGY_TEST_FAIL') == '1': sys.exit(1)\n"
               "print('gemini-4-argon-high\\tArgon')")
     monkeypatch.setenv("AGY_TEST_FAIL", "1")
-    assert gemini._gemini_models(BASE) == (FALLBACK, "")
+    assert gemini._gemini_models_with_source(BASE) == (FALLBACK, "", "bundled")
     assert gemini._CLI_CATALOG_CACHE[2] == ()
 
     monkeypatch.setenv("AGY_TEST_FAIL", "0")

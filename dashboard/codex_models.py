@@ -45,6 +45,7 @@ BUNDLED_OVERFLOW = ("gpt-5.6-sol", "gpt-5.6-luna", "gpt-5.5")
 ALIASES = {"sol": DEFAULT_MODEL, "luna": "gpt-6-luna",
            "astra": "gpt-6-astra", "terra": "gpt-5.6-terra"}
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+_EFFORT_TOKEN_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 DEFAULT_EFFORT = "xhigh"
 MODEL_RE = re.compile(r"gpt-[a-z0-9]+(?:[._-][a-z0-9]+)*")
 MAX_BYTES = 2 * 1024 * 1024
@@ -413,13 +414,17 @@ def _read_cache(path: Path, now: float,
             levels = row.get("supported_reasoning_levels")
             if not is_model_id(model) or not isinstance(levels, list):
                 continue
-            # Malformed rows stay out; unknown labels are dropped from the
-            # choices below, never the model the CLI can still launch.
+            # Malformed rows stay out; invalid effort tokens are dropped
+            # individually without dropping the model the CLI can still launch.
             if any(not isinstance(level, dict) or not isinstance(level.get("effort"), str)
                    for level in levels):
                 continue
-            supported = tuple(dict.fromkeys(level["effort"] for level in levels
-                                            if level["effort"] in EFFORTS))
+            raw_efforts = tuple(dict.fromkeys(
+                level["effort"] for level in levels
+                if _EFFORT_TOKEN_RE.fullmatch(level["effort"]) is not None))
+            known = tuple(effort for effort in EFFORTS if effort in raw_efforts)
+            extra = tuple(effort for effort in raw_efforts if effort not in EFFORTS)
+            supported = (*known, *extra)
             default = row.get("default_reasoning_level")
             policy = EffortPolicy(
                 supported,
@@ -502,11 +507,15 @@ def resolve_catalog(now: float | None = None, *, launcher: LauncherPolicy | None
                                "Start codex once to refresh the model list.")
             note = " ".join(part for part in (note, cache_note) if part)
             default = replacement
+    choices = snapshot.stale_choices if snapshot and not snapshot.fresh else discovered
+    listed = tuple(model for model in choices if model != DEFAULT_MODEL or supported)
+    if listed and allowed is None and (version is None or version >= CLI_MIN_VERSION):
+        default = listed[0]
+        if default != FALLBACK_MODEL:
+            note = ""
     bundled = tuple(model for model in DEFAULT_MODELS
                     if (model != DEFAULT_MODEL or supported)
                     and (model == default or model not in hidden))
-    choices = snapshot.stale_choices if snapshot and not snapshot.fresh else discovered
-    listed = tuple(model for model in choices if model != DEFAULT_MODEL or supported)
     aliases = dict(ALIASES)
     aliases["sol"] = DEFAULT_MODEL if supported else FALLBACK_MODEL
     for family in aliases:
@@ -555,6 +564,28 @@ def candidate_models() -> tuple[str, ...]:
     return tuple(dict.fromkeys((*DEFAULT_MODELS, *sorted(discover_models()))))
 
 
+def _catalog_efforts(catalog: ModelCatalog) -> tuple[str, ...]:
+    seen = list(_STANDARD)
+    for model in catalog.models:
+        policy = catalog.efforts.get(model)
+        if policy is None:
+            continue
+        for level in policy.supported:
+            if level not in seen:
+                seen.append(level)
+    return tuple(seen)
+
+
+def _effort_allowed(effort: str, policy: EffortPolicy | None, catalog: ModelCatalog) -> bool:
+    if _EFFORT_TOKEN_RE.fullmatch(effort) is None:
+        return False
+    if policy is not None and effort in policy.supported:
+        return True
+    if effort in EFFORTS:
+        return True
+    return any(effort in item.supported for item in catalog.efforts.values())
+
+
 def resolve_effort(model: str, raw: str = "", catalog: ModelCatalog | None = None) -> str:
     """Unknown metadata leaves an omitted effort to Codex; never guesses a tier."""
     model = normalize_model(model, catalog=catalog)
@@ -570,7 +601,7 @@ def resolve_effort(model: str, raw: str = "", catalog: ModelCatalog | None = Non
         effort = read_launcher_setting("AGENTSTACK_CODEX_DEFAULT_EFFORT").strip().lower()
         if not effort:
             return policy.default if policy else ""
-    if effort not in EFFORTS:
+    if not _effort_allowed(effort, policy, catalog):
         raise ValueError("unknown Codex reasoning effort")
     # Explicit effort remains the operator choice; Codex validates it at launch.
     return effort
@@ -580,8 +611,13 @@ def provider_catalog() -> dict:
     launcher = resolve_launcher()
     catalog = resolve_catalog(launcher=launcher)
     cli_available = bool(catalog.models and launcher.binary)
+    efforts = list(_catalog_efforts(catalog))
     configured_effort = read_launcher_setting("AGENTSTACK_CODEX_DEFAULT_EFFORT").strip().lower()
-    effort_error = "invalid AGENTSTACK_CODEX_DEFAULT_EFFORT" if configured_effort and configured_effort not in EFFORTS else ""
+    effort_error = (
+        "invalid AGENTSTACK_CODEX_DEFAULT_EFFORT"
+        if configured_effort and not _effort_allowed(configured_effort, None, catalog)
+        else ""
+    )
     return {
         "id": "codex", "label": "Codex", "program": "codex-cli",
         "harnesses": [{"id": "codex-cli", "label": "Codex", "available": cli_available,
@@ -592,7 +628,7 @@ def provider_catalog() -> dict:
         "default_effort_error": effort_error,
         "model_note": catalog.note,
         "overflow_models": list(catalog.overflow),
-        "efforts": list(_STANDARD), "effort_default": configured_effort or DEFAULT_EFFORT,
+        "efforts": efforts, "effort_default": configured_effort or DEFAULT_EFFORT,
         "model_efforts": {model: list(catalog.efforts[model].supported) if model in catalog.efforts else [] for model in catalog.models},
         "model_effort_defaults": {model: configured_effort or (catalog.efforts[model].default if model in catalog.efforts else "") for model in catalog.models},
     }

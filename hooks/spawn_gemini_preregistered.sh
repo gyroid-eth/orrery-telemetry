@@ -99,7 +99,15 @@ fi
 [[ -n "$TASK_FILE" && -s "$TASK_FILE" ]] || { echo "$PROG: full task handoff file is missing" >&2; exit 2; }
 [[ -d "$WORK_DIR" ]] || { echo "$PROG: workdir does not exist: $WORK_DIR" >&2; exit 2; }
 case "$MODEL" in gemini-pro-orchestrator|gemini-pro-orchestrator-*) EFFORT="" ;; esac
-case "$EFFORT" in ""|low|medium|high|xhigh) ;; *) echo "$PROG: invalid effort: $EFFORT" >&2; exit 2 ;; esac
+_ags_effort_ok() {
+  local LC_ALL=C
+  local re='^[a-z][a-z0-9_-]{0,31}$'
+  [[ "$1" =~ $re ]]
+}
+if [[ -n "$EFFORT" ]] && ! _ags_effort_ok "$EFFORT"; then
+  echo "$PROG: invalid effort: $EFFORT" >&2
+  exit 2
+fi
 EFFORT_OPTION=""
 if [[ -n "$EFFORT" ]]; then
   EFFORT_OPTION="--effort $(printf '%q' "$EFFORT")"

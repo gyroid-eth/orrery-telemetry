@@ -12928,10 +12928,31 @@ def _live_effort_levels(kind, model=None):
         levels, _default = claude_models_mod.effort_policy(model or "")
         return tuple(levels or claude_models_mod.EFFORT_LEVELS)
     if kind == "codex":
+        try:
+            catalog = codex_models.resolve_catalog(launcher=codex_models.LauncherPolicy())
+            policy = catalog.efforts.get(model or "")
+            if policy and policy.supported:
+                return tuple(policy.supported)
+        except Exception:
+            pass
         policy = codex_models.BUNDLED_EFFORTS.get(model or "")
         return tuple(policy.supported if policy else
                      ("low", "medium", "high", "xhigh", "max", "ultra"))
     if kind == "antigravity":
+        gemini_mod = sys.modules.get("_orrery_provider_dashboard_gemini")
+        if gemini_mod is None:
+            try:
+                if __package__:
+                    from . import gemini_provider_runtime as gemini_mod
+                else:
+                    import gemini_provider_runtime as gemini_mod
+            except Exception:
+                gemini_mod = None
+        if gemini_mod is not None and hasattr(gemini_mod, "model_efforts_for"):
+            try:
+                return tuple(gemini_mod.model_efforts_for(model or None))
+            except Exception:
+                pass
         # gemini_provider_runtime._EFFORTS, kept here as the public catalog order.
         return ("low", "medium", "high", "xhigh")
     return ()
