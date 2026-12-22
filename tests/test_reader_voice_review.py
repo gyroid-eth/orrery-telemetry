@@ -221,6 +221,7 @@ def test_revoke_during_ticket():
 def test_second_clip_interruption(case, reason, capsys):
     node_case(case)
     lines = capsys.readouterr().err.splitlines()
+    lines = [line.split(' at=')[0] for line in lines]
     assert f'[reader voice] {reason} peak_rms=0.0625' in lines
     assert not any('Offline' in line or 'Check' in line for line in lines)
     if case == 'echo':
