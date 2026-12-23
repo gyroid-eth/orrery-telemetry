@@ -63,10 +63,9 @@ tests.
 The current core copies the live data, archive, and tool-body seam so it can be
 compared without translating behavior. A fail-closed FastMCP boundary publishes
 exactly the compatibility tools named by the contract (25), zero concrete resources, zero resource
-templates, and zero prompts. Non-compatibility bodies are retained internally
-only until the differential suite proves they can be
-removed. The installed `agentstack-mail` console script serves this boundary at
-the loopback-only default `http://127.0.0.1:18765/mcp`; it rejects non-loopback
+templates, and zero prompts. The bodies of non-compatibility tools and resources
+have been removed. The installed `agentstack-mail` console script serves this
+boundary at the loopback-only default `http://127.0.0.1:18765/mcp`; it rejects non-loopback
 binds and bearer/JWT settings until the HTTP authentication layer is wired.
 `agentstack-mail --help` prints usage without starting the server, and
 `--host`, `--port`, and `--path` override the endpoint for one process. The

@@ -59,9 +59,8 @@ ownership によって決まります。
 core の実装は、live の data/archive/tool-body の境界をそのまま renamed
 package へ copy し、fail-closed な FastMCP subclass を通して contract が
 名指す versioned tool だけを厳密に publish します。MCP resource と
-compatibility 対象外の upstream tool は publish されません。それらの本体は、
-differential な作業で pruning してもマクロや storage の依存を壊さないと
-証明できるまで、internal only のままです。
+compatibility 対象外の upstream tool は publish されません。それらの本体は
+source からも削除済みです。
 
 roster resource を publish していないため、tool の description は caller に、
 ORRERY Telemetry runtime が割り当てた identity か `register_agent`/
