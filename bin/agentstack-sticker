@@ -227,7 +227,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--question")
     parser.add_argument("--detail")
     parser.add_argument("--color", choices=COLORS)
-    parser.add_argument("--file", help="file on this computer to reveal; other screens cannot open it")
+    parser.add_argument("--file", help="file on this computer to show; the phone can read it, a sticker on another computer cannot")
     parser.add_argument("--close", action="store_true",
                         help="close your sticker after an answer arrived elsewhere")
     args = parser.parse_args(argv)
