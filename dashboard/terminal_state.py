@@ -221,7 +221,10 @@ _AGY_COMPACT_PROGRAMS = frozenset({'agy', 'antigravity', 'antigravity-cli', 'ant
 
 
 def _agy_compaction(lines):
-    for raw in reversed(lines[-12:]):
+    end = len(lines)
+    while end and not lines[end - 1].strip():
+        end -= 1
+    for raw in reversed(lines[max(0, end - 12):end]):
         row = raw.strip()
         if (_AGY_COMPACT_DONE.fullmatch(row)
                 or row.startswith(('Compaction cancelled.', 'Compaction failed'))):
@@ -240,7 +243,7 @@ def reader_compaction(text, programs):
     """
     if len(text) > 65536:
         return None
-    lines = [row.rstrip() for row in normalize(text).split('\n')[-40:]]
+    lines = [row.rstrip() for row in normalize(text).rstrip().split('\n')[-40:]]
     for program in programs:
         if program == 'claude':
             match = _claude_compaction(lines)

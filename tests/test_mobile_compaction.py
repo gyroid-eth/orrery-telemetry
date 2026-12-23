@@ -92,6 +92,9 @@ def test_previous_and_quoted_widgets_are_ignored(program, screen, elapsed):
 def test_parse_runtime_reports_antigravity_compaction():
     screen = f'⠋ Compacting conversation… (1m 5s · esc to cancel)\n{RULE}\n> \n{RULE}'
     assert server._parse_runtime(screen).get('_reader_compaction') == ('antigravity', '1m 5s')
+    # Trailing blank lines must not push the compacting row out of the 12-line tail.
+    assert server._parse_runtime(screen + '\n' * 15).get('_reader_compaction') == ('antigravity', '1m 5s')
+    assert reader_compaction(screen + '\n' * 15, ('antigravity',)) == ('antigravity', '1m 5s')
 
 
 def test_project_mobile_only_for_running_agents_and_validate_elapsed():
