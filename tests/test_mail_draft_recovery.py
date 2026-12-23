@@ -1,5 +1,6 @@
 """The recipient may read a notice while a busy editor draws the paste."""
 import itertools
+import json
 import os
 from pathlib import Path
 import runpy
@@ -24,7 +25,7 @@ LAYOUT = {
 
 
 @pytest.mark.parametrize("editor", LAYOUT)
-@pytest.mark.parametrize("race", ["read", "before", "prefix", "suffix", "other", "moved", "unknown", "replaced"])
+@pytest.mark.parametrize("race", ["read", "before", "prefix", "suffix", "other", "moved", "unknown", "replaced", "editor"])
 def test_read_after_paste(monkeypatch, tmp_path, editor, race):
     monkeypatch.setenv("AGENTSTACK_RUNTIME_DIR", str(tmp_path))
     scope = submission["submit"].__globals__
@@ -37,7 +38,6 @@ def test_read_after_paste(monkeypatch, tmp_path, editor, race):
     target = "100|$1|Fixture|123|%1|200"
     text = "ORRERY Mail notification: message #8752 from Fixture [normal]: Example"
     draft, effects = "", []
-    upper, prompt, lower = LAYOUT[editor]
 
     def command(*args, input=None):
         nonlocal draft
@@ -45,9 +45,11 @@ def test_read_after_paste(monkeypatch, tmp_path, editor, race):
         if args[-1] == legacy["MAIL_TARGET"]:
             out = target
         elif args[0] == "display-message":
+            current = ("codex" if editor == "claude" else "claude") if draft and race == "editor" else editor
+            upper, prompt, lower = LAYOUT[current]
             lines = [f"Working {next(ticks)}s", *upper, prompt+draft, *lower]
             meta = f"/tmp/fixture.sock\t100\t%1\t200\t{len(upper)+1}\t0\t{len(prompt+draft)}\t1\tzsh"
-            assert submission["frame"](meta, lines, "%1").editor == editor
+            assert submission["frame"](meta, lines, "%1").editor == current
             out = "\n".join([meta, *lines, ""])
         elif args[0] == "load-buffer":
             assert input == text
@@ -81,3 +83,29 @@ def test_read_after_paste(monkeypatch, tmp_path, editor, race):
                        if race in ("read", "unknown") else ["paste-buffer"])
     assert notice.enter_attempted() == (race in ("read", "unknown"))
     assert not notice.current()
+
+
+def test_hermes_notice_echo_without_rules(monkeypatch, tmp_path):
+    # Hermes 0.22.2 can echo the paste without its status row or borders.
+    frames = json.loads((Path(__file__).parent / "fixtures/hermes-wrapped-rule.json").read_text())
+    text = "ORRERY Mail notification: message #71 from Test: ready"
+    frames["echo"]["lines"][0] = frames["echo"]["lines"][0].replace("Fixture prompt 1A", text)
+    frames["echo"]["meta"][2] = str(len(text) + 2)
+    scope = submission["submit"].__globals__
+    monkeypatch.setitem(scope, "try_lock", lambda _: os.open(tmp_path/"lock", os.O_CREAT | os.O_RDWR, 0o600))
+    ticks = itertools.count()
+    monkeypatch.setitem(scope, "time", SimpleNamespace(monotonic=lambda: next(ticks)*.05, sleep=lambda _: None))
+    effects = []
+
+    def command(*args, input=None):
+        out = ""
+        if args[0] == "display-message":
+            frame = frames["echo" if effects == ["paste-buffer"] else "idle"]
+            meta = "\t".join(["/tmp/fixture.sock", "100", "%1", "200", *frame["meta"]])
+            out = "\n".join([meta, *frame["lines"], ""])
+        elif args[0] in ("paste-buffer", "send-keys"):
+            effects.append(args[-1] if args[0] == "send-keys" else args[0])
+        return CompletedProcess(args, 0, out, "")
+
+    assert submission["submit"](command, lambda: True, "%1", text) == "accepted"
+    assert effects == ["paste-buffer", "C-m"]

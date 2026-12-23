@@ -1320,7 +1320,10 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                         os.pwrite(fd, receipt[len(digest):], len(digest))
 
             def confirmed_draft(view):
-                if digest and view.editor != before.editor:
+                # Hermes can echo the paste without its status row and rules.
+                if (digest and view.editor != before.editor
+                        and not (before.hermes and view.editor is None
+                                 and view.foreground_command == before.foreground_command)):
                     return False
                 picker_completed = navigated is not None and _agy_tab_completed(navigated)
                 exit_picker = selected_exit_picker(view, text)
