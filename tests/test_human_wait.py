@@ -887,6 +887,64 @@ def test_claude_question_notifies_with_fixed_controls_including_narrow_wrap(foot
     assert human_wait.observe(screen + "\n❯ New task", "claude", "wait") == "clear"
 
 
+@pytest.mark.parametrize("control,tail", [
+    ("↑/↓ to navigate · enter to select · esc to cancel", "──────── fixture ─"),
+    ("enter to select · esc to cancel", ""),
+    ("↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel", "────────"),
+    ("space to toggle · esc to cancel", ""),
+])
+def test_claude_ask_panel_exposes_only_controls(control, tail):
+    options = ("❯ 1. [ ] A\n  2. [ ] Type something else\n     Next" if "toggle" in control
+               else "❯ 1. A\n     Private detail\n  2. Type something else")
+    panel = f"────────────\n  Ask · 項目\n\n  非公開の質問？\n{options}\n\n  {control}\n{tail}"
+    assert server._parse_runtime(panel)["act_state"] == "question"
+    assert observed(panel, "claude") == human_wait.Screen("question", (control,))
+    for quoted in (control, panel + "\n❯ New task", "~~~text\n" + panel + "\n~~~",
+                   panel.replace("❯ ", "  "), panel.replace("Ask ·", "Example")):
+        assert server._parse_runtime(quoted)["act_state"] != "question"
+        assert not isinstance(observed(quoted, "claude"), human_wait.Screen)
+
+
+def test_claude_plan_approval_never_quotes_editor_or_path():
+    panel = ("Would you like to proceed?\n❯ 1. Yes, and use auto mode\n"
+             "  2. Yes, manually approve edits\n  3. Tell Claude what to change\n"
+             "     shift+tab to approve with this feedback\n"
+             " ctrl+g to edit in Editor · private.md ·\n esc to cancel")
+    assert server._parse_runtime(panel)["act_state"] == "ask"
+    assert observed(panel, "claude") == human_wait.Screen("approval", ("Would you like to proceed?",))
+    assert server._parse_runtime(panel + "\n❯ New task")["act_state"] != "ask"
+
+
+@pytest.mark.parametrize("focus,control", [
+    ("❯    Next", "↑/↓ to navigate · enter to confirm · esc to cancel"),
+    ("❯ 3. [ ] Type something else", "enter to confirm · ctrl+g to edit in Editor · esc to cancel"),
+    ("❯ 1. Submit answers", "↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel"),
+])
+def test_claude_ask_other_stages_keep_waiting(focus, control):
+    rows = (f"{focus}\n    2. Cancel" if "answers" in focus else
+            f"    1. [✔] A\n    2. [ ] B\n  {focus}")
+    panel = f"────────────\n  Ask  色   数   Submit\n\n  非公開\n  {rows}\n\n  {control}"
+    assert server._parse_runtime(panel)["act_state"] == "question"
+    evidence = observed(panel, "claude")
+    assert evidence.kind == "question" and "Editor" not in evidence.lines[0]
+
+
+def test_installed_claude_still_has_ask_panel_labels():
+    """Release smoke check for the native CLI. Never launch it or read its settings."""
+    import mmap
+    import shutil
+
+    binary = shutil.which("claude")
+    if not binary:
+        pytest.skip("Claude Code not installed")
+    with open(binary, "rb") as stream:
+        if stream.read(2) == b"#!":
+            pytest.skip("launcher script, not the native CLI")
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image:
+            for label in (b"Type something else", b"Submit answers", b"Tell Claude what to change"):
+                assert image.find(label) >= 0, f"Check current Claude question and plan screens for {label!r}"
+
+
 def test_claude_approval_footer_accepts_report_clause_and_rejects_unknown():
     footer = "Esc to cancel · Tab to amend · ctrl+x r to report unwanted prompt"
     body = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"
