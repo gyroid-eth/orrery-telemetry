@@ -1133,3 +1133,21 @@ def test_phone_prefers_the_conversation_machine_and_opens_local_machine_names_lo
       assert.deepEqual(names,['Beta@host-b','Beta']);
       C.unmount();
     ''')
+
+
+@pytest.mark.parametrize('reference, sent', [
+    ({'file': '/notes/日誌/plan #1.md'}, '/notes/日誌/plan #1.md'),
+    ({}, None),
+    ({'file': 'plan.md'}, None),
+    ({'file': '/notes/a\nb.md'}, None),
+    ({'file': '/notes/' + 'x' * 4096 + '.md'}, None),
+    ({'file': '/notes/key.pem'}, None),
+    ({'file': ['/notes/plan.md']}, None),
+    ({'file': '/notes/plan.md', 'kind': 'image'}, None),
+    ({'file': '/notes/plan.md', 'id': 'not-previewable'}, None),
+])
+def test_only_a_previewable_note_carries_its_location(reference, sent):
+    raw = event(1, references=[{'id': 'r' * 32, 'label': 'plan.md', 'kind': 'file', **reference}])
+    chip = history.project_event(raw, issue=lambda ref: 'a' * 32)['files'][0]
+    assert chip.get('file') == sent
+    assert set(chip) <= {'label', 'kind', 'ref', 'file'}
