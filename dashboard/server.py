@@ -1858,6 +1858,11 @@ _LEGACY_CHILD_DISPLAY = _VersionedDisplayCache(2048)
 _CLAUDE_CANDIDATE_INVENTORIES = _VersionedDisplayCache(4)
 
 
+# These POSTs change nothing the roster or graph shows. A visible dashboard page
+# renews its WSL lease every 15 seconds, so it must not empty their caches.
+_DISPLAY_NEUTRAL_POSTS = frozenset({"/api/wsl-anchor/lease", "/api/jserr"})
+
+
 def invalidate_display_reuse() -> None:
     """Forget every reused display answer; call after any state change."""
     global _GRAPH_CACHE
@@ -19698,7 +19703,9 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code: int, body: bytes, ctype: str):
-        if self.command == "POST" and self.path != "/api/mobile-stickers" and not self.path.startswith(_PEER_RELAY_PREFIX):
+        if (self.command == "POST" and self.path != "/api/mobile-stickers"
+                and self.path.partition("?")[0] not in _DISPLAY_NEUTRAL_POSTS
+                and not self.path.startswith(_PEER_RELAY_PREFIX)):
             # Before the client can see the answer: its next GET must not be
             # served a roster computed before the operation.
             invalidate_display_reuse()
@@ -20190,7 +20197,8 @@ class Handler(BaseHTTPRequestHandler):
             self._do_post()
         finally:
             if (not self.path.startswith(_PEER_RELAY_PREFIX)
-                    and self.path.partition("?")[0] not in {"/api/agent-role", "/api/mobile-stickers"}):
+                    and self.path.partition("?")[0] not in {
+                        "/api/agent-role", "/api/mobile-stickers", *_DISPLAY_NEUTRAL_POSTS}):
                 # Local operations can reply without using _send.
                 invalidate_display_reuse()
 

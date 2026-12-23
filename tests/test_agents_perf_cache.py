@@ -1546,6 +1546,69 @@ def test_queued_capture_recovers_from_timeout_and_leader_error(monkeypatch):
     assert not reuse._queues
 
 
+NEUTRAL_POSTS = {"/api/wsl-anchor/lease": {"id": "fixturepage1"},
+                 "/api/jserr": {"where": "fixture", "msg": "synthetic"}}
+
+
+@pytest.mark.parametrize("path", NEUTRAL_POSTS)
+def test_a_post_that_changes_no_agent_keeps_the_roster_cached(mixed_roster, http, monkeypatch, path):
+    db, runtime, _, _, names = mixed_roster(
+        dict.fromkeys(("claude-code", "codex-cli", "dsh", "hermes", "antigravity"), 4), running=1)
+    monkeypatch.setattr(server, "JS_ERROR_LOG", str(runtime / "logs" / "js-errors.log"))
+    monkeypatch.setitem(server._WSL_ANCHOR, "controller",
+                        SimpleNamespace(dir=runtime / "wsl-anchor", wake=threading.Event()))
+    built, card = [], server._agent_card_fields
+
+    def record(row, *args, **kwargs):
+        built.append(row["name"])
+        return card(row, *args, **kwargs)
+
+    monkeypatch.setattr(server, "_agent_card_fields", record)
+
+    def roster():
+        built.clear()
+        return named_rows(http())
+
+    def post():
+        assert http(path, body=NEUTRAL_POSTS[path], expected_status=200)["ok"]
+
+    roster()
+    before = roster()
+    uncached = set(built)
+    stopped = set(sum(names.values(), []))
+    assert not stopped & uncached
+    post()
+    assert roster() == before and set(built) == uncached
+
+    # Changes made around such a POST still reach the next answer.
+    name = names["claude-code"][0]
+    assert server._write_annotation(name, role="Changed role")["ok"]
+    with closing(sqlite3.connect(db)) as con, con:
+        con.execute("UPDATE agents SET task_description='Changed task', retired_at=NULL WHERE name=?", (name,))
+    (runtime / f"agent_token_{name}").unlink()
+    post()
+    after = roster()
+    assert after[name]["annot"]["role"] == "Changed role"
+    assert (after[name]["task"], after[name]["category"]) == ("Changed task", "gone")
+    assert after[name] != before[name] and name in built
+    server.invalidate_display_reuse()
+    assert roster() == after
+
+
+@pytest.mark.parametrize("path", ["/api/jump", "/api/kill", "/api/exit", "/api/annotate", "/api/agent-role",
+                                  "/api/spawn", "/api/reactivate", "/api/connection-efforts",
+                                  "/api/browser-prefs", "/api/peer-style", "/api/unknown"])
+def test_every_other_post_still_empties_the_roster_caches(http, monkeypatch, path):
+    calls = []
+    monkeypatch.setattr(server, "invalidate_display_reuse", lambda: calls.append(1))
+    try:
+        # An invalid body is refused before the operation, and still counts.
+        http(path, body=[])
+    except HTTPError as error:
+        assert error.code >= 400
+    assert calls
+
+
 def test_stopped_rows_stay_cached_when_the_running_codex_catalog_changes(mixed_roster, monkeypatch):
     db, _, _, sessions, names = mixed_roster(
         dict.fromkeys(("claude-code", "codex-cli", "dsh", "hermes", "antigravity"), 4), running=1)
