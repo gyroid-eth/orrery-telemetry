@@ -137,6 +137,18 @@ def test_language_commands_forwarded(command):
     assert sent == [payload]
 
 
+def test_voice_sensitivity_selection_and_persistence():
+    if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
+        pytest.skip('Node with WebSocket required')
+    with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as gateway, serving(gateway) as upstream:
+        gateway.frames = []
+        with serving(reader(upstream)) as port:
+            result = subprocess.run(
+                ['node', str(Path(__file__).with_name('mobile_voice.mjs')), str(port), 'sensitivity'],
+                capture_output=True, text=True, timeout=15, check=True)
+        assert 'sensitivity ok' in result.stdout
+
+
 def test_voice_language_selection_and_persistence():
     if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
         pytest.skip('Node with WebSocket required')

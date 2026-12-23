@@ -30,6 +30,15 @@
   ['ja','JA','Japanese'],
   ['en','EN','English']
  ];
+ const SENSITIVITY_KEY='oc-voice-sensitivity';
+ const SENSITIVITIES=[
+  ['low','Low','Low sensitivity'],
+  ['standard','Standard','Standard sensitivity'],
+  ['high','High','High sensitivity']
+ ];
+ function validSensitivity(value){
+  return value==='low'||value==='standard'||value==='high'?value:'';
+ }
  // Written for the person who used the language, so in that language.
  const SOUNDS={ja:'日本語に聞こえます',en:'Sounds like English'};
  const MARK='<svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.6"/><path d="M8 4.4v4.4M8 11.4v.01"/></svg>';
@@ -52,7 +61,13 @@
   return ' '+marker+' · '+parts.join(' ')+']';
  }
  function create(reader){
-  let session=null,dock,mic,placeMic,notice='',details=false,rate=10,memory='',unsent=[];
+  let session=null,dock,mic,placeMic,notice='',details=false,rate=10,memory='',sensMemory='',unsent=[];
+  function currentSensitivity(){
+   try{return validSensitivity(localStorage.getItem(SENSITIVITY_KEY))||sensMemory||'standard'}catch(_){return sensMemory||'standard'}
+  }
+  function saveSensitivity(value){
+   try{localStorage.setItem(SENSITIVITY_KEY,value);sensMemory=''}catch(_){sensMemory=value}
+  }
   function currentLanguage(){
    try{return validLanguage(localStorage.getItem(LANGUAGE_KEY))||memory||browserDefaultLanguage()}catch(_){return memory||browserDefaultLanguage()}
   }
@@ -167,7 +182,23 @@
      langGroup.append(b);
     }
     langRow.append(element('span','voice-note','Language'),langGroup);
-    dock.append(langRow,element('div','voice-note',s.aec?'Echo cancellation on':'Tap the mic to interrupt playback.'),options);
+    const rows=[langRow,element('div','voice-note',s.aec?'Echo cancellation on':'Tap the mic to interrupt playback.'),options];
+    if(s.aec){
+     const sensRow=element('div','voice-row'),sensGroup=element('div','voice-languages');
+     sensGroup.setAttribute('role','group');
+     sensGroup.setAttribute('aria-label','Interruption sensitivity');
+     const sensitivity=currentSensitivity();
+     for(const [code,label,title] of SENSITIVITIES){
+      const b=element('button','voice-lang',label);
+      b.type='button';b.title=title;b.setAttribute('aria-label',title);
+      b.setAttribute('aria-pressed',String(sensitivity===code));
+      b.onclick=()=>{if(valid(s)){saveSensitivity(code);paint()}};
+      sensGroup.append(b);
+     }
+     sensRow.append(element('span','voice-note','Interruption'),sensGroup);
+     rows.push(sensRow);
+    }
+    dock.append(...rows);
    }else if(notice)dock.append(element('div','voice-note',notice));
    else if(s.caption)dock.append(element('div','voice-caption',s.caption));
   }
@@ -301,7 +332,7 @@
   }
   function check(){if(session&&!session.down)valid(session)}
   function capture(s,mode,generation=s.generation){
-   s.node.port.postMessage({mode,generation,clip:s.clip,
+   s.node.port.postMessage({mode,generation,clip:s.clip,sensitivity:currentSensitivity(),
     stoppedAt:mode==='confirm'?s.ctx.currentTime+(s.ctx.outputLatency||0):undefined});
   }
   function boundary(s,command,mode){
@@ -718,7 +749,7 @@
     if(ctx.state!=='running')throw Object.assign(Error('Playback blocked'),{name:'suspended'});
    }
    const track=stream.getAudioTracks()[0];
-   s.aec=track.getSettings?.().echoCancellation===true;
+   try{s.aec=track.getSettings?.()?.echoCancellation===true}catch(_){s.aec=false}
    s.changed=()=>{if(session===s)close('Audio device changed. Restart voice.')};
    track.onended=s.changed;track.onmute=s.changed;
    navigator.mediaDevices.addEventListener?.('devicechange',s.changed);
