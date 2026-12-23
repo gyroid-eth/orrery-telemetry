@@ -212,6 +212,89 @@ function applyThemeAxis(axis,value){
     }
 
 
+def _dashboard_function(name: str) -> str:
+    match = re.search(
+        rf"^function {name}\(.*?^\}}", INDEX.read_text(encoding="utf-8"),
+        re.DOTALL | re.MULTILINE,
+    )
+    assert match, f"{name} must remain testable"
+    return match.group(0)
+
+
+def test_theme_axis_apply_failure_restores_the_previous_profile():
+    functions = "\n".join(_dashboard_function(name) for name in (
+        "emptyThemeProfileValues",
+        "themeProfileActiveAxes",
+        "themeProfileMutationUnit",
+        "themeProfileMutationError",
+        "renderThemeAxis",
+        "evaluateThemeProfileCandidate",
+        "renderThemeProfileValues",
+        "applyThemeProfile",
+        "applyThemeAxis",
+    ))
+    # Only the parts that touch the page are replaced. `drawn` is what the page
+    # shows and `activeThemeProfileValues` is what the dashboard reports.
+    harness = r"""
+let activeThemeProfileValues=emptyThemeProfileValues(),activeThemeProfileAxes={};
+let drawn=null,contrast=null,shortfall=0;
+const THEME_AXIS_TOKEN_ENDPOINTS={'dim-contrast':{}};
+const document={body:{}},getComputedStyle=()=>({color:''});
+const suspendThemeAxisMotion=()=>({remove(){}});
+const themeAxisElements=()=>[],themeAxisSnapshots=()=>[];
+const themeAxisTokenValues=()=>({base:{},overrides:{'--ink-dim':'#fff'}});
+const validateThemeAxisContrast=()=>contrast;
+function restoreThemeAxisOverrides(){drawn=null;}
+function setActiveThemeProfile(values,axes={}){
+  activeThemeProfileValues={...values};activeThemeProfileAxes=axes;
+}
+function addThemeAxisRootRule(overrides){drawn={...overrides};return 1;}
+function renderThemeTextProfile(_snapshots,values){
+  drawn=Object.fromEntries(Object.entries(values).filter(([,value])=>value!==null));
+  const missing=shortfall;shortfall=0;
+  return Object.fromEntries(Object.keys(drawn).map(axis=>
+    [axis,{expected:3,affected:3-missing}]));
+}
+const snapshot=result=>({ok:result.ok,reason:result.reason,drawn,
+  values:Object.fromEntries(Object.entries(activeThemeProfileValues)
+    .filter(([,value])=>value!==null)),axes:Object.keys(activeThemeProfileAxes)});
+const applied=snapshot(applyThemeAxis('small-text',.5));
+contrast='contrast-regression:--ink-dim/--bg';
+const rejectedBeforeDrawing=snapshot(applyThemeAxis('dim-contrast',1));
+contrast=null;shortfall=1;
+const rejectedAfterDrawing=snapshot(applyThemeAxis('tracking',1));
+const next=snapshot(applyThemeAxis('dim-contrast',1));
+process.stdout.write(JSON.stringify({
+  applied,rejectedBeforeDrawing,rejectedAfterDrawing,next}));
+"""
+    result = subprocess.run(
+        ["node", "-e", "\n".join((_theme_bridge_source(), functions, harness))],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    previous = {
+        "drawn": {"small-text": 0.5},
+        "values": {"small-text": 0.5},
+        "axes": ["small-text"],
+    }
+    assert json.loads(result.stdout) == {
+        "applied": {"ok": True, "reason": None, **previous},
+        "rejectedBeforeDrawing": {
+            "ok": False, "reason": "contrast-regression:--ink-dim/--bg", **previous,
+        },
+        "rejectedAfterDrawing": {"ok": False, "reason": "partial-axis:2/3", **previous},
+        "next": {
+            "ok": True,
+            "reason": None,
+            "drawn": {"--ink-dim": "#fff"},
+            "values": {"dim-contrast": 1},
+            "axes": ["dim-contrast"],
+        },
+    }
+
+
 def test_theme_axis_derivations_are_deterministic():
     cases = _theme_bridge_cases()
     assert cases["mix"] == "rgba(54.105, 54.105, 54.105, 1)"
