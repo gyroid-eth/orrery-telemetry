@@ -20,7 +20,7 @@ import time
 
 import pytest
 
-from dashboard import server
+from dashboard import server, transcript_events
 
 
 def claude_lines() -> list[str]:
@@ -81,7 +81,7 @@ def full_claude(path):
 
 @pytest.fixture(params=[4096, 65536, 1 << 20], ids=["4KiB", "64KiB", "1MiB"])
 def block(request, monkeypatch):
-    monkeypatch.setattr(server, "_HISTORY_TAIL_BLOCK", request.param)
+    monkeypatch.setattr(transcript_events, "_HISTORY_TAIL_BLOCK", request.param)
     return request.param
 
 
@@ -174,7 +174,7 @@ def test_unreadable_claude_transcript_is_an_error(monkeypatch, tmp_path):
 def test_a_line_longer_than_many_blocks_is_read_once(tmp_path, monkeypatch):
     """A newline-free line of L bytes read in blocks of B must cost about L,
     not L*L/B: the unfinished line is kept as pieces and joined once."""
-    monkeypatch.setattr(server, "_HISTORY_TAIL_BLOCK", 4096)
+    monkeypatch.setattr(transcript_events, "_HISTORY_TAIL_BLOCK", 4096)
     big = json.dumps({"type": "user", "timestamp": "big", "message": {"role": "user", "content": [
         {"type": "text", "text": "x" * 24_000_000}]}})
     small = json.dumps({"type": "assistant", "timestamp": "small", "message": {"role": "assistant",
