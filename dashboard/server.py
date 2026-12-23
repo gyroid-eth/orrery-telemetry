@@ -11650,8 +11650,79 @@ def _live_stuck_mail_drafts(signals, state, now):
             yield key, signal, episode, session
 
 
-def _send_stuck_mail_notice(name, signal, *, subject, body):
-    """Tell the sender once; fall back to the desktop when lineage is unknown."""
+def _stuck_notices_path():
+    return Path(NOTIFY_STATE_FILE).with_name("stuck-mail-notices.json")
+
+
+@contextlib.contextmanager
+def _stuck_notices():
+    """One open notice per recipient, kept until its terminal takes Mail again."""
+    path = _stuck_notices_path()
+    with provider_stalls.locked_events(path) as (rows, saved):
+        yield rows
+        provider_stalls.save_events(path, rows, saved)
+
+
+def _notify_stuck_mail(name, *, subject, body, now):
+    """Tell a person once per stop, however many notifications it holds back."""
+    row = dict(at=int(now), seen=now, request="stuck-" + secrets.token_hex(8), subject=subject, body=body)
+    with _stuck_notices() as rows:
+        if name in rows:
+            return
+        rows[name] = row  # Commit before a call whose result could be lost.
+    _deliver_stuck_notice(name, row, now)
+
+
+def _deliver_stuck_notice(name, row, now):
+    status = _send_stuck_mail_notice(name, subject=row["subject"], body=row["body"], request=row["request"])
+    if status != row.get("status"):
+        logging.warning("Stuck Mail notification for %s: %s", name, status)
+    mail, _, sticker = status.partition("/desktop_unavailable/")
+    # A repeated sticker request is safe. Mail is repeated only if it was refused.
+    retry = sticker and sticker != "shown" and mail in ("failed", "parent_unverified")
+    with _stuck_notices() as rows:
+        if name in rows:
+            rows[name].update(status=status, sticker=bool(sticker), retry_at=now + 60 if retry else None)
+
+
+def _review_stuck_notices(signals, state, now):
+    """Retry a notice nobody could receive, and close one whose stop has ended."""
+    with _stuck_notices() as rows:
+        notices = dict(rows)
+    if not notices:
+        return
+    blocked, sessions = {}, tmux_state()
+    waiting = [(signal.agent, entry["editor_blocked_since_epoch"]) for _, signal, entry in
+               mail_signals.stalled_attempts(signals, state, now, read_receipt=_mail_read)]
+    waiting += [(signal.agent, episode["since"]) for _, signal, episode, _ in
+                _live_stuck_mail_drafts(signals, state, now)]
+    for name, since in waiting:
+        blocked[name] = min(since, blocked.get(name, since))
+    for name, row in notices.items():
+        delivered = max((entry.get("last_success_epoch") or 0 for entry in state.values()
+                         if isinstance(entry, dict) and entry.get("agent") == name), default=0)
+        delivered = delivered if delivered >= row["at"] else 0
+        if name in sessions and name in blocked and not (delivered and blocked[name] >= delivered):
+            with _stuck_notices() as rows:
+                rows[name]["seen"] = now
+            if row.get("retry_at") and now >= row["retry_at"]:
+                _deliver_stuck_notice(name, row, now)
+            continue
+        # An empty queue alone is no proof: fetch_inbox also empties it.
+        if (name in sessions and not delivered
+                and now - row["seen"] <= mail_signals.STALLED_OBSERVATION_TTL):
+            continue
+        closed = not row.get("sticker") or _human_wait_sticker_close(
+            _project_key(), name, row["request"]) in {"closed", "not_found", "sender_unavailable"}
+        # A close that never succeeds must not hold back the next notice for good.
+        if not closed and now - row["seen"] <= 2 * mail_signals.STALLED_OBSERVATION_TTL:
+            continue
+        with _stuck_notices() as rows:
+            rows.pop(name, None)
+
+
+def _send_stuck_mail_notice(name, *, subject, body, request):
+    """Tell the parent, else the desktop, else a sticker."""
     session = tmux_state().get(name)
     if not _valid(name) or not session or session.get("mail_disabled") == "1":
         return "no_session"
@@ -11664,7 +11735,11 @@ def _send_stuck_mail_notice(name, signal, *, subject, body):
         status = _child_observation_mail(row, subject, body, human=True)
     if status != "sent":
         status = f"{status}/{_notify_stuck_mail_operator(name)}"
-    logging.warning("Stuck Mail notification for %s: %s", name, status)
+        if status.endswith("/desktop_unavailable"):
+            # WSL has no desktop notifier. Without this, nobody would be told.
+            sticker, _stored = _sticker_rpc(_project_key(), name, request, 10,
+                                            question=subject[:120], detail=body[:240], color="coral")
+            status = f"{status}/{sticker}"
     return status
 
 
@@ -11704,29 +11779,28 @@ def _human_wait_owns_no_input(agent: str, session: dict, items: list) -> bool:
 def _scan_stuck_mail_drafts():
     now = time.time()
     state = mail_signals.read_notification_state(NOTIFY_STATE_FILE)
-    if not any(isinstance(entry, dict) and (
+    noticed = _stuck_notices_path().exists()
+    if not noticed and not any(isinstance(entry, dict) and (
             entry.get("owned_draft")
             or (entry.get("wait_count") or 0) >= mail_signals.STALLED_WAIT_COUNT)
             for entry in state.values()):
         return
     signals = mail_signals.inventory(_signal_agent_dirs())
+    if noticed:
+        _review_stuck_notices(signals, state, now)
     for key, signal, episode, session in _live_stuck_mail_drafts(signals, state, now):
         if _mail_read(signal) == "read":
             continue
-        if episode.get("alert_claimed") or now < episode.get("alert_retry_at", 0):
+        if episode.get("alert_claimed"):
             continue
         name = signal.agent
-        claimed = mail_signals.update_draft_alert(NOTIFY_STATE_FILE, key, signal, episode, now)
-        if claimed is None:
+        if not mail_signals.claim_draft_alert(NOTIFY_STATE_FILE, key, signal, episode, now):
             continue
-        status = _send_stuck_mail_notice(
-            name, signal,
+        _notify_stuck_mail(
+            name, now=now,
             subject=f"{name} の Mail 通知が端末入力欄に滞留",
             body="Mail 通知が宛先の端末入力欄に 3 分以上残っています。"
                  "Dashboard または Cockpit で宛先を確認できます。")
-        if status.endswith("desktop_unavailable") and status.split('/')[0] in ("failed", "parent_unverified"):
-            mail_signals.update_draft_alert(
-                NOTIFY_STATE_FILE, key, signal, claimed, now, retry_at=int(time.time()) + 60)
     sessions = tmux_state()
     recipients = {}
     for key, signal, entry in mail_signals.stalled_attempts(
@@ -11775,7 +11849,7 @@ def _scan_stuck_mail_drafts():
             body = ("Mail の通知を端末へ送りましたが、届いたか確認できません。"
                     f"理由: {reason}、停止開始: {since_text}。入力欄は空です。"
                     "Dashboard または Cockpit で宛先を確認できます。")
-        _send_stuck_mail_notice(agent, signal, subject=subject, body=body)
+        _notify_stuck_mail(agent, subject=subject, body=body, now=now)
 
 
 def _start_provider_stall_monitor():

@@ -277,8 +277,8 @@ def update_stalled_alert(path, agent, since, now, pending):
         return not claimed
 
 
-def update_draft_alert(path, key, signal, episode, now, *, retry_at=None):
-    """Claim a pending alert or defer a claim whose delivery definitively failed."""
+def claim_draft_alert(path, key, signal, episode, now):
+    """Claim the alert for one verified draft that is still pending."""
     import fcntl
 
     path = Path(path)
@@ -286,26 +286,19 @@ def update_draft_alert(path, key, signal, episode, now, *, retry_at=None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = read_notification_state(path)
         entry = state.get(key)
-        if not isinstance(entry, dict) or entry.get('owned_draft') != episode:
-            return None
-        updated = entry['owned_draft']
-        if retry_at is None:
-            if updated.get('alert_claimed') or now < updated.get('alert_retry_at', 0):
-                return None
-            try:
-                current = Signal(signal.path, signal.agent, signal.path.lstat(), signal.message_key)
-            except OSError:
-                return None
-            if not stat.S_ISREG(current.info.st_mode) or next(stuck_drafts([current], {key: entry}, now), None) is None:
-                return None
-            updated['alert_claimed'] = True
-        else:
-            updated.pop('alert_claimed', None)
-            updated['alert_retry_at'] = retry_at
+        if not isinstance(entry, dict) or entry.get('owned_draft') != episode or episode.get('alert_claimed'):
+            return False
+        try:
+            current = Signal(signal.path, signal.agent, signal.path.lstat(), signal.message_key)
+        except OSError:
+            return False
+        if not stat.S_ISREG(current.info.st_mode) or next(stuck_drafts([current], {key: entry}, now), None) is None:
+            return False
+        entry['owned_draft']['alert_claimed'] = True
         tmp = path.with_suffix(path.suffix + '.tmp')
         tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding='utf-8')
         tmp.replace(path)
-        return updated
+        return True
 
 
 def counts(agent_dirs: list[str], runtime_dir: str, now: float, *,
