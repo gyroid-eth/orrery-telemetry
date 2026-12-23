@@ -4,17 +4,14 @@ Community-maintained / experimental。検証環境: Windows 11 build 26200、CPy
 
 > English version: [windows-spawn.en.md](windows-spawn.en.md)
 
-ネイティブ Windows では、NEW AGENT を開くと spawn が非対応であること、WSL2 が
-Windows での主経路であることが表示されます。SPAWN button は無効のままです。
-理由を読めるよう、dialog 自体は表示されます。
+ネイティブ Windows では、dashboard からの起動は非対応です。Windows での主経路は
+WSL2 です。API はその理由を返します。
 
 `GET /api/spawn-names` は HTTP 200 で `unavailable` の説明に加え、
 `names`（name、portrait、occupancy status）、`adjectives`、`naming` を返します。
 Windows はこれらを既存の launcher array と scientist JSON から、Bash を起動せず
 Python で読みます。これは語彙のみの応答であり、directory、provider、model を
-使用可能な起動 option として提示するものではありません。既存 dialog は選択可能な
-roster ではなく、意図的に unavailable 状態のまま表示され続けます。ネイティブ
-launch は未実装です。
+使用可能な起動 option として提示するものではありません。ネイティブ launch は未実装です。
 
 reader は現行の単一の literal ASCII-word adjective array を、LF でも CRLF でも
 受け付け、`AGENTSTACK_SCIENTISTS_JSON` が非空ならそれを、そうでなければ checkout
@@ -33,8 +30,7 @@ request は登録や launcher の処理より前に error を返すため、voca
 ネイティブ launch は issue #9 の別作業です。この変更は vocabulary の読み取りのみを
 実装するもので、support table は変更せず、Codex App Bridge の検証も行いません。
 
-検証範囲は、subprocess 実行を伴わない実際の HTTP handler、modal の
-unavailable-state handler と stale-response guard、正規の vocabulary hash、
+検証範囲は、subprocess 実行を伴わない実際の HTTP handler、正規の vocabulary hash、
 CRLF/Unicode path、JSON override、不正な入力、occupancy/suggestion、direct spawn
-の拒否、NEW AGENT dialog の Chrome での確認です。この Windows suite は完全な
+の拒否です。この Windows suite は完全な
 ネイティブ対応を保証するものではありません。

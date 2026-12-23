@@ -72,7 +72,7 @@ def test_native_entry_identity(program, command, expected):
     ('', 1, None),
 ])
 @pytest.mark.parametrize('platform,comm', [
-    ('linux', 'node'), ('linux', 'MainThread'), ('darwin', 'node'),
+    ('linux', 'node'), ('linux', 'MainThread'), ('linux', 'node-MainThread'), ('darwin', 'node'),
 ])
 def test_only_pane_descendants_count(monkeypatch, command, returncode, expected, platform, comm):
     monkeypatch.setattr(runtime, 'sys', SimpleNamespace(platform=platform))
@@ -93,8 +93,10 @@ def test_only_pane_descendants_count(monkeypatch, command, returncode, expected,
 
 @pytest.mark.parametrize('platform,program,comm', [
     ('darwin', 'dsh', 'MainThread'),
+    ('darwin', 'dsh', 'node-MainThread'),
     ('linux', 'dsh', 'OtherThread'),
     ('linux', 'hermes', 'MainThread'),
+    ('linux', 'hermes', 'node-MainThread'),
 ])
 def test_unrelated_process_names_never_reach_native_argv(monkeypatch, platform, program, comm):
     monkeypatch.setattr(runtime, 'sys', SimpleNamespace(platform=platform))
@@ -104,7 +106,7 @@ def test_unrelated_process_names_never_reach_native_argv(monkeypatch, platform, 
     assert server._agent_process_alive(10, tree, program) is False
 
 
-@pytest.mark.parametrize('comm', ['node', 'MainThread'])
+@pytest.mark.parametrize('comm', ['node', 'MainThread', 'node-MainThread'])
 def test_native_process_outside_the_pane_is_not_probed(monkeypatch, comm):
     monkeypatch.setattr(runtime, 'sys', SimpleNamespace(platform='linux'))
     server._NATIVE_COMMAND_CACHE.clear()

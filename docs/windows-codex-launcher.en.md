@@ -5,7 +5,7 @@ Community-maintained / experimental. Validation environment: Windows 11 build 26
 PR1 for [Issue #14](https://github.com/gyroid-eth/orrery-telemetry/issues/14) is an experimental boundary for starting a pre-registered Codex child in its own native-Windows tmux server.
 Native Windows is not a supported ORRERY Telemetry environment.
 WSL2 is the Windows path maintained for verification.
-Dashboard NEW AGENT / SPAWN stays disabled, and this launcher does not enable Dashboard SPAWN.
+Launching from the Dashboard (`POST /api/spawn`) stays unsupported, and this launcher does not enable it.
 
 This launcher does not register an identity, establish contact, or deliver a task.
 The parent agent uses ORRERY Mail to pre-register the child identity, prepare contact and the canonical task, and then runs the command below.
@@ -130,4 +130,4 @@ Screens requiring human action are never confirmed automatically; a timeout fail
 The focused regression run covers `tests/windows/test_codex_launcher.py`.
 It exercises native-Windows ACLs, token handoff, proxy bearer environment handling, owned-process cleanup, the kill-on-close job, PID reuse protection, readiness, and runtime environment propagation.
 This result is recorded separately from the real smoke run.
-It does not establish full installer, Codex App Bridge, Dashboard SPAWN, Mail-history, or native-Windows-wide success.
+It does not establish full installer, Codex App Bridge, Dashboard launch, Mail-history, or native-Windows-wide success.

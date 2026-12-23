@@ -52,6 +52,7 @@ TIER_OPTION=""
 DSH_OPT_IN=""
 HERMES_OPT_IN=""
 DSH_NODE="${AGENTSTACK_DSH_NODE:-}"
+TEMPORARY_BROWSER_EXECUTABLE="${AGENTSTACK_TEMPORARY_BROWSER_EXECUTABLE:-}"
 MANAGED_SPAWN_CONFIG_SETTING="${AGENTSTACK_MANAGED_SPAWN_CONFIG:-}"
 DASHBOARD_ALLOWED_ORIGINS_SETTING="${AGENTSTACK_DASHBOARD_ALLOWED_ORIGINS:-}"
 HARNESS_CACHE="${AGENTSTACK_HARNESS_CACHE:-}"
@@ -785,6 +786,7 @@ resolve_setting() {
 
 resolve_setting PORT AGENTSTACK_PORT 8770
 resolve_setting DSH_NODE AGENTSTACK_DSH_NODE "" kept
+resolve_setting TEMPORARY_BROWSER_EXECUTABLE AGENTSTACK_TEMPORARY_BROWSER_EXECUTABLE ""
 resolve_setting MANAGED_SPAWN_CONFIG_SETTING AGENTSTACK_MANAGED_SPAWN_CONFIG ""
 resolve_setting DASHBOARD_ALLOWED_ORIGINS_SETTING AGENTSTACK_DASHBOARD_ALLOWED_ORIGINS ""
 resolve_setting LABEL_PREFIX AGENTSTACK_LABEL_PREFIX org.agentstack kept
@@ -2955,7 +2957,8 @@ PY
   [[ "$DRY_RUN" != true ]] || args+=(--dry-run)
   local output="" status=0
   if [[ -n "${CHILD_SHELL:-}" && -x "${CHILD_SHELL:-}" && -n "${CODEX_CHILD_PATH_SETUP:-}" ]]; then
-    output="$("$CHILD_SHELL" -lc "$CODEX_CHILD_PATH_SETUP"'; exec "$0" "$@"' \
+    output="$(env AGENTSTACK_CODEX_BIN="$CODEX_BIN_SETTING" \
+      "$CHILD_SHELL" -lc "$CODEX_CHILD_PATH_SETUP"'; exec "$0" "$@"' \
       "$SCRIPT_DIR/install-codex-app-integration.sh" "${args[@]}")" || status=$?
   else
     output="$("$SCRIPT_DIR/install-codex-app-integration.sh" "${args[@]}")" || status=$?
@@ -3637,6 +3640,7 @@ write_env_file() {
   AGENTSTACK_INSTALL_GEMINI_MODEL="${GEMINI_MODEL_SETTING:-}" \
   AGENTSTACK_INSTALL_GEMINI_EFFORT="${GEMINI_EFFORT_SETTING:-}" \
   AGENTSTACK_INSTALL_DASHBOARD_ORIGINS="${DASHBOARD_ALLOWED_ORIGINS_SETTING:-}" \
+  AGENTSTACK_INSTALL_TEMPORARY_BROWSER_EXECUTABLE="${TEMPORARY_BROWSER_EXECUTABLE:-}" \
   "$PYTHON_BIN" - "$ENV_FILE" "$PYTHON_BIN" <<PY
 import os
 import pathlib
@@ -3648,6 +3652,7 @@ path = pathlib.Path(sys.argv[1])
 values = {
     "AGENTSTACK_PORT": "$PORT",
     "AGENTSTACK_DASHBOARD_ALLOWED_ORIGINS": os.environ.get("AGENTSTACK_INSTALL_DASHBOARD_ORIGINS", ""),
+    "AGENTSTACK_TEMPORARY_BROWSER_EXECUTABLE": os.environ["AGENTSTACK_INSTALL_TEMPORARY_BROWSER_EXECUTABLE"],
     "AGENTSTACK_LABEL_PREFIX": "$LABEL_PREFIX",
     # An install that chose its own label prefix gets its own mail service
     # label too. Otherwise agentstack-mailctl falls back to the built-in

@@ -546,6 +546,8 @@
 
   function browserLabel(mode, next) {
     const name = personalBrowserNames[next?.personal_browser?.id];
+    const temporary = next?.temporary_browser_name;
+    if (mode === 'temporary' && typeof temporary === 'string' && temporary.trim()) return 'Temporary ' + temporary;
     return mode === 'personal' && name ? browserLabels.personal + ' · ' + name : browserLabels[mode];
   }
 
@@ -578,16 +580,18 @@
       const extra = next.launch_blocked ? 'Antigravity needs a parent agent and declared resources.'
         : !modes.length ? 'Browser modes are unavailable for this harness.' : '';
       const limited = next.computer_use_transport === 'orrery-screen' && !modes.includes('temporary')
-        ? '. Install Google Chrome or Chromium and Node.js inside WSL to use Temporary Chrome.'
+        ? '. Install a Chromium-based browser and Node.js inside WSL to use Temporary mode.'
         : '. Other modes need a compatible Chrome setup.';
       browser.title = extra || 'Browser: ' + browserLabel(browserMode, next)
-        + (modes.length < browserChoices.length ? limited : '');
+        + (modes.length < browserChoices.length ? limited : '')
+        + (next.browser_temporary_override_reason ? ' · ' + next.browser_temporary_override_reason : '');
       browser.setAttribute('aria-label', browser.title);
       for (const [mode, button] of browserChoices) {
         button.hidden = !modes.includes(mode);
         button.disabled = mode === 'personal' && unavailable;
-        if (mode === 'personal') button.textContent = browserLabel(mode, next);
-        button.title = mode === 'personal' ? status?.reason || '' : '';
+        if (mode === 'personal' || mode === 'temporary') button.textContent = browserLabel(mode, next);
+        button.title = mode === 'personal' ? status?.reason || ''
+          : mode === 'temporary' ? next.browser_temporary_override_reason || '' : '';
         button.setAttribute('aria-pressed', String(mode === browserMode));
       }
       paintEgoAuth();

@@ -14,7 +14,7 @@
 
 ## WSL で起動画面の画面操作が Off のまま
 
-起動画面の画面操作（View / Control）が Off のままになるのは、次の 2 つのどちらかです。dashboard は、利用者の desktop のセッションで動く socket を選べないとき、その理由を起動画面に表示します。
+cockpit の起動画面（New Agent）の画面操作（View / Control）が Off のままになるのは、次の 2 つのどちらかです。利用者の desktop のセッションで動く socket を dashboard が選べないとき、起動画面にその理由が出ます。
 
 **原因**
 

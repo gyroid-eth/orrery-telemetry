@@ -201,6 +201,8 @@ command の異なる live な PID、owned PID file のない健全な endpoint�
 
 - `fetch_inbox` に `since_id` を渡すと、その ID より大きい message だけを返します。
   `include_bodies` が `false`（既定）のときは、本文を DB から読みません。
+- `fetch_inbox` は、返した message の通知だけを消します。`agentstack-await-reply` で
+  待っている間の確認では、どの通知も消しません。
 - 既定では message を DB から消しません。Mail の process に
   `AGENTSTACK_MAIL_RETENTION_READ_DAYS`（日数）を渡すと、それより古く、全員が既読にし、
   要る確認応答（ack）もそろった message を 1 時間ごとに少しずつ消します。`messages` に

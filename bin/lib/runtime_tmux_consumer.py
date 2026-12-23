@@ -188,6 +188,18 @@ class _NotificationHandoff:
         with self._entry() as (_, entry):
             return bool(entry.get('editor_submit_attempted'))
 
+    @classmethod
+    def recovery_attempt(cls, key):
+        """Share the attempt with the watcher even if fetch_inbox removed the signal."""
+        handoff = cls('.', None, key)
+        with handoff._entry() as (state, entry):
+            if entry.get('editor_submit_attempted'):
+                return True
+            if entry.get('editor_handoff_epoch'):
+                entry['editor_submit_attempted'] = True
+                handoff._save(state)
+            return False
+
     def mark_enter_attempted(self):
         with self._entry() as (state, entry):
             if (not self._active(entry) or not entry.get('editor_handoff_epoch')

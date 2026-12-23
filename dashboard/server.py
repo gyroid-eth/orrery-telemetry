@@ -11690,13 +11690,14 @@ def _deliver_stuck_notice(name, row, now):
             rows[name].update(status=status, sticker=bool(sticker), retry_at=now + 60 if retry else None)
 
 
-def _review_stuck_notices(signals, state, now):
+def _review_stuck_notices(signals, state, now, drafts=None):
     """Retry a notice nobody could receive, and close one whose stop has ended."""
     with _stuck_notices() as rows:
         notices = dict(rows)
     if not notices:
         return
     blocked, sessions = {}, tmux_state()
+    pending, resolved = drafts or ({}, {})
     waiting = [(signal.agent, entry["editor_blocked_since_epoch"]) for _, signal, entry in
                mail_signals.stalled_attempts(signals, state, now, read_receipt=_mail_read)]
     waiting += [(signal.agent, episode["since"]) for _, signal, episode, _ in
@@ -11707,7 +11708,8 @@ def _review_stuck_notices(signals, state, now):
         delivered = max((entry.get("last_success_epoch") or 0 for entry in state.values()
                          if isinstance(entry, dict) and entry.get("agent") == name), default=0)
         delivered = delivered if delivered >= row["at"] else 0
-        if name in sessions and name in blocked and not (delivered and blocked[name] >= delivered):
+        mail_blocked = name in sessions and name in blocked and not (delivered and blocked[name] >= delivered)
+        if name in pending or mail_blocked:
             with _stuck_notices() as rows:
                 rows[name]["seen"] = now
             if row.get("retry_at") and now >= row["retry_at"]:
@@ -11715,7 +11717,7 @@ def _review_stuck_notices(signals, state, now):
             continue
         # An empty queue alone is no proof: fetch_inbox also empties it.
         # A missing session is none either: a failed tmux read looks the same.
-        if (not delivered
+        if (not delivered and resolved.get(name, 0) < row["at"]
                 and now - row["seen"] <= mail_signals.STALLED_OBSERVATION_TTL):
             continue
         closed = row.get("sticker") is False or _human_wait_sticker_close(
@@ -11782,8 +11784,45 @@ def _human_wait_owns_no_input(agent: str, session: dict, items: list) -> bool:
     return cleared_at is not None and latest_attempt <= cleared_at
 
 
+def _draft_registration_matches(name, ref):
+    row = _resume_registration(name, None)
+    return (_INSTANCE_SCOPE is not None and row is not None
+            and _INSTANCE_SCOPE.mail_instance_id == ref.get("mail_instance_id")
+            and row["agent_id"] == ref.get("mail_agent_id"))
+
+
+def _recover_pasted_drafts(now):
+    directory = Path(RUNTIME_DIR) / "draft-recovery-v1"
+    if not directory.is_dir() or not any(directory.glob("*.json")):
+        return {}, {}
+    consumer = _legacy_tmux_consumer()
+    if not hasattr(consumer, "recover_drafts"):
+        return {}, {}
+    with _rt_lock:
+        blocked = {name for name, (_, active, _) in _human_wait_screen_state.items() if active}
+    waiting, resolved = consumer.recover_drafts(RUNTIME_DIR, now, blocked, _draft_registration_matches)
+    for name, since in waiting.items():
+        if name in blocked:
+            continue
+        _notify_stuck_mail(name, now=now, subject=f"{name} の入力欄を確認してください",
+                           body=f"{time.strftime('%H:%M:%S', time.localtime(since))} の送信を確認できません。"
+                                "端末に残った文と送信履歴を確認してください。")
+    return waiting, resolved
+
+
+_last_recovery_warning = 0
+
+
 def _scan_stuck_mail_drafts():
+    global _last_recovery_warning
     now = time.time()
+    try:
+        drafts = _recover_pasted_drafts(now)
+    except (OSError, RuntimeError, ValueError) as exc:
+        drafts = {}, {}
+        if now - _last_recovery_warning >= 60:
+            logging.warning("Draft recovery unavailable (%s)", type(exc).__name__)
+            _last_recovery_warning = now
     state = mail_signals.read_notification_state(NOTIFY_STATE_FILE)
     noticed = _stuck_notices_path().exists()
     if not noticed and not any(isinstance(entry, dict) and (
@@ -11793,7 +11832,7 @@ def _scan_stuck_mail_drafts():
         return
     signals = mail_signals.inventory(_signal_agent_dirs())
     if noticed:
-        _review_stuck_notices(signals, state, now)
+        _review_stuck_notices(signals, state, now, drafts)
     for key, signal, episode, session in _live_stuck_mail_drafts(signals, state, now):
         if _mail_read(signal) == "read":
             continue
@@ -12509,7 +12548,7 @@ def _parse_runtime(text: str, *, current_activity=None) -> dict:
     result = {"ctx_used": ctx_used, "act_state": act,
               "ctx_window": ctx_window, "work_secs": work_secs,
               "work_disp": work_disp, "last_disp": last_disp, "pane_model": pane_model}
-    phase = reader_compaction(text, ("claude", "codex"))
+    phase = reader_compaction(text, ("claude", "codex", "antigravity"))
     if phase:
         result["_reader_compaction"] = phase
     if card_model:
@@ -14781,12 +14820,21 @@ def _spawn_browser_catalog():
     tools = _child_tools_module()
     config = tools.native_codex_config(resume=_child_resume_module())
     unavailable = {}
+    temporary = {}
     # The shared New agent catalog includes standalone launches, as used by Mobile.
     wsl = tools.ego_on_wsl()
     legacy = True
-    modes = tools.launch_browser_modes(
+    launch_modes = tools.launch_browser_modes
+    temporary_options = {"temporary_info": temporary}
+    # A dashboard-only update can keep the previous hooks' signature.
+    try:
+        inspect.signature(launch_modes).bind_partial(**temporary_options)
+    except (TypeError, ValueError):
+        temporary_options = {}
+    modes = launch_modes(
         config, unavailable=unavailable, legacy_new_spawn=legacy,
-        standalone=True, ego_sandboxes=_ego_launch_sandboxes(standalone=True) if wsl else None)
+        standalone=True, ego_sandboxes=_ego_launch_sandboxes(standalone=True) if wsl else None,
+        **temporary_options)
     ego = _browser_ego_state()
     ego_catalog = {"state": ego["state"], "platform": sys.platform, "reason": ego["reason"]}
     if wsl:
@@ -14819,6 +14867,10 @@ def _spawn_browser_catalog():
                            "public_profile": prefs["public_profile"],
                            "login_profiles": prefs["login_profiles"],
                            "login_profile_count": len(prefs["login_profiles"])}}
+    if name := temporary.get("name"):
+        catalog["browser"]["temporary_browser_name"] = name
+    if reason := temporary.get("override_reason"):
+        catalog["browser"].setdefault("temporary", {})["override_reason"] = reason
     # Share the probe result before either consumer applies its own MCP policy.
     chrome_probe = (_managed_personal_status(browser, allow_cached=False)
                     if browser == "chrome" and _is_wsl() and _managed_personal_browser_supported() else None)
@@ -19794,6 +19846,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if ctype.startswith("text/html"):
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'self'")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -19823,6 +19878,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if (path.startswith("/api/fs/") and
+                self.headers.get("Sec-Fetch-Site", "").strip().lower() == "cross-site"):
+            self._send(403, b'{"error":"cross_origin_fs_request"}', "application/json")
+            return
         if path == '/api/mobile-serve':
             self._phone_serve()
             return
@@ -20855,7 +20914,7 @@ def _wsl_agent_command_matches(pid: int, name: str, program: str) -> bool:
 def _wsl_anchor_work() -> tuple[dict, list, bool]:
     """What keeps the distro running now (see dashboard/wsl_anchor.py).
 
-    A live claude / codex / antigravity process in any pane of any tmux
+    A live claude / codex / antigravity / dsh / hermes process in any pane of any tmux
     session except infra and warm-up pools. Only the process's exit ends it,
     so an agent waiting for approval or a reply keeps holding. The dashboard,
     Mail, the watcher and tmux control clients do not count. A recorder
@@ -20878,7 +20937,7 @@ def _wsl_anchor_work() -> tuple[dict, list, bool]:
     pids: list = []
     seen: set[int] = set()
     for parts in rows:
-        for program in ("claude", "codex", "antigravity"):
+        for program in ("claude", "codex", "antigravity", *harness_runtime.HARNESSES):
             pid = _agent_process_pid(parts[1], tree, program, match=_wsl_agent_command_matches)
             if pid and pid not in seen:
                 seen.add(pid)

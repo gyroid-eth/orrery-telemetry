@@ -483,12 +483,12 @@ process.stdout.write(JSON.stringify(selCategorize()));
     assert json.loads(result.stdout) == {"exitable": [], "resumable": ["Ready"]}
 
 
-def test_local_record_label_survives_network_projection_and_detail_source_selection():
+def test_local_record_label_survives_network_projection_and_detail_panel():
     html = INDEX.read_text(encoding="utf-8")
     projection = re.search(r"Object\.assign\(g,\{model:n\.model,.*?\}\);", html, re.DOTALL)
     assert projection
     functions = []
-    for name in ("bay", "tipShow", "panelAgentState", "openPanelInner"):
+    for name in ("tipShow", "panelAgentState", "openPanelInner"):
         match = re.search(rf"^function {name}\([^\n]*\)\{{\n.*?^\}}", html, re.MULTILINE | re.DOTALL)
         assert match, name
         functions.append(match.group(0))
@@ -504,15 +504,15 @@ const TM=id=>{
   if(!elements.has(id))elements.set(id,element());
   return elements.get(id);
 };
-const avatarKeyOf=noop,scientistOf=noop,deckProviderLogo=noop,tipMove=noop;
+const avatarKeyOf=noop,scientistOf=noop,tipMove=noop;
 const renderPanelButtons=noop,renderPanelGone=noop,renderPanelSummary=noop;
 const renderAnnotEditor=noop,renderHistory24h=noop,setTab=noop;
-const canKill=()=>false,isResumeCategory=category=>category==='gone';
+const isResumeCategory=category=>category==='gone';
 const resumeCapabilityInfo=()=>({label:'sample',detail:'sample'});
 const local={name:'LocalChildRecord',category:'gone',display_only:true};
 const registered={name:'RegisteredChild',category:'gone',resume_capability:'legacy_state_incomplete'};
 const gmap=new Map([local,registered].map(row=>[row.name,projectNode({...row,present:false})]));
-let panelName,view='net',graphStateAt=1,deckStateAt=1,lastData=[];
+let panelName,graphStateAt=1;
 const detail=name=>{openPanelInner(name);return TM('tm-meta').textContent;};
 
 tipShow(local.name,{});
@@ -520,19 +520,7 @@ assert.match(gtip.innerHTML,/LOCAL RECORD/);
 tipShow(registered.name,{});
 assert.match(gtip.innerHTML,/○ REGISTERED/);
 assert.equal(detail(registered.name),'○ REGISTERED · last event —');
-
-// NETWORK is current even if DECK still has a row for the same name.
-lastData=[{name:local.name,category:'gone'},registered];
-assert.equal(detail(local.name),'LOCAL RECORD');
-view='deck';
-lastData=[local,registered];
-gmap.set(local.name,projectNode({name:local.name,present:false}));
-assert.equal(detail(local.name),'LOCAL RECORD');
-assert.equal(detail(registered.name),'○ SHELL');
-assert.match(bay(local,0),/<s>LOCAL RECORD<\/s>/);
-assert.match(bay(registered,0),/<s>○ SHELL<\/s>/);
-assert.match(bay({...registered,running:true,effort_unavailable:'unsupported'},0),/This model has no selectable effort\./);
-assert.match(bay({...registered,running:true,effort_unavailable:'unreported'},0),/Effort choices are unavailable for this model\./);
+assert.equal(detail(local.name),'LOCAL RECORD · last event —');
 """
     result = subprocess.run(["node", "-e", "\n".join(functions) + "\n" + harness],
                             capture_output=True, text=True, timeout=10)

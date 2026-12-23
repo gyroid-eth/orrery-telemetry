@@ -91,6 +91,13 @@ class ThinConfig(unittest.TestCase):
         self.assertNotIn('TERMINAL_ENV', plan['env'])
         self.assertNotIn('terminal', config.read(Path(plan['env']['HERMES_MANAGED_DIR']) / 'config.yaml'))
 
+    def test_paste_collapse_respects_explicit_profile_threshold(self):
+        for threshold in (0, 950):
+            self.save(self.profile / 'config.yaml', {'paste_collapse_char_threshold': threshold})
+            plan = self.generate()
+            self.assertNotIn('paste_collapse_char_threshold', config.read(Path(plan['config_dir']) / 'config.yaml'))
+            self.assertEqual(config.read(self.profile / 'config.yaml')['paste_collapse_char_threshold'], threshold)
+
     def test_native_plan_no_caps_no_key_env_and_literal_query_file(self):
         from hooks import harness_child
 
@@ -106,6 +113,7 @@ class ThinConfig(unittest.TestCase):
         self.assertEqual(overlay['agent']['system_prompt'], instructions.read_text())
         self.assertIn('the refused action.', overlay['agent']['system_prompt'])
         self.assertEqual(overlay['display']['busy_input_mode'], 'queue')
+        self.assertEqual(overlay['paste_collapse_char_threshold'], 319)
         self.assertEqual(overlay['auxiliary']['vision']['model'], 'fixture-main')
         self.assertNotIn('security', overlay)
         self.assertNotIn('max_tokens', json.dumps(overlay))
@@ -631,6 +639,7 @@ try:
     from hermes_cli.config import load_config
     loaded = load_config()
     assert loaded['display']['busy_input_mode'] == 'queue'
+    assert loaded['paste_collapse_char_threshold'] == 319
     assert loaded['agent']['system_prompt'] == 'Shared canonical instructions'
     assert loaded['mcp_servers']['orrery_mail']['command'] == '/fixture/proxy'
     from hermes_cli import plugins

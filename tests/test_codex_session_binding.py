@@ -2282,17 +2282,6 @@ def test_deck_new_agent_handoff_reaches_recorder_and_reader(
     assert server._codex_history_binding(AGENT, now=200.0)["history_binding"] == "bound"
 
 
-def test_deck_badges_are_only_wired_in_the_card_renderer() -> None:
-    html = (ROOT / "dashboard" / "index.html").read_text(encoding="utf-8")
-    card_start = html.index("function bay(a,i)")
-    card_end = html.index("\nfunction render()", card_start)
-    card = html[card_start:card_end]
-    assert "? UNBOUND" in card
-    assert "— NO HISTORY" in card
-    assert html.count("? UNBOUND") == 1
-    assert html.count("— NO HISTORY") == 1
-
-
 # --- #125: a dashboard-spawned child (registered as "codex-cli") resumes
 # through the bootstrap, which prepares with `--program codex`. -----------------
 

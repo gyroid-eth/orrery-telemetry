@@ -16,11 +16,6 @@ const NOTES=Object.freeze([
   {id:'crew',label:'Working and waiting',target:['header .crew-row'],copy:'How many of your running agents are working right now, and how many are waiting for their next instruction.'},
   // Same words as the cockpit's help map, which annotates the same LEFT.
   {id:'usage',label:'Usage left',target:['#usage-pill'],copy:'LEFT shows how much account allowance remains for Claude and Codex. Open it to see each window and when it resets.'},
-  {id:'filter',label:'Filter',target:['#q'],copy:'Find agents by name or task.'},
-  {id:'history',label:'Live, 7D, 30D, All',target:['#history'],copy:'Live shows running and finished sessions; 7D, 30D and All add agents that are gone or retired, from the last week, month, or ever.'},
-  {id:'new',label:'New agent',target:['#newbtn'],copy:'Start an agent with a task and a model.'},
-  {id:'card',label:'Agent card',target:['.bay .top'],copy:'One agent: its model, context left, task and state. Click the card for the details.'},
-  {id:'exit',label:'Exit',target:['.bay .exitbtn'],copy:'End the agent gracefully. An agent whose session can be resumed comes back later with Resume.'},
   {id:'window',label:'Time window',target:['#winsel'],copy:'How far back the network reaches. ALL shows everything.'},
   {id:'select',label:'Select',target:['#selToggle'],copy:'Pick several agents, then exit, resume or replay them from the bar below.'},
   {id:'settings',label:'Settings',target:['#settings-btn'],copy:'The theme, and how the network is drawn.'},

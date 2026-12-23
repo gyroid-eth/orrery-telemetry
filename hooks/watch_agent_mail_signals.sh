@@ -191,7 +191,8 @@ print(message.get("id") or "")
 print(message.get("from") or "unknown")
 # A tab is echoed as four spaces by Claude and one by Codex. Render it
 # before pasting so a later scan can compare the exact notification again.
-print((message.get("subject") or "(no subject)")[:80].replace("\t", " "))
+# A line break would shift every field after it.
+print(" ".join((message.get("subject") or "(no subject)")[:80].replace("\t", " ").splitlines()))
 print(message.get("importance") or "normal")
 print(int(st.st_mtime))
 # Use the same source-character limit as the server and proxy. Flatten after

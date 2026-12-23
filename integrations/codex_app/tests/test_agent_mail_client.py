@@ -550,3 +550,210 @@ def test_active_instance_id_caches_only_a_successful_scope_check(monkeypatch):
     assert client.active_instance_id() == "first"
     assert client.active_instance_id() == "first"
     assert len(transport.payloads) == 2
+
+
+def test_http_transport_retries_connection_refused_until_mail_returns(monkeypatch):
+    import http.server
+    import socket
+    import threading
+    import agentstack_codex_app.agent_mail_client as client_module
+
+    sleeps = []
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    server_holder = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            body = json.dumps({"result": {"ok": True}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    def start_on_second_retry(delay):
+        sleeps.append(delay)
+        if len(sleeps) == 2:
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            server_holder.append(srv)
+
+    monkeypatch.setattr(client_module.time, "sleep", start_on_second_retry)
+    transport = HttpJsonRpcTransport(
+        f"http://127.0.0.1:{port}/mcp", timeout=2.0, retry_connection_refused=True
+    )
+    try:
+        reply = transport({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "send_message"}})
+        assert reply == {"result": {"ok": True}}
+        assert len(sleeps) == 2
+    finally:
+        for srv in server_holder:
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_http_transport_reports_connection_refused_after_retries(monkeypatch):
+    import socket
+    import agentstack_codex_app.agent_mail_client as client_module
+
+    sleeps = []
+    monkeypatch.setattr(client_module.time, "sleep", lambda s: sleeps.append(s))
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    transport = HttpJsonRpcTransport(
+        f"http://127.0.0.1:{port}/mcp", timeout=2.0, retry_connection_refused=True
+    )
+    with pytest.raises(AgentMailError, match="not sent"):
+        transport({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "send_message"}})
+    assert len(sleeps) == len(client_module._RETRY_DELAYS)
+
+
+def test_http_transport_skips_retries_by_default_for_daemon_callers(monkeypatch):
+    import socket
+    import agentstack_codex_app.agent_mail_client as client_module
+
+    sleeps = []
+    monkeypatch.setattr(client_module.time, "sleep", lambda s: sleeps.append(s))
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    transport = HttpJsonRpcTransport(f"http://127.0.0.1:{port}/mcp", timeout=2.0)
+    with pytest.raises(AgentMailError, match="not sent"):
+        transport({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "send_message"}})
+    assert sleeps == []
+
+
+def _drain_http_request(conn) -> bool:
+    """Read a full Content-Length POST request so close() sends FIN, not RST."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(65536)
+        if not chunk:
+            return False
+        data += chunk
+    head, body = data.split(b"\r\n\r\n", 1)
+    length = next(
+        int(line.split(b":", 1)[1].strip())
+        for line in head.split(b"\r\n")
+        if line.lower().startswith(b"content-length:")
+    )
+    while len(body) < length:
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        body += chunk
+    return len(body) == length
+
+
+def test_http_transport_treats_incomplete_read_as_may_have_been_delivered(monkeypatch):
+    import socket
+    import threading
+    import agentstack_codex_app.agent_mail_client as client_module
+
+    sleeps = []
+    monkeypatch.setattr(client_module.time, "sleep", lambda s: sleeps.append(s))
+    seen = []
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    port = srv.getsockname()[1]
+
+    def send_truncated():
+        conn, _ = srv.accept()
+        seen.append(_drain_http_request(conn))
+        conn.sendall(
+            b"HTTP/1.1 200 OK\r\n"
+            b"Content-Type: application/json\r\n"
+            b"Content-Length: 100\r\n"
+            b"Connection: close\r\n\r\n"
+            b'{"result":'
+        )
+        conn.shutdown(socket.SHUT_WR)
+        conn.close()
+
+    worker = threading.Thread(target=send_truncated, daemon=True)
+    worker.start()
+    try:
+        transport = HttpJsonRpcTransport(
+            f"http://127.0.0.1:{port}/mcp", timeout=2.0, retry_connection_refused=True
+        )
+        with pytest.raises(AgentMailError, match="may have been delivered"):
+            transport({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "send_message"}})
+        assert seen == [True]
+        assert sleeps == []
+    finally:
+        srv.close()
+        worker.join(timeout=2.0)
+
+
+def test_mcp_server_enables_connection_refused_retries(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import agentstack_codex_app.mcp_server as mcp_server
+
+    seen = []
+    cfg = SimpleNamespace(
+        runtime_dir=tmp_path,
+        endpoint="http://127.0.0.1:1/mcp",
+        bearer_token=None,
+        bootstrap_wait_seconds=0,
+        is_direct=False,
+    )
+    monkeypatch.setattr(mcp_server.ProxyConfig, "from_env", staticmethod(lambda: cfg))
+    monkeypatch.setattr(mcp_server, "IdentityStore", lambda path: object())
+    monkeypatch.setattr(mcp_server, "SnapshotStore", lambda path: object())
+
+    def spy_transport(*args, **kwargs):
+        seen.append((args, kwargs))
+        return object()
+
+    monkeypatch.setattr(mcp_server, "HttpJsonRpcTransport", spy_transport)
+    monkeypatch.setattr(mcp_server, "AgentMailClient", lambda transport: object())
+    monkeypatch.setattr(mcp_server, "AgentStackProxy", lambda *a, **kw: object())
+    monkeypatch.setattr(mcp_server, "StdioMcpServer", lambda proxy: SimpleNamespace(serve_forever=lambda: None))
+    mcp_server.serve()
+    assert len(seen) == 1
+    assert seen[0][1].get("retry_connection_refused") is True
+
+
+def test_http_transport_does_not_retry_when_reply_is_cut_after_send(monkeypatch):
+    import socket
+    import threading
+    import agentstack_codex_app.agent_mail_client as client_module
+
+    sleeps = []
+    monkeypatch.setattr(client_module.time, "sleep", lambda s: sleeps.append(s))
+    seen = []
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    port = srv.getsockname()[1]
+
+    def accept_and_drop():
+        conn, _ = srv.accept()
+        seen.append(_drain_http_request(conn))
+        conn.shutdown(socket.SHUT_WR)
+        conn.close()
+
+    worker = threading.Thread(target=accept_and_drop, daemon=True)
+    worker.start()
+    try:
+        transport = HttpJsonRpcTransport(f"http://127.0.0.1:{port}/mcp", timeout=2.0)
+        with pytest.raises(AgentMailError, match="may have been delivered"):
+            transport({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "send_message"}})
+        assert seen == [True]
+        assert sleeps == []
+    finally:
+        srv.close()
+        worker.join(timeout=2.0)

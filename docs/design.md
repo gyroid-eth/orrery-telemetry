@@ -24,12 +24,12 @@ ORRERY は scientist の名前を持つ agent の一団を、暗い計器盤の�
 
 | 層 | 場所 | 中身 | 扱い |
 | --- | --- | --- | --- |
-| CRT phosphor 層 | `<style>` の前半（`--void` `--bone` `--cyan` `Chakra Petch`、`clip-path` の切り欠き、走査線、glow） | 初期の「蛍光管の計器」。構造と寸法の定義もここにある。NEW AGENT modal の現行の材質と control（`Cockpit spawn v2 parity` の節）も、歴史的にここに追記されている | 残置。新しい UI からは装飾を参照しない。構造（grid、bay の組み立て、modal の骨格）はここが担っているので、寸法を調べるときはここも読む |
+| CRT phosphor 層 | `<style>` の前半（`--void` `--bone` `--cyan` `Chakra Petch`、`clip-path` の切り欠き、走査線、glow） | 初期の「蛍光管の計器」。構造と寸法の定義もここにある | 残置。新しい UI からは装飾を参照しない。構造（header、detail、drawer、選択時の action bar の骨格）はここが担っているので、寸法を調べるときはここも読む |
 | ORRERY surface 層 | `/* ORRERY telemetry surface */` 以降の `:root` と override | cockpit と同じ token と書体、面の材質 | これが現在の言語。新しい UI はここの語彙だけで書く |
 
 2 層は歴史の概略で、場所だけで新旧を判別できるわけではありません。有効な値は cascade 全体で決まるので、寸法や状態を確かめるときは両方を読みます。
 
-ORRERY surface 層は `--void` `--bone` `--cyan` `--line` などの古い名前を新しい token の別名に付け替えて（`--cyan: var(--amber)` のように）、古い CSS を上書きしています。だから古い名前を書いても新しい token の値になりますが、意味が紛らわしく、将来の撤去を妨げるので、新しい CSS では使いません。別名化は literal な色までは置き換えません。古い層に literal で書かれた色（chip の cyan 枠、ASK の赤、portrait の走査線）は今も画面に残っていて、theme の差し替えも受けません。それは意図した例外か、まだ掃除していない残りのどちらかで、新しい CSS の手本ではありません。新しい CSS で literal な色（`#ffb02e` `#36e8ff` `rgba(242,182,90,…)`）を書けば theme が効かず、`Chakra Petch` を書けば §3 の書体から外れます。
+ORRERY surface 層は `--void` `--bone` `--cyan` `--line` などの古い名前を新しい token の別名に付け替えて（`--cyan: var(--amber)` のように）、古い CSS を上書きしています。だから古い名前を書いても新しい token の値になりますが、意味が紛らわしく、将来の撤去を妨げるので、新しい CSS では使いません。別名化は literal な色までは置き換えません。古い層に literal で書かれた色（action bar の RESUME を確認するときの cyan、ASK の赤）は今も画面に残っていて、theme の差し替えも受けません。それは意図した例外か、まだ掃除していない残りのどちらかで、新しい CSS の手本ではありません。新しい CSS で literal な色（`#ffb02e` `#36e8ff` `rgba(242,182,90,…)`）を書けば theme が効かず、`Chakra Petch` を書けば §3 の書体から外れます。
 
 ## 3. 書体
 
@@ -40,20 +40,20 @@ wordmark と既存の操作の役割・書体は変えません。
 
 | 役割 | 書体 | 例 |
 | --- | --- | --- |
-| 固有名と見出し | `--serif`（Fraunces） | wordmark、agent 名、統計の数字、modal のタイトル |
+| 固有名と見出し | `--serif`（Fraunces） | wordmark、agent 名、header の数字、legend の見出し |
 | それ以外すべて | `--mono`（IBM Plex Mono） | ラベル、chip、path、時刻、本文、network の件数 |
 
 serif は「名前を持つもの」に使います。agent の名前は人の名前なので serif、数値は計器の針なので大きく serif、ラベルは機械の刻印なので小さく mono の大文字です。この 2 書体以外を足しません。font CDN が届かないときは fallback（Georgia / ui-monospace）で崩れないことを確認します。
 
-現状: 古い層の一部（portrait 欠測時の頭文字、drawer の見出し）に `Chakra Petch` の指定が残っていますが、その font は読み込んでいないので sans-serif に落ちています。新しい UI では書きません。
+現状: 古い層の一部（役割の見出し、会話の記録が無いときの文字）に `Chakra Petch` の指定が残っていますが、その font は読み込んでいないので sans-serif に落ちています。新しい UI では書きません。
 
 寸法（dark の実装値）:
 
 - wordmark 20px / 600 / 字間 .12em。副題 `tmux × ORRERY Mail` は 9px / .2em
 - ラベル・chip: 9〜9.5px、字間 .12〜.22em、大文字
-- 本文: 現在の行 12px、ORD / RX 11.5px（行高 1.5）、入力 12px
-- agent 名 17px / 500、統計の数字 18px / 500、NEW AGENT のタイトル 24px / 500、detail の名前 19px
-- 原則: 8.5px 未満の文字を新しく作らない。節ラベルの最小は 8.5px（modal の節ラベル、副題）。それより小さい既存の文字は状態の chip と補足に限る: kicker `NEW AGENT` と identity の hint 8px、節の右肩 meta と model card の tone 7.5px、`LAUNCH IDENTITY` と ADVANCED の meta 7px、identity の状態 chip 6.5px、network の役割 6.8px、EXIT / KILL 8px。これらは増やさない
+- 本文: detail の会話の記録 12.5px（行高 1.55）
+- detail の名前 19px / 500、header の数字は NEED YOU 15px / 500、`WORKING` / `WAITING` 13px / 500
+- 原則: 8.5px 未満の文字を新しく作らない。それより小さい既存の文字は補足に限る: legend の項目名と会話の記録の話者 8px、履歴グラフの凡例 7.5px、network の役割 6.8px。これらは増やさない
 
 ## 4. 色
 
@@ -74,7 +74,7 @@ serif は「名前を持つもの」に使います。agent の名前は人の�
 規則:
 
 - 色相は spawn の系統（誰が誰を起動したか）に予約します。新しい機能に新しい色を足しません。現状の例外は body の背景に敷いた local 色 4.5% の淡い grade だけです
-- amber は「いま見てほしい所」にだけ使います。選択中の tab、focus、WORK 中のカード、注意の帯。画面の 1 割を超えたら使いすぎです
+- amber は「いま見てほしい所」にだけ使います。選択中の tab、focus、WORKING の数字、注意の帯。画面の 1 割を超えたら使いすぎです
 - working / waiting / idle を色だけで区別しません。動き、形、文字を併用します
 - 例外は残量（context remaining）の計器です。NETWORK の弧は amber、20% 未満で alert になります。系統色と同じ輪には載せません
 - もう 1 つの例外は header の LEFT（アカウントの利用枠の残り）です。50% 超を `--ln-local`、50% 以下を amber、20% 以下を alert で塗ります。`--ln-local` は系統色ですが、LEFT は agent を表す輪ではなく header の計器なので、systematic に混同されません。§5 の header を参照
@@ -85,14 +85,14 @@ serif は「名前を持つもの」に使います。agent の名前は人の�
 
 画面の情報階層は上から順に決まっています。新しい要素は、必ずどの階層に入るかを宣言してから作ります。
 
-1. header（wordmark、crew の状態（NEED YOU の chip と `12 WORKING · 15 WAITING` の pill）、MAIL の健全性、LEFT の pill、NEW AGENT、SETTINGS）
+1. header（wordmark、crew の状態（NEED YOU の chip と `12 WORKING · 15 WAITING` の pill）、MAIL の健全性、LEFT の pill、SETTINGS）
 2. NETWORK canvas（force graph、上部の toolbar、選択時の下部 action bar）
 3. 補助の帯（履歴の sparkline など。グラフ本体より弱く、折りたためる）
-4. overlay（NEW AGENT modal、agent detail、edge thread drawer、settings drawer、LEFT の popover）
+4. overlay（agent detail、edge thread drawer、settings drawer、LEFT の popover）
 
 ### header とレイアウト
 
-- header は sticky、最小 58px、padding 9px 22px、要素間 22px。crew の pill、MAIL、LEFT は pill（角丸 999px、hairline、地は `--panel` 62%）。NEW AGENT は amber 22% の地に amber 32% の枠、角丸 7px、amber の文字
+- header は sticky、最小 58px、padding 9px 22px、要素間 22px。crew の pill、MAIL、LEFT は pill（角丸 999px、hairline、地は `--panel` 62%）
 - crew の状態は各 agent の `act_state` の集計です。`12 WORKING · 15 WAITING` の pill（数字は 13px の serif、WORKING の数字だけ amber）が「turn 進行中」と「prompt で待っていて仕事を渡せる」の数。人を待っている agent（承認待ち `ask`、選択肢を聞いている `question`）がいるときだけ、その左に alert 色の `2 NEED YOU` chip が現れます（alert 14% の地に 55% の枠、7px の点が 1 秒で明滅。reduce では止まる）。0 のときは沈めるのではなく chip ごと無くします。process が止まって shell に戻った agent はどの数にも入りません
 - LEFT の pill は provider ごとの残量を「logo → 数字%」で並べます。logo は 16px の provider asset、数字は 12px の mono。数字の色は残量の 3 段（§4: 50% 超は `--ln-local`、50% 以下は amber、20% 以下は alert）で、provider が返した通常枠のうち残りが最も少ない window の値です。どの provider を出すかは settings drawer の USAGE で切り替えられ（この browser だけ）、隠した provider は pill にも popover にも出ません。クリックで popover（§8）が開き、provider ごとに 20px の logo と名前、window ごとの dial（64px、輪の太さ 7、中央に 18px の serif の数字、下に window 名と reset 時刻）、名前付きの追加枠は `additional limit · 名前` の小見出しの下に分け、すべて 100% なら 1 行に畳みます。取得できていない provider は `WAITING FOR UPDATE` と理由を文字で出し、古い値は `stale` と観測時刻を添えて dial を ink-dim に沈めます。5h / 7d の枠は仮定せず、provider が返した window だけを描きます
 - cockpit に埋め込まれたとき（`body.embed`）は header が 44px になり、wordmark、統計、MAIL、LEFT を隠す。cockpit 側が持つ情報を二重に出さない
@@ -120,7 +120,7 @@ serif は「名前を持つもの」に使います。agent の名前は人の�
 | 選択 | ring が amber |
 
 - 動きは活動と注意を示すために使います。running や ask の間は定常でも動き続けますが、飾りとしての motion は入れません
-- 周期は要素ごとに決まっていて、1s 未満のものは点滅の LED（.6s〜1s）、question（.9s）、確認の arm（.8s）、送信中の SPAWN の矢印（.7s）です。新しい要素に 1s 未満の周期を足さない
+- 周期は要素ごとに決まっていて、くり返す動きで 1s 未満のものは replay の点滅（.6s）だけです。新しい要素に 1s 未満の周期を足さない
 - `prefers-reduced-motion` は CSS と JS の両方で見ています。新しい動きは必ず reduce で止め、止めても文字と形で状態が読めるようにします
 
 ## 7. NETWORK view
@@ -131,19 +131,15 @@ serif は「名前を持つもの」に使います。agent の名前は人の�
 - 背景は 48px の格子と中央の淡い楕円。格子は `--hair-2` で、地より目立ちません
 - legend、sel-toggle などの浮遊パネルは同じガラス材（`--panel` 90%、hairline、角丸 9px、影 0 16px 42px 黒 18%）。legend の popover だけは大きいので角丸 10px、白 9% の枠、blur 26px、影 0 30px 90px 黒 52% と、少し重い材質です
 
-## 8. overlay（NEW AGENT modal ほか）
+## 8. overlay（agent detail ほか）
 
-NEW AGENT、agent detail、edge thread drawer は同じガラス材を共有します。共有するのは材質で、配置と寸法は overlay ごとに違います。以下の配置、寸法、control は NEW AGENT のものです。
+agent detail、edge thread drawer、settings drawer は同じガラス材を共有します。共有するのは材質で、配置と寸法は overlay ごとに違います。
 
-- 材質は中立です。白 9% の 1px 枠、角丸 13px、地は白 4.5% から 140px で透明になる grade を `rgba(17,19,25,.66)` に重ね、blur 26px と saturate 1.12、影 `0 30px 90px rgba(0,0,0,.52)`。古い層の amber 枠は上書きで消え、四隅の角は `display:none` にしてあり、出しません
-- backdrop は `rgba(8,9,13,.62)` に blur 10px（NEW AGENT と detail だけ）。NEW AGENT の frame は中央、幅 `min(790px, 100vw - 48px)`、最大高 92vh で内側を scroll。detail は幅 `min(1180px, 100vw - 48px)`、高さ `min(88vh, 900px)`。drawer は右端に固定（上 68px、下 14px、幅 `min(390px, 100vw - 18px)`）で、角丸は左側だけ、右の枠は無し
-- header は padding 17px 19px。kicker `NEW AGENT` 8px、タイトル `LAUNCH AN AGENT` は serif 24px / 500、副題 `IDENTITY · ENGINE · DIRECTORY · TASK` は mono 8.5px。右上の × は 30px 角
-- body は 2 列 grid（間隔 12px 16px、padding 18px 19px）で主要 4 節は全幅。identity / engine / directory は `--hair` の枠と角丸 10px、黒系 30% の地、padding 12px。task も同じ枠。節ラベルは 8.5px / .14em で、左に 11×1px の amber の短い線（`▸` ではありません）
-- identity は任意。AUTO NAME の preview（44px の丸 portrait）と横 scroll の scientist 列（幅 68px、42px の丸 portrait、角丸 8px）。選択は amber 22% の地と 55% の枠、使えないものは opacity .3
-- engine は provider の tab（最小幅 108px）と model の card（最小幅 155px、間隔 7px）、必要な provider には effort の chip。選択肢は catalog から来るので固定で列挙しません
-- directory は preset の pill と typeahead の入力を横並び。task は必須の textarea（最小高 96px、行高 1.55）。選択した provider が resources を受け付ける場合だけ task の直下、ADVANCED の外に resources 行を出し、`resources_required` を宣言する provider では必須にします。入力は 12px、padding 8px 11px、角丸 7px、地は `rgba(11,13,17,.52)`。focus で amber の枠と薄い glow
-- 4 節の下に折りたたみの ADVANCED。foot は上に罫線、padding 13px 19px。CANCEL は hairline の枠だけ、SPAWN は透明に amber 40% の枠で、hover / focus で amber に塗る。主操作を常時塗らないのは、塗りを「押せる」合図に取っておくためです
-- 背景クリック、`Esc`、× で閉じます（送信中は閉じない）。現状: 閉じたあとの focus 復帰は未実装です。破壊的操作（KILL / EXIT）は card 上では 2 段階（arm → confirm、5 秒で解除）です。現状: detail にも EXIT があり、こちらは 1 段階で送信します。原則は 2 段階で、detail 側は追いついていません
+- 材質は中立です。白 9% の 1px 枠、角丸 13px、地は白 4.5% から 140px で透明になる grade を `rgba(17,19,25,.66)` に重ね、blur 26px と saturate 1.12、影 `0 30px 90px rgba(0,0,0,.52)`。古い層の切り欠きは上書きで消してあり、出しません
+- backdrop は `rgba(8,9,13,.62)` に blur 10px（detail だけ）。detail は中央、幅 `min(1180px, 100vw - 48px)`、高さ `min(88vh, 900px)`。drawer は右端に固定（上 68px、下 14px、幅 `min(390px, 100vw - 18px)`）で、角丸は左側だけ、右の枠は無し
+- detail の header は最小 72px、padding 11px 16px。46px の丸 portrait、serif 19px の名前、mono 8.5px の補足、tab、右端に EXIT・OPEN TMUX・Close を並べる。button は hairline の枠だけで、hover で amber にする。操作を常時塗らないのは、塗りを「押せる」合図に取っておくためです
+- detail は背景クリック、`Esc`、Close で閉じます。現状: 閉じたあとの focus 復帰は未実装です
+- 破壊的操作（EXIT）は 2 段階（arm → confirm、5 秒で解除）が原則です。NETWORK で選択したときの action bar はこのとおりです。現状: detail の EXIT は 1 段階で送信し、追いついていません
 
 ## 9. light theme
 
@@ -163,7 +159,7 @@ theme が成り立つ仕組みは 1 つだけです。色は名前（§4 の tok
 theme の差で影響が出る 2 点は、どちらも §4 と §6 の規則の範囲内です:
 
 - 走査線、粒子、vignette、glow のような暗い地の上でしか意味を持たない演出は、light 側で弱めるか消してあります（走査線 .035、粒子 .018、vignette なし）。新しい演出を足さないのは §6 の規則どおりです
-- amber は light では地と輝度が近く、文字にすると読めなくなります。amber を「注意と選択」の面に使い文字色にしないのは §4 の規則どおりです。現状: ORD / RX のキー、選択中の tab、SPAWN の文字は amber で、light 側は暗い amber に差し替えて読めるようにしています
+- amber は light では地と輝度が近く、文字にすると読めなくなります。amber を「注意と選択」の面に使い文字色にしないのは §4 の規則どおりです。現状: 選択中の tab の文字などは amber で、light 側は暗い amber に差し替えて読めるようにしています
 
 CSS を変えたときに更新する生成ファイルはありません。cockpit から theme の軸（文字の大きさ、字間、glow など）を受け取る仕組みの詳細は [Dashboard の Theme axis bridge](https://github.com/gyroid-eth/orrery/blob/master/docs/dashboard.md#theme-axis-bridge) にあります。
 
@@ -172,7 +168,7 @@ CSS を変えたときに更新する生成ファイルはありません。cock
 1. どの階層（§5）に入るかを 1 行で宣言する
 2. token（§4）と 2 書体（§3）だけで組む。新しい色相、新しい書体、literal な色を足さない
 3. 状態は色だけで伝えない（§6）。動きは活動と注意にだけ使い、reduce で止める
-4. 帯は折りたためるようにし、agent card を押し下げない（§5）
+4. 帯は折りたためるようにし、グラフを押し下げない（§5）
 5. 古い値には時刻を添える。取れない・使えないは文字で言う（fail-closed の文言）
 6. chrome のラベルは簡潔な英語の大文字（`USAGE · LEFT`、`WAITING FOR UPDATE`）。agent が生成した内容は原文の locale を保つ
 7. 8.5px 未満の文字を作らない（§3 の既存例外は増やさない）
@@ -184,10 +180,10 @@ visual change を PR にする前に、次を自分の目で見ます。
 
 1. dark と light の両方で screenshot を撮り、読めない文字がない。light は console の `window.AgentStackColorTheme.apply({preference: 'light', resolved: 'light'})` で出す（§9）。cockpit に埋め込んだときの最終確認は maintainer が行う
 2. `prefers-reduced-motion` で新しい動きが止まり、主要な状態が文字と形で読める
-3. 1440×900 の viewport（maintainer の基準。standalone で確認）で、帯を折りたたんだ状態なら先頭の agent card の名前と現在の行が初期画面に収まる
+3. 1440×900 の viewport（maintainer の基準。standalone で確認）で、帯を折りたたんだ状態なら NETWORK の toolbar とグラフが初期画面に収まる
 4. 新しい CSS に literal な色、`Chakra Petch`、`--cyan` `--bone` `--void` `--line` の古い名前がない（`grep` で確かめる）
 5. agent がいない、mail が空、portrait が無い、provider が取れない、の各縮退が空白にならない
-6. 新しく足した overlay や control は keyboard だけで開き、操作し、`Esc` で閉じられる（既存の bay はクリック可能な div で、keyboard の到達性は未整備。新規分の受入条件であって既存画面の保証ではない）
+6. 新しく足した overlay や control は keyboard だけで開き、操作し、`Esc` で閉じられる（新規分の受入条件であって既存画面の保証ではない）
 
 ## 関連文書
 

@@ -214,3 +214,68 @@ def test_shared_prefix_order_is_portable_across_child_shells(tmp_path, shell):
                             env=env, capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == ["chosen-python", "shared-node-ok"]
+
+
+@pytest.mark.parametrize("nvm_layout", ["missing", "empty", "multiple", "custom_dir_space"])
+def test_codex_launch_path_empty_bin_handles_nvm_layouts_in_bash_set_eu(tmp_path, nvm_layout):
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "AGENTSTACK_CODEX_BIN": ""}
+    expected_extra = []
+    if nvm_layout == "empty":
+        (home / ".nvm/versions/node").mkdir(parents=True)
+    elif nvm_layout == "multiple":
+        for ver in ("v20.0.0", "v22.0.0"):
+            d = home / ".nvm/versions/node" / ver / "bin"
+            d.mkdir(parents=True)
+            expected_extra.append(str(d))
+    elif nvm_layout == "custom_dir_space":
+        custom = tmp_path / "my nvm dir"
+        d = custom / "versions/node/v24.0.0/bin"
+        d.mkdir(parents=True)
+        env["NVM_DIR"] = str(custom)
+        expected_extra.append(str(d))
+    setup = run(env, "codex_launch_path_setup\n")
+    assert setup.returncode == 0, setup.stderr
+    script_body = (
+        'opts_before="$(set +o; shopt -p nullglob || true)"\n'
+        + setup.stdout
+        + '\nopts_after="$(set +o; shopt -p nullglob || true)"\n'
+        + '[[ "$opts_before" == "$opts_after" ]] || { echo "shell options changed" >&2; exit 7; }\n'
+        + 'printf "%s\\n" "$PATH"\n'
+    )
+    result = subprocess.run(["/bin/bash", "-eu", "-c", script_body], env=env, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    expected = (
+        f"{env['PATH']}:{home}/.local/bin:{home}/.npm-global/bin:"
+        f"{home}/.nodebrew/current/bin:/opt/homebrew/bin:/usr/local/bin"
+        + "".join(f":{p}" for p in expected_extra)
+    )
+    assert result.stdout.strip() == expected
+
+
+@pytest.mark.parametrize("nvm_layout", ["missing", "empty"])
+def test_codex_launch_path_without_nvm_works_in_zsh_without_leaking_options(tmp_path, nvm_layout):
+    zsh_path = shutil.which("zsh")
+    if not zsh_path:
+        pytest.skip("zsh is unavailable on this host; Mac CI verifies zsh behavior")
+    home = tmp_path / "home"
+    home.mkdir()
+    if nvm_layout == "empty":
+        (home / ".nvm/versions/node").mkdir(parents=True)
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "AGENTSTACK_CODEX_BIN": ""}
+    setup = run(env, "codex_launch_path_setup\n")
+    assert setup.returncode == 0, setup.stderr
+    script_body = (
+        "unsetopt null_glob\n"
+        + setup.stdout
+        + '\nprintf "path=%s\\n" "$PATH"\n'
+        # Call it in this shell too: a leak from $(...) would not be visible here.
+        + 'codex_launch_path "" >/dev/null\n'
+        + 'if [[ -o null_glob ]]; then echo "null_glob=on"; else echo "null_glob=off"; fi\n'
+    )
+    result = subprocess.run([zsh_path, "-eu", "-c", script_body], env=env, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert lines[0].startswith("path=/usr/bin:/bin:")
+    assert lines[1] == "null_glob=off"

@@ -162,21 +162,14 @@ def test_the_shell_helper_records_nothing_when_the_name_was_granted():
         assert not (runtime / "name-substitutions.json").exists()
 
 
-def test_the_ui_states_the_requested_name_in_both_views():
-    """The deck shows initials already; the graph shows only a dot.
-
-    Whichever view somebody is looking at has to carry the fact, so both are
-    checked here rather than trusting that one of them will be seen.
-    """
+def test_the_graph_states_the_requested_name():
     markup = INDEX.read_text(encoding="utf-8")
-    assert "a.requested_name" in markup, "the deck card never mentions it"
-    graph = (INDEX.parent / "network_node.js").read_text(encoding="utf-8")
     assert "window.OrreryNetworkNode.render(name,g," in markup
+    graph = (INDEX.parent / "network_node.js").read_text(encoding="utf-8")
     assert "g.requested_name" in graph, "the graph node never mentions it"
     assert "nlab-subst" in graph, "the graph node never marks the label"
     graph_css = GRAPH_CSS.read_text(encoding="utf-8")
     assert ".node .nlab-subst" in graph_css, "the substitution mark has no style"
-    assert "subst-note" in markup and ".subst-note{" in markup
 
 
 def test_no_portrait_is_invented_for_an_unknown_name():

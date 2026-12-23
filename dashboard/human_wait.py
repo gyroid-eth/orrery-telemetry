@@ -16,7 +16,7 @@ try:
         AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE,
         _agy_status_current, agy_command_approval, agy_file_approval,
         agy_mcp_approval, agy_quota_limit, agy_url_approval,
-        approval_menu, claude_chrome_question,
+        approval_menu, claude_chrome_question, claude_question_footer,
         current_modal_activity, normalize, pane_fenced_rows,
     )
 except ImportError:  # executable dashboard/server.py
@@ -27,7 +27,7 @@ except ImportError:  # executable dashboard/server.py
         AGY_MCP_APPROVAL_CONTROLS, AGY_URL_APPROVAL_TITLE,
         _agy_status_current, agy_command_approval, agy_file_approval,
         agy_mcp_approval, agy_quota_limit, agy_url_approval,
-        approval_menu, claude_chrome_question,
+        approval_menu, claude_chrome_question, claude_question_footer,
         current_modal_activity, normalize, pane_fenced_rows,
     )
 
@@ -312,6 +312,8 @@ def observe(text, program, activity):
     if choice and (screen := choice(rows)):
         if not isinstance(screen, Screen) or len(rows) - 1 not in pane_fenced_rows(rows):
             return screen
+    if program == "claude" and activity == "question" and (footer := claude_question_footer(rows)):
+        return Screen("question", (footer,))
     if question := parse_question(text, program):
         # Controls are fixed native strings. Never include questions or drafts in Mail.
         return Screen("question", (question["control"],))

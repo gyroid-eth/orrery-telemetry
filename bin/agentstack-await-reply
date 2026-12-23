@@ -81,7 +81,12 @@ def _call(url: str, tool: str, arguments: dict) -> dict:
             "params": {"name": tool, "arguments": arguments},
         }
     ).encode("utf-8")
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        # Only one message is handed over. The rest must still reach the agent.
+        "X-ORRERY-Keep-Notifications": "1",
+    }
     token = os.environ.get("MCP_AGENT_MAIL_TOKEN", "")
     if token:
         headers["Authorization"] = f"Bearer {token}"

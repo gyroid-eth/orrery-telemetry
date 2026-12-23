@@ -208,7 +208,7 @@ class Element{
 }
 async function run(harness,peer,lang){
  const sheet=new Element(),calls=[],stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
- const track={getSettings:()=>({echoCancellation:true}),stop(){this.stopped=true},addEventListener(){}};
+ const track={getSettings:()=>lang?.aecThrow?(()=>{throw Error('blocked')})():({echoCancellation:lang&&'aec' in lang?lang.aec:true}),stop(){this.stopped=true},addEventListener(){}};
  const find=title=>sheet.find(e=>e.title===title);
  const listeners={};
  const doc={querySelector:s=>s==='#terminal-sheet'?sheet:s.startsWith('#')?sheet.find(e=>e.id===s.slice(1))||new Element():null,
@@ -350,7 +350,7 @@ async function run(harness,peer,lang){
  if(lang){
   find('Start voice').onclick();
   await wait(()=>state.opened&&state.ready&&find('Voice details'));
-  return {sheet,find,sent:state.sent,store,async close(){find('End voice').onclick();await wait(()=>state.closed)}};
+  return {sheet,find,sent:state.sent,store,state,async close(){find('End voice').onclick();await wait(()=>state.closed)}};
  }
  assert.equal(state.streams,0);
  context.isSecureContext=false;
@@ -793,6 +793,52 @@ async function runLanguage(){
  await jaOverrideEn.close();
  console.log('language ok');
 }
+ async function runSensitivity(){
+ const key='oc-voice-sensitivity';
+ const session=(initial,throws=false,extra={})=>run('codex',false,{key,initial,throws,...extra});
+ const pressed=s=>({low:s.find('Low sensitivity')['aria-pressed'],standard:s.find('Standard sensitivity')['aria-pressed'],high:s.find('High sensitivity')['aria-pressed']});
+ const s1=await session();
+ assert.equal(s1.state.mode.sensitivity,'standard','Default sensitivity must be standard');
+ s1.find('Voice details').onclick();
+ const group=s1.sheet.find(e=>e['aria-label']==='Interruption sensitivity');
+ assert.equal(group?.role,'group');
+ assert.equal(s1.find('Low sensitivity').textContent,'Low');
+ assert.equal(s1.find('Standard sensitivity').textContent,'Standard');
+ assert.equal(s1.find('High sensitivity').textContent,'High');
+ assert.deepEqual(pressed(s1),{low:'false',standard:'true',high:'false'});
+ const active=s1.state.mode;
+ s1.find('High sensitivity').onclick();
+ assert.equal(s1.store.get(key),'high');
+ assert.deepEqual(pressed(s1),{low:'false',standard:'false',high:'true'});
+ assert.equal(s1.state.mode,active,'Changing sensitivity must not interrupt active capture');
+ s1.find('Low sensitivity').onclick();
+ assert.equal(s1.store.get(key),'low');
+ assert.deepEqual(pressed(s1),{low:'true',standard:'false',high:'false'});
+ await s1.close();
+ const s2=await session('low');
+ assert.equal(s2.state.mode.sensitivity,'low','Saved sensitivity must apply to next session');
+ s2.find('Voice details').onclick();
+ assert.deepEqual(pressed(s2),{low:'true',standard:'false',high:'false'});
+ await s2.close();
+ const bad=await session('loud');
+ assert.equal(bad.state.mode.sensitivity,'standard','Invalid stored sensitivity must fall back to standard');
+ bad.find('Voice details').onclick();
+ assert.deepEqual(pressed(bad),{low:'false',standard:'true',high:'false'});
+ await bad.close();
+ const blocked=await session(undefined,true);
+ blocked.find('Voice details').onclick();
+ blocked.find('High sensitivity').onclick();
+ assert.deepEqual(pressed(blocked),{low:'false',standard:'false',high:'true'});
+ await blocked.close();
+ for(const extra of [{aec:undefined},{aecThrow:true}]){
+  const noAec=await session('high',false,extra);
+  noAec.find('Voice details').onclick();
+  assert.ok(!noAec.sheet.find(e=>e['aria-label']==='Interruption sensitivity'),'Hide sensitivity when AEC cannot be verified');
+  assert.ok(noAec.sheet.find(e=>e.textContent==='Tap the mic to interrupt playback.'));
+  await noAec.close();
+ }
+ console.log('sensitivity ok');
+}
 async function runKanaria(mode){
  const s=await run('codex',false,{key:'orrery.mobile.voice-language',languages:['ja-JP','en-US'],kanaria:mode});
  assert.equal(s.mode,'ok');
@@ -800,6 +846,7 @@ async function runKanaria(mode){
 try{
  if(scenario==='older')olderPages();
  else if(scenario==='language')await runLanguage();
+ else if(scenario==='sensitivity')await runSensitivity();
  else if(scenario==='voice-tag')voiceTagDisplay();
  else if(scenario?.startsWith('kanaria-'))await runKanaria(scenario);
  else if(scenario)await run('codex',false);

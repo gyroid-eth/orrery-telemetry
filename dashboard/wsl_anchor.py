@@ -11,7 +11,7 @@ the grace period, leaving WSL to stop when its remaining clients are done.
 The hold leaves Windows configuration and other distros untouched.
 
 Work:
-- a live agent process (claude / codex / antigravity) in a tmux session,
+- a live agent process (claude / codex / antigravity / dsh / hermes) in a tmux session,
   including one waiting for approval or a reply: only its exit ends it;
 - a launch reservation under `<state>/reservations/`, made before a launch
   starts (dashboard NEW AGENT, agent-start) and removed when it settles, or

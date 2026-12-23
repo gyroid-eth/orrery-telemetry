@@ -56,10 +56,6 @@ def test_dashboard_route_parameters_are_allowlisted_and_composable():
     # NETWORK is the only view now. Legacy ?view=deck bookmarks still load the
     # page without error and land on NETWORK.
     assert {case["view"] for case in cases} == {"net"}
-    assert [case["history"] for case in cases] == [
-        "live", "live", "30d", "live", "live", "live",
-        "live", "live", "live", "all", "7d", "live",
-    ]
     assert [case["networkWindow"] for case in cases] == [
         "1", "all", "1", "1", "1", "1", "1", "1", "1", "1", "1", "1",
     ]
@@ -77,8 +73,6 @@ def test_dashboard_route_parameters_are_allowlisted_and_composable():
 def test_dashboard_applies_route_without_changing_default_initialization():
     html = INDEX.read_text(encoding="utf-8")
     assert "INITIAL_ROUTE.embed ||\n  window.parent!==window" in html
-    assert "b.setAttribute('aria-checked',String(b.dataset.history===INITIAL_ROUTE.history));" in html
-    assert "let historyRange=INITIAL_ROUTE.history;" in html
     assert 'let gWin=INITIAL_ROUTE.networkWindow' in html
     assert "if(gWin==='all'){\n    gWinLabel='ALL';lbl.textContent='ALL';btn.classList.add('on');" in html
     # The deck-startup tick is gone; NETWORK boots directly and there is no

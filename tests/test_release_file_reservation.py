@@ -286,6 +286,24 @@ class ReleaseHookTests(unittest.TestCase):
 
             self.assertEqual(server.requests, [])
 
+    def test_file_text_that_looks_like_an_error_still_releases(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, _Server() as server:
+            root = Path(directory)
+            env, project, _runtime = self.make_environment(root, server.url)
+            for count, text in enumerate(("  error: string;", "  blocked: false,", "Error: disk full"), 1):
+                with self.subTest(text=text):
+                    # The shape Claude Code reports after a successful Edit.
+                    response = {
+                        "filePath": "note.ts", "oldString": text, "newString": text + " // kept",
+                        "originalFile": text, "userModified": False, "replaceAll": False,
+                        "structuredPatch": [{"oldStart": 1, "oldLines": 2, "newStart": 1,
+                                             "newLines": 2, "lines": [" " + text, "-a", "+b"]}],
+                    }
+                    result = self.run_hook(
+                        RELEASE_HOOK, self.payload(project / "note.ts", response=response), env, project)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(len(server.requests), count)
+
     def test_rereservation_invalidates_the_sleeping_worker(self) -> None:
         with tempfile.TemporaryDirectory() as directory, _Server() as server:
             root = Path(directory)

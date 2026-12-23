@@ -496,6 +496,11 @@ def generate(document):
                           for task in tasks},
             'delegation': _helper_route(native_provider, facts['helper_model']),
         }
+        # At 80 columns the prompt and cursor leave space for 318 full-width
+        # characters in Hermes' eight input rows. Collapse before the head
+        # disappears so all senders can verify the native paste marker.
+        if 'paste_collapse_char_threshold' not in existing:
+            overlay['paste_collapse_char_threshold'] = 319
         if sys.platform == "darwin":
             # Hermes also exposes a bundled Cua Driver toolset. A generated
             # Mac child reaches the driver only through the ORRERY MCP relay.

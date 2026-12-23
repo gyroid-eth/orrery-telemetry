@@ -1,7 +1,6 @@
 """The deck's LINKED badge must mean tmux/mail identity linkage."""
 from __future__ import annotations
 
-import pathlib
 
 import dashboard.server as server
 
@@ -57,13 +56,3 @@ def test_exact_tmux_and_mail_name_is_linked_even_without_a_client(monkeypatch):
     )
     assert row["attached"] is False
     assert row["mail_linked"] is True
-
-
-def test_linked_badge_uses_mail_linkage_not_tmux_attachment():
-    ui = (
-        pathlib.Path(__file__).resolve().parent.parent
-        / "dashboard" / "index.html"
-    ).read_text(encoding="utf-8")
-    assert "if(a.mail_linked) chips.push" in ui
-    assert "if(a.attached) chips.push" in ui
-    assert 'a.attached) chips.push(`<span class="chip att">◉ LINKED' not in ui

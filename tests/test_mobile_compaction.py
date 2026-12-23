@@ -21,12 +21,14 @@ ACTIVE = [
     ('dsh', '· 正在压缩会话… · 读取上下文… · 1m3s · Esc 取消\n' + DSH_INPUT, '1m 3s'),
     ('hermes', '─ ☤ compacting… · 9s │ fixture-model\n❯', '9s'),
     ('hermes', '❯\n─ ⠋ compressing 8 messages (~1,200 tok)… │ fixture-model', ''),
+    ('antigravity', '⠋ Compacting conversation… (1m 5s · esc to cancel)\n' + f'{RULE}\n> \n{RULE}', '1m 5s'),
 ]
 FINISHED = {
     'claude-code': '⏺ Finished.\n' + CLAUDE_INPUT.replace(' · esc to interrupt', ''),
     'codex': '• Finished.\n' + CODEX_INPUT,
     'dsh': '⏺ Finished.\n' + DSH_INPUT,
     'hermes': '─ ready │ fixture-model\n❯',
+    'antigravity': f'{RULE} Conversation compacted {RULE}',
 }
 
 
@@ -85,6 +87,14 @@ def test_previous_and_quoted_widgets_are_ignored(program, screen, elapsed):
     assert reader_compaction(screen, ('ag',)) is None
     assert reader_compaction('\n'.join('> ' + line for line in screen.splitlines()), (program,)) is None
     assert reader_compaction(screen + '\nnew output' * 45, (program,)) is None
+
+
+def test_parse_runtime_reports_antigravity_compaction():
+    screen = f'⠋ Compacting conversation… (1m 5s · esc to cancel)\n{RULE}\n> \n{RULE}'
+    assert server._parse_runtime(screen).get('_reader_compaction') == ('antigravity', '1m 5s')
+    # Trailing blank lines must not push the compacting row out of the 12-line tail.
+    assert server._parse_runtime(screen + '\n' * 15).get('_reader_compaction') == ('antigravity', '1m 5s')
+    assert reader_compaction(screen + '\n' * 15, ('antigravity',)) == ('antigravity', '1m 5s')
 
 
 def test_project_mobile_only_for_running_agents_and_validate_elapsed():

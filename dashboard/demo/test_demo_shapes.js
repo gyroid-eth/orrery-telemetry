@@ -232,9 +232,8 @@ check('[' + STORY_ID + '] every human-blocked window lasts 15s and covers its be
         throw new Error(agent.name + ' has unsupported state ' + state);
       if (to - from < 15)
         throw new Error(`${agent.name} ${state} lasts only ${to - from}s`);
-      const selector = `.bay[data-name="${agent.name}"]`;
       const beat = beats.find((beat) =>
-        beat.at >= from && beat.at < to && beat.look === selector);
+        beat.at >= from && beat.at < to && beat.who === agent.name);
       if (!beat)
         throw new Error(`${agent.name} ${state} has no matching beat in its window`);
       if (!beat.net || !beat.net.en || !beat.net.ja)
@@ -615,16 +614,18 @@ check('[' + STORY_ID + '] the narration points at agents that exist', () => {
     if (b.at < 0 || b.at >= DEMO.loop())
       throw new Error('beat at ' + b.at + ' falls outside the loop');
     prev = b.at;
-    const m = /\.bay\[data-name="([^"]+)"\]/.exec(b.look || '');
-    if (m) {
-      if (!cast.has(m[1]))
-        throw new Error('rings an agent that is not in the cast: ' + m[1]);
-      if (!b.en.includes(m[1]) || !b.ja.includes(m[1]))
-        throw new Error('beat at ' + b.at + ' does not name ' + m[1] +
+    if (b.who) {
+      if (!cast.has(b.who))
+        throw new Error('rings an agent that is not in the cast: ' + b.who);
+      if (!b.en.includes(b.who) || !b.ja.includes(b.who))
+        throw new Error('beat at ' + b.at + ' does not name ' + b.who +
           ' in both languages');
-      if (b.net && (!b.net.en.includes(m[1]) || !b.net.ja.includes(m[1])))
-        throw new Error('Network beat at ' + b.at + ' does not name ' + m[1] +
+      if (b.net && (!b.net.en.includes(b.who) || !b.net.ja.includes(b.who)))
+        throw new Error('Network beat at ' + b.at + ' does not name ' + b.who +
           ' in both languages');
+      if (!atSecond(b.at + 3, () => P.graph().nodes.some((n) => n.name === b.who)))
+        throw new Error('beat at ' + b.at + ' rings ' + b.who +
+          ' while it is not on the graph');
     }
   });
 });

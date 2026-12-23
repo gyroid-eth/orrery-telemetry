@@ -35,6 +35,7 @@ import uuid
 
 import anyio
 from fastmcp import Context, FastMCP
+from fastmcp.server.dependencies import get_http_headers
 from fastmcp.exceptions import ToolError
 from git import Repo
 from git.exc import InvalidGitRepositoryError, NoSuchPathError
@@ -8209,6 +8210,8 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         - `include_bodies`: include full Markdown bodies in the payloads
         - `topic`: filter to messages with this topic tag
 
+        Only the pending notifications of the returned messages are cleared.
+
         Usage patterns
         --------------
         - Poll after each editing step in an agent loop to pick up coordination messages.
@@ -8260,9 +8263,13 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             items = await _list_inbox(
                 project, agent, limit, urgent_only, include_bodies, since_ts, topic=topic, since_id=since_id,
             )
-            if settings.notifications.enabled:
+            # agentstack-await-reply hands over one message. The rest must still notify.
+            keep = "x-orrery-keep-notifications" in get_http_headers()
+            if settings.notifications.enabled and not keep:
                 with suppress(Exception):
-                    await clear_notification_signal(settings, project.slug, agent.name)
+                    await clear_notification_signal(
+                        settings, project.slug, agent.name, returned_ids=[item["id"] for item in items]
+                    )
             await ctx.info(f"Fetched {len(items)} messages for '{agent.name}'. urgent_only={urgent_only}")
             return items
         except Exception as exc:

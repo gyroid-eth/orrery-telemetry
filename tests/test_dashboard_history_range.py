@@ -57,12 +57,3 @@ def test_by_name_lookups_search_the_whole_history():
     assert len(re.findall(lookup, src)) == 10
     assert "for r in build_agents():" not in src
     assert "for r in build_agents(None)" not in src
-
-
-def test_deck_markup_offers_the_four_ranges_and_no_show_all_switch():
-    html = INDEX.read_text(encoding="utf-8")
-    ranges = re.findall(r'<button type="button" data-history="([a-z0-9]+)"', html)
-    assert ranges == ["live", "7d", "30d", "all"]
-    assert 'id="showAll"' not in html
-    # the fetch carries the selected range
-    assert "fetch('/api/agents?days='+HISTORY_DAYS[historyRange])" in html

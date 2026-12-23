@@ -7,6 +7,7 @@ server-side binding; callers never provide them through the proxy tool surface.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import threading
@@ -24,6 +25,15 @@ INBOX_CURSOR_ERROR = f"since_id must be an integer between 0 and {INBOX_CURSOR_M
 # several times per binding per tick, so reusing one successful health_check for
 # a few seconds removes the HTTP storm without removing the scope guard.
 INSTANCE_CACHE_SECONDS = 5.0
+_RETRY_DELAYS = (1.0, 2.0, 4.0)
+
+
+def _connection_refused(exc: BaseException) -> bool:
+    return isinstance(exc, ConnectionRefusedError) or (
+        isinstance(exc, urllib.error.URLError)
+        and not isinstance(exc, urllib.error.HTTPError)
+        and isinstance(exc.reason, ConnectionRefusedError)
+    )
 
 
 def valid_inbox_cursor(value: int | None) -> bool:
@@ -77,12 +87,14 @@ class HttpJsonRpcTransport:
         bearer_token: str | None = None,
         timeout: float = 10.0,
         allow_redirects: bool = True,
+        retry_connection_refused: bool = False,
     ) -> None:
         if not endpoint:
             raise ValueError("ORRERY Mail endpoint must be configured")
         self.endpoint = endpoint
         self.bearer_token = bearer_token
         self.timeout = timeout
+        self.retry_connection_refused = retry_connection_refused
         redirect_handlers = () if allow_redirects else (_NoRedirect(),)
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), *redirect_handlers)
 
@@ -100,11 +112,21 @@ class HttpJsonRpcTransport:
             headers=headers,
             method="POST",
         )
-        try:
-            with self.opener.open(request, timeout=self.timeout) as response:
-                body = json.loads(response.read())
-        except (OSError, urllib.error.URLError, json.JSONDecodeError) as exc:
-            raise AgentMailError("ORRERY Mail HTTP request failed") from exc
+        delays = _RETRY_DELAYS if self.retry_connection_refused else ()
+        for attempt in range(len(delays) + 1):
+            try:
+                with self.opener.open(request, timeout=self.timeout) as response:
+                    body = json.loads(response.read())
+                break
+            except urllib.error.HTTPError as exc:
+                raise AgentMailError("ORRERY Mail HTTP request failed") from exc
+            except (OSError, http.client.HTTPException, urllib.error.URLError, json.JSONDecodeError) as exc:
+                if _connection_refused(exc):
+                    if attempt < len(delays):
+                        time.sleep(delays[attempt])
+                        continue
+                    raise AgentMailError("ORRERY Mail connection refused (request was not sent)") from exc
+                raise AgentMailError("ORRERY Mail response interrupted (request may have been delivered)") from exc
         if not isinstance(body, dict):
             raise AgentMailError("ORRERY Mail returned a non-object response")
         return body

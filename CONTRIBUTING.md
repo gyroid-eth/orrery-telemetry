@@ -16,11 +16,11 @@ PYTHONPATH=. .venv/bin/python -m pytest -q -n auto --dist loadfile
 `~/.agentstack/` — those are production artifacts whose contents are pinned
 by cutover receipts.
 
-The full suite is about 1,650 tests. Serially it takes 20 minutes on a
-laptop; most of that is a long tail of installer and service rehearsals that
-each spawn real processes, not any one slow test. `-n auto --dist loadfile`
-runs files on parallel workers (6 minutes with six) while keeping the tests
-of one file together, since files share fixtures and fake homes. Every run
+Most of the full suite's time is a long
+tail of installer and service rehearsals that each spawn real processes, not
+any one slow test. `-n auto --dist loadfile` runs files on parallel workers
+while keeping the tests of one file together, since files share fixtures and
+fake homes. Every run
 prints its 25 slowest tests; a test over 120 s is failed by `pytest-timeout`
 (both set in `pytest.ini`). Before calling a test "environment-dependent",
 note that `tests/conftest.py` strips `AGENTSTACK_*` from the environment for

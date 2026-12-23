@@ -85,6 +85,7 @@
     '  border:2px solid rgba(212,168,84,.7);',
     '  transition:left .35s,top .35s,width .35s,height .35s;',
     '  animation:demoPulse 2.4s ease-in-out infinite}',
+    '#demo-ring.agent{border-radius:50%;transition:none}',
     '@keyframes demoPulse{0%,100%{border-color:rgba(212,168,84,.22)}',
     '  50%{border-color:rgba(212,168,84,.8)}}',
     '#demo-card{position:fixed;inset:0;z-index:61;display:flex;',
@@ -165,19 +166,35 @@
   }
 
   var strip, bar, txt, hint, toggle, ringEl;
-  var shown = null, shownLang = null, lookSel = null;   // shown = rendered text
+  var shown = null, shownLang = null, lookSel = null, lookWho = null;   // shown = rendered text
 
-  /* The ring is its own box laid over the target rather than a class on it.
-     The deck reassigns its own className on every poll, so a class set here
-     survives about a second — long enough to pass a check written right
-     after setting it, and gone by the time anyone looks. */
-  function ring(sel) {
-    lookSel = sel || null;
+  /* The ring is its own box laid over the target rather than a class on it:
+     the graph redraws its nodes, and a class set here would go with them. */
+  function ring(beat) {
+    lookWho = beat.who || null;
+    lookSel = lookWho ? null : beat.look || null;
+    ringEl.classList.toggle('agent', !!lookWho);
     place();
+    if (lookWho && !following) follow();
+  }
+
+  /* The agent's portrait on the graph, wherever the page has drawn it. */
+  function agentEl(name) {
+    var o = typeof gEls !== 'undefined' && gEls.node ? gEls.node.get(name) : null;
+    return o ? o.grp.querySelector('.node-halo') : null;
+  }
+
+  /* Agents drift while the graph settles and when it is dragged or zoomed. */
+  var following = false;
+  function follow() {
+    following = !!lookWho;
+    if (!following) return;
+    place();
+    requestAnimationFrame(follow);
   }
 
   function place() {
-    var n = lookSel ? document.querySelector(lookSel) : null;
+    var n = lookWho ? agentEl(lookWho) : lookSel ? document.querySelector(lookSel) : null;
     if (!n) { ringEl.style.display = 'none'; return; }
     var r = n.getBoundingClientRect();
     if (!r.width || !r.height) { ringEl.style.display = 'none'; return; }
@@ -209,7 +226,7 @@
     if (say !== shown) { shown = say; txt.textContent = say; }
     shownLang = l;
     hint.textContent = b.view && b.view !== here ? '⊹ NETWORK →' : '';
-    ring(b.look);
+    ring(b);
   }
 
   /* Switching language re-labels the toggle and the caption immediately; the
@@ -354,6 +371,7 @@
     addEventListener('scroll', place, true);
     addEventListener('resize', place);
 
+    window.TelemetryDemoTour = { tick: tick };
     tick();
     setInterval(tick, 900);
   }

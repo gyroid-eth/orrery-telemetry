@@ -213,6 +213,28 @@ def _dsh_compaction(rows):
     return None
 
 
+_AGY_COMPACT = re.compile(
+    r'^[\u2801-\u28ff]\s+Compacting conversation…\s+\(((?:\d{1,4}h\s*)?(?:\d{1,3}m\s*)?\d{1,2}s)\s*·\s*esc to cancel\)$'
+)
+_AGY_COMPACT_DONE = re.compile(r'^[─━]+\s*Conversation compacted\s*[─━]+$')
+_AGY_COMPACT_PROGRAMS = frozenset({'agy', 'antigravity', 'antigravity-cli', 'antigravity-agent'})
+
+
+def _agy_compaction(lines):
+    end = len(lines)
+    while end and not lines[end - 1].strip():
+        end -= 1
+    for raw in reversed(lines[max(0, end - 12):end]):
+        row = raw.strip()
+        if (_AGY_COMPACT_DONE.fullmatch(row)
+                or row.startswith(('Compaction cancelled.', 'Compaction failed'))):
+            return None
+        match = _AGY_COMPACT.fullmatch(row)
+        if match:
+            return match
+    return None
+
+
 def reader_compaction(text, programs):
     """Current compact widget, matching the cockpit's reader_activity.js.
 
@@ -221,7 +243,7 @@ def reader_compaction(text, programs):
     """
     if len(text) > 65536:
         return None
-    lines = [row.rstrip() for row in normalize(text).split('\n')[-40:]]
+    lines = [row.rstrip() for row in normalize(text).rstrip().split('\n')[-40:]]
     for program in programs:
         if program == 'claude':
             match = _claude_compaction(lines)
@@ -229,6 +251,8 @@ def reader_compaction(text, programs):
             match = _codex_compaction(lines)
         elif program == 'dsh':
             match = _dsh_compaction([row.strip() for row in lines if row.strip()])
+        elif program in _AGY_COMPACT_PROGRAMS:
+            match = _agy_compaction(lines)
         elif program == 'hermes':
             rows = [row.strip() for row in lines if row.strip()]
             for i in range(len(rows) - 1, -1, -1):
@@ -247,7 +271,7 @@ def reader_compaction(text, programs):
             continue
         if match:
             elapsed = ' '.join(match[1].split())
-            if program == 'dsh':
+            if program in {'dsh', *_AGY_COMPACT_PROGRAMS}:
                 elapsed = re.sub(r'([hm])(?=[0-9])', r'\1 ', elapsed)
             if _COMPACT_DURATION.fullmatch(elapsed):
                 return program, elapsed
@@ -261,6 +285,18 @@ def context_used(text):
             value=int(match.group(1))
             return (100-value if left else value) if 0<=value<=100 else None
     return None
+
+def claude_question_footer(rows):
+    """Return the fixed native footer of a Claude question modal, allowing a 2-row wrap."""
+    for start in range(len(rows) - 1, -1, -1):
+        for end in range(start + 1, min(len(rows), start + 2) + 1):
+            footer = " ".join(rows[start:end])
+            if (_QUESTION_RE.fullmatch(footer)
+                    and all(re.fullmatch(r"[❯>›]?\s*\d+\.\s+.+", option)
+                            for option in rows[end:])):
+                return footer
+    return None
+
 
 def claude_chrome_question(current):
     """Recognize the current one-time Chrome choice, including wrapped rows."""
@@ -467,11 +503,8 @@ def current_modal_activity(current):
         return "ask"
     # The existing question literal may put its footer before numbered choices.
     # Only those choices may follow it; arbitrary later output is not current UI.
-    for index, row in enumerate(rows):
-        if (_QUESTION_RE.fullmatch(row)
-                and all(re.fullmatch(r"[❯>›]?\s*\d+\.\s+.+", option)
-                        for option in rows[index + 1:])):
-            return "question"
+    if claude_question_footer(rows):
+        return "question"
     # A bare footer keeps its old meaning for the display, unless it closes a
     # command approval whose menu is incomplete (approval_menu said no above).
     if _ASK_YN_RE.search(rows[-1]) or (

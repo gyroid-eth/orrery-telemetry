@@ -227,6 +227,7 @@ class Frame(_core.FrameProperties):
     key_state: str | None = None
     command_after_separator: bool = False
     claude_colorless_queue_hint: bool = False
+    recovery_shell: bool = False
 
 
 def needs_wrapped_editor(view, text):
@@ -280,7 +281,7 @@ def _editor_process(editor, pid, executable):
                 return True
         except OSError:
             pass
-    node = executable in {'node', 'nodejs', 'mainthread'}
+    node = executable in {'node', 'nodejs', 'mainthread', 'node-mainthread'}
     python = re.fullmatch(r'python(?:\d+(?:\.\d+)*)?', executable)
     claude_version = editor == 'claude' and re.fullmatch(r'\d+\.\d+\.\d+', executable)
     if not (node or claude_version or editor == 'agy' or editor == 'hermes' and python):
@@ -550,6 +551,7 @@ class _TelemetryParser(_core.ScreenParser):
         size = self.size
         return dict(
             running=running or compacting, compacting=compacting,
+            recovery_shell=composer.prompt[2] == '!',
             claude_notice_size=(size[0], _claude_notice_rows(size[1], start))
             if size is not None and editor == 'claude' else None,
             claude_bottom_visible=framed and editor == 'claude',
@@ -1034,7 +1036,7 @@ def _discard_unsubmitted_slash(command, admit, pane, before, text):
 
 def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=None,discard_unsubmitted=False,
            prepare_mcp=False,on_owned_draft=None,on_trace=None,on_draft_failure=None,retry_pending=False,
-           enter_handoff=None,message_read=None,before_submit_key=None,require_idle=False):
+           enter_handoff=None,message_read=None,before_submit_key=None,require_idle=False,recovery_target=None):
     """Watcher path. Refused means a prompt was never pasted."""
     timeout = DRAFT_PROBE_TIMEOUT if retry_pending else TIMEOUT
     end = time.monotonic() + timeout if deadline is None else deadline
@@ -1235,6 +1237,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
         name=None if resuming else 'orrery-submit-'+uuid.uuid4().hex
         pasted=resuming
         submit_key_attempted=False
+        receipt = None
+        accepted = False
         guarded_input = bare_slash(text) is not None or _bare_codex_skill(text) is not None
         saw_output_generation = current.has_output_generation or before.has_output_generation
         lost_output_generation = False
@@ -1297,6 +1301,9 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     trace('paste', 'failed')
                     return defer('unknown', 'paste_failed')
                 trace('paste', 'written')
+                if recovery_target:
+                    receipt = _core.DraftReceipt.start(before, recovery_target, text,
+                                                       notice=getattr(enter_handoff, 'key', None))
                 if digest and hasattr(enter_handoff, 'pasted_here'):
                     enter_handoff.pasted_here = True
                 if claim_handoff is not None and deadline is None:
@@ -1342,6 +1349,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 if output_generation_lost(view):
                     return defer('unknown', 'completion_generation_unavailable')
                 latest=view
+                if receipt:
+                    receipt.observe(view, text)
                 remember_claude_paste(view)
                 if navigated is not None:
                     if not _picker_effect_guarded(navigated, view):
@@ -1424,12 +1433,17 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                                 return incomplete('prior_delivery_unconfirmed', view)
                             if before_submit_key is not None and not before_submit_key():
                                 return incomplete('submit_key_refused', view)
+                            if receipt:
+                                receipt.last = None
                             submit_key_attempted=True
                             trace('submit', f'{key}:attempted')
                             result = command(*args)
                             if result.returncode:
                                 trace('submit', f'{key}:failed')
-                                return incomplete('enter_failed', capture_input())
+                                check = capture_input()
+                                if receipt:
+                                    receipt.last = check
+                                return incomplete('enter_failed', check)
                             if (result.stdout or '').strip() == KEY_REFUSED:
                                 trace('submit', f'{key}:failed')
                                 if (discard_unsubmitted and text == '/exit' and not resuming
@@ -1470,6 +1484,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             saw_clear = False
             while time.monotonic()<end:
                 view=capture(command,pane)
+                if receipt:
+                    receipt.last = view
                 if not view or view.identity!=before.identity:
                     trace('confirm', 'unavailable')
                     return defer('unknown', 'pane_changed')
@@ -1481,6 +1497,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 latest=view
                 checked_draft = view.draft
                 if confirmation.accepted(view):
+                    accepted = True
                     trace('confirm', 'empty_stable' if view.empty else 'accepted')
                     if digest:
                         try:
@@ -1493,6 +1510,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             trace('confirm', 'empty_unconfirmed' if saw_clear else 'occupied' if checked_draft else 'unavailable')
             return incomplete('enter_not_confirmed', latest)
         finally:
+            if receipt:
+                receipt.finish(submit_key_attempted, accepted)
             if hasattr(enter_handoff, 'pasted_here'):
                 enter_handoff.pasted_here = False
             if name is not None:

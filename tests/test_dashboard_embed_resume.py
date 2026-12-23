@@ -29,8 +29,7 @@ def _block(html: str, pattern: str) -> str:
     return match.group(0)
 
 
-def _run(script_body: str, *, embed: bool, reply: dict, rows: list[dict] | None = None,
-         net_rows: list[dict] | None = None, terminal_actions: bool = False) -> dict:
+def _run(script_body: str, *, embed: bool, reply: dict, net_rows: list[dict] | None = None, terminal_actions: bool = False) -> dict:
     if not shutil.which("node"):
         pytest.skip("node unavailable")
     html = INDEX.read_text(encoding="utf-8")
@@ -54,7 +53,7 @@ def _run(script_body: str, *, embed: bool, reply: dict, rows: list[dict] | None 
         graph_assign = _block(html, r"Object\.assign\(g,\{model:n\.model,.*?resumeCapability:[^\n]+\}\);")
         open_listener = _block(html, r"TM\('tm-open'\)\.addEventListener\('click',\(\)=>\{.*?\n\}\);")
         parts.append("""
-let view='deck', deckStateAt=1, graphStateAt=1, panelName='BridgeBot';
+let graphStateAt=1, panelName='BridgeBot';
 const panelButtons=new Map();
 function TM(id){
   if(!panelButtons.has(id))panelButtons.set(id,{style:{},classList:{remove(){}},
@@ -70,7 +69,6 @@ for(const n of netRows){const g={};
 """ + graph_assign + "\ngmap.set(n.name,g);}\n" + open_listener)
     harness = f"""
 const EMBED_MODE={json.dumps(embed)};
-let lastData={json.dumps(rows or [])};
 const netRows={json.dumps(net_rows or [])};
 const gmap=new Map({json.dumps([[row["name"], row] for row in (net_rows or [])])});
 const calls=[], posted=[], toasts=[];
@@ -118,17 +116,11 @@ def test_a_refusal_is_shown_and_not_handed_over(reply):
     assert out["toasts"][-1] == ["✕ FAIL", "> " + reply["error"], True]
 
 
-@pytest.mark.parametrize("deck,net", [
-    ({"name": "HazyCurie", "category": "retired", "running": False},
-     {"name": "HazyCurie", "category": "agent", "running": True}),
-    ({"name": "HazyCurie", "category": "agent", "running": True},
-     {"name": "HazyCurie", "category": "retired", "running": False}),
-    (None, None),
-])
-def test_page_snapshots_do_not_decide(deck, net):
-    """Stale DECK or NETWORK rows, or none at all: the server is asked every time."""
+@pytest.mark.parametrize("category,running", [("agent", True), ("retired", False), (None, None)])
+def test_page_snapshots_do_not_decide(category, running):
+    """A stale NETWORK row, or none at all: the server is asked every time."""
     out = _run("await jump('HazyCurie',ev);", embed=True, reply={"ok": True, "action": "resumed"},
-               rows=[deck] if deck else [], net_rows=[net] if net else [])
+               net_rows=[{"name": "HazyCurie", "category": category, "running": running}] if category else [])
     assert out["calls"] == ASKED and out["posted"] == HANDED
 
 
@@ -169,23 +161,21 @@ def test_bulk_exit_limits_inflight_requests_and_continues_after_failure():
     assert out["toasts"][-1] == ["▸ BULK EXIT", "Sent 4, failed 1", True]
 
 
-def _panel_outcome(view, *, deck_row, net_row):
-    return _run(f"""
-    view={json.dumps(view)};
-    const {{a,g}}=panelAgentState(panelName);
+def _panel_outcome(net_row):
+    return _run("""
+    const {a,g}=panelAgentState(panelName);
     renderPanelButtons(a,g);
     const open=TM('tm-open'), exit=TM('tm-exit-btn');
     open.click();
     if(exit.style.display!=='none'&&!exit.disabled)await exitPanelAgent();
     toast(open.textContent,String(open.disabled)+':'+exit.style.display);
-    """, embed=True, reply={"ok": True}, rows=[deck_row], net_rows=[net_row], terminal_actions=True)
+    """, embed=True, reply={"ok": True}, net_rows=[net_row], terminal_actions=True)
 
 
-@pytest.mark.parametrize("view", ["deck", "net"])
-def test_terminal_less_bridge_detail_panel_sends_no_terminal_action(view):
+def test_terminal_less_bridge_detail_panel_sends_no_terminal_action():
     row = {"name": "BridgeBot", "running": True, "present": True, "terminal": False,
            "resume_capability": "no_history"}
-    out = _panel_outcome(view, deck_row=row, net_row=row)
+    out = _panel_outcome(row)
     assert out["calls"] == []
     assert out["posted"] == []
     assert out["toasts"] == [["RESUME UNAVAILABLE", "true:none", False]]

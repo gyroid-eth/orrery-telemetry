@@ -792,3 +792,55 @@ def test_intentional_disable_emits_no_skip_warning_while_errors_and_foreign_do(t
     assert res_corrupt.returncode == 0, res_corrupt.stderr
     assert "existing integration manifest could not be read" in res_corrupt.stdout
     assert "Open /hooks" in res_corrupt.stdout
+
+
+def test_install_codex_plugin_passes_codex_bin_to_child_shell(tmp_path):
+    source = INSTALL.read_text(encoding="utf-8")
+    install_fn = source[source.index("install_codex_plugin() {"):source.index("\n}\n", source.index("install_codex_plugin() {")) + 3]
+    codex_dir = tmp_path / "codex dir"
+    codex_dir.mkdir()
+    codex = codex_dir / "codex"
+    codex.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    codex.chmod(0o755)
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    fake = scripts / "install-codex-app-integration.sh"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        'printf "Codex plugin: installed agentstack-codex-app@agentstack-local\\n"\n'
+        'printf "received_codex_bin=%s\\n" "${AGENTSTACK_CODEX_BIN:-}"\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    install = tmp_path / "install"
+    (install / "integrations/codex_app").mkdir(parents=True)
+    # Fail immediately if install_codex_plugin omits AGENTSTACK_CODEX_BIN when running CHILD_SHELL.
+    setup = (
+        '[[ -n "${AGENTSTACK_CODEX_BIN:-}" ]] || { echo "AGENTSTACK_CODEX_BIN was empty" >&2; exit 9; }'
+    )
+    env = {k: v for k, v in os.environ.items() if k != "AGENTSTACK_CODEX_BIN"}
+    env.update(
+        PYTHON_BIN=sys.executable,
+        SCRIPT_DIR=str(scripts),
+        INSTALL_DIR=str(install),
+        CODEX_BIN_SETTING=str(codex),
+        CODEX_HOME=str(codex_home),
+        CHILD_SHELL="/bin/bash",
+        CODEX_CHILD_PATH_SETUP=setup,
+    )
+    harness = (
+        "set -euo pipefail\n"
+        'say(){ printf "%s\\n" "$*"; }\n'
+        'warn(){ printf "warning: %s\\n" "$*" >&2; }\n'
+        + install_fn + "\n"
+        "TIER=tier1\nDRY_RUN=false\nCODEX_CONTEXT_AVAILABLE=1\n"
+        "CODEX_PLUGIN_INSTALLED=false\nCODEX_PLUGIN_SKIP_REASON=\n"
+        "install_codex_plugin\n"
+        'printf "skip=%s installed=%s\\n" "$CODEX_PLUGIN_SKIP_REASON" "$CODEX_PLUGIN_INSTALLED"\n'
+    )
+    res = subprocess.run(["/bin/bash", "-c", harness], env=env, capture_output=True, text=True, timeout=15)
+    assert res.returncode == 0, res.stderr
+    assert f"received_codex_bin={codex}" in res.stdout, res.stdout + res.stderr
+    assert "skip= installed=true" in res.stdout, res.stdout + res.stderr
