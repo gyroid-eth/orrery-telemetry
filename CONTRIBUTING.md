@@ -16,7 +16,7 @@ PYTHONPATH=. .venv/bin/python -m pytest -q -n auto --dist loadfile
 `~/.agentstack/` — those are production artifacts whose contents are pinned
 by cutover receipts.
 
-The full suite is about 16,000 tests on Ubuntu. Most of its time is a long
+Most of the full suite's time is a long
 tail of installer and service rehearsals that each spawn real processes, not
 any one slow test. `-n auto --dist loadfile` runs files on parallel workers
 while keeping the tests of one file together, since files share fixtures and

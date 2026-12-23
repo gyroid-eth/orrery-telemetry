@@ -1150,6 +1150,8 @@ When the launcher detects Codex's model-migration prompt during startup, the lau
 - [Configuration](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-configuration.md)
 - [Troubleshooting](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-troubleshooting.md)
 
+API 25: legacy managed `attempt_id` spawn/status requests are retired and return `unsupported_attempt`. Use standard `POST /api/spawn` and `GET /api/spawn-status?name=<name>`.
+
 ## Local dashboard UI routes
 
 | Route | Purpose |

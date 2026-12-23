@@ -1183,6 +1183,8 @@ Codex の `codex_trust_aborted` はフォルダーの信頼確認待ちが終わ
 - [設定](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-configuration.md)
 - [トラブルシューティング](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-troubleshooting.md)
 
+API 25: 旧 managed の `attempt_id` による起動・状態照会は廃止しました。`POST /api/spawn` と `GET /api/spawn-status?name=<name>` の標準の経路を使います。旧要求には `unsupported_attempt` を返します。
+
 ## dashboard のローカル操作用 route
 
 | Route | 用途 |
