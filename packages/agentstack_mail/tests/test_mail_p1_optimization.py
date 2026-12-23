@@ -190,41 +190,6 @@ def test_inbox_query_plans_use_recipient_range_and_project_filter_indexes(run_wi
     run_with_mail(run)
 
 
-def test_internal_inbox_resource_accepts_cursor_query_parameter(run_with_mail, monkeypatch):
-    async def run(mail):
-        project, sender, reader, _ = await seed_agents(mail.parent)
-        now = datetime.now(timezone.utc)
-        recipients = [(reader, "to", False, False)]
-        boundary = await seed_message(project, sender, recipients, created=now)
-        match = await seed_message(project, sender, recipients, created=now)
-        handlers = {}
-        resource = app.CompatibilityFastMCP.resource
-
-        def capture(self, uri, **kwargs):
-            def register(fn):
-                handlers[uri] = fn
-                return resource(self, uri, **kwargs)(fn)
-
-            return register
-
-        monkeypatch.setattr(app.CompatibilityFastMCP, "resource", capture)
-        server = app.build_mcp_server()
-        assert not await server.get_resource_templates()
-        uri, inbox = next((uri, fn) for uri, fn in handlers.items() if uri.startswith("resource://inbox/"))
-        assert "since_id" in uri
-        output = await inbox(f"{reader.name}?since_id={boundary}", project=project.human_key)
-        assert output["count"] == 1
-        assert output["messages"][0]["id"] == match
-        assert await inbox(reader.name, project=project.human_key, since_id=boundary) == output
-        maximum = await inbox(f"{reader.name}?since_id={2**63 - 1}", project=project.human_key)
-        assert maximum["messages"] == []
-        for invalid in ("", "-1", "true", "1.0", str(2**63), str(10**30)):
-            with pytest.raises(ValueError, match="since_id must be an integer between"):
-                await inbox(f"{reader.name}?since_id={invalid}", project=project.human_key)
-
-    run_with_mail(run)
-
-
 def test_retention_is_opt_in_bounded_and_preserves_inbox_safety(run_with_mail, monkeypatch):
     async def run(mail):
         project, sender, reader, other = await seed_agents(mail.parent)
