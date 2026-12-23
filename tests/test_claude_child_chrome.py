@@ -461,7 +461,8 @@ def test_codex_child_process_does_not_inherit_the_chrome_env(tmp_path):
     assert tmux_env, session
 
     dump = tmp_path / "codex-env.txt"
-    fake_codex = tmp_path / "fake-codex"
+    # The launch pins the Codex it resolved, so replace that one with the recorder.
+    fake_codex = tmp_path / "bin" / "codex"
     _executable(fake_codex, f"#!/bin/bash\nenv > {dump}\n")
     hooks = tmp_path / "noop-hooks"
     hooks.mkdir()
@@ -470,7 +471,7 @@ def test_codex_child_process_does_not_inherit_the_chrome_env(tmp_path):
     run_env = {
         "PATH": "/usr/bin:/bin",
         "HOME": str(tmp_path),
-        "AGENTSTACK_CODEX_BIN": str(fake_codex),
+        "AGENTSTACK_CODEX_BIN": str(tmp_path / "stale-login" / "codex"),
         "AGENTSTACK_CODEX_MODEL": "gpt-6-sol",
         "AGENTSTACK_HOOKS_DIR": str(hooks),
         "AGENTSTACK_CLAUDE_CHILD_CHROME": "1",

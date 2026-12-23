@@ -134,7 +134,8 @@ def test_child_provider_receives_pinned_target_after_login_defaults(tmp_path, co
     assert tmux_env["AGENTSTACK_LAUNCH_CONTEXT_HELPER"] == str(CONTEXT)
     inner = _codex_inner(env) if codex else shlex.split(session[-1])[-1]
     dump = tmp_path / "provider-env.json"
-    cli = Path(env["HOME"]) / ".local" / "bin" / ("codex" if codex else "claude")
+    # A Codex launch pins the binary it resolved, so record from that one.
+    cli = tmp_path / "bin" / "codex" if codex else Path(env["HOME"]) / ".local" / "bin" / "claude"
     cli.parent.mkdir(parents=True, exist_ok=True)
     cli.write_text("#!/bin/bash\n" + shlex.join([sys.executable, "-c",
         "import json,os,pathlib; pathlib.Path(" + repr(str(dump)) + ").write_text(json.dumps({'cwd':os.getcwd(),'env':dict(os.environ)}))"]) + "\n")
@@ -144,7 +145,7 @@ def test_child_provider_receives_pinned_target_after_login_defaults(tmp_path, co
     (hooks / "cleanup-child-agent.sh").write_text("exit 0\n")
     # Simulate a login profile changing cwd and reloading another install's
     # namespace/protection. The child-scoped snapshots remain authoritative.
-    run_env = {**env, **tmux_env, "AGENTSTACK_CODEX_BIN": str(cli), "CLAUDE_CHILD_BIN": str(cli), "AGENTSTACK_HOOKS_DIR": str(hooks),
+    run_env = {**env, **tmux_env, "AGENTSTACK_CODEX_BIN": "/stale/login/codex", "CLAUDE_CHILD_BIN": str(cli), "AGENTSTACK_HOOKS_DIR": str(hooks),
                "PROJECT_KEY": "stale-login", "AGENTSTACK_PROJECT_KEY": "stale-login",
                "AGENTSTACK_RUNTIME_DIR": "/stale/runtime", "AGENTSTACK_MCP_URL": "http://127.0.0.1:8/mcp",
                "AGENTSTACK_MAIL_DISABLED": "1",
