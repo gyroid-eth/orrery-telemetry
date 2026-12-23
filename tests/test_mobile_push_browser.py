@@ -176,6 +176,20 @@ def test_notification_reload_discards_existing_input_draft():
     finally:fixture.close()
 
 
+def test_notification_opens_the_reader_without_waiting_for_the_next_snapshot():
+    fixture=browser.phone.__wrapped__(SimpleNamespace(param=(390,844)))
+    client,js,wait,state=next(fixture)
+    try:
+        js("OrreryMobileTerminal.close()")
+        wait("!document.querySelector('#terminal-sheet').open&&history.state?.orreryConversation!==true")
+        # Put the next regular snapshot 13 seconds away.
+        js("OrreryMobileAgents.refresh()")
+        client.call('Page.navigate',url=js('location.origin')+'/#notify=SampleAgent')
+        wait("document.querySelector('#terminal-sheet').open&&location.hash===''",timeout=4)
+        assert js("OrreryMobileTerminal.current()")=='SampleAgent'
+    finally:fixture.close()
+
+
 def test_service_worker_only_notifies_and_clicks_same_origin(tmp_path):
     # Exercise the actual worker handlers without publishing or OS delivery.
     script="""const fs=require('fs'),vm=require('vm'),assert=require('assert');
