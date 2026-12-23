@@ -12509,7 +12509,7 @@ def _parse_runtime(text: str, *, current_activity=None) -> dict:
     result = {"ctx_used": ctx_used, "act_state": act,
               "ctx_window": ctx_window, "work_secs": work_secs,
               "work_disp": work_disp, "last_disp": last_disp, "pane_model": pane_model}
-    phase = reader_compaction(text, ("claude", "codex"))
+    phase = reader_compaction(text, ("claude", "codex", "antigravity"))
     if phase:
         result["_reader_compaction"] = phase
     if card_model:

@@ -213,6 +213,25 @@ def _dsh_compaction(rows):
     return None
 
 
+_AGY_COMPACT = re.compile(
+    r'^[\u2801-\u28ff]\s+Compacting conversation…\s+\(((?:\d{1,4}h\s*)?(?:\d{1,3}m\s*)?\d{1,2}s)\s*·\s*esc to cancel\)$'
+)
+_AGY_COMPACT_DONE = re.compile(r'^[─━]+\s*Conversation compacted\s*[─━]+$')
+_AGY_COMPACT_PROGRAMS = frozenset({'agy', 'antigravity', 'antigravity-cli', 'antigravity-agent'})
+
+
+def _agy_compaction(lines):
+    for raw in reversed(lines[-12:]):
+        row = raw.strip()
+        if (_AGY_COMPACT_DONE.fullmatch(row)
+                or row.startswith(('Compaction cancelled.', 'Compaction failed'))):
+            return None
+        match = _AGY_COMPACT.fullmatch(row)
+        if match:
+            return match
+    return None
+
+
 def reader_compaction(text, programs):
     """Current compact widget, matching the cockpit's reader_activity.js.
 
@@ -229,6 +248,8 @@ def reader_compaction(text, programs):
             match = _codex_compaction(lines)
         elif program == 'dsh':
             match = _dsh_compaction([row.strip() for row in lines if row.strip()])
+        elif program in _AGY_COMPACT_PROGRAMS:
+            match = _agy_compaction(lines)
         elif program == 'hermes':
             rows = [row.strip() for row in lines if row.strip()]
             for i in range(len(rows) - 1, -1, -1):
@@ -247,7 +268,7 @@ def reader_compaction(text, programs):
             continue
         if match:
             elapsed = ' '.join(match[1].split())
-            if program == 'dsh':
+            if program in {'dsh', *_AGY_COMPACT_PROGRAMS}:
                 elapsed = re.sub(r'([hm])(?=[0-9])', r'\1 ', elapsed)
             if _COMPACT_DURATION.fullmatch(elapsed):
                 return program, elapsed
