@@ -144,14 +144,6 @@ def _old_cached_plugin(tmp_path: Path) -> dict[str, object]:
     cached = Path(json.loads(installed.stdout)["installedPath"])
     assert not (cached / "scripts" / "record-codex-session-index.py").exists()
 
-    # Reproduce the core install boundary: approved plugin/src are deployed,
-    # while the already-selected marketplace/cache remain on the old runner.
-    for name in ("plugin", "src"):
-        shutil.copytree(
-            ROOT / "integrations" / "codex_app" / name,
-            install_dir / name,
-            dirs_exist_ok=True,
-        )
     return {
         "home": home,
         "environment": environment,
@@ -964,7 +956,8 @@ def test_refreshed_cli_cache_runner_reaches_recorder_and_reader(
     payload = json.dumps(_payload(binding_env["transcript"]))
     cached_runner = cached / "scripts" / "run-hook.sh"
 
-    before_refresh = subprocess.run(
+    launcher = cached_runner.read_bytes()
+    before_install = subprocess.run(
         [str(cached_runner)],
         input=payload,
         env=hook_environment,
@@ -972,11 +965,26 @@ def test_refreshed_cli_cache_runner_reaches_recorder_and_reader(
         text=True,
         check=False,
     )
-    assert before_refresh.returncode == 0, before_refresh.stderr
+    assert before_install.returncode == 0, before_install.stderr
     assert not (binding_env["runtime"] / "session_index" / f"{AGENT_ID}.json").exists()
     assert server._codex_history_binding(AGENT, now=200.0)["history_binding"] == (
         "unconfirmed"
     )
+
+    # The cached launcher delegates to the installed payload. Updating the
+    # payload alone must enable the recorder, even before a cache refresh.
+    for name in ("plugin", "src"):
+        shutil.copytree(
+            ROOT / "integrations" / "codex_app" / name,
+            install_dir / name,
+            dirs_exist_ok=True,
+        )
+    before_refresh = subprocess.run(
+        [str(cached_runner)], input=payload, env=hook_environment,
+        capture_output=True, text=True, check=False,
+    )
+    assert before_refresh.returncode == 0, before_refresh.stderr
+    assert server._codex_history_binding(AGENT, now=200.0)["history_binding"] == "bound"
 
     refreshed = subprocess.run(
         [
@@ -998,10 +1006,14 @@ def test_refreshed_cli_cache_runner_reaches_recorder_and_reader(
     )
     assert refreshed.returncode == 0, refreshed.stderr
     assert "Plugin refresh complete" in refreshed.stdout
-    assert (cached / "scripts" / "record-codex-session-index.py").is_file()
-    assert cached_runner.read_bytes() == (
-        ROOT / "integrations" / "codex_app" / "plugin" / "scripts" / "run-hook.sh"
-    ).read_bytes()
+    assert not (cached / "scripts" / "record-codex-session-index.py").exists()
+    assert cached_runner.read_bytes() == launcher
+
+    # A new launch must earn its own binding after refresh.
+    launch_path, launch_id = _prepare(binding_env)
+    hook_environment["AGENTSTACK_CODEX_LAUNCH_BINDING"] = str(launch_path)
+    hook_environment["AGENTSTACK_CODEX_LAUNCH_ID"] = launch_id
+    assert server._codex_history_binding(AGENT, now=200.0)["history_binding"] == "unconfirmed"
 
     recorded = subprocess.run(
         [str(cached_runner)],
