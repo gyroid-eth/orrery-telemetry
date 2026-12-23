@@ -1297,6 +1297,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     trace('paste', 'failed')
                     return defer('unknown', 'paste_failed')
                 trace('paste', 'written')
+                if digest and hasattr(enter_handoff, 'pasted_here'):
+                    enter_handoff.pasted_here = True
                 if claim_handoff is not None and deadline is None:
                     # Give Claude a full deadline to draw the pasted input.
                     # Target admission and paste setup can be slow under load.
@@ -1318,6 +1320,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                         os.pwrite(fd, receipt[len(digest):], len(digest))
 
             def confirmed_draft(view):
+                if digest and view.editor != before.editor:
+                    return False
                 picker_completed = navigated is not None and _agy_tab_completed(navigated)
                 exit_picker = selected_exit_picker(view, text)
                 return (not view.compacting and visible_draft_end(view)
@@ -1486,6 +1490,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             trace('confirm', 'empty_unconfirmed' if saw_clear else 'occupied' if checked_draft else 'unavailable')
             return incomplete('enter_not_confirmed', latest)
         finally:
+            if hasattr(enter_handoff, 'pasted_here'):
+                enter_handoff.pasted_here = False
             if name is not None:
                 if discard_unsubmitted and pasted and not (submit_key_attempted or lost_output_generation):
                     try:
