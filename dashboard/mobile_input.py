@@ -31,9 +31,6 @@ STEER_HEADER='X-ORRERY-Mobile-Steer'
 INSTANCE_IDENTITY_HEADER='X-ORRERY-Mobile-Instance-Identity'
 RECEIPT_HEADER='X-ORRERY-Mobile-Receipt'
 RECEIPT_OPERATIONS=frozenset({'commit','cancel','status'})
-QUEUE_REFUSALS=frozenset({'editor-not-empty','editor-not-ready','editor-changed','editor-shell-mode',
-    'input-not-found','input_target_changed','input_busy','input_unavailable','pane-locked','pane-changed',
-    'antigravity-mcp-preparing','paste-unavailable','terminal-unavailable','terminal-timed-out'})
 STEER_OPERATIONS=frozenset({'capability','prepare','commit','status','cancel'})
 INSTANCE_IDENTITY_OPERATIONS=frozenset({'capability','targets','preview','prepare','commit','cancel',
                                         'status','keys','interrupt','image','file','queue'})
@@ -483,8 +480,8 @@ class InputClient:
                 else:
                     valid=set(value)=={'contract','epoch','state'} and value['state'] in ('accepted','refused','drafted','unknown')
                     if payload['action']=='queue' and value.get('state')=='refused' and 'error' in value:
-                        valid=(set(value)=={'contract','epoch','state','error'} and isinstance(value['error'],str)
-                               and value['error'] in QUEUE_REFUSALS)
+                        valid=(set(value)=={'contract','epoch','state','error'}
+                               and _matches(RECEIPT_ERROR,value['error']))
                 if not valid:raise InputUnavailable('input_response_invalid')
                 return value
             if operation=='session':

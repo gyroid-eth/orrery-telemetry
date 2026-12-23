@@ -6,7 +6,8 @@ from dashboard.mobile_input import CONTRACT, InputClient, InputUnavailable
 
 @pytest.mark.parametrize('state', ['accepted', 'drafted', 'unknown', 'refused'])
 @pytest.mark.parametrize('extra', [
-    {}, {'error': 'editor-not-empty'}, {'error': 'private-draft'}, {'error': ['editor-not-empty']},
+    {}, {'error': 'editor-not-empty'}, {'error': 'future-reason'}, {'error': ['editor-not-empty']},
+    {'error': 'private draft'}, {'error': 'a'*65},
     {'error': 'editor-not-empty', 'text': 'never forward'},
 ])
 def test_queue_receipt_schema(monkeypatch, state, extra):
@@ -20,7 +21,7 @@ def test_queue_receipt_schema(monkeypatch, state, extra):
         return reply
 
     monkeypatch.setattr(client, '_post', post)
-    if not extra or state == 'refused' and extra == {'error': 'editor-not-empty'}:
+    if not extra or state == 'refused' and extra in ({'error': 'editor-not-empty'}, {'error': 'future-reason'}):
         assert client.call('queue', payload) == reply
     else:
         with pytest.raises(InputUnavailable, match='input_response_invalid'):
