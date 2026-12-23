@@ -1,4 +1,5 @@
 """Run each pre-execution adapter with synthetic payloads."""
+# ci: macos
 
 import json
 import os

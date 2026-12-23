@@ -32,6 +32,7 @@ jobs:
     name: documentation scope and consistency
     runs-on: ubuntu-latest
     outputs:
+      mac_files: ${{ steps.mac.outputs.files }}
       scope: ${{ steps.scope.outputs.scope }}
       shadow: ${{ steps.scope.outputs.shadow }}
     steps:
@@ -63,6 +64,19 @@ jobs:
           echo "scope=$scope" >> "$GITHUB_OUTPUT"
           echo "shadow=$shadow" >> "$GITHUB_OUTPUT"
           echo "Test scope: $scope (shadow: $shadow)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Select macOS test files
+        id: mac
+        if: github.event_name == 'pull_request' && !github.event.pull_request.draft && steps.scope.outputs.scope != 'docs'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Run all four macOS shards on the rollout PR and if selection fails.
+          if git cat-file -e "$BASE:scripts/ci_macos.py" 2>/dev/null &&
+             files=$(python3 -m scripts.ci_macos) && [[ -n "$files" && "$files" != '[]' ]]; then
+            echo "files=$files" >> "$GITHUB_OUTPUT"
+          else
+            echo '### macOS selection unavailable — running all four shards' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/setup-python@v5
         if: steps.scope.outputs.scope == 'docs'
         with:
@@ -228,20 +242,17 @@ jobs:
           if-no-files-found: error
 
   tests:
-    name: tests (python 3.12, shard ${{ matrix.shard }}/4)
+    name: tests (python 3.12, shard ${{ matrix.shard }}/${{ needs.docs.outputs.mac_files && 1 || 4 }})
     needs: docs
     if: ${{ !cancelled() && !github.event.pull_request.draft && (needs.docs.outputs.scope != 'docs' || needs.docs.outputs.shadow == 'true') }}
-    # 対応 OS は macOS（README「対応環境」）。ubuntu で回すと launchd / launchctl /
-    # mailctl の rehearsal が環境不在で落ち、対応外の失敗と本物の回帰が混ざる。
-    # 2026-09-03 の公開まで ubuntu で 22 run 連続赤だったのはこれ。
     runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(needs.docs.outputs.mac_files && '[1]' || '[1,2,3,4]') }}
     env:
       PYTHON_VERSION: "3.12"
-    steps: &macos_steps
+    steps: &suite_steps
       - uses: actions/checkout@v4
         with:
           # approved_base is accepted only when a persistent branch, remote, or
@@ -272,20 +283,20 @@ jobs:
       # tmux: agents run inside it and tests exercise the real binary.
       # uv: the installer provisions ORRERY Mail with it and fails preflight without it.
       - name: Install tmux and uv
+        if: runner.os == 'macOS'
         run: brew install tmux uv
+      - name: Install Ubuntu test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tmux fswatch zsh
+          python3 -m pip install uv
+          echo "ORRERY_TEST_BROWSER_BIN=$(command -v google-chrome)" >> "$GITHUB_ENV"
       - name: Install test and package-build tools
         id: test-tools
         run: python3 -m pip install pytest pytest-timeout pytest-xdist build -e ./packages/agentstack_mail
-      - name: Run the selected area tests and dashboard smoke tests
-        id: selected
-        if: ${{ (matrix.shard || 1) == 1 && needs.docs.outputs.scope != '' && needs.docs.outputs.scope != 'docs' && needs.docs.outputs.scope != 'all' }}
-        env:
-          PYTHONPATH: .:packages/agentstack_mail/src
-          TEST_SCOPE: ${{ needs.docs.outputs.scope }}
-        run: |
-          python3 scripts/ci_test_scope.py --run-selected "$TEST_SCOPE" "$RUNNER_TEMP/ci-selected.xml"
       - name: Run S1 terminal submission on macOS
-        if: ${{ !cancelled() && (matrix.shard || 1) == 1 && steps.test-tools.outcome == 'success' }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && (matrix.shard || 1) == 1 && steps.test-tools.outcome == 'success' }}
         env:
           PYTHONPATH: .
         run: python3 -m pytest --noconftest -q -n 0 tests/test_real_tui_s1.py
@@ -294,9 +305,10 @@ jobs:
       # 対象から外れるので、ディレクトリは明示して数を数えられるようにする。
       - name: Run full tests
         id: full
-        if: ${{ !cancelled() && steps.test-tools.outcome == 'success' && (needs.docs.outputs.scope == 'all' || needs.docs.outputs.shadow == 'true') }}
+        if: ${{ !cancelled() && steps.test-tools.outcome == 'success' }}
         shell: bash
         env:
+          MAC_FILES: ${{ runner.os == 'macOS' && needs.docs.outputs.mac_files || '' }}
           SHARD_INDEX: ${{ matrix.shard || '' }}
           SHARD_TOTAL: ${{ matrix.shard && 4 || '' }}
         run: |
@@ -307,10 +319,15 @@ jobs:
           # this runner); --dist loadfile keeps one file's tests on one worker, since files
           # share fixtures and fake homes.
           if [[ -n "${SHARD_INDEX:-}" ]]; then
+            if [[ -n "$MAC_FILES" ]]; then
+              python3 -c 'import json, os; print(*json.loads(os.environ["MAC_FILES"]), sep="\n")' > "$RUNNER_TEMP/files"
+            else
+              python3 scripts/ci_shard_files.py "$SHARD_INDEX" "$SHARD_TOTAL" > "$RUNNER_TEMP/files"
+            fi
             files=()
             while IFS= read -r line; do
               [[ -n "$line" ]] && files+=("$line")
-            done < <(python3 scripts/ci_shard_files.py "$SHARD_INDEX" "$SHARD_TOTAL")
+            done < "$RUNNER_TEMP/files"
             [[ ${#files[@]} -gt 0 ]] || exit 1
             # ci_shard_files.py emits LPT (heaviest-duration first); disable xdist's
             # test-count reorder so slow-per-test files start first instead of last.
@@ -323,12 +340,16 @@ jobs:
               tests/ --ignore=tests/windows --ignore=tests/test_real_tui_s1.py \
               integrations/ packages/agentstack_mail/tests/
           fi
-      - name: Compare selected and full pytest reports
-        if: ${{ !cancelled() && !matrix.shard && needs.docs.outputs.scope != 'docs' && needs.docs.outputs.shadow == 'true' }}
+      - name: Audit Ubuntu skips against the macOS selection
+        id: audit
+        if: ${{ !cancelled() && runner.os == 'Linux' && (steps.full.outcome == 'success' || steps.full.outcome == 'failure') }}
+        env:
+          MAC_FILES: ${{ needs.docs.outputs.mac_files }}
         run: |
-          python3 scripts/ci_shadow_report.py "$RUNNER_TEMP/ci-selected.xml" "$RUNNER_TEMP/ci-full.xml" >> "$GITHUB_STEP_SUMMARY"
+          count=$(python3 -m scripts.ci_macos "$RUNNER_TEMP/ci-full.xml")
+          echo "cases_${{ matrix.shard }}=$count" >> "$GITHUB_OUTPUT"
       - name: Build and inspect agentstack-mail distribution
-        if: ${{ !cancelled() && (matrix.shard || 1) == 1 && (steps.full.outcome == 'success' || (needs.docs.outputs.shadow == 'false' && needs.docs.outputs.scope != 'quota' && steps.selected.outcome == 'success')) }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && (matrix.shard || 1) == 1 && steps.full.outcome == 'success' }}
         run: |
           set -euo pipefail
           python3 -m build packages/agentstack_mail --outdir /tmp/agentstack-mail-dist
@@ -337,20 +358,20 @@ jobs:
           python3 -m pip install --force-reinstall --no-deps /tmp/agentstack-mail-dist/agentstack_mail-0.0.0-py3-none-any.whl
           python3 packages/agentstack_mail/tests/verify_installed_contract.py
       - name: Test atomic Mail signal renames with FSEvents
-        if: ${{ matrix.shard == 1 && needs.docs.outputs.scope != 'quota' }}
+        if: ${{ runner.os == 'macOS' && matrix.shard == 1 }}
         run: |
           brew install fswatch
           env -u TMUX -u TMUX_PANE PYTHONPATH=. python3 -m pytest -q -n 1 \
             tests/test_mail_watcher_recovery_scan.py::test_real_event_backend_watches_atomic_renames_after_delivery
       - name: Report proposed macOS file selection
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'push') && matrix.shard && (steps.full.outcome == 'success' || steps.full.outcome == 'failure') }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && !needs.docs.outputs.mac_files && (github.event_name == 'pull_request' || github.event_name == 'push') && matrix.shard && (steps.full.outcome == 'success' || steps.full.outcome == 'failure') }}
         continue-on-error: true
         shell: bash
         run: python3 scripts/ci_shadow_report.py --macos-files "$RUNNER_TEMP/ci-full.xml" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Export macOS test outcomes without JUnit messages or output
         id: outcomes
-        if: ${{ !cancelled() && matrix.shard && (github.event_name == 'pull_request' || github.event_name == 'push') && (steps.full.outcome == 'success' || steps.full.outcome == 'failure') }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.shard && (github.event_name == 'pull_request' || github.event_name == 'push') && (steps.full.outcome == 'success' || steps.full.outcome == 'failure') }}
         continue-on-error: true
         run: python3 scripts/ci_shadow_report.py --public-results "$RUNNER_TEMP/ci-full.xml" > "$RUNNER_TEMP/outcomes.json"
       - name: Save macOS test outcomes
@@ -363,6 +384,24 @@ jobs:
           if-no-files-found: error
           retention-days: 5
 
+  ubuntu-full:
+    name: Ubuntu (python 3.12, shard ${{ matrix.shard }}/4)
+    needs: docs
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.docs.outputs.scope != 'docs' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      PYTHON_VERSION: "3.12"
+    outputs:
+      cases_1: ${{ steps.audit.outputs.cases_1 }}
+      cases_2: ${{ steps.audit.outputs.cases_2 }}
+      cases_3: ${{ steps.audit.outputs.cases_3 }}
+      cases_4: ${{ steps.audit.outputs.cases_4 }}
+    steps: *suite_steps
+
   # Separate job IDs let the required check verify every Python version.
   tests-py311:
     name: tests (python 3.11)
@@ -371,7 +410,7 @@ jobs:
     runs-on: macos-latest
     env:
       PYTHON_VERSION: "3.11"
-    steps: *macos_steps
+    steps: *suite_steps
 
   tests-py314:
     name: tests (python 3.14)
@@ -380,12 +419,12 @@ jobs:
     runs-on: macos-latest
     env:
       PYTHON_VERSION: "3.14"
-    steps: *macos_steps
+    steps: *suite_steps
 
   # A skipped check can satisfy branch protection. Keep its draft name distinct.
   test-plan:
     name: ${{ github.event.pull_request.draft && 'draft - tests deferred' || 'selected tests passed' }}
-    needs: [docs, secret-service-linux, pane-frame-replay, portable-startup, watcher-linux, mobile-reader-browser, tests, tests-py311, tests-py314]
+    needs: [docs, ubuntu-full, secret-service-linux, pane-frame-replay, portable-startup, watcher-linux, mobile-reader-browser, tests, tests-py311, tests-py314]
     if: ${{ always() && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     env:
@@ -393,6 +432,9 @@ jobs:
       SCOPE: ${{ needs.docs.outputs.scope }}
       SHADOW: ${{ needs.docs.outputs.shadow }}
       DOCS: ${{ needs.docs.result }}
+      UBUNTU: ${{ needs.ubuntu-full.result }}
+      MAC_FILES: ${{ needs.docs.outputs.mac_files }}
+      COUNTS: ${{ toJSON(needs.ubuntu-full.outputs) }}
       MACOS_311: ${{ needs.tests-py311.result }}
       MACOS_312: ${{ needs.tests.result }}
       MACOS_314: ${{ needs.tests-py314.result }}
@@ -405,6 +447,20 @@ jobs:
       - name: Verify the selected jobs ran and passed
         shell: bash
         run: |
+          if [[ "$EVENT" == pull_request && "$SCOPE" != docs ]]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          files = json.loads(os.environ["MAC_FILES"] or "[]")
+          counts = json.loads(os.environ["COUNTS"] or "{}")
+          cases = [counts.get(f"cases_{i}") for i in range(1, 5)]
+          total = sum(map(int, cases)) if all(cases) else "incomplete"
+          label = f"{len(files)} files" if files else "all four shards"
+          print(f"### macOS selection — {label}, {total} macOS-related Ubuntu skips")
+          PY
+            [[ "$UBUNTU" == success ]] || exit 1
+          else
+            [[ "$UBUNTU" == skipped ]] || exit 1
+          fi
           results="$MACOS_312 $WINDOWS $SECRET $PANE $WATCHER $BROWSER"
           {
             echo "Scope: $SCOPE (shadow: $SHADOW). Results: docs=$DOCS Windows=$WINDOWS secret=$SECRET pane=$PANE watcher=$WATCHER browser=$BROWSER"

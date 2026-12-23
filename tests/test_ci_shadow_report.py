@@ -218,7 +218,7 @@ def verify_selected_jobs(tmp_path):
     dependencies = re.search(r"^    needs: \[([^]]+)\]", plan, re.MULTILINE)[1].split(", ")
     for variable, job in (
         ("MACOS_311", "tests-py311"), ("MACOS_312", "tests"), ("MACOS_314", "tests-py314"),
-        ("BROWSER", "mobile-reader-browser"),
+        ("UBUNTU", "ubuntu-full"), ("BROWSER", "mobile-reader-browser"),
     ):
         assert job in dependencies
         assert f"      {variable}: ${{{{ needs.{job}.result }}}}\n" in plan
@@ -234,6 +234,9 @@ def verify_selected_jobs(tmp_path):
                 "SCOPE": scope,
                 "SHADOW": shadow,
                 "DOCS": "success",
+                "UBUNTU": "success" if event == "pull_request" and scope != "docs" else "skipped",
+                "MAC_FILES": "",
+                "COUNTS": "{}",
                 "MACOS_311": "skipped",
                 "MACOS_312": "success",
                 "MACOS_314": "skipped",
@@ -266,7 +269,9 @@ def test_required_check_preserves_pr_and_push_scope(verify_selected_jobs, event,
 
 
 @pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out", "skipped", ""])
-def test_required_check_rejects_unsuccessful_browser_job(verify_selected_jobs, conclusion):
+def test_required_check_rejects_unsuccessful_pr_jobs(verify_selected_jobs, conclusion):
+    for job in ("UBUNTU", "MACOS_312"):
+        assert verify_selected_jobs("pull_request", **{job: conclusion}).returncode == 1
     assert verify_selected_jobs("pull_request", scope="dashboard", browser=conclusion).returncode == 1
 
 
@@ -311,3 +316,8 @@ def test_required_check_rejects_a_narrowed_scope_for_the_compatibility_jobs(veri
         event, scope="docs", other="skipped", MACOS_311="success", MACOS_312="skipped", MACOS_314="success",
     )
     assert result.returncode == 1
+
+def test_pr_selection_summary(verify_selected_jobs, tmp_path):
+    counts = json.dumps({f"cases_{i}": str(i) for i in range(1, 5)})
+    assert verify_selected_jobs("pull_request", MAC_FILES='["a.py", "b.py"]', COUNTS=counts).returncode == 0
+    assert "2 files, 10 macOS-related Ubuntu skips" in (tmp_path / "summary").read_text()
