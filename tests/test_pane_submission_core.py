@@ -60,6 +60,38 @@ def test_codex_skill_titles_below_the_highlight(case):
     assert not submission["ready"](frame, "$mod")
 
 
+@pytest.mark.parametrize("draft, options, allowed", [
+    ("/log", ["/login", "/log"], True),
+    ("/log", ["/log", "/logout"], True),
+    ("/log", ["/login", "/logout"], False),
+    ("/login", ["/login", "/log"], False),
+    ("/logout", ["/logout", "/log"], False),
+    ("/log", ["/log", "/login", "/logout"], True),
+    ("/log", ["/log", "/log"], False),
+    ("/log", ["/log", "wrapped description"], False),
+])
+def test_hermes_lower_menu_enter_submits_only_current_draft(draft, options, allowed):
+    rows = [" ☤ model-one │ 0/200K pinned │ [░░░░░░░░░░] 0% │ 18s │ ⏱ 1s", RULE,
+            "❯ " + draft, RULE, *[f"\x1b[48;5;234m {name}  Example\x1b[0m" for name in options]]
+    meta = f"/tmp/fixture.sock\t100\t%1\t200\t2\t0\t{2+len(draft)}\t1\tpython3.14"
+    frame = submission["frame"](meta, rows, "%1")
+    assert frame.editor == "hermes" and frame.selected and frame.selected_command is None
+    assert submission["picker_key"](frame, "/log") is None
+    assert submission["ready"](frame, "/log") is allowed
+    assert not submission["ready"](frame, "/login")
+    assert not submission["ready"](frame, "/logout")
+    if allowed:
+        assert submission["completion_problem"](frame, "/log") is None
+        assert not frame.codex_queue_hint
+        guarded = replace(frame, key_state="17:100:%1:200:2:6:60:9:0:0:0")
+        args = submission["observed_key_command"]("%1", guarded, "C-m", picker_before=guarded, picker_text="/log")
+        assert args[0] == "if-shell" and args[5] == "send-keys -t %1 C-m"
+        assert submission["observed_key_command"]("%1", frame, "C-m", picker_before=frame, picker_text="/log") is None
+        for flag in ("waiting", "scrolled", "draft_continues"):
+            assert not submission["ready"](replace(frame, **{flag: True}), "/log")
+        assert not submission["ready"](replace(frame, command_ends_at_cursor=False), "/log")
+
+
 def isolated(directory, script):
     subprocess.run([sys.executable, "-I", "-S", "-B", "-c", dedent(script)],
                    cwd=directory, check=True, timeout=15)
