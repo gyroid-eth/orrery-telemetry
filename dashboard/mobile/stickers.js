@@ -48,8 +48,10 @@ function forget(s){
  for(const [id,file] of files)if(file.source===s)closeFile(id);
  if(selected?.startsWith(prefix))selected=null;
 }
+/* A relay from another release may send another shape. Drop the file, never the sticker. */
+const validFile=f=>typeof f?.label==='string'&&f.label.length<=320&&(f.ref==null||/^[A-Za-z0-9_-]{32}$/.test(f.ref));
 function bind(s,r){
- return {...r,source:s,uid:JSON.stringify([s.name,s.origin_instance])+':'+r.key};
+ return {...r,file:validFile(r.file)?r.file:null,source:s,uid:JSON.stringify([s.name,s.origin_instance])+':'+r.key};
 }
 function rows(){
  const all=Array.from(sources.values()).flatMap(s=>s.rows);
@@ -77,7 +79,6 @@ function visit(name){
 }
 function valid(row){return row&&/^[a-f0-9]{32}$/.test(row.key)&&Number.isSafeInteger(row.revision)
  &&(row.created==null||Number.isSafeInteger(row.created))&&typeof row.name==='string'&&/^[A-Za-z0-9_-]{0,32}$/.test(row.name)
- &&(!row.file||typeof row.file.label==='string'&&row.file.label.length<=320&&(row.file.ref==null||/^[A-Za-z0-9_-]{32}$/.test(row.file.ref)))
  &&typeof row.question==='string'&&row.question.length<=240&&(!row.detail||typeof row.detail==='string'&&row.detail.length<=480);}
 async function read(s,more=false){
  if(s.offline)return;

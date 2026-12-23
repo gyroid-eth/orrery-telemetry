@@ -10,15 +10,16 @@ LONG = 'release_plan_with_one_very_long_name_that_has_no_spaces_at_all_' + 'æ—¥æ
 NOTE = '# Release plan\n\n' + '\n\n'.join(f'Paragraph {i} of the sample plan.' for i in range(40))
 
 
-def open_deck(js, wait, label, preview):
+def open_deck(js, wait, label, preview, file=None):
     row = dict(key='a'*32, revision=2, created=1797900000, name='SampleAgent', color='gold',
                question='Can I start the build with this plan?', detail='Three steps.',
-               origin_instance='f'*32, file=dict(label=label, ref='b'*32))
+               origin_instance='f'*32, file=file or dict(label=label, ref='b'*32))
     page = dict(origin_instance='f'*32, revision=2, count=1, items=[row], before=None, writable=True)
     js("""(()=>{
       const request=window.fetch.bind(window),answer=v=>new Response(JSON.stringify(v),{headers:{'Content-Type':'application/json'}});
-      window.reads=0;
+      window.reads=0;window.sent=[];
       window.fetch=async(url,...rest)=>{
+        if(url==='/view/stickers/reply'){window.sent.push(JSON.parse(rest[0].body));return answer({status:200});}
         if(String(url).startsWith('/view/stickers'))return answer(%s);
         if(String(url).includes('preview?name=SampleAgent&ref=%s')){window.reads++;return answer(%s);}
         return request(url,...rest);
@@ -27,7 +28,7 @@ def open_deck(js, wait, label, preview):
       OrreryStickers.observe({revision:2,count:1,origin_instance:'%s'});
     })()""" % (json.dumps(page), 'b'*32, json.dumps(preview), 'f'*32))
     js("document.querySelector('[title=\"Open stickers\"]').click()")
-    wait("!!document.querySelector('.sticker-file-toggle')&&document.querySelector('.sticker-deck').getAnimations().every(a=>a.playState!=='running')")
+    wait("!!document.querySelector('.sticker-field')&&document.querySelector('.sticker-deck').getAnimations().every(a=>a.playState!=='running')")
 
 
 def read(js, wait, ready):
@@ -121,3 +122,17 @@ def test_keyboard_leaves_the_reply_and_part_of_the_file(phone, panned):  # noqa:
     assert box['field']['top'] >= panned and box['field']['bottom'] <= panned + visible
     assert box['file']['height'] >= 60 and box['file']['top'] >= panned
     assert box['field']['top'] >= box['file']['bottom']
+
+
+@pytest.mark.parametrize('file', ['plan.md', 7, ['plan.md'], {'name': 'plan.md'}, dict(label='x'*321, ref='b'*32),
+                                  dict(label='plan.md', ref='/example/plan.md')],
+                         ids=['earlier-relay', 'number', 'list', 'unknown-fields', 'long-name', 'bad-ref'])
+def test_unknown_file_shape_keeps_the_sticker_and_its_reply(phone, file):  # noqa: F811
+    _, js, wait, _ = phone
+    open_deck(js, wait, None, {}, file=file)
+    assert js("document.querySelector('.sticker-card h3').textContent") == 'Can I start the build with this plan?'
+    assert js("!document.querySelector('.sticker-file-toggle')&&!document.querySelector('.sticker-deck').textContent.includes('Stale')")
+    js("(()=>{const i=document.querySelector('.sticker-field input');i.value='Yes';i.oninput()})()")
+    js("document.querySelector('[title=\"Send reply\"]').click()")
+    wait('window.sent.length===1')
+    assert js('window.sent[0].text+window.sent[0].key') == 'Yes' + 'a'*32
