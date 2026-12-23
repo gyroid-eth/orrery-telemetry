@@ -1426,42 +1426,87 @@ const MAX_ATTACHMENTS=10;
 const imageTypes=['image/jpeg','image/png','image/webp'], imageExtensions=['jpg','jpeg','png','webp'];
 const fileLimit=50;
 let attachmentAccess={image:false,file:false},attachmentProbe='',attachmentController=null,attachmentProbeController=null,attachments=[],pendingAttachmentSelection=null;
-let paused=false,checkingView=false,reviewUntil=0,startupReady=false,pendingSavedIdentity=null;
+let paused=false,checkingView=false,reviewUntil=0,startupReady=false,pendingSavedIdentity=null,verifiedByLive=null,fastIdentityAttempted=null,fastIdentityController=null;
 const viewKey='orrery-mobile-view-v1';
 function savedView(){try{const v=JSON.parse(window.sessionStorage.getItem(viewKey));return v&&(Object.keys(v).length===2||Object.keys(v).length===4&&ref(v))&&Object.keys(v).every(k=>['agent','tab','mail_instance_id','mail_agent_id'].includes(k))&&/^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(v.agent)&&['conversation','terminal'].includes(v.tab)?v:null;}catch(_){return null;}}
 let restoreView=pane?null:savedView();
 function rememberView(){if(pane||!sheet.open||!name||relayPrefix)return;const identity=ref(pendingSavedIdentity)||ref(selector);try{window.sessionStorage.setItem(viewKey,JSON.stringify({agent:name,tab,...identity}));}catch(_){}}
 function forgetView(){if(pane)return;try{window.sessionStorage.removeItem(viewKey);}catch(_){}}
+function acceptVerifiedIdentity(identity,fromLive=false){
+ const saved=pendingSavedIdentity;if(!saved)return;
+ fastIdentityController?.abort();fastIdentityController=null;
+ pendingSavedIdentity=null;selector=identity;message='';
+ verifiedByLive=fromLive?{agent:saved.agent,...identity}:null;
+ if(q('.conversation-status')?.textContent==='This agent is not in the current record list.'){
+  conversation()?.mount(name,{baseName,relayPrefix,machine:remoteMachine});
+ }
+ if(enabled)list();
+ else{phase='history-only';render();}
+}
+function checkVerifiedAgainstRoster(){
+ if(!verifiedByLive||!sheet.open)return;
+ const roster=window.OrreryMobileIdentity?.roster();
+ if(!roster||window.OrreryMobileProfile?.snapshotRefreshing?.())return;
+ const full=window.OrreryMobileIdentity?.forName(verifiedByLive.agent);
+ if(full){
+  if(full.mail_instance_id===verifiedByLive.mail_instance_id&&full.mail_agent_id===verifiedByLive.mail_agent_id){
+   verifiedByLive=null;return;
+  }
+  verifiedByLive=null;close();return;
+ }
+ const sameNamePresent=roster.some(a=>a.name===verifiedByLive.agent&&a.isRemote!==true&&!String(a.name||'').includes('@'));
+ if(sameNamePresent){verifiedByLive=null;close();}
+}
+function verifyIdentityFast(saved){
+ if(fastIdentityAttempted===saved||!saved||relayPrefix)return;
+ fastIdentityAttempted=saved;
+ const g=generation,controller=new AbortController();
+ fastIdentityController=controller;
+ const timer=setTimeout(()=>controller.abort(),6000);
+ fetch('/view/agent-identity?name='+encodeURIComponent(saved.agent),{
+  credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:controller.signal
+ }).then(async res=>{
+  if(!res.ok)return;
+  const value=await res.json();
+  if(g!==generation||!sheet.open||document.hidden||pendingSavedIdentity!==saved)return;
+  if(value?.ok!==true||value.found!==true||value.name!==saved.agent)return;
+  const liveId=ref(value);if(!liveId)return;
+  if(liveId.mail_instance_id===saved.mail_instance_id&&liveId.mail_agent_id===saved.mail_agent_id){
+   acceptVerifiedIdentity(liveId,true);return;
+  }
+  pendingSavedIdentity=null;close();
+ }).catch(()=>{}).finally(()=>{
+  clearTimeout(timer);
+  if(fastIdentityController===controller)fastIdentityController=null;
+ });
+}
 function verifyPendingIdentity(){
  if(!pendingSavedIdentity||!sheet.open)return;
- const roster=window.OrreryMobileIdentity?.roster();
- if(!roster)return;
- const refreshing=Boolean(window.OrreryMobileProfile?.snapshotRefreshing?.());
- if(refreshing)return;
  const saved=pendingSavedIdentity;
- const identity=window.OrreryMobileIdentity?.forName(saved.agent);
- if(identity){
-  if(identity.mail_instance_id===saved.mail_instance_id&&identity.mail_agent_id===saved.mail_agent_id){
-   pendingSavedIdentity=null;selector=identity;message='';
-   if(q('.conversation-status')?.textContent==='This agent is not in the current record list.'){
-    conversation()?.mount(name,{baseName,relayPrefix,machine:remoteMachine});
+ const roster=window.OrreryMobileIdentity?.roster();
+ const refreshing=Boolean(window.OrreryMobileProfile?.snapshotRefreshing?.());
+ if(roster&&!refreshing){
+  const identity=window.OrreryMobileIdentity?.forName(saved.agent);
+  if(identity){
+   if(identity.mail_instance_id===saved.mail_instance_id&&identity.mail_agent_id===saved.mail_agent_id){
+    acceptVerifiedIdentity(identity,false);return;
    }
-   if(enabled)list();
-   else{phase='history-only';render();}
-   return;
+   pendingSavedIdentity=null;close();return;
   }
-  pendingSavedIdentity=null;close();return;
+  // Same display name present without a matching I/A (e.g. legacy or reassigned): close immediately.
+  const sameNamePresent=roster.some(a=>a.name===saved.agent&&a.isRemote!==true&&!String(a.name||'').includes('@'));
+  if(sameNamePresent){pendingSavedIdentity=null;close();return;}
+  // Agent exited outside the current time range (e.g. >24h ago): keep read-only conversation visible, never flash-close.
+  message='Outside the current time range · read-only until identity is verified.';
+  const note=q('.terminal-message');if(note)note.textContent=message;
+  return;
  }
- // Same display name present without a matching I/A (e.g. legacy or reassigned): close immediately.
- const sameNamePresent=roster.some(a=>a.name===saved.agent&&a.isRemote!==true&&!String(a.name||'').includes('@'));
- if(sameNamePresent){pendingSavedIdentity=null;close();return;}
- // Agent exited outside the current time range (e.g. >24h ago): keep read-only conversation visible, never flash-close.
- message='Outside the current time range · read-only until identity is verified.';
- const note=q('.terminal-message');if(note)note.textContent=message;
+ verifyIdentityFast(saved);
 }
 function restoreSavedView(){
  if(pane||document.hidden)return;
  if(pendingSavedIdentity){verifyPendingIdentity();return;}
+ if(verifiedByLive&&sheet.open){checkVerifiedAgainstRoster();return;}
  if(!startupReady||!(enabled||history))return;
  const notification=/^#notify=([A-Za-z][A-Za-z0-9_-]{0,95})$/.exec(window.location?.hash||'');
  if(notification){
@@ -1533,7 +1578,7 @@ function cancelIntent(){
  request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000,old.mode==='steer').catch(()=>{});
 }
 function stop(){if(voice?.active())voice.close('Recipient changed');sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
-function clear(){if(!voice?.active())voice?.close();keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;pendingSavedIdentity=null;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';baseName='';relayPrefix='';remoteMachine=null;capability=localCapability;selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
+function clear(){if(!voice?.active())voice?.close();keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;fastIdentityController?.abort();fastIdentityController=null;fastIdentityAttempted=null;pendingSavedIdentity=null;verifiedByLive=null;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';baseName='';relayPrefix='';remoteMachine=null;capability=localCapability;selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
  if(!keepView){restoreView=null;forgetView();}
@@ -3238,6 +3283,7 @@ function pauseView(){
 function resumeView(){
  if(!sheet.open||document.hidden||!enabled||phase==='changed')return;
  if(pendingSavedIdentity){verifyPendingIdentity();return;}
+ if(verifiedByLive)checkVerifiedAgainstRoster();
  if(phase==='review'&&prepared&&Date.now()>=reviewUntil){cancelIntent();phase='editing';message='Confirmation expired. Review again.';render();}
  if(!choice){if(!busy()&&phase!=='unknown')list();return;}
  poll(true);

@@ -3597,3 +3597,97 @@ def test_maybe_warm_snapshot_waits_for_fresh_roster_and_joins_inflight_swr():
     assert worker_done.is_set()
     assert agents_calls[0] == 2
     assert srv.mobile_store.known_name('Agent002') is True
+
+
+def test_agent_identity_endpoint_verifies_fresh_live_row_and_rejects_ambiguous_or_missing():
+    inst_uuid = '11223344-5566-7788-9900-aabbccddeeff'
+    inst_hex = inst_uuid.replace('-', '')
+    calls = []
+    mode = ['ok']
+
+    class FakeUpstreamHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_GET(self):
+            calls.append(self.path)
+            if self.path != '/api/agents?scope=live':
+                self.send_response(404); self.end_headers(); return
+            if mode[0] == 'error':
+                self.send_response(500); self.end_headers(); return
+            if mode[0] == 'project':
+                payload = {'scope_mode': 'project', 'agents': [{'name': 'Alpha', 'mail_agent_id': 7}]}
+            elif mode[0] == 'duplicate':
+                payload = {'scope_mode': 'instance', 'mail_instance_id': inst_uuid, 'retired': [],
+                           'agents': [{'name': 'Alpha', 'mail_agent_id': 7}, {'name': 'Alpha', 'mail_agent_id': 8}]}
+            elif mode[0] == 'missing_id':
+                payload = {'scope_mode': 'instance', 'mail_instance_id': inst_uuid, 'retired': [],
+                           'agents': [{'name': 'Alpha'}]}
+            elif mode[0] == 'mismatch_row_inst':
+                payload = {'scope_mode': 'instance', 'mail_instance_id': inst_uuid, 'retired': [],
+                           'agents': [{'name': 'Alpha', 'mail_instance_id': 'f' * 32, 'mail_agent_id': 7}]}
+            elif mode[0] == 'retired':
+                payload = {'scope_mode': 'instance', 'mail_instance_id': inst_uuid, 'retired': ['Alpha'],
+                           'agents': [{'name': 'Alpha', 'mail_agent_id': 7}]}
+            elif mode[0] == 'absent':
+                payload = {'scope_mode': 'instance', 'mail_instance_id': inst_uuid, 'retired': [], 'agents': []}
+            else:
+                payload = {'scope_mode': 'instance', 'mail_instance_id': inst_uuid, 'retired': [],
+                           'agents': [{'name': 'Alpha', 'mail_instance_id': inst_uuid, 'mail_agent_id': 7}]}
+            body = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    upstream = ThreadingHTTPServer(('127.0.0.1', 0), FakeUpstreamHandler)
+    up_thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+    up_thread.start()
+    try:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                              upstream_port=upstream.server_address[1], phone_policy_reviewed=True)
+        server = relay.make_server(config, store=Store(), test_port=0)
+        headers = {'Host': 'viewer.example.ts.net:9443', 'Tailscale-User-Login': 'owner@example.test'}
+        with serving(server) as port:
+            def get(path, extra_headers=None):
+                con = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+                try:
+                    con.request('GET', path, headers=headers if extra_headers is None else extra_headers)
+                    res = con.getresponse()
+                    return res.status, dict(res.getheaders()), json.loads(res.read().decode())
+                finally:
+                    con.close()
+
+            # Fresh read every time (never cached across calls), UUID normalized to 32-hex, no-store.
+            st, hdrs, body = get('/view/agent-identity?name=Alpha')
+            assert st == 200
+            assert hdrs.get('Cache-Control') == 'no-store'
+            assert body == {'ok': True, 'found': True, 'name': 'Alpha',
+                            'mail_instance_id': inst_hex, 'mail_agent_id': 7}
+            st2, _, body2 = get('/view/agent-identity?name=Alpha')
+            assert st2 == 200 and body2 == body
+            assert len(calls) == 2
+
+            # Ambiguous / missing / retired / absent -> found: False
+            for case in ('duplicate', 'missing_id', 'mismatch_row_inst', 'retired', 'absent'):
+                mode[0] = case
+                st, _, body = get('/view/agent-identity?name=Alpha')
+                assert st == 200 and body == {'ok': True, 'found': False}, case
+
+            # Non-instance scope or upstream error -> 503
+            for case in ('project', 'error'):
+                mode[0] = case
+                st, _, body = get('/view/agent-identity?name=Alpha')
+                assert st == 503 and body == {'ok': False, 'error': 'identity_unavailable'}, case
+
+            # Bad query / invalid name -> 400
+            for bad in ('/view/agent-identity', '/view/agent-identity?name=../x',
+                        '/view/agent-identity?name=Alpha&window=day'):
+                st, _, _ = get(bad)
+                assert st == 400, bad
+
+            # Unauthorized owner rejected
+            st, _, _ = get('/view/agent-identity?name=Alpha',
+                           {'Host': 'viewer.example.ts.net:9443', 'Tailscale-User-Login': 'other@example.test'})
+            assert st == 403
+    finally:
+        upstream.shutdown(); upstream.server_close(); up_thread.join(3)

@@ -25,7 +25,8 @@ try:
     from dashboard import legacy_http_admission as admission
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
     from dashboard.mobile_diagnostics import log_cockpit_read
-    from dashboard.mobile_projection import SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY, png_image, endpoint
+    from dashboard.mobile_projection import (SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY,
+                                             normalize_mail_instance_id, png_image, endpoint)
     from dashboard import mobile_input
     from dashboard import mobile_history
     from dashboard import mobile_push, mobile_stickers
@@ -35,7 +36,8 @@ except ModuleNotFoundError:
     import legacy_http_admission as admission
     from local_model_makers import LOCAL_MAKER_ASSETS
     from mobile_diagnostics import log_cockpit_read
-    from mobile_projection import SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY, png_image, endpoint
+    from mobile_projection import (SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY,
+                                   normalize_mail_instance_id, png_image, endpoint)
     import mobile_input
     import mobile_history
     import mobile_push, mobile_stickers
@@ -112,6 +114,33 @@ PEER_RELAY_HISTORY_GET_PATHS = frozenset({
     '/view/conversation/detail',
     '/view/conversation/document-media',
 })
+
+
+def _resolve_live_agent_identity(data, name):
+    """Return a verified live Mail identity dict for name, or None when absent/ambiguous."""
+    if not isinstance(data, dict) or data.get('scope_mode') != 'instance':
+        raise ValueError('identity_scope_unavailable')
+    top_inst = normalize_mail_instance_id(data.get('mail_instance_id'))
+    agents = data.get('agents')
+    retired = data.get('retired') or []
+    if top_inst is None or not isinstance(agents, list) or not isinstance(retired, list):
+        raise ValueError('identity_schema_invalid')
+    if '@' in name or name in retired:
+        return None
+    matches = [a for a in agents if isinstance(a, dict) and a.get('name') == name]
+    if len(matches) != 1:
+        return None
+    row = matches[0]
+    if row.get('retired') or row.get('isRemote'):
+        return None
+    if 'mail_instance_id' in row:
+        row_inst = normalize_mail_instance_id(row.get('mail_instance_id'))
+        if row_inst is None or row_inst != top_inst:
+            return None
+    aid = row.get('mail_agent_id')
+    if type(aid) is not int or aid <= 0:
+        return None
+    return {'name': name, 'mail_instance_id': top_inst, 'mail_agent_id': aid}
 
 
 def _sanitize_peer_relay_header(raw, *, max_len=256):
@@ -991,6 +1020,20 @@ class Handler(BaseHTTPRequestHandler):
                 payload['stickers']=self._project_stickers(stats, summary=True)
             unavailable=all(x['status']=='unavailable' for x in payload['sources'].values())
             self._send(503 if unavailable else 200, payload, allow_gzip=True);return
+        if parts.path=='/view/agent-identity':
+            query=parse_qs(parts.query,keep_blank_values=True)
+            nm=query.get('name',[''])[0]
+            if set(query)!={'name'} or len(query.get('name',[]))!=1 or not NAME.fullmatch(nm):
+                self._send(400,{'ok':False,'error':'invalid_agent_identity'});return
+            if self.command=='HEAD':self._send(200,b'');return
+            try:
+                data=Upstream(self.server.mobile_config.upstream_port)('agents:live')
+                identity=_resolve_live_agent_identity(data,nm)
+            except (OSError,ValueError,TypeError,KeyError,http.client.HTTPException):
+                self._send(503,{'ok':False,'error':'identity_unavailable'});return
+            if identity is None:
+                self._send(200,{'ok':True,'found':False});return
+            self._send(200,{'ok':True,'found':True,**identity});return
         if parts.path in {'/view/message','/view/mail'}:
             query=parse_qs(parts.query,keep_blank_values=True)
             window=query.get('window',['day'])[0]

@@ -178,3 +178,81 @@ def test_saved_identity_rule_survives_mode_changes_and_repeated_reload(phone,mod
             time.sleep(.2)
             assert not js("document.querySelector('#terminal-sheet').open")
             assert not any(op=='targets' for op,_ in state['calls'][before:])
+
+
+def test_live_identity_unlocks_before_slow_snapshot_and_closes_if_full_snapshot_disagrees(phone):
+    client, js, wait, state = phone
+    old_id = dict(mail_instance_id='a'*32, mail_agent_id=7)
+    new_id = dict(mail_instance_id='a'*32, mail_agent_id=9)
+    state['snapshot']['agents'][0].update(new_id)
+    state['targets'] = [dict(choice='old-choice', name='SampleAgent', pane_label='Window 0 · pane 0',
+                             revision='old-revision', **old_id)]
+    client.call('Page.addScriptToEvaluateOnNewDocument', source="""
+      window.__snapRelease = null;
+      window.__idCalls = 0;
+      const _origFetch = window.fetch.bind(window);
+      window.fetch = async (u, o) => {
+        const s = String(u);
+        if (s.startsWith('/view/snapshot')) {
+          if (!window.__snapGate) {
+            window.__snapGate = new Promise(r => { window.__snapRelease = r; });
+          }
+          await window.__snapGate;
+          return _origFetch(u, o);
+        }
+        if (s.startsWith('/view/agent-identity?')) {
+          window.__idCalls += 1;
+          return new Response(JSON.stringify({ok:true, found:true, name:'SampleAgent',
+            mail_instance_id:""" + json.dumps(old_id['mail_instance_id']) + """, mail_agent_id:7}),
+            {status:200, headers:{'Content-Type':'application/json'}});
+        }
+        return _origFetch(u, o);
+      };
+    """)
+    js("dispatchEvent(new PageTransitionEvent('pagehide'));sessionStorage.setItem('orrery-mobile-view-v1',"+json.dumps(json.dumps(dict(agent='SampleAgent', tab='conversation', **old_id)))+")")
+    before = len(state['calls'])
+    client.call('Page.reload', ignoreCache=True)
+    # Sending unlocks while /view/snapshot is STILL blocked!
+    wait("document.querySelector('#terminal-sheet')?.open && document.querySelector('#terminal-text')?.disabled === false", 8)
+    assert js("window.__idCalls") == 1
+    assert any(op == 'targets' for op, _ in state['calls'][before:])
+    # When the full snapshot arrives with a different mail_agent_id for the same name, close conversation too.
+    js("window.__snapRelease()")
+    wait("document.querySelector('#terminal-sheet')?.open === false", 8)
+
+
+@pytest.mark.parametrize('case', ['found_false', 'error_503', 'mismatch'])
+def test_live_identity_failure_or_mismatch_keeps_sending_closed(phone, case):
+    client, js, wait, state = phone
+    old_id = dict(mail_instance_id='a'*32, mail_agent_id=7)
+    state['snapshot']['agents'][0].update(old_id)
+    state['snapshot']['sources']['agents'] = dict(status='stale', observed_at=time.time() - 60, age_seconds=60)
+    state['targets'] = [dict(choice='old-choice', name='SampleAgent', pane_label='Window 0 · pane 0',
+                             revision='old-revision', **old_id)]
+    if case == 'found_false':
+        resp_js = "new Response(JSON.stringify({ok:true, found:false}), {status:200, headers:{'Content-Type':'application/json'}})"
+    elif case == 'error_503':
+        resp_js = "new Response(JSON.stringify({ok:false, error:'identity_unavailable'}), {status:503, headers:{'Content-Type':'application/json'}})"
+    else:
+        resp_js = "new Response(JSON.stringify({ok:true, found:true, name:'SampleAgent', mail_instance_id:'" + 'b'*32 + "', mail_agent_id:99}), {status:200, headers:{'Content-Type':'application/json'}})"
+    client.call('Page.addScriptToEvaluateOnNewDocument', source=f"""
+      window.__idCalls = 0;
+      const _origFetch = window.fetch.bind(window);
+      window.fetch = async (u, o) => {{
+        if (String(u).startsWith('/view/agent-identity?')) {{
+          window.__idCalls += 1;
+          return {resp_js};
+        }}
+        return _origFetch(u, o);
+      }};
+    """)
+    js("dispatchEvent(new PageTransitionEvent('pagehide'));sessionStorage.setItem('orrery-mobile-view-v1',"+json.dumps(json.dumps(dict(agent='SampleAgent', tab='conversation', **old_id)))+")")
+    before = len(state['calls'])
+    client.call('Page.reload', ignoreCache=True)
+    wait("typeof OrreryMobileTerminal!=='undefined'&&window.__idCalls>=1", 8)
+    time.sleep(0.4)
+    assert js("window.__idCalls") == 1
+    assert not any(op == 'targets' for op, _ in state['calls'][before:])
+    assert not js("document.querySelector('#terminal-sheet')?.open && document.querySelector('#terminal-text')?.disabled === false")
+    if case == 'mismatch':
+        assert js("document.querySelector('#terminal-sheet')?.open") is False
