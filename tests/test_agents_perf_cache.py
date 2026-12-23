@@ -1546,6 +1546,42 @@ def test_queued_capture_recovers_from_timeout_and_leader_error(monkeypatch):
     assert not reuse._queues
 
 
+def test_stopped_rows_stay_cached_when_the_running_codex_catalog_changes(mixed_roster, monkeypatch):
+    db, _, _, sessions, names = mixed_roster(
+        dict.fromkeys(("claude-code", "codex-cli", "dsh", "hermes", "antigravity"), 4), running=1)
+    pane = next(iter(sessions))
+    with closing(sqlite3.connect(db)) as con, con:
+        con.execute("UPDATE agents SET program='codex-cli' WHERE name=?", (pane,))
+    monkeypatch.setattr(server, "_tmux_row_state", lambda *_: ("codex-cli", "agent", True, None))
+    label, catalog, built = ["GPT-9.1 Fixture"], [], []
+    monkeypatch.setattr(server, "_roster_runtime", lambda *_: {"act_state": "work", "codex_card_model": label[0]})
+    monkeypatch.setattr(server.codex_models, "discover_models", lambda *_: dict.fromkeys(catalog))
+    for attribute in ("_agent_card_fields", "_resume_capability_for_row"):
+        def record(*args, build=getattr(server, attribute), **kwargs):
+            built.append(args[0] if isinstance(args[0], str) else args[0]["name"])
+            return build(*args, **kwargs)
+        monkeypatch.setattr(server, attribute, record)
+
+    def roster():
+        built.clear()
+        return named_rows(json.loads(server._AgentsAnswer(30).body("")))
+
+    roster()
+    roster()
+    uncached = set(built)
+    # The pane hides its model line, then the shared Codex cache gains the model.
+    for shown, models, expected in ((None, [], None), ("GPT-9.1 Fixture", ["gpt-9.1-fixture"], "gpt-9.1-fixture"),
+                                    ("GPT-9.1 Fixture", ["gpt-9.2-fixture"], None)):
+        label[0], catalog[:] = shown, models
+        cached = roster()
+        assert set(built) == uncached
+        assert cached[pane]["model_id"] == expected
+        server.invalidate_display_reuse()
+        assert roster() == cached
+        assert set(sum(names.values(), [])) <= set(built)
+        roster()
+
+
 def test_six_hundred_stopped_agents_reuse_cards_and_read_settings_once(roster_world, monkeypatch, caplog):
     _, runtime, _, _ = roster_world(600)
     server.invalidate_display_reuse()

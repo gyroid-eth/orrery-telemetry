@@ -4472,7 +4472,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 directory_identity(os.path.join(RUNTIME_DIR, "child-agents")),
                 tuple((path, file_version(path)) for path in descriptors),
                 _env_text("AGENTSTACK_PERMISSION_RESIDENT_AGENTS"),
-                any(key.startswith("CUA_DRIVER_") for key in os.environ), codex_catalog,
+                any(key.startswith("CUA_DRIVER_") for key in os.environ),
+                # codex_catalog is not an input: it names a running pane's model.
                 manifest, _file_target_version(manifest), sys.platform)
 
     @functools.cache
