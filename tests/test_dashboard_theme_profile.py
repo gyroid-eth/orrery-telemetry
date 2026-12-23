@@ -13,12 +13,13 @@ import subprocess
 import tempfile
 import threading
 import time
-import urllib.request
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+
+from _chromium_startup import launch_chromium, wait_for_tabs
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -150,7 +151,7 @@ def _run_browser_contract(chrome: str | None = None) -> dict[str, object]:
     server_thread.start()
     cdp_port = _free_port()
     profile = tempfile.mkdtemp(prefix="agentstack-theme-cdp-")
-    process = subprocess.Popen(
+    process = launch_chromium(
         [
             executable,
             "--headless=new",
@@ -162,21 +163,10 @@ def _run_browser_contract(chrome: str | None = None) -> dict[str, object]:
             f"--user-data-dir={profile}",
             "about:blank",
         ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        profile,
     )
     try:
-        tabs = None
-        for _ in range(80):
-            try:
-                tabs = json.load(
-                    urllib.request.urlopen(f"http://127.0.0.1:{cdp_port}/json")
-                )
-                break
-            except OSError:
-                time.sleep(0.1)
-        if not tabs:
-            raise RuntimeError("Chromium CDP endpoint did not start")
+        tabs = wait_for_tabs(process, cdp_port, profile)
         page = next(tab for tab in tabs if tab["type"] == "page")
         client = _WebSocket(page["webSocketDebuggerUrl"])
         client.call("Page.enable")
