@@ -296,7 +296,7 @@ def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
             assert status == 206 and headers['Content-Range'] == f'bytes 0-3/{len(pdf)}' and body == pdf[:4]
             status, headers, body = request(port, 'GET', url, Range='bytes=128-')
             assert status == 416 and headers['Content-Range'] == f'bytes */{len(pdf)}' and body == b''
-            now[0] += history.TOKEN_SECONDS
+            now[0] += history.DOCUMENT_SECONDS
             assert request(port, 'POST', path, payload)[0] == 410
             assert request(port, 'GET', url)[0] == 410
 
@@ -371,14 +371,16 @@ def test_preview_route_is_absent_when_history_is_off():
         assert get(port, '/view/conversation/preview?name=Vega&ref=' + 'a' * 32)[0] == 404
 
 
-def test_preview_ids_expire_with_the_page_and_cockpit_expiry_is_410():
-    now = [0.0]
+def test_the_least_recent_preview_id_goes_first_and_cockpit_expiry_is_410(monkeypatch):
+    monkeypatch.setattr(history, 'MAX_REFS', 2)
     with fake_cockpit(lambda ref: (400, {'ok': False, 'error': 'reference_expired'})) as port:
-        client = history.HistoryClient(port, clock=lambda: now[0])
+        client = history.HistoryClient(port)
         ref = chip_ref(client.page('Vega'))
         with pytest.raises(LookupError):
             client.preview('Vega', ref)
-        now[0] = history.TOKEN_SECONDS + 1
+        for name in ('Atlas', 'Lyra'):
+            client.page(name)
+        assert len(client._refs) == len(client._ref_keys) == 2
         Cockpit.requests.clear()
         with pytest.raises(LookupError):
             client.preview('Vega', ref)
@@ -664,7 +666,7 @@ def test_issuing_ids_for_a_page_does_not_walk_the_whole_table():
     Counting.walked = 0
     page_refs = ['R%031d' % i for i in range(history.MAX_REFS - 320, history.MAX_REFS)]
     issued = [client._issue_ref('Vega', ref) for ref in page_refs]
-    # At most a peek at the oldest entry per issue, not a walk of 1024.
+    # At most a peek at the oldest entry per issue, not a walk of the table.
     assert Counting.walked <= 2 * len(page_refs), Counting.walked
     assert issued == [client._issue_ref('Vega', ref) for ref in page_refs]
 

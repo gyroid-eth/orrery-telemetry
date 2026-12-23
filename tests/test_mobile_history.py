@@ -232,19 +232,64 @@ def test_page_bounds_event_count_text_and_serialized_bytes():
     assert page['limited'] is True and page['older'] is not None and page['omitted'] is False
 
 
-def test_issued_tokens_bind_the_agent_and_expire():
-    now = [0.0]
+def test_issued_tokens_bind_the_agent_and_the_least_recent_goes_first(monkeypatch):
+    monkeypatch.setattr(history, 'MAX_TOKENS', 2)
     with cockpit(lambda q: (200, {'ok': True, 'events': [event(1)], 'before': 'f:%s' % q.get('before', ['77'])[0].split(':')[-1],
                                   'has_older': True})) as port:
-        client = history.HistoryClient(port, clock=lambda: now[0])
+        client = history.HistoryClient(port)
         token = client.page('Vega')['older']
         with pytest.raises(LookupError):
             client.page('Atlas', token)
         client.page('Vega', token)
         assert parse_qs(urlsplit(Cockpit.requests[-1][0]).query)['before'] == ['f:77']
-        now[0] += history.TOKEN_SECONDS + 1
+        for name in ('Atlas', 'Lyra'):
+            client.page(name)
+        assert len(client._tokens) == len(client._token_keys) == 2
         with pytest.raises(LookupError):
             client.page('Vega', token)
+
+
+@pytest.mark.parametrize('provider', ['claude', 'codex', 'antigravity', 'dsh', 'hermes'])
+def test_an_old_row_still_opens_after_an_hour_of_reading_the_latest_page(provider):
+    refs = {kind: kind + '_' * (32 - len(kind)) for kind in ('preview', 'diff', 'detail')}
+    result = dict(status='done', diff_ref=refs['diff'], diff_stat=dict(added=1, removed=0, new_file=False),
+                  detail_ref=refs['detail'], detail_kind='command')
+    call = event(1, kind='tool', text='Edit', references=[dict(id=refs['preview'], label='notes.txt', kind='file')],
+                 step=dict(id='a' * 32, phase='complete', tool='Edit', **result))
+    old = [call]
+    if provider in ('claude', 'dsh'):  # These two record the result as a row of its own.
+        call['step'] = dict(id='a' * 32, phase='call', tool='Edit')
+        old.append(event(3, kind='tool_result', text='', step=dict(id='a' * 32, phase='result', **result)))
+    answers = {
+        'preview': dict(ok=True, kind='text', label='notes.txt', text='note', truncated=False, notice=''),
+        'diff': dict(ok=True, path='notes.txt', new_file=False, truncated=False,
+                     hunks=[dict(header='@@ -0,0 +1 @@', lines=[dict(op='+', text='note')])]),
+        'detail': dict(ok=True, kind='command', command='true', output='', exit_code=0, truncated=False),
+    }
+
+    def answer(query):
+        if 'ref' in query:
+            return 200, answers[next(kind for kind, ref in refs.items() if ref == query['ref'][0])]
+        page = dict(ok=True, provider=provider, has_older=True)
+        return 200, (dict(page, events=old, before='f:1') if 'before' in query else
+                     dict(page, events=[event(5)], before='f:9'))
+
+    now = [0.0]
+    with cockpit(answer) as port:
+        client = history.HistoryClient(port, clock=lambda: now[0])
+        page = client.page('Vega', client.page('Vega')['older'], details=True)
+        step = page['events'][-1]['step']
+        held = dict(preview=page['events'][0]['files'][0]['ref'], detail=step['detail_ref'])
+        if provider not in ('antigravity', 'hermes'):  # The phone is not given diffs of these two.
+            held['diff'] = step['diff_ref']
+        for _ in range(12):
+            now[0] += 300
+            client.page('Vega')
+        for kind, ref in held.items():
+            assert getattr(client, kind)('Vega', ref)['ok'] is True, kind
+            with pytest.raises(LookupError):
+                getattr(client, kind)('Atlas', ref)
+        assert client.page('Vega', page['older'])['events'], 'Show older keeps the place in the conversation'
 
 
 def test_unbound_records_return_only_a_fixed_code_and_reason_code():
@@ -691,7 +736,7 @@ def test_latest_page_reuses_one_token_and_keeps_it_alive_while_polled():
         client = history.HistoryClient(port, clock=lambda: now[0])
         token = client.page('Vega')['older']
         for _ in range(3):
-            now[0] += history.TOKEN_SECONDS - 60
+            now[0] += 3600
             assert client.page('Vega')['older'] == token
         assert len(client._tokens) == 1
         client.page('Vega', token)

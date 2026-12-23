@@ -53,12 +53,12 @@ MAX_PAGE_BYTES = 512 * 1024
 # What the relay actually sends (UTF-8, not \u escapes). The phone refuses
 # more than 768 KiB, so this leaves headroom for the response envelope.
 MAX_WIRE_BYTES = 640 * 1024
-MAX_TOKENS = 256
-TOKEN_SECONDS = 600
+MAX_TOKENS = 2048
+DOCUMENT_SECONDS = 600
 # Cockpit's conversation route rechecks the roster and the binding, which
 # takes several seconds when the computer is busy (2-8 s at load 12-14).
 UPSTREAM_TIMEOUT = 15
-MAX_REFS = 1024
+MAX_REFS = 16384
 MAX_DOCUMENT_REFS = 256
 MAX_PREVIEW_TEXT = 32 * 1024
 MAX_HTML_BYTES = 8 * 1024 * 1024
@@ -617,9 +617,11 @@ class HistoryClient:
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError('history_port')
         self.port, self.clock = port, clock
-        # Both tables stay in expiry order (each issue or renewal moves its
-        # entry to the end with the same lifetime), and each has a reverse
-        # index, so issuing and expiring never walk a whole table.
+        # An open Reader keeps old rows for hours, so page tokens and row IDs
+        # are bounded by count, not time: the least recently served go first.
+        # An ID only names something; the relay admits the owner and cockpit
+        # rechecks the agent, record and file on every read. The reverse index
+        # means issuing never walks a whole table.
         self._tokens = OrderedDict()
         self._token_keys = {}
         self._refs = OrderedDict()
@@ -898,25 +900,23 @@ class HistoryClient:
         return entry[1][1]
 
     def _issue_ref(self, name, cockpit_ref, *, kind='preview'):
-        """One phone ID per (agent, kind, cockpit reference), renewed while its
-        page is polled, like page tokens."""
+        """One phone ID per (agent, kind, cockpit reference), like page tokens."""
         if kind in {'document', 'document-media'}:
             return self._issue(self._document_refs, self._document_keys, MAX_DOCUMENT_REFS,
-                               name, (kind, cockpit_ref), renew=False)
+                               name, (kind, cockpit_ref), seconds=DOCUMENT_SECONDS)
         return self._issue(self._refs, self._ref_keys, MAX_REFS, name, (kind, cockpit_ref))
 
     def _issue_token(self, name, cursor):
         """One token per (agent, cursor). Polling the same latest page reuses
-        and renews it, so an open sheet's Show older does not lapse and the
-        table does not grow with every poll."""
+        it, so the table does not grow with every poll."""
         return self._issue(self._tokens, self._token_keys, MAX_TOKENS, name, cursor)
 
-    def _issue(self, table, keys, limit, name, value, *, renew=True):
+    def _issue(self, table, keys, limit, name, value, *, seconds=None):
         with self._lock:
             self._expire()
-            expires = self.clock() + TOKEN_SECONDS
+            expires = None if seconds is None else self.clock() + seconds
             issued = keys.get((name, value))
-            if issued is not None and not renew:
+            if issued is not None and seconds is not None:
                 return issued
             if issued is None:
                 issued = secrets.token_hex(16)
@@ -929,16 +929,15 @@ class HistoryClient:
             return issued
 
     def _expire(self):
-        now = self.clock()
-        for table, keys in ((self._tokens, self._token_keys), (self._refs, self._ref_keys),
-                            (self._document_refs, self._document_keys)):
-            while table:
-                key = next(iter(table))
-                owner, kept, expires = table[key]
-                if expires > now:
-                    break
-                del table[key]
-                keys.pop((owner, kept), None)
+        """Documents and media only; they stay in expiry order."""
+        now, table = self.clock(), self._document_refs
+        while table:
+            key = next(iter(table))
+            owner, kept, expires = table[key]
+            if expires > now:
+                break
+            del table[key]
+            self._document_keys.pop((owner, kept), None)
 
     def _get(self, path, *, limit=MAX_UPSTREAM_BYTES, too_large='history_unavailable', body=None):
         con = http.client.HTTPConnection('127.0.0.1', self.port, timeout=UPSTREAM_TIMEOUT)
