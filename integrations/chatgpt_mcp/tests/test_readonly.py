@@ -427,7 +427,7 @@ def test_http_legacy_mode_and_scope_mismatch(tmp_path):
             assert response[1]["result"]["structuredContent"]["error"]["code"] == "dashboard_unavailable"
 
 
-@pytest.mark.parametrize("api", [67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85])
+@pytest.mark.parametrize("api", range(67, max(SUPPORTED_APIS["legacy"]) + 1))
 def test_legacy_snapshot_accepts_recent_generations(api):
     data = snapshot(FakeDashboard({**LEGACY, "api": api}, AGENTS_LEGACY), "legacy", project_key=PROJECT)
     assert data.scope["kind"] == "legacy_project"

@@ -118,7 +118,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":85}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":<api-generation>}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -130,9 +130,9 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 API 85 では、既存の Peer Mail 中継に、手元の cockpit 用の WebSocket 経路 `/api/peer-relay/{machine}/voice/status` と `/api/peer-relay/{machine}/voice/ws` が加わります。どちらも `orrery-voice-v1` サブプロトコルが必要です。送信側の dashboard、受信側の Mail サービス、両側の cockpit を更新してください。スマホからのアクセスはオフのまま使えます。
 
-ChatGPT の読み取りアダプターは、通常（standard）の API 37–50、52、53、55–85 に対応します。API 世代を検証してから次の範囲で読みます。
+ChatGPT の読み取りアダプターが対応する API 世代は、[`SUPPORTED_APIS`](../integrations/chatgpt_mcp/src/orrery_chatgpt_mcp/model.py) にあります。API 世代を検証してから次の範囲で読みます。
 
-Dashboard を API 85 に更新する前に、同梱 MCP アダプターを先に更新し、再起動してください。API 84 までの旧アダプターは API 85 に接続すると、一覧の読み取りも停止します。
+Dashboard を更新する前に、同梱 MCP アダプターを先に更新し、再起動してください。旧アダプターは、対応していない新しい API 世代に接続すると、一覧の読み取りも停止します。
 
 | アダプターと Dashboard | 結果 |
 |---|---|
