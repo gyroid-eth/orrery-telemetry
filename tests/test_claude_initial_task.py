@@ -267,6 +267,32 @@ def test_a_remote_parent_report_without_the_leading_at_is_reported(tmp_path, par
     assert module["check"](tmp_path, 0, HEAD, parent)["status"] == "reported"
 
 
+@pytest.mark.parametrize(("recipient", "delivered_project", "delivered_to", "error", "expected"), [
+    ("ParentAgent@localbox", "/fixture", ["ParentAgent"], False, "reported"),
+    ("@ParentAgent@localbox", "/fixture", ["ParentAgent"], False, "reported"),
+    ("ParentAgent@otherbox", "peer:otherbox", ["ParentAgent@otherbox"], False, "ended_without_report"),
+    ("ParentAgent@localbox", "/fixture", ["ParentAgent"], True, "ended_without_report"),
+])
+def test_a_local_parent_addressed_with_a_machine_label_uses_the_delivery_receipt(
+    tmp_path, recipient, delivered_project, delivered_to, error, expected
+):
+    report = dict(REPORT, input={**REPORT["input"], "to": [recipient]})
+    delivered = _result(
+        "report1",
+        error=error,
+        content=json.dumps({
+            "count": 0 if error else 1,
+            "deliveries": [] if error else [{"project": delivered_project,
+                                             "payload": {"id": 2, "to": delivered_to}}],
+        }),
+    )
+    _transcript(tmp_path / "p" / "a.jsonl", _assistant(TOOL, stop="tool_use"), RESULT,
+                _assistant(report, stop="tool_use"), delivered,
+                _assistant(DONE, stop="end_turn"))
+    module = runpy.run_path(str(HELPER))
+    assert module["check"](tmp_path, 0, HEAD, "ParentAgent")["status"] == expected
+
+
 def test_a_first_turn_still_being_written_is_thinking(tmp_path):
     _transcript(tmp_path / "p" / "a.jsonl", _assistant(THINKING, stop=None))
     assert _status(tmp_path)["status"] == "thinking"

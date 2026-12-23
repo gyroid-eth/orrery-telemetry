@@ -116,6 +116,7 @@ class FirstTurn:
         self.ended = False
         self.tools: list[str] = []
         self.background_ids: set[str] = set()  # tool calls awaiting completion
+        self.send_ids: set[str] = set()  # send_message calls with recipients
         self.report_ids: set[str] = set()  # send_message calls to the parent
         self.reported = False  # one of them succeeded
         self.texts: list[str] = []
@@ -143,6 +144,8 @@ class FirstTurn:
                             and self.parent_agent_id in recipients)
                     else:
                         recipients=data.get("to")
+                        if isinstance(recipients, list) and recipients:
+                            self.send_ids.add(str(block.get("id", "")))
                         addressed = isinstance(recipients, list) and any(
                             _parent_address_matches(self.parent, recipient)
                             for recipient in recipients
@@ -210,7 +213,7 @@ class FirstTurn:
                 tool_use_id = str(block.get("tool_use_id", ""))
                 if block.get("is_error"):
                     self.background_ids.discard(tool_use_id)
-                elif tool_use_id in self.report_ids and not self.reported:
+                elif (tool_use_id in self.report_ids or tool_use_id in self.send_ids) and not self.reported:
                     self.reported = self._report_delivered(block.get("content"))
             return
         if row.get("type") != "assistant" or not isinstance(message, dict):
