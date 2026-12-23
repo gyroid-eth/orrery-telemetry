@@ -1484,6 +1484,57 @@ def test_swr_snapshot_returns_previous_immediately_on_every_reopen():
     assert later['sources']['agents']['status'] == 'stale'
 
 
+def test_swr_second_poll_stays_refreshing_while_only_agents_is_still_inflight():
+    import threading
+
+    inst = 'a' * 32
+    clock = [100.0]
+    agents_calls = [0]
+    agents_started = threading.Event()
+    agents_release = threading.Event()
+    graph_done = threading.Event()
+    mail_done = threading.Event()
+    row = {'name': 'Alpha', 'provider': 'anthropic', 'running': True, 'state': 'run',
+           'act_state': 'work', 'last_active': 100.0, 'mail_instance_id': inst, 'mail_agent_id': 1}
+
+    def fetch(key):
+        if key == 'agents':
+            agents_calls[0] += 1
+            if agents_calls[0] == 2:
+                agents_started.set()
+                agents_release.wait(5.0)
+            return {'scope_mode': 'instance', 'mail_instance_id': inst, 'agents': [row]}
+        if key == 'graph':
+            graph_done.set()
+            return {'scope_mode': 'instance', 'mail_instance_id': inst, 'nodes': [row], 'spawn': [], 'degraded': False}
+        if key == 'mail:day':
+            mail_done.set()
+            return {'status': 'available', 'window': 'day', 'scope_mode': 'instance', 'mail_instance_id': inst,
+                    'scope': 'b' * 32, 'next_cursor': None, 'edges': [], 'events': [],
+                    'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+        raise ValueError(key)
+
+    store = SnapshotStore(fetch, clock=lambda: clock[0], refresh_seconds=10, stale_while_revalidate=True)
+    assert not store.snapshot('day').get('refreshing')
+
+    # Advance past refresh_seconds: graph & mail finish immediately while agents hangs.
+    clock[0] = 115.0
+    graph_done.clear()
+    mail_done.clear()
+    first_swr = store.snapshot('day')
+    assert first_swr.get('refreshing') is True
+    assert agents_started.wait(3.0)
+    assert graph_done.is_set() and mail_done.is_set()
+
+    try:
+        # Now due is False for graph, mail, AND agents (attempted=115.0), yet agents is STILL in flight.
+        # A 2nd poll MUST still report refreshing=True instead of pretending the old roster is fresh.
+        second_swr = store.snapshot('day')
+        assert second_swr.get('refreshing') is True
+    finally:
+        agents_release.set()
+
+
 def test_initial_failed_agents_retries_on_next_poll():
     attempts = [0]
     inst = 'a' * 32

@@ -104,6 +104,33 @@ def test_retried_preview_late_response_cannot_restore_after_close(phone,close):
     else:assert js("document.querySelector('#terminal-sheet').textContent===''")
 
 
+def test_stale_snapshot_before_capability_does_not_open_targets_for_reassigned_name(phone):
+    client, js, wait, state = phone
+    old_id = dict(mail_instance_id='a'*32, mail_agent_id=7)
+    new_id = dict(mail_instance_id='b'*32, mail_agent_id=8)
+    # Stale snapshot still carries the OLD identity matching sessionStorage,
+    # while the server has already reassigned the name to new_id.
+    state['snapshot']['agents'][0].update(old_id)
+    state['snapshot']['sources']['agents'] = dict(status='stale', observed_at=time.time() - 60, age_seconds=60)
+    state['targets'] = [dict(choice='new-choice', name='SampleAgent', pane_label='Window 0 · pane 0',
+                             revision='new-revision', **new_id)]
+    # Delay /view/terminal so the stale /view/snapshot arrives before capability resolves.
+    client.call('Page.addScriptToEvaluateOnNewDocument', source="""
+      const _origFetch = window.fetch.bind(window);
+      window.fetch = async (u, o) => {
+        if (String(u) === '/view/terminal') await new Promise(r => setTimeout(r, 350));
+        return _origFetch(u, o);
+      };
+    """)
+    js("dispatchEvent(new PageTransitionEvent('pagehide'));sessionStorage.setItem('orrery-mobile-view-v1',"+json.dumps(json.dumps(dict(agent='SampleAgent', tab='conversation', **old_id)))+")")
+    before = len(state['calls'])
+    client.call('Page.reload', ignoreCache=True)
+    wait("typeof OrreryMobileTerminal!=='undefined'&&document.querySelector('body>header>span').textContent==='History · Terminal'")
+    time.sleep(0.5)
+    assert not any(op == 'targets' for op, _ in state['calls'][before:])
+    assert not js("document.querySelector('#terminal-sheet')?.open && document.querySelector('#terminal-text')?.disabled === false")
+
+
 def test_completed_preview_stays_and_is_not_refetched(phone):
     _,js,wait,state=phone
     state['events'].append(dict(id='completed-file',kind='tool',role='assistant',text='Read',files=[dict(ref='a'*32,kind='file',label='done.md')],ts=''))

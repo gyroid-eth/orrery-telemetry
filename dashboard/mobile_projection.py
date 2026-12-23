@@ -792,9 +792,13 @@ class SnapshotStore:
                 due = (self._refresh_due('agents', now)
                        or self._refresh_due('graph', now)
                        or self._refresh_due('mail:' + window, now))
-                if due:
-                    if self._lock.acquire(blocking=False):
-                        threading.Thread(target=self._background_refresh, args=(window,), daemon=True).start()
+                if due or self._lock.locked():
+                    if due and self._lock.acquire(blocking=False):
+                        try:
+                            threading.Thread(target=self._background_refresh, args=(window,), daemon=True).start()
+                        except BaseException:
+                            self._lock.release()
+                            raise
                     return self._cached_refreshing(record, now)
                 return (self._client_snapshot(record[0]), record[1], record[2])
         # Concurrent browser polls share the prior snapshot rather than create
