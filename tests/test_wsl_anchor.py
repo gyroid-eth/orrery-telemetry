@@ -732,6 +732,29 @@ def test_work_counts_the_claude_npm_entrypoint_but_not_other_node(tmp_path, monk
     assert server._wsl_anchor_work() == ({"agents": 1}, [[102, 1020]], True)
 
 
+@pytest.mark.parametrize("program,comm,cmdline", [
+    ("dsh", "node", "node /fixture/node_modules/@deepseek-ai/dsh/lib/bin.js"),
+    ("hermes", "python3", "python3 -m hermes_cli.main"),
+])
+def test_work_counts_dsh_and_hermes_without_other_agents(monkeypatch, program, comm, cmdline):
+    from types import SimpleNamespace
+
+    server._NATIVE_COMMAND_CACHE.clear()
+    names = {100: "bash", 101: comm}
+    children = {100: [101]}
+    monkeypatch.setattr(server, "_tmux_run", _fake_tmux_run({"list-panes": {
+        "returncode": 0, "stdout": f"fixture{server.SEP}100", "stderr": "",
+    }}))
+    monkeypatch.setattr(server, "_process_tree_snapshot", lambda: (names, children))
+    monkeypatch.setattr(server, "_wsl_anchor_module", lambda: wsl_anchor)
+    monkeypatch.setattr(wsl_anchor, "process_start_ticks", lambda pid: pid * 10)
+    monkeypatch.setattr(server.subprocess, "run",
+                        lambda *a, **k: SimpleNamespace(returncode=0, stdout=cmdline))
+    reasons, pids, known = server._wsl_anchor_work()
+    assert known and reasons == {"agents": 1}, program
+    assert pids == [[101, 1010]]
+
+
 def test_work_that_cannot_be_observed_is_unknown_not_empty(monkeypatch):
     import subprocess as sp
 

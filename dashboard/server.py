@@ -20855,7 +20855,7 @@ def _wsl_agent_command_matches(pid: int, name: str, program: str) -> bool:
 def _wsl_anchor_work() -> tuple[dict, list, bool]:
     """What keeps the distro running now (see dashboard/wsl_anchor.py).
 
-    A live claude / codex / antigravity process in any pane of any tmux
+    A live claude / codex / antigravity / dsh / hermes process in any pane of any tmux
     session except infra and warm-up pools. Only the process's exit ends it,
     so an agent waiting for approval or a reply keeps holding. The dashboard,
     Mail, the watcher and tmux control clients do not count. A recorder
@@ -20878,7 +20878,7 @@ def _wsl_anchor_work() -> tuple[dict, list, bool]:
     pids: list = []
     seen: set[int] = set()
     for parts in rows:
-        for program in ("claude", "codex", "antigravity"):
+        for program in ("claude", "codex", "antigravity", *harness_runtime.HARNESSES):
             pid = _agent_process_pid(parts[1], tree, program, match=_wsl_agent_command_matches)
             if pid and pid not in seen:
                 seen.add(pid)
