@@ -436,7 +436,7 @@ def cdp_reader(cdp, origin, size, state):
         def wait(expression, timeout=6):
             end = time.monotonic() + timeout
             while time.monotonic() < end:
-                if js(expression):
+                if js(f'document.documentElement&&({expression})'):  # Null for a moment after a reload.
                     return
                 time.sleep(.03)
             raise AssertionError(expression + ': ' + str(js("document.querySelector('#terminal-sheet').innerText")))
