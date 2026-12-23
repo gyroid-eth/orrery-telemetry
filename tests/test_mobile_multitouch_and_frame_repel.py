@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from _chromium_startup import chromium_tabs
 from mobile_reader_browser import serve_reader
 from test_dashboard_help_map import _WebSocket
 
@@ -83,61 +84,42 @@ def _cdp_endpoint(tmp_path: Path):
     binary, real_home = _find_chromium_binary()
     if not binary:
         pytest.skip("Headless Chromium is unavailable")
-    port = _free_port()
-    profile = tmp_path / "chrome-profile"
-    profile.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        binary,
-        "--headless=new",
-        "--remote-debugging-address=127.0.0.1",
-        f"--remote-debugging-port={port}",
-        f"--user-data-dir={profile}",
-        "--use-mock-keychain",
-        "--password-store=basic",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-sync",
-        "--disable-background-networking",
-        "--disable-component-update",
-        "--disable-default-apps",
-        "--disable-extensions",
-        "--disable-dev-shm-usage",
-    ]
-    if os.geteuid() == 0:
-        cmd.append("--no-sandbox")
+    def _make_cmd(port: int, profile: str) -> list[str]:
+        cmd = [
+            binary,
+            "--headless=new",
+            "--remote-debugging-address=127.0.0.1",
+            f"--remote-debugging-port={port}",
+            f"--user-data-dir={profile}",
+            "--use-mock-keychain",
+            "--password-store=basic",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-sync",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-default-apps",
+            "--disable-extensions",
+            "--disable-dev-shm-usage",
+        ]
+        if os.geteuid() == 0:
+            cmd.append("--no-sandbox")
+        return cmd
+
     env = dict(os.environ)
     if real_home:
         env["HOME"] = real_home
-    proc = subprocess.Popen(
-        cmd,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    url = f"http://127.0.0.1:{port}"
     try:
-        deadline = time.monotonic() + 12.0
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                err = proc.stderr.read() if proc.stderr else ""
-                pytest.skip(f"Chromium exited early ({proc.returncode}): {err[:300]}")
-            try:
-                with urllib.request.urlopen(url + "/json/version", timeout=0.5) as resp:
-                    json.load(resp)
-                break
-            except Exception:
-                time.sleep(0.1)
-        else:
-            pytest.skip("Timed out waiting for headless Chromium CDP")
-        yield url
+        cm = chromium_tabs(_make_cmd, _free_port, prefix="orrery-multitouch-", env=env)
+        tabs = cm.__enter__()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+    try:
+        ws_url = next(t["webSocketDebuggerUrl"] for t in tabs if t.get("webSocketDebuggerUrl"))
+        port = re.search(r":(\d+)/", ws_url).group(1)
+        yield f"http://127.0.0.1:{port}"
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
+        cm.__exit__(None, None, None)
 
 
 def test_frame_parameter_defaults_and_surface_wiring() -> None:

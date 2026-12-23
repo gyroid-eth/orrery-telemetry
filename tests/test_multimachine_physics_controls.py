@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from dashboard import mobile_relay as relay
-from _chromium_startup import launch_chromium, wait_for_tabs
+from _chromium_startup import chromium_tabs
 from test_dashboard_help_map import _WebSocket
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -704,62 +704,54 @@ def _mobile_chromium_page(origin: str, width: int = 412, height: int = 860):
     chrome = _find_chrome()
     if not chrome:
         pytest.skip("Chromium is unavailable")
-    cdp_port = _free_port()
-    profile = tempfile.mkdtemp(prefix="orrery-mobile-physics-")
-    proc = launch_chromium(
-        [
-            chrome,
-            "--headless=new",
-            "--no-sandbox",
-            "--disable-gpu",
-            "--use-mock-keychain",
-            "--password-store=basic",
-            f"--remote-debugging-port={cdp_port}",
-            f"--user-data-dir={profile}",
-            "about:blank",
-        ],
-        profile,
-    )
     client = None
     old_timeout = socket.getdefaulttimeout()
     socket.setdefaulttimeout(20)
     try:
-        tabs = wait_for_tabs(proc, cdp_port, profile)
-        page = next(t for t in tabs if t["type"] == "page")
-        client = _WebSocket(page["webSocketDebuggerUrl"])
-        client.call("Page.enable")
-        client.call("Runtime.enable")
-        client.call("Network.enable")
-        client.call("Network.setCacheDisabled", cacheDisabled=True)
-        client.call("Emulation.setFocusEmulationEnabled", enabled=True)
-        client.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=2, mobile=True)
-        client.call("Page.navigate", url=origin + "/")
+        with chromium_tabs(
+            lambda cdp_port, profile: [
+                chrome,
+                "--headless=new",
+                "--no-sandbox",
+                "--disable-gpu",
+                "--use-mock-keychain",
+                "--password-store=basic",
+                f"--remote-debugging-port={cdp_port}",
+                f"--user-data-dir={profile}",
+                "about:blank",
+            ],
+            _free_port,
+            prefix="orrery-mobile-physics-",
+        ) as tabs:
+            page = next(t for t in tabs if t["type"] == "page")
+            client = _WebSocket(page["webSocketDebuggerUrl"])
+            client.call("Page.enable")
+            client.call("Runtime.enable")
+            client.call("Network.enable")
+            client.call("Network.setCacheDisabled", cacheDisabled=True)
+            client.call("Emulation.setFocusEmulationEnabled", enabled=True)
+            client.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=2, mobile=True)
+            client.call("Page.navigate", url=origin + "/")
 
-        def js(expr: str):
-            res = client.call("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True)
-            assert not res.get("exceptionDetails"), res
-            return res.get("result", {}).get("value")
+            def js(expr: str):
+                res = client.call("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True)
+                assert not res.get("exceptionDetails"), res
+                return res.get("result", {}).get("value")
 
-        def wait(expr: str, timeout: float = 10.0):
-            deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline:
-                if js(expr):
-                    return
-                time.sleep(0.05)
-            raise AssertionError(f"Timed out waiting for: {expr}")
+            def wait(expr: str, timeout: float = 10.0):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    if js(expr):
+                        return
+                    time.sleep(0.05)
+                raise AssertionError(f"Timed out waiting for: {expr}")
 
-        wait("typeof window.OrreryMobileGraph !== 'undefined' && document.querySelectorAll('#gsvg .node').length >= 1", timeout=15.0)
-        yield js, wait
+            wait("typeof window.OrreryMobileGraph !== 'undefined' && document.querySelectorAll('#gsvg .node').length >= 1", timeout=15.0)
+            yield js, wait
     finally:
         if client is not None:
             client.close()
-        proc.terminate()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(timeout=3)
-        if proc.poll() is None:
-            proc.kill()
         socket.setdefaulttimeout(old_timeout)
-        shutil.rmtree(profile, ignore_errors=True)
 
 
 def test_real_mobile_page_shows_multimachine_physics_rows_on_two_machines_and_hides_on_single() -> None:

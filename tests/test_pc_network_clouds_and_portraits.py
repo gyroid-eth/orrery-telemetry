@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from _chromium_startup import launch_chromium, wait_for_tabs
+from _chromium_startup import chromium_tabs
 from test_dashboard_help_map import _WebSocket
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -206,76 +206,70 @@ def _chromium_page(url: str, width: int = 1280, height: int = 720):
     chrome, real_home = _find_chromium()
     if not chrome:
         pytest.skip("Chromium is unavailable")
-    cdp_port = _free_port()
-    profile = tempfile.mkdtemp(prefix="orrery-pc-net-test-")
-    cmd = [
-        chrome,
-        "--headless=new",
-        "--remote-debugging-address=127.0.0.1",
-        f"--remote-debugging-port={cdp_port}",
-        f"--user-data-dir={profile}",
-        "--use-mock-keychain",
-        "--password-store=basic",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-sync",
-        "--disable-background-networking",
-        "--disable-component-update",
-        "--disable-default-apps",
-        "--disable-extensions",
-        "--disable-dev-shm-usage",
-        "about:blank",
-    ]
-    if os.geteuid() == 0:
-        cmd.append("--no-sandbox")
+    def _make_cmd(cdp_port: int, profile: str) -> list[str]:
+        cmd = [
+            chrome,
+            "--headless=new",
+            "--remote-debugging-address=127.0.0.1",
+            f"--remote-debugging-port={cdp_port}",
+            f"--user-data-dir={profile}",
+            "--use-mock-keychain",
+            "--password-store=basic",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-sync",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-default-apps",
+            "--disable-extensions",
+            "--disable-dev-shm-usage",
+            "about:blank",
+        ]
+        if os.geteuid() == 0:
+            cmd.append("--no-sandbox")
+        return cmd
+
     env = dict(os.environ)
     if real_home:
         env["HOME"] = real_home
-    proc = launch_chromium(cmd, profile, env=env)
     client = None
     old_timeout = socket.getdefaulttimeout()
     socket.setdefaulttimeout(20)
     try:
-        tabs = wait_for_tabs(proc, cdp_port, profile)
-        page = next(t for t in tabs if t["type"] == "page")
-        client = _WebSocket(page["webSocketDebuggerUrl"])
-        client.call("Page.enable")
-        client.call("Runtime.enable")
-        client.call("Network.enable")
-        client.call("Network.setCacheDisabled", cacheDisabled=True)
-        client.call(
-            "Emulation.setDeviceMetricsOverride",
-            width=width,
-            height=height,
-            deviceScaleFactor=1,
-            mobile=False,
-        )
-        client.call("Page.navigate", url=url)
+        with chromium_tabs(_make_cmd, _free_port, prefix="orrery-pc-net-test-", env=env) as tabs:
+            page = next(t for t in tabs if t["type"] == "page")
+            client = _WebSocket(page["webSocketDebuggerUrl"])
+            client.call("Page.enable")
+            client.call("Runtime.enable")
+            client.call("Network.enable")
+            client.call("Network.setCacheDisabled", cacheDisabled=True)
+            client.call(
+                "Emulation.setDeviceMetricsOverride",
+                width=width,
+                height=height,
+                deviceScaleFactor=1,
+                mobile=False,
+            )
+            client.call("Page.navigate", url=url)
 
-        def js(expr: str):
-            res = client.call("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True)
-            assert not res.get("exceptionDetails"), res
-            return res.get("result", {}).get("value")
+            def js(expr: str):
+                res = client.call("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True)
+                assert not res.get("exceptionDetails"), res
+                return res.get("result", {}).get("value")
 
-        def wait(expr: str, timeout: float = 12.0):
-            deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline:
-                if js(expr):
-                    return
-                time.sleep(0.05)
-            raise AssertionError(f"Timed out waiting for: {expr}")
+            def wait(expr: str, timeout: float = 12.0):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    if js(expr):
+                        return
+                    time.sleep(0.05)
+                raise AssertionError(f"Timed out waiting for: {expr}")
 
-        yield js, wait
+            yield js, wait
     finally:
         if client is not None:
             client.close()
-        proc.terminate()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(timeout=3)
-        if proc.poll() is None:
-            proc.kill()
         socket.setdefaulttimeout(old_timeout)
-        shutil.rmtree(profile, ignore_errors=True)
 
 
 def _two_machine_fixture(local_slug: str, remote_slug: str, *, use_emoji: bool = False):
