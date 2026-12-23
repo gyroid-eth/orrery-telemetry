@@ -136,7 +136,7 @@ behind. The count shows as a badge on the pane header.
 The narration strip, one entry per moment worth pointing at:
 
 ```
-{ at: 0, look: '.gauge.run', view: 'net',    // look/view optional
+{ at: 0, who: 'IvoryNoether',                // or look: a CSS selector; both optional
   en: 'What is happening, and where to look.',
   ja: '同じ内容の日本語。',
   net: {                                     // optional: wording for the graph
@@ -152,9 +152,11 @@ half they are in — they did not necessarily choose the view they are looking
 at. Add `net` wording to any beat that describes something the graph draws
 differently; beats about counts, tasks or timing usually need only one.
 
-`look` is a CSS selector for the thing being described. `.bay[data-name="X"]`
-rings a specific agent's card; `#v-net`, `.gauge.run`, `.gauge.tot` also work.
-A selector that matches nothing costs the ring, not the caption.
+`who` names the agent the beat is about: the ring lands on its portrait in the
+graph and follows it. For a control on the page, use `look` instead, a CSS
+selector such as `header .crew-row`. A name or selector that matches nothing on
+screen costs the ring, not the caption; `tests/test_demo_ring_browser.py`
+checks that every ring appears.
 
 **Name the agent.** Write "IvoryNoether has stopped and is asking to
 overwrite derived data", not "an analysis child is waiting for approval".
