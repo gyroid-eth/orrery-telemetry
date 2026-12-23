@@ -853,9 +853,15 @@ def test_shortcut_root_document_navigation_accepts_only_the_authenticated_shell(
     expected=expected.replace('<title>ORRERY</title>','<title>ORRERY · viewer</title>').replace(
         'name="apple-mobile-web-app-title" content="ORRERY"',
         'name="apple-mobile-web-app-title" content="ORRERY · viewer"').encode('utf-8')
+    import re
+    stripped = re.sub(rb'\?v=[0-9a-f]{12}(?=["\'])', b'', body) if method=='GET' else b''
     assert headers['Content-Type']=='text/html; charset=utf-8'
-    assert int(headers['Content-Length'])==len(expected)
-    assert body==(expected if method=='GET' else b'')
+    if method=='GET':
+        assert re.search(rb'src="/mobile\.js\?v=[0-9a-f]{12}"', body)
+        assert stripped==expected
+    else:
+        assert body==b''
+    assert int(headers['Content-Length'])>=len(expected)
     assert headers['Cache-Control']=='no-store' and headers['Content-Security-Policy']==relay.SHELL_CSP
     assert headers['X-Frame-Options']=='DENY' and store.calls==calls==[]
 
@@ -3691,3 +3697,83 @@ def test_agent_identity_endpoint_verifies_fresh_live_row_and_rejects_ambiguous_o
             assert st == 403
     finally:
         upstream.shutdown(); upstream.server_close(); up_thread.join(3)
+
+
+def test_versioned_static_assets_use_immutable_and_reject_mismatched_versions(tmp_path):
+    import re
+    config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443', phone_policy_reviewed=True)
+    server = relay.make_server(config, store=Store(), test_port=0)
+    headers = {'Host': 'viewer.example.ts.net:9443', 'Tailscale-User-Login': 'owner@example.test'}
+    with serving(server) as port:
+        def get(path, extra=None):
+            con = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+            try:
+                con.request('GET', path, headers={**headers, **(extra or {})})
+                res = con.getresponse()
+                return res.status, dict(res.getheaders()), res.read()
+            finally:
+                con.close()
+
+        st, hdrs, html = get('/')
+        assert st == 200 and hdrs['Cache-Control'] == 'no-store'
+        m = re.search(rb'src="(/mobile\.js\?v=([0-9a-f]{12}))"', html)
+        assert m is not None
+        js_url = m.group(1).decode('ascii')
+        st_css_m = re.search(rb'href="(/network\.css\?v=([0-9a-f]{12}))"', html)
+        assert st_css_m is not None
+
+        # Exact version gets immutable + gzip; unversioned keeps no-cache.
+        st_v, h_v, _ = get(js_url, {'Accept-Encoding': 'gzip'})
+        assert st_v == 200 and h_v['Cache-Control'] == relay.IMMUTABLE_CACHE_CONTROL
+        assert h_v.get('Content-Encoding') == 'gzip'
+        st_c, h_c, _ = get(st_css_m.group(1).decode('ascii'))
+        assert st_c == 200 and h_c['Cache-Control'] == relay.IMMUTABLE_CACHE_CONTROL
+        st_u, h_u, _ = get('/mobile.js')
+        assert st_u == 200 and h_u['Cache-Control'] == 'no-cache'
+
+        # Wrong hash or arbitrary query is rejected with 404 (never poisons immutable cache).
+        bad_ver = '0' * 12 if m.group(2).decode('ascii') != '0' * 12 else '1' * 12
+        st_bad, h_bad, _ = get(f'/mobile.js?v={bad_ver}')
+        assert st_bad == 404 and h_bad['Cache-Control'] == 'no-store'
+        st_q, _, _ = get('/mobile.js?other=1')
+        assert st_q == 404
+
+    # Live update: after mobile.js changes, the old ?v= returns 404 (never immutable),
+    # the unversioned URL stays no-cache, and the new HTML points to the new immutable ?v=.
+    import shutil
+    src_dash = relay.HERE
+    copy_dash = tmp_path / 'dashboard'
+    shutil.copytree(src_dash / 'mobile', copy_dash / 'mobile')
+    shutil.copy2(src_dash / 'index.html', copy_dash / 'index.html')
+    srv2 = relay.make_server(config, store=Store(), root=copy_dash, test_port=0)
+    with serving(srv2) as port2:
+        def get2(path):
+            con = http.client.HTTPConnection('127.0.0.1', port2, timeout=3)
+            try:
+                con.request('GET', path, headers=headers)
+                res = con.getresponse()
+                return res.status, dict(res.getheaders()), res.read()
+            finally:
+                con.close()
+
+        _, _, html1 = get2('/')
+        m1 = re.search(rb'src="(/mobile\.js\?v=([0-9a-f]{12}))"', html1)
+        assert m1 is not None
+        old_url, old_ver = m1.group(1).decode('ascii'), m1.group(2).decode('ascii')
+
+        js_file = copy_dash / 'mobile' / 'mobile.js'
+        js_file.write_bytes(js_file.read_bytes() + b'\n/* update-marker */\n')
+
+        _, h_html2, html2 = get2('/')
+        assert h_html2['Cache-Control'] == 'no-store'
+        m2 = re.search(rb'src="(/mobile\.js\?v=([0-9a-f]{12}))"', html2)
+        assert m2 is not None
+        new_url, new_ver = m2.group(1).decode('ascii'), m2.group(2).decode('ascii')
+        assert new_ver != old_ver
+
+        st_old, h_old, _ = get2(old_url)
+        assert st_old == 404 and h_old['Cache-Control'] == 'no-store'
+        st_plain, h_plain, body_plain = get2('/mobile.js')
+        assert st_plain == 200 and h_plain['Cache-Control'] == 'no-cache' and b'update-marker' in body_plain
+        st_new, h_new, body_new = get2(new_url)
+        assert st_new == 200 and h_new['Cache-Control'] == relay.IMMUTABLE_CACHE_CONTROL and b'update-marker' in body_new
