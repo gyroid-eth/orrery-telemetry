@@ -567,8 +567,8 @@ def approval_menu(current):
     if footer.endswith("esc to cancel") and any("ctrl+g to edit in " in row for row in current[-32:]):
         panel = " ".join(" ".join(current[-32:]).split()).rpartition("Would you like to proceed? ")[2]
         if (panel.count("❯ ") == 1 and len(current) - 1 not in pane_fenced_rows(current)
-                and re.fullmatch(r"(?:❯ )?1\. Yes, and use auto mode (?:❯ )?2\. Yes, manually approve edits "
-                                 r"(?:❯ )?3\. Tell Claude what to change shift\+tab to approve with this feedback "
+                and re.fullmatch(r"(?:❯ )?[1-9]\. Yes, .+? (?:❯ )?[1-9]\. Yes, manually approve edits "
+                                 r"(?:❯ )?[1-9]\. Tell Claude what to change shift\+tab to approve with this feedback "
                                  r"ctrl\+g to edit in .+ · esc to cancel", panel)):
             return "claude", ("Would you like to proceed?",)
     if _CODEX_APPROVAL_FOOTER.endswith(" " + footer):

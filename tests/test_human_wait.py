@@ -905,14 +905,20 @@ def test_claude_ask_panel_exposes_only_controls(control, tail):
         assert not isinstance(observed(quoted, "claude"), human_wait.Screen)
 
 
-def test_claude_plan_approval_never_quotes_editor_or_path():
-    panel = ("Would you like to proceed?\n❯ 1. Yes, and use auto mode\n"
-             "  2. Yes, manually approve edits\n  3. Tell Claude what to change\n"
+@pytest.mark.parametrize("first", [
+    "Yes, and use auto mode", "Yes, auto-accept edits", "Yes, and bypass permissions",
+    "Yes, clear context (50% used)\n  2. Yes, auto-accept edits",
+])
+def test_claude_plan_approval_never_quotes_editor_or_path(first):
+    manual = len(first.splitlines()) + 1
+    panel = (f"Would you like to proceed?\n❯ 1. {first}\n"
+             f"  {manual}. Yes, manually approve edits\n  {manual + 1}. Tell Claude what to change\n"
              "     shift+tab to approve with this feedback\n"
              " ctrl+g to edit in Editor · private.md ·\n esc to cancel")
     assert server._parse_runtime(panel)["act_state"] == "ask"
     assert observed(panel, "claude") == human_wait.Screen("approval", ("Would you like to proceed?",))
     assert server._parse_runtime(panel + "\n❯ New task")["act_state"] != "ask"
+    assert not isinstance(observed("~~~text\n" + panel + "\n~~~", "claude"), human_wait.Screen)
 
 
 @pytest.mark.parametrize("focus,control", [
@@ -941,7 +947,8 @@ def test_installed_claude_still_has_ask_panel_labels():
         if stream.read(2) == b"#!":
             pytest.skip("launcher script, not the native CLI")
         with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image:
-            for label in (b"Type something else", b"Submit answers", b"Tell Claude what to change"):
+            for label in (b"Type something else", b"Submit answers", b"Tell Claude what to change",
+                          b"Yes, manually approve edits"):
                 assert image.find(label) >= 0, f"Check current Claude question and plan screens for {label!r}"
 
 
