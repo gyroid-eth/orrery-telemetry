@@ -36,55 +36,31 @@ with `-n 2` at most, and leave the full suite to the pull request's CI.
 Draft PRs run documentation checks only. Marking a PR ready for review
 starts the normal test plan and its `selected tests passed` check.
 
-With `ORRERY_CI_SHADOW=off`, pull requests whose changes are only Markdown
-files or images under `docs/`, other than the input documents named below, run
-the documentation, anchor, release-note and publication checks on Ubuntu, together with the tests that read the README,
-the examples and `docs/api.md`. The documentation scope never uses shadow
-mode: the macOS, Windows and other Ubuntu jobs are skipped, not run alongside.
-Shadow mode applies to the code scopes, where those checks and the full
-workflow run on all platforms.
-The exact paths and test suites in
-`scripts/ci_test_scope.py` cover reviewed changes in one area at a time.
-Each area includes macOS startup and publication smoke tests and the Windows
-portable suite. New area scopes also keep the existing Ubuntu and Mail package
-checks.
+Documentation-only PRs run the documentation and publication checks on Ubuntu.
+For other ready PRs, four Ubuntu shards run the full Python 3.12 suite alongside
+one macOS job. The macOS job runs whole files selected by
+`scripts/ci_macos.py`, the S1 terminal test, package verification and the
+FSEvents check. Windows and the other Ubuntu checks keep their existing scope
+rules. The `ORRERY_CI_SHADOW` setting still affects those checks for quota changes.
 
-| Area | Reviewed paths | Examples of reverse dependencies covered by tests |
-| --- | --- | --- |
-| Quotas | Dashboard quota adapters | Dashboard quota HTTP and provider credential reasons |
-| Mail | Archive CLI | Fresh installer payload and Mail runtime contract |
-| Dashboard | Chrome readiness probe | Chrome readiness, agent cards, child launch, resume and mobile spawn |
-| MCP | Codex App MCP server tests | Native child resume, proxy config, fresh installer payload and integration protocol |
-| Hooks | macOS consent guard | LLM-key guard, Gemini hooks and the fresh guard |
-| Provider | Human wait, provider/turn stall, and turn outcome readers | Dashboard tmux observation, runtime HTTP and operator confirmation |
-| Installer | Claude settings and MCP config mergers | Install, uninstall, runtime defaults and permissions |
-| OS contracts | Windows process and spawn catalog helpers | Portable startup on Windows, dashboard and mobile spawn |
+The selector looks for platform guards and inline skip reasons in the source.
+If a helper hides a macOS requirement, add this line to the affected test file:
 
-The full workflow covers mixed areas, added, renamed or deleted files other
-than documentation, changed file types, runtime instructions, shared code,
-and unavailable or ambiguous diffs or test paths. Instruction templates and
-skill definitions run the full suite because the installer and runtime read
-them as input: `claude/CLAUDE.md`, `codex/AGENTS.md`,
-`templates/fresh/{claude/CLAUDE,codex/AGENTS}.md`,
-`bin/lib/harness_instructions.md`, `skills/*/SKILL.md` and the package
-metadata read when a distribution is built, including
-`integrations/codex_app/README.md`. So is `docs/agentstack-mail.en.md`, which
-tests parse. The WSL anchor and configuration
-helpers, the Codex App MCP server and its launcher also use the full workflow
-because they support multiple components.
-The `selected tests passed` check verifies each planned job, including each
-macOS Python version individually.
-PRs and pushes to `master` use Python 3.12 on macOS when that job runs.
-Pushes to `master`, the daily run at 18:17 UTC, and manual dispatch run all
-suites on the existing platforms. The daily and manual runs test Python 3.11,
-3.12 and 3.14 on macOS.
+```python
+# ci: macos
+```
 
-Shadow verification is on by default. For a scoped code change, the macOS
-runner records both pytest timings and failures outside the selection in the
-workflow summary. Cases recorded only as skipped are excluded. The
-aggregate check records the results of the other platform jobs. After reviewing
-those comparisons, maintainers can set the repository Actions variable
-`ORRERY_CI_SHADOW` to `off` to use the selected scope for PRs.
+Each Ubuntu shard checks its JUnit skip messages against the selection.
+A recognized macOS skip in an omitted file fails the check. The summary
+counts selected files and matching Ubuntu skips. This count excludes tests
+that do not report a recognizable reason. An empty or failed selection, or
+a base revision without the selector, triggers all four macOS shards.
+
+The `selected tests passed` check requires both suites on code PRs.
+Pushes to `master`, daily runs at 18:17 UTC and manual runs keep the full
+macOS suite. Daily and manual runs also cover Python 3.11 and 3.14.
+Before releasing, verify that all four macOS shards passed on the exact
+commit to be tagged.
 
 Each PR and push shard that runs the full macOS suite also summarizes its existing
 JUnit report. The first estimate counts failures in files with no OS marker in

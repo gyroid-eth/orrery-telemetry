@@ -20,7 +20,7 @@ def test_daily_and_manual_runs_add_independent_macos_jobs():
     for job in ("tests", "secret-service-linux", "pane-frame-replay", "portable-startup", "watcher-linux"):
         assert "    if: ${{ !cancelled() && !github.event.pull_request.draft && " in jobs[job]
     primary = jobs["tests"]
-    assert "    name: tests (python 3.12, shard ${{ matrix.shard }}/4)\n" in primary
+    assert "    name: tests (python 3.12, shard ${{ matrix.shard }}/${{ needs.docs.outputs.mac_files && 1 || 4 }})\n" in primary
     assert "    needs: docs\n" in primary
     assert "    runs-on: macos-latest\n" in primary
     assert '      PYTHON_VERSION: "3.12"\n' in primary
@@ -29,26 +29,26 @@ def test_daily_and_manual_runs_add_independent_macos_jobs():
         "    strategy:\n"
         "      fail-fast: false\n"
         "      matrix:\n"
-        "        shard: [1, 2, 3, 4]\n"
+        "        shard: ${{ fromJSON(needs.docs.outputs.mac_files && '[1]' || '[1,2,3,4]') }}\n"
     ) in primary
-    assert "    steps: &macos_steps\n" in primary
+    assert "    steps: &suite_steps\n" in primary
     assert "          python-version: ${{ env.PYTHON_VERSION }}\n" in primary
 
     step_parts = re.split(r"^      - name: (.+)\n", primary, flags=re.MULTILINE)[1:]
     steps = dict(zip(step_parts[::2], step_parts[1::2]))
-    assert "        id: selected\n" in steps["Run the selected area tests and dashboard smoke tests"]
     for step_name in (
-        "Run the selected area tests and dashboard smoke tests",
         "Run S1 terminal submission on macOS",
         "Build and inspect agentstack-mail distribution",
     ):
         if_line = re.search(r"^        if: (.+)$", steps[step_name], re.MULTILINE)
         assert if_line and "(matrix.shard || 1) == 1" in if_line[1], step_name
 
-    compare_if = re.search(
-        r"^        if: (.+)$", steps["Compare selected and full pytest reports"], re.MULTILINE,
-    )
-    assert compare_if and "!matrix.shard" in compare_if[1]
+    ubuntu = jobs["ubuntu-full"]
+    assert "    needs: docs" in ubuntu and "    runs-on: ubuntu-latest" in ubuntu
+    assert "github.event_name == 'pull_request'" in ubuntu and "needs.docs.outputs.scope != 'docs'" in ubuntu
+    assert "shard: [1, 2, 3, 4]" in ubuntu and "steps: *suite_steps" in ubuntu
+    assert "runner.os == 'Linux'" in steps["Audit Ubuntu skips against the macOS selection"]
+    assert "matrix.shard == 1" in steps["Test atomic Mail signal renames with FSEvents"]
     assert "          SHARD_INDEX: ${{ matrix.shard || '' }}\n" in steps["Run full tests"]
     assert "          SHARD_TOTAL: ${{ matrix.shard && 4 || '' }}\n" in steps["Run full tests"]
     assert "--dist loadfile --no-loadscope-reorder" in steps["Run full tests"]
@@ -61,7 +61,7 @@ def test_daily_and_manual_runs_add_independent_macos_jobs():
         assert f'      PYTHON_VERSION: "{version}"\n' in job
         assert "    strategy:" not in job
         assert "    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}\n" in job
-        assert "    steps: *macos_steps\n" in job
+        assert "    steps: *suite_steps\n" in job
 
     assert not re.search(r"\b(mapfile|readarray)\b", workflow)
 
