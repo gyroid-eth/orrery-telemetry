@@ -878,7 +878,7 @@ async function poll(){
  if(!loadingSettled&&!loadingFailed&&!loadingTimer)startLoading('loading snapshot…');
  const controller=new AbortController(),windowAtStart=desiredWindow;active=controller;
  const timeout=setTimeout(()=>controller.abort(),8000);
- let nextDelay=10000;
+ let nextDelay=13000;
  try{
   const response=await fetch('/view/snapshot?window='+windowAtStart,{signal:controller.signal,cache:'no-store',credentials:'same-origin',referrerPolicy:'no-referrer'});
   if(response.status===503){
