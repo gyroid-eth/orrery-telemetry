@@ -244,6 +244,8 @@ codex_launch_path() {
     local launch_path="$HOME/.local/bin:$PATH" extra candidate
     # No candidate yet: the same function supplies the discovery PATH.
     if [[ -z "$bin" ]]; then
+        # zsh aborts on unmatched globs under default NOMATCH; keep null_glob local.
+        [[ -z "${ZSH_VERSION:-}" ]] || setopt local_options null_glob
         extra="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.nodebrew/current/bin:/opt/homebrew/bin:/usr/local/bin"
         for candidate in "${NVM_DIR:-$HOME/.nvm}"/versions/node/*/bin; do
             [[ -d "$candidate" ]] && extra="$extra:$candidate"

@@ -2957,7 +2957,8 @@ PY
   [[ "$DRY_RUN" != true ]] || args+=(--dry-run)
   local output="" status=0
   if [[ -n "${CHILD_SHELL:-}" && -x "${CHILD_SHELL:-}" && -n "${CODEX_CHILD_PATH_SETUP:-}" ]]; then
-    output="$("$CHILD_SHELL" -lc "$CODEX_CHILD_PATH_SETUP"'; exec "$0" "$@"' \
+    output="$(env AGENTSTACK_CODEX_BIN="$CODEX_BIN_SETTING" \
+      "$CHILD_SHELL" -lc "$CODEX_CHILD_PATH_SETUP"'; exec "$0" "$@"' \
       "$SCRIPT_DIR/install-codex-app-integration.sh" "${args[@]}")" || status=$?
   else
     output="$("$SCRIPT_DIR/install-codex-app-integration.sh" "${args[@]}")" || status=$?
