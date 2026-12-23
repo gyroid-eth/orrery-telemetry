@@ -749,6 +749,7 @@ def test_only_allowlisted_fixed_portraits_get_private_caching(reader):
         ('/portraits/NotAnAsset.png', 404),
         ('/portraits/Curie.png?v=1', 404),
         ('/icons/orbit-192.png', 200),
+        ('/icons/orbit-badge-96.png', 200),
     ):
         status, headers, _ = request(port, path)
         assert status == expected and headers['Cache-Control'] == 'no-store'

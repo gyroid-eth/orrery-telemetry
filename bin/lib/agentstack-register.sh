@@ -561,13 +561,15 @@ ags_load_registration_token() {
 }
 
 ags_store_registration_token() {
-  local agent_name="$1" registration_token="$2" runtime_dir token_file
+  local agent_name="$1" registration_token="$2" runtime_dir token_file tmp_file
   [[ -n "$agent_name" && -n "$registration_token" ]] || return 0
   runtime_dir="$(ags_registration_runtime_dir)"
   token_file="$(ags_registration_token_file "$agent_name")" || return 1
   mkdir -p "$runtime_dir" || return 1
-  ( umask 077 && printf '%s' "$registration_token" > "$token_file" ) || return 1
-  chmod 600 "$token_file" 2>/dev/null || true
+  tmp_file="$(mktemp "${token_file}.XXXXXX")" || return 1
+  printf '%s' "$registration_token" > "$tmp_file" && mv -f "$tmp_file" "$token_file" && return 0
+  rm -f "$tmp_file"
+  return 1
 }
 
 # Record that ORRERY Mail granted a different identity than the one requested.

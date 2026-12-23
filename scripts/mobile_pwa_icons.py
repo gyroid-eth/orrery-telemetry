@@ -23,6 +23,10 @@ def main():
         data=subprocess.run(['rsvg-convert','-w',str(size),'-h',str(size)],input=ET.tostring(canvas),
                             check=True,capture_output=True).stdout
         (output/filename).write_bytes(data)
+    badge=(ROOT/'dashboard/assets/orbit-badge.svg').read_bytes()
+    data=subprocess.run(['rsvg-convert','-w','96','-h','96'],input=badge,
+                        check=True,capture_output=True).stdout
+    (output/'orbit-badge-96.png').write_bytes(data)
 
 
 if __name__=='__main__':main()

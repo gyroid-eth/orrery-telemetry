@@ -15,6 +15,7 @@ import child_tools
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("name")
+    parser.add_argument("--model", help="resume the same conversation on another model of the same harness")
     parser.add_argument("--base", choices=["default", "mail-only"])
     parser.add_argument("--tools", action="append")
     parser.add_argument("--clear-tools", action="store_true")
@@ -23,6 +24,8 @@ def main():
     if args.clear_tools and args.tools:
         parser.error("--clear-tools and --tools cannot be combined")
     body = {"session": args.name}
+    if args.model is not None:
+        body["model"] = args.model
     if args.base is not None:
         body["base"] = args.base
     try:

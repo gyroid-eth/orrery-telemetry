@@ -103,10 +103,11 @@ ERRORS = frozenset({
 
 class HistoryUnavailable(ValueError):
     """A fixed public error code with an optional fixed-format reason code."""
-    def __init__(self, code, reason_code=''):
+    def __init__(self, code, reason_code='', *, closed=False):
         super().__init__(code if code in ERRORS else 'history_unavailable')
         self.code = str(self)
         self.reason_code = reason_code if isinstance(reason_code, str) and REASON_CODE.fullmatch(reason_code) else ''
+        self.closed = closed
 
 
 def encode(payload):
@@ -996,7 +997,7 @@ class HistoryClient:
                 reason = 'connection_refused' if isinstance(exc, ConnectionRefusedError) else 'connection'
             elif isinstance(exc, http.client.HTTPException):
                 reason = 'protocol'
-            raise HistoryUnavailable('history_slow' if timed_out else 'history_unavailable') from None
+            raise HistoryUnavailable('history_slow' if timed_out else 'history_unavailable', closed=reason == 'connection_refused') from None
         finally:
             if timer is not None:
                 timer.cancel()

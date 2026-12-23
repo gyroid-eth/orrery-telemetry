@@ -62,7 +62,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/mail-watcher-health` | none | watcher / signal health |
 | GET | `/portrait` | `name`, `hi` | PNG or fallback SVG |
 | GET | `/assets/<file>` | `.svg` / `.png` basename | static asset |
-| POST | `/api/jump` | `{session, open?, base?, tools?, resume_expected?}` | open / focus / resume action |
+| POST | `/api/jump` | `{session, open?, model?, base?, tools?, resume_expected?}` | open / focus / resume action |
 | POST | `/api/exit` | `{session}` | graceful exit action |
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
@@ -780,6 +780,18 @@ Only basenames immediately under `dashboard/assets` are served. Allowed extensio
 
 File reservations end when the agent exits, and a resume does not bring them back. The first Mail notice after a resume ends with one line that asks the agent to reserve its files again.
 
+### Resume on another model
+
+With `model`, a stopped child resumes the same conversation under the same name on another model of its harness: Claude Code, Codex, Antigravity, dsh or Hermes. The command is `agentstack-resume <name> --model <model>`.
+
+- An open agent is refused. Close it with `/api/exit` first.
+- A model that cannot be chosen is refused before the start, by the same checks as New Agent.
+- After a failed start the agent stays closed, and its model and effort settings go back to what they were.
+- Effort becomes the new model's default. `effort` in the response is the value passed at the start, or `default` when the CLI picks it, as it always does for Claude Code and Codex. A later resume without `model` stays on the new model. The exception is Claude Code closed before its first turn on the new model: it goes back to the previous one.
+- If Claude Code starts in manual mode, where it asks before acting, the response says so in `warning`. This happens on models without auto mode.
+- For an older model, Codex can offer a newer one and wait for a choice.
+- The status line in dsh's own terminal keeps the previous model name until the next resume.
+
 ### Approval settings in API 83
 
 **New dsh agents default to Full access when no mode is configured.** Tools can write outside the workspace with your operating system permissions. Choose Workspace in New Agent or set `AGENTSTACK_DSH_APPROVAL_MODE=workspace-write` in env.sh to restrict writes. Existing conversations keep their saved mode. Older records without a mode resume in Workspace. Hermes defaults are unchanged.
@@ -946,6 +958,10 @@ API 71 adds optional `dsh_approval_mode` to New Agent and `POST /api/spawn` for 
 - `workspace-write` limits writes. dsh asks for approval when a tool needs to widen its sandbox, for example to write outside the working directory.
 - `auto-review` loads the experimental reviewer and starts in Workspace mode. Run `/permission auto` in dsh to activate it. The reviewer adds a model request per supported tool call. Approved calls execute without the dsh sandbox. A reviewer denial asks the operator for approval.
 - `danger-full-access` is the default for new launches. It disables the dsh sandbox and approval prompts. Tools run with the OS user's permissions.
+
+<a id="dsh-worktree-git"></a>
+
+A dsh child launched in a worktree with `workspace-write` also needs approval for `git add` and `git commit`. A worktree keeps its Git data in the source repository's `.git`, which is outside the working directory. Codex children are launched with that `.git` as an extra writable directory, so they can commit in `workspace-write`. The current dsh has no setting for extra writable directories. Have the parent commit, or launch the child with `danger-full-access`.
 
 Managed resume restores the saved launch choice. Auto review resumes active when the native session recorded Auto as its current preset. Otherwise it starts in Workspace mode. Run `/permission auto` again in a new session.
 

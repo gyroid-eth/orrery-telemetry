@@ -13,7 +13,7 @@ from test_mobile_relay import Store, request, serving
 from mobile_reader_browser import phone  # noqa: F401
 
 ROOT=Path(__file__).resolve().parents[1]
-ASSETS=['/manifest.webmanifest','/icons/orbit-192.png','/icons/orbit-512.png','/icons/orbit-maskable-512.png','/icons/apple-touch-icon.png']
+ASSETS=['/manifest.webmanifest','/icons/orbit-192.png','/icons/orbit-512.png','/icons/orbit-maskable-512.png','/icons/apple-touch-icon.png','/icons/orbit-badge-96.png']
 
 
 @pytest.mark.parametrize('path',ASSETS)
@@ -43,8 +43,13 @@ def test_manifest_and_icons_pass_the_existing_owner_admission(path):
                 import io
                 assert response.getheader('Content-Type')=='image/png'
                 with Image.open(io.BytesIO(body)) as image:
-                    side=192 if '192' in path else 180 if 'apple' in path else 512
+                    side=192 if '192' in path else 180 if 'apple' in path else 96 if 'badge' in path else 512
                     assert image.size==(side,side)
+                    if 'badge' in path:
+                        rgba=image.convert('RGBA')
+                        assert all(rgba.getpixel((x,y))[3]==0 for x in (0,side-1) for y in (0,side-1))
+                        visible={p[:3] for _,p in rgba.getcolors(side*side) if p[3]>0}
+                        assert len(visible)==1
         finally:connection.close()
 
 

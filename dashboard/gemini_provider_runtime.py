@@ -287,11 +287,22 @@ def _fixed_effort(model: str) -> bool:
     return model == "gemini-pro-orchestrator" or model.startswith("gemini-pro-orchestrator-")
 
 
+def _default_effort(levels: list[str]) -> str:
+    return "high" if "high" in levels else (levels[0] if levels else "")
+
+
+def _model_effort(model: str, models: list[str]) -> str:
+    """The effort that goes with a model when nobody chose one: its own suffix, or New Agent's default."""
+    levels = _derive_efforts([*models, model])[0][model]
+    suffix = model.rpartition("-")[2]
+    return suffix if suffix in levels else _default_effort(levels)
+
+
 def _catalog_item(models: list[str], *, model_source: str = "bundled") -> dict:
     cli_available = bool(_gemini_cli())
     model_efforts, efforts = _derive_efforts(models)
     first_efforts = model_efforts.get(models[0], ()) if models else ()
-    effort_default = "high" if "high" in first_efforts else (first_efforts[0] if first_efforts else "")
+    effort_default = _default_effort(first_efforts)
     return {
         "id": PROVIDER_ID,
         "label": "Antigravity",
@@ -857,11 +868,11 @@ def _install_catalog(base: Any, integration: _Integration) -> None:
 def _install_spawn(base: Any, integration: _Integration) -> None:
     original = base.do_spawn
 
-    def do_spawn(payload: dict) -> dict:
+    def do_spawn(payload: dict, *, model_only: bool = False) -> dict:
         raw_provider = payload.get("provider") if isinstance(payload, dict) else None
         if not isinstance(raw_provider, str) or raw_provider.strip().lower() != PROVIDER_ID:
             # Claude, Codex, and malformed payloads keep the canonical path.
-            return original(payload)
+            return original(payload, **({"model_only": True} if model_only else {}))
 
         unavailable = base._spawn_unavailable_error()
         if unavailable:
@@ -903,7 +914,7 @@ def _install_spawn(base: Any, integration: _Integration) -> None:
 
         if not permitted(model):
             return {"ok": False, "error": f"model not allowed for provider gemini: {model}"}
-        effort = str(payload.get("effort") or "").strip().lower()
+        effort = _model_effort(model, models) if model_only else str(payload.get("effort") or "").strip().lower()
         if _fixed_effort(model):
             if effort:
                 return {"ok": False, "error": f"effort is fixed for Gemini model: {model}"}
@@ -946,6 +957,8 @@ def _install_spawn(base: Any, integration: _Integration) -> None:
                         f"model not allowed for provider gemini at effort {effort}: {resolved_model}"
                     )}
                 model = resolved_model
+        if model_only:
+            return {"ok": True, "model": model, "effort": effort}
         if request["standalone"]:
             if payload.get("resources") not in (None, ""):
                 return {"ok": False, "error": "resources require a parent for provider gemini"}

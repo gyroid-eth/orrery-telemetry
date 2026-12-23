@@ -144,12 +144,10 @@ def test_private_text_never_enters_preview(text):assert push.preview(text)==''
 def test_plain_preview_is_bounded():assert len(push.preview('Result is ready. '*100))==600
 
 
-@pytest.mark.parametrize('reason',['unknown_demo','unsupported_demo','sleep','generation','missing_agent'])
-def test_unknown_demo_resume_generation_and_lost_roster_reset_baseline(env,reason):
+@pytest.mark.parametrize('reason',['sleep','generation','missing_agent'])
+def test_resume_generation_and_lost_roster_reset_baseline(env,reason):
     env.tick();env.tick('work');env.state['events'].append(dict(id='new',role='assistant',kind='text',text='Done.'))
-    if reason=='unknown_demo':env.state['demo']=None;env.tick();env.state['demo']=False
-    elif reason=='unsupported_demo':env.state['demo_supported']=False;env.tick();env.state['demo_supported']=True
-    elif reason=='sleep':env.state['now']+=60
+    if reason=='sleep':env.state['now']+=60
     elif reason=='generation':env.agent['_generation']=42
     else:env.state['agents']=[];env.tick();env.state['agents']=[env.agent]
     env.tick('wait',3);assert not env.state['calls']
@@ -372,17 +370,17 @@ def test_sleep_inside_presend_demo_check_sends_nothing(env):
     def demo():
         nonlocal checks
         checks+=1
-        if checks==2:env.state['now']+=300
+        env.state['now']+=300
         return {'supported':True,'on':False}
     env.service.demo=demo;env.tick()
-    assert checks==2 and not env.state['calls'] and not env.service.previous and not env.service.pending
+    assert checks==1 and not env.state['calls'] and not env.service.previous and not env.service.pending
 
 
 def test_pending_expiry_uses_each_sends_current_time(env):
     # Keep the current roster fresh while a prior retry reaches its own TTL.
     env.state['code']=503;env.tick();env.tick('ask',2)
     for event in env.service.pending.values():
-        event['created']=env.state['now']-110;event['due']=env.state['now']
+        event['created']=env.state['now']-113;event['due']=env.state['now']
     def demo():env.state['now']+=3;return {'supported':True,'on':False}
     env.service.demo=demo;env.tick()
     assert len(env.state['calls'])==1 and not env.service.pending
@@ -502,27 +500,296 @@ def test_presend_demo_state_controls_preview_and_display_name(env,observed_on):
     def demo():
         nonlocal checks
         checks+=1
-        return dict(supported=True,on=observed_on if checks==1 else not observed_on,
+        return dict(supported=True,on=not observed_on,
                     words=['SampleAgent'],identity=dict(users=['viewer'],hosts=['viewer-host']))
     env.service.demo=demo;env.tick()
-    assert checks==2 and len(env.state['calls'])==1
+    assert checks==1 and len(env.state['calls'])==1
     payload=env.state['calls'][0][1]
     assert payload['body']==('A new answer.' if observed_on else '')
     assert payload['title']==('SampleAgent' if observed_on else '*'*11)+' — Work finished'
     assert payload['agent']=='SampleAgent'
 
 
-@pytest.mark.parametrize('phase',['observe','presend'])
-@pytest.mark.parametrize('invalid',[None,[],{},dict(supported=False,on=True),dict(supported=True,on=None),dict(supported=1,on=False),dict(supported=True,on=0)])
-def test_unknown_or_unsupported_demo_still_suppresses_and_resets(env,phase,invalid):
-    env.tick();env.tick('ask');checks=0
+@pytest.mark.parametrize('invalid',[
+    None,[],{},dict(supported=False,on=True),dict(supported=True,on=None),
+    dict(supported=1,on=False),dict(supported=True,on=0),
+    TimeoutError('demo_timeout'),ConnectionResetError('demo_reset'),
+    ValueError('http_503'),TypeError('bad_demo'),
+])
+def test_unknown_or_unsupported_demo_sends_masked_without_reset(env,invalid):
+    env.save(previews=True);env.tick();env.tick('ask');checks=0
     def demo():
         nonlocal checks
         checks+=1
-        return dict(supported=True,on=False) if phase=='presend' and checks==1 else invalid
+        if isinstance(invalid,BaseException):raise invalid
+        return invalid
     env.service.demo=demo;env.tick()
-    assert not env.state['calls'] and not env.service.pending and not env.service.previous
-    assert checks==(2 if phase=='presend' else 1)
+    assert len(env.state['calls'])==1
+    payload=env.state['calls'][0][1]
+    assert payload['title']=='SampleAgent — Reply needed'
+    assert payload['body']=='Approval requested'
+    assert payload['agent']=='SampleAgent'
+    assert env.service.previous and not env.service.pending
+    assert checks==1
+    env.tick(count=2)
+    env.service.demo=lambda:dict(supported=True,on=False)
+    env.tick(count=2)
+    assert len(env.state['calls'])==1
+
+
+def test_idle_tick_never_probes_demo(env):
+    checks=[]
+    env.service.demo=lambda:checks.append(1) or dict(supported=True,on=False)
+    env.tick(count=3)
+    assert checks==[]
+
+
+@pytest.mark.parametrize('failure',[None,dict(supported=False,on=False),TimeoutError('demo_timeout'),ValueError('http_503')])
+def test_unknown_demo_preserves_work_baseline_and_hides_preview(env,failure):
+    env.save(previews=True);env.tick();env.tick('work')
+    old=env.service.previous[push.identity(env.agent)];baseline=old['baseline']
+    def demo():
+        if isinstance(failure,BaseException):raise failure
+        return failure
+    env.service.demo=demo
+    env.state['events'].append(dict(id='new',kind='text',role='assistant',text='Private finished text.'))
+    env.tick('wait',2)
+    assert env.service.previous[push.identity(env.agent)] is old and old['baseline']==baseline
+    assert len(env.state['calls'])==1
+    payload=env.state['calls'][0][1]
+    assert payload['title']=='SampleAgent — Work finished' and payload['body']==''
+    assert payload['agent']=='SampleAgent'
+    env.service.demo=lambda:dict(supported=True,on=False)
+    env.tick(count=3)
+    assert len(env.state['calls'])==1
+
+
+def test_flapping_demo_keeps_single_pending_retry_and_delivers_once(env):
+    env.save(previews=True);env.state['code']=503
+    sequence=[False,None,True,TimeoutError('timeout'),False]
+    index=[0]
+    def demo():
+        value=sequence[index[0]%len(sequence)];index[0]+=1
+        if isinstance(value,BaseException):raise value
+        return dict(supported=True,on=value)
+    env.service.demo=demo
+    env.tick();env.tick('work')
+    env.state['events'].append(dict(id='new',kind='text',role='assistant',text='Private question.'))
+    env.tick('question',2)
+    pending=next(iter(env.service.pending.values()));token=pending['token'];created=pending['created']
+    old=env.service.previous[push.identity(env.agent)]
+    env.tick()
+    assert next(iter(env.service.pending.values())) is pending
+    assert pending['token']==token and pending['created']==created
+    assert env.service.previous[push.identity(env.agent)] is old
+    env.state['code']=201;env.service.demo=lambda:None
+    env.tick(count=2)
+    assert not env.service.pending and token in env.service.sent
+    assert env.state['calls'][-1][1]['title']=='SampleAgent — Reply needed'
+    assert env.state['calls'][-1][1]['body']=='Question'
+    before=len(env.state['calls'])
+    env.service.demo=lambda:dict(supported=True,on=False)
+    env.tick(count=3)
+    assert len(env.state['calls'])==before
+
+
+def test_continuous_unknown_demo_delivers_work_finished_and_sticker_once(env):
+    env.save(previews=True)
+    env.service.demo=lambda:dict(supported=False,on=False)
+    page=dict(status=200,revision=1,items=[])
+    env.service.stickers=lambda:page
+    env.service.sticker_pending=lambda key:dict(status=200,pending=True)
+    env.tick();env.tick('work')
+    page.update(revision=2,items=[dict(revision=2,key='a'*32,question='Private sticker question')])
+    env.state['events'].append(dict(id='new',kind='text',role='assistant',text='Private answer.'))
+    env.tick('wait',2)
+    sticker_calls=[p for _,p in env.state['calls'] if p.get('kind')=='sticker']
+    work_calls=[p for _,p in env.state['calls'] if p.get('kind')!='sticker']
+    assert len(sticker_calls)==1
+    assert sticker_calls[0]==dict(kind='sticker',title='ORRERY',body='Reply needed',tag=sticker_calls[0]['tag'])
+    assert len(work_calls)==1
+    assert work_calls[0]['title']=='SampleAgent — Work finished' and work_calls[0]['body']==''
+    env.service.demo=lambda:dict(supported=True,on=False)
+    env.tick(count=3)
+    assert len(env.state['calls'])==2
+
+
+def test_unknown_demo_is_probed_at_most_once_per_tick(env):
+    env.save(previews=True);_,sub=recipient('b')
+    env.service.call('save',dict(subscription=sub,agent='SampleAgent',reply_needed=True,finished=False,previews=True))
+    page=dict(status=200,revision=1,items=[])
+    env.service.stickers=lambda:page
+    env.service.sticker_pending=lambda key:dict(status=200,pending=True)
+    env.tick();env.tick('ask')
+    page.update(revision=2,items=[dict(revision=2,key='b'*32,question='Private sticker')])
+    checks=[]
+    def failing_demo():checks.append(1);raise TimeoutError('demo_timeout')
+    env.service.demo=failing_demo
+    env.tick()
+    assert len(checks)==1
+    assert len(env.state['calls'])==4
+    for _,payload in env.state['calls']:
+        if payload.get('kind')=='sticker':
+            assert payload['title']=='ORRERY' and payload['body']=='Reply needed'
+        else:
+            assert payload['title']=='SampleAgent — Reply needed' and payload['body']=='Approval requested'
+
+
+def test_presend_demo_failure_reuses_masked_fallback_for_remaining_devices(env):
+    env.save(previews=True)
+    for suffix in ('b','c'):
+        _,sub=recipient(suffix)
+        env.service.call('save',dict(subscription=sub,agent='SampleAgent',reply_needed=True,finished=False,previews=True))
+    env.tick();env.tick('ask')
+    checks=[]
+    def demo():
+        checks.append(1)
+        if len(checks)==1:return dict(supported=True,on=False)
+        raise TimeoutError('demo_timeout')
+    env.service.demo=demo
+    env.tick()
+    assert len(checks)==2
+    assert len(env.state['calls'])==3
+    assert env.state['calls'][0][1]['title']=='SampleAgent — Reply needed'
+    assert all(p['title']=='SampleAgent — Reply needed' and p['body']=='Approval requested' for _,p in env.state['calls'][1:])
+
+
+@pytest.mark.parametrize('failure',[None,TimeoutError('demo_timeout')])
+def test_sleep_inside_failing_demo_check_resets_and_sends_nothing(env,failure):
+    env.tick();env.tick('ask')
+    checks=0
+    def demo():
+        nonlocal checks
+        checks+=1
+        env.state['now']+=300
+        if isinstance(failure,BaseException):raise failure
+        return failure
+    env.service.demo=demo
+    env.tick()
+    assert checks==1 and not env.state['calls'] and not env.service.previous and not env.service.pending
+
+
+def test_closed_cockpit_demo_client_delivers_masked_notification(env):
+    import socket
+    sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
+    env.save(previews=True)
+    env.service.demo=relay.DemoClient(port).status
+    env.tick();env.tick('ask',2)
+    assert len(env.state['calls'])==1
+    payload=env.state['calls'][0][1]
+    assert payload['title']=='SampleAgent — Reply needed'
+    assert payload['body']=='Approval requested'
+    assert payload['agent']=='SampleAgent'
+
+
+@pytest.mark.parametrize('close_at',['mid_work','start'])
+def test_closed_cockpit_delivers_bodyless_work_finished_once_and_recovers(env,close_at):
+    import socket
+    from dashboard import mobile_history
+    sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
+    hist_closed=mobile_history.HistoryClient(port).page
+    demo_closed=relay.DemoClient(port).status
+    hist_open=env.service.history
+    demo_open=env.service.demo
+    env.save(previews=True)
+    if close_at=='start':
+        env.service.history=hist_closed
+        env.service.demo=demo_closed
+    env.tick();env.tick('work')
+    if close_at=='start':
+        assert env.service.previous[push.identity(env.agent)]['baseline'] is None
+    else:
+        env.service.history=hist_closed
+        env.service.demo=demo_closed
+    env.state['events'].append(dict(id='new',kind='text',role='assistant',text='Private done text.'))
+    env.tick('wait',2)
+    # (a)/(b) Work finished arrives once without body while cockpit is closed.
+    assert len(env.state['calls'])==1
+    payload=env.state['calls'][0][1]
+    assert payload['title']=='SampleAgent — Work finished'
+    assert payload['body']==''
+    assert payload['agent']=='SampleAgent'
+    # (c) Reopening cockpit while still waiting does not send a second notification.
+    env.service.history=hist_open
+    env.service.demo=demo_open
+    env.tick(count=3)
+    assert len(env.state['calls'])==1
+    # (d) Next work turn after recovery delivers normally with preview.
+    env.tick('work')
+    env.state['events'].append(dict(id='next',kind='text',role='assistant',text='Next finished text.'))
+    env.tick('wait',2)
+    assert len(env.state['calls'])==2
+    assert env.state['calls'][1][1]['title']=='SampleAgent — Work finished'
+    assert env.state['calls'][1][1]['body']=='Next finished text.'
+
+
+@pytest.mark.parametrize('code',['history_slow','history_unavailable','history_unreadable'])
+def test_non_closed_history_errors_do_not_send_work_finished(env,code):
+    from dashboard import mobile_history
+    env.save(previews=True);env.tick();env.tick('work')
+    def fail(_name):
+        raise mobile_history.HistoryUnavailable(code)
+    env.service.history=fail
+    env.tick('wait',5)
+    assert env.state['calls']==[]
+
+
+def test_slow_history_reads_stop_before_staleness_and_keep_reply_needed(env):
+    from dashboard import mobile_history
+    agents=[
+        dict(env.agent,name='Slow0',mail_agent_id=1,act_state='wait'),
+        dict(env.agent,name='Slow1',mail_agent_id=2,act_state='wait'),
+        dict(env.agent,name='AskAgent',mail_agent_id=3,act_state='wait'),
+    ]
+    env.state['agents']=agents
+    for agent in agents:
+        env.service.call('save',dict(subscription=env.sub,agent=agent['name'],reply_needed=True,finished=True,previews=False))
+    env.tick()
+    agents[2]['act_state']='ask'
+    env.tick()
+    reads=[]
+    def slow_history(name):
+        reads.append(name)
+        env.state['now']+=15
+        raise mobile_history.HistoryUnavailable('history_slow')
+    def slow_demo():
+        env.state['now']+=2
+        raise TimeoutError('demo_timeout')
+    env.service.history=slow_history
+    env.service.demo=slow_demo
+    agents[0]['act_state']=agents[1]['act_state']='work'
+    env.tick()
+    assert len(env.state['calls'])==1
+    assert len(reads)==1
+    assert env.state['calls'][0][1]['title']=='AskAgent — Reply needed'
+    assert env.state['calls'][0][1]['body']=='Approval requested'
+
+
+def test_closed_cockpit_delivers_work_finished_for_more_than_eight_agents(env):
+    from dashboard import mobile_history
+    agents=[dict(env.agent,name=f'Agent{i}',mail_agent_id=i+1,act_state='wait') for i in range(12)]
+    env.state['agents']=agents
+    for agent in agents:
+        env.service.call('save',dict(subscription=env.sub,agent=agent['name'],reply_needed=False,finished=True,previews=False))
+    reads=[]
+    def closed_history(name):
+        reads.append(name)
+        raise mobile_history.HistoryUnavailable('history_unavailable',closed=True)
+    env.service.history=closed_history
+    env.service.demo=lambda:None
+    env.tick()
+    for agent in agents:agent['act_state']='work'
+    env.tick()
+    reads.clear()
+    for agent in agents:agent['act_state']='wait'
+    env.tick(count=2)
+    wait_reads=len(reads)
+    env.tick(count=3)
+    titles={p['title'] for _,p in env.state['calls']}
+    assert len(env.state['calls'])==12
+    assert wait_reads==2
+    assert titles=={f'Agent{i} — Work finished' for i in range(12)}
+    assert all(p['body']=='' for _,p in env.state['calls'])
 
 
 def test_demo_is_rechecked_for_each_device_in_the_same_tick(env):

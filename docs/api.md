@@ -63,7 +63,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/mail-watcher-health` | なし | watcher / signal health |
 | GET | `/portrait` | `name`, `hi` | PNG または fallback SVG |
 | GET | `/assets/<file>` | `.svg` / `.png` の basename | static asset |
-| POST | `/api/jump` | `{session, open?, base?, tools?, resume_expected?}` | open / focus / resume action |
+| POST | `/api/jump` | `{session, open?, model?, base?, tools?, resume_expected?}` | open / focus / resume action |
 | POST | `/api/exit` | `{session}` | graceful exit action |
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
@@ -793,6 +793,18 @@ overlay、高解像度 bundle、64px bundle の順で PNG を探します。安�
 
 ファイルの予約は終了したときに外れ、再開しても戻りません。再開後の最初の Mail 通知の末尾に、取り直すよう 1 行付きます。
 
+### 別のモデルで再開する
+
+終了した子を `model` 付きで再開すると、同じ名前と会話のまま、同じハーネスの別のモデルで始まります。Claude Code・Codex・Antigravity・dsh・Hermes で使えます。コマンドは `agentstack-resume <名前> --model <モデル>` です。
+
+- 開いている agent は断ります。先に `/api/exit` で終了します
+- 選べないモデルは、起動の前に断ります。New Agent と同じ検査です
+- 起動に失敗したときは閉じたままで、モデルと effort の設定は元に戻ります
+- effort は新しいモデルの既定になります。応答の `effort` に、起動に渡した値が出ます。CLI の既定に任せたときは `default` で、Claude Code と Codex はいつもこちらです。次に `model` なしで再開しても、新しいモデルのままです。ただし Claude Code は、切り替えた後に一度も話さずに閉じると、前のモデルに戻ります
+- Claude Code が確認を求める設定（manual mode）で始まったときは、応答の `warning` に書きます。auto に対応しないモデルで起こります
+- Codex は、古いモデルを指定すると新しいモデルを勧める画面を出し、選ぶまで待つことがあります
+- dsh の端末の下の行は、次に再開するまで前のモデル名のままです
+
 ### API 83 の承認設定
 
 **新しい dsh は設定がなければ Full access で起動します。** OS ユーザーの権限で作業フォルダ外にも書き込めます。制限するには New Agent で Workspace を選ぶか、env.sh に `AGENTSTACK_DSH_APPROVAL_MODE=workspace-write` を設定します。既存の会話は保存値を維持し、古い記録に値がなければ Workspace を使います。Hermes の既定は変わりません。
@@ -959,6 +971,10 @@ API 71 では、New Agent または `POST /api/spawn` で `harness: "dsh"` を�
 - `workspace-write`は作業フォルダ外への書き込みなど、sandbox の拡張が必要な操作に承認を求めます。
 - `auto-review` は実験的な reviewer を読み込み、Workspace で開始します。dsh 内で `/permission auto` を実行すると、対象 tool 呼び出しごとにモデルへのリクエストを追加します。許可された操作は dsh の sandbox なしで実行され、reviewer が拒否した操作は人に承認を求めます。
 - `danger-full-access` （新規起動の既定）は dsh の sandbox と承認プロンプトを外します。操作は OS ユーザーの権限で実行されます。
+
+<a id="dsh-worktree-git"></a>
+
+`workspace-write` の dsh の子を worktree で起動すると、`git add` と `git commit` にも承認が必要です。worktree の git の記録は元のリポジトリの `.git` にあり、作業フォルダの外への書き込みになるためです。Codex の子はこの `.git` を書き込み先に加えて起動するので、`workspace-write` でも commit できます。現在の dsh には、書き込み先を加える設定がありません。commit は親が行うか、子を `danger-full-access` で起動してください。
 
 managed resume では保存した起動モードを復元します。Auto review は native 履歴に Auto が記録されていればそのセッションで復元し、それ以外は Workspace から開始します。新しいセッションでは改めて `/permission auto` を実行します。
 

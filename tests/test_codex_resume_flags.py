@@ -190,7 +190,7 @@ def _seed_child_identity(
     return child_home, token_file, before
 
 
-def _invoke_resume_entry(monkeypatch, tmp_path, project, runtime, *, registration_project=None):
+def _invoke_resume_entry(monkeypatch, tmp_path, project, runtime, *, registration_project=None, start=None):
     rollout = tmp_path / "rollout-session.jsonl"
     rollout.write_text(
         json.dumps({
@@ -239,7 +239,7 @@ def _invoke_resume_entry(monkeypatch, tmp_path, project, runtime, *, registratio
         "_launch_resume_tmux",
         lambda args, **kwargs: launched.append(args) or {"ok": True, "adapter": "fixture"},
     )
-    return server._do_resume_codex(AGENT), launched
+    return (start or server._do_resume_codex)(AGENT), launched
 
 
 def _resume_roots(flags: str) -> list[str]:

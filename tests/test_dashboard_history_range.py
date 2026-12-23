@@ -47,14 +47,14 @@ def test_build_agents_default_stays_thirty_days():
 
 def test_by_name_lookups_search_the_whole_history():
     src = (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8")
-    # Ordinary and tool-change Jump, effort changes, and the conversation-only
-    # Claude resume husk check use direct lookups. Confirmed Resume, the
+    # Ordinary, tool-change and model-change Jump, effort changes, and the
+    # conversation-only Claude resume husk check use direct lookups. Confirmed Resume, the
     # permission-change stopped pane check, and Kill pass a tmux snapshot.
     # Exit has one call in each form.
     # All look up one agent without a cutoff so old DECK cards remain actionable.
     # The lookup behavior is tested in test_agent_lookup.py.
     lookup = r"\blookup_agent\(\s*session\s*(?:,\s*sessions\s*=\s*sessions\s*)?\)"
-    assert len(re.findall(lookup, src)) == 9
+    assert len(re.findall(lookup, src)) == 10
     assert "for r in build_agents():" not in src
     assert "for r in build_agents(None)" not in src
 

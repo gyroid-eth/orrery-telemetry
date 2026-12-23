@@ -6,7 +6,7 @@ self.addEventListener('push',event=>{
  const sticker=value?.kind==='sticker';
  if(!value||!clean(value.title,160)||!clean(value.body,600)||typeof value.tag!=='string'||!/^[a-f0-9]{32}$/.test(value.tag))return;
  if(!sticker&&(typeof value.agent!=='string'||!/^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(value.agent)))return;
- event.waitUntil(self.registration.showNotification(value.title,{body:value.body,tag:value.tag,renotify:false,icon:'/icons/orbit-192.png',badge:'/icons/orbit-192.png',data:sticker?{kind:'sticker'}:{agent:value.agent}}));
+ event.waitUntil(self.registration.showNotification(value.title,{body:value.body,tag:value.tag,renotify:false,icon:'/icons/orbit-192.png',badge:'/icons/orbit-badge-96.png',data:sticker?{kind:'sticker'}:{agent:value.agent}}));
 });
 self.addEventListener('notificationclick',event=>{
  event.notification.close();const agent=event.notification.data?.agent;
