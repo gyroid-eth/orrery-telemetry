@@ -24,6 +24,7 @@ fail_prefix = re.compile(
 )
 
 def looks_failed(value):
+    # Text nested in a result is file content, not a verdict on the edit.
     if isinstance(value, dict):
         if value.get("error") not in (None, "", False):
             return True
@@ -32,9 +33,7 @@ def looks_failed(value):
             return True
         if value.get("success") is False:
             return True
-        return any(looks_failed(item) for item in value.values())
-    if isinstance(value, list):
-        return any(looks_failed(item) for item in value)
+        return any(looks_failed(item) for item in value.values() if isinstance(item, dict))
     if isinstance(value, str):
         return bool(fail_prefix.match(value.strip()))
     return False
