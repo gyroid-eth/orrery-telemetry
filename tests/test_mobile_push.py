@@ -93,6 +93,37 @@ def test_initial_snapshot_never_notifies(env,act):
     env.tick(act,5);assert env.state['calls']==[]
 
 
+@pytest.mark.parametrize('scenario',['turn_on_mid_task','relay_restart','gap_40s'])
+def test_first_seen_working_agent_notifies_on_completion(env,scenario):
+    if scenario=='turn_on_mid_task':
+        env.service.call('remove',{'subscription':env.sub})
+        env.tick('work',2)
+        env.save(finished=True,previews=False)
+        env.tick('work',2)
+    elif scenario=='relay_restart':
+        env.tick();env.tick('work',2)
+        restarted=push.PushService(
+            env.service.root,env.service.owner,env.service.origin,
+            env.service.roster,env.service.history,env.service.demo,
+            enabled=True,sender=env.service.sender,ready=lambda:True,clock=env.service.clock)
+        env.service=restarted
+        for _ in range(2):env.state['now']+=5;restarted.tick()
+    else:
+        env.tick();env.tick('work',2)
+        env.state['now']+=40;env.service.tick()
+        env.tick('work',2)
+    env.state['events'].append(dict(id='new',kind='text',role='assistant',text='Done.'))
+    env.agent['act_state']='wait'
+    for _ in range(3):env.state['now']+=5;env.service.tick()
+    assert [p['title'] for _,p in env.state['calls']]==['SampleAgent — Work finished']
+
+
+def test_first_seen_working_agent_without_new_reply_does_not_notify(env):
+    env.tick('work',2)
+    env.tick('wait',3)
+    assert env.state['calls']==[]
+
+
 @pytest.mark.parametrize('act',['ask','question'])
 def test_all_agent_reply_needed_debounced_and_once(env,act):
     env.save(finished=False);env.tick();env.tick(act)

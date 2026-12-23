@@ -572,16 +572,18 @@ class PushService:
                 old=self.previous.get(key)
                 watched=any(key in d['agents'] or d['reply_needed'] and d['previews'] for d in devices)
                 want_preview=any(d['reply_needed'] and d['previews'] for d in devices)
-                if (old and watched and act=='work' and (act!=old['act'] or old.get('baseline_pending'))
+                if ((old is None and watched and act=='work')
+                        or old and watched and act=='work' and (act!=old['act'] or old.get('baseline_pending'))
                         or old and watched and act=='wait' and old['armed']
                         or old and want_preview and act=='question' and old['count']<=2):
                     # All history uses share the same least-recently-read queue.
-                    reads.append((old.get('history_attempted',0),agent))
+                    reads.append(((old or {}).get('history_attempted',0),agent))
             for _,agent in sorted(reads,key=lambda item:item[0])[:8]:
                 if self.stop.is_set():return
                 if closed or self.clock()-observed>10:break
                 latest[agent['name']]=self._latest(agent['name'],require_tail=agent['act_state']!='work',closed=closed)
-                self.previous[identity(agent)]['history_attempted']=self.clock()
+                if identity(agent) in self.previous:
+                    self.previous[identity(agent)]['history_attempted']=self.clock()
                 if not self._fresh(observed):return
             if not self._fresh(observed):return
             with self.lock:self._observe(agents_slice,latest,unique=unique,closed=closed)
@@ -598,7 +600,18 @@ class PushService:
             current[key] = act
             old = self.previous.get(key)
             if old is None or old.get('generation')!=agent.get('_generation'):
-                self.previous[key] = {'act':act,'count':2,'armed':False,'baseline':None,'cycle':'initial','generation':agent.get('_generation')}
+                # Arm already-working agents with the current reply as baseline
+                # so notifications turned on mid-task, restarts, and gaps do not
+                # lose the finish event without notifying on stale backlog.
+                armed = act == 'work'
+                baseline = latest.get(agent['name'],(None,''))[0] if armed else None
+                entry = {'act':act,'count':2,'armed':armed,'baseline':baseline,
+                         'baseline_pending':armed and baseline is None,
+                         'cycle':str(self.clock()) if armed else 'initial',
+                         'generation':agent.get('_generation')}
+                if armed and agent['name'] in latest:
+                    entry['history_attempted']=self.clock()
+                self.previous[key] = entry
                 continue
             if act != old['act']:
                 if act == 'work':
