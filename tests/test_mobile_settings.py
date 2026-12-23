@@ -524,6 +524,10 @@ MOBILE_COMMAND = REPO / 'bin/agentstack-mobile'
 def legacy_python(env, monkeypatch):
     for variable in ('AGENTSTACK_PYTHON', 'ORRERY_PYTHON', 'AGENTSTACK_MOBILE_REEXEC'):
         monkeypatch.delenv(variable, raising=False)
+    if sys.platform == 'darwin':
+        # Framework Python resolves bare aliases to the base executable.
+        # Keep each candidate's own path observable in the generated plist.
+        (env.tools / 'pyvenv.cfg').write_text(f"home = {Path(sys.base_prefix) / 'bin'}\n")
     path = env.tools / 'legacy-python'
     bootstrap = f'''
 import runpy, sys
