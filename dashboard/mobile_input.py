@@ -31,6 +31,9 @@ STEER_HEADER='X-ORRERY-Mobile-Steer'
 INSTANCE_IDENTITY_HEADER='X-ORRERY-Mobile-Instance-Identity'
 RECEIPT_HEADER='X-ORRERY-Mobile-Receipt'
 RECEIPT_OPERATIONS=frozenset({'commit','cancel','status'})
+QUEUE_REFUSALS=frozenset({'editor-not-empty','editor-not-ready','editor-changed','editor-shell-mode',
+    'input-not-found','input_target_changed','input_busy','input_unavailable','pane-locked','pane-changed',
+    'antigravity-mcp-preparing','paste-unavailable','terminal-unavailable','terminal-timed-out'})
 STEER_OPERATIONS=frozenset({'capability','prepare','commit','status','cancel'})
 INSTANCE_IDENTITY_OPERATIONS=frozenset({'capability','targets','preview','prepare','commit','cancel',
                                         'status','keys','interrupt','image','file','queue'})
@@ -479,6 +482,9 @@ class InputClient:
                     valid=set(value)=={'contract','epoch','native_queue'} and value['native_queue'] is True
                 else:
                     valid=set(value)=={'contract','epoch','state'} and value['state'] in ('accepted','refused','drafted','unknown')
+                    if payload['action']=='queue' and value.get('state')=='refused' and 'error' in value:
+                        valid=(set(value)=={'contract','epoch','state','error'} and isinstance(value['error'],str)
+                               and value['error'] in QUEUE_REFUSALS)
                 if not valid:raise InputUnavailable('input_response_invalid')
                 return value
             if operation=='session':
@@ -659,6 +665,8 @@ class InputClient:
             if steer:headers[STEER_HEADER]='1'
             if instance_identity and operation in INSTANCE_IDENTITY_OPERATIONS:headers[INSTANCE_IDENTITY_HEADER]='1'
             if operation in RECEIPT_OPERATIONS:headers[RECEIPT_HEADER]='1'
+            # Old adapters reject the commit receipt header on queue, but ignore new headers.
+            if operation=='queue':headers['X-ORRERY-Mobile-Queue-Reason']='1'
             if operation=='capability':
                 headers.update({'X-ORRERY-Mobile-Session-Controls':'1','X-ORRERY-Mobile-Session-Resume':'1',
                                 'X-ORRERY-Mobile-Viewport':'1',INSTANCE_IDENTITY_HEADER:'1'})

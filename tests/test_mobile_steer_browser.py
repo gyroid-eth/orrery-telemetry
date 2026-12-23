@@ -59,6 +59,24 @@ def test_mobile_promotes_only_the_verified_native_queue_tail(webkit, support, ha
             context.close()
 
 
+@pytest.mark.parametrize('phone', [dict(steer=True, native_queue=True, native_queue_outcome='refused',
+                                      queue_error='editor-not-empty')], indirect=True)
+@pytest.mark.parametrize('harness', ['codex', 'dsh', 'antigravity'])
+def test_mobile_queue_refusal_explains_draft_and_keeps_text(phone, harness):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0]['harness'] = harness
+    js('OrreryMobileAgents.refresh()')
+    fill(js, 'Queue once.')
+    wait(f"{TOGGLE}?.hidden === false")
+    js("document.querySelector('#terminal-review').click()")
+    wait("document.querySelector('.terminal-confirm') !== null")
+    js("document.querySelector('.terminal-confirm').click()")
+    wait("document.querySelector('.reader-receipt.refused')?.textContent.includes('already contains a draft')")
+    assert js("document.querySelector('#terminal-text').value") == 'Queue once.'
+    assert [op for op, body in state['calls'] if op == 'commit' or
+            op == 'queue' and body['action'] == 'queue'] == ['queue']
+
+
 @pytest.mark.parametrize('phone', [dict(steer=True, native_queue=True, native_queue_outcome='unknown')], indirect=True)
 def test_mobile_queue_unknown_leaves_no_commit_to_retry(phone):
     _, js, wait, state = phone

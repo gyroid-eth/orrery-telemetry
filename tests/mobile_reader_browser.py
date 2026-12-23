@@ -295,7 +295,8 @@ def serve_reader(session=None, root=None):
                     return self.send(dict(contract, native_queue=True))
                 if action == 'queue':
                     if outcome := state.get('native_queue_outcome'):
-                        return self.send(dict(contract, state=outcome))
+                        extra = {'error': state['queue_error']} if 'queue_error' in state else {}
+                        return self.send(dict(contract, state=outcome, **extra))
                     state['queue_tail'] = payload['text']
                 matches = state.get('queue_tail') == payload['text']
                 if action == 'promote' and matches:
