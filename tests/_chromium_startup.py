@@ -13,18 +13,35 @@ def launch_chromium(command, profile, *, env=None):
         return subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=log)
 
 
-def wait_for_tabs(proc, port, profile):
+DEFAULT_TIMEOUT = 25.0
+
+
+def wait_for_tabs(proc, port, profile, *, timeout=DEFAULT_TIMEOUT):
     error = "empty tab list"
-    for _ in range(80):
+    deadline = time.monotonic() + timeout
+    while True:
+        if proc.poll() is not None:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json") as response:
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/json",
+                timeout=min(1.0, remaining),
+            ) as response:
                 tabs = json.load(response)
             if tabs:
                 return tabs
-            break
+            error = "empty tab list"
         except OSError as exc:
             error = type(getattr(exc, "reason", exc)).__name__
-            time.sleep(0.1)
+        if proc.poll() is not None:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.1, remaining))
 
     # Never include raw browser output, URLs, command lines or profile paths
     # in a CI failure. Only name known startup messages.
