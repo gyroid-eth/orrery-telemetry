@@ -15,7 +15,7 @@ from dashboard import mobile_relay as relay
 
 @contextmanager
 def serving(server):
-    worker=threading.Thread(target=server.serve_forever,daemon=True)
+    worker=threading.Thread(target=server.serve_forever,kwargs={'poll_interval': 0.02},daemon=True)
     worker.start()
     try:yield server.server_address[1]
     finally:
