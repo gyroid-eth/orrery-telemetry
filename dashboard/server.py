@@ -7263,7 +7263,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
     # (#144). Only this session-scoped name is set: AGENTSTACK_CLAUDE_MODEL is
     # the default for agents this session later launches.
     resume_environment["CLAUDE_CHILD_MODEL"] = registration.get("model") or "claude-code"
-    if child_state is not None and agent_card.peer_parent_address(child_state.get("parent_agent")):
+    if child_state is not None and agent_card.parent_name(child_state.get("parent_agent"), session):
         resume_environment["PARENT_AGENT"] = child_state["parent_agent"]
     if child_state is not None and chrome_launch_id:
         resume_environment["AGENTSTACK_CLAUDE_LAUNCH_ID"] = chrome_launch_id
@@ -8695,7 +8695,7 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
             'AGENT_NAME': session, 'AGENTSTACK_RESERVED_IDENTITY': '1',
             'AGENTSTACK_CHILD_SANDBOX': child_sandbox,
         }
-        if agent_card.peer_parent_address(state.get('parent_agent')):
+        if agent_card.parent_name(state.get('parent_agent'), session):
             environment['PARENT_AGENT'] = state['parent_agent']
         _resume_windows_interop(environment, tools)
         for key in ('AGENTSTACK_PYTHON', 'AGENTSTACK_SCREEN_PYTHON'):
