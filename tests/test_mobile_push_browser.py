@@ -154,6 +154,7 @@ def test_notification_cold_open_waits_for_reader_and_roster(monkeypatch,delayed,
             js((ROOT/'dashboard/theme_core.js').read_text())
             js("Object.entries(AgentStackColorThemeCore.deriveWarmPaperLightTheme().cssVariables).forEach(([k,v])=>document.documentElement.style.setProperty(k,v))")
         capture(client,theme+'-cold-'+delayed+'-reader-open')
+        wait("document.querySelector('#terminal-text')?.disabled===false",8)  # the delayed target check has answered
         assert sum(op=='targets' for op,_ in state['calls'])==2  # initial fixture + notification
     finally:fixture.close()
 

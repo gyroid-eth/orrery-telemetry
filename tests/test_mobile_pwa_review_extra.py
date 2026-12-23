@@ -21,7 +21,7 @@ def test_loading_preview_resumes_after_background(phone):
     value=js("document.querySelector('.conversation-preview-status').textContent")
     print('PREVIEW_AFTER_HEALTHY_POLL',value)
     assert value!='Loading preview…','aborted preview still looks busy and is never restarted'
-    assert js("document.querySelector('.conversation-preview-text')?.textContent")=='File contents'
+    assert js("document.querySelector('.conversation-preview-markdown')?.textContent")=='File contents'
     assert len([url for url in state['get_calls'] if url.startswith('/view/conversation/preview')])==2
 
 
@@ -136,12 +136,12 @@ def test_completed_preview_stays_and_is_not_refetched(phone):
     state['events'].append(dict(id='completed-file',kind='tool',role='assistant',text='Read',files=[dict(ref='a'*32,kind='file',label='done.md')],ts=''))
     wait("document.querySelector('.previewable')!==null",8)
     js("document.querySelector('.previewable').click()")
-    wait("document.querySelector('.conversation-preview-text')!==null")
+    wait("document.querySelector('.conversation-preview-markdown')!==null")
     js("window.keptPreview=document.querySelector('.conversation-preview')")
     before=len([u for u in state['get_calls'] if u.startswith('/view/conversation/preview')])
     js(HIDE);js(SHOW)
     wait("document.querySelector('#terminal-text')?.disabled===false")
-    assert js("document.querySelector('.conversation-preview')===keptPreview&&keptPreview.querySelector('.conversation-preview-text').textContent==='File contents'")
+    assert js("document.querySelector('.conversation-preview')===keptPreview&&keptPreview.querySelector('.conversation-preview-markdown').textContent==='File contents'")
     assert len([u for u in state['get_calls'] if u.startswith('/view/conversation/preview')])==before
 
 

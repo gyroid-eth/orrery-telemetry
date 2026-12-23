@@ -49,7 +49,7 @@ def test_unknown_image_send_keeps_receipt_and_does_not_retry(phone):
     wait("document.querySelector('.reader-receipt.unknown')!==null")
     assert js("document.querySelector('#terminal-image-add').disabled&&document.querySelector('#terminal-text').disabled")
     state['targets']=[dict(choice='fixture-choice',name='SampleAgent',pane_label='Window 0 · pane 0',revision='changed-revision')]
-    wait("document.querySelector('.terminal-message').textContent.includes('Receipt retained')",8)
+    wait("document.querySelector('.terminal-message').textContent.includes('Check receipt before writing again')",8)
     js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Check receipt').click()")
     wait("document.querySelector('.terminal-message').textContent.includes('Receipt unavailable')")
     assert sum(op=='commit' for op,_ in state['calls'])==1
