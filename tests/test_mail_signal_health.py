@@ -756,6 +756,58 @@ def test_reading_the_inbox_does_not_close_the_stuck_sticker_at_once(tmp_path, mo
         assert len(closes) == count
 
 
+def _sticker_fixture(tmp_path, monkeypatch):
+    now, state_path, _mails = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'editor_not_empty')})
+    monkeypatch.setattr(server, '_stall_parent', lambda *_: '')
+    monkeypatch.setattr(server, '_notify_stuck_mail_operator', lambda name: 'desktop_unavailable')
+    monkeypatch.setattr(server.time, 'time', lambda: now)
+    calls = []
+    monkeypatch.setattr(server, '_sticker_rpc', lambda project, name, request, timeout, **fields:
+                        calls.append((request, bool(fields.get('close'))))
+                        or ('closed' if fields.get('close') else 'shown', True))
+    return now, state_path, calls
+
+
+def test_one_failed_tmux_read_does_not_close_the_stuck_sticker(tmp_path, monkeypatch):
+    now, _state, calls = _sticker_fixture(tmp_path, monkeypatch)
+    server._scan_stuck_mail_drafts()
+    sessions = server.tmux_state
+    monkeypatch.setattr(server, 'tmux_state', lambda: {})  # Also what a failed read returns.
+    server._scan_stuck_mail_drafts()
+    monkeypatch.setattr(server, 'tmux_state', sessions)
+    server._scan_stuck_mail_drafts()
+    assert [closed for _, closed in calls] == [False]
+    # A session that really ended closes its sticker after the usual wait.
+    monkeypatch.setattr(server, 'tmux_state', lambda: {})
+    monkeypatch.setattr(server.time, 'time', lambda: now + server.mail_signals.STALLED_OBSERVATION_TTL + 1)
+    server._scan_stuck_mail_drafts()
+    assert [closed for _, closed in calls] == [False, True]
+
+
+@pytest.mark.parametrize('delivered', [False, True])
+def test_a_dashboard_stopped_while_sending_finishes_the_notice_later(tmp_path, monkeypatch, delivered):
+    now, state_path, calls = _sticker_fixture(tmp_path, monkeypatch)
+    show = server._sticker_rpc
+
+    def stopped(*args, **fields):
+        show(*args, **fields)
+        raise SystemExit  # Shown, but the result was never written down.
+
+    monkeypatch.setattr(server, '_sticker_rpc', stopped)
+    with pytest.raises(SystemExit):
+        server._scan_stuck_mail_drafts()
+    monkeypatch.setattr(server, '_sticker_rpc', show)
+    if delivered:
+        state = json.loads(state_path.read_text())
+        state['FixtureChild:7'].update(last_result='success', wait_count=0, last_success_epoch=now)
+        state_path.write_text(json.dumps(state))
+    monkeypatch.setattr(server.time, 'time', lambda: now + 60)
+    server._scan_stuck_mail_drafts()
+    assert [closed for _, closed in calls] == [False, delivered]
+    assert calls[0][0] == calls[1][0]
+
+
 def test_a_closed_notice_leaves_the_idle_scan_cheap(tmp_path, monkeypatch):
     now, state_path, alerts = _stalled_fixture(
         tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'editor_not_empty')})

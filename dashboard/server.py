@@ -11668,7 +11668,9 @@ def _stuck_notices():
 
 def _notify_stuck_mail(name, *, subject, body, now):
     """Tell a person once per stop, however many notifications it holds back."""
-    row = dict(at=int(now), seen=now, request="stuck-" + secrets.token_hex(8), subject=subject, body=body)
+    # Stopped before the result is saved, the next dashboard sends it again.
+    row = dict(at=int(now), seen=now, retry_at=now + 60, request="stuck-" + secrets.token_hex(8),
+               subject=subject, body=body)
     with _stuck_notices() as rows:
         if name in rows:
             return
@@ -11712,10 +11714,11 @@ def _review_stuck_notices(signals, state, now):
                 _deliver_stuck_notice(name, row, now)
             continue
         # An empty queue alone is no proof: fetch_inbox also empties it.
-        if (name in sessions and not delivered
+        # A missing session is none either: a failed tmux read looks the same.
+        if (not delivered
                 and now - row["seen"] <= mail_signals.STALLED_OBSERVATION_TTL):
             continue
-        closed = not row.get("sticker") or _human_wait_sticker_close(
+        closed = row.get("sticker") is False or _human_wait_sticker_close(
             _project_key(), name, row["request"]) in {"closed", "not_found", "sender_unavailable"}
         # A close that never succeeds must not hold back the next notice for good.
         if not closed and now - row["seen"] <= 2 * mail_signals.STALLED_OBSERVATION_TTL:
