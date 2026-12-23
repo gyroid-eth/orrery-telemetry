@@ -970,7 +970,7 @@ For `harness: "hermes"`, New Agent and `POST /api/spawn` accept optional `hermes
 - `workspace-write` launches with `child_sandbox=true` and follows the terminal profile. The profile may retain `terminal.backend=local`, so writes outside the workspace may still be possible.
 - `danger-full-access` launches with `child_sandbox=false`, `terminal.backend=local`, and `TERMINAL_ENV=local`.
 
-Managed resume preserves the saved `hermes_permission` without requiring environment variables. In **fresh** mode, `hermes_permission` is currently rejected with `FRESH_SPAWN_FIELDS_INVALID`, and `GET /api/spawn-names` advertises `supports_hermes_permission: false` (the UI hides the selector in Fresh).
+Managed resume preserves the saved `hermes_permission` without requiring environment variables.
 
 Set `dir` to the folder containing the files the child will actually change. If it needs to edit across a repository, the repository root helps reduce requests to widen the sandbox.
 
@@ -1034,7 +1034,7 @@ Request:
 | `claude_chrome_device` | Claude only | deviceId of the browser to use (`[A-Za-z0-9._:-]{1,128}`). Implies `claude_chrome: true`; combining it with `claude_chrome: false` is rejected |
 | `base` | Claude / Codex / dsh / Hermes | `"default"` (explicitly suppresses installer tool defaults) or `"mail-only"` (ORRERY Mail and only what `tools` selects). Since api 7 |
 | `dsh_approval_mode` | dsh only | `"workspace-write"`, `"auto-review"`, or `"danger-full-access"`. Omitted follows the machine's `AGENTSTACK_DSH_APPROVAL_MODE` (unset = `danger-full-access`, invalid = `workspace-write`); an explicit value wins. Rejected for other harnesses or invalid values |
-| `hermes_permission` | Hermes only | `"workspace-write"` or `"danger-full-access"`. Omitted follows `AGENTSTACK_CHILD_SANDBOX`. Rejected with `invalid_hermes_permission` for other harnesses or invalid values, and with `FRESH_SPAWN_FIELDS_INVALID` in fresh mode |
+| `hermes_permission` | Hermes only | `"workspace-write"` or `"danger-full-access"`. Omitted follows `AGENTSTACK_CHILD_SANDBOX`. Rejected with `invalid_hermes_permission` for other harnesses or invalid values |
 | `tools` | Claude / Codex / dsh / Hermes | Object: `browser` (`true` for Claude/Codex, `{"device": "<deviceId>"}` with a Claude-only deviceId), `screen` (`"read"` / `"operate"` or `{"access": ..., "server": "<name>"}`; macOS uses `orrery-screen` when no server is specified), `mcp` (array of server names; no tool is approved), `approve_all` (servers in `mcp` whose every tool is approved; rejected for a version not in the table), `claude_extras` (Claude only; `true` restores the [tools left out by default](#tools-left-out-for-claude-children)). Rejected when its deviceId differs from `claude_chrome_device`. Since api 7. See [Choosing the tools a child gets](https://github.com/gyroid-eth/orrery/blob/master/docs/en/delegation.md#choosing-the-tools-a-child-gets---base----tools) |
 
 OpenCode Go is also a native connection. Send `opencode-go` as `provider`; `harness` (`dsh` or `hermes`) and `model` are required. Choose a paid chat model from the list the connection returns; free models and models that are not for conversation cannot be selected.
@@ -1149,19 +1149,6 @@ When the launcher detects Codex's model-migration prompt during startup, the lau
 - [Dashboard](https://github.com/gyroid-eth/orrery/blob/master/docs/en/dashboard.md)
 - [Configuration](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-configuration.md)
 - [Troubleshooting](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-troubleshooting.md)
-
-### Global runtime reads (API 18)
-
-`GET /api/global/clients` requires global operator admission. It lists fixed clients, or filters them by their agent name with `?name=<agent>`.
-
-`GET /api/runtime-observations?agent_ids=1,2` requires the existing HTTP operator admission. IDs are unique positive 63-bit integers, with 1–200 per request. Invalid input returns `QUERY_INVALID`. No public Mail tools are added.
-
-Each item returns `liveness`, nullable `act_state` / `ctx_used`, `session_count`, `parent_agent_id` / `parent_state`, and `activity_freshness` / `reason`. Tokens, pane captures and private paths are excluded. Unknown is never replaced with waiting or context zero. See [observation and capability checks](https://github.com/gyroid-eth/orrery/blob/master/docs/en/dashboard.md#global-runtime-observation).
-
-Capabilities include `global_runtime_observation=1` and `operator_session=1`. Global `/api/quotas` and `/portrait` use the same admission and existing read helpers. Images use shared-session `apiBlob` object URLs, revoked on Lock.
-
-
-API 25: legacy managed `attempt_id` spawn/status requests are retired and return `unsupported_attempt`. Use standard `POST /api/spawn` and `GET /api/spawn-status?name=<name>`.
 
 ## Local dashboard UI routes
 

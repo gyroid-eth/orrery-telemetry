@@ -983,7 +983,7 @@ managed resume では保存した起動モードを復元します。Auto review
 - `workspace-write` は `child_sandbox=true` で起動し、端末はプロファイルに従います。`terminal.backend=local` が残る場合があり、作業フォルダ外への書き込みを制限できるとは限りません。
 - `danger-full-access` は `child_sandbox=false`、`terminal.backend=local`、`TERMINAL_ENV=local` で起動します。
 
-managed resume でも保存した `hermes_permission` を環境変数なしで維持します。fresh モードでは現状 `hermes_permission` を `FRESH_SPAWN_FIELDS_INVALID` で拒否し、`GET /api/spawn-names` の `supports_hermes_permission` は `false` を返します（UI でも Fresh では選択肢を隠します）。
+managed resume でも保存した `hermes_permission` を環境変数なしで維持します。
 
 `dir` には子が実際に変更するファイルを含むフォルダを選ぶと、作業フォルダ外への拡張要求を減らせます。子がリポジトリ全体を変更するなら、そのリポジトリのルートを指定します。
 
@@ -1047,7 +1047,7 @@ request:
 | `claude_chrome_device` | Claude only | 使うブラウザーの deviceId（`[A-Za-z0-9._:-]{1,128}`）。指定すると `claude_chrome: true` と同じ。`claude_chrome: false` との併用は拒否 |
 | `base` | Claude / Codex / dsh / Hermes | `"default"`（明示すると installer の道具の既定を適用しない）または `"mail-only"`（ORRERY Mail と `tools` で選んだものだけ）。api 7 から |
 | `dsh_approval_mode` | dsh only | `"workspace-write"`、`"auto-review"`、または `"danger-full-access"`。省略時はマシンごとの `AGENTSTACK_DSH_APPROVAL_MODE`（未設定なら `danger-full-access`、不正なら `workspace-write`）に従い、明示値が優先。他ハーネスや不正値は拒否 |
-| `hermes_permission` | Hermes only | `"workspace-write"` または `"danger-full-access"`。省略時は `AGENTSTACK_CHILD_SANDBOX` に従う。他ハーネスや不正値は `invalid_hermes_permission`、fresh モードでは `FRESH_SPAWN_FIELDS_INVALID` で拒否 |
+| `hermes_permission` | Hermes only | `"workspace-write"` または `"danger-full-access"`。省略時は `AGENTSTACK_CHILD_SANDBOX` に従う。他ハーネスや不正値は `invalid_hermes_permission` で拒否 |
 | `tools` | Claude / Codex / dsh / Hermes | object。`browser`（`true` は Claude/Codex、`{"device": "<deviceId>"}` の deviceId は Claude only）、`screen`（`"read"` / `"operate"` または `{"access": ..., "server": "<name>"}`。macOS で server を省くと `orrery-screen`）、`mcp`（server 名の配列。tool は承認しない）、`approve_all`（`mcp` のうち全 tool を承認する server。表に無い版は拒否）、`claude_extras`（Claude only。`true` で[省いた道具](#claude-の子で省く道具)を戻す）。`claude_chrome_device` と deviceId が食い違えば拒否。api 7 から。[子に渡す道具を選ぶ](https://github.com/gyroid-eth/orrery/blob/master/docs/delegation.md#子に渡す道具を選ぶ--base----tools) |
 
 OpenCode Go も native 接続です。`provider` に `opencode-go` を送り、`harness`（`dsh` / `hermes`）と `model` を必須にします。model は接続先が返す一覧の有料の会話 model から選び、無料の model と会話用でない model は選べません。
@@ -1175,8 +1175,6 @@ launcher が起動時に Codex のモデル移行画面を検出すると、`fai
 
 Codex の `codex_trust_aborted` はフォルダーの信頼確認待ちが終わり、起動を中止したことを示します。待機中に通知済みでも中止を別途知らせます。Antigravity の `mcp_not_ready` は初回タスク前のツール確認失敗です。起動ログでメニュー初回認識までの秒数、最後の Mail 表示、画面取得エラー数、時間切れかプロセス終了かを確認できます。
 
-Fresh モードでは子の実行終了と起動記録の欠落が確認できた場合に、子の実行処理が親 ID 宛てに 1 回送信を試みます。名簿には `FRESH_NATIVE_STARTUP_UNCONFIRMED` を表示します。`resolved-ended` で `native_ready: false` でも、有効な起動記録があれば失敗通知と名簿の失敗表示を省きます。実行結果が不明な場合や、子の実行処理自体が始まらない場合は自動通知できません。状態照会は送信を行いません。
-
 ## 関連文書
 
 - [Hooks と運用 helper](hooks.md)
@@ -1184,19 +1182,6 @@ Fresh モードでは子の実行終了と起動記録の欠落が確認でき�
 - [Dashboard](https://github.com/gyroid-eth/orrery/blob/master/docs/dashboard.md)
 - [設定](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-configuration.md)
 - [トラブルシューティング](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-troubleshooting.md)
-
-### global runtime 読取（API 18）
-
-`GET /api/global/clients` は global の operator admission が必要です。固定 client を一覧し、`?name=<agent>` を指定するとその agent に対応する client に絞ります。
-
-`GET /api/runtime-observations?agent_ids=1,2` は既存の HTTP operator admission に通った要求だけを受け付けます。ID は正の63bit整数、重複なし、1〜200件。入力が不正なら `QUERY_INVALID` です。公開 Mail tool の追加はありません。
-
-`items` は各 ID の `liveness`、nullable な `act_state` / `ctx_used`、`session_count`、`parent_agent_id` / `parent_state`、`activity_freshness` / `reason` を返します。token・pane capture・私有 path は返しません。未知を waiting や context 0 に置き換えません。[観測と能力の確認](https://github.com/gyroid-eth/orrery/blob/master/docs/dashboard.md#global-runtime-observation)を参照してください。
-
-`global_runtime_observation=1` と `operator_session=1` を広告します。global の `/api/quotas` と `/portrait` も同じ admission を通り、既存の読取処理を使用します。画像は共有 session の `apiBlob` で取得して object URL とし、Lock で revoke します。
-
-
-API 25: 旧 managed の `attempt_id` による起動・状態照会は廃止しました。`POST /api/spawn` と `GET /api/spawn-status?name=<name>` の標準の経路を使います。旧要求には `unsupported_attempt` を返します。
 
 ## dashboard のローカル操作用 route
 

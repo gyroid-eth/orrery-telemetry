@@ -16,11 +16,11 @@ PYTHONPATH=. .venv/bin/python -m pytest -q -n auto --dist loadfile
 `~/.agentstack/` — those are production artifacts whose contents are pinned
 by cutover receipts.
 
-The full suite is about 1,650 tests. Serially it takes 20 minutes on a
-laptop; most of that is a long tail of installer and service rehearsals that
-each spawn real processes, not any one slow test. `-n auto --dist loadfile`
-runs files on parallel workers (6 minutes with six) while keeping the tests
-of one file together, since files share fixtures and fake homes. Every run
+The full suite is about 16,000 tests on Ubuntu. Most of its time is a long
+tail of installer and service rehearsals that each spawn real processes, not
+any one slow test. `-n auto --dist loadfile` runs files on parallel workers
+while keeping the tests of one file together, since files share fixtures and
+fake homes. Every run
 prints its 25 slowest tests; a test over 120 s is failed by `pytest-timeout`
 (both set in `pytest.ini`). Before calling a test "environment-dependent",
 note that `tests/conftest.py` strips `AGENTSTACK_*` from the environment for
@@ -65,7 +65,6 @@ than documentation, changed file types, runtime instructions, shared code,
 and unavailable or ambiguous diffs or test paths. Instruction templates and
 skill definitions run the full suite because the installer and runtime read
 them as input: `claude/CLAUDE.md`, `codex/AGENTS.md`,
-`templates/fresh/{claude/CLAUDE,codex/AGENTS}.md`,
 `bin/lib/harness_instructions.md`, `skills/*/SKILL.md` and the package
 metadata read when a distribution is built, including
 `integrations/codex_app/README.md`. So is `docs/agentstack-mail.en.md`, which
