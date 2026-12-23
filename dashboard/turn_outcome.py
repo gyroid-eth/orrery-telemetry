@@ -438,16 +438,8 @@ def _dsh(rows):
 _HERMES_ERRORS = frozenset({"error", "agent_error", "content_filter"})
 
 
-def _hermes_error_kind(raw_metadata):
+def _hermes_error_kind(meta):
     """Classify a Hermes terminal error using only structured metadata or markers."""
-    if not isinstance(raw_metadata, str) or not raw_metadata:
-        return "api_error"
-    try:
-        meta = json.loads(raw_metadata)
-    except (ValueError, RecursionError):
-        return "api_error"
-    if not isinstance(meta, dict):
-        return "api_error"
     code = _mapping(meta.get("error_surface")).get("code")
     code = code.strip().lower() if isinstance(code, str) else ""
     if code == "billing":
@@ -457,6 +449,14 @@ def _hermes_error_kind(raw_metadata):
         return "api_error"
     message = meta.get("error") if isinstance(meta.get("error"), str) else ""
     return "usage_limit" if _failure_kind({"code": code, "message": message}) == "usage_limit" else "api_error"
+
+
+def _hermes_metadata(raw):
+    try:
+        meta = json.loads(raw) if isinstance(raw, str) and raw else None
+    except (ValueError, RecursionError):
+        return None
+    return meta if isinstance(meta, dict) else None
 
 
 def _hermes(path, session_id):
@@ -472,33 +472,38 @@ def _hermes(path, session_id):
         try:
             connection.execute("PRAGMA query_only=ON")
             connection.set_progress_handler(lambda: 1, 10000)
-            has_meta = any(col[1] == "display_metadata"
-                           for col in connection.execute("PRAGMA table_info(messages)").fetchall())
-            if has_meta:
+            try:
                 row = connection.execute(
-                    "SELECT role, finish_reason, timestamp, display_metadata FROM messages "
-                    "WHERE session_id=? ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
-            else:
+                    "SELECT role, finish_reason, timestamp, display_kind, display_metadata "
+                    "FROM messages WHERE session_id=? ORDER BY id DESC LIMIT 1",
+                    (session_id,)).fetchone()
+            except sqlite3.OperationalError as exc:
+                if "no such column" not in str(exc).lower():
+                    raise
                 found = connection.execute(
                     "SELECT role, finish_reason, timestamp FROM messages "
                     "WHERE session_id=? ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
-                row = (*found, None) if found is not None else None
+                row = (*found, None, None) if found is not None else None
         finally:
             connection.close()
     except (sqlite3.Error, OSError, ValueError):
         return None
     if row is None:
         return None
-    role, finish, at, meta = row
+    role, finish, at, display_kind, raw_meta = row
     finish = finish.strip().lower() if isinstance(finish, str) else finish
     if role != "assistant":
         # A trailing user/tool row is interrupted, not an API failure.
         return _result("unknown")
     if finish == "length":
         return _result("stalled", "max_tokens", _epoch(at))
+    meta = _hermes_metadata(raw_meta)
     if finish in _HERMES_ERRORS:
-        reason = "api_error" if finish == "content_filter" else _hermes_error_kind(meta)
+        reason = "api_error" if finish == "content_filter" or meta is None else _hermes_error_kind(meta)
         return _result("stalled", reason, _epoch(at))
+    if not finish and display_kind == "failed_turn" and meta and (meta.get("error_surface") or meta.get("error")):
+        # User interrupts before output also write failed_turn, with empty metadata.
+        return _result("stalled", _hermes_error_kind(meta), _epoch(at))
     return _result("ok", "", _epoch(at))
 
 

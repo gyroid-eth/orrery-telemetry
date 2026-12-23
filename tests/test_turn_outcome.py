@@ -742,13 +742,47 @@ def _hermes_meta_db(path, rows):
     connection = sqlite3.connect(path)
     connection.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT,"
                        " role TEXT, content TEXT, timestamp REAL, finish_reason TEXT,"
-                       " display_metadata TEXT)")
+                       " display_kind TEXT, display_metadata TEXT)")
     connection.executemany(
-        "INSERT INTO messages (session_id, role, content, timestamp, finish_reason, display_metadata)"
-        " VALUES (?, ?, '', ?, ?, ?)", rows)
+        "INSERT INTO messages (session_id, role, content, timestamp, finish_reason,"
+        " display_kind, display_metadata) VALUES (?, ?, '', ?, ?, ?, ?)",
+        [(r[0], r[1], r[2], r[3], None, r[4]) if len(r) == 5 else r for r in rows])
     connection.commit()
     connection.close()
     return str(path)
+
+
+@pytest.mark.parametrize(("meta", "expected_state", "expected_reason"), [
+    (json.dumps({
+        "error": "HTTP 402: Insufficient credits",
+        "error_surface": {"layer": "billing", "code": "billing", "retryable": False},
+    }), "stalled", "usage_limit"),
+    (json.dumps({
+        "error": "HTTP 429: Rate limit exceeded, please retry",
+        "error_surface": {"layer": "provider", "code": "rate_limit", "retryable": True},
+    }), "stalled", "api_error"),
+    (json.dumps({
+        "error": "Internal server error",
+        "error_surface": {"layer": "provider", "code": "server_error", "retryable": True},
+    }), "stalled", "api_error"),
+    (json.dumps({
+        "error": "Connection error.",
+        "error_surface": {"layer": "endpoint", "code": "timeout", "retryable": True},
+    }), "stalled", "api_error"),
+    (json.dumps({
+        "error": "Provider reported usage/credit exhaustion (unverified)",
+        "error_surface": {"layer": "billing", "code": "billing_unverified", "retryable": False},
+    }), "stalled", "api_error"),
+    (None, "ok", ""),
+    (json.dumps({"interrupted": True}), "ok", ""),
+])
+def test_hermes_failed_turn_boundary_rows(tmp_path, meta, expected_state, expected_reason):
+    db = _hermes_meta_db(tmp_path / "boundary.db", [
+        ("s1", "user", NOW - 20, None, None, None),
+        ("s1", "assistant", NOW - 10, None, "failed_turn", meta),
+    ])
+    outcome = turn_outcome.observe("hermes", db, session_id="s1", now=NOW)
+    assert outcome == {"state": expected_state, "reason": expected_reason, "at": NOW - 10}
 
 
 def test_hermes_billing_metadata_is_a_usage_limit_without_leaking_text(tmp_path):

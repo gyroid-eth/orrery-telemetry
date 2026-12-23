@@ -11216,15 +11216,10 @@ def _agy_quota_limit_now(name: str, session: dict) -> bool:
     """The current Antigravity pane is still showing the quota-limit modal."""
     with _rt_lock:
         captured = _human_wait_captures.get(name)
-    if not captured:
-        return False
-    generation, at, observed = captured
-    if generation != _runtime_generation(session.get("created"), session.get("session_id")):
-        return False
-    if time.monotonic() - at > 30:
-        return False
-    evidence = observed.get("agy") if isinstance(observed, dict) else None
-    return isinstance(evidence, human_wait.Screen) and evidence.kind == "quota_limit"
+    return bool(captured and captured[0] == _runtime_generation(session.get("created"), session.get("session_id"))
+                and time.monotonic() - captured[1] <= 30 and isinstance(captured[2], dict)
+                and isinstance(captured[2].get("agy"), human_wait.Screen)
+                and captured[2]["agy"].kind == "quota_limit")
 
 
 # PARENT_AGENT is set when a session is created and never changes during it, so
