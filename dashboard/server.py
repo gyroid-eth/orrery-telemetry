@@ -9116,10 +9116,17 @@ def _resume_capability(
     else:
         return "provenance_missing"
     install_home = os.environ.get("AGENTSTACK_HOME") or os.path.dirname(HERE)
-    bootstrap = os.path.join(install_home, "bin", "agentstack-codex-bootstrap")
-    if not os.path.isfile(bootstrap) or not shutil.which("codex"):
+    if not _codex_resume_available(install_home):
         return "cli_missing"
     return "ready"
+
+
+def _codex_resume_available(install_home: str) -> bool:
+    return os.path.isfile(os.path.join(install_home, "bin", "agentstack-codex-bootstrap")) and bool(
+        shutil.which("codex")
+        or (codex_models.read_launcher_setting("AGENTSTACK_CODEX_BIN", install_home=install_home)
+            and codex_models.resolve_launcher().binary)
+    )
 
 
 def _resume_capability_for_row(
@@ -9186,7 +9193,7 @@ def _resume_unavailable(capability: str) -> dict:
 
 def _rebuild_codex_child_home(
     session: str, registration: dict, child_home: str, mcp_profile: str,
-    work_dir: str = "",
+    work_dir: str = "", *, codex_bin: str = "",
 ) -> None:
     """Recreate the isolated home from current user config, never a snapshot."""
 
@@ -9247,7 +9254,8 @@ def _rebuild_codex_child_home(
     try:
         result = subprocess.run(
             command, capture_output=True, text=True, timeout=30, check=False,
-            env={**os.environ, "AGENTSTACK_TOOLS_CHANGE_GENERATION": _child_resume_module().tools_change_generation()},
+            env={**os.environ, "AGENTSTACK_TOOLS_CHANGE_GENERATION": _child_resume_module().tools_change_generation(),
+                 **({"AGENTSTACK_CODEX_BIN": codex_bin} if codex_bin else {})},
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise _ResumeCapabilityError(
@@ -9394,6 +9402,13 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
     child_parent = ""
     ego_prefix = ""
     launch_tools = None
+    install_home = os.environ.get("AGENTSTACK_HOME") or os.path.dirname(HERE)
+    codex_bin = (
+        codex_models.resolve_launcher().binary
+        if codex_models.read_launcher_setting("AGENTSTACK_CODEX_BIN", install_home=install_home)
+        else ""
+    )
+    codex_cmd = shlex.quote(codex_bin) if codex_bin else "codex"
     try:
         if launch_origin == "child":
             child_home, child_profile, codex_standalone, child_state = _codex_resume_child_home(
@@ -9416,7 +9431,8 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
                         launch_tools, RUNTIME_DIR, provider="codex", sandbox=shlex.split(launch_flags)[1],
                         standalone=codex_standalone, managed_resume=True)
             _rebuild_codex_child_home(
-                session, registration, child_home, child_profile, cwd or ""
+                session, registration, child_home, child_profile, cwd or "",
+                **({"codex_bin": codex_bin} if codex_bin else {}),
             )
         elif launch_origin == "standalone":
             _validate_codex_standalone_credential(session)
@@ -9426,7 +9442,6 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
         return _resume_unavailable(exc.code)
     except ValueError as exc:
         return {"ok": False, "error": f"Codex child 設定を確認できません: {exc}"}
-    install_home = os.environ.get("AGENTSTACK_HOME") or os.path.dirname(HERE)
     bootstrap = os.path.join(install_home, "bin", "agentstack-codex-bootstrap")
     if not os.path.isfile(bootstrap):
         return {
@@ -9437,8 +9452,17 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
     # reserved identity and persists a fresh launch generation.  `&&` is the
     # safety boundary: a bootstrap/prepare failure must not reach Codex exec.
     src = f'source {shlex.quote(bootstrap)} {shlex.quote(cwd)}'
+    codex_path_setup = ""
+    if codex_bin:
+        helper = os.path.join(os.environ.get("AGENTSTACK_HOOKS_DIR", "") or HOOKS_DIR, "codex-bin.sh")
+        codex_path_setup = (
+            f'export AGENTSTACK_CODEX_BIN={codex_cmd}; '
+            f'_ags_path="$(/bin/bash -c \'. "$1" && codex_launch_path "$2"\' _ {shlex.quote(helper)} {codex_cmd})" '
+            '&& [ -n "$_ags_path" ] && export PATH="$_ags_path"; '
+        )
     launch_prefix = (
         'export PATH="$HOME/.local/bin:$PATH"; '
+        + codex_path_setup
         + _resume_ego_shell_environment(launch_tools)
         + f'export AGENT_NAME={shlex.quote(session)}; '
         'export AGENTSTACK_RESERVED_IDENTITY=1; '
@@ -9472,7 +9496,7 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
             )
         )
         resume_command = (
-            f'env -u OPENAI_API_KEY codex resume {sid} '
+            f'env -u OPENAI_API_KEY {codex_cmd} resume {sid} '
             f'-C {shlex.quote(cwd)} {launch_flags}'
         )
         if ego_prefix:
@@ -9492,7 +9516,7 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
     else:
         inner = (
             f'{launch_prefix}{src} && '
-            f'exec env -u OPENAI_API_KEY codex resume {sid} '
+            f'exec env -u OPENAI_API_KEY {codex_cmd} resume {sid} '
             f'-C {shlex.quote(cwd)} {_codex_child_launch_flags(child=False, cwd=cwd)}'
         )
     resume_environment = {
@@ -9520,6 +9544,8 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
     configured_python = os.environ.get("AGENTSTACK_PYTHON", "").strip()
     if configured_python:
         resume_environment["AGENTSTACK_PYTHON"] = configured_python
+    if codex_bin:
+        resume_environment["AGENTSTACK_CODEX_BIN"] = codex_bin
     _resume_windows_interop(resume_environment, launch_tools)
     if launch_origin == "child":
         # Apply the verified child settings after the login profile runs, as
@@ -13630,7 +13656,7 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
             selection.check_screen_relay(spec, allow_cached=True)
         if provider == "codex":
             install_home = os.environ.get("AGENTSTACK_HOME") or os.path.dirname(HERE)
-            if not shutil.which("codex") or not os.path.isfile(os.path.join(install_home, "bin", "agentstack-codex-bootstrap")):
+            if not _codex_resume_available(install_home):
                 return _resume_unavailable("cli_missing")
             if not adopt:
                 _codex_resume_child_home(session, state, allow_active=bool(current))
