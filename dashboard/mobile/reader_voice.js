@@ -726,6 +726,20 @@
   }
   async function connect(s,touched){
    const down=s.down,current=()=>session===s&&s.down===down&&(down?!document.hidden:valid(s));
+   const microphone=async()=>{
+    s.problem='Microphone unavailable. Check permissions.';
+    const stream=await navigator.mediaDevices.getUserMedia({audio:{
+     echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+    if(!current()){stream.getTracks().forEach(track=>track.stop());return null}
+    return s.stream=stream;
+   };
+   // Android gives sound the volume for media, or for calls while a microphone is open.
+   // It decides when the output opens. Open it second there, or a later reopening changes the loudness.
+   const second=/Android/.test(navigator.userAgent);
+   if(second){
+    if(!await microphone())return;
+    s.ctx?.close().catch(()=>{});s.ctx=null;s.worklet=false;
+   }
    s.problem='Audio unavailable in this browser.';
    if(s.ctx?.state==='closed')s.ctx=null;
    const ctx=s.ctx??=new (window.AudioContext||window.webkitAudioContext)();
@@ -737,18 +751,14 @@
     if(!current())return;
     s.worklet=true;
    }
-   s.problem='Microphone unavailable. Check permissions.';
-   const stream=await navigator.mediaDevices.getUserMedia({audio:{
-    echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
-   if(!current()){stream.getTracks().forEach(track=>track.stop());return}
-   s.stream=stream;
+   if(!second&&!await microphone())return;
    if(!touched&&ctx.state!=='running'){
     // An open microphone lets Safari play again without a touch.
     await Promise.race([ctx.resume(),new Promise(resolve=>setTimeout(resolve,4000))]);
     if(!current())return;
     if(ctx.state!=='running')throw Object.assign(Error('Playback blocked'),{name:'suspended'});
    }
-   const track=stream.getAudioTracks()[0];
+   const track=s.stream.getAudioTracks()[0];
    try{s.aec=track.getSettings?.()?.echoCancellation===true}catch(_){s.aec=false}
    s.changed=()=>{if(session===s)close('Audio device changed. Restart voice.')};
    track.onended=s.changed;track.onmute=s.changed;
