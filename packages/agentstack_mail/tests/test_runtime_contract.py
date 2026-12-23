@@ -270,6 +270,34 @@ def test_boundary_rejects_a_tool_added_through_the_fastmcp_base_class() -> None:
         mcp.assert_contract_boundary()
 
 
+def test_boundary_never_publishes_undeclared_tools_or_any_resource() -> None:
+    # app.py no longer declares such bodies, so only this test reaches the
+    # branches that keep a newly added one unpublished.
+    boundary = _require_module("agentstack_mail.boundary")
+    server = _require_attr(boundary, "CompatibilityFastMCP")(name="boundary-test")
+
+    @server.tool(name="whois")
+    def published_tool() -> None: ...
+
+    @server.tool(name="hard_delete_agent")
+    def unpublished_tool() -> None: ...
+
+    @server.resource("resource://projects")
+    def concrete_resource() -> None: ...
+
+    @server.resource("resource://agents/{project_key}")
+    def resource_template(project_key: str) -> None: ...
+
+    async def published() -> tuple[set[str], set[str], set[str]]:
+        return (
+            set(await server.get_tools()),
+            set(await server.get_resources()),
+            set(await server.get_resource_templates()),
+        )
+
+    assert asyncio.run(published()) == ({"whois"}, set(), set())
+
+
 def test_subset_tool_filter_fails_server_construction(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
