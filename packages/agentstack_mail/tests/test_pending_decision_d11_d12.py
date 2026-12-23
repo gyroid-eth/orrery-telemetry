@@ -1173,8 +1173,26 @@ def test_d12_selected_parity_server_signal_lifecycle_matches_frozen_live(
     live = _d12_server_projection(d12_server_probes[LIVE_NAMESPACE])
     core = _d12_server_projection(d12_server_probes[CORE_NAMESPACE])
     assert live == expected
-    assert core == expected
-    assert core == live
+    # 6020dd3f deliberately changed fetch_inbox to clear only returned
+    # messages' per-message signals (plus legacy signal); keep frozen live
+    # pinned to the predecessor while verifying exact selective cleanup on core.
+    core_expected = {
+        **expected,
+        "limited_fetch_cleared_blue_signals": False,
+        "filtered_fetch_cleared_red_signals": False,
+    }
+    assert core == core_expected
+    core_probe = d12_server_probes[CORE_NAMESPACE]
+    before = set(core_probe["before_retire"]["signals"])
+    limited = set(core_probe["after_limited_fetch"]["signals"])
+    filtered = set(core_probe["after_filtered_fetch"]["signals"])
+    removed_by_limited = before - limited
+    assert len(removed_by_limited) == 2
+    assert "BlueLake.signal" in removed_by_limited
+    assert sum(path.startswith("BlueLake/") for path in removed_by_limited) == 1
+    assert sum(path.startswith("BlueLake/") for path in limited) == 2
+    assert sum(path.startswith("RedStone/") for path in limited) == 1
+    assert filtered == limited
 
 
 def test_d12_selected_parity_server_source_order_preserves_best_effort_gap() -> None:

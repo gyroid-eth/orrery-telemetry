@@ -100,3 +100,33 @@ def test_fault_cutover_gate_detects_its_broken_control(tmp_path: Path) -> None:
         "active_rows_per_trial": [1, 1, 1, 1],
     }
     assert result["d12"]["retry_cleaned_signal_and_lease"] is True
+    assert result["d12"]["blue_fetch_cleared_signals"] is False
+    assert result["d12"]["filtered_fetch_cleared_remaining_signals"] is False
+
+
+def test_d12_selective_clear_rejects_over_and_under_clearing() -> None:
+    before = [
+        "BlueLake.signal",
+        "BlueLake/2.signal",
+        "BlueLake/3.signal",
+        "BlueLake/4.signal",
+        "RedStone/2.signal",
+    ]
+    good = {
+        "before_retire": {"signals": before},
+        "after_limited_fetch": {"signals": ["BlueLake/2.signal", "BlueLake/3.signal", "RedStone/2.signal"]},
+        "after_filtered_fetch": {"signals": ["BlueLake/2.signal", "BlueLake/3.signal", "RedStone/2.signal"]},
+    }
+    gates._validate_d12_selective_clear(good)  # noqa: SLF001
+
+    cleared_all = {**good, "after_limited_fetch": {"signals": ["RedStone/2.signal"]}}
+    with pytest.raises(gates.GateFailure, match="delta mismatch"):
+        gates._validate_d12_selective_clear(cleared_all)  # noqa: SLF001
+
+    cleared_none = {**good, "after_limited_fetch": {"signals": before}}
+    with pytest.raises(gates.GateFailure, match="delta mismatch"):
+        gates._validate_d12_selective_clear(cleared_none)  # noqa: SLF001
+
+    filtered_cleared_red = {**good, "after_filtered_fetch": {"signals": ["BlueLake/2.signal", "BlueLake/3.signal"]}}
+    with pytest.raises(gates.GateFailure, match="filtered empty fetch cleared"):
+        gates._validate_d12_selective_clear(filtered_cleared_red)  # noqa: SLF001

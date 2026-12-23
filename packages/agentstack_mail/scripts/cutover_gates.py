@@ -1054,10 +1054,13 @@ def _validate_d12_projection(projection: Mapping[str, Any]) -> None:
         "fetch_count": 1,
         "limited_fetch_preserved_messages": True,
         "limited_fetch_preserved_recipients": True,
-        "limited_fetch_cleared_blue_signals": True,
+        # 6020dd3f deliberately changed fetch_inbox to clear only returned
+        # messages' per-message signals (plus legacy signal); unreturned
+        # BlueLake signals and RedStone's signal remain pending.
+        "limited_fetch_cleared_blue_signals": False,
         "limited_fetch_preserved_red_signal": 1,
         "filtered_fetch_count": 0,
-        "filtered_fetch_cleared_red_signals": True,
+        "filtered_fetch_cleared_red_signals": False,
         "filtered_fetch_preserved_messages": True,
         "filtered_fetch_preserved_recipients": True,
         "after_fetch_retired": True,
@@ -1067,6 +1070,24 @@ def _validate_d12_projection(projection: Mapping[str, Any]) -> None:
             key for key in set(expected) | set(projection) if projection.get(key) != expected.get(key)
         )
         raise GateFailure(f"D12 selected projection mismatch: {differing}")
+
+
+def _validate_d12_selective_clear(probe: Mapping[str, Any]) -> None:
+    before = set(probe["before_retire"]["signals"])
+    limited = set(probe["after_limited_fetch"]["signals"])
+    filtered = set(probe["after_filtered_fetch"]["signals"])
+    removed_by_limited = before - limited
+    removed_by_filtered = limited - filtered
+    if (
+        len(removed_by_limited) != 2
+        or "BlueLake.signal" not in removed_by_limited
+        or sum(path.startswith("BlueLake/") for path in removed_by_limited) != 1
+        or sum(path.startswith("BlueLake/") for path in limited) != 2
+        or sum(path.startswith("RedStone/") for path in limited) != 1
+    ):
+        raise GateFailure(f"D12 limited fetch signal delta mismatch: removed={sorted(removed_by_limited)}")
+    if removed_by_filtered:
+        raise GateFailure(f"D12 filtered empty fetch cleared signals: {sorted(removed_by_filtered)}")
 
 
 def run_fault_gate(root: Path) -> dict[str, Any]:
@@ -1121,6 +1142,7 @@ def run_fault_gate(root: Path) -> dict[str, Any]:
     d12_probe = _run_d12_core_probe(root / "d12-server", d12)
     d12_projection = d12._d12_server_projection(d12_probe)  # noqa: SLF001
     _validate_d12_projection(d12_projection)
+    _validate_d12_selective_clear(d12_probe)
 
     watcher_payload = {
         "project": "cutover-fault-project",
