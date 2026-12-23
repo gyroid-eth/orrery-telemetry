@@ -569,6 +569,23 @@ class _DeadlineReader(io.RawIOBase):
         return count
 
 
+def _read_pending_tls_alert(sock: Any, timeout: float) -> ssl.SSLError | None:
+    if sock is None or timeout <= 0:
+        return None
+    try:
+        sock.settimeout(timeout)
+        sock.recv(1)
+    except ssl.SSLEOFError:
+        return None
+    except ssl.SSLError as exc:
+        if "_ALERT_" in (exc.reason or ""):
+            return exc
+        return None
+    except OSError:
+        return None
+    return None
+
+
 def sticker_response(sock, deadline):
     # These requests always use Connection: close and never reuse the socket.
     with http.client.HTTPResponse(_DeadlineReader(sock, deadline)) as response:
@@ -673,7 +690,15 @@ class PeerMailHttpsClient:
                         raise PeerMailDeliveryError.unconfirmed(endpoint.label)
                     sock.settimeout(response_timeout)
                 else:
-                    conn.request(method, path, headers={"Accept": "application/json", "Connection": "close"})
+                    try:
+                        conn.request(method, path, headers={"Accept": "application/json", "Connection": "close"})
+                    except BrokenPipeError:
+                        # TLS 1.3 can deliver a rejected-client-cert alert just before closing;
+                        # read the pending alert instead of misreporting it as a broken pipe.
+                        alert = _read_pending_tls_alert(conn.sock, time_left(min(0.5, req_timeout)))
+                        if alert is not None:
+                            raise alert from None
+                        raise
                 if bounded_sticker and deadline is not None:
                     status, raw = sticker_response(sock, deadline)
                 else:
