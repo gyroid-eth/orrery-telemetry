@@ -126,6 +126,7 @@ def test_hermes_compact_hint_requires_an_adjacent_status_bar():
     ('agy', [BORDER, '> ', BORDER, 'Gemini 4 Neon (Low) · low'], 'mainthread',
      'node /home/demo/node_modules/@google/gemini-cli/dist/index.js'),
     ('dsh', [BORDER, '⌸ ❯ ', BORDER], 'mainthread', 'node /home/demo/node_modules/@deepseek-ai/dsh/lib/bin.js'),
+    ('dsh', [BORDER, '⌸ ❯ ', BORDER], 'node-mainthread', 'node /home/demo/node_modules/@deepseek-ai/dsh/lib/bin.js'),
     ('hermes', [BORDER, '❯ ', BORDER, ' ☤ fixture status'], 'python3', 'python3 -m hermes_cli.main'),
     ('dsh', [BORDER, '⌸ ❯ ', BORDER], 'node', "node /home/demo/node_modules/@deepseek-ai/dsh/lib/bin.js don't stop"),
     ('hermes', [BORDER, '❯ ', BORDER, ' ☤ fixture status'], 'python3',

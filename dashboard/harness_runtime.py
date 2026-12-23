@@ -40,7 +40,7 @@ def matches_command(program, command):
 def possible_process(program, name):
     executable = os.path.basename(name).lower()
     return (program == 'dsh' and (executable == 'node'
-            or sys.platform == 'linux' and executable == 'mainthread')
+            or sys.platform == 'linux' and executable in {'mainthread', 'node-mainthread'})
             or program == 'hermes' and (executable == 'hermes' or executable.startswith('python')))
 
 
