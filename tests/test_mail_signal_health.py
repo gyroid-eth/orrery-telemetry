@@ -756,6 +756,22 @@ def test_reading_the_inbox_does_not_close_the_stuck_sticker_at_once(tmp_path, mo
         assert len(closes) == count
 
 
+def test_a_closed_notice_leaves_the_idle_scan_cheap(tmp_path, monkeypatch):
+    now, state_path, alerts = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'editor_not_empty')})
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+    state = json.loads(state_path.read_text())
+    state['FixtureChild:7'].update(last_result='success', wait_count=0, last_success_epoch=now)
+    state_path.write_text(json.dumps(state))
+    inventory, scans = server.mail_signals.inventory, []
+    monkeypatch.setattr(server.mail_signals, 'inventory', lambda *a: scans.append(1) or inventory(*a))
+    server._scan_stuck_mail_drafts()  # Closes the notice.
+    assert len(scans) == 1
+    server._scan_stuck_mail_drafts()
+    assert len(scans) == 1
+
+
 def test_a_visible_draft_keeps_the_draft_wording(tmp_path, monkeypatch):
     _now, _state, alerts = _stalled_fixture(
         tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'draft_not_confirmed')})

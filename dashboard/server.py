@@ -11660,7 +11660,10 @@ def _stuck_notices():
     path = _stuck_notices_path()
     with provider_stalls.locked_events(path) as (rows, saved):
         yield rows
-        provider_stalls.save_events(path, rows, saved)
+        if rows:
+            provider_stalls.save_events(path, rows, saved)
+        else:  # Still under the lock. Without the file, an idle scan returns early.
+            path.unlink(missing_ok=True)
 
 
 def _notify_stuck_mail(name, *, subject, body, now):
