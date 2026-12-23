@@ -8,7 +8,7 @@ const source=name=>readFileSync(new URL('../dashboard/mobile/'+name,import.meta.
 const voice=source('reader_voice.js'),conversation=source('conversation.js');
 const START=Date.parse('2030-01-01T10:00:00Z');
 
-export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atlas',remote=false,demo=false,marks=false,language}={}){
+export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atlas',remote=false,demo=false,marks=false,language,provider=''}={}){
  let now=START,serial=0;
  const timers=new Map(),log=[],heard=[],started=[],spoke=[],sent=[],record=[],commands=[];
  const setTimeout=(f,ms=0)=>{timers.set(++serial,{at:now+Math.max(0,ms),f});return serial};
@@ -30,7 +30,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   append(...n){this.children.push(...n)}replaceChildren(...n){this.children=n}setAttribute(){}
  }
  // --- the phone's history page, refreshed as the Reader does ---
- const root={},reader={latestPage:[],recordConfirmed:true,root,markdown:()=>null,Date:Clock,spoken:null,
+ const root={},reader={latestPage:[],recordConfirmed:true,root,markdown:()=>null,Date:Clock,spoken:null,provider,
   // A token is the number of events before the page it opens.
   request:async token=>older?{ok:true,events:record.slice(Math.max(0,token-page),token),older:Math.max(0,token-page)||null}:{ok:false}};
  vm.createContext(reader);
@@ -346,6 +346,22 @@ const cases={
    await p.talk('How is it?');await p.pass(3000);p.write('text','user',text,extra);await p.pass(30000);
    assert.deepEqual(p.heard,[],text);
   }
+  // dsh, Hermes and Antigravity put no mark on typed words. The place in the record tells.
+  const typed=async(provider,at,before=()=>{})=>{
+   const p=phone({provider});await p.open();
+   p.agent.plan([[2400,'say','Checking now.'],[500,'tools',2],[9000,'say','It is done.'],[6000,'say','Reply to the typed words.']]);
+   await p.talk('How is it?');await p.pass(at);before(p);p.write('text','user','Also this');await p.pass(40000);
+   return p.heard;
+  };
+  const notice=p=>p.write('tool','assistant','Context compacted',{step_boundary:true});
+  for(const provider of ['dsh','Hermes','Antigravity']){
+   assert.deepEqual(await typed(provider,4000),['Checking now.','It is done.','Reply to the typed words.'],provider);
+   assert.deepEqual(await typed(provider,4000,p=>p.write('text','user','And that')),['Checking now.','It is done.','Reply to the typed words.'],provider+' twice');
+   // After the reply, they start another turn, also when a notice comes between.
+   for(const before of [undefined,notice])assert.deepEqual(await typed(provider,13000,before),['Checking now.','It is done.'],provider);
+  }
+  // Claude marks them itself, so words without the mark still take over.
+  assert.deepEqual(await typed('Claude',4000),['Checking now.']);
  },
  // A new question ends the replies to the earlier one.
  async question(){
