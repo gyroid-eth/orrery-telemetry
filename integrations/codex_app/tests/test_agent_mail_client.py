@@ -635,6 +635,28 @@ def test_http_transport_skips_retries_by_default_for_daemon_callers(monkeypatch)
     assert sleeps == []
 
 
+def _drain_http_request(conn) -> bool:
+    """Read a full Content-Length POST request so close() sends FIN, not RST."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(65536)
+        if not chunk:
+            return False
+        data += chunk
+    head, body = data.split(b"\r\n\r\n", 1)
+    length = next(
+        int(line.split(b":", 1)[1].strip())
+        for line in head.split(b"\r\n")
+        if line.lower().startswith(b"content-length:")
+    )
+    while len(body) < length:
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        body += chunk
+    return len(body) == length
+
+
 def test_http_transport_treats_incomplete_read_as_may_have_been_delivered(monkeypatch):
     import socket
     import threading
@@ -650,7 +672,7 @@ def test_http_transport_treats_incomplete_read_as_may_have_been_delivered(monkey
 
     def send_truncated():
         conn, _ = srv.accept()
-        seen.append(len(conn.recv(65536)) > 0)
+        seen.append(_drain_http_request(conn))
         conn.sendall(
             b"HTTP/1.1 200 OK\r\n"
             b"Content-Type: application/json\r\n"
@@ -658,6 +680,7 @@ def test_http_transport_treats_incomplete_read_as_may_have_been_delivered(monkey
             b"Connection: close\r\n\r\n"
             b'{"result":'
         )
+        conn.shutdown(socket.SHUT_WR)
         conn.close()
 
     worker = threading.Thread(target=send_truncated, daemon=True)
@@ -719,7 +742,8 @@ def test_http_transport_does_not_retry_when_reply_is_cut_after_send(monkeypatch)
 
     def accept_and_drop():
         conn, _ = srv.accept()
-        seen.append(len(conn.recv(65536)) > 0)
+        seen.append(_drain_http_request(conn))
+        conn.shutdown(socket.SHUT_WR)
         conn.close()
 
     worker = threading.Thread(target=accept_and_drop, daemon=True)
