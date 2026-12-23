@@ -1549,6 +1549,7 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 .reader-question-approval .reader-approval-command{max-height:min(18dvh,180px)}
 .reader-question-approval .reader-question-choices{position:sticky;bottom:0;background:var(--panel);padding-top:.4rem}
 .reader-question p{margin:.35rem 0 .6rem;overflow-wrap:anywhere}
+.reader-question .reader-question-prompt{white-space:pre-line}
 .reader-question-choices{display:grid;gap:.35rem}
 .reader-question-choice{text-align:start;white-space:normal}
 .mobile .reader-question-input:disabled{opacity:1;background:var(--panel-2)}
