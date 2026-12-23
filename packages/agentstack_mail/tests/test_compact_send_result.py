@@ -226,6 +226,47 @@ def test_grace_window_still_clears_signals_older_than_the_window(
     assert not _signal_files(tmp_path), "aged signals are leftovers and must clear"
 
 
+@pytest.mark.parametrize(("arguments", "left"), [
+    ({}, []),
+    ({"limit": 1}, ["1"]),
+    ({"since_id": 1}, ["1"]),
+    ({"urgent_only": True}, ["1", "2"]),
+    ({"topic": "elsewhere"}, ["1", "2"]),
+])
+def test_fetch_clears_only_the_notifications_of_returned_messages(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, arguments: dict[str, Any], left: list[str]
+) -> None:
+    _configure(
+        monkeypatch,
+        tmp_path,
+        AGENTSTACK_MAIL_NOTIFICATIONS_ENABLED="true",
+        AGENTSTACK_MAIL_SIGNAL_CLEAR_GRACE_SECONDS="0",
+    )
+
+    async def scenario() -> None:
+        await _send(tmp_path, "first")
+        await _send(tmp_path, "second")
+        async with Client(app.build_mcp_server()) as client:
+            await client.call_tool("fetch_inbox", {
+                "project_key": str(tmp_path / "project"), "agent_name": "GreenCastle", **arguments})
+
+    asyncio.run(scenario())
+    assert [path.stem for path in _signal_files(tmp_path)] == left
+
+
+def test_waiting_tool_keeps_every_notification(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _configure(
+        monkeypatch,
+        tmp_path,
+        AGENTSTACK_MAIL_NOTIFICATIONS_ENABLED="true",
+        AGENTSTACK_MAIL_SIGNAL_CLEAR_GRACE_SECONDS="0",
+    )
+    monkeypatch.setattr(app, "get_http_headers", lambda: {"x-orrery-keep-notifications": "1"})
+    asyncio.run(_send(tmp_path, "from someone else"))
+    asyncio.run(_fetch(tmp_path, "GreenCastle"))
+    assert len(_signal_files(tmp_path)) == 1
+
+
 @pytest.mark.parametrize("length", [2000, 2001])
 def test_signal_reports_the_2000_character_body_boundary(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, length: int

@@ -4026,6 +4026,7 @@ async def clear_notification_signal(
     agent_name: str,
     *,
     message_id: int | None = None,
+    returned_ids: Sequence[int] | None = None,
 ) -> bool:
     """Clear notification signal for an agent (called when inbox is read).
 
@@ -4036,6 +4037,7 @@ async def clear_notification_signal(
         project_slug: Project identifier
         agent_name: Target agent name
         message_id: Clear just this acknowledged message's signal, including during the grace window.
+        returned_ids: Clear only these messages' signals, outside the grace window. Others stay pending.
 
     Returns:
         True if signal was cleared, False if file didn't exist or error
@@ -4071,7 +4073,8 @@ async def clear_notification_signal(
         # normally unlinks each on successful inject; this handles leftovers
         # such as messages whose recipient session was offline at signal time).
         if per_msg_dir.is_dir():
-            candidates = per_msg_dir.glob("*.signal") if message_id is None else (per_msg_dir / f"{message_id}.signal",)
+            ids = (message_id,) if message_id is not None else returned_ids
+            candidates = per_msg_dir.glob("*.signal") if ids is None else [per_msg_dir / f"{i}.signal" for i in ids]
             for p in candidates:
                 if message_id is None and _within_grace(p):
                     continue

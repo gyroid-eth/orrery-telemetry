@@ -69,6 +69,7 @@ def _serve(batches):
 
         def do_POST(self):  # noqa: N802
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            server.kept.append(self.headers.get("X-ORRERY-Keep-Notifications"))
             index = min(Handler.calls, len(batches) - 1)
             Handler.calls += 1
             body = json.dumps(
@@ -87,6 +88,7 @@ def _serve(batches):
             pass
 
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    server.kept = []
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, f"http://127.0.0.1:{server.server_port}/api/"
@@ -149,6 +151,8 @@ def test_after_id_skips_already_processed_messages():
             ])
         assert code == 0, code
         assert json.loads(out.getvalue())["id"] == 13
+        # Other senders' notifications must survive every poll.
+        assert server.kept == ["1", "1"]
     finally:
         server.shutdown()
 

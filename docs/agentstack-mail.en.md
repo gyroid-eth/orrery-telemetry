@@ -198,6 +198,8 @@ closed, no probe result is added.
 - With `since_id`, `fetch_inbox` returns only messages with a greater ID.
   When `include_bodies` is `false` (the default), bodies are not read from the
   database.
+- `fetch_inbox` clears only the notifications of the messages it returns.
+  Checks made while `agentstack-await-reply` waits clear none.
 - By default no message is removed from the database. Pass
   `AGENTSTACK_MAIL_RETENTION_READ_DAYS` (days) to the Mail process to remove,
   a little at a time every hour, messages older than that which everyone has
