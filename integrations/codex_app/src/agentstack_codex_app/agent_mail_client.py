@@ -24,6 +24,15 @@ INBOX_CURSOR_ERROR = f"since_id must be an integer between 0 and {INBOX_CURSOR_M
 # several times per binding per tick, so reusing one successful health_check for
 # a few seconds removes the HTTP storm without removing the scope guard.
 INSTANCE_CACHE_SECONDS = 5.0
+_RETRY_DELAYS = (1.0, 2.0, 4.0)
+
+
+def _connection_refused(exc: BaseException) -> bool:
+    return isinstance(exc, ConnectionRefusedError) or (
+        isinstance(exc, urllib.error.URLError)
+        and not isinstance(exc, urllib.error.HTTPError)
+        and isinstance(exc.reason, ConnectionRefusedError)
+    )
 
 
 def valid_inbox_cursor(value: int | None) -> bool:
@@ -100,11 +109,20 @@ class HttpJsonRpcTransport:
             headers=headers,
             method="POST",
         )
-        try:
-            with self.opener.open(request, timeout=self.timeout) as response:
-                body = json.loads(response.read())
-        except (OSError, urllib.error.URLError, json.JSONDecodeError) as exc:
-            raise AgentMailError("ORRERY Mail HTTP request failed") from exc
+        for attempt in range(len(_RETRY_DELAYS) + 1):
+            try:
+                with self.opener.open(request, timeout=self.timeout) as response:
+                    body = json.loads(response.read())
+                break
+            except urllib.error.HTTPError as exc:
+                raise AgentMailError("ORRERY Mail HTTP request failed") from exc
+            except (OSError, urllib.error.URLError, json.JSONDecodeError) as exc:
+                if _connection_refused(exc):
+                    if attempt < len(_RETRY_DELAYS):
+                        time.sleep(_RETRY_DELAYS[attempt])
+                        continue
+                    raise AgentMailError("ORRERY Mail connection refused (request was not sent)") from exc
+                raise AgentMailError("ORRERY Mail response interrupted (request may have been delivered)") from exc
         if not isinstance(body, dict):
             raise AgentMailError("ORRERY Mail returned a non-object response")
         return body
