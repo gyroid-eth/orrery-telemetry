@@ -259,8 +259,9 @@ rerun with another version. Run only one release process at a time.
 
 Review the generated diff and update the root `VERSION` to the same release
 version (including any same-day revision) in the release commit. The script deliberately does not change `VERSION`
-or the dashboard `API_GENERATION`: that generation changes only for API
-compatibility changes, not for assembling release notes. A change that raises
+or the dashboard `API_GENERATION`: that generation goes up only when an
+existing endpoint or field changes meaning or is removed, not for additions or
+for assembling release notes. See [the API reference](docs/api.en.md). A change that raises
 it edits two places: `API_GENERATION` in `dashboard/server.py` and
 `SUPPORTED_APIS` in `integrations/chatgpt_mcp/src/orrery_chatgpt_mcp/model.py`.
 Docs do not repeat the current number. Check the release with:
