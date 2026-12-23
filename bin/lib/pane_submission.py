@@ -161,10 +161,11 @@ CLAUDE_NOTICE_MIN_ROWS = 6
 CLAUDE_NOTICE_MAX_ROWS = 14
 # A single-line bracketed paste this long renders as [Pasted text #N].
 CLAUDE_FOLDED_PASTE_CHARS = 2001
-# Codex puts free text here: a reasoning heading, "Reconnecting... 3/5", an MCP
-# server list. Only the elapsed time and the interrupt hint after it are fixed.
+# Codex puts free text here: "Working", a reasoning heading, "Reconnecting... 3/5",
+# an MCP server list. Only the elapsed time and the interrupt hint are fixed.
 CODEX_WORKING = re.compile(
-    r'^[•◦] \S.{0,159}? \([^()•]{2,24} • esc to interrupt(?:\)(?: · .*)?)?…?$')
+    r'^[•◦] (?P<label>\S.{0,159}?) \((?:\d+h )?(?:\d+m )?\d+s • esc to interrupt(?:\)(?: · .*)?)?…?$')
+CODEX_DIM_CLOCK = re.compile(r'\x1b\[(?:\d+;)*2m\((?:\d+h )?(?:\d+m )?\d+s • ')
 NOTICE_HEAD = re.compile(r'^ORRERY Mail notification: message (?:#(?P<id>[1-9][0-9]*) )?from ')
 NOTICE_PREFIX = 'ORRERY Mail notification: message from '  # older captures
 NOTICE_COMPLETE = '. Body (complete; no inbox fetch needed): '
@@ -485,6 +486,16 @@ def frame(metadata, lines, pane):
     return replace(view, mcp_preparing=preparing, key_state=state) if view is not None else None
 
 
+def _codex_running(lines, plain):
+    """Codex draws the elapsed time dim. An answer that quotes such a row does not."""
+    for line, row in zip(lines, plain):
+        match = CODEX_WORKING.match(row.rstrip())
+        if match and (CODEX_DIM_CLOCK.search(line)
+                      or '\x1b' not in line and match['label'] in ('Working', 'Compacting context')):
+            return True
+    return False
+
+
 class _TelemetryParser(_core.ScreenParser):
     colorless_scroll = True
 
@@ -532,7 +543,7 @@ class _TelemetryParser(_core.ScreenParser):
             composer.flat_busy
             or (composer.hermes_busy and self._hermes_running(lines, plain, start))
             or (editor == 'claude' and any(' · esc to interrupt' in row for row in tail[1:]))
-            or (editor == 'codex' and any(CODEX_WORKING.match(row.strip()) for row in plain[max(0,start-16):start]))
+            or (editor == 'codex' and _codex_running(lines[max(0,start-16):start], plain[max(0,start-16):start]))
             or (editor == 'dsh' and 'esc to interrupt' in tail[1:])
             or (editor == 'agy' and _core.agy_running(composer.above, tail, menu=composer.menu))
         )
