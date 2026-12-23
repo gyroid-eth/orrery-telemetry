@@ -1,5 +1,7 @@
 """Report on pytest selections without changing the required test plan."""
 
+import hashlib
+import json
 import re
 import sys
 from html import escape
@@ -131,9 +133,39 @@ def macos_shadow(full: Path, root: Path = Path(".")) -> str:
     return "\n".join(lines)
 
 
+def public_results(full: Path) -> list[dict]:
+    """Export only comparable identities, outcomes and elapsed seconds."""
+    rows = []
+    for case in ElementTree.parse(full).iter("testcase"):
+        # Even a pytest parameter ID can contain local paths or fixture values.
+        name = case.get("name", "")
+        base = name.partition("[")[0]
+        cls = case.get("classname", "")
+        key = "\0".join((case.get("file", ""), cls, name))
+        digest = hashlib.sha256(key.encode()).hexdigest()[:20]
+        label = "case"
+        if (re.fullmatch(r"(?:tests|integrations|packages)(?:\.[a-zA-Z_]\w*)*", cls)
+                and re.fullmatch(r"test_\w+", base)):
+            label = f"{cls}.{base}"
+        duration = case.get("time", "0")
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", duration):
+            raise ValueError("Invalid testcase duration")
+        status = "passed"
+        if case.find("failure") is not None or case.find("error") is not None:
+            status = "failed"
+        elif case.find("skipped") is not None:
+            status = "skipped"
+        rows.append({"name": f"{label}[{digest}]", "status": status, "seconds": float(duration)})
+    if not rows:
+        raise ValueError("Empty report")
+    return rows
+
+
 def main(selected: str, full: str) -> int:
     try:
-        if selected == "--macos-files":
+        if selected == "--public-results":
+            print(json.dumps(public_results(Path(full)), allow_nan=False))
+        elif selected == "--macos-files":
             print(macos_shadow(Path(full)))
         else:
             print(summarize(Path(selected), Path(full)))

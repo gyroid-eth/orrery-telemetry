@@ -348,6 +348,21 @@ jobs:
         shell: bash
         run: python3 scripts/ci_shadow_report.py --macos-files "$RUNNER_TEMP/ci-full.xml" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Export macOS test outcomes without JUnit messages or output
+        id: outcomes
+        if: ${{ !cancelled() && matrix.shard && (github.event_name == 'pull_request' || github.event_name == 'push') && (steps.full.outcome == 'success' || steps.full.outcome == 'failure') }}
+        continue-on-error: true
+        run: python3 scripts/ci_shadow_report.py --public-results "$RUNNER_TEMP/ci-full.xml" > "$RUNNER_TEMP/outcomes.json"
+      - name: Save macOS test outcomes
+        if: ${{ !cancelled() && steps.outcomes.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-outcomes-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/outcomes.json
+          if-no-files-found: error
+          retention-days: 5
+
   # Separate job IDs let the required check verify every Python version.
   tests-py311:
     name: tests (python 3.11)
