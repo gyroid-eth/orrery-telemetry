@@ -1,5 +1,6 @@
 """One consumer adapter over the existing transport/admission API, including older helpers."""
 from collections import defaultdict
+import json
 import os
 from pathlib import Path
 import re
@@ -218,12 +219,129 @@ class LegacyConsumer:
             command,admitted,pane,text,on_wait=report_wait if mail_target is not None else on_wait,
             claim_handoff=notice.claim if notice is not None else None,
             **({'enter_handoff': notice} if notice is not None else {}),
+            **({'recovery_target': mail_target}
+               if notice is not None and mail_target else {}),
             **({'on_owned_draft': on_owned_draft} if on_owned_draft is not None else {}),
             **({'on_trace': on_trace} if on_trace is not None else {}),
             **({'on_draft_failure': on_draft_failure} if on_draft_failure is not None else {}),
             **({'retry_pending': True} if retry_pending else {}),
             **({'prepare_mcp': True} if prepare_mcp else {}),
             **({'message_read': message_read} if message_read is not None else {}))
+
+    def recover_drafts(self, root, now, blocked=(), registered=None):
+        """Called by the existing dashboard monitor. Never enumerate other panes."""
+        waiting, resolved = {}, {}
+        api = self.tmux['module_api']('pane_submission')
+        core = api['_core']
+        directory = Path(root)/'draft-recovery-v1'
+        if directory.is_symlink() or not directory.is_dir():
+            return waiting, resolved
+        info = directory.stat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return waiting, resolved
+        for path in directory.glob('*.json'):
+            try:
+                info = path.lstat()
+                if (not path.is_file() or path.is_symlink() or info.st_size > 4096
+                        or info.st_uid != os.getuid() or info.st_mode & 0o077):
+                    continue
+                raw = path.read_bytes()
+                row = json.loads(raw)
+                if not isinstance(row, dict) or not MAIL_TARGET_VALUE.fullmatch(row['target']):
+                    continue
+                name = row['target'].split('|')[2]
+                since, tries = row['since'], row['tries']
+                due = row.get('due', since + 10)
+                if (type(tries) is not int or not 0 <= tries <= 2
+                        or type(since) not in (float, int) or not 0 < since <= now
+                        or type(due) not in (float, int) or not since <= due <= now+60):
+                    continue
+                try:
+                    if now >= due:
+                        receipt = core.DraftReceipt(path, row)
+                        if self._recover_one(api, receipt, raw, now, name in blocked, registered):
+                            resolved[name] = now
+                finally:
+                    if now >= since + 60 and path.exists():
+                        waiting[name] = since
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError, OverflowError, subprocess.TimeoutExpired):
+                # A disappearing pane or a transient observation failure cannot
+                # authorize an effect, or prevent inspection of another pane.
+                continue
+        return waiting, resolved
+
+    def _recover_one(self, api, receipt, raw, now, blocked, registered):
+        row = receipt.data
+        target = row['target']
+        server, _, name, _, pane, process = target.split('|')
+        command = self.transport.command
+        capture = api['capture']
+        expired = now - row['since'] >= 600
+        try:
+            initial = capture(command, pane, verify=True)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            initial = None
+        if not initial:
+            if expired:
+                receipt.discard(raw)
+                return True
+            return False
+        if (str(initial.server), str(initial.process)) != (server, process):
+            receipt.discard(raw)
+            return True
+        core = api['_core']
+        fd = core.try_lock(initial)
+        if fd is None:
+            return False
+        try:
+            if receipt.path.read_bytes() != raw:
+                return False  # Replaced or completed by the sender.
+            current = command('display-message', '-p', '-t', pane, MAIL_TARGET)
+            if current.returncode or not MAIL_TARGET_VALUE.fullmatch(current.stdout.strip()):
+                return False
+            if current.stdout.strip() != target:
+                receipt.discard(raw)
+                return True
+            view = capture(command, pane, verify=True)
+            if not view or view.identity != initial.identity:
+                return False
+            if view.draft is None and view.foreground_command != row['command']:
+                if now - row.setdefault('away', now) >= 600:
+                    receipt.path.unlink()
+                    return True
+            else:
+                row.pop('away', None)
+            if (view.empty and initial.empty and view.editor == initial.editor == row['editor']
+                    and not view.redrawing and not view.scrolled and not view.draft_continues):
+                receipt.path.unlink()
+                return True
+            # Once another draft has been observed, a later matching draft
+            # could have been typed by a person. Monitor it but never send it.
+            if any(v.draft and not v.scrolled and core._surface(v) != row.get('surface')
+                   for v in (initial, view)):
+                row['tries'] = 2
+            send = (not blocked and not expired and row['tries'] < 2
+                    and receipt.matches(view) and receipt.matches(initial)
+                    and (row.get('registration') is None or
+                         isinstance(row['registration'], dict) and registered and registered(name, row['registration'])))
+            row['due'] = now + (10 if send or row['tries'] < 2 and not expired else 60)
+            if send:
+                if row.get('notice'):
+                    handoff = self.tmux['module_api']('runtime_tmux_consumer')['_NotificationHandoff']
+                    if handoff.recovery_attempt(row['notice']):
+                        # A normal watcher retry may have won the pane lock first.
+                        row['tries'] = max(1, row['tries'])
+                row['tries'] += 1
+            receipt.save()  # Count even a crash or a lost response as an attempt.
+            if send:
+                args = api['observed_key_command'](pane, view, 'C-m')
+                if args and args[0] == 'if-shell':
+                    condition = f'#{{==:{MAIL_TARGET},{target}}}'
+                    command('if-shell', '-F', '-t', pane, condition, shlex.join(args),
+                            f'display-message -p {MAIL_TARGET_CHANGED}')
+            return False
+        finally:
+            os.close(fd)
 
     def admitted_argv(self,args,*,_creation=None):
         args=list(args)

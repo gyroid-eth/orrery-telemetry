@@ -11690,13 +11690,14 @@ def _deliver_stuck_notice(name, row, now):
             rows[name].update(status=status, sticker=bool(sticker), retry_at=now + 60 if retry else None)
 
 
-def _review_stuck_notices(signals, state, now):
+def _review_stuck_notices(signals, state, now, drafts=None):
     """Retry a notice nobody could receive, and close one whose stop has ended."""
     with _stuck_notices() as rows:
         notices = dict(rows)
     if not notices:
         return
     blocked, sessions = {}, tmux_state()
+    pending, resolved = drafts or ({}, {})
     waiting = [(signal.agent, entry["editor_blocked_since_epoch"]) for _, signal, entry in
                mail_signals.stalled_attempts(signals, state, now, read_receipt=_mail_read)]
     waiting += [(signal.agent, episode["since"]) for _, signal, episode, _ in
@@ -11707,7 +11708,8 @@ def _review_stuck_notices(signals, state, now):
         delivered = max((entry.get("last_success_epoch") or 0 for entry in state.values()
                          if isinstance(entry, dict) and entry.get("agent") == name), default=0)
         delivered = delivered if delivered >= row["at"] else 0
-        if name in sessions and name in blocked and not (delivered and blocked[name] >= delivered):
+        mail_blocked = name in sessions and name in blocked and not (delivered and blocked[name] >= delivered)
+        if name in pending or mail_blocked:
             with _stuck_notices() as rows:
                 rows[name]["seen"] = now
             if row.get("retry_at") and now >= row["retry_at"]:
@@ -11715,7 +11717,7 @@ def _review_stuck_notices(signals, state, now):
             continue
         # An empty queue alone is no proof: fetch_inbox also empties it.
         # A missing session is none either: a failed tmux read looks the same.
-        if (not delivered
+        if (not delivered and resolved.get(name, 0) < row["at"]
                 and now - row["seen"] <= mail_signals.STALLED_OBSERVATION_TTL):
             continue
         closed = row.get("sticker") is False or _human_wait_sticker_close(
@@ -11782,8 +11784,45 @@ def _human_wait_owns_no_input(agent: str, session: dict, items: list) -> bool:
     return cleared_at is not None and latest_attempt <= cleared_at
 
 
+def _draft_registration_matches(name, ref):
+    row = _resume_registration(name, None)
+    return (_INSTANCE_SCOPE is not None and row is not None
+            and _INSTANCE_SCOPE.mail_instance_id == ref.get("mail_instance_id")
+            and row["agent_id"] == ref.get("mail_agent_id"))
+
+
+def _recover_pasted_drafts(now):
+    directory = Path(RUNTIME_DIR) / "draft-recovery-v1"
+    if not directory.is_dir() or not any(directory.glob("*.json")):
+        return {}, {}
+    consumer = _legacy_tmux_consumer()
+    if not hasattr(consumer, "recover_drafts"):
+        return {}, {}
+    with _rt_lock:
+        blocked = {name for name, (_, active, _) in _human_wait_screen_state.items() if active}
+    waiting, resolved = consumer.recover_drafts(RUNTIME_DIR, now, blocked, _draft_registration_matches)
+    for name, since in waiting.items():
+        if name in blocked:
+            continue
+        _notify_stuck_mail(name, now=now, subject=f"{name} の入力欄を確認してください",
+                           body=f"{time.strftime('%H:%M:%S', time.localtime(since))} の送信を確認できません。"
+                                "端末に残った文と送信履歴を確認してください。")
+    return waiting, resolved
+
+
+_last_recovery_warning = 0
+
+
 def _scan_stuck_mail_drafts():
+    global _last_recovery_warning
     now = time.time()
+    try:
+        drafts = _recover_pasted_drafts(now)
+    except (OSError, RuntimeError, ValueError) as exc:
+        drafts = {}, {}
+        if now - _last_recovery_warning >= 60:
+            logging.warning("Draft recovery unavailable (%s)", type(exc).__name__)
+            _last_recovery_warning = now
     state = mail_signals.read_notification_state(NOTIFY_STATE_FILE)
     noticed = _stuck_notices_path().exists()
     if not noticed and not any(isinstance(entry, dict) and (
@@ -11793,7 +11832,7 @@ def _scan_stuck_mail_drafts():
         return
     signals = mail_signals.inventory(_signal_agent_dirs())
     if noticed:
-        _review_stuck_notices(signals, state, now)
+        _review_stuck_notices(signals, state, now, drafts)
     for key, signal, episode, session in _live_stuck_mail_drafts(signals, state, now):
         if _mail_read(signal) == "read":
             continue
