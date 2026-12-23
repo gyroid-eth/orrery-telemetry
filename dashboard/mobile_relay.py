@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import gzip
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -589,6 +590,58 @@ def static_assets(root=HERE):
     return fixed
 
 
+STATIC_REVALIDATE_EXTENSIONS = ('.js', '.css', '.svg', '.woff2')
+COMPRESSIBLE_MIME_PREFIXES = ('text/', 'application/javascript', 'application/json', 'image/svg+xml', 'application/manifest+json')
+GZIP_MIN_BYTES = 256
+
+
+def _accepts_gzip(headers):
+    if headers is None:
+        return False
+    for raw in headers.get_all('Accept-Encoding', []):
+        for part in raw.split(','):
+            name, _, params = part.partition(';')
+            if name.strip().lower() not in ('gzip', 'x-gzip'):
+                continue
+            q = 1.0
+            for param in params.split(';'):
+                key, sep, val = param.partition('=')
+                if sep and key.strip().lower() == 'q':
+                    try:
+                        q = float(val.strip())
+                    except ValueError:
+                        q = 0.0
+            if q > 0:
+                return True
+    return False
+
+
+def _etag_matches(header_value, etag):
+    if not header_value or not etag:
+        return False
+    bare = etag[2:] if etag.startswith('W/') else etag
+    for raw in header_value.split(','):
+        token = raw.strip()
+        if not token:
+            continue
+        if token == '*':
+            return True
+        if token.startswith('W/'):
+            token = token[2:]
+        if token == bare:
+            return True
+    return False
+
+
+def _is_compressible_mime(mime):
+    media = mime.split(';', 1)[0].strip().lower()
+    return media.startswith(COMPRESSIBLE_MIME_PREFIXES)
+
+
+def _is_revalidated_static_path(path):
+    return not path.startswith('/portraits/') and path.endswith(STATIC_REVALIDATE_EXTENSIONS)
+
+
 def render_app_metadata(path: str, data: bytes, public_origin: str) -> bytes:
     """Use the configured Serve device label for install and browser titles."""
     if not public_origin or path not in {'/', '/reader-pane', '/manifest.webmanifest'}:
@@ -628,10 +681,33 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, {'ok':False,'error':'request_rejected'})
 
     def _send(self, status, data, mime='application/json; charset=utf-8', *, utf8=False, page=None,
-              cache_control='no-store'):
-        if isinstance(data, dict):data=json.dumps(data,separators=(',',':'),allow_nan=False,ensure_ascii=not utf8).encode()
-        self._send_headers(status, len(data), mime, page=page, cache_control=cache_control)
-        if self.command != 'HEAD':self.wfile.write(data)
+              cache_control='no-store', etag=None, allow_gzip=False, gzip_cache_key=None):
+        if isinstance(data, dict):
+            data = json.dumps(data, separators=(',', ':'), allow_nan=False, ensure_ascii=not utf8).encode()
+        extra = []
+        if etag is not None:
+            extra.append(('ETag', etag))
+            if allow_gzip:
+                extra.append(('Vary', 'Accept-Encoding'))
+            if status == 200 and self.command in {'GET', 'HEAD'} and _etag_matches(self.headers.get('If-None-Match'), etag):
+                self._send_headers(304, 0, mime, page=page, extra=extra, cache_control=cache_control)
+                return
+        elif allow_gzip:
+            extra.append(('Vary', 'Accept-Encoding'))
+        payload = data
+        if (allow_gzip and status == 200 and len(data) >= GZIP_MIN_BYTES
+                and _is_compressible_mime(mime) and _accepts_gzip(self.headers)):
+            compressed = None
+            if gzip_cache_key is not None and hasattr(self.server, 'get_gzip_cached'):
+                compressed = self.server.get_gzip_cached(gzip_cache_key, etag, data)
+            else:
+                compressed = gzip.compress(data, compresslevel=6)
+            if len(compressed) < len(data):
+                payload = compressed
+                extra.append(('Content-Encoding', 'gzip'))
+        self._send_headers(status, len(payload), mime, page=page, extra=extra, cache_control=cache_control)
+        if self.command != 'HEAD':
+            self.wfile.write(payload)
 
     def _send_headers(self, status, length, mime, *, page=None, extra=(), cache_control='no-store'):
         self.send_response(status)
@@ -835,7 +911,7 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 self._send(503, {'error': 'peer_snapshot_unavailable'})
             else:
-                self._send(200, body)
+                self._send(200, body, allow_gzip=True)
             return
         if parts.path=='/view/conversation' and self.server.mobile_config.history_enabled:
             # The phone selects an agent from the published roster and may
@@ -914,7 +990,7 @@ class Handler(BaseHTTPRequestHandler):
             if stats and payload['sources'].get('agents',{}).get('status') == 'available':
                 payload['stickers']=self._project_stickers(stats, summary=True)
             unavailable=all(x['status']=='unavailable' for x in payload['sources'].values())
-            self._send(503 if unavailable else 200,payload);return
+            self._send(503 if unavailable else 200, payload, allow_gzip=True);return
         if parts.path in {'/view/message','/view/mail'}:
             query=parse_qs(parts.query,keep_blank_values=True)
             window=query.get('window',['day'])[0]
@@ -995,7 +1071,10 @@ class Handler(BaseHTTPRequestHandler):
                 text=(self.server.mobile_root/'index.html').read_text()
                 style=re.search(r'<style id="agentstack-dashboard-styles">(.*?)</style>',text,re.S)
                 if style is None:raise ValueError('style_missing')
-                self._send(200,style[1].encode(),'text/css; charset=utf-8')
+                data=style[1].encode()
+                etag='"' + hashlib.sha256(data).hexdigest()[:32] + '"'
+                self._send(200, data, 'text/css; charset=utf-8', cache_control='no-cache',
+                           etag=etag, allow_gzip=True, gzip_cache_key='/network.css')
             except (OSError,ValueError):self._send(503,{'ok':False,'error':'asset_unavailable'})
             return
         if parts.path=='/reader-pane' and parts.query:
@@ -1014,8 +1093,16 @@ class Handler(BaseHTTPRequestHandler):
                 if file.is_symlink():raise OSError('asset_symlink')
                 data=render_app_metadata(parts.path,file.read_bytes(),self.server.mobile_config.public_origin)
             page={'/':'shell','/reader-pane':'pane'}.get(parts.path)
-            cache_control=PORTRAIT_CACHE_CONTROL if parts.path.startswith('/portraits/') else 'no-store'
-            self._send(200,data,mime,page=page,cache_control=cache_control)
+            if parts.path.startswith('/portraits/'):
+                self._send(200,data,mime,page=page,cache_control=PORTRAIT_CACHE_CONTROL)
+            elif _is_revalidated_static_path(parts.path) and (graph_asset is None or self.command != 'HEAD'):
+                etag='"' + hashlib.sha256(data).hexdigest()[:32] + '"'
+                self._send(200,data,mime,page=page,cache_control='no-cache',
+                           etag=etag,allow_gzip=True,gzip_cache_key=parts.path)
+            else:
+                allow_gzip=parts.path in {'/','/reader-pane','/manifest.webmanifest'}
+                self._send(200,data,mime,page=page,cache_control='no-store',
+                           allow_gzip=allow_gzip,gzip_cache_key=parts.path if allow_gzip else None)
         except LookupError:self._send(404,{'ok':False,'error':'not_found'})
         except (OSError,ValueError):self._send(503,{'ok':False,'error':'asset_unavailable'})
 
@@ -1504,6 +1591,21 @@ class ReaderServer(ThreadingHTTPServer):
         self._warm_lock = threading.Lock()
         self._warmed_at = {}
         self._peer_warmed_at = 0.0
+        self._gzip_lock = threading.Lock()
+        self._gzip_cache = {}
+
+    def get_gzip_cached(self, key, etag, data):
+        stamp = etag if etag is not None else hashlib.sha256(data).hexdigest()[:32]
+        with self._gzip_lock:
+            entry = self._gzip_cache.get(key)
+            if entry is not None and entry[0] == stamp:
+                return entry[1]
+        compressed = gzip.compress(data, compresslevel=6)
+        with self._gzip_lock:
+            if len(self._gzip_cache) >= 128 and key not in self._gzip_cache:
+                self._gzip_cache.pop(next(iter(self._gzip_cache)), None)
+            self._gzip_cache[key] = (stamp, compressed)
+        return compressed
 
     def _maybe_warm_snapshot(self, window='day'):
         """Fill an empty or stale window before rejecting a known live name.
@@ -1524,7 +1626,7 @@ class ReaderServer(ThreadingHTTPServer):
                 return
             self._warmed_at[window] = now
             try:
-                self.mobile_store.snapshot(window)
+                self.mobile_store.snapshot(window, wait=True)
             except Exception:
                 pass
 
@@ -1607,7 +1709,7 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
             # An unsafe or unavailable private directory disables stickers only.
             pass
     server.mobile_stickers=upstream.stickers if store is None and upstream.sticker_bridge else None
-    server.mobile_store=store if store is not None else SnapshotStore(upstream)
+    server.mobile_store=store if store is not None else SnapshotStore(upstream, stale_while_revalidate=True)
     server.mobile_mail=mail_store if mail_store is not None else MobileMailStore(upstream)
     server.mobile_root=Path(root)
     server.mobile_demo=demo_client if demo_client is not None else DemoClient(config.cockpit_port)
@@ -1727,6 +1829,7 @@ def run_from_settings(path,parser):
 
 def serve(config, *, can_send=None, session_controls=True, settings_path=None):
     server=make_server(config, can_send=can_send, session_controls=session_controls, settings_path=settings_path)
+    threading.Thread(target=server._maybe_warm_snapshot, args=('day',), daemon=True).start()
     print(f'Mobile reader listening on 127.0.0.1:{config.listen_port}; {history_note(config)} Serve and device policy are operator-managed.',flush=True)
     try:server.serve_forever()
     except KeyboardInterrupt:pass
