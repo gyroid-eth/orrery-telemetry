@@ -3731,14 +3731,17 @@ def test_versioned_static_assets_use_immutable_and_reject_mismatched_versions(tm
         st_u, h_u, _ = get('/mobile.js')
         assert st_u == 200 and h_u['Cache-Control'] == 'no-cache'
 
-        # Wrong hash or arbitrary query is rejected with 404 (never poisons immutable cache).
+        # Wrong hash serves current bytes with no-cache (never stalls or poisons immutable cache);
+        # arbitrary query is still rejected with 404.
         bad_ver = '0' * 12 if m.group(2).decode('ascii') != '0' * 12 else '1' * 12
-        st_bad, h_bad, _ = get(f'/mobile.js?v={bad_ver}')
-        assert st_bad == 404 and h_bad['Cache-Control'] == 'no-store'
+        st_bad, h_bad, body_bad = get(f'/mobile.js?v={bad_ver}')
+        assert st_bad == 200 and h_bad['Cache-Control'] == 'no-cache' and len(body_bad) > 0
+        st_cbad, h_cbad, body_cbad = get(f'/network.css?v={bad_ver}')
+        assert st_cbad == 200 and h_cbad['Cache-Control'] == 'no-cache' and len(body_cbad) > 0
         st_q, _, _ = get('/mobile.js?other=1')
         assert st_q == 404
 
-    # Live update: after mobile.js changes, the old ?v= returns 404 (never immutable),
+    # Live update: after mobile.js changes, the old ?v= serves the new bytes with no-cache (never immutable),
     # the unversioned URL stays no-cache, and the new HTML points to the new immutable ?v=.
     import shutil
     src_dash = relay.HERE
@@ -3771,8 +3774,8 @@ def test_versioned_static_assets_use_immutable_and_reject_mismatched_versions(tm
         new_url, new_ver = m2.group(1).decode('ascii'), m2.group(2).decode('ascii')
         assert new_ver != old_ver
 
-        st_old, h_old, _ = get2(old_url)
-        assert st_old == 404 and h_old['Cache-Control'] == 'no-store'
+        st_old, h_old, body_old = get2(old_url)
+        assert st_old == 200 and h_old['Cache-Control'] == 'no-cache' and b'update-marker' in body_old
         st_plain, h_plain, body_plain = get2('/mobile.js')
         assert st_plain == 200 and h_plain['Cache-Control'] == 'no-cache' and b'update-marker' in body_plain
         st_new, h_new, body_new = get2(new_url)

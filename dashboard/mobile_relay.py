@@ -1134,10 +1134,8 @@ class Handler(BaseHTTPRequestHandler):
             # never the full dashboard HTML/script/operation surface, is served.
             try:
                 data,_,digest=self.server.static_asset_entry('/network.css')
-                if requested_version is not None and requested_version!=digest[:12]:
-                    self._send(404,{'ok':False,'error':'asset_version_mismatch'});return
                 etag='"' + digest[:32] + '"'
-                cc=IMMUTABLE_CACHE_CONTROL if requested_version is not None else 'no-cache'
+                cc=IMMUTABLE_CACHE_CONTROL if requested_version==digest[:12] else 'no-cache'
                 self._send(200, data, 'text/css; charset=utf-8', cache_control=cc,
                            etag=etag, allow_gzip=True, gzip_cache_key='/network.css')
             except (OSError,ValueError):self._send(503,{'ok':False,'error':'asset_unavailable'})
@@ -1156,8 +1154,6 @@ class Handler(BaseHTTPRequestHandler):
                 data=b'' if self.command=='HEAD' else cockpit.graph_effects_asset(parts.path)
             elif _is_revalidated_static_path(parts.path):
                 data,mime,digest=self.server.static_asset_entry(parts.path)
-                if requested_version is not None and requested_version!=digest[:12]:
-                    self._send(404,{'ok':False,'error':'asset_version_mismatch'});return
             else:
                 file,mime=asset
                 if file.is_symlink():raise OSError('asset_symlink')
@@ -1169,7 +1165,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200,data,mime,page=page,cache_control=PORTRAIT_CACHE_CONTROL)
             elif _is_revalidated_static_path(parts.path) and (graph_asset is None or self.command != 'HEAD'):
                 etag='"' + (digest if digest is not None else hashlib.sha256(data).hexdigest())[:32] + '"'
-                cc=IMMUTABLE_CACHE_CONTROL if requested_version is not None else 'no-cache'
+                cc=IMMUTABLE_CACHE_CONTROL if digest is not None and requested_version==digest[:12] else 'no-cache'
                 self._send(200,data,mime,page=page,cache_control=cc,
                            etag=etag,allow_gzip=True,gzip_cache_key=parts.path)
             else:
