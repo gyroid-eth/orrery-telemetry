@@ -570,7 +570,7 @@ def static_assets(root=HERE):
         '/local_model_makers.js': (root/'local_model_makers.js', 'text/javascript; charset=utf-8'),
         '/network_node.js': (root/'network_node.js', 'text/javascript; charset=utf-8'),
     }
-    for icon in ('orbit-192.png','orbit-512.png','orbit-maskable-512.png','apple-touch-icon.png'):
+    for icon in ('orbit-192.png','orbit-512.png','orbit-maskable-512.png','apple-touch-icon.png','orbit-badge-96.png'):
         fixed['/icons/'+icon]=(root/'mobile/icons'/icon,'image/png')
     for font in ('fraunces-normal','fraunces-italic','ibm-plex-mono-400','ibm-plex-mono-500','ibm-plex-mono-600',
                  'ibm-plex-sans','ibm-plex-sans-jp-400'):

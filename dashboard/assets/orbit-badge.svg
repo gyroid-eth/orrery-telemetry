@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">ORRERY Orbit Badge</title>
+  <desc id="desc">Monochrome transparent orbital mark for notification badges.</desc>
+  <defs>
+    <mask id="cut">
+      <rect width="128" height="128" fill="#ffffff"/>
+      <circle cx="64" cy="64" r="18" fill="#000000"/>
+      <circle cx="103" cy="42" r="11.5" fill="#000000"/>
+    </mask>
+  </defs>
+  <g transform="translate(-11.52 -11.52) scale(1.18)">
+    <g fill="none" stroke="#ffffff" stroke-width="10.5" mask="url(#cut)">
+      <ellipse cx="64" cy="64" rx="46" ry="23" transform="rotate(-28 64 64)"/>
+      <ellipse cx="64" cy="64" rx="46" ry="23" transform="rotate(56 64 64)"/>
+    </g>
+    <circle cx="64" cy="64" r="12.5" fill="#ffffff"/>
+    <circle cx="103" cy="42" r="8" fill="#ffffff"/>
+  </g>
+</svg>
