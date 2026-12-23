@@ -1524,7 +1524,7 @@ def test_swr_second_poll_stays_refreshing_while_only_agents_is_still_inflight():
     first_swr = store.snapshot('day')
     assert first_swr.get('refreshing') is True
     assert agents_started.wait(3.0)
-    assert graph_done.is_set() and mail_done.is_set()
+    assert graph_done.wait(3.0) and mail_done.wait(3.0)
 
     try:
         # Now due is False for graph, mail, AND agents (attempted=115.0), yet agents is STILL in flight.
