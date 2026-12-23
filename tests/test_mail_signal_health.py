@@ -647,6 +647,42 @@ def test_two_unconfirmed_notifications_for_one_recipient_notify_once(tmp_path, m
     assert len(alerts) == 2
 
 
+@pytest.mark.parametrize('ended', ['signal_gone', 'read'])
+def test_a_finished_notification_does_not_silence_the_next_stall(tmp_path, monkeypatch, ended):
+    """The recipient fetched the old Mail itself, so the watcher never recorded success."""
+    now, state_path, alerts = _stalled_fixture(tmp_path, monkeypatch, {
+        'FixtureChild:7': (7, 86400, 'input_not_found'),
+        'FixtureChild:8': (8, 90, 'input_not_found'),
+    })
+    state = json.loads(state_path.read_text())
+    state['FixtureChild:7'].update(last_attempt_epoch=now - 86000, stalled_alert_since=now - 86400)
+    state_path.write_text(json.dumps(state))
+    if ended == 'signal_gone':
+        (tmp_path / 'agents/FixtureChild/7.signal').unlink()
+    else:
+        monkeypatch.setattr(server, '_mail_read', lambda signal: 'read' if signal.message_key == '7' else 'unread')
+    server._scan_stuck_mail_drafts()
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+
+
+def test_a_later_notification_joins_the_reported_stall(tmp_path, monkeypatch):
+    """Reading only the first Mail must not report the same stop again."""
+    now, state_path, alerts = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'editor_not_empty')})
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+    state = json.loads(state_path.read_text())
+    state['FixtureChild:8'] = dict(state['FixtureChild:7'], msg_key='8', editor_blocked_since_epoch=now - 60)
+    del state['FixtureChild:8']['stalled_alert_since']
+    state_path.write_text(json.dumps(state))
+    (tmp_path / 'agents/FixtureChild/8.signal').write_text('{}')
+    server._scan_stuck_mail_drafts()
+    (tmp_path / 'agents/FixtureChild/7.signal').unlink()
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+
+
 def test_a_visible_draft_keeps_the_draft_wording(tmp_path, monkeypatch):
     _now, _state, alerts = _stalled_fixture(
         tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'draft_not_confirmed')})

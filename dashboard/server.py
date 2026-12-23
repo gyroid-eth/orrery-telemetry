@@ -11749,7 +11749,8 @@ def _scan_stuck_mail_drafts():
         episode = min(item["editor_blocked_since_epoch"] for _, item in items)
         # One notice per recipient for the whole unresolved episode, even when
         # several of its notifications failed independently.
-        if not mail_signals.update_stalled_alert(NOTIFY_STATE_FILE, agent, episode, now):
+        pending = {item.message_key for item in signals if item.agent == agent and _mail_read(item) != "read"}
+        if not mail_signals.update_stalled_alert(NOTIFY_STATE_FILE, agent, episode, now, pending):
             continue
         reason = entry.get("wait_reason") or "unknown"
         since_text = datetime.fromtimestamp(episode).astimezone().isoformat(timespec="seconds")
