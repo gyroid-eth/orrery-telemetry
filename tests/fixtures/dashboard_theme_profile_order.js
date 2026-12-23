@@ -36,7 +36,7 @@
 
   /* A new value lands at once. Form controls carry their own transition, so an
      axis that is not settled while motion is suspended makes them fade in. */
-  const dialog=document.getElementById('spawnmd');
+  const dialog=document.getElementById('settings');
   dialog.classList.add('on');await waitFrame();
   const motion=()=>{
     for(const element of dialog.querySelectorAll('*'))void getComputedStyle(element).color;

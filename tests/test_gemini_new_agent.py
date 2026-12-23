@@ -1410,16 +1410,6 @@ def test_rendered_dashboard_keeps_server_language_defaults(monkeypatch, wsl, exp
     assert json.loads(defaults.group(1)) == expected
 
 
-_UI_FUNCTIONS = (
-    "normalizeSpawnProviders", "spawnModelTone", "renderSpawnProviders",
-    "selectSpawnProvider", "renderSpawnModels", "selectSpawnModel",
-    "spawnSelectedModel", "spawnSelectedHarness", "renderSpawnHarnesses",
-    "spawnDshApprovalMode", "renderSpawnDshApproval",
-    "spawnEffortInfo", "resolveSpawnEffort", "spawnEffectiveEffort",
-    "spawnModelEfforts", "renderSpawnEfforts", "paintSpawnEffortDefault", "renderSpawnEngineNote",
-    "updateSpawnButton", "setSpawnDraftStatus", "setSpawnStat", "buildSpawnPayload",
-)
-
 def test_broken_extension_keeps_canonical_dashboard_available(tmp_path):
     from _installed_client_payload import copy_client_library
     copy_client_library(tmp_path)
