@@ -567,6 +567,9 @@ const previewMessages={
  preview_expired:'This preview link expired. Reopen the conversation and tap the file again.',
  preview_too_large:'Too large to preview on the phone.',
  preview_type_denied:'This kind of file cannot be previewed.',
+ preview_not_text:'This kind of file cannot be previewed.',
+ preview_text_too_large:'Too large to preview on the phone.',
+ preview_not_found:'This file is no longer there.',
  preview_path_denied:'Not previewable: outside the agent’s folders.',
  preview_permission_denied:'OS permissions do not allow reading this file.',
  preview_changed:'The file changed while it was read. Tap again.',
@@ -1464,11 +1467,11 @@ function nativeDocumentMedia(value,label,page){
  frame.src=destination;holder.append(expand,frame);
  return holder;
 }
-function enableDocumentZoom(image,signal){
+function enableDocumentZoom(image,signal,host){
  image.tabIndex=0;image.setAttribute('role','button');
  image.setAttribute('aria-label','Enlarge image'+(image.alt?' · '+image.alt:''));
  function enlarge(event){
-  if(signal.aborted||!panel||!image.naturalWidth)return;
+  if(signal.aborted||!(host||panel)||!image.naturalWidth)return;
   event.preventDefault();
   const dialog=make('dialog','conversation-image-zoom');
   dialog.setAttribute('aria-label',image.alt||'Image preview');
@@ -1488,7 +1491,7 @@ function enableDocumentZoom(image,signal){
   const remove=()=>dialog.remove();
   dialog.onclose=()=>{signal.removeEventListener('abort',remove);remove();};
   signal.addEventListener('abort',remove,{once:true});
-  scroll.append(copy);dialog.append(close,scroll);panel.append(dialog);dialog.showModal();
+  scroll.append(copy);dialog.append(close,scroll);(host||panel).append(dialog);dialog.showModal();
  }
  image.onclick=enlarge;
  image.onkeydown=e=>{if(e.key==='Enter'||e.key===' ')enlarge(e);};
@@ -2199,5 +2202,5 @@ document.addEventListener('visibilitychange',()=>{
   restore();poll();
  }
 });window.addEventListener('pagehide',unmount);
-window.OrreryMobileConversation={enabled,mount,element,unmount,addPending,beginPending,finishPending,voiceRecord,voiceReply,voiceHistoryAt:()=>lastRecordPoll,setVoicePlayback,restore,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection};
+window.OrreryMobileConversation={pngSource,zoomImage:enableDocumentZoom,previewError:code=>previewMessages[code]||messages[code]||'Preview unavailable right now.',enabled,mount,element,unmount,addPending,beginPending,finishPending,voiceRecord,voiceReply,voiceHistoryAt:()=>lastRecordPoll,setVoicePlayback,restore,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection};
 })();

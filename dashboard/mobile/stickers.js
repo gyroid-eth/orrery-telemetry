@@ -5,7 +5,7 @@ if(location.pathname!=='/')return;
 const make=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls;if(text!=null)e.textContent=text;return e;};
 const icons={note:'M4 4h16v11l-5 5H4zM15 20v-5h5M8 9h8M8 13h3',down:'M5 9l7 7 7-7',
  close:'M6 6l12 12M6 18L18 6',send:'M12 20V4M5 11l7-7 7 7',back:'M15 5l-7 7 7 7',
- next:'M9 5l7 7-7 7',reader:'M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3zM12 7v14',list:'M4 6h16M4 12h16M4 18h16'};
+ next:'M9 5l7 7-7 7',file:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',reader:'M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3zM12 7v14',list:'M4 6h16M4 12h16M4 18h16'};
 function button(icon,label,fn){
  const el=make('button','sticker-action');el.type='button';el.title=label;el.setAttribute('aria-label',label);
  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
@@ -14,7 +14,7 @@ function button(icon,label,fn){
 }
 const pill=make('div','sticker-pill'),deck=make('dialog','sticker-deck'),reader=document.getElementById('terminal-sheet');
 deck.setAttribute('aria-label','Stickers');pill.hidden=true;document.body.append(pill,deck);
-const sources=new Map(),drafts=new Map(),operations=new Map();
+const sources=new Map(),drafts=new Map(),operations=new Map(),files=new Map();
 let fresh=null,selected=null,listing=false,busy=false,previous='',loading=false,notice='';
 const syncReady=()=>document.documentElement?.dataset?.demoSync==='ready';
 const masked=()=>document.documentElement?.dataset?.demo==='on';
@@ -45,6 +45,7 @@ function forget(s){
  if(fresh?.source===s)fresh=null;
  const prefix=JSON.stringify([s.name,s.origin_instance])+':';
  for(const map of [drafts,operations])for(const id of map.keys())if(id.startsWith(prefix))map.delete(id);
+ for(const [id,file] of files)if(file.source===s)closeFile(id);
  if(selected?.startsWith(prefix))selected=null;
 }
 function bind(s,r){
@@ -76,6 +77,7 @@ function visit(name){
 }
 function valid(row){return row&&/^[a-f0-9]{32}$/.test(row.key)&&Number.isSafeInteger(row.revision)
  &&(row.created==null||Number.isSafeInteger(row.created))&&typeof row.name==='string'&&/^[A-Za-z0-9_-]{0,32}$/.test(row.name)
+ &&(!row.file||typeof row.file.label==='string'&&row.file.label.length<=320&&(row.file.ref==null||/^[A-Za-z0-9_-]{32}$/.test(row.file.ref)))
  &&typeof row.question==='string'&&row.question.length<=240&&(!row.detail||typeof row.detail==='string'&&row.detail.length<=480);}
 async function read(s,more=false){
  if(s.offline)return;
@@ -99,8 +101,9 @@ async function read(s,more=false){
    if(page.revision<s.rev){s.stale=true;return;}
    const incoming=page.items.map(r=>bind(s,r));
    s.rows=more?s.rows.concat(incoming):incoming;s.rev=page.revision;s.count=page.count;
+   for(const [id,file] of files)if(file.source===s&&!s.rows.some(r=>r.uid===id))closeFile(id);
    if(fresh?.source===s&&!s.rows.some(r=>r.uid===fresh.uid))fresh=null;
-   s.before=page.before;s.writable=page.writable===true;s.stale=false;
+   s.before=page.before;s.writable=page.writable===true;s.demo=Boolean(headers);s.stale=false;
   }catch{s.stale=true;}
  })().finally(()=>{s.pending=null;});
  return s.pending;
@@ -168,7 +171,7 @@ async function act(r,action){
   if(sources.get(r.source.name)!==r.source)throw Error();
   if(result.status!==receipt.status||![200,409].includes(result.status))throw Error();
   notice=result.ok?(action==='reply'?'Reply sent':'Dismissed'):'Updated elsewhere';
-  drafts.delete(r.uid);operations.delete(id);selected=null;
+  drafts.delete(r.uid);operations.delete(id);closeFile(r.uid);selected=null;
   const s=r.source;s.rows=s.rows.filter(x=>x.uid!==r.uid);
   if(result.ok)s.count=Math.max(0,s.count-1);
   await read(s);
@@ -182,6 +185,45 @@ function stickerCreatedLabel(seconds) {
     timeZone: 'Asia/Tokyo', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).format(seconds * 1000);
+}
+/* The sticker's one file, read above the same reply field. The node outlives a redraw. */
+async function load(r,view,signal){
+ const {label,ref}=r.file,tools=window.OrreryMobileConversation;
+ let value;
+ try{
+  if(!ref)throw Error();
+  const response=await fetch(r.source.prefix+'/view/conversation/preview?name='+encodeURIComponent(r.name)+'&ref='+ref,
+   {cache:'no-store',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(18000)});
+  value=await response.json();
+ }catch{value={};}
+ if(signal.aborted)return;
+ const png=value.ok&&tools.pngSource(value);
+ if(png){
+  const image=make('img','conversation-preview-image');image.alt=label;image.src=png;view.replaceChildren(image);
+  tools.zoomImage(image,signal,document.body);
+ }else if(value.ok&&value.kind==='text'){
+  const markdown=/\.(?:md|markdown)$/i.test(label);
+  const text=make(markdown?'div':'pre',markdown?'conversation-text conversation-preview-markdown':'conversation-preview-text');
+  if(markdown)window.OrreryConversationMarkdown.renderDocument(value.text,text,{codeControls:true});else text.textContent=value.text;
+  view.replaceChildren(text);
+  if(value.truncated)view.prepend(make('p','sticker-notice','Showing the start of the file.'));
+ }else view.replaceChildren(make('p','sticker-notice',value.error==='preview_expired'?'No longer available. Reopen the stickers.':tools.previewError(value.error)));
+}
+function closeFile(uid){files.get(uid)?.reading.abort();files.delete(uid);}
+function attachment(r,box){
+ let view=files.get(r.uid)?.view;
+ const toggle=button(view?'down':'file',(view?'Close ':'Read ')+r.file.label,()=>{
+  if(view)closeFile(r.uid);
+  else{
+   const reading=new AbortController();
+   view=make('div','sticker-file');view.append(make('p','sticker-notice','Loading…'));
+   files.set(r.uid,{view,reading,source:r.source});load(r,view,reading.signal);
+  }
+  render();
+ });
+ toggle.classList.add('sticker-file-toggle');toggle.setAttribute('aria-expanded',String(Boolean(view)));
+ toggle.append(make('span','sticker-summary',r.file.label));box.append(toggle);
+ if(view){box.classList.add('is-reading');box.append(view);}
 }
 function card(r,compact){
  const s=r.source,hide=!r.name||demoBlocked(),who=hide?'••••':r.name,question=hide?'••••':r.question;
@@ -208,6 +250,7 @@ function card(r,compact){
  const dismiss=button('close','Dismiss without replying',()=>act(r,'dismiss'));dismiss.disabled=locked;line.append(dismiss);
  box.append(make('h3','',question));
  if(r.detail)box.append(make('p','',hide?'••••':r.detail));
+ if(r.file&&!hide&&!masked())attachment(r,box);
  const field=make('div','sticker-field'),input=make('input','');
  input.type=hide?'password':'text';input.placeholder=locked&&!busy?'Read only':'Reply…';input.disabled=locked;
  input.setAttribute('aria-label','Reply');input.autocomplete='off';input.maxLength=2000;input.value=drafts.get(r.uid)||'';
@@ -224,6 +267,7 @@ function render(){
  const line=make('div','sticker-line'),next=button('note','New sticker',open);next.classList.add('sticker-new');next.hidden=!fresh;
  line.append(make('strong','','Stickers'),make('b','sticker-count',title()),make('span','sticker-grow'),next,
   button('down','Back to Reader',()=>deck.close()));
+ const reading=deck.querySelector('.sticker-file'),top=reading?.scrollTop;
  deck.replaceChildren(line);
  const all=rows();
  if(notice||loading||!all.length)deck.append(make('p','sticker-notice',loading?'Loading…':notice||(stale()?'Offline':'No stickers')));
@@ -242,17 +286,28 @@ function render(){
   rail.append(button('back','Previous',()=>step(-1)),make('small','',(pos+1)+' / '+all.length),
    button('next','Next',()=>step(1)),button('list','All stickers',()=>{listing=true;notice='';render();}));
  }
- deck.append(rail);
+ deck.append(rail);fit();
+ if(reading?.isConnected)reading.scrollTop=top;
  applyMask(deck);
 }
+/* A keyboard covers the fixed deck without resizing it. While reading, stay in what is left. */
+function fit(){
+ const v=window.visualViewport;
+ if(!v)return;
+ const reading=deck.querySelector('.sticker-file')&&v.scale===1,covered=reading?Math.max(0,innerHeight-v.height-v.offsetTop):0;
+ deck.style.bottom=covered?covered+'px':'';
+ deck.style.height=covered||reading&&v.offsetTop?v.height*.94+'px':'';
+}
+window.visualViewport?.addEventListener('resize',fit);window.visualViewport?.addEventListener('scroll',fit);
 deck.addEventListener('close',()=>{deck.replaceChildren();badge();});
 new MutationObserver(()=>{
  const next=demoKey();
  if(next===demoState)return;
  demoState=next;
+ if(masked()||!syncReady())for(const id of files.keys())closeFile(id);
  badge();render();
  if(!demoBlocked()){
-  const hasMasked=s=>s.rows.some(r=>!r.name)||(fresh?.source===s&&!fresh.name);
+  const hasMasked=s=>s.demo&&!masked()||s.rows.some(r=>!r.name)||(fresh?.source===s&&!fresh.name);
   const targets=Array.from(sources.values()).filter(s=>s.pending||hasMasked(s));
   if(targets.length)Promise.all(targets.map(async s=>{
    if(s.pending)await s.pending;

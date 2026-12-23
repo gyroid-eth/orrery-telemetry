@@ -187,7 +187,7 @@ def test_keyset_and_generation(tmp_path,monkeypatch):
         for i in range(52):
             if i and i%6==0:
                 conn.execute('UPDATE sticker_requests SET created=0')
-            value=dict(sender='Example',id=1,request=str(i),question='Question',detail=None,file='excluded')
+            value=dict(sender='Example',id=1,request=str(i),question='Question',detail=None,file='/example/excluded')
             assert peer_stickers._record_request(path,actor,value)>0
         first=notes.page(conn)
         conn.commit()
@@ -201,6 +201,10 @@ def test_keyset_and_generation(tmp_path,monkeypatch):
             client=authenticated(port,False)
             assert client.stickers('pending',key=request['key'])==dict(status=200,pending=True)
             assert client.stickers('pending',key='0'*32)==dict(status=200,pending=False)
+            # Only this signed loopback call names the path; the page has the file name.
+            assert client.stickers('file',key=request['key'])==dict(status=200,file='/example/excluded')
+            assert client.stickers('file',key='0'*32)==dict(status=200,file=None)
+            assert first['items'][0]['file']=='excluded'
         assert notes.page(conn,summary=True)['items'][0]['name']==''
         conn.commit()
         def dismiss(project, name, request_id, resolution):
@@ -474,7 +478,12 @@ def test_bridge_release_and_file_digest(tmp_path,monkeypatch,outcome,route):
             assert conn.execute('SELECT status FROM sticker_routes').fetchone()==(outcome,)
             assert conn.execute('SELECT display_status FROM sticker_requests').fetchone()==(outcome,)
     assert send()['status']=='pending'
+    # The path stays only while the sticker is open. Its digest never reveals it.
     with sqlite3.connect(path) as conn:
+        row = str(conn.execute('SELECT * FROM sticker_requests').fetchall())
+        assert row.count('/example/') == 1 and '/example/two' not in row
+        assert conn.execute('SELECT file FROM sticker_requests').fetchone() == ('/example/one',)
+        conn.execute("UPDATE sticker_requests SET state='dismissed'")
         assert '/example/' not in str(conn.execute('SELECT * FROM sticker_requests').fetchall())
 
 

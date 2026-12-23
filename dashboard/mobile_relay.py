@@ -1198,14 +1198,22 @@ class Handler(BaseHTTPRequestHandler):
                     mask = not (demo_on is False or (demo_on is True and partial_mask))
                 except (OSError, ValueError, TypeError, AttributeError):
                     mask = True
+                # The page masks text it draws, but a file is never offered during Demo.
+                if not mask and demo_on:
+                    result['items']=[dict(row, file=None) for row in page['items']]
             if mask:
-                result['items']=[dict(row, name='', question='••••', detail='••••') for row in page['items']]
+                result['items']=[dict(row, name='', question='••••', detail='••••', file=None) for row in page['items']]
         return result
 
     def _sticker_page(self, action, **fields):
         try:
             if self.server.mobile_stickers:
                 page = self.server.mobile_stickers(action, **fields)
+                history = self.server.mobile_history
+                for row in page.get('items', ()):
+                    if row.get('file'):
+                        row['file'] = dict(label=row['file'], ref=history.sticker_ref(row['name'], row['key'])
+                                           if history else None)
                 return self._project_stickers(page, partial_mask=self._sticker_partial_mask())
         except (ValueError, OSError, TypeError, http.client.HTTPException):
             pass
@@ -1849,6 +1857,8 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
                                                 capability=spawn_capability)
     server.mobile_history=(history_client if history_client is not None else
                            mobile_history.HistoryClient(config.cockpit_port) if config.history_enabled else None)
+    if server.mobile_history and server.mobile_stickers:
+        server.mobile_history.sticker_file=lambda key:server.mobile_stickers('file',key=key).get('file')
     push_root=Path(os.environ.get('AGENTSTACK_HOME') or Path.home()/'.agentstack')/'runtime/mobile-push'
     server.mobile_push=push_service if push_service is not None else mobile_push.PushService(
         push_root,config.owner_login,config.public_origin,
