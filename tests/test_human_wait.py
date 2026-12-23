@@ -864,6 +864,29 @@ def test_codex_question_uses_fixed_controls_for_notification():
     assert human_wait.observe(screen+"\n› New task", "codex", "wait")=="clear"
 
 
+@pytest.mark.parametrize("footer,expected_control", [
+    ("Enter to select · ↑/↓ to navigate · Esc to cancel",
+     "Enter to select · ↑/↓ to navigate · Esc to cancel"),
+    ("Enter to select · ↑/↓ to navigate · Esc to\ncancel",
+     "Enter to select · ↑/↓ to navigate · Esc to cancel"),
+])
+def test_claude_question_notifies_with_fixed_controls_including_narrow_wrap(footer, expected_control):
+    from dashboard.terminal_state import activity
+
+    screen = (
+        "Private question text?\n\n"
+        "❯ 1. Private option A\n"
+        "  2. Private option B\n\n"
+        + footer
+    )
+    assert activity(screen) == "question"
+    evidence = human_wait.observe(screen, "claude", "question")
+    assert evidence == human_wait.Screen("question", (expected_control,))
+    msg = evidence.message("ChildCurie")[1]
+    assert "Private question" not in msg and "Private option" not in msg
+    assert human_wait.observe(screen + "\n❯ New task", "claude", "wait") == "clear"
+
+
 def test_claude_approval_footer_accepts_report_clause_and_rejects_unknown():
     footer = "Esc to cancel · Tab to amend · ctrl+x r to report unwanted prompt"
     body = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"

@@ -262,6 +262,18 @@ def context_used(text):
             return (100-value if left else value) if 0<=value<=100 else None
     return None
 
+def claude_question_footer(rows):
+    """Return the fixed native footer of a Claude question modal, allowing a 2-row wrap."""
+    for start in range(len(rows) - 1, -1, -1):
+        for end in range(start + 1, min(len(rows), start + 2) + 1):
+            footer = " ".join(rows[start:end])
+            if (_QUESTION_RE.fullmatch(footer)
+                    and all(re.fullmatch(r"[❯>›]?\s*\d+\.\s+.+", option)
+                            for option in rows[end:])):
+                return footer
+    return None
+
+
 def claude_chrome_question(current):
     """Recognize the current one-time Chrome choice, including wrapped rows."""
     tail = " ".join(" ".join(current[-16:]).split())
@@ -467,11 +479,8 @@ def current_modal_activity(current):
         return "ask"
     # The existing question literal may put its footer before numbered choices.
     # Only those choices may follow it; arbitrary later output is not current UI.
-    for index, row in enumerate(rows):
-        if (_QUESTION_RE.fullmatch(row)
-                and all(re.fullmatch(r"[❯>›]?\s*\d+\.\s+.+", option)
-                        for option in rows[index + 1:])):
-            return "question"
+    if claude_question_footer(rows):
+        return "question"
     # A bare footer keeps its old meaning for the display, unless it closes a
     # command approval whose menu is incomplete (approval_menu said no above).
     if _ASK_YN_RE.search(rows[-1]) or (
