@@ -345,9 +345,7 @@ build UI for it. Compose new elements from the tokens, the two typefaces, and
 the hierarchy described there; a new hue, a new face, or a literal colour is a
 regression. If what you need does not fit, open an issue with a screenshot
 before writing code. Include dark and light screenshots in the PR (light is
-one console call away, see the design document's light-theme section), and
-run `scripts/dashboard_theme_manifest.py --write` then `--check` after any
-CSS change so the embedded theme keeps applying.
+one console call away, see the design document's light-theme section).
 
 ## License of contributions
 

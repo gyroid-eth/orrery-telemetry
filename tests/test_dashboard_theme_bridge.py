@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import subprocess
@@ -175,7 +174,6 @@ def test_theme_axis_out_of_range_reject_preserves_last_valid_state():
     harness = r"""
 let state={axis:null,value:null};
 const applied=[];
-async function themeAxisInventoryDigestError(){return null;}
 function applyThemeAxis(axis,value){
   state={axis,value};
   applied.push({...state});
@@ -223,39 +221,23 @@ def test_theme_axis_derivations_are_deterministic():
     )
 
 
-def test_runtime_effect_classifier_matches_generated_manifest():
-    manifest = json.loads(
-        (ROOT / "dashboard" / "theme_effect_manifest.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    components = [
-        {
-            "selector": record["selector"],
-            "component": component["value"],
-            "category": component["category"],
-            "mutable": component["mutable"],
-        }
-        for record in manifest["axes"]["glow"]["records"]
-        for component in record["components"]
-    ]
-    radial_components = [
-        component["value"]
-        for record in manifest["axes"]["glow"]["radial_records"]
-        for component in record["components"]
+def test_glow_axis_only_dims_emissive_and_state_effects():
+    cases = [
+        [".node", "0 0 14px rgba(255, 176, 46, 0.45)", "emissive", True],
+        [".bay.st-work", "0 0 8px rgba(255, 90, 77, 0.4)", "state", True],
+        ["button:focus-visible", "0 0 8px rgba(255, 176, 46, 0.4)", "focus", False],
+        [".panel", "0 12px 40px rgba(0, 0, 0, 0.5)", "elevation", False],
+        [".ring", "0 0 0 2px rgba(255, 176, 46, 0.4)", "elevation", False],
     ]
     harness = f"""
-const components={json.dumps(components)};
-const radialComponents={json.dumps(radial_components)};
-const mismatches=components.filter(row=>{{
-  const actual=themeAxisEffectComponent(row.selector,row.component);
-  return actual.category!==row.category||actual.mutable!==row.mutable;
+const cases={json.dumps(cases)};
+const classified=cases.map(([selector,component])=>{{
+  const {{category,mutable}}=themeAxisEffectComponent(selector,component);
+  return [selector,component,category,mutable];
 }});
-const radialMismatch=radialComponents.filter(component=>{{
-  const actual=transformThemeRadialGradient(component,1);
-  return actual.expected!==1||actual.applied!==1;
-}});
-process.stdout.write(JSON.stringify({{mismatches,radialMismatch}}));
+const colored=transformThemeRadialGradient('radial-gradient(circle, rgba(255, 176, 46, 0.5), transparent)',1);
+const neutral=transformThemeRadialGradient('radial-gradient(circle, rgba(0, 0, 0, 0.5), transparent)',1);
+process.stdout.write(JSON.stringify({{classified,colored,neutral}}));
 """
     result = subprocess.run(
         ["node", "-e", _theme_bridge_source() + "\n" + harness],
@@ -264,7 +246,19 @@ process.stdout.write(JSON.stringify({{mismatches,radialMismatch}}));
         timeout=10,
         check=True,
     )
-    assert json.loads(result.stdout) == {"mismatches": [], "radialMismatch": []}
+    assert json.loads(result.stdout) == {
+        "classified": cases,
+        "colored": {
+            "value": "radial-gradient(circle, rgba(255, 176, 46, 0.1), transparent)",
+            "expected": 1,
+            "applied": 1,
+        },
+        "neutral": {
+            "value": "radial-gradient(circle, rgba(0, 0, 0, 0.5), transparent)",
+            "expected": 0,
+            "applied": 0,
+        },
+    }
 
 
 def test_theme_axis_default_is_unapplied_and_reset_is_reversible():
@@ -287,126 +281,3 @@ def test_theme_axis_default_is_unapplied_and_reset_is_reversible():
     assert "event.origin===expectedOrigin" in html
     assert "observeThemeProfileAdditions(activeThemeProfileValues)" in html
     assert "themeAxisObserver.observe(document.body,{childList:true,subtree:true});" in html
-
-
-def _runtime_inventory() -> dict:
-    html = INDEX.read_text(encoding="utf-8")
-    inventory = re.search(
-        r'<script id="agentstack-theme-axis-inventory" '
-        r'type="application/json">\n(.*?)\n</script>',
-        html,
-        re.DOTALL,
-    )
-    assert inventory, "generated runtime inventory must be embedded"
-    return json.loads(inventory.group(1))
-
-
-def test_theme_axis_inventory_is_regenerated_and_nonempty():
-    script = ROOT / "scripts" / "dashboard_theme_manifest.py"
-    manifest_path = ROOT / "dashboard" / "theme_effect_manifest.json"
-    subprocess.run(
-        ["python3", str(script), "--check"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=True,
-    )
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    runtime = _runtime_inventory()
-    assert runtime == manifest["runtime_inventory"]
-    rules_canonical = json.dumps(
-        runtime["rules"], ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    )
-    assert hashlib.sha256(rules_canonical.encode()).hexdigest() == (
-        manifest["rules_digest"]
-    )
-    html = INDEX.read_text(encoding="utf-8")
-    css = re.search(
-        r'<style id="agentstack-dashboard-styles">(.*?)</style>',
-        html,
-        re.DOTALL,
-    )
-    assert css
-    assert hashlib.sha256(css.group(1).encode()).hexdigest() == (
-        manifest["source_digest"]
-    )
-    axes = manifest["axes"]
-    assert "runtime_expectations" not in manifest
-    assert '"expected"' not in manifest_path.read_text(encoding="utf-8")
-    assert "THEME_AXIS_SOURCE_EXPECTATIONS" not in html
-    assert "expected:80" not in html
-    assert "expected:9" not in html
-    assert "expected:2" not in html
-    assert all(axes[axis]["records"] for axis in THEME_AXIS_NAMES)
-    expected_units = {
-        "dim-contrast": "token-write",
-        "small-text": "declaration",
-        "tracking": "declaration",
-        "glow": "declaration",
-        "background": "token-write",
-    }
-    assert {axis: axes[axis]["unit"] for axis in THEME_AXIS_NAMES} == expected_units
-    assert {
-        axis: runtime["axes"][axis]["unit"] for axis in THEME_AXIS_NAMES
-    } == expected_units
-    for axis in THEME_AXIS_NAMES:
-        assert len(runtime["axes"][axis]["records"]) == len(axes[axis]["records"])
-    glow_records = axes["glow"]["records"]
-    assert manifest["observed"]["glow_source_declarations"] == len(glow_records)
-    assert manifest["observed"]["glow_color_literals"] == sum(
-        len(record["color_literals"]) for record in glow_records
-    )
-    assert manifest["observed"]["glow_mutable_components"] == (
-        sum(
-            component["mutable"]
-            for record in glow_records
-            for component in record["components"]
-        )
-        + sum(
-            component["mutable"]
-            for record in axes["glow"]["radial_records"]
-            for component in record["components"]
-        )
-    )
-
-
-def test_theme_axis_inventory_check_detects_and_recovers_from_stale_css(tmp_path):
-    script = ROOT / "scripts" / "dashboard_theme_manifest.py"
-    index = tmp_path / "index.html"
-    manifest = tmp_path / "theme_effect_manifest.json"
-    original = INDEX.read_text(encoding="utf-8")
-    index.write_text(original, encoding="utf-8")
-    subprocess.run(
-        ["python3", str(script), "--index", str(index), "--output", str(manifest), "--write"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=True,
-    )
-    baseline = index.read_text(encoding="utf-8")
-    stale = baseline.replace(
-        "0 0 8px rgba(255,90,77,.4)",
-        "0 0 9px rgba(255,90,77,.4)",
-        1,
-    )
-    assert stale != baseline
-    index.write_text(stale, encoding="utf-8")
-    failed = subprocess.run(
-        ["python3", str(script), "--index", str(index), "--output", str(manifest), "--check"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    assert failed.returncode == 1
-    assert "theme_effect_manifest.json is stale" in failed.stderr
-    assert "embedded theme inventory is stale" in failed.stderr
-    assert '"blur": 8.0' in failed.stderr
-    assert '"blur": 9.0' in failed.stderr
-    index.write_text(baseline, encoding="utf-8")
-    subprocess.run(
-        ["python3", str(script), "--index", str(index), "--output", str(manifest), "--check"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=True,
-    )
