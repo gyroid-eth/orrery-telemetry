@@ -2154,7 +2154,7 @@ function voiceReply(item,promptExpired=false){
    turn.seen.add(copy);
   }
  }
- return {replies:turn.replies,ended:turn.ended,...item.voiceGap&&{gap:true}};
+ return {replies:turn.replies,ended:turn.ended,prompt:turn.prompt,...item.voiceGap&&{gap:true}};
 }
 // More events than one page holds can arrive between two refreshes. While
 // replies are read aloud, fetch the pages between the last one and this one.

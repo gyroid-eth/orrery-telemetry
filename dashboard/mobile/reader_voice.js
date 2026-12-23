@@ -360,7 +360,9 @@
    // New words end the reading of earlier replies. While the agent still works,
    // only what it said so far is over.
    if(s.reply?.heard){
-    if(reader.working())s.reply.next=s.reply.known;
+    const {entries}=s.reply;
+    if(reader.working()||entries.some(e=>!e.heard))
+     s.reply.next=entries.slice(0,entries.findLastIndex(e=>e.heard)+1).flatMap(e=>e.replies).length;
     else s.reply=null;
    }
    s.used=Date.now();
@@ -466,8 +468,11 @@
    read(s,expired=>reader.reply(pending,expired),followUp);
   }
   function read(s,source,followUp=false){
+   const prev=s.reply;
+   const entries=followUp&&prev?.entries?prev.entries.filter(e=>!e.heard):[];
+   entries.push({source,replies:[],done:false,prompt:null,heard:false});
    clearTimeout(s.poll);reader.playback(null);
-   const watch=s.reply={next:0,known:0,starts:0,heard:false};
+   const watch=s.reply={next:0,known:0,starts:0,heard:false,entries};
    let started=Date.now(),active=started,held=0;
    // Time that passed while paused says nothing about the agent.
    watch.resume=()=>{started=active=Date.now();held=0;reply()};
@@ -492,17 +497,31 @@
     if(s.speech||reader.working())active=now;
     watch.checked=!watch.after||historyAt==null||historyAt>=watch.after||now-watch.after>=6500;
     // A slow or lost connection shows nothing new. That is not a missing prompt.
-    const found=source((historyAt??now)-started>=(followUp?180000:15000));
-    const replies=found?.replies?.flatMap(parts);
-    if(replies)watch.known=replies.length;
+    let found=null;
+    const seen=new Set(),last=watch.entries.at(-1);
+    for(const e of watch.entries){
+     const isLast=e===last;
+     if(isLast||!e.done){
+      const f=e.source(isLast?(historyAt??now)-started>=(followUp?180000:15000):false);
+      if(f?.prompt)e.prompt=f.prompt;
+      if(f?.replies)e.replies=f.prompt&&seen.has(f.prompt)?[]:f.replies.flatMap(parts);
+      if(f?.ended||f?.lost)e.done=true;
+      if(isLast)found=f;
+     }
+     if(e.prompt)seen.add(e.prompt);
+    }
+    const replies=watch.entries.flatMap(e=>e.replies);
+    const lastLen=last.replies.length;
+    const lastHas=lastLen>0||Boolean(last.prompt&&watch.entries.some(e=>e!==last&&e.prompt===last.prompt&&e.replies.length));
+    watch.known=replies.length;
     if(found?.gap&&!watch.gap){watch.gap=true;diagnostic(s,'history_gap')}
     if(s.speech)return;
     if(found?.lost)return lose(found.lost);
     if(watch.next>=watch.known){
-     if(found?.ended||watch.heard&&now-active>=15000&&(historyAt==null||historyAt>=active)){
+     if(found?.ended||lastLen>0&&watch.heard&&now-active>=15000&&(historyAt==null||historyAt>=active)){
       s.reply=null;clearTimeout(s.poll);
       if(!watch.heard)status(s,'Ready');
-     }else if(!watch.heard&&now-active>=180000)lose('reply_timeout');
+     }else if(!lastHas&&now-active>=180000)lose('reply_timeout');
      return;
     }
     if(talking(s)){
@@ -518,6 +537,11 @@
     }
     if(watch.starts++){diagnostic(s,'reply_resumed');s.interrupted=false}
     watch.heard=true;
+    let at=watch.next;
+    for(const e of watch.entries){
+     if(at<e.replies.length){for(const o of watch.entries)if(o===e||e.prompt&&o.prompt===e.prompt)o.heard=true;break;}
+     at-=e.replies.length;
+    }
     speak(s,replies[watch.next]);
    }
    reply();

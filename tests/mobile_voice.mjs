@@ -244,7 +244,7 @@ async function run(harness,peer,lang){
    if(scenario==='no-zone')prompt.ts='2030-01-01T11:00:00';
    r.append([...r.events,prompt,
     {...entry('progress'+key,'assistant','Working'),variant:'update'}],null);
-   if(!scenario)assert.deepEqual(plain(r.voiceReply(item)),{replies:[],ended:false});
+   if(!scenario)assert.deepEqual(plain(r.voiceReply(item)),{replies:[],ended:false,prompt:'prompt'+key});
    r.append([...r.events,entry('reply'+key,'assistant','Offline mode works.')],null);
   },voiceReply:r.voiceReply};
  const context={console,crypto:globalThis.crypto,Date:class extends Date{static now(){return Date.now()+(state.elapsed||0)}},node:()=>new Element(),document:doc,TextEncoder,AbortController,MutationObserver:class{observe(){}},
