@@ -47,6 +47,7 @@ DELIVERY_WRITER = "codex-app-bridge"
 STOP_ORDER = (DELIVERY_WRITER, MAIL_WRITER)
 BACKUP_NAMES = ("mail.sqlite3", "delivery.sqlite3")
 CANDIDATE_RECORD = "candidate-publication.json"
+PREPARE_SQLITE_TIMEOUT = 2.0
 CandidateStatus = Literal["incomplete", "verified", "ambiguous"]
 
 
@@ -193,6 +194,21 @@ def _sqlite_backup(source: Path, target: Path) -> None:
         if copy.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
             raise BackupError("SQLite backup failed quick_check")
     _fsync(target)
+
+
+def _read_data_versions(connections: list[sqlite3.Connection], paths: tuple[Path, Path]) -> list:
+    versions = []
+    for db, path in zip(connections, paths):
+        try:
+            versions.append(db.execute("PRAGMA data_version").fetchone())
+        except sqlite3.OperationalError as exc:
+            message = str(exc).lower()
+            if "locked" in message or "busy" in message:
+                raise BackupError(
+                    f"SQLite source is busy while preparing the planner result: {path.name}"
+                ) from exc
+            raise
+    return versions
 
 
 def _lock_sqlite_source(guard: ExitStack, path: Path) -> None:
@@ -350,15 +366,15 @@ class _IsolatedBackupRunner:
                 self._validate_sources(paths)
                 connections = [
                     readers.enter_context(closing(sqlite3.connect(
-                        path.as_uri() + "?mode=ro", uri=True, timeout=0,
+                        path.as_uri() + "?mode=ro", uri=True, timeout=PREPARE_SQLITE_TIMEOUT,
                     ))) for path in paths
                 ]
-                before = [db.execute("PRAGMA data_version").fetchone() for db in connections]
+                before = _read_data_versions(connections, paths)
                 digest = _digest(paths)
             else:
                 connections, before, digest = [], [], ""
             plan = read_plan()
-            after = [db.execute("PRAGMA data_version").fetchone() for db in connections]
+            after = _read_data_versions(connections, paths) if paths is not None else []
 
         if plan.get("schema_version") != 1 or plan.get("result") != "ready":
             raise BackupError("A ready PR5a plan is required")

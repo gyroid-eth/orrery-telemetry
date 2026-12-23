@@ -2101,7 +2101,7 @@ function voiceReply(item,promptExpired=false){
  const marked=/ \[Voice [a-f0-9]{8} · /.test(item.text),asked=item.text.trim();
  const ours=e=>e.kind==='text'&&e.role==='user'&&
   ((markdown()?.submissionText(e.text)||e.text).trim()===asked||marked&&e.text.includes(asked));
- const turn=item.voiceTurn??={prompt:'',at:0,id:null,seen:new Set(),replies:[],ended:false};
+ const turn=item.voiceTurn??={prompt:'',at:0,id:null,seen:new Set(),replies:[],ended:false,tools:false};
  if(!turn.prompt){
   if(!item.tailId||!Number.isSafeInteger(item.commitMs)||item.commitMs<=0)return {lost:'reply_unverified'};
   const tail=latestPage.findIndex(e=>e.id===item.tailId);
@@ -2139,16 +2139,22 @@ function voiceReply(item,promptExpired=false){
    // Words that the agent takes while it works do not end its turn: the reply
    // that follows still answers the speech. A sticker's answer never starts
    // another conversation. Only one more spoken question takes over.
+   // These three record neither a turn nor a mark on such words. Words right
+   // after a tool, before the reply to it, came while the agent worked.
+   const during=turn.tools&&['dsh','Hermes','Antigravity'].includes(provider);
    if(/ \[Voice [a-f0-9]{8} · /.test(e.text)||
-      !(e.text.startsWith('[Sticker] ')||e.joined===true||turn.id!==null))turn.ended=true;
+      !(e.text.startsWith('[Sticker] ')||e.joined===true||turn.id!==null||during))turn.ended=true;
   }
+  // A system notice is shown as a tool, but carries a boundary.
+  else if(e.kind==='tool'&&!e.step_boundary||e.kind==='mail'&&e.role==='assistant')turn.tools=true;
   else if(e.kind==='text'&&e.variant!=='update'&&e.text?.trim()&&!item.before.has(e.id)){
+   turn.tools=false;
    const copy=e.ts+'\n'+e.text;
    if(!turn.seen.has(copy))turn.replies.push(e.text.trim());
    turn.seen.add(copy);
   }
  }
- return {replies:turn.replies,ended:turn.ended,...item.voiceGap&&{gap:true}};
+ return {replies:turn.replies,ended:turn.ended,prompt:turn.prompt,...item.voiceGap&&{gap:true}};
 }
 // More events than one page holds can arrive between two refreshes. While
 // replies are read aloud, fetch the pages between the last one and this one.

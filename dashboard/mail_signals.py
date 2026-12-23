@@ -238,8 +238,13 @@ def stalled_kind(entry):
     return 'unconfirmed'
 
 
-def update_stalled_alert(path, agent, since, now):
-    """Claim one repeated-failure alert for this recipient's episode."""
+def update_stalled_alert(path, agent, since, now, pending):
+    """Claim one repeated-failure alert for this recipient's episode.
+
+    ``pending`` holds the message keys still waiting for this recipient. The
+    watcher keeps rows of finished messages for days, and those must not
+    count as part of a later episode.
+    """
     import fcntl
 
     path = Path(path)
@@ -249,6 +254,7 @@ def update_stalled_alert(path, agent, since, now):
         active = {}
         for key, entry in state.items():
             if (not isinstance(entry, dict) or entry.get('agent') != agent
+                    or entry.get('msg_key') not in pending
                     or entry.get('last_result') == 'success' or entry.get('terminal')):
                 continue
             attempt = entry.get('editor_blocked_since_epoch')
@@ -258,21 +264,21 @@ def update_stalled_alert(path, agent, since, now):
             return False
         # Keep one episode until every notification for this recipient clears:
         # resolving one of two messages must not produce a second notice.
-        if any(isinstance(entry.get('stalled_alert_since'), int) for entry in active.values()):
-            return False
-        episode = min(entry['editor_blocked_since_epoch'] for entry in active.values())
-        if episode != since:
+        claimed = [entry['stalled_alert_since'] for entry in active.values()
+                   if isinstance(entry.get('stalled_alert_since'), int)]
+        episode = min(claimed or [entry['editor_blocked_since_epoch'] for entry in active.values()])
+        if len(claimed) == len(active) or (not claimed and episode != since):
             return False
         for entry in active.values():
             entry['stalled_alert_since'] = episode
         tmp = path.with_suffix(path.suffix + '.tmp')
         tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding='utf-8')
         tmp.replace(path)
-        return True
+        return not claimed
 
 
-def update_draft_alert(path, key, signal, episode, now, *, retry_at=None):
-    """Claim a pending alert or defer a claim whose delivery definitively failed."""
+def claim_draft_alert(path, key, signal, episode, now):
+    """Claim the alert for one verified draft that is still pending."""
     import fcntl
 
     path = Path(path)
@@ -280,26 +286,19 @@ def update_draft_alert(path, key, signal, episode, now, *, retry_at=None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = read_notification_state(path)
         entry = state.get(key)
-        if not isinstance(entry, dict) or entry.get('owned_draft') != episode:
-            return None
-        updated = entry['owned_draft']
-        if retry_at is None:
-            if updated.get('alert_claimed') or now < updated.get('alert_retry_at', 0):
-                return None
-            try:
-                current = Signal(signal.path, signal.agent, signal.path.lstat(), signal.message_key)
-            except OSError:
-                return None
-            if not stat.S_ISREG(current.info.st_mode) or next(stuck_drafts([current], {key: entry}, now), None) is None:
-                return None
-            updated['alert_claimed'] = True
-        else:
-            updated.pop('alert_claimed', None)
-            updated['alert_retry_at'] = retry_at
+        if not isinstance(entry, dict) or entry.get('owned_draft') != episode or episode.get('alert_claimed'):
+            return False
+        try:
+            current = Signal(signal.path, signal.agent, signal.path.lstat(), signal.message_key)
+        except OSError:
+            return False
+        if not stat.S_ISREG(current.info.st_mode) or next(stuck_drafts([current], {key: entry}, now), None) is None:
+            return False
+        entry['owned_draft']['alert_claimed'] = True
         tmp = path.with_suffix(path.suffix + '.tmp')
         tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding='utf-8')
         tmp.replace(path)
-        return updated
+        return True
 
 
 def counts(agent_dirs: list[str], runtime_dir: str, now: float, *,

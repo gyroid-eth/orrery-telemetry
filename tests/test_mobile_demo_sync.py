@@ -140,3 +140,82 @@ def test_a_masked_agent_label_still_opens_the_original_agent(phone):
     wait("document.querySelector('#terminal-sheet').open")
     assert any('/view/conversation?name=SampleAgent' in path for path in state['get_calls'])
     assert not any('name=%2A' in path for path in state['get_calls'])
+
+
+@pytest.mark.parametrize('provider', ['claude', 'codex', 'antigravity', 'dsh', 'hermes'])
+def test_demo_sync_failed_does_not_drop_voice_target_across_harnesses(provider):
+    import json
+    import re
+    import subprocess
+
+    source = (Path(__file__).parents[1] / 'dashboard/mobile/mobile.js').read_text(encoding='utf-8')
+    match = re.search(r'function voiceTarget\(\)\{.*?\n\}', source, re.S)
+    assert match is not None, 'voiceTarget() not found in mobile.js'
+    fn_code = match.group(0)
+    script = f"""
+    let generation=1, relayPrefix='', name='SampleAgent', tab='conversation', history=true, enabled=true;
+    let sheet={{open:true}}, phase='editing', receipt=null, voiceProvider=undefined;
+    let target={{epoch:'ep1', pane_label:'Window 0 · pane 0', mail_instance_id:'{'a'*32}', mail_agent_id:7, choice:'c1'}};
+    let choice={{choice:'c1'}};
+    const identityVerified=()=>true;
+    const singleLineInput=()=>false;
+    const conversation=()=>({{voiceRecord:()=>['v1', {json.dumps(provider)}]}});
+    const window={{OrreryMobileComposer:{{voiceVisible:()=>true}}, frameElement:null}};
+    const document={{hidden:false, documentElement:{{dataset:{{demoSync:'ready'}}}}}};
+    {fn_code}
+    const before = voiceTarget();
+    document.documentElement.dataset.demoSync = 'failed';
+    const duringOutage = voiceTarget();
+    document.documentElement.dataset.demoSync = 'ready';
+    const afterRecovery = voiceTarget();
+    // Recipient changes must still change or clear voiceTarget().
+    name = 'OtherAgent';
+    const renamedTarget = voiceTarget();
+    name = 'SampleAgent';
+    target = {{...target, mail_agent_id: 8}};
+    const reassignedTarget = voiceTarget();
+    target = {{...target, mail_agent_id: 7}};
+    sheet.open = false;
+    const closedTarget = voiceTarget();
+    console.log(JSON.stringify({{before, duringOutage, afterRecovery, renamedTarget, reassignedTarget, closedTarget}}));
+    """
+    proc = subprocess.run(['node', '-e', script], capture_output=True, text=True, check=True)
+    result = json.loads(proc.stdout)
+    assert result['before']
+    assert result['duringOutage'] == result['before'], 'Demo outage must not drop voiceTarget()'
+    assert result['afterRecovery'] == result['before']
+    assert result['renamedTarget'] != result['before']
+    assert result['reassignedTarget'] != result['before']
+    assert result['closedTarget'] == ''
+
+
+def test_demo_outage_30s_hides_screen_and_keeps_conversation_open(phone):
+    _, js, wait, state = phone
+    wait("document.documentElement.dataset.demoSync==='ready'")
+    js("OrreryMobileTerminal.open('SampleAgent')")
+    wait("document.querySelector('#terminal-text')?.disabled===false")
+    js("document.querySelector('#terminal-text').value='Voice draft';document.querySelector('#terminal-text').dispatchEvent(new Event('input'))")
+    js("""(() => {
+        const schedule=window.setTimeout, cancel=window.clearTimeout;
+        window.setTimeout=(fn,delay,...args)=>{
+            if(delay!==12000)return schedule(fn,delay,...args);
+            window.demoGrace=fn;
+            return -1;
+        };
+        window.clearTimeout=id=>id===-1 ? delete window.demoGrace : cancel(id);
+    })()""")
+    state['demo_error'] = True
+    js('OrreryMobileDemo.refresh()')
+    wait("typeof window.demoGrace==='function'")
+    js('window.demoGrace()')
+    assert js("document.documentElement.dataset.demoSync") == 'failed'
+    assert js("getComputedStyle(document.body).visibility") == 'hidden'
+    assert js("getComputedStyle(document.querySelector('#terminal-sheet')).visibility") == 'hidden'
+    assert js("getComputedStyle(document.querySelector('.mobile-demo-status')).visibility") == 'visible'
+    assert js("document.querySelector('.mobile-demo-status').matches(':modal')")
+    state['demo_error'] = False
+    js('OrreryMobileDemo.refresh()')
+    wait("document.documentElement.dataset.demoSync==='ready'")
+    assert js("getComputedStyle(document.body).visibility") == 'visible'
+    assert js("document.querySelector('#terminal-sheet').open") is True
+    assert js("document.querySelector('#terminal-text').value") == 'Voice draft'

@@ -89,7 +89,28 @@ def _gemini_runtime_module():
         return None
 
 
-def effort_levels(harness, model, efforts=None):
+class _CodexCatalogCache:
+    """Lazy, per-snapshot memo for codex_models.resolve_catalog()."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._loaded = False
+        self._catalog = None
+
+    def get(self):
+        if _CODEX_MODELS is None:
+            return None
+        with self._lock:
+            if not self._loaded:
+                try:
+                    self._catalog = _CODEX_MODELS.resolve_catalog(launcher=_CODEX_MODELS.LauncherPolicy())
+                except Exception:
+                    self._catalog = None
+                self._loaded = True
+            return self._catalog
+
+
+def effort_levels(harness, model, efforts=None, *, codex_catalog=None):
     """The detents this harness and model actually offer, low to high.
 
     A model-level declared list wins over the harness ladder: local servers
@@ -100,10 +121,13 @@ def effort_levels(harness, model, efforts=None):
     if harness == 'codex':
         if _CODEX_MODELS is not None:
             try:
-                catalog = _CODEX_MODELS.resolve_catalog(launcher=_CODEX_MODELS.LauncherPolicy())
-                policy = catalog.efforts.get(model or '')
-                if policy and policy.supported:
-                    return tuple(policy.supported)
+                catalog = (codex_catalog.get() if isinstance(codex_catalog, _CodexCatalogCache)
+                           else codex_catalog if codex_catalog is not None
+                           else _CODEX_MODELS.resolve_catalog(launcher=_CODEX_MODELS.LauncherPolicy()))
+                if catalog is not None:
+                    policy = catalog.efforts.get(model or '')
+                    if policy and policy.supported:
+                        return tuple(policy.supported)
             except Exception:
                 pass
         policy = _CODEX_POLICY.get(model or '')
@@ -125,9 +149,9 @@ def effort_levels(harness, model, efforts=None):
     return ('low', 'medium', 'high', 'xhigh', 'max')
 
 
-def effort_scale(harness, model, effort, efforts=None):
+def effort_scale(harness, model, effort, efforts=None, *, codex_catalog=None):
     """The stop the recorded effort sits on, and how many stops there are."""
-    ladder = effort_levels(harness, model, efforts)
+    ladder = effort_levels(harness, model, efforts, codex_catalog=codex_catalog)
     if effort == 'default' or (effort == 'none' and effort not in ladder):
         # A recorded default is not one of the detents: no stop, no fill.
         return None, len(ladder)
@@ -136,11 +160,11 @@ def effort_scale(harness, model, effort, efforts=None):
     return ladder.index(effort), len(ladder)
 
 
-def effort_step(harness, model, effort, efforts=None):
+def effort_step(harness, model, effort, efforts=None, *, codex_catalog=None):
     """The pips the header lights for this effort, 0 to 5."""
     if effort in ('none', 'default'):
         return 0
-    index, count = effort_scale(harness, model, effort, efforts)
+    index, count = effort_scale(harness, model, effort, efforts, codex_catalog=codex_catalog)
     return None if index is None else pips(index, count)
 
 
@@ -217,7 +241,7 @@ def rows(raw, field, limit):
     return value
 
 
-def project_agent(row, *, retain_decode_at=False):
+def project_agent(row, *, retain_decode_at=False, codex_catalog=None):
     retired = row.get('retired') is True or row.get('category') == 'retired'
     running = False if retired else row.get('running') if type(row.get('running')) is bool else None
     state = ('retired' if retired else row.get('state') if row.get('state') in STATES
@@ -264,10 +288,11 @@ def project_agent(row, *, retain_decode_at=False):
         result['effort'] = effort
         # The phone draws the same scale as the desktop, so the mapping stays
         # here instead of a second table in the browser.
-        step = effort_step(harness, result.get('model') or '', effort, declared)
+        index, count = effort_scale(harness, result.get('model') or '', effort, declared,
+                                    codex_catalog=codex_catalog)
+        step = 0 if effort in ('none', 'default') else (None if index is None else pips(index, count))
         if step is not None:
             result['effort_step'] = step
-        index, count = effort_scale(harness, result.get('model') or '', effort, declared)
         if count:
             result['effort_count'] = count
         if index is not None:
@@ -368,7 +393,9 @@ def _quarantine_duplicate_mail_ids(projected_rows):
     return quarantined
 
 
-def project_agents(raw, *, retain_decode_at=False):
+def project_agents(raw, *, retain_decode_at=False, codex_catalog=None):
+    if codex_catalog is None:
+        codex_catalog = _CodexCatalogCache()
     raw_rows = rows(raw, 'agents', 5000)
     raw_has_instance = raw.get('mail_instance_id') is not None
     raw_instance = normalize_mail_instance_id(raw.get('mail_instance_id')) if raw_has_instance else None
@@ -377,7 +404,7 @@ def project_agents(raw, *, retain_decode_at=False):
     for index, row in enumerate(raw_rows):
         if 'mail_instance_id' in row or 'mail_agent_id' in row:
             mail_tagged.add(index)
-        projected = project_agent(row, retain_decode_at=retain_decode_at)
+        projected = project_agent(row, retain_decode_at=retain_decode_at, codex_catalog=codex_catalog)
         if 'mail_instance_id' in projected and raw_has_instance:
             if raw_instance is None or projected['mail_instance_id'] != raw_instance:
                 projected.pop('mail_instance_id', None)
@@ -409,7 +436,9 @@ def delivery_identity(row, instance=None, *, optional=False):
     return {'mail_instance_id': value, 'source_agent_id': row['source_agent_id'], 'target_agent_id': row['target_agent_id']}
 
 
-def project_graph(raw, *, retain_decode_at=False):
+def project_graph(raw, *, retain_decode_at=False, codex_catalog=None):
+    if codex_catalog is None:
+        codex_catalog = _CodexCatalogCache()
     node_rows = rows(raw, 'nodes', 5000)
     instance_scoped = raw.get('scope_mode') == 'instance'
     raw_has_instance = instance_scoped or raw.get('mail_instance_id') is not None
@@ -420,7 +449,7 @@ def project_graph(raw, *, retain_decode_at=False):
     for x in node_rows:
         if _is_peer_shadow_agent(x):
             continue
-        node = project_agent(x, retain_decode_at=retain_decode_at)
+        node = project_agent(x, retain_decode_at=retain_decode_at, codex_catalog=codex_catalog)
         if instance is not None and 'mail_instance_id' in node and node['mail_instance_id'] != instance:
             node.pop('mail_instance_id', None)
             node.pop('mail_agent_id', None)
@@ -488,8 +517,9 @@ class SnapshotStore:
     overlapping reads of different keys. This layer has no knowledge of
     credentials, Mail file paths, panes, or provider helpers.
     """
-    def __init__(self, fetch: Callable, *, clock=time.time, refresh_seconds=10):
+    def __init__(self, fetch: Callable, *, clock=time.time, refresh_seconds=10, stale_while_revalidate=False):
         self.fetch, self.clock, self.refresh_seconds = fetch, clock, refresh_seconds
+        self._swr = bool(stale_while_revalidate)
         self._lock = threading.Lock()
         self._publish_lock = threading.Lock()
         self._parts = {}
@@ -532,6 +562,8 @@ class SnapshotStore:
             value = projector(raw)
         except BaseException as exc:
             part['error'] = 'upstream_unavailable'
+            if part.get('observed') is None:
+                part['retry_on_poll'] = True
             return exc
         raw_instance = normalize_mail_instance_id(raw.get('mail_instance_id')) if isinstance(raw, dict) else None
         instance_scoped = isinstance(raw, dict) and raw.get('scope_mode') == 'instance'
@@ -692,12 +724,86 @@ class SnapshotStore:
                     agent.pop(field, None)
         return result
 
-    def snapshot_with_meta(self, window='day'):
+    def _cached_refreshing(self, record, now):
+        cached, mail_inst, generation = record
+        result = self._client_snapshot(cached)
+        result['refreshing'] = True
+        for source in result['sources'].values():
+            stamp = source['observed_at']
+            source['age_seconds'] = None if stamp is None else max(0, int(now - stamp))
+            if stamp is not None and now - stamp > 30:
+                source['status'] = 'stale'
+        return (result, mail_inst, generation)
+
+    def _background_refresh(self, window):
+        try:
+            self._refresh_and_publish_locked(window)
+        except Exception:
+            pass
+        finally:
+            if window not in self._published:
+                self._parts.pop('mail:' + window, None)
+            self._lock.release()
+
+    def _refresh_and_publish_locked(self, window, *, codex_catalog=None):
+        if codex_catalog is None:
+            codex_catalog = _CodexCatalogCache()
+        now = self.clock()
+        # The roster read overlaps graph and Mail. Only this thread updates
+        # the store and publishes the coherent result.
+        agents_due = self._refresh_due('agents', now)
+        shared = agents_due or self._refresh_due('graph', now)
+        prior_parts = self._parts.copy()
+        prior_states = (self._previous, self._states.copy(), self._state_seq, self._state_instance) if agents_due else None
+        roster_error = None
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            agents = worker.submit(self.fetch, 'agents') if agents_due else None
+            graph_error = self._refresh('graph', lambda raw: project_graph(raw, retain_decode_at=True, codex_catalog=codex_catalog), now)
+            foreground_error = self._unexpected_source_error(graph_error)
+            if foreground_error is None:
+                mail_error = self._refresh('mail:' + window, lambda raw: project_mail(raw, window), now)
+                foreground_error = self._unexpected_source_error(mail_error)
+            if agents is not None:
+                roster_error = self._refresh('agents', lambda raw: project_agents(raw, retain_decode_at=True, codex_catalog=codex_catalog),
+                                             now, read=agents.result)
+        error = (foreground_error if foreground_error is not None
+                 else self._unexpected_source_error(roster_error))
+        try:
+            self._publish(window, self.clock(), shared=shared, completed=error is None)
+        except BaseException:
+            self._discard_unpublished_sources(prior_parts)
+            if prior_states is not None:
+                self._previous, self._states, self._state_seq, self._state_instance = prior_states
+            self._publish_failed_sources()
+            raise
+        finally:
+            if foreground_error is not None and roster_error is not None:
+                raise foreground_error from roster_error
+            if error is not None:
+                raise error
+
+    def snapshot_with_meta(self, window='day', *, wait=False):
         if window not in WINDOWS:
             raise ValueError('invalid_window')
+        if self._swr and not wait:
+            record = self.published_record(window)
+            if record is not None:
+                now = self.clock()
+                due = (self._refresh_due('agents', now)
+                       or self._refresh_due('graph', now)
+                       or self._refresh_due('mail:' + window, now))
+                if due or self._lock.locked():
+                    if due and self._lock.acquire(blocking=False):
+                        try:
+                            threading.Thread(target=self._background_refresh, args=(window,), daemon=True).start()
+                        except BaseException:
+                            self._lock.release()
+                            raise
+                    return self._cached_refreshing(record, now)
+                return (self._client_snapshot(record[0]), record[1], record[2])
         # Concurrent browser polls share the prior snapshot rather than create
         # a queue of repeated expensive agents/graph observations.
-        acquired = self._lock.acquire(blocking=False)
+        acquired = self._lock.acquire(blocking=wait)
         if not acquired:
             now = self.clock()
             # Only published immutable values are visible to concurrent readers.
@@ -710,48 +816,9 @@ class SnapshotStore:
                          'agents':[], 'graph':{'edges':[],'spawn':[],'degraded':False,'unrepresented_edges':0},
                          'timeline':{'mail':[],'states':[],'events_truncated':None,'edges_truncated':None,'states_truncated':False},
                          'quota':{'status':'unavailable'}}, _UNSET, None)
-            cached, mail_inst, generation = record
-            result = self._client_snapshot(cached)
-            result['refreshing'] = True
-            for source in result['sources'].values():
-                stamp = source['observed_at']
-                source['age_seconds'] = None if stamp is None else max(0,int(now-stamp))
-                if stamp is not None and now-stamp>30:source['status']='stale'
-            return (result, mail_inst, generation)
+            return self._cached_refreshing(record, now)
         try:
-            now = self.clock()
-            # The roster read overlaps graph and Mail. Only this thread updates
-            # the store and publishes the coherent result.
-            agents_due = self._refresh_due('agents', now)
-            shared = agents_due or self._refresh_due('graph', now)
-            prior_parts = self._parts.copy()
-            prior_states = (self._previous, self._states.copy(), self._state_seq, self._state_instance) if agents_due else None
-            roster_error = None
-            with ThreadPoolExecutor(max_workers=1) as worker:
-                agents = worker.submit(self.fetch, 'agents') if agents_due else None
-                graph_error = self._refresh('graph', lambda raw: project_graph(raw, retain_decode_at=True), now)
-                foreground_error = self._unexpected_source_error(graph_error)
-                if foreground_error is None:
-                    mail_error = self._refresh('mail:' + window, lambda raw: project_mail(raw, window), now)
-                    foreground_error = self._unexpected_source_error(mail_error)
-                if agents is not None:
-                    roster_error = self._refresh('agents', lambda raw: project_agents(raw, retain_decode_at=True),
-                                                 now, read=agents.result)
-            error = (foreground_error if foreground_error is not None
-                     else self._unexpected_source_error(roster_error))
-            try:
-                self._publish(window, self.clock(), shared=shared, completed=error is None)
-            except BaseException:
-                self._discard_unpublished_sources(prior_parts)
-                if prior_states is not None:
-                    self._previous, self._states, self._state_seq, self._state_instance = prior_states
-                self._publish_failed_sources()
-                raise
-            finally:
-                if foreground_error is not None and roster_error is not None:
-                    raise foreground_error from roster_error
-                if error is not None:
-                    raise error
+            self._refresh_and_publish_locked(window)
             record = self.published_record(window)
             return (self._client_snapshot(record[0]), record[1], record[2])
         finally:
@@ -760,8 +827,8 @@ class SnapshotStore:
                 self._parts.pop('mail:' + window, None)
             self._lock.release()
 
-    def snapshot(self, window='day'):
-        return self.snapshot_with_meta(window)[0]
+    def snapshot(self, window='day', *, wait=False):
+        return self.snapshot_with_meta(window, wait=wait)[0]
 
     def states_for(self, window='day'):
         """Observe agent transitions when due and return recent state changes for `window`."""

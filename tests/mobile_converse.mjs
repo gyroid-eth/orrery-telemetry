@@ -8,7 +8,7 @@ const source=name=>readFileSync(new URL('../dashboard/mobile/'+name,import.meta.
 const voice=source('reader_voice.js'),conversation=source('conversation.js');
 const START=Date.parse('2030-01-01T10:00:00Z');
 
-export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atlas',remote=false,demo=false,marks=false,language}={}){
+export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atlas',remote=false,demo=false,marks=false,language,provider=''}={}){
  let now=START,serial=0;
  const timers=new Map(),log=[],heard=[],started=[],spoke=[],sent=[],record=[],commands=[];
  const setTimeout=(f,ms=0)=>{timers.set(++serial,{at:now+Math.max(0,ms),f});return serial};
@@ -30,7 +30,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   append(...n){this.children.push(...n)}replaceChildren(...n){this.children=n}setAttribute(){}
  }
  // --- the phone's history page, refreshed as the Reader does ---
- const root={},reader={latestPage:[],recordConfirmed:true,root,markdown:()=>null,Date:Clock,spoken:null,
+ const root={},reader={latestPage:[],recordConfirmed:true,root,markdown:()=>null,Date:Clock,spoken:null,provider,
   // A token is the number of events before the page it opens.
   request:async token=>older?{ok:true,events:record.slice(Math.max(0,token-page),token),older:Math.max(0,token-page)||null}:{ok:false}};
  vm.createContext(reader);
@@ -346,6 +346,22 @@ const cases={
    await p.talk('How is it?');await p.pass(3000);p.write('text','user',text,extra);await p.pass(30000);
    assert.deepEqual(p.heard,[],text);
   }
+  // dsh, Hermes and Antigravity put no mark on typed words. The place in the record tells.
+  const typed=async(provider,at,before=()=>{})=>{
+   const p=phone({provider});await p.open();
+   p.agent.plan([[2400,'say','Checking now.'],[500,'tools',2],[9000,'say','It is done.'],[6000,'say','Reply to the typed words.']]);
+   await p.talk('How is it?');await p.pass(at);before(p);p.write('text','user','Also this');await p.pass(40000);
+   return p.heard;
+  };
+  const notice=p=>p.write('tool','assistant','Context compacted',{step_boundary:true});
+  for(const provider of ['dsh','Hermes','Antigravity']){
+   assert.deepEqual(await typed(provider,4000),['Checking now.','It is done.','Reply to the typed words.'],provider);
+   assert.deepEqual(await typed(provider,4000,p=>p.write('text','user','And that')),['Checking now.','It is done.','Reply to the typed words.'],provider+' twice');
+   // After the reply, they start another turn, also when a notice comes between.
+   for(const before of [undefined,notice])assert.deepEqual(await typed(provider,13000,before),['Checking now.','It is done.'],provider);
+  }
+  // Claude marks them itself, so words without the mark still take over.
+  assert.deepEqual(await typed('Claude',4000),['Checking now.']);
  },
  // A new question ends the replies to the earlier one.
  async question(){
@@ -516,6 +532,167 @@ const cases={
    assert.equal(p.sent.length,36);assert.deepEqual(p.heard,want);assert.equal(p.play,null);
    console.log('exchanges',p.sent.length,'replies read',p.heard.length,'minutes',Math.round(p.now/60000));
   }
+ },
+ // Steer right as a reply arrives (before playback starts): keep the earlier reply in order.
+ async steer_before_reply(){
+  const p=phone({steps:true});p.steer=true;await p.open();
+  p.agent.plan([[3000,'say','First answer.'],[8000,'tools',1]]);
+  p.agent.plan([[2000,'say','Second answer.']]);
+  await p.talk('First question');
+  // At 5100ms, the 5s history refresh just fetched 'First answer.' while the agent is still working.
+  // Speak immediately before speak() starts playing (held by talking), then steer.
+  await p.pass(4600);
+  await p.sound(600);
+  await p.sound(1000,0);
+  p.tell({text:'Follow up'});
+  await p.until(()=>p.sent.length===2);
+  await p.until(()=>p.heard.length===2,90000);
+  assert.deepEqual(p.heard,['First answer.','Second answer.']);
+ },
+ // Two unread replies are already waiting when the next utterance steers.
+ async steer_two_waiting(){
+  const p=phone({steps:true});p.steer=true;await p.open();
+  p.agent.plan([[2600,'say','First part.'],[200,'say','Second part.'],[9000,'tools',1]]);
+  p.agent.plan([[2000,'say','Third part.']]);
+  await p.talk('First question');
+  await p.pass(4600);
+  await p.sound(600);
+  await p.sound(1000,0);
+  p.tell({text:'Follow up'});
+  await p.until(()=>p.sent.length===2);
+  await p.until(()=>p.heard.length===3,90000);
+  assert.deepEqual(p.heard,['First part.','Second part.','Third part.']);
+ },
+ // Three utterances in a row: a finished-but-unheard first entry must still be read before two and three.
+ async steer_three_in_a_row(){
+  for(const gap of [600,3000,5400,7800]){
+   const p=phone({steps:true});p.steer=true;await p.open();
+   p.agent.plan([[2600,'say','First answer.'],[9000,'tools',1]]);
+   p.agent.plan([[1000,'say','Second answer.'],[9000,'tools',1]]);
+   p.agent.plan([[2000,'say','Third answer.']]);
+   await p.talk('One');await p.pass(4600);
+   await p.sound(600);await p.sound(1000,0);p.tell({text:'Two'});
+   await p.sound(gap);await p.sound(1000,0);p.tell({text:'Three'});
+   await p.until(()=>p.sent.length===3,60000);
+   await p.until(()=>p.heard.length===3,90000);
+   assert.deepEqual(p.heard,['First answer.','Second answer.','Third answer.'],'gap '+gap);
+  }
+ },
+ // Two utterances merged into one user prompt: speak the shared reply once, not repeated.
+ async steer_merged_prompt(){
+  const p=phone({steps:false,poll:8000});p.steer=true;await p.open();
+  p.agent.plan([[2400,'say','One reply to both.'],[3000,'say','Then done.']]);
+  await p.talk('One');
+  await p.pass(200);
+  await p.sound(400);await p.sound(1000,0);p.tell({text:'Two'});
+  await p.until(()=>p.record.filter(e=>e.kind==='text'&&e.role==='user').length===2,15000);
+  const users=p.record.map((e,i)=>[e,i]).filter(([e])=>e.kind==='text'&&e.role==='user');
+  users[0][0].text+='\n'+users[1][0].text;
+  users[0][0].ts=users[1][0].ts;
+  p.record.splice(users[1][1],1);
+  await p.until(()=>p.heard.includes('Then done.'),90000);
+  await p.pass(10000);
+  assert.deepEqual(p.heard,['One reply to both.','Then done.']);
+ },
+ // First reply heard, second prompt gets no reply on a transcript with no turn markers: must time out at 180s.
+ async steer_second_missing_times_out(){
+  const p=phone({steps:false,provider:'dsh'});p.steer=true;await p.open();
+  p.agent.plan([[2400,'say','First answer.'],[9000,'tools',1]]);
+  p.agent.plan([]);
+  await p.talk('One');
+  await p.pass(4600);
+  await p.sound(600);await p.sound(1000,0);p.tell({text:'Two'});
+  await p.until(()=>p.sent.length===2,20000);
+  await p.until(()=>p.heard.length===1,60000);
+  assert.deepEqual(p.heard,['First answer.']);
+  await p.pass(200000);
+  assert.ok(p.screen.includes('Tap play on a reply.'),JSON.stringify(p.screen));
+ },
+ // Barge-in on First while Second is unheard and steer is off: First must not replay; Second and Third follow.
+ async steer_cut_first_no_repeat(){
+  const p=phone({steps:true});p.steer=true;await p.open();
+  p.agent.plan([[2400,'say','First long interrupted answer.'],[9000,'tools',1]]);
+  p.agent.plan([[1000,'say','Second answer.'],[9000,'tools',1]]);
+  p.agent.plan([[1500,'say','Third answer.']]);
+  await p.talk('One');await p.pass(4600);
+  await p.sound(600);await p.sound(1000,0);p.tell({text:'Two'});
+  await p.until(()=>p.speaking&&p.started.at(-1)?.startsWith('First long'),30000);
+  p.steer=false;
+  await p.over(true);p.tell({text:'Three'});
+  await p.until(()=>p.sent.length===3,60000);
+  await p.until(()=>p.heard.includes('Third answer.'),90000);
+  await p.pass(5000);
+  assert.deepEqual(p.heard,['Second answer.','Third answer.']);
+ },
+ // Merged prompt read once, then a third utterance: do not replay the shared reply.
+ async steer_merged_then_third(){
+  const p=phone({steps:false,poll:8000});p.steer=true;await p.open();
+  p.agent.plan([[2400,'say','One reply to both.'],[9000,'tools',1]]);
+  p.agent.plan([]);
+  p.agent.plan([[1500,'say','Third answer.']]);
+  await p.talk('One');await p.pass(200);
+  await p.sound(400);await p.sound(1000,0);p.tell({text:'Two'});
+  await p.until(()=>p.record.filter(e=>e.kind==='text'&&e.role==='user').length===2,15000);
+  const users=p.record.map((e,i)=>[e,i]).filter(([e])=>e.kind==='text'&&e.role==='user');
+  users[0][0].text+='\n'+users[1][0].text;
+  users[0][0].ts=users[1][0].ts;
+  p.record.splice(users[1][1],1);
+  await p.until(()=>p.heard.length===1,60000);
+  await p.talk('Three');
+  await p.until(()=>p.heard.includes('Third answer.'),90000);
+  await p.pass(5000);
+  assert.deepEqual(p.heard,['One reply to both.','Third answer.']);
+ },
+ // First reply heard, second unheard while working, third spoken: keep second (do not drop it).
+ async steer_heard_first_keeps_second(){
+  for(const gap of [6000,9000]){
+   const p=phone({steps:true});p.steer=true;await p.open();
+   p.agent.plan([[2400,'say','First.'],[9000,'tools',1]]);
+   p.agent.plan([[1000,'say','Second.'],[9000,'tools',1]]);
+   p.agent.plan([[2000,'say','Third.']]);
+   await p.talk('One');await p.pass(4600);
+   await p.sound(600);await p.sound(1000,0);p.tell({text:'Two'});
+   await p.until(()=>p.heard.length===1,30000);
+   await p.sound(gap);await p.sound(1000,0);p.tell({text:'Three'});
+   await p.until(()=>p.sent.length===3,30000);
+   await p.until(()=>p.heard.length===3,90000);
+   assert.deepEqual(p.heard,['First.','Second.','Third.'],'gap '+gap);
+  }
+ },
+ // Unread reply in a normal (non-steer) send whose reply lands right after the 6.5s drain wait.
+ async normal_before_reply(){
+  const p=phone({steps:true,poll:8000});p.steer=false;await p.open();
+  p.agent.plan([[7000,'say','First normal answer.']]);
+  p.agent.plan([[1500,'say','Second normal answer.']]);
+  await p.talk('First question');
+  await p.pass(2500);
+  await p.talk('Follow up');
+  await p.until(()=>p.sent.length===2,30000);
+  await p.until(()=>p.heard.length===2,90000);
+  assert.deepEqual(p.heard,['First normal answer.','Second normal answer.']);
+ },
+ // Guards: barge-in on a started reply does not re-read it; recipient change drops waiting replies.
+ async steer_guards(){
+  const p=phone({steps:true});p.steer=true;await p.open();
+  // Barge-in on a started reply must NOT re-read it when steering next.
+  p.agent.plan([[1500,'say','Long interrupted reply that should stop immediately.'],[12000,'tools',1]]);
+  p.agent.plan([[1500,'say','Fresh reply.']]);
+  await p.talk('Interrupt me');
+  await p.until(()=>p.speaking&&p.started.at(-1)?.startsWith('Long interrupted'),30000);
+  await p.over(true);
+  p.tell({text:'Stop that'});
+  await p.until(()=>p.sent.length===2);
+  await p.until(()=>p.heard.includes('Fresh reply.'),90000);
+  assert.ok(!p.heard.some(x=>x.startsWith('Long interrupted')),'Interrupted reply must not be re-read');
+  // Recipient change while a reply is waiting must switch/drop it with nothing more heard.
+  const heardBefore=p.heard.length;
+  p.agent.plan([[2000,'say','Never hear this.'],[8000,'tools',1]]);
+  await p.talk('Last question');
+  await p.pass(2500);
+  p.recipient='other';
+  await p.pass(15000);
+  assert.ok(p.screen.includes('Recipient changed · Dictation'));
+  assert.equal(p.heard.length,heardBefore);
  },
 };
 if(process.argv[1]===new URL(import.meta.url).pathname){

@@ -359,7 +359,7 @@ def test_actual_renew_response_damage_is_refused(reserved,kind,damage):
             self.send_response(200);self.send_header('Content-Type','application/json')
             self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
     relay=ThreadingHTTPServer(('127.0.0.1',0),Relay)
-    thread=threading.Thread(target=relay.serve_forever,daemon=True);thread.start()
+    thread=threading.Thread(target=relay.serve_forever,kwargs={'poll_interval': 0.02},daemon=True);thread.start()
     try:result=guard(reserved,kind,url=f'http://127.0.0.1:{relay.server_port}/mcp')
     finally:relay.shutdown();relay.server_close();thread.join(timeout=3)
     assert result.returncode==2,result.stderr+result.stdout
@@ -460,7 +460,7 @@ def test_renew_response_read_failure_is_not_an_outage(reserved,kind,stage,expect
                 self.wfile.flush()
             except (BrokenPipeError,ConnectionResetError):pass
     relay=ThreadingHTTPServer(('127.0.0.1',0),Relay)
-    thread=threading.Thread(target=relay.serve_forever,daemon=True);thread.start()
+    thread=threading.Thread(target=relay.serve_forever,kwargs={'poll_interval': 0.02},daemon=True);thread.start()
     try:
         result=guard(reserved,kind,url=f'http://127.0.0.1:{relay.server_port}/mcp',outage='warn-open')
         if stage!='before-headers':assert headers_sent.is_set()

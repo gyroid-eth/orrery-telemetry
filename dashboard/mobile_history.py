@@ -126,6 +126,12 @@ def _text(value, limit):
     return data[:limit].decode('utf-8', errors='ignore'), True
 
 
+def _document_path(value):
+    """An absolute path a client may be told about."""
+    return (isinstance(value, str) and value.startswith('/') and len(value) <= 4096
+            and not re.search(r'[\x00-\x1f\x7f]', value))
+
+
 def _label(value, limit=160):
     text, _ = _text(value, limit)
     return ''.join(c for c in text if c >= ' ' and c != '\x7f')
@@ -338,6 +344,9 @@ def project_event(raw, text_limit=MAX_TEXT, mail_limit=MAX_MAIL_BODY, issue=None
             chip['ref'] = issue(r['id'])
             if chip['kind'] == 'file' and r.get('format') == 'html':
                 chip['format'] = 'html'
+            # Where a note is, so another computer can find its own copy.
+            if chip['kind'] == 'file' and _document_path(r.get('file')) and r['file'].lower().endswith('.md'):
+                chip['file'] = r['file']
         chips.append(chip)
     if chips:
         result['files'] = chips
@@ -748,8 +757,7 @@ class HistoryClient:
         if scoped and issue_document:
             preview['document'] = self._issue_ref(name, token, kind='document')
         path = raw.get('document_path')
-        if (documents and preview['kind'] == 'text' and isinstance(path, str) and path.startswith('/')
-                and len(path) <= 4096 and not re.search(r'[\x00-\x1f\x7f]', path)):
+        if documents and preview['kind'] == 'text' and _document_path(path):
             preview['document_path'] = path
         return preview
 

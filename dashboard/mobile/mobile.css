@@ -943,6 +943,8 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .mobile .conversation-status{flex:none;margin:0 0 6px;font:9px/1.6 var(--mono);color:var(--ink-dim)}
 .conversation-list{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:10px;padding:2px 0 10px;scrollbar-width:thin}
 .conversation{position:relative;--reader-sans:'IBM Plex Sans','IBM Plex Sans JP',system-ui,sans-serif}
+/* A sideways swipe here switches tabs. Left to the browser, it goes back or forward in history. */
+.conversation-list,#terminal-output{touch-action:pan-y pinch-zoom}
 .conversation-list{--reader-text-size:13px}
 @media(max-width:420px){.conversation-list{--reader-text-size:12.5px}}
 .conversation-list>*{flex:none}

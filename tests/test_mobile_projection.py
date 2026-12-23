@@ -1373,3 +1373,191 @@ def test_projection_skips_peer_mail_shadow_rows_while_preserving_local_edges():
         project_graph({'nodes': [{'name': '<img-onerror>'}], 'spawn': []})
     with pytest.raises(ValueError, match='invalid_public_name'):
         project_mail({**data['mail:all'], 'edges': [{'source': '<img-onerror>@host-b', 'target': 'Alpha', 'kind': 'to', 'count': 1, 'last_ts': 90}]}, 'all')
+
+
+def test_codex_catalog_resolved_once_per_snapshot(monkeypatch):
+    import dashboard.mobile_projection as mp
+
+    calls = [0]
+    if mp._CODEX_MODELS is None:
+        pytest.skip('codex_models unavailable')
+
+    orig = mp._CODEX_MODELS.resolve_catalog
+
+    def counting_resolve(*args, **kwargs):
+        calls[0] += 1
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(mp._CODEX_MODELS, 'resolve_catalog', counting_resolve)
+    inst = 'a' * 32
+    agents = [
+        {'name': f'Codex{i}', 'program': 'codex', 'harness_kind': 'codex', 'provider': 'openai',
+         'model': 'gpt-5.4', 'effort': 'high', 'running': True, 'state': 'run', 'act_state': 'work',
+         'last_active': 100.0, 'mail_instance_id': inst, 'mail_agent_id': i}
+        for i in range(1, 21)
+    ]
+    data = {
+        'agents': {'scope_mode': 'instance', 'mail_instance_id': inst, 'agents': agents},
+        'graph': {'scope_mode': 'instance', 'mail_instance_id': inst, 'nodes': agents, 'spawn': [], 'degraded': False},
+        'mail:day': {'status': 'available', 'window': 'day', 'scope_mode': 'instance', 'mail_instance_id': inst,
+                     'scope': 'b' * 32, 'next_cursor': None, 'edges': [], 'events': [],
+                     'events_truncated': False, 'edges_truncated': False, 'degraded': False},
+    }
+    store = SnapshotStore(lambda key: data[key], clock=lambda: 100.0)
+    snap = store.snapshot('day')
+    assert len(snap['agents']) == 20
+    assert calls[0] == 1
+
+
+def test_swr_snapshot_returns_previous_immediately_on_every_reopen():
+    import threading
+    import time
+
+    inst = 'a' * 32
+    clock = [100.0]
+    calls = []
+    started = threading.Event()
+    release = threading.Event()
+    live_row = {'name': 'LiveOne', 'provider': 'anthropic', 'running': True, 'state': 'run',
+                'act_state': 'work', 'last_active': 100.0, 'mail_instance_id': inst, 'mail_agent_id': 1}
+    extra_row = {'name': 'NewTwo', 'provider': 'openai', 'running': True, 'state': 'run',
+                 'act_state': 'wait', 'last_active': 120.0, 'mail_instance_id': inst, 'mail_agent_id': 2}
+
+    def fetch(key):
+        calls.append(key)
+        if key == 'agents' and len([c for c in calls if c == 'agents']) >= 2:
+            started.set()
+            release.wait(5.0)
+            return {'scope_mode': 'instance', 'mail_instance_id': inst, 'agents': [live_row, extra_row]}
+        if key == 'agents':
+            return {'scope_mode': 'instance', 'mail_instance_id': inst, 'agents': [live_row]}
+        if key == 'graph':
+            return {'scope_mode': 'instance', 'mail_instance_id': inst, 'nodes': [live_row],
+                    'spawn': [], 'degraded': False}
+        if key == 'mail:day':
+            return {'status': 'available', 'window': 'day', 'scope_mode': 'instance', 'mail_instance_id': inst,
+                    'scope': 'b' * 32, 'next_cursor': None, 'edges': [], 'events': [],
+                    'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+        raise ValueError(key)
+
+    store = SnapshotStore(fetch, clock=lambda: clock[0], refresh_seconds=10, stale_while_revalidate=True)
+    # Cold start populates the first full snapshot synchronously.
+    first = store.snapshot('day')
+    assert not first.get('refreshing')
+    assert [a['name'] for a in first['agents']] == ['LiveOne']
+
+    # Reopen >30s later: must return immediately with refreshing=True and status='stale'!
+    clock[0] = 140.0
+    t0 = time.monotonic()
+    stale = store.snapshot('day')
+    assert time.monotonic() - t0 < 0.2
+    assert stale.get('refreshing') is True
+    assert stale['sources']['agents']['status'] == 'stale'
+    assert stale['sources']['agents']['age_seconds'] == 40
+    assert [a['name'] for a in stale['agents']] == ['LiveOne']
+
+    # Concurrent reopen while background refresh is in flight also returns immediately.
+    assert started.wait(3.0)
+    concurrent = store.snapshot('day')
+    assert concurrent.get('refreshing') is True
+    assert len([c for c in calls if c == 'agents']) == 2
+
+    # Once background refresh finishes, full updated snapshot is served cleanly.
+    release.set()
+    deadline = time.monotonic() + 5.0
+    updated = concurrent
+    while time.monotonic() < deadline:
+        updated = store.snapshot('day')
+        if not updated.get('refreshing'):
+            break
+        time.sleep(0.02)
+    assert not updated.get('refreshing')
+    assert {a['name'] for a in updated['agents']} == {'LiveOne', 'NewTwo'}
+    assert updated['sources']['agents']['status'] == 'available'
+
+    # Reopen MUCH later (e.g. 5 hours): SWR STILL returns immediately!
+    clock[0] = 140.0 + 18000.0
+    t0 = time.monotonic()
+    later = store.snapshot('day')
+    assert time.monotonic() - t0 < 0.2
+    assert later.get('refreshing') is True
+    assert later['sources']['agents']['status'] == 'stale'
+
+
+def test_swr_second_poll_stays_refreshing_while_only_agents_is_still_inflight():
+    import threading
+
+    inst = 'a' * 32
+    clock = [100.0]
+    agents_calls = [0]
+    agents_started = threading.Event()
+    agents_release = threading.Event()
+    graph_done = threading.Event()
+    mail_done = threading.Event()
+    row = {'name': 'Alpha', 'provider': 'anthropic', 'running': True, 'state': 'run',
+           'act_state': 'work', 'last_active': 100.0, 'mail_instance_id': inst, 'mail_agent_id': 1}
+
+    def fetch(key):
+        if key == 'agents':
+            agents_calls[0] += 1
+            if agents_calls[0] == 2:
+                agents_started.set()
+                agents_release.wait(5.0)
+            return {'scope_mode': 'instance', 'mail_instance_id': inst, 'agents': [row]}
+        if key == 'graph':
+            graph_done.set()
+            return {'scope_mode': 'instance', 'mail_instance_id': inst, 'nodes': [row], 'spawn': [], 'degraded': False}
+        if key == 'mail:day':
+            mail_done.set()
+            return {'status': 'available', 'window': 'day', 'scope_mode': 'instance', 'mail_instance_id': inst,
+                    'scope': 'b' * 32, 'next_cursor': None, 'edges': [], 'events': [],
+                    'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+        raise ValueError(key)
+
+    store = SnapshotStore(fetch, clock=lambda: clock[0], refresh_seconds=10, stale_while_revalidate=True)
+    assert not store.snapshot('day').get('refreshing')
+
+    # Advance past refresh_seconds: graph & mail finish immediately while agents hangs.
+    clock[0] = 115.0
+    graph_done.clear()
+    mail_done.clear()
+    first_swr = store.snapshot('day')
+    assert first_swr.get('refreshing') is True
+    assert agents_started.wait(3.0)
+    assert graph_done.wait(3.0) and mail_done.wait(3.0)
+
+    try:
+        # Now due is False for graph, mail, AND agents (attempted=115.0), yet agents is STILL in flight.
+        # A 2nd poll MUST still report refreshing=True instead of pretending the old roster is fresh.
+        second_swr = store.snapshot('day')
+        assert second_swr.get('refreshing') is True
+    finally:
+        agents_release.set()
+
+
+def test_initial_failed_agents_retries_on_next_poll():
+    attempts = [0]
+    inst = 'a' * 32
+    row = {'name': 'Alpha', 'provider': 'anthropic', 'running': True, 'state': 'run',
+           'act_state': 'work', 'last_active': 100.0, 'mail_instance_id': inst, 'mail_agent_id': 1}
+
+    def fetch(key):
+        if key == 'agents':
+            attempts[0] += 1
+            if attempts[0] == 1:
+                raise OSError('transient_503')
+            return {'scope_mode': 'instance', 'mail_instance_id': inst, 'agents': [row]}
+        if key == 'graph':
+            return {'scope_mode': 'instance', 'mail_instance_id': inst, 'nodes': [row], 'spawn': [], 'degraded': False}
+        if key == 'mail:day':
+            return {'status': 'available', 'window': 'day', 'scope_mode': 'instance', 'mail_instance_id': inst,
+                    'scope': 'b' * 32, 'next_cursor': None, 'edges': [], 'events': [],
+                    'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+        raise ValueError(key)
+
+    store = SnapshotStore(fetch, clock=lambda: 100.0, refresh_seconds=10)
+    first = store.snapshot('day')
+    assert first['sources']['agents']['status'] == 'unavailable'
+    second = store.snapshot('day')
+    assert second['sources']['agents']['status'] == 'available'
+    assert attempts[0] == 2

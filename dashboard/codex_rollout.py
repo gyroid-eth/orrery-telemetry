@@ -58,7 +58,8 @@ def _rollout_at(path, *, root=None):
 
 
 def _blocks(stream):
-    while block := stream.read(_BLOCK):
+    # read1 hands over what is decoded before an incomplete last frame raises.
+    while block := stream.read1(_BLOCK):
         yield block
 
 

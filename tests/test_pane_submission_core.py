@@ -23,6 +23,43 @@ RULE = "─" * 60
 SPINNER = "⣷  Running command... 4s"
 
 
+@pytest.mark.parametrize("case", [
+    "matched", "wrong", "unmarked", "unstyled", "title-selected", "wrapped", "answer", "gap", "duplicate",
+    "misaligned", "short-name", "plugin-selected", "app-selected", "wrapped-aligned", "answer-aligned",
+])
+def test_codex_skill_titles_below_the_highlight(case):
+    # Codex at 80 columns, with the terminal's RGB selection and a shared [Skill] column.
+    def option(name, selected=False, tag="Skill"):
+        marker = "\x1b[48;2;99;168;248m› " if selected else "  "
+        return f"{marker}{name:<21}\x1b[0m[{tag}] Example"
+
+    top = option("other" if case == "wrong" else "mod", case not in ("unmarked", "title-selected"))
+    if case == "unstyled":
+        top = top.replace("\x1b[48;2;99;168;248m", "")
+    if case == "short-name":
+        top = option("mo", True)
+    if case in ("plugin-selected", "app-selected"):
+        top = option("mod", True, "Plugin" if case == "plugin-selected" else "App")
+    middle = {
+        "wrapped": "        A wrapped description  [Skill] Example",
+        "answer": "An answer with [Skill] in it",
+        "wrapped-aligned": option("    wrapped text"),
+        "answer-aligned": f"{'An answer':<23}[Skill] Example",
+        "misaligned": "  Example Report  [Skill] Example",
+        "gap": "",
+        "duplicate": option("mod"),
+    }.get(case, option("Example Report", case == "title-selected"))
+    rows = [top, middle, option("C++ Helper"), option("Notes & Tasks"), option("PDF: Merge"),
+            option("Report (weekly)"), option("A/B"), option("Example", tag="Plugin"), option("Viewer", tag="App"),
+            option("Cloud", tag="Cloud skill"), option("Remote", tag="Example Provider"),
+            "", "  enter insert · esc close", "", "› $mod",
+            "", "  GPT-6 low · fixture"]
+    meta = f"/tmp/fixture.sock\t100\t%1\t200\t{rows.index('› $mod')}\t0\t6\t1\tcodex"
+    frame = submission["frame"](meta, rows, "%1")
+    assert submission["picker_key"](frame, "$mod") == ("C-m" if case == "matched" else None)
+    assert not submission["ready"](frame, "$mod")
+
+
 def isolated(directory, script):
     subprocess.run([sys.executable, "-I", "-S", "-B", "-c", dedent(script)],
                    cwd=directory, check=True, timeout=15)

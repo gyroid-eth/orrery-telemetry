@@ -201,7 +201,7 @@ def test_api_generation_lives_only_in_the_server_and_the_adapter() -> None:
     assert '"api": API_GENERATION' in source, "/api/version must use the shared generation"
     generation = definitions[0]
     assert all(generation in versions for versions in SUPPORTED_APIS.values())
-    for rel, rule in (("docs/api.md", "互換の世代"), ("docs/api.en.md", "compatibility generation")):
+    for rel, rule in (("docs/api.md", "**意味を変える・消す**ときだけ"), ("docs/api.en.md", "**changes meaning or is removed**")):
         doc = _read(rel)
         assert rule in doc and "CHANGELOG" in doc, f"{rel} does not say when api goes up"
     for rel in ("docs/api.md", "docs/api.en.md",

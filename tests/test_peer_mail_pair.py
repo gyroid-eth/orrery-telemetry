@@ -490,6 +490,106 @@ def test_probe_reports_each_reason(tmp_path: Path) -> None:
     assert closed.kind == "refused" and closed.waitable
 
 
+def test_probe_recovers_tls_alert_after_broken_pipe_only_when_alert_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import http.client
+    import ssl
+
+    me_cert, me_key = _cert(tmp_path, "me")
+    srv_cert, srv_key = _cert(tmp_path, "srv")
+    other_cert, _ = _cert(tmp_path, "other")
+
+    def _run_case(recv_effect: object) -> pm.ProbeResult:
+        with _server(tmp_path, srv_cert, srv_key, [("other", other_cert)]) as srv:
+            cfg = _config(me_cert, me_key, "srv", srv.base_url, srv_cert)
+            orig_request = http.client.HTTPSConnection.request
+
+            def _broken_request(self: http.client.HTTPSConnection, *args: object, **kwargs: object) -> None:
+                if self.sock is not None:
+                    def _fake_recv(_n: int) -> bytes:
+                        if isinstance(recv_effect, BaseException):
+                            raise recv_effect
+                        return bytes(recv_effect)
+
+                    monkeypatch.setattr(self.sock, "recv", _fake_recv)
+                raise BrokenPipeError(32, "Broken pipe")
+
+            monkeypatch.setattr(http.client.HTTPSConnection, "request", _broken_request)
+            try:
+                return pm.probe_peer(cfg, "srv")
+            finally:
+                monkeypatch.setattr(http.client.HTTPSConnection, "request", orig_request)
+
+    unknown_ca = ssl.SSLError(1, "[SSL: TLSV1_ALERT_UNKNOWN_CA] tlsv1 alert unknown ca")
+    unknown_ca.reason = "TLSV1_ALERT_UNKNOWN_CA"
+    pending = _run_case(unknown_ca)
+    assert pending.kind == "not_joined_yet" and pending.waitable
+
+    expired = ssl.SSLError(1, "[SSL: TLSV1_ALERT_CERTIFICATE_EXPIRED] tlsv1 alert certificate expired")
+    expired.reason = "TLSV1_ALERT_CERTIFICATE_EXPIRED"
+    own_expired = _run_case(expired)
+    assert own_expired.kind == "own_cert_expired" and not own_expired.waitable
+
+    eof = ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+    eof.reason = "UNEXPECTED_EOF_WHILE_READING"
+    assert _run_case(eof).kind == "error"
+    assert _run_case(b"").kind == "error"
+    assert _run_case(ConnectionResetError(104, "Connection reset by peer")).kind == "error"
+    assert _run_case(TimeoutError("timed out")).kind == "error"
+
+
+def test_probe_alert_read_respects_timeout_on_silent_peer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import http.client
+    import socket
+    import time
+
+    from agentstack_mail.peer_mail_https import _read_pending_tls_alert
+
+    me_cert, me_key = _cert(tmp_path, "me")
+    srv_cert, srv_key = _cert(tmp_path, "srv")
+    silent_client, silent_peer = socket.socketpair()
+    try:
+        assert _read_pending_tls_alert(silent_client, 0.0) is None
+        with _server(tmp_path, srv_cert, srv_key, [("me", me_cert)]) as srv:
+            cfg = _config(me_cert, me_key, "srv", srv.base_url, srv_cert)
+
+            def _broken_request(self: http.client.HTTPSConnection, *args: object, **kwargs: object) -> None:
+                # Real TLS handshake and pin check already passed; swap in a silent open socket.
+                self.sock = silent_client
+                raise BrokenPipeError(32, "Broken pipe")
+
+            monkeypatch.setattr(http.client.HTTPSConnection, "request", _broken_request)
+            started = time.monotonic()
+            result = pm.probe_peer(cfg, "srv", timeout=0.2)
+            elapsed = time.monotonic() - started
+        assert result.kind == "error" and not result.waitable
+        assert 0.15 <= elapsed < 1.0
+    finally:
+        silent_client.close()
+        silent_peer.close()
+
+
+def test_probe_keeps_broken_pipe_during_getresponse_as_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import http.client
+
+    me_cert, me_key = _cert(tmp_path, "me")
+    srv_cert, srv_key = _cert(tmp_path, "srv")
+    with _server(tmp_path, srv_cert, srv_key, [("me", me_cert)]) as srv:
+        cfg = _config(me_cert, me_key, "srv", srv.base_url, srv_cert)
+
+        def _broken_response(self: http.client.HTTPSConnection) -> object:
+            raise BrokenPipeError(32, "Broken pipe")
+
+        monkeypatch.setattr(http.client.HTTPSConnection, "getresponse", _broken_response)
+        result = pm.probe_peer(cfg, "srv")
+    assert result.kind == "error" and not result.waitable
+
+
 def test_text_from_the_other_computer_cannot_drive_the_terminal() -> None:
     from agentstack_mail.peer_mail_https import PeerMailDeliveryError
 

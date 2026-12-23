@@ -1130,7 +1130,7 @@ def test_pending_shell_matching_and_dismiss_keep_focus(phone):
 def test_reply_needed_is_a_small_visible_red_row(phone):
     _, js, wait, state = phone
     state['snapshot']['agents'][0]['act_state'] = 'question'
-    wait("document.querySelector('.reply-needed')!==null", 12)
+    wait("document.querySelector('.reply-needed')!==null", 20)  # next snapshot: 13 seconds
     assert js("document.querySelector('.reply-needed').textContent==='Reply needed · question'")
     assert js("getComputedStyle(document.querySelector('.reply-needed')).color===getComputedStyle(document.querySelector('.reply-needed'),'::before').color")
 
@@ -1139,7 +1139,7 @@ def test_working_shows_only_an_upstream_duration(phone):
     _, js, wait, state = phone
     assert js("document.querySelector('.conversation-activity').textContent==='Working'")
     state['snapshot']['agents'][0]['work_disp'] = '2m05s'
-    wait("document.querySelector('.conversation-activity').textContent==='Working · 2m05s'", 12)
+    wait("document.querySelector('.conversation-activity').textContent==='Working · 2m05s'", 20)  # next snapshot: 13 seconds
 
 
 def test_reader_mail_uses_the_conversation_markdown_and_keeps_links_interactive(phone):
@@ -1184,7 +1184,9 @@ def test_mail_detail_fetches_and_displays_body_from_both_views(phone, view):
         js("document.querySelector('[data-view=activity]').click();document.querySelector('#events .mail-route').click()")
     wait("__mailErrors.length>0||document.querySelector('#message-body table')!==null")
     assert js('window.__mailErrors') == []
-    assert [p for p in state['get_calls'] if p.startswith('/view/message?')] == ['/view/message?window=day&event=' + event['key']]
+    # A Mail comet on the graph may ask for the subject of the same event.
+    assert [p for p in state['get_calls'] if p.startswith('/view/message?') and 'mode=subject' not in p] == [
+        '/view/message?window=day&event=' + event['key']]
     assert js("document.querySelector('#message-sheet').open&&document.querySelector('#message-subject').textContent==='Fixture subject'")
     assert_mail_markdown(js, '#message-body')
     assert js("history.state?.orreryConversation!==true")
@@ -1399,6 +1401,16 @@ def test_real_touch_swipes_switch_between_conversation_and_terminal(phone):
     wait("document.querySelector('.reader-bar [aria-label=Terminal]').getAttribute('aria-pressed')==='true'")
     touch_swipe(client,(95,410),(285,414))
     wait("document.querySelector('.reader-bar [aria-label=Conversation]').getAttribute('aria-pressed')==='true'")
+
+
+def test_real_touch_still_scrolls_wide_code_sideways(phone):
+    client,js,_,_=phone
+    y=js("""(()=>{const pre=document.querySelector('.conversation-code pre');pre.textContent='very_long_command_'+'x'.repeat(300);
+      pre.scrollIntoView({block:'center'});const r=pre.getBoundingClientRect();return (r.top+r.bottom)/2})()""")
+    touch_swipe(client,(300,y),(120,y+2))
+    time.sleep(.3)
+    assert js("document.querySelector('.conversation-code pre').scrollLeft")>100
+    assert js("document.querySelector('.reader-bar [aria-label=Conversation]').getAttribute('aria-pressed')")=='true'
 
 
 @pytest.mark.parametrize('kind',['vertical','short','diagonal','left-edge','right-edge','selection','horizontal-code'])

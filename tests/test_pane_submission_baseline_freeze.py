@@ -5,6 +5,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import stat
 import subprocess
@@ -141,6 +142,37 @@ def test_busy_hermes_help_slash_menu_is_not_misread_as_clipped_draft():
     assert observed.bottom_clipped is False and observed.scrolled is False
     assert api["completion_problem"](observed, "/help") is None
     assert api["ready"](observed, "/help")
+
+
+def codex_status(row):
+    """Style one status row as Codex draws it: the elapsed time is dim."""
+    return re.sub(r"\(([^()•]+ • )esc( to interrupt\).*)", "\x1b[2m(\\1\x1b[0;1mesc\x1b[0;2m\\2\x1b[0m", row)
+
+
+@pytest.mark.parametrize("status", [
+    "• Working (3s • esc to interrupt)", "◦ Working (3s • esc to interrupt)",
+    "• Working (1m 02s • esc to interrupt) · 1 background terminal running · /ps to view",
+    "• Reconnecting... 3/5 (1s • esc to interrupt)",
+    "• Reconnecting to server… (25h 02m 03s • esc to interrupt)",
+    "• Planning the next change (12s • esc to interrupt)",
+    "• Starting MCP servers (1/3): alpha, beta (2s • esc to interrupt)"])
+def test_codex_status_row_is_work_but_a_quote_of_it_is_not(status):
+    def running(row):
+        # The error under "Reconnecting" wraps, so the row is not next to the editor.
+        lines = [row, "  └ Unexpected status 503: url: ws://127.0.0.1/v1/", "    responses", "", RULE,
+                 "› Ask Codex to do anything", RULE, "  GPT-6.3-Astra low · ~/work · A title"]
+        observed = view(screen("codex", lines, 5, 2))
+        assert observed.editor == "codex"
+        return observed.running
+
+    assert running(codex_status(status))
+    # An answer: Codex dims only its bullet. Its later lines are indented.
+    assert not running("\x1b[2m• \x1b[0m" + status[2:])
+    assert not running("  " + status)
+    assert not running("\x1b[2m• \x1b[0mThe screen showed " + status[2:])
+    assert not running("  " + codex_status(status))
+    assert not running(re.sub(r"\([\dhms ]+ •", "(ctrl c •", codex_status(status)))
+    assert not running(status.split(" (")[0])
 
 
 def test_agy_generating_spinner_sets_running():

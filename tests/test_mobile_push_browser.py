@@ -154,6 +154,7 @@ def test_notification_cold_open_waits_for_reader_and_roster(monkeypatch,delayed,
             js((ROOT/'dashboard/theme_core.js').read_text())
             js("Object.entries(AgentStackColorThemeCore.deriveWarmPaperLightTheme().cssVariables).forEach(([k,v])=>document.documentElement.style.setProperty(k,v))")
         capture(client,theme+'-cold-'+delayed+'-reader-open')
+        wait("document.querySelector('#terminal-text')?.disabled===false",8)  # the delayed target check has answered
         assert sum(op=='targets' for op,_ in state['calls'])==2  # initial fixture + notification
     finally:fixture.close()
 
@@ -172,6 +173,20 @@ def test_notification_reload_discards_existing_input_draft():
         wait("document.querySelector('#terminal-sheet').open&&location.hash===''",timeout=12)
         assert not js("document.body.textContent.includes('Unsaved review draft')")
         assert js("document.querySelector('#terminal-text')?.value||''")!='Unsaved review draft'
+    finally:fixture.close()
+
+
+def test_notification_opens_the_reader_without_waiting_for_the_next_snapshot():
+    fixture=browser.phone.__wrapped__(SimpleNamespace(param=(390,844)))
+    client,js,wait,state=next(fixture)
+    try:
+        js("OrreryMobileTerminal.close()")
+        wait("!document.querySelector('#terminal-sheet').open&&history.state?.orreryConversation!==true")
+        # Put the next regular snapshot 13 seconds away.
+        js("OrreryMobileAgents.refresh()")
+        client.call('Page.navigate',url=js('location.origin')+'/#notify=SampleAgent')
+        wait("document.querySelector('#terminal-sheet').open&&location.hash===''",timeout=4)
+        assert js("OrreryMobileTerminal.current()")=='SampleAgent'
     finally:fixture.close()
 
 

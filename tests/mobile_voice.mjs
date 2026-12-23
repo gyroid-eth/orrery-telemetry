@@ -120,7 +120,8 @@ const plain=value=>JSON.parse(JSON.stringify(value));  // From another realm.
 const commitTime=Date.parse('2030-01-01T10:00:00.500Z');
 const entry=(id,role,text)=>({id,role,text,kind:'text',ts:'2030-01-01T10:00:01Z'});
 function olderPages(){
- const told=(r,item,...replies)=>assert.deepEqual(plain(r.voiceReply(item)),{replies,ended:false});
+ const heard=(r,item,prompt,...replies)=>assert.deepEqual(plain(r.voiceReply(item)),{replies,ended:false,prompt});
+ const told=(r,item,...replies)=>heard(r,item,'new',...replies);
  const r=record(),base=entry('baseline','assistant','Earlier answer');
  r.append([base],null);
  const ask='Run again',pending=r.beginPending(ask);
@@ -156,7 +157,7 @@ function olderPages(){
  delayed.append(fresh.map(e=>({...e,id:e.id+'-renamed'})),null);
  told(delayed,waiting,'Current answer','Another reply','Third reply');
  delayed.append([base,...fresh,{id:'end',kind:'system',step_turn:{phase:'end'}},entry('later','assistant','Different turn')],null);
- assert.deepEqual(plain(delayed.voiceReply(waiting)),{replies:['Current answer','Another reply','Third reply'],ended:true});
+ assert.deepEqual(plain(delayed.voiceReply(waiting)),{replies:['Current answer','Another reply','Third reply'],ended:true,prompt:'new'});
  const late=delayed.beginPending(ask);late.commitMs=commitTime;
  delayed.append([entry('newer','user',ask)],null);
  assert.deepEqual(plain(delayed.voiceReply(late)),{lost:'reply_boundary'},'Refuse a page with no pre-send boundary');
@@ -164,13 +165,13 @@ function olderPages(){
  const spoken=ask+' [Voice 0123abcd · Reply briefly in spoken language.]',merged=delayed.beginPending(spoken);
  merged.commitMs=commitTime;
  delayed.append([entry('merged','user',spoken+'\n\nA notice'),entry('merged-reply','assistant','Merged reply')],null);
- told(delayed,merged,'Merged reply');
+ heard(delayed,merged,'merged','Merged reply');
  // Whole seconds can put a new prompt before the moment it was sent.
  for(const [ts,found] of [['10:00:00Z',true],['10:00:00.499Z',false],['09:59:59Z',false]]){
   const rounded=record();rounded.append([base],null);
   const asked=rounded.beginPending(ask);asked.commitMs=commitTime;
   rounded.append([base,{...entry('rounded','user',ask),ts:'2030-01-01T'+ts},entry('answer','assistant','Current answer')],null);
-  if(found)told(rounded,asked,'Current answer');else assert.equal(rounded.voiceReply(asked),null,ts);
+  if(found)heard(rounded,asked,'rounded','Current answer');else assert.equal(rounded.voiceReply(asked),null,ts);
  }
 }
 const server=net.createServer(client=>{
@@ -244,7 +245,7 @@ async function run(harness,peer,lang){
    if(scenario==='no-zone')prompt.ts='2030-01-01T11:00:00';
    r.append([...r.events,prompt,
     {...entry('progress'+key,'assistant','Working'),variant:'update'}],null);
-   if(!scenario)assert.deepEqual(plain(r.voiceReply(item)),{replies:[],ended:false});
+   if(!scenario)assert.deepEqual(plain(r.voiceReply(item)),{replies:[],ended:false,prompt:'prompt'+key});
    r.append([...r.events,entry('reply'+key,'assistant','Offline mode works.')],null);
   },voiceReply:r.voiceReply};
  const context={console,crypto:globalThis.crypto,Date:class extends Date{static now(){return Date.now()+(state.elapsed||0)}},node:()=>new Element(),document:doc,TextEncoder,AbortController,MutationObserver:class{observe(){}},

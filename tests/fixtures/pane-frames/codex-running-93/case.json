@@ -11,6 +11,8 @@
   "parser_version": "e2065947e940",
   "redaction": "geometry-public",
   "keep": [
+    "03s",
+    "2m",
     "agents",
     "allow",
     "anything",

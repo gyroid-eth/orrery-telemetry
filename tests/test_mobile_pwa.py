@@ -171,7 +171,7 @@ def test_reload_restores_the_same_fresh_identity_from_the_current_roster(phone):
     wait("typeof OrreryMobileTerminal!=='undefined'&&document.querySelector('body>header>span').textContent==='History · Terminal'&&OrreryMobileIdentity.forName('SampleAgent')!==null")
     # A legacy name-only selection still restores by name, then retains the
     # current roster identity for subsequent reloads.
-    wait("document.querySelector('#terminal-sheet').open&&document.querySelector('#terminal-text')!==null")
+    wait("document.querySelector('#terminal-sheet').open&&document.querySelector('#terminal-text')?.disabled===false")
     js("document.querySelector('#terminal-text').value='Fresh identity';document.querySelector('#terminal-text').dispatchEvent(new Event('input'))")
     wait("document.querySelector('#terminal-review').disabled===false")
     stored=js("JSON.parse(sessionStorage.getItem('orrery-mobile-view-v1'))")

@@ -38,7 +38,8 @@ def test_repeated_snapshots_keep_node_elements_and_never_add_a_portrait_image(ph
     js("OrreryMobileTerminal.close();window.testNetwork=null;const original=OrreryMobileNetwork.prototype.update;"
        "OrreryMobileNetwork.prototype.update=function(...args){testNetwork=this;return original.apply(this,args)};"
        "document.dispatchEvent(new Event('visibilitychange'))")
-    wait('testNetwork?.agents.length===8', 12)
+    # Peer agents join on the next snapshot, 13 seconds after the last one.
+    wait('testNetwork?.agents.length===8', 20)
     js("testNetwork.mode='all';testNetwork.layoutKey='';testNetwork.renderKey='';testNetwork.update(testNetwork.snapshot);"
        "testNetwork.pause();testNetwork.hot=0;"
        "[...testNetwork.map.values()].forEach((g,i)=>{g.x=80+(i%5)*90;g.y=70+Math.floor(i/5)*130});"

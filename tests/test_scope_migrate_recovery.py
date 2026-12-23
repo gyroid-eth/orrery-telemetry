@@ -1068,3 +1068,84 @@ def test_partial_stop_records_and_restores_in_dependency_order(tmp_path, restore
     assert record["writers"]["mail"]["stopped"] is False
     assert events[:3] == [("stop", "bridge"), ("stop", "mail"), ("start", "mail")]
     assert stopped == ({"bridge": None, "mail": None} if restore_fails else {"bridge": 20, "mail": 21})
+
+
+@pytest.mark.parametrize("hold_seconds", [0.15, 5.0])
+def test_prepare_handles_brief_and_persistent_sqlite_lock(tmp_path, monkeypatch, hold_seconds):
+    import sqlite3
+    import threading
+    import time
+
+    monkeypatch.setattr(runner_module, "PREPARE_SQLITE_TIMEOUT", 0.5, raising=False)
+    mail = tmp_path / "mail.sqlite3"
+    delivery = tmp_path / "delivery.sqlite3"
+    for path in (mail, delivery):
+        with sqlite3.connect(path) as db:
+            db.execute("PRAGMA journal_mode=DELETE")
+            db.execute("CREATE TABLE items(id INTEGER PRIMARY KEY)")
+            db.commit()
+
+    locked = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        con = sqlite3.connect(mail, isolation_level=None)
+        try:
+            con.execute("BEGIN EXCLUSIVE")
+            locked.set()
+            if hold_seconds < 1.0:
+                time.sleep(hold_seconds)
+            else:
+                release.wait(hold_seconds)
+            con.execute("ROLLBACK")
+        finally:
+            con.close()
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert locked.wait(3.0)
+    try:
+        runner = runner_module._IsolatedBackupRunner(tmp_path)
+        plan = {
+            "schema_version": 1,
+            "result": "ready",
+            "database": {"state": "readable", "scope_mode": "instance", "namespace_plan": "already-instance"},
+        }
+        start = time.monotonic()
+        if hold_seconds < 0.5:
+            assert runner.prepare(lambda: plan, mail, delivery) is None
+        else:
+            with pytest.raises(runner_module.BackupError, match="busy while preparing.*mail.sqlite3"):
+                runner.prepare(lambda: plan, mail, delivery)
+            assert time.monotonic() - start < 2.5
+    finally:
+        release.set()
+        holder.join(3.0)
+
+
+def test_prepare_still_rejects_write_committed_during_brief_lock(tmp_path):
+    import sqlite3
+
+    mail = tmp_path / "mail.sqlite3"
+    delivery = tmp_path / "delivery.sqlite3"
+    for path in (mail, delivery):
+        with sqlite3.connect(path) as db:
+            db.execute("PRAGMA journal_mode=DELETE")
+            db.execute("CREATE TABLE items(id INTEGER PRIMARY KEY)")
+            db.commit()
+
+    def read_plan_with_write():
+        with sqlite3.connect(mail) as writer:
+            writer.execute("INSERT INTO items(id) VALUES (1)")
+            writer.commit()
+        return {
+            "schema_version": 1,
+            "result": "ready",
+            "database": {"state": "readable", "scope_mode": "project", "namespace_plan": "migrate", "path": str(mail)},
+            "mail": {"db": str(mail)},
+            "writers": [],
+        }
+
+    runner = runner_module._IsolatedBackupRunner(tmp_path)
+    with pytest.raises(runner_module.BackupError, match="changed while preparing"):
+        runner.prepare(read_plan_with_write, mail, delivery)

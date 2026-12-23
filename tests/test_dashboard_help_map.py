@@ -172,12 +172,12 @@ def demo_page(tmp_path):
             time.sleep(.1)
         else:
             pytest.fail("help map did not mount")
-        # Start the demo story and let the deck fill.
+        # Start the demo story and let the network fill.
         evaluate("""(()=>{const go=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='START WATCHING');
           if(go)go.click();const s=document.createElement('style');s.textContent='#demo-strip{display:none!important}';
           document.head.appendChild(s);})()""")
         for _ in range(150):
-            if evaluate("document.querySelectorAll('.bay .exitbtn').length>0"):
+            if evaluate("document.querySelectorAll('#net g.node .node-halo').length>0"):
                 break
             time.sleep(.1)
 
@@ -251,31 +251,38 @@ def test_network_controls_are_annotated_without_crossing(demo_page):
     _assert_network_annotations(evaluate)
 
 
-def _assert_network_annotations(evaluate):
+def _assert_network_annotations(evaluate, hidden=()):
     # Wait until the story has sent mail (a link to annotate), then let the layout settle.
     for _ in range(200):
         if evaluate("[...document.querySelectorAll('#net .edge-count')].some(e=>e.getBoundingClientRect().width>0)"):
             break
         time.sleep(.1)
     time.sleep(3)
-    _assert_annotated(evaluate(LAYOUT), ["crew", "usage", "window", "select", "settings", "agent", "link"])
+    _assert_annotated(evaluate(LAYOUT), [
+        note for note in ("crew", "usage", "window", "select", "settings", "agent", "link") if note not in hidden])
+
+
+def _open_agent_panel(client, evaluate):
+    x, y = evaluate("(()=>{const r=document.querySelector('#net g.node .node-halo').getBoundingClientRect();return [(r.left+r.right)/2,(r.top+r.bottom)/2]})()")
+    for kind in ("mousePressed", "mouseReleased"):
+        client.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+    time.sleep(1)
+    assert evaluate("document.getElementById('term').classList.contains('on')")
 
 
 def test_agent_panel_is_annotated_alone(demo_page):
-    _client, evaluate, size, open_page = demo_page
+    client, evaluate, _size, open_page = demo_page
     open_page()
-    evaluate("openPanel(document.querySelector('.bay').dataset.name)")
-    time.sleep(1)
+    _open_agent_panel(client, evaluate)
     _assert_annotated(evaluate(LAYOUT), ["tabs", "actions", "role"])
 
 
 def test_the_open_panel_has_its_own_way_into_the_help_map(demo_page):
     """The panel's backdrop sits above the header, so the header's Help map
     could not be pressed while the panel was open (review of #196)."""
-    _client, evaluate, size, open_page = demo_page
+    client, evaluate, _size, open_page = demo_page
     open_page()
-    evaluate("openPanel(document.querySelector('.bay').dataset.name)")
-    time.sleep(1)
+    _open_agent_panel(client, evaluate)
     reach = evaluate("""(()=>{
       const top=el=>{const r=el.getBoundingClientRect();return document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2);};
       const header=document.getElementById('helpmap-btn'),panel=document.getElementById('tm-helpmap');
@@ -301,7 +308,8 @@ def test_embedded_page_annotates_what_its_header_keeps(demo_page):
     _client, evaluate, size, open_page = demo_page
     size(1100, 760)
     open_page("embed=1")
-    _assert_annotated(evaluate(LAYOUT), ["view", "filter", "history", "new", "card", "exit"])
+    # Embedded, the page hides its own crew and usage gauges: the cockpit around it has them.
+    _assert_network_annotations(evaluate, hidden=("crew", "usage"))
 
 
 def test_phone_width_uses_the_legend_and_every_way_out_closes(demo_page):

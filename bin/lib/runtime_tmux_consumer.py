@@ -50,6 +50,7 @@ class _NotificationHandoff:
         self.signal = Path(path)
         self.identity = identity
         self.key = key
+        self.pasted_here = False
         runtime = Path(os.environ.get('AGENTSTACK_RUNTIME_DIR', str(Path.home()/'.agentstack/runtime')))
         self.state = runtime / 'notify-state.json'
 
@@ -84,6 +85,10 @@ class _NotificationHandoff:
 
     def current(self):
         identity = _signal_identity(self.signal)
+        # fetch_inbox can unlink the signal while the editor draws our paste.
+        # Only the call that actually pasted may finish without that signal.
+        if self.pasted_here and identity is None and not os.path.lexists(self.signal):
+            return True
         return identity is not None and identity == self.identity
 
     @contextmanager

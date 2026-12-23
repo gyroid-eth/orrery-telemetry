@@ -631,7 +631,7 @@ def test_two_unconfirmed_notifications_for_one_recipient_notify_once(tmp_path, m
     server._scan_stuck_mail_drafts()
     assert len(alerts) == 1
     # A new failure after everything cleared is a new episode.
-    state['FixtureChild:8'].update(last_result='success', wait_count=0)
+    state['FixtureChild:8'].update(last_result='success', wait_count=0, last_success_epoch=now)
     (agents := state_path.parent / 'agents' / 'FixtureChild')
     (agents / '9.signal').write_text('{}')
     state['FixtureChild:9'] = {
@@ -645,6 +645,183 @@ def test_two_unconfirmed_notifications_for_one_recipient_notify_once(tmp_path, m
     server._MAIL_HEALTH_CACHE.update(ts=0., data=None)
     server._scan_stuck_mail_drafts()
     assert len(alerts) == 2
+
+
+@pytest.mark.parametrize('ended', ['signal_gone', 'read'])
+def test_a_finished_notification_does_not_silence_the_next_stall(tmp_path, monkeypatch, ended):
+    """The recipient fetched the old Mail itself, so the watcher never recorded success."""
+    now, state_path, alerts = _stalled_fixture(tmp_path, monkeypatch, {
+        'FixtureChild:7': (7, 86400, 'input_not_found'),
+        'FixtureChild:8': (8, 90, 'input_not_found'),
+    })
+    state = json.loads(state_path.read_text())
+    state['FixtureChild:7'].update(last_attempt_epoch=now - 86000, stalled_alert_since=now - 86400)
+    state_path.write_text(json.dumps(state))
+    if ended == 'signal_gone':
+        (tmp_path / 'agents/FixtureChild/7.signal').unlink()
+    else:
+        monkeypatch.setattr(server, '_mail_read', lambda signal: 'read' if signal.message_key == '7' else 'unread')
+    server._scan_stuck_mail_drafts()
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+
+
+@pytest.mark.parametrize('parent', ['FixtureParent', ''])
+def test_a_later_notification_joins_the_reported_stall(tmp_path, monkeypatch, parent):
+    """Reading only the first Mail must not report the same stop again."""
+    now, state_path, alerts = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'editor_not_empty')})
+    if not parent:
+        monkeypatch.setattr(server, '_stall_parent', lambda *_: '')
+        monkeypatch.setattr(server, '_notify_stuck_mail_operator', lambda name: 'desktop_unavailable')
+        monkeypatch.setattr(server, '_sticker_rpc', lambda *a, **fields: alerts.append(fields) or ('shown', True))
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+    state = json.loads(state_path.read_text())
+    state['FixtureChild:8'] = dict(state['FixtureChild:7'], msg_key='8', editor_blocked_since_epoch=now - 60)
+    del state['FixtureChild:8']['stalled_alert_since']
+    state_path.write_text(json.dumps(state))
+    (tmp_path / 'agents/FixtureChild/8.signal').write_text('{}')
+    server._scan_stuck_mail_drafts()
+    (tmp_path / 'agents/FixtureChild/7.signal').unlink()
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+
+
+def test_parentless_stall_shows_one_sticker_retries_it_and_closes_it(tmp_path, monkeypatch, caplog):
+    """WSL has no notify-send, and a top-level agent has no parent to receive Mail."""
+    now, state_path, mails = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'editor_not_empty')})
+    monkeypatch.setattr(server, '_stall_parent', lambda *_: '')
+    monkeypatch.setattr(server, '_project_key', lambda: 'fixture')
+    monkeypatch.setattr(server, '_notify_stuck_mail_operator', lambda name: 'desktop_unavailable')
+    calls, answers = [], ['sender_unavailable', 'app_offline', 'shown']
+    closing = iter(['unconfirmed', 'closed'])
+
+    def rpc(project, name, request, timeout, **fields):
+        assert (project, name) == ('fixture', 'FixtureChild')
+        calls.append((request, fields))
+        return (next(closing) if fields.get('close') else answers.pop(0)), True
+
+    monkeypatch.setattr(server, '_sticker_rpc', rpc)
+
+    def scan(at, **changes):
+        stored = server.mail_signals.read_notification_state(state_path)
+        stored['FixtureChild:7'].update(last_attempt_epoch=at, **changes)
+        state_path.write_text(json.dumps(stored))
+        monkeypatch.setattr(server.time, 'time', lambda: at)
+        server._scan_stuck_mail_drafts()
+
+    # Not shown yet: try again after a minute, always as the same sticker.
+    for at, count in ((now, 1), (now + 59, 1), (now + 60, 2), (now + 119, 2), (now + 120, 3),
+                      (now + 200, 3), (now + 900, 3)):
+        scan(at)
+        assert len(calls) == count, at - now
+    assert len({request for request, _ in calls}) == 1 and not mails
+    fields = calls[0][1]
+    assert 'FixtureChild' in fields['question'] and len(fields['question']) <= 120
+    assert '入力欄' in fields['detail'] and len(fields['detail']) <= 240
+    assert 'FixtureChild: parent_unverified/desktop_unavailable/shown' in caplog.text
+
+    # Delivered again: close it, repeating a close whose result was lost.
+    scan(now + 910, last_result='success', last_success_epoch=now + 910)
+    scan(now + 920)
+    scan(now + 930)
+    assert [f.get('close') for _, f in calls[3:]] == [True, True]
+    assert calls[-1][0] == calls[0][0]
+
+    # The next stop is a new notice.
+    answers.append('shown')
+    scan(now + 1200, last_result='submit_deferred', editor_blocked_since_epoch=now + 1100,
+         stalled_alert_since=None, wait_count=3)
+    assert len(calls) == 6 and calls[-1][0] != calls[0][0]
+
+
+def test_reading_the_inbox_does_not_close_the_stuck_sticker_at_once(tmp_path, monkeypatch):
+    """fetch_inbox empties the queue while the draft may still be in the editor."""
+    now, _state, _mails = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'editor_not_empty')})
+    monkeypatch.setattr(server, '_stall_parent', lambda *_: '')
+    monkeypatch.setattr(server, '_notify_stuck_mail_operator', lambda name: 'desktop_unavailable')
+    closes = []
+    monkeypatch.setattr(server, '_sticker_rpc', lambda *a, **fields:
+                        (closes.append(1) or 'closed', True) if fields.get('close') else ('shown', True))
+    server._scan_stuck_mail_drafts()
+    for signal in tmp_path.rglob('*.signal'):
+        signal.unlink()
+    ttl = server.mail_signals.STALLED_OBSERVATION_TTL
+    for at, count in ((now + 10, 0), (now + ttl, 0), (now + ttl + 1, 1)):
+        monkeypatch.setattr(server.time, 'time', lambda: at)
+        server._scan_stuck_mail_drafts()
+        assert len(closes) == count
+
+
+def _sticker_fixture(tmp_path, monkeypatch):
+    now, state_path, _mails = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'editor_not_empty')})
+    monkeypatch.setattr(server, '_stall_parent', lambda *_: '')
+    monkeypatch.setattr(server, '_notify_stuck_mail_operator', lambda name: 'desktop_unavailable')
+    monkeypatch.setattr(server.time, 'time', lambda: now)
+    calls = []
+    monkeypatch.setattr(server, '_sticker_rpc', lambda project, name, request, timeout, **fields:
+                        calls.append((request, bool(fields.get('close'))))
+                        or ('closed' if fields.get('close') else 'shown', True))
+    return now, state_path, calls
+
+
+def test_one_failed_tmux_read_does_not_close_the_stuck_sticker(tmp_path, monkeypatch):
+    now, _state, calls = _sticker_fixture(tmp_path, monkeypatch)
+    server._scan_stuck_mail_drafts()
+    sessions = server.tmux_state
+    monkeypatch.setattr(server, 'tmux_state', lambda: {})  # Also what a failed read returns.
+    server._scan_stuck_mail_drafts()
+    monkeypatch.setattr(server, 'tmux_state', sessions)
+    server._scan_stuck_mail_drafts()
+    assert [closed for _, closed in calls] == [False]
+    # A session that really ended closes its sticker after the usual wait.
+    monkeypatch.setattr(server, 'tmux_state', lambda: {})
+    monkeypatch.setattr(server.time, 'time', lambda: now + server.mail_signals.STALLED_OBSERVATION_TTL + 1)
+    server._scan_stuck_mail_drafts()
+    assert [closed for _, closed in calls] == [False, True]
+
+
+@pytest.mark.parametrize('delivered', [False, True])
+def test_a_dashboard_stopped_while_sending_finishes_the_notice_later(tmp_path, monkeypatch, delivered):
+    now, state_path, calls = _sticker_fixture(tmp_path, monkeypatch)
+    show = server._sticker_rpc
+
+    def stopped(*args, **fields):
+        show(*args, **fields)
+        raise SystemExit  # Shown, but the result was never written down.
+
+    monkeypatch.setattr(server, '_sticker_rpc', stopped)
+    with pytest.raises(SystemExit):
+        server._scan_stuck_mail_drafts()
+    monkeypatch.setattr(server, '_sticker_rpc', show)
+    if delivered:
+        state = json.loads(state_path.read_text())
+        state['FixtureChild:7'].update(last_result='success', wait_count=0, last_success_epoch=now)
+        state_path.write_text(json.dumps(state))
+    monkeypatch.setattr(server.time, 'time', lambda: now + 60)
+    server._scan_stuck_mail_drafts()
+    assert [closed for _, closed in calls] == [False, delivered]
+    assert calls[0][0] == calls[1][0]
+
+
+def test_a_closed_notice_leaves_the_idle_scan_cheap(tmp_path, monkeypatch):
+    now, state_path, alerts = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'editor_not_empty')})
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+    state = json.loads(state_path.read_text())
+    state['FixtureChild:7'].update(last_result='success', wait_count=0, last_success_epoch=now)
+    state_path.write_text(json.dumps(state))
+    inventory, scans = server.mail_signals.inventory, []
+    monkeypatch.setattr(server.mail_signals, 'inventory', lambda *a: scans.append(1) or inventory(*a))
+    server._scan_stuck_mail_drafts()  # Closes the notice.
+    assert len(scans) == 1
+    server._scan_stuck_mail_drafts()
+    assert len(scans) == 1
 
 
 def test_a_visible_draft_keeps_the_draft_wording(tmp_path, monkeypatch):
