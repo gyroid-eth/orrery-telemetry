@@ -355,3 +355,17 @@ while True:
         assert not pending.exists(), output
     first, second = received.read_text().splitlines()
     assert first.endswith("reserve files again before you edit.]") and "reserv" not in second
+
+
+@pytest.mark.parametrize('subject', ['first\nsecond', 'first\r\nsecond'])
+def test_a_line_break_in_the_subject_does_not_stop_delivery(watcher, subject):
+    signal, run, runtime, _failure, tmux = watcher
+    received = runtime.parent / 'received'
+    tmux('new-session', '-d', '-x', '150', '-s', 'Living', editor_command(received))
+    pending = signal('Living', 100)
+    pending.write_text(json.dumps({'message': {'id': 100, 'from': 'FixtureSender', 'subject': subject,
+                                               'importance': 'high', 'body_snippet': 'whole body'}}))
+    output = run().stdout
+    assert not pending.exists(), output
+    text = json.loads(received.read_text())
+    assert 'first' in text and 'second' in text and 'whole body' in text
