@@ -47,8 +47,9 @@ unbound record stays unknown.
 
 `mail_active` is the existing last Mail activity timestamp, not a send to the
 parent: a parent nudge or any other Mail activity can clear the marker. The dsh
-`.jsonl.zstd` reader needs the `zstd` command and gives up after an 8-second
-total deadline, leaving the outcome unknown. Hermes treats `error`,
+`.jsonl.zstd` reader needs Python 3.14, the `zstandard` package, or the `zstd`
+command, and gives up after an 8-second total deadline, leaving the outcome
+unknown. Hermes treats `error`,
 `agent_error`, and `content_filter` as API failures; a trailing user or tool row
 is interrupted and is not marked. Codex `turn_aborted.reason ==
 budget_limited` is unknown, not stalled.

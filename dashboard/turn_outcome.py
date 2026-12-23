@@ -8,18 +8,21 @@ fragment from a usage-limit notice leave this module.
 """
 from __future__ import annotations
 
-from collections import deque
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import json
 import os
 from pathlib import Path
 import re
-import select
 import sqlite3
 import stat
-import subprocess
 import time
+
+try:
+    from dashboard import codex_rollout
+except ModuleNotFoundError:
+    import codex_rollout
 
 TAIL_BYTES = 512 * 1024
 STALLED_MAX_AGE = 24 * 60 * 60
@@ -196,44 +199,18 @@ def _zstd_rows(path, limit=TAIL_BYTES):
     if opened is None:
         return None
     os.close(opened[0])
+    data, trimmed, deadline = bytearray(), False, time.monotonic() + _ZSTD_TIMEOUT
     try:
-        process = subprocess.Popen(
-            ["zstd", "-dc", "--", str(path)],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    except OSError:
-        return None
-    chunks, total, trimmed = deque(), 0, False
-    deadline = time.monotonic() + _ZSTD_TIMEOUT
-    try:
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return None
-            if os.name != "nt":
-                ready, _, _ = select.select([process.stdout], [], [], remaining)
-                if not ready:
+        with closing(codex_rollout.archive_blocks(path)) as blocks:
+            for block in blocks:
+                data += block
+                if len(data) > 2 * limit:
+                    trimmed = True
+                    del data[:-limit]
+                if time.monotonic() > deadline:
                     return None
-            chunk = process.stdout.read(65536)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            total += len(chunk)
-            while total > limit and chunks:
-                total -= len(chunks[0])
-                chunks.popleft()
-                trimmed = True
-    except (OSError, ValueError):
-        return None
-    finally:
-        try:
-            process.kill()
-        except OSError:
-            pass
-        try:
-            process.wait(timeout=2)
-        except (OSError, subprocess.SubprocessError):
-            pass
-    data = b"".join(chunks)
+    except codex_rollout.ArchiveError:
+        pass  # dsh can still be writing the last frame; keep the ones before it.
     if trimmed and b"\n" in data:
         data = data.split(b"\n", 1)[1]
     return _rows(data.decode("utf-8", "replace"))

@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
+import shutil
 import subprocess
 import time
 
@@ -341,21 +342,40 @@ def test_dsh_new_turn_after_end_is_not_stalled(tmp_path):
     assert turn_outcome.observe("dsh", path, now=NOW) is None
 
 
-def test_dsh_zstd_tail(tmp_path):
-    source = tmp_path / "session.jsonl"
-    _write(source, [
+def _zstd_frames(rows):
+    """One frame per append, as dsh writes them."""
+    try:
+        from compression import zstd
+        compress = zstd.compress
+    except ImportError:
+        if shutil.which("zstd") is None:
+            pytest.skip("no Zstandard encoder")
+
+        def compress(data):
+            return subprocess.run(["zstd", "-qc"], input=data, capture_output=True, check=True).stdout
+    return [compress(json.dumps(row).encode() + b"\n") for row in rows]
+
+
+@pytest.mark.parametrize("command", [True, False])
+def test_dsh_zstd_tail(tmp_path, monkeypatch, command):
+    frames = _zstd_frames([
         {"type": "turn/start", "time": (NOW - 20) * 1000, "data": {"turn": 1}},
+        {"type": "tool/output", "time": (NOW - 15) * 1000, "data": {"text": "x" * 1_500_000}},
         {"type": "turn/end", "time": (NOW - 10) * 1000,
          "data": {"turn": 1, "reason": {"kind": "max-tokens"}}},
-    ])
+        {"type": "session/title", "data": {"title": "Sample"}}])
+    if not command:
+        pytest.importorskip("compression.zstd")
+        monkeypatch.setenv("PATH", str(tmp_path))
     target = tmp_path / "session.jsonl.zstd"
-    try:
-        result = subprocess.run(["zstd", "-q", "-o", str(target), str(source)])
-    except FileNotFoundError:
-        pytest.skip("zstd is unavailable")
-    if result.returncode:
-        pytest.skip("zstd is unavailable")
-    assert turn_outcome.observe("dsh", str(target), now=NOW)["reason"] == "max_tokens"
+    stalled = {"state": "stalled", "reason": "max_tokens", "at": NOW - 10}
+    target.write_bytes(b"".join(frames))
+    assert turn_outcome.observe("dsh", str(target), now=NOW) == stalled
+    # The last frame can still be incomplete.
+    target.write_bytes(b"".join(frames)[:-4])
+    assert turn_outcome.observe("dsh", str(target), now=NOW) == stalled
+    target.write_bytes(b"not a frame")
+    assert turn_outcome.observe("dsh", str(target), now=NOW) is None
 
 
 def test_dsh_long_turn_end_is_read_when_start_falls_out_of_tail(tmp_path):
