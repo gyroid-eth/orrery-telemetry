@@ -1506,7 +1506,7 @@ codex_child_environment_exports_quoted() {
         case "${setting%%=*}" in
             PROJECT_KEY|AGENTSTACK_PROJECT_KEY|AGENTSTACK_HOME|AGENTSTACK_HOOKS_DIR|AGENTSTACK_RUNTIME_DIR|\
             AGENTSTACK_MCP_URL|AGENTSTACK_MAIL_ENV|AGENTSTACK_MAIL_HTTP_BEARER_MODE|\
-            AGENTSTACK_PYTHON|AGENTSTACK_CHILD_RESUME_RETENTION_DAYS)
+            AGENTSTACK_PYTHON|AGENTSTACK_CHILD_RESUME_RETENTION_DAYS|AGENTSTACK_CODEX_BIN)
                 printf -v assignment 'export %s=%q; ' "${setting%%=*}" "${setting#*=}"
                 exports+="$assignment"
                 ;;
