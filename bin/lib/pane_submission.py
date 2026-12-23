@@ -161,7 +161,10 @@ CLAUDE_NOTICE_MIN_ROWS = 6
 CLAUDE_NOTICE_MAX_ROWS = 14
 # A single-line bracketed paste this long renders as [Pasted text #N].
 CLAUDE_FOLDED_PASTE_CHARS = 2001
-CODEX_WORKING = re.compile(r'^• (?:Working|Compacting context) \(.*\besc to interrupt\b')
+# Codex puts free text here: a reasoning heading, "Reconnecting... 3/5", an MCP
+# server list. Only the elapsed time and the interrupt hint after it are fixed.
+CODEX_WORKING = re.compile(
+    r'^[•◦] \S.{0,159}? \([^()•]{2,24} • esc to interrupt(?:\)(?: · .*)?)?…?$')
 NOTICE_HEAD = re.compile(r'^ORRERY Mail notification: message (?:#(?P<id>[1-9][0-9]*) )?from ')
 NOTICE_PREFIX = 'ORRERY Mail notification: message from '  # older captures
 NOTICE_COMPLETE = '. Body (complete; no inbox fetch needed): '

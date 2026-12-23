@@ -143,6 +143,25 @@ def test_busy_hermes_help_slash_menu_is_not_misread_as_clipped_draft():
     assert api["ready"](observed, "/help")
 
 
+@pytest.mark.parametrize("row,running", [
+    ("• Working (3s • esc to interrupt)", True),
+    ("◦ Working (3s • esc to interrupt)", True),
+    ("• Working (1m 02s • esc to interrupt) · 1 background terminal running · /ps to view", True),
+    ("• Reconnecting... 3/5 (1s • esc to interrupt)", True),
+    ("• Reconnecting to server… (1h 00m 05s • esc to interrupt)", True),
+    ("• Planning the next change (12s • esc to interrupt)", True),
+    ("• Starting MCP servers (1/3): alpha, beta (2s • esc to interrupt)", True),
+    ("• Reconnecting... 3/5", False),
+    ("• Ran three commands (12s)", False),
+    ("• It showed (3s • esc to interrupt) and then stopped.", False)])
+def test_codex_status_row_is_read_by_its_shape(row, running):
+    # The error under "Reconnecting" wraps, so the row is not next to the editor.
+    lines = [row, "  └ Unexpected status 503: url: ws://127.0.0.1/v1/", "    responses", "", RULE,
+             "› Ask Codex to do anything", RULE, "  GPT-6.3-Astra low · ~/work · A title"]
+    observed = view(screen("codex", lines, 5, 2))
+    assert observed.editor == "codex" and observed.running is running
+
+
 def test_agy_generating_spinner_sets_running():
     observed = view(screen("agy", ["⣷  Generating...", RULE, "> ", RULE, "plan"], 2, 2))
     assert observed.editor == "agy" and observed.empty and observed.running is True
