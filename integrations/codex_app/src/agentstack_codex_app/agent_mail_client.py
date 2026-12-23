@@ -7,6 +7,7 @@ server-side binding; callers never provide them through the proxy tool surface.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import threading
@@ -86,12 +87,14 @@ class HttpJsonRpcTransport:
         bearer_token: str | None = None,
         timeout: float = 10.0,
         allow_redirects: bool = True,
+        retry_connection_refused: bool = False,
     ) -> None:
         if not endpoint:
             raise ValueError("ORRERY Mail endpoint must be configured")
         self.endpoint = endpoint
         self.bearer_token = bearer_token
         self.timeout = timeout
+        self.retry_connection_refused = retry_connection_refused
         redirect_handlers = () if allow_redirects else (_NoRedirect(),)
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), *redirect_handlers)
 
@@ -109,17 +112,18 @@ class HttpJsonRpcTransport:
             headers=headers,
             method="POST",
         )
-        for attempt in range(len(_RETRY_DELAYS) + 1):
+        delays = _RETRY_DELAYS if self.retry_connection_refused else ()
+        for attempt in range(len(delays) + 1):
             try:
                 with self.opener.open(request, timeout=self.timeout) as response:
                     body = json.loads(response.read())
                 break
             except urllib.error.HTTPError as exc:
                 raise AgentMailError("ORRERY Mail HTTP request failed") from exc
-            except (OSError, urllib.error.URLError, json.JSONDecodeError) as exc:
+            except (OSError, http.client.HTTPException, urllib.error.URLError, json.JSONDecodeError) as exc:
                 if _connection_refused(exc):
-                    if attempt < len(_RETRY_DELAYS):
-                        time.sleep(_RETRY_DELAYS[attempt])
+                    if attempt < len(delays):
+                        time.sleep(delays[attempt])
                         continue
                     raise AgentMailError("ORRERY Mail connection refused (request was not sent)") from exc
                 raise AgentMailError("ORRERY Mail response interrupted (request may have been delivered)") from exc

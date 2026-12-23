@@ -1501,6 +1501,7 @@ def serve() -> None:
     transport = HttpJsonRpcTransport(
         config.endpoint,
         bearer_token=config.bearer_token,
+        retry_connection_refused=True,
     )
     proxy = AgentStackProxy(
         identities,
