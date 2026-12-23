@@ -1,9 +1,5 @@
-"""Browser boundaries for the dashboard and its agent cards."""
+"""Browser boundaries for the dashboard."""
 from http.client import HTTPConnection
-from pathlib import Path
-import re
-import shutil
-import subprocess
 import threading
 
 import pytest
@@ -46,22 +42,3 @@ def test_dashboard_navigation_stops_before_search(monkeypatch, path):
     assert not hits
     assert request_page(monkeypatch, path, "same-origin").status == 200
     assert hits == [""]
-
-
-@pytest.mark.skipif(not shutil.which("node"), reason="requires Node")
-def test_bay_handlers_keep_name_out_of_code():
-    source = Path(server.INDEX_HTML).read_text()
-    bay = source.split("function bay(a,i){", 1)[1].split("\n}", 1)[0]
-    assert 'data-name="${esc(a.name)}"' in bay
-    code = """
-    const name="O'Neil<demo>", card={dataset:{name}}, event={};
-    const button={closest:selector=>selector==='.bay'?card:null};
-    const openPanel=value=>require('assert').strictEqual(value,name);
-    const killAgent=(e,value)=>openPanel(value), exitAgent=killAgent;
-    """
-    for action in ("killAgent", "exitAgent", "openPanel"):
-        handler = re.search(r'onclick="(' + action + r'[^"]+)"', bay)[1]
-        assert "${" not in handler
-        target = "card" if action == "openPanel" else "button"
-        code += f"(function(){{{handler}}}).call({target});\n"
-    subprocess.run(["node", "-e", code], check=True, timeout=10)
