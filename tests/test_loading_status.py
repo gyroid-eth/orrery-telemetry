@@ -5,6 +5,7 @@ import contextlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -367,7 +368,7 @@ def _delayed_mobile_relay(*, snapshot_delay: float = 0.0, snapshot_fail: bool = 
 
 @contextlib.contextmanager
 def _chromium_page(url: str, *, mobile: bool = False, init_script: str = ""):
-    chrome = _find_chrome()
+    chrome = os.environ.get("ORRERY_TEST_BROWSER_BIN") or _find_chrome()
     if not chrome:
         pytest.skip("Chromium is unavailable")
     cdp_port = _free_port()
