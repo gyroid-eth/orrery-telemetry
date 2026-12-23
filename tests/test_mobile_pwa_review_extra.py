@@ -256,3 +256,58 @@ def test_live_identity_failure_or_mismatch_keeps_sending_closed(phone, case):
     assert not js("document.querySelector('#terminal-sheet')?.open && document.querySelector('#terminal-text')?.disabled === false")
     if case == 'mismatch':
         assert js("document.querySelector('#terminal-sheet')?.open") is False
+
+
+@pytest.mark.parametrize('case', ['verified', 'reassigned', 'duplicate', 'hidden_during_verify'])
+def test_terminal_tab_fast_identity_guards(phone, case):
+    client, js, wait, state = phone
+    old_id = dict(mail_instance_id='a'*32, mail_agent_id=7)
+    state['snapshot']['agents'][0].update(old_id)
+    state['snapshot']['sources']['agents'] = dict(status='stale', observed_at=time.time() - 60, age_seconds=60)
+    state['targets'] = [dict(choice='old-choice', name='SampleAgent', pane_label='Window 0 · pane 0',
+                             revision='old-revision', **old_id)]
+    if case == 'verified':
+        body_js = f"JSON.stringify({{ok:true, found:true, name:'SampleAgent', mail_instance_id:'{old_id['mail_instance_id']}', mail_agent_id:7}})"
+        delay_js = ""
+    elif case == 'reassigned':
+        body_js = f"JSON.stringify({{ok:true, found:true, name:'SampleAgent', mail_instance_id:'{'b'*32}', mail_agent_id:99}})"
+        delay_js = ""
+    elif case == 'duplicate':
+        body_js = "JSON.stringify({ok:true, found:false})"
+        delay_js = ""
+    else:
+        body_js = f"JSON.stringify({{ok:true, found:true, name:'SampleAgent', mail_instance_id:'{old_id['mail_instance_id']}', mail_agent_id:7}})"
+        delay_js = "await new Promise(r => { window.__releaseId = r; });"
+    client.call('Page.addScriptToEvaluateOnNewDocument', source=f"""
+      window.__idCalls = 0;
+      const _origFetch = window.fetch.bind(window);
+      window.fetch = async (u, o) => {{
+        if (String(u).startsWith('/view/agent-identity?')) {{
+          window.__idCalls += 1;
+          {delay_js}
+          return new Response({body_js}, {{status:200, headers:{{'Content-Type':'application/json'}}}});
+        }}
+        return _origFetch(u, o);
+      }};
+    """)
+    js("dispatchEvent(new PageTransitionEvent('pagehide'));sessionStorage.setItem('orrery-mobile-view-v1',"+json.dumps(json.dumps(dict(agent='SampleAgent', tab='terminal', **old_id)))+")")
+    before = len(state['calls'])
+    client.call('Page.reload', ignoreCache=True)
+    wait("typeof OrreryMobileTerminal!=='undefined'&&window.__idCalls>=1", 8)
+    if case == 'verified':
+        wait("document.querySelector('#terminal-sheet')?.open && document.querySelector('#terminal-text')?.disabled === false", 8)
+        assert js("window.__idCalls") == 1
+        assert any(op == 'targets' for op, _ in state['calls'][before:])
+    elif case == 'hidden_during_verify':
+        js(HIDE)
+        js("window.__releaseId && window.__releaseId()")
+        time.sleep(0.3)
+        assert not any(op == 'targets' for op, _ in state['calls'][before:])
+        assert not js("document.querySelector('#terminal-sheet')?.open && document.querySelector('#terminal-text')?.disabled === false")
+    else:
+        time.sleep(0.35)
+        assert js("window.__idCalls") == 1
+        assert not any(op == 'targets' for op, _ in state['calls'][before:])
+        assert not js("document.querySelector('#terminal-sheet')?.open && document.querySelector('#terminal-text')?.disabled === false")
+        if case == 'reassigned':
+            assert js("document.querySelector('#terminal-sheet')?.open") is False

@@ -1523,10 +1523,10 @@ function restoreSavedView(){
  if(saved){
   // A display name can be reassigned. Never send to another Mail identity.
   if(!identity||!fresh){
-   if(restoreView.tab==='conversation'&&history&&!fresh){
-    // Show the saved conversation read-only immediately while snapshot verifies I/A.
+   if((restoreView.tab==='conversation'&&history||restoreView.tab==='terminal'&&enabled)&&!fresh){
+    // Show the saved view immediately (input locked) while identity is verified.
     const view=restoreView;restoreView=null;
-    open(view.agent,null,'conversation',null,{agent:view.agent,tab:view.tab,...saved});
+    open(view.agent,null,view.tab,null,{agent:view.agent,tab:view.tab,...saved});
    }
    return;
   }
@@ -3267,6 +3267,7 @@ sheet.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented){e
 sheet.addEventListener('cancel',e=>{if(e.target!==sheet)return;e.preventDefault();if(!dismissLayer())close();});sheet.addEventListener('close',()=>{if(name&&!sheet.open)close();});
 function pauseView(){
  if(!sheet.open)return;paused=true;checkingView=true;rememberView();clearTimeout(pollTimer);pollTimer=0;
+ fastIdentityController?.abort();fastIdentityController=null;
  previewController?.abort();previewController=null;olderController?.abort();olderController=null;
  attachmentProbeController?.abort();attachmentProbeController=null;attachmentProbe='';
  attachmentController?.abort();attachmentController=null;operationController?.abort();operationController=null;generation++;
