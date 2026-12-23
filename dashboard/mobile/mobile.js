@@ -1341,7 +1341,7 @@ function voiceTarget(){
  if(!identityVerified()||document.documentElement?.dataset?.workspaceComposer==='collapsed'||
     window.OrreryMobileComposer?.voiceVisible?.()===false)return '';
  if(document.hidden||!sheet.open||tab!=='conversation'||!history||!enabled||!target||!choice||
-    singleLineInput()||
+    answeringInTerminal()||
     (phase==='unknown'&&!receipt?.voiceSend))return '';
  if(window.frameElement?.closest('[hidden]'))return '';
  // Compaction and reconnects can change the history version. Keep the
@@ -1993,8 +1993,10 @@ function invalidate(reason){
 // text may carry any of these forms.
 const lineEndings=value=>value.replace(/\r\n?|[\u0085\u2028\u2029]/gu,'\n');
 // Question and approval answers are a single key sequence in the terminal;
-// the server keeps that path one line. Ordinary messages may be multiline.
-const singleLineInput=()=>!!(preview?.question||preview?.approval);
+// the server keeps that path one line. Claude's question editor and ordinary
+// messages take several.
+const answeringInTerminal=()=>!!(preview?.question||preview?.approval);
+const singleLineInput=()=>answeringInTerminal()&&preview.question?.harness!=='claude';
 function inputError(value,allowNewline=!singleLineInput()){
  const normalized=lineEndings(value);
  if(!allowNewline&&normalized.includes('\n'))return 'Line breaks cannot be sent. Use one line.';

@@ -1,7 +1,9 @@
 """Claude write-in choices pass preview and stay on the terminal path."""
 import base64
+import json
 import os
 from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -118,3 +120,51 @@ def test_terminal_input_choice_does_not_enable_text_review(phone, history):
     assert js("document.querySelector('#terminal-review').disabled")
     js("document.querySelector('#terminal-review').click()")
     assert not any(op in {'prepare', 'commit'} for op, _ in state['calls'])
+
+
+@pytest.mark.parametrize('multiple', [False, True])
+def test_a_claude_answer_with_line_breaks_can_be_written_and_sent(phone, multiple):
+    client, js, wait, state = phone
+    mark = dict(checked=False) if multiple else {}
+    question = state['question'] = dict(claude_question(
+        dict(id=1, label='Option A', **mark), dict(id=2, label='Type something else', other=True, **mark)),
+        multiple=multiple)
+    wait("""document.querySelector('.reader-question-choice[data-choice="2"]')?.disabled===false""")
+    if multiple:
+        js("""document.querySelector('.reader-question-choice[data-choice="1"]').click()""")
+    js("""document.querySelector('.reader-question-choice[data-choice="2"]').click()""")
+    wait("document.activeElement?.id==='terminal-text'")
+    client.call('Input.insertText', text='first line')
+    client.call('Input.dispatchKeyEvent', type='keyDown', key='Enter', code='Enter', text='\r', windowsVirtualKeyCode=13)
+    client.call('Input.dispatchKeyEvent', type='keyUp', key='Enter', code='Enter', windowsVirtualKeyCode=13)
+    client.call('Input.insertText', text='2 行目')
+    if folder := os.environ.get('ORRERY_SHOT_DIR'):
+        shot = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+        (Path(folder) / f'typed-{multiple}.png').write_bytes(base64.b64decode(shot['data']))
+    wait("!document.querySelector('#terminal-review').disabled")
+    js("document.querySelector('#terminal-review').click()")
+    wait("document.querySelector('.terminal-confirm')?.disabled===false")
+    assert not any(op == 'commit' for op, _ in state['calls'])
+    js("document.querySelector('.terminal-confirm').click()")
+    wait("document.querySelector('.reader-receipt.accepted')?.textContent.includes('Answer sent')")
+    prepared, = [body for op, body in state['calls'] if op == 'prepare']
+    assert prepared['text'] == 'first line\n2 行目'
+    assert prepared['question'] == dict(token=question['token'], choice=[1, 2] if multiple else 2)
+    assert sum(op == 'commit' for op, _ in state['calls']) == 1
+
+
+@pytest.mark.parametrize('preview,one_line,answering', [
+    ({'question': {'harness': 'claude'}}, False, True),
+    ({'question': {'harness': 'hermes'}}, True, True),
+    ({'approval': {'harness': 'claude'}}, True, True),
+    ({}, False, False),
+])
+def test_only_a_claude_question_accepts_line_breaks_and_voice_stays_off(preview, one_line, answering):
+    source = (Path(__file__).parents[1] / 'dashboard/mobile/mobile.js').read_text(encoding='utf-8')
+    rules = source[source.index('const lineEndings='):source.index('function clearAttachments()')]
+    script = f"const preview={json.dumps(preview)};{rules}" + """
+      console.log(JSON.stringify([!validText('one\\ntwo'),answeringInTerminal(),validText('one')]))"""
+    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout) == [one_line, answering, True]
+    voice = source[source.index('function voiceTarget(){'):]
+    assert 'answeringInTerminal()||' in voice[:voice.index('\n}')]
