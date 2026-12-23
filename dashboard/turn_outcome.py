@@ -492,8 +492,12 @@ def _hermes(path, session_id):
         return None
     role, finish, at, display_kind, raw_meta = row
     finish = finish.strip().lower() if isinstance(finish, str) else finish
+    if role == "tool":
+        # Installed Hermes leaves a tool row open when a post-tool API call fails;
+        # active work or retry backoff keeps the roster out of "wait".
+        return _result("stalled", "unknown", _epoch(at))
     if role != "assistant":
-        # A trailing user/tool row is interrupted, not an API failure.
+        # A trailing user row is interrupted or waiting, not an API failure.
         return _result("unknown")
     if finish == "length":
         return _result("stalled", "max_tokens", _epoch(at))

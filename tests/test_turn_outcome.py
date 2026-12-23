@@ -540,6 +540,11 @@ def test_hermes_length_error_and_normal(tmp_path):
         ("s1", "user", NOW - 20, None), ("s1", "assistant", NOW - 10, "length"),
         ("s1", "user", NOW - 5, None)])
     assert turn_outcome.observe("hermes", replied, session_id="s1", now=NOW)["state"] == "unknown"
+    post_tool = _hermes_db(tmp_path / "post-tool.db", [
+        ("s1", "user", NOW - 30, None), ("s1", "assistant", NOW - 20, "tool_calls"),
+        ("s1", "tool", NOW - 10, None)])
+    assert turn_outcome.observe("hermes", post_tool, session_id="s1", now=NOW) == {
+        "state": "stalled", "reason": "unknown", "at": NOW - 10}
 
 
 def test_agy_output_limit_and_api_error(tmp_path):

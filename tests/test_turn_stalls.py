@@ -422,33 +422,3 @@ def test_samples_carry_the_usage_limit_reset(monkeypatch):
     [found] = server._stalled_turn_samples()
     assert found["reason_code"] == "usage_limit"
     assert found["reset"] == "2026-12-16 05:06 UTC"
-
-
-def test_samples_skip_agy_usage_limit_while_human_wait_shows_quota_limit(monkeypatch):
-    import time
-    from dashboard import human_wait
-
-    session = {"created": 1, "session_id": "s"}
-    gen = server._runtime_generation(session["created"], session["session_id"])
-    monkeypatch.setattr(server, "tmux_state", lambda: {"ChildAgy": session})
-    monkeypatch.setattr(server, "_resume_registration",
-                        lambda name, programs: {"agent_id": 2, "project_key": "/fixture"})
-    monkeypatch.setattr(server, "_provider_stall_state", lambda name, session: None)
-    monkeypatch.setattr(server, "build_agents", lambda *a, **k: [_row(
-        name="ChildAgy", program="antigravity", stall_reason_code="usage_limit",
-        stall_reason="the last turn stopped at the usage limit")])
-    quota = human_wait.Screen("quota_limit", ("Antigravity CLI quota limit reached",))
-    monkeypatch.setitem(server._human_wait_captures, "ChildAgy", (gen, time.monotonic(), {"agy": quota}))
-    assert server._stalled_turn_samples() == []
-
-    # Different screen kind or api_error or stale capture still passes through.
-    approval = human_wait.Screen("approval", ("Run this command?",))
-    monkeypatch.setitem(server._human_wait_captures, "ChildAgy", (gen, time.monotonic(), {"agy": approval}))
-    assert len(server._stalled_turn_samples()) == 1
-    monkeypatch.setitem(server._human_wait_captures, "ChildAgy", (gen, time.monotonic() - 60, {"agy": quota}))
-    assert len(server._stalled_turn_samples()) == 1
-    monkeypatch.setitem(server._human_wait_captures, "ChildAgy", (gen, time.monotonic(), {"agy": quota}))
-    monkeypatch.setattr(server, "build_agents", lambda *a, **k: [_row(
-        name="ChildAgy", program="antigravity", stall_reason_code="api_error",
-        stall_reason="the last turn ended with an API error")])
-    assert len(server._stalled_turn_samples()) == 1

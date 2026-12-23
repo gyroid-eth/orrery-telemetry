@@ -11212,16 +11212,6 @@ def _provider_capacity_now(name: str, session: dict) -> bool:
     return isinstance(evidence, dict) and evidence.get("state") == "capacity"
 
 
-def _agy_quota_limit_now(name: str, session: dict) -> bool:
-    """The current Antigravity pane is still showing the quota-limit modal."""
-    with _rt_lock:
-        captured = _human_wait_captures.get(name)
-    return bool(captured and captured[0] == _runtime_generation(session.get("created"), session.get("session_id"))
-                and time.monotonic() - captured[1] <= 30 and isinstance(captured[2], dict)
-                and isinstance(captured[2].get("agy"), human_wait.Screen)
-                and captured[2]["agy"].kind == "quota_limit")
-
-
 # PARENT_AGENT is set when a session is created and never changes during it, so
 # a parent that was found is kept for that session generation. An empty or
 # failed answer is never kept: the stop monitor settles "no parent" on its own
@@ -11433,11 +11423,6 @@ def _stalled_turn_samples(rows=None) -> list[dict]:
         # A Codex capacity stop already has its own single parent Mail.  Never
         # announce the same stop twice, including while that claim is pending.
         if program in ("codex", "codex-cli") and _provider_capacity_now(name, session):
-            continue
-        # An active Antigravity quota_limit screen already notifies the parent.
-        if (row.get("stall_reason_code") == "usage_limit"
-                and human_wait.PROGRAMS.get(program) == "agy"
-                and _agy_quota_limit_now(name, session)):
             continue
         capacity = _provider_stall_state(name, session)
         if capacity:
