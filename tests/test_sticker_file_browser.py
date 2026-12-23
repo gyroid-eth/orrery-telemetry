@@ -1,5 +1,6 @@
 """Real phone page: read a sticker's file above its reply field."""
 import json
+import os
 
 import pytest
 
@@ -56,9 +57,8 @@ def test_long_name_and_reply_stay_on_screen(phone):  # noqa: F811
     assert box['deck']['over'] == 0 and box['file-toggle']['height'] <= 60
     assert box['file']['height'] >= 200 and box['field']['top'] >= box['file']['bottom']
     js("document.documentElement.dataset.demoSync='failed'")
-    wait("!document.querySelector('.sticker-file')")
     js("document.documentElement.dataset.demoSync='ready'")
-    wait("!!document.querySelector('.sticker-file-toggle')")
+    assert js("!!document.querySelector('.sticker-file h1')")
     assert js("document.querySelector('.sticker-field input').value") == 'Yes'
 
 
@@ -92,19 +92,33 @@ def test_another_sticker_keeps_the_open_file_and_the_draft(phone):  # noqa: F811
     assert js("!document.querySelector('.sticker-file')")
 
 
-@pytest.mark.parametrize('zoom', [False, True])
-def test_demo_hides_the_name_and_contents_while_reading(phone, zoom):  # noqa: F811
-    _, js, wait, _ = phone
-    value = dict(image(png(640, 320), width=640, height=320), ok=True, label='chart.png', notice='')
-    open_deck(js, wait, 'chart.png', value)
-    read(js, wait, "document.querySelector('.sticker-file img')?.naturalWidth===640")
-    if zoom:
-        js("document.querySelector('.sticker-file img').click()")
-        wait("!!document.querySelector('.conversation-image-zoom[open]')")
-    js("window.OrreryDemo={on:true,mask:s=>s,maskContent(){}};document.documentElement.dataset.demo='on'")
-    wait("!document.querySelector('.sticker-file,.sticker-file-toggle,.conversation-image-zoom')")
-    assert not js("document.documentElement.innerHTML.includes('chart.png')")
-    assert js("document.querySelector('.sticker-field input').value") == 'Yes'
+def test_demo_hides_only_the_chosen_words(phone):  # noqa: F811
+    if not os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):
+        pytest.skip('paired desktop scripts required')
+    _, js, wait, state = phone
+    demo = dict(version=1, supported=True, on=True, words=['Orchid', 'build'], identity=dict(users=['fixture'], hosts=['fixture-host']))
+    state['demo'] = demo
+    js('OrreryMobileDemo.refresh()')
+    wait('Boolean(window.OrreryDemo?.on)')
+    js("(()=>{window.leaks=0;const look=()=>{if(/Orchid|build/.test(document.body.innerText))leaks++;requestAnimationFrame(look)};look()})()")
+    open_deck(js, wait, 'Orchid.md', dict(ok=True, kind='text', label='Orchid.md', text='# Orchid\n\nThe other words stay.', truncated=False, notice=''))
+    read(js, wait, "!!document.querySelector('.sticker-file h1')")
+    js("(()=>{const i=document.querySelector('.sticker-field input');i.value='Yes, Orchid';i.oninput()})()")
+    js('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))')
+    shown = js("document.querySelector('.sticker-card').innerText")
+    assert 'Can I start the ***** with this plan?' in shown and 'The other words stay.' in shown and '******.md' in shown
+    assert js('window.leaks') == 0
+    # Another state keeps the open file and the draft.
+    state['demo'] = dict(demo, on=False)
+    js('OrreryMobileDemo.refresh()')
+    wait("document.querySelector('.sticker-file h1')?.textContent==='Orchid'")
+    assert js('window.reads') == 1
+    state['demo'] = demo
+    js('OrreryMobileDemo.refresh()')
+    wait("document.querySelector('.sticker-file h1')?.textContent==='******'")
+    js("document.querySelector('[title=\"Send reply\"]').click()")
+    wait('window.sent.length===1')
+    assert js('window.sent[0].text') == 'Yes, Orchid'
 
 
 @pytest.mark.parametrize('phone', [(390, 844), (320, 640)], indirect=True)

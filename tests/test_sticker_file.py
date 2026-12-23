@@ -208,9 +208,11 @@ def test_unreadable_file_has_a_reason_and_can_still_be_answered(phone, name, exi
     assert len(sent) == 1
 
 
-def test_demo_never_offers_a_file(phone):
-    add(phone.path, phone.actor, '/example/secret-plan.md')
-    phone.demo['on'] = True
-    for headers in ({}, {'X-ORRERY-Mobile-Demo-Mask': '1'}):
-        row = phone.item(**headers)
-        assert row['file'] is None and 'secret-plan' not in str(row)
+@pytest.mark.parametrize('demo', [{'on': True}, {}], ids=['on', 'unreadable'])
+def test_demo_keeps_the_file_readable(phone, demo):
+    note = phone.root/'plan.md'
+    note.write_text(BODY)
+    add(phone.path, phone.actor, note)
+    phone.demo.clear()
+    phone.demo.update(demo)
+    assert phone.preview(phone.item())[1]['text'] == BODY

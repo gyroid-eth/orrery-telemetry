@@ -1,4 +1,5 @@
-/* The deck follows the existing Reader and peer snapshots. No independent clock. */
+/* The deck follows the existing Reader and peer snapshots. No independent clock.
+   Demo hides words over the whole page (demo_mode.js), so nothing here depends on it. */
 (()=>{
 'use strict';
 if(location.pathname!=='/')return;
@@ -16,17 +17,6 @@ const pill=make('div','sticker-pill'),deck=make('dialog','sticker-deck'),reader=
 deck.setAttribute('aria-label','Stickers');pill.hidden=true;document.body.append(pill,deck);
 const sources=new Map(),drafts=new Map(),operations=new Map(),files=new Map();
 let fresh=null,selected=null,listing=false,busy=false,previous='',loading=false,notice='';
-const syncReady=()=>document.documentElement?.dataset?.demoSync==='ready';
-const masked=()=>document.documentElement?.dataset?.demo==='on';
-const maskReady=()=>Boolean(window.OrreryDemo?.on&&typeof window.OrreryDemo.maskContent==='function');
-const canPartialMask=()=>syncReady()&&masked()&&maskReady();
-const demoBlocked=()=>!syncReady()||(masked()&&!maskReady());
-const demoKey=()=>`${syncReady()}:${masked()}:${maskReady()}`;
-let demoState=demoKey();
-function applyMask(el){
- const demo=window.OrreryDemo;
- if(demo?.on&&typeof demo.maskContent==='function'&&el)demo.maskContent(el);
-}
 const total=()=>Array.from(sources.values()).reduce((n,s)=>n+s.count,0);
 const stale=()=>Array.from(sources.values()).some(s=>s.stale&&s.count);
 const title=()=>String(total())+(stale()?' · Stale':'');
@@ -61,13 +51,12 @@ function badge(){
  mount();pill.hidden=deck.open||(!total()&&!previous);
  const back=button('back','Previous Reader',()=>{const name=previous;previous='';visit(name);});
  const launch=button('note','Open stickers',()=>open());
- if(fresh)launch.append(make('span','sticker-summary',!fresh.name||demoBlocked()?'••••':fresh.question));
+ if(fresh)launch.append(make('span','sticker-summary',fresh.question));
  launch.append(make('b','sticker-count',title()));
  pill.replaceChildren();
  if(previous)pill.append(back);
  if(total())pill.append(launch);
  if(fresh)pill.append(button('down','Collapse',()=>{fresh=null;badge();}));
- applyMask(pill);
  const count=deck.querySelector('.sticker-count');if(count)count.textContent=title();
  const more=deck.querySelector('.sticker-new');if(more)more.hidden=!fresh;
 }
@@ -86,9 +75,8 @@ async function read(s,more=false){
  const before=more?s.before:null;
  s.pending=(async()=>{
   try{
-   const headers=canPartialMask()?{'X-ORRERY-Mobile-Demo-Mask':'1'}:undefined;
    const response=await fetch(s.prefix+'/view/stickers'+(before?'?before='+before:''),
-    {cache:'no-store',...(headers?{headers}:{}),signal:AbortSignal.timeout(12000)});
+    {cache:'no-store',signal:AbortSignal.timeout(12000)});
    if(!response.ok)throw Error();
    const page=await response.json();
    if(!Array.isArray(page.items)||page.items.length>50||!page.items.every(valid)||!Number.isSafeInteger(page.count)
@@ -104,7 +92,7 @@ async function read(s,more=false){
    s.rows=more?s.rows.concat(incoming):incoming;s.rev=page.revision;s.count=page.count;
    for(const [id,file] of files)if(file.source===s&&!s.rows.some(r=>r.uid===id))closeFile(id);
    if(fresh?.source===s&&!s.rows.some(r=>r.uid===fresh.uid))fresh=null;
-   s.before=page.before;s.writable=page.writable===true;s.demo=Boolean(headers);s.stale=false;
+   s.before=page.before;s.writable=page.writable===true;s.stale=false;
   }catch{s.stale=true;}
  })().finally(()=>{s.pending=null;});
  return s.pending;
@@ -127,9 +115,7 @@ function observe(stats,name=''){
  const prior=s.rev,wasStale=s.stale;
  s.rev=stats.revision;s.count=stats.count;s.stale=wasStale&&s.rows.length>0;
  if(!s.count){s.rows=[];s.before=null;if(fresh?.source===s)fresh=null;}
- const latest=stats.items?.[0];
  if(fresh?.source===s&&changed)fresh=null;
- if(arrival&&valid(latest)&&latest.revision>prior)fresh=bind(s,latest);
  badge();
  if((deck.open||arrival)&&!loading&&!busy)read(s).then(()=>{
   if(sources.get(name)!==s)return;
@@ -227,33 +213,33 @@ function attachment(r,box){
  if(view){box.classList.add('is-reading');box.append(view);}
 }
 function card(r,compact){
- const s=r.source,hide=!r.name||demoBlocked(),who=hide?'••••':r.name,question=hide?'••••':r.question;
+ const s=r.source;
  const box=make(compact?'button':'section','sticker-card');
  if(['gold','blue','coral','mint'].includes(r.color))box.dataset.color=r.color;
  const line=make('div','sticker-line'),label=make('div','sticker-grow');
- if(!hide){
+ if(r.name){  // An earlier relay in Demo sends no name, only dots.
   const target=r.name+(s.name?'@'+s.name:'');
   const img=make('img','sticker-face');img.alt='';img.src=window.AGENTSTACK_DEMO?.portraitURL?.(target)||'';
   window.AGENTSTACK_DEMO?.attachPortraitFallback?.(img,target,()=>img.remove());
   line.append(img);
  }
- label.append(make('b','',who),make('small','',hide?'':(' · '+(s.name||'Local'))));
+ label.append(make('b','',r.name||'••••'),make('small','',' · '+(s.name||'Local')));
  if(s.stale)label.append(make('small','',' · Stale'));
  const stamp=stickerCreatedLabel(r.created);
  if(stamp)label.append(make('time','sticker-created',stamp));
  line.append(label);box.append(line);
  if(compact){
-  label.append(make('span','sticker-summary',question));
+  label.append(make('span','sticker-summary',r.question));
   box.onclick=()=>{listing=false;selected=r.uid;render();};return box;
  }
- if(!hide&&!s.stale&&window.OrreryMobileTerminal?.available())line.append(button('reader','Open sender Reader',()=>visit(r.name+(s.name?'@'+s.name:''))));
+ if(r.name&&!s.stale&&window.OrreryMobileTerminal?.available())line.append(button('reader','Open sender Reader',()=>visit(r.name+(s.name?'@'+s.name:''))));
  const locked=busy||s.stale||s.offline||!s.writable;
  const dismiss=button('close','Dismiss without replying',()=>act(r,'dismiss'));dismiss.disabled=locked;line.append(dismiss);
- box.append(make('h3','',question));
- if(r.detail)box.append(make('p','',hide?'••••':r.detail));
- if(r.file&&!hide&&!masked())attachment(r,box);
+ box.append(make('h3','',r.question));
+ if(r.detail)box.append(make('p','',r.detail));
+ if(r.file)attachment(r,box);
  const field=make('div','sticker-field'),input=make('input','');
- input.type=hide?'password':'text';input.placeholder=locked&&!busy?'Read only':'Reply…';input.disabled=locked;
+ input.type='text';input.placeholder=locked&&!busy?'Read only':'Reply…';input.disabled=locked;
  input.setAttribute('aria-label','Reply');input.autocomplete='off';input.maxLength=2000;input.value=drafts.get(r.uid)||'';
  let composing=false;
  const send=button('send','Send reply',()=>{if(!composing)act(r,'reply');});
@@ -289,7 +275,6 @@ function render(){
  }
  deck.append(rail);fit();
  if(reading?.isConnected)reading.scrollTop=top;
- applyMask(deck);
 }
 /* A keyboard covers the fixed deck without resizing it. While reading, stay in what is left. */
 function fit(){
@@ -301,22 +286,6 @@ function fit(){
 }
 window.visualViewport?.addEventListener('resize',fit);window.visualViewport?.addEventListener('scroll',fit);
 deck.addEventListener('close',()=>{deck.replaceChildren();badge();});
-new MutationObserver(()=>{
- const next=demoKey();
- if(next===demoState)return;
- demoState=next;
- if(masked()||!syncReady())for(const id of files.keys())closeFile(id);
- badge();render();
- if(!demoBlocked()){
-  const hasMasked=s=>s.demo&&!masked()||s.rows.some(r=>!r.name)||(fresh?.source===s&&!fresh.name);
-  const targets=Array.from(sources.values()).filter(s=>s.pending||hasMasked(s));
-  if(targets.length)Promise.all(targets.map(async s=>{
-   if(s.pending)await s.pending;
-   if(sources.get(s.name)===s&&!demoBlocked()&&hasMasked(s))await read(s);
-   if(sources.get(s.name)===s&&fresh?.source===s&&s.rows[0]&&s.rows[0].revision>=fresh.revision)fresh=s.rows[0];
-  })).then(()=>{badge();render();});
- }
-}).observe(document.documentElement,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
 function fromPush(){
  if(location.hash==='#stickers'){history.replaceState(history.state,'',location.pathname);open();}
 }

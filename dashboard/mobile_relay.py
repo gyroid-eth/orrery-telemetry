@@ -1031,7 +1031,7 @@ class Handler(BaseHTTPRequestHandler):
             payload['mail_cache']=self.server.mobile_mail.progress()
             stats = getattr(self.server.mobile_upstream, 'sticker_summary', None)
             if stats and payload['sources'].get('agents',{}).get('status') == 'available':
-                payload['stickers']=self._project_stickers(stats, summary=True)
+                payload['stickers']={k:v for k,v in stats.items() if k!='items'}  # Counts only. The deck reads the text.
             unavailable=all(x['status']=='unavailable' for x in payload['sources'].values())
             self._send(503 if unavailable else 200, payload, allow_gzip=True);return
         if parts.path=='/view/agent-identity':
@@ -1184,26 +1184,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self):self.do_GET()
 
-    def _sticker_partial_mask(self):
-        return self.headers.get_all('X-ORRERY-Mobile-Demo-Mask', []) == ['1']
-
-    def _project_stickers(self, page, *, summary=False, partial_mask=False):
-        result = dict(page, writable=bool(self.server.mobile_can_send()) and page.get("writable", True) is True)
-        if page.get('items'):
-            if summary:
-                mask = True
-            else:
-                try:
-                    demo_on = self.server.mobile_demo.status().get('on')
-                    mask = not (demo_on is False or (demo_on is True and partial_mask))
-                except (OSError, ValueError, TypeError, AttributeError):
-                    mask = True
-                # The page masks text it draws, but a file is never offered during Demo.
-                if not mask and demo_on:
-                    result['items']=[dict(row, file=None) for row in page['items']]
-            if mask:
-                result['items']=[dict(row, name='', question='••••', detail='••••', file=None) for row in page['items']]
-        return result
+    def _project_stickers(self, page):
+        return dict(page, writable=bool(self.server.mobile_can_send()) and page.get("writable", True) is True)
 
     def _sticker_page(self, action, **fields):
         try:
@@ -1214,7 +1196,7 @@ class Handler(BaseHTTPRequestHandler):
                     if row.get('file'):
                         row['file'] = dict(label=row['file'], ref=history.sticker_ref(row['name'], row['key'])
                                            if history else None)
-                return self._project_stickers(page, partial_mask=self._sticker_partial_mask())
+                return self._project_stickers(page)
         except (ValueError, OSError, TypeError, http.client.HTTPException):
             pass
         return {'status':503}
@@ -1556,10 +1538,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if relay_path == '/view/stickers' and status == 200:
             try:
-                page = self._project_stickers(
-                    mobile_input.decode_json(raw_resp,max_bytes=512*1024),
-                    partial_mask=self._sticker_partial_mask(),
-                )
+                page = self._project_stickers(mobile_input.decode_json(raw_resp,max_bytes=512*1024))
                 raw_resp = json.dumps(page, separators=(',', ':')).encode()
                 ctype = 'application/json'
             except (ValueError, TypeError, AttributeError, KeyError):
