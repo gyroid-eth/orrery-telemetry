@@ -174,7 +174,7 @@ When the catalog offers ego lite, send `tools.browser_mode: "ego"` with `tools.b
 
 API 81 reports unavailability in `browser.temporary.reason`, `browser.harness_reasons`, and `computer_use_reason` where applicable. Fresh delegated launches accept explicit Off for Browser and Computer use.
 
-API 58 can return a `personal_browser_status` entry `{reason, unavailable}` per harness that uses Chrome DevTools MCP for My Chrome on macOS or WSL. When the entry carries a reason, the launch form defaults to Temporary if offered, or Off otherwise. The form only disables My Chrome when `unavailable: true` confirms that Chrome is stopped or its debugging endpoint is unreachable. On macOS, when Chrome is stopped, the check looks for Google Chrome in `/Applications` and `~/Applications` and shows installation guidance if neither contains it. A new check preserves any mode the user has selected.
+API 58 can return a `personal_browser_status` entry `{reason, unavailable}` per harness that uses Chrome DevTools MCP for My Chrome on macOS or WSL. When the entry carries a reason, cockpit's launch form defaults to Temporary if offered, or Off otherwise. The form only disables My Chrome when `unavailable: true` confirms that Chrome is stopped or its debugging endpoint is unreachable. On macOS, when Chrome is stopped, the check looks for Google Chrome in `/Applications` and `~/Applications` and shows installation guidance if neither contains it. A new check preserves any mode the user has selected.
 
 API 72 adds `browser.personal` to `GET /api/spawn-names` on macOS and WSL2 in standard project and Mail instance scopes. The object has `id` (the saved preference), `choices` (all supported browser IDs and labels on both hosts), and `status_by_harness`. Each status has `state`, `reason`, and `unavailable`. States are `absent`, `stopped`, `debugging`, `approval`, `ready`, `permission`, `interop`, `timeout`, and `unknown`. Approval allows the launch and asks the operator to respond in the browser. Use the capability to show My Browser. API 58's catalog and requests without a browser ID retain their legacy behavior.
 
@@ -189,8 +189,6 @@ API 49 also adds `native_browser_dirs`, a list of launch folders from `dirs` who
 API33 adds dynamic Local providers with `dynamic_models: true` / `model_source: server`. The picker explicitly reads each configured endpoint's `/v1/models`; static validation and spawn POST do not discover models. Each model retains its raw `id`, optional `display_name`, zero-based `url_index`, opaque `url_key`, `model_state` (`loaded`, `available`, `unloaded`), `context` and `context_source` (`server`, `override`, `default`). Valid IDs remain selectable with missing, unknown or explicit `unloaded` status. From API 82, `unloaded` is a candidate for inference-server loading on its first request; Phone labels it `Loads on first request`. Enable automatic loading on the inference server. `Available` is not a loaded claim. Per-URL failure appears in `endpoints[].reason`; a failed discovery publishes no stale model rows. URLs and credential references are not in the public catalog. Dynamic effort is unreported and helper is Same as main. Actual command generation/exact resume makes one selected-URL lookup and refuses ID absence or lookup failure. It does not continuously lock the server model.
 
 API 27 separates a native connection's `id` from its `kind`. The `id` identifies the configured connection (for example, `strata` and `strata-epyc`); `kind` is `deepseek` or `strata` (the OpenCode Go connection `opencode-go` is `deepseek`). Send the catalog's exact `id` as `provider` in `POST /api/spawn`, together with the selected `model` and `harness`. Equal model IDs on different connections still select different servers. `label` and `server` are display metadata, never routing selectors. Existing `deepseek`/`strata` IDs remain valid. See [multiple connections](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-configuration.md#native-connections).
-
-The bundled NEW AGENT selects Model → Harness → Helper model → Effort. Untouched Effort and Use default send a supported concrete default reported by the catalog; a null, unknown, or unsupported default omits effort. The first candidate is not guessed as a default. When a provider requires effort but the catalog reports a default, the picker opens with that value selected; without a default it still requires an explicit selection. Same as main omits helper_model. Untouched Terminal omits headless to inherit the existing launch policy; only an explicit change sends it.
 
 API 23 includes explicitly configured DeepSeek (`provider=deepseek`) and Local (`provider=strata`, `locality=local`) in standard spawn. Use the model's `harnesses` availability and `efforts` / `default_effort` / `effort_source`. Capabilities come from checked local evidence, never trial effort settings. The normal catalog does not require managed task modes or attempt IDs. Missing runtimes and disabled opt-ins are unavailable.
 
@@ -292,11 +290,11 @@ The server checks up to 20 randomly ordered candidates from the canonical adject
 {"error":"no available name found"}
 ```
 
-with HTTP 409. The UI's SHUFFLE does not construct a name locally; it revalidates through this endpoint every time.
+with HTTP 409. A name put together locally may already be taken, so check with this endpoint every time before using one.
 
 ## GET `/api/fs/dirs`
 
-Used by NEW AGENT directory typeahead.
+Suggests working directories. Used by cockpit's New Agent and the phone's folder picker.
 
 ```bash
 curl -s 'http://127.0.0.1:8770/api/fs/dirs?path=/Users/me/code'
@@ -1045,7 +1043,7 @@ The ordinary DeepSeek / Local catalog shares plain-generation admission and gene
 
 dsh / Hermes accept `base` / `tools` only when the selection can be represented in native configuration. They copy stdio / HTTP MCP servers and reject Chrome devices and unrepresentable per-tool approvals or filters with a reason. A successful launch does not imply those approvals are enabled.
 
-Since API 41, the standard `/api/spawn` applies the installer's `AGENTSTACK_CHILD_DEFAULT_TOOLS` to Claude, Codex, dsh and Hermes when both `base` and `tools` are omitted. NEW AGENT uses this path. The launcher evaluates defaults for the provider and final working directory, and reports any unavailable items it omits. Explicit selections take precedence. An empty `tools: {}` or `base: "default"` with no extra tools still passes `--base default`, as in API 8, to suppress installer defaults. Unavailable explicit tools stop the launch.
+Since API 41, the standard `/api/spawn` applies the installer's `AGENTSTACK_CHILD_DEFAULT_TOOLS` to Claude, Codex, dsh and Hermes when both `base` and `tools` are omitted. The launcher evaluates defaults for the provider and final working directory, and reports any unavailable items it omits. Explicit selections take precedence. An empty `tools: {}` or `base: "default"` with no extra tools still passes `--base default`, as in API 8, to suppress installer defaults. Unavailable explicit tools stop the launch.
 
 Since API 81, a successful delegated launch reports `tools_defaulted`, `browser_use`, `browser_mode`, and `computer_use`. Omitting `tools` sets `tools_defaulted: true` and keeps the existing launch behavior. The values describe tools assigned by ORRERY. `browser_use` is a boolean and `computer_use` is `off`, `view`, or `control`. Unconfirmed values are `null`. For an asynchronous launch, read the effective values from `result` in `GET /api/spawn-status` once the state is `ready`. The saved values also appear in `GET /api/agents`. Standalone and dry-run responses are unchanged.
 
@@ -1138,7 +1136,7 @@ curl -s 'http://127.0.0.1:8770/api/spawn-status?name=WindyFermi'
 {"ok":true,"name":"WindyFermi","state":"ready","age":9.4,"error":null,"detail":null,"result":{...}}
 ```
 
-`state` is `launching / ready / failed`. A `failed` record includes `error` and `detail`, the end of the launcher log, matching synchronous spawn. Records remain for 30 minutes, and an unknown name returns 404. Omitting `name` returns every retained record. NEW AGENT in both the dashboard and [ORRERY cockpit](https://github.com/gyroid-eth/orrery) uses this path, closing the modal immediately and showing the result in a toast. Calls without `async` continue to wait for the decision as before.
+`state` is `launching / ready / failed`. A `failed` record includes `error` and `detail`, the end of the launcher log, matching synchronous spawn. Records remain for 30 minutes, and an unknown name returns 404. Omitting `name` returns every retained record. New Agent in [ORRERY cockpit](https://github.com/gyroid-eth/orrery) uses this path, closing the launch screen immediately and reporting a failure afterwards. Calls without `async` continue to wait for the decision as before.
 
 `ready` means that the launcher completed its startup checks successfully and the tmux session exists. It does not guarantee that the first task has started. If Codex asks for folder trust outside the worktree created by this launch, the launcher leaves the question unanswered and reports `failed` (`cli_question`).
 

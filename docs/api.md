@@ -186,7 +186,7 @@ Temporary を使えるとき、`GET /api/spawn-names` の `browser.temporary_bro
 
 API 81 では、利用できない場合に `browser.temporary.reason`、`browser.harness_reasons`、`computer_use_reason` に理由を返します。Fresh の委任では Browser と Computer use の Off を明示できます。
 
-API 58 は、Mac と WSL で Chrome DevTools MCP の My Chrome を使うハーネスに応じて、`personal_browser_status` に `{reason, unavailable}` を返します。理由がある間、起動画面の自動選択は一時ブラウザー、利用できなければ Off になります。`unavailable: true` は接続先の Chrome が停止中か、リモートデバッグに接続できないことを示し、その場合だけ My Chrome を無効にします。Mac で Chrome が停止中の場合は `/Applications` と `~/Applications` を確認し、どちらにも Google Chrome が見つからなければインストール方法を案内します。確認の結果が更新されても、利用者が選んだ方式は保持します。
+API 58 は、Mac と WSL で Chrome DevTools MCP の My Chrome を使うハーネスに応じて、`personal_browser_status` に `{reason, unavailable}` を返します。理由がある間、cockpit の起動画面の自動選択は一時ブラウザー、利用できなければ Off になります。`unavailable: true` は接続先の Chrome が停止中か、リモートデバッグに接続できないことを示し、その場合だけ My Chrome を無効にします。Mac で Chrome が停止中の場合は `/Applications` と `~/Applications` を確認し、どちらにも Google Chrome が見つからなければインストール方法を案内します。確認の結果が更新されても、利用者が選んだ方式は保持します。
 
 API 72 は、macOS と WSL2 の通常運用で、project と Mail instance の両方の `GET /api/spawn-names` に `browser.personal` を追加します。`id` は保存済みの設定、`choices` は両ホストで選べるブラウザー ID と表示名、`status_by_harness` はハーネスごとの状態です。状態は `{state, reason, unavailable}` で、`absent`、`stopped`、`debugging`、`approval`、`ready`、`permission`、`interop`、`timeout`、`unknown` を返します。`approval` では起動でき、接続は利用者がブラウザー上で許可します。My Browser の表示にはこの項目を使います。従来のカタログと ID を省略した起動リクエストは従来どおりです。
 
@@ -201,8 +201,6 @@ API 49 は dsh・Hermes の子へ Chrome DevTools を渡せる起動フォルダ
 API33では `dynamic_models: true` / `model_source: server` の動的Localを追加します。pickerは設定した各endpointの `/v1/models` を明示取得し、静的検証・spawn POSTではmodel探索しません。各modelは生の `id`、任意の `display_name`、0始まり `url_index`、opaqueな `url_key`、`model_state`（`loaded` / `available` / `unloaded`）、`context` と由来 `context_source`（`server` / `override` / `default`）を持ちます。status欠損・未知・明示`unloaded`でも有効IDは選択できます。API 82から、`unloaded`は推論サーバーが最初のリクエスト時にロードする候補として扱い、Phoneは`Loads on first request`と表示します。自動ロードは推論サーバー側で有効にしてください。`Available` はロード済みの証明ではありません。URL別失敗は `endpoints[].reason` へ出し、取得失敗時に旧model行を現在値として返しません。URL・資格参照は公開catalogへ含めません。動的effortは未報告、helperはSame as mainです。実command生成・exact resumeでは選択URLだけを1回照合し、ID消失・取得失敗を拒否します。server modelの継続lockではありません。
 
 API 27ではnative接続の`id`と`kind`を分けます。`id`は設定した接続先そのもの（例：`strata`と`strata-epyc`）、`kind`は`deepseek`または`strata`です（OpenCode Go の接続 `opencode-go` は `deepseek`）。catalogが返した`id`を`POST /api/spawn`の`provider`へそのまま送り、選んだ`model`と`harness`も送ります。同じmodel IDでも接続IDが異なれば別の接続先です。`label`と`server`は表示用で、経路の判定には使いません。旧`deepseek`/`strata`はそのまま使えます。[複数接続の設定](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-configuration.md#native-connections)を参照してください。
-
-同梱 NEW AGENT も Model → Harness → Helper model → Effort の順で選択します。未操作・Use default では catalog が報告した有効な具体 effort を送り、既定が null・不明・候補外なら effort を省略します。候補先頭を既定と推測しません。effort 必須の provider でも catalog が既定を報告していれば画面はその値を選んだ状態で開き、既定が無ければ明示選択を要求します。Helper model は Same as main なら省略します。Terminal は未操作なら headless を省略して現行の起動方針を継承し、明示操作時だけ送ります。
 
 API 23 では、明示設定された DeepSeek (`provider=deepseek`) と Local (`provider=strata`, `locality=local`) も標準 spawn の候補です。モデルの `harnesses` にある `available` と `efforts` / `default_effort` / `effort_source` を使います。能力はローカルの検証済み cache 由来で、試運転の effort 設定を既定値へ転用しません。通常の catalog は managed task mode や attempt ID を要求しません。runtime 未準備や opt-in 無効の候補を起動可能とは表示しません。
 
@@ -304,11 +302,11 @@ server は正典 adjective から最大20候補をランダム順で検査し、
 {"error":"no available name found"}
 ```
 
-を HTTP 409 で返します。UI の SHUFFLE は local で名前を組み立てず、この endpoint で毎回再検証します。
+を HTTP 409 で返します。名前を手元で組み立てただけでは空きは分からないので、使う前に毎回この endpoint で確かめてください。
 
 ## GET `/api/fs/dirs`
 
-NEW AGENT の directory typeahead 用です。
+作業フォルダの入力候補用です。cockpit の New Agent とスマホのフォルダ選びが使います。
 
 ```bash
 curl -s 'http://127.0.0.1:8770/api/fs/dirs?path=/Users/me/code'
@@ -1058,7 +1056,7 @@ DeepSeek / Local の通常 catalog は、plain 世代の識別と generator の�
 
 dsh / Hermes では、選択を native config で表せる場合だけ `base` / `tools` を受け付けます。stdio / HTTP の MCP server を写し、Chrome device・表せない tool 単位の承認やフィルターは理由つきで拒否します。起動できたことを、それらの承認が有効になった意味にはしません。
 
-API 41 から、標準の `/api/spawn` で `base` と `tools` を両方省略すると、Claude・Codex・dsh・Hermes に installer の `AGENTSTACK_CHILD_DEFAULT_TOOLS` を適用します。NEW AGENT もこの経路を使います。launcher は最終の作業フォルダと provider に合わせて使えない既定の項目を外し、通知します。明示した選択を優先し、追加の道具を指定しない `tools: {}` や `base: "default"` は API 8 と同じく `--base default` を渡して installer の既定を抑止します。明示した道具が使えなければ起動を止めます。
+API 41 から、標準の `/api/spawn` で `base` と `tools` を両方省略すると、Claude・Codex・dsh・Hermes に installer の `AGENTSTACK_CHILD_DEFAULT_TOOLS` を適用します。launcher は最終の作業フォルダと provider に合わせて使えない既定の項目を外し、通知します。明示した選択を優先し、追加の道具を指定しない `tools: {}` や `base: "default"` は API 8 と同じく `--base default` を渡して installer の既定を抑止します。明示した道具が使えなければ起動を止めます。
 
 API 81 から、親付きの起動の成功応答は `tools_defaulted`、`browser_use`、`browser_mode`、`computer_use` を返します。`tools_defaulted` は `tools` を省略したときに `true` となり、従来の起動設定を適用します。値は ORRERY が渡した道具を示します。`browser_use` は真偽値、`computer_use` は `off` / `view` / `control` です。判定できない値は `null` で、非同期起動では `GET /api/spawn-status` の `ready` 時の `result` で確認できます。記録した値は `GET /api/agents` にも反映します。親なしの起動応答と dry-run は従来どおりです。
 
@@ -1151,7 +1149,7 @@ curl -s 'http://127.0.0.1:8770/api/spawn-status?name=WindyFermi'
 {"ok":true,"name":"WindyFermi","state":"ready","age":9.4,"error":null,"detail":null,"result":{...}}
 ```
 
-`state` は `launching / ready / failed`。`failed` のとき `error` と `detail`（launcher の末尾ログ）が入り、同期 spawn が返すものと同じ内容です。記録は 30 分保持し、未知の名前は 404 です。`name` を省略すると保持中の全件を返します。dashboard と [ORRERY cockpit](https://github.com/gyroid-eth/orrery) の NEW AGENT はこの経路を使い、modal を即閉じて結果を toast で出します。`async` を付けない呼び出しは従来どおり判定まで待ちます。
+`state` は `launching / ready / failed`。`failed` のとき `error` と `detail`（launcher の末尾ログ）が入り、同期 spawn が返すものと同じ内容です。記録は 30 分保持し、未知の名前は 404 です。`name` を省略すると保持中の全件を返します。[ORRERY cockpit](https://github.com/gyroid-eth/orrery) の New Agent はこの経路を使い、起動画面をすぐに閉じて、失敗したときは後から知らせます。`async` を付けない呼び出しは従来どおり判定まで待ちます。
 
 `ready` は launcher の起動チェックが正常に終わり、tmux セッションの存在を確認できた状態です。最初の仕事を開始したことまでは保証しません。今回の起動で作成した worktree 以外で Codex がフォルダの信頼確認を求めた場合は、自動応答せず `failed`（`cli_question`）になります。
 

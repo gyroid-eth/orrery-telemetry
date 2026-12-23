@@ -35,7 +35,7 @@ Ubuntu WSL 向けに、明示した Secret Service 参照を持つ Linux の静�
 
 provider ID は deepseek/strata/opencode-go、harness ID は dsh/hermes。manifest の同じ backend の正式 model を主と補助の候補に使い、generator の対応能力に従って公開します。未 opt-in は空配列、`legacy` / `fresh` 以外のモードは `unsupported_mode`、Mac/Linux 以外は `unsupported_platform` です。Linux では明示した Secret Service 参照と静的に準備された reader/runtime が必要です。私有 URL・account・実行 path を公開しません。
 
-設定が整って catalog に並んでも、起動や作業の成功は別に確かめます。Telemetry 同梱 NEW AGENT でも、catalog で available な DeepSeek / Local / OpenCode Go の model と Harness（dsh または Hermes）を選べます。cockpit を追加した環境の New Agent / Harness / Lineage と Mail の[通し確認](https://github.com/gyroid-eth/orrery/blob/master/docs/getting-started.md#5-しりとりで通しの確認をする)を参照してください。画面を使わない起動には [API reference](api.md) の provider・model・harness・親・認証の契約を使います。
+設定が整って catalog に並んでも、起動や作業の成功は別に確かめます。cockpit の New Agent では、catalog で available な DeepSeek / Local / OpenCode Go の model と Harness（dsh または Hermes）を選べます。New Agent / Harness / Lineage と Mail の[通し確認](https://github.com/gyroid-eth/orrery/blob/master/docs/getting-started.md#5-しりとりで通しの確認をする)を参照してください。画面を使わない起動には [API reference](api.md) の provider・model・harness・親・認証の契約を使います。
 
 `backends.<id>.allowed_workspaces` に物理絶対パスを指定すると、対象のフォルダに起動を限定します。Git リポジトリのルートを指定すると、Git に登録済みで同じ共通ディレクトリを使う worktree も許可します。空の配列では起動を拒否します。New agent は制限の有無を表示し、起動と再開では実際の作業フォルダを検証します。実行中のツールは別途設定した権限に従います。
 
@@ -49,7 +49,7 @@ New agent は OpenCode Go のモデル一覧を取得し、`deepseek-v4.1-flash`
 
 ## effort の能力と既定
 
-選択modelのharness entryがefforts/default_effort/effort_sourceを持ち、pickerと明示POSTの検証は同じentryを使います。harnessが能力を報告した場合はそれを優先し、報告が無いときだけmanifestの`efforts`/`default_effort`（接続全体）をfallbackに使います。modelごとに変えるときは`model_efforts`/`model_effort_defaults`で上書きします。値は`none`/`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`/`ultra`の語で、宣言外の値はspawn前に拒否します。SettingsのConnectionsで接続ごとのJSONを直せます（保存は該当キーだけ、直前のファイルはbackup）。同梱 NEW AGENT と追加の New Agent の画面では、未操作・Use default のとき、catalog が報告した有効な具体 effort を送り、既定が null・不明・候補外なら effort を省略します。候補先頭を既定と推測しません。API で effort 自体を省略した場合は、ハーネスの設定を保持します。provider共通配列は既定の利用可能harnessからの互換投影だけです。
+選択modelのharness entryがefforts/default_effort/effort_sourceを持ち、pickerと明示POSTの検証は同じentryを使います。harnessが能力を報告した場合はそれを優先し、報告が無いときだけmanifestの`efforts`/`default_effort`（接続全体）をfallbackに使います。modelごとに変えるときは`model_efforts`/`model_effort_defaults`で上書きします。値は`none`/`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`/`ultra`の語で、宣言外の値はspawn前に拒否します。SettingsのConnectionsで接続ごとのJSONを直せます（保存は該当キーだけ、直前のファイルはbackup）。cockpit の New Agent の画面では、未操作・Use default のとき、catalog が報告した有効な具体 effort を送り、既定が null・不明・候補外なら effort を省略します。候補先頭を既定と推測しません。API で effort 自体を省略した場合は、ハーネスの設定を保持します。provider共通配列は既定の利用可能harnessからの互換投影だけです。
 
 **dsh**: install/updateは保存済み又は指定した manifestのmodelを対象に、固定Node・runtimeのローカルresolveModelInfoから段と既定を取得します。鍵・profile・discovery・モデルAPIを使わず、runtime世代のevidence/effort-capabilities.jsonへ保存します。runtime/modelが変わったcache・取得失敗はunknown（null/null/unknown）。選択肢だけを無効にし、未指定の起動を妨げません。opt-in offでは取得/投影しません。
 
@@ -61,7 +61,7 @@ Hermes の公開既定は `default_effort=null` です。未指定や「Use defa
 
 旧manifestやprivate backendに残る試行low/highは利用者設定の移行対象です。installerはprivate設定を無断書換せず、標準起動の未指定 effort 経路はこれらをハーネス既定として投影しません。
 
-旧運用のダッシュボードから、実行中のdshとHermesの子のeffortを同じ会話で変更できます。対象モデルの経路とハーネスの両方で使える段を、APIで段が公開されているモデルの正式ID、OpenCode GoまたはLocalの起動時に取得した能力、接続設定の宣言から決めます。dshは子の`effort.json`に変更を書き、`agent/request`で次のリクエストに適用し、`llm/stream`で採用された値を記録します。Hermesはペインの入力ガード経由で、会話内に適用される`/reasoning`を送ります。effortを選択できない場合はカードに理由を表示します。Claude CodeとAntigravityは`/effort`、Codexは`/model --reasoning=`を使います。Claude CodeとAntigravityは利用者の既定も更新します。
+旧運用のダッシュボードから、実行中のdshとHermesの子のeffortを同じ会話で変更できます。対象モデルの経路とハーネスの両方で使える段を、APIで段が公開されているモデルの正式ID、OpenCode GoまたはLocalの起動時に取得した能力、接続設定の宣言から決めます。dshは子の`effort.json`に変更を書き、`agent/request`で次のリクエストに適用し、`llm/stream`で採用された値を記録します。Hermesはペインの入力ガード経由で、会話内に適用される`/reasoning`を送ります。effortを選択できない場合は agent の詳細に理由を表示します。Claude CodeとAntigravityは`/effort`、Codexは`/model --reasoning=`を使います。Claude CodeとAntigravityは利用者の既定も更新します。
 
 ## native の web_search
 
@@ -102,7 +102,7 @@ PR の検証は fake HTTP と偽の資格によるものです。実資格・実
 ## 現在の制限
 
 - **手動設定**: B（runtime 参照入りの非有効な例の配布）と A（既存 agent による非秘密設定の補助）は、[日本語 README](../examples/native-harnesses/README.md)・[English README](../examples/native-harnesses/README.en.md) に案内があります。コピー後の参照整合、本人の秘密入力と有効化承認が必要です。実資格・標準例を使う Mac / WSL の全 DeepSeek / Local × dsh / Hermes の組合せは通し受け入れ前で、共通 provider ログイン CLI はありません。
-- **OS と画面**: Mac に加え Linux の明示した Secret Service 経路を静的に検査しますが、実 Ubuntu WSL で確認済みなのは `OpenCode Go` × `dsh`（Secret Service 参照・実キーを使った子の起動、作業実行、ORRERY Mail の往復、終了まで）のみです。残りの5組（`OpenCode Go` × `Hermes`、`DeepSeek` × `dsh` / `Hermes`、`Local` × `dsh` / `Hermes`）および標準設定例からの新規導入・resume の通し受け入れは未確認で、Linux 全般の動作保証ではありません。既存 Claude Code / Codex CLI の WSL2 手順や同梱 NEW AGENT の候補表示を、API 経路全体の対応証拠にはしません。
+- **OS と画面**: Mac に加え Linux の明示した Secret Service 経路を静的に検査しますが、実 Ubuntu WSL で確認済みなのは `OpenCode Go` × `dsh`（Secret Service 参照・実キーを使った子の起動、作業実行、ORRERY Mail の往復、終了まで）のみです。残りの5組（`OpenCode Go` × `Hermes`、`DeepSeek` × `dsh` / `Hermes`、`Local` × `dsh` / `Hermes`）および標準設定例からの新規導入・resume の通し受け入れは未確認で、Linux 全般の動作保証ではありません。既存 Claude Code / Codex CLI の WSL2 手順や New Agent の候補表示を、API 経路全体の対応証拠にはしません。
 - **Local effort**: Hermes の manual 4段は要求を組み立てる能力です。実 Local server の受理・効果は未受け入れです。固定版は temperature を1、出力上限を budget+4096 以上にするため、context 制約で拒否される場合があります。fallback して会話が続いたことを、選んだ effort が効いた証拠にしません。
 - **Localの接続条件**: キーを保存・参照しない構成は現在非対応です。dshは固定adapterと互換のHTTP/HTTPS API、HermesはHTTPSと対応するAPI形式が必要です。キー不要・HTTPのみのサーバーを、任意のharnessでそのまま使えるものではありません。[初期設定の条件](https://github.com/gyroid-eth/orrery/blob/master/docs/native-setup.md#1-最初に使う組合せを選ぶ)を確認してください。
 - **記憶と resume**: Hermes の新しい子は project と canonical 名ごとの安定した独立 HOME を使い、正規 resume は保存 pin と exact native session ID を照合して同じ HOME を使います。旧共有 HOME の pin は `native_resume_legacy_profile` で停止し、旧データや pin は自動移行しません。合成 provider を使う実 CLI で native store の保存・同 HOME / ID の復帰・別子との非共有を確認しています。resume 時に最新 memory を初回 system prompt へ再注入するものではなく、実 provider・full Mail の通し受け入れは未完です。会話履歴の resume と memory の分離・復帰は別の確認です。

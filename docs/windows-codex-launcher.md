@@ -6,7 +6,7 @@ Community-maintained / experimental.
 [Issue #14](https://github.com/gyroid-eth/orrery-telemetry/issues/14) に対する PR1 は、事前登録済みの Codex child を専用の native Windows tmux server で起動するための実験的な境界です。
 Native Windows は ORRERY Telemetry の supported environment ではありません。
 Windows で検証する経路は WSL2 です。
-Dashboard の NEW AGENT / SPAWN は引き続き無効であり、この launcher も Dashboard SPAWN を有効にしません。
+Dashboard からの起動（`POST /api/spawn`）は引き続き非対応で、この launcher も有効にしません。
 
 この launcher は identity の登録、contact の確立、task の配信を行いません。
 parent agent は ORRERY Mail で child identity を事前登録し、contact と canonical task を準備してから、以下の command を実行します。
@@ -137,4 +137,4 @@ sign-in、trust、setup、approval、usage-limit の画面は blocked state で�
 focused regression run は `tests/windows/test_codex_launcher.py` を対象にします。
 このテストは native-Windows ACL、token handoff、proxy の bearer environment 処理、owned-process cleanup、kill-on-close job、PID reuse protection、readiness、runtime environment propagation を検証します。
 この結果は real smoke run とは別に記録されます。
-installer 全体、Codex App Bridge、Dashboard SPAWN、Mail history、native Windows 全体の成功を示すものではありません。
+installer 全体、Codex App Bridge、Dashboard からの起動、Mail history、native Windows 全体の成功を示すものではありません。

@@ -174,7 +174,7 @@ dsh backend mapとHermes profile mapには同じ接続IDを保持します。動
 
 dsh の選択モデル別 compaction 予算と固定 backend の扱いは [dsh compaction policy](../../docs/dsh-thin.md#compaction-の予算) を参照してください。
 
-静的検査は確認済みPythonで `hooks/harness_child.py validate --manifest <私有manifest> --harness <dsh|hermes> --backend <接続ID> --url-index <0始まり番号> --model <ID>`。通信・鍵取得はありません。通常の承認済み `--keep-mail --managed-spawn-config <manifest絶対path>` installを一度行い、両NEW AGENTをreloadします。一覧は既存資格参照で取得し、実起動・exact resumeのcommand直前には選択URLの `/v1/models` だけを1回照合します。ID消失・取得失敗は別modelへ移らず拒否します。catalogの `url_key` をPOST／launcherへ保持し、設定URLの変更・並べ替え時は再選択が必要です。exact resumeは元の接続・URL・modelを保持し、接続を移行した旧固定sessionは手動判断が必要です。通常手順で旧copyへ戻せるよう保存します。
+静的検査は確認済みPythonで `hooks/harness_child.py validate --manifest <私有manifest> --harness <dsh|hermes> --backend <接続ID> --url-index <0始まり番号> --model <ID>`。通信・鍵取得はありません。通常の承認済み `--keep-mail --managed-spawn-config <manifest絶対path>` installを一度行い、cockpitのNew Agentをreloadします。一覧は既存資格参照で取得し、実起動・exact resumeのcommand直前には選択URLの `/v1/models` だけを1回照合します。ID消失・取得失敗は別modelへ移らず拒否します。catalogの `url_key` をPOST／launcherへ保持し、設定URLの変更・並べ替え時は再選択が必要です。exact resumeは元の接続・URL・modelを保持し、接続を移行した旧固定sessionは手動判断が必要です。通常手順で旧copyへ戻せるよう保存します。
 
 公式一次資料にあるmodel一覧の例です。URLの例であり、全harnessへの互換保証ではありません。
 

@@ -14,7 +14,7 @@ This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https:
 
 ## Screen operation stays Off in WSL
 
-When the launch screen's screen operation (View / Control) stays Off, it is one of two things. The dashboard shows the reason on the launch screen when it cannot choose a socket in the user's desktop session.
+When screen operation on cockpit's launch screen (New Agent), View / Control, stays Off, it is one of two things. The launch screen shows the reason when the dashboard cannot choose a socket in the user's desktop session.
 
 **Causes**
 
