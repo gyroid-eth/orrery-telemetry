@@ -1342,7 +1342,7 @@ function voiceTarget(){
     window.OrreryMobileComposer?.voiceVisible?.()===false)return '';
  if(document.hidden||!sheet.open||tab!=='conversation'||!history||!enabled||!target||!choice||
     singleLineInput()||
-    (phase==='unknown'&&!receipt?.voiceSend)||document.documentElement?.dataset?.demoSync==='failed')return '';
+    (phase==='unknown'&&!receipt?.voiceSend))return '';
  if(window.frameElement?.closest('[hidden]'))return '';
  // Compaction and reconnects can change the history version. Keep the
  // last verified provider in the key until Reader confirms a new one.
