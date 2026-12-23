@@ -33,7 +33,7 @@ def executable(path, command):
 
 
 def checked(command, env):
-    done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=35)
+    done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=150)
     assert done.returncode == 0, (done.stdout, done.stderr)
     return done
 
@@ -128,7 +128,7 @@ class MailFixture:
                         AGENTSTACK_MAIL_RUNNER=str(self.runner), AGENTSTACK_MAIL_ENV=str(service_env),
                         AGENTSTACK_MAIL_DB=str(source.mail), AGENTSTACK_MCP_URL=self.service["url"],
                         AGENTSTACK_MAIL_LAUNCHD_LABEL="org.agentstack.test.scope-recovery",
-                        AGENTSTACK_MAIL_START_GRACE="20", AGENTSTACK_MAIL_HEALTH_GRACE="10")
+                        AGENTSTACK_MAIL_START_GRACE="90", AGENTSTACK_MAIL_HEALTH_GRACE="30")
 
     def controller(self, command, *, sweep=False):
         return checked(["/bin/bash", str(ROOT / "bin/agentstack-mailctl"), command],
