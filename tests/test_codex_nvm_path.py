@@ -270,6 +270,8 @@ def test_codex_launch_path_without_nvm_works_in_zsh_without_leaking_options(tmp_
         "unsetopt null_glob\n"
         + setup.stdout
         + '\nprintf "path=%s\\n" "$PATH"\n'
+        # Call it in this shell too: a leak from $(...) would not be visible here.
+        + 'codex_launch_path "" >/dev/null\n'
         + 'if [[ -o null_glob ]]; then echo "null_glob=on"; else echo "null_glob=off"; fi\n'
     )
     result = subprocess.run([zsh_path, "-eu", "-c", script_body], env=env, capture_output=True, text=True, timeout=20)
