@@ -260,8 +260,10 @@ rerun with another version. Run only one release process at a time.
 Review the generated diff and update the root `VERSION` to the same release
 version (including any same-day revision) in the release commit. The script deliberately does not change `VERSION`
 or the dashboard `API_GENERATION`: that generation changes only for API
-compatibility changes, not for assembling release notes. Check the release
-with:
+compatibility changes, not for assembling release notes. A change that raises
+it edits two places: `API_GENERATION` in `dashboard/server.py` and
+`SUPPORTED_APIS` in `integrations/chatgpt_mcp/src/orrery_chatgpt_mcp/model.py`.
+Docs do not repeat the current number. Check the release with:
 
 ```bash
 PYTHONPATH=. .venv/bin/python -m pytest -q tests/test_changelog_release.py tests/test_docs_consistency.py
@@ -270,6 +272,13 @@ PYTHONPATH=. .venv/bin/python -m pytest -q tests/test_changelog_release.py tests
 Commit `CHANGELOG.md`, `VERSION`, and the consumed fragment removals together.
 The PR adding a change edits only its own fragment; assembling notes is a
 release operation.
+
+## Where new code goes
+
+- Start a new feature in its own file when it shares no mutable state with the
+  existing file and borrows at most about eight names from it.
+- Such a file never imports `server`. Pass in what it needs.
+- Code that adds a value to an existing roster row stays in the file that builds the row.
 
 ## Shell compatibility (macOS bash 3.2)
 
@@ -345,9 +354,7 @@ build UI for it. Compose new elements from the tokens, the two typefaces, and
 the hierarchy described there; a new hue, a new face, or a literal colour is a
 regression. If what you need does not fit, open an issue with a screenshot
 before writing code. Include dark and light screenshots in the PR (light is
-one console call away, see the design document's light-theme section), and
-run `scripts/dashboard_theme_manifest.py --write` then `--check` after any
-CSS change so the embedded theme keeps applying.
+one console call away, see the design document's light-theme section).
 
 ## License of contributions
 

@@ -166,14 +166,7 @@ Two further things are affected by the theme, and both are already inside the ru
 - Effects that only mean something on a dark ground, such as scanlines, grain, vignettes, and glows, are toned down or removed on the light side (scanlines .035, grain .018, no vignette). Not adding new effects is the rule of §6
 - In light, amber is close to the ground in luminance and becomes unreadable as text. Using amber for attention and selection surfaces, not as a text colour, is the rule of §4. Current state: the ORD / RX keys, the selected tab, and the SPAWN label are amber text, which the light side keeps readable by swapping in a darker amber
 
-After changing CSS, regenerate and check the theme manifest. The cockpit matches a digest of telemetry's CSS before applying a theme, so a stale manifest means standalone dark looks fine while the embedded theme is refused:
-
-```bash
-python3 scripts/dashboard_theme_manifest.py --write
-python3 scripts/dashboard_theme_manifest.py --check
-```
-
-The mechanism is described under [Theme axis bridge in Dashboard](https://github.com/gyroid-eth/orrery/blob/master/docs/en/dashboard.md#theme-axis-bridge).
+No generated file needs updating after a CSS change. How the page receives theme axes (text size, tracking, glow and so on) from the cockpit is described under [Theme axis bridge in Dashboard](https://github.com/gyroid-eth/orrery/blob/master/docs/en/dashboard.md#theme-axis-bridge).
 
 ## 10. How to add UI
 
@@ -196,7 +189,6 @@ Before a visual change goes into a PR, look with your own eyes:
 4. New CSS contains no literal colours, no `Chakra Petch`, and none of the old names `--cyan` `--bone` `--void` `--line` (check with `grep`)
 5. The degraded states (no agents, empty mail, missing portrait, provider unreadable) are not blank
 6. Any overlay or control you added opens, operates, and closes with `Esc` from the keyboard alone (existing bays are clickable divs with no keyboard reachability yet; this is an acceptance condition for new work, not a guarantee about the existing screen)
-7. After changing CSS, run `scripts/dashboard_theme_manifest.py --write` and `--check`, and include the manifest diff in the PR (§9)
 
 ## Related documents
 

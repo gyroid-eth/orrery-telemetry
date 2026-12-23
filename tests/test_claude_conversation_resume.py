@@ -429,6 +429,7 @@ def test_jump_conversation_browser_only_leaves_mcp_empty(conversation_jump):
 ])
 def test_conversation_tools_reach_agents_response(conversation_jump, monkeypatch, tools, expected):
     name, runtime, launches = conversation_jump
+    runtime.chmod(0o700)
     options = {'tools': tools} if tools is not None else {}
     assert server.do_jump(name, open_terminal=False, **options)['ok']
     tmux_argv = launches[-1]
@@ -449,12 +450,14 @@ def test_conversation_tools_reach_agents_response(conversation_jump, monkeypatch
 
     server._card_local_tmux_value.cache_clear()
     monkeypatch.setattr(server, '_tmux', tmux)
+    monkeypatch.setattr(server, '_display_tmux_state', server.tmux_state)
+    monkeypatch.setattr(server, '_roster_tmux_observations', lambda *_: ({name: 'Ready'}, {}))
     monkeypatch.setattr(server, 'DB_PATH', str(runtime / 'absent.sqlite3'))
     monkeypatch.setattr(server, '_project_key', lambda: None)
     monkeypatch.setattr(server, 'agentmail_state', lambda: ({}, {}))
     for helper in ('_codex_app_runtimes', '_deliverables_index', '_name_substitutions', '_persistent_profiles', '_annotations'):
         monkeypatch.setattr(server, helper, dict)
-    monkeypatch.setattr(server, '_agent_runtime', lambda *_: {})
+    monkeypatch.setattr(server, '_agent_runtime', lambda *_, screen=None: {})
     monkeypatch.setattr(server, '_provider_stall_view', lambda *_: None)
 
     def fields():

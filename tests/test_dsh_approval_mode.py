@@ -284,9 +284,3 @@ def test_machine_dsh_default_applies_to_prepare(
         monkeypatch.setenv('AGENTSTACK_DSH_APPROVAL_MODE', configured)
     directory = harness_child.prepare(args)
     assert harness_child.read(directory / 'input.json')['dsh_approval_mode'] == expected
-
-
-def test_approval_control_preserves_the_dashboard_theme_inventory():
-    result = subprocess.run([sys.executable, str(ROOT / 'scripts/dashboard_theme_manifest.py'), '--check'],
-                            cwd=ROOT, text=True, capture_output=True, timeout=30)
-    assert result.returncode == 0, result.stdout + result.stderr

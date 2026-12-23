@@ -165,14 +165,7 @@ theme の差で影響が出る 2 点は、どちらも §4 と §6 の規則の�
 - 走査線、粒子、vignette、glow のような暗い地の上でしか意味を持たない演出は、light 側で弱めるか消してあります（走査線 .035、粒子 .018、vignette なし）。新しい演出を足さないのは §6 の規則どおりです
 - amber は light では地と輝度が近く、文字にすると読めなくなります。amber を「注意と選択」の面に使い文字色にしないのは §4 の規則どおりです。現状: ORD / RX のキー、選択中の tab、SPAWN の文字は amber で、light 側は暗い amber に差し替えて読めるようにしています
 
-CSS を変えたら theme manifest を更新して検査します。cockpit は telemetry の CSS の digest を照合して theme を当てるので、manifest が古いままだと単体の dark は正常でも埋め込み時に theme が拒否されます:
-
-```bash
-python3 scripts/dashboard_theme_manifest.py --write
-python3 scripts/dashboard_theme_manifest.py --check
-```
-
-仕組みの詳細は [Dashboard の Theme axis bridge](https://github.com/gyroid-eth/orrery/blob/master/docs/dashboard.md#theme-axis-bridge) にあります。
+CSS を変えたときに更新する生成ファイルはありません。cockpit から theme の軸（文字の大きさ、字間、glow など）を受け取る仕組みの詳細は [Dashboard の Theme axis bridge](https://github.com/gyroid-eth/orrery/blob/master/docs/dashboard.md#theme-axis-bridge) にあります。
 
 ## 10. UI を足すときの作法
 
@@ -195,7 +188,6 @@ visual change を PR にする前に、次を自分の目で見ます。
 4. 新しい CSS に literal な色、`Chakra Petch`、`--cyan` `--bone` `--void` `--line` の古い名前がない（`grep` で確かめる）
 5. agent がいない、mail が空、portrait が無い、provider が取れない、の各縮退が空白にならない
 6. 新しく足した overlay や control は keyboard だけで開き、操作し、`Esc` で閉じられる（既存の bay はクリック可能な div で、keyboard の到達性は未整備。新規分の受入条件であって既存画面の保証ではない）
-7. CSS を変えたら `scripts/dashboard_theme_manifest.py --write` と `--check` を通し、manifest の差分を PR に含める（§9）
 
 ## 関連文書
 

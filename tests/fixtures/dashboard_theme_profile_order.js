@@ -14,7 +14,7 @@
     return {data,applied,envelope:({requested:data.values,applied:applied.applied,axes:applied.axes||{},status:applied.ok?'applied':'rejected',reason:applied.reason})};
   };
   const reset=()=>profile(values());
-  const result={normal:[],zero:[],minimum:[],adversarial:{},profile:{}};
+  const result={normal:[],zero:[],minimum:[],profile:{}};
   result.profile.ready=await new Promise((resolve,reject)=>{
     const messages=[];
     const timeout=setTimeout(()=>{
@@ -34,6 +34,21 @@
     notifyThemeBridgeReady();
   });
 
+  /* A new value lands at once. Form controls carry their own transition, so an
+     axis that is not settled while motion is suspended makes them fade in. */
+  const dialog=document.getElementById('spawnmd');
+  dialog.classList.add('on');await waitFrame();
+  const motion=()=>{
+    for(const element of dialog.querySelectorAll('*'))void getComputedStyle(element).color;
+    return document.getAnimations()
+      .filter(item=>item.constructor.name==='CSSTransition').length;
+  };
+  for(const item of document.getAnimations())
+    if(item.constructor.name==='CSSTransition')item.finish();
+  result.motion={shown:dialog.getBoundingClientRect().height>0,before:motion(),
+    applied:await request('dim-contrast',1),after:motion()};
+  dialog.classList.remove('on');
+
   for(const axis of THEME_AXIS_NAMES){
     for(const value of [.25,.5,.75,1]){
       await reset();result.normal.push({axis,value,...await request(axis,value)});
@@ -46,75 +61,6 @@
   for(const axis of THEME_AXIS_NAMES){
     result.minimum.push({axis,...await request(axis,Number.MIN_VALUE)});await reset();
   }
-
-  const cssProperty=property=>property.replace(/[A-Z]/g,
-    letter=>`-${letter.toLowerCase()}`);
-  const visibleTokenTarget=()=>{
-    const entries=captureThemeAxisTokenEffectEntries('dim-contrast');
-    const index=entries.findIndex(entry=>entry.inViewport&&!entry.target.pseudo&&
-      entry.target.element!==document.documentElement&&entry.properties.length>0);
-    if(index<0)throw new Error('no visible generated token consumer');
-    return {entries,index,entry:entries[index]};
-  };
-  const installOverride=(entry,values,label)=>{
-    const element=entry.target.element;
-    const oldId=element.getAttribute('id');
-    element.id=`dashboard-theme-${label}`;
-    const style=document.createElement('style');
-    style.dataset.dashboardThemeAdversarial=label;
-    style.textContent=`#${element.id}{${entry.properties.map((property,index)=>
-      `${cssProperty(property)}:${values[index]}!important`).join(';')}}`;
-    document.head.appendChild(style);
-    return ()=>{
-      style.remove();
-      if(oldId===null)element.removeAttribute('id');else element.id=oldId;
-    };
-  };
-
-  /* B=1 membership is eligibility-only. A member already at the requested
-     endpoint remains in the denominator and counts as reached even though it
-     is not part of the changed set. */
-  {
-    await reset();
-    const {entries,index,entry}=visibleTokenTarget();
-    const expected=themeAxisExpectedEffectValues('dim-contrast',entries,1)[index];
-    const beforeMembership=entries.length;
-    const remove=installOverride(entry,expected,'already-endpoint');
-    const afterMembership=captureThemeAxisTokenEffectEntries('dim-contrast').length;
-    const applied=await request('dim-contrast',1);
-    result.adversarial.alreadyAtEndpoint={beforeMembership,afterMembership,
-      expected,applied};
-    await request('dim-contrast',null);remove();
-  }
-
-  /* A higher-specificity post-cascade override also creates the pre-apply
-     computed/token mismatch. Neither fact may shrink generated membership;
-     the request must fail attainment and restore the complete last-valid
-     state. */
-  {
-    const lastValid=await request('dim-contrast',.25);
-    const {entries,entry}=visibleTokenTarget();
-    const beforeMembership=entries.length;
-    const blockedValues=entry.properties.map(()=> 'rgb(1, 2, 3)');
-    const remove=installOverride(entry,blockedValues,'important-blocked');
-    const computedMismatch=entry.properties.map(property=>
-      getComputedStyle(entry.target.element)[property]);
-    const afterMembership=captureThemeAxisTokenEffectEntries('dim-contrast').length;
-    const rejected=await request('dim-contrast',1);
-    const rolledBackState=window.AGENTSTACK_THEME_AXIS_STATE();
-    remove();await waitFrame();
-    const afterRemoval=entry.properties.map(property=>
-      getComputedStyle(entry.target.element)[property]);
-    result.adversarial.importantAndPreapplyMismatch={lastValid,beforeMembership,
-      afterMembership,computedMismatch,rejected,rolledBackState,afterRemoval};
-    await request('dim-contrast',null);
-  }
-
-  const hidden=document.createElement('style');
-  hidden.textContent='html,body,body *{visibility:hidden!important}';
-  document.head.appendChild(hidden);
-  result.adversarial.hidden=await request('small-text',.5);
-  hidden.remove();await reset();
 
   /* Measure the two actual UI histories with public profile transactions.
      The immutable member IDs are captured once from fresh A, and every second
@@ -190,20 +136,14 @@
     after:afterDynamic};
   dynamic.remove();await reset();
 
-  /* Invalid and effect-rejected profiles preserve the complete last-valid
-     vector, while response envelopes stay complete and echo requestId. */
+  /* An invalid profile preserves the complete last-valid vector, while its
+     response envelope stays complete. */
   const lastValid=await profile(values(.25,.5));
   const invalidData={type:'agentstack-theme-profile',version:1,
     requestId:'dashboard-profile-invalid',values:values(1.001,.5)};
   const invalidApplied=await applyThemeProfileValues(invalidData.values);
   const invalidEnvelope=({requested:invalidData.values,applied:invalidApplied.applied,axes:invalidApplied.axes||{},status:invalidApplied.ok?'applied':'rejected',reason:invalidApplied.reason});
-  const profileHidden=document.createElement('style');
-  profileHidden.textContent='html,body,body *{visibility:hidden!important}';
-  document.head.appendChild(profileHidden);
-  const effectRejected=await profile(values(.75,.75));
-  profileHidden.remove();await waitFrame();
   result.profile.rollback={lastValid:lastValid.envelope,invalidEnvelope,
-    effectRejected:effectRejected.envelope,
     state:window.AGENTSTACK_THEME_AXIS_STATE()};
   await reset();
 

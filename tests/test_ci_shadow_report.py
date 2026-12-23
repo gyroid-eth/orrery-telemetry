@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import subprocess
@@ -8,6 +9,37 @@ from xml.etree import ElementTree
 import pytest
 
 from scripts import ci_shadow_report, ci_test_scope
+
+
+def test_public_results_omit_private_junit_fields_and_parameter_values(tmp_path, capsys):
+    report = tmp_path / "full.xml"
+    report.write_text(
+        '<testsuite hostname="private"><properties><property value="private"/></properties>'
+        '<testcase file="tests/test_a.py" classname="tests.test_a" name="test_x[private]" time="1.25">'
+        '<failure message="private">private</failure><system-out>private</system-out></testcase>'
+        '<testcase file="tests/test_a.py" classname="tests.test_a" name="test_x[other]">'
+        '<skipped message="private"/></testcase>'
+        '<testcase name="private/path" classname="/private"><error>private</error></testcase>'
+        '<testcase name="test_ok" classname="tests.test_b"/></testsuite>'
+    )
+    assert ci_shadow_report.main("--public-results", str(report)) == 0
+    raw = capsys.readouterr().out
+    assert "private" not in raw and "other" not in raw
+    rows = json.loads(raw)
+    assert rows == ci_shadow_report.public_results(report)
+    assert all(set(row) == {"name", "status", "seconds"} for row in rows)
+    assert [row["status"] for row in rows] == ["failed", "skipped", "failed", "passed"]
+    assert rows[0]["seconds"] == 1.25
+    assert rows[0]["name"].startswith("tests.test_a.test_x[")
+    assert rows[0]["name"] != rows[1]["name"]
+    assert rows[2]["name"].startswith("case[")
+
+
+@pytest.mark.parametrize("xml", ['<testsuite/>', '<testcase time="invalid"/>', '<bad'])
+def test_public_results_reject_incomplete_or_invalid_input(tmp_path, xml):
+    path = tmp_path / "full.xml"
+    path.write_text(xml)
+    assert ci_shadow_report.main("--public-results", str(path)) == 1
 
 
 @pytest.mark.parametrize("signal", [

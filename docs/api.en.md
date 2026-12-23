@@ -117,7 +117,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":85}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"resume_target_proof":true,"effort_change":true,"connection_efforts":true,"machine_resources":true,"scope_mode":"instance","mail_instance_id":"<mail-instance-id>","api":<api-generation>}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -129,9 +129,9 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 API 85 adds two loopback cockpit WebSocket routes over the existing authenticated Peer Mail relay, `/api/peer-relay/{machine}/voice/status` and `/api/peer-relay/{machine}/voice/ws`. Both require the `orrery-voice-v1` subprotocol. Update the sending dashboard, receiving Mail service and both cockpits. Phone access can stay off.
 
-The ChatGPT read-only adapter supports standard API generations 37–50, 52, 53 and 55–85. It checks the generation before reading the selected scope.
+The API generations the ChatGPT read-only adapter supports are listed in [`SUPPORTED_APIS`](../integrations/chatgpt_mcp/src/orrery_chatgpt_mcp/model.py). It checks the generation before reading the selected scope.
 
-Before upgrading the Dashboard to API 85, update and restart the bundled MCP adapter. Older adapters that only support up to API 84 stop even read-only roster access on API 85.
+Before upgrading the Dashboard, update and restart the bundled MCP adapter. An older adapter stops even read-only roster access on a newer API generation it does not support.
 
 | Adapter and Dashboard | Result |
 |---|---|

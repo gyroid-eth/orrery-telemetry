@@ -58,8 +58,7 @@ The core train copies the live data/archive/tool-body seam into the renamed
 package and publishes exactly the versioned tools named by the contract
 through a fail-closed
 FastMCP subclass. MCP resources and non-compatibility upstream tools are not
-published. Their bodies remain internal only until the differential train can
-prove that pruning them does not break macro or storage dependencies.
+published. Their bodies have also been removed from the source.
 
 Because no roster resource is published, tool descriptions direct callers to
 the identity assigned by the ORRERY Telemetry runtime or returned by

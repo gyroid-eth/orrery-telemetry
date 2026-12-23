@@ -226,7 +226,8 @@ def test_agents_roster_exports_the_verified_dsh_binding(binding, monkeypatch, cr
 
 
 def test_deferred_history_keeps_the_observed_owner_on_same_name_reregistration(binding, monkeypatch):
-    for name in ("tmux_state", "_codex_app_runtimes", "_deliverables_index",
+    # Deferred answers can read the display inventory directly, bypassing tmux_state.
+    for name in ("tmux_state", "_display_tmux_state", "_codex_app_runtimes", "_deliverables_index",
                  "_name_substitutions", "_annotations", "_persistent_profiles"):
         monkeypatch.setattr(server, name, lambda: {})
     monkeypatch.setattr(server, "_resume_capability", lambda *args, **kwargs: "not_required")

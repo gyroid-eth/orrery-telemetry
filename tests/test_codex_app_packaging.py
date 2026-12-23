@@ -1055,24 +1055,26 @@ def test_clean_home_install_uninstall_reinstall(tmp_path):
                 ),
             ]
         )
-    strict_config = subprocess.run(
-        [
-            codex_binary,
-            "exec",
-            "resume",
-            "--strict-config",
-            *approval_args,
-            "--skip-git-repo-check",
-            "00000000-0000-0000-0000-000000000000",
-            "configuration probe",
-        ],
-        env=environment,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    def probe(*extra):
+        return subprocess.run(
+            [
+                codex_binary, "exec", "resume", "--strict-config",
+                *approval_args, *extra, "--skip-git-repo-check",
+                "00000000-0000-0000-0000-000000000000", "configuration probe",
+            ],
+            env=environment, input="", capture_output=True, text=True, check=False,
+        )
+
+    # Confirm strict parsing still runs before login or rollout lookup.
+    invalid = probe("-c", "unknown_orrery_test_key=true")
+    assert invalid.returncode != 0
+    assert "unknown_orrery_test_key" in invalid.stderr, invalid.stderr
+    strict_config = probe()
     assert strict_config.returncode != 0
-    assert "no rollout found" in strict_config.stderr
+    # Newer CLIs check login before looking up a missing rollout in a clean home.
+    assert any(reason in strict_config.stderr for reason in (
+        "no rollout found", "Not logged in.",
+    )), strict_config.stderr
     assert "configuration" not in strict_config.stderr.lower()
     cached = (
         home

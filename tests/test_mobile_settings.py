@@ -539,8 +539,20 @@ else:
 
 
 def apply_from(legacy_python, command=MOBILE_COMMAND):
+    child_env = os.environ.copy()
+    if sys.platform == 'linux':
+        # execv starts a fresh interpreter, losing env's launchd monkeypatch.
+        # Keep the real candidate selection, interpreter path and plist writer.
+        hooks = legacy_python.parent / 'launchd-fixture'
+        hooks.mkdir(exist_ok=True)
+        (hooks / 'sitecustomize.py').write_text(
+            'from dashboard import mobile_systemd\n'
+            'mobile_systemd.uses_systemd = lambda: False\n'
+        )
+        child_env['PYTHONPATH'] = os.pathsep.join((str(hooks), str(REPO)))
     return subprocess.run(
         [str(legacy_python), str(command), 'apply'],
+        env=child_env,
         input=json.dumps({'access': True, 'owner_login': OWNER, 'public_origin': ORIGIN}),
         capture_output=True, text=True, timeout=15,
     )

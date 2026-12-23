@@ -184,10 +184,11 @@ def test_documentation_indexes_cover_the_actual_tree() -> None:
     assert checker["check"](ROOT) == []
 
 
-def test_api_docs_state_the_served_api_generation_and_when_it_changes() -> None:
-    # 2026-09-30: ORRERY cockpit decides whether orrery-telemetry is new
-    # enough from `api`, not from the release date, so the docs must show the
-    # generation the server really serves and the rule for raising it.
+def test_api_generation_lives_only_in_the_server_and_the_adapter() -> None:
+    # ORRERY cockpit decides whether orrery-telemetry is new enough from `api`,
+    # not from the release date, so the docs must state the rule for raising it.
+    # They must not repeat the current number: every raise then edited four
+    # more files, and parallel branches conflicted in each of them.
     import ast
 
     from integrations.chatgpt_mcp.src.orrery_chatgpt_mcp.model import SUPPORTED_APIS
@@ -202,8 +203,12 @@ def test_api_docs_state_the_served_api_generation_and_when_it_changes() -> None:
     assert all(generation in versions for versions in SUPPORTED_APIS.values())
     for rel, rule in (("docs/api.md", "互換の世代"), ("docs/api.en.md", "compatibility generation")):
         doc = _read(rel)
-        assert f'"api":{generation}}}' in doc, f"{rel} shows another api generation"
         assert rule in doc and "CHANGELOG" in doc, f"{rel} does not say when api goes up"
+    for rel in ("docs/api.md", "docs/api.en.md",
+                "integrations/chatgpt_mcp/README.md", "integrations/chatgpt_mcp/README.en.md"):
+        doc = _read(rel)
+        assert "SUPPORTED_APIS" in doc, f"{rel} does not say where the supported generations are"
+        assert not re.search(r'"api":\s*\d|API (?:generations )?\d+–\d+', doc), f"{rel} repeats the current api generation"
 
 
 def test_protection_setting_is_documented_across_launch_and_agent_guides() -> None:

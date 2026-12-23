@@ -41,9 +41,11 @@ Implemented in the core extraction:
 - MCP provider identity and both client keys use `orrery-mail`; service labels,
   environment namespace, port, database, archive, and signal roots remain
   isolated from predecessor defaults;
-- only AgentStack's audited compatibility surface is published (25 tools);
-- live-derived tool bodies remain temporarily internal until differential
-  tests permit removal of the non-compatibility bodies;
+- only AgentStack's audited surface is published (28 tools: 25 compatibility
+  tools, `show_files`, and the 2 Peer Mail tools);
+- the live-derived bodies of tools and resources outside that surface have been
+  removed; `contract.py` still records the names of the predecessor's tools
+  that stay unpublished;
 - machine-specific daemons, HTTP UI, and presentation policy are excluded;
 - model normalization remains temporarily because it affects compatibility
   responses from registration, whois, and session macros;
