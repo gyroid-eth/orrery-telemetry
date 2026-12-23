@@ -1401,6 +1401,16 @@ def test_real_touch_swipes_switch_between_conversation_and_terminal(phone):
     wait("document.querySelector('.reader-bar [aria-label=Conversation]').getAttribute('aria-pressed')==='true'")
 
 
+def test_real_touch_still_scrolls_wide_code_sideways(phone):
+    client,js,_,_=phone
+    y=js("""(()=>{const pre=document.querySelector('.conversation-code pre');pre.textContent='very_long_command_'+'x'.repeat(300);
+      pre.scrollIntoView({block:'center'});const r=pre.getBoundingClientRect();return (r.top+r.bottom)/2})()""")
+    touch_swipe(client,(300,y),(120,y+2))
+    time.sleep(.3)
+    assert js("document.querySelector('.conversation-code pre').scrollLeft")>100
+    assert js("document.querySelector('.reader-bar [aria-label=Conversation]').getAttribute('aria-pressed')")=='true'
+
+
 @pytest.mark.parametrize('kind',['vertical','short','diagonal','left-edge','right-edge','selection','horizontal-code'])
 def test_reader_swipe_ignores_other_gestures_and_scrollable_content(phone,kind):
     _,js,_,_=phone
