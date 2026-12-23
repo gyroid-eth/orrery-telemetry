@@ -94,8 +94,7 @@
   .gauge .bar i{display:block;height:100%;width:0;transition:width .6s ease}
   .gauge.run .v{color:var(--amber);text-shadow:var(--glow-a)}
   .gauge.run .bar i{background:var(--amber);box-shadow:var(--glow-a)}
-  .gauge.idle .v{color:var(--bone-dim)}
-  .gauge.idle .bar i{background:var(--bone-dim)}
+
   .gauge.tot .v{color:var(--cyan);text-shadow:var(--glow-c)}
   .gauge.tot .bar i{background:var(--cyan);width:100%;box-shadow:var(--glow-c)}
   .mail-health{display:flex;align-items:center;gap:5px;font-size:11px;
@@ -112,18 +111,7 @@
   .mail-health[data-status="red"] .mh-dot{background-color:var(--alert);animation:mh-pulse 1.2s infinite}
   @keyframes mh-pulse{0%,100%{opacity:1}50%{opacity:.3}}
   .spacer{flex:1}
-  .controls{display:flex;align-items:center;gap:16px}
-  .field{position:relative}
-  .field::before{content:"▸";position:absolute;left:11px;top:50%;
-    transform:translateY(-50%);color:var(--amber);font-size:11px}
-  input[type=search]{
-    font-family:"IBM Plex Mono";font-size:12px;color:var(--bone);
-    background:rgba(0,0,0,.4);border:1px solid var(--line);
-    padding:9px 13px 9px 28px;width:240px;outline:none;
-    letter-spacing:1px;clip-path:polygon(0 0,100% 0,100% 100%,8px 100%,0 calc(100% - 8px))}
-  input[type=search]::placeholder{color:var(--bone-dim);letter-spacing:1px}
-  input[type=search]:focus{border-color:var(--cyan);
-    box-shadow:0 0 0 1px var(--cyan),0 0 18px rgba(54,232,255,.25)}
+
   .tog{display:flex;align-items:center;gap:8px;cursor:pointer;
     font-size:10px;letter-spacing:1.5px;color:var(--bone-dim);
     text-transform:uppercase;user-select:none}
@@ -134,7 +122,6 @@
   .tog input:checked{border-color:var(--amber)}
   .tog input:checked::after{left:19px;background:var(--amber);
     box-shadow:var(--glow-a)}
-  /* history range — how far back the DECK reaches for gone / retired agents */
   .seg{display:flex;align-items:stretch;height:33px;border:1px solid var(--line);
     background:rgba(0,0,0,.4)}
   .seg button{font-family:"IBM Plex Mono";font-size:10px;letter-spacing:1.5px;
@@ -145,124 +132,13 @@
   .seg button:focus-visible{outline:1px solid var(--cyan);outline-offset:-1px}
   .seg button[aria-checked="true"]{color:var(--amber);background:rgb(var(--theme-accent-rgb)/.10);
     box-shadow:inset 0 -2px 0 var(--amber)}
-  .state .hint{display:block;margin-top:14px;font-size:11px;letter-spacing:1px;
-    color:var(--bone-dim)}
-  .state .hint a{color:var(--amber);text-decoration:underline dotted;cursor:pointer}
 
-  /* ── deck grid ───────────────────────────────────────────── */
   main{padding:26px 26px 0;
     display:grid;gap:13px;
     grid-template-columns:repeat(auto-fill,minmax(440px,1fr))}
-  .sector{
-    grid-column:1/-1;display:flex;align-items:center;gap:14px;
-    margin:20px 2px 4px;font-family:"Chakra Petch",sans-serif;
-    font-weight:600;font-size:11px;letter-spacing:4px;
-    text-transform:uppercase;color:var(--amber)}
-  .sector::before{content:"";width:7px;height:7px;background:var(--amber);
-    transform:rotate(45deg);box-shadow:var(--glow-a)}
-  .sector::after{content:"";flex:1;height:1px;
-    background:linear-gradient(90deg,var(--line),transparent)}
-  .sector u{text-decoration:none;color:var(--bone-dim);font-weight:400;
-    font-family:"IBM Plex Mono";letter-spacing:2px}
 
-  .bay{
-    position:relative;background:var(--panel);
-    border:1px solid var(--line);
-    padding:14px 17px 13px;cursor:pointer;
-    clip-path:polygon(0 0,calc(100% - 16px) 0,100% 16px,100% 100%,16px 100%,0 calc(100% - 16px));
-    transition:transform .12s ease,background .15s ease;
-    display:flex;flex-direction:column;gap:9px;
-    --edge:var(--line);
-  }
-  .bay::before{content:"";position:absolute;inset:0;
-    border:1px solid transparent;pointer-events:none;
-    clip-path:inherit;transition:.18s;
-    box-shadow:inset 0 0 0 1px var(--edge)}
-  .bay::after{content:"";position:absolute;top:0;left:0;width:16px;height:16px;
-    border-top:2px solid var(--amber);border-left:2px solid var(--amber);
-    opacity:.55;transition:.18s}
-  .bay:hover{transform:translateY(-2px);background:rgba(54,232,255,.035);--edge:var(--cyan)}
-  .bay:hover::after{border-color:var(--cyan);opacity:1;
-    filter:drop-shadow(var(--glow-c))}
-  .bay:active{transform:translateY(0) scale(.997)}
-  .bay.cat-idle,.bay.cat-infra,.bay.cat-warmup{opacity:.5}
-  .bay.cat-idle:hover,.bay.cat-infra:hover,.bay.cat-warmup:hover{opacity:.85}
-  /* Context remaining: quiet hairline, amber only as pressure rises. */
-  .bay .ctxline{height:2px;background:rgba(236,229,214,.08);
-    overflow:hidden;pointer-events:none;border-radius:2px;
-    margin:-1px 0}
-  .bay .ctxline i{display:block;height:100%;width:0;
-    transition:width .6s ease;border-radius:2px;
-    background:linear-gradient(90deg,var(--bone-dim),var(--bone))}
-  .bay .ctxline.ctx-mid i{
-    background:linear-gradient(90deg,var(--bone-dim),var(--amber))}
-  .bay .ctxline.ctx-lo i{background:var(--amber)}
-  /* KILL ボタン｜finished/gone カードのみ。2段クリック (arm → confirm) */
-  .bay .killbtn{
-    flex:none;height:17px;
-    border:1px solid rgba(255,90,77,.28);
-    background:rgba(255,90,77,.045);
-    color:rgba(200,150,145,.65);
-    font-family:"IBM Plex Mono",monospace;
-    font-size:8px;font-weight:700;letter-spacing:1.8px;
-    text-transform:uppercase;cursor:pointer;
-    padding:0 7px;line-height:15px;
-    transition:color .12s,background .12s,border-color .12s,box-shadow .12s}
-  .bay .killbtn:hover{color:var(--void);background:#ff5a4d;
-    border-color:#ff5a4d;box-shadow:0 0 8px rgba(255,90,77,.4)}
-  .bay.arming{--edge:#ff5a4d;background:rgba(80,20,16,.22);
-    animation:armpulse .8s ease-in-out infinite}
-  .bay.arming::after{border-color:#ff5a4d;opacity:.95;
-    filter:drop-shadow(0 0 4px rgba(255,90,77,.5))}
-  .bay.arming .killbtn{color:#ffd0c8;border-color:#ff5a4d;
-    background:rgba(80,20,16,.6);letter-spacing:1.5px;padding:0 8px;}
   @keyframes armpulse{0%,100%{box-shadow:none}
     50%{box-shadow:0 0 14px rgba(255,90,77,.35)}}
-  .bay.killing{opacity:.65;pointer-events:none}
-  /* EXIT 2段確認 */
-  .bay.exit-arming{--edge:rgb(var(--theme-accent-rgb)/.8);background:rgba(40,28,0,.22);
-    animation:exitarmpulse .8s ease-in-out infinite}
-  .bay.exit-arming::after{border-color:var(--amber);opacity:.85;
-    filter:drop-shadow(0 0 4px rgb(var(--theme-accent-rgb)/.45))}
-  .bay.exit-arming .exitbtn{color:var(--void);background:var(--amber);
-    border-color:var(--amber);letter-spacing:1.5px;padding:0 8px;}
-  @keyframes exitarmpulse{0%,100%{box-shadow:none}
-    50%{box-shadow:0 0 14px rgb(var(--theme-accent-rgb)/.3)}}
-  .bay.removing{animation:bayremove .5s ease-in forwards;
-    pointer-events:none}
-  @keyframes bayremove{
-    0%{opacity:1;transform:scale(1)}
-    100%{opacity:0;transform:scale(.85);max-height:0;
-      margin:0;padding:0;border-width:0}}
-  /* EXIT ボタン（running エージェント用 — .foot 右端インライン） */
-  .bay .exitbtn{
-    flex:none;height:17px;
-    border:1px solid rgb(var(--theme-accent-rgb)/.32);
-    background:rgb(var(--theme-accent-rgb)/.055);
-    color:rgb(var(--theme-accent-rgb)/.72);
-    font-family:"IBM Plex Mono",monospace;
-    font-size:8px;font-weight:700;letter-spacing:1.8px;
-    text-transform:uppercase;cursor:pointer;
-    padding:0 7px;line-height:15px;
-    transition:color .12s,background .12s,border-color .12s,box-shadow .12s}
-  /* 直前に EXIT したカードが消えて詰まった直後: 押しても受け付けないことを見せる */
-  body.exit-settling .bay .exitbtn{opacity:.35;cursor:not-allowed}
-  .bay .exitbtn:hover{
-    color:var(--void);background:var(--amber);
-    border-color:var(--amber);
-    box-shadow:0 0 8px rgb(var(--theme-accent-rgb)/.45)}
-  .bay.exiting{opacity:.65;pointer-events:none}
-  /* WORK カード｜全体にごく薄い黄tint＋上端コーナーを鮮やか琥珀に */
-  .bay.st-work{background:linear-gradient(135deg,
-    rgb(var(--theme-accent-rgb)/.055), rgb(var(--theme-accent-rgb)/.018) 60%)}
-  .bay.st-work::after{border-color:var(--amber);opacity:.95;
-    filter:drop-shadow(0 0 6px rgb(var(--theme-accent-rgb)/.55))}
-  /* ASK カード｜要対応の控えめ強調（network のバウンスより遥かに静か） */
-  .bay.st-ask{--edge:#ff5a4d;background:rgba(60,16,12,.18);
-    animation:bayaskpulse 1.6s ease-in-out infinite}
-  .bay.st-ask::after{border-color:#ff5a4d;opacity:.95}
-  @keyframes bayaskpulse{0%,100%{box-shadow:none}
-    50%{box-shadow:0 0 14px rgba(255,90,77,.28)}}
 
   .top{display:flex;align-items:flex-start;gap:13px}
   .port{width:56px;height:56px;flex:none;position:relative;
@@ -274,77 +150,24 @@
   .port::after{content:"";position:absolute;inset:0;pointer-events:none;
     background:repeating-linear-gradient(0deg,rgba(0,0,0,.28) 0 1px,
       transparent 1px 3px);mix-blend-mode:multiply}
-  .bay:hover .port{border-color:var(--cyan);
-    box-shadow:0 0 12px rgba(54,232,255,.25)}
-  .port .pna{width:100%;height:100%;display:flex;align-items:center;
-    justify-content:center;font-family:"Chakra Petch",sans-serif;
-    font-weight:700;font-size:18px;letter-spacing:1px;color:var(--bone-dim)}
-  /* Registered under a name we did not ask for. Marked, not hidden. */
-  .subst-note{font-size:10px;letter-spacing:.4px;color:var(--amber,#ffb454);
-    opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .idcol{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
-  .idrow{display:flex;align-items:center;gap:9px}
+
   .chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-  .led{width:10px;height:10px;flex:none;border-radius:50%;
-    background:var(--bone-dim);box-shadow:0 0 0 3px rgba(255,255,255,.03)}
-  .led.on{background:var(--amber);
-    box-shadow:0 0 0 3px rgb(var(--theme-accent-rgb)/.12),0 0 10px var(--amber),
-      0 0 22px rgb(var(--theme-accent-rgb)/.6);
-    animation:pulse 2.4s ease-in-out infinite}
+
   @keyframes pulse{0%,100%{opacity:1}50%{opacity:.55}}
   .nm{font-family:"Chakra Petch",sans-serif;font-weight:700;font-size:17px;
     letter-spacing:1.4px;color:var(--bone)}
-  .bay:hover .nm{color:#fff}
-  /* provider logo (deck): claude / openai のロゴを name の左に並べる。
-     SVG は bone カラーで再着色済み。running 中は amber glow + pulse で
-     status LED の役割を兼ねる（LED と logo を統合）。 */
-  .idrow .prov-logo{width:13px;height:13px;flex:none;opacity:.55;
-    object-fit:contain;transition:opacity .2s,filter .25s}
-  .idrow .prov-logo.on{opacity:.7;
-    filter:drop-shadow(0 0 3.5px var(--amber))
-           drop-shadow(0 0 8px rgb(var(--theme-accent-rgb)/.32));
-    animation:provPulse 2.8s ease-in-out infinite}
-  @keyframes provPulse{0%,100%{opacity:.7}50%{opacity:.57}}
-  .bay:hover .idrow .prov-logo{opacity:1}
-  .bay.cat-finished .idrow .prov-logo,
-  .bay.cat-gone .idrow .prov-logo{opacity:.4}
-  .bay.cat-retired .idrow .prov-logo{opacity:.28}
+
   .chip{font-size:9.5px;letter-spacing:1.5px;color:var(--bone-dim);
     border:1px solid var(--line-soft);padding:2px 7px;text-transform:uppercase;
     white-space:nowrap}
-  .chip.att{color:var(--cyan);border-color:rgba(54,232,255,.3);
-    text-shadow:0 0 8px rgba(54,232,255,.5)}
-  .chip.cat{color:var(--amber);border-color:var(--line)}
+
   .chip.imp{color:var(--alert);border-color:rgba(255,77,58,.4);
     text-shadow:0 0 8px rgba(255,77,58,.5)}
   .chip.dv{color:var(--amber);border-color:var(--line);
     background:rgb(var(--theme-accent-rgb)/.06)}
   .chip.win{color:var(--cyan);border-color:rgba(54,232,255,.22);
     background:rgba(54,232,255,.05)}
-  /* 状態 LED（カード右上）｜work=黄点滅 / wait=微弱 / ask=赤点滅 */
-  .bay .stind{position:absolute;top:11px;right:15px;
-    display:flex;align-items:center;gap:7px;
-    font-family:"IBM Plex Mono",monospace;font-size:10px;
-    letter-spacing:1.6px;text-transform:uppercase;
-    pointer-events:none;z-index:2}
-  .bay .stind .led-sq{display:inline-block;width:9px;height:9px;
-    background:currentColor;box-shadow:0 0 6px currentColor}
-  .bay .stind.work{color:var(--amber)}
-  .bay .stind.work .led-sq{animation:workblink 1s steps(1) infinite}
-  @keyframes workblink{0%,49%{opacity:1}50%,100%{opacity:.15}}
-  .bay .stind.work .t{color:#ffd98a;font-weight:600;
-    text-shadow:0 0 8px rgb(var(--theme-accent-rgb)/.55)}
-  .bay .stind.wait{color:var(--bone-dim);opacity:.55;font-weight:500}
-  .bay .stind.ask{color:#ff5a4d;font-weight:700;letter-spacing:2px;
-    animation:askbadge 1s ease-in-out infinite}
-  .bay .stind.ask .led-sq{animation:askbadge .6s steps(1) infinite}
-  @keyframes askbadge{0%,100%{opacity:.55}50%{opacity:1}}
-  .bay .stind.stalled{color:var(--amber);font-weight:700;letter-spacing:2px}
-  .bay .stind.stalled .led-sq{animation:askbadge 1.6s ease-in-out infinite}
-  .bay .stind.question{color:var(--cyan);font-weight:700;letter-spacing:2px;
-    animation:qblink .9s steps(1) infinite}
-  .bay .stind.question .led-sq{animation:qblink .9s steps(1) infinite}
-  @keyframes qblink{0%,49%{opacity:1}50%,100%{opacity:.2}}
+
   .jump{margin-left:auto;flex:none;cursor:pointer;
     font-family:"Chakra Petch",sans-serif;font-weight:700;font-size:11px;
     letter-spacing:2px;color:var(--cyan);background:rgba(54,232,255,.06);
@@ -358,29 +181,19 @@
     border-left:2px solid var(--amber);padding:7px 11px;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
     display:flex;align-items:center;gap:8px}
-  .live .g{flex:none}   /* スピナーグリフは本文色のまま（装飾しない） */
-  .live.standby{color:var(--bone-dim);border-color:var(--line-soft);
-    font-style:italic;letter-spacing:1px}
+  .live .g{flex:none}
   .caret{display:inline-block;width:7px;height:13px;background:var(--amber);
     margin-left:2px;animation:blink 1.05s steps(1) infinite;
     vertical-align:-2px;box-shadow:var(--glow-a)}
   @keyframes blink{50%{opacity:0}}
 
-  .kv{display:flex;gap:10px;font-size:11.5px;align-items:flex-start;
-    line-height:1.5}
-  .kv b{flex:none;width:34px;color:var(--amber);font-weight:600;
-    font-size:9.5px;letter-spacing:1.5px;text-transform:uppercase;
-    padding-top:2px}
-  .kv span{color:#c8c2b1}
   .foot{display:flex;align-items:center;justify-content:space-between;
     border-top:1px solid var(--line-soft);padding-top:9px;margin-top:1px;
     font-size:10px;letter-spacing:1.5px;color:var(--bone-dim);
     text-transform:uppercase;gap:6px}
-  .foot-left{display:flex;align-items:center;gap:9px;flex-wrap:wrap;flex:1;min-width:0}
+
   .foot s{text-decoration:none;color:var(--amber);opacity:.7}
   .foot .dim{opacity:.6}
-  .foot .interaction-headless{color:var(--amber);padding-left:9px;
-    border-left:1px solid var(--line);white-space:nowrap}
 
   /* ── states ──────────────────────────────────────────────── */
   .state{grid-column:1/-1;text-align:center;padding:90px 20px;
@@ -461,395 +274,6 @@
     #edrawer{transition:none}
   }
 
-  /* ── + NEW AGENT button (header toolbar) ──────────────────── */
-  .newbtn{font-family:"Chakra Petch",sans-serif;font-weight:700;
-    font-size:11px;letter-spacing:2.5px;color:var(--amber);
-    background:rgb(var(--theme-accent-rgb)/.04);border:1px solid var(--amber);
-    padding:8px 14px;cursor:pointer;text-transform:uppercase;
-    transition:.16s;display:inline-flex;align-items:center;gap:7px;
-    clip-path:polygon(0 0,calc(100% - 8px) 0,100% 8px,100% 100%,8px 100%,0 calc(100% - 8px));
-    position:relative}
-  .newbtn .nb-plus{font-family:"IBM Plex Mono",monospace;font-weight:700;
-    color:var(--amber);transition:.16s;font-size:14px;line-height:1}
-  .newbtn:hover{background:var(--amber);color:var(--void);
-    box-shadow:var(--glow-a)}
-  .newbtn:hover .nb-plus{color:var(--void)}
-  .newbtn.busy{pointer-events:none;opacity:.6}
-  .newbtn.busy .nb-plus{animation:newbtn-pulse 1s ease-in-out infinite}
-  @keyframes newbtn-pulse{0%,100%{opacity:.4}50%{opacity:1}}
-
-  /* ── spawn modal (control-room console) ───────────────────── */
-  #spawnmd{position:fixed;inset:0;z-index:120;display:none;
-    background:radial-gradient(80% 60% at 50% 35%,
-      rgba(8,10,12,.78),rgba(8,10,12,.94));
-    backdrop-filter:blur(4px) saturate(.6);
-    align-items:center;justify-content:center;padding:24px}
-  #spawnmd.on{display:flex;animation:spm-fade .22s ease-out}
-  @keyframes spm-fade{from{opacity:0}to{opacity:1}}
-  #spawnmd .spm-frame{
-    width:min(820px,96vw);max-height:92vh;overflow:auto;
-    background:linear-gradient(180deg,rgba(14,18,22,.98),rgba(8,10,12,.98));
-    border:1px solid var(--amber);
-    box-shadow:0 0 0 1px rgb(var(--theme-accent-rgb)/.12),
-               0 18px 50px rgba(0,0,0,.55),
-               0 0 60px rgb(var(--theme-accent-rgb)/.08);
-    clip-path:polygon(0 0,calc(100% - 22px) 0,100% 22px,100% 100%,
-      22px 100%,0 calc(100% - 22px));
-    padding:22px 26px 20px;position:relative;
-    animation:spm-in .26s cubic-bezier(.2,.7,.3,1)}
-  @keyframes spm-in{
-    0%{opacity:0;transform:translateY(14px) scale(.98);
-       filter:brightness(2) blur(2px)}
-    60%{filter:brightness(1.2) blur(0)}
-    100%{opacity:1;transform:none;filter:none}}
-  #spawnmd .spm-frame::before{content:"";position:absolute;
-    top:0;left:0;width:22px;height:22px;
-    border-top:2px solid var(--amber);border-left:2px solid var(--amber);
-    opacity:.78;pointer-events:none}
-  #spawnmd .spm-frame::after{content:"";position:absolute;
-    bottom:0;right:0;width:22px;height:22px;
-    border-bottom:2px solid var(--amber);border-right:2px solid var(--amber);
-    opacity:.78;pointer-events:none}
-  #spawnmd .spm-hd{display:flex;align-items:baseline;gap:14px;
-    padding-bottom:14px;border-bottom:1px solid var(--line);
-    margin-bottom:18px}
-  #spawnmd .spm-tt{font-family:"Chakra Petch",sans-serif;font-weight:700;
-    font-size:16px;letter-spacing:4px;color:var(--bone);
-    text-shadow:var(--glow-a);text-transform:uppercase}
-  #spawnmd .spm-tt i{color:var(--amber);font-style:normal;margin-right:3px}
-  #spawnmd .spm-sub{font-size:10px;letter-spacing:2.5px;color:var(--bone-dim);
-    text-transform:uppercase}
-  #spawnmd .spm-x{margin-left:auto;background:transparent;
-    border:1px solid var(--line);color:var(--bone-dim);
-    width:26px;height:26px;font-family:"IBM Plex Mono";
-    font-size:13px;cursor:pointer;transition:.14s;
-    display:inline-flex;align-items:center;justify-content:center}
-  #spawnmd .spm-x:hover{color:var(--amber);border-color:var(--amber)}
-  #spawnmd .spm-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px 22px}
-  #spawnmd .spm-row{display:flex;flex-direction:column;gap:4px}
-  #spawnmd .spm-row.full{grid-column:1 / -1}
-  #spawnmd .spm-lab{font-family:"Chakra Petch",sans-serif;font-weight:600;
-    font-size:9.5px;letter-spacing:3px;color:var(--bone-dim);
-    text-transform:uppercase;display:flex;align-items:center;gap:6px}
-  #spawnmd .spm-lab::before{content:"▸";color:var(--amber);
-    font-size:9px;opacity:.7}
-  #spawnmd .spm-lab .spm-opt{margin-left:auto;color:rgba(141,138,124,.6);
-    font-size:8px;letter-spacing:1.8px;font-weight:400;text-transform:none}
-  #spawnmd input[type=text],
-  #spawnmd select,
-  #spawnmd textarea{
-    font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:12px;
-    color:var(--bone);background:rgba(0,0,0,.45);
-    border:1px solid var(--line);padding:8px 11px;outline:none;
-    letter-spacing:.4px;transition:.14s;width:100%;
-    clip-path:polygon(0 0,100% 0,100% 100%,7px 100%,0 calc(100% - 7px))}
-  #spawnmd input[type=text]:focus,
-  #spawnmd select:focus,
-  #spawnmd textarea:focus{border-color:var(--amber);
-    box-shadow:0 0 0 1px rgb(var(--theme-accent-rgb)/.42),
-               0 0 14px rgb(var(--theme-accent-rgb)/.18)}
-  #spawnmd input[type=text]::placeholder,
-  #spawnmd textarea::placeholder{color:rgba(141,138,124,.5);
-    letter-spacing:.4px}
-  #spawnmd select{appearance:none;cursor:pointer;
-    background-image:linear-gradient(45deg,transparent 50%,var(--amber) 50%),
-                     linear-gradient(135deg,var(--amber) 50%,transparent 50%);
-    background-position:calc(100% - 14px) 50%,calc(100% - 9px) 50%;
-    background-size:5px 5px,5px 5px;background-repeat:no-repeat;
-    padding-right:28px}
-  #spawnmd textarea{resize:vertical;min-height:96px;line-height:1.55}
-  /* checkbox row (worktree) */
-  #spawnmd .spm-check{display:flex;align-items:center;gap:9px;cursor:pointer;
-    border:1px solid var(--line);padding:9px 12px;
-    background:rgba(0,0,0,.35);transition:.14s;
-    font-family:"IBM Plex Mono",monospace;font-size:11px;
-    letter-spacing:.5px;color:var(--bone-dim);
-    clip-path:polygon(0 0,100% 0,100% 100%,7px 100%,0 calc(100% - 7px))}
-  #spawnmd .spm-check input{appearance:none;width:14px;height:14px;
-    border:1px solid var(--amber);background:transparent;
-    cursor:pointer;position:relative;flex:none}
-  #spawnmd .spm-check input:checked{background:var(--amber);
-    box-shadow:var(--glow-a)}
-  #spawnmd .spm-check input:checked::after{content:"✓";position:absolute;
-    inset:-1px 0 0 1px;color:var(--void);font-size:11px;font-weight:700;
-    line-height:14px;text-align:center}
-  #spawnmd .spm-check:hover{color:var(--bone)}
-  #spawnmd .spm-check:has(input:checked){color:var(--bone);
-    border-color:var(--amber);background:rgb(var(--theme-accent-rgb)/.05)}
-  /* foot: actions */
-  #spawnmd .spm-foot{margin-top:18px;display:flex;align-items:center;gap:12px;
-    padding-top:14px;border-top:1px solid var(--line)}
-  #spawnmd .spm-stat{font-family:"IBM Plex Mono",monospace;font-size:10px;
-    letter-spacing:1px;color:var(--bone-dim);flex:1;min-height:14px}
-  #spawnmd .spm-stat.err{color:var(--alert)}
-  #spawnmd .spm-stat.ok{color:var(--cyan)}
-  #spawnmd .spm-cancel{font-family:"Chakra Petch",sans-serif;font-weight:600;
-    font-size:11px;letter-spacing:2.5px;color:var(--bone-dim);
-    background:transparent;border:1px solid var(--line);padding:9px 16px;
-    cursor:pointer;text-transform:uppercase;transition:.14s;
-    clip-path:polygon(0 0,100% 0,100% 100%,7px 100%,0 calc(100% - 7px))}
-  #spawnmd .spm-cancel:hover{color:var(--bone);border-color:var(--bone-dim)}
-  #spawnmd .spm-spawn{font-family:"Chakra Petch",sans-serif;font-weight:700;
-    font-size:11.5px;letter-spacing:3px;color:var(--void);
-    background:var(--amber);border:1px solid var(--amber);
-    padding:10px 22px;cursor:pointer;text-transform:uppercase;
-    transition:.14s;display:inline-flex;align-items:center;gap:8px;
-    clip-path:polygon(0 0,calc(100% - 9px) 0,100% 9px,100% 100%,9px 100%,0 calc(100% - 9px));
-    box-shadow:var(--glow-a)}
-  #spawnmd .spm-spawn .spm-arrow{font-family:"IBM Plex Mono";font-weight:700;
-    font-size:13px;line-height:1}
-  #spawnmd .spm-spawn:hover{box-shadow:0 0 22px rgb(var(--theme-accent-rgb)/.7),
-                                       inset 0 0 0 1px rgba(255,255,255,.18);
-    animation:spm-spawn-pulse 1.2s ease-in-out infinite}
-  @keyframes spm-spawn-pulse{0%,100%{transform:scale(1)}
-    50%{transform:scale(1.025)}}
-  #spawnmd .spm-spawn:disabled{opacity:.5;cursor:not-allowed;
-    box-shadow:none;animation:none}
-  #spawnmd .spm-spawn.busy .spm-arrow{
-    animation:spm-caret 0.7s steps(2) infinite}
-  @keyframes spm-caret{0%{opacity:1}50%{opacity:.25}}
-  /* worktree base — only show when worktree checkbox is on */
-  #spawnmd .spm-wt-base{transition:opacity .18s,max-height .22s ease;
-    overflow:hidden;max-height:0;opacity:0}
-  #spawnmd .spm-wt-base.on{max-height:64px;opacity:1;margin-top:6px}
-  @media (max-width:640px){
-    #spawnmd .spm-grid{grid-template-columns:1fr}
-    #spawnmd .spm-frame{padding:18px 16px}
-  }
-
-  /* Cockpit spawn v2 parity: one quiet launch manifest, not a generic
-     glowing console. Identity → engine → directory encode the real flow. */
-  #spawnmd{background:rgba(8,9,13,.6);
-    backdrop-filter:blur(10px) saturate(1.05);padding:24px}
-  #spawnmd .spm-frame{
-    width:min(790px,96vw);max-height:92vh;overflow:auto;padding:0;
-    background:linear-gradient(180deg,rgba(255,255,255,.045),transparent 140px),
-      rgba(17,19,25,.88);
-    backdrop-filter:blur(26px) saturate(1.12);
-    border:1px solid rgba(255,255,255,.09);border-radius:13px;
-    clip-path:none;box-shadow:0 30px 90px rgba(0,0,0,.58)}
-  #spawnmd .spm-frame::before,#spawnmd .spm-frame::after{display:none}
-  #spawnmd .spm-hd{align-items:center;padding:17px 19px;margin:0;
-    border-bottom:1px solid var(--hair)}
-  #spawnmd .spm-kicker{font-family:var(--mono);font-size:8px;
-    font-weight:600;letter-spacing:.18em;color:var(--amber);
-    text-transform:uppercase;margin-bottom:3px}
-  #spawnmd .spm-tt{font-family:var(--serif);font-weight:500;
-    font-size:24px;letter-spacing:.02em;color:var(--ink);line-height:1.1}
-  #spawnmd .spm-sub{font-family:var(--mono);font-size:8.5px;
-    letter-spacing:.13em;color:var(--ink-faint);margin-top:5px}
-  #spawnmd .spm-x{border:0;width:30px;height:30px}
-  #spawnmd .spm-x:hover,#spawnmd .spm-x:focus-visible{
-    color:var(--amber);outline:none}
-  #spawnmd .spm-grid{grid-template-columns:repeat(2,minmax(0,1fr));
-    gap:12px 16px;padding:18px 19px}
-  #spawnmd .spm-section{padding:12px;border:1px solid var(--hair);
-    border-radius:10px;background:rgba(8,9,13,.3)}
-  #spawnmd .spm-section-head{display:flex;align-items:baseline;gap:10px;
-    margin-bottom:9px}
-  #spawnmd .spm-section-head .spm-lab{margin:0}
-  #spawnmd .spm-section-meta{margin-left:auto;color:var(--ink-faint);
-    font-family:var(--mono);font-size:7.5px;letter-spacing:.1em;
-    text-transform:uppercase}
-  #spawnmd .spm-lab{font-family:var(--mono);font-weight:500;
-    font-size:8.5px;letter-spacing:.14em;color:var(--ink-dim)}
-  #spawnmd .spm-lab::before{content:"";width:11px;height:1px;
-    background:var(--amber);opacity:.7}
-  #spawnmd input[type=text],#spawnmd select,#spawnmd textarea{
-    color:var(--ink);background:rgba(11,13,17,.52);
-    border:1px solid var(--hair);border-radius:7px;clip-path:none}
-  #spawnmd .spm-agent-strip{display:flex;gap:7px;overflow-x:auto;
-    padding:2px 1px 8px;scroll-snap-type:x proximity;
-    scrollbar-color:var(--ink-faint) transparent}
-  #spawnmd .spm-agent{width:68px;min-width:68px;padding:6px 4px;
-    display:flex;flex-direction:column;align-items:center;gap:5px;
-    border:1px solid transparent;border-radius:8px;background:transparent;
-    color:var(--ink-dim);font-family:var(--mono);cursor:pointer;
-    scroll-snap-align:start;transition:.14s}
-  #spawnmd .spm-agent:not(:disabled):hover{
-    color:var(--ink);border-color:rgb(var(--theme-accent-rgb)/.34);
-    background:rgb(var(--theme-accent-rgb)/.055)}
-  #spawnmd .spm-agent.on{color:var(--amber);
-    border-color:rgb(var(--theme-accent-rgb)/.55);background:var(--amber-glow)}
-  #spawnmd .spm-agent:disabled{cursor:not-allowed;opacity:.3;
-    filter:grayscale(1)}
-  #spawnmd .spm-agent-face{position:relative;width:42px;height:42px;
-    display:grid;place-items:center;border-radius:50%;overflow:hidden;
-    border:1px solid rgba(255,255,255,.1);background:var(--elev)}
-  #spawnmd .spm-agent-auto .spm-agent-face{border-style:dashed;
-    color:var(--ink-dim);font-family:var(--serif);font-size:18px}
-  #spawnmd .spm-agent-face img{position:absolute;inset:0;width:100%;height:100%;
-    object-fit:cover;filter:grayscale(1) contrast(1.04)}
-  #spawnmd .spm-agent-init{font-family:var(--serif);font-size:15px;
-    color:var(--ink-faint)}
-  #spawnmd .spm-agent-name{max-width:62px;overflow:hidden;text-overflow:ellipsis;
-    font-family:var(--serif);font-size:10px;white-space:nowrap}
-  #spawnmd .spm-agent-status{font-size:6.5px;letter-spacing:.1em;
-    color:var(--ink-faint);text-transform:uppercase}
-  #spawnmd .spm-name-card{display:flex;align-items:center;gap:11px;
-    min-height:62px;padding:9px 10px;margin-bottom:9px;
-    border:1px solid var(--hair);border-radius:9px;background:var(--bg)}
-  #spawnmd .spm-name-card.on{border-color:rgb(var(--theme-accent-rgb)/.28)}
-  #spawnmd .spm-name-face{position:relative;width:44px;height:44px;flex:none;
-    display:grid;place-items:center;border:1px dashed var(--hair);
-    border-radius:50%;overflow:hidden;color:var(--ink-faint);
-    font-family:var(--serif);font-size:17px}
-  #spawnmd .spm-name-face img{position:absolute;inset:0;width:100%;height:100%;
-    object-fit:cover}
-  #spawnmd .spm-name-main{min-width:0;flex:1;display:flex;
-    flex-direction:column;align-items:flex-start}
-  #spawnmd .spm-name-card:not(.on) .spm-shuffle{display:none}
-  #spawnmd .spm-name-card.checking .spm-shuffle,
-  #spawnmd .spm-name-card.err .spm-shuffle{display:block}
-  #spawnmd .spm-name-card-label{color:var(--ink-faint);
-    font-family:var(--mono);font-size:7px;letter-spacing:.14em;
-    text-transform:uppercase}
-  #spawnmd .spm-composite{display:inline-flex;align-items:baseline;gap:4px;
-    max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-    color:var(--ink-dim);font-family:var(--mono);font-size:13px}
-  #spawnmd .spm-composite strong{color:var(--ink);
-    font-family:var(--serif);font-size:17px;font-weight:600}
-  #spawnmd .spm-name-hint{margin-top:2px;color:var(--ink-faint);
-    font-family:var(--mono);font-size:8px;letter-spacing:.04em}
-  /* Generic one-line hint under a modal control (used by optional
-     provider rows such as resources): same stamp as .spm-name-hint. */
-  #spawnmd .spm-hint{margin-top:4px;color:var(--ink-faint);
-    font-family:var(--mono);font-size:9px;letter-spacing:.04em;line-height:1.5}
-  #spawnmd .spm-shuffle{margin-left:auto;border:1px solid var(--hair);
-    border-radius:999px;background:transparent;color:var(--ink-dim);
-    padding:6px 9px;font-family:var(--mono);font-size:8px;
-    letter-spacing:.1em;cursor:pointer;transition:.14s}
-  #spawnmd .spm-shuffle:hover{color:var(--amber);
-    border-color:rgb(var(--theme-accent-rgb)/.36);background:var(--amber-glow)}
-  #spawnmd .spm-shuffle:disabled{opacity:.4;cursor:wait}
-  #spawnmd .spm-name-card.checking{border-color:rgb(var(--theme-accent-rgb)/.2)}
-  #spawnmd .spm-name-card.err{border-color:rgba(224,101,95,.38)}
-  #spawnmd .spm-name-card.err .spm-name-hint{color:#e0655f}
-  #spawnmd .spm-dir-pick{display:grid;
-    grid-template-columns:minmax(0,auto) 1fr;gap:9px;align-items:center}
-  #spawnmd .spm-dir-typeahead{position:relative;min-width:0}
-  #spawnmd .spm-dir-options{position:absolute;z-index:4;top:calc(100% + 4px);
-    left:0;right:0;max-height:156px;overflow-y:auto;padding:3px;
-    border:1px solid var(--hair);border-radius:7px;
-    background:rgba(17,19,25,.98);box-shadow:0 15px 34px rgba(0,0,0,.42);
-    scrollbar-color:rgba(236,229,214,.16) transparent}
-  #spawnmd .spm-dir-options[hidden]{display:none}
-  #spawnmd .spm-dir-option{display:flex;align-items:center;gap:7px;
-    width:100%;min-width:0;border:1px solid transparent;border-radius:5px;
-    background:transparent;color:var(--ink-dim);padding:6px 8px;
-    text-align:left;font-family:var(--mono);font-size:10px;cursor:pointer}
-  #spawnmd .spm-dir-option:hover,
-  #spawnmd .spm-dir-option[aria-selected=true]{
-    color:var(--ink);border-color:rgb(var(--theme-accent-rgb)/.24);
-    background:rgb(var(--theme-accent-rgb)/.055)}
-  #spawnmd .spm-dir-option .spm-dir-arrow{color:var(--amber);
-    font-size:8px;opacity:.7}
-  /* Every row lists a child of the same directory, so the name is the only
-     thing that differs between rows: it gets the width, the shared parent
-     path is a tooltip. Truncating the name to make room for the path left
-     rows like "04_Manus…" that could not be told apart. */
-  #spawnmd .spm-dir-option .spm-dir-option-name{flex:1 1 auto;min-width:0;
-    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
-  #spawnmd .spm-dir-empty{padding:8px;color:var(--ink-faint);
-    font-family:var(--mono);font-size:8px;letter-spacing:.06em}
-  #spawnmd .spm-chipset{display:flex;gap:6px;flex-wrap:wrap}
-  #spawnmd .spm-chip{border:1px solid var(--hair);border-radius:999px;
-    background:rgba(11,13,17,.42);color:var(--ink-dim);
-    padding:6px 10px;font-family:var(--mono);font-size:9px;
-    letter-spacing:.04em;cursor:pointer;transition:.14s}
-  #spawnmd .spm-chip:hover{color:var(--ink);
-    border-color:rgb(var(--theme-accent-rgb)/.3)}
-  #spawnmd .spm-chip.on{color:var(--amber);background:var(--amber-glow);
-    border-color:rgb(var(--theme-accent-rgb)/.42)}
-  #spawnmd .spm-provider-tabs{display:flex;width:max-content;max-width:100%;
-    margin-bottom:8px;border:1px solid var(--hair);border-radius:7px;
-    overflow:hidden}
-  #spawnmd .spm-provider-tab{min-width:108px;border:0;background:transparent;
-    color:var(--ink-dim);padding:7px 14px;font-family:var(--mono);
-    font-size:9px;letter-spacing:.15em;text-transform:uppercase;cursor:pointer}
-  #spawnmd .spm-provider-tab+.spm-provider-tab{
-    border-left:1px solid var(--hair)}
-  #spawnmd .spm-provider-tab.on{background:var(--amber-glow);color:var(--amber)}
-  #spawnmd .spm-provider-tab:focus-visible{outline:1px solid var(--amber);
-    outline-offset:-2px}
-  #spawnmd .spm-models{display:grid;
-    grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:7px}
-  #spawnmd .spm-model-chip{min-width:0;text-align:left;border-radius:7px;
-    padding:9px 10px}
-  #spawnmd .spm-model-chip b{display:block;font-size:9px;font-weight:500}
-  #spawnmd .spm-model-chip small{display:block;margin-top:2px;
-    color:var(--ink-faint);font-size:6.5px;letter-spacing:.1em;
-    text-transform:uppercase}
-  #spawnmd .spm-model-tone{display:block;margin-top:4px;color:var(--ink-dim);
-    font-family:var(--mono);font-size:7.5px;font-style:normal;
-    letter-spacing:.025em;line-height:1.35}
-  #spawnmd .spm-model-chip.on small{color:var(--amber)}
-  #spawnmd .spm-models-overflow{grid-column:1/-1}
-  #spawnmd .spm-models-overflow>summary{cursor:pointer;padding:4px 2px;
-    color:var(--ink-dim);font-family:var(--mono);font-size:7.5px;
-    letter-spacing:.12em;text-transform:uppercase}
-  #spawnmd .spm-models-overflow>summary:focus-visible{outline:1px solid var(--amber);
-    outline-offset:2px}
-  #spawnmd .spm-models-overflow>.spm-models{margin-top:6px}
-  #spawnmd .spm-effort-row{display:flex;align-items:center;gap:9px;
-    flex-wrap:wrap;margin-top:9px}
-  #spawnmd .spm-effort-row[hidden]{display:none}
-  #spawnmd .spm-effort-label{color:var(--ink-faint);font-family:var(--mono);
-    font-size:8px;letter-spacing:.18em}
-  #spawnmd .spm-efforts{display:flex;gap:5px;flex-wrap:wrap}
-  #spawnmd .spm-effort-chip{min-width:58px;padding:5px 8px}
-  #spawnmd .spm-effort-hint{flex-basis:100%;color:var(--ink-faint);
-    font-family:var(--mono);font-size:7.5px;letter-spacing:.06em}
-  #spawnmd .spm-effort-hint[hidden]{display:none}
-  #spawnmd .spm-advanced{padding:0;border:1px solid var(--hair);
-    border-radius:8px;background:rgba(8,9,13,.2);overflow:hidden}
-  #spawnmd .spm-advanced summary{display:flex;align-items:center;gap:9px;
-    padding:9px 11px;color:var(--ink-dim);cursor:pointer;list-style:none;
-    font-family:var(--mono);font-size:8.5px;letter-spacing:.14em;
-    text-transform:uppercase}
-  #spawnmd .spm-advanced summary::-webkit-details-marker{display:none}
-  #spawnmd .spm-advanced summary::before{content:"＋";color:var(--amber);
-    width:12px;font-size:10px}
-  #spawnmd .spm-advanced[open] summary::before{content:"−"}
-  #spawnmd .spm-advanced summary:hover,
-  #spawnmd .spm-advanced summary:focus-visible{color:var(--ink);outline:none;
-    background:rgb(var(--theme-accent-rgb)/.035)}
-  #spawnmd .spm-advanced-meta{margin-left:auto;color:var(--ink-faint);
-    font-size:7px;letter-spacing:.1em}
-  #spawnmd .spm-advanced-grid{display:grid;
-    grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px;
-    padding:12px;border-top:1px solid var(--hair)}
-  #spawnmd .spm-load{width:100%;padding:20px;text-align:center;
-    color:var(--ink-faint);font-family:var(--mono);font-size:8px;
-    letter-spacing:.14em;text-transform:uppercase;
-    border:1px solid var(--hair);border-radius:8px}
-  #spawnmd .spm-agent:focus-visible,#spawnmd .spm-chip:focus-visible,
-  #spawnmd .spm-shuffle:focus-visible{
-    outline:1px solid var(--amber);outline-offset:2px}
-  #spawnmd .spm-foot{margin:0;padding:13px 19px;
-    border-top:1px solid var(--hair)}
-  #spawnmd .spm-cancel{font-family:var(--mono);font-weight:500;
-    font-size:9px;letter-spacing:.12em;border:1px solid var(--hair);
-    border-radius:6px;padding:8px 12px;clip-path:none}
-  #spawnmd .spm-spawn{font-family:var(--mono);font-weight:600;
-    font-size:9.5px;letter-spacing:.13em;color:var(--amber);
-    background:transparent;border:1px solid rgb(var(--theme-accent-rgb)/.4);
-    border-radius:6px;padding:8px 12px;clip-path:none;box-shadow:none}
-  #spawnmd .spm-spawn:hover,#spawnmd .spm-spawn:focus-visible{
-    color:var(--void);background:var(--amber);outline:none;animation:none}
-  @media(max-width:640px){
-    #spawnmd{padding:10px}
-    #spawnmd .spm-grid{grid-template-columns:1fr;padding:14px}
-    #spawnmd .spm-frame{padding:0}
-    #spawnmd .spm-dir-pick{grid-template-columns:1fr}
-    #spawnmd .spm-advanced-grid{grid-template-columns:1fr}
-    #spawnmd .spm-provider-tabs{width:100%}
-    #spawnmd .spm-provider-tab{flex:1;min-width:0}
-  }
-  @media(prefers-reduced-motion:reduce){
-    #spawnmd.on,#spawnmd .spm-frame{animation:none}
-  }
-
   #toast{position:fixed;left:50%;bottom:30px;transform:translateX(-50%) translateY(20px);
     background:rgba(8,10,12,.96);border:1px solid var(--cyan);
     box-shadow:0 0 24px rgba(54,232,255,.25);
@@ -863,40 +287,13 @@
   #toast .p{color:var(--cyan)}
   #toast.err .p{color:var(--alert)}
 
-  /* boot-in */
-  .boot .bay,.boot .sector{animation:bootin .5s cubic-bezier(.2,.7,.3,1) backwards;
-    animation-delay:calc(var(--i,0) * 38ms)}
-  @keyframes bootin{
-    0%{opacity:0;transform:translateY(10px);filter:brightness(2.5) blur(2px)}
-    60%{filter:brightness(1.4)}
-    100%{opacity:1;transform:none;filter:none}}
-
   @media (prefers-reduced-motion:reduce){
-    .led.on,.live .g,.caret,.boot .bay,.boot .sector{animation:none}
-    .stind .led-sq{animation:none}
-    .stind.ask{animation:none}
-    .bay.arming,.bay.exit-arming{animation:none}
-    .bay.removing{animation:none;opacity:0}
-    .bay.st-ask{animation:none}}
+    .live .g,.caret{animation:none}
+}
   @media (max-width:560px){
     header{gap:14px;padding:12px 16px}
     .gauges{order:3;width:100%}main{padding:18px 14px 0;
       grid-template-columns:1fr}}
-
-  /* ── view toggle ─────────────────────────────────────────── */
-  .viewtog{display:flex;border:1px solid var(--line);
-    clip-path:polygon(0 0,100% 0,100% 100%,7px 100%,0 calc(100% - 7px))}
-  .viewtog button{font-family:"Chakra Petch",sans-serif;font-weight:700;
-    font-size:11px;letter-spacing:2.5px;color:var(--bone-dim);
-    background:transparent;border:0;padding:8px 15px;cursor:pointer;
-    text-transform:uppercase;transition:.14s}
-  .viewtog button+button{border-left:1px solid var(--line)}
-  .viewtog button.on{color:var(--void);background:var(--amber);
-    box-shadow:var(--glow-a)}
-  .viewtog button:not(.on):hover{color:var(--bone)}
-
-  body[data-view="net"] main#wrap{display:none}
-  body[data-view="net"] .controls{display:none}
 
   /* ── network view ────────────────────────────────────────── */
   #net{position:relative;height:calc(100vh - 60px);overflow:hidden}
@@ -1468,7 +865,7 @@
     vertical-align:middle}
   .legend .d.run{background:var(--amber);box-shadow:var(--glow-a)}
   .legend .d.gone{background:#5b5340}
-  .legend .d.idle{background:transparent;border:1.5px solid var(--bone-dim)}
+
   .legend .d.ret{background:#34302a}
   .legend .lhp{display:inline-block;width:16px;height:3px;border-radius:2px;
     vertical-align:middle}
@@ -1814,7 +1211,7 @@
     text-shadow:none}
   .gauge.run .v,.gauge.tot .v{color:var(--ink);text-shadow:none}
   .gauge .bar{height:2px;background:var(--hair-2)}
-  .gauge .bar i,.gauge.run .bar i,.gauge.idle .bar i,.gauge.tot .bar i{
+  .gauge .bar i,.gauge.run .bar i,.gauge.tot .bar i{
     background:var(--ink-dim);box-shadow:none}
   .mail-health,.sesschip{
     padding:5px 10px;border:1px solid var(--hair);border-radius:999px;
@@ -1936,36 +1333,11 @@
     font-family:var(--mono);font-size:12px;color:var(--ink)}
   .up-balance.low{color:var(--alert)}
   .up-balance.stale{color:var(--ink-dim)}
-  .viewtog{
-    background:rgba(17,20,25,.74);border-color:var(--hair);
-    border-radius:999px;clip-path:none;overflow:hidden}
-  .viewtog button,.newbtn,.win,.netinfo,.sel-toggle{
+
+  .win,.netinfo,.sel-toggle{
     font-family:var(--mono)}
-  .viewtog button{
-    font-size:9.5px;font-weight:500;letter-spacing:.14em;padding:6px 12px}
-  .viewtog button.on{color:var(--amber);background:var(--amber-glow);box-shadow:none}
-  input[type=search]{
-    width:226px;padding:8px 12px 8px 26px;color:var(--ink);
-    background:rgba(17,20,25,.76);border-color:var(--hair);
-    border-radius:7px;clip-path:none}
-  input[type=search]:focus{
-    border-color:rgb(var(--theme-accent-rgb)/.42);
-    box-shadow:0 0 0 2px rgb(var(--theme-accent-rgb)/.06)}
-  .newbtn{
-    border:1px solid rgb(var(--theme-accent-rgb)/.32);border-radius:7px;clip-path:none;
-    background:var(--amber-glow);color:var(--amber);box-shadow:none}
+
   main{gap:10px;padding:22px 22px 0}
-  .sector{
-    margin-top:16px;font-family:var(--mono);font-size:9px;
-    letter-spacing:.22em;color:var(--ink-dim)}
-  .sector::before{background:var(--amber);box-shadow:none}
-  .bay{
-    background:linear-gradient(180deg,rgba(255,255,255,.025),transparent),var(--panel);
-    border-color:var(--hair);border-radius:9px;clip-path:none;
-    box-shadow:0 10px 32px rgba(0,0,0,.12)}
-  .bay:hover{background:var(--panel-2);--edge:rgb(var(--theme-accent-rgb)/.28)}
-  .bay::after{display:none}
-  .bay .nm,.bay .task{font-family:var(--serif);font-weight:500}
 
   /* Network medallions use paint primitives only: no per-node CSS filters. */
   #net{
@@ -1976,9 +1348,7 @@
       radial-gradient(ellipse 68% 62% at 50% 42%,rgba(28,33,42,.68),transparent 72%),
       var(--bg);
     background-size:48px 48px,48px 48px,auto;background-position:center}
-  /* Local の SVG 全体を黒くせず、既存の light 処理は maker 画像へ適用する。 */
-  html[data-color-theme="light"] .idrow .prov-logo.prov-local,
-  html[data-color-theme="light"] .idrow .prov-logo.prov-local.on{filter:none}
+
   .machine-badge{
     display:inline-flex;align-items:center;gap:4px;vertical-align:middle}
   .machine-badge-shape{width:9px;height:9px;flex:none;display:inline-block}
@@ -2061,8 +1431,8 @@
   body.replay-on .node .qbub{display:none}
 
   /* Detail, spawn and thread surfaces share one glass material. */
-  #term,#spawnmd{background:rgba(8,9,13,.62);backdrop-filter:blur(10px)}
-  #term .tm-box,#spawnmd .spm-frame,#edrawer,#settings{
+  #term{background:rgba(8,9,13,.62);backdrop-filter:blur(10px)}
+  #term .tm-box,#edrawer,#settings{
     background:linear-gradient(180deg,rgba(255,255,255,.045),transparent 140px),
       rgba(17,19,25,.66);
     backdrop-filter:blur(26px) saturate(1.12);
@@ -2113,12 +1483,7 @@
   .bub,.msg.user .bub,.msg.assistant .bub{
     color:var(--ink);background:rgba(255,255,255,.018);
     border:1px solid var(--hair);border-radius:7px}
-  #spawnmd .spm-frame{
-    width:min(790px,calc(100vw - 48px));border-radius:13px;padding:0}
-  #spawnmd .spm-frame::before,#spawnmd .spm-frame::after{display:none}
-  #spawnmd input[type=text],#spawnmd select,#spawnmd textarea{
-    color:var(--ink);background:rgba(11,13,17,.52);
-    border:1px solid var(--hair);border-radius:7px;clip-path:none}
+
   #edrawer{
     top:68px;right:0;bottom:14px;width:min(390px,calc(100vw - 18px));
     border-right:0;border-radius:13px 0 0 13px}
@@ -2238,7 +1603,7 @@
   body.embed>header .brand,body.embed>header .gauges,
   body.embed>header .mail-health,body.embed>header .usage-pill,
   body.embed>header .spacer{display:none}
-  body.embed>header .controls{margin-left:auto}
+
   body.embed #net{height:calc(100vh - 44px)}
   body.embed #replayBar{top:52px}
   body.embed main{padding-top:13px}
@@ -2308,8 +1673,7 @@
     .legend .motion-sample.working{animation:none}}
   @media (max-width:760px){
     main{grid-template-columns:1fr;padding-left:13px;padding-right:13px}
-    body>header{padding:9px 13px}.gauges{display:none}.controls{width:100%}
-    .field{flex:1}input[type=search]{width:100%}
+    body>header{padding:9px 13px}.gauges{display:none}
     #term{padding:8px}
     #term .tm-box{width:calc(100vw - 16px);height:calc(100vh - 16px);border-radius:10px}
     .tm-bar{min-height:0;flex-wrap:wrap;padding:10px}
@@ -2326,32 +1690,6 @@
     .tm-exit-btn,.tm-open,.tm-x{order:6;flex:1 1 auto;
       padding:8px 6px;font-size:11px}}
 
-#spawnmd{--sans:system-ui,sans-serif;--ink:var(--bone);--ink-dim:var(--bone-dim);--ink-faint:var(--bone-dim);--hair:var(--line);--panel-2:var(--bg)}
-#spawnmd [hidden]{display:none!important}
-.spm-picker-columns{display:grid;grid-template-columns:minmax(100px,.8fr) minmax(180px,1.3fr) minmax(200px,1fr);gap:16px;width:100%}
-.spm-picker-columns section{min-width:0}.spm-picker-columns h3{margin:0 0 6px;font-size:14px}.spm-picker-columns p{font-size:11px;opacity:.65;margin:0 0 12px}
-.spm-picker-columns .spm-provider-tabs{display:flex;flex-direction:column}.spm-picker-columns .spm-models{max-height:320px;overflow:auto}
-#spm-models.spm-local-models{display:block}
-.spm-connection-heading{font:12px var(--serif);color:var(--ink);margin:14px 0 7px}
-#spawnmd .spm-local-models .spm-model-chip{display:flex;align-items:center;gap:12px;width:100%;border-radius:0;border:0;border-bottom:1px solid var(--hair);padding:11px 9px}
-#spawnmd .spm-local-models .spm-model-chip b{font:11px var(--mono);overflow-wrap:anywhere}
-#spawnmd .spm-local-models .spm-model-chip small{font:9px/1.5 var(--mono);letter-spacing:0;text-transform:none;color:var(--ink-dim)}
-.spm-local-copy{min-width:0;flex:1}.spm-local-state{font:9px var(--mono);color:var(--ink-dim);white-space:nowrap}
-#spawnmd .spm-local-models .spm-model-chip:disabled{color:var(--ink-faint);cursor:default}
-#spawnmd .spm-efforts{display:block;width:100%}.spm-picker-columns .spm-effort-row{display:block;margin-top:20px}
-#spm-harnesses{display:flex;flex-wrap:wrap;gap:6px}#spm-helper{width:100%;margin:8px 0}#spawnmd .spm-frame{width:min(1000px,calc(100vw - 48px));display:flex;flex-direction:column;overflow:hidden}
-#spm-dsh-approval-field{margin-top:12px}
-#spawnmd #spm-dsh-approval-mode{appearance:auto;margin-top:4px;padding-right:11px}
-#spawnmd .spm-hint.spm-approval-warning{color:var(--alert);font-weight:600}
-#spawnmd .spm-browser-line{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-#spawnmd #spm-browser-row[hidden]{display:none}
-#spawnmd #spm-browser-notice{font-size:11px;letter-spacing:0}
-#spawnmd #spm-dir.spm-demo-directory{-webkit-text-security:disc}
-#spawnmd .spm-browser-settings{color:var(--amber);font:inherit;font-size:11px;background:none;border:0;cursor:pointer;text-decoration:underline}
-#spawnmd .spm-browser-settings:focus-visible{outline:1px solid var(--amber);outline-offset:3px}
-#spawnmd .spm-grid{min-height:0;overflow-y:auto}#spawnmd .spm-hd,#spawnmd .spm-foot{flex-shrink:0}
-@media(max-width:720px){.spm-picker-columns{grid-template-columns:1fr}.spm-picker-columns .spm-provider-tabs{flex-direction:row;flex-wrap:wrap}}
-
 .effort-orbit{position:relative;height:65px;border-radius:4px}
 .effort-orbit:has(input:focus-visible){outline:2px solid var(--amber);outline-offset:3px}
 .effort-value{position:absolute;top:0;transform:translateX(-50%);font:16px/1.2 var(--sans);color:var(--ink);white-space:nowrap}
@@ -2366,10 +1704,8 @@
 .effort-orbit.is-default .effort-halo,.effort-orbit.is-default .effort-ring{stroke:var(--ink-faint)}
 .effort-orbit.is-default .effort-dot{fill:var(--ink-faint)}
 .effort-ends{position:absolute;top:53px;left:0;right:0;display:flex;justify-content:space-between;font:11px/1 var(--sans);color:var(--ink-dim)}
-#spm-effort-row .effort-range{position:absolute;top:16px;left:0;width:100%;height:44px;opacity:0;margin:0;padding:0;border:0;cursor:ew-resize}
+
 .effort-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px}
-#spm-effort-row .effort-caption{margin:0;font:11px/1.4 var(--sans);color:var(--ink-dim)}
-#spm-effort-row .effort-reset{min-height:24px;border:0;background:none;color:var(--amber);font:11px var(--sans);letter-spacing:0;text-transform:none;padding:3px 0 3px 5px;cursor:pointer}
 .effort-not-supported{display:block;font:12px/1.5 var(--sans);color:var(--ink-dim);padding:4px 0}
   #wsl-anchor[hidden]{display:none}
 </style>
@@ -2440,22 +1776,6 @@
     <div id="usage-body"></div>
   </section>
   <div class="spacer"></div>
-  <div class="controls">
-    <div class="field">
-      <input type="search" id="q" placeholder="FILTER · name / task" autocomplete="off">
-    </div>
-    <div class="seg" id="history" role="radiogroup" aria-label="history range">
-      <button type="button" data-history="live" title="running and finished sessions only">live</button>
-      <button type="button" data-history="7d" title="also gone / retired agents from the last 7 days">7d</button>
-      <button type="button" data-history="30d" title="also gone / retired agents from the last 30 days">30d</button>
-      <button type="button" data-history="all" title="every agent ever registered">all</button>
-    </div>
-    <button class="newbtn" id="newbtn" onclick="openSpawnModal()"
-            title="spawn a new child agent (open form)"
-            aria-label="spawn new agent">
-      <span class="nb-plus">＋</span><span>NEW AGENT</span>
-    </button>
-  </div>
   <button class="settings-btn" id="settings-btn" type="button"
           aria-controls="settings" aria-expanded="false"
           title="settings: color theme, network tuning">SETTINGS</button>
@@ -2587,8 +1907,6 @@
   </div>
 </aside>
 
-<main id="wrap" hidden></main>
-
 <section id="net">
   <div class="nettool">
     <div class="win" id="winsel">
@@ -2713,190 +2031,6 @@ OFF = legacy snapshot+comet mode">
 <div id="gtip"></div>
 
 <!-- + NEW AGENT spawn modal (cockpit launch manifest) -->
-<div id="spawnmd" role="dialog" aria-modal="true" aria-labelledby="spm-tt"
-     aria-hidden="true" onclick="if(event.target===this)closeSpawnModal()">
-  <div class="spm-frame" role="document">
-    <div class="spm-hd">
-      <div>
-        <div class="spm-kicker">NEW AGENT</div>
-        <div class="spm-tt" id="spm-tt">Launch an agent</div>
-        <div class="spm-sub">identity · engine · directory · task</div>
-      </div>
-      <button class="spm-x" type="button" onclick="closeSpawnModal()"
-              title="cancel (Esc)" aria-label="close">✕</button>
-    </div>
-    <div class="spm-grid">
-      <div class="spm-row full spm-section">
-        <div class="spm-section-head">
-          <div class="spm-lab">agent identity</div>
-          <span class="spm-section-meta">optional · auto name available</span>
-        </div>
-        <div class="spm-name-card" id="spm-name-card" aria-live="polite">
-          <span class="spm-name-face">
-            <span id="spm-name-auto">∴</span>
-            <img id="spm-name-portrait" alt="" hidden
-                 onerror="portraitFallback(this)">
-          </span>
-          <span class="spm-name-main">
-            <span class="spm-name-card-label">launch identity</span>
-            <span class="spm-composite">
-              <span id="spm-adjective">AUTO</span><strong id="spm-scientist">NAME</strong>
-            </span>
-            <span class="spm-name-hint" id="spm-name-note">
-              Launcher will choose an available name
-            </span>
-          </span>
-          <button class="spm-shuffle" id="spm-shuffle" type="button">
-            ⟳ SHUFFLE
-          </button>
-        </div>
-        <div class="spm-agent-strip" id="spm-agent-strip" role="listbox"
-             aria-label="Scientist name">
-          <div class="spm-load">loading scientist roster</div>
-        </div>
-      </div>
-      <div class="spm-row full spm-section">
-        <div class="spm-section-head">
-          <div class="spm-lab">engine</div>
-          <span class="spm-section-meta" id="spm-engine-note">provider · model</span>
-        </div>
-        <div class="spm-picker-columns">
-          <section><h3>Model</h3><p>Choose a family</p>
-            <div class="spm-provider-tabs" id="spm-providers" role="tablist" aria-label="Model families"></div></section>
-          <section><h3>Models</h3><p>Available from your catalog</p>
-            <div class="spm-models" id="spm-models" role="radiogroup" aria-label="Model"></div>
-            <div class="spm-hint" id="spm-model-note" aria-live="polite" hidden></div></section>
-          <section><h3>Harness</h3><p id="spm-harness-hint">For the selected model</p>
-            <div id="spm-harnesses" aria-label="Harness choices"></div>
-            <div id="spm-dsh-approval-field" hidden>
-              <label class="spm-lab" for="spm-dsh-approval-mode">dsh approvals</label>
-              <select id="spm-dsh-approval-mode" aria-describedby="spm-dsh-approval-hint" disabled>
-                <option value="">Use setting (machine default)</option>
-                <option value="workspace-write">Workspace</option>
-                <option value="auto-review">Auto review (experimental)</option>
-                <option value="danger-full-access">Full access</option>
-              </select>
-              <div class="spm-hint" id="spm-dsh-approval-hint" aria-live="polite"></div>
-            </div>
-            <div id="spm-hermes-permission-field" hidden>
-              <label class="spm-lab" for="spm-hermes-permission">Hermes permissions</label>
-              <select id="spm-hermes-permission" aria-describedby="spm-hermes-permission-hint" disabled>
-                <option value="">Use setting (default)</option>
-                <option value="workspace-write">Workspace</option>
-                <option value="danger-full-access">Full access (local terminal)</option>
-              </select>
-              <div class="spm-hint" id="spm-hermes-permission-hint" aria-live="polite"></div>
-            </div>
-            <div id="spm-helper-field" hidden><label for="spm-helper">Helper model</label>
-              <select id="spm-helper"><option value="same">Same as main</option></select>
-              <p>Default: Same as main</p></div>
-            <div class="spm-effort-row" id="spm-effort-row" hidden><span class="spm-effort-label">Effort</span>
-              <div class="spm-efforts" id="spm-efforts" role="group" aria-label="Reasoning effort"></div>
-              <span class="spm-effort-hint" id="spm-effort-hint" aria-live="polite" hidden></span></div>
-          </section>
-        </div>
-      </div>
-      <div class="spm-row full spm-section">
-        <div class="spm-section-head">
-          <label class="spm-lab" for="spm-dir">launch directory</label>
-          <span class="spm-section-meta">presets or exact path</span>
-        </div>
-        <div class="spm-dir-pick">
-          <div class="spm-chipset" id="spm-dir-chips"
-               aria-label="Configured directories"></div>
-          <div class="spm-dir-typeahead">
-            <input type="text" id="spm-dir" maxlength="512"
-                   placeholder="Enter another directory" autocomplete="off"
-                   role="combobox" aria-autocomplete="list"
-                   aria-expanded="false" aria-controls="spm-dir-options">
-            <div class="spm-dir-options" id="spm-dir-options" role="listbox"
-                 aria-label="Directory suggestions" hidden></div>
-          </div>
-        </div>
-      </div>
-      <div class="spm-row full">
-        <label class="spm-lab" for="spm-task">task description</label>
-        <textarea id="spm-task" maxlength="4000" rows="6"
-          placeholder="What should the child do? (becomes the inbox message body)"></textarea>
-      </div>
-      <div class="spm-row full" id="spm-resources-row" style="display:none">
-        <label class="spm-lab" for="spm-resources">resources</label>
-        <input type="text" id="spm-resources" placeholder="src/**,tests/**" autocomplete="off">
-        <div class="spm-hint">Comma-separated repository paths reserved for providers that require resource isolation.</div>
-      </div>
-      <div class="spm-row full" id="spm-computer-use-row" style="display:none">
-        <label class="spm-lab" for="spm-computer-use">Computer use</label>
-        <select id="spm-computer-use" disabled>
-          <option value="">Off</option>
-          <option value="read">View</option>
-          <option value="operate">Control</option>
-        </select>
-      </div>
-      <div class="spm-row full" id="spm-browser-row" hidden>
-        <div class="spm-browser-line">
-          <label class="spm-lab" for="spm-browser-mode">Browser</label>
-          <button type="button" class="spm-browser-settings" id="spm-browser-settings">Browser Settings ↗</button>
-        </div>
-        <select id="spm-browser-mode" aria-describedby="spm-browser-notice"></select>
-        <div class="spm-hint" id="spm-browser-notice" role="status" hidden></div>
-      </div>
-      <details class="spm-row full spm-advanced" id="spm-advanced">
-        <summary>
-          <span>advanced</span>
-          <span class="spm-advanced-meta">parent · role · group · isolation</span>
-        </summary>
-        <div class="spm-advanced-grid">
-          <div class="spm-row full">
-            <label class="spm-lab" for="spm-parent">parent agent <span class="spm-opt">optional</span></label>
-            <select id="spm-parent"></select>
-          </div>
-          <div class="spm-row">
-            <label class="spm-lab" for="spm-role">role <span class="spm-opt">optional</span></label>
-            <input type="text" id="spm-role" maxlength="40" placeholder="調査 / 実装 / 検証">
-          </div>
-          <div class="spm-row">
-            <label class="spm-lab" for="spm-group">group <span class="spm-opt">optional</span></label>
-            <input type="text" id="spm-group" maxlength="24" placeholder="task-A-B">
-          </div>
-          <div class="spm-row full">
-            <label class="spm-lab">isolation</label>
-            <label class="spm-check">
-              <input type="checkbox" id="spm-worktree">
-              <span>Run in isolated worktree branch</span>
-            </label>
-            <div class="spm-wt-base" id="spm-wt-base">
-              <input type="text" id="spm-worktree-base" placeholder="base rev (default: main)"
-                     style="margin-top:0">
-            </div>
-          </div>
-          <div class="spm-row full"><label class="spm-lab">Terminal</label>
-            <label class="spm-check"><input type="checkbox" id="spm-terminal"><span>Open a Ghostty window</span></label>
-            <div class="spm-hint">Untouched follows your launch settings.</div></div>
-          <div class="spm-row full" id="spm-chrome-row" style="display:none">
-            <label class="spm-lab">browser</label>
-            <label class="spm-check">
-              <input type="checkbox" id="spm-chrome">
-              <span>Explicitly enable Claude in Chrome (--chrome)</span>
-            </label>
-            <div class="spm-wt-base" id="spm-chrome-opts">
-              <input type="text" id="spm-chrome-device" maxlength="128" autocomplete="off"
-                     placeholder="browser deviceId (optional)" style="margin-top:0">
-            </div>
-            <div class="spm-hint">Unchecked follows your Claude settings. The deviceId is an instruction the child follows, not a lock on other browsers.</div>
-          </div>
-        </div>
-      </details>
-    </div>
-    <div class="spm-foot">
-      <span class="spm-stat" id="spm-stat">ready · fill the form &amp; ▸ SPAWN</span>
-      <button type="button" class="spm-cancel" onclick="closeSpawnModal()">× CANCEL</button>
-      <button type="button" class="spm-spawn" id="spm-spawn" onclick="submitSpawn()">
-        <span class="spm-arrow">▸</span><span>SPAWN</span>
-      </button>
-    </div>
-  </div>
-</div>
-
 <!-- network view 矩形多選択: 1個以上選択時に slide-in -->
 <div id="selbar" role="toolbar" aria-label="bulk node actions">
   <div class="sb-cnt"><span class="sb-num" id="selbarNum">0</span><span class="sb-lab">Selected</span></div>
@@ -3251,9 +2385,6 @@ function initialDashboardRoute(search,serverDefaults={},browserLanguages=[]){
     typeof language==='string'&&/^ja(?:-|$)/i.test(language));
   return {
     view:'net',
-    history:['live','7d','30d','all'].includes(params.get('history'))
-      ?params.get('history')
-      :(params.get('showAll')==='1'?'30d':'live'),  // showAll=1 was the old "30 days" switch
     embed:params.get('embed')==='1',
     networkWindow:params.get('window')==='all'?'all':'1',
     language:(requestedLanguage==='ja'||requestedLanguage==='en')
@@ -3946,7 +3077,7 @@ function notifyTourAction(action){
     return true;
   }catch(_){return false;}
 }
-// Every EXIT path (Deck card, detail panel, bulk) completes the tour step the
+// Every EXIT path (detail panel, bulk) completes the tour step the
 // same way: only a request that the server says reached the agent. A finished
 // agent left in its shell gets "exit" typed into the shell (shell-exit-sent);
 // that ends the session just as /exit does.
@@ -3959,12 +3090,6 @@ function notifyTourSelection(){
     notifyTourAction('select');
 }
 
-const CATLABEL={agent:"ACTIVE AGENTS",
-  finished:"FINISHED — stale registration (retire / kill)",
-  unnamed:"UNNAMED — pending rename",
-  warmup:"WARMUP spare",infra:"INFRA",idle:"IDLE",
-  gone:"GONE — TERMINAL ABSENT",
-  retired:"RETIRED — soft-deleted"};
 const RESUME_CAPABILITY_INFO={
   ready:{label:'READY',detail:'Resume prerequisites are verified.'},
   verification_required:{label:'VERIFY ON RESUME',detail:'Transcript ownership and working directory will be verified when you resume.'},
@@ -4027,71 +3152,9 @@ window.addEventListener('error',e=>reportJsError('window.onerror',e.error||e,
 window.addEventListener('unhandledrejection',e=>
   reportJsError('unhandledrejection',e.reason));
 
-const SHOW_DEFAULT=new Set(["agent","finished","unnamed"]);
-let lastData=[], booted=false;
-// When each source of agent state last arrived: the deck's list (tick) and
-// the network's graph (netTick). The open panel reads the newer one.
-let deckStateAt=0,graphStateAt=0;
-const ARM_MS=5000; // kill/exit 両方の確認タイムアウト
-const armingSet=new Set();
-const armTimers=new Map();
-const exitingSet=new Set();
-const exitTimers=new Map();
-// Agents whose EXIT was delivered, with when. The tmux session takes a few
-// seconds to end; until it leaves LIVE the card stays "exiting" and a second
-// press sends nothing (it used to reach /api/exit again and get a 400).
-const exitSentAt=new Map();
-const EXIT_SETTLE_MS=30000;
-// When an exited agent's card leaves, the cards after it close up and the next
-// one's EXIT lands under the pointer that just confirmed: for a moment, EXIT
-// presses are not taken (a second click there would arm another agent).
-const EXIT_SHIFT_GUARD_MS=2000;
-let exitShiftUntil=0,exitShiftTimer=0;
-// EXITs confirmed in the last EXIT_SETTLE_MS, with where each card stood. The
-// pause starts with the confirming press, whatever the reply, and starts again
-// whenever that card moves or changes section (it leaves LIVE, it moves to
-// finished, ...): those are the moments another card slides into its place.
-const exitWatch=new Map();
-function exitCardSpot(name){
-  const c=document.querySelector(`.bay[data-name="${CSS.escape(name)}"]`);
-  if(!c)return null;
-  const r=c.getBoundingClientRect();
-  return {cat:(c.className.match(/\bcat-[\w-]+/)||[''])[0],x:r.left+scrollX,y:r.top+scrollY};
-}
-// A card's own state (arming, exiting) shifts it by a pixel or two; a card
-// sliding into its place moves by a card's width or height.
-const EXIT_SPOT_SLACK=8;
-function exitCardMoved(a,b){
-  if(!a||!b)return a!==b;
-  return a.cat!==b.cat||Math.abs(a.x-b.x)>EXIT_SPOT_SLACK||Math.abs(a.y-b.y)>EXIT_SPOT_SLACK;
-}
-function watchExitCards(now=Date.now()){
-  for(const [name,w] of [...exitWatch]){
-    if(now>w.until){exitWatch.delete(name);continue;}
-    const spot=exitCardSpot(name);
-    if(!exitCardMoved(w.spot,spot))continue;
-    w.spot=spot;holdExitButtons(now+EXIT_SHIFT_GUARD_MS);
-    if(!spot)exitWatch.delete(name);
-  }
-}
-// The pause shows on the buttons (dimmed, not-allowed), so a press that is not
-// taken does not look like EXIT failing.
-function holdExitButtons(until){
-  exitShiftUntil=Math.max(exitShiftUntil,until);
-  const body=typeof document!=='undefined'&&document.body;
-  if(!body)return;
-  body.classList.add('exit-settling');
-  clearTimeout(exitShiftTimer);
-  exitShiftTimer=setTimeout(()=>{if(Date.now()>=exitShiftUntil)body.classList.remove('exit-settling');},
-    Math.max(0,exitShiftUntil-Date.now()));
-}
-// What a failed EXIT means, in words. The server says "not found" or
-// "category=gone" once the agent has already ended.
-function exitFailureText(name,j){
-  const error=String(j&&j.error||'');
-  if(/not found|category=gone/.test(error))return name+' has already exited';
-  return error||'unknown';
-}
+// When the network's graph (netTick) last arrived; the open panel reads it.
+let graphStateAt=0;
+const ARM_MS=5000; // まとめて EXIT・RESUME の確認タイムアウト
 
 // ── network view: 矩形多選択モード ─────────────────────────────────
 // selectMode ON 時のみ動作。ノードクリックで toggle / SVG ドラッグで矩形範囲指定。
@@ -4117,7 +3180,6 @@ async function loadCustomPortraits(){
     if(!r.ok)return;
     const data=await r.json();
     CUSTOM_PORT=(data&&typeof data==='object'&&!Array.isArray(data))?data:{};
-    if(lastData.length)render();
     if(typeof netBooted!=='undefined'&&netBooted){
       buildEls();simHot=Math.max(simHot,60);runSim();
     }
@@ -4380,7 +3442,7 @@ async function jump(name,ev){
   // Embedded in the ORRERY cockpit, the terminal lives in the host: hand the
   // session over instead of asking this server to open a separate terminal.
   // The server decides first, headless (open:false), from its own state and
-  // not from this page's snapshots (DECK and NETWORK refresh only while shown,
+  // not from this page's snapshots (NETWORK refreshes only while shown,
   // so either can be stale; #183 review): a running session is left as it is
   // ("already_running", nothing started), one that is not running is resumed,
   // and a husk is replaced. The cockpit only waits for the tmux session to
@@ -4411,121 +3473,8 @@ async function jump(name,ev){
     else toast('✕ FAIL','> '+(j.error||'unknown'),true);
   }catch(e){ toast('✕ FAIL','> uplink lost: '+e,true); }
 }
-// 2段クリック確認で finished/gone エージェントを kill+retire（実 kill は
-// サーバ側 build_agents() の category 判定で finished/gone のみ通る）。
-// armingSet/armTimers で状態管理し、render() による DOM 再生成に耐性を持たせる。
-async function killAgent(ev,name){
-  ev.stopPropagation();
-  function getCard(){return document.querySelector(`.bay[data-name="${CSS.escape(name)}"]`);}
-  function getBtn(c){return c?c.querySelector('.killbtn'):null;}
-  if(!armingSet.has(name)){
-    armingSet.add(name);
-    const c=getCard();if(c){c.classList.add('arming');const b=getBtn(c);if(b)b.textContent='confirm';}
-    armTimers.set(name,setTimeout(()=>{
-      armingSet.delete(name);armTimers.delete(name);
-      const c2=getCard();if(c2){c2.classList.remove('arming');const b2=getBtn(c2);if(b2)b2.textContent='✕ KILL';}
-    },ARM_MS));
-    return;
-  }
-  clearTimeout(armTimers.get(name));armTimers.delete(name);armingSet.delete(name);
-  const card=getCard();if(!card)return;
-  card.classList.add('killing');
-  const btn=getBtn(card);if(btn)btn.textContent='…';
-  try{
-    const r=await fetch('/api/kill',{method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({session:name})});
-    const j=await r.json();
-    if(j.ok){
-      toast('▸ KILL','> '+name+'  ::  '+(j.actions||[]).join(', '));
-      card.classList.add('removing');
-      setTimeout(()=>card.remove(),500);
-    }else{
-      card.classList.remove('killing');
-      if(btn)btn.textContent='✕ KILL';
-      toast('✕ FAIL','> '+(j.error||'unknown'),true);
-    }
-  }catch(e){
-    const c3=getCard();if(c3)c3.classList.remove('killing');
-    const b3=getBtn(c3);if(b3)b3.textContent='✕ KILL';
-    toast('✕ FAIL','> kill err: '+e,true);
-  }
-}
 
-async function exitAgent(ev,name){
-  ev.stopPropagation();
-  function getCard(){return document.querySelector(`.bay[data-name="${CSS.escape(name)}"]`);}
-  function getBtn(c){return c?c.querySelector('.exitbtn'):null;}
-  if(exitSentAt.has(name))return;
-  if(Date.now()<exitShiftUntil)return;
-  if(!exitingSet.has(name)){
-    exitingSet.add(name);
-    const c=getCard();if(c){c.classList.add('exit-arming');const b=getBtn(c);if(b)b.textContent='confirm';}
-    exitTimers.set(name,setTimeout(()=>{
-      exitingSet.delete(name);exitTimers.delete(name);
-      const c2=getCard();if(c2){c2.classList.remove('exit-arming');const b2=getBtn(c2);if(b2)b2.textContent='↩ EXIT';}
-    },ARM_MS));
-    return;
-  }
-  clearTimeout(exitTimers.get(name));exitTimers.delete(name);exitingSet.delete(name);
-  const card=getCard();if(!card)return;
-  card.classList.remove('exit-arming');
-  card.classList.add('exiting');
-  const btn=getBtn(card);if(btn)btn.textContent='…';
-  holdExitButtons(Date.now()+EXIT_SHIFT_GUARD_MS);
-  exitWatch.set(name,{spot:exitCardSpot(name),until:Date.now()+EXIT_SETTLE_MS});
-  try{
-    const r=await fetch('/api/exit',{method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({session:name})});
-    const j=await r.json();
-    if(r.ok&&j.ok){
-      // Delivered: stay "exiting" until the agent leaves LIVE (see render).
-      exitSentAt.set(name,Date.now());
-      showExitSent(getCard());
-      const warn=(j.actions||[]).includes('warn-attached')?' (attached)':'';
-      toast('▸ EXIT','> '+name+'  ::  /exit sent'+warn);
-      notifyExitSent(r,j);
-      return;
-    }
-    card.classList.remove('exiting');
-    if(btn)btn.textContent='↩ EXIT';
-    toast('✕ FAIL','> '+exitFailureText(name,j),true);
-  }catch(e){
-    card.classList.remove('exiting');
-    if(btn)btn.textContent='↩ EXIT';
-    toast('✕ FAIL','> exit err: '+e,true);
-  }
-}
 
-// When a card offers KILL: an agent that is not running, and no one watching
-// it (attached). The 30s note below names KILL only under the same rule.
-function canKill(a){return (a.category==='finished'||a.category==='gone') && !a.attached && !a.display_only;}
-function showExitSent(card){
-  if(!card)return;
-  card.classList.remove('exit-arming');card.classList.add('exiting');
-  const b=card.querySelector('.exitbtn');if(b)b.textContent='exiting…';
-}
-// Called with each new agents list: an agent that has left LIVE no longer
-// needs its exiting state; one still there after EXIT_SETTLE_MS gets its
-// button back (the agent may be busy and finish its turn first).
-function settleExitSent(agents,now=Date.now()){
-  const live=new Map(agents.map(a=>[a.name,a]));
-  for(const [name,at] of [...exitSentAt]){
-    const a=live.get(name);
-    if(!a||!SHOW_DEFAULT.has(a.category)){exitSentAt.delete(name);continue;}
-    if(now-at>=EXIT_SETTLE_MS){
-      exitSentAt.delete(name);
-      const secs=Math.round(EXIT_SETTLE_MS/1000);
-      // A card (and the panel) offers EXIT only while its agent runs. For a
-      // stopped agent the note names KILL only when its card shows it.
-      toast('↩ EXIT','> '+(a.running
-        ?name+' is still running '+secs+'s after /exit; EXIT is available again'
-        :name+' has stopped but its session is still open '+secs+'s after /exit'+
-          (canKill(a)?'; KILL on its card can end it':'')),true);
-    }
-  }
-}
 
 // ── network view: 矩形多選択 — モード切替 / 選択操作 / バルク dispatch ─
 function setSelMode(on){
@@ -4709,216 +3658,13 @@ async function bulkResume(){
   updateSelBar();
 })();
 
-function deckProviderLogo(agent,led){
-  const provider=agent.provider;
-  const key=providerKeyFor(agent);
-  if(key==='local'||key.startsWith('local:')){
-    const badge=providerBadge(key,0,0,14);
-    return `<svg class="prov-logo prov-local node ${led}" viewBox="-8 -8 16 16" role="img" aria-label="Local model" title="Local model">${badge.outerHTML}</svg>`;
-  }
-  if(!['anthropic','openai','dot','muse'].includes(provider)&&
-     !(provider==='deepseek'&&window.AGENTSTACK_DSH_ENABLED===true))return '';
-  const label=provider==='dot'?'OpenAI dot':provider==='muse'?'Meta Muse':provider;
-  return `<img class="prov-logo prov-${provider} ${led}" src="${assetURL(provider)}" alt="${label}" title="${label}"${provider==='dot'||provider==='muse'?` aria-label="${label}"`:''}>`;
-}
-function bay(a,i){
-  const led=a.running?'on':'';
-  const chips=[];
-  const approval=new Map([['workspace-write','Workspace'],['auto-review','Auto review'],
-    ['danger-full-access','Full access'],['inherit','Profile · limits unverified'],['local','Local terminal · limits unverified']]).get(a.approval_mode);
-  if(approval)chips.push('<span class="chip" title="'+esc(a.approval_mode)+'">'+approval+'</span>');
-  if(a.model) chips.push(`<span class="chip" title="${esc(a.model_raw||a.model)}">${esc(a.model)}</span>`);
-  if(a.ctx_window) chips.push(`<span class="chip win" title="context window">◷ ${esc(a.ctx_window)}</span>`);
-  if(+a.deliv>0) chips.push(`<span class="chip dv" title="output logs: ${+a.deliv}">¶ ${+a.deliv}</span>`);
-  if(a.mail_status==='unavailable') chips.push(`<span class="chip imp" title="${esc(a.mail_message||'This agent cannot send or receive ORRERY Mail')} · ${esc(a.mail_reason||'')}">MAIL UNAVAILABLE</span>`);
-  if(a.mail_linked) chips.push(`<span class="chip att" title="tmux session name matches an ORRERY Mail identity">◉ LINKED</span>`);
-  if(a.attached) chips.push(`<span class="chip att" title="a terminal client is attached to this tmux session">◉ ATTACHED</span>`);
-  if(a.history_binding==='unconfirmed')
-    chips.push('<span class="chip imp">? UNBOUND</span>');
-  else if(a.history_binding==='disabled')
-    chips.push('<span class="chip">— NO HISTORY</span>');
-  if(isResumeCategory(a.category)){
-    const capability=a.resume_capability||'provenance_missing';
-    const info=resumeCapabilityInfo(capability);
-    chips.push(capability==='ready'
-      ? `<span class="chip" title="${esc(info.detail)}">↻ RESUME READY</span>`
-      : capability==='verification_required'
-        ? `<span class="chip" title="${esc(info.detail)}">? RESUME · VERIFY</span>`
-        : `<span class="chip imp" title="${esc(info.detail)}">`+
-          `× RESUME · ${esc(info.label)}</span>`);
-  }
-  // 'agent' は section header(ACTIVE AGENTS) と冗長なので省略
-  if(a.category==='finished')
-    chips.push(`<span class="chip imp">◢ EXITED</span>`);
-  else if(a.category!=='agent')
-    chips.push(`<span class="chip cat">${esc(a.category)}</span>`);
-  // 状態 LED（カード右上）— work=黄色点滅+経過時間 / wait=last X 微弱 / ask=赤+APPROVAL / question=シアン+?
-  let stind='';
-  if(a.provider_stall){
-    const stop=a.provider_stall;
-    chips.push(`<span class="chip imp" title="${esc(stop.error||'')} · ${esc(stop.notification_status||'')}">MODEL CAPACITY${stop.notification_status==='delivery_unknown'?' · MAIL UNCONFIRMED':''}</span>`);
-  }
-  if(a.act_state==='stalled'){
-    stind=`<div class="stind stalled" title="${esc(a.stall_reason||'the last turn did not finish')}">`+
-      `<span class="led-sq"></span>`+
-      `<span class="t">STALLED</span></div>`;
-  }else if(a.running&&a.act_state){
-    if(a.act_state==='work'){
-      stind=`<div class="stind work" title="Reported or observed work state${a.work_disp?' · '+esc(a.work_disp):''}">`+
-        `<span class="led-sq"></span>`+
-        `<span class="t">${esc(a.work_disp||'WORKING')}</span></div>`;
-    }else if(a.act_state==='question'){
-      stind=`<div class="stind question" title="agent is asking — pick an option">`+
-        `<span class="led-sq"></span>`+
-        `<span class="t">?</span></div>`;
-    }else if(a.act_state==='ask'){
-      stind=`<div class="stind ask" title="approval requested">`+
-        `<span class="led-sq"></span>`+
-        `<span class="t">APPROVAL</span></div>`;
-    }else if(a.act_state==='wait'&&a.last_disp){
-      stind=`<div class="stind wait" title="previous turn took ${esc(a.last_disp)}">`+
-        `last ${esc(a.last_disp)}</div>`;
-    }
-  }
-  // Context hairline (running agents with context telemetry only).
-  const ctxline=(a.running&&typeof a.ctx_used==='number')
-    ? (()=>{ const rem=Math.max(0,Math.min(100,100-a.ctx_used));
-        const tier=rem>=50?'hi':rem>=20?'mid':'lo';
-        return `<div class="ctxline ctx-${tier}" title="ctx ${rem}% left">`+
-          `<i style="width:${rem}%"></i></div>`;})()
-    : '';
 
-  let live;
-  if(a.live){
-    live=`<div class="live" title="${esc(a.live)}"><span>${esc(a.live)}</span></div>`;
-  }else{
-    live=`<div class="live standby">— NO LIVE SUMMARY —</div>`;
-  }
-
-  const task=a.task
-    ?`<div class="kv"><b>ord</b><span title="${esc(a.annot?.task?'Edited · registered: '+(a.registered_task||'—'):'')}">${esc(a.task)}</span></div>`:'';
-  const effortNote=a.effort_unavailable==='unsupported'?'This model has no selectable effort.':
-    a.effort_unavailable==='unreported'?'Effort choices are unavailable for this model.':'';
-  let instr='';
-  if(a.instruction){
-    const im=(a.instruction.importance||'').toLowerCase();
-    const ib=(im==='high'||im==='urgent')
-      ?` <span class="chip imp">${im}</span>`:'';
-    instr=`<div class="kv"><b>rx</b><span>${esc(a.instruction.sender)} ▸ ${esc(a.instruction.subject)}${ib}</span></div>`;
-  }
-
-  const sci=scientistOf(a.name);
-  const pkey=avatarKeyOf(a.name);
-  const port=pkey
-    ? `<img class="pimg" src="${portURL(pkey,true)}" alt="" loading="lazy" `+
-      `onerror="portraitFallback(this)">`
-    : `<div class="pna">${esc(a.name.slice(0,2).toUpperCase())}</div>`;
-  const stCls=a.running&&a.act_state?' st-'+a.act_state:'';
-  // kill button: finished/gone かつ tmux client が attached していない場合のみ。
-  // attached=True は「人間が画面で見ている」サイン。running 判定が /compact 中などに
-  // false negative になっても、attached が出ているうちは絶対に kill ボタンを出さない。
-  // (2026-05-20 SilverBoltzmann kill → SwiftFaraday 連鎖事故の防止)
-  const killBtn=canKill(a)
-    ?`<button class="killbtn" onclick="killAgent(event,'${esc(a.name)}')" title="kill (click twice to confirm)">✕ KILL</button>`
-    :'';
-  // exit button: running エージェントのみ表示（attached は除外しない — 意図的中断）
-  const exitBtn=a.running&&a.terminal!==false
-    ?`<button class="exitbtn" onclick="exitAgent(event,'${esc(a.name)}')" title="graceful exit (/exit)">↩ EXIT</button>`
-    :'';
-  return `<div class="bay cat-${a.category}${stCls}" style="--i:${i}"
-       data-name="${esc(a.name)}"
-       onclick="openPanel('${esc(a.name)}')">
-    ${stind}<div class="top">
-      <div class="port" title="${sci?esc(sci):''}">${port}</div>
-      <div class="idcol">
-        <div class="idrow">
-          ${deckProviderLogo(a,led)||`<span class="led ${led}"></span>`}
-          <span class="nm">${esc(a.name)}</span>
-        </div>
-        ${a.requested_name
-          ? `<div class="subst-note" title="ORRERY Mail registered a different identity than the one requested">↯ asked for ${esc(a.requested_name)}</div>`
-          : ''}
-        <div class="chips">${chips.join('')}</div>
-      </div>
-    </div>
-    ${ctxline}${effortNote?`<div class="kv"><b>effort</b><span>${effortNote}</span></div>`:''}${live}${task}${instr}
-    <div class="foot">
-      <div class="foot-left">
-        <s>${a.display_only===true?'LOCAL RECORD':a.running?'● ONLINE':'○ SHELL'}</s>
-        <span class="dim" title="Last recorded event; can stay old while working">LAST EVENT ${esc(a.last_active_rel)}</span>
-        <span class="dim" title="${esc(a.cmd||'—')}">${esc((a.cmd||'—').slice(0,10))}</span>
-        ${a.interaction==='headless'
-          ? '<span class="interaction-headless" title="persistent profile interaction">BRIDGE · HEADLESS</span>'
-          : ''}
-      </div>
-      ${exitBtn}${killBtn}
-    </div>
-  </div>`;
-}
-
-// Every redraw of the deck, whatever asked for it (a poll, the filter, the
-// range), is when a card can slide into a confirmed EXIT's place.
-function render(){renderDeck();watchExitCards();}
-function renderDeck(){
-  const q=document.getElementById('q').value.toLowerCase().trim();
-  const live=historyRange==='live';
-  const wrap=document.getElementById('wrap');
-  const data=lastData.filter(a=>{
-    if(live && !SHOW_DEFAULT.has(a.category)) return false;
-    if(q){
-      const hay=(a.name+' '+a.task+' '+a.live+' '+
-        (a.instruction?a.instruction.subject+' '+a.instruction.sender:'')).toLowerCase();
-      if(!hay.includes(q)) return false;
-    }
-    return true;
-  });
-  if(!data.length){
-    wrap.className='';
-    // Say which slice of history came up empty, and offer the next wider one:
-    // "biomatter" matching only live agents was read as a search bug (2026-09-11).
-    const wider=HISTORY_WIDER[historyRange];
-    const scope={live:'AMONG LIVE SESSIONS','7d':'IN THE LAST 7 DAYS','30d':'IN THE LAST 30 DAYS',all:'IN ALL HISTORY'}[historyRange];
-    wrap.innerHTML='<div class="state">NO MATCHING SIGNAL<span class="hint">'+scope+
-      (wider?' · <a data-history="'+wider+'">'+HISTORY_WIDER_LABEL[wider]+'</a>':'')+'</span></div>';
-    return;
-  }
-  let html='',cur=null,i=0;
-  for(const a of data){
-    if(a.category!==cur){
-      cur=a.category;
-      const c=data.filter(x=>x.category===cur).length;
-      html+=`<div class="sector" style="--i:${i}">${esc(CATLABEL[cur]||cur)}
-        <u>[ ${c} ]</u></div>`; i++;
-    }
-    html+=bay(a,i++);
-  }
-  wrap.className=booted?'':'boot';
-  wrap.innerHTML=html;
-  booted=true;
-  // 再レンダリング後にアーミング状態を復元（DOM 置き換えで class が消えるのを防ぐ）
-  for(const nm of armingSet){
-    const c=wrap.querySelector(`.bay[data-name="${CSS.escape(nm)}"]`);
-    if(!c){armingSet.delete(nm);const t=armTimers.get(nm);if(t)clearTimeout(t);armTimers.delete(nm);continue;}
-    c.classList.add('arming');
-    const b=c.querySelector('.killbtn');
-    if(b)b.textContent='confirm';
-  }
-  for(const nm of exitingSet){
-    const c=wrap.querySelector(`.bay[data-name="${CSS.escape(nm)}"]`);
-    if(!c){exitingSet.delete(nm);const t=exitTimers.get(nm);if(t)clearTimeout(t);exitTimers.delete(nm);continue;}
-    c.classList.add('exit-arming');
-    const b=c.querySelector('.exitbtn');
-    if(b)b.textContent='confirm';
-  }
-  for(const nm of exitSentAt.keys())
-    showExitSent(wrap.querySelector(`.bay[data-name="${CSS.escape(nm)}"]`));
-}
 
 /* Crew state in the header, from each agent's act_state (the same field the
    cards read): work = a turn in progress, wait = at the prompt and free for
    work, ask / question = waiting on a human. Agents whose process has
    stopped fall in none of these; the card says ○ SHELL. */
-let lastLocalGraphNodes=[], hasDeckAgents=false;
+let lastLocalGraphNodes=[];
 function agentNeedsYou(a){ return a.act_state==='ask'||a.act_state==='question'; }
 function renderCrew(agents, peerSnap=lastPeerSnap){
   const core=window.OrreryNetworkCore;
@@ -4940,14 +3686,6 @@ function renderCrew(agents, peerSnap=lastPeerSnap){
   if(chip)chip.hidden=!need;
 }
 
-/* How far back /api/agents reaches for gone / retired agents. `live` needs no
-   history (those rows come from tmux), so it fetches the same 30-day slice as
-   before and hides the non-live categories client-side. */
-const HISTORY_DAYS={live:'30','7d':'7','30d':'30',all:'all'};
-const HISTORY_WIDER={live:'30d','7d':'30d','30d':'all',all:null};
-const HISTORY_WIDER_LABEL={'30d':'SEARCH THE LAST 30 DAYS',all:'SEARCH ALL HISTORY'};
-let historyRange=INITIAL_ROUTE.history;
-let tickSeq=0;
 function createTelemetryLoadingTicker(onTick){
   let startedAt=0,timer=0,stage='connecting…',settled=false;
   const paint=()=>{
@@ -4979,39 +3717,6 @@ function createTelemetryLoadingTicker(onTick){
     get running(){return timer!==0;},
     get settled(){return settled;}
   };
-}
-function setHistoryRange(range){
-  if(!(range in HISTORY_DAYS))return;
-  historyRange=range;
-  for(const b of document.querySelectorAll('#history button'))
-    b.setAttribute('aria-checked',String(b.dataset.history===range));
-  render();      // re-slice what we already hold
-  tick();        // then widen or narrow the fetch
-}
-async function tick(){
-  const seq=++tickSeq;
-  try{
-    const [r,peerSnap]=await Promise.all([
-      fetch('/api/agents?days='+HISTORY_DAYS[historyRange]),
-      fetch('/api/peer-snapshot').then(pr=>pr.ok?pr.json():null).catch(()=>null)
-    ]);
-    // 503 busy: the server is still computing; keep this view and poll again.
-    if(r.status===503||!r.ok)return;
-    const j=await r.json();
-    if(seq!==tickSeq)return;   // a newer range was requested while this was in flight
-    j.agents.forEach(a=>{a.registered_task=a.task||'';a.task=a.annot?.task||a.registered_task;});
-    lastData=j.agents;hasDeckAgents=true;deckStateAt=Date.now();
-    if(peerSnap!==null){
-      lastPeerSnap=peerSnap;
-      if(typeof syncMultiMachineControls==='function')syncMultiMachineControls(peerSnap);
-    }
-    settleExitSent(j.agents);
-    refreshPanelButtons();
-    const y=window.scrollY;
-    render();
-    window.scrollTo(0,y);
-    renderCrew(j.agents,lastPeerSnap);
-  }catch(e){}
 }
 
 /* ════════════════ NETWORK VIEW ════════════════ */
@@ -5297,7 +4002,7 @@ async function netTick(){
   }
 }
 
-const {assetURL,providerKeyFor,providerBadge,renderLiveStateBubble}=window.OrreryNetworkNode;
+const {assetURL,providerKeyFor,renderLiveStateBubble}=window.OrreryNetworkNode;
 
 function syncPeerLegend(){
   const row=document.getElementById('lp-machines'),list=document.getElementById('lp-machines-list');
@@ -7923,23 +6628,14 @@ function renderPanelButtons(a,g,{keepExit=false}={}){
     openBtn.title=view.title;
   }
 }
-// The panel agent's state: a deck row, or a graph node in the same shape
-// renderPanelButtons reads; null when that source no longer lists the agent.
-// The view on screen refreshes its own source and the other one goes stale,
-// so the view's source decides once it has arrived; until then, the newer.
-// (The two have their own time windows: one may leave out an agent the other
-// shows.)
+// The panel agent's state: its graph node in the shape renderPanelButtons
+// reads; null when the graph does not list the agent (or has not arrived).
 function panelAgentState(name){
   const g=(typeof gmap!=='undefined'&&gmap.get(name))||null;
-  const fromGraph=view==='net'&&graphStateAt?true:view==='deck'&&deckStateAt?false:graphStateAt>deckStateAt;
-  if(fromGraph){
-    if(!g)return null;
-    return {a:{running:!!g.running,retired:!!g.retired,present:!!g.present,state:g.state||'',terminal:g.terminal,
-      display_only:g.display_only,resume_capability:g.resumeCapability,
-      resume_mode:g.resume_mode,mail_message:g.mail_message},g};
-  }
-  const a=(lastData||[]).find(x=>x.name===name);
-  return a?{a,g:g||{}}:null;
+  if(!graphStateAt||!g)return null;
+  return {a:{running:!!g.running,retired:!!g.retired,present:!!g.present,state:g.state||'',terminal:g.terminal,
+    display_only:g.display_only,resume_capability:g.resumeCapability,
+    resume_mode:g.resume_mode,mail_message:g.mail_message},g};
 }
 // Called after either source updates. An agent neither lists any more gets
 // buttons that cannot be pressed and say so; an Exit on its way keeps its.
@@ -7964,10 +6660,7 @@ function renderPanelGone({keepExit=false}={}){
 }
 function openPanelInner(name){
   panelName=name;
-  const a=(lastData||[]).find(x=>x.name===name)||
-          (typeof gmap!=='undefined'&&gmap.get(name))||{};
-  // gmap の補完 (network view では role 等が gmap 側だけにある)
-  const g=(typeof gmap!=='undefined'&&gmap.get(name))||{};
+  const g=(typeof gmap!=='undefined'&&gmap.get(name))||{},a=g;
   const now=panelAgentState(name);
   const run=!!a.running, rel=a.last_active_rel||a.rel||'';
   const stat=(now?.a||a).display_only===true?'LOCAL RECORD':a.retired?'RETIRED':run?'● ONLINE':
@@ -7985,10 +6678,10 @@ function openPanelInner(name){
   TM('tm-meta').textContent=
     stat+(a.model?' · '+a.model:'')+(a.ctx_window?' · '+a.ctx_window:'')
     +(rel?' · last event '+rel:'');
-  // The buttons read the newest source from the start, as refreshes do. Before
-  // either has arrived (a link opened at start) nothing is known to be gone.
+  // Before the graph has arrived (a link opened at start) nothing is known to
+  // be gone.
   if(now)renderPanelButtons(now.a,now.g);
-  else if(deckStateAt||graphStateAt)renderPanelGone();
+  else if(graphStateAt)renderPanelGone();
   else renderPanelButtons(a,g);
   // gtip 相当のサマリーを tm-summary に描画 (モバイルで hover が効かない救済)
   renderPanelSummary(name, a, g);
@@ -8043,9 +6736,6 @@ async function saveAnnot(name,clear){
     const next=j.annot||null;
     const g=(typeof gmap!=='undefined')&&gmap.get(name);
     if(g){g.annot=next;g.task=next?.task||g.registered_task||'';}
-    const a=lastData.find(agent=>agent.name===name);
-    if(a){a.annot=next;a.task=next?.task||a.registered_task||'';}
-    render();
     renderAnnotEditor(name,next);
     flashAnnot(clear?'CLEARED':'ASSIGNED');
     if(typeof buildEls==='function')buildEls(); // チップを即再描画
@@ -8485,15 +7175,6 @@ TM('tm-open').addEventListener('click',()=>{
   if(panelName&&!TM('tm-open').disabled)jump(panelName,{stopPropagation(){}});
 });
 
-document.getElementById('q').addEventListener('input',render);
-for(const b of document.querySelectorAll('#history button'))
-  b.setAttribute('aria-checked',String(b.dataset.history===INITIAL_ROUTE.history));
-document.getElementById('history').addEventListener('click',e=>{
-  const b=e.target.closest('button[data-history]');if(b)setHistoryRange(b.dataset.history);
-});
-document.getElementById('wrap').addEventListener('click',e=>{
-  const a=e.target.closest('.state a[data-history]');if(a)setHistoryRange(a.dataset.history);
-});
 loadCustomPortraits();
 setView('net');
 
@@ -8966,84 +7647,6 @@ document.addEventListener('visibilitychange',()=>{ if(!document.hidden) usageTic
     pop.addEventListener('toggle',e=>{ if(e.newState==='open') usageTick(); });
 })();
 
-// ── + NEW AGENT spawn modal ────────────────────────────────────
-// 1) parent dropdown を現存 agent から構築 (running 優先)
-// 2) /api/spawn に POST → server.py が register_agent / send_message /
-//    annotate / spawn_child.sh を実行
-// 3) child name を toast し、5s 後 tick() が deck に新エージェントを拾う
-const SPM=id=>document.getElementById(id);
-const SPM_DIR_KEY='agentdash.spawn.dir';
-const SPM_TASK_DRAFT_KEY='agentdash.spawn.task-draft';
-const SPM_ADVANCED_KEY='agentdash.spawn.advanced';
-/* Catalog-only model choices. No local server inventory is invented here. */
-(function(root,factory){
-  const api=factory();
-  if(typeof module==='object'&&module.exports)module.exports=api;
-  else root.SpawnPicker=api;
-})(typeof globalThis!=='undefined'?globalThis:this,()=>{
-  const HARNESS={
-    'claude-code':{label:'Claude Code',asset:'anthropic.svg'},
-    codex:{label:'Codex',asset:'openai.svg'},
-    hermes:{label:'Hermes',asset:'hermes.png'},
-    dsh:{label:'dsh',asset:'dsh.svg'},
-  };
-  function harnessKey(id){
-    const key=String(id||'').trim().toLowerCase().split('/').pop();
-    return ({claude:'claude-code',claudecode:'claude-code','codex-cli':'codex','dsh-tui':'dsh'})[key]||key;
-  }
-  function harnessInfo(id){return HARNESS[harnessKey(id)]||{label:id,asset:null};}
-  function locality(provider,model){return (model&&model.locality||provider.locality)==='local'?'local':'cloud';}
-  function family(provider,model){
-    if(locality(provider,model)==='local')return 'local';
-    const key=String(model&&model.provider||provider.id||'').toLowerCase();
-    if(['claude','anthropic','claude-code'].includes(key))return 'claude';
-    if(['codex','openai','codex-cli'].includes(key))return 'codex';
-    if(key.includes('deepseek'))return 'deepseek';
-    return key;
-  }
-  function entries(catalog){return (catalog.providers||[]).flatMap(provider=>(provider.models||[])
-    .filter(model=>model&&model.id).map(model=>({provider,model,key:JSON.stringify([provider.id,model.id,
-      ...(Number.isInteger(model.url_index)?[model.url_index]:[]),...(model.url_key?[model.url_key]:[])]),family:family(provider,model)})));}
-  function value(provider,model,key){return model&&Object.hasOwn(model,key)?model[key]:provider[key];}
-  function harnesses(provider,model){
-    const supplied=value(provider,model,'harnesses');
-    const fallback=provider.program||({claude:'claude-code',codex:'codex-cli'})[provider.id]||provider.id;
-    const offered=Array.isArray(supplied)?supplied:[{id:fallback,available:true,default:true}];
-    const result=offered.filter(h=>h&&h.id).map(h=>({...h,label:h.label||harnessInfo(h.id).label,available:h.available===true}));
-    return result;
-  }
-  function helperModels(provider,model,harness){
-    const selected=harnesses(provider,model).find(h=>h.id===harness);
-    const list=selected&&Object.hasOwn(selected,'helper_models')?selected.helper_models:value(provider,model,'helper_models');
-    return Array.isArray(list)?list.filter(m=>typeof m==='string'||m&&m.id).map(m=>typeof m==='string'?{id:m,label:m}:m):[];
-  }
-  function metadata(provider,model){
-    if(provider.dynamic_models){
-      const source=model.context_source||'unreported';
-      return [provider.label||provider.id,Number.isInteger(model.url_index)?'URL '+(model.url_index+1):'',
-        model.context?Math.round(model.context/1000)+'K context ('+source+')':'Context unreported'].filter(Boolean).join(' · ');
-    }
-    return ['server','quantization','context'].map(key=>value(provider,model,key)).filter(v=>v!==undefined&&v!==null&&v!=='').join(' / ');
-  }
-  function recent(storage,key){
-    try{const list=JSON.parse(storage.getItem(key)||'[]');return Array.isArray(list)?list.filter(v=>typeof v==='string').slice(0,8):[];}catch(_){return [];}
-  }
-  function remember(storage,key,entryKey){
-    try{storage.setItem(key,JSON.stringify([entryKey,...recent(storage,key).filter(k=>k!==entryKey)].slice(0,8)));}catch(_){}
-  }
-  function rosterHarness(agent){
-    const id=agent.harness||agent.program||agent.cmd||'';
-    const key=harnessKey(id),model=String(agent.model_raw||agent.model||'').toLowerCase();
-    const local=String(agent.locality||agent.provider||'').toLowerCase()==='local';
-    const maker=String(agent.provider||'').toLowerCase();
-    if(!local&&((key==='claude-code'&&(['anthropic','claude'].includes(maker)||/claude|opus|sonnet|haiku|fable|mythos/.test(model)))||
-       (key==='codex'&&(['openai','codex'].includes(maker)||/gpt|codex/.test(model)))))return null;
-    if(!id||agent.category&&agent.category!=='agent')return null;
-    return {id:key,...harnessInfo(id)};
-  }
-  return {harnessKey,harnessInfo,locality,family,entries,value,harnesses,helperModels,metadata,recent,remember,rosterHarness};
-});
-
 /* Optional effort stays separate from the slider's neutral display position. */
 window.EffortSlider={
   mount(host,{levels,value,onChange,onCommit,live=false,hint=''}){
@@ -9093,1404 +7696,6 @@ window.EffortSlider={
     paint();
   },
 };
-
-
-let spmSelectedHarness='';
-let spmTerminalExplicit=false;
-let spmBusy=false,spmReady=false,spmLoadSeq=0;
-let spmSelectedName='',spmSelectedProvider='',spmSelectedModel='';
-let spmSelectedUrlIndex=null,spmSelectedUrlKey=null;
-let spmSelectedEffort='',spmProviders=[];
-let spmNameStatus=new Map();
-let spmAdjectives=[],spmSuggestedName='',spmSuggestedPrefix='';
-let spmSuggestedScientist='';
-let spmIdentitySeq=0,spmIdentityState='auto',spmIdentityError='';
-let spmDirSeq=0,spmDirTimer=null,spmDirOptions=[],spmDirActive=-1;
-let spmDirRoot='';
-let spmDraftDir='',spmDraftRestored=false;
-let spmBrowserCatalog=null;
-const dashboardBrowserNames={chrome:'Google Chrome',brave:'Brave Browser',edge:'Microsoft Edge'};
-const dashboardDemo=Boolean(window.AGENTSTACK_DEMO_FORCE)||new URLSearchParams(location.search).get('demo')==='1';
-
-function spawnBrowserHarness(){
-  const harness=SpawnPicker.harnessKey(spmSelectedHarness);
-  return spmSelectedProvider==='gemini'||harness==='gemini'||harness==='agy'?'antigravity':harness;
-}
-
-function spawnBrowserStatus(){
-  return spmBrowserCatalog?.browser?.personal?.status_by_harness?.[spawnBrowserHarness()];
-}
-
-function spawnEgoUnavailableReason(catalog,harness,parented,approval,hermesPermission){
-  const ego=catalog?.browser?.ego,modes=catalog?.browser_modes?.[harness];
-  if(!ego?.parented_harness_reasons||!Array.isArray(modes))return null;
-  if(harness==='hermes'){
-    if(!parented)return ego.harness_reasons?.hermes||ego.reason||'';
-    if(hermesPermission==='workspace-write')
-      return ego.hermes_workspace_reason??ego.parented_harness_reasons.hermes??'';
-    if(hermesPermission==='danger-full-access')
-      return ego.hermes_full_access_reason??ego.parented_harness_reasons.hermes??'';
-    return ego.parented_harness_reasons.hermes||'';
-  }
-  if(harness==='dsh'&&approval==='danger-full-access'&&typeof ego.dsh_full_access_reason==='string')
-    return ego.dsh_full_access_reason;
-  if(parented)return ego.parented_harness_reasons[harness]||'';
-  return modes.includes('ego')?'':(ego.harness_reasons?.[harness]||ego.reason);
-}
-
-function renderSpawnBrowser(){
-  const row=SPM('spm-browser-row'),select=SPM('spm-browser-mode'),notice=SPM('spm-browser-notice');
-  const catalog=spmBrowserCatalog,prefs=catalog?.browser,status=spawnBrowserStatus();
-  const harness=spawnBrowserHarness(),modes=catalog?.browser_modes?.[harness]||[];
-  const egoReason=spawnEgoUnavailableReason(catalog,harness,
-    Boolean(SPM('spm-parent').value.trim()),spawnDshApprovalMode(),
-    SPM('spm-hermes-permission')?.value||'');
-  const egoAvailable=egoReason===null?modes.includes('ego'):egoReason==='';
-  row.hidden=!status&&!egoAvailable&&egoReason===null;
-  if(row.hidden){select.value='';return;}
-  const label=dashboardBrowserNames[prefs?.personal?.id]||'My Browser';
-  const previous=select.value;
-  const choices=[['','Use default']];
-  if(modes.includes('off'))choices.push(['off','Off']);
-  if(modes.includes('temporary'))choices.push(['temporary','Temporary Chrome']);
-  if(status)choices.push(['personal','My Browser · '+label]);
-  const publicProfile=prefs?.public_profile?.id,logins=prefs?.login_profiles||[];
-  if(egoAvailable){
-    if(publicProfile)choices.push(['ego-public','ego lite · No sign-in']);
-    logins.forEach((profile,index)=>{
-      const name=logins.length>1?' · '+(dashboardDemo?'Profile '+(index+1):profile.name||'Profile '+(index+1)):'';
-      choices.push(['ego-login-'+index,'ego lite · Sign in'+name]);
-    });
-  }
-  if(JSON.stringify(choices)!==select.dataset.choices){
-    select.replaceChildren(...choices.map(([value,text])=>new Option(text,value)));
-    select.dataset.choices=JSON.stringify(choices);
-  }
-  select.value=choices.some(([value])=>value===previous)?previous:'';
-  const personal=select.value==='personal';
-  const shown=personal&&(dashboardDemo
-    ? ({approval:'Choose Allow when the browser asks to debug.',ready:'',
-        absent:'The selected browser was not found.',stopped:'Open the selected browser.',
-        debugging:'Enable remote debugging in the selected browser.'}[status.state]??'Check Browser Settings before launching.')
-    : status.reason);
-  const egoNotice=egoReason||(egoAvailable&&!publicProfile&&!logins.length?'Configure an ego lite profile in Settings.':'');
-  notice.textContent=shown?label+' · '+shown:egoNotice;
-  notice.hidden=!notice.textContent;
-  select.title=personal?(notice.textContent||'My Browser · '+label):'Browser access for this launch';
-}
-
-function spawnBrowserBlocked(){
-  return !SPM('spm-browser-row').hidden&&SPM('spm-browser-mode').value==='personal'&&
-    spawnBrowserStatus()?.unavailable===true;
-}
-
-function spawnBrowserTools(){
-  const row=SPM('spm-browser-row'),mode=SPM('spm-browser-mode').value;
-  if(row.hidden||!mode)return {};
-  if(mode==='personal')return {browser_mode:mode,personal_browser:spmBrowserCatalog.browser.personal.id};
-  if(mode==='ego-public')return {browser_mode:'ego',browser_auth:'public'};
-  if(mode.startsWith('ego-login-')){
-    const profiles=spmBrowserCatalog.browser.login_profiles;
-    const profile=profiles[Number(mode.slice('ego-login-'.length))];
-    return {browser_mode:'ego',browser_auth:'login',browser_profile:profile.id};
-  }
-  return {browser_mode:mode};
-}
-
-SPM('spm-browser-settings').onclick=event=>{
-  event.stopPropagation();
-  closeSpawnModal();
-  window.openBrowserSettings();
-};
-SPM('spm-browser-mode').onchange=()=>{
-  if(SPM('spm-browser-mode').value)resetSpawnChrome();
-  updateSpawnButton();
-};
-
-function spawnTaskDraftKey(dir){
-  return SPM_TASK_DRAFT_KEY+'.'+encodeURIComponent(String(dir||'').trim());
-}
-
-function saveSpawnTaskDraft(dir=spmDraftDir,value=SPM('spm-task').value){
-  if(dashboardDemo)return false;
-  const target=String(dir||'').trim();
-  if(!target)return false;
-  try{
-    const key=spawnTaskDraftKey(target);
-    if(value)localStorage.setItem(key,value);
-    else localStorage.removeItem(key);
-    return true;
-  }catch(e){return false;}
-}
-
-function restoreSpawnTaskDraft(dir){
-  const target=String(dir||'').trim();
-  let draft='';
-  if(target&&!dashboardDemo){
-    try{draft=localStorage.getItem(spawnTaskDraftKey(target))||'';}catch(e){}
-  }
-  SPM('spm-task').value=draft;
-  spmDraftDir=target;
-  spmDraftRestored=!!draft;
-  return spmDraftRestored;
-}
-
-function clearSpawnTaskDraft(dir){
-  const target=String(dir||'').trim();
-  if(!target||dashboardDemo)return;
-  try{localStorage.removeItem(spawnTaskDraftKey(target));}catch(e){}
-}
-
-function setSpawnDraftStatus(restored){
-  if(restored)
-    setSpawnStat('restored saved task draft · '+spmDraftDir,'ok');
-  else setSpawnStat('ready · review the launch manifest','');
-}
-
-function updateSpawnButton(){
-  const button=SPM('spm-spawn');
-  if(!button)return;
-  const identityReady=!spmSelectedName||spmIdentityState==='verified';
-  const providerReady=spawnProviderRequirementsMet();
-  renderSpawnBrowser();
-  button.disabled=spmBusy||!spmReady||!identityReady||!providerReady||spawnBrowserBlocked();
-  updateSpawnProviderRequirementStatus();
-}
-
-function populateParentSelect(){
-  const sel=SPM('spm-parent');
-  if(!sel) return;
-  // lastData: render() 同期で更新される現存 agent 配列
-  const candidates=(Array.isArray(lastData)?lastData:[])
-    .filter(a=>a&&a.name&&(a.category==='agent'||a.category==='finished'))
-    .sort((a,b)=>{
-      // running 優先 → last_active 降順
-      const ra=a.running?0:1, rb=b.running?0:1;
-      if(ra!==rb) return ra-rb;
-      return (b.last_active||0)-(a.last_active||0);
-    });
-  // dashboard 自身が親になりたい場合に備えて手動入力も許可するが、
-  // まずは現存 agent から拾う (空でも壊れない)
-  const standalone=
-    '<option value="">STANDALONE · independent agent</option>';
-  const opts=candidates.map(a=>{
-    const tag=a.running?'●':'○';
-    const meta=a.last_active_rel||'';
-    return `<option value="${esc(a.name)}">${tag} ${esc(a.name)} · ${esc(meta)}</option>`;
-  });
-  sel.innerHTML=standalone+opts.join('');
-  sel.value='';
-}
-
-function renderSpawnNames(names){
-  const strip=SPM('spm-agent-strip');
-  spmNameStatus=new Map();
-  const rows=Array.isArray(names)?names:[];
-  for(const row of rows){
-    if(row&&row.name)spmNameStatus.set(row.name,
-      row.status==='available'?'available':
-      row.status==='occupied'?'occupied':'unknown');
-  }
-  const auto=`<button type="button" class="spm-agent spm-agent-auto on" `+
-    `data-name="" role="option" aria-selected="true">`+
-    `<span class="spm-agent-face">∴</span>`+
-    `<span class="spm-agent-name">AUTO</span>`+
-    `<span class="spm-agent-status">launcher</span></button>`;
-  strip.innerHTML=auto+rows.map(row=>{
-    const name=String(row&&row.name||'');
-    const status=spmNameStatus.get(name)||'unknown';
-    const enabled=status==='available';
-    const initials=name.slice(0,2).toUpperCase();
-    const portrait=row&&row.portrait
-      ? `<img src="${portURL(name,true)}" alt="" loading="lazy" `+
-        `onerror="portraitFallback(this)">`
-      : '';
-    return `<button type="button" class="spm-agent status-${status}" `+
-      `data-name="${esc(name)}" role="option" aria-selected="false" `+
-      `${enabled?'':`disabled aria-disabled="true"`}>`+
-      `<span class="spm-agent-face"><span class="spm-agent-init">`+
-      `${esc(initials)}</span>${portrait}</span>`+
-      `<span class="spm-agent-name">${esc(name)}</span>`+
-      `<span class="spm-agent-status">${status}</span></button>`;
-  }).join('');
-  strip.querySelectorAll('.spm-agent:not(:disabled)').forEach(btn=>{
-    btn.onclick=()=>selectSpawnName(btn.dataset.name);
-  });
-  strip.onwheel=e=>{
-    if(Math.abs(e.deltaY)<=Math.abs(e.deltaX))return;
-    e.preventDefault();
-    strip.scrollLeft+=e.deltaY;
-  };
-  const available=[...spmNameStatus.values()]
-    .filter(status=>status==='available').length;
-  SPM('spm-name-note').textContent=
-    `Launcher will choose a name · ${available} scientists available`;
-}
-
-function selectSpawnName(name){
-  if(name&&spmNameStatus.get(name)!=='available')return;
-  spmSelectedName=name||'';
-  SPM('spm-agent-strip').querySelectorAll('.spm-agent').forEach(btn=>{
-    const on=btn.dataset.name===spmSelectedName;
-    btn.classList.toggle('on',on);
-    btn.setAttribute('aria-selected',on?'true':'false');
-  });
-  if(!spmSelectedName){
-    spmIdentitySeq++;
-    spmSuggestedName='';
-    spmSuggestedPrefix='';
-    spmSuggestedScientist='';
-    spmIdentityState='auto';
-    spmIdentityError='';
-    renderSpawnComposite();
-    if(spmReady)setSpawnStat('ready · review the launch manifest','');
-    updateSpawnButton();
-    return Promise.resolve('');
-  }
-  return requestSuggestedSpawnName(spmSelectedName);
-}
-
-function renderSpawnComposite(){
-  const card=SPM('spm-name-card');
-  const picked=!!spmSelectedName;
-  const on=picked&&!!spmSuggestedName&&spmIdentityState==='verified';
-  card.classList.toggle('on',on);
-  card.classList.toggle('checking',picked&&spmIdentityState==='checking');
-  card.classList.toggle('err',picked&&spmIdentityState==='error');
-  card.setAttribute('aria-busy',
-    picked&&spmIdentityState==='checking'?'true':'false');
-  SPM('spm-adjective').textContent=on?spmSuggestedPrefix:
-    (picked?(spmIdentityState==='checking'?'VERIFYING':'UNAVAILABLE'):'AUTO');
-  SPM('spm-scientist').textContent=on?spmSuggestedScientist:
-    (picked?spmSelectedName:'NAME');
-  const portrait=SPM('spm-name-portrait');
-  const fallback=SPM('spm-name-auto');
-  fallback.hidden=false;
-  fallback.textContent=picked?spmSelectedName.slice(0,2).toUpperCase():'∴';
-  portrait.hidden=!picked;
-  if(picked){
-    portrait.style.display='';
-    delete portrait.dataset.portraitFallback;
-    portrait.src=portURL(spmSelectedName,true);
-    portrait.alt=spmSelectedName;
-  }else{
-    portrait.removeAttribute('src');
-    portrait.alt='';
-  }
-  if(on){
-    SPM('spm-name-note').textContent=
-      `Ready to launch as ${spmSuggestedName} · verified available`;
-  }else if(picked&&spmIdentityState==='checking'){
-    SPM('spm-name-note').textContent='Checking the live identity registry…';
-  }else if(picked&&spmIdentityState==='error'){
-    SPM('spm-name-note').textContent=
-      spmIdentityError||'Identity availability could not be verified';
-  }else{
-    SPM('spm-name-note').textContent=
-      'Launcher will choose an available name';
-  }
-  SPM('spm-shuffle').disabled=picked&&spmIdentityState==='checking';
-}
-
-async function requestSuggestedSpawnName(scientist){
-  const requested=String(scientist||'');
-  const seq=++spmIdentitySeq;
-  spmSuggestedName='';
-  spmSuggestedPrefix='';
-  spmSuggestedScientist='';
-  spmIdentityState='checking';
-  spmIdentityError='';
-  renderSpawnComposite();
-  if(spmReady)setSpawnStat('checking identity availability','');
-  updateSpawnButton();
-  try{
-    const response=await fetch('/api/suggest-name?scientist='+
-      encodeURIComponent(requested),{cache:'no-store'});
-    const payload=await response.json();
-    if(seq!==spmIdentitySeq||requested!==spmSelectedName)return '';
-    const fullName=String(payload&&payload.name||'').trim();
-    if(response.status===409)
-      throw new Error(`${requested} is fully booked · choose another scientist or AUTO`);
-    if(!response.ok||!fullName)
-      throw new Error((payload&&payload.error)||'identity verification failed');
-    const displayScientist=scientistOf(fullName)||'';
-    spmSuggestedName=fullName;
-    spmSuggestedPrefix=displayScientist
-      ? fullName.slice(0,-displayScientist.length):'';
-    spmSuggestedScientist=displayScientist||fullName;
-    spmIdentityState='verified';
-    renderSpawnComposite();
-    setSpawnStat('ready · verified identity in launch manifest','');
-    updateSpawnButton();
-    return fullName;
-  }catch(error){
-    if(seq!==spmIdentitySeq||requested!==spmSelectedName)return '';
-    spmSuggestedName='';
-    spmSuggestedPrefix='';
-    spmSuggestedScientist='';
-    spmIdentityState='error';
-    spmIdentityError='Unavailable · '+String(error&&error.message||error);
-    renderSpawnComposite();
-    setSpawnStat('identity unavailable · retry SHUFFLE or choose AUTO','err');
-    updateSpawnButton();
-    return '';
-  }
-}
-
-function shuffleSpawnAdjective(){
-  if(!spmSelectedName)return Promise.resolve('');
-  return requestSuggestedSpawnName(spmSelectedName);
-}
-
-function setSpawnDir(value,persist=false){
-  const dir=String(value||'').trim();
-  const previous=spmDraftDir;
-  const task=SPM('spm-task');
-  if(previous&&previous!==dir)saveSpawnTaskDraft(previous,task.value);
-  SPM('spm-dir').value=dir;
-  SPM('spm-dir-chips').querySelectorAll('.spm-dir-chip').forEach(btn=>{
-    const on=btn.dataset.dir===dir;
-    btn.classList.toggle('on',on);
-    btn.setAttribute('aria-pressed',on?'true':'false');
-  });
-  if(persist&&dir){
-    if(!dashboardDemo)try{localStorage.setItem(SPM_DIR_KEY,dir);}catch(e){}
-  }
-  if(dir&&dir!==previous){
-    if(!previous&&task.value){
-      spmDraftDir=dir;
-      spmDraftRestored=false;
-      saveSpawnTaskDraft(dir,task.value);
-    }else{
-      restoreSpawnTaskDraft(dir);
-    }
-    if(spmReady)setSpawnDraftStatus(spmDraftRestored);
-  }
-  closeSpawnDirOptions();
-}
-
-function closeSpawnDirOptions(){
-  const root=SPM('spm-dir-options');
-  if(!root)return;
-  spmDirSeq++;
-  spmDirOptions=[];spmDirActive=-1;
-  root.hidden=true;
-  root.innerHTML='';
-  SPM('spm-dir').setAttribute('aria-expanded','false');
-  SPM('spm-dir').removeAttribute('aria-activedescendant');
-}
-
-function renderSpawnDirOptions(rows,message=''){
-  const root=SPM('spm-dir-options');
-  spmDirOptions=Array.isArray(rows)?rows:[];
-  spmDirActive=-1;
-  if(!spmDirOptions.length&&!message){
-    closeSpawnDirOptions();
-    return;
-  }
-  root.innerHTML=spmDirOptions.length?spmDirOptions.map((row,index)=>
-    `<button type="button" class="spm-dir-option" role="option" `+
-    `id="spm-dir-option-${index}" data-index="${index}" `+
-    `aria-selected="false" title="${dashboardDemo?'Workspace':esc(row.path)}">`+
-    `<span class="spm-dir-arrow">▸</span>`+
-    `<span class="spm-dir-option-name">${dashboardDemo?'Folder '+(index+1):esc(row.name)}</span></button>`
-  ).join(''):`<div class="spm-dir-empty">${esc(message)}</div>`;
-  root.hidden=false;
-  SPM('spm-dir').setAttribute('aria-expanded','true');
-  root.querySelectorAll('.spm-dir-option').forEach(button=>{
-    button.onmousedown=event=>event.preventDefault();
-    button.onclick=()=>chooseSpawnDirOption(Number(button.dataset.index));
-  });
-}
-
-function setSpawnDirActive(index){
-  if(!spmDirOptions.length)return;
-  spmDirActive=(index+spmDirOptions.length)%spmDirOptions.length;
-  SPM('spm-dir-options').querySelectorAll('.spm-dir-option').forEach((button,i)=>{
-    const on=i===spmDirActive;
-    button.setAttribute('aria-selected',on?'true':'false');
-    if(on)button.scrollIntoView({block:'nearest'});
-  });
-  SPM('spm-dir').setAttribute('aria-activedescendant',
-    `spm-dir-option-${spmDirActive}`);
-}
-
-function chooseSpawnDirOption(index){
-  const option=spmDirOptions[index];
-  if(!option)return;
-  setSpawnDir(option.path,true);
-  SPM('spm-dir').focus();
-}
-
-function splitSpawnDirQuery(value){
-  const raw=String(value||'').trim();
-  if(!raw)return {path:'~',prefix:''};
-  if(raw==='~'||raw==='.')return {path:'~',prefix:''};
-  if(raw.endsWith('/'))return {path:raw.slice(0,-1)||'/',prefix:''};
-  const slash=raw.lastIndexOf('/');
-  if(slash<0)return {path:'~',prefix:raw};
-  return {path:raw.slice(0,slash)||'/',prefix:raw.slice(slash+1)};
-}
-
-async function resolveSpawnDirRoot(){
-  if(spmDirRoot)return spmDirRoot;
-  const response=await fetch('/api/fs/dirs',{cache:'no-store'});
-  const payload=await response.json();
-  if(!response.ok||!payload||typeof payload.path!=='string'||
-     !payload.path.startsWith('/'))
-    throw new Error((payload&&payload.error)||'directory root unavailable');
-  spmDirRoot=payload.path;
-  return spmDirRoot;
-}
-
-function spawnDirRows(payload){
-  return (Array.isArray(payload&&payload.dirs)?payload.dirs:[]).map(row=>({
-    name:String(row&&row.name||''),
-    path:String(row&&row.path||'')
-  })).filter(row=>row.name&&row.path);
-}
-
-async function fetchSpawnDirOptions(value,seq=++spmDirSeq){
-  let query=splitSpawnDirQuery(value);
-  try{
-    const raw=String(value||'').trim();
-    // A complete path — what the field holds after a chip or an option was
-    // chosen — wants its children next, not its siblings. Asking for the
-    // siblings also fails outright when the path is itself a spawn root,
-    // because its parent lies outside the browsable roots, and the operator
-    // was left typing every level by hand.
-    if(raw&&raw!=='~'&&raw!=='.'&&!raw.endsWith('/')){
-      // The server expands ~ just as it does at launch. The first browse
-      // root can be a different workspace entirely.
-      if(raw.startsWith('/')||raw.startsWith('~/')){
-        const response=await fetch('/api/fs/dirs?path='+
-          encodeURIComponent(raw),{cache:'no-store'});
-        const payload=await response.json();
-        if(seq!==spmDirSeq)return;
-        if(response.ok&&payload&&typeof payload.path==='string'){
-          const rows=spawnDirRows(payload);
-          if(rows.length){renderSpawnDirOptions(rows,'');return;}
-        }
-      }
-    }
-    let response=null,payload=null;
-    if(query.path==='~'&&!raw.startsWith('~')){
-      query.path=await resolveSpawnDirRoot();
-    }
-    response=await fetch('/api/fs/dirs?path='+
-      encodeURIComponent(query.path),{cache:'no-store'});
-    payload=await response.json();
-    if(seq!==spmDirSeq)return;
-    if(!response.ok||!payload||!Array.isArray(payload.dirs))
-      throw new Error((payload&&payload.error)||'directory lookup failed');
-    const prefix=query.prefix.toLowerCase();
-    const rows=spawnDirRows(payload).filter(row=>
-      !prefix||row.name.toLowerCase().startsWith(prefix));
-    renderSpawnDirOptions(rows,rows.length?'':'no matching directories');
-  }catch(error){
-    if(seq!==spmDirSeq)return;
-    renderSpawnDirOptions([],'directory suggestions unavailable');
-  }
-}
-
-function scheduleSpawnDirOptions(value,delay=250){
-  if(spmDirTimer)clearTimeout(spmDirTimer);
-  const seq=++spmDirSeq;
-  spmDirTimer=setTimeout(()=>{
-    spmDirTimer=null;
-    fetchSpawnDirOptions(value,seq);
-  },delay);
-}
-
-// How long to watch one async launch. The server derives
-// verdict_deadline_seconds from the launcher's readiness timeout and
-// termination grace; a missing or malformed value keeps the 140s default, and
-// no value shortens it or keeps a watcher alive past an hour.
-const SPAWN_WATCH_DEFAULT_MS=140000;
-const SPAWN_WATCH_MAX_MS=3600000;
-function spawnWatchLimitMs(pending){
-  const seconds=pending?pending.verdict_deadline_seconds:undefined;
-  if(typeof seconds!=='number'||!Number.isFinite(seconds)||seconds<=0)
-    return SPAWN_WATCH_DEFAULT_MS;
-  return Math.min(Math.max(seconds*1000,SPAWN_WATCH_DEFAULT_MS),SPAWN_WATCH_MAX_MS);
-}
-
-// Poll the background verdict of an async spawn and report it as a toast.
-async function watchSpawnLaunch(name,dir,limitMs=SPAWN_WATCH_DEFAULT_MS,wslWarning='',worktreeNotice=''){
-  const started=Date.now();
-  let phase=null;
-  while(Date.now()-started<limitMs){
-    // Schedule only after the previous response (including JSON) has settled.
-    const delay=Date.now()-started<4000?500:2000;
-    await new Promise(r=>setTimeout(r,delay));
-    let j=null;
-    try{
-      const r=await fetch('/api/spawn-status?name='+encodeURIComponent(name),{cache:'no-store'});
-      j=await r.json();
-    }catch(e){continue;}
-    if(j?.state==='launching'&&j.phase&&j.phase!==phase){
-      phase=j.phase;
-      if(phase==='checkout')toast('▸ CHECKING OUT WORKTREE','> '+name+worktreeNotice,false,8000);
-      else if(phase==='startup')toast('▸ STARTING','> '+name,false);
-    }
-    if(!j||!j.ok||j.state==='launching')continue;
-    if(j.state==='ready'){
-      clearSpawnTaskDraft(dir);
-      toast(wslWarning?'▸ SPAWNED · WSL NOT KEPT':'▸ SPAWNED',
-        '> '+name+' :: tmux session ready'+wslWarning,!!wslWarning,wslWarning?10000:undefined);
-      setTimeout(()=>{ netTick(); },300);
-    }else{
-      const failure=j.failure&&typeof j.failure.text==='string'?j.failure.text:'';
-      toast('✕ SPAWN FAILED','> '+name+' :: '+(failure||j.error||'launcher failed')+' · task draft saved',true);
-    }
-    return;
-  }
-  toast('✕ SPAWN','> '+name+' :: no verdict after '+Math.round(limitMs/1000)+'s',true);
-}
-
-function renderSpawnDirs(dirs){
-  const root=SPM('spm-dir-chips');
-  const clean=[...new Set((Array.isArray(dirs)?dirs:[])
-    .map(value=>String(value||'').trim()).filter(Boolean))];
-  root.innerHTML=clean.map((dir,index)=>
-    `<button type="button" class="spm-chip spm-dir-chip" `+
-    `data-dir="${esc(dir)}" aria-pressed="false">${dashboardDemo?'Workspace '+(index+1):esc(dir)}</button>`
-  ).join('');
-  root.querySelectorAll('.spm-dir-chip').forEach(btn=>{
-    btn.onclick=()=>setSpawnDir(btn.dataset.dir,true);
-  });
-  const input=SPM('spm-dir');
-  // The operator may already be editing the folder while discovery runs.
-  if(input.value===spmDraftDir)setSpawnDir(input.value||clean[0]||'~',false);
-}
-
-function initSpawnDir(){
-  const input=SPM('spm-dir'),root=SPM('spm-dir-chips');
-  let rememberedDir='';
-  if(!dashboardDemo)try{rememberedDir=localStorage.getItem(SPM_DIR_KEY)||'';}catch(e){}
-  restoreSpawnTaskDraft(rememberedDir);
-  SPM('spm-task').oninput=()=>{
-    spmDraftRestored=false;
-    saveSpawnTaskDraft();
-  };
-  input.value=rememberedDir;
-  closeSpawnDirOptions();
-  input.classList.toggle('spm-demo-directory',dashboardDemo);
-  input.oninput=()=>{
-    closeSpawnDirOptions();
-    const value=input.value.trim();
-    root.querySelectorAll('.spm-dir-chip').forEach(btn=>{
-      const on=btn.dataset.dir===value;
-      btn.classList.toggle('on',on);
-      btn.setAttribute('aria-pressed',on?'true':'false');
-    });
-    scheduleSpawnDirOptions(input.value);
-  };
-  input.onfocus=()=>scheduleSpawnDirOptions(input.value,0);
-  input.onchange=()=>setSpawnDir(input.value,true);
-  input.onblur=()=>{
-    if(input.value.trim()!==spmDraftDir)input.onchange();
-    setTimeout(()=>{
-      if(!SPM('spm-dir-options').contains(document.activeElement))
-        closeSpawnDirOptions();
-    },100);
-  };
-  input.onkeydown=event=>{
-    if(event.key==='ArrowDown'&&spmDirOptions.length){
-      event.preventDefault();setSpawnDirActive(spmDirActive+1);
-    }else if(event.key==='ArrowUp'&&spmDirOptions.length){
-      event.preventDefault();
-      setSpawnDirActive(spmDirActive<0?spmDirOptions.length-1:spmDirActive-1);
-    }else if(event.key==='Enter'&&spmDirActive>=0){
-      event.preventDefault();chooseSpawnDirOption(spmDirActive);
-    }else if(event.key==='Escape'&&!SPM('spm-dir-options').hidden){
-      event.preventDefault();event.stopPropagation();closeSpawnDirOptions();
-    }
-  };
-}
-
-function normalizeSpawnProviders(catalog){
-  const legacy=Array.isArray(catalog.models)?[{
-    id:'claude',label:'Claude',models:catalog.models,
-    default_model:catalog.default_model
-  }]:[];
-  const source=Array.isArray(catalog.providers)&&catalog.providers.length
-    ? catalog.providers:legacy;
-  return source.map(provider=>{
-    const id=String(provider&&provider.id||'').trim().toLowerCase();
-    const models=(Array.isArray(provider&&provider.models)?provider.models:[])
-      .map(model=>{
-        if(typeof model==='string')return {id:model,label:model,default:false,badge:''};
-        const modelId=String(model&&model.id||'').trim();
-        return {...model,id:modelId,label:String(model&&model.label||modelId).trim(),
-          default:Boolean(model&&model.default),
-          badge:String(model&&model.badge||'').trim()};
-      }).filter(model=>model.id);
-    const defaultModel=String(provider&&provider.default_model||
-      ((models.find(model=>model.default)||{}).id)||
-      (id==='claude'?catalog.default_model:'')||'').trim();
-    const efforts=[...new Set((Array.isArray(provider&&provider.efforts)
-      ? provider.efforts:[]).map(value=>String(value||'').trim())
-      .filter(Boolean))];
-    const rawCapabilities=provider&&provider.capabilities;
-    const capabilities=(rawCapabilities&&typeof rawCapabilities==='object'&&
-      !Array.isArray(rawCapabilities))?rawCapabilities:{};
-    return {...provider,id,label:String(provider&&provider.label||id).trim(),
-      models,defaultModel,efforts,
-      modelEfforts:provider&&provider.model_efforts||null,
-      modelEffortDefaults:provider&&provider.model_effort_defaults||{},
-      modelError:String(provider&&provider.model_error||'').trim(),
-      defaultError:String(provider&&provider.default_error||'').trim(),
-      defaultEffortError:String(provider&&provider.default_effort_error||'').trim(),
-      modelNote:String(provider&&provider.model_note||'').trim(),
-      overflowModels:(Array.isArray(provider&&provider.overflow_models)
-        ? provider.overflow_models:[]).map(value=>String(value||'').trim())
-        .filter(Boolean),
-      defaultEffort:String(provider&&provider.effort_default||'').trim(),
-      capabilities};
-  }).filter(provider=>/^[a-z][a-z0-9_-]*$/.test(provider.id)&&
-    (provider.models.length||provider.modelError));
-}
-
-/* provider-capabilities:start */
-let spmWorktreeForced=false,spmWorktreeChoice=false;
-let spmProviderRequirementStatus='';
-let spmEffortExplicit=false;
-function spawnSelectedProviderCapabilities(){
-  const provider=spmProviders.find(item=>item.id===spmSelectedProvider);
-  return provider&&provider.capabilities||{};
-}
-function spawnProviderStandalone(caps){
-  return caps.standalone===true&&!SPM('spm-parent').value.trim();
-}
-function spawnProviderAcceptsResources(caps){
-  return !spawnProviderStandalone(caps)&&!!(caps.resources_required||caps.resources);
-}
-function spawnProviderHasFixedEffort(provider,modelId=spmSelectedModel){
-  const levels=provider?.modelEfforts?.[modelId];
-  // An empty list exempts a model only when the provider requires effort.
-  return provider?.capabilities?.effort_required===true&&Array.isArray(levels)&&levels.length===0;
-}
-function spawnProviderDisplayModelLabel(provider,modelId){
-  const id=String(modelId||'').trim();
-  const efforts=provider&&Array.isArray(provider.efforts)?provider.efforts:[];
-  const caps=provider&&provider.capabilities||{};
-  if(!caps.effort_required)return id;
-  for(const effort of efforts){
-    const value=String(effort||'').trim();
-    const suffix=value?`-${value}`:'';
-    if(suffix&&id.endsWith(suffix))return id.slice(0,-suffix.length);
-  }
-  return id;
-}
-function spawnProviderDisplayModels(provider){
-  const models=provider&&Array.isArray(provider.models)?provider.models:[];
-  const caps=provider&&provider.capabilities||{};
-  if(!caps.effort_required)return models;
-  const seen=new Set(),visible=[];
-  for(const model of models){
-    const id=String(model&&model.id||'').trim();
-    const label=spawnProviderDisplayModelLabel(provider,id);
-    if(seen.has(label))continue;
-    seen.add(label);
-    visible.push({...model,label});
-  }
-  return visible;
-}
-function spawnProviderRequirementsMissing(){
-  const provider=spmProviders.find(item=>item.id===spmSelectedProvider);
-  if(provider&&provider.modelError)return provider.modelError;
-  if(!spmSelectedModel)return 'select a model for this provider';
-  if(provider&&provider.defaultEffortError&&!spmEffortExplicit)return 'select an effort for this provider';
-  const selected=spawnSelectedHarness(provider);
-  if(!selected||!selected.available)return 'Choose an available model and Harness';
-  const caps=spawnSelectedProviderCapabilities();
-  const input=SPM('spm-resources');
-  if(caps.resources_required&&spawnProviderAcceptsResources(caps)&&
-     !(input&&input.value.split(',').some(item=>item.trim())))
-    return 'resources are required for this provider';
-  if(caps.effort_required&&!spawnProviderHasFixedEffort(provider)&&!spawnEffectiveEffort(provider))
-    return 'select an effort for this provider';
-  return '';
-}
-function spawnProviderRequirementsMet(){
-  return !spawnProviderRequirementsMissing();
-}
-function updateSpawnProviderRequirementStatus(){
-  const missing=spawnProviderRequirementsMissing();
-  const stat=SPM('spm-stat');
-  if(!stat||spmBusy||!spmReady||stat.classList.contains('err'))return;
-  const ownsStatus=spmProviderRequirementStatus&&
-    stat.textContent===spmProviderRequirementStatus;
-  const normalStatus=!stat.textContent||stat.textContent.startsWith('ready ·');
-  const draftStatus=stat.textContent.startsWith('restored saved task draft');
-  if(missing&&(ownsStatus||normalStatus||draftStatus)){
-    setSpawnStat(missing,'');
-    spmProviderRequirementStatus=missing;
-  }else if(!missing&&ownsStatus){
-    spmProviderRequirementStatus='';
-    setSpawnDraftStatus(spmDraftRestored);
-  }else if(!missing){
-    spmProviderRequirementStatus='';
-  }
-}
-function applySpawnProviderCapabilities(provider){
-  const caps=provider&&provider.capabilities||{};
-  const acceptsResources=spawnProviderAcceptsResources(caps);
-  const row=SPM('spm-resources-row');
-  const input=SPM('spm-resources');
-  if(row)row.style.display=acceptsResources?'grid':'none';
-  if(input){
-    // Declarations belong to the provider that asked for them.
-    if(!acceptsResources)input.value='';
-    input.oninput=updateSpawnButton;
-  }
-  const worktree=SPM('spm-worktree');
-  const requiresWorktree=!!caps.worktree_required&&!spawnProviderStandalone(caps);
-  if(worktree){
-    if(requiresWorktree){
-      if(!spmWorktreeForced)spmWorktreeChoice=worktree.checked;
-      spmWorktreeForced=true;
-      worktree.checked=true;
-    }else if(spmWorktreeForced){
-      // Give back the isolation choice that was in place before forcing.
-      spmWorktreeForced=false;
-      worktree.checked=spmWorktreeChoice;
-    }
-    worktree.disabled=requiresWorktree;
-    SPM('spm-wt-base').classList.toggle('on',worktree.checked);
-  }
-  // Claude in Chrome is a Claude CLI flag; other providers never carry it.
-  const chromeRow=SPM('spm-chrome-row');
-  if(chromeRow){
-    const isClaude=!!provider&&provider.id==='claude';
-    chromeRow.style.display=isClaude?'grid':'none';
-    if(!isClaude)resetSpawnChrome();
-  }
-}
-function resetSpawnChrome(){
-  if(SPM('spm-chrome'))SPM('spm-chrome').checked=false;
-  if(SPM('spm-chrome-device'))SPM('spm-chrome-device').value='';
-  if(SPM('spm-chrome-opts'))SPM('spm-chrome-opts').classList.remove('on');
-}
-function resetSpawnProviderCapabilities(){
-  spmWorktreeForced=false;spmWorktreeChoice=false;
-  spmProviderRequirementStatus='';
-  if(SPM('spm-worktree'))SPM('spm-worktree').disabled=false;
-  if(SPM('spm-resources'))SPM('spm-resources').value='';
-  if(SPM('spm-resources-row'))SPM('spm-resources-row').style.display='none';
-  if(SPM('spm-chrome-row'))SPM('spm-chrome-row').style.display='none';
-  resetSpawnChrome();
-}
-/* provider-capabilities:end */
-
-const SPM_MODEL_TONES=Object.freeze({
-  'gpt-5.6-sol':'deepest reasoning · hard problems',
-  'gpt-5.6-terra':'everyday implementation',
-  'gpt-5.6-luna':'fast & light',
-  'gpt-6-astra':'most capable · demanding work'
-});
-const SPM_EFFORT_HINTS=Object.freeze({
-  low:'routine',medium:'standard',high:'complex',xhigh:'hardest · default',
-  max:'beyond xhigh',ultra:'maximum'
-});
-
-function spawnModelTone(providerId,modelId){
-  if(SPM_MODEL_TONES[modelId])return SPM_MODEL_TONES[modelId];
-  if(providerId==='claude'){
-    if(modelId.includes('opus'))return 'deep design · hard problems';
-    if(modelId.includes('sonnet'))return 'everyday implementation';
-    if(modelId.includes('haiku'))return 'fast & light';
-  }
-  return '';
-}
-
-function renderSpawnProviders(providers){
-  const previous=spmProviders.find(p=>p.id===spmSelectedProvider);
-  spmProviders=providers;
-  const root=SPM('spm-providers');
-  const tabs=providers.filter(p=>SpawnPicker.family(p,{})!=='local');
-  if(providers.some(p=>SpawnPicker.family(p,{})==='local'))tabs.push({id:'__local__',label:'Local models'});
-  root.innerHTML=tabs.map(provider=>
-    `<button type="button" class="spm-provider-tab" role="tab" `+
-    `data-provider="${esc(provider.id)}" aria-selected="false">`+
-    `${esc(provider.id==='strata'&&provider.label==='Strata'?'Local models':provider.label||provider.id)}</button>`
-  ).join('');
-  root.querySelectorAll('.spm-provider-tab').forEach(btn=>{
-    btn.onclick=()=>selectSpawnProvider(btn.dataset.provider);
-  });
-  if(previous&&SpawnPicker.family(previous,{})==='local'){
-    root.querySelectorAll('.spm-provider-tab').forEach(btn=>{
-      const on=btn.dataset.provider==='__local__';btn.classList.toggle('on',on);btn.setAttribute('aria-selected',String(on));
-    });
-    renderSpawnLocalModels();return;
-  }
-  const initial=providers.find(provider=>provider.id==='claude')||
-    providers[0]||null;
-  selectSpawnProvider(initial&&initial.id||'');
-}
-
-function selectSpawnProvider(providerId){
-  const provider=providerId==='__local__'?spmProviders.find(p=>SpawnPicker.family(p,{})==='local'):spmProviders.find(item=>item.id===providerId);
-  spmSelectedProvider=provider?provider.id:'';
-  spmSelectedModel='';
-  spmSelectedUrlIndex=null;
-  spmSelectedUrlKey=null;
-  spmSelectedEffort='';
-  spmEffortExplicit=false;
-  applySpawnProviderCapabilities(provider);
-  SPM('spm-providers').querySelectorAll('.spm-provider-tab').forEach(btn=>{
-    const on=btn.dataset.provider===(provider&&SpawnPicker.family(provider,{})==='local'?'__local__':spmSelectedProvider);
-    btn.classList.toggle('on',on);
-    btn.setAttribute('aria-selected',on?'true':'false');
-    btn.tabIndex=on?0:-1;
-  });
-  renderSpawnModels(provider);
-}
-
-function renderSpawnModels(provider){
-  if(provider&&SpawnPicker.family(provider,{})==='local'){renderSpawnLocalModels();return;}
-  const root=SPM('spm-models');
-  root.classList.remove('spm-local-models');
-  const models=provider&&provider.modelError?[]:spawnProviderDisplayModels(provider);
-  const fallback=models.some(model=>model.id===(provider&&provider.defaultModel))
-    ? provider.defaultModel:(provider&&['claude','codex'].includes(provider.id)?'':((models[0]||{}).id||''));
-  // overflow_models (the CLI picker's "overflow" section or the bundled table)
-  // sit behind a "more models" fold so the main models are what the eye lands
-  // on. The fold opens itself when the selected model is one of them.
-  const overflow=new Set(provider&&provider.overflowModels||[]);
-  const chip=model=>{
-    const tone=spawnModelTone(provider&&provider.id||'',model.id);
-    const displayLabel=(provider&&provider.capabilities&&provider.capabilities.effort_required)
-      ?(model.label||model.id):(tone?(model.label||model.id):model.id);
-    const catalogId=tone&&displayLabel!==model.id
-      ? `<small>${esc(model.id)}</small>`:'';
-    return `<button type="button" class="spm-chip spm-model-chip" `+
-      `data-model="${esc(model.id)}" role="radio" aria-checked="false">`+
-      `<b>${esc(displayLabel)}</b>${catalogId}`+
-      `${tone?`<em class="spm-model-tone">${esc(tone)}</em>`:''}`+
-      `</button>`;
-  };
-  const current=models.filter(model=>!overflow.has(model.id));
-  const older=models.filter(model=>overflow.has(model.id));
-  root.innerHTML=(current.map(chip).join('')+(older.length
-    ? `<details class="spm-models-overflow"><summary>more models · ${older.length}</summary>`+
-      `<div class="spm-models">${older.map(chip).join('')}</div></details>`
-    : ''))||(provider&&provider.modelError
-    ? '<div class="spm-load spm-stat err" role="alert">CONFIGURATION ERROR · '+esc(provider.modelError)+'</div>'
-    : '<div class="spm-load">no models configured</div>');
-  root.querySelectorAll('.spm-model-chip').forEach(btn=>{
-    btn.onclick=()=>selectSpawnModel(btn.dataset.model);
-  });
-  selectSpawnModel(fallback);
-}
-
-function renderSpawnLocalModels(){
-  const root=SPM('spm-models');root.classList.add('spm-local-models');
-  const providers=spmProviders.filter(p=>SpawnPicker.family(p,{})==='local');
-  root.innerHTML=providers.map(provider=>{
-    const rows=(provider.models||[]).map(model=>{
-      const available=SpawnPicker.harnesses(provider,model).some(h=>h.available);
-      const state=!available?'Unavailable':model.model_state==='unloaded'?'Loads on first request':model.model_state==='loaded'?'Loaded':'Available';
-      return `<button type="button" class="spm-chip spm-model-chip" data-provider="${esc(provider.id)}" data-model="${esc(model.id)}" data-url-index="${Number.isInteger(model.url_index)?model.url_index:''}" data-url-key="${esc(model.url_key||'')}" role="radio" aria-checked="false" ${available?'':'disabled'}>`+
-        `<span class="spm-local-copy"><b>${esc(model.display_name||model.id)}</b><small>${esc(SpawnPicker.metadata(provider,model))}</small></span>`+
-        `<span class="spm-local-state">${esc(state)}</span></button>`;
-    }).join('');
-    const failures=(provider.endpoints||[]).filter(e=>e.reason);
-    const error=provider.modelError?'Unavailable · '+provider.modelError.replaceAll('_',' '):failures.map(e=>'URL '+(e.url_index+1)+' unavailable').join(' · ');
-    return `<div class="spm-connection-heading">${esc(provider.label||provider.id)}</div>`+rows+
-      (error?`<div class="spm-load" role="status">${esc(error)}</div>`:'');
-  }).join('');
-  const buttons=[...root.querySelectorAll('.spm-model-chip')];
-  buttons.forEach(btn=>{btn.onclick=()=>selectSpawnModel(btn.dataset.model,
-    btn.dataset.urlIndex===''?null:Number(btn.dataset.urlIndex),btn.dataset.provider,btn.dataset.urlKey||null);});
-  const selected=buttons.find(btn=>btn.dataset.provider===spmSelectedProvider&&btn.dataset.model===spmSelectedModel&&
-    (btn.dataset.urlIndex===''||Number(btn.dataset.urlIndex)===spmSelectedUrlIndex)&&(!btn.dataset.urlKey||btn.dataset.urlKey===spmSelectedUrlKey));
-  const first=!spmSelectedModel&&!Number.isInteger(spmSelectedUrlIndex)?buttons.find(btn=>!btn.disabled):null;
-  const initial=selected||first;
-  if(initial)selectSpawnModel(initial.dataset.model,initial.dataset.urlIndex===''?null:Number(initial.dataset.urlIndex),initial.dataset.provider,initial.dataset.urlKey||null);
-  else{spmSelectedModel='';renderSpawnHarnesses(spmProviders.find(p=>p.id===spmSelectedProvider));}
-}
-
-function selectSpawnModel(model,urlIndex=null,connectionId=spmSelectedProvider,urlKey=null){
-  const valid=[...SPM('spm-models').querySelectorAll('.spm-model-chip')]
-    .some(btn=>btn.dataset.model===model&&!btn.disabled&&(!btn.dataset.provider||btn.dataset.provider===connectionId)&&
-      (btn.dataset.urlIndex===undefined||btn.dataset.urlIndex===''||Number(btn.dataset.urlIndex)===urlIndex)&&(!btn.dataset.urlKey||btn.dataset.urlKey===urlKey));
-  spmSelectedProvider=connectionId;
-  spmSelectedModel=valid?model:'';
-  spmSelectedUrlIndex=urlIndex;
-  spmSelectedUrlKey=urlKey;
-  SPM('spm-models').querySelectorAll('.spm-model-chip').forEach(btn=>{
-    const on=btn.dataset.model===spmSelectedModel&&(!btn.dataset.provider||btn.dataset.provider===spmSelectedProvider)&&
-      (btn.dataset.urlIndex===undefined||btn.dataset.urlIndex===''||Number(btn.dataset.urlIndex)===spmSelectedUrlIndex)&&(!btn.dataset.urlKey||btn.dataset.urlKey===spmSelectedUrlKey);
-    btn.classList.toggle('on',on);
-    btn.setAttribute('aria-checked',on?'true':'false');
-    const fold=on&&btn.closest&&btn.closest('.spm-models-overflow');
-    if(fold)fold.open=true;
-  });
-  const provider=spmProviders.find(item=>item.id===spmSelectedProvider);
-  renderSpawnHarnesses(provider);
-}
-
-function spawnSelectedModel(provider){
-  return provider&&(provider.models||[]).find(model=>model.id===spmSelectedModel&&
-    (!Number.isInteger(model.url_index)||model.url_index===spmSelectedUrlIndex)&&(!model.url_key||model.url_key===spmSelectedUrlKey))||null;
-}
-function spawnSelectedHarness(provider){
-  const model=spawnSelectedModel(provider);
-  return provider&&model?SpawnPicker.harnesses(provider,model).find(h=>h.id===spmSelectedHarness)||null:null;
-}
-function renderSpawnHarnesses(provider){
-  const model=spawnSelectedModel(provider),root=SPM('spm-harnesses');
-  const choices=provider&&model?SpawnPicker.harnesses(provider,model):[];
-  if(!choices.some(h=>h.id===spmSelectedHarness&&h.available))
-    spmSelectedHarness=(choices.find(h=>h.default&&h.available)||choices.find(h=>h.available)||{}).id||'';
-  root.innerHTML=choices.map(h=>`<button type="button" class="spm-chip ${h.id===spmSelectedHarness?'on':''}" data-harness="${esc(h.id)}" aria-pressed="${h.id===spmSelectedHarness}" ${h.available?'':'disabled'}>${esc((h.default?'Default: ':'')+h.label)}${h.available?'':' · Coming soon'}</button>`).join('');
-  root.querySelectorAll('[data-harness]').forEach(button=>{button.onclick=()=>{
-    spmSelectedHarness=button.dataset.harness;spmSelectedEffort='';spmEffortExplicit=false;
-    renderSpawnHarnesses(provider);
-  };});
-  SPM('spm-harness-hint').textContent=model?'For '+model.id:'Choose a model first';
-  const select=SPM('spm-helper'),previous=select.value;
-  const helpers=provider&&model?SpawnPicker.helperModels(provider,model,spmSelectedHarness):[];
-  const alternatives=helpers.filter(h=>h.id!=='same'&&h.id!==model.id);
-  select.innerHTML='<option value="same">Same as main</option>'+alternatives.map(h=>`<option value="${esc(h.id)}">${esc(h.label||h.id)}</option>`).join('');
-  if(alternatives.some(h=>h.id===previous))select.value=previous;
-  SPM('spm-helper-field').hidden=!alternatives.length;select.disabled=!alternatives.length;
-  renderSpawnDshApproval(spmSelectedHarness);
-  renderSpawnEfforts(provider);
-  updateSpawnButton();
-}
-function spawnDshApprovalMode(){
-  const select=SPM('spm-dsh-approval-mode');
-  return (select&&select.value)||spmBrowserCatalog?.dsh_approval_default||'workspace-write';
-}
-function renderSpawnDshApproval(harness){
-  const field=SPM('spm-dsh-approval-field'),select=SPM('spm-dsh-approval-mode');
-  const hint=SPM('spm-dsh-approval-hint');
-  field.hidden=harness!=='dsh';
-  select.disabled=field.hidden;
-  if(field.hidden)select.value='';
-  const full=spawnDshApprovalMode()==='danger-full-access';
-  hint.classList.toggle('spm-approval-warning',full);
-  hint.textContent=full
-    ? (select.value?'':'Default: ')+ 'Full access disables the dsh sandbox and approval prompts. Tools run with your OS user permissions. Choose Workspace to restrict writes.'
-    : select.value===''
-      ? "This machine's dsh default: "+(spawnDshApprovalMode()==='auto-review'?'Auto review':'Workspace')+". Set AGENTSTACK_DSH_APPROVAL_MODE in env.sh to change it."
-      : select.value==='auto-review'
-        ? 'Run /permission auto in dsh to start review. Review adds model requests, and approved tools run without the dsh sandbox.'
-        : 'Ask before granting access beyond the workspace.';
-  const hermesField=SPM('spm-hermes-permission-field'),hermesSelect=SPM('spm-hermes-permission');
-  const hermesHint=SPM('spm-hermes-permission-hint');
-  if(hermesSelect&&hermesSelect.options){
-    const hermes=harness==='hermes'&&spmBrowserCatalog?.supports_hermes_permission!==false;
-    hermesField.hidden=!hermes;
-    hermesSelect.disabled=!hermes;
-    if(!hermes){
-      hermesSelect.value='';
-      hermesHint.classList.remove('spm-approval-warning');
-      hermesHint.textContent='';
-    }else if(!hermesSelect.value){
-      hermesHint.classList.remove('spm-approval-warning');
-      hermesHint.textContent='Follow the launch setting: a parented child uses AGENTSTACK_CHILD_SANDBOX; a parentless child keeps Hermes’s native default.';
-    }else{
-      const fullHermes=hermesSelect.value==='danger-full-access';
-      hermesHint.classList.toggle('spm-approval-warning',fullHermes);
-      hermesHint.textContent=fullHermes
-        ? 'Full access uses Hermes’s local terminal instead of the workspace backend. Tools run with your OS user permissions.'
-        : 'Keep Hermes’s workspace terminal backend and its normal approval flow.';
-    }
-  }
-}
-function spawnEffortInfo(provider){
-  const model=spawnSelectedModel(provider),harness=spawnSelectedHarness(provider);
-  if(harness&&Object.hasOwn(harness,'efforts'))return {
-    levels:harness.efforts,source:harness.effort_source,
-    // Dynamic Local inherits the runtime setting until a level is selected.
-    fallback:Number.isInteger(model.url_index)?null:harness.default_effort};
-  const ownDefault=model&&Object.hasOwn(model,'effort_default');
-  const modelDefault=ownDefault?model.effort_default:provider&&provider.defaultEffort;
-  if(model&&Object.hasOwn(model,'efforts'))return {levels:model.efforts,fallback:modelDefault};
-  if(provider&&provider.modelEfforts){
-    const mapped=ownDefault?model.effort_default:provider.modelEffortDefaults?.[spmSelectedModel];
-    return {levels:provider.modelEfforts[spmSelectedModel],fallback:mapped??modelDefault};
-  }
-  return {levels:provider&&provider.efforts,fallback:modelDefault};
-}
-function resolveSpawnEffort(levels,value,fallback){
-  const allowed=Array.isArray(levels)?levels:[];
-  if(value!==null&&value!==undefined)return allowed.includes(value)?value:null;
-  return allowed.includes(fallback)?fallback:null;
-}
-function spawnModelEfforts(provider){
-  const levels=spawnEffortInfo(provider).levels;
-  return Array.isArray(levels)?levels:[];
-}
-function spawnEffectiveEffort(provider){
-  const info=spawnEffortInfo(provider);
-  return resolveSpawnEffort(info.levels,spmEffortExplicit?spmSelectedEffort:null,info.fallback);
-}
-function renderSpawnEfforts(provider){
-  const info=spawnEffortInfo(provider),levels=spawnModelEfforts(provider);
-  if(!levels.includes(spmSelectedEffort)){
-    spmSelectedEffort=provider?.capabilities?.effort_required===true&&levels.includes(info.fallback)
-      ?info.fallback:'';
-    spmEffortExplicit=false;
-  }
-  SPM('spm-effort-row').hidden=spawnProviderHasFixedEffort(provider);
-  SPM('spm-effort-hint').hidden=true;
-  EffortSlider.mount(SPM('spm-efforts'),{levels,value:spmSelectedEffort||null,onChange:value=>{
-    spmSelectedEffort=value||'';spmEffortExplicit=value!==null;
-    paintSpawnEffortDefault(provider);renderSpawnEngineNote();updateSpawnButton();
-  }});
-  if(!levels.length&&info.source==='unknown')SPM('spm-efforts').textContent='Uses harness default';
-  paintSpawnEffortDefault(provider);renderSpawnEngineNote();
-}
-function paintSpawnEffortDefault(provider){
-  const caption=SPM('spm-efforts').querySelector('.effort-caption');
-  if(caption&&!spmEffortExplicit){const value=spawnEffectiveEffort(provider);caption.textContent=value?'Uses catalog default: '+value:'Uses your settings';}
-}
-
-function renderSpawnEngineNote(){
-  const provider=spmProviders.find(item=>item.id===spmSelectedProvider);
-  const displayModel=spawnProviderDisplayModelLabel(provider,spmSelectedModel);
-  const selected=spawnSelectedModel(provider);
-  const parts=[provider&&provider.label||spmSelectedProvider,
-    selected&&(selected.display_name||displayModel)||displayModel,
-    selected&&Number.isInteger(selected.url_index)?'URL '+(selected.url_index+1):'',spmSelectedEffort].filter(Boolean);
-  SPM('spm-engine-note').textContent=parts.length
-    ? parts.join(' · '):'provider · model';
-  const note=SPM('spm-model-note');
-  note.textContent=provider&&(provider.defaultError||provider.defaultEffortError)
-    ?[provider.defaultError,provider.defaultEffortError].filter(Boolean).join(' · ')
-    :(provider&&spmSelectedModel===provider.defaultModel ?provider.modelNote||'':'');
-  note.hidden=!note.textContent;
-}
-
-async function loadSpawnCatalog(seq){
-  try{
-    const response=await fetch('/api/spawn-names',{cache:'no-store'});
-    const catalog=await response.json();
-    if(seq!==spmLoadSeq)return;
-    if(response.ok&&catalog&&typeof catalog.unavailable==='string'){
-      spmReady=false;
-      SPM('spm-agent-strip').textContent='scientist roster unavailable';
-      SPM('spm-models').textContent='engine catalog unavailable';
-      updateSpawnButton();
-      setSpawnStat(catalog.unavailable,'err');
-      return;
-    }
-    if(!response.ok||!catalog||!Array.isArray(catalog.names)||
-       !Array.isArray(catalog.adjectives)||!Array.isArray(catalog.dirs))
-      throw new Error((catalog&&catalog.error)||'invalid picker response');
-    const providers=normalizeSpawnProviders(catalog);
-    if(!providers.length)throw new Error('engine catalog unavailable');
-    spmAdjectives=[...new Set(catalog.adjectives
-      .map(value=>String(value||'').trim())
-      .filter(value=>/^[A-Z][A-Za-z]*$/.test(value)))];
-    if(!spmAdjectives.length)
-      throw new Error('adjective catalog unavailable');
-    renderSpawnNames(catalog.names);
-    selectSpawnName('');
-    spmBrowserCatalog=catalog;
-    renderSpawnProviders(providers);
-    renderSpawnDirs(catalog.dirs);
-    const computerUse=SPM('spm-computer-use');
-    computerUse.disabled=catalog.computer_use!==true||catalog.capabilities?.tools===false;
-    SPM('spm-computer-use-row').style.display=computerUse.disabled?'none':'grid';
-    setSpawnDraftStatus(spmDraftRestored);
-    spmReady=true;
-    updateSpawnButton();
-  }catch(error){
-    if(seq!==spmLoadSeq)return;
-    spmReady=false;
-    spmAdjectives=[];spmSuggestedName='';
-    spmSuggestedPrefix='';spmSuggestedScientist='';
-    renderSpawnComposite();
-    SPM('spm-agent-strip').innerHTML=
-      '<div class="spm-load">scientist roster unavailable</div>';
-    SPM('spm-providers').innerHTML='';
-    SPM('spm-models').innerHTML=
-      '<div class="spm-load">engine catalog unavailable</div>';
-    SPM('spm-effort-row').hidden=true;
-    updateSpawnButton();
-    setSpawnStat('launch catalog unavailable · '+String(error),'err');
-  }
-}
-
-function restoreSpawnAdvanced(){
-  const details=SPM('spm-advanced');
-  if(!details)return;
-  let open=false;
-  try{open=localStorage.getItem(SPM_ADVANCED_KEY)==='open';}catch(e){}
-  details.ontoggle=null;
-  details.open=open;
-  details.ontoggle=()=>{
-    try{localStorage.setItem(SPM_ADVANCED_KEY,
-      details.open?'open':'closed');}catch(e){}
-  };
-}
-
-function openSpawnModal(){
-  // The cockpit owns one spawn modal; an embedded dashboard defers to it.
-  if(EMBED_MODE){
-    window.parent.postMessage({type:'orrery-spawn'},location.origin);
-    return;
-  }
-  const md=SPM('spawnmd');
-  if(!md) return;
-  populateParentSelect();
-  // Reset the manifest; parent deliberately returns to standalone every time.
-  SPM('spm-role').value='';
-  SPM('spm-worktree').checked=false;
-  resetSpawnProviderCapabilities();
-  SPM('spm-computer-use').value='';
-  SPM('spm-computer-use').disabled=true;
-  SPM('spm-computer-use-row').style.display='none';
-  SPM('spm-wt-base').classList.remove('on');
-  SPM('spm-worktree-base').value='';
-  spmBusy=false;spmReady=false;spmSelectedName='';
-  spmSelectedProvider='';spmSelectedModel='';spmSelectedEffort='';
-  spmSelectedUrlIndex=null;
-  spmSelectedUrlKey=null;
-  spmSelectedHarness='';spmTerminalExplicit=false;
-  spmBrowserCatalog=null;
-  SPM('spm-browser-mode').value='';
-  SPM('spm-terminal').checked=false;SPM('spm-terminal').onchange=()=>{spmTerminalExplicit=true;};
-  SPM('spm-harnesses').innerHTML='';SPM('spm-helper-field').hidden=true;
-  renderSpawnDshApproval('');
-  spmProviders=[];spmAdjectives=[];spmSuggestedName='';
-  spmSuggestedPrefix='';spmSuggestedScientist='';
-  spmIdentitySeq++;spmIdentityState='auto';spmIdentityError='';
-  spmDirSeq++;
-  spmDirRoot='';
-  if(spmDirTimer){clearTimeout(spmDirTimer);spmDirTimer=null;}
-  spmNameStatus=new Map();
-  SPM('spm-agent-strip').innerHTML=
-    '<div class="spm-load">loading scientist roster</div>';
-  renderSpawnComposite();
-  SPM('spm-shuffle').onclick=shuffleSpawnAdjective;
-  SPM('spm-dir-chips').innerHTML='';
-  initSpawnDir();
-  restoreSpawnAdvanced();
-  SPM('spm-providers').innerHTML='';
-  SPM('spm-engine-note').textContent='provider · model';
-  SPM('spm-model-note').textContent='';
-  SPM('spm-model-note').hidden=true;
-  SPM('spm-models').innerHTML=
-    '<div class="spm-load">loading engine catalog</div>';
-  SPM('spm-efforts').innerHTML='';
-  SPM('spm-effort-row').hidden=true;
-  setSpawnStat('loading launch catalog','');
-  SPM('spm-spawn').classList.remove('busy');
-  updateSpawnButton();
-  md.classList.add('on');
-  md.setAttribute('aria-hidden','false');
-  const seq=++spmLoadSeq;
-  loadSpawnCatalog(seq);
-  setTimeout(()=>SPM('spm-task').focus(),120);
-}
-function closeSpawnModal(){
-  if(spmBusy) return;  // 飛行中はクローズ拒否（中断防止）
-  const md=SPM('spawnmd');
-  if(!md) return;
-  spmLoadSeq++;
-  spmIdentitySeq++;
-  spmDirSeq++;
-  if(spmDirTimer){clearTimeout(spmDirTimer);spmDirTimer=null;}
-  closeSpawnDirOptions();
-  md.classList.remove('on');
-  md.setAttribute('aria-hidden','true');
-}
-function setSpawnStat(msg,cls){
-  const s=SPM('spm-stat');
-  if(!s) return;
-  s.textContent=msg;
-  s.className='spm-stat'+(cls?' '+cls:'');
-}
-
-// worktree チェックで base rev フィールドを expand
-document.addEventListener('change',e=>{
-  if(e.target&&e.target.id==='spm-parent'){
-    applySpawnProviderCapabilities(spmProviders.find(item=>item.id===spmSelectedProvider));
-    updateSpawnButton();
-  }
-  if(e.target&&e.target.id==='spm-worktree'){
-    SPM('spm-wt-base').classList.toggle('on',e.target.checked);
-  }
-  if(e.target&&e.target.id==='spm-dsh-approval-mode'){
-    renderSpawnDshApproval(spmSelectedHarness);
-    updateSpawnButton();
-  }
-  if(e.target&&e.target.id==='spm-hermes-permission'){
-    renderSpawnDshApproval(spmSelectedHarness);
-    updateSpawnButton();
-  }
-  if(e.target&&e.target.id==='spm-chrome'){
-    SPM('spm-chrome-opts').classList.toggle('on',e.target.checked);
-    if(e.target.checked)SPM('spm-browser-mode').value='';
-    updateSpawnButton();
-  }
-});
-
-// Esc でモーダルを閉じる
-addEventListener('keydown',e=>{
-  if(e.key==='Escape'&&SPM('spawnmd')&&SPM('spawnmd').classList.contains('on')){
-    closeSpawnModal();
-  }
-});
-
-function buildSpawnPayload(){
-  const payload={
-    task:SPM('spm-task').value.trim(),
-    dir:SPM('spm-dir').value.trim(),
-    provider:spmSelectedProvider,
-    model:spmSelectedModel,
-    role:SPM('spm-role').value.trim(),
-    group:SPM('spm-group').value.trim()
-  };
-  const parent=SPM('spm-parent').value.trim();
-  if(parent)payload.parent=parent;
-  else payload.standalone=true;
-  if(spmSelectedName&&spmSuggestedName&&
-     spmIdentityState==='verified'&&
-     spmNameStatus.get(spmSelectedName)==='available')
-    payload.name=spmSuggestedName;
-  const provider=spmProviders.find(item=>item.id===spmSelectedProvider);
-  const selectedModel=spawnSelectedModel(provider);
-  if(selectedModel&&Number.isInteger(selectedModel.url_index))payload.url_index=selectedModel.url_index;
-  if(selectedModel&&selectedModel.url_key)payload.url_key=selectedModel.url_key;
-  if(provider&&(['deepseek','strata'].includes(provider.kind)||
-     ['deepseek','strata'].includes(provider.id)))payload.harness=spmSelectedHarness;
-  if(payload.harness==='dsh'){
-    const dshApproval=SPM('spm-dsh-approval-mode').value;
-    if(dshApproval)payload.dsh_approval_mode=dshApproval;
-  }
-  if(payload.harness==='hermes'){
-    const hermesPermission=SPM('spm-hermes-permission');
-    if(hermesPermission&&hermesPermission.value)payload.hermes_permission=hermesPermission.value;
-  }
-  const helper=SPM('spm-helper');
-  if(helper&&!helper.disabled&&helper.value!=='same')payload.helper_model=helper.value;
-  const effort=spawnEffectiveEffort(provider);
-  if(effort)payload.effort=effort;
-  if(spmTerminalExplicit)payload.headless=!SPM('spm-terminal').checked;
-  const resources=(SPM('spm-resources')&&SPM('spm-resources').value||'').trim();
-  if(spawnProviderAcceptsResources(spawnSelectedProviderCapabilities())&&resources)
-    payload.resources=resources;
-  const browser=spawnBrowserTools();
-  if(!browser.browser_mode&&payload.provider==='claude'&&SPM('spm-chrome')&&SPM('spm-chrome').checked){
-    payload.claude_chrome=true;
-    const device=(SPM('spm-chrome-device').value||'').trim();
-    if(device)payload.claude_chrome_device=device;
-  }
-  const computerUse=SPM('spm-computer-use');
-  if(browser.browser_mode)payload.tools=browser;
-  if(computerUse&&!computerUse.disabled&&computerUse.value)
-    payload.tools={...payload.tools,screen:{access:computerUse.value,server:'orrery-screen'}};
-  if(SPM('spm-worktree').checked){
-    payload.worktree=true;
-    const base=SPM('spm-worktree-base').value.trim();
-    if(base)payload.worktree_base=base;
-  }else if(parent&&spawnProviderAcceptsResources(spawnSelectedProviderCapabilities()))payload.worktree=false;
-  return payload;
-}
-
-async function submitSpawn(){
-  if(spmBusy||spawnBrowserBlocked()) return;
-  if(!spmReady){setSpawnStat('launch catalog is not ready','err');return;}
-  if(spmSelectedName&&spmIdentityState!=='verified'){
-    setSpawnStat('identity availability is not verified','err');
-    updateSpawnButton();return;
-  }
-  const payload=buildSpawnPayload();
-  if(!payload.task){setSpawnStat('task description is required','err');
-    SPM('spm-task').focus();return;}
-  if(!payload.dir){setSpawnStat('launch directory is required','err');
-    SPM('spm-dir').focus();return;}
-  if(!payload.provider){setSpawnStat('provider is required','err');return;}
-  const provider=spmProviders.find(item=>item.id===payload.provider);
-  if(provider&&provider.modelError){setSpawnStat(provider.modelError,'err');return;}
-  if(!payload.model){setSpawnStat('model is required','err');return;}
-  const missing=spawnProviderRequirementsMissing();
-  if(missing){setSpawnStat(missing,'err');return;}
-  if(provider&&provider.capabilities&&provider.capabilities.effort_required&&!spawnProviderHasFixedEffort(provider,payload.model)&&!payload.effort){
-    setSpawnStat('effort is required for this provider','err');return;
-  }
-  spmBusy=true;
-  const btn=SPM('spm-spawn');
-  btn.disabled=true; btn.classList.add('busy');
-  SPM('newbtn').classList.add('busy');
-  setSpawnStat('▸ launching… register → launch → tmux','');
-  const draftSaved=saveSpawnTaskDraft(payload.dir,SPM('spm-task').value);
-  spmDraftDir=payload.dir;
-  try{
-    if(!dashboardDemo)try{localStorage.setItem(SPM_DIR_KEY,payload.dir);}catch(e){}
-    // async: the server registers the child and starts the launcher, then
-    // answers at once; readiness is settled in the background and read back
-    // from /api/spawn-status, so the dialog does not sit over the deck for
-    // the ten-odd seconds a REPL takes to come up.
-    const r=await fetch('/api/spawn',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({...payload,async:true})
-    });
-    const j=await r.json();
-    spmBusy=false;
-    btn.classList.remove('busy');
-    SPM('newbtn').classList.remove('busy');
-    if(!j.ok){
-      const failure=j.failure&&typeof j.failure.text==='string'?j.failure.text:'';
-      setSpawnStat('✕ '+(failure||j.error||'spawn failed')+(j.hint?' · '+j.hint:'')+
-        (draftSaved?' · task draft saved':' · task remains in this form'),'err');
-      updateSpawnButton();
-      return;
-    }
-    const hold=j.wsl_hold;
-    const worktreeNotice=typeof j.worktree_notice==='string'?' · '+j.worktree_notice:'';
-    const wslWarning=hold&&hold.ok===false
-      ? ' · '+(hold.error||'WSL hold could not be confirmed')+
-        ' · '+(hold.hint||'keep an Ubuntu window open until this agent has finished')
-      : '';
-    if(j.pending){
-      spmDraftRestored=false;
-      const adjusted=j.name_substituted
-        ? ' · identity changed from '+(j.requested_name||'?') : '';
-      toast(wslWarning?'▸ LAUNCHING · WSL NOT KEPT':j.name_substituted?'▸ LAUNCHING · NAME CHANGED':'▸ LAUNCHING',
-        '> '+(j.child_name||'')+adjusted+' :: registered · waiting for the REPL'+worktreeNotice+wslWarning,
-        !!wslWarning,wslWarning?10000:undefined);
-      updateSpawnButton();
-      closeSpawnModal();
-      watchSpawnLaunch(j.child_name,payload.dir,spawnWatchLimitMs(j),wslWarning,worktreeNotice);
-      return;
-    }
-    clearSpawnTaskDraft(payload.dir);
-    spmDraftRestored=false;
-    const adjusted=j.name_substituted
-      ? ' · identity changed from '+(j.requested_name||'?') : '';
-    setSpawnStat('▸ SPAWNED '+(j.child_name||'')+adjusted+
-      (j.worktree?' · worktree exp/'+j.child_name:'')+wslWarning,wslWarning?'err':'ok');
-    toast(wslWarning?'▸ SPAWNED · WSL NOT KEPT':j.name_substituted?'▸ SPAWNED · NAME CHANGED':'▸ SPAWNED',
-      '> '+(j.child_name||'')+adjusted+' :: tmux session opening'+worktreeNotice+wslWarning,
-      !!wslWarning,wslWarning?10000:undefined);
-    // 1.2s 余韻を見せてから自動クローズ
-    setTimeout(()=>{
-      updateSpawnButton();
-      closeSpawnModal();
-    },1200);
-    // 次回ポーリングまで待たず即時 tick で新エージェントを拾いに行く
-    setTimeout(()=>{ netTick(); }, 1800);
-  }catch(e){
-    spmBusy=false;
-    btn.classList.remove('busy');
-    SPM('newbtn').classList.remove('busy');
-    setSpawnStat(draftSaved
-      ? 'dashboard server unavailable · task draft saved'
-      : 'dashboard server unavailable · keep this page open; task draft could not be saved',
-      'err');
-    updateSpawnButton();
-  }
-}
 
 // Task H: replay 中は netTick で buildEls が走ると tt-hidden が消えるので停止。
 //   replay 終了で次の周期から自動再開（stopReplay は state を残さない）。
@@ -10589,6 +7794,7 @@ setInterval(()=>{
 </script>
 <script>
 (function(){
+  const dashboardBrowserNames={chrome:'Google Chrome',brave:'Brave Browser',edge:'Microsoft Edge'};
   const row=document.getElementById('st-personal-browser');
   const select=document.getElementById('personal-browser-select');
   const status=document.getElementById('personal-browser-save-status');

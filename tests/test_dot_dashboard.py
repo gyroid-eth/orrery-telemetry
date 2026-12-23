@@ -6,7 +6,6 @@ import http.client
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import sqlite3
 import subprocess
@@ -305,11 +304,10 @@ def test_dot_assets_are_allowlisted_and_mobile_projection_keeps_dot():
         assert projected["state"] == "run"
 
 
-def test_network_node_and_deck_render_dot_without_text_chip():
+def test_network_node_renders_dot_without_text_chip():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is unavailable")
-    html = (ROOT / "dashboard" / "index.html").read_text(encoding="utf-8")
     script = HARNESS + LOCAL_MAKERS_JS + (ROOT / "dashboard" / "network_node.js").read_text() + """
 const api=window.OrreryNetworkNode;
 const rows=[
@@ -334,24 +332,6 @@ process.stdout.write(JSON.stringify(result));
         assert '"aria-label": "OpenAI dot"' in text
         for forbidden in ("DOT · MCP", "NO TERMINAL", "EVENT-SINK"):
             assert forbidden not in text
-
-    logo_map = re.search(r"^const USAGE_LOGO=.*?;", html, re.M).group(0)
-    deck = re.search(r"^function deckProviderLogo\(.*?^}", html, re.M | re.S).group(0)
-    deck_script = """
-global.window={};
-function providerKeyFor(a){return a.provider;}
-function providerBadge(){return {outerHTML:''};}
-function assetURL(p){return '/assets/'+p+'.svg';}
-""" + logo_map + deck + """
-process.stdout.write(JSON.stringify(deckProviderLogo({provider:'dot'},'on')));
-"""
-    result = subprocess.run([node, "-e", deck_script], capture_output=True, text=True,
-                            check=True, timeout=10)
-    badge = json.loads(result.stdout)
-    assert "/assets/dot.svg" in badge and "OpenAI dot" in badge
-    assert 'aria-label="OpenAI dot"' in badge
-    for forbidden in ("DOT · MCP", "NO TERMINAL", "EVENT-SINK"):
-        assert forbidden not in badge
 
 
 def test_dot_portrait_overlay_serves_http_and_mobile(dot_runtime, monkeypatch, tmp_path):
@@ -449,7 +429,6 @@ def test_muse_assets_mobile_projection_and_network_node_render():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is unavailable")
-    html = (ROOT / "dashboard" / "index.html").read_text(encoding="utf-8")
     script = HARNESS + LOCAL_MAKERS_JS + (ROOT / "dashboard" / "network_node.js").read_text() + """
 const api=window.OrreryNetworkNode;
 const rows=[
@@ -472,19 +451,3 @@ process.stdout.write(JSON.stringify(result));
         assert '"data-provider": "muse"' in text
         assert '"title": "Meta Muse"' in text
         assert '"aria-label": "Meta Muse"' in text
-
-    logo_map = re.search(r"^const USAGE_LOGO=.*?;", html, re.M).group(0)
-    deck = re.search(r"^function deckProviderLogo\(.*?^}", html, re.M | re.S).group(0)
-    deck_script = """
-global.window={};
-function providerKeyFor(a){return a.provider;}
-function providerBadge(){return {outerHTML:''};}
-function assetURL(p){return '/assets/'+p+'.svg';}
-""" + logo_map + deck + """
-process.stdout.write(JSON.stringify(deckProviderLogo({provider:'muse'},'on')));
-"""
-    result = subprocess.run([node, "-e", deck_script], capture_output=True, text=True,
-                            check=True, timeout=10)
-    badge = json.loads(result.stdout)
-    assert "/assets/muse.svg" in badge and "Meta Muse" in badge
-    assert 'aria-label="Meta Muse"' in badge

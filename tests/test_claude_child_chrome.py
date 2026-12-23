@@ -953,16 +953,6 @@ def test_new_agent_passes_installer_tools_and_strips_legacy_chrome_env(monkeypat
     assert env["AGENTSTACK_CHILD_DEFAULT_TOOLS"] == "browser,screen:operate"
 
 
-def test_new_agent_form_offers_chrome_only_for_claude():
-    html = (ROOT / "dashboard" / "index.html").read_text(encoding="utf-8")
-    assert 'id="spm-chrome"' in html
-    assert "Explicitly enable Claude in Chrome (--chrome)" in html
-    assert "Unchecked follows your Claude settings." in html
-    assert "payload.provider==='claude'&&SPM('spm-chrome')" in html
-    assert "provider.id==='claude'" in html
-
-
-
 def test_cold_spawn_does_not_take_a_warm_session_identity(tmp_path):
     env,workdir=_launch_env(tmp_path)
     _simulate_linux_launcher(tmp_path)

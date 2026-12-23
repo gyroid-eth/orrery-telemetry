@@ -122,7 +122,6 @@
     "tests/test_dashboard_tour_events.py": 9.3,
     "tests/test_identity_isolation.py": 8.8,
     "tests/test_scope_migrate_candidate.py": 8.8,
-    "tests/test_dashboard_exit_card.py": 8.7,
     "packages/agentstack_mail/tests/test_identity_contract.py": 8.4,
     "tests/test_mobile_spawn.py": 8.3,
     "tests/test_mail_daemon_logs.py": 8.2,

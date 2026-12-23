@@ -221,15 +221,6 @@ def test_dashboard_row_keeps_tmux_surface_and_adds_profile_interaction(
     assert legacy["interaction"] == "unknown"
 
 
-def test_deck_marks_only_the_headless_interaction_exception() -> None:
-    html = (Path(__file__).resolve().parents[1] / "dashboard" / "index.html").read_text(
-        encoding="utf-8"
-    )
-    assert "a.interaction==='headless'" in html
-    assert "BRIDGE · HEADLESS" in html
-    assert "INTERACTIVE" not in html
-
-
 @pytest.fixture(params=["project", "instance-canonical", "instance-legacy"])
 def bridge_roster(request, tmp_path, monkeypatch):
     if os.name != "posix":
@@ -476,7 +467,6 @@ def test_standalone_bridge_leaves_normal_jump_and_exit_refusals(bridge_roster, m
 def test_verified_python_bridge_under_pane_is_live_and_protected(bridge_roster, monkeypatch):
     from _exit_terminal import ExitTerminal
     from test_dashboard_embed_resume import _panel_outcome
-    from test_dashboard_exit_card import _card_buttons
 
     profiles, tree = bridge_roster
     terminal = ExitTerminal(monkeypatch, server, "BridgeBot", editor="claude", pane_command="zsh")
@@ -503,11 +493,8 @@ def test_verified_python_bridge_under_pane_is_live_and_protected(bridge_roster, 
         assert all(not result["ok"] and "is running" in result["error"] for result in results)
         assert "terminal" not in deck and "terminal" not in net
         assert "BridgeBot" in {row["name"] for row in server.graph_payload(1, False)["nodes"]}
-        assert _card_buttons(deck) == {"kill": False, "exit": True}
-        for view in ("deck", "net"):
-            panel = _panel_outcome(view, deck_row=deck, net_row=net)
-            assert panel["calls"] == [["/api/jump", {"session": "BridgeBot", "open": False}],
-                                      ["/api/exit", {"session": "BridgeBot"}]]
+        assert _panel_outcome(net)["calls"] == [["/api/jump", {"session": "BridgeBot", "open": False}],
+                                                ["/api/exit", {"session": "BridgeBot"}]]
 
 
 def test_profiles_sharing_a_state_dir_do_not_share_liveness(bridge_roster, monkeypatch):
@@ -595,7 +582,6 @@ def test_verified_standalone_bridge_leaves_same_name_interactive_pane_actions_al
 def test_same_name_stopped_pane_uses_ordinary_actions(bridge_roster, monkeypatch, foreign_activity):
     from _exit_terminal import ExitTerminal
     from test_dashboard_embed_resume import _panel_outcome
-    from test_dashboard_exit_card import _card_buttons
 
     profiles, tree = bridge_roster
     tree[1][101].clear()
@@ -636,8 +622,7 @@ def test_same_name_stopped_pane_uses_ordinary_actions(bridge_roster, monkeypatch
             "deck": (deck["category"], deck["running"], "terminal" in deck),
             "network": (net["state"], net["running"], "terminal" in net),
             "network_recent": {row["name"] for row in server.graph_payload(1, False)["nodes"]},
-            "card": _card_buttons(deck),
-            "panels": [_panel_outcome(view, deck_row=deck, net_row=net) for view in ("deck", "net")],
+            "panel": _panel_outcome(net),
             "jump": [server.do_jump("BridgeBot", open_terminal=value) for value in (False, True, None)],
             "exit": server.do_exit("BridgeBot"),
             "kill": server.do_kill("BridgeBot", mode="tmux"),
@@ -646,9 +631,7 @@ def test_same_name_stopped_pane_uses_ordinary_actions(bridge_roster, monkeypatch
     baseline = outcome()
     assert baseline["deck"] == baseline["network"] == ("finished", False, False)
     assert "BridgeBot" not in baseline["network_recent"]
-    assert baseline["card"] == {"kill": True, "exit": False}
-    assert all(panel == {"calls": [], "posted": [], "toasts": [["RESUME UNAVAILABLE", "true:none", False]]}
-               for panel in baseline["panels"])
+    assert baseline["panel"] == {"calls": [], "posted": [], "toasts": [["RESUME UNAVAILABLE", "true:none", False]]}
     assert baseline["jump"] == [server._resume_unavailable("no_history")] * 3
     assert baseline["exit"]["ok"] is False
     assert baseline["kill"] == {

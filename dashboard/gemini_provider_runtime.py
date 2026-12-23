@@ -789,8 +789,6 @@ class _Integration:
     def __init__(self, base: Any) -> None:
         self.base = base
         self._lock = threading.Lock()
-        self._ui_key: tuple | None = None
-        self._ui_error = ""
         self._reported: set[str] = set()
 
     def report(self, error: str) -> None:
@@ -800,34 +798,9 @@ class _Integration:
             self._reported.add(error)
         _log.error("provider gemini disabled: %s", error)
 
-    def ui_error(self) -> str:
-        path = self.base.INDEX_HTML
-        try:
-            stat = os.stat(path)
-        except OSError as exc:
-            return f"dashboard index unavailable: {exc}"
-        key = (path, stat.st_mtime_ns, stat.st_size)
-        with self._lock:
-            if self._ui_key == key:
-                return self._ui_error
-        try:
-            with open(path, encoding="utf-8") as handle:
-                source = handle.read()
-            error = ""
-            if ("/* provider-capabilities:start */" not in source or
-                    'id="spm-resources-row"' not in source):
-                error = "dashboard core lacks provider capability controls"
-        except (OSError, UnicodeDecodeError) as exc:
-            error = f"dashboard index unavailable: {exc}"
-        with self._lock:
-            self._ui_key, self._ui_error = key, error
-        return error
-
     def availability_with_source(self, *, discover: bool = True) -> tuple[list[str], str, str]:
         """Return the models, error, and model source."""
         models, error, source = _gemini_models_with_source(self.base, discover=discover)
-        if not error:
-            error = self.ui_error()
         if error:
             self.report(error)
             return [], error, source

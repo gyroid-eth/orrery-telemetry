@@ -90,27 +90,10 @@ def test_unsafe_names_never_resolve(tmp_path):
         assert srv._portrait_file(bad, False) == ""
 
 
-def test_embedded_dashboard_hands_jump_and_spawn_to_the_cockpit():
+def test_embedded_dashboard_hands_jump_to_the_cockpit():
     markup = (ROOT / "dashboard" / "index.html").read_text(encoding="utf-8")
     assert "window.parent.postMessage({type:'orrery-jump',name:name},location.origin);" in markup
-    assert "window.parent.postMessage({type:'orrery-spawn'},location.origin);" in markup
     assert "tmOpen.textContent='OPEN IN COCKPIT'" in markup
-
-
-def test_directory_typeahead_descends_into_a_complete_path():
-    """After a chip or an option is chosen the field holds a whole directory.
-
-    The useful next suggestions are its children. Asking for its siblings
-    instead fails outright when the path is a spawn root (its parent is
-    outside the browsable roots), which left the operator typing every level
-    by hand.
-    """
-    markup = (ROOT / "dashboard" / "index.html").read_text(encoding="utf-8")
-    assert "async function resolveSpawnDirRoot()" in markup
-    descend = markup.index("if(raw&&raw!=='~'&&raw!=='.'&&!raw.endsWith('/')){")
-    siblings = markup.index("const prefix=query.prefix.toLowerCase();")
-    assert descend < siblings, "children must be tried before the sibling prefix search"
-    assert "if(rows.length){renderSpawnDirOptions(rows,'');return;}" in markup
 
 
 def test_overlay_files_are_offered_to_the_browser_as_custom_portraits(tmp_path):

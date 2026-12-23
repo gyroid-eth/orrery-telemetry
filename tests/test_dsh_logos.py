@@ -136,25 +136,22 @@ process.stdout.write(JSON.stringify(result));
     assert nodes(on['localDeepSeek'], 'image')[0]['attrs']['data-provider'] == 'deepseek'
 
 
-def test_deck_and_usage_consume_flags():
+def test_usage_consumes_flags():
     logo_map = re.search(r'^const USAGE_LOGO=.*?;', HTML, re.M).group(0)
     script = '''global.window={};
 function assetURL(p){return '/assets/'+p+'.svg';}
 function providerKeyFor(a){return a.provider;}
-''' + logo_map + _function('deckProviderLogo') + _function('usageLogo') + '''
+''' + logo_map + _function('usageLogo') + '''
 const out=[];
 for(const enabled of [false,true]){
  window.AGENTSTACK_DSH_ENABLED=enabled;
- out.push({enabled,deck:deckProviderLogo({provider:'deepseek'},'on'),usage:usageLogo('dsh',''),
-    claude:deckProviderLogo({provider:'anthropic'},'on')});
+ out.push({enabled,usage:usageLogo('dsh','')});
 }
 process.stdout.write(JSON.stringify(out));
 '''
     off, on = _node(script)
-    assert off['deck'] == off['usage'] == ''
-    assert '/assets/deepseek.svg' in on['deck']
+    assert off['usage'] == ''
     assert '/assets/deepseek.svg' in on['usage']
-    assert off['claude'] == on['claude']
 
 
 def test_demo_build_explicit_opt_in_keeps_default_empty(tmp_path):
@@ -184,11 +181,10 @@ process.stdout.write(JSON.stringify(w.AGENTSTACK_DEMO.payloads.spawnNames()));''
         assert all(item['id'] != 'dsh' for item in providers)
 
 
-def test_strata_badges_share_local_metadata_in_network_and_deck():
+def test_strata_badges_use_local_metadata_in_network():
     script = HARNESS + LOCAL_MAKERS_JS + (ROOT / 'dashboard/network_node.js').read_text() + """
 Object.defineProperty(El.prototype,'outerHTML',{get(){return '<'+this.tag+' '+Object.entries(this.attrs).map(([k,v])=>k+'="'+v+'"').join(' ')+'>'+this.children.map(c=>c.outerHTML).join('')+'</'+this.tag+'>';}});
-const {providerKeyFor,providerBadge}=window.OrreryNetworkNode;
-""" + _function('deckProviderLogo') + """
+const {providerKeyFor}=window.OrreryNetworkNode;
 const rows=[
  {provider:'strata',locality:'local',program:'dsh',harness:'dsh',model:'Qwen 3.8 flash',model_raw:'qwen3.8-flash-next-iq3_xxs'},
  {provider:'strata',program:'hermes',model:'fixture',model_raw:'Qwen/Qwen3-Coder'},
@@ -202,8 +198,7 @@ const out=[];
 for(const enabled of [false,true]){
  window.AGENTSTACK_DSH_ENABLED=enabled;
  out.push(rows.map((row)=>{
-  return {key:providerKeyFor(row),network:snapshot(window.OrreryNetworkNode.render('Fixture',row,{avatar:()=>null})),
-    deck:deckProviderLogo(row,'on')};
+  return {key:providerKeyFor(row),network:snapshot(window.OrreryNetworkNode.render('Fixture',row,{avatar:()=>null}))};
  }));
 }
 process.stdout.write(JSON.stringify(out));
@@ -217,12 +212,6 @@ process.stdout.write(JSON.stringify(out));
                 assert maker + '.svg' in json.dumps(row['network'])
             else:
                 assert '.svg' not in json.dumps(row['network'])
-            assert 'provider-local-ring' in row['deck']
-            if maker:
-                assert maker + '.svg' in row['deck']
-            else:
-                assert '.svg' not in row['deck']
-            assert 'prov-logo' in row['deck'] and 'on' in row['deck']
 
 
 def test_network_projection_keeps_locality_and_raw_model():

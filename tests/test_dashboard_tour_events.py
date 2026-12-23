@@ -92,34 +92,7 @@ EXIT_OUTCOMES = [
 
 
 @pytest.mark.parametrize('payload,http_ok,expected', EXIT_OUTCOMES)
-def test_deck_exit_arming_failures_and_cleanup_do_not_complete(payload, http_ok, expected):
-    js = """
-      const exitingSet=new Set(),exitTimers=new Map(),ARM_MS=5000,EXIT_SETTLE_MS=30000,EXIT_SHIFT_GUARD_MS=2000;
-      let exitShiftUntil=0,exitShiftTimer=0;const exitWatch=new Map();
-      const card={classList:{add(){},remove(){}},querySelector:()=>({textContent:''}),className:'bay cat-agent',
-                  getBoundingClientRect:()=>({left:0,top:0})};
-      const document={querySelector:()=>card},CSS={escape:x=>x},scrollX=0,scrollY=0;
-      const setTimeout=()=>1,clearTimeout=()=>{};
-      let requests=0;
-    """
-    js += f"async function fetch(){{requests++;return {{ok:{str(http_ok).lower()},json:async()=>({json.dumps(payload)})}};}}"
-    js += "const exitSentAt=new Map();" + function('exitFailureText') + function('showExitSent')
-    js += function('holdExitButtons') + function('exitCardSpot') + function('exitAgent') + """
-      (async()=>{await exitAgent({stopPropagation(){}},'Pilot');
-      const armed={events:[...events],requests};
-      await exitAgent({stopPropagation(){}},'Pilot');
-      console.log(JSON.stringify({armed,events,requests,toasts}));})();
-    """
-    result = run(js)
-    assert result['armed'] == {'events': [], 'requests': 0}
-    assert result['requests'] == 1
-    assert actions(result['events']) == expected
-    if payload.get('error') == EXIT_REFUSAL:
-        assert result['toasts'][-1] == ['✕ FAIL', '> ' + EXIT_REFUSAL, True]
-
-
-@pytest.mark.parametrize('payload,http_ok,expected', EXIT_OUTCOMES)
-def test_detail_panel_exit_completes_like_the_deck(payload, http_ok, expected):
+def test_detail_panel_exit_completes_on_a_delivered_exit(payload, http_ok, expected):
     """The detail panel's Exit used to leave the tour's Exit step open."""
     js = """
       let panelName='Pilot';
@@ -142,7 +115,7 @@ def test_detail_panel_exit_transport_failure_does_not_complete():
 
 
 @pytest.mark.parametrize('payload,http_ok,expected', EXIT_OUTCOMES)
-def test_bulk_exit_completes_like_the_deck(payload, http_ok, expected):
+def test_bulk_exit_completes_on_a_delivered_exit(payload, http_ok, expected):
     """The bulk EXIT of a selection used to leave the tour's Exit step open."""
     js = """
       let bulkBusy=false;const selectedSet=new Set(['Pilot']);
