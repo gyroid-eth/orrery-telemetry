@@ -174,6 +174,24 @@ console.log(JSON.stringify(payloads));
         for connection in ('strata','strata-epyc') for harness in ('dsh','hermes')]
 
 
+@pytest.mark.parametrize("browser,expected", [
+    ({"temporary_browser_name": "Brave"}, "Temporary Brave"),
+    ({"temporary_browser_name": "Edge"}, "Temporary Edge"),
+    ({"temporary_browser_name": ""}, "Temporary Chrome"),
+    ({}, "Temporary Chrome"),
+])
+def test_temporary_picker_displays_the_catalog_name_and_override_warning(browser, expected):
+    result = run("""
+spmBrowserCatalog={browser_modes:{hermes:['off','temporary']},browser:BROWSER};
+renderSpawnBrowser();
+const select=SPM('spm-browser-mode');
+const label=select.choices.find(choice=>choice.value==='temporary').text;
+select.value='temporary';
+console.log(JSON.stringify({label,notice:SPM('spm-browser-notice').textContent,tools:spawnBrowserTools()}));
+""".replace("BROWSER", json.dumps({**browser, "temporary": {"override_reason": "Use an absolute path."}})))
+    assert result == {"label": expected, "notice": "Use an absolute path.", "tools": {"browser_mode": "temporary"}}
+
+
 def test_my_browser_payload_shares_tools_and_demo_never_prints_backend_details():
     result=run('''
 spmBrowserCatalog={browser_modes:{hermes:['off','temporary','personal']},

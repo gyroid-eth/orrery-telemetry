@@ -271,15 +271,18 @@ def test_local_tool_selection_and_launch_failure(phone, reason, message):
     assert js("document.querySelector('#spawn-task').value") == posted[0]['task']
 
 
+@pytest.mark.parametrize('temporary_name', [None, 'Brave', 'Edge'], ids=['chrome', 'brave', 'edge'])
 @pytest.mark.parametrize('offer_ego', [False, True], ids=['three-modes', 'four-modes'])
-def test_browser_icon_opens_offered_modes_and_posts_the_choice(phone, offer_ego):
+def test_browser_icon_opens_offered_modes_and_posts_the_choice(phone, offer_ego, temporary_name):
     _, js, wait, state = phone
     modes = ['off', 'temporary', 'personal']
-    labels = ['Off', 'Temporary Chrome', 'My Browser']
+    temporary_label = 'Temporary ' + (temporary_name or 'Chrome')
+    labels = ['Off', temporary_label, 'My Browser']
     if offer_ego:
         modes.append('ego')
         labels.append('ego lite')
-    open_local_editor(phone, lambda: {**local_catalog(), 'browser_modes':{'hermes':modes}})
+    open_local_editor(phone, lambda: {**local_catalog(), 'browser_modes':{'hermes':modes},
+        'browser': {'temporary_browser_name': temporary_name} if temporary_name else {}})
     hint = '' if offer_ego else '. Other modes need a compatible Chrome setup.'
     assert js("document.querySelector('#spawn-browser').ariaLabel") == 'Browser: My Browser' + hint
     js("document.querySelector('#spawn-browser').click()")
@@ -290,11 +293,11 @@ def test_browser_icon_opens_offered_modes_and_posts_the_choice(phone, offer_ego)
         js(f"{browser_choice('ego lite')}.click()")
         assert not js("document.querySelector('#spawn-ego-auth').hidden")
         js("document.querySelector('#spawn-ego-auth [data-ego-auth=public]').click()")
-    js(f"{browser_choice('Temporary Chrome')}.click()")
+    js(f"{browser_choice(temporary_label)}.click()")
     assert js("document.querySelector('#spawn-browser').dataset.browserMode") == 'temporary'
     assert js("document.querySelector('#spawn-ego-auth').hidden")
     js("document.querySelector('#spawn-editor').requestSubmit()")
-    assert js("document.querySelector('#spawn-summary').textContent.includes('Temporary Chrome')")
+    assert temporary_label in js("document.querySelector('#spawn-summary').textContent")
     state['spawn_receipt'] = {'state':'ready','name':'FixtureCurie'}
     js("document.querySelector('#spawn-confirm').click()")
     wait("document.querySelector('#spawn-notice').textContent.includes('is ready')")
