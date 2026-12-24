@@ -1652,12 +1652,16 @@ def child_session_live(
     if name not in sessions:
         return live_lease(runtime_dir, name, boot=boot)
     # Listed: a session of that name exists, and only admission can say
-    # whether it is this child's. Any refusal stays "cannot tell".
+    # whether it is this child's. Any refusal stays "cannot tell", unless a new
+    # list shows that the session closed in between.
     try:
         done = tmux_run(['has-session', '-t', f'={name}'], capture_output=True, text=True, timeout=2)
+        if done.returncode == 0:
+            return True
     except (OSError, RuntimeError, subprocess.SubprocessError):
-        return None
-    return True if done.returncode == 0 else None
+        pass
+    sessions = tmux_session_names(tmux_run=tmux_run)
+    return live_lease(runtime_dir, name, boot=boot) if sessions is not None and name not in sessions else None
 
 
 def child_process_live(agent_name: str) -> bool | None:

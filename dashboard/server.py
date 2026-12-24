@@ -6103,10 +6103,18 @@ def _has_session(session: str) -> bool:
     # The tmux consumer refuses has-session on a missing target
     # (TMUX_TARGET_UNAVAILABLE) instead of answering "no", so read absence
     # from the session list and ask has-session only for a listed name.
-    listed = _tmux_run(['list-sessions', '-F', '#{session_name}'], capture_output=True, text=True)
-    if listed.returncode == 0 and session not in (listed.stdout or "").splitlines():
+    def absent():
+        listed = _tmux_run(['list-sessions', '-F', '#{session_name}'], capture_output=True, text=True)
+        return listed.returncode == 0 and session not in (listed.stdout or "").splitlines()
+
+    if absent():
         return False
-    return _tmux_run(['has-session', '-t', f'={session}'], capture_output=True).returncode == 0
+    try:
+        return _tmux_run(['has-session', '-t', f'={session}'], capture_output=True).returncode == 0
+    except RuntimeError as exc:
+        if str(exc) == "TMUX_TARGET_UNAVAILABLE" and absent():  # It closed in between.
+            return False
+        raise
 
 
 ITERM_OSA = """
