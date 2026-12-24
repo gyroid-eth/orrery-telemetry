@@ -380,9 +380,15 @@
    };
    const target=reader.target();
    if(!target&&s.down.lost&&Date.now()-s.down.at>10000)return close('Recipient changed','target');
-   if(!target||!reader.ready()&&!reader.asking?.())return later();
+   if(tapped)s.headset=false;
+   if(!target||!reader.ready()&&!reader.asking?.()){
+    // Just back on the screen, the page first reads what it missed. A press counts already.
+    if(tapped){s.down.tap=false;s.down.tries=0;s.down.pressed=true;status(s,'Paused');paint()}
+    if(!s.down.pressed)return later();
+    s.retry=setTimeout(()=>recover(s),300);return;   // This only looks at the page.
+   }
    if(reader.identity()!==s.identity)return close('Recipient changed','recipient');
-   s.target=target;if(tapped)s.headset=false;
+   s.target=target;
    // Each attempt has its own object. A later one ends it.
    const down=s.down={...s.down,busy:true,tap:false};
    s.ready=s.preparing=false;s.generation=0;

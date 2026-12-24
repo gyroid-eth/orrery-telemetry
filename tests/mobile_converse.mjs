@@ -148,9 +148,9 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   const copy=Reflect.apply(f,self,args);copy.sentence=self.sentence;return copy}});
  if(sinks)page_.AudioContext.prototype.setSinkId=()=>{};
  page_.window=page_;vm.createContext(page_);vm.runInContext(voice,page_);
- let play=null,recipient='here',visits=0;
+ let play=null,recipient='here',visits=0,ready=true;
  const ui=page_.OrreryReaderVoice.create({
-  speaker:()=>({name,remote}),target:()=>page_.document.hidden||!recipient?'':recipient+visits,identity:()=>recipient,ready:()=>true,asking:()=>asking,recipient:()=>'Atlas',draft:()=>true,working:()=>working,canSteer:()=>steer,
+  speaker:()=>({name,remote}),target:()=>page_.document.hidden||!recipient?'':recipient+visits,identity:()=>recipient,ready:()=>ready,asking:()=>asking,recipient:()=>'Atlas',draft:()=>true,working:()=>working,canSteer:()=>steer,
   historyAt:()=>historyAt,reply:(item,late)=>reader.voiceReply(item,late),
   playback:factory=>{play=factory},
   send:async(body,current,wire,steered)=>submit(body,wire,steered)});
@@ -192,7 +192,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   get microphones(){return microphones},get locks(){return locks},get connections(){return connections.length},
   // A message sent by hand. mobile.js reports it once the terminal has it.
   hand(text,merged){const item=submit(text,text,false,merged);reader.voiceTyped(item);ui.follow(item)},
-  set online(v){online=v},set history(v){history=v},set blocked(v){blocked=v},set recipient(v){recipient=v},click,
+  set online(v){online=v},set history(v){history=v},set blocked(v){blocked=v},set recipient(v){recipient=v},set ready(v){ready=v},click,
   drop(){socket.drop()},
   hide(){page_.document.hidden=true;historyAt=null;fire('visibilitychange')},
   show(){page_.document.hidden=false;visits++;fire('visibilitychange')},set steer(v){steer=v},set page(v){page=v},set older(v){older=v},
@@ -372,6 +372,13 @@ const cases={
    p=await call(plugged);await p.until(()=>p.heard.length===1);await p.pass(300);assert.ok(!p.speaking);
    p.devices=phoneOnly;p.mic('devicechange');await p.pass(100);await waits(p,'between two replies');
    p=await call(plugged);p.hide();await p.pass(500);p.devices=phoneOnly;await p.pass(3000);p.show();await p.pass(3000);await waits(p,'off the screen');
+  }
+  // Back on the screen, the page still reads what it missed: one press is enough, also when that takes a while.
+  for(const ms of [100,700,4000]){
+   const p=await call(['Speakerphone','Bluetooth headset']);p.devices=phoneOnly;p.mic('devicechange');await p.pass(100);p.hide();await p.pass(3000);
+   p.ready=false;p.show();await p.pass(1000);assert.ok(p.screen.includes('Tap to continue'));
+   p.click('Continue call');await p.pass(ms);assert.ok(p.screen.includes('Reconnecting')&&!p.screen.includes('Headset disconnected'),'not ready for '+ms);
+   p.ready=true;await p.pass(600);assert.equal(p.microphones,1,'soon after '+ms);await p.pass(40000);assert.deepEqual([p.heard,p.microphones],[all,1],ms);
   }
   // Plugged in, one of two left, only the earpiece, no names, or no list: the reply goes on.
   for(const [before,after] of [[phoneOnly,['Speakerphone','Wired headset']],[['Wired headset','Bluetooth headset'],['Bluetooth headset']],
