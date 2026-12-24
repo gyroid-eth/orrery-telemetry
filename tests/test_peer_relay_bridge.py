@@ -417,7 +417,7 @@ def test_peer_relay_post_preserves_local_display_cache(
 
     monkeypatch.setattr(server, "_mtls_peer_relay", relay)
     invalidations = []
-    monkeypatch.setattr(server, "invalidate_display_reuse", lambda **kw: invalidations.append(True))
+    monkeypatch.setattr(server, "invalidate_display_reuse", lambda: invalidations.append(True))
 
     with HTTPServer(("127.0.0.1", 0), server.Handler) as httpd:
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -678,9 +678,9 @@ def test_peer_role_edit_updates_destination_annotation_and_roster(tmp_path, monk
         invalidations = []
         invalidate = destination_dashboard.invalidate_display_reuse
 
-        def track_invalidation(**kw):
+        def track_invalidation():
             invalidations.append(True)
-            invalidate(**kw)
+            invalidate()
 
         monkeypatch.setattr(destination_dashboard, "invalidate_display_reuse", track_invalidation)
         status, result = post({"name": name, "role": " reviewer "})

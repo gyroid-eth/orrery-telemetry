@@ -1870,7 +1870,7 @@ _CLAUDE_CANDIDATE_INVENTORIES = _VersionedDisplayCache(4)
 _DISPLAY_NEUTRAL_POSTS = frozenset({"/api/wsl-anchor/lease", "/api/jserr"})
 
 
-def invalidate_display_reuse(*, keep_versioned=False) -> None:
+def invalidate_display_reuse() -> None:
     """Drop whole answers and time-based reuse, including in-flight polls."""
     global _GRAPH_CACHE
     _DISPLAY_SESSION_OBSERVATION.invalidate()
@@ -1891,16 +1891,6 @@ def invalidate_display_reuse(*, keep_versioned=False) -> None:
     claude_history.invalidate_roster_cache()
     # A POST still requires fresh registrations, annotations and live panes.
     # Stopped rows recheck ownership, file versions and deadlines on each poll.
-    if keep_versioned:
-        return
-    _STOPPED_BINDINGS.invalidate()
-    _FINISHED_CARDS.invalidate()
-    _FINISHED_HARNESS_METADATA.invalidate()
-    _ROSTER_HISTORY_FILES.invalidate()
-    _FINISHED_CLAUDE_CWDS.invalidate()
-    _FINISHED_RESUME.invalidate()
-    _FINISHED_PERMISSION_CONTROLS.invalidate()
-    _LEGACY_CHILD_DISPLAY.invalidate()
 
 
 def _with_registration_batch(function):
@@ -2804,12 +2794,13 @@ def _stopped_binding_version(program: str, name: str, reg: dict, *, claude_index
         launch_path = os.path.join(CODEX_LAUNCH_DIR, f"{aid}.json")
         index_path = os.path.join(SESSION_INDEX_DIR, f"{aid}.json")
         index_ver = fv(index_path)
-        tpath = transcript_path
-        if tpath is None and index_ver is not None:
+        # The recorded path can reappear while a fallback is still readable.
+        tpath = None
+        if index_ver is not None:
             rec = _cached_binding_json(index_path, fs=fs)
             if isinstance(rec.get("transcript_path"), str):
-                tpath = rec["transcript_path"]
-        return (fv(launch_path), index_ver, fv(tpath) if tpath else None)
+                tpath = _resolve_codex_rollout(name, rec["transcript_path"])
+        return (fv(launch_path), index_ver, tpath, fv(tpath) if tpath else None)
     install = os.environ.get("AGENTSTACK_HOME") or os.path.expanduser("~/.agentstack")
     local_conn = fv(os.path.join(install, "connections", "local.json"))
     if program == "dsh":
@@ -2891,7 +2882,7 @@ def _history_binding_fields(row: dict, *, now: float, claude_index=None, session
                row.get("created"), row.get("retired"), row.get("surface"),
                RUNTIME_DIR, SESSION_INDEX_DIR, CODEX_LAUNCH_DIR, CLAUDE_PROJECTS)
         cacheable = (None if program not in {"codex", "codex-cli"} else
-                     lambda res: res.get("history_binding_reason_code") != "rollout_pending")
+                     lambda res: res.get("history_binding_reason_code") not in {"rollout_pending", "awaiting_hook"})
         return _STOPPED_BINDINGS.get(
             key,
             lambda tpath, cur_fs: _stopped_binding_version(
@@ -4064,7 +4055,8 @@ class _FinishedRosterRow:
         if kind == "antigravity":
             return (*common, fv(self.tools), self._gemini_version(self._retained_state(state, fs=fs), fs=fs))
         if kind == "claude":
-            files = (self._claude_launch(self.sid), os.path.join(self.children, f"{self.name}.mcp.json"))
+            launch_sid = _claude_launch_sid(self.name, self.sid, self.transcript)
+            files = (self._claude_launch(launch_sid), os.path.join(self.children, f"{self.name}.mcp.json"))
             versions = (ftv(self.index), *map(fv, files))
         elif kind == "codex":
             versions = (fv(self.index), di(self.home),
@@ -4105,7 +4097,7 @@ class _FinishedRosterRow:
         if path and path.endswith(".jsonl"):
             sid = os.path.basename(path)[:-6]
             if re.fullmatch(r"[0-9A-Fa-f-]{8,}", sid):
-                return self._claude_launch(sid)
+                return self._claude_launch(_claude_launch_sid(self.name, sid, path))
         return None
 
     def forecast_is_dynamic(self, launch_path):
@@ -4576,6 +4568,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     def register_parameters():
         return _mcp_tool_parameters("register_agent", refresh=True)
 
+    codex_available = functools.cache(_codex_resume_available)
+
     @functools.cache
     def resume_config(kind):
         opens = _resume_opens_terminal()
@@ -4596,11 +4590,10 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             runner = os.path.expanduser(os.environ.get("AGENTSTACK_MCP_PROXY", "").strip() or os.path.join(
                 install, "integrations", "codex_app", "plugin", "scripts", "run-mcp.sh"))
             overlay = os.environ.get("AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY", "").strip()
-            bootstrap = os.path.join(install, "bin", "agentstack-codex-bootstrap")
             return (*common, source, os.path.realpath(source), os.path.isdir(source), runner,
                     _file_target_version(runner), os.access(runner, os.X_OK),
                     _file_target_version(os.path.join(source, "config.toml")), overlay,
-                    _file_target_version(overlay), bootstrap, os.path.isfile(bootstrap), shutil.which("codex"))
+                    _file_target_version(overlay), codex_available(install))
         if kind == "antigravity":
             return (*common, _is_wsl(),
                     _file_target_version(os.path.expanduser("~/.gemini/config/mcp_config.json")))
@@ -4756,6 +4749,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 resume_inputs += (poll_fs.realpath(cwd),)
         elif stopped is not None and kind == "codex":
             forecast["codex_history"] = binding
+            forecast["read_codex_available"] = codex_available
             if bound:
                 forecast["codex_meta"] = codex_meta
                 resume_inputs += (codex_meta,)
@@ -9011,6 +9005,7 @@ def _resume_capability(
     read_transcript_cwd=None,
     codex_history=None,
     codex_meta=None,
+    read_codex_available=None,
     read_antigravity_sid=None,
 ) -> str:
     """Return the fixed reason code shared by every dashboard resume surface.
@@ -9154,7 +9149,7 @@ def _resume_capability(
     else:
         return "provenance_missing"
     install_home = os.environ.get("AGENTSTACK_HOME") or os.path.dirname(HERE)
-    if not _codex_resume_available(install_home):
+    if not (read_codex_available or _codex_resume_available)(install_home):
         return "cli_missing"
     return "ready"
 
@@ -19847,7 +19842,7 @@ class Handler(BaseHTTPRequestHandler):
                 and not self.path.startswith(_PEER_RELAY_PREFIX)):
             # Before the client can see the answer: its next GET must not be
             # served a roster computed before the operation.
-            invalidate_display_reuse(keep_versioned=True)
+            invalidate_display_reuse()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -20349,7 +20344,7 @@ class Handler(BaseHTTPRequestHandler):
                     and self.path.partition("?")[0] not in {
                         "/api/agent-role", "/api/mobile-stickers", *_DISPLAY_NEUTRAL_POSTS}):
                 # Local operations can reply without using _send.
-                invalidate_display_reuse(keep_versioned=True)
+                invalidate_display_reuse()
 
     def _do_post(self):
         path = urlparse(self.path).path

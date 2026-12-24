@@ -289,7 +289,7 @@ def test_the_answer_is_dropped_before_a_post_reply_is_written(roster, clock, htt
     order = []
     real_invalidate = server.invalidate_display_reuse
     monkeypatch.setattr(server, "invalidate_display_reuse",
-                        lambda **kw: order.append("invalidate") or real_invalidate(**kw))
+                        lambda: order.append("invalidate") or real_invalidate())
     real_end = server.Handler.end_headers
     monkeypatch.setattr(server.Handler, "end_headers",
                         lambda self: order.append("reply") or real_end(self))
