@@ -1614,6 +1614,7 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 .sticker-field{background:var(--bg);padding:4px 5px 4px 12px;border:1px solid var(--hair);border-radius:15px}
 .sticker-field:focus-within{border-color:var(--note)}
 .mobile .sticker-field input{background:transparent;min-width:0;flex:1;font:16px var(--sticker-font);color:var(--ink);border:0;outline:none}
+.mobile .sticker-field output{flex:1;min-width:0;padding:8px 0;font:16px/1.5 var(--sticker-font);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 .mobile .sticker-field button{color:#101216;background:var(--note)}
 @media(prefers-reduced-motion:no-preference){
  .mobile .sticker-deck[open],.mobile .sticker-pill:not([hidden]){animation:sticker-rise 245ms cubic-bezier(.2,.8,.25,1)}

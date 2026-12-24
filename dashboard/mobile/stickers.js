@@ -246,7 +246,7 @@ async function act(r,action){
    if(result.ok&&!r.closed)s.count=Math.max(0,s.count-1);
   }
   await read(s);
-  if(unsent)notice='Not sent';
+  if(unsent)notice=rows().some(x=>x.uid===r.uid&&x.closed)?'':'Not sent';  // A closed card says it itself.
  }catch{notice='Unconfirmed · Retry';}
  busy=false;badge();render();
  if(!total()&&deck.open)deck.close();
@@ -321,19 +321,20 @@ function card(r,compact){
  if(r.name&&!s.stale&&window.OrreryMobileTerminal?.available())line.append(button('reader','Open sender Reader',()=>visit(r.name+(s.name?'@'+s.name:''))));
  const locked=busy||s.stale||s.offline||!s.writable;
  // Without a receipt the same operation can be sent again: the server tells whether it arrived.
- const closed=r.closed,unsent=closed&&!operations.has(r.uid+'reply');
+ const closed=Boolean(r.closed),unsent=closed&&!operations.has(r.uid+'reply');
  const dismiss=closed?button('close','Discard reply',()=>discard(r)):button('close','Dismiss without replying',()=>act(r,'dismiss'));
  dismiss.disabled=closed?busy:locked;line.append(dismiss);
  box.append(make('h3','',r.question));
  if(r.detail)box.append(make('p','',r.detail));
  if(r.file)attachment(r,box);
- const field=make('div','sticker-field'),input=make('input','');
- input.type='text';input.placeholder=locked&&!busy?'Read only':'Reply…';input.disabled=locked&&!closed;input.readOnly=Boolean(closed);
+ const field=make('div','sticker-field'),input=make(unsent?'output':'input','');  // An output shows every word.
+ if(!unsent)input.type='text';  // Read only on an output.
+ input.placeholder=locked&&!busy?'Read only':'Reply…';input.disabled=locked&&!closed;input.readOnly=closed||operations.has(r.uid+'reply');
  input.setAttribute('aria-label','Reply');input.autocomplete='off';input.maxLength=2000;input.value=drafts.get(r.uid)||'';
  let composing=false;
  const note=make('p','sticker-unsent',unsent?'Closed · Not sent':'Unconfirmed · Retry');if(closed)box.append(note);
  const send=unsent?button('copy','Copy reply',async()=>{
-  try{await navigator.clipboard.writeText(input.value);note.textContent='Not sent · Copied';}catch{input.select();}
+  try{await navigator.clipboard.writeText(drafts.get(r.uid));note.textContent='Not sent · Copied';}catch{getSelection().selectAllChildren(input);}
  }):button('send','Send reply',()=>{if(!composing)act(r,'reply');});
  function sync(){send.disabled=!unsent&&locked||composing||!input.value.trim();}
  input.oncompositionstart=()=>{composing=true;sync();};input.oncompositionend=()=>{composing=false;sync();};
@@ -349,7 +350,6 @@ function render(){
  const reading=deck.querySelector('.sticker-file'),top=reading?.scrollTop;
  deck.replaceChildren(line);
  const all=rows(),pos=Math.max(0,all.findIndex(r=>r.uid===selected));
- if(!listing&&all[pos]?.closed)notice='';  // The card says it, next to the reply.
  if(notice||loading||!all.length)deck.append(make('p','sticker-notice',loading?'Loading…':notice||(stale()?'Offline':'No stickers')));
  if(loading||!all.length)return;
  selected=all[pos].uid;

@@ -699,13 +699,24 @@ eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};','={obse
  $('sticker-card').children[0].children.at(-1).onclick();
  assert.equal($('sticker-unsent'),null);
 
+ // A kept reply does not hide that another one was sent.
+ await show([row('7',{created:300}),row('8')]);await open();write('Kept');await show([row('8')]);
+ deck.querySelectorAll('.sticker-action').find(b=>label(b)==='Next').onclick();write('Delivered');
+ answer=()=>200;open_=[];revision++;field()[1].onclick();await wait();
+ assert.equal($('sticker-notice')?.textContent,'Reply sent');
+ assert.equal(field()[0].value,'Kept');
+ $('sticker-card').children[0].children.at(-1).onclick();
+
  // A sticker without a written reply leaves as before.
  await show([]);assert.equal($('sticker-card'),null);
 
  // The answer to a sent reply was lost. Retry with the same operation settles it.
- answer=()=>0;await show([row('e')]);await open();write('Sent once');field()[1].onclick();await wait();
+ // Until then the words stay as sent: a changed reply could not tell that the first one arrived.
+ answer=()=>0;await show([row('e')]);await open();write('Sent once');assert.equal(field()[0].readOnly,false);
+ field()[1].onclick();await wait();assert.equal(field()[0].readOnly,true);
  await show([]);
  assert.equal($('sticker-unsent')?.textContent,'Unconfirmed · Retry');
+ assert.equal(field()[0].readOnly,true);
  answer=()=>200;field()[1].onclick();await wait();
  const [first,again]=posted.slice(-2);assert.deepStrictEqual(again,first);
  assert.equal(drafts.size,0);assert.equal(deck.open,false);
