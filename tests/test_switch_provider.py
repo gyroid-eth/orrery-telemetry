@@ -296,6 +296,75 @@ def test_one_agent_goes_through_every_pair_in_a_row(travelling, tools_changed):
         assert travelling.record.exists() == (new == "codex"), (old, new)
 
 
+@pytest.fixture
+def relayed(closed, monkeypatch):
+    """OpenCode Go gives Mail only. Each launch leaves the tools it really got as this agent's record."""
+    world, narrow, connection = closed, {"base": "mail-only", "tools": {"screen_off": True}}, {"id": "opencode-go", "relayed": True}
+    monkeypatch.setitem(TARGETS, "go", {"provider": "opencode-go", "harness": "dsh", "model": "next"})
+    monkeypatch.setattr(server, "_spawn_catalog_providers", lambda: [connection])
+    monkeypatch.setattr(server, "_ask_model_servers", lambda _provider: ([{"id": "next"}], None))
+    monkeypatch.setattr(server, "_permission_resume_material", lambda *_a, **_k: (None, None, world.state, None, world.got, "/work/folder"))
+
+    def spawn(payload):
+        go = payload["provider"] == "opencode-go"
+        spec = {"base": payload.get("base", "default"), "tools": payload["tools"]}
+        if payload["provider"] == "gemini" and spec["base"] != "default":
+            return {"ok": False, "error": "Antigravity supports only the managed Computer use selection"}
+        if payload.get("dry_run"):
+            return {"ok": True, "provider": payload["provider"]}
+        if world.answer["ok"]:
+            world.got = narrow if go else spec
+        return dict(world.answer)
+    monkeypatch.setattr(server, "do_spawn", spawn)
+    return world
+
+
+CHOSEN = [{"base": "default", "tools": {}}, {"base": "default", "tools": {"mcp": ["fixture"]}}, {"base": "mail-only", "tools": {}}]
+only_claude = pytest.mark.parametrize("closed", ["claude-code"], indirect=True)
+
+
+@only_claude
+@pytest.mark.parametrize("chosen", CHOSEN)
+@pytest.mark.parametrize("target", ["claude", "codex", "antigravity"])
+def test_what_the_person_chose_comes_back_after_opencode_go(relayed, chosen, target):
+    relayed.got = chosen
+    fewer = [{"code": "tools"}] if chosen["base"] == "default" else []
+    assert [item for item in relayed.switch("go", check_only=True)["changes"] if item["code"] == "tools"] == fewer
+    for _ in range(2):  # Another model of OpenCode Go in between.
+        assert relayed.switch("go")["ok"] and relayed.got["base"] == "mail-only"
+    assert "tools" not in [item["code"] for item in relayed.switch("go", check_only=True)["changes"]]
+    relayed.answer = {"ok": False, "error": "fixture failure"}
+    assert not relayed.switch("claude")["ok"] and relayed.got["base"] == "mail-only"
+    relayed.answer = {"ok": True}
+    result = relayed.switch(target)
+    if target == "antigravity" and chosen["base"] == "mail-only":
+        assert not result["ok"] and relayed.got["base"] == "mail-only"
+        return
+    assert result["ok"] and relayed.got == chosen
+    relayed.got = {"base": "mail-only", "tools": {}}  # Chosen since. The old choice is not used twice.
+    assert relayed.switch("claude")["ok"] and relayed.got["base"] == "mail-only"
+
+
+@only_claude
+def test_tools_changed_on_opencode_go_are_kept(relayed):
+    relayed.got = {"base": "default", "tools": {"mcp": ["fixture"]}}
+    assert relayed.switch("go")["ok"]
+    relayed.got = {"base": "mail-only", "tools": {"browser_mode": "off"}}
+    child_resume._atomic_json(child_resume.tools_record_path(relayed.runtime, NAME), {"selection": relayed.got})
+    assert relayed.switch("claude")["ok"] and relayed.got == {"base": "default", "tools": {"browser_mode": "off"}}
+
+
+@only_claude
+@pytest.mark.parametrize("other", [False, True])
+def test_mail_only_without_a_note_of_this_agent_is_never_widened(relayed, other):
+    relayed.got = {"base": "default", "tools": {}}
+    assert relayed.switch("go")["ok"]
+    note, = relayed.runtime.rglob("chosen.json")
+    assert "chosen" not in json.dumps(server.past_conversations(NAME))
+    note.write_text(json.dumps({**json.loads(note.read_text()), "agent_id": 74})) if other else note.unlink()
+    assert relayed.switch("claude")["ok"] and relayed.got == {"base": "mail-only", "tools": {"screen_off": True}}
+
+
 def test_looking_first_names_what_changes_and_starts_nothing(closed):
     looser = closed.program != "codex-cli"  # A child of Codex never asks; the others do.
     result = closed.switch(check_only=True)

@@ -15941,6 +15941,7 @@ class _Switch:
     """The owner credential of the stopped agent whose name and Mail row the next launch keeps."""
     token: str
     about: str = ""
+    chosen: dict | None = None  # The base and tools the person chose, where this provider gets fewer.
 
 
 def past_conversations(name):
@@ -15985,6 +15986,15 @@ def _switch_plan(body, row, registration, live):
         state = _card_private_mapping(Path(RUNTIME_DIR) / "child-agents" / f"{name}.json")  # An ordinary launch keeps no tools record.
         spec = state["spawn_tools"]
         cwd = _codex_meta(row["transcript_path"])[1] if program in _CODEX_PROGRAMS else _transcript_cwd(row["transcript_path"])
+    relayed = body["provider"] not in ("claude", "codex", "gemini") and any(
+        entry.get("id") == body["provider"] and entry.get("relayed") for entry in _spawn_catalog_providers())
+    lost = spec.get("claude_chrome") is True or relayed and spec["base"] == "default"
+    latest = sorted((Path(RUNTIME_DIR) / "child-agents" / f"{name}.past").glob("*/conversation.json"))[-1:]
+    if (latest and (file := latest[0].with_name("chosen.json")).is_file()
+            and (note := json.loads(file.read_text()))["agent_id"] == registration["agent_id"]):
+        # The provider it is on now got Mail only. Go on from what the person chose, and from any tools they changed since.
+        changed = _child_resume_module().tools_record_path(Path(RUNTIME_DIR), name).exists()
+        spec = {"base": note["base"], "tools": spec["tools"] if changed else note["tools"]}
     parent = state.get("parent_agent")  # An agent that a person started has none.
     document = _native_resume_material(name, program, allow_active=bool(live))[2] if program in harness_runtime.HARNESSES else {}
     approval = _child_resume_module().native_approval(document) if program == "dsh" else None
@@ -16007,7 +16017,7 @@ def _switch_plan(body, row, registration, live):
                  if (item := body.get(key, chosen.get(key) if key in ("url_index", "url_key") else None)) is not None},
               **({"parent": parent} if parent else {"standalone": True}), "task": body.get("task") or "-",
               "name": name, "dir": cwd, "worktree": False, "headless": True,
-              "switch": _Switch(state["registration_token"]), "tools": spec["tools"],
+              "switch": _Switch(state["registration_token"], chosen={**spec, "agent_id": registration["agent_id"]} if relayed else None), "tools": spec["tools"],
               **({"base": spec["base"]} if spec["base"] != "default" else {})}
     # Every earlier message loses what looks like a key before another provider sees it.
     hide = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/orrery-find"))["clean"]
@@ -16016,7 +16026,6 @@ def _switch_plan(body, row, registration, live):
     if any(guards) and body.get("harness") == "dsh":
         launch.setdefault("dsh_approval_mode", "workspace-write")
     planned = do_spawn({**launch, "dry_run": True})
-    lost = spec.get("claude_chrome") is True
     if not planned.get("ok") and launch["tools"]:
         launch["tools"], lost = {}, True
         planned = do_spawn({**launch, "dry_run": True})
@@ -16075,7 +16084,7 @@ def _settle_switch(past, *, started):
     name = registration["agent_name"]
     if started:  # Never leave a copy of a credential.
         for path in past.iterdir():
-            if path.name != "conversation.json":
+            if path.name not in ("conversation.json", "chosen.json"):
                 path.unlink()
         return
     module = _child_resume_module()
@@ -16143,7 +16152,7 @@ def do_switch(body: dict) -> dict:
                     "SELECT model, task_description, retired_at FROM agents WHERE id=?", (registration["agent_id"],)).fetchone()
                 missed = con.execute("SELECT count(*) FROM message_recipients r JOIN messages m ON m.id=r.message_id WHERE r.agent_id=? "
                                      "AND r.read_ts IS NULL AND m.created_ts>=?", (registration["agent_id"], closed)).fetchone()[0]
-            launch["switch"] = _Switch(launch["switch"].token, registration["task_description"])
+            launch["switch"] = _dataclass_replace(launch["switch"], about=registration["task_description"])
             if missed:  # Nobody was there to be told.
                 launch["task"] += f"\n\n{missed} Mail message(s) arrived while you were closed. Read them with the ORRERY Mail fetch_inbox tool."
             past = kept / f"{time.time_ns():020d}"
@@ -16155,6 +16164,8 @@ def do_switch(body: dict) -> dict:
             module._atomic_json(past / "conversation.json", {
                 **{key: row.get(key) for key in ("history_binding", "history_session_id", "transcript_path", "history_workspace")},
                 "program": registration["program"], "model": registration["model"]})
+            if launch["switch"].chosen:
+                module._atomic_json(past / "chosen.json", launch["switch"].chosen)
             module._atomic_json(past / "registration.json", registration)
             module.tools_record_path(Path(RUNTIME_DIR), name).unlink(missing_ok=True)  # Another CLI cannot read it.
             shutil.rmtree(past.parent.with_name(f"{name}.agy-config"), ignore_errors=True)  # A PC that went down leaves it, and Antigravity then refuses to start.
