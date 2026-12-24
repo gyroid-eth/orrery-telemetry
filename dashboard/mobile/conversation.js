@@ -539,7 +539,7 @@ function selectionReply(){
 document.addEventListener('selectionchange',selectionReply);
 window.addEventListener('resize',selectionReply);
 window.visualViewport?.addEventListener('resize',selectionReply);
-let mailResize=null,mailWidth=0;
+let mailResize=null,mailWidth=0,recordHeight=0;
 let toolGroups=[],toolGroupFor=new Map(),toolSerial=0;
 let stepView=null,provider='';
 function stepContext(a=window.OrreryMobileAgent?.forName(name)){
@@ -2170,7 +2170,15 @@ function mount(n,options={}){
  stepView=window.OrreryMobileSteps.mount({host:list,loadDetail:loadStepDetail,previewImage:openPreview,
   mutate:(fn,button)=>{const top=button.getBoundingClientRect().top;fn();list.scrollTop+=button.getBoundingClientRect().top-top;following=atBottom();savedTop=list.scrollTop;},
   onFocusLost:()=>list.focus?.({preventScroll:true})});
- if(typeof ResizeObserver==='function'){mailResize=new ResizeObserver(()=>{if(list&&list.clientWidth!==mailWidth){mailWidth=list.clientWidth;layoutMailRoutes();}});mailResize.observe(list);}
+ if(typeof ResizeObserver==='function'){mailResize=new ResizeObserver(([{contentRect:{height}}])=>{
+  if(!list)return;
+  if(list.clientWidth!==mailWidth){mailWidth=list.clientWidth;layoutMailRoutes();}
+  // The keyboard makes the list shorter and a taller input bar its bottom padding
+  // longer, both without a scroll event. Keep the tail only if it was in view before.
+  const lost=recordHeight-height;recordHeight=height;
+  const tail=list.scrollHeight-list.clientHeight-list.scrollTop-lost<=24;
+  if(tail&&!selectionInRecord()&&!replyMotion()?.keepReplyInView())list.scrollTop=list.scrollHeight;
+ });mailResize.observe(list);}
  const g=gen;document.fonts?.ready?.then(()=>{if(g===gen)layoutMailRoutes();});poll();return root;
 }
 function element(){return root;}
@@ -2289,7 +2297,7 @@ function unmount(){
  stepView?.reset();stepView=null;provider='';
  recordVersion++;recordConfirmed=false;lastRecordPoll=null;referenceJump=null;clearReferenceFlash();dismissReferenceSelection();
  gen++;clearTimeout(timer);timer=0;closePreview();forgetThumbnails();abortMailFull();for(const k in controllers){controllers[k]?.abort();controllers[k]=null;}
- mailResize?.disconnect();mailResize=null;mailWidth=0;
+ mailResize?.disconnect();mailResize=null;mailWidth=recordHeight=0;
  clearToolGroups();
  root?.replaceChildren();root?.remove();root=list=status=olderButton=retryButton=null;
  loadWatch.stop();waitingForModel=false;playbackButton=null;latestPage=[];events=[];seen=new Set();older=null;eventRows.clear();shownBoxes.clear();renderedFiles.clear();keepPending(()=>false);failures=0;olderLoad=null;following=true;savedTop=0;name='';baseName='';relayPrefix='';machineSlug='';
