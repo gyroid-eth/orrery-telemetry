@@ -515,6 +515,7 @@ done
 @pytest.mark.parametrize("body, truncated, resumed, end", [
     ("See @MemberB", "0", "", "Body (complete; no inbox fetch needed): See @MemberB "),
     ("C:\\work\\", "0", "", "Body (complete; no inbox fetch needed): C:\\work\\ ⏎"),
+    ("C:\\work\\  ", "0", "", "C:\\work\\   ⏎"),
     ("Two lines ⏎ ", "0", "", "Two lines ⏎  "),
     ("See @MemberB", "0", "1", "before you edit.]"),
     ("See @MemberB", "1", "", "tool to read the rest."),
