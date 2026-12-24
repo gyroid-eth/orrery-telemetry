@@ -24,9 +24,10 @@ const FEEL={
  stretch:48,                // The most the first or last sticker gives.
  settle:240,out:[130,260],  // Coming to rest; the leaving sticker's shortest and longest time.
  press:450,                 // OK ignores a finger put down sooner after its sticker appears.
+ tap:[500,60],              // Longest tap, and how long its click may take, just after a swipe.
  click:1000};               // A click this long after the last finger left is not that finger's.
 const SETTLE='cubic-bezier(.2,.9,.3,1)';
-let face=null,under=null,swipe=null,swiped=false,press=null,edge=null,shown={uid:null,at:0};
+let face=null,under=null,swipe=null,swiped=false,press=null,swept=-1e4,edge=null,shown={uid:null,at:0};
 let fresh=null,selected=null,listing=false,busy=false,previous='',loading=false,notice='';
 const total=()=>Array.from(sources.values()).reduce((n,s)=>n+s.count+s.rows.filter(r=>r.closed).length,0);
 const stale=()=>Array.from(sources.values()).some(s=>s.stale&&s.count);
@@ -360,7 +361,7 @@ function card(r,compact){
  const ok=make('button','sticker-action sticker-ok','OK');ok.type='button';ok.title='Reply OK';ok.setAttribute('aria-label','Reply OK');
  // A finger must go down on this very button while it can be pressed, and stay there. A key must not act in mid-swipe.
  ok.onclick=e=>{
-  const at=e.detail&&press?press.on===ok?press.at:0:swipe?.on?0:performance.now();
+  const at=(e.detail||press?.lent)&&press?press.on===ok?press.at:0:swipe?.on?0:performance.now();
   if(e.detail)press=null;
   if(at-shown.at>=FEEL.press)act(r,'reply','OK');
  };
@@ -477,6 +478,16 @@ const strayed=event=>{
  if(event.type!=='pointermove')press.up=event.timeStamp;
 };
 for(const type of ['pointermove','pointerup','pointercancel'])window.addEventListener(type,strayed,true);
+/* Chrome drops the click of a tap made within half a second after a swipe, so press the button for it.
+   Keeping the swipe from Chrome (touchmove, preventDefault) would help too, but the sticker then trails the finger. */
+window.addEventListener('pointerup',event=>{
+ const p=press,on=p?.on;
+ if(event.pointerType!=='touch'||p?.id!==event.pointerId||!on||!deck.contains(on)||p.at-swept>FEEL.click||p.up-p.at>FEEL.tap[0])return;
+ setTimeout(()=>{
+  if(press!==p||p.clicked||!on.isConnected||on.disabled)return;
+  p.clicked=p.lent=true;on.click();p.lent=false;
+ },FEEL.tap[1]);
+});
 window.addEventListener('pointermove',event=>{
  const s=swipe;if(event.pointerId!==s?.id)return;
  const dx=event.clientX-s.x,dy=event.clientY-s.y;
@@ -493,7 +504,7 @@ window.addEventListener('pointermove',event=>{
  drawSwipe();
 });
 function letGo(cancelled,now=0){
- const s=swipe;if(s?.on)drawSwipe();  // The next one may have been answered elsewhere.
+ const s=swipe;if(s?.on){swept=performance.now();drawSwipe();}  // The next one may have been answered elsewhere.
  swipe=null;
  if(!s?.on)return;
  const [t0,x0]=s.trail[0],[t1,x1]=s.trail.at(-1),way=Math.sign(s.dx),far=Math.abs(s.dx);
@@ -511,7 +522,8 @@ window.addEventListener('pointerup',event=>{if(event.pointerId===swipe?.id)letGo
 window.addEventListener('pointercancel',event=>{if(event.pointerId===swipe?.id)letGo(true);});
 deck.addEventListener('click',event=>{
  if(fingerless(event)){press=null;swiped=false;}
- if(swiped&&event.detail){event.preventDefault();event.stopPropagation();}
+ if(event.detail&&(swiped||press?.clicked)){event.preventDefault();event.stopPropagation();}
+ else if(event.detail&&press)press.clicked=true;
 },true);
 /* A keyboard covers the fixed deck without resizing it. While reading, stay in what is left. */
 function fit(){

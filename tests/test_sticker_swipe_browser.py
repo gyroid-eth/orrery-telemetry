@@ -391,3 +391,32 @@ def test_a_slip_whose_click_comes_late_sends_nothing(phone):  # noqa: F811
     deck.wait('window.clicks===1')
     time.sleep(.2)
     assert deck.js('window.sent.length') == 0
+
+
+def test_taps_soon_after_a_swipe_press_once(phone):  # noqa: F811
+    deck = Deck(phone)
+    deck.rest()
+    for gap, place in ((.1, '3 / 3'), (.3, '1 / 3'), (.8, '3 / 3')):  # Chrome drops the click of the first two.
+        deck.swipe(-150 if place == '3 / 3' else 150)
+        time.sleep(gap)
+        x, y = deck.js("(()=>{const b=document.querySelector('[title=%s]').getBoundingClientRect();return [b.x+b.width/2,b.y+b.height/2]})()" % ('Next' if place == '3 / 3' else 'Previous'))
+        deck.touch('touchStart', x, y)
+        deck.touch('touchEnd')
+        time.sleep(.3)
+        assert deck.place() == place
+        deck.rest()
+    deck.swipe(150)
+    time.sleep(.1)
+    deck.tap('.sticker-ok')  # Too soon for OK, with or without Chrome's click.
+    time.sleep(.45)
+    assert deck.js('window.sent.length') == 0
+    x, y = deck.at('.sticker-ok')
+    deck.swipe(0, 12, start=(x, y - 6), steps=4)
+    time.sleep(.2)
+    assert deck.js('window.sent.length') == 0
+    deck.swipe(150)
+    time.sleep(.5)
+    deck.tap('.sticker-ok')
+    deck.wait('window.sent.length===1')
+    time.sleep(.3)
+    assert deck.js('window.sent.map(s=>s.key[0]).join()') == '1'
