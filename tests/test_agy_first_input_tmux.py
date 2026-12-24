@@ -2,6 +2,7 @@
 
 A small stand-in CLI draws Antigravity's editor, slash picker and MCP manager.
 It can swallow an Enter, or keep drawing so that the guarded Enter is refused.
+Nobody waits out a real time limit here: see HELPER and `person_kept_draft`.
 """
 from __future__ import annotations
 
@@ -39,7 +40,8 @@ def save():
 def draw():
     if menu:
         rows = ["MCP Servers", "", "> ✓ orrery-mail  Tools: send_message", "",
-                "Keyboard: ↑/↓ Navigate  enter Actions  esc Exit"]
+                "Keyboard: ↑/↓ Navigate  enter Actions  esc Exit", "",
+                "? for shortcuts      auto · Gemini Fixture · high"]
         caret = (len(rows), 1)
     else:
         above = [" ┃ A new model is here. " + "." * (tick % 3), " ┃ esc to dismiss", rule]
@@ -99,6 +101,33 @@ while True:
         draw()
 '''
 
+# The real input helper with one change: once Enter is out, three of its five
+# seconds are already gone. The time to find the draft and press Enter is whole.
+HELPER = r'''
+import runpy, sys, time
+from types import SimpleNamespace
+skipped, load = 0, runpy.run_path
+
+def run_path(path, *args, **options):
+    api = load(path, *args, **options)
+    if path.endswith("/pane_submission.py"):
+        module = api["submit"].__globals__
+
+        class Confirmation(module["SubmissionConfirmation"]):
+            def __init__(self, *args, **options):
+                global skipped
+                skipped = 3
+                super().__init__(*args, **options)
+
+        module["SubmissionConfirmation"] = Confirmation
+        module["time"] = SimpleNamespace(monotonic=lambda: time.monotonic() + skipped, sleep=time.sleep)
+    return api
+
+runpy.run_path = run_path
+sys.argv = sys.argv[1:]
+load(sys.argv[0], run_name="__main__")
+'''
+
 
 @pytest.fixture
 def agy(monkeypatch):
@@ -108,6 +137,16 @@ def agy(monkeypatch):
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "INPUT_RETRY_DELAY", .5)
     monkeypatch.setattr(module, "INPUT_RETRY_MARGIN", 2)
+    run, module.answers = subprocess.run, []
+
+    def helper(command, **options):
+        if "submit-input" not in command:
+            return run(command, **options)
+        result = run([command[0], "-c", HELPER, *command[1:]], **options)
+        module.answers.append(result)
+        return result
+
+    monkeypatch.setattr(module, "subprocess", SimpleNamespace(**{**vars(subprocess), "run": helper}))
     return module
 
 
@@ -148,12 +187,12 @@ def pane(monkeypatch):
             tmux("kill-server", check=False)
 
 
-def deliver(agy, pane, fault, *, resume=False, seconds=25):
+def deliver(agy, pane, fault, *, resume=False, poll=lambda: None):
     target = pane.start(fault)
     identity = pane.tmux("display-message", "-p", "-t", target, agy.TMUX_FORMAT)
     task, receipt = (None, None) if resume else (pane.root / "task", pane.root / "acknowledged")
-    agy._deliver_first_task(SimpleNamespace(poll=lambda: None), target, identity, task, pane.root / "menu",
-                            receipt, {"orrery-mail"}, time.monotonic() + seconds)
+    agy._deliver_first_task(SimpleNamespace(poll=poll), target, identity, task, pane.root / "menu",
+                            receipt, {"orrery-mail"}, time.monotonic() + 25)
 
 
 @pytest.mark.parametrize("resume", [False, True], ids=["new", "resume"])
@@ -178,8 +217,12 @@ def test_first_task_is_pasted_once_when_its_enter_is_lost(agy, pane, fault):
     ("person-task", ["/mcp"], TASK + " and my own words"),
 ])
 def test_a_draft_that_a_person_changed_is_left_alone(agy, pane, fault, sent, draft):
+    def person_kept_draft():
+        # The input was refused twice in a row, so end the start here.
+        return 0 if [answer.returncode for answer in agy.answers[-2:]] == [3, 3] else None
+
     with pytest.raises(ValueError, match=r"input=\S*editor_not_empty$"):
-        deliver(agy, pane, fault, seconds=14)
+        deliver(agy, pane, fault, poll=person_kept_draft)
     assert (pane.log()["sent"], pane.log()["draft"]) == (sent, draft)
 
 
