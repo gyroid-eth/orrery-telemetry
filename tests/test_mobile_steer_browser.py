@@ -14,6 +14,8 @@ TOGGLE = "document.querySelector('.terminal-options-toggle')"
 MENU = "document.querySelector('#terminal-send-menu')"
 QUEUE = f"{MENU}.querySelector('button:first-child')"
 CURRENT = f"{MENU}.querySelector('button:nth-child(2)')"
+# The menu appears with the draft; the actions wait for the pane's first preview.
+READY = f"{TOGGLE}?.hidden === false && !document.querySelector('#terminal-review').disabled"
 
 
 @pytest.mark.parametrize('support,harness', [(True, 'codex'), (False, 'codex'), (True, 'claude')])
@@ -67,7 +69,7 @@ def test_mobile_queue_refusal_explains_draft_and_keeps_text(phone, harness):
     state['snapshot']['agents'][0]['harness'] = harness
     js('OrreryMobileAgents.refresh()')
     fill(js, 'Queue once.')
-    wait(f"{TOGGLE}?.hidden === false")
+    wait(READY)
     js("document.querySelector('#terminal-review').click()")
     wait("document.querySelector('.terminal-confirm') !== null")
     js("document.querySelector('.terminal-confirm').click()")
@@ -83,7 +85,7 @@ def test_mobile_queue_unknown_leaves_no_commit_to_retry(phone):
     state['snapshot']['agents'][0]['harness'] = 'codex'
     js('OrreryMobileAgents.refresh()')
     fill(js, 'Queue once.')
-    wait(f"{TOGGLE}?.hidden === false")
+    wait(READY)
     # With no attachment menu the idle mic must remain accessible.
     assert js("!!document.querySelector('.reader-input-row .voice-mic button').offsetWidth")
     js("document.querySelector('#terminal-review').click()")
@@ -115,7 +117,7 @@ def test_mobile_antigravity_steer_trims_only_the_submitted_draft(phone, harness)
     js('OrreryMobileAgents.refresh()')
     original = '  Check the timeout path.  '
     fill(js, original)
-    wait(f"{TOGGLE}?.hidden === false")
+    wait(READY)
     js(f"{TOGGLE}.click()")
     assert js(f"!{MENU}.hidden && !{CURRENT}.disabled")
     js(f"{CURRENT}.click()")
@@ -145,7 +147,7 @@ def test_mobile_steer_explains_invalid_drafts_and_stale_observations(phone):
     agent['harness'] = 'codex'
     js('OrreryMobileAgents.refresh()')
     fill(js, 'Open the options.')
-    wait(f"{TOGGLE}?.hidden === false")
+    wait(READY)
     js(f"{TOGGLE}.click()")
     for text, reason, queue_enabled in (
         ('First line\nSecond line', 'Use a single line for the current turn.', True),
@@ -183,7 +185,7 @@ def test_mobile_steer_explains_invalid_drafts_and_stale_observations(phone):
     js('OrreryMobileAgents.refresh()')
     wait("OrreryMobileAgent.forName('SampleAgent').stale")
     js("document.querySelector('.terminal-confirm').click()")
-    wait(f"{TOGGLE}?.hidden === false")
+    wait(READY)
     assert js("document.querySelector('#terminal-text').value") == 'Keep this draft.'
     assert not any(op == 'commit' for op, _ in state['calls'])
     source['status'] = 'available'
@@ -204,7 +206,7 @@ def test_mobile_steer_explains_attachments_and_reference_replies(phone):
     wait("document.querySelector('#terminal-image-file:enabled') !== null")
     select_images(js, 1)
     wait("document.querySelector('.reader-image-remove') !== null")
-    wait(f"{TOGGLE}?.hidden === false")
+    wait(READY)
     assert js("document.querySelector('#terminal-text').value === ''")
     js(f"{TOGGLE}.click()")
     assert_steer_disabled(js, 'Remove attachments to send to the current turn.', queue_enabled=True)

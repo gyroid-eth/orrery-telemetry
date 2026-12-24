@@ -38,6 +38,10 @@ from _env_isolation import (
 )
 from _orphan_process_guard import OrphanProcessGuard, SUPPORTED_PLATFORMS, TOKEN_ENV
 
+# An editable install in the virtual environment can point at another checkout.
+# Test the Mail source next to these tests, as CI does through PYTHONPATH.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packages/agentstack_mail/src"))
+
 # Labels this machine's own services use. The mail service is the one the
 # suite has actually stopped; the autostart wrapper is named per install, so
 # it is read from the environment rather than written down here -- an operator

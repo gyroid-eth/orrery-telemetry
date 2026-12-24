@@ -434,6 +434,13 @@ def two_pane_targets():
     ]
 
 
+def review_when_ready(phone):
+    """The field opens with the pane; Review waits for that pane's first preview."""
+    _, js, wait, _ = phone
+    wait("document.querySelector('#terminal-review')?.disabled===false")
+    js("document.querySelector('#terminal-review').click()")
+
+
 def open_with_two_panes(phone):
     _, js, wait, state = phone
     state['targets'] = two_pane_targets()
@@ -984,7 +991,8 @@ def test_markdown_copy_safe_links_and_shell(phone):
     wait("document.querySelector('[data-id=markup]')!==null", 8)
     assert js("document.querySelector('[data-id=markup] h1').textContent==='Heading'")
     assert js("document.querySelectorAll('[data-id=markup] li').length===2")
-    assert js("document.querySelector('[data-id=markup] img')===null&&document.querySelector('[data-id=markup] a').protocol==='https:'")
+    # The speaker's portrait stays an image until its request fails; the message itself must add none.
+    assert js("document.querySelector('[data-id=markup] img:not(.face>img)')===null&&document.querySelector('[data-id=markup] a').protocol==='https:'")
     assert js("document.querySelectorAll('.conversation-shell').length===1&&document.querySelector('.conversation-shell').innerText.includes('SHELL')&&document.querySelector('.conversation-shell').innerText.includes('done')")
 
 
@@ -1725,7 +1733,8 @@ def test_input_bar_discards_old_confirmation_when_target_changes(phone,change):
     _,js,wait,state=phone
     assert js("document.querySelector('.reader-input-bar')!==null")
     open_with_two_panes(phone)
-    js("const f=document.querySelector('#terminal-text');f.value='Discard this old confirmation';f.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#terminal-review').click()")
+    js("const f=document.querySelector('#terminal-text');f.value='Discard this old confirmation';f.dispatchEvent(new Event('input',{bubbles:true}))")
+    review_when_ready(phone)
     wait("document.querySelector('.reader-input-bar .terminal-exact')!==null")
     if change=='revision':
         state['targets'][0]['revision']='changed-revision'
@@ -1744,7 +1753,8 @@ def test_input_bar_discards_old_confirmation_when_target_changes(phone,change):
 def test_input_bar_expiry_requires_a_new_review_without_sending(phone):
     _,js,wait,state=phone
     wait("document.querySelector('#terminal-text')?.disabled===false")
-    js("window.realTimer=setTimeout;window.setTimeout=(fn,ms,...args)=>{if(ms===30000)window.expireReview=fn;return realTimer(fn,ms,...args)};const f=document.querySelector('#terminal-text');f.value='A draft that expires';f.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#terminal-review').click()")
+    js("window.realTimer=setTimeout;window.setTimeout=(fn,ms,...args)=>{if(ms===30000)window.expireReview=fn;return realTimer(fn,ms,...args)};const f=document.querySelector('#terminal-text');f.value='A draft that expires';f.dispatchEvent(new Event('input',{bubbles:true}))")
+    review_when_ready(phone)
     wait("document.querySelector('.reader-review')!==null&&typeof expireReview==='function'")
     js("window.oldSend=[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once').onclick;expireReview();oldSend()")
     wait("document.querySelector('#terminal-text')?.value==='A draft that expires'")
@@ -1858,6 +1868,8 @@ def test_refresh_panes_after_a_pane_change_keeps_the_reading_position(phone):
     wait("document.querySelector('.conversation-list')?.textContent.includes('Recorded line 19')")
     js("""const list=document.querySelector('.conversation-list');
         list.scrollTop=300;list.dispatchEvent(new Event('scroll'));window.__list=list;""")
+    # Only a pane that was verified once can change: Stop needs its first preview.
+    wait("document.querySelector('#terminal-stop')?.hidden===false")
     state['targets'][0]['revision'] = 'changed-revision'
     wait("document.querySelector('.reader-pane-recovery')!==null", 8)
     top = js('__list.scrollTop')
@@ -1871,7 +1883,8 @@ def test_refresh_panes_after_a_pane_change_keeps_the_reading_position(phone):
 def test_input_bar_confirmation_uses_the_prepared_destination_label(phone):
     _,js,wait,state=phone
     open_with_two_panes(phone)
-    js("window.oldFetch=fetch;window.fetch=async(...args)=>{const r=await oldFetch(...args);if(!String(args[0]).endsWith('/prepare'))return r;const data=await r.json();data.target.pane_label='Window 2 · pane 3';return new Response(JSON.stringify(data),{status:200})};const f=document.querySelector('#terminal-text');f.value='Check the prepared destination';f.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#terminal-review').click()")
+    js("window.oldFetch=fetch;window.fetch=async(...args)=>{const r=await oldFetch(...args);if(!String(args[0]).endsWith('/prepare'))return r;const data=await r.json();data.target.pane_label='Window 2 · pane 3';return new Response(JSON.stringify(data),{status:200})};const f=document.querySelector('#terminal-text');f.value='Check the prepared destination';f.dispatchEvent(new Event('input',{bubbles:true}))")
+    review_when_ready(phone)
     wait("document.querySelector('.reader-review')!==null")
     assert js("document.querySelector('.reader-input-target').innerText==='Window 2 · pane 3 ⌄'")
     assert not any(op=='commit' for op,_ in state['calls'])
