@@ -312,6 +312,7 @@ def test_an_unready_dashboard_is_waited_for_without_a_failed_start(world, monkey
     slept, ran = [], []
     monkeypatch.setattr(autostart.time, "sleep", slept.append)
     monkeypatch.setattr(autostart.os, "execve", lambda *args: ran.append(args))
+    monkeypatch.chdir(world["home"])  # The service changes folder; later tests must not start there.
     saved = world["state"] / "autostart.json"
     conf = json.loads(saved.read_text())
     with dashboard(lambda path: (503 if len(slept) < 2 else 404, {})) as port:

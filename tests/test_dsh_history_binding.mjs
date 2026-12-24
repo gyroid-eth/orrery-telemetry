@@ -31,7 +31,7 @@ function fixture() {
 function binding(f) {
   return JSON.parse(execFileSync(process.env.DSH_HISTORY_TEST_PYTHON ?? 'python3', ['-c',
     'import json,sys; from dashboard.dsh_history import binding; print(json.dumps(binding(sys.argv[1], "OwnDsh", json.loads(sys.argv[2]))))',
-    f.runtime, JSON.stringify(f.launch)], {encoding:'utf8'}));
+    f.runtime, JSON.stringify(f.launch)], {encoding:'utf8', cwd:path.dirname(import.meta.dirname)}));
 }
 
 test('failed first root observation keeps the launch unbound after writes recover', async t => {
