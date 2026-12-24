@@ -129,6 +129,27 @@ def test_mobile_steer_queues_once_and_promotes(phone):
 
 
 @pytest.mark.parametrize('phone', [
+    dict(steer=True, native_queue=True, commit_state='refused', commit_error='steer-unavailable', harness='claude'),
+    dict(steer=True, native_queue=True, commit_state='refused', commit_error='steer-turn-ended', harness='hermes'),
+], indirect=True)
+def test_mobile_claude_queue_and_finished_hermes_turn(phone):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0]['harness'] = state['harness']
+    js('OrreryMobileAgents.refresh()')
+    fill(js, 'Send once.')
+    wait(READY)
+    js(f"{TOGGLE}.click(); {CURRENT}.click()")
+    wait("!!document.querySelector('.terminal-confirm')")
+    js("document.querySelector('.terminal-confirm').click()")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
+    notice = js("document.querySelector('.reader-receipt').textContent")
+    assert ("Couldn't interrupt · Queued" in notice) == (state['harness'] == 'claude')
+    assert 'after this turn' not in notice
+    assert [body['text'] for op, body in state['calls'] if op == 'queue' and body['action'] == 'queue'] == ['Send once.']
+
+
+@pytest.mark.parametrize('phone', [
+    dict(steer=True, native_queue=True, commit_state='refused', commit_error='steer-unavailable', harness='hermes'),
     dict(steer=True, native_queue=True, commit_state='refused', commit_error='steer-state-changed'),
     dict(steer=True, native_queue=True, commit_state='unknown', commit_error='steer-unavailable'),
     dict(steer=True, native_queue=True, commit_state='refused', commit_error='steer-unavailable',
@@ -136,7 +157,7 @@ def test_mobile_steer_queues_once_and_promotes(phone):
 ], indirect=True)
 def test_mobile_no_second_attempt_after_uncertain_input(phone):
     _, js, wait, state = phone
-    state['snapshot']['agents'][0]['harness'] = 'codex'
+    state['snapshot']['agents'][0]['harness'] = state.get('harness', 'codex')
     js('OrreryMobileAgents.refresh()')
     fill(js, 'Do not repeat.')
     wait(READY)

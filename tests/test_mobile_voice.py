@@ -413,7 +413,7 @@ def test_converse_recovery(case):
                            timeout=10, check=True)
 
 
-@pytest.mark.parametrize('case', ['accepted', 'refused', 'unknown', 'unsupported', 'expired', 'draft', 'null'])
+@pytest.mark.parametrize('case', ['accepted', 'refused', 'queued', 'unknown', 'unsupported', 'expired', 'draft', 'null'])
 def test_converse_while_working(case):
     if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
         pytest.skip('Node with WebSocket required')

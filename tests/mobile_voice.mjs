@@ -312,7 +312,7 @@ async function run(harness,peer,lang){
    if(scenario==='first-unknown'&&['commit','status'].includes(op)&&calls.filter(c=>c.op==='commit').length===1){
     Object.assign(value,{intent:'i',state:'unknown'});delete value.commit_received_ms;
    }
-   if(hand&&op==='queue')Object.assign(value,body.action==='capability'?{native_queue:true}:{state:'accepted',commit_received_ms:commitTime});
+   if((hand||scenario==='steer-queued')&&op==='queue')Object.assign(value,body.action==='capability'?{native_queue:true}:{state:'accepted',commit_received_ms:commitTime});
    if(hand&&['commit','status'].includes(op)){
     if(op==='commit'&&state.committing)await state.committing;
     value.intent='i';
@@ -320,7 +320,8 @@ async function run(harness,peer,lang){
    }
    if(state.modeSent&&['commit','status'].includes(op)){
     value.intent='i';
-    if(scenario==='steer-refused')value.state='refused';
+    if(scenario==='steer-refused')Object.assign(value,{state:'refused',error:'steer-state-changed'});
+    if(scenario==='steer-queued')Object.assign(value,{state:'refused',error:'steer-unavailable'});
     if(scenario==='steer-draft')Object.assign(value,{state:'refused',error:'editor-not-empty'});
     if(scenario==='steer-unknown'){value.state='unknown';delete value.commit_received_ms}
    }
@@ -746,6 +747,7 @@ async function run(harness,peer,lang){
    assert.equal(wire.split('[Voice ').length,2,'Only one tag per submission');
   }
   if(scenario==='steer-refused')assert.equal(wires[2],wires[1],'Retain the marker through fallback');
+  if(scenario==='steer-queued')assert.deepEqual(calls.filter(c=>c.op==='queue'&&c.body.action==='queue').map(c=>c.body.text),[wires[1]]);
   find('Interrupt playback').onclick();end();
   return;
  }

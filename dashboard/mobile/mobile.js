@@ -1453,7 +1453,7 @@ async function sendVoice(value,current,wire,steer,followUp,ready){
    if(!current())return null;
    if(phase==='accepted')return receipt?.pending;
    if(phase==='unknown')return {note:'Delivery unconfirmed. Check the terminal.'};
-   if(receipt?.nativeQueue||['steer-state-changed','steer-draft-unconfirmed'].includes(receipt?.error))return null;
+   if(receipt?.nativeQueue||receipt?.error==='steer-draft-unconfirmed')return null;
    if(receipt?.error==='editor-not-empty')return {note:'Check terminal draft'};
    if(!steer&&!(followUp&&phase==='refused'&&['input_busy','busy','editor-not-ready'].includes(receipt?.error)))return null;
   }
@@ -2407,7 +2407,7 @@ async function nativeQueueRequest(action,p,choice,controller){
  try{
   const result=await request('queue',{epoch:p.epoch,action,choice,revision:p.target.revision,text:p.text},controller,6000);
   if(action==='queue'&&result.state==='refused')p.error=result.error;
-  if(action==='queue'&&p.converse&&p.pending)p.pending.commitMs=result.commit_received_ms;
+  if(action==='queue'&&(p.voiceSend||p.converse)&&p.pending)p.pending.commitMs=result.commit_received_ms;
   return ['accepted','refused'].includes(result.state)?result.state:'unknown';
  }catch(error){return error.status===403?'refused':'unknown';}
 }
@@ -2500,10 +2500,13 @@ async function send(voiceSend=false){
   if(result.intent!==p.intent||result.mode!==p.mode||result.target?.revision!==p.target.revision)throw Error('unavailable');
   // A status lookup must never dispatch. Only the original, pre-paste
   // refusal can switch the reviewed text to the same verified pane.
-  if(steer&&result.state==='refused'&&['steer-unavailable','steer-turn-ended'].includes(result.error)&&
+  const harness=window.OrreryMobileAgent?.forName(name)?.harness;
+  if(steer&&result.state==='refused'&&(result.error==='steer-turn-ended'||
+     result.error==='steer-unavailable'&&steerHarnesses.has(harness)&&harness!=='hermes')&&
      result.target.choice===p.target.choice&&p.epoch===target?.epoch&&p.target.choice===target.choice&&
      p.target.revision===target.revision&&identityVerified()&&previewOK&&!preview?.question&&!preview?.approval){
    p.fallback=result.error!=='steer-turn-ended';
+   if(p.fallback)p.queueNotice=harness==='claude'?"Couldn't interrupt · Queued":"Couldn't interrupt. Queued for after this turn.";
    p.nativeQueue=true;
    const queued=await nativeQueueRequest('queue',p,p.target.choice,controller);
    if(g!==generation||!sheet.open||document.hidden)return;
@@ -3279,8 +3282,7 @@ function queueRefusal(fallback){
 function readerReceipt(host){
  const accepted=phase==='accepted',unknown=phase==='unknown',sending=phase==='sending',box=make('div','reader-receipt '+phase);box.setAttribute('role','status');
  box.append(make('strong','',accepted?(receipt?.fallback?'Queued':receipt?.question?'Answer sent':'Received by terminal'):unknown?'Outcome unknown':sending?'Sending once…':'Input not sent'));
- box.append(make('small','',accepted?(receipt?.question?'The terminal accepted the answer keys.':receipt?.nativeQueue?'The terminal accepted the input.':'Input and Enter received. Completion is not confirmed.'):unknown?(receipt?.nativeQueue?'Some input may have arrived. Check the terminal.':'Some input may have arrived. No automatic retry.'):sending?'Waiting for the terminal receipt.':queueRefusal('Input refused or confirmation expired.')));
- if(accepted&&receipt?.fallback)box.querySelector('small').textContent="Couldn't interrupt. Queued for after this turn.";
+ box.append(make('small','',accepted?(receipt?.queueNotice||(receipt?.question?'The terminal accepted the answer keys.':receipt?.nativeQueue?'The terminal accepted the input.':'Input and Enter received. Completion is not confirmed.')):unknown?(receipt?.nativeQueue?'Some input may have arrived. Check the terminal.':'Some input may have arrived. No automatic retry.'):sending?'Waiting for the terminal receipt.':queueRefusal('Input refused or confirmation expired.')));
  if(unknown&&!receipt?.nativeQueue)box.append(action('Check receipt','',status));
  host.append(box);return box;
 }
@@ -3390,7 +3392,7 @@ function render({restoreFocus=true}={}){
   if(prepared.mode!=='steer'&&!prepared.nativeQueue){const enter=make('div','terminal-enter');enter.append(make('span','','After this text'),make('kbd','','Enter ↵'));scroll.append(enter,make('p','terminal-help','Sends once to this pane. It may be a shell. Existing terminal input may be combined with it.'));}
   const actions=make('div','terminal-actions');actions.append(action('Edit','',()=>{cancelIntent();phase='editing';render();}),action('Send once','terminal-primary terminal-confirm',send));actionsHost.append(actions);
  }else{
-  const accepted=phase==='accepted',unknown=phase==='unknown';scroll.append(make('p','terminal-result',accepted?'Received by terminal':unknown?'Outcome unknown':phase==='sending'?'Sending once…':'Input not sent'),make('p','terminal-receipt',accepted?(receipt?.fallback?"Couldn't interrupt. Queued for after this turn.":receipt?.nativeQueue?'The terminal accepted the input.':'Input and Enter received. This does not confirm the task is complete.'):unknown?'Some input may have arrived. No automatic retry. Check the pane before writing again.':phase==='sending'?'Waiting for the terminal receipt.':queueRefusal('The input was refused or its confirmation expired.')));
+  const accepted=phase==='accepted',unknown=phase==='unknown';scroll.append(make('p','terminal-result',accepted?'Received by terminal':unknown?'Outcome unknown':phase==='sending'?'Sending once…':'Input not sent'),make('p','terminal-receipt',accepted?(receipt?.queueNotice||(receipt?.nativeQueue?'The terminal accepted the input.':'Input and Enter received. This does not confirm the task is complete.')):unknown?'Some input may have arrived. No automatic retry. Check the pane before writing again.':phase==='sending'?'Waiting for the terminal receipt.':queueRefusal('The input was refused or its confirmation expired.')));
   if(accepted)scroll.append(make('p','terminal-result-note','The pane keeps updating while this sheet is open.'));
   const actions=make('div','terminal-actions');actions.append(action('Close','',close));if(unknown){if(!receipt?.nativeQueue)actions.append(action('Check receipt','terminal-primary',status));}else if(phase!=='sending')actions.append(action(accepted?'Write again':'Edit draft','terminal-primary',()=>{cancelIntent();phase='editing';render();}));sheet.append(actions);
  }
