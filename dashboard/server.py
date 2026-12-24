@@ -92,7 +92,7 @@ _read_instance_scope = _SCOPE_API["read_scope"]
 try:
     from dashboard import decode_rate
     from dashboard.network_similarity import similarity
-    from dashboard import chrome_readiness, codex_models, conversation_usage, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, mobile_stickers, model_loading, spawn_failure, terminal_state, turn_outcome, turn_stalls
+    from dashboard import chrome_readiness, codex_models, conversation_usage, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_gateways, hermes_history, mobile_stickers, model_loading, spawn_failure, terminal_state, turn_outcome, turn_stalls
     from dashboard.display_cache import (
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
@@ -114,6 +114,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import context_rotation_evidence
     import harness_activity
     import dsh_history
+    import hermes_gateways
     import hermes_history
     import mobile_stickers
     import model_loading
@@ -253,6 +254,8 @@ RUNTIME_DIR = _env_path("AGENTSTACK_RUNTIME_DIR", "~/.agentstack/runtime")
 PERSISTENT_PROFILES_DIR = _env_path(
     "AGENTSTACK_PERSISTENT_PROFILES_DIR", "~/.agentstack/profiles"
 )
+_HERMES_GATEWAYS = hermes_gateways.Gateways(
+    _env_path("AGENTSTACK_HERMES_GATEWAYS", "~/.agentstack/hermes-gateways.json"))
 MAIL_HOME = _env_path("AGENTSTACK_MAIL_HOME", "~/.agentstack/mail")
 SIGNALS_DIR = _env_path("AGENTSTACK_SIGNALS_DIR", os.path.join(MAIL_HOME, "signals"))
 MAIL_WATCHER_LABEL = f"{LABEL_PREFIX}.mail-watcher"
@@ -2766,6 +2769,8 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
         runtime = None
     if runtime:
         _apply_codex_app_runtime(row, runtime)
+    if not r["retired"]:
+        row.update(_HERMES_GATEWAYS.row(name, row["program"]) or {})
     row.update(harness_runtime.metadata(RUNTIME_DIR, name, row["program"]))
     return row
 
@@ -4444,6 +4449,11 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                             _add_mail_observation(row, r["id"], observed=True)
                         else:
                             row["observation"] = {"state": "observed", "reason": None}
+                gateway = None if retired or pane_row is not None else _HERMES_GATEWAYS.row(r["name"], row["program"])
+                if gateway:
+                    row.update(gateway)
+                    if _INSTANCE_SCOPE is not None:
+                        _add_mail_observation(row, r["id"], observed=row["running"] is not None)
                 if not row["running"] and notice:
                     row.update(notice[1])
                 if row["category"] in {"retired", "gone"} and pane_row is None and r["name"] not in codex_apps:
@@ -4663,6 +4673,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             persistent_profiles.get(name, []),
             bridge_running=row.get("terminal") is False or (name in sessions and name in running_bridges),
         )
+        if session is None and _HERMES_GATEWAYS.row(name, program):
+            profile = hermes_gateways.RESIDENT
         row.update(
             profile_provider=profile.get("profile_provider", ""),
             parentless=profile.get("parentless"),
@@ -5780,6 +5792,10 @@ def graph_payload(days: float, show_all: bool, reader: bool = False) -> dict:
     running_bridges = _persistent_bridges_for_display(running_bridges, sessions, process_tree)
     profile_display = {name: _persistent_profile_display(profiles, bridge_running=name in running_bridges)
                        for name, profiles in persistent_profiles.items()}
+    gateways = {n["name"]: row for n in nodes if not n.get("retired") and n["name"] not in sessions
+                and (row := _HERMES_GATEWAYS.row(n["name"], n.get("program")))}
+    keep |= gateways.keys()
+    profile_display.update(dict.fromkeys(gateways, hermes_gateways.RESIDENT))
     now_real = int(time.time())
     claude_index = None
 
@@ -5814,6 +5830,8 @@ def graph_payload(days: float, show_all: bool, reader: bool = False) -> dict:
     def live(name: str, program: str | None = None) -> dict:
         s = sessions.get(name)
         bridge_running = name in running_bridges
+        if name in gateways:
+            return {"present": True, "attached": False, "live": "", "sig": 0.0, **gateways[name]}
         if not s:
             if program == "codex-app" and (rec := codex_apps.get(name)):
                 app = _codex_app_live(rec)
@@ -21501,6 +21519,7 @@ def main():
     # here, where starting a login shell is allowed (requests may not).
     threading.Thread(target=_bind_claude_child_cli_path, args=(HOOKS_DIR,), daemon=True).start()
     threading.Thread(target=_settle_interrupted_switches, daemon=True).start()
+    threading.Thread(target=_HERMES_GATEWAYS.run, name="hermes-gateways", daemon=True).start()
     srv = DashboardHTTPServer((BIND_HOST, PORT), Handler)
     machine_stop = threading.Event()
     if machine_resources.SUPPORTED:

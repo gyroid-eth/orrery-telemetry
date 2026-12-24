@@ -1392,6 +1392,8 @@ function pickModel(){
   family:{anthropic:'claude',openai:'codex',google:'gemini'}[agent.provider]||agent.provider,choose:value=>modelSwitch.choose(value)});
 }
 const identityVerified=()=>!pendingSavedIdentity;
+// A resident agent outside tmux has a conversation at most, never a pane.
+const noTerminal=()=>window.OrreryMobileProfile?.agent?.(name)?.terminal===false;
 const canReview=()=>phase==='editing'||phase==='refused';
 const hasPanePicker=()=>choices.length>1;
 const ref=value=>value&&typeof value.mail_instance_id==='string'&&/^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(value.mail_instance_id)&&Number.isSafeInteger(value.mail_agent_id)&&value.mail_agent_id>0?{mail_instance_id:value.mail_instance_id,mail_agent_id:value.mail_agent_id}:null;
@@ -1724,13 +1726,14 @@ async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=
  // entry so Back cannot resurrect the same notification link.
  if(window.location?.hash==='#notify='+n)window.history.replaceState(window.history.state,'',window.location.pathname+window.location.search);
  if(opening&&history&&!pane)backEntry=window.OrreryMobileBack?.enter({orreryConversation:true})||{};
- if(history){tab=initialTab==='terminal'&&enabled?'terminal':'conversation';conversation().mount(n,{baseName,relayPrefix,machine:remoteMachine});}
+ if(history){tab=initialTab==='terminal'&&enabled&&!noTerminal()?'terminal':'conversation';conversation().mount(n,{baseName,relayPrefix,machine:remoteMachine});}
  if(pendingSavedIdentity){phase='loading';message='Verifying agent identity…';render();verifyPendingIdentity();return;}
  if(!enabled){phase='history-only';render();return;}
  render();await list();
 }
 async function list(){
  if(busy()||phase==='unknown'||!identityVerified())return;
+ if(noTerminal()){phase='history-only';render();return;}
  stop('pane');cancelIntent();dropDraft();if(phase==='changed')replyReference=null;choices=[];choice=null;target=null;output='';preview=null;previewOK=false;phase='loading';message='';render();
  const g=generation,controller=new AbortController();operationController=controller;
  try{
@@ -1758,7 +1761,7 @@ async function list(){
  }
  finally{if(g===generation)operationController=null;}
 }
-function switchTab(value){if(busy()||value===tab||!history||!enabled&&value==='terminal')return;voice?.close();tab=value;render();}
+function switchTab(value){if(busy()||value===tab||!history||(!enabled||noTerminal())&&value==='terminal')return;voice?.close();tab=value;render();}
 // Tab swipes belong only to reading surfaces; native scroll and selection win.
 let readerSwipe=null;
 function swipeAvailable(){
@@ -3055,7 +3058,7 @@ function readerBar(){
  }
  const icons={conversation:['Conversation','M3 4h6l3 2 3-2h6v15h-6l-3 2-3-2H3z M12 6v15'],terminal:['Terminal','m5 7 5 5-5 5 M13 17h6'],close:['Close Conversation','m6 6 12 12 M18 6 6 18']};
  for(const value of ['conversation','terminal','close']){
-  if(value==='terminal'&&!enabled)continue;
+  if(value==='terminal'&&(!enabled||noTerminal()))continue;
   const [label,path]=icons[value],b=action('','reader-icon '+(value==='close'?'terminal-close':''),()=>value==='close'?(tab==='conversation'&&conversation()?.dismissPreview?.()?undefined:close()):switchTab(value));b.setAttribute('aria-label',label);b.title=label;
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),line=document.createElementNS('http://www.w3.org/2000/svg','path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');line.setAttribute('d',path);svg.append(line);b.append(svg);
   if(['conversation','terminal'].includes(value)){b.setAttribute('aria-pressed',String(tab===value));b.disabled=busy();}
