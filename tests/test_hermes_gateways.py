@@ -44,8 +44,8 @@ def gateway(dot_runtime, tmp_path, monkeypatch):
                 "gateway_state": state, "active_agents": active, "updated_at": stamp(clock[0] if at is None else at),
                 "platforms": {"telegram": {"state": telegram}}}))
 
-        def configure(self, name="Gateway"):
-            settings.write_text(json.dumps({name: str(home)}))
+        def configure(self, name="Gateway", **wake):
+            settings.write_text(json.dumps({name: {"home": str(home), **wake} if wake else str(home)}))
             server._HERMES_GATEWAYS.scan()
 
         def rows(self, name="Gateway"):
@@ -79,6 +79,12 @@ def test_roster_graph_and_phone_agree(gateway, written, running, act, state):
     assert (phone["state"], phone["terminal"]) == (state, False)
     looked_up = server.lookup_agent("Gateway")
     assert (looked_up["running"], looked_up["terminal"]) == (running, False)
+
+
+def test_wake_settings_do_not_change_the_roster(gateway):
+    gateway.write()
+    gateway.configure(wake_url="http://127.0.0.1:1/webhooks/mail", key_file="/nowhere")
+    assert gateway.rows()[0]["running"] is True
 
 
 def test_a_lost_platform_is_named_with_the_existing_stalled_mark(gateway):

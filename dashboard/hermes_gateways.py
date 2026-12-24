@@ -4,6 +4,9 @@ The settings file maps a registered Mail name to that gateway's Hermes home:
 
     {"BlueLake": "/path/to/hermes-home"}
 
+The value may also be an object whose "home" is that path. Its other keys tell
+bin/agentstack-persistent-deliver how to wake the gateway for new Mail.
+
 Hermes rewrites `gateway_state.json` there every 60 seconds, busy or idle. One
 thread reads it; the roster only looks up the last answer, so a slow or hung
 disk never holds a request. Nothing in the Hermes home is written.
@@ -26,6 +29,7 @@ class Gateways:
         try:
             with open(self.settings, encoding="utf-8") as stream:
                 homes = json.load(stream)
+            homes = {name: value.get("home") if isinstance(value, dict) else value for name, value in homes.items()}
             homes = {name: home for name, home in homes.items() if isinstance(home, str)}
         except FileNotFoundError:
             homes = {}
