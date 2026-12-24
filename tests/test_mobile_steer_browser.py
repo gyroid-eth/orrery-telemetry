@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from mobile_reader_browser import phone, serve_reader  # noqa: F401
+from mobile_reader_browser import phone, serve_reader, wait_until  # noqa: F401
 from test_mobile_ios_reader import webkit  # noqa: F401
 from test_mobile_multiple_images import select as select_images
 from test_mobile_reference_reply import draft as fill, setup, stage
@@ -27,7 +27,7 @@ def test_mobile_promotes_only_the_verified_native_queue_tail(webkit, support, ha
         try:
             page = context.new_page()
             page.goto(url)
-            page.wait_for_function('OrreryMobileTerminal?.inputAvailable()')
+            wait_until(page, 'OrreryMobileTerminal?.inputAvailable()')
             page.evaluate("OrreryMobileTerminal.open('SampleAgent')")
             promote = page.get_by_role('button', name='Send queued message to the current turn')
             active = support and harness == 'codex'
@@ -237,7 +237,7 @@ def test_mobile_steer_reviews_once_and_keeps_a_refused_draft(webkit, theme):
                 page.add_init_script("localStorage.setItem('orrery.mobile.theme.v1','light')")
             page.goto(origin)
             assert page.locator('html').get_attribute('data-color-theme') == theme
-            page.wait_for_function("OrreryMobileTerminal?.inputAvailable()")
+            wait_until(page, "OrreryMobileTerminal?.inputAvailable()")
             page.evaluate("OrreryMobileTerminal.open('SampleAgent')")
             field = page.locator('#terminal-text')
             toggle = page.get_by_role('button', name='Send options')
@@ -356,7 +356,7 @@ def test_reader_voice_composer(working):
               };
             """)
             page.goto('https://reader.test/')
-            page.wait_for_function('window.OrreryMobileTerminal?.inputAvailable()')
+            wait_until(page, 'window.OrreryMobileTerminal?.inputAvailable()')
             page.evaluate("OrreryMobileTerminal.open('SampleAgent')")
             field = page.locator('#terminal-text')
             attach = page.locator('#terminal-image-add')
@@ -366,7 +366,7 @@ def test_reader_voice_composer(working):
             options = row.locator('.terminal-options-toggle')
             menu = page.locator('#terminal-send-menu')
             sources = page.locator('#reader-attachment-sources')
-            page.wait_for_function("document.querySelector('#terminal-image-add:enabled')")
+            wait_until(page, "document.querySelector('#terminal-image-add:enabled')")
 
             # The Android app asks this to keep a call on while the screen is off.
             in_call = """(()=>{const m=document.querySelector('.voice-mic button'),

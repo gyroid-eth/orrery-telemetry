@@ -18,6 +18,18 @@ from dashboard.mobile_relay import CSP, PANE_CSP, SHELL_CSP, static_assets
 from test_dashboard_help_map import _WebSocket
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def wait_until(page, expression):
+    """Playwright's wait_for_function fails unless its first look already succeeds: the page's
+    policy blocks the check it would repeat there. Ask again from here."""
+    for _ in range(120):
+        if page.evaluate(expression):
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError(expression)
+
+
 RESULT = '**Benchmark result**\n\nThe larger cache improves throughput on long inputs. The short runs stay stable.\n\n| Input | Small | Large |\n|---|---:|---:|\n| 512 | 151 | 149 |\n| 4K | 573 | 588 |\n| 16K | 996 | 985 |\n\nRun the same inputs with `--repeat 3`:\n\n```sh\npython bench.py --repeat 3\n  --cache 512K\n```'
 
 
@@ -544,7 +556,6 @@ def test_phone_approval_terminal_shows_reason_and_open_terminal(phone):
     assert js("document.querySelectorAll('.reader-question-choice').length") == 0
     js("document.querySelector('.reader-approval-terminal').click()")
     wait("document.querySelector('.reader-approval-terminal')===null")
-
 
 
 def test_phone_approval_card_clears_after_each_request(phone):

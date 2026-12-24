@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from mobile_reader_browser import serve_reader
+from mobile_reader_browser import serve_reader, wait_until
 
 PHONE = (390, 844)
 VOICE = """
@@ -56,7 +56,7 @@ class Page:
 
     def load(self):
         self.page.goto('https://reader.test/')
-        self.page.wait_for_function('window.OrreryMobileTerminal?.inputAvailable()')
+        wait_until(self.page, 'window.OrreryMobileTerminal?.inputAvailable()')
         self.js("""()=>{const real=window.fetch.bind(window),
           answer=v=>new Response(JSON.stringify(v),{headers:{'Content-Type':'application/json'}});
           window.fetch=async(url,...rest)=>String(url).startsWith('/view/stickers')?answer({origin_instance:'f'.repeat(32),
@@ -69,7 +69,7 @@ class Page:
 
     def observe(self, revision):
         self.js("r=>OrreryStickers.observe({revision:r,count:1,origin_instance:'f'.repeat(32)})", revision)
-        self.page.wait_for_function("!!document.querySelector('.sticker-pill').offsetWidth")
+        wait_until(self.page, "!!document.querySelector('.sticker-pill').offsetWidth")
         self.settle()
 
 
@@ -255,7 +255,7 @@ def test_untouched_pill_stays_clear_of_the_voice_controls(size, demo):
                            identity=dict(users=['fixture'], hosts=['fixture-host']))) if demo else {}
     with open_page(size, **words) as view:
         if demo:
-            view.page.wait_for_function('Boolean(window.OrreryDemo?.on)')
+            wait_until(view.page, 'Boolean(window.OrreryDemo?.on)')
         rest = view.box()
         assert inside(rest, size)
         shoot(view, '1-rest')
