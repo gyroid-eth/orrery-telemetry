@@ -3972,6 +3972,9 @@ async def emit_notification_signal(
                 message_metadata.get("body_truncated")
             )
 
+        if message_metadata.get("peer_note"):
+            signal_data["message"]["peer_note"] = message_metadata["peer_note"]
+
     # Write signal file
     payload = json.dumps(signal_data, indent=2)
 

@@ -200,6 +200,10 @@ print(int(st.st_mtime))
 body = message.get("body_snippet")
 body = body if isinstance(body, str) else ""
 body_limit = 2000
+# Mail's own note opens the body. The subject stays as sent: Reader and phone
+# compare it before they open the full Mail.
+note = message.get("peer_note")
+print(note + " " if body and isinstance(note, str) and note else "", end="")
 print(body[:body_limit].replace("\t", " ").replace("\r", " ").replace("\n", " ⏎ "))
 print("1" if message.get("body_truncated") or len(body) > body_limit else "0")
 print(f"{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}:{st.st_size}")

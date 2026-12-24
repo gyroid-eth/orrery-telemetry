@@ -81,6 +81,7 @@ class WakeMessage:
     message_id: int
     sender: str
     subject: str
+    note: str = ""  # Written by ORRERY Mail about the sender, never by the sender.
 
 
 @dataclass(frozen=True, slots=True)
@@ -632,6 +633,7 @@ def build_wake_prompt(messages: Sequence[WakeMessage]) -> str:
             "message_id": message.message_id,
             "sender": _single_line(message.sender, 128),
             "subject": _single_line(message.subject, 300),
+            **({"note": message.note} if message.note else {}),
         }
         for message in messages
     ]
@@ -896,7 +898,8 @@ def _scan_signal_messages(
             ):
                 complete = False
                 continue
-            messages[message_id] = WakeMessage(message_id, sender, subject)
+            note = message.get("peer_note")
+            messages[message_id] = WakeMessage(message_id, sender, subject, note if isinstance(note, str) else "")
         except (OSError, UnicodeError, json.JSONDecodeError):
             complete = False
     try:

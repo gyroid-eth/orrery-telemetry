@@ -553,6 +553,14 @@ def test_paired_spawn_without_phone(tmp_path_factory, peer_dashboards, monkeypat
                     status, refusal = fetch(path)
                     assert status != 200 and "Phone access" in refusal["reason"]
                     assert src.call("spawn_peer_child", args)["result"] == refusal
+                # Mail only refuses before any of the settings above, and says why on both routes.
+                settings.unlink()
+                config = json.loads((target.root / "peer-mail.json").read_text())
+                config["peers"][src.label]["access"] = "mail"
+                (target.root / "peer-mail.json").write_text(json.dumps(config))
+                status, refusal = fetch(path)
+                assert (status, refusal["error"]) == (403, "mail_only") and "Mail only" in refusal["reason"]
+                assert src.call("spawn_peer_child", args) == {**result, "status": 403, "result": refusal}
                 assert len(launches) == 10
                 assert not list(home.glob(".orrery-peer-spawn-*"))
 

@@ -19,6 +19,8 @@ from agentstack_codex_app.wake import (
     WakeCoordinator,
     WakeMessage,
     WakePolicy,
+    build_wake_prompt,
+    read_signal_messages,
 )
 
 
@@ -845,3 +847,14 @@ def test_real_codex_exec_resume_is_explicitly_opt_in():
         [WakeMessage(1, "Example-Sender", "Integration smoke test")],
     )
     assert process.wait(timeout=120) == 0
+
+
+def test_mail_only_note_reaches_the_wake_prompt(tmp_path):
+    agent = tmp_path / "projects" / "p" / "agents" / "Reader"
+    agent.mkdir(parents=True)
+    for number, extra in ((1, {}), (2, {"peer_note": "[Mail only peer: note]"})):
+        (agent / f"{number}.signal").write_text(json.dumps({
+            "project": "p", "agent": "Reader",
+            "message": {"id": number, "from": "Alice@peer-a", "subject": "Task", **extra}}))
+    rows = json.loads(build_wake_prompt(read_signal_messages(tmp_path, "p", "Reader")).split("metadata: ")[1])
+    assert "note" not in rows[0] and rows[1]["note"] == "[Mail only peer: note]"
