@@ -1,5 +1,6 @@
 """Resume a stopped agent's conversation, under the same name, on another model."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -19,9 +20,18 @@ SID = "11111111-2222-4333-8444-555555555555"
 FLAGGED = ("claude-code", "codex-cli")
 
 
+@pytest.fixture(autouse=True)
+def private_folders():
+    """A resume refuses folders that others can write to, which a umask of 0002 would make."""
+    before = os.umask(0o022)
+    yield
+    os.umask(before)
+
+
 @pytest.fixture(params=["claude-code", "codex-cli", "antigravity", "dsh", "hermes"])
 def stopped(request, monkeypatch, tmp_path):
     program, name = request.param, "FirstAgent"
+    monkeypatch.setenv("AGENTSTACK_HOME", str(tmp_path / "no-install"))  # Else it reads the ORRERY installed on this PC.
     if program in ("dsh", "hermes"):
         runtime, state, document, _event = native_child(tmp_path, name, program, SID)
         document.update(manifest_file="/fixture/manifest.json", effort="low", url_index=0, url_key="old-server")

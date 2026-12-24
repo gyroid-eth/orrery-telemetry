@@ -314,6 +314,16 @@ def test_the_command_changes_exactly_what_it_looked_at(seen, sent):
         assert json.loads(result.stdout)["error"] == "busy"
 
 
+@pytest.mark.parametrize("codes, words", [([], ""), (["reservations"], ""), (["no_approval"], "No approval prompts\n"),
+                                          (["no_approval", "no_sandbox"], "No approval prompts · No sandbox\n")])
+@pytest.mark.parametrize("look_only", [True, False])
+def test_the_command_says_once_in_words_what_is_looser(codes, words, look_only):
+    changes = [{"code": code} for code in codes]
+    answers = [{"ok": True, "seen": "a" * 32, "changes": changes}, {"ok": True, "result": "restarted", "changes": changes}]
+    _, result = the_command(answers[:1], "--check-only") if look_only else the_command(answers)
+    assert result.returncode == 0 and result.stderr == words and json.loads(result.stdout)["changes"] == changes
+
+
 def test_the_command_asks_the_cockpit():
     seen, result = the_command([{"ok": True}], "--check-only")
     assert result.returncode == 0, result

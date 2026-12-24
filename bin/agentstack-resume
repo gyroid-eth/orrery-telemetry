@@ -47,10 +47,10 @@ def main():
         if not 1 <= port <= 65535:
             raise ValueError("AGENTSTACK_PORT must be a valid port")
         if args.provider and not args.check_only:  # Change exactly what a look finds, or nothing.
-            look = subprocess.run([sys.executable, *sys.argv, "--check-only"], stdout=subprocess.PIPE, text=True).stdout
-            value["seen"] = json.loads(look or "{}").get("seen")
+            look = subprocess.run([sys.executable, *sys.argv, "--check-only"], capture_output=True, text=True)
+            value["seen"] = json.loads(look.stdout or "{}").get("seen")
             if not value["seen"]:
-                print(look, end="")
+                print(look.stdout + look.stderr, end="")
                 return 1
         req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
             data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
@@ -61,6 +61,9 @@ def main():
         with response:
             result = json.loads(response.read(65536))
         print(json.dumps(result, ensure_ascii=False))
+        lost = {"no_approval": "No approval prompts", "no_sandbox": "No sandbox"}  # The words that the screens use.
+        if words := [lost[item["code"]] for item in result.get("changes") or () if item["code"] in lost]:
+            print(" · ".join(words), file=sys.stderr)
         return 0 if isinstance(result, dict) and result.get("ok") is True else 1
     except (ValueError, OSError, child_tools.ToolsError) as exc:
         print(f"agentstack-resume: {exc}", file=sys.stderr)

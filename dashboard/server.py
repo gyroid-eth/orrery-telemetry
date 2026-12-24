@@ -15895,8 +15895,7 @@ def _switch_plan(body, row, registration, live):
         raise ValueError(planned.get("error") or "This model is unavailable")
     target = {"claude": "claude-code", "codex": "codex", "gemini": "antigravity"}.get(planned["provider"], body.get("harness"))
     asks, boxed = _guards(target, parent, launch.get("dsh_approval_mode"))
-    if target == "claude-code" and not program.startswith("claude"):  # Whether Claude asks is a setting of that PC, so it is not promised.
-        asks = False
+    asks = asks and (target != "claude-code" or program.startswith("claude"))  # Whether Claude asks is a setting of that PC.
     with _db() as con:
         held = con.execute("SELECT count(*) FROM file_reservations WHERE agent_id=? AND released_ts IS NULL AND expires_ts>?",
                            (registration["agent_id"], datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))).fetchone()[0]
