@@ -548,8 +548,20 @@ async function run(harness,peer,lang){
    state.result='unknown';type('Look at this');
    await byHand();
    await wait(()=>calls.some(c=>c.op==='commit'));await delay(50);live();
-   pcm();await delay(800);
-   assert.equal(commits(),1,'Not sent again, and nothing sent after it');live();
+   // As after speech: it is never sent again, and the next words go once.
+   state.result=null;pcm();await wait(()=>commits()===2);await delay(400);
+   assert.deepEqual(texts(),['Look at this','Check offline mode']);live();
+  }else if(scenario==='hand-hidden'){
+   // The page is hidden before the result, so the delivery is unknown.
+   let done;state.committing=new Promise(resolve=>done=resolve);
+   type('Look at this');review();await wait(()=>sheet.find(e=>e.className?.includes('terminal-confirm')));
+   confirm();await wait(()=>commits()===1);
+   const opened=state.ws,show=on=>{doc.hidden=!on;listeners.visibilitychange.forEach(f=>f())};
+   show(false);await delay(50);state.committing=null;done();show(true);
+   for(let i=0;i<300&&!(state.ws!==opened&&state.mode.mode==='listen'&&sheet.find(e=>e.textContent==='Ready'));i++)await delay(10);
+   assert.ok(!sheet.find(e=>e.textContent==='Paused'));assert.ok(find('End voice'));
+   pcm();await wait(()=>commits()===2);
+   assert.deepEqual(texts(),['Look at this','Check offline mode']);
   }else if(scenario==='hand-question'){
    type('Two');
    state.question={token:'q',title:'Which?',draft_empty:true,multiple:false,choices:[{id:1,label:'One'}]};

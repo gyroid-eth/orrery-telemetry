@@ -148,12 +148,12 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   historyAt:()=>historyAt,reply:(item,late)=>reader.voiceReply(item,late),
   playback:factory=>{play=factory},
   send:async(body,current,wire,steered)=>submit(body,wire,steered)});
- function submit(body,wire,steered){
+ function submit(body,wire,steered,merged){
   const item={text:wire,owner:root,before:new Set(reader.latestPage.map(e=>e.id)),tailId:reader.latestPage.at(-1)?.id,
    commitMs:now};
   sent.push(body);
   const wait=()=>working&&!steered?setTimeout(wait,500):take(wire);
-  setTimeout(wait,400);
+  if(!merged)setTimeout(wait,400);
   return item;
  }
  let steer=false;
@@ -176,7 +176,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   get play(){return play},get now(){return now-START},get speaking(){return !!source},get active(){return ui.active()},
   get microphones(){return microphones},get locks(){return locks},get connections(){return connections.length},
   // A message sent by hand. mobile.js reports it once the terminal has it.
-  hand(text){const item=submit(text,text);reader.voiceTyped(item);ui.follow(item)},
+  hand(text,merged){const item=submit(text,text,false,merged);reader.voiceTyped(item);ui.follow(item)},
   set online(v){online=v},set history(v){history=v},set blocked(v){blocked=v},set recipient(v){recipient=v},click,
   drop(){socket.drop()},
   hide(){page_.document.hidden=true;historyAt=null;fire('visibilitychange')},
@@ -362,6 +362,20 @@ const cases={
    p.hand('Look at this');await p.pass(3000);p.hand('And at that');await p.pass(90000);
    assert.deepEqual(p.heard,['This first answer is a long one to read.','It is done.','A cat.','A dog.'],note);
    assert.deepEqual(p.started,p.heard,note);assert.ok(p.active);
+  }
+  // The agent takes it together with another message, as one.
+  for(const [hand,taken] of [[['Look at this','And at that'],'Look at this\nAnd at that'],[['OK'],'OK\n\nA notice']]){
+   const p=phone();await p.open();
+   for(const text of hand)p.hand(text,true);
+   await p.pass(1000);p.write('text','user','It is OK now');p.write('text','assistant','Not this.');
+   await p.pass(6000);p.write('text','user',taken);p.write('text','assistant','A cat.');await p.pass(200000);
+   assert.deepEqual(p.heard,['A cat.'],taken+JSON.stringify(p.log));assert.ok(!p.play);
+  }
+  {
+   const p=phone();await p.open();
+   p.agent.plan([]);await p.talk('How is it?');p.hand('Look at this',true);await p.pass(1000);
+   p.record.at(-1).text+='\nLook at this';p.write('text','assistant','A cat.');await p.pass(200000);
+   assert.deepEqual(p.heard,['A cat.'],JSON.stringify(p.log));assert.ok(!p.play);
   }
   // The page is hidden, and the connection is lost, before the reply.
   for(const part of ['hidden','network']){

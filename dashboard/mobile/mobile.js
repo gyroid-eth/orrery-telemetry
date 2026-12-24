@@ -1338,7 +1338,7 @@ const referenceTarget=()=>target?JSON.stringify([name,target.epoch,target.choice
 const voiceReady=()=>previewOK&&!failures&&!!target&&target.choice===choice?.choice&&!!conversation()?.voiceRecord();
 // Speech waits while a message sent by hand is on its way, or a photo is still being saved.
 const voiceIdle=()=>voiceReady()&&!attachmentController&&!pendingAttachmentSelection&&
- (['editing','accepted','refused'].includes(phase)||phase==='unknown'&&!!receipt?.voiceSend);
+ (['editing','accepted','refused'].includes(phase)||phase==='unknown'&&!!(receipt?.voiceSend||receipt?.converse));
 let voiceProvider;
 function voiceTarget(){
  if(!identityVerified()||document.documentElement?.dataset?.workspaceComposer==='collapsed'||
@@ -1370,7 +1370,7 @@ const inputHeld=()=>!!(choosing||attachmentController||pendingAttachmentSelectio
 const keepSpeech=value=>dictate(value)?{note:'Not sent · Added to your message'}:null;
 async function sendVoice(value,current,wire,steer,followUp,ready){
  // Keep an uncertain receipt available for inspection until the next utterance.
- if(phase==='unknown'&&receipt?.voiceSend&&current()&&!operationController){
+ if(phase==='unknown'&&(receipt?.voiceSend||receipt?.converse)&&current()&&!operationController){
   receipt=null;phase='editing';sendFeedback?.reset();render();
  }
  if(!current()||!voiceReady()||!['editing','accepted','refused'].includes(phase))return null;

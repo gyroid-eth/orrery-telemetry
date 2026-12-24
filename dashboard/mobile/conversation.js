@@ -2093,7 +2093,8 @@ function voiceReply(item,promptExpired=false){
  // together with a queued notice, or filled the page before it took it.
  const marked=/ \[Voice [a-f0-9]{8} · /.test(item.text),asked=item.text.trim();
  const ours=e=>e.kind==='text'&&e.role==='user'&&
-  ((markdown()?.submissionText(e.text)||e.text).trim()===asked||marked&&e.text.includes(asked));
+  ((markdown()?.submissionText(e.text)||e.text).trim()===asked||marked&&e.text.includes(asked)||
+   typedAsks.has(asked)&&('\n'+e.text+'\n').includes('\n'+asked+'\n'));
  const turn=item.voiceTurn??={prompt:'',at:0,id:null,seen:new Set(),replies:[],ended:false,tools:false};
  if(!turn.prompt){
   if(!item.tailId||!Number.isSafeInteger(item.commitMs)||item.commitMs<=0)return {lost:'reply_unverified'};
