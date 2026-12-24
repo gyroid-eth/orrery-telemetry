@@ -2471,7 +2471,13 @@ function queuedPromptAction(p){
   return nativeQueueRequest(action,p,target.choice,new AbortController());
  };
 }
-function switchWith(value){if(modelSwitch.send(value)){voice?.close();text='';replyReference=null;message='';}render();}
+function switchWith(value){
+ if(modelSwitch.send(value)){
+  voice?.close();text='';replyReference=null;message='';
+  if(['accepted','refused'].includes(phase)){cancelIntent();phase='editing';}  // That receipt was for an earlier message.
+ }
+ render();
+}
 async function reviewInput(option,fromApproval=false,mode=null,voiceGuard=null,voiceWire=null){
  if(!identityVerified())return;
  if(!fromApproval&&mode!=='steer'&&!voiceGuard&&modelSwitch?.holds()&&(draftText()||modelSwitch.empty())){

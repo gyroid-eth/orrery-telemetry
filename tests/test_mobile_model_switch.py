@@ -600,3 +600,27 @@ def test_per_effort_label_and_unmatched_model_leave_no_guess(phone):  # noqa: F8
     assert got == {'tab': 'Gemini', 'choices': 3, 'checked': False, 'disabled': True}
     js("document.querySelector('#spawn-switch-use').click()")
     assert js("S.length") == 1
+
+
+@session
+def test_the_receipt_of_an_earlier_message_does_not_stay_on_a_switch(phone, page):  # noqa: F811
+    js, wait = page
+    phone[3]['commit_state'] = 'refused'
+    js("document.querySelector('.switch-action').click()")
+    js("type('Next step');press()")
+    wait("!!document.querySelector('.terminal-confirm')")
+    js("document.querySelector('.terminal-confirm').click()")
+    wait("!!document.querySelector('.reader-receipt.refused')")
+    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+    wait("!!document.querySelector('.spawn-provider-tab[aria-label=Local]')")
+    js("document.querySelector('.spawn-provider-tab[aria-label=Local]').click()")
+    wait("!document.querySelector('#spawn-switch-use').disabled")
+    js("document.querySelector('#spawn-switch-use').click()")
+    wait("said().includes('messages')")
+    js("press()")
+    wait("said().startsWith('Switching to')")
+    assert js("document.querySelector('.reader-receipt')===null&&field().value===''")
+    js("finish({ok:false,error:'It is back on its earlier conversation'})")
+    wait("field().value==='Next step'")
+    assert js("document.querySelector('.reader-receipt')===null")
