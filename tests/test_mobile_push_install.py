@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -74,11 +75,36 @@ def test_uv_is_found_outside_the_service_path(tmp_path,monkeypatch):
     assert installer.find_uv()==str(uv)
 
 
-def test_core_install_keeps_push_optional():
+def test_install_fetches_only_for_phone_access(tmp_path,monkeypatch,capsys):
+    asked=[]
+    monkeypatch.setattr(installer,'install',lambda *a,**k:asked.append(a))
+    argv=['x','--install',str(tmp_path),'--python','/python','--if-phone-access']
+    monkeypatch.setattr(sys,'argv',argv)
+    for text in (None,'{','[]','{"access": false}'):
+        if text is not None:(tmp_path/'mobile.json').write_text(text)
+        installer.main()
+    assert not asked
+    (tmp_path/'mobile.json').write_text('{"access": true}');installer.main()
+    assert len(asked)==1
     source=(ROOT/'scripts/install.sh').read_text()
-    assert 'WITH_MOBILE_PUSH=false' in source and '--with-mobile-push)' in source
-    assert 'if [[ "$WITH_MOBILE_PUSH" == true ]]' in source
+    assert '[[ "$WITH_MOBILE_PUSH" == true ]] || args+=(--if-phone-access)' in source
     assert 'pywebpush' not in (ROOT/'packages/agentstack_mail/pyproject.toml').read_text()
+
+
+def test_phone_reads_that_the_parts_are_on_their_way(tmp_path):
+    assert not push.preparing(tmp_path)
+    with installer.preparing(tmp_path):assert push.preparing(tmp_path)
+    assert not push.preparing(tmp_path)
+    service=push.PushService(tmp_path/'push','o@example.test','https://a.example.ts.net',list,None,dict)
+    assert service.capability()=={'available':False,'reason':'push_unavailable'}
+    service.preparing=lambda:True
+    assert service.capability()=={'available':False,'reason':'push_preparing'}
+
+
+def test_phone_access_goes_on_when_the_chosen_python_is_gone(tmp_path):
+    path=tmp_path/'mobile-push-runtime.json';candidate='a'*20
+    path.write_text(json.dumps(dict(version=1,python=str(tmp_path/'deps/mobile-push'/candidate/'bin/python'),candidate=candidate)));path.chmod(0o600)
+    assert push.runtime_python(tmp_path) is None
 
 
 def test_every_package_is_pinned_with_hashes():

@@ -1860,6 +1860,8 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
         lambda:mobile_push.project_roster(upstream('agents',timeout=PUSH_AGENTS_TIMEOUT)),
         lambda name:server.mobile_history.page(name),server.mobile_demo.status,enabled=config.push_enabled,
         live_roster=lambda:mobile_push.project_roster(upstream('agents:live',timeout=PUSH_AGENTS_TIMEOUT)))
+    if push_service is None:
+        server.mobile_push.preparing=lambda:mobile_push.preparing(push_root.parents[1])
     if push_service is None and server.mobile_stickers:
         server.mobile_push.stickers=lambda:upstream.stickers('list')
         server.mobile_push.sticker_pending=lambda key:upstream.stickers('pending', key=key)

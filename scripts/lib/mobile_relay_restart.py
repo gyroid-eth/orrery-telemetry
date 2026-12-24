@@ -7,6 +7,7 @@ from pathlib import Path
 import plistlib
 import re
 import stat
+import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -30,6 +31,19 @@ def _owned_plist(plist: Path, script: Path, config: Path) -> bool:
             and Path(argv[1]).resolve() == script and Path(argv[3]).resolve() == config)
 
 
+def _select_push(install: Path, running: str) -> bool:
+    """The update brought notification parts: restart with them instead, once."""
+    try:
+        python = mobile_settings.mobile_relay.mobile_push.runtime_python(install)
+    except ValueError:
+        return False
+    if python is None or python == running:
+        return False
+    # The installed copy writes the job, so the job runs the installed reader.
+    return subprocess.run([sys.executable, '-B', str(install / 'dashboard/mobile_settings.py'), 'select-notifications'],
+                          env={**os.environ, 'AGENTSTACK_HOME': str(install)}).returncode == 0
+
+
 def restart(install: Path, *, dry_run: bool) -> None:
     install = install.resolve()
     config = install / 'mobile.json'
@@ -39,10 +53,13 @@ def restart(install: Path, *, dry_run: bool) -> None:
 
     if mobile_systemd.uses_systemd():
         unit = mobile_systemd.RelayUnit(config, script)
-        if unit.interpreter() is None:
+        python = unit.interpreter()
+        if python is None:
             return
         if dry_run:
             print(f'DRY-RUN would restart the mobile relay if active ({mobile_systemd.UNIT})')
+            return
+        if _select_push(install, python):
             return
         with mobile_systemd.locked(install):
             if mobile_settings.load(config)['access'] and unit.restart_if_active():
@@ -65,6 +82,8 @@ def restart(install: Path, *, dry_run: bool) -> None:
         if not path or Path(os.fsdecode(path[1])).resolve() != plist.resolve():
             raise mobile_settings.SettingsError('launchd_job_conflict')
         if not re.search(rb'^[ \t]+state = running[ \t]*$', job.stdout, re.MULTILINE):
+            return
+        if _select_push(install, plistlib.loads(plist.read_bytes())['ProgramArguments'][0]):
             return
         result = mobile_settings._run([ctl, 'kickstart', '-k', target])
         if result is None or result.returncode:

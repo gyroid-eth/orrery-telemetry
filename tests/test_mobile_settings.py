@@ -740,3 +740,131 @@ def test_installer_places_the_command_and_refreshes_after_the_dashboard():
     assert main.index('start_service "$service_kind"') < main.index('\n  restart_mobile_relay\n')
     assert 'org.agentstack.mobile-relay' not in install
     assert 'org.agentstack.mobile-relay' in (REPO / 'scripts/uninstall.sh').read_text()
+
+
+# --- phone notifications --------------------------------------------------------
+
+@pytest.fixture
+def parts(env, monkeypatch):
+    """Notification parts that are ready without a network."""
+    root = env.home / '.agentstack'
+
+    def build(home=root, python=None, version='a' * 20):
+        executable = Path(home) / 'deps/mobile-push' / version / 'bin/python'
+        executable.parent.mkdir(parents=True, exist_ok=True)
+        write_exec(executable, '#!/bin/sh\n')
+        ms.push_pointer().write_text(json.dumps({'version': 1, 'python': str(executable), 'candidate': version}))
+        ms.push_pointer().chmod(0o600)
+        return str(executable)
+    monkeypatch.setattr(ms.mobile_push_install, 'build', build)
+    return build
+
+
+def call(monkeypatch, capsys, command, change=None):
+    raw = json.dumps(change or {}).encode()
+    monkeypatch.setattr(ms.sys, 'stdin', type('In', (), {'buffer': __import__('io').BytesIO(raw)}))
+    code = ms.main([command])
+    capsys.readouterr()
+    return code
+
+
+def watch_fetch(monkeypatch, seen):
+    real = subprocess.Popen
+    monkeypatch.setattr(ms.subprocess, 'Popen', lambda argv, *args, **options:
+                        seen(argv, options) if argv[-1] == 'notifications' else real(argv, *args, **options))
+
+
+def test_only_phone_access_fetches_the_notification_parts(env, monkeypatch, capsys):
+    started = []
+    watch_fetch(monkeypatch, lambda *call: started.append(call))
+    assert call(monkeypatch, capsys, 'status') == 0
+    assert call(monkeypatch, capsys, 'apply', {'send': False}) == 0
+    assert started == []
+    assert call(monkeypatch, capsys, 'apply', {'access': True, 'owner_login': OWNER, 'public_origin': ORIGIN}) == 0
+    [(argv, options)] = started
+    assert argv == [sys.executable, str(Path(ms.__file__).resolve()), 'notifications']
+    # The cockpit reads this command's output to its end, so the step must not hold it.
+    assert options['start_new_session'] and options['stdin'] == subprocess.DEVNULL
+    assert options['stdout'].name.endswith('logs/mobile-push.log') and options['stderr'] == subprocess.STDOUT
+    assert call(monkeypatch, capsys, 'off') == 0 and len(started) == 1
+
+
+def test_parts_that_are_here_are_not_fetched_again(env, parts, monkeypatch, capsys):
+    parts(version=ms.mobile_push_install.current())
+    watch_fetch(monkeypatch, lambda *call: pytest.fail('fetched'))
+    assert call(monkeypatch, capsys, 'apply', {'access': True, 'owner_login': OWNER, 'public_origin': ORIGIN}) == 0
+
+
+def test_the_reader_restarts_once_for_notifications(env, parts):
+    turn_on(policy_reviewed=True)
+    saved = ms.settings_path().read_bytes()
+    with holding(env.port):
+        ms.notifications()
+        assert env.calls().count('bootstrap') == 2 and ms.job_python() == ms.push_python()
+        ms.notifications()
+        ms.select_push()
+    assert env.calls().count('bootstrap') == 2 and ms.settings_path().read_bytes() == saved
+
+
+def test_phone_access_turned_off_meanwhile_stays_off(env, parts):
+    turn_on()
+    ms.apply({'access': False})
+    ms.notifications()
+    assert env.calls().count('bootstrap') == 1 and not ms.load()['access'] and not ms.plist_path().exists()
+
+
+@pytest.mark.parametrize('had', [False, True])
+def test_a_reader_that_does_not_come_back_returns_to_what_worked(env, parts, had):
+    old = parts() if had else sys.executable
+    turn_on()
+    parts_new = lambda home, python: parts(home, python, 'b' * 20)
+    ms.mobile_push_install.build = parts_new  # Undone with the fixture's monkeypatch.
+    ms.notifications()  # Nothing listens on the port.
+    assert ms.load()['access'] and ms.job_python() == old
+    assert ms.push_python() == (old if had else None)
+
+
+def test_a_failed_fetch_leaves_the_reader_alone(env, monkeypatch, capsys):
+    turn_on()
+    before = env.log.read_text(), ms.plist_path().read_bytes(), ms.settings_path().read_bytes()
+
+    def lost(*args, **options):
+        raise subprocess.CalledProcessError(1, 'uv')
+    monkeypatch.setattr(ms.mobile_push_install, 'build', lost)
+    assert ms.main(['notifications']) == 2
+    assert 'not ready' in capsys.readouterr().out
+    assert before == (env.log.read_text(), ms.plist_path().read_bytes(), ms.settings_path().read_bytes())
+
+
+def test_two_changes_take_turns(env, monkeypatch):
+    held = threading.Event()
+
+    def hold():
+        with ms.mobile_systemd.locked(ms.home()):
+            held.set()
+            threading.Event().wait(.5)
+    other = threading.Thread(target=hold)
+    other.start()
+    held.wait()
+    assert ms._patiently({'send': False})['settings']['send'] is False
+    other.join()
+
+
+@pytest.mark.parametrize('selected', [True, False])
+def test_an_update_restarts_the_reader_once(env, parts, monkeypatch, capfd, selected):
+    install = env.home / '.agentstack'
+    (install / 'dashboard').symlink_to(REPO / 'dashboard')
+    turn_on()
+    parts()
+    if selected:
+        ms.apply({})
+    env.log.write_text('')
+    monkeypatch.setattr(refresh, '_owned_plist', lambda *args: True)
+    monkeypatch.setattr(refresh.sys, 'platform', 'darwin')
+    ran = []
+    monkeypatch.setattr(refresh.subprocess, 'run', lambda argv, **options: ran.append(argv) or subprocess.CompletedProcess(argv, 0))
+    monkeypatch.setattr(ms, '_run', lambda argv, **options: (env.log.open('a').write(json.dumps(argv[1:]) + '\n'),
+                        subprocess.CompletedProcess(argv, 0, f'    path = {ms.plist_path()}\n    state = running\n'.encode()))[1])
+    refresh.restart(install, dry_run=False)
+    assert ('kickstart' in env.calls()) is selected
+    assert [argv[-1] for argv in ran] == ([] if selected else ['select-notifications'])
