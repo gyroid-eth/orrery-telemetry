@@ -1425,9 +1425,12 @@ class _RegistrationIndex:
     once or twice per row: about 3,400 connections, each parsing the schema,
     for 2,000 rows (AUDIT 2026-10-01). The index answers the same questions
     as the per-row queries, in the same order, from a single read.
+
+    With `name` it holds that one agent, and knows nothing about any other.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, name: str | None = None) -> None:
+        self.name = name
         self.loaded = False
         self.usable = False
         self.by_name: dict[str, int] = {}
@@ -1446,7 +1449,9 @@ class _RegistrationIndex:
                 rows = con.execute(
                     "SELECT a.id, a.name, a.program, a.model, a.task_description, "
                     "p.human_key FROM agents a LEFT JOIN projects p ON a.project_id=p.id "
-                    "ORDER BY a.last_active_ts DESC"
+                    + ("WHERE a.name = ? " if self.name is not None else "")
+                    + "ORDER BY a.last_active_ts DESC",
+                    (self.name,) if self.name is not None else (),
                 ).fetchall()
         except sqlite3.Error:
             return False
@@ -1678,7 +1683,8 @@ class _AgentsAnswer:
             self.payload = {"ts": int(time.time()), "history_days": history_days}
             if name is not None:
                 # The echoed name tells a client that the list was limited: no row means no such agent.
-                self.payload.update(name=name, agents=build_agents(history_days, only=name))
+                with _registration_batch(snapshot=_RegistrationIndex(name)):
+                    self.payload.update(name=name, agents=build_agents(history_days, only=name))
             elif self.rotation is not None:
                 self.payload.update(
                     agents=build_agents(history_days, defer_history=defer, rotation_evidence=self.rotation),
@@ -1988,7 +1994,7 @@ def _retired_at_select(alias: str = "a") -> str:
     return f"{alias}.retired_at" if _has_retired_at() else "NULL AS retired_at"
 
 
-def _retired_names(project_key: str) -> set[str]:
+def _retired_names(project_key: str, name: str | None = None) -> set[str]:
     """ORRERY Mail が retired と見なしている名前。列が無い版では空集合。
 
     ORRERY Mail は 24 時間無活動で agent を retire する。終了した session を
@@ -2005,8 +2011,8 @@ def _retired_names(project_key: str) -> set[str]:
         return {
             r[0] for r in con.execute(
                 "SELECT a.name FROM agents a JOIN projects p ON p.id = a.project_id "
-                "WHERE p.human_key = ? AND a.retired_at IS NOT NULL",
-                (project_key,),
+                "WHERE p.human_key = ? AND a.retired_at IS NOT NULL" + (" AND a.name = ?" if name is not None else ""),
+                (project_key, name) if name is not None else (project_key,),
             )
         }
     except Exception:
@@ -2060,8 +2066,11 @@ def _instruction_chunks(names, limit):
     return tuple(names[start:start + size] for start in range(0, len(names), size))
 
 
-def agentmail_state(*, instruction_names=None) -> tuple[dict, dict]:
+def agentmail_state(*, instruction_names=None, name: str | None = None) -> tuple[dict, dict]:
     """Return registrations and latest instructions for requested session names.
+
+    `name` limits the registrations to that agent. Its instruction does not go
+    into the memo, which holds the answer for the whole roster.
 
     None preserves the original all-recipient query. An empty collection means
     the consumer does not use instructions at all.
@@ -2076,7 +2085,7 @@ def agentmail_state(*, instruction_names=None) -> tuple[dict, dict]:
         con.row_factory = sqlite3.Row
         cur = con.cursor()
 
-        agents.update(_mail_registrations(con))
+        agents.update(_mail_registrations(con, *(() if name is None else (name,))))
 
         names = None if instruction_names is None else tuple(sorted(set(instruction_names)))
         if names == ():
@@ -2084,14 +2093,15 @@ def agentmail_state(*, instruction_names=None) -> tuple[dict, dict]:
         # The heaviest read of a live roster. Mail is never edited, so only new
         # or removed rows change the answer. Every agent's activity also writes
         # to this file, so a file version would almost never match.
-        info = os.stat(DB_PATH)
-        cache_key = (DB_PATH, info.st_dev, info.st_ino, names, *cur.execute(
-            "SELECT (SELECT MAX(id) FROM messages), (SELECT COUNT(*) FROM messages),"
-            " (SELECT MAX(message_id) FROM message_recipients),"
-            " (SELECT COUNT(*) FROM message_recipients)").fetchone())
-        reused = _INSTRUCTION_MEMO.get(cache_key)
-        if reused is not None:
-            return agents, {name: dict(value) for name, value in reused.items()}
+        if name is None:
+            info = os.stat(DB_PATH)
+            cache_key = (DB_PATH, info.st_dev, info.st_ino, names, *cur.execute(
+                "SELECT (SELECT MAX(id) FROM messages), (SELECT COUNT(*) FROM messages),"
+                " (SELECT MAX(message_id) FROM message_recipients),"
+                " (SELECT COUNT(*) FROM message_recipients)").fetchone())
+            reused = _INSTRUCTION_MEMO.get(cache_key)
+            if reused is not None:
+                return agents, {name: dict(value) for name, value in reused.items()}
 
         # The roster only exposes instruction fields for observed tmux
         # sessions, not stopped Mail-only agents. Restrict the inner aggregate
@@ -2138,8 +2148,9 @@ def agentmail_state(*, instruction_names=None) -> tuple[dict, dict]:
                     "importance": r["importance"],
                     "ts": _iso_to_epoch(r["created_ts"]),
                 }
-        _INSTRUCTION_MEMO.clear()
-        _INSTRUCTION_MEMO[cache_key] = {name: dict(value) for name, value in instr.items()}
+        if name is None:
+            _INSTRUCTION_MEMO.clear()
+            _INSTRUCTION_MEMO[cache_key] = {name: dict(value) for name, value in instr.items()}
     except Exception:
         pass
     finally:
@@ -2380,20 +2391,29 @@ def _persistent_profiles() -> dict[str, list[dict]]:
         return {}
     if not entries:
         return {}
+    values = []
+    for path in entries:
+        try:
+            values.append((path, _owned_private_json(path)))
+        except (OSError, RuntimeError, ValueError):
+            continue
+    ids = {value.get("agent_id") for _, value in values
+           if type(value.get("agent_id")) is int and 0 < value["agent_id"] < 2 ** 63}
     try:
         with _db() as connection:
             instance_row = connection.execute(
                 "SELECT instance_id FROM mail_instances WHERE id = 1"
             ).fetchone()
-            agent_rows = connection.execute(
+            # One query for each profile is less than one row for each agent.
+            agent_rows = [row for agent_id in ids for row in connection.execute(
                 """
                 SELECT a.id, a.name
                   FROM agents a
                   JOIN projects p ON p.id = a.project_id
-                 WHERE p.human_key = ?
+                 WHERE p.human_key = ? AND a.id = ?
                 """,
-                (project_key,),
-            ).fetchall()
+                (project_key, agent_id),
+            )]
     except (OSError, sqlite3.Error):
         return {}
     if (
@@ -2410,11 +2430,7 @@ def _persistent_profiles() -> dict[str, list[dict]]:
     }
 
     profiles: dict[str, list[dict]] = defaultdict(list)
-    for path in entries:
-        try:
-            value = _owned_private_json(path)
-        except (OSError, RuntimeError, ValueError):
-            continue
+    for path, value in values:
         if value.get("kind") != "orrery-persistent-agent-v1":
             continue
         name = value.get("name")
@@ -3085,7 +3101,8 @@ def _incomplete_legacy_resume_state(name: str, program: str) -> bool:
                                and set(state) == {"agent_name", "project_key", "registration_token"}))
 
 
-def _unregistered_legacy_children(project_key: str, excluded: set[str], *, cutoff: float | None = None):
+def _unregistered_legacy_children(project_key: str, excluded: set[str], *, cutoff: float | None = None,
+                                  only: str | None = None):
     """Display local records without introducing a Mail or launch identity."""
     if not project_key:
         return
@@ -3099,7 +3116,7 @@ def _unregistered_legacy_children(project_key: str, excluded: set[str], *, cutof
         return _is_legacy_child_state(state, name, project_key) if state is not None else None
 
     try:
-        for path in directory.glob("*.json"):
+        for path in directory.glob("*.json") if only is None else [directory / f"{only}.json"] if _valid(only) else ():
             name = path.stem
             if (not _valid(name) or name in excluded
                     or (registrations is not None and (project_key, name) in registrations.by_project)):
@@ -4286,9 +4303,12 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
 
     _ROSTER_EFFORT.seconds = 0.0
     sessions = _display_tmux_state()
+    panes = sessions if only is None else {name: sessions[name] for name in (only,) if name in sessions}
     record_timing("tmux")
+    # For one agent, read only its rows. SQLite hands the interpreter to another
+    # thread at every row, so whole reads side by side take seconds, not milliseconds.
     try:
-        mail_agents, mail_instr = agentmail_state(instruction_names=sessions)
+        mail_agents, mail_instr = agentmail_state(instruction_names=panes, **({} if only is None else {"name": only}))
     except TypeError:
         mail_agents, mail_instr = agentmail_state()
     registrations = _batched_registrations()
@@ -4299,14 +4319,14 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     codex_apps = _codex_app_runtimes()
     now = int(time.time())
     didx = _deliverables_index()  # {agent: [...]}（60秒キャッシュ）
-    retired_names = _retired_names(_project_key()) if sessions else set()
+    one = () if only is None else (only,)
+    retired_names = _retired_names(_project_key(), *one) if panes else set()
     substitutions = _name_substitutions()
     persistent_profiles = _persistent_profiles()
     running_bridges = _persistent_bridges_for_display(
         _running_persistent_bridges(persistent_profiles), sessions, process_tree,
     )
     classifications = {}
-    panes = sessions if only is None else {name: sessions[name] for name in (only,) if name in sessions}
     for name, session in panes.items():
         state = _tmux_row_state(name, session, mail_agents.get(name), process_tree)
         if name in running_bridges:
@@ -4436,13 +4456,12 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 WHERE p.human_key = ?
                   AND COALESCE(a.program, '') != 'peer-mail'
                   {cutoff_sql}
+                  {"" if only is None else "AND a.name = ? COLLATE BINARY"}
                 ORDER BY a.last_active_ts DESC
                 """,
-                (project_key, *cutoff_params),
+                (project_key, *cutoff_params, *one),
             )
             for r in cur.fetchall():
-                if only is not None and r["name"] != only:
-                    continue
                 pane_row = pane_rows.get(r["name"])
                 notice = failures.get((r["name"], r["id"]))
                 if pane_row is not None:
@@ -4521,9 +4540,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             if con is not None:
                 con.close()
         cutoff = None if history_days is None else now - history_days * 86400
-        for name, last_active in _unregistered_legacy_children(project_key, {r["name"] for r in rows}, cutoff=cutoff):
-            if only is not None and name != only:
-                continue
+        for name, last_active in _unregistered_legacy_children(project_key, {r["name"] for r in rows}, cutoff=cutoff,
+                                                               only=only):
             row = dict(name=name, project_key=project_key, category="gone", running=False,
                        attached=False, mail_linked=False, retired=False, surface="tmux",
                        program="", provider="", model="", model_raw="", task="", cmd="", live="",
@@ -6853,7 +6871,7 @@ def _agent_id_for_name(name: str) -> int | None:
 
     UNIQUE(project_id, name) なので 1 プロジェクト内では name→id は一意。
     プロジェクトをまたぐ同名は last_active 最新を採る。"""
-    if (index := _batched_registrations()) is not None:
+    if (index := _batched_registrations()) is not None and index.name in (None, name):
         return index.by_name.get(name)
     if not os.path.exists(DB_PATH):
         return None
@@ -9803,7 +9821,7 @@ def _resume_registration(session: str, programs: set[str] | None) -> dict | None
     project_key = _project_key()
     if not project_key:
         return None
-    if (index := _batched_registrations()) is not None:
+    if (index := _batched_registrations()) is not None and index.name in (None, session):
         row = index.by_project.get((project_key, session))
         program = (row["program"] or "") if row else ""
         if not row or (programs is not None and program not in programs):

@@ -2171,6 +2171,46 @@ def test_one_named_agent_is_not_kept_waiting_by_the_whole_roster(mixed_roster, h
         assert len(whole.result()["agents"]) == 5
 
 
+def test_one_named_agent_does_not_read_every_registration(mixed_roster, http, monkeypatch):
+    """SQLite lets another thread run at every row, so ten whole reads side by side took seconds."""
+    programs = ("claude-code", "codex-cli", "antigravity", "dsh", "hermes")
+    db, _, _, sessions, names = mixed_roster(dict.fromkeys(programs, 20), running=2)
+    rows = []
+
+    class CountedRows(server._ClosingConnection):
+        @property
+        def row_factory(self):
+            return super().row_factory
+
+        @row_factory.setter
+        def row_factory(self, factory):
+            def counted(cursor, row):
+                rows.append(row)
+                return factory(cursor, row) if factory else row
+            sqlite3.Connection.row_factory.__set__(self, counted)
+
+    def connect():
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, factory=CountedRows)
+        con.row_factory = None
+        return con
+
+    monkeypatch.setattr(server, "_db", connect)
+    assert len(http()["agents"]) == 102 and len(rows) > 300
+    for name in (*(names[program][0] for program in programs), *sessions, "Nobody"):
+        rows.clear()
+        assert len(http(f"/api/agents?name={name}")["agents"]) == (name != "Nobody")
+        assert len(rows) < 15, name
+
+
+def test_a_read_of_one_registration_does_not_answer_for_another(roster_world):
+    roster_world(stopped=3, running=0)
+    with server._registration_batch(snapshot=server._RegistrationIndex("Worker0001")):
+        assert server._batched_registrations().by_name == {"Worker0001": 2}
+        assert server._agent_id_for_name("Worker0002") == 3
+        assert server._resume_registration("Worker0002", None)["agent_id"] == 3
+        assert server._agent_id_for_name("Worker0001") == 2
+
+
 def test_stalled_turn_samples_skip_empty_tmux_and_match_full_roster(roster_world, monkeypatch):
     """_stalled_turn_samples skips when tmux is empty and matches full roster when live."""
     _, _, _, sessions = roster_world(4, running=2)
