@@ -41,23 +41,82 @@ class Back:
         self.view.js("document.querySelector('.sticker-pill [title=\"Open stickers\"]').click()")
         self.view.page.locator('.sticker-field').wait_for()
 
+    def depth(self):
+        """How many Backs stay inside the page: the first entry is about:blank, the second the roster."""
+        return self.view.client.send('Page.getNavigationHistory')['currentIndex'] - 1
+
+    def enters(self, count):
+        for _ in range(120):
+            if self.depth() == count:
+                return
+            self.view.page.wait_for_timeout(20)
+        raise AssertionError((self.depth(), count))
+
+    def rests(self, names, shown, why=None):
+        """The named layers show with one entry each, and still do once a stray history step had time to land."""
+        for _ in range(120):
+            if self.depth() == len(names) and shown() == names:
+                break
+            self.view.page.wait_for_timeout(20)
+        self.view.page.wait_for_timeout(100)
+        assert (self.view.page.url, self.depth(), shown()) == ('https://reader.test/', len(names), names), why
+
     def left(self):
-        self.press()
-        self.view.page.wait_for_url('about:blank')
+        """Nothing is left over: the next Back leaves the page."""
+        self.rests([], lambda: [])
+
+    def open(self, name):
+        if name == 'attach':  # Usable only after the server has said attachments are allowed.
+            self.until("(add=>!!add&&!add.hidden&&!add.disabled)(document.querySelector('#terminal-image-add'))")
+        self.view.js(LAYERS[name][0])
+        self.until(LAYERS[name][1])
 
     def to_roster(self):
+        if not self.view.js("document.querySelector('#terminal-sheet').open"):
+            return
         self.view.page.locator('.terminal-close').click()
         self.view.until("history.state===null&&!document.querySelector('#terminal-sheet').open")
 
 
+KEPT = []
+
+
+def drop():
+    while KEPT:
+        KEPT.pop()[0].__exit__(None, None, None)
+
+
+@pytest.fixture(scope='module', autouse=True)
+def close_the_kept_page():
+    yield
+    drop()
+
+
 @contextmanager
-def page():
-    with open_page() as view:
-        yield Back(view)
+def page(alone=False):
+    """The Reader over the roster. Loading takes seconds, so tests share one page until one of them
+    fails; `alone` is for a test that leaves the page different."""
+    if alone:
+        drop()
+    if not KEPT:
+        opened = open_page()
+        KEPT.append((opened, Back(opened.__enter__())))
+    back = KEPT[0][1]
+    try:
+        if not back.view.js("document.querySelector('#terminal-sheet').open"):
+            back.open('reader')
+            back.view.page.locator('[data-id=question]').wait_for()
+        yield back
+    except BaseException:
+        alone = True
+        raise
+    finally:
+        if alone:
+            drop()
 
 
 def test_back_closes_the_sticker_then_the_conversation():
-    with page() as back:
+    with page(alone=True) as back:
         back.view.start_voice()
         back.deck()
         back.press()
@@ -71,6 +130,8 @@ def test_back_closes_the_sticker_then_the_conversation():
         back.press()
         back.shows()
         back.left()
+        back.press()
+        back.view.page.wait_for_url('about:blank')
 
 
 def test_back_closes_an_enlarged_image_before_its_sticker():
@@ -176,27 +237,22 @@ STACKS = ['reader deck', 'reader deck zoom', 'reader push', 'reader attach', 'de
 @pytest.mark.parametrize('stack', STACKS)
 def test_each_stack_closes_from_the_front_with_back_or_its_button(stack):
     names = stack.split()
-    for ways in product(['back', 'button'], repeat=len(names)):
-        with page() as back:
-            view = back.view
-            back.to_roster()
-            shown = lambda: [name for name in names if view.js(LAYERS[name][1])]  # noqa: E731
-            for name in names:
-                view.js(LAYERS[name][0])
-                view.until(LAYERS[name][1])
-                view.page.wait_for_timeout(60)
+    with page() as back:
+        back.to_roster()
+        view = back.view
+        shown = lambda: [name for name in names if view.js(LAYERS[name][1])]  # noqa: E731
+        for ways in product(['back', 'button'], repeat=len(names)):
+            for count, name in enumerate(names, 1):
+                back.open(name)
+                back.enters(count)
             for count, way in zip(reversed(range(len(names))), ways):
                 pushes = view.js('window.pushes')
                 if way == 'back':
                     back.press()
                 else:
                     view.js('q=>document.querySelector(q).click()', LAYERS[names[count]][2])
-                # Long enough for a history step to land and close one layer too many.
-                view.page.wait_for_timeout(200)
-                assert view.page.url.startswith('https://reader.test/'), (ways, names[count])
-                assert shown() == names[:count], (ways, names[count])
+                back.rests(names[:count], shown, (ways, names[count]))
                 assert way == 'button' or view.js('window.pushes') == pushes, (ways, names[count])
-            back.left()
 
 
 @pytest.mark.parametrize('stack', ['deck', 'message', 'reader deck', 'reader push', 'reader', 'message reader'])
@@ -205,20 +261,17 @@ def test_a_sheet_the_browser_closes_itself_leaves_no_extra_back(stack):
     names = stack.split()
     with page() as back:
         back.to_roster()
-        for name in names:
-            back.view.js(LAYERS[name][0])
-            back.view.until(LAYERS[name][1])
-            back.view.page.wait_for_timeout(60)
+        for count, name in enumerate(names, 1):
+            back.open(name)
+            back.enters(count)
         for count in reversed(range(len(names))):
             back.view.page.keyboard.press('Escape')
-            back.view.page.wait_for_timeout(200)
-            assert [name for name in names if back.view.js(LAYERS[name][1])] == names[:count]
+            back.rests(names[:count], lambda: [name for name in names if back.view.js(LAYERS[name][1])])
         assert back.view.js('history.state') is None
-        back.left()
 
 
 def test_the_system_ending_full_screen_leaves_no_extra_back():
-    with page() as back:
+    with page(alone=True) as back:
         back.to_roster()
         back.view.js("document.querySelector('#graph-fullscreen').click()")
         back.view.until("document.documentElement.dataset.graphDisplay==='native'")
@@ -244,7 +297,7 @@ def test_a_reader_opened_just_after_a_sheet_closes_has_its_own_back(wait):
 
 @pytest.mark.parametrize('reader', [True, False])
 def test_a_tapped_sticker_notification_closes_nothing(reader):
-    with page() as back:
+    with page(alone=True) as back:
         if not reader:
             back.to_roster()
         below = ['terminal-sheet'] if reader else []
@@ -260,7 +313,7 @@ def test_a_tapped_sticker_notification_closes_nothing(reader):
 
 
 def test_a_tapped_agent_notification_keeps_what_was_open():
-    with page() as back:
+    with page(alone=True) as back:
         back.to_roster()
         back.view.js("document.querySelector('#message-sheet').showModal()")
         back.view.until('history.state?.orreryLayer')
@@ -275,7 +328,7 @@ def test_a_tapped_agent_notification_keeps_what_was_open():
 
 
 def test_a_reader_over_an_old_entry_still_closes():
-    with page() as back:
+    with page(alone=True) as back:
         back.view.js('()=>{OrreryMobileTerminal.close(true)}')
         back.shows()
         back.view.js("()=>{location.hash='notify=SampleAgent'}")
@@ -286,7 +339,7 @@ def test_a_reader_over_an_old_entry_still_closes():
 
 
 def test_a_reload_leaves_no_extra_back():
-    with page() as back:
+    with page(alone=True) as back:
         back.to_roster()
         back.deck()
         back.view.until('history.state?.orreryLayer')
@@ -327,7 +380,7 @@ def test_readers_side_by_side_work_and_add_no_history(phone):  # noqa: F811
 
 
 def test_a_hidden_demo_check_does_not_hold_back():
-    with page() as back:
+    with page(alone=True) as back:
         back.view.js("""()=>{const box=document.createElement('dialog');box.className='mobile-demo-status';
           box.addEventListener('cancel',event=>event.preventDefault());document.body.append(box);box.showModal()}""")
         back.press()
