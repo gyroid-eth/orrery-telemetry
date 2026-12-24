@@ -1020,6 +1020,10 @@ deliver_worker() {
     fi
     if [[ -n "$body_snippet" && "$body_truncated" == "0" ]]; then
         prompt="ORRERY Mail notification: message${notice_id} from ${from} [${importance}]: ${subject}. Body (complete; no inbox fetch needed): ${body_snippet}"
+        # Text at the caret, such as @name, can open a completion that takes
+        # Enter and rewrites the Mail. A space ends it. A last backslash makes
+        # Enter a line break, even when the CLI drops the space after it.
+        if [[ "$body_snippet" == *\\ ]]; then prompt+=" ⏎"; else prompt+=" "; fi
     elif [[ -n "$body_snippet" ]]; then
         prompt="ORRERY Mail notification: message${notice_id} from ${from} [${importance}]: ${subject}. Body preview: ${body_snippet} ... Call the ORRERY Mail fetch_inbox tool to read the rest."
     else

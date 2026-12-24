@@ -512,6 +512,39 @@ done
     assert "owned_draft" not in last
 
 
+@pytest.mark.parametrize("body, truncated, resumed, end", [
+    ("See @MemberB", "0", "", "Body (complete; no inbox fetch needed): See @MemberB "),
+    ("C:\\work\\", "0", "", "Body (complete; no inbox fetch needed): C:\\work\\ ⏎"),
+    ("Two lines ⏎ ", "0", "", "Two lines ⏎  "),
+    ("See @MemberB", "0", "1", "before you edit.]"),
+    ("See @MemberB", "1", "", "tool to read the rest."),
+    ("", "0", "", "tool to read it."),
+])
+def test_enter_after_a_notice_can_only_send_it(tmp_path, body, truncated, resumed, end):
+    """At the caret, @name opens a completion that takes Enter, and a last backslash makes Enter a line break."""
+    source = WATCHER.read_text(encoding="utf-8")
+    script = _function(source, "state_mark_result") + _function(source, "deliver_worker") + r'''
+set -euo pipefail
+STATE_DIR="$1" STATE_FILE="$1/state.json" TMPDIR="$1" PERSISTENT_DELIVER="$1/missing-headless-helper" TMUX_TIMEOUT=5
+run_to() { shift; "$@"; }
+release_delivery_lease() { :; }
+log() { :; }
+tmux() {
+    case "$1" in
+        list-sessions) echo ProbeAgent ;;
+        capture-pane) echo 'Claude Code' ;;
+        display-message) printf '300|$1|ProbeAgent|1700000000|%%1|400\n' ;;
+        show-options) echo "$RESUMED" ;;
+        submit-input) cp "$3" "$STATE_DIR/pasted" ;;
+    esac
+}
+RESUMED="$4"
+deliver_worker "$1/777.signal" ProbeAgent 777 Sender "fixture" normal 0 "$2" "$3" lease "12:34:56:78"
+'''
+    subprocess.run(["/bin/bash", "-c", script, "fixture", str(tmp_path), body, truncated, resumed], check=True, timeout=12)
+    assert (tmp_path / "pasted").read_text(encoding="utf-8").endswith(end)
+
+
 def test_watcher_retries_late_echo_in_one_worker_under_the_same_lease(tmp_path):
     source = WATCHER.read_text(encoding="utf-8")
     script = _function(source, "state_mark_result") + _function(source, "deliver_worker") + r'''
