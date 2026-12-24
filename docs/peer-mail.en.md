@@ -39,6 +39,7 @@ A connected computer can do more than send mail. Through the relay (`/v1/relay`)
 - With Phone access turned on, even with history off: list and read the Mail of every agent on this computer, message bodies included. Your own phone can read the same Mail.
 - With history turned on: read conversations, previews, documents and the Reader.
 - With input turned on: type into terminals, approve permission prompts, interrupt, and start or exit agents.
+- With no phone settings file (`mobile.json`): start agents, even though input was never turned on. A computer where you turned off Phone access or Send from phone refuses.
 
 So connect only computers you trust as your own. There is no setting yet that narrows this per computer. To disconnect one, see [Remove a computer](#remove).
 
