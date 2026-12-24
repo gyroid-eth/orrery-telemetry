@@ -11137,7 +11137,7 @@ _CLAUDE_MODEL_FIELD = re.compile(
     r"(?: \([\d.]+\s*[MK] context\))?", re.IGNORECASE)
 _CLAUDE_MODEL_MODE = re.compile(r"(?:⏵⏵ (?:auto mode|accept edits) on|⏸ manual mode on)(?:\s.*)?")
 _AGY_MODEL_EFFORT = r"low|medium|high|xhigh|max"
-_AGY_MODEL_ID = r"gemini[- ]\d+(?:\.\d+)?(?:[- ][a-z][a-z0-9]{0,30}){0,4}"
+_AGY_MODEL_ID = r"gemini[- ](?:\d+(?:\.\d+)?|[a-z][a-z0-9]{0,30})(?:[- ][a-z][a-z0-9]{0,30}){0,4}"
 _AGY_MODEL_FOOTER = re.compile(
     r"(?:(?:\? for shortcuts|esc to (?:cancel|interrupt))\s{2,})?"
     r"(?:(?P<mode>auto|plan|accept[- ]edits)\s+·\s+)?"
@@ -11159,8 +11159,9 @@ _AGY_TIMER = re.compile(
 # reads the same row with AGY_SPINNER.
 _AGY_WORK = re.compile(
     r"[⠁-⣿]\s+\S.*(?:\.{3}|…)(?: (?:\d+h )?(?:\d+m )?\d+s)?")
-# During a turn with pending artifacts agy shows this row under the spinner.
-_AGY_TIP = re.compile(r"└ Tip: \S.*")
+# Rows agy shows under the spinner: a tip during a turn with pending artifacts,
+# and a message that waits for the turn.
+_AGY_UNDER_WORK = re.compile(r"└ Tip: \S.*|▸ \S.* \(alt\+m to send immediately\)")
 _CLAUDE_WARNING_START = re.compile(r"( {2,})⚠️?[ \t]+(\S.*)")
 _CLAUDE_CHILD_TASK = re.compile(
     r"  ◯ \S.* (?:\d+h )?(?:\d+m )?\d+s(?: · [↑↓] [\d.,]+[kKmM]? tokens)?")
@@ -12166,12 +12167,12 @@ def _agy_runtime_activity(lines, fenced_rows):
                 or _AGY_WORK.fullmatch(value) or _activity_boundary(value)):
             return None
     del rows[offset:]
-    # A top border, a native timer, and agy's tip row can sit between the
+    # A top border, a native timer, and agy's own rows can sit between the
     # spinner and prompt.
     for index, row in reversed(rows[-5:]):
         if index in fenced_rows:
             break
-        if _AGY_RULE.fullmatch(row.strip()) or index in timers or _AGY_TIP.fullmatch(row):
+        if _AGY_RULE.fullmatch(row.strip()) or index in timers or _AGY_UNDER_WORK.fullmatch(row):
             continue
         if _AGY_WORK.fullmatch(row):
             return "work", row
