@@ -1266,7 +1266,10 @@ def _action_launch_fields(session, program, tree):
     if (not re.fullmatch(r"\$\d+", sid) or not str(server).isdigit()
             or not session.get("created") or not tree or pane not in tree[0]):
         return None
-    provider = _agent_process_pid(pane, tree, program) or pane
+    provider = _agent_process_pid(pane, tree, program)
+    if provider is None and program in harness_runtime.HARNESSES and _agent_process_alive(pane, tree, program) is None:
+        return None  # It may be ending. Its terminal alone would look like another launch.
+    provider = provider or pane
     return (sid, str(server), session["created"], pane, provider, session.get("codex_launch_id", ""))
 
 

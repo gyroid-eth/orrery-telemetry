@@ -145,3 +145,15 @@ def test_many_terminals_that_close_at_different_moments_of_a_slow_check(terminal
         answers = list(pool.map(lambda name: server.do_jump(name, open_terminal=False), names))
     assert [answer.get("action") for answer in answers] == ["resumed"] * len(names)
     assert terminal.resumed == [False] * len(names)
+
+
+@pytest.mark.parametrize("program,executable", [("dsh", "node"), ("hermes", "python3")])
+def test_an_agent_that_ends_during_a_roster_read_does_not_look_like_another_launch(monkeypatch, program, executable):
+    """The process list still has the agent, but its command can no longer be read."""
+    session = {"session_id": "$1", "server_pid": "5", "created": 100, "pane_pid": 10}
+    tree = ({10: "bash", 11: executable}, {10: [11]})
+    monkeypatch.setattr(server, "_NATIVE_COMMAND_CACHE", {11: (time.monotonic(), None)})
+    assert server._agent_process_alive(10, tree, program) is None
+    assert server._action_launch_fields(session, program, tree) is None
+    # A terminal without the agent keeps its own launch.
+    assert server._action_launch_fields(session, program, ({10: "bash"}, {}))[4] == 10
