@@ -311,7 +311,7 @@ function attachment(r,box){
   if(view)closeFile(r.uid);
   else{
    const reading=new AbortController();
-   view=make('div','sticker-file');view.addEventListener('scroll',()=>{if(view.isConnected)view.readTo=view.scrollTop;});view.append(make('p','sticker-notice','Loading…'));
+   view=make('div','sticker-file');view.append(make('p','sticker-notice','Loading…'));
    files.set(r.uid,{view,reading,source:r.source});load(r,view,reading.signal);
   }
   render();
@@ -382,6 +382,7 @@ function render(){
   button('down','Back to Reader',()=>deck.close()));
  const leaving=deck.querySelectorAll('.is-leaving');
  const held=swipe?.on&&swipe,ready=under;edge?.cancel();edge=face=under=swipe=null;
+ for(const view of deck.querySelectorAll('.sticker-file'))view.readTo=view.scrollTop;
  deck.replaceChildren(line);
  const all=rows(),pos=Math.max(0,all.findIndex(r=>r.uid===selected));
  const said=notice||!listing&&all[pos]&&!all[pos].closed&&results.get(all[pos].uid);  // A closed card says it itself.
