@@ -15997,6 +15997,8 @@ def do_switch(body: dict) -> dict:
                 **{key: row.get(key) for key in ("history_binding", "history_session_id", "transcript_path", "history_workspace")},
                 "program": registration["program"], "model": registration["model"]})
             module._atomic_json(past / "registration.json", registration)
+            module.tools_record_path(Path(RUNTIME_DIR), name).unlink(missing_ok=True)  # Another CLI cannot read it.
+            shutil.rmtree(past.parent.with_name(f"{name}.agy-config"), ignore_errors=True)  # A PC that went down leaves it, and Antigravity then refuses to start.
             _set_claude_mail_retired(name, registration, retired=False)  # The Antigravity launcher does not do this itself.
             result = do_spawn(launch)
             _settle_switch(past, started=result.get("ok") is True)

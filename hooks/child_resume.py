@@ -1269,6 +1269,8 @@ def permission_selection(runtime_dir: Path, state: dict, history_session_id: str
     if not os.path.lexists(record):
         return None
     saved = json.loads(_read_private(record, 'saved tools selection', 4096))
+    if isinstance(saved, dict) and set(saved) == {'version', 'base', 'tools'}:
+        return None  # This agent was on Codex before; its launch now has its own selection.
     if (not isinstance(saved, dict) or saved.get('version') != 1
             or saved.get('agent_id') != state['agent_id']
             or saved.get('history_session_id') != history_session_id

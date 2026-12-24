@@ -109,6 +109,82 @@ def test_a_failed_start_puts_everything_back(closed):
     assert server.past_conversations(NAME) == [] and closed.transcript.read_text() == "the earlier conversation\n"
 
 
+@pytest.fixture
+def travelling(closed, monkeypatch):
+    """One agent whose tools record is written as each real launcher writes it, and read by the real reader."""
+    record, world = child_resume.tools_record_path(closed.runtime, NAME), closed
+    world.now, world.sid, world.record = world.program, SID, record
+    spec = {"base": "default", "tools": {"browser_mode": "off", "screen_off": True}}
+    tools = server._child_tools_module()
+
+    def material(*_a, **_k):
+        if world.now == "codex-cli":
+            saved = tools.read_codex_record(str(record))
+        elif world.now == "claude-code":
+            saved = None
+        else:
+            saved = (child_resume.permission_selection(world.runtime, {**world.state, "agent_name": NAME}, world.sid) or {}).get("selection")
+        return None, None, world.state, None, saved or spec, "/work/folder"
+
+    def opened(program, sid):
+        world.now, world.sid = program, sid
+        if program == "codex-cli":
+            tools.write_codex_record(str(record), spec)
+
+    def changed():  # The person changes this agent's tools; its record then names this conversation.
+        if world.now not in ("claude-code", "codex-cli"):
+            child_resume._atomic_json(record, {"version": 1, "agent_id": 73, "history_session_id": world.sid, "selection": spec})
+
+    def spawn(payload):
+        if payload.get("dry_run"):
+            return {"ok": True, "provider": payload["provider"]}
+        world.spawned.append(payload)
+        assert not (world.runtime / "child-agents" / f"{NAME}.agy-config").exists()  # Antigravity does not start over an old one.
+        if world.answer["ok"]:
+            opened(dict(zip(TARGETS, PROGRAMS))[world.target], f"conversation-{len(world.spawned)}")
+        return dict(world.answer)
+
+    def go(target, **answer):
+        world.target, world.answer = target, answer or {"ok": True}
+        return world.switch(target, history_session_id=world.sid)
+    world.opened, world.changed, world.go = opened, changed, go
+    monkeypatch.setattr(server, "_permission_resume_material", material)
+    monkeypatch.setattr(server, "lookup_agent", lambda _name: {"history_session_id": world.sid})
+    monkeypatch.setattr(server, "_resume_registration", lambda *_a: {
+        "agent_name": NAME, "agent_id": 73, "program": world.now, "project_key": "/p"})
+    monkeypatch.setattr(server, "do_spawn", spawn)
+    return world
+
+
+@pytest.mark.parametrize("closed", ["claude-code"], indirect=True)
+@pytest.mark.parametrize("tools_changed", [False, True])
+def test_one_agent_goes_through_every_pair_in_a_row(travelling, tools_changed):
+    names = list(TARGETS)
+    order = [name for i, first in enumerate(names) for name in (first, *(x for later in names[i + 1:] for x in (first, later)))] + names[:1]
+    assert set(zip(order, order[1:])) == {(a, b) for a in names for b in names} and len(order) == 26
+    for old, new in zip(order, order[1:]):
+        if tools_changed:
+            travelling.changed()
+        (travelling.runtime / "child-agents" / f"{NAME}.agy-config" / ".agents").mkdir(parents=True)  # The PC went down here.
+        before = travelling.record.read_bytes() if travelling.record.exists() else None
+        assert not travelling.go(new, ok=False, error="fixture failure")["ok"]
+        assert (travelling.record.read_bytes() if travelling.record.exists() else None) == before, (old, new)
+        result = travelling.go(new)
+        assert result["ok"], (old, new, result)
+        assert travelling.record.exists() == (new == "codex"), (old, new)
+
+
+@pytest.mark.parametrize("closed", ["antigravity", "dsh", "hermes"], indirect=True)
+def test_an_agent_that_still_has_the_record_of_codex_can_be_switched(travelling):
+    travelling.opened("codex-cli", SID)
+    travelling.now = travelling.program
+    assert travelling.go("claude")["ok"]
+    travelling.opened(travelling.program, "own")
+    travelling.changed()
+    travelling.sid = "another"  # A record of another conversation is still refused.
+    assert "different launch" in travelling.go("claude")["error"]
+
+
 def test_looking_first_names_what_changes_and_starts_nothing(closed):
     looser = closed.program != "codex-cli"  # A child of Codex never asks; the others do.
     result = closed.switch(check_only=True)
