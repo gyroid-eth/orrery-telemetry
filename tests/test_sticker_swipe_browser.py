@@ -86,17 +86,18 @@ class Deck:
 def test_swiping_goes_on_and_back_and_stops_at_the_ends(phone):  # noqa: F811
     deck = Deck(phone, detail='A longer explanation. ' * 12)
     deck.swipe(-150, end=False)
-    deck.shot(f'phone-swipe-{deck.js("innerWidth")}')
     # The sticker is under the finger, and the next one shows beneath it.
     # Chrome draws a fast finger a little ahead of its last report.
-    deck.wait("parseFloat(getComputedStyle(%s).translate)<-130" % CARD)  # The last move may still be on its way.
+    deck.wait("parseFloat(getComputedStyle(%s).translate)<-130" % CARD)
     assert deck.js("parseFloat(getComputedStyle(%s).translate)" % CARD) > -175
+    deck.shot(f'phone-swipe-{deck.js("innerWidth")}')  # A move still on its way would arrive at half its place.
     assert deck.js("document.querySelector('.sticker-loose h3').textContent") == 'Question 2?'
     assert deck.js("document.querySelector('.sticker-deck').scrollLeft") == 0
     deck.touch('touchEnd')
     assert deck.question() == 'Question 2?'  # At once, while the old one is still leaving.
     deck.swipe(-150)
-    assert deck.question() == 'Question 3?' and deck.place() == '3 / 3'
+    deck.wait("%s.querySelector('h3').textContent==='Question 3?'" % CARD)
+    assert deck.place() == '3 / 3'
     deck.rest()
     deck.swipe(-200, end=False)
     assert -48 <= deck.js("parseFloat(getComputedStyle(%s).translate)" % CARD) < -20
