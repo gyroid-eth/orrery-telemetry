@@ -548,15 +548,21 @@ def test_a_long_quiet_wait_stays_connected(capsys, monkeypatch):
     monkeypatch.setattr(mobile_voice, 'SILENT_SECONDS', .5)
     monkeypatch.setattr(mobile_voice, 'COCKPIT_SILENT_SECONDS', 4)
     sound = bytes([130, 254]) + (641).to_bytes(2, 'big') + bytes(645)
-    cockpit_got = 0
+    sent = cockpit_got = 0
     with tunnel() as (phone, cockpit, thread):
-        # Only the microphone is heard, for three times the limit of the phone.
+        # Only the microphone is heard, for three times the limit of the phone. Time it by
+        # the clock: a short sleep can take several times longer on a busy machine.
         cockpit.settimeout(1)
-        for _ in range(75):
+        until = time.monotonic() + 3 * mobile_voice.SILENT_SECONDS
+        while time.monotonic() < until:
             phone.sendall(sound)
-            cockpit_got += len(cockpit.recv(65536))
+            sent += len(sound)
+            while cockpit_got < sent:
+                data = cockpit.recv(65536)
+                assert data, 'the voice ended while the microphone was heard'
+                cockpit_got += len(data)
             time.sleep(.02)
-        assert thread.is_alive() and cockpit_got > 70 * len(sound)
+        assert thread.is_alive() and cockpit_got == sent
         reply = bytes([129, 2]) + b'{}'
         cockpit.sendall(reply)
         phone.settimeout(1)
