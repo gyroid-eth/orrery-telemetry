@@ -6,7 +6,7 @@ if(location.pathname!=='/')return;
 const make=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls;if(text!=null)e.textContent=text;return e;};
 const icons={note:'M4 4h16v11l-5 5H4zM15 20v-5h5M8 9h8M8 13h3',down:'M5 9l7 7 7-7',
  close:'M6 6l12 12M6 18L18 6',send:'M12 20V4M5 11l7-7 7 7',back:'M15 5l-7 7 7 7',
- next:'M9 5l7 7-7 7',file:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',reader:'M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3zM12 7v14',list:'M4 6h16M4 12h16M4 18h16'};
+ next:'M9 5l7 7-7 7',file:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',copy:'M9 9h11v11H9zM5 15H4V4h11v1',reader:'M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3zM12 7v14',list:'M4 6h16M4 12h16M4 18h16'};
 function button(icon,label,fn){
  const el=make('button','sticker-action');el.type='button';el.title=label;el.setAttribute('aria-label',label);
  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
@@ -17,7 +17,7 @@ const pill=make('div','sticker-pill'),deck=make('dialog','sticker-deck'),reader=
 deck.setAttribute('aria-label','Stickers');pill.hidden=true;document.body.append(pill,deck);
 const sources=new Map(),drafts=new Map(),operations=new Map(),files=new Map();
 let fresh=null,selected=null,listing=false,busy=false,previous='',loading=false,notice='';
-const total=()=>Array.from(sources.values()).reduce((n,s)=>n+s.count,0);
+const total=()=>Array.from(sources.values()).reduce((n,s)=>n+s.count+s.rows.filter(r=>r.closed).length,0);
 const stale=()=>Array.from(sources.values()).some(s=>s.stale&&s.count);
 const title=()=>String(total())+(stale()?' · Stale':'');
 function mount(){
@@ -135,6 +135,11 @@ function visit(name){
 function valid(row){return row&&/^[a-f0-9]{32}$/.test(row.key)&&Number.isSafeInteger(row.revision)
  &&(row.created==null||Number.isSafeInteger(row.created))&&typeof row.name==='string'&&/^[A-Za-z0-9_-]{0,32}$/.test(row.name)
  &&typeof row.question==='string'&&row.question.length<=240&&(!row.detail||typeof row.detail==='string'&&row.detail.length<=480);}
+/* A written reply outlives its sticker, which its sender may close first. A row past the page read is only unlisted. */
+function keep(s,listed,before){
+ return listed.concat(s.rows.filter(old=>drafts.get(old.uid)?.trim()&&!listed.some(r=>r.uid===old.uid))
+  .map(r=>({...r,closed:r.closed||before==null||r.revision>=before})));
+}
 async function read(s,more=false){
  if(s.offline)return;
  if(s.pending)return s.pending;
@@ -155,7 +160,7 @@ async function read(s,more=false){
    }
    if(page.revision<s.rev){s.stale=true;return;}
    const incoming=page.items.map(r=>bind(s,r));
-   s.rows=more?s.rows.concat(incoming):incoming;s.rev=page.revision;s.count=page.count;
+   s.rows=more?s.rows.concat(incoming):keep(s,incoming,page.before);s.rev=page.revision;s.count=page.count;
    for(const [id,file] of files)if(file.source===s&&!s.rows.some(r=>r.uid===id))closeFile(id);
    if(fresh?.source===s&&!s.rows.some(r=>r.uid===fresh.uid))fresh=null;
    s.before=page.before;s.writable=page.writable===true;s.stale=false;
@@ -180,14 +185,14 @@ function observe(stats,name=''){
  if(!changed&&s.count===stats.count&&!s.stale)return;
  const prior=s.rev,wasStale=s.stale;
  s.rev=stats.revision;s.count=stats.count;s.stale=wasStale&&s.rows.length>0;
- if(!s.count){s.rows=[];s.before=null;if(fresh?.source===s)fresh=null;}
+ if(!s.count){s.rows=keep(s,[]);s.before=null;if(fresh?.source===s)fresh=null;}
  if(fresh?.source===s&&changed)fresh=null;
  badge();
  if((deck.open||arrival)&&!loading&&!busy)read(s).then(()=>{
   if(sources.get(name)!==s)return;
   if(arrival&&s.rows[0]?.revision>prior)fresh=s.rows[0];
   badge();
-  if(deck.open&&!busy&&(wasStale||listing||!selected||!rows().some(r=>r.uid===selected)||s.stale))render();
+  if(deck.open&&!busy&&(wasStale||listing||!selected||!rows().some(r=>r.uid===selected&&!r.closed)||s.stale))render();
  });
 }
 function peers(machines){
@@ -208,6 +213,15 @@ async function open(){
  await Promise.all(Array.from(sources.values(),s=>read(s)));
  loading=false;render();badge();
 }
+function remove(r){
+ drafts.delete(r.uid);operations.delete(r.uid+'reply');closeFile(r.uid);selected=null;
+ r.source.rows=r.source.rows.filter(x=>x.uid!==r.uid);
+}
+function discard(r){
+ if(busy)return;
+ remove(r);notice='';badge();render();
+ if(!total()&&deck.open)deck.close();
+}
 async function act(r,action){
  if(busy||r.source.stale||r.source.offline||!r.source.writable||sources.get(r.source.name)!==r.source)return;
  const text=drafts.get(r.uid)||'';
@@ -223,11 +237,16 @@ async function act(r,action){
   const receipt=await result.json();
   if(sources.get(r.source.name)!==r.source)throw Error();
   if(result.status!==receipt.status||![200,409].includes(result.status))throw Error();
+  const s=r.source,unsent=!result.ok&&action==='reply';
   notice=result.ok?(action==='reply'?'Reply sent':'Dismissed'):'Updated elsewhere';
-  drafts.delete(r.uid);operations.delete(id);closeFile(r.uid);selected=null;
-  const s=r.source;s.rows=s.rows.filter(x=>x.uid!==r.uid);
-  if(result.ok)s.count=Math.max(0,s.count-1);
+  operations.delete(id);
+  if(unsent){r.closed=true;selected=r.uid;}
+  else{
+   remove(r);
+   if(result.ok&&!r.closed)s.count=Math.max(0,s.count-1);
+  }
   await read(s);
+  if(unsent)notice='Not sent';
  }catch{notice='Unconfirmed · Retry';}
  busy=false;badge();render();
  if(!total()&&deck.open)deck.close();
@@ -295,21 +314,28 @@ function card(r,compact){
  if(stamp)label.append(make('time','sticker-created',stamp));
  line.append(label);box.append(line);
  if(compact){
+  if(r.closed)label.append(make('small','',operations.has(r.uid+'reply')?' · Unconfirmed':' · Not sent'));
   label.append(make('span','sticker-summary',r.question));
   box.onclick=()=>{listing=false;selected=r.uid;render();};return box;
  }
  if(r.name&&!s.stale&&window.OrreryMobileTerminal?.available())line.append(button('reader','Open sender Reader',()=>visit(r.name+(s.name?'@'+s.name:''))));
  const locked=busy||s.stale||s.offline||!s.writable;
- const dismiss=button('close','Dismiss without replying',()=>act(r,'dismiss'));dismiss.disabled=locked;line.append(dismiss);
+ // Without a receipt the same operation can be sent again: the server tells whether it arrived.
+ const closed=r.closed,unsent=closed&&!operations.has(r.uid+'reply');
+ const dismiss=closed?button('close','Discard reply',()=>discard(r)):button('close','Dismiss without replying',()=>act(r,'dismiss'));
+ dismiss.disabled=closed?busy:locked;line.append(dismiss);
  box.append(make('h3','',r.question));
  if(r.detail)box.append(make('p','',r.detail));
  if(r.file)attachment(r,box);
  const field=make('div','sticker-field'),input=make('input','');
- input.type='text';input.placeholder=locked&&!busy?'Read only':'Reply…';input.disabled=locked;
+ input.type='text';input.placeholder=locked&&!busy?'Read only':'Reply…';input.disabled=locked&&!closed;input.readOnly=Boolean(closed);
  input.setAttribute('aria-label','Reply');input.autocomplete='off';input.maxLength=2000;input.value=drafts.get(r.uid)||'';
  let composing=false;
- const send=button('send','Send reply',()=>{if(!composing)act(r,'reply');});
- function sync(){send.disabled=locked||composing||!input.value.trim();}
+ const note=make('p','sticker-unsent',unsent?'Closed · Not sent':'Unconfirmed · Retry');if(closed)box.append(note);
+ const send=unsent?button('copy','Copy reply',async()=>{
+  try{await navigator.clipboard.writeText(input.value);note.textContent='Not sent · Copied';}catch{input.select();}
+ }):button('send','Send reply',()=>{if(!composing)act(r,'reply');});
+ function sync(){send.disabled=!unsent&&locked||composing||!input.value.trim();}
  input.oncompositionstart=()=>{composing=true;sync();};input.oncompositionend=()=>{composing=false;sync();};
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)e.preventDefault();};
  input.oninput=()=>{drafts.set(r.uid,input.value);operations.delete(r.uid+'reply');sync();};
@@ -322,10 +348,11 @@ function render(){
   button('down','Back to Reader',()=>deck.close()));
  const reading=deck.querySelector('.sticker-file'),top=reading?.scrollTop;
  deck.replaceChildren(line);
- const all=rows();
+ const all=rows(),pos=Math.max(0,all.findIndex(r=>r.uid===selected));
+ if(!listing&&all[pos]?.closed)notice='';  // The card says it, next to the reply.
  if(notice||loading||!all.length)deck.append(make('p','sticker-notice',loading?'Loading…':notice||(stale()?'Offline':'No stickers')));
  if(loading||!all.length)return;
- const pos=Math.max(0,all.findIndex(r=>r.uid===selected));selected=all[pos].uid;
+ selected=all[pos].uid;
  const rail=make('div','sticker-line sticker-rail');
  const step=delta=>{selected=all[(pos+delta+all.length)%all.length].uid;notice='';render();};
  if(listing){
