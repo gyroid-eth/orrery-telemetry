@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -85,10 +87,19 @@ def test_isolated_defaults_ignore_all_legacy_environment_names(
         monkeypatch.delenv(name, raising=False)
     for name, value in LEGACY_ENV.items():
         monkeypatch.setenv(name, value)
+    # The module fixes its default paths when it is imported. Another test file can have
+    # imported it under its own temporary HOME, so read it again under this test's HOME.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    spec = importlib.util.find_spec("agentstack_mail.config")
+    assert spec is not None and spec.loader is not None
+    fresh = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, fresh)
+    spec.loader.exec_module(fresh)
 
     config, settings = _load_settings()
 
     try:
+        assert config is fresh
         assert settings.http.port == ISOLATION_DEFAULTS.port
         assert settings.http.path == ISOLATION_DEFAULTS.mcp_path == "/mcp"
         assert _sqlite_path(settings.database.url) == Path(
