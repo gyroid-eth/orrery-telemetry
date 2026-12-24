@@ -18623,8 +18623,12 @@ def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[tuple[str, int] |
         return None, missing
     if type(parent_id) is not int or parent_id <= 0:
         return None, f"remote parent Mail upgrade required on machine '{label}'"
+    # A project-scope dashboard row has no mail_agent_id at all, so Peer Mail puts
+    # the name in ``id``; the recipient lookup alone supplies the number then.
+    # Instance-scope rows always carry the field, null while unbound.
     if not any(isinstance(row, dict) and row.get("name") == canonical_name
-               and str(row.get("mail_agent_id") or row.get("id")) == str(parent_id) for row in agents):
+               and ("mail_agent_id" not in row and row.get("id") == canonical_name
+                    or str(row.get("mail_agent_id") or row.get("id")) == str(parent_id)) for row in agents):
         return None, missing
     return (f"{canonical_name}@{peer['label']}", parent_id), None
 

@@ -282,6 +282,60 @@ def test_peer_parent_requires_matching_registration_id(monkeypatch, recipient_id
     assert parent is None and error
 
 
+def _check_remote_parent(monkeypatch, rows, recipient):
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {"peers": {"peer-b": {"label": "peer-b"}}})
+    monkeypatch.setattr(server, "_mtls_get_peer_agents", lambda *args: {
+        "machine_label": "peer-b", "roster_observed": True, "roster_stale": False, "agents": rows,
+    })
+
+    def lookup(*args):
+        if isinstance(recipient, str):
+            raise server._PeerSnapshotError(404, recipient, code=recipient)
+        return recipient
+
+    monkeypatch.setattr(server, "_mtls_get_peer_recipient", lookup)
+    return server._resolve_peer_spawn_parent("Lead", "peer-b")
+
+
+def test_peer_parent_row_without_a_number_takes_the_recipient_id(monkeypatch):
+    parent, error = _check_remote_parent(monkeypatch, [{"name": "Lead", "id": "Lead"}], {"name": "Lead", "id": 7})
+    assert error is None and parent == ("Lead@peer-b", 7)
+
+
+@pytest.mark.parametrize("row", [
+    {"name": "Lead", "id": "8"},
+    {"name": "Lead", "id": "lead"},
+    {"name": "Lead", "id": "Other"},
+    {"name": "Lead"},
+    {"name": "Lead", "id": "Lead", "mail_agent_id": 8},
+    # Instance scope reports an unbound row with the field present and empty.
+    {"name": "Lead", "id": "Lead", "mail_agent_id": None},
+    {"name": "Lead", "id": "Lead", "mail_agent_id": ""},
+    {"name": "Lead", "id": "Lead", "mail_agent_id": 0},
+    {"name": "Lead", "id": "Lead", "mail_agent_id": "seven"},
+])
+def test_peer_parent_rejects_any_other_unmatched_row(monkeypatch, row):
+    parent, error = _check_remote_parent(monkeypatch, [row], {"name": "Lead", "id": 7})
+    assert parent is None and error
+
+
+@pytest.mark.parametrize("rows, recipient", [
+    ([], {"name": "Lead", "id": 7}),
+    ([{"name": "Other", "id": "Other"}], {"name": "Lead", "id": 7}),
+    ([{"name": "Lead", "id": "Lead", "retired": True}], {"name": "Lead", "id": 7}),
+    ([{"name": "Lead", "id": "Lead", "category": "retired"}], {"name": "Lead", "id": 7}),
+    ([{"name": "Lead", "id": "Lead", "program": "peer-mail"}], {"name": "Lead", "id": 7}),
+    ([{"name": "Lead", "id": "Lead"}], "RECIPIENT_NOT_FOUND"),
+    ([{"name": "Lead", "id": "Lead"}], "AMBIGUOUS_RECIPIENT"),
+    ([{"name": "Lead", "id": "Lead"}], "AGENT_RETIRED"),
+    ([{"name": "Lead", "id": "Lead"}], {"name": "lead", "id": 7}),
+    ([{"name": "Lead", "id": "Lead"}], {"name": "Lead", "id": None}),
+])
+def test_peer_parent_without_a_number_keeps_the_other_refusals(monkeypatch, rows, recipient):
+    parent, error = _check_remote_parent(monkeypatch, rows, recipient)
+    assert parent is None and error
+
+
 def test_older_mail_cannot_silently_drop_remote_parent(monkeypatch):
     monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
     monkeypatch.setattr(server, "_mcp_tool_parameters", lambda method: {"name", "registration_token"})
