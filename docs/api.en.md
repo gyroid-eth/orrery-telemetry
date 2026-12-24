@@ -353,7 +353,7 @@ For running Claude Code and Codex CLI, the roster and graph prefer an observatio
 | `browser_use` | Boolean or `null` | Recorded browser selection or an enabled Chrome MCP configuration. Conversation-only Claude sessions use the choice for that launch. |
 | `parent_state` | `child`, `top`, or `null` | Explicit tmux parent metadata, records tied to the launch, or a verified persistent profile. |
 | `parent_agent` | Parent name or `null` | Populated for a child with a verified parent name. |
-| `open_stickers` | `{count, since}` or `null` | Unanswered stickers this agent sent, and the UTC epoch second of the oldest one. None waiting is `count: 0`, `since: null`. `null` means unreadable, not zero. Running rows carry it; a stopped row carries it only while a sticker is waiting. The sticker text is not included. |
+| `open_stickers` | `{count, since}` or `null` | Unanswered stickers this agent sent, and the UTC epoch second of the oldest one. None waiting is `count: 0`, `since: null`. `null` means unreadable, not zero. Running rows carry it; a stopped row carries it only while a sticker is waiting. The sticker text is not included. If a running row from a paired computer lacks this field, that computer runs an earlier version. |
 
 The next roster refresh reports permission changes for `orrery-screen`. Other permissions describe launch configuration. Connection status and OS grants are outside this check.
 

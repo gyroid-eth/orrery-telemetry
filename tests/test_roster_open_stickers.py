@@ -64,6 +64,26 @@ def test_each_harness_gets_its_own_count_and_oldest_time(mail, scope, number):
     assert rows(1, 2, 3, 4, 5)[number - 1] == {"count": 1, "since": 300}
 
 
+@pytest.mark.parametrize("display", ["shown", "unsent", "unconfirmed"])
+def test_time_and_the_screen_never_close_a_sticker(mail, scope, display):
+    ask(mail, 1, "old", 200)
+    ask(mail, 1, "closed", 100)
+    with sqlite3.connect(mail) as db:
+        db.execute("UPDATE sticker_requests SET display_status=?", (display,))
+        db.execute("UPDATE sticker_requests SET state='dismissed' WHERE request_id='closed'")
+    ask(mail, 2, "new", 300)  # Writing the ledger does not prune the old one.
+    assert rows(1, 2, 3)[:3] == [{"count": 1, "since": 200}, {"count": 1, "since": 300}, NONE]
+
+
+def test_a_revoked_sender_has_nothing_to_answer(mail, scope):
+    ask(mail, 1, "one", 200)
+    ask(mail, 2, "two", 200)
+    with sqlite3.connect(mail) as db:
+        db.execute("UPDATE agents SET credential_generation=2 WHERE id=1")
+        db.execute("UPDATE agents SET retired_at='2026-01-01' WHERE id=2")
+    assert rows(1, 2)[:2] == [NONE, NONE]
+
+
 def test_a_stopped_sender_keeps_its_waiting_sticker(mail, scope):
     assert rows(1) == [NONE] + ["absent"] * 4  # No sticker was ever sent, so there is no ledger yet.
     ask(mail, 2, "one", 200)
