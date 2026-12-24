@@ -1856,8 +1856,11 @@ def test_stopped_rows_stay_cached_when_the_running_codex_catalog_changes(mixed_r
         roster()
 
 
-def test_six_hundred_stopped_agents_reuse_cards_and_read_settings_once(roster_world, monkeypatch, caplog):
+# Pull requests run this file on Ubuntu only, so the macOS branches are checked there too.
+@pytest.mark.parametrize("platform", sorted({sys.platform, "darwin"}))
+def test_six_hundred_stopped_agents_reuse_cards_and_read_settings_once(roster_world, monkeypatch, caplog, platform):
     _, runtime, _, _ = roster_world(600)
+    monkeypatch.setattr(sys, "platform", platform)
     _clear_roster_caches()
     card = server._agent_card_fields
     calls = []
@@ -1881,7 +1884,8 @@ def test_six_hundred_stopped_agents_reuse_cards_and_read_settings_once(roster_wo
         cold = json.loads(server._AgentsAnswer(30).body(""))
         cold_elapsed = time.perf_counter() - start
         assert len(cold["agents"]) == 608 and calls.count(False) == 600
-        assert len(config_reads) == (0 if sys.platform == "darwin" else 1)
+        # Every platform needs the MCP definitions for the resume forecast: one read for all 600.
+        assert config_reads == [os.environ["AGENTSTACK_CLAUDE_JSON"]]
 
         warm_elapsed = []
         for i in range(3):
