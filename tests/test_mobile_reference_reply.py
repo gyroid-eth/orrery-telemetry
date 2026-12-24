@@ -1,6 +1,7 @@
 """Selected references use the existing one-line prepare/confirm transport."""
 import base64
 import json
+import time
 import os
 from pathlib import Path
 
@@ -313,13 +314,27 @@ def test_history_reset_blocks_reference_and_keeps_draft(phone,when):
     assert js("document.querySelector('#terminal-text').value")=='Keep this draft.'
 
 
-def test_pane_revision_change_blocks_reference(phone):
+@pytest.mark.parametrize('agent',['same','another'])
+def test_only_another_agent_blocks_the_reference(phone,agent):
     client,js,wait,state=setup(phone)
     stage(client,js,wait);draft(js,'Check this part.')
-    state['targets']=[dict(choice='fixture-choice',name='SampleAgent',pane_label='Window 0 · pane 0',revision='new-revision')]
+    state['targets']=[dict(choice='fixture-choice',name='SampleAgent',pane_label='Window 0 · pane 0',revision='new-revision',
+                           **({} if agent=='same' else dict(mail_instance_id='b'*32,mail_agent_id=8)))]
     js("document.dispatchEvent(new Event('visibilitychange'))")
-    wait("document.querySelector('.terminal-input-error')?.textContent.includes('changed')")
-    assert js("document.querySelector('#terminal-review').disabled")
+    if agent=='same':
+        state['calls'].clear()
+        deadline=time.monotonic()+15
+        while sum(op=='preview' for op,_ in state['calls'])<2:
+            assert time.monotonic()<deadline,'the resized pane is no longer read'
+            time.sleep(.05)
+        wait("document.querySelector('#terminal-review')?.disabled===false")
+        js("document.querySelector('#terminal-review').click()")
+        wait("document.querySelector('.reader-review')!==null")
+        assert [body['revision'] for op,body in state['calls'] if op=='prepare']==['new-revision']
+        assert 'Check this part.' in state['draft'] and state['draft']!='Check this part.'
+        return
+    wait("document.querySelector('.terminal-message')?.textContent.includes('Pane changed')")
+    assert js("document.querySelector('#terminal-review').disabled&&document.querySelector('.reader-reference-card')!==null")
     assert not any(op in {'prepare','commit'} for op,_ in state['calls'])
 
 

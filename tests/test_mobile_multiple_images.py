@@ -191,7 +191,7 @@ def test_failure_in_second_image_stops_batch_and_retains_first(phone):
     assert state['draft'] == "Compare these [image: '"+state['image_paths'][0]+"']"
 
 
-@pytest.mark.parametrize('change', ['close', 'revision'])
+@pytest.mark.parametrize('change', ['close', 'agent'])
 def test_second_upload_cannot_restore_attachments_after_target_change(phone, change):
     _, js, wait, state = phone
     start(js, wait, state)
@@ -205,10 +205,12 @@ def test_second_upload_cannot_restore_attachments_after_target_change(phone, cha
     if change == 'close':
         js("OrreryMobileTerminal.close()")
     else:
-        state['targets'] = [dict(choice='fixture-choice', name='SampleAgent', pane_label='Window 0 · pane 0', revision='changed-revision')]
+        state['targets'] = [dict(choice='fixture-choice', name='SampleAgent', pane_label='Window 0 · pane 0', revision='changed-revision', mail_instance_id='b'*32, mail_agent_id=8)]
         wait("document.querySelector('.terminal-message').textContent.includes('Pane changed')", 8)
     js("releaseImage();new Promise(resolve=>setTimeout(resolve,100))")
     assert len(uploads(state)) == 2
-    assert js("attachmentURLs.every(url=>revokedURLs.includes(url))")
-    assert js("document.querySelectorAll('.reader-image-thumb').length") == 0
+    # The finished image stays with the unsent draft; closing drops it.
+    kept = int(change == 'agent')
+    assert js("attachmentURLs.length") == 1 and js("revokedURLs.length") == 1 - kept
+    assert js("document.querySelectorAll('.reader-image-thumb').length") == kept
     assert not any(op in {'prepare', 'commit'} for op, _ in state['calls'])

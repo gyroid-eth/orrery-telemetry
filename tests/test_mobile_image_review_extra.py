@@ -30,7 +30,7 @@ def test_late_upload_is_not_applied_after_revision_change(phone):
     wait("document.querySelector('#terminal-image-add')?.hidden===false")
     js("window.realFetch=fetch;window.releaseImage=null;window.fetch=async(...a)=>{const r=await realFetch(...a);if(String(a[0]).endsWith('/image')&&JSON.parse(a[1].body).image!==null)return new Promise(resolve=>releaseImage=()=>resolve(r));return r}")
     attach(js);wait('releaseImage!==null')
-    state['targets']=[dict(choice='fixture-choice',name='SampleAgent',pane_label='Window 0 · pane 0',revision='changed-revision')]
+    state['targets']=[dict(choice='fixture-choice',name='SampleAgent',pane_label='Window 0 · pane 0',revision='changed-revision',mail_instance_id='b'*32,mail_agent_id=8)]
     wait("document.querySelector('#terminal-sheet').innerText.includes('Pane changed')",8)
     js('releaseImage();void 0')
     wait("document.querySelector('.reader-image-thumb')===null")

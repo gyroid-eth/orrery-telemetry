@@ -1738,14 +1738,14 @@ def test_input_bar_discards_old_confirmation_when_target_changes(phone,change):
     wait("document.querySelector('.reader-input-bar .terminal-exact')!==null")
     if change=='revision':
         state['targets'][0]['revision']='changed-revision'
-        wait("document.querySelector('.reader-review')===null&&document.querySelector('#terminal-sheet').innerText.includes('Pane changed')",8)
+        wait("document.querySelector('.reader-review')===null&&document.querySelector('#terminal-sheet').innerText.includes('Review input again')",8)
     else:
         js("document.querySelector('.reader-input-target').click()")
         wait("document.querySelector('.terminal-choices')!==null")
         js("document.querySelectorAll('.terminal-choices button')[1].click()")
         wait("document.querySelector('#terminal-text')?.disabled===false")
         assert js("document.querySelector('.reader-input-target').innerText==='Window 2 · pane 2 ⌄'")
-    assert js("document.querySelector('#terminal-text').value===''")
+    assert js("document.querySelector('#terminal-text').value")==('Discard this old confirmation' if change=='revision' else '')
     assert any(op=='cancel' for op,_ in state['calls'])
     assert not any(op=='commit' for op,_ in state['calls'])
 
@@ -1870,7 +1870,7 @@ def test_refresh_panes_after_a_pane_change_keeps_the_reading_position(phone):
         list.scrollTop=300;list.dispatchEvent(new Event('scroll'));window.__list=list;""")
     # Only a pane that was verified once can change: Stop needs its first preview.
     wait("document.querySelector('#terminal-stop')?.hidden===false")
-    state['targets'][0]['revision'] = 'changed-revision'
+    state['targets'][0].update(revision='changed-revision', mail_instance_id='b' * 32, mail_agent_id=8)
     wait("document.querySelector('.reader-pane-recovery')!==null", 8)
     top = js('__list.scrollTop')
     js("document.querySelector('.reader-pane-recovery').click()")

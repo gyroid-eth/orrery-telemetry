@@ -1648,8 +1648,8 @@ function cancelIntent(){
  // Best effort cancellation never retries commit, and keeps no text or preview.
  request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000,old.mode==='steer').catch(()=>{});
 }
-function stop(why='reader'){if(voice?.active())voice.close('Recipient changed',why);sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
-function clear(){if(!voice?.active())voice?.close();keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;fastIdentityController?.abort();fastIdentityController=null;fastIdentityAttempted=null;pendingSavedIdentity=null;verifiedByLive=null;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';baseName='';relayPrefix='';remoteMachine=null;capability=localCapability;selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
+function stop(why='reader'){if(voice?.active())voice.close('Recipient changed',why);sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;paused=false;checkingView=false;generation++;}
+function clear(){if(!voice?.active())voice?.close();keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;fastIdentityController?.abort();fastIdentityController=null;fastIdentityAttempted=null;pendingSavedIdentity=null;verifiedByLive=null;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';baseName='';relayPrefix='';remoteMachine=null;capability=localCapability;selector=null;choices=[];choice=null;target=null;dropDraft();output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
  if(!keepView){restoreView=null;forgetView();}
@@ -1715,7 +1715,7 @@ async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=
 }
 async function list(){
  if(busy()||phase==='unknown'||!identityVerified())return;
- stop('pane');cancelIntent();choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;phase='loading';message='';render();
+ stop('pane');cancelIntent();if(!draftKept)dropDraft();choices=[];choice=null;target=null;output='';preview=null;previewOK=false;phase='loading';message='';render();
  const g=generation,controller=new AbortController();operationController=controller;
  try{
   const next=await readCapability(controller);
@@ -1802,7 +1802,10 @@ function terminalText(pre,value){
 }
 function choose(value){
  if(busy()||phase==='unknown')return;
- stop('pane');cancelIntent();choice=value;target=null;text='';output='';preview=null;previewOK=false;phase='editing';message='';failures=0;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;render();poll();
+ // A display name can be reassigned. A kept draft never goes to another agent.
+ const agent=JSON.stringify(window.OrreryMobileIdentity?.forName(name)||null);
+ if(draftKept&&(draftKept==='null'||draftKept!==agent)){invalidate('Could not confirm the same agent. Close to discard your draft, or refresh again.');return;}
+ stop('pane');cancelIntent();if(!draftKept)dropDraft();draftKept='';draftAgent=agent;choice=value;target=null;output='';preview=null;previewOK=false;phase='editing';message='';failures=0;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;render();poll();
 }
 function terminalFollowing(pre){
  const width=pre.clientWidth,height=pre.clientHeight,old=pre._scrollView;
@@ -1934,17 +1937,18 @@ async function poll(reconnect=false){
   if(data.target?.choice!==c.choice||data.target?.name!==(baseName||name)||typeof data.target?.revision!=='string'||typeof data.text!=='string'||new TextEncoder().encode(data.text).length>(Number.isInteger(data.max_bytes)?data.max_bytes:MAX_TERMINAL_BYTES))throw Error('unavailable');
   if(typeof data.history==='boolean'){pagingSupported=true;historyPossible=data.history===true;}
   else{pagingSupported=false;historyPossible=false;}
-  if(target&&data.target.revision!==target.revision){
-   // A resize can renew the revision. Retain Converse for the same
-   // recipient, but never carry a prepared review across the change.
-   if(!voice?.active()||target.epoch!==data.epoch||target.choice!==data.target.choice||
+  const resized=target&&data.target.revision!==target.revision;
+  if(resized){
+   // The same choice proves the same pane and process: only a review is lost.
+   if(!voice?.active()&&receipt&&['sending','unknown'].includes(phase)||target.epoch!==data.epoch||target.choice!==data.target.choice||
       target.mail_instance_id!==data.target.mail_instance_id||
-      target.mail_agent_id!==data.target.mail_agent_id||prepared||replyReference||attachments.length||attachmentController){
+      target.mail_agent_id!==data.target.mail_agent_id){
     invalidate('Pane changed. Refresh panes and review again.');return;
    }
+   if(pendingAttachmentSelection?.revision===target.revision)pendingAttachmentSelection.revision=data.target.revision;
   }
-  let reviewLost=false;
-  if(reconnect&&phase==='review'){
+  let reviewLost=resized&&phase==='review';
+  if(reconnect&&phase==='review'&&!reviewLost){
    const opened=prepared;
    let valid=false;
    // The relay can lose the intent's scope without changing Cockpit's epoch.
@@ -2032,7 +2036,7 @@ async function loadEarlier(){
    if(!unchanged())return;
    if(!valid(data))throw Error('unavailable');
   }
-  if(target&&data.target.revision!==target.revision){invalidate('Pane changed. Refresh panes and review again.');return;}
+  if(target&&data.target.revision!==target.revision)throw Error('changed'); // The next poll checks the pane.
   const rebuilt=!first&&data.snapshot!==beforeSnapshot;
   if(first||rebuilt){
    terminalText(pre,data.text);pre.scrollTop=pre.scrollHeight;
@@ -2057,7 +2061,8 @@ async function loadEarlier(){
 }
 function invalidate(reason){
  if(receipt&&['sending','unknown'].includes(phase)){previewOK=false;message='Pane could not be verified. Check receipt before writing again.';refreshOutput();return;}
- stop('pane');cancelIntent();text='';output='';preview=null;previewOK=false;target=null;phase='changed';message=reason;render();
+ if(text||attachments.length||replyReference)draftKept=draftKept||draftAgent;
+ stop('pane');cancelIntent();output='';preview=null;previewOK=false;target=null;phase='changed';message=reason;render();
 }
 // CRLF, CR, NEL and the Unicode line/paragraph separators are one line break
 // for the agent. The composer keeps the user's Enter keys as LF, while pasted
@@ -2077,6 +2082,8 @@ function inputError(value,allowNewline=!singleLineInput()){
 }
 function validText(value,allowNewline=!singleLineInput()){return typeof value==='string'&&value.trim()&&!inputError(value,allowNewline);}
 function clearAttachments(){for(const attachment of attachments)if(attachment.url)URL.revokeObjectURL(attachment.url);attachments=[];attachmentLost=choosing=false;}
+let draftKept='',draftAgent='';
+function dropDraft(){text=draftKept='';clearAttachments();}
 const draftText=()=>[lineEndings(text).replace(/\n+$/u,''),...attachments.map(attachment=>attachment.marker)].filter(Boolean).join(' ');
 const inputText=(draft=draftText(),room=draft)=>{
  draft=lineEndings(draft);room=lineEndings(room);
@@ -2270,7 +2277,7 @@ async function uploadAttachments(files,source){
   if(!file.size){message=file.name+' is empty.';render();return;}
  }
  if(phase!=='editing'){cancelIntent();phase='editing';}
- const g=generation,t=target,controller=new AbortController();attachmentController=controller;
+ const g=generation,controller=new AbortController();attachmentController=controller;
  let kind=source==='photo'?'image':'file';
  try{
   for(const [index,{file,type}] of typed.entries()){
@@ -2279,7 +2286,7 @@ async function uploadAttachments(files,source){
    message='Uploading '+(kind==='image'?'image ':'file ')+(index+1)+' of '+typed.length+'…';render();
    const data=await readAttachment(file,controller.signal);
    if(g!==generation||controller.signal.aborted)return;
-   const result=await request(kind,{epoch:capability.epoch,choice:t.choice,revision:t.revision,
+   const t=target,result=await request(kind,{epoch:capability.epoch,choice:t.choice,revision:t.revision,
     ...(file.name&&{label:file.name.slice(0,256)}),
     [kind]:kind==='image'?data:{format:type.format,data}},controller,kind==='image'?30000:90000);
    if(g!==generation||!sheet.open||document.hidden)return;

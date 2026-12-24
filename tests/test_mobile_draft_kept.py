@@ -1,0 +1,108 @@
+"""A terminal that changes under the reader does not take the draft with it."""
+import json
+import time
+
+import pytest
+
+from mobile_reader_browser import phone  # noqa: F401
+from test_mobile_multiple_images import select, start
+
+FIELD = "document.querySelector('#terminal-text')"
+SAME = dict(name='SampleAgent', pane_label='Window 0 · pane 0', choice='fixture-choice', revision='fixture-revision')
+MAIL = dict(mail_instance_id='a' * 32, mail_agent_id=7)
+
+
+def write(js, text='Keep these words'):
+    js(FIELD + f".value={json.dumps(text)};{FIELD}.dispatchEvent(new Event('input',{{bubbles:true}}))")
+
+
+def previews(state):
+    return sum(op == 'preview' for op, _ in state['calls'])
+
+
+def prepared(state):
+    return [body for op, body in state['calls'] if op == 'prepare']
+
+
+@pytest.mark.parametrize('phone', [{}, {'workspace': True}], indirect=True, ids=['phone', 'workspace-api'])
+@pytest.mark.parametrize('reviewing', [False, True])
+def test_a_resize_keeps_the_draft_and_images_but_asks_for_a_new_review(phone, reviewing):  # noqa: F811
+    _, js, wait, state = phone
+    start(js, wait, state)
+    select(js, 1)
+    wait("document.querySelector('.reader-image-thumb')!==null&&!document.querySelector('#terminal-review').disabled")
+    if reviewing:
+        js("document.querySelector('#terminal-review').click()")
+        wait("document.querySelector('.terminal-confirm')?.disabled===false")
+    state['targets'] = [dict(SAME, revision='resized')]
+    seen = previews(state)
+    wait(f"{FIELD}?.value==='Compare these'&&document.querySelector('.reader-review')===null", 8)
+    deadline = time.monotonic() + 15
+    while previews(state) < seen + 2:
+        assert time.monotonic() < deadline, 'the resized pane is no longer read'
+        time.sleep(.05)
+    wait("document.querySelector('#terminal-review')?.disabled===false")
+    assert js("document.querySelectorAll('.reader-image-thumb').length") == 1
+    assert js("document.querySelector('.reader-pane-recovery')===null")
+    assert not any(op == 'commit' for op, _ in state['calls'])
+    js("document.querySelector('#terminal-review').click()")
+    wait("document.querySelector('.terminal-confirm')?.disabled===false")
+    assert prepared(state)[-1]['revision'] == 'resized'
+
+
+@pytest.mark.parametrize('owner', ['same', 'another', 'unknown'])
+def test_a_pane_that_cannot_be_matched_keeps_the_draft_unsent(phone, owner):  # noqa: F811
+    client, js, wait, state = phone
+    if owner != 'unknown':
+        state['snapshot']['agents'][0].update(MAIL)
+    client.call('Page.reload', ignoreCache=True)
+    if owner == 'unknown':
+        wait("document.querySelector('body>header>span')?.textContent==='History · Terminal'", 15)
+    else:
+        wait("window.OrreryMobileIdentity?.forName('SampleAgent')!=null&&"
+             "document.querySelector('body>header>span').textContent==='History · Terminal'", 15)
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait(FIELD + '?.disabled===false')
+    write(js)
+    state['reject_stale_terminal'] = True
+    state['targets'] = [dict(SAME, choice='new-choice', revision='new-revision')]
+    wait("document.querySelector('.terminal-message').textContent.includes('Pane changed')", 20)
+    assert js(FIELD + '.value') == 'Keep these words'
+    assert js("document.querySelector('#terminal-review').disabled")
+    if owner == 'another':
+        state['snapshot']['agents'][0].update(mail_agent_id=8)
+        js('OrreryMobileAgents.refresh()')
+        wait("OrreryMobileIdentity.forName('SampleAgent')?.mail_agent_id===8")
+    js("document.querySelector('.reader-pane-recovery').click()")
+    if owner != 'same':
+        wait("document.querySelector('.terminal-message').textContent.includes('Could not confirm the same agent')")
+        assert js(FIELD + '.value') == 'Keep these words'
+        assert js("document.querySelector('#terminal-review').disabled")
+        assert prepared(state) == []
+        js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+        wait(FIELD + '?.disabled===false')
+        assert js(FIELD + '.value') == ''
+        return
+    wait("document.querySelector('#terminal-review')?.disabled===false")
+    assert js(FIELD + '.value') == 'Keep these words'
+    assert prepared(state) == []
+    js("document.querySelector('#terminal-review').click()")
+    wait("document.querySelector('.terminal-confirm')?.disabled===false")
+    assert prepared(state)[-1]['choice'] == 'new-choice'
+    assert not any(op == 'commit' for op, _ in state['calls'])
+
+
+def test_an_answer_kept_after_its_question_closed_is_not_sent_as_a_message_without_asking(phone):  # noqa: F811
+    _, js, wait, state = phone
+    state['question'] = dict(token='a' * 32, kind='question', harness='claude', mode='other', body='Which report?',
+                             choices=[], draft_empty=True)
+    wait("document.querySelector('.reader-question-prompt')?.textContent==='Which report?'")
+    write(js)
+    state['question'] = None
+    state['targets'] = [dict(SAME, revision='resized')]
+    wait("document.querySelector('.reader-question').hidden", 8)
+    assert js(FIELD + '.value') == 'Keep these words'
+    js("document.querySelector('#terminal-review').click()")
+    wait("document.querySelector('.terminal-confirm')?.disabled===false")
+    assert js("document.querySelector('.reader-review h3').textContent") == 'SampleAgent — send this input?'
+    assert not any(op == 'commit' for op, _ in state['calls'])

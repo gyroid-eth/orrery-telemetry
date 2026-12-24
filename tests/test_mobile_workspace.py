@@ -539,8 +539,10 @@ def test_file_picker_adds_a_binary_file_to_existing_input_review(phone):
         choose_file()
         state['targets'][0]['revision'] = 'different-revision'
         js("""delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));""")
-        wait("document.querySelector('#terminal-sheet').innerText.includes('Pane changed.')")
-        assert [payload for op,payload in state['calls'] if op=='file' and payload.get('file')] == uploads
+        # The same pane after a resize still receives the chosen file.
+        wait("document.querySelector('.reader-attachment-label')?.textContent === 'Screen recording 1.02.MOV'")
+        assert [payload['revision'] for op,payload in state['calls'] if op=='file' and payload.get('file')] == [
+            'fixture-revision', 'different-revision']
 
 
 def test_workspace_history_periods_and_selection_are_independent_of_graph(phone):
