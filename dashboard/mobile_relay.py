@@ -1410,7 +1410,8 @@ class Handler(BaseHTTPRequestHandler):
             return value['launch'], parent, value['parent_id']
         finally:timer.cancel()
 
-    def _spawn_folder_query(self, parts):
+    @staticmethod
+    def _spawn_folder_query(parts):
         invalid = mobile_spawn.SpawnError('invalid_folder_query', 400)
         raw = parts.query
         if len(raw) > 3200 or not raw.isascii() or re.search(r'%(?![a-fA-F0-9]{2})', raw):

@@ -19401,6 +19401,78 @@ def _update_peer_machine_style(payload: dict) -> tuple[int, dict]:
         return 200, {"ok": True, "style": resolved, "auto_style": auto}
 
 
+def _peer_spawn_catalog():
+    # The dashboard's compact picker also permits bare model and folder names.
+    source = spawn_names_payload()
+    for provider in source.get("providers", []):
+        provider["models"] = [
+            {"id": m, "default": m == provider.get("default_model")} if isinstance(m, str) else m
+            for m in provider.get("models", [])]
+    source["dirs"] = [{"path": d} if isinstance(d, str) else d for d in source.get("dirs", [])]
+    return source
+
+
+_peer_spawns = {}
+_peer_spawn_lock = threading.Lock()
+
+
+def _peer_spawn(raw, body):
+    # Only Peer Mail can issue this one-use ticket after mutual TLS. The
+    # authenticated machine scopes catalog IDs, receipts and remembered folders.
+    try:
+        (Path.home() / (".orrery-peer-spawn-" + hashlib.sha256(raw).hexdigest())).unlink()
+    except OSError:
+        return 403, {"error": "request_denied"}
+    try:
+        from dashboard import mobile_relay as relay
+    except ModuleNotFoundError:
+        import mobile_relay as relay
+    peer, method = body["peer"], body["method"]
+    parts = urlparse(body["target"])
+    with _peer_spawn_lock:
+        if peer not in _peer_spawns:
+            _peer_spawns[peer] = relay.mobile_spawn.MobileSpawn(
+                _peer_spawn_catalog, lambda opts: do_spawn_held(dict(opts, require_spawn_root=True)),
+                spawn_launch_status, directories=lambda path, mode: spawn_directory_suggestions(path or "", mode=mode),
+                search=spawn_directory_search)
+        spawn = _peer_spawns[peer]
+    try:
+        if method == "POST":
+            payload = relay.mobile_input.decode_json(body["payload"].encode(), max_bytes=(
+                relay.MAX_CHILD_HANDOFF_BYTES if body["child"] else relay.mobile_input.MAX_JSON_BYTES))
+            parent = parent_id = None
+            if body["child"]:
+                sender = payload.get("sender")
+                if (not isinstance(sender, dict) or not isinstance(sender.get("name"), str)
+                        or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,127}", sender["name"])
+                        or not isinstance(payload.get("launch"), dict)):
+                    return 400, {"error": "invalid_launch"}
+                parent, parent_id = f"{sender['name']}@{peer}", sender.get("id")
+                payload = payload["launch"]
+            return 200, spawn.launch(peer, payload, parent=parent, parent_id=parent_id)
+        if parts.path in relay.SPAWN_FOLDER_ROUTES:
+            token, index, query = relay.Handler._spawn_folder_query(parts)
+            return 200, spawn.folders(peer, token, index, query=query, validate_only=method == "HEAD")
+        if parts.path == "/view/spawn/status":
+            query = parse_qs(parts.query, keep_blank_values=True)
+            if set(query) == {"receipt"} and len(query["receipt"]) == 1:
+                return 200, spawn.status(peer, query["receipt"][0])
+        if parts.path == "/view/spawn" and not parts.query:
+            return 200, {} if method == "HEAD" else spawn.catalog(peer, configurable=True)
+        return 400, {"error": "invalid_launch"}
+    except relay.mobile_spawn.SpawnError as exc:
+        reason = exc.reason or {
+            "folder_unavailable": "Choose a folder under the destination's allowed launch roots.",
+            "catalog_expired": "Refresh launch options on the destination.",
+            "invalid_launch": "Choose a model, harness and folder from the destination's current catalog.",
+        }.get(str(exc))
+        return exc.status, {"error": str(exc), **({"reason": reason} if reason else {})}
+    except relay.mobile_input.InputUnavailable:
+        return 400, {"error": "invalid_launch"}
+    except (OSError, ValueError):
+        return 503, {"error": "launch_unavailable"}
+
+
 class Handler(BaseHTTPRequestHandler):
     def _handle_peer_style(self, method: str):
         if not _is_loopback_client(self.client_address[0]):
@@ -19610,8 +19682,22 @@ class Handler(BaseHTTPRequestHandler):
                 response = relay()
             status, ctype, raw_resp, extra_headers, head_len = response
         except (OSError, ssl.SSLError, http.client.HTTPException, TimeoutError, _PeerSnapshotError):
+            if method == "POST" and relay_path == "/view/spawn":
+                self._send(504, b'{"state":"unknown","reason":"Launch unconfirmed. Check the destination before retrying."}',
+                           "application/json")
+                return
             self._send(503, b'{"ok":false,"error":"peer_relay_unavailable"}', "application/json; charset=utf-8")
             return
+
+        if method == "GET" and relay_path == "/view/spawn" and status in (404, 503):
+            try:
+                failure = json.loads(raw_resp)
+            except ValueError:
+                failure = {}
+            if status == 404 or isinstance(failure, dict) and failure.get("error") == "mobile_relay_unavailable":
+                self._send(status, b'{"error":"launch_disabled","reason":"Check the destination Telemetry version and Settings > Phone access."}',
+                           "application/json")
+                return
 
         if machine_request and status == 404:
             try:
@@ -20292,7 +20378,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not close_browser and path != "/api/browser-prefs" and path not in (
                         "/api/jump", "/api/kill", "/api/exit",
-                        "/api/annotate", "/api/agent-role", "/api/spawn", "/api/reactivate",
+                        "/api/annotate", "/api/agent-role", "/api/spawn", "/api/peer-spawn", "/api/reactivate",
                         "/api/jserr", "/api/wsl-anchor/lease", "/api/connection-efforts"):
             self._send(404, b"not found", "text/plain")
             return
@@ -20323,10 +20409,11 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
         try:
-            if close_browser or path == "/api/agent-role":
+            if close_browser or path in {"/api/agent-role", "/api/peer-spawn"}:
+                limit = 1024 * 1024 if path == "/api/peer-spawn" else 131072
                 lengths=self.headers.get_all('Content-Length',[])
                 if (len(lengths)!=1 or not lengths[0].isascii() or not lengths[0].isdigit()
-                        or not 0<int(lengths[0])<=(512 if close_browser else 131072)
+                        or not 0<int(lengths[0])<=(512 if close_browser else limit)
                         or self.headers.get('Transfer-Encoding')):
                     self.close_connection=True
                     self._send(400,b'{"ok":false,"error":"invalid_body_length"}','application/json; charset=utf-8')
@@ -20357,6 +20444,13 @@ class Handler(BaseHTTPRequestHandler):
                             "error": "JSON body must be an object"}).encode(),
                 "application/json; charset=utf-8",
             )
+            return
+        if path == "/api/peer-spawn":
+            if not _is_loopback_client(self.client_address[0]) or origin or fetch_site:
+                self._send(403, b'{"error":"request_denied"}', "application/json")
+                return
+            status, result = _peer_spawn(raw, body)
+            self._send(status, json.dumps(result, ensure_ascii=False).encode(), "application/json")
             return
         if close_browser:
             browser_id = body.get("id")

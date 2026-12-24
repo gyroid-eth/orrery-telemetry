@@ -414,6 +414,115 @@ def test_peer_parent_survives_reopening_and_cannot_be_replaced(tmp_path):
     assert reopened.parent_for(9) is None
 
 
+def test_peer_spawn_dashboard_versions_and_lost_response(tmp_path, monkeypatch):
+    from agentstack_mail.peer_mail import PeerMailRuntime
+    from test_mobile_spawn import serving
+    from http.server import BaseHTTPRequestHandler
+
+    class OldDashboard(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_error(404)
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AGENTSTACK_MOBILE_CONFIG", str(tmp_path / "missing.json"))
+    runtime = object.__new__(PeerMailRuntime)
+    with serving(ThreadingHTTPServer(("127.0.0.1", 0), OldDashboard)) as port:
+        monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{port}")
+        status, _, raw, _ = runtime._handle_relay("peer", "GET", "/view/spawn", {}, None)
+        assert status == 404 and "Update Telemetry" in json.loads(raw)["reason"]
+    assert runtime._handle_relay("peer", "GET", "/view/spawn", {}, None)[0] == 503
+    calls = []
+
+    def lost(method, path, data):
+        calls.append(path)
+        next(tmp_path.glob(".orrery-peer-spawn-*")).unlink()
+        return 503, "application/json", b'{}', []
+
+    monkeypatch.setattr(runtime, "_relay_dashboard", lost)
+    status, _, raw, _ = runtime._handle_relay("peer", "POST", "/view/spawn", {}, b'{}')
+    assert status == 504 and json.loads(raw)["state"] == "unknown"
+    assert calls == ["/api/peer-spawn"]
+
+
+def test_paired_spawn_without_phone(tmp_path_factory, peer_dashboards, monkeypatch):
+    from contextlib import contextmanager
+    from dashboard import server
+    from test_mobile_spawn import serving
+
+    class Target(server.Handler):
+        def do_GET(self):
+            self._send(200, b'{"agents":[]}', "application/json")
+
+    launches = []
+    with serving(ThreadingHTTPServer(("127.0.0.1", 0), Target)) as port:
+        url = f"http://127.0.0.1:{port}"
+        with contextmanager(_start_pair)(tmp_path_factory, ((url, []), peer_dashboards[1])) as (target, src):
+            home = target.root / "home"
+            monkeypatch.setattr(server, "_peer_spawns", {})
+            monkeypatch.setenv("HOME", str(home))
+            monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(src.root / "peer-mail.json"))
+            monkeypatch.setattr(server, "_spawn_roots", lambda: [str(home)])
+            monkeypatch.setattr(server, "do_spawn_held", lambda opts:
+                                launches.append(opts) or dict(ok=True, child_name="TestChild"))
+            harnesses = ["claude-code", "codex-cli", "antigravity", "dsh", "hermes"]
+            monkeypatch.setattr(server, "spawn_names_payload", lambda: dict(dirs=[str(home)], providers=[
+                dict(id=provider, models=["test"], harnesses=[dict(id=h, available=True)],
+                     capabilities={"standalone": True})
+                for provider, h in zip(["claude", "codex", "gemini", "local", "local"], harnesses)]))
+            parent = src.register("TestParent")
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+            def fetch(path, body=None):
+                try:
+                    response = opener.open(urllib.request.Request(path,
+                        data=json.dumps(body).encode() if body is not None else None,
+                        headers={"Content-Type": "application/json"}), timeout=10)
+                except urllib.error.HTTPError as exc:
+                    response = exc
+                with response:
+                    return response.code, json.load(response)
+
+            with serving(ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)) as source_port:
+                path = f"http://127.0.0.1:{source_port}/api/peer-relay/{target.label}/view/spawn"
+                status, catalog = fetch(path)
+                assert status == 200, catalog
+                token = catalog["catalog"]
+                assert fetch(path + "/dirs?catalog=" + token)[0] == 200
+                assert fetch(path + "/dir-search?directory=0&q=test&catalog=" + token)[0] == 200
+                assert fetch(url + "/api/peer-spawn", {})[0] == 403
+                for index, harness in enumerate(harnesses):
+                    choice = dict(catalog=token, receipt=uuid.uuid4().hex, model=index,
+                                  directory=0, harness=harness, task="test", role="", computer=False, effort=None)
+                    assert fetch(path, dict(choice, parent="Other"))[0] == 400
+                    assert fetch(path, dict(choice, directory=100))[0] == 400
+                    assert fetch(path, dict(choice, harness="missing"))[0] == 400
+                    assert fetch(path, choice) == (200, dict(state="ready", name="TestChild"))
+                    assert fetch(path, choice) == fetch(path + "/status?receipt=" + choice["receipt"]) == (
+                        200, dict(state="ready", name="TestChild"))
+                    assert launches[-1]["standalone"] and launches[-1]["require_spawn_root"]
+                    choice["receipt"] = uuid.uuid4().hex
+                    args = dict(project_key=src.project_key, sender_name="TestParent",
+                                sender_token=parent["registration_token"], peer=target.label, launch=choice)
+                    result = src.call("spawn_peer_child", args)
+                    assert result["result"]["state"] == "ready", result
+                    assert src.call("spawn_peer_child", args) == result
+                    assert launches[-1]["parent"] == "TestParent@peer-b"
+                    assert launches[-1]["parent_registration_id"] == parent["id"]
+                    assert len(launches) == 2 * (index + 1)
+                monkeypatch.setattr(server, "_spawn_roots", lambda: [])
+                _, denied = fetch(path, dict(choice, receipt=uuid.uuid4().hex))
+                assert denied["state"] == "failed" and denied["failure_reason"] == "launch_directory"
+                settings = home / ".agentstack/mobile.json"
+                settings.parent.mkdir(exist_ok=True)
+                for content in ('{"access":false}', '{"access":true,"send":false}', '{'):
+                    settings.write_text(content)
+                    status, refusal = fetch(path)
+                    assert status != 200 and "Phone access" in refusal["reason"]
+                    assert src.call("spawn_peer_child", args)["result"] == refusal
+                assert len(launches) == 10
+                assert not list(home.glob(".orrery-peer-spawn-*"))
+
+
 @pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
 def test_dashboard_spawns_for_remote_parent_and_reports_to_it(spawn_pair, tmp_path, monkeypatch, codex):
     from dashboard import server

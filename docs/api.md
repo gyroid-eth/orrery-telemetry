@@ -1260,6 +1260,10 @@ API 31 のセッション（`configurable: true`）では、`GET /view/spawn` �
 
 ### 自分を親にして別の機械に子を起こす
 
+接続済みの PC からの New agent と `spawn_peer_child` は、起動先に `mobile.json` がない場合も使えます。相互 TLS で確認した Mail が、起動先のループバックにある Dashboard へ起動候補・フォルダ検索・起動・受付票の照会だけを渡します。Mail と Dashboard は同じ HOME を使います。スマホからのアクセスは有効になりません。
+
+設定済みなら従来の mobile relay を使います。Phone access または Send from phone がオフの場合や設定を読めない場合は起動できません。起動先の Settings → Phone access を確認してください。未設定のまま使うには起動先の Mail と Dashboard を両方更新してください。
+
 親の Dashboard で `GET /api/peer-relay/{machine}/view/spawn` を読み、上記の選択と新しい receipt を組み立てます。束縛済みの Mail で `spawn_peer_child(peer=machine, launch=選択)` を呼びます。`parent` は渡しません。応答は `status`（HTTP 状態）と `result`（受付結果）です。応答が途切れたら同じ receipt で `GET /api/peer-relay/{machine}/view/spawn/status?receipt=...` を確認します。
 
 直接接続では Mail が `sender_name` と必須の `sender_token` を有効な登録と照合します。proxy は両方を束縛から補います。送り側の Mail だけが認証済みの名前と登録 ID を mTLS の `POST /v1/spawn-child` で伝え、受け側は証明書で機体を決めます。通常の relay からはこのパスを呼べません。受け側の Mail と mobile は同じ HOME を使い、乱数を含む要求全体の SHA-256 に対応する空ファイルを一度だけ消費します。これでブラウザーによる親の自己申告を拒みます。機体の秘密鍵や同じ OS ユーザーの権限を奪われると、この保証は失われます。

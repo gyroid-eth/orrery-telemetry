@@ -1227,6 +1227,10 @@ In an API 31 session (`configurable: true`), `GET /view/spawn` returns `launch_c
 
 ### Launching a child on another machine as its parent
 
+New agent and `spawn_peer_child` work between paired PCs even when the destination has no `mobile.json`. After mutual TLS authentication, Mail forwards the launch catalog, folder queries, launch and receipt lookup to the destination's loopback Dashboard. Mail and Dashboard must share a HOME. Phone access stays off.
+
+Configured machines keep using the mobile relay. If Phone access or Send from phone is off, or the settings cannot be read, check Settings → Phone access on the destination. To launch without phone setup, update both Mail and Dashboard on the destination.
+
 Read `GET /api/peer-relay/{machine}/view/spawn` on the parent dashboard. Build the selection above with a new receipt, omit `parent`, and call the bound Mail tool `spawn_peer_child(peer=machine, launch=selection)`. It returns `status` (HTTP status) and `result` (launch receipt). If the response is lost, check `GET /api/peer-relay/{machine}/view/spawn/status?receipt=...` with the same receipt.
 
 For direct calls Mail verifies `sender_name` and mandatory `sender_token` against an active registration. The proxy supplies both from its binding. The sending Mail attests the name and registration ID over mTLS at `POST /v1/spawn-child`. The receiver derives the machine from the certificate. The ordinary relay cannot address this endpoint. On the receiving machine Mail and mobile share a HOME. A single-use empty file named by the SHA-256 digest of the entire request including a random nonce prevents browsers from asserting parentage. This trusts the paired machine's private key and the local OS account.
