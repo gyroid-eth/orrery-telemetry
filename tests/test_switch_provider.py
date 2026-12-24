@@ -713,6 +713,7 @@ def test_the_agent_stays_in_the_live_list_only_during_its_switch(closed, monkeyp
         answer.payload = {"agents": [dict(name=name, category="retired", running=False, retired=True) for name in (NAME, "OtherAgent")]}
         return answer._view("live")
 
+    monkeypatch.setattr(server, "_SWITCHING", {})  # Other tests here switch the same name.
     seen, spawn = [], server.do_spawn
     monkeypatch.setattr(server, "do_spawn", lambda body: seen.append(rows()) or spawn(body))
     assert closed.switch(check_only=True)["ok"] is True
@@ -726,7 +727,14 @@ def test_the_agent_stays_in_the_live_list_only_during_its_switch(closed, monkeyp
     # Not observed, so no screen offers to exit, restart or switch it, and none calls it finished.
     assert view["agents"] == [dict(name=NAME, category="agent", running=None, retired=False, switching=True)]
     assert view["retired"] == ["OtherAgent"]
+    # An agent that opened stays until it is seen running, for ten seconds at most. One that did not open is gone at once.
+    assert rows()["agents"] == (view["agents"] if opens else [])
+    running = dict(name=NAME, category="agent", running=True)
+    assert server._switching_row(running) is running
+    now = time.monotonic()
+    monkeypatch.setattr(server.time, "monotonic", lambda: now + 11)
     assert rows()["agents"] == []
     with server._kept_in_roster(NAME):  # One that never ends does not keep the row for ever.
-        server._SWITCHING[NAME] -= 301
+        assert len(rows()["agents"]) == 1
+        monkeypatch.setattr(server.time, "monotonic", lambda: now + 312)
         assert rows()["agents"] == []

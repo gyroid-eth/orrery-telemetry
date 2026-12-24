@@ -1571,22 +1571,22 @@ def _is_live_roster_row(row: dict) -> bool:
         and row.get("category") != "warmup"
 
 
-_SWITCHING: dict[str, float] = {}  # Agents that are closed for a moment, to go on with another model, and when that began.
+_SWITCHING: dict[str, float] = {}  # Agents that are closed for a moment, to go on with another model, and until when their rows stay.
 
 
 @contextlib.contextmanager
 def _kept_in_roster(name):
-    _SWITCHING[name] = time.monotonic()
+    until = _SWITCHING[name] = time.monotonic() + 300
     try:
         yield
     finally:
-        del _SWITCHING[name]
+        if _SWITCHING[name] == until:  # It did not open.
+            del _SWITCHING[name]
 
 
 def _switching_row(row: dict) -> dict:
     """Keep a closed agent in the live list during its switch, as one that this pass could not observe."""
-    since = _SWITCHING.get(row["name"])
-    if since is None or time.monotonic() - since > 300 or _is_live_roster_row(row):
+    if _SWITCHING.get(row["name"], 0) < time.monotonic() or _is_live_roster_row(row):
         return row
     return {**row, "category": "agent", "running": None, "retired": False, "switching": True}
 
@@ -16166,6 +16166,7 @@ def do_switch(body: dict) -> dict:
         if result.get("ok") or result.get("resume_confirmation_pending"):
             if past:
                 _settle_switch(past, started=True)
+            _SWITCHING[name] = time.monotonic() + 10  # dsh and Hermes take a few seconds to be seen running.
             return result
         deadline = time.monotonic() + 10
         while (live := _child_session_live(name, module.boot_time())) is not False and time.monotonic() < deadline:
