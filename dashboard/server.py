@@ -21127,6 +21127,18 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
 
+    def handle_error(self, request, client_address):
+        # Log client-side write disconnects in one line; keep full tracebacks elsewhere.
+        _, exc, tb = sys.exc_info()
+        if tb is not None and isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            while tb.tb_next is not None:
+                tb = tb.tb_next
+            code = tb.tb_frame.f_code
+            if code.co_name == "write" and os.path.basename(code.co_filename) == "socketserver.py":
+                print(f"[{type(self).__name__}] client disconnected: {type(exc).__name__}", file=sys.stderr, flush=True)
+                return
+        super().handle_error(request, client_address)
+
 
 def main():
     legacy_http_admission.configured_origins(os.environ.get(legacy_http_admission.SETTING, ""))

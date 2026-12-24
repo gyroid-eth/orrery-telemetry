@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import sys
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit, urlencode
@@ -1660,6 +1661,18 @@ class ReaderServer(ThreadingHTTPServer):
         self._gzip_cache = {}
         self._static_lock = threading.Lock()
         self._static_cache = {}
+
+    def handle_error(self, request, client_address):
+        # Log client-side write disconnects in one line; keep full tracebacks elsewhere.
+        _, exc, tb = sys.exc_info()
+        if tb is not None and isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            while tb.tb_next is not None:
+                tb = tb.tb_next
+            code = tb.tb_frame.f_code
+            if code.co_name == "write" and os.path.basename(code.co_filename) == "socketserver.py":
+                print(f"[{type(self).__name__}] client disconnected: {type(exc).__name__}", file=sys.stderr, flush=True)
+                return
+        super().handle_error(request, client_address)
 
     def static_asset_entry(self, path):
         """Return (bytes, mime, sha256_hex) for a static asset, invalidated on stat change."""
