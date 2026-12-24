@@ -234,7 +234,14 @@ def selection(manifest, harness, backend, model, effort=None, url_index=None, se
     if cached and cached[0] == signature and time.monotonic()-cached[1] < VALIDATION_CACHE_SECONDS:
         reason = cached[2]
     else:
-        reasons = _catalog_checks(runner['python'], generator, document, batch) if len(batch) > 1 else None
+        reasons = None
+        if len(batch) > 1:
+            group = (*key[:3], tuple(batch))
+            failed = _VALIDATION_CACHE.get(group)
+            if not failed or failed[0] != signature or time.monotonic() - failed[1] >= VALIDATION_CACHE_SECONDS:
+                reasons = _catalog_checks(runner['python'], generator, document, batch)
+                if reasons is None:  # Don't pay the batch timeout again for each model.
+                    _VALIDATION_CACHE[group] = (signature, time.monotonic(), None)
         if reasons is None:
             try:
                 result = subprocess.run([runner['python'], '-I', '-B', '-c', code,

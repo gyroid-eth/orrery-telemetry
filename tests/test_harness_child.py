@@ -593,6 +593,28 @@ def test_selection_checks_alternate_model_and_fixed_integration_reason(tmp_path,
         child.selection(str(manifest),'hermes','strata','main','bad')
 
 
+def test_picker_skips_timed_out_batch_for_fifteen_seconds(tmp_path, monkeypatch):
+    manifest, _ = selection_fixture(tmp_path, monkeypatch)
+    now, calls = [0], []
+    monkeypatch.setattr(child, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+
+    def run(command, **kwargs):
+        if 'input' in kwargs:
+            calls.append('batch')
+            now[0] += 5
+            raise subprocess.TimeoutExpired(command, 5)
+        calls.append('single')
+        return subprocess.CompletedProcess(command, 0, '')
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    for model in ('main', 'alternate'):
+        assert child.catalog_selection(manifest, 'hermes', 'strata', model)
+    assert calls == ['batch', 'single', 'single']
+    now[0] += 15
+    assert child.catalog_selection(manifest, 'hermes', 'strata', 'main')
+    assert calls[-2:] == ['batch', 'single']
+
+
 def test_picker_validates_all_fixed_models_in_one_process(tmp_path, monkeypatch):
     from dashboard import managed_catalog
     manifest, generator = selection_fixture(tmp_path, monkeypatch)
