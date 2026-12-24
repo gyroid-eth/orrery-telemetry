@@ -71,10 +71,12 @@ _log = logging.getLogger("agentstack.dashboard.gemini")
 _CLI_CATALOG_TIMEOUT = 5
 _CLI_CATALOG_TTL = 300
 _CLI_CATALOG_RETRY = 5
+_CLI_CATALOG_STALE = 24 * 60 * 60  # Never show a list that was last confirmed longer ago.
 _CLI_CATALOG_MAX_BYTES = 64 * 1024
 _CLI_CATALOG_MAX_MODELS = 128
 _CLI_CATALOG_LOCK = threading.Lock()
-_CLI_CATALOG_CACHE: tuple[tuple[str, int, int], float, tuple[str, ...]] | None = None
+# Binary identity, next read, models, and when the CLI last confirmed them.
+_CLI_CATALOG_CACHE: tuple[tuple[str, int, int], float, tuple[str, ...], float] | None = None
 
 
 def _cli_models(binary: str) -> tuple[str, ...]:
@@ -158,13 +160,30 @@ def _discover_models() -> tuple[str, ...]:
         cached = _CLI_CATALOG_CACHE
         if cached is not None and cached[0] == key and now < cached[1]:
             return cached[2]
-        discovered = _cli_models(binary)
-        # Keep the last successful list during a temporary CLI outage; retry
-        # shortly instead of caching a failure for the full five minutes.
-        models = discovered or (cached[2] if cached is not None and cached[0] == key else ())
-        ttl = _CLI_CATALOG_TTL if discovered else _CLI_CATALOG_RETRY
-        _CLI_CATALOG_CACHE = (key, time.monotonic() + ttl, models)
-        return models
+        if cached is not None and cached[0] == key and cached[2] and now - cached[3] < _CLI_CATALOG_STALE:
+            # The CLI takes seconds: answer with the last list and read the next one
+            # behind it. The moved time keeps later callers from starting another.
+            _CLI_CATALOG_CACHE = (key, now + _CLI_CATALOG_TIMEOUT + _CLI_CATALOG_RETRY, *cached[2:])
+            threading.Thread(target=_refresh_models, args=(binary, key), name="agy-models", daemon=True).start()
+            return cached[2]
+        _CLI_CATALOG_CACHE = _catalog_entry(key, _cli_models(binary), None)
+        return _CLI_CATALOG_CACHE[2]
+
+
+def _catalog_entry(key, discovered, last):
+    """A failed read keeps the last list and is retried shortly, not after five minutes."""
+    now = time.monotonic()
+    if discovered:
+        return key, now + _CLI_CATALOG_TTL, discovered, now
+    return key, now + _CLI_CATALOG_RETRY, last[2] if last else (), last[3] if last else 0.0
+
+
+def _refresh_models(binary, key) -> None:
+    global _CLI_CATALOG_CACHE
+    discovered = _cli_models(binary)
+    with _CLI_CATALOG_LOCK:
+        if _CLI_CATALOG_CACHE is not None and _CLI_CATALOG_CACHE[0] == key:
+            _CLI_CATALOG_CACHE = _catalog_entry(key, discovered, _CLI_CATALOG_CACHE)
 
 
 # --------------------------------------------------------------------------- #
