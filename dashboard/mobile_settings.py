@@ -212,7 +212,8 @@ def tailscale_bin() -> str | None:
 
 def tailscale_run(argv, *, timeout=COMMAND_TIMEOUT):
     if not mobile_systemd.is_wsl() or not argv[0].lower().endswith('.exe'):
-        return _run(argv, timeout=timeout)
+        env = {**os.environ, 'TAILSCALE_BE_CLI': '1'} if sys.platform == 'darwin' else None
+        return _run(argv, timeout=timeout, env=env)
     try:
         env = wsl_anchor.interop_env()
     except OSError:

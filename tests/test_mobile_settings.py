@@ -883,3 +883,39 @@ def test_an_update_restarts_the_reader_once(env, parts, monkeypatch, capfd, sele
     refresh.restart(install, dry_run=False)
     assert ('kickstart' in env.calls()) is selected
     assert [argv[-1] for argv in ran] == ([] if selected else ['select-notifications'])
+
+
+def test_tailscale_run_forces_cli_mode_on_macos_service_env(tmp_path, monkeypatch):
+    app = tmp_path / 'Tailscale'
+    app.write_text(
+        f'#!{sys.executable}\n'
+        'import json, os, sys\n'
+        'if os.environ.get("TEST_KEEP_ENV") != "kept":\n'
+        '    sys.exit(2)\n'
+        'if not os.environ.get("TERM") and not os.environ.get("SHLVL") and os.environ.get("TAILSCALE_BE_CLI") != "1":\n'
+        '    print("The Tailscale GUI failed to start: no display server")\n'
+        '    sys.exit(0)\n'
+        'print(json.dumps({"BackendState": "Running", "Self": {"TailscaleIPs": ["100.64.0.10"]}}))\n'
+    )
+    app.chmod(0o755)
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    link = bin_dir / 'tailscale'
+    link.symlink_to(app)
+
+    for key in ('TERM', 'SHLVL', 'TAILSCALE_BE_CLI', 'AGENTSTACK_TAILSCALE'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv('TEST_KEEP_ENV', 'kept')
+    monkeypatch.setenv('PATH', str(bin_dir))
+    monkeypatch.setattr(ms.mobile_systemd, 'is_wsl', lambda: False)
+
+    monkeypatch.setattr(ms.sys, 'platform', 'darwin')
+    assert ms.tailscale_bin() == str(link)
+    data = ms._json([ms.tailscale_bin(), 'status', '--json'])
+    assert data == {'BackendState': 'Running', 'Self': {'TailscaleIPs': ['100.64.0.10']}}
+
+    # Linux behavior stays unchanged (does not inject TAILSCALE_BE_CLI).
+    monkeypatch.setattr(ms.sys, 'platform', 'linux')
+    raw = ms.tailscale_run([str(link), 'status', '--json'])
+    assert raw is not None and raw.returncode == 0
+    assert b'Tailscale GUI failed to start' in raw.stdout
