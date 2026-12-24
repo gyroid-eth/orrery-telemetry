@@ -669,7 +669,7 @@ def dynamic_prelaunch(source):
             levels, _, _ = native_connections.local_spawn_efforts(spec, source['model'], row.get('efforts'))
             if source['effort'] not in (levels or ()):
                 raise ValueError('effort_not_declared')
-        source['server_context'] = row.get('meta', {})
+        source['server_context'] = native_server_models.launch_context(spec, row, source['program'])
         source['server_input_modalities'] = row.get('architecture', {}).get('input_modalities')
         source.pop('server_efforts', None)
         if 'efforts' in row:

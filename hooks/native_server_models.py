@@ -16,6 +16,7 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 DEFAULT_CONTEXT = 64000
+UNLOADED_CONTEXT = 32768
 DEFAULT_OUTPUT = 65536
 MAX_RESPONSE_BYTES = 1024 * 1024
 HTTP_TIMEOUT = 3
@@ -97,6 +98,14 @@ def context(spec, row=None):
             raise ValueError('invalid_context_override')
         return spec['context_override'], 'override'
     return DEFAULT_CONTEXT, 'default'
+
+
+def launch_context(spec, row, program):
+    """Row metadata to launch with. llama-swap learns a window only by loading the
+    model once, and dsh cannot shrink a wrong one later. Hermes refuses under 64K."""
+    if program == 'dsh' and row.get('model_state') == 'unloaded' and context(spec, row)[1] == 'default':
+        return {'n_ctx': UNLOADED_CONTEXT}
+    return row.get('meta', {})
 
 
 def input_modalities(value):

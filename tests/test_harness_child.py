@@ -385,6 +385,22 @@ def test_shared_dynamic_prelaunch_leaves_fixed_models_without_io(monkeypatch):
     assert document=={'model':'fixed-model'}
 
 
+@pytest.mark.parametrize('program,status,meta,spec,expected', [
+    ('dsh', 'unloaded', None, {}, 32768),
+    ('dsh', 'loaded', None, {}, 64000),
+    ('dsh', None, None, {}, 64000),
+    ('dsh', 'unloaded', {'n_ctx': 131072}, {}, 131072),
+    ('dsh', 'unloaded', {'n_ctx': 16384}, {}, 16384),
+    ('dsh', 'unloaded', None, {'context_override': 96000}, 96000),
+    ('hermes', 'unloaded', None, {}, 64000),
+])
+def test_only_an_unloaded_model_without_a_window_starts_small(program, status, meta, spec, expected):
+    models = child.native_server_models
+    value = {'id': 'sample-chat', **({'status': {'value': status}} if status else {}), **({'meta': meta} if meta else {})}
+    row = models.parse_models({'data': [value]})[0]
+    assert models.context(spec, {'meta': models.launch_context(spec, row, program)})[0] == expected
+
+
 @pytest.mark.parametrize('identity,context', [('deepseek-v4.1-flash', 131072), ('glm-5.3-flash', 262144)])
 @pytest.mark.parametrize('modalities,expected', [(['text', 'image'], ['text', 'image']),
     (['text'], ['text']), (['text', 'image', 'video'], ['text', 'image'])])
@@ -454,6 +470,7 @@ def test_real_dynamic_prepare_and_command_selected_endpoint_once(tmp_path, monke
         overlay = child.read(state / 'dsh-config/native.patch.json')
         route = next(r['config'] for r in overlay if r.get('id') == 'llm-deepseek')
         assert (route['baseURL'], route['models'][0]['id']) == (base, identity)
+        assert route['models'][0]['contextWindow'] == 32768
         assert len(calls) == 4
         from dashboard import server
         captured = []

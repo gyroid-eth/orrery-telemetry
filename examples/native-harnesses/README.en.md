@@ -175,7 +175,22 @@ For a Local server that accepts unauthenticated requests, set `backends.<connect
 
 Keep the same connection ID in the dsh backend map and Hermes profile map. For dynamic connections with keys, dsh needs its existing `keychain` selector, or the manifest's Linux `credential_ref`; its old `model`, `model_definition` and `base_url` are no longer authoritative and can be removed. Hermes keeps its non-builtin `provider` name and, when using a key, its existing credential reference; remove the old per-model `model`, `context_length`, `base_url` and `api_mode` from that profile. The manifest URL supplies Hermes's `chat_completions` route. No second model list or URL update is needed in these files. Runtime receipts, paths and key protections are unchanged. Mac model discovery accepts the canonical `/usr/bin/security find-generic-password -s SERVICE -a ACCOUNT -w` reference; it does not run arbitrary `key_cmd` helpers.
 
-The optional `context_override` is a fallback when the same selected model row has no valid `meta.n_ctx`; otherwise that row's reported context wins. Without either, the common default is64,000 tokens. The picker labels `server`, `override` or `default`; these last two are settings, not measurements. For a dynamic dsh model, the generated output limit is `min(8192, floor(context/4))` tokens. Effort is unreported and omitted, and helper stays Same as main. A valid `data[].id` is selectable with absent, unknown or explicit `status.value: unloaded` status. `unloaded` is labeled `Loads on first request`; the inference server loads it on the first request. Enable automatic loading on that server. IDs, not labels, are sent to the native harness. Equal IDs on different connections or URL numbers remain distinct.
+The optional `context_override` is a fallback when the same selected model row has no valid `meta.n_ctx`; otherwise that row's reported context wins. Without either, the common default is 64,000 tokens (32,768 for dsh when the model is not loaded yet). The picker labels `server`, `override` or `default`; these last two are settings, not measurements. For a dynamic dsh model, the generated output limit is `min(8192, floor(context/4))` tokens. Effort is unreported and omitted, and helper stays Same as main. A valid `data[].id` is selectable with absent, unknown or explicit `status.value: unloaded` status. `unloaded` is labeled `Loads on first request`; the inference server loads it on the first request. Enable automatic loading on that server. IDs, not labels, are sent to the native harness. Equal IDs on different connections or URL numbers remain distinct.
+
+<a id="llama-swap-context"></a>
+
+**With llama-swap, write each model's context size in the llama-swap config.** llama-swap does not report it until the model has been loaded once. With it written down, the first conversation already uses the right size.
+
+```yaml
+models:
+  sample-chat:
+    cmd: llama-server -m /path/to/model.gguf -c 65536 --port ${PORT}
+    capabilities:
+      context: 65536   # same value as -c
+```
+
+- If a model's context is smaller than 32,768 and is not written down, a dsh conversation can outgrow it and stop working.
+- Hermes refuses to start a model with less than 64,000 tokens. Set `-c` to 64,000 or more for models you use with Hermes.
 
 For static checks, use the verified Python with `hooks/harness_child.py validate --manifest <private-manifest> --harness <dsh|hermes> --backend <connection-id> --url-index <zero-based-index> --model <id>`. This makes no request and reads no key. Use the normal reviewed `--keep-mail --managed-spawn-config <absolute-manifest>` install procedure once, then reload cockpit's New Agent. It fetches models using the existing key reference. Each actual launch/exact resume performs one selected-URL `/v1/models` lookup; a missing ID or failure refuses rather than choosing another model. The catalog's `url_key` binds the selected configured URL through POST/launcher; a changed/reordered URL requires a fresh selection. Exact resume retains the original connection/URL/model; old fixed sessions need a manual decision if that connection was migrated. Keep the old copy for ordinary manual rollback.
 
