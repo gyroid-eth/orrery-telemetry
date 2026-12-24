@@ -382,6 +382,9 @@ def test_a_notice_shortens_the_words_before_the_choices_never_the_choices():
     pick = "Pick one: Merge it now | Wait until Friday"
     kept = stickers._with_notice("why " * 45 + pick, notice)
     assert len(kept) <= 240 and kept.startswith(notice + " why ") and kept.endswith("… " + pick)
+    japanese = "Pick one：今すぐ入れる｜金曜まで待つ"
+    kept = stickers._with_notice("大丈夫です。" * 38 + japanese, notice)
+    assert len(kept) <= 240 and kept.startswith(notice + " 大丈夫です。") and kept.endswith("… " + japanese)
     # Choices that leave no room for the notice arrive whole, without it.
     full = "Pick any: " + " | ".join(c * 43 for c in "abcde")
     assert len(full) <= 240 and stickers._with_notice(full, notice) == full
