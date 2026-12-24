@@ -141,3 +141,28 @@ def test_a_forecast_does_not_log(monkeypatch, caplog):
         assert server.do_jump(NAME, open_terminal=False, check_only=True, permission={
             "history_session_id": SID, "browser_mode": "off"})["ok"] is False
     assert "Resume refused" not in caplog.text
+
+
+@pytest.mark.parametrize("case", ["closes", "stays open", "not retired now", "still has a lease"])
+def test_a_permission_change_waits_for_a_retired_agents_terminal(stopped, monkeypatch, caplog, case):
+    """The roster can say retired while the clean-up still closes the terminal."""
+    checks, resumed = [], []
+
+    def has_session(_name):
+        checks.append(1)
+        return case == "stays open" or len(checks) < 3
+
+    monkeypatch.setattr(server, "_has_session", has_session)
+    monkeypatch.setattr(server, "_child_session_live", lambda *_a: case == "still has a lease" or len(checks) < 3)
+    monkeypatch.setattr(server, "_retired_just_now", lambda _name: case != "not retired now")
+    monkeypatch.setattr(server, "_TERMINAL_CLOSE_SECONDS", 0.3)
+    monkeypatch.setattr(server, "do_resume", lambda *_a, **_k: resumed.append(1) or {"ok": True, "action": "resumed"})
+    with caplog.at_level(logging.WARNING):
+        result = stopped()
+    if case == "closes":
+        assert result["ok"] is True and result["tools_changed"] is True, result
+        assert resumed == [1]
+    else:
+        assert result == {"ok": False, "error": "Exit the agent and confirm it has stopped before changing tools"}
+        assert resumed == [] and "Resume refused" in caplog.text and result["error"] in caplog.text
+    assert case != "not retired now" or checks == []  # It did not wait.

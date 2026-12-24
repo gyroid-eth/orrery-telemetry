@@ -7794,9 +7794,10 @@ def _log_resume_refusal(jump):
             result = jump(session, **options)
         finally:
             _RESUME_REFUSALS.reset(token)
-        if result.get("ok") is False and result.get("resume_capability") and options.get("check_only") is not True:
-            reason = " ".join(str(notes[-1] if notes else result.get("error") or "").split())[:300]
-            logging.warning("Resume refused agent=%s capability=%s reason=%s", session, result["resume_capability"], reason)
+        if result.get("ok") is False and options.get("check_only") is not True:
+            code = result.get("resume_capability")
+            reason = " ".join(str(notes[-1] if notes and code else result.get("error") or "").split())[:300]
+            logging.warning("Resume refused agent=%s capability=%s reason=%s", session, code, reason)
         return result
     return logged
 
@@ -13792,7 +13793,11 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
             husk = _permission_stopped_terminal(session, sessions)
         legacy = lookup_agent(session) if permission is None else None
         if not husk and (not legacy or legacy.get("category") != "finished"):
-            return {"ok": False, "error": "Exit the agent and confirm it has stopped before changing tools"}
+            # The roster can already say retired while the clean-up closes the terminal, as in _do_jump.
+            if not (_retired_just_now(session) and _terminal_closed(session)
+                    and _child_session_live(session, boot) is False):
+                return {"ok": False, "error": "Exit the agent and confirm it has stopped before changing tools"}
+            live = False
     selection = _child_tools_module()
     runtime = pathlib.Path(RUNTIME_DIR)
     browser_warning = ""
