@@ -2126,3 +2126,75 @@ def test_stopped_bindings_survive_unrelated_mail_write_and_reflect_stop_resume(m
     after_resume = named_rows(http())
     assert after_resume[stopped_name]["running"] is True
     assert after_resume[stopped_name]["category"] == "agent"
+
+
+@pytest.mark.parametrize("instance", [False, True])
+def test_the_phone_reads_the_same_graph_without_edges_or_resume_checks(mixed_roster, http, monkeypatch, instance):
+    """The Reader's snapshot is unchanged for every harness, running or stopped."""
+    from dashboard import mobile_projection
+
+    programs = ("claude-code", "codex-cli", "antigravity", "dsh", "hermes")
+    db, runtime, _, sessions, names = mixed_roster(dict.fromkeys(programs, 3), running=5)
+    monkeypatch.setattr(server, "_roster_runtime", lambda *_: {"act_state": "ask", "work_disp": "2m03s"})
+    monkeypatch.setattr(server, "_agent_process_alive", lambda *_: True)
+    live = dict(zip(sessions, programs))
+    old = names["codex-cli"][0]
+    with sqlite3.connect(db) as con:
+        for name, program in live.items():
+            con.execute("UPDATE agents SET program=?, retired_at=NULL WHERE name=?", (program, name))
+        # The roster stops at 30 days. Only the graph still names this agent.
+        con.execute("UPDATE agents SET inception_ts='2020-01-01T00:00:00+00:00', "
+                    "last_active_ts='2020-01-02T00:00:00+00:00' WHERE name=?", (old,))
+        ids = dict(con.execute("SELECT name, id FROM agents"))
+        parent, child = names["claude-code"][0], names["dsh"][0]
+        con.execute("UPDATE agents SET inception_ts='2021-01-01T00:00:00+00:00' WHERE name=?", (parent,))
+        con.execute("INSERT INTO messages SELECT 1, 1, ?, 'Task', 'Body', last_active_ts, 'high' "
+                    "FROM agents WHERE name=?", (ids[parent], child))
+        con.execute("INSERT INTO message_recipients VALUES (1, ?, 'to')", (ids[child],))
+    if instance:
+        enable_instance_scope(db, monkeypatch)
+        uid = "11111111-2222-4333-8444-555555555555"
+        with sqlite3.connect(db) as con:
+            con.execute("UPDATE mail_instances SET instance_id=?", (uid,))
+        monkeypatch.setattr(server, "_INSTANCE_SCOPE", server._SCOPE_API["InstanceScope"](
+            server._project_key(), frozenset(), uid))
+    monkeypatch.syspath_prepend(server.HERE)
+    import graph_data
+    for key, value in {"DB_PATH": str(db), "RUNTIME_DIR": str(runtime),
+                       "PROJECT_HUMAN_KEY": server._project_key(), "_live_parents": dict}.items():
+        monkeypatch.setattr(graph_data, key, value)
+    monkeypatch.setattr(server, "_GRAPH_CACHE", {})
+    monkeypatch.setattr(server, "_GRAPH_REUSE", server._DisplayReuse(4.0))
+    full = http("/api/graph?all=1")
+    monkeypatch.setattr(server, "_GRAPH_CACHE", {})
+    with monkeypatch.context() as light:
+        light.setattr(server, "_resume_capability", lambda *_a, **_k: pytest.fail("the phone shows no resume state"))
+        reader = http("/api/graph?all=1&reader=1")
+    assert full["edges"] and full["spawn"] == [{"source": parent, "target": child, "type": "spawn"}]
+    assert reader["edges"] == []
+
+    agents = http("/api/agents")
+    mail = {"status": "available", "window": "all", "scope": "a" * 32, "edges": [], "events": [],
+            "events_truncated": False, "edges_truncated": False, "degraded": False}
+    if instance:
+        mail.update({key: full[key] for key in ("scope_mode", "mail_instance_id")})
+
+    def snapshot(graph, roster):
+        def fetch(key):
+            answer = {"agents": roster, "graph": graph}.get(key, mail)
+            if answer is None:
+                raise OSError("the roster did not answer")
+            return answer
+        return mobile_projection.SnapshotStore(fetch, clock=lambda: server.time.time()).snapshot("all")
+
+    for roster in (agents, None):
+        shown = snapshot(reader, roster)
+        assert shown == snapshot(full, roster)
+        if instance and roster is None:
+            continue  # Without a roster the phone cannot match the instance.
+        rows = {row["name"]: row for row in shown["agents"]}
+        assert set(rows) == set(live) | {name for group in names.values() for name in group}
+        assert [rows[name]["harness"] for name in live] == ["claude", "codex", "antigravity", "dsh", "hermes"]
+        assert instance or all(rows[name]["act_state"] == "ask" for name in live)
+        assert rows[old]["retired"] and len(shown["graph"]["spawn"]) == 1
+    assert old not in named_rows(agents)

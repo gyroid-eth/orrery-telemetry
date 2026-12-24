@@ -5692,7 +5692,7 @@ def _graph_keep(nodes: list[dict], days: float, show_all: bool,
     return keep, mx, sessions, codex_apps, process_tree
 
 
-def _graph_response(days: float, show_all: bool, spawn_only: bool) -> dict:
+def _graph_response(days: float, show_all: bool, spawn_only: bool, reader: bool = False) -> dict:
     """The /api/graph body. spawn_only computes nothing per row."""
     try:
         with _display_observation_scope():
@@ -5700,7 +5700,7 @@ def _graph_response(days: float, show_all: bool, spawn_only: bool) -> dict:
                 payload = {"nodes": [], "edges": [], "spawn_only": True,
                            **graph_spawn_payload(days, show_all)}
             else:
-                payload = graph_payload(days, show_all)
+                payload = graph_payload(days, show_all, reader)
     except _GraphMailScopeUnavailable:
         raise
     except Exception as e:  # noqa: BLE001
@@ -5743,12 +5743,15 @@ def graph_spawn_payload(days: float, show_all: bool) -> dict:
 
 
 @_with_registration_batch
-def graph_payload(days: float, show_all: bool) -> dict:
+def graph_payload(days: float, show_all: bool, reader: bool = False) -> dict:
     """recency で間引いた {nodes, edges, spawn} + tmux ライブ状態。
 
     graph_data normalizes both Rust INTEGER microseconds and legacy ISO TEXT
-    to UTC epoch seconds before this recency filter runs."""
-    g = _raw_graph()
+    to UTC epoch seconds before this recency filter runs.
+
+    The phone's Reader shows neither the edges (it reads its own Mail window)
+    nor whether a row can be resumed, so `reader` leaves both out."""
+    g = _raw_graph(lineage_only=True) if reader else _raw_graph()
     graph_health = _graph_health(g)
     graph_scope = (
         {"scope_mode": "instance", "mail_instance_id": g["mail_instance_id"]}
@@ -5888,9 +5891,10 @@ def graph_payload(days: float, show_all: bool) -> dict:
             if row.get("retired")
             else (row.get("state") or ("run" if row.get("running") else "gone"))
         )
-        row["resume_capability"] = _resume_capability_for_row(
-            row["name"], row.get("program") or "", category=category
-        )
+        if not reader:
+            row["resume_capability"] = _resume_capability_for_row(
+                row["name"], row.get("program") or "", category=category
+            )
         sink_provider = _EVENT_SINK_PROVIDERS.get(row.get("program"))
         if sink_provider is not None:
             row["provider"] = sink_provider
@@ -20459,10 +20463,11 @@ class Handler(BaseHTTPRequestHandler):
             # lineage.  The ORRERY cockpit is one — it was pulling the full
             # node+edge payload every 6s just to read `spawn` out of it.
             spawn_only = (q.get("spawn_only") or ["0"])[0] in ("1", "true")
-            key = ("graph", days, show_all, spawn_only)
+            reader = q.get("reader") == ["1"]
+            key = ("graph", days, show_all, spawn_only, reader)
 
             def compute_graph():
-                return json.dumps(_graph_response(days, show_all, spawn_only),
+                return json.dumps(_graph_response(days, show_all, spawn_only, reader),
                                   ensure_ascii=False).encode()
 
             try:

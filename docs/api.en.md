@@ -51,7 +51,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET / POST | `/api/computer-use` | Operator capability | [Launch permission](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | none | `{ok, agent}` (one agent's conversation-record binding, API 36) |
 | POST | `/api/switch` | JSON | continues an agent under the same name on another provider |
-| GET | `/api/graph` | `days`, `all`, `similarity`, `similar_to` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
+| GET | `/api/graph` | `days`, `all`, `reader`, `similarity`, `similar_to` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
 | GET | `/api/history` | `session`, `limit` | transcript events |
 | GET | `/api/agent-history` | `name` or `names`, `hours`, `include_pane_states` | agent event timeline |
 | GET | `/api/edge-messages` | `a`, `b`, `limit` | messages between two agents |
@@ -557,6 +557,8 @@ Response (without `?usage=1`):
 - Use it only when `api` is 36 or later; on any other failure (another 404, a 5xx, a transport failure) or with an older dashboard, confirm with `/api/agents?scope=live` as before
 
 ## GET `/api/graph`
+
+`reader=1` is for the phone relay. It leaves `edges` empty and skips checking whether each stopped row can be resumed, because the phone uses neither. Everything else is the same.
 
 `similarity=1` adds `similarity` to the response. `similarity=only` returns that field alone. Both leave out the test agent `agentstack-selftest`. `eligible` lists the running names that can be compared, `pairs` holds `[name, name, cosine similarity]` for each pair with a positive value, and `version` identifies a result so clients can reuse it. When two `eligible` names have no entry in `pairs`, their value is 0. A name that cannot be compared, such as one with an empty description, has no value. Ordinary requests and `spawn_only=1` skip the calculation.
 

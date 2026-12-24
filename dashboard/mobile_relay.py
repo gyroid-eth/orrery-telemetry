@@ -271,7 +271,7 @@ class Upstream:
                 self.sticker_summary = data.pop('stickers', None)
             return data
         if key == 'graph':
-            path = '/api/graph?all=1'
+            path = '/api/graph?all=1&reader=1'
         elif key.startswith('mail:') and key[5:] in WINDOWS:
             path = '/api/mobile-mail?window=' + key[5:]
         else:
