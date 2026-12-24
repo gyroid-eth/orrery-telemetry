@@ -89,7 +89,8 @@ def test_swiping_goes_on_and_back_and_stops_at_the_ends(phone):  # noqa: F811
     deck.shot(f'phone-swipe-{deck.js("innerWidth")}')
     # The sticker is under the finger, and the next one shows beneath it.
     # Chrome draws a fast finger a little ahead of its last report.
-    assert -175 < deck.js("parseFloat(getComputedStyle(%s).translate)" % CARD) < -130
+    deck.wait("parseFloat(getComputedStyle(%s).translate)<-130" % CARD)  # The last move may still be on its way.
+    assert deck.js("parseFloat(getComputedStyle(%s).translate)" % CARD) > -175
     assert deck.js("document.querySelector('.sticker-loose h3').textContent") == 'Question 2?'
     assert deck.js("document.querySelector('.sticker-deck').scrollLeft") == 0
     deck.touch('touchEnd')
