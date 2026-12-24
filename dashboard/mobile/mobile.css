@@ -1637,7 +1637,7 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 .sticker-answer{display:flex;align-items:stretch;gap:8px}
 .sticker-answer .sticker-field{flex:1;min-width:0}
 .mobile .sticker-ok{width:56px;height:auto;border:1px solid var(--note);border-radius:15px;background:color-mix(in srgb,var(--note) 16%,var(--bg));font:600 16px var(--sticker-font)}
-.mobile .sticker-ok.is-chosen{opacity:1;color:#101216;background:var(--note)}
+.mobile .sticker-ok.is-chosen{opacity:1;color:var(--bg);background:var(--note)}
 .sticker-field{background:var(--bg);padding:4px 5px 4px 12px;border:1px solid var(--hair);border-radius:15px}
 .sticker-field:focus-within{border-color:var(--note)}
 /* The choices and the field are one sheet, divided only by lines. */
@@ -1666,7 +1666,7 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 @media(prefers-reduced-motion:reduce){.is-many .sticker-choice i,.is-many .sticker-choice svg{transition:none}}
 .mobile .sticker-field input{background:transparent;min-width:0;flex:1;font:16px var(--sticker-font);color:var(--ink);border:0;outline:none}
 .mobile .sticker-field output{flex:1;min-width:0;padding:8px 0;font:16px/1.5 var(--sticker-font);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
-.mobile .sticker-field button{color:#101216;background:var(--note)}
+.mobile .sticker-field button{color:var(--bg);background:var(--note)}
 @media(prefers-reduced-motion:no-preference){
  .mobile .sticker-deck[open],.mobile .sticker-pill:not([hidden]){animation:sticker-rise 245ms cubic-bezier(.2,.8,.25,1)}
  @keyframes sticker-rise{from{transform:translateY(38px);opacity:.45}to{transform:none;opacity:1}}
