@@ -539,10 +539,14 @@ Response:
 ```json
 {"ok":true,"agent":{"name":"AgentName","program":"claude-code","category":"agent","running":true,"created":1793775600,
  "history_binding":"bound","transcript_path":"/abs/path.jsonl","history_binding_reason":"","history_binding_reason_code":"bound",
- "history_session_id":"…","history_receipt_ts":"…","history_workspace":null}}
+ "history_session_id":"…","history_receipt_ts":"…","history_workspace":null,
+ "efficient_file_io":true,
+ "usage":{"available":true,"requests":12,"input_tokens":34567,"cache_read_tokens":12000,"cache_creation_tokens":2000,"source":"claude_transcript","reason":null}}}
 ```
 
-- The response contains the fields shown above. API 56 adds `history_workspace`, which is `null` when no verified Antigravity workspace is available. See [conversation history binding](#conversation-history-binding-legacy-api-35) for field definitions
+- API 56 adds `history_workspace`, which is `null` when no verified Antigravity workspace is available. See [conversation history binding](#conversation-history-binding-legacy-api-35) for field definitions
+- `efficient_file_io` reports the child launch selection (`true` / `false`), or `null` when absent, standalone, or unreadable. It is not added to `/api/agents`
+- `usage` reads the bound conversation on demand and returns request and input-token totals (not added to `/api/agents`). When unbound, unsupported (Hermes, Antigravity), unreadable, mismatched, oversized, or timed out, `available` is `false`, numeric fields are `null`, and `reason` holds a short code (`not_bound`, `unsupported_harness`, `unreadable`, `session_mismatch`, `too_large`, `timeout`). `0` only means confirmed zero, never unknown. `input_tokens` excludes cache tokens for Claude and dsh and includes cached tokens for Codex (`cache_read_tokens` and `cache_creation_tokens` are reported separately). Conversation text is never returned
 - A name that is not a live-roster row (retired, gone, warm-up, unregistered) or is malformed returns 404 `{"ok":false,"error":"agent_unavailable"}`
 - A read-only GET with the same Host/Origin handling as `/api/agents` (loopback). Fresh and global answer 404 `agent_unavailable` without a legacy judgement (in global, a failed operator admission before any route answers 503). The protected fresh history path is unchanged
 - Use it only when `api` is 36 or later; on any other failure (another 404, a 5xx, a transport failure) or with an older dashboard, confirm with `/api/agents?scope=live` as before

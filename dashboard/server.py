@@ -92,7 +92,7 @@ _read_instance_scope = _SCOPE_API["read_scope"]
 try:
     from dashboard import decode_rate
     from dashboard.network_similarity import similarity
-    from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, mobile_stickers, spawn_failure, terminal_state, turn_outcome, turn_stalls
+    from dashboard import chrome_readiness, codex_models, conversation_usage, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, mobile_stickers, spawn_failure, terminal_state, turn_outcome, turn_stalls
     from dashboard.display_cache import (
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
@@ -119,6 +119,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import spawn_failure
     import terminal_state
     import turn_outcome
+    import conversation_usage
     from display_cache import (
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
@@ -2991,6 +2992,21 @@ def history_binding_row(name: str) -> dict | None:
         binding = _history_binding_fields(found, now=now, session_state=session)
     found.update(binding)
     return {key: found.get(key) for key in HISTORY_BINDING_FIELDS}
+
+
+def _efficient_file_io_flag(name: str) -> bool | None:
+    """Return the child launch efficient_file_io selection, or None when absent."""
+    if not _valid(name):
+        return None
+    state = _read_card_mapping(Path(RUNTIME_DIR) / "child-agents" / f"{name}.json")
+    if not state or state.get("agent_name") != name:
+        return None
+    project = _project_key()
+    if project and state.get("project_key") not in (None, project):
+        return None
+    tools = state.get("spawn_tools")
+    value = tools.get("efficient_file_io") if isinstance(tools, dict) else None
+    return value if type(value) is bool else None
 
 
 def _card_private_mapping(path: Path, *, limit: int = 65536) -> dict:
@@ -19993,7 +20009,9 @@ class Handler(BaseHTTPRequestHandler):
             if row is None:
                 self._send(404, b'{"ok":false,"error":"agent_unavailable"}', "application/json; charset=utf-8")
             else:
-                self._send(200, json.dumps({"ok": True, "agent": row}, ensure_ascii=False).encode(),
+                agent = {**row, "efficient_file_io": _efficient_file_io_flag(name),
+                         "usage": conversation_usage.read(row)}
+                self._send(200, json.dumps({"ok": True, "agent": agent}, ensure_ascii=False).encode(),
                            "application/json; charset=utf-8")
         elif path == "/api/spawn-status":
             q = parse_qs(urlparse(self.path).query, keep_blank_values=True)

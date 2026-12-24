@@ -552,10 +552,14 @@ response:
 ```json
 {"ok":true,"agent":{"name":"AgentName","program":"claude-code","category":"agent","running":true,"created":1793775600,
  "history_binding":"bound","transcript_path":"/abs/path.jsonl","history_binding_reason":"","history_binding_reason_code":"bound",
- "history_session_id":"…","history_receipt_ts":"…","history_workspace":null}}
+ "history_session_id":"…","history_receipt_ts":"…","history_workspace":null,
+ "efficient_file_io":true,
+ "usage":{"available":true,"requests":12,"input_tokens":34567,"cache_read_tokens":12000,"cache_creation_tokens":2000,"source":"claude_transcript","reason":null}}}
 ```
 
-- 返す field は上の項目だけです。API 56 から `history_workspace` が加わり、確認済みの Antigravity の作業フォルダがなければ `null` になります。各 field の意味は [会話の記録の binding](#会話の記録の-bindinglegacyapi-35) と同じです
+- API 56 から `history_workspace` が加わり、確認済みの Antigravity の作業フォルダがなければ `null` になります。各 field の意味は [会話の記録の binding](#会話の記録の-bindinglegacyapi-35) と同じです
+- `efficient_file_io` は子の起動時の選択（`true` / `false`）で、未記録・standalone・読めない時は `null` です。`/api/agents` には追加しません
+- `usage` は頼まれた時だけ会話全体を読み、要求の回数と入力 token の累計を返します（`/api/agents` には追加しません）。読めない時・未対応 harness（Hermes・Antigravity）・未 bind 時は `available: false`、数値はすべて `null`、`reason` に理由コード（`not_bound`・`unsupported_harness`・`unreadable`・`session_mismatch`・`too_large`・`timeout`）が入ります。`0` は確認済みの 0 件だけで、不明と混ぜません。`input_tokens` は Claude と dsh ではキャッシュを除く値、Codex ではキャッシュを含む累計値です（`cache_read_tokens`・`cache_creation_tokens` を別欄で返します）。会話の本文は返しません
 - live roster の行でない名前（retired・gone・warm-up・未登録）と、形式の不正な名前は 404 `{"ok":false,"error":"agent_unavailable"}` です
 - 読むだけの GET で、Host・Origin の扱いは `/api/agents` と同じです（loopback）。fresh と global では 404 `agent_unavailable` を返し、legacy の判断はしません（global では、それより前の operator admission に失敗すると、どの route も 503 です）。fresh の保護された history 経路は変わりません
 - 利用者は `api` が 36 以上のときだけ使い、`agent_unavailable` 以外の失敗（他の 404・5xx・通信の失敗）や古い dashboard では、従来の `/api/agents?scope=live` で確かめてください
