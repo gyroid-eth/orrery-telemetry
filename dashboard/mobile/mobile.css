@@ -963,7 +963,7 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 /* The answer to a sticker: its question on one line, and all of the answer below. */
 .conversation-list .conversation-bubble.conversation-sticker-reply{align-self:stretch;width:auto;max-width:100%;margin:0;padding:3px 0 10px;border-block:1px solid var(--hair);background:none;text-align:left}
 .mobile .conversation-sticker-question{position:relative;display:flex;align-items:flex-start;gap:8px;width:100%;min-height:30px;padding:6px 0 2px;border:0;background:none;color:var(--ink-dim);font:12px/1.5 var(--reader-sans);text-align:left}
-.mobile .conversation-sticker-question::before{content:'';position:absolute;inset:-4px 0 -10px}
+.mobile .conversation-sticker-question::before{content:'';position:absolute;inset:-14px 0 0}  /* 44px, over the empty space above only */
 .conversation-sticker-question svg{flex:none;width:14px;height:14px;margin-top:2px;fill:none;stroke:var(--amber);stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
 .conversation-sticker-question span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .conversation-sticker-question[aria-expanded=true] span{white-space:normal;overflow-wrap:anywhere}

@@ -69,6 +69,23 @@ def test_the_answer_is_always_in_view(provider):
             assert (now['cut'], now['open'], now['answer']) == (not opened, str(opened).lower(), 'Stay')
 
 
+def test_the_first_line_of_the_answer_takes_its_own_touches():
+    with reader([said('link', '[Sticker] Where is it?\n\nhttps://example.test/guide'), said('word', '[Sticker] Go on?\n\nYes')]) as page:
+        # What a finger meets from the top of the words to their bottom.
+        met = page.evaluate("""()=>['link','word'].map(key=>{const text=document.querySelector('[data-id='+key+'] .conversation-text'),
+          range=document.createRange();range.selectNodeContents(text);const box=range.getBoundingClientRect();
+          return [.05,.5,.95].map(part=>{const at=document.elementFromPoint(box.left+8,box.top+box.height*part);
+            return text.contains(at)?at.closest('a')?'link':'text':at.className})})""")
+        assert met == [['link'] * 3, ['text'] * 3]
+        # The question is 44px high for a finger, and takes nothing from the answer above it.
+        high = page.evaluate("""()=>['link','word'].map(key=>{const ask=document.querySelector('[data-id='+key+'] button'),box=ask.getBoundingClientRect();
+          let count=0;for(let y=box.top-40;y<box.bottom+40;y++)if(ask.contains(document.elementFromPoint(box.left+60,y+.5)))count++;return count})""")
+        assert all(44 <= value <= 45 for value in high), high  # Counted in whole pixels.
+        # The question still opens, from its own line.
+        page.locator('[data-id=link] .conversation-sticker-question span').tap()
+        assert seen(page, '[data-id=link]')['open'] == 'true'
+
+
 def test_files_stay_with_their_answer():
     path = './.orrery-input-files/' + 'b' * 32 + '.png'
     with reader([said('both', '[Sticker] Is it fine?\n\nLooks good\n' + path, input_display_text='[Sticker] Is it fine?\n\nLooks good',
