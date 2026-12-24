@@ -956,7 +956,7 @@ request:
 
 Peer Mail の `GET /v1/agents` とダッシュボードの `GET /api/peer-snapshot` は、親の参照がある子の行に `parent_party` を返します。`{"name":"ParentAgent","machine_id":"peer-node-b"}` の `name` と `machine_id` は、snapshot 内の親の行の同名フィールドに対応します。同じコンピューターの親にもこの形を使います。
 
-`GET /api/peer-snapshot` は、接続先の名簿の取得が時間切れになっても、最後に取得してから 10 秒までは前の名簿を接続中として返し、3 秒後から取り直します。接続はできて返事だけが遅い時は、返事を 8 秒まで待ち、その間も接続中（`state: connected`）のままです。名簿が 10 秒より古くなると `directory_stale: true` が付き、宛先の確認には使えません。認証エラーや接続拒否はすぐに反映します。
+`GET /api/peer-snapshot` は、接続先の名簿の取得が時間切れになっても、最後に取得してから 10 秒までは前の名簿を接続中として返し、3 秒後から取り直します。接続はできて返事だけが遅い時は、返事を 8 秒まで待ち、その間も接続中（`state: connected`）のままです。8 秒でも返事がなければ、15 秒空けて聞き直し、最後の返事から 45 秒を過ぎた後の頼みにも返事がなければ `degraded` にします。名簿が 10 秒より古くなると `directory_stale: true` が付き、宛先の確認には使えません。認証エラーや接続拒否はすぐに反映します。
 
 `POST /api/peer-relay/<machine>/api/agent-role` の `<machine>` は対象行の `peer_id` です。手元のダッシュボードの loopback から `{"name":"WorkerAgent","role":"reviewer"}` を JSON で送ると、Peer Mail の mTLS 経由で相手のダッシュボードが role を保存します。空文字で role を解除でき、group と task は保持されます。成功時は HTTP 200 と `/api/annotate` と同じ `annot` または `removed` を返します。対象が見つからない場合は HTTP 404、loopback 外の要求は HTTP 403 です。
 

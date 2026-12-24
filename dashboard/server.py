@@ -17935,6 +17935,7 @@ _PEER_SNAPSHOT_TIMEOUT = 1.5
 _PEER_SNAPSHOT_OVERALL_TIMEOUT = 1.8
 _PEER_OPERATION_TIMEOUT = 8.0
 _PEER_FAILURE_COOLDOWN_BASE = 15.0
+_PEER_BUSY_LIMIT = 45.0  # Without any reply for this long, a peer that only takes connections is not "Connected".
 _PEER_FAILURE_COOLDOWN_MAX = 60.0
 _PEER_SNAPSHOT_MAX_BYTES = 4 * 1024 * 1024
 _PEER_CACHE_MAX_ENTRIES = 256
@@ -19161,7 +19162,8 @@ def _deadline_fallback_roster(cfg: dict, peer: dict, *, timeout=True, epoch_for=
                     return _build_failure_roster_result(peer, cached, last_live, last_meta)
             elif _recent_peer_roster(cached, now_mono, timeout=timeout):
                 return _build_positive_cached_roster(peer, cached)
-            elif timeout and cached.get("answering"):
+            elif now_mono < cached.get("busy_until", 0) or (
+                    timeout and getattr(_PEER_SNAPSHOT_INFLIGHT.get(cache_key), "answering", False)):
                 return _build_busy_roster(peer, cached, now_mono)
         ephemeral_entry = _build_failure_entry(
             cached if isinstance(cached, dict) else None,
@@ -19211,6 +19213,8 @@ def _fetch_peer_roster(
                     return _build_failure_roster_result(peer, cached, last_live, last_meta)
             elif _recent_peer_roster(cached, now_mono):
                 return _build_positive_cached_roster(peer, cached)
+            elif now_mono < cached.get("busy_until", 0):
+                return _build_busy_roster(peer, cached, now_mono)
         inflight = _PEER_SNAPSHOT_INFLIGHT.get(cache_key)
         if inflight is None:
             own_future = Future()
@@ -19224,15 +19228,8 @@ def _fetch_peer_roster(
         except Exception as exc:
             return _deadline_fallback_roster(cfg, peer, timeout=isinstance(exc, TimeoutError), epoch_for=_epoch_for)
 
-    busy = False
-
     def answering() -> None:
-        nonlocal busy
-        busy = True
-        with _PEER_SNAPSHOT_LOCK:
-            current = _PEER_SNAPSHOT_CACHE.get(cache_key)
-            if isinstance(current, dict) and not current.get("failed"):
-                current["answering"] = True
+        own_future.answering = True
 
     result_to_publish: dict | None = None
     try:
@@ -19395,14 +19392,17 @@ def _fetch_peer_roster(
             last_live = _get_last_live_roster(peer)
             last_meta = _get_peer_meta(peer)
             current_cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
+            if (isinstance(exc, TimeoutError) and getattr(own_future, "answering", False)
+                    and isinstance(current_cached, dict) and not current_cached.get("failed")
+                    and fail_mono - float(current_cached["fetched_at"]) < _PEER_BUSY_LIMIT):
+                # It took the connection and had its full time. Let it work before asking again.
+                current_cached["busy_until"] = fail_mono + _PEER_FAILURE_COOLDOWN_BASE
+                result_to_publish = _build_busy_roster(peer, current_cached, fail_mono)
+                return result_to_publish
             if isinstance(exc, TimeoutError) and _recent_peer_roster(current_cached, fail_mono, timeout=True):
                 # Retry after one poll interval. Never move the last successful observation.
                 current_cached["retry_after_timeout"] = fail_mono + _PEER_SNAPSHOT_TTL
                 result_to_publish = _build_positive_cached_roster(peer, current_cached)
-                return result_to_publish
-            if (busy and isinstance(exc, TimeoutError) and isinstance(current_cached, dict)
-                    and not current_cached.get("failed")):
-                result_to_publish = _build_busy_roster(peer, current_cached, fail_mono)
                 return result_to_publish
             prev = current_cached if isinstance(current_cached, dict) else cached_snapshot
             failure_entry = _build_failure_entry(

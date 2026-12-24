@@ -818,67 +818,99 @@ def test_only_timeouts_reuse_recent_display_roster(monkeypatch, tmp_path, failur
 
 @pytest.fixture
 def slow_peer(monkeypatch, tmp_path):
-    """A peer whose answers take `delay` seconds on a false clock; a viewer looks after each second."""
+    """A peer whose replies take `delay` seconds on a false clock. The page asks every three
+    seconds, also while a reply is awaited, through the same entrance."""
     monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
     monkeypatch.setattr(server, "_PEER_SNAPSHOT_CACHE", {})
     monkeypatch.setattr(server, "_PEER_LAST_LIVE_ROSTER", {})
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_TIMEOUT", .01)  # What a second viewer waits, in real time.
     peer = {"label": "fixture", "base_url": "https://fixture.invalid", "cert_sha256": "a" * 64}
-    env = SimpleNamespace(now=100., delay=0, asleep=False, seen=[], asked=[], peer=peer)
+    env = SimpleNamespace(now=99, delay=0, asleep=False, seen=[], asked=[], peer=peer)
     monkeypatch.setattr(server.time, "monotonic", lambda: env.now)
+
+    def page():
+        result = server._fetch_peer_roster({}, peer)
+        env.seen.append((env.now, result))
+        return result
+
+    def wait(seconds):
+        for _ in range(seconds):
+            env.now += 1
+            if env.now % 3 == 0:
+                page()
 
     def fetch(_cfg, _peer, timeout, answering):
         env.asked.append(env.now)
         if env.asleep:
-            env.now += timeout
+            wait(2)
             raise TimeoutError
         answering()
-        for _ in range(min(env.delay, int(server._PEER_OPERATION_TIMEOUT))):
-            env.now += 1
-            env.seen.append(server._deadline_fallback_roster({}, peer))
-        if env.delay > server._PEER_OPERATION_TIMEOUT:
+        wait(min(env.delay, 8))
+        if env.delay > 8:
             raise TimeoutError
         return dict(machine_label="fixture", agents=[dict(name="Worker", running=True)],
                     roster_observed=True, roster_stale=False, mail_instance_id="ab" * 16)
 
     monkeypatch.setattr(server, "_mtls_get_peer_agents", fetch)
-
-    def look(times=1):
-        for _ in range(times):
-            env.now += 3
-            env.seen.append(server._fetch_peer_roster({}, peer))
-        return env.seen[-1]
-
-    env.look = look
-    look()
+    env.page, env.wait = page, wait
+    page()
+    env.asked.clear()
+    env.seen.clear()
     return env
 
 
-@pytest.mark.parametrize("delay", [2, 5, 10])
-def test_a_busy_peer_stays_connected_and_is_back_at_once(slow_peer, delay):
+@pytest.mark.parametrize("delay", [2, 5])
+def test_a_busy_peer_stays_connected_and_current(slow_peer, delay):
     slow_peer.delay = delay
-    slow_peer.look(12)
-    assert {(r["state"], r["auth"], r["retry_at"], len(r["agents"])) for r in slow_peer.seen} == {
-        ("connected", "verified", None, 1)}
-    # A roster too old to choose a recipient says so. Slow replies that do arrive keep it new enough.
-    assert any(r["directory_stale"] for r in slow_peer.seen) == (delay == 10)
-    assert all(r["mail_instance_id"] is None for r in slow_peer.seen if r["directory_stale"])
-    # One request at a time, each given its full time.
-    assert min(b - a for a, b in zip(slow_peer.asked[1:], slow_peer.asked[2:])) >= min(delay, 8) + 3
+    slow_peer.wait(120)
+    assert {(r["state"], r["auth"], r["directory_stale"], len(r["agents"])) for _, r in slow_peer.seen} == {
+        ("connected", "verified", False, 1)}
+    assert min(b - a for a, b in zip(slow_peer.asked, slow_peer.asked[1:])) >= delay + server._PEER_SNAPSHOT_TTL
+
+
+def test_a_peer_without_replies_is_asked_rarely_and_not_connected_for_ever(slow_peer):
+    start = slow_peer.now
+    slow_peer.delay = 10
+    slow_peer.wait(120)
+    assert len(slow_peer.asked) <= 5  # It was four when every late reply counted as a lost peer.
+    for at, result in slow_peer.seen:
+        age = at - start
+        assert result["directory_stale"] == (age >= server._PEER_TIMEOUT_GRACE)  # Too old to choose a recipient.
+        assert (result["mail_instance_id"] is None if "mail_instance_id" in result else True) == result["directory_stale"]
+        if age < server._PEER_BUSY_LIMIT:
+            assert result["state"] == "connected"
+        if age > server._PEER_BUSY_LIMIT + 8 + server._PEER_FAILURE_COOLDOWN_BASE:
+            assert result["state"] == "degraded"
+
+
+def test_a_peer_that_replies_again_is_back_with_the_next_request(slow_peer):
+    slow_peer.delay = 10
+    slow_peer.wait(12)
+    assert len(slow_peer.asked) == 1
     slow_peer.delay = 0
-    last = slow_peer.look()
+    slow_peer.wait(int(server._PEER_FAILURE_COOLDOWN_BASE) + 3)
+    assert slow_peer.asked[1] - slow_peer.asked[0] >= 8 + server._PEER_FAILURE_COOLDOWN_BASE
+    last = slow_peer.seen[-1][1]
     assert last["state"] == "connected" and not last["stale"] and last["mail_instance_id"] == "ab" * 16
 
 
+def test_busy_ends_with_the_request_that_saw_it(slow_peer):
+    slow_peer.delay = 10
+    slow_peer.wait(12)
+    slow_peer.now += server._PEER_FAILURE_COOLDOWN_BASE
+    # Nothing is being asked now, so nothing says that the peer is there.
+    assert server._deadline_fallback_roster({}, slow_peer.peer)["state"] == "degraded"
+
+
 @pytest.mark.parametrize("busy_first", [False, True])
-def test_a_peer_that_is_gone_is_told_as_soon_as_before(slow_peer, busy_first):
+def test_a_peer_that_is_gone_is_told_soon(slow_peer, busy_first):
     if busy_first:
         slow_peer.delay = 5
-        slow_peer.look(3)
+        slow_peer.wait(30)
     slow_peer.asleep = True
-    gone = slow_peer.now
-    while slow_peer.look()["state"] == "connected":
-        assert slow_peer.now - gone < server._PEER_TIMEOUT_GRACE + 5
-    assert slow_peer.seen[-1]["retry_at"] and slow_peer.seen[-1]["directory_stale"]
+    slow_peer.wait(int(server._PEER_TIMEOUT_GRACE) + 9)
+    last = slow_peer.seen[-1][1]
+    assert last["state"] == "degraded" and last["retry_at"] and last["directory_stale"]
 
 
 def test_only_the_reply_of_a_connected_peer_gets_the_longer_time(tmp_path, monkeypatch):
