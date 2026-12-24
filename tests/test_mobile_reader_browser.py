@@ -1075,7 +1075,8 @@ def test_preview_back_and_escape_peel_the_front_layer(phone):
     assert js("document.querySelector('#terminal-sheet').open")
     js("document.querySelector('#terminal-text').focus()")
     js("document.querySelector('#terminal-sheet').dispatchEvent(new Event('cancel',{cancelable:true}))")
-    assert js("document.querySelector('#terminal-sheet').open&&document.querySelector('#terminal-text')!==null&&document.activeElement.id!=='terminal-text'")
+    wait("document.activeElement.id==='terminal-sheet'")
+    assert js("document.querySelector('#terminal-sheet').open&&document.querySelector('#terminal-text')!==null")
 
 
 def test_markdown_file_preview_renders_and_downloads_edited_source(phone):
