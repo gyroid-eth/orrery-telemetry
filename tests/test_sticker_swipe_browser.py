@@ -49,22 +49,23 @@ class Deck:
     def at(self, selector):
         return self.js("(()=>{const b=%s.querySelector(%s).getBoundingClientRect();return [b.x+b.width/2,b.y+b.height/2]})()" % (CARD, json.dumps(selector)))
 
-    def touch(self, kind, x=0, y=0):
-        self.client.call('Input.dispatchTouchEvent', type=kind, touchPoints=[] if kind == 'touchEnd' else [dict(x=x, y=y, id=1)])
+    def touch(self, kind, x=0, y=0, at=None):
+        self.client.call('Input.dispatchTouchEvent', type=kind, timestamp=at or time.time(), touchPoints=[] if kind == 'touchEnd' else [dict(x=x, y=y, id=1)])
 
     def tap(self, selector):
         self.touch('touchStart', *self.at(selector))
         self.touch('touchEnd')
 
-    def swipe(self, dx, dy=0, start='h3', steps=8, hold=0, end=True):
+    def swipe(self, dx, dy=0, start='h3', steps=8, hold=0, end=True, every=.014):
         x, y = self.at(start) if isinstance(start, str) else start
-        self.touch('touchStart', x, y)
+        began = time.time()  # A real finger keeps its own time, however slowly the page answers.
+        self.touch('touchStart', x, y, began)
         for step in range(1, steps + 1):
-            self.touch('touchMove', x + dx*step/steps, y + dy*step/steps)
-            time.sleep(.012)
+            time.sleep(max(0, began + step*every - time.time()))
+            self.touch('touchMove', x + dx*step/steps, y + dy*step/steps, began + step*every)
         time.sleep(hold)
         if end:
-            self.touch('touchEnd')
+            self.touch('touchEnd', at=began + steps*every + .014 + hold)
 
     def question(self):
         return self.js(QUESTION)
@@ -87,7 +88,8 @@ def test_swiping_goes_on_and_back_and_stops_at_the_ends(phone):  # noqa: F811
     deck.swipe(-150, end=False)
     deck.shot(f'phone-swipe-{deck.js("innerWidth")}')
     # The sticker is under the finger, and the next one shows beneath it.
-    assert -152 < deck.js("parseFloat(getComputedStyle(%s).translate)" % CARD) < -130
+    # Chrome draws a fast finger a little ahead of its last report.
+    assert -175 < deck.js("parseFloat(getComputedStyle(%s).translate)" % CARD) < -130
     assert deck.js("document.querySelector('.sticker-loose h3').textContent") == 'Question 2?'
     assert deck.js("document.querySelector('.sticker-deck').scrollLeft") == 0
     deck.touch('touchEnd')
@@ -152,10 +154,10 @@ def test_two_taps_send_once_and_the_next_sticker_waits(phone):  # noqa: F811
     deck = Deck(phone, wait_ms=150)
     deck.rest()
     x, y = deck.at('.sticker-ok')
-    for _ in range(5):
-        deck.touch('touchStart', x, y)
-        deck.touch('touchEnd')
-        time.sleep(.06)
+    began = time.time()
+    for n in range(5):
+        deck.touch('touchStart', x, y, began + n*.08)
+        deck.touch('touchEnd', at=began + n*.08 + .03)
     deck.wait(QUESTION + "==='Question 2?'")
     deck.rest()
     assert deck.js('window.sent.map(s=>s.key[0]).join()') == '1'
@@ -237,3 +239,120 @@ def test_reduced_motion_only_fades(phone):  # noqa: F811
     deck.swipe(-150)
     assert deck.question() == 'Question 2?' and not deck.js("!!document.querySelector('.sticker-loose')")
     assert deck.js("document.querySelector('.sticker-deck').getAnimations({subtree:true}).every(a=>a.effect.getTiming().duration<=120)")
+
+
+def press_while_the_first_is_sent(deck):
+    """Answer the first sticker, move on, and rest a finger on the second one's OK while it cannot be pressed."""
+    deck.rest()
+    deck.tap('.sticker-ok')
+    deck.wait('window.sent.length===1')
+    deck.swipe(-150)
+    deck.rest()
+    assert deck.js(CARD + ".querySelector('.sticker-ok').disabled")
+    deck.touch('touchStart', *deck.at('.sticker-ok'))
+    deck.wait("!%s.querySelector('.sticker-ok').disabled" % CARD)
+    time.sleep(.1)
+    deck.touch('touchEnd')
+    time.sleep(.3)
+
+
+def test_a_finger_down_before_ok_could_be_pressed_sends_nothing(phone):  # noqa: F811
+    deck = Deck(phone, wait_ms=1500)
+    press_while_the_first_is_sent(deck)
+    assert deck.question() == 'Question 2?'
+    assert deck.js('window.sent.map(s=>s.key[0]).join()') == '1'
+    deck.tap('.sticker-ok')  # A new touch works.
+    deck.wait('window.sent.length===2')
+
+
+def test_two_taps_on_the_list_open_a_sticker_without_answering(phone):  # noqa: F811
+    deck = Deck(phone)
+    deck.rest()
+    deck.swipe(-150)
+    deck.rest()
+    ok = deck.at('.sticker-ok')
+    deck.js("document.querySelector('[title=\"All stickers\"]').click()")
+    time.sleep(.5)
+    x, y = deck.js("(()=>{const b=document.querySelectorAll('.sticker-card')[1].getBoundingClientRect();return [b.x+45,b.y+b.height/2]})()")
+    deck.touch('touchStart', x, y)
+    deck.touch('touchEnd')
+    deck.wait("!!document.querySelector('.sticker-ok')")
+    deck.touch('touchStart', *ok)
+    deck.touch('touchEnd')
+    time.sleep(.3)
+    assert deck.question() == 'Question 2?' and deck.js('window.sent.length') == 0
+    deck.rest()
+    deck.tap('.sticker-ok')
+    deck.wait('window.sent.length===1')
+
+
+@pytest.mark.parametrize('dx, dy', [(0, 12), (0, -12), (12, 0), (8, 8)])
+def test_a_slip_on_ok_sends_nothing(phone, dx, dy):  # noqa: F811
+    deck = Deck(phone)
+    deck.rest()
+    x, y = deck.at('.sticker-ok')
+    deck.swipe(dx, dy, start=(x - dx/2, y - dy/2), steps=4)
+    time.sleep(.3)
+    assert deck.js('window.sent.length') == 0
+
+
+def test_enter_answers_only_at_rest(phone):  # noqa: F811
+    deck = Deck(phone)
+
+    def enter():
+        for kind in ('keyDown', 'keyUp'):
+            deck.client.call('Input.dispatchKeyEvent', type=kind, key='Enter', code='Enter', windowsVirtualKeyCode=13, **({'text': '\r'} if kind == 'keyDown' else {}))
+        time.sleep(.2)
+    deck.rest()
+    focus = CARD + ".querySelector('.sticker-ok').focus()"
+    deck.js(focus)
+    x, y = deck.at('h3')
+    deck.swipe(-300, start=(350, y), end=False)
+    enter()
+    assert deck.js('window.sent.length') == 0
+    deck.touch('touchEnd')
+    deck.js(focus)
+    enter()
+    assert deck.js('window.sent.length') == 0
+    deck.rest()
+    deck.js(focus)
+    enter()
+    assert deck.js('window.sent.map(s=>s.key[0]).join()') == '2'
+
+
+def test_a_lost_answer_is_told_on_its_own_sticker(phone):  # noqa: F811
+    deck = Deck(phone, answer=0, wait_ms=900)
+    deck.rest()
+    deck.tap('.sticker-ok')
+    deck.wait('window.sent.length===1')
+    deck.swipe(-150)
+    deck.wait("!%s.querySelector('.sticker-ok').disabled" % CARD)
+    assert deck.question() == 'Question 2?' and not deck.js("!!document.querySelector('.sticker-deck>.sticker-notice')")
+    deck.rest()
+    deck.swipe(150)
+    deck.rest()
+    assert deck.js("document.querySelector('.sticker-deck>.sticker-notice').textContent") == 'Unconfirmed · Retry'
+    deck.js("document.querySelector('[title=\"All stickers\"]').click()")
+    assert deck.js("[...document.querySelectorAll('.sticker-card')].map(c=>c.textContent.includes('Unconfirmed'))") == [True, False, False]
+
+
+def test_an_open_file_keeps_its_place(phone):  # noqa: F811
+    deck = Deck(phone)
+    deck.js("(()=>{const f=window.fetch;window.fetch=async(u,...r)=>String(u).includes('preview?name=')?new Response(JSON.stringify({ok:true,kind:'text',label:'plan.md',truncated:false,notice:'',text:'Line.\\n\\n'.repeat(200)}),{headers:{'Content-Type':'application/json'}}):f(u,...r)})()")
+    deck.rest()
+    deck.tap('.sticker-file-toggle')
+    deck.wait("document.querySelector('.sticker-file')?.scrollHeight>1000")
+    deck.js("document.querySelector('.sticker-file').scrollTop=340")
+    deck.rest()
+    deck.swipe(-150)
+    deck.rest()
+    deck.swipe(150)
+    deck.rest()
+    assert deck.js("document.querySelector('.sticker-file').scrollTop") == 340
+
+
+def test_a_flick_counts_when_the_page_is_busy(phone):  # noqa: F811
+    deck = Deck(phone)
+    deck.rest()
+    deck.swipe(-70, steps=1, every=.09)  # All that was reported of it.
+    assert deck.question() == 'Question 2?'

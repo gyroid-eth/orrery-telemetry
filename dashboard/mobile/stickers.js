@@ -15,7 +15,7 @@ function button(icon,label,fn){
 }
 const pill=make('div','sticker-pill'),deck=make('dialog','sticker-deck'),reader=document.getElementById('terminal-sheet');
 deck.setAttribute('aria-label','Stickers');pill.hidden=true;document.body.append(pill,deck);
-const sources=new Map(),drafts=new Map(),operations=new Map(),files=new Map();
+const sources=new Map(),drafts=new Map(),operations=new Map(),files=new Map(),results=new Map();
 /* How a swipe feels, all in one place. Distances in px, speeds in px/ms, times in ms. */
 const FEEL={
  start:10,edge:24,          // Movement before a finger swipes; screen edge left to the system's Back.
@@ -25,7 +25,7 @@ const FEEL={
  settle:240,out:[130,260],  // Coming to rest; the leaving sticker's shortest and longest time.
  press:450};                // OK ignores a finger put down sooner after its sticker appears.
 const SETTLE='cubic-bezier(.2,.9,.3,1)';
-let face=null,under=null,swipe=null,swiped=false,pressed=0,edge=null,shown={uid:null,at:0};
+let face=null,under=null,swipe=null,swiped=false,press=null,edge=null,shown={uid:null,at:0};
 let fresh=null,selected=null,listing=false,busy=false,previous='',loading=false,notice='';
 const total=()=>Array.from(sources.values()).reduce((n,s)=>n+s.count+s.rows.filter(r=>r.closed).length,0);
 const stale=()=>Array.from(sources.values()).some(s=>s.stale&&s.count);
@@ -109,7 +109,7 @@ function forget(s){
  s.offline=true;sources.delete(s.name);
  if(fresh?.source===s)fresh=null;
  const prefix=JSON.stringify([s.name,s.origin_instance])+':';
- for(const map of [drafts,operations])for(const id of map.keys())if(id.startsWith(prefix))map.delete(id);
+ for(const map of [drafts,operations,results])for(const id of map.keys())if(id.startsWith(prefix))map.delete(id);
  for(const [id,file] of files)if(file.source===s)closeFile(id);
  if(selected?.startsWith(prefix))selected=null;
 }
@@ -225,7 +225,7 @@ async function open(){
 }
 function remove(r){
  const all=rows(),at=all.findIndex(x=>x.uid===r.uid);
- drafts.delete(r.uid);operations.delete(r.uid+'reply');closeFile(r.uid);
+ drafts.delete(r.uid);results.delete(r.uid);operations.delete(r.uid+'reply');closeFile(r.uid);
  if(!selected||selected===r.uid)selected=(all[at+1]||all[at-1])?.uid;
  r.source.rows=r.source.rows.filter(x=>x.uid!==r.uid);
 }
@@ -244,7 +244,7 @@ async function act(r,action,words){
  const payload={key:r.key,origin_instance:r.source.origin_instance,revision:r.revision,operation_id:operations.get(id)};
  if(action==='reply')payload.text=text;
  let answered=false;
- busy=true;notice='';render();
+ busy=true;notice='';results.delete(r.uid);render();  // A failure is told on its own sticker, wherever the person is by then.
  try{
   const result=await fetch(r.source.prefix+'/view/stickers/'+action,{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify(payload),signal:AbortSignal.timeout(18000)});
@@ -252,7 +252,7 @@ async function act(r,action,words){
   if(sources.get(r.source.name)!==r.source)throw Error();
   if(result.status!==receipt.status||![200,409].includes(result.status))throw Error();
   const s=r.source,unsent=!result.ok&&action==='reply';
-  notice=result.ok?(action==='reply'?'Reply sent':'Dismissed'):'Updated elsewhere';
+  notice=result.ok?(action==='reply'?'Reply sent':'Dismissed'):unsent?'':'Updated elsewhere';
   operations.delete(id);answered=result.ok&&action==='reply'&&shown.uid===r.uid;
   if(unsent){r.closed=true;selected=r.uid;}
   else{
@@ -260,8 +260,8 @@ async function act(r,action,words){
    if(result.ok&&!r.closed)s.count=Math.max(0,s.count-1);
   }
   await read(s);
-  if(unsent)notice=rows().some(x=>x.uid===r.uid&&x.closed)?'':'Not sent';  // A closed card says it itself.
- }catch{notice='Unconfirmed · Retry';}
+  if(unsent)results.set(r.uid,'Not sent');
+ }catch{results.set(r.uid,'Unconfirmed · Retry');}
  busy=false;badge();
  if(answered&&total())swap(0);
  else{if(answered)await leave(face,0);render();}
@@ -297,6 +297,7 @@ async function load(r,view,signal){
   if(value.truncated)view.prepend(make('p','sticker-notice','Showing the start of the file.'));
  }else view.replaceChildren(make('p','sticker-notice',value.error==='preview_expired'?'No longer available. Reopen the stickers.':tools.previewError(value.error)));
 }
+const resume=uid=>{const view=files.get(uid)?.view;if(view?.isConnected)view.scrollTop=view.readTo||0;};
 function closeFile(uid){files.get(uid)?.reading.abort();files.delete(uid);}
 function attachment(r,box){
  let view=files.get(r.uid)?.view;
@@ -304,7 +305,7 @@ function attachment(r,box){
   if(view)closeFile(r.uid);
   else{
    const reading=new AbortController();
-   view=make('div','sticker-file');view.append(make('p','sticker-notice','Loading…'));
+   view=make('div','sticker-file');view.addEventListener('scroll',()=>{if(view.isConnected)view.readTo=view.scrollTop;});view.append(make('p','sticker-notice','Loading…'));
    files.set(r.uid,{view,reading,source:r.source});load(r,view,reading.signal);
   }
   render();
@@ -330,6 +331,7 @@ function card(r,compact){
  if(stamp)label.append(make('time','sticker-created',stamp));
  line.append(label);box.append(line);
  if(compact){
+  if(!r.closed&&results.has(r.uid))label.append(make('small','',' · '+results.get(r.uid).split(' · ')[0]));
   if(r.closed)label.append(make('small','',operations.has(r.uid+'reply')?' · Unconfirmed':' · Not sent'));
   label.append(make('span','sticker-summary',r.question));
   box.onclick=()=>{listing=false;selected=r.uid;render();};return box;
@@ -350,7 +352,11 @@ function card(r,compact){
  let composing=false;
  const note=make('p','sticker-unsent',unsent?'Closed · Not sent':'Unconfirmed · Retry');if(closed)box.append(note);
  const ok=make('button','sticker-action sticker-ok','OK');ok.type='button';ok.title='Reply OK';ok.setAttribute('aria-label','Reply OK');
- ok.onclick=e=>{if(!e?.detail||pressed-shown.at>=FEEL.press)act(r,'reply','OK');};
+ // A finger must go down on this very button while it can be pressed, and stay there. A key must not act in mid-swipe.
+ ok.onclick=e=>{
+  const at=e.detail?press?.on===ok?press.at:0:swipe?.on?0:performance.now();
+  press=null;if(at-shown.at>=FEEL.press)act(r,'reply','OK');
+ };
  if(input.value==='OK'&&operations.has(r.uid+'reply'))ok.classList.add('is-chosen');
  const send=unsent?button('copy','Copy reply',async()=>{
   try{await navigator.clipboard.writeText(drafts.get(r.uid));note.textContent='Not sent · Copied';}catch{getSelection().selectAllChildren(input);}
@@ -367,11 +373,13 @@ function render(){
  const line=make('div','sticker-line'),next=button('note','New sticker',open);next.classList.add('sticker-new');next.hidden=!fresh;
  line.append(make('strong','','Stickers'),make('b','sticker-count',title()),make('span','sticker-grow'),next,
   button('down','Back to Reader',()=>deck.close()));
- const reading=deck.querySelector('.sticker-file'),top=reading?.scrollTop,leaving=deck.querySelectorAll('.is-leaving');
+ const leaving=deck.querySelectorAll('.is-leaving');
  const held=swipe?.on&&swipe,ready=under;edge?.cancel();edge=face=under=swipe=null;
  deck.replaceChildren(line);
  const all=rows(),pos=Math.max(0,all.findIndex(r=>r.uid===selected));
- if(notice||loading||!all.length)deck.append(make('p','sticker-notice',loading?'Loading…':notice||(stale()?'Offline':'No stickers')));
+ const said=notice||!listing&&all[pos]&&!all[pos].closed&&results.get(all[pos].uid);  // A closed card says it itself.
+ if(listing||loading||!all.length)shown={uid:null,at:0};
+ if(said||loading||!all.length)deck.append(make('p','sticker-notice',loading?'Loading…':said||(stale()?'Offline':'No stickers')));
  if(loading||!all.length)return;
  selected=all[pos].uid;
  const rail=make('div','sticker-line sticker-rail');
@@ -392,7 +400,7 @@ function render(){
    button('next','Next',()=>step(1)),button('list','All stickers',()=>{listing=true;notice='';render();}));
  }
  deck.append(rail);fit();deck.append(...leaving);
- if(reading?.isConnected)reading.scrollTop=top;
+ resume(selected);
  if(held&&face&&held.uid===selected){swipe=held;drawSwipe();}  // News must not take the sticker from the finger.
 }
 /* The next sticker is ready the moment the finger lifts. The old one only finishes leaving on top of it:
@@ -437,20 +445,24 @@ function drawSwipe(){
  const s=swipe,all=rows(),next=all[all.findIndex(r=>r.uid===s.uid)+(s.dx<0?1:-1)];
  if(under?.row!==next){
   under?.remove();under=null;
-  if(next){under=pin(card(next,false),spotOf(face));under.row=next;}
+  if(next){under=pin(card(next,false),spotOf(face));under.row=next;resume(next.uid);}
  }
  const way=Math.sign(s.dx),x=next?s.dx:way*FEEL.stretch*(1-Math.exp(-Math.abs(s.dx)/120));
  s.at=x;face.style.translate=x+'px';face.style.rotate=x*FEEL.tilt+'deg';
  if(under)under.style.scale=FEEL.under+(1-FEEL.under)*Math.min(1,Math.abs(x)/s.width);
 }
 deck.addEventListener('pointerdown',event=>{
- pressed=performance.now();
+ const button=event.target.closest('button');
+ press={on:button?.disabled?null:button,id:event.pointerId,x:event.clientX,y:event.clientY,at:event.timeStamp};
  if(swipe)return letGo(true);  // A second finger.
  swiped=false;
  if(!face||event.pointerType==='mouse'||!event.isPrimary||event.clientY<deck.getBoundingClientRect().top||event.target.closest('input,output,.sticker-file')
   ||event.clientX<FEEL.edge||event.clientX>innerWidth-FEEL.edge||window.visualViewport?.scale>1.01||!getSelection().isCollapsed)return;
- swipe={id:event.pointerId,x:event.clientX,y:event.clientY,uid:selected,trail:[]};
+ swipe={id:event.pointerId,x:event.clientX,y:event.clientY,uid:selected,trail:[[event.timeStamp,0]]};
 },true);
+// Chrome holds back the first moves of a touch, so the place it lifts from counts too.
+const strayed=event=>{if(event.pointerId===press?.id&&Math.hypot(event.clientX-press.x,event.clientY-press.y)>=FEEL.start)press.on=null;};
+for(const type of ['pointermove','pointerup'])window.addEventListener(type,strayed,true);
 window.addEventListener('pointermove',event=>{
  const s=swipe;if(event.pointerId!==s?.id)return;
  const dx=event.clientX-s.x,dy=event.clientY-s.y;
@@ -460,10 +472,10 @@ window.addEventListener('pointermove',event=>{
   // Start from where the sticker is, also when it is caught on its way back.
   const from=parseFloat(getComputedStyle(face).translate)||0;
   rest();for(const a of face.getAnimations())a.cancel();
-  s.on=swiped=true;s.x+=Math.sign(dx)*FEEL.start-from;s.width=face.offsetWidth;
+  s.on=swiped=true;s.x+=Math.sign(dx)*FEEL.start-from;s.trail[0][1]=from;s.width=face.offsetWidth;
  }
  s.dx=event.clientX-s.x;s.trail.push([event.timeStamp,s.dx]);
- while(event.timeStamp-s.trail[0][0]>80)s.trail.shift();
+ while(s.trail.length>2&&event.timeStamp-s.trail[0][0]>80)s.trail.shift();  // A busy phone may report a whole flick as one move.
  drawSwipe();
 });
 function letGo(cancelled,now=0){
