@@ -3054,7 +3054,7 @@ function attachmentPicker(panel,row,available){
  };
  panel.voiceControl=(node,active)=>{
   mic=node;voiceActive=active;
-  panel.placeMic();panel.refreshPrimary?.();
+  panel.placeMic();if(panel.isConnected)panel.refreshPrimary?.();
  };
  panel.refreshAttachmentPicker=()=>{
   const {image,file}=attachmentAccess;

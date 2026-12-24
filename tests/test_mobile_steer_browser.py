@@ -427,7 +427,16 @@ def test_reader_voice_composer(working):
                 field.fill('Check audio')
                 row.locator('#terminal-review').click()
                 page.locator('.terminal-confirm').click()
+                call.wait_for()  # Hidden, but not disabled, while the message is on its way.
                 playwright.expect(call).to_be_enabled()
+                # The receipt leaves after a while and the row is built again: same phone, no new wait.
+                page.evaluate('''()=>{window.dimmed=0;const look=()=>{
+                  const phone=document.querySelector('.reader-input-row .voice-call');
+                  if(!phone||phone.disabled)window.dimmed++;window.looking=requestAnimationFrame(look)};look();
+                  window.oldRow=document.querySelector('.reader-input-row')}''')
+                wait_until(page, '!window.oldRow.isConnected')
+                page.wait_for_timeout(200)
+                assert page.evaluate('cancelAnimationFrame(window.looking),window.dimmed') == 0
                 box, stop = call.bounding_box(), row.locator('#terminal-stop')
                 stops = lambda: sum(op == 'interrupt' for op, _ in state['calls'])  # noqa: E731
                 press = lambda: page.touchscreen.tap(box['x'] + 22, box['y'] + 22)  # noqa: E731
