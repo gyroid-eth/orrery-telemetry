@@ -112,6 +112,7 @@ def test_several_answers_wait_for_the_arrow_and_survive_a_swipe(phone):  # noqa:
     assert deck.js(CARD + ".querySelector('.sticker-field button').title") == 'Send 2 choices'
     assert deck.js(CARD + ".querySelector('.sticker-picks').textContent") == '2' and deck.js('window.sent.length') == 0
     deck.shot('any')
+    time.sleep(1)  # Chromium drops the click of a tap within about a second of a flick, even on a plain button.
     deck.tap('.sticker-field button')
     deck.wait('window.sent.length===1')
     assert last(deck) == 'Sticker choices\nVoice call fix\n\ndocs can wait'
@@ -173,7 +174,20 @@ def test_long_choices_are_whole_and_easy_to_press(phone):  # noqa: F811
 def test_keyboard_and_demo_answer_too(phone):  # noqa: F811
     deck = Deck(phone, detail=ONE)
     deck.js("document.documentElement.dataset.demo='on'")
-    time.sleep(.1)
+    deck.rest()
     deck.js(f"{CARD}.querySelector('{option(2)}').click()")  # Keyboards and screen readers click without a pointer.
+    deck.wait('window.sent.length===1')
+    assert last(deck) == 'Wait'
+
+
+def test_a_screen_reader_can_press_a_choice(phone):  # noqa: F811
+    deck = Deck(phone, detail=ONE)
+    click = "%s.querySelector('%s').dispatchEvent(new MouseEvent('click',{detail:1,bubbles:true,cancelable:true,clientY:%d}))"
+    deck.rest()
+    x, y = deck.at(option(2))
+    deck.swipe(0, 12, start=(x, y - 6), steps=4)  # A slip leaves nothing behind.
+    time.sleep(1.1)
+    assert deck.js('window.sent.length') == 0
+    deck.js(click % (CARD, option(2), y))
     deck.wait('window.sent.length===1')
     assert last(deck) == 'Wait'
