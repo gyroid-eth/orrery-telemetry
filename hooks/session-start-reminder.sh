@@ -287,7 +287,7 @@ child_has_mcp_proxy_config() {
 }
 
 shell_register_resolved_agent() {
-    local restored_token work_dir model
+    local restored_token work_dir model registered_task="" newline=$'\n'
     restored_token="${CHILD_REGISTRATION_TOKEN:-}"
     if [ -z "$restored_token" ]; then
         restored_token="$(ags_load_registration_token "$RESOLVED_AGENT" 2>/dev/null || true)"
@@ -313,7 +313,9 @@ shell_register_resolved_agent() {
     [ -n "$model" ] || model="${SESSION_START_MODEL:-}"
     [ -n "$model" ] || model="${REGISTERED_MODEL:-}"
     [ -n "$model" ] || model="claude-code"
-    ags_register_session "$PROJECT_KEY" "claude-code" "$model" "cc" "$work_dir" "$RESOLVED_AGENT" "reserved" "$child_profile_verified" >/dev/null 2>&1
+    # Below its first line, the profile read before this call is the registered task.
+    [[ "$REGISTERED_PROFILE" == *"$newline"* ]] && registered_task="${REGISTERED_PROFILE#*"$newline"}"
+    ags_register_session "$PROJECT_KEY" "claude-code" "$model" "cc" "$work_dir" "$RESOLVED_AGENT" "reserved" "$child_profile_verified" "$registered_task" >/dev/null 2>&1
     register_status=$?
     if [ "$register_status" -ne 0 ]; then
         if [ "$register_status" -eq 2 ] && [ "${AGS_AGENT_NAME_SUBSTITUTED:-0}" = "1" ]; then
