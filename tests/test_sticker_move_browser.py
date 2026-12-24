@@ -144,6 +144,15 @@ def test_tap_opens_and_a_small_slip_is_still_a_tap():
         assert view.opened()
 
 
+def test_a_screen_reader_opens_it_after_a_drag():
+    with open_page() as view:
+        view.drag(-120, -200)
+        assert not view.opened()
+        view.page.wait_for_timeout(1100)
+        view.js('''()=>document.querySelector('.sticker-pill [title="Open stickers"]').dispatchEvent(new MouseEvent('click',{detail:1,bubbles:true,cancelable:true}))''')
+        assert view.opened()
+
+
 def test_mouse_drag_does_not_open():
     with open_page() as view:
         box = view.box('.sticker-pill [title="Open stickers"]')

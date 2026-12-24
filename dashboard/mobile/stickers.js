@@ -100,8 +100,13 @@ window.addEventListener('pointerup',event=>{if(event.pointerId===drag?.id)drop(f
 window.addEventListener('pointercancel',event=>{if(event.pointerId===drag?.id)drop(true);});
 // Otherwise Chrome takes the drag for a scroll and swallows a tap made just after it.
 pill.addEventListener('touchmove',event=>{if(dragged&&event.cancelable)event.preventDefault();},{passive:false});
-// A mouse clicks after a drag. Keyboards and screen readers click without a pointer (detail 0).
-pill.addEventListener('click',event=>{if(dragged&&event.detail){event.preventDefault();event.stopPropagation();}},true);
+// A screen reader clicks without a finger. An earlier drag, swipe or slip must not hold that back.
+const fingerless=event=>event.timeStamp-press?.up>FEEL.click;
+// A mouse clicks after a drag. A keyboard clicks without a pointer (detail 0).
+pill.addEventListener('click',event=>{
+ if(fingerless(event))dragged=false;
+ if(dragged&&event.detail){event.preventDefault();event.stopPropagation();}
+},true);
 function source(name){
  if(!sources.has(name))sources.set(name,{name,count:0,rev:-1,rows:[],prefix:name?'/view/peer-relay/'+encodeURIComponent(name):''});
  return sources.get(name);
@@ -356,7 +361,8 @@ function card(r,compact){
  // A finger must go down on this very button while it can be pressed, and stay there. A key must not act in mid-swipe.
  ok.onclick=e=>{
   const at=e.detail&&press?press.on===ok?press.at:0:swipe?.on?0:performance.now();
-  press=null;if(at-shown.at>=FEEL.press)act(r,'reply','OK');
+  if(e.detail)press=null;
+  if(at-shown.at>=FEEL.press)act(r,'reply','OK');
  };
  if(input.value==='OK'&&operations.has(r.uid+'reply'))ok.classList.add('is-chosen');
  const send=unsent?button('copy','Copy reply',async()=>{
@@ -503,8 +509,7 @@ function letGo(cancelled,now=0){
 window.addEventListener('pointerup',event=>{if(event.pointerId===swipe?.id)letGo(false,event.timeStamp);});
 window.addEventListener('pointercancel',event=>{if(event.pointerId===swipe?.id)letGo(true);});
 deck.addEventListener('click',event=>{
- // A screen reader clicks without a finger. An earlier swipe or slip must not hold that back.
- if(event.timeStamp-press?.up>FEEL.click){press=null;swiped=false;}
+ if(fingerless(event)){press=null;swiped=false;}
  if(swiped&&event.detail){event.preventDefault();event.stopPropagation();}
 },true);
 /* A keyboard covers the fixed deck without resizing it. While reading, stay in what is left. */
