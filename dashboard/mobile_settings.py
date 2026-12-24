@@ -503,7 +503,10 @@ def select_push(before: bytes | None = None) -> None:
     if python is None or not load()['access'] or job_loaded() is not True or job_python() == python:
         return
     try:
-        if _patiently({})['relay']['listening']:
+        now = _patiently({})
+        if not now['settings']['access']:
+            return  # The person turned it off meanwhile. Leave it off.
+        if now['relay']['listening']:
             print('Restarted the mobile relay with phone notifications')
             return
     except (SettingsError, mobile_systemd.UnitError):

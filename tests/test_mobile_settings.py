@@ -813,6 +813,21 @@ def test_phone_access_turned_off_meanwhile_stays_off(env, parts):
     assert env.calls().count('bootstrap') == 1 and not ms.load()['access'] and not ms.plist_path().exists()
 
 
+def test_turning_it_off_just_before_the_restart_stays_off(env, parts, monkeypatch):
+    turn_on()
+    real = ms._patiently
+    turned_off = []
+
+    def turn_off_first(change):
+        if not turned_off:
+            turned_off.append(ms.apply({'access': False}))
+        return real(change)
+    monkeypatch.setattr(ms, '_patiently', turn_off_first)
+    ms.notifications()
+    assert turned_off and not ms.load()['access'] and not ms.plist_path().exists()
+    assert ms.push_python()  # Ready for the next time it is turned on.
+
+
 @pytest.mark.parametrize('had', [False, True])
 def test_a_reader_that_does_not_come_back_returns_to_what_worked(env, parts, had):
     old = parts() if had else sys.executable
