@@ -203,7 +203,7 @@ def selection(manifest, harness, backend, model, effort=None, url_index=None, se
         raise ValueError(reason)
     return {**runner, 'connection_kind': kind, **route,
             'workspace_restricted': 'allowed_workspaces' in backend_spec,
-            'credential_ref': backend_spec.get('credential_ref')}
+            'credential_ref': None if native_connections.keyless(backend_spec) else backend_spec.get('credential_ref')}
 
 
 def write_instructions(state_dir, project_key, *, tools=None, program=None):

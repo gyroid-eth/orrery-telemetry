@@ -114,6 +114,26 @@ class ThinTests(unittest.TestCase):
                            if item['id'] == 'orrery-tools')
             self.assertEqual(adapter['config'].get('model_switch'), expected)
 
+    def test_keyless_local_requires_explicit_ref_and_no_keychain(self):
+        manifest = thin.read(self.manifest)
+        manifest['backends']['strata']['credential_ref'] = {'store': 'none'}
+        thin.save(self.manifest, manifest)
+        with self.assertRaisesRegex(ValueError, 'credential_reference_conflict'):
+            thin.validate_input(self.doc)
+        path = self.root / 'backends.json'
+        backend = thin.read(path)
+        del backend['backends']['strata']['keychain']
+        thin.save(path, backend)
+        plan = thin.generate(self.doc)
+        selector = self.rows(plan)[5]['insert'][0]['config']
+        self.assertIs(selector['keyless'], True)
+        self.assertFalse({'reader_command', 'service', 'account'} & selector.keys())
+        for ref in ({'store': 'non'}, None):
+            manifest['backends']['strata']['credential_ref'] = ref
+            thin.save(self.manifest, manifest)
+            with self.assertRaises(ValueError):
+                thin.validate_input(self.doc)
+
     def test_go_child_uses_keyless_search_only_without_a_search_selection(self):
         doc = self.go_document()
         def search(**overrides):

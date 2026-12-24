@@ -352,6 +352,31 @@ def test_old_generator_not_admitted_by_file_presence(tmp_path):
     assert child.config_generator(tmp_path,'dsh')==entry
 
 
+def test_keyless_catalog_and_spawn_skip_secret_service(tmp_path, monkeypatch):
+    from dashboard import managed_catalog
+    from test_dsh_thin_config import ThinTests
+    fixture = ThinTests()
+    fixture.setUp()
+    try:
+        manifest = child.read(fixture.manifest)
+        manifest['backends']['strata']['credential_ref'] = {'store': 'none'}
+        private(fixture.manifest, manifest)
+        path = fixture.root / 'backends.json'
+        backends = child.read(path)
+        del backends['backends']['strata']['keychain']
+        private(path, backends)
+        monkeypatch.setattr(child.llm_secret_reader, 'ref_state', lambda *_: pytest.fail('keyring touched'))
+        for mode in ('legacy', 'fresh'):
+            rows = managed_catalog.standard_catalog(fixture.manifest, mode=mode)
+            assert any(h['id'] == 'dsh' and h['available'] for h in rows[0]['models'][0]['harnesses'])
+        args = staged(tmp_path)
+        args.manifest, args.model = str(fixture.manifest), 'a'
+        private(Path(args.mcp_config), {'mcpServers': {}})
+        assert child.prepare(args).is_dir()
+    finally:
+        fixture.doCleanups()
+
+
 def test_shared_dynamic_prelaunch_leaves_fixed_models_without_io(monkeypatch):
     document={'model':'fixed-model'}
     monkeypatch.setattr(child.native_connections,'read_manifest',lambda *a:pytest.fail('fixed model looked up a manifest'))

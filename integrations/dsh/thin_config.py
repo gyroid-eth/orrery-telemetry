@@ -204,7 +204,12 @@ def validate_input(document):
         credential_ref = metadata.get('credential_ref')
         reader_command = None
         credential_context = {}
-        if 'credential_ref' in metadata:
+        keyless = CONNECTIONS['keyless'](metadata)
+        if keyless:
+            if {'keychain', 'key_cmd', 'api_key', 'apiKeyEnv', 'credential_ref'} & backend.keys():
+                raise ValueError('credential_reference_conflict')
+            SERVER_MODELS['configured_url'](backend['base_url'])
+        elif 'credential_ref' in metadata:
             if backend.get('keychain') is not None:
                 raise ValueError('credential_reference_conflict')
             reader_file = root / 'hooks/llm_secret_reader.py'
@@ -223,7 +228,7 @@ def validate_input(document):
         return dict(root=root, template=template, backend=backend, backend_file=backend_file,
                     node=node, runtime=runtime, entry=entry, plugin=plugin,
                     credential_plugin=credential_plugin, helper=helper, mcp_rows=rows,
-                    credential_ref=credential_ref, reader_command=reader_command, opencode_go=go,
+                    credential_ref=credential_ref, keyless=keyless, reader_command=reader_command, opencode_go=go,
                     credential_context=credential_context, approval_mode=approval_mode)
     except (KeyError, TypeError, OSError, json.JSONDecodeError):
         raise ValueError('invalid_configuration') from None
@@ -482,7 +487,8 @@ def generate(document):
         {'insert': [
             {'id': 'orrery-keychain-credentials', 'name': str(facts['credential_plugin']),
              'config': {'ref': ref, 'runtime': str(facts['runtime']), 'dshHome': str(home),
-                        **({'reader_command': facts['reader_command']} if facts['reader_command']
+                        **({'keyless': True} if facts['keyless']
+                           else {'reader_command': facts['reader_command']} if facts['reader_command']
                            else backend['keychain'])}},
             {'id': 'orrery-tools', 'name': str(facts['plugin']), 'config': guard_config}, *facts['mcp_rows']]},
     ]

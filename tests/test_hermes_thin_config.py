@@ -73,6 +73,27 @@ class ThinConfig(unittest.TestCase):
     def profile(self):
         return config.child_home(self.document)
 
+    def test_keyless_local_pins_public_value_without_reading_credentials(self):
+        self.document['backend_id'] = 'strata'
+        self.manifest_data['backends']['strata'] = {'model': 'fixture-main', 'credential_ref': {'store': 'none'}}
+        self.save(self.manifest, self.manifest_data)
+        with self.assertRaisesRegex(ValueError, 'credential_reference_conflict'):
+            config.validate_input(self.document)
+        del self.profile_spec['key_cmd']
+        self.save(self.template, self.template_data)
+        with patch.dict(os.environ, OPENAI_API_KEY='unrelated', OPENAI_BASE_URL=self.profile_spec['base_url']):
+            plan = self.generate()
+        overlay = config.read(Path(plan['config_dir']) / 'config.yaml')
+        route = overlay['providers'][plan['argv'][3]]
+        self.assertTrue(plan['argv'][3].endswith('-keyless'))
+        self.assertNotIn('key_cmd', route)
+        self.assertEqual(route['api_key'], 'no-key-required')
+        self.assertEqual(config.read(plan['env']['AGENTSTACK_LLM_KEY_DEFINITIONS'])['backends']['hermes'], {})
+        self.save(self.profile / 'config.yaml', {'providers': {'other': {
+            'api': self.profile_spec['base_url'], 'extra_headers': {'Authorization': 'unrelated'}}}})
+        with self.assertRaisesRegex(ValueError, 'credential_reference_conflict'):
+            self.generate()
+
     def test_static_admission_does_not_create_profile_or_state(self):
         subset = {key: self.document[key] for key in ('manifest_file', 'product_root', 'backend_id', 'model')}
         self.assertEqual(config.validate_input(subset)['provider'], 'fixture-api')

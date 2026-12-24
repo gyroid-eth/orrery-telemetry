@@ -75,6 +75,10 @@ def connection_kind(connection_id, kind=_MISSING):
     return kind
 
 
+def keyless(spec):
+    return spec.get('credential_ref') == {'store': 'none'}
+
+
 def resolve_connection(manifest, connection_id):
     try:
         validate_id(connection_id)
@@ -86,6 +90,12 @@ def resolve_connection(manifest, connection_id):
     if not isinstance(spec, dict):
         raise ValueError('unknown_backend')
     kind = connection_kind(connection_id, spec.get('kind', _MISSING))
+    ref = spec.get('credential_ref')
+    if isinstance(ref, dict) and ref.get('store') == 'none':
+        if kind != 'strata' or not keyless(spec):
+            raise ValueError('invalid_credential_ref')
+        if {'keychain', 'key_cmd', 'api_key', 'key_env', 'api_key_env'} & spec.keys():
+            raise ValueError('credential_reference_conflict')
     if spec.get('model_source') == 'server' and kind != 'strata':
         raise ValueError('invalid_connection_kind')
     if spec.get('model_source') == GO_MODEL_SOURCE and (connection_id != GO_MODEL_SOURCE
