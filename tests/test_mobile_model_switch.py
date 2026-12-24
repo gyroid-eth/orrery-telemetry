@@ -624,3 +624,67 @@ def test_the_receipt_of_an_earlier_message_does_not_stay_on_a_switch(phone, page
     js("finish({ok:false,error:'It is back on its earlier conversation'})")
     wait("field().value==='Next step'")
     assert js("document.querySelector('.reader-receipt')===null")
+
+
+@session
+@pytest.mark.parametrize('up,error', [(False, 'history_changed'), (True, 'history_changed'), (True, 'agent_unavailable'), (True, '')],
+                         ids=['at-the-end', 'reading-further-up', 'reading-while-closed', 'no-error-between'])
+def test_the_conversation_stays_when_the_record_changes_during_a_switch(phone, page, up, error):  # noqa: F811
+    _, _, _, state = phone
+    js, wait = page
+    say = lambda ident, role, text, **more: dict(id=ident, kind='text', role=role, text=text, ts='2026-01-01T08:45:00Z', **more)
+    before = [say(f'{n}:0:0', 'assistant' if n % 2 else 'user', f'Earlier {n} ' + 'word ' * 40, model='old-model') for n in range(12)]
+    # The last rows of a conversation are often tool steps, which are folded away.
+    before += [dict(id=f'{n}:0:0', kind='tool', role='assistant', text='', tool='Read', ts='2026-01-01T08:46:00Z') for n in (12, 13)]
+    state['events'] = before
+    state['provider'] = 'claude'
+    shown = "[...document.querySelectorAll('#conversation [data-id]')].map(row=>row.textContent)"
+    wait(shown + ".some(text=>text.includes('Earlier 11'))", timeout=15)
+    js("type('Next step');press()")
+    wait("S.length===2")
+    if up:
+        js("{const list=document.querySelector('.conversation-list');list.scrollTop=list.scrollHeight/3;}0")
+        time.sleep(.3)
+    place = """(()=>{const top=document.querySelector('.conversation-list').getBoundingClientRect().top;
+      const row=[...document.querySelectorAll('#conversation [data-id]')].find(row=>row.getBoundingClientRect().bottom>top+1);
+      return [row.textContent.match(/Earlier \\d+/)?.[0],Math.round(row.getBoundingClientRect().top-top)]})()"""
+    was = js(place)
+    js(f"""window.gone=0;{{const look=()=>{{if(!{shown}.some(text=>text.includes('Earlier 11')))gone++;requestAnimationFrame(look)}};look()}}0""")
+    js("""window.voices=new Set();{const look=()=>{const at=OrreryMobileConversation.voiceRecord();if(at)voices.add(at[1]);requestAnimationFrame(look)};look()}0""")
+    state['error'] = error
+    js("window.reads=performance.getEntriesByType('resource').length;0")
+    wait("performance.getEntriesByType('resource').slice(reads).filter(({name})=>name.includes('/view/conversation?')).length>1", timeout=15)
+    # The new record has nothing at first. Then it counts its places from the start again.
+    state['events'], state['error'] = [], ''
+    js("window.reads=performance.getEntriesByType('resource').length;0")
+    wait("performance.getEntriesByType('resource').slice(reads).filter(({name})=>name.includes('/view/conversation?')).length>1", timeout=15)
+    state['events'] = [say('0:0:0', 'user', 'Next step') | {'ts': '2099-01-01T00:00:00Z'}, say('90:0:0', 'assistant', 'A new answer', model='new-model')]
+    state['older'] = 'a' * 32
+    state['conversation_pages'] = {'a' * 32: dict(events=[event | {'id': 'past.k.' + event['id']} for event in before], older=None)}
+    state['error'] = ''
+    wait(shown + ".some(text=>text.includes('A new answer'))", timeout=15)
+    time.sleep(.3)
+    assert js("gone") == 0
+    assert js(shown + ".length") == 16
+    assert js("[...voices]") == ['Claude']  # A call goes on only while this stays the same.
+    assert js("document.querySelector('.conversation-switched').textContent") == 'old-model → new-model'
+    now = js(place)
+    assert not up or now[0] == was[0] and abs(now[1] - was[1]) <= 2, (was, now)
+
+
+@session
+def test_another_conversation_is_not_kept_after_a_switch(phone, page):  # noqa: F811
+    _, _, _, state = phone
+    js, wait = page
+    reads = "performance.getEntriesByType('resource').filter(({name})=>name.includes('/view/conversation?')).length"
+    js("type('Next step');press()")
+    wait("S.length===2")
+    js(f"window.reads={reads};0")
+    wait(f"{reads}>reads+1", timeout=15)
+    js("finish({ok:true,changes:[]})")
+    wait("!OrreryMobileTerminal.switchingModel(OrreryMobileTerminal.current())")
+    js("OrreryMobileConversation.mount('OtherAgent');0")
+    rows = "OrreryMobileConversation.element().querySelectorAll('[data-id]').length"
+    wait(f"{rows}>0", timeout=15)
+    state['error'] = 'history_changed'
+    wait(f"{rows}===0", timeout=8)

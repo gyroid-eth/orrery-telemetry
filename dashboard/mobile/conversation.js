@@ -2047,7 +2047,7 @@ function prepend(page,omitted){
  loadThumbnails();
 }
 // Where the agent went on with another model: a line above the first message on the new one.
-let carried=false;
+let carried=false,leftAt=-Infinity;
 function markSwitches(){
  list.querySelectorAll(':scope > .conversation-switched').forEach(n=>n.remove());
  const owner=e=>/^past\.([^.]+)\./.exec(e.id)?.[1]||'';
@@ -2085,17 +2085,34 @@ async function poll(){
  if(!root||document.hidden)return;
  const started=Date.now();
  try{
+  if(window.OrreryMobileTerminal?.switchingModel?.(name))leftAt=started;
   const v=await request(null,'poll');if(g!==gen)return;
+  const moving=events.length>0&&started-leftAt<30000;
   if(v.ok!==true){
    // A hidden, stale or changed record also hides any file opened from it;
    // a slow answer is only a delay and leaves it open.
-   if(v.error!=='history_slow'){recordConfirmed=false;lastRecordPoll=null;recordVersion++;dismissReferenceSelection();window.OrreryMobileTerminal?.refreshReference?.();closePreview();stepView?.closeDetails();}showError(v);if(v.error==='history_changed'){carried||=events.length>0;reset();}}
+   if(v.error!=='history_slow'){recordConfirmed=false;lastRecordPoll=null;recordVersion++;dismissReferenceSelection();window.OrreryMobileTerminal?.refreshReference?.();closePreview();stepView?.closeDetails();}
+    if(moving&&v.error!=='history_slow')carried=true; // Closed for the switch.
+    else{showError(v);if(v.error==='history_changed'){carried||=events.length>0;reset();}}
+   }
   else{
    recordConfirmed=true;provider=({claude:'Claude',codex:'Codex',dsh:'dsh',hermes:'Hermes',antigravity:'Antigravity'})[v.provider]||'';
    failures=0;slow(false);if(!events.length&&v.omitted===true)list.insertBefore(gap(),list.querySelector(':scope > .conversation-pending'));
    const replySince=lastRecordPoll===null?null:Math.max(lastRecordPoll,started-2*POLL)-POLL;
+   // What was said before a model switch stays until it can be shown above the new record.
+   // The switch can also end between two reads, and the new record can use the same ids again.
+   if(moving&&!v.events.some(e=>events.some(x=>x.id===e.id&&x.ts===e.ts&&x.text===e.text)))carried=true;
+   const kept=carried&&events.length>0,earlier=kept&&v.older?await request(v.older,'older').catch(()=>null):null;
    const page=await joinedPage(v);if(g!==gen)return;
-   append(page,replySince);lastRecordPoll=started;
+   if(kept&&moving&&(v.older?earlier?.ok!==true:!v.events.length)){timer=setTimeout(poll,POLL);return;}
+   const top=kept&&!atBottom()&&list.getBoundingClientRect().top;
+   const reading=kept&&top!==false&&events.find(e=>{const node=eventRows.get(e.id);return node.getClientRects().length&&node.getBoundingClientRect().bottom>top;});
+   const was=reading&&eventRows.get(reading.id).getBoundingClientRect().top;
+   if(kept){const now=provider;carried=false;reset();provider=now;for(const item of pending){item.before.clear();item.awaitingBaseline=true;}}
+   append(earlier?.ok===true?earlier.events.concat(page):page,replySince);lastRecordPoll=started;
+   if(earlier?.ok===true)older=earlier.older;
+   const same=reading&&events.find(e=>(e.id===reading.id||e.id.endsWith('.'+reading.id))&&e.text===reading.text);
+   if(same){list.scrollTop+=eventRows.get(same.id).getBoundingClientRect().top-was;following=false;savedTop=list.scrollTop;}
    // The latest page's older token stays valid only while the oldest shown
    // message is still in that page; it is renewed on every such poll.
    if(events.length&&v.events.some(e=>e.id===events[0].id))older=v.older;
@@ -2266,6 +2283,7 @@ function addPending(text,origin,display,at,queueAction){
  const item=beginPending(text,origin,display,true,at);if(item)finishPending(item,true,queueAction);
 }
 function unmount(){
+ carried=false;leftAt=-Infinity;
  typedAsks.clear();
  replyMotion()?.finishReplies();matchedSends.clear();
  stepView?.reset();stepView=null;provider='';
