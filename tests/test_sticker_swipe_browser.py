@@ -420,3 +420,25 @@ def test_taps_soon_after_a_swipe_press_once(phone):  # noqa: F811
     deck.wait('window.sent.length===1')
     time.sleep(.3)
     assert deck.js('window.sent.map(s=>s.key[0]).join()') == '1'
+
+
+def test_a_second_finger_on_ok_sends_nothing(phone):  # noqa: F811
+    deck = Deck(phone)
+    deck.rest()
+    x, y = deck.at('h3')
+
+    def fingers(kind, *points):
+        deck.client.call('Input.dispatchTouchEvent', type=kind, touchPoints=list(points))
+    fingers('touchStart', dict(x=x, y=y, id=1))
+    for step in (15, 30, 45):
+        fingers('touchMove', dict(x=x - step, y=y, id=1))
+    time.sleep(.1)
+    ok = dict(zip('xy', deck.at('.sticker-ok')), id=2)  # Where the first finger has moved it.
+    fingers('touchStart', dict(x=x - 45, y=y, id=1), ok)
+    assert deck.js("document.elementFromPoint(%s,%s).className" % (ok['x'], ok['y'])).startswith('sticker-action sticker-ok')
+    time.sleep(.06)
+    fingers('touchEnd', ok)  # Only the second one lifts.
+    time.sleep(.3)
+    fingers('touchEnd')
+    time.sleep(.2)
+    assert deck.js('window.sent.length') == 0 and deck.question() == 'Question 1?'

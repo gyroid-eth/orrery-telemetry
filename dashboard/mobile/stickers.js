@@ -541,7 +541,7 @@ for(const type of ['pointermove','pointerup','pointercancel'])window.addEventLis
    Keeping the swipe from Chrome (touchmove, preventDefault) would help too, but the sticker then trails the finger. */
 window.addEventListener('pointerup',event=>{
  const p=press,on=p?.on;
- if(event.pointerType!=='touch'||p?.id!==event.pointerId||!on||!deck.contains(on)||p.at-swept>FEEL.click||p.up-p.at>FEEL.tap[0])return;
+ if(event.pointerType!=='touch'||!event.isPrimary||p?.id!==event.pointerId||!on||!deck.contains(on)||p.at-swept>FEEL.click||p.up-p.at>FEEL.tap[0])return;
  setTimeout(()=>{
   if(press!==p||p.clicked||!on.isConnected||on.disabled)return;
   p.clicked=p.lent=true;on.click();p.lent=false;
