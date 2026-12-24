@@ -1,4 +1,5 @@
 """Continuing an agent on another model from the phone, against the private browser fixture."""
+import json
 import os
 import time
 
@@ -439,6 +440,32 @@ def test_picker_opens_on_current_provider_and_model_across_providers(phone):  # 
         sent = js(f"S[{before}]")
         assert sent['provider'] == want_provider and sent['model'] == want_model, (idx, row, sent)
         js("document.querySelector('.switch-action')?.click()")
+
+
+@session
+def test_picker_starts_on_the_effort_the_agent_has_now(phone):  # noqa: F811
+    _, js, wait, state = phone
+    state['spawn_catalog'] = MobileSpawn(_multi_provider_catalog, None, None).catalog('fixture', configurable=True)
+    wait("!!document.querySelector('.reader-session-trigger')")
+    js("fetch('/view/terminal').then(r=>r.json()).then(value=>{window.contract=value.contract})")
+    js(HOOK)
+    effort = "document.querySelector('#spawn-effort').value"
+    choose = "[...document.querySelectorAll('.spawn-model-choice')].find(row=>row.textContent.includes('%s')).querySelector('input').click()"
+    for now, shown in (('low', 'low'), ('default', ''), ('ultra', ''), (None, '')):
+        js(f"window.roster={{act_state:'wait',provider:'anthropic',harness:'claude',model:'claude-sonnet-4-5',effort:{json.dumps(now)}}}")
+        js("document.querySelector('.reader-summary').click()")
+        js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+        wait("!document.querySelector('#spawn-switch-use').disabled")
+        assert js(effort) == shown
+        js(choose % 'claude-opus-5-5')
+        assert js(effort) == ''
+        js(choose % 'claude-sonnet-4-5')
+        assert js(effort) == shown
+        js("document.querySelector('#spawn-effort').value='';document.querySelector('#spawn-effort').onchange()")
+        js("document.querySelector('#spawn-switch-use').click()")
+        wait("said().includes('messages')")
+        assert js("'effort' in S.at(-1)") is False  # The person can still go back to the default.
+        js("document.querySelector('.switch-action').click()")
 
 
 @session

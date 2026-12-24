@@ -700,7 +700,12 @@
     syncComputer(next, changed);
     syncBrowser(next, changed);
     route = key;
-    const previous = effort.value;
+    let previous = effort.value;
+    if (picking && picking.effortIndex !== modelIndex) {
+      // The agent's own model starts on the effort it has now, any other model on that model's default.
+      previous = modelIndex === picking.currentIndex ? picking.effort : '';
+      picking.effortIndex = modelIndex;
+    }
     const entries = next.efforts.map(value => [value, effortLabel(value)]);
     const first = next.effort_required ? 'Choose effort' : 'Default';
     fill(effort, [['', first], ...entries]);
@@ -1070,6 +1075,7 @@
       pickerProvider = currentProvider;
       if (picking) {
         modelIndex = currentProvider ? matchCurrentModel(modelGroups.get(currentProvider)) ?? -1 : -1;
+        picking.currentIndex = modelIndex;
       } else {
         const defaultProvider = providerFor(catalog.models.find(item => item.default) ?? catalog.models[0]);
         modelIndex = restoreModel >= 0 ? restoreModel : defaultModelFor(modelGroups.get(defaultProvider));
@@ -1307,7 +1313,7 @@
   }
   function pickModel(options) {
     if (sheet.open || settings.open) return;
-    picking = {...options, saved:[catalog, modelIndex, machineSlug]};
+    picking = {...options, saved:[catalog, modelIndex, machineSlug], savedEffort:effort.value};
     machineSlug = options.machine || '';
     catalog = undefined;
     providerTabs.replaceChildren();
@@ -1333,6 +1339,7 @@
     if (picking) {
       catalogRequest?.abort();
       [catalog, modelIndex, machineSlug] = picking.saved;
+      fill(effort, [[picking.savedEffort, '']]);
       picking = null;
       pickerProvider = '';
       switchFoot.hidden = true;
