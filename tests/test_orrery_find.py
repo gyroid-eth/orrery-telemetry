@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import shutil
 import sqlite3
@@ -383,6 +384,22 @@ def test_searches_take_turns_and_a_dead_one_does_not_block(home):
         holder.wait()
         holder.stdout.close()
     assert "1 hit;" in waiting.communicate(timeout=10)[0] and waiting.returncode == 0
+
+
+def test_a_long_line_in_small_blocks_is_not_scanned_again_for_each_block():
+    tool, scanned = runpy.run_path(str(ROOT / "bin/orrery-find")), []
+
+    class Buffer(bytearray):
+        def rfind(self, *arguments):
+            scanned.append(len(self))
+            return super().rfind(*arguments)
+
+    blocks = [b"first\n", *[b"x" * 65536] * 960, b"\nlast"]  # one 60 MB line
+    tool["chunks"].__globals__.update(bytearray=Buffer, archive=lambda: {"archive_blocks": lambda path: iter(blocks)})
+    parts = list(tool["chunks"](Path("a.jsonl.zst")))
+    size = sum(map(len, blocks))
+    assert sum(scanned) <= 2 * size
+    assert b"".join(part for _, part in parts) == b"".join(blocks)
 
 
 def test_a_word_or_an_id_is_required():
