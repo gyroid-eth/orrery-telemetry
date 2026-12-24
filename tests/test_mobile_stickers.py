@@ -504,11 +504,7 @@ def test_push_recovery_skips_already_sent_lookup(env):
     assert len(env.state['calls'])==2 and env.service.sticker_revision==3
 
 
-def test_deck_actions_and_an_earlier_relays_dots():
-    import subprocess
-    from pathlib import Path
-    script=Path(__file__).parents[1]/'dashboard/mobile/stickers.js'
-    subprocess.run(['node','-e',"""
+DECK_PAGE = """
 const assert=require('assert'),fs=require('fs');
 class El{
  constructor(tag){
@@ -568,6 +564,14 @@ global.MutationObserver=class{
  constructor(fn){this.fn=fn;this.target=null;this.opts=null;observers.push(this);}
  observe(target,opts){this.target=target;this.opts=opts||{};}
 };
+"""
+
+
+def test_deck_actions_and_an_earlier_relays_dots():
+    import subprocess
+    from pathlib import Path
+    script=Path(__file__).parents[1]/'dashboard/mobile/stickers.js'
+    subprocess.run(['node','-e',DECK_PAGE+"""
 const origin='a'.repeat(32),key='b'.repeat(32),key2='d'.repeat(32);
 const plainRow={key,revision:2,created:100,name:'OrchidAgent',question:'Check /Users/demo-user/notes on demo-host?',detail:'Details for Orchid on demo-host.',color:'gold',origin_instance:origin};
 const secondRow={key:key2,revision:2,created:95,name:'OrchidTwo',question:'Second /Users/demo-user task',detail:'Second detail.',color:'blue',origin_instance:origin};
@@ -643,3 +647,94 @@ eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};',
  assert.equal(posted[2][1].text,'Yes');
 })().catch(e=>{console.error(e);process.exit(1);});
 """,str(script)],check=True)
+
+
+@pytest.mark.parametrize('peer', ['', 'demo-host'], ids=['this-computer', 'another-computer'])
+def test_a_reply_the_sender_closed_first_is_never_lost(peer):
+    import subprocess
+    from pathlib import Path
+    script=Path(__file__).parents[1]/'dashboard/mobile/stickers.js'
+    subprocess.run(['node','-e',DECK_PAGE+"""
+const origin='a'.repeat(32),peer=process.argv[2],prefix=peer?'/view/peer-relay/'+peer:'';
+const row=(n,extra)=>({key:n.repeat(32),revision:2,created:100,name:'OrchidAgent',question:'Question '+n,origin_instance:origin,...extra});
+let open_=[],revision=1,before=null,answer=()=>409;
+global.fetch=async(url,init={})=>{
+ if(init.method==='POST'){
+  const body=JSON.parse(init.body);posted.push(body);
+  const status=answer(body);if(!status)throw Error('timeout');
+  return {ok:status===200,status,json:async()=>({status})};
+ }
+ if(!url.startsWith(prefix+'/view/stickers'))return {ok:true,json:async()=>({origin_instance:'e'.repeat(32),revision:1,count:0,items:[],before:null,writable:true})};
+ return {ok:true,json:async()=>({origin_instance:origin,revision,count:open_.length+(before?1:0),items:open_,before,writable:true})};
+};
+eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};','={observe,peers,open,pill,deck,drafts};'));
+(async()=>{
+ const {observe,open,pill,deck,drafts}=window.OrreryStickers;
+ const wait=()=>new Promise(r=>setTimeout(r,20)),$=c=>deck.querySelector('.'+c),field=()=>$('sticker-field').children;
+ const show=async rows=>{open_=rows;observe({origin_instance:origin,revision:++revision,count:rows.length},peer);await wait();};
+ const write=text=>{field()[0].value=text;field()[0].oninput();};
+ const label=b=>b.attrs['aria-label'];
+
+ // Closed before the reply arrives, and nothing else is open.
+ await show([row('b')]);await open();write('Late answer');
+ open_=[];revision++;field()[1].onclick();await wait();
+ assert.equal(posted.length,1);
+ assert.ok(deck.open);
+ assert.equal($('sticker-unsent')?.textContent,'Closed · Not sent');
+ assert.equal(field()[0].value,'Late answer');
+ assert.equal(label(field()[1]),'Copy reply');
+ // It stays within reach after the deck is folded, until the person discards it.
+ deck.close();observe({origin_instance:origin,revision:++revision,count:0},peer);
+ assert.equal(pill.hidden,false);
+ await open();assert.equal(field()[0].value,'Late answer');
+ const discard=$('sticker-card').children[0].children.at(-1);
+ assert.equal(label(discard),'Discard reply');discard.onclick();
+ assert.equal(posted.length,1);assert.equal(drafts.size,0);assert.equal(deck.open,false);assert.equal(pill.hidden,true);
+
+ // Closed while the person is still writing. Another sticker is open.
+ await show([row('c',{created:200}),row('d')]);await open();write('Half writ');
+ await show([row('d')]);
+ assert.equal($('sticker-unsent')?.textContent,'Closed · Not sent');
+ assert.equal(field()[0].value,'Half writ');
+ $('sticker-card').children[0].children.at(-1).onclick();
+ assert.equal($('sticker-unsent'),null);
+
+ // A kept reply does not hide that another one was sent.
+ await show([row('7',{created:300}),row('8')]);await open();write('Kept');await show([row('8')]);
+ deck.querySelectorAll('.sticker-action').find(b=>label(b)==='Next').onclick();write('Delivered');
+ answer=()=>200;open_=[];revision++;field()[1].onclick();await wait();
+ assert.equal($('sticker-notice')?.textContent,'Reply sent');
+ assert.equal(field()[0].value,'Kept');
+ $('sticker-card').children[0].children.at(-1).onclick();
+
+ // A sticker without a written reply leaves as before.
+ await show([]);assert.equal($('sticker-card'),null);
+
+ // The answer to a sent reply was lost. Retry with the same operation settles it.
+ // Until then the words stay as sent: a changed reply could not tell that the first one arrived.
+ answer=()=>0;await show([row('e')]);await open();write('Sent once');assert.equal(field()[0].readOnly,false);
+ field()[1].onclick();await wait();assert.equal(field()[0].readOnly,true);
+ await show([]);
+ assert.equal($('sticker-unsent')?.textContent,'Unconfirmed · Retry');
+ assert.equal(field()[0].readOnly,true);
+ answer=()=>200;field()[1].onclick();await wait();
+ const [first,again]=posted.slice(-2);assert.deepStrictEqual(again,first);
+ assert.equal(drafts.size,0);assert.equal(deck.open,false);
+
+ // The sender changed the sticker. It is still open, so the reply can be sent again.
+ answer=()=>409;await show([row('f')]);await open();write('Try again');
+ open_=[row('f',{revision:20})];revision=20;field()[1].onclick();await wait();
+ assert.equal($('sticker-unsent'),null);
+ assert.equal($('sticker-notice').textContent,'Not sent');
+ answer=()=>200;field()[1].onclick();await wait();
+ assert.equal(posted.at(-1).text,'Try again');assert.equal(posted.at(-1).revision,20);
+ assert.notEqual(posted.at(-1).operation_id,posted.at(-2).operation_id);
+
+ // Beyond the first page a sticker is not listed, but it is not closed either.
+ await show([row('1',{revision:12}),row('2',{revision:5})]);await open();
+ deck.querySelectorAll('.sticker-action').find(b=>label(b)==='Next').onclick();write('Older');
+ before=12;await show([row('1',{revision:12})]);await wait();
+ deck.querySelectorAll('.sticker-action').find(b=>label(b)==='Next')?.onclick();
+ assert.equal($('sticker-unsent'),null);assert.equal([...drafts.values()][0],'Older');
+})().catch(e=>{console.error(e);process.exit(1);});
+""",str(script),peer],check=True)

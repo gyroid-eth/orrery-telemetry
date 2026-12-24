@@ -100,7 +100,10 @@ def profile_route(spec, backend, *, server_url=None):
     url = urlsplit(base)
     mode = route.get('api_mode') or route.get('transport')
     command = route.get('key_cmd')
-    if (url.scheme != 'https' or not url.hostname or url.username or url.password or url.query or url.fragment
+    # Project loopback metadata without DNS. Admission below also requires explicit keyless auth.
+    loopback = (backend == 'strata' and url.scheme == 'http'
+                and re.fullmatch(r'(?:127\.0\.0\.1|\[::1\])(?::[0-9]+)?', url.netloc) and url.port != 0)
+    if ((url.scheme != 'https' and not loopback) or not url.hostname or url.username or url.password or url.query or url.fragment
             or mode not in ('chat_completions', 'anthropic_messages')):
         raise ValueError('invalid_route')
     # This pinned Anthropic converter discards DeepSeek's signed thinking.
@@ -135,6 +138,9 @@ def _validate(document):
         raise ValueError('unknown_backend')
     selected = profile_route(spec, kind, server_url=selected_url)
     inherited, provider, route = selected['inherited'], selected['provider'], selected['route']
+    keyless = CONNECTIONS['keyless'](backend_definition)
+    if not keyless and urlsplit(route['base_url']).scheme != 'https':
+        raise ValueError('invalid_route')
     source = Path(config['hermes_source']).resolve()
     if not isinstance(provider, str) or not provider.strip() or provider.strip().lower() in (_provider_ids(source) | {'auto', 'main', 'custom'}):
         raise ValueError('builtin_provider_collision')
@@ -169,7 +175,13 @@ def _validate(document):
     product = Path(document['product_root']).resolve()
     credential_ref = backend_definition.get('credential_ref')
     credential_context = {}
-    if 'credential_ref' in backend_definition:
+    if keyless:
+        if route['key_cmd'] is not None or {'key_cmd', 'api_key', 'key_env', 'api_key_env', 'credential_ref'} & spec.keys():
+            raise ValueError('credential_reference_conflict')
+        # Pin the public native placeholder ahead of host-derived env keys.
+        del route['key_cmd']
+        route['api_key'] = 'no-key-required'
+    elif 'credential_ref' in backend_definition:
         if route.get('key_cmd'):
             raise ValueError('credential_reference_conflict')
         reader_file = product / 'hooks/llm_secret_reader.py'
@@ -181,7 +193,7 @@ def _validate(document):
         route['key_cmd'] = shlex.join(reader['command'](
             product, document['manifest_file'], backend, str(python)))
         credential_context = reader['context']()
-    if not isinstance(route.get('key_cmd'), str) or not shlex.split(route['key_cmd']):
+    if not keyless and (not isinstance(route.get('key_cmd'), str) or not shlex.split(route['key_cmd'])):
         raise ValueError('invalid_route')
     if not (product / 'integrations/hermes/thin_guard.py').is_file():
         raise ValueError('invalid_runtime')
@@ -197,7 +209,7 @@ def _validate(document):
             'route': route, 'source': str(source),
             'root': str(root), 'executable': str(executable), 'python': str(python),
             'profiles_root': str((root / 'profiles').resolve()), 'template_file': str(template_file),
-            'credential_ref': credential_ref, 'credential_context': credential_context,
+            'credential_ref': credential_ref, 'keyless': keyless, 'credential_context': credential_context,
             'credential_files': [str(template_file), str(Path(document['manifest_file']).resolve()),
                                  *([str(Path(spec['template']).resolve())] if spec.get('template') else [])]}
 
@@ -380,6 +392,10 @@ def generate(document):
     # A private config slug keeps old named/custom credential pools and endpoint
     # aliases out of this selection. The persistent HOME belongs to one child.
     native_provider = 'orrery-' + document['backend_id'] + '-' + hashlib.sha256(str(state).encode()).hexdigest()[:24]
+    if facts['keyless']:
+        # A resume can reuse state after an operator changes authentication.
+        # Hermes consults the provider pool before the route's explicit key.
+        native_provider += '-keyless'
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]*', document['agent_name']) or not cwd.is_dir():
         raise ValueError('invalid_input')
     if document.get('worktree') and Path(document['worktree']).resolve() != cwd:
@@ -397,6 +413,10 @@ def generate(document):
         providers = providers if isinstance(providers, dict) else {}
         legacy = existing.get('custom_providers')
         legacy = legacy if isinstance(legacy, list) else []
+        # Hermes merges model headers and matching provider headers by URL.
+        if facts['keyless'] and (existing.get('model', {}).get('default_headers')
+                or any(row.get('extra_headers') for row in [*providers.values(), *legacy] if isinstance(row, dict))):
+            raise ValueError('credential_reference_conflict')
         names = list(providers)
         names += [row.get('name', '') for row in providers.values() if isinstance(row, dict)]
         names += [row.get('name', '') for row in legacy if isinstance(row, dict)]
@@ -563,7 +583,7 @@ def generate(document):
             _save(profile / 'config.yaml', raw)
         _save(state / 'overlay/config.yaml', overlay)
     definitions = state / 'credential-references.json'
-    references = {'hermes': {
+    references = {'hermes': {} if facts['keyless'] else {
         'auth_command': shlex.split(facts['route']['key_cmd']),
         **({'credential_ref': facts['credential_ref']} if facts['credential_ref'] is not None else {})}}
     if telegram is not None:
@@ -592,6 +612,10 @@ def generate(document):
            'AGENTSTACK_LLM_KEY_FILES': json.dumps([str(state / 'overlay/config.yaml'),
                 str(profile / 'config.yaml'), str(profile / '.env'), str(profile / 'auth.json'),
                 *facts['credential_files'], str(definitions)])}
+    if urlsplit(facts['route']['base_url']).scheme == 'http':
+        # Even literal loopback HTTP can go through an inherited proxy.
+        bypass = (os.getenv('NO_PROXY'), os.getenv('no_proxy'), '127.0.0.1', '::1')
+        env['NO_PROXY'] = env['no_proxy'] = ','.join(dict.fromkeys(filter(None, bypass)))
     if personality:
         # Native personality normally wins over agent.system_prompt. Its
         # official ephemeral override preserves it plus the shared block.

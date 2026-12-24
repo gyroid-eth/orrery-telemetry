@@ -98,6 +98,8 @@ tmux -L dot-bridge new-session -d -s dot-bridge \
 
 `tmux -L dot-bridge` のソケットは既存の tmux と分離されている。`serve` は `127.0.0.1:<port>` だけで待ち受ける。
 
+   PC と一緒に自動で起動するには、手で動くのを確かめて `serve` を止めた後、同じ環境変数の端末で `"$PY" -m orrery_chatgpt_mcp.autostart on dot` を実行する。止めて外すのは `off`、状態は `status`。[詳しくは Muse 連携ガイド](muse-connector.md#pc-と一緒に自動で起動するmacoslinuxwsl2)（dot でも同じ）。
+
 4. **人が行う:** OpenAI Secure MCP Tunnel を `http://127.0.0.1:<port>/mcp/<secret>` へ向けて用意する。Tunnel のログも秘密 URL を含み得るので owner-private に保つ。手順は[公式の Secure MCP Tunnels](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)に従う。
 
 5. **人が行う:** ChatGPT の Plugin 登録と Rescan を行い、`orrery.mail.received` を購読する。event の購読は [MCP Events](https://developers.openai.com/plugins/build/mcp-events) の手順に従い、必要なら `machine`・`sender`・`min_importance` で絞る。購読には期限があり（最大 24 時間）、切れる前に更新する。`check` や `orrery_status` の `subscription_state` が `expired` なら再購読する。

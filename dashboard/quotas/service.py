@@ -49,6 +49,7 @@ class QuotaService:
         self._clock = clock
         self._cache: dict[str, _CacheEntry] = {}
         self._last_success: dict[str, QuotaSnapshot] = {}
+        self._credential_stamps: dict[str, object] = {}
         self._provider_locks = {name: threading.Lock() for name in names}
 
     def read_all(self) -> dict[str, object]:
@@ -102,6 +103,13 @@ class QuotaService:
             return self._stale_or_unavailable(provider, self._clock(), "refresh_in_progress")
         try:
             now = self._clock()
+            stamp_fn = getattr(provider, "credential_stamp", None)
+            if stamp_fn is not None:
+                stamp = stamp_fn()
+                if name in self._credential_stamps and self._credential_stamps[name] != stamp:
+                    self._cache.pop(name, None)
+                    self._last_success.pop(name, None)
+                self._credential_stamps[name] = stamp
             ttl = max(1, int(getattr(provider, "ttl_seconds", self.default_ttl_seconds)))
             cached = self._cache.get(name)
             if cached is not None and 0 <= now - cached.fetched_at < ttl:

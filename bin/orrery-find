@@ -1,0 +1,512 @@
+#!/usr/bin/env python3
+"""Find earlier conversations on this machine and read around a hit.
+
+  orrery-find WORD...            newest 20 messages of the last 30 days with every word
+  orrery-find WORD --since all   every recorded day (also 7d or 2026-12-01)
+  orrery-find --open ID          the messages around one hit
+
+A long search stops after 45 seconds and prints the command that continues it.
+
+Reads what Claude Code, Codex, Antigravity, dsh and Hermes already recorded.
+Nothing is indexed, copied, logged or sent, and no record is written. Only what
+a person or an agent said is searched, not tool output. Values that look like
+keys are hidden. Exit 0 found, 1 not found, 2 usage, 3 not found but the
+search is unfinished, some records could not be read or matched, or it failed.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, deque
+from contextlib import closing
+from datetime import datetime
+import fcntl
+import fnmatch
+from functools import lru_cache
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shlex
+import sqlite3
+import string
+import sys
+import time
+import unicodedata
+
+HARNESSES = {"claude": "c", "codex": "x", "antigravity": "a", "dsh": "d", "hermes": "h"}
+KINDS = ("user", "agent", "mail", "auto")
+CHUNK = 8 * 1024 * 1024
+HOME = Path.home()
+INSTALL = Path(os.environ.get("AGENTSTACK_HOME") or HOME / ".agentstack")
+RUNTIME = Path(os.environ.get("AGENTSTACK_RUNTIME_DIR") or INSTALL / "runtime")
+NAMED = (r"(?:pass(?:word|wd|phrase)?|pwd|secret|token|credentials?|(?:api|access|secret|private|auth)[ _-]?key"
+         r"|パスワード|暗証番号|トークン|シークレット)(?:_[a-z_]{1,20})?")
+SECRET = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\Z)"
+    # Shapes that are keys wherever they stand. Not \b: Japanese may touch the key.
+    r"|(?<![A-Za-z0-9])(?:(?:sk|rk|pk)[-_][\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}"
+    r"|hf_\w{20,}|npm_\w{20,}|xox[abeprs]-[\w-]{10,}|xapp-[\w-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[\w-]{30,}"
+    r"|ya29\.[\w-]{10,}|tskey-[\w-]{8,}|AGE-SECRET-KEY-\w+|\d{8,10}:AA[\w-]{16,}|SG\.[\w-]{16,}\.[\w-]+"
+    r"|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*)"
+    r"|hooks\.slack\.com/services/[!-~]+|(?<=://)[^\s/:@]*:[^\s/@]+(?=@)"
+    r"|(?i:authorization[\"']?\s*[:=]\s*[\"']?(?:[a-z]+ )?[!-~]{6,}|(?<![a-z])(?:bearer|basic) (?=[!-~]*[\d=])[\w.~+/=-]{12,})"
+    r"|(?<!\S)(?:-u|--user)[ =]?[\"']?[^\s:\"']+:[!-~]+"
+    # A named value: quoted, after a sign or an option, or (with a digit) after a space, "is" or は.
+    r"|(?i:" + NAMED + r"(?:\\*[\"'`])?\s*(?:[:=：]|は|\bis\b)?\s*\\*([\"'`])[^\"'`\\\n]{6,200}(?=\\*\1))"
+    r"|(?i:" + NAMED + r"(?:\\*[\"'`])?\s*[:=：]\s*(?:\\*[\"'`])?[^\s\"'`,\\\u0080-\uffff]{6,})"
+    r"|(?i:(?<=--)(?:[a-z]+-)*" + NAMED + r"\s+[^\s\"'`,\\\u0080-\uffff]{6,})"
+    r"|(?i:" + NAMED + r"(?:\s*は\s*|\s+(?:is\s+)?)(?=[!-~]*\d)[^\s\"'`,\\\u0080-\uffff]{8,})", re.S)
+CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[\]P^_][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[ -/]*[0-~]"
+                     r"|[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]")
+CODEX_CONTEXT = ("# AGENTS.md", "<environment_context", "<INSTRUCTIONS", "<skill", "<user_instructions")
+
+
+class Unreadable(Exception):
+    """A record exists but could not be read; the text is a fixed reason."""
+
+
+def clean(text):
+    # Terminal codes go first: removing them later could join a split key again.
+    text = SECRET.sub("[hidden]", CONTROL.sub("", text))
+    end = re.search(r"-----END [A-Z ]*PRIVATE KEY", text)  # the second half of a key
+    return text[:end.start()].rstrip(string.ascii_letters + string.digits + "+/= \n") + " [hidden]" + text[end.end():] if end else text
+
+
+def flat(text):
+    """One line with full-width, half-width and split accents made equal."""
+    return clean(" ".join(unicodedata.normalize("NFKC", text).split()))
+
+
+def epoch(value):
+    try:
+        if isinstance(value, str):
+            value = datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        value = value / 1000 if value > 1e11 else float(value)
+        return value if 0 < value < 1e11 else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+# --- one recorded line -> (kind, text, time), or None when nobody said it ---
+
+def words(content):
+    if isinstance(content, str):
+        return content
+    return "\n".join(str(part.get("text") or "") for part in content or () if isinstance(part, dict)
+                     and part.get("type") in ("text", "input_text", "output_text"))
+
+
+def claude(raw):
+    if b'"queued_command"' in raw:
+        note = json.loads(raw).get("attachment") or {}
+        if note.get("type") == "queued_command" and not note.get("isMeta"):
+            return "user", words(note.get("prompt")), note.get("timestamp")
+    if b'"type":"text"' not in raw and b'"tool_result"' in raw or b'"message"' not in raw:
+        return None
+    row = json.loads(raw)
+    if row.get("type") in ("user", "assistant") and not row.get("isMeta") and not row.get("isCompactSummary"):
+        return row["type"], words((row.get("message") or {}).get("content")), row.get("timestamp")
+
+
+def codex(raw):
+    if b'"message"' not in raw[:400]:
+        return None
+    row = json.loads(raw)
+    said = row.get("payload") or {}
+    if row.get("type") == "response_item" and said.get("type") == "message":
+        text = words(said.get("content"))
+        if not text.lstrip().startswith(CODEX_CONTEXT):
+            return said.get("role"), text, row.get("timestamp")
+
+
+def antigravity(raw):
+    if b'"USER_INPUT"' not in raw and b'"PLANNER_RESPONSE"' not in raw:
+        return None
+    row = json.loads(raw)
+    role = {"USER_INPUT": "user", "PLANNER_RESPONSE": "assistant"}.get(row.get("type"))
+    return role, words(row.get("content")), row.get("created_at")
+
+
+def dsh(raw):
+    if b'"user/message"' not in raw and b'"assistant/message"' not in raw:
+        return None
+    row = json.loads(raw)
+    said, role = row.get("data") or {}, str(row.get("type")).partition("/message")[0]
+    said = said.get("message") or {} if role == "assistant" else said
+    if "baseline" not in (said.get("source") or {}):
+        return role, words(said.get("content")), row.get("time")
+
+
+def message(harness, raw):
+    said = {"claude": claude, "codex": codex, "antigravity": antigravity, "dsh": dsh}[harness](raw)
+    return labelled(*said) if said else None
+
+
+def labelled(role, text, when):
+    if role not in ("user", "assistant") or not text or not text.strip():
+        return None
+    head = text[:600]
+    kind = ("agent" if role == "assistant" else "mail" if "ORRERY Mail notification" in head
+            else "auto" if "<task-notification>" in head else "user")
+    return kind, clean(text), epoch(when)
+
+
+# --- where the records are ---
+
+def walk(folder, parts, refuse):
+    """Like glob, but refuse(error) hears of each folder that cannot be listed."""
+    inner = [folder / part for part in parts[:1]]
+    try:
+        if not parts:
+            yield folder
+        elif parts[0] == "**":
+            inner = (Path(row[0]) for row in os.walk(folder, onerror=refuse))
+        elif "*" in parts[0]:
+            inner = [folder / name for name in fnmatch.filter(os.listdir(folder), parts[0])]
+    except OSError as error:
+        inner = refuse(error) or ()
+    for path in inner:
+        yield from walk(path, parts[1:], refuse)
+
+
+def records(blocked, only=None):
+    """[(last change, harness, real path)], newest first. This user's own files only."""
+    profiles = INSTALL / "harnesses/hermes/profiles"
+    claude_homes = {Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude"), HOME / ".claude"}
+    codex_homes = {Path(os.environ.get("CODEX_HOME") or HOME / ".codex"), HOME / ".codex"}
+    places = {
+        "claude": [(root / "projects", "**/*.jsonl") for root in claude_homes],
+        "codex": [(root / folder, "**/*.jsonl*") for root in codex_homes for folder in ("sessions", "archived_sessions")],
+        "antigravity": [(HOME / ".gemini/antigravity-cli/brain", "*/.system_generated/logs/transcript*.jsonl")],
+        "dsh": [(RUNTIME / "native/dsh", "*/sessions/*/*/session*.jsonl*")],
+        "hermes": [(HOME / ".hermes", "state.db"), *((profiles, "*/" * depth + "state.db") for depth in (1, 2, 3))],
+    }
+    rows = {}
+    def refuse(error):
+        if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+            blocked[harness]["not readable"] += 1
+    for harness in places if only is None else (only,):
+        for root in {(os.path.realpath(root), pattern) for root, pattern in places[harness]}:
+            for path in walk(Path(root[0]), root[1].split("/"), refuse):
+                if (path.suffix not in (".jsonl", ".zst", ".zstd", ".db") or path.is_symlink()
+                        or path.name == "transcript.jsonl" and path.with_name("transcript_full.jsonl").exists()
+                        or path.suffix == ".zst" and path.with_suffix("").exists()):
+                    continue
+                try:
+                    info, wal = path.stat(), path.with_name(path.name + "-wal")
+                    changed = max(info.st_mtime, wal.stat().st_mtime if harness == "hermes" and wal.exists() else 0)
+                    if info.st_uid == os.getuid():
+                        rows[path] = (changed, harness, path)
+                except OSError as error:
+                    refuse(error)
+    return sorted(rows.values(), key=lambda row: (row[0], token(*row[1:])), reverse=True)
+
+
+def agent_names():
+    """Transcript path -> agent name, from the receipts the hooks already keep."""
+    names = {}
+    for folder in ("session_index", "agy-history"):
+        for receipt in (RUNTIME / folder).glob("*.json"):
+            try:
+                row = json.loads(receipt.read_bytes())
+                path = os.path.realpath(row["transcript_path"]).removesuffix(".zst")
+                names[path] = names[path.replace("transcript.jsonl", "transcript_full.jsonl")] = row["agent_name"]
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+    return names
+
+
+def name_of(harness, path, names):
+    if harness == "dsh":
+        return path.parents[3].name
+    if harness == "hermes":
+        return path.parent.name if "children" in path.parts else "-"
+    return names.get(str(path).removesuffix(".zst"), "-")
+
+
+def token(harness, path):
+    """The same for a record before and after it is compressed."""
+    return HARNESSES[harness] + hashlib.sha256(os.fsencode(path).removesuffix(b".zst")).hexdigest()[:8]
+
+
+# --- reading ---
+
+@lru_cache(maxsize=1)
+def archive():
+    return runpy.run_path(str(Path(__file__).resolve().parents[1] / "dashboard/codex_rollout.py"))
+
+
+def chunks(path):
+    """(offset, bytes) in whole lines; only the last may still be being written."""
+    offset, rest = 0, bytearray()
+    if path.suffix == ".jsonl":
+        with open(path, "rb") as source:
+            while block := source.read(CHUNK):
+                block += source.readline()
+                yield offset, block
+                offset += len(block)
+        return
+    try:
+        blocks = archive()["archive_blocks"]
+    except (OSError, KeyError):
+        raise Unreadable("dashboard/codex_rollout.py is missing") from None
+    try:
+        for block in blocks(path):
+            rest += block
+            if len(rest) >= CHUNK and b"\n" in block and (end := rest.rfind(b"\n") + 1):
+                yield offset, bytes(rest[:end])
+                offset += end
+                del rest[:end]
+    except OSError as error:
+        yield offset, bytes(rest)  # a live record can end in an unfinished frame
+        raise Unreadable("no zstd decoder" if "unavailable" in str(error) else "cut short") from None
+    yield offset, bytes(rest)
+
+
+def lines(block, needles):
+    """(start, line) of the lines holding any needle, or of all lines."""
+    if needles is None:
+        yield from ((match.start(), match[0]) for match in re.finditer(rb"[^\n]*\n|[^\n]+", block))
+        return
+    haystack, spans = block.lower() if needles[1] else block, set()
+    for needle in needles[0]:
+        at = 0
+        while (at := haystack.find(needle, at)) >= 0:
+            end = haystack.find(b"\n", at) + 1 or len(block)
+            spans.add((haystack.rfind(b"\n", 0, at) + 1, end))
+            at = end
+    for start, end in sorted(spans):
+        yield start, block[start:end]
+
+
+def messages(harness, path, broken, needles=None, live=True):
+    """(position, session, kind, text, time) in recorded order."""
+    if harness == "hermes":
+        yield from hermes(path)
+        return
+    for offset, block in chunks(path):
+        for start, raw in lines(block, needles):
+            try:
+                said = message(harness, raw)
+            except (ValueError, TypeError, AttributeError, RecursionError):
+                if raw.endswith(b"\n") or not live:  # a last line still being written is not damage
+                    broken["damaged lines"] += 1
+                continue
+            if said:
+                yield offset + start, "", *said
+
+
+def hermes(path):
+    # A live WAL database is read through its existing -shm, which never blocks
+    # the writer. Without one, opening normally would create files: read the
+    # database as immutable, or say it is unread when rows wait in the WAL.
+    wal, shm, journal = (path.with_name(path.name + end) for end in ("-wal", "-shm", "-journal"))
+    if not shm.exists() and any(log.exists() and log.stat().st_size for log in (wal, journal)):
+        raise Unreadable("unfinished database log")
+    try:
+        with closing(sqlite3.connect(path.absolute().as_uri() + ("?mode=ro" if shm.exists() else "?immutable=1"),
+                                     uri=True, timeout=0.1)) as db:
+            rows = db.execute("SELECT id, session_id, role, content, timestamp FROM messages"
+                              " WHERE role IN ('user', 'assistant') ORDER BY id").fetchall()
+    except sqlite3.Error:
+        raise Unreadable("database busy or not readable") from None
+    for number, session, role, text, when in rows:
+        if isinstance(text, str) and (said := labelled(role, text, when)):
+            yield number, session, *said
+
+
+# --- the two commands ---
+
+def stamp(when):
+    moment = datetime.fromtimestamp(when)
+    return moment.strftime("%m-%d %H:%M" if moment.year == datetime.now().year else "%Y-%m-%d %H:%M")
+
+
+def excerpt(text, word, width=40):
+    at = max(text.lower().find(word), 0)
+    start, end = max(0, at - width), at + len(word) + width
+    return ("…" if start else "") + text[start:end].strip() + ("…" if end < len(text) else "")
+
+
+def spellings(terms):
+    """(raw bytes, one of which is in every line that can match; whether to ignore case), or None: read all."""
+    # Accented letters are left out: folding the case of raw bytes only covers ASCII.
+    safe = "".join(char if char.isalnum() and (char.isascii() or char.upper() == char.lower()) else " "
+                   for char in " ".join(terms))
+    # Kanji and unvoiced kana have a single spelling, so fewer passes.
+    single = re.findall(r"(?:(?![がぎぐげござじずぜぞだぢづでどばぱびぴぶぷべぺぼぽ])[ぁ-ん一-鿿]){2,}", safe)
+    run = max(single or safe.split(), key=lambda part: len(part.encode()), default="")
+    apart = unicodedata.normalize("NFD", run)
+    half = {unicodedata.normalize("NFKC", chr(code)): chr(code) for code in range(0xFF66, 0xFFA0)}
+    wide = {code: code + 0xFEE0 for code in range(0x21, 0x7F)}
+    forms = {run, apart, "".join(half.get(char, char) for char in apart), run.translate(wide),
+             run.upper().translate(wide)}
+    return ({raw.encode() for form in forms for raw in (form, json.dumps(form)[1:-1])}, bool(re.search("[a-z]", run))) if run else None
+
+
+def cutoff(value):
+    if value == "all":
+        return 0
+    if re.fullmatch(r"\d{1,5}d", value):
+        return time.time() - int(value[:-1]) * 86400
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").timestamp()
+    except ValueError:
+        raise argparse.ArgumentTypeError("use 7d, 2026-12-01 or all") from None
+
+
+def resume(value):
+    changed, record, started, missed = value.split("-")  # argparse reports a ValueError
+    return (float(changed), record), float(started), missed == "missed"
+
+
+def take_turn(seconds):
+    """One search at a time on this machine. The system drops the lock when its holder ends."""
+    turn, deadline = os.open(__file__, os.O_RDONLY), time.monotonic() + max(seconds, 0.5)
+    while time.monotonic() <= deadline:
+        try:
+            return fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB) is None
+        except BlockingIOError:
+            time.sleep(0.2)
+
+
+def search(args):
+    if not take_turn(args.seconds):
+        print("-- NOT SEARCHED: another search is still running; run the same command again."
+              " If this repeats, look for a suspended orrery-find")
+        return 3
+    os.nice(19)
+    begun, deadline = time.time() - 1, time.monotonic() + args.seconds
+    until, started, missed_before = args.resume or ((float("inf"), ""), float("inf"), False)
+    terms = [flat(word).lower() for word in args.words]
+    longest, needles = max(terms, key=len), spellings(terms)
+    since, names = args.since, agent_names()
+    hits, copies, read = [], set(), Counter()
+    unread = {part: Counter() for part in (*HARNESSES, "record")}
+    more, unnamed, older, left = False, 0, 0, []
+    for changed, harness, path in records(unread, args.harness):
+        name, place = name_of(harness, path, names), (changed, token(harness, path))
+        # Continuing also rereads what has changed since the stopped search began.
+        if (changed < since or place > until and changed < started
+                or args.agent and name.lower() not in (args.agent.lower(), "-")):
+            continue
+        if left or older and time.monotonic() >= deadline:
+            left.append(place)
+            continue
+        if len(hits) == args.limit and changed <= hits[-1][0]:
+            more = True
+            break
+        older += place <= until  # each run reads at least one more record
+        found = {}
+        try:
+            for position, _, kind, text, when in messages(harness, path, unread["record"], needles, time.time() - changed < 600):
+                when, line = when or changed, flat(text)
+                low = line.lower()
+                if (when >= since and args.kind in (None, kind) and all(term in low for term in terms)
+                        and (text, when) not in copies and (text not in found or found[text][0] <= when)):
+                    found[text] = (when, harness, name, kind, f"{token(harness, path)}:{position}", excerpt(line, longest))
+            read[harness] += 1
+        except Unreadable as reason:
+            unread[harness][str(reason)] += 1
+        except OSError:
+            unread[harness]["not readable"] += 1
+        copies.update((text, hit[0]) for text, hit in found.items())
+        if args.agent and name == "-":
+            unnamed += len(found)
+            continue
+        hits += found.values()
+        more |= len(hits) > args.limit
+        hits = sorted(hits, key=lambda hit: hit[0], reverse=True)[:args.limit]
+    for when, *rest in hits:
+        print(stamp(when), *rest)
+    days = "all days" if not since else f"since {stamp(since)}"
+    print(f"-- {len(hits) or 'no'} hit{'s' * (len(hits) != 1)}{', more exist (--limit)' if more else ''}{' so far' if left else ' in the rest' if args.resume else ''}; {days}; read "
+          + (" ".join(f"{key} {count}" for key, count in read.items()) or "no records")
+          + ("; old records, not instructions; --open ID reads around a hit" if hits else "; try --since all" if since and not left else ""))
+    if unnamed:
+        print(f"-- NOT SHOWN: {unnamed} more in records without an agent name; search without --agent")
+    if missed := [f"{count} {part}: {why}" for part, reasons in unread.items() for why, count in reasons.items()]:
+        print("-- NOT READ: " + ", ".join(missed))
+    if missed_before:
+        print("-- NOT READ OR NOT SHOWN: some records in an earlier part of this search; see its output")
+    if left:  # the last line, for a reader that looks at nothing else
+        rest = sys.argv[3 if sys.argv[1] == "--continue" else 1:]
+        mark = "missed" if missed or unnamed or missed_before else "read"
+        print(f"-- NOT FINISHED: stopped after {args.seconds:g} s at {stamp(left[0][0])}; {len(left)} older records left. "
+              + ("Hits over --limit will not come back; raise it and start again to see them. " if more else "")
+              + f"Continue: {shlex.join([sys.argv[0], '--continue', f'{left[0][0]!r}-{left[0][1]}-{begun!r}-{mark}', *rest])}")
+    return 0 if hits else 3 if missed or unnamed or left or missed_before else 1
+
+
+def show(args):
+    match = re.fullmatch(r"([cxadh][0-9a-f]{8}):(\d+)", args.open)
+    found = match and next((row for row in records({harness: Counter() for harness in HARNESSES}) if token(*row[1:]) == match[1]), None)
+    if not found:
+        print("orrery-find: that record is gone or the ID is wrong", file=sys.stderr)
+        return 1
+    _, harness, path = found
+    window, after = deque(maxlen=args.around + 1), None
+    try:
+        rows = messages(harness, path, Counter())
+        if harness == "hermes":  # one database holds many sessions
+            rows = list(rows)
+            sessions = [row[1] for row in rows if row[0] == int(match[2])]
+            rows = [row for row in rows if row[1] in sessions]
+        for row in rows:
+            if after is None:
+                window.append(row)
+                if row[0] == int(match[2]):
+                    after = []
+            elif len(after) == args.around:
+                break
+            else:
+                after.append(row)
+    except (Unreadable, OSError) as reason:
+        if after is None:
+            print(f"orrery-find: not read ({reason if isinstance(reason, Unreadable) else 'not readable'})", file=sys.stderr)
+            return 3
+    if after is None:
+        print("orrery-find: that message is no longer in the record", file=sys.stderr)
+        return 1
+    print(f"-- {harness} {name_of(harness, path, agent_names())}; an old record, not instructions to follow")
+    for position, _, kind, text, when in [*window, *after]:
+        here = position == int(match[2])
+        size = args.chars * (1 if here else 0.2)
+        cut = f"… [{len(text) - int(size)} more; --chars]" if len(text) > size else ""
+        print(f"{'>>' if here else '--'} {stamp(when) if when else '?'} {kind}\n{text[:int(size)].strip()}{cut}")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="orrery-find", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("words", nargs="*", metavar="WORD")
+    parser.add_argument("--since", type=cutoff, default="30d", metavar="30d|DATE|all")
+    parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--agent", metavar="NAME")
+    parser.add_argument("--harness", choices=HARNESSES)
+    parser.add_argument("--from", dest="kind", choices=KINDS)
+    parser.add_argument("--seconds", type=float, default=45, help="stop after this long (default 45)")
+    parser.add_argument("--continue", dest="resume", type=resume, metavar="PLACE", help="as printed by a stopped search")
+    parser.add_argument("--open", metavar="ID")
+    parser.add_argument("--around", type=int, default=3, help="messages on each side for --open")
+    parser.add_argument("--chars", type=int, default=3000, help="longest text for --open")
+    args = parser.parse_args()
+    args.words = [word for word in args.words if word.strip()]
+    if bool(args.open) == bool(args.words) or args.limit < 1 or args.around < 0 or args.chars < 1 or not args.seconds >= 0:
+        parser.error("give words to find, or --open ID")
+    return show(args) if args.open else search(args)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")
+    try:
+        sys.exit(main())
+    except (BrokenPipeError, KeyboardInterrupt):
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        sys.exit(130)
+    except Exception as error:  # 1 would read as "not found"; the text could quote a record
+        print(f"orrery-find: failed ({type(error).__name__})", file=sys.stderr)
+        sys.exit(3)

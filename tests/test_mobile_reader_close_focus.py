@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from mobile_reader_browser import phone
-from test_mobile_graph_navigation import focus_graph, node_point
+from test_mobile_graph_navigation import focus_graph, graph_stops, node_point
 
 
 def setup_graph(js, wait, state, mode='all'):
@@ -19,7 +19,7 @@ def setup_graph(js, wait, state, mode='all'):
         js("document.querySelector('[data-mode=all]').click()")
     else:
         js("testNetwork.select('SampleAgent')")
-    wait('testNetwork.raf===0')
+    graph_stops(wait)
 
 
 def select_target(state, name):
@@ -41,7 +41,7 @@ def finish(js, wait, action):
 
 
 def assert_focus(js, wait, state, name='SampleAgent'):
-    wait('testNetwork.raf===0')
+    graph_stops(wait)
     assert js('testNetwork.mode') == 'focus'
     assert js('testNetwork.selected') == name
     # Desktop/mobile Focus expands to two undirected Mail/lineage hops.
@@ -144,7 +144,7 @@ def test_close_route_does_not_leak_into_a_later_non_graph_reader(phone):
     finish(js, wait, 'close')
     assert_focus(js, wait, state)
     js("document.querySelector('[data-mode=all]').click()")
-    wait('testNetwork.raf===0')
+    graph_stops(wait)
     select_target(state, 'Agent7')
     js("OrreryMobileTerminal.open('Agent7')")
     wait("document.querySelector('[data-id=result]')!==null")
@@ -160,7 +160,7 @@ def test_disappeared_agent_does_not_focus_a_different_agent(phone):
     state['snapshot']['graph']['nodes'] = state['snapshot']['agents']
     state['snapshot']['graph']['edges'][:] = [e for e in state['snapshot']['graph']['edges'] if 'SampleAgent' not in (e['source'], e['target'])]
     js('testNetwork.update('+json.dumps(state['snapshot'])+')')
-    wait('testNetwork.raf===0')
+    graph_stops(wait)
     finish(js, wait, 'close')
     assert js("testNetwork.mode==='all'&&testNetwork.selected==='Agent0'")
 
@@ -223,7 +223,7 @@ def test_closing_path_preview_returns_to_same_reader_and_scroll_position(phone, 
         assert js("history.state?.orreryConversation===true")
     # Subsequent Back/Close still closes the Reader and focuses the agent.
     finish(js, wait, 'back' if action == 'back' else 'close')
-    wait('testNetwork.raf===0')
+    graph_stops(wait)
     assert js('testNetwork.mode') == 'focus'
     assert js('testNetwork.selected') == 'SampleAgent'
     if fullscreen:

@@ -214,8 +214,8 @@ async function run(harness,peer,lang){
  const doc={querySelector:s=>s==='#terminal-sheet'?sheet:s.startsWith('#')?sheet.find(e=>e.id===s.slice(1))||new Element():null,
   querySelectorAll:()=>[],createElement:()=>new Element(),createElementNS:()=>new Element(),hidden:false,
   activeElement:new Element(),addEventListener(k,fn){(listeners[k]??=[]).push(fn)},documentElement:{dataset:{demoSync:'ready'}}};
- const follow=scenario?.startsWith('steer-');
- const state={working:false,plays:0,stops:0,streams:0,sent:[]},name='Atlas',prefix=peer?'/view/peer-relay/east':'';
+ const follow=scenario?.startsWith('steer-'),hand=scenario?.startsWith('hand-');
+ const state={working:false,photos:0,plays:0,stops:0,streams:0,sent:[]},name='Atlas',prefix=peer?'/view/peer-relay/east':'';
  const fresh=['hermes','codex'].includes(harness);
  const identity=fresh?{mail_instance_id:'a'.repeat(32),mail_agent_id:9}:{};
  const target={choice:'c'.repeat(64),revision:'d'.repeat(64),name,pane_label:'Pane 1',harness,...identity};
@@ -224,8 +224,8 @@ async function run(harness,peer,lang){
  if(scenario!=='empty')r.append([entry('base','assistant','Earlier answer')],null);
  const history={enabled:async()=>true,mount(){},element:()=>new Element(),unmount(){},restore(){},voiceRecord:r.voiceRecord,
   voiceHistoryAt:()=>scenario==='steer-refused'?state.historyAt||1:undefined,
-  setVoicePlayback:r.setVoicePlayback,beginPending:r.beginPending,finishPending(item,ok){
-   if(!follow&&scenario!=='first-unknown')assert.ok(ok);
+  setVoicePlayback:r.setVoicePlayback,beginPending:r.beginPending,voiceTyped:r.voiceTyped,finishPending(item,ok){
+   if(!follow&&!hand&&scenario!=='first-unknown')assert.ok(ok);
    r.finishPending(item,ok);
    if(!ok)return;
    if(follow&&!state.asked){
@@ -250,6 +250,8 @@ async function run(harness,peer,lang){
   },voiceReply:r.voiceReply};
  const context={console,crypto:globalThis.crypto,Date:class extends Date{static now(){return Date.now()+(state.elapsed||0)}},node:()=>new Element(),document:doc,TextEncoder,AbortController,MutationObserver:class{observe(){}},
   innerHeight:844,queueMicrotask,setTimeout,clearTimeout,ArrayBuffer,Uint8Array,DataView,
+  URL:{createObjectURL:()=>'blob:photo',revokeObjectURL(){}},
+  FileReader:class{readAsDataURL(){setTimeout(()=>{this.result='data:image/png;base64,AAAA';this.onload()},5)}},
   addEventListener(){},scrollTo(){},history:{pushState(){}},location:{host:'reader.example.ts.net',protocol:'https:'},isSecureContext:true,
   navigator:{mediaDevices:{addEventListener(){},removeEventListener(){},async getUserMedia(){state.streams++;return stream}}},
   AudioContext:class{
@@ -258,7 +260,7 @@ async function run(harness,peer,lang){
    async decodeAudioData(data){assert.equal(Buffer.from(data).toString('ascii',0,4),'RIFF');return {duration:3}}
    createBufferSource(){return state.source={connect(){},start(when,offset){state.offset=offset;state.plays++},stop(){state.stops++}}}
   },
-  AudioWorkletNode:class{constructor(){state.port=this.port={postMessage(data){state.mode=data}}}connect(){}disconnect(){}},
+  AudioWorkletNode:class{constructor(on){this.context=on;state.port=this.port={postMessage(data){state.mode=data}}}connect(){}disconnect(){}},
   WebSocket:class extends WebSocket{
    send(data){
     if(typeof data==='string'){
@@ -295,10 +297,22 @@ async function run(harness,peer,lang){
     assert.equal(options.headers['X-ORRERY-Mobile-Steer'],'1');
     value.mode=state.modeSent;
    }
+   if(hand&&op==='image'){
+    if(body.image&&state.uploading)await state.uploading;
+    if(body.image&&state.uploadFailed)throw Error('image_pixels_too_large');
+    Object.assign(value,{enabled:true,...body.image&&{path:'/work/photo-'+(++state.photos)+'.png'}});
+   }
+   if(hand&&op==='preview'&&state.question)value.question=state.question;
    if(op==='prepare')Object.assign(value,{intent:'i',confirmation:'x',text:body.text,state:'prepared',expires_in:30});
    if(op==='commit')Object.assign(value,{intent:'i',state:'accepted',commit_received_ms:scenario==='no-clock'?undefined:commitTime});
    if(scenario==='first-unknown'&&['commit','status'].includes(op)&&calls.filter(c=>c.op==='commit').length===1){
     Object.assign(value,{intent:'i',state:'unknown'});delete value.commit_received_ms;
+   }
+   if(hand&&op==='queue')Object.assign(value,body.action==='capability'?{native_queue:true}:{state:'accepted',commit_received_ms:commitTime});
+   if(hand&&['commit','status'].includes(op)){
+    if(op==='commit'&&state.committing)await state.committing;
+    value.intent='i';
+    if(state.result){value.state=state.result;delete value.commit_received_ms}
    }
    if(state.modeSent&&['commit','status'].includes(op)){
     value.intent='i';
@@ -410,6 +424,157 @@ async function run(harness,peer,lang){
   return;
  }
  const sentGeneration=state.mode.generation;
+ if(hand){
+  const field=()=>doc.querySelector('#terminal-text'),clean=text=>text.replace(/ \[Voice [a-f0-9]{8} · [^\]]*\]/,'');
+  const texts=()=>calls.filter(c=>c.op==='prepare').map(c=>clean(c.body.text));
+  const commits=()=>calls.filter(c=>c.op==='commit').length;
+  const live=()=>{
+   assert.ok(!track.stopped,'The microphone must stay open');
+   assert.equal(sheet.find(e=>e.className==='voice-mode')?.textContent,'Converse');
+  };
+  const type=text=>{const f=field();f.value=text;f.oninput()};
+  const picker=()=>{
+   sheet.find(e=>e.refreshAttachmentPicker)?.refreshAttachmentPicker();
+   return sheet.find(e=>e.id==='terminal-image-file');
+  };
+  const photo=()=>{
+   const input=picker();input.files=[{name:'photo.png',type:'image/png',size:3}];input.onchange();
+  };
+  const attached=()=>sheet.find(e=>e.className==='reader-image');
+  const review=()=>doc.querySelector('#terminal-review').onclick();
+  const confirm=()=>sheet.find(e=>e.className?.includes('terminal-confirm')).onclick();
+  const byHand=async()=>{const n=commits();review();await wait(()=>sheet.find(e=>e.className?.includes('terminal-confirm')));live();confirm();await wait(()=>commits()===n+1)};
+  // The reply is read to its end, then the microphone listens again.
+  const readAloud=async()=>{
+   await wait(()=>state.plays===1);
+   assert.equal(state.spoken,'tts:say:Preston:Offline mode works.');
+   for(let i=1;i<=3;i++){state.source.onended();await wait(()=>i===3?state.mode.mode==='listen':state.plays===i+1)}
+   await delay(400);assert.equal(state.sent.filter(x=>x.startsWith('tts:say:')).length,1,'Read once');
+   live();
+  };
+  await wait(()=>picker()&&!picker().disabled);
+  const marker=n=>"[image: '/work/photo-"+n+".png']";
+  if(scenario==='hand-text'||scenario==='hand-image'||scenario==='hand-both'){
+   const written=scenario!=='hand-image',pictured=scenario!=='hand-text';
+   if(written)type('Look at this');
+   if(pictured){photo();await wait(attached)}
+   live();
+   await byHand();
+   assert.deepEqual(texts(),[[written&&'Look at this',pictured&&marker(1)].filter(Boolean).join(' ')],'Exactly what was reviewed');
+   await readAloud();
+   pcm();await wait(()=>commits()===2);
+   assert.equal(texts()[1],'Check offline mode','Speech after it goes alone');
+  }else if(scenario==='hand-words'){
+   photo();await wait(attached);
+   pcm();await wait(()=>commits()===1);
+   assert.deepEqual(texts(),['Check offline mode '+marker(1)]);
+   assert.match(calls.find(c=>c.op==='prepare').body.text,/^Check offline mode \[Voice [a-f0-9]{8} · [^\]]*\] \[image: '\/work\/photo-1\.png'\]$/);
+   assert.ok(!attached());
+   await readAloud();
+   pcm();await wait(()=>commits()===2);
+   assert.equal(texts()[1],'Check offline mode','The image goes once');
+  }else if(scenario==='hand-removed'){
+   photo();await wait(attached);
+   sheet.find(e=>e.className?.includes('reader-image-remove')).onclick();
+   pcm();await wait(()=>commits()===1);
+   assert.deepEqual(texts(),['Check offline mode']);
+  }else if(scenario==='hand-choosing'||scenario==='hand-failed'){
+   if(scenario==='hand-choosing')picker().onclick();
+   else{state.uploadFailed=true;photo();await wait(()=>calls.filter(c=>c.op==='image'&&c.body.image).length===1);await delay(30);state.uploadFailed=false}
+   pcm();
+   await wait(()=>field().value==='Check offline mode');
+   await wait(()=>sheet.find(e=>e.textContent==='Not sent · Added to your message'));
+   await delay(400);
+   assert.equal(commits(),0,'Nothing goes by itself');assert.deepEqual(texts(),[]);live();
+   photo();await wait(attached);
+   await byHand();
+   assert.deepEqual(texts(),['Check offline mode '+marker(1)]);
+   await readAloud();
+  }else if(scenario==='hand-nearby'){
+   // Voices nearby while a photo is chosen. The agent works, or their words
+   // come only after the photo. They still never go by themselves.
+   state.working=true;picker().onclick();
+   pcm();await delay(500);
+   picker().oncancel();
+   assert.equal(field().value,'Check offline mode');
+   type('');picker().onclick();
+   // The sound is heard now, and recognized after the photo is attached.
+   const {generation}=state.mode,late=new Uint8Array(641);late[0]=1;
+   const send=state.ws.send;state.ws.send=()=>{};
+   for(let i=0;i<5;i++)state.port.onmessage({data:{generation,pcm:late.buffer,level:.1}});
+   state.ws.send=send;
+   photo();await wait(attached);
+   state.working=false;
+   await state.ws.onmessage({data:JSON.stringify({generation,text:'Talk nearby'})});
+   await wait(()=>field().value==='Talk nearby');await delay(500);
+   assert.deepEqual(texts(),[]);assert.ok(attached());live();
+   // Words after that go as before.
+   type('');pcm();await wait(()=>commits()===1);
+   assert.deepEqual(texts(),['Check offline mode '+marker(1)]);
+  }else if(scenario==='hand-uploading'){
+   let done;state.uploading=new Promise(resolve=>done=resolve);
+   photo();await wait(()=>calls.some(c=>c.op==='image'&&c.body.image));
+   pcm();await delay(400);assert.equal(commits(),0);live();
+   done();
+   await wait(()=>commits()===1);
+   assert.deepEqual(texts(),['Check offline mode '+marker(1)]);
+  }else if(scenario==='hand-meanwhile'){
+   // Speech during the review and the send waits, and goes once.
+   let done;state.committing=new Promise(resolve=>done=resolve);
+   type('Look at this');review();
+   await wait(()=>sheet.find(e=>e.className?.includes('terminal-confirm')));
+   pcm();await delay(400);assert.deepEqual(texts(),['Look at this']);
+   confirm();await wait(()=>commits()===1);
+   await delay(400);assert.deepEqual(texts(),['Look at this']);
+   state.committing=null;done();
+   await readAloud();
+   await wait(()=>commits()===2);
+   assert.deepEqual(texts(),['Look at this','Check offline mode']);live();
+  }else if(scenario==='hand-queued'){
+   // The agent works, so its own terminal queues the message.
+   state.working=true;type('Look at this');review();
+   await wait(()=>sheet.find(e=>e.className?.includes('terminal-confirm')));
+   confirm();await wait(()=>calls.some(c=>c.op==='queue'&&c.body.action==='queue'));
+   state.working=false;
+   await readAloud();
+   assert.equal(commits(),0);
+  }else if(scenario==='hand-refused'){
+   state.result='refused';photo();await wait(attached);type('Look at this');
+   await byHand();
+   await wait(attached);assert.equal(field().value,'Look at this');live();
+   pcm();await wait(()=>field().value==='Look at this Check offline mode');
+   assert.equal(commits(),1);
+  }else if(scenario==='hand-unknown'){
+   state.result='unknown';type('Look at this');
+   await byHand();
+   await wait(()=>calls.some(c=>c.op==='commit'));await delay(50);live();
+   // As after speech: it is never sent again, and the next words go once.
+   state.result=null;pcm();await wait(()=>commits()===2);await delay(400);
+   assert.deepEqual(texts(),['Look at this','Check offline mode']);live();
+  }else if(scenario==='hand-hidden'){
+   // The page is hidden before the result, so the delivery is unknown.
+   let done;state.committing=new Promise(resolve=>done=resolve);
+   type('Look at this');review();await wait(()=>sheet.find(e=>e.className?.includes('terminal-confirm')));
+   confirm();await wait(()=>commits()===1);
+   const opened=state.ws,show=on=>{doc.hidden=!on;listeners.visibilitychange.forEach(f=>f())};
+   show(false);await delay(50);state.committing=null;done();show(true);
+   for(let i=0;i<300&&!(state.ws!==opened&&state.mode.mode==='listen'&&sheet.find(e=>e.textContent==='Ready'));i++)await delay(10);
+   assert.ok(!sheet.find(e=>e.textContent==='Paused'));assert.ok(find('End voice'));
+   pcm();await wait(()=>commits()===2);
+   assert.deepEqual(texts(),['Look at this','Check offline mode']);
+  }else if(scenario==='hand-question'){
+   type('Two');
+   state.question={token:'q',title:'Which?',draft_empty:true,multiple:false,choices:[{id:1,label:'One'}]};
+   await context.testPoll();
+   assert.ok(track.stopped,'A question ends the conversation as before');return;
+  }else assert.fail(scenario);
+  await delay(400);
+  const wires=calls.filter(c=>c.op==='prepare').map(c=>c.body.text);
+  assert.equal(new Set(wires).size,wires.length,'No message twice');
+  if(state.mode.mode!=='listen')find('Interrupt playback')?.onclick();
+  find('End voice').onclick();
+  return;
+ }
  if(scenario==='recipient'){
   context.frameElement={closest:()=>true};
   await context.testPoll();
@@ -509,7 +674,7 @@ async function run(harness,peer,lang){
     await wait(()=>sheet.find(e=>e.textContent==='Waiting to send follow-up'));
     state.elapsed=121000;
    }
-   const note=scenario==='steer-draft'?'Check terminal draft':'Not sent · Check terminal';
+   const note=scenario==='steer-draft'?'Check terminal draft':scenario==='steer-null'?'Not sent · Added to your message':'Not sent · Check terminal';
    await wait(()=>sheet.find(e=>e.textContent===note));
    await delay(450);
    assert.equal(commits(),scenario==='steer-draft'?2:1);
@@ -517,6 +682,7 @@ async function run(harness,peer,lang){
    assert.ok(!track.stopped);
    if(scenario==='steer-draft'||scenario==='steer-null'){
     const field=doc.querySelector('#terminal-text');
+    if(scenario==='steer-null')assert.equal(field.value,'Manual draft Check offline mode');
     field.value='';field.oninput();
    }
    state.working=false;
@@ -849,7 +1015,7 @@ try{
  else if(scenario==='sensitivity')await runSensitivity();
  else if(scenario==='voice-tag')voiceTagDisplay();
  else if(scenario?.startsWith('kanaria-'))await runKanaria(scenario);
- else if(scenario)await run('codex',false);
+ else if(scenario)await run(process.argv[4]||'codex',false);
  else for(const harness of ['claude','codex','dsh','hermes','antigravity'])for(const peer of [false,true])await run(harness,peer);
 }finally{server.close()}
 process.exit(0);

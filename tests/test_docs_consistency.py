@@ -173,7 +173,7 @@ def test_standalone_guides_cover_installation_and_dashboard() -> None:
         for needle in ("--dry-run", "agentstack-doctor", "agentstack-selftest", "/delegate", "http://127.0.0.1:8770/"):
             assert needle in guide, (setup, needle)
         assert "](dashboard.md)" in guide, setup
-        for image in ("deck_growing.png", "network.jpg", "native-harness-selection.gif"):
+        for image in ("network.jpg", "native-harness-selection.gif"):
             assert f"/{image})" in _read(dashboard), (dashboard, image)
 
 

@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import sys
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit, urlencode
@@ -1256,10 +1257,11 @@ class Handler(BaseHTTPRequestHandler):
             if instance_identity:options['instance_identity']=True
             # Stamp on the destination relay, before dispatch. History can
             # already contain the prompt when the adapter returns.
-            if operation=='commit':
+            sends=operation=='commit' or operation=='queue' and payload.get('action')=='queue'
+            if sends:
                 received_ms=time.time_ns()//1_000_000
             result=self.server.mobile_input.call(operation,payload,**options)
-            if operation=='commit' and result.get('state')=='accepted':
+            if sends and result.get('state')=='accepted':
                 result=dict(result,commit_received_ms=received_ms)
             self._send(200,result,utf8=operation in {'preview','session'})
         except Exception as error:
@@ -1409,7 +1411,8 @@ class Handler(BaseHTTPRequestHandler):
             return value['launch'], parent, value['parent_id']
         finally:timer.cancel()
 
-    def _spawn_folder_query(self, parts):
+    @staticmethod
+    def _spawn_folder_query(parts):
         invalid = mobile_spawn.SpawnError('invalid_folder_query', 400)
         raw = parts.query
         if len(raw) > 3200 or not raw.isascii() or re.search(r'%(?![a-fA-F0-9]{2})', raw):
@@ -1658,6 +1661,18 @@ class ReaderServer(ThreadingHTTPServer):
         self._gzip_cache = {}
         self._static_lock = threading.Lock()
         self._static_cache = {}
+
+    def handle_error(self, request, client_address):
+        # Log client-side write disconnects in one line; keep full tracebacks elsewhere.
+        _, exc, tb = sys.exc_info()
+        if tb is not None and isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            while tb.tb_next is not None:
+                tb = tb.tb_next
+            code = tb.tb_frame.f_code
+            if code.co_name == "write" and os.path.basename(code.co_filename) == "socketserver.py":
+                print(f"[{type(self).__name__}] client disconnected: {type(exc).__name__}", file=sys.stderr, flush=True)
+                return
+        super().handle_error(request, client_address)
 
     def static_asset_entry(self, path):
         """Return (bytes, mime, sha256_hex) for a static asset, invalidated on stat change."""

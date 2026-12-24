@@ -186,10 +186,14 @@ def model_payload(endpoint, key=None, *, user_agent=None):
         raise ValueError('model_discovery_failed') from None
 
 
+# A failed lookup (None or empty string) must never authorize anonymous I/O.
+_KEYLESS = object()
+
+
 def fetch_models(base, key):
     if key is None:
         raise ValueError('credential_unavailable')
-    return parse_models(model_payload(api_base(base) + '/models', key))
+    return parse_models(model_payload(api_base(base) + '/models', None if key is _KEYLESS else key))
 
 
 def require_model(base, identity, key):
@@ -207,6 +211,8 @@ def read_key(facts, harness):
     The picker never runs an arbitrary profile key_cmd. The CLI keeps its
     existing native credential adapter, independently of this HTTP lookup.
     """
+    if facts.get('keyless') is True:
+        return _KEYLESS
     if facts.get('credential_ref') is not None:
         reader = runpy.run_path(str(Path(__file__).with_name('llm_secret_reader.py')))
         return reader['read_ref'](facts['credential_ref'])

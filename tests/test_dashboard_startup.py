@@ -35,6 +35,8 @@ def test_main_serves_dashboard_without_cleanup_process_or_reverse_dns(monkeypatc
     # Its first pass reads the real runtime and runs tmux per child; a thread
     # left running from here called later tests' subprocess stubs.
     monkeypatch.setattr(server, "_start_child_resume_maintenance", lambda: None)
+    # On WSL its first pass reads the process table through the stub above.
+    monkeypatch.setattr(server, "_start_wsl_anchor", lambda: None)
     monkeypatch.setattr(server, "_start_provider_stall_monitor", lambda: None)
     monkeypatch.setattr(server, "BIND_HOST", "127.0.0.1")
     monkeypatch.setattr(server, "PORT", 0)

@@ -438,6 +438,27 @@ def _dsh(rows):
 _HERMES_ERRORS = frozenset({"error", "agent_error", "content_filter"})
 
 
+def _hermes_error_kind(meta):
+    """Classify a Hermes terminal error using only structured metadata or markers."""
+    code = _mapping(meta.get("error_surface")).get("code")
+    code = code.strip().lower() if isinstance(code, str) else ""
+    if code == "billing":
+        return "usage_limit"
+    # billing_unverified can be a content-filter rejection (agent/turn_recovery.py).
+    if code in ("billing_unverified", "content_policy_blocked", "overloaded"):
+        return "api_error"
+    message = meta.get("error") if isinstance(meta.get("error"), str) else ""
+    return "usage_limit" if _failure_kind({"code": code, "message": message}) == "usage_limit" else "api_error"
+
+
+def _hermes_metadata(raw):
+    try:
+        meta = json.loads(raw) if isinstance(raw, str) and raw else None
+    except (ValueError, RecursionError):
+        return None
+    return meta if isinstance(meta, dict) else None
+
+
 def _hermes(path, session_id):
     if not isinstance(session_id, str) or not session_id:
         return None
@@ -451,24 +472,42 @@ def _hermes(path, session_id):
         try:
             connection.execute("PRAGMA query_only=ON")
             connection.set_progress_handler(lambda: 1, 10000)
-            row = connection.execute(
-                "SELECT role, finish_reason, timestamp FROM messages "
-                "WHERE session_id=? ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
+            try:
+                row = connection.execute(
+                    "SELECT role, finish_reason, timestamp, display_kind, display_metadata "
+                    "FROM messages WHERE session_id=? ORDER BY id DESC LIMIT 1",
+                    (session_id,)).fetchone()
+            except sqlite3.OperationalError as exc:
+                if "no such column" not in str(exc).lower():
+                    raise
+                found = connection.execute(
+                    "SELECT role, finish_reason, timestamp FROM messages "
+                    "WHERE session_id=? ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
+                row = (*found, None, None) if found is not None else None
         finally:
             connection.close()
     except (sqlite3.Error, OSError, ValueError):
         return None
     if row is None:
         return None
-    role, finish, at = row
+    role, finish, at, display_kind, raw_meta = row
     finish = finish.strip().lower() if isinstance(finish, str) else finish
+    if role == "tool":
+        # Installed Hermes leaves a tool row open when a post-tool API call fails;
+        # active work or retry backoff keeps the roster out of "wait".
+        return _result("stalled", "unknown", _epoch(at))
     if role != "assistant":
-        # A trailing user/tool row is interrupted, not an API failure.
+        # A trailing user row is interrupted or waiting, not an API failure.
         return _result("unknown")
     if finish == "length":
         return _result("stalled", "max_tokens", _epoch(at))
+    meta = _hermes_metadata(raw_meta)
     if finish in _HERMES_ERRORS:
-        return _result("stalled", "api_error", _epoch(at))
+        reason = "api_error" if finish == "content_filter" or meta is None else _hermes_error_kind(meta)
+        return _result("stalled", reason, _epoch(at))
+    if not finish and display_kind == "failed_turn" and meta and (meta.get("error_surface") or meta.get("error")):
+        # User interrupts before output also write failed_turn, with empty metadata.
+        return _result("stalled", _hermes_error_kind(meta), _epoch(at))
     return _result("ok", "", _epoch(at))
 
 
@@ -490,8 +529,14 @@ def _agy(rows):
         return _result("ok", "", _epoch(normal[1].get("created_at")))
     if failure is not None:
         row = failure[1]
-        text = " ".join(_text(row.get("error") or row.get("content")).lower().split())
-        reason = "max_tokens" if any(marker in text for marker in _AGY_OUTPUT_LIMIT) else "api_error"
+        raw = row.get("error") or row.get("content")
+        text = " ".join(_text(raw).lower().split())
+        if any(marker in text for marker in _AGY_OUTPUT_LIMIT):
+            reason = "max_tokens"
+        elif _failure_kind(raw) == "usage_limit":
+            reason = "usage_limit"
+        else:
+            reason = "api_error"
         terminal = row.get("type") == "PLANNER_RESPONSE" or reason == "max_tokens"
         if normal is None or terminal:
             return _result("stalled", reason, _epoch(row.get("created_at")))

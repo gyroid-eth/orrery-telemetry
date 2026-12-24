@@ -218,111 +218,24 @@ export ORRERY_DOT_RUNTIME_DIR="${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runti
 
 ## 本番常駐の雛形と着信通知の運用
 
-### 常駐設定の雛形（Windows WSL2 先行＋macOS）
+### PC と一緒に自動で起動する（macOS・Linux・WSL2）
 
-本番運用では隔離 `tmux` の代わりに OS のユーザーサービスで常駐させる。**tmux 運用から常駐サービスへ切り替える前に、必ず旧 `serve` プロセスを停止**（ポート競合・binding lock・event-sink lock 衝突の防止）してからサービスを有効化する。秘密情報（トークンや設定値）を unit/plist へ直書きせず、`0600` の環境ファイルまたは `0700` のラッパースクリプトに閉じ込める。
-
-#### Windows WSL2（`systemd --user`）
-
-`/etc/wsl.conf` で `systemd=true` が有効であり、`loginctl enable-linger "$USER"` を実行してある環境を前提とする。
-
-1. `0600` の環境ファイル `$HOME/.config/orrery-muse/serve.env` を作る（値は確認済みの内容に置き換える）。
-
-```ini
-ORRERY_MCP_MODE=legacy
-ORRERY_MCP_STATE_DIR=<user-home>/.config/orrery-muse
-ORRERY_MCP_PORT=8793
-ORRERY_MCP_DASHBOARD_URL=http://127.0.0.1:8770
-ORRERY_MCP_AUTH=bearer
-ORRERY_MCP_ALLOWED_HOSTS=<tunnel-host>
-ORRERY_MCP_DISABLE_EVENTS=1
-ORRERY_MCP_ENABLE_SEND=1
-ORRERY_DOT_BINDING_PATH=<user-home>/.config/orrery-muse/dot-binding.json
-ORRERY_DOT_RUNTIME_DIR=<user-home>/.agentstack/runtime
-ORRERY_MCP_PROJECT_KEY=<project-key>
-PYTHONPATH=<checkout-root>/integrations/chatgpt_mcp/src:<checkout-root>/integrations/codex_app/src:<checkout-root>/packages/agentstack_mail/src
-```
-
-`chmod 600 "$HOME/.config/orrery-muse/serve.env"` を必ず実行する（`instance` スコープでは `ORRERY_MCP_PROJECT_KEY` 行を省く）。
-
-2. `~/.config/systemd/user/orrery-muse.service` を作成する。
-
-```ini
-[Unit]
-Description=ORRERY Meta Muse MCP Connector
-After=network-online.target
-
-[Service]
-Type=simple
-EnvironmentFile=%h/.config/orrery-muse/serve.env
-ExecStart=<checkout-root>/.venv/bin/python -m orrery_chatgpt_mcp.dot_server serve
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-```
-
-3. 有効化して起動する。
+Step 1〜3 で手で動かせた後、**同じ環境変数を設定した端末で**次を実行する。隔離 `tmux` の `serve` は先に止める（同じ port が使用中なら `on` は断る）。
 
 ```sh
-systemctl --user daemon-reload
-systemctl --user enable --now orrery-muse.service
-systemctl --user status orrery-muse.service
+"$PY" -m orrery_chatgpt_mcp.autostart on dot      # ログインしたら自動で起動
+"$PY" -m orrery_chatgpt_mcp.autostart status      # 状態（全部の入口）
+"$PY" -m orrery_chatgpt_mcp.autostart off         # 止めて外す（pairing と Mail の登録は残る）
 ```
 
-#### macOS（`launchd`）
-
-1. `0700` の起動ラッパースクリプト `$HOME/.config/orrery-muse/start-muse.sh` を作り、環境変数と秘密へのパス参照はラッパー側（またはラッパーが読む `0600` ファイル）に置く。**plist に秘密やトークンを直書きしない。**
-
-```sh
-#!/bin/sh
-set -eu
-set -a
-. "$HOME/.config/orrery-muse/serve.env"
-set +a
-exec "<checkout-root>/.venv/bin/python" -m orrery_chatgpt_mcp.dot_server serve
-```
-
-```sh
-chmod 700 "$HOME/.config/orrery-muse/start-muse.sh"
-mkdir -p "$HOME/.config/orrery-muse/logs"
-chmod 700 "$HOME/.config/orrery-muse/logs"
-```
-
-2. `~/Library/LaunchAgents/org.orrery.muse-server.plist` を作成する（`<user-home>` は実際のホームディレクトリへ置換）。
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>org.orrery.muse-server</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string><user-home>/.config/orrery-muse/start-muse.sh</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>ThrottleInterval</key>
-  <integer>5</integer>
-  <key>StandardOutPath</key>
-  <string><user-home>/.config/orrery-muse/logs/muse.out.log</string>
-  <key>StandardErrorPath</key>
-  <string><user-home>/.config/orrery-muse/logs/muse.err.log</string>
-</dict>
-</plist>
-```
-
-3. 読み込んで起動する。
-
-```sh
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.orrery.muse-server.plist"
-launchctl print "gui/$(id -u)/org.orrery.muse-server"
-```
+- `on` は、先に `check` を通し、`ORRERY_MCP_*`・`ORRERY_DOT_*` の設定を `$ORRERY_MCP_STATE_DIR/autostart.json`（0600）に保存する。unit／plist には、python と script と state dir のパスだけを書く。pairing の secret や token の中身は、どちらにも写さない。`ORRERY_MCP_NOTIFY_WEBHOOK_URL` は URL のまま `autostart.json` に入るので、鍵は URL に含めず、token file に置く。
+- macOS は launchd、Linux と WSL2 は systemd のユーザーサービスを使う。名前は `org.orrery.mcp.<state dir の名前>` なので、dot と Muse は別の state dir と port で両方使える。
+- Dashboard が起動して応答するまで待ってから始める。異常終了すると起き直す。失敗が続くと、systemd は 10 分に 5 回で止まり、launchd は 5 分おきになる。直した後は `on` をもう一度実行する。
+- 手で起動した `serve` が port を使っていれば、何もせずに終わる。
+- 公開トンネルは起動しない。送信の許可も変えない。設定を変えた時と、checkout の場所や `.venv` を変えた時は、`on` をもう一度実行する。telemetry を更新した時も同じで、古いまま動いている間は `status` に `"stale": true` と出る。
+- `status` は動いている入口に状態を聞く。全部が `"ok": true`（サービスが動き、入口が答えた）なら終了コードは 0、それ以外は 1。port が開いているだけでは 0 にならない。`"waiting": true` は Dashboard を待っている間で、故障ではない（終了コードは 1）。`pause` 中は `"paused": true` と出て、終了コードは 0 のまま。`"read_only": false` は送信を許可している。
+- WSL2 は `/etc/wsl.conf` の `systemd=true` が要る。Linux と WSL2 でログイン前から動かすには `loginctl enable-linger "$USER"` を実行する。Windows の起動時に WSL を起こす設定は含まない。
+- 以前の雛形で作った `orrery-muse.service`／`org.orrery.muse-server` がある場合は、先に止めて削除する。
 
 ### 着信通知の現実的運用（MCP Events 非対応への対処）
 
@@ -402,7 +315,7 @@ chmod 600 "$HOME/.config/orrery-muse/notify-webhook.token"
 
 ##### 4. Muse 用サーバー設定に 2 行足して `check` → 再起動する
 
-1. Muse 用サーバーの起動設定（例: `<user-home>/.config/orrery-muse/serve.env`）に次の 2 行を追加する（`ORRERY_MCP_DISABLE_EVENTS=1` と `ORRERY_DOT_RUNTIME_DIR` も有効であること）。
+1. Muse 用サーバーの起動設定（環境変数。自動起動なら、設定した端末で `autostart on dot` をもう一度実行する）に次の 2 行を追加する（`ORRERY_MCP_DISABLE_EVENTS=1` と `ORRERY_DOT_RUNTIME_DIR` も有効であること）。
 
 ```ini
 ORRERY_MCP_NOTIFY_WEBHOOK_URL=https://<worker>/v1/hooks/custom
@@ -480,11 +393,10 @@ Phase B（承認後の Step 2–3）:
      tailscale funnel status
      ```
   3. 常駐サービスまたは隔離 `tmux` の `serve` を停止する:
-     - **WSL2（`systemd --user`）:** `systemctl --user disable --now orrery-muse.service`（必要なら unit ファイルを削除し `systemctl --user daemon-reload`）。
-     - **macOS（`launchd`）:** `launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.orrery.muse-server.plist"` を実行し、`$HOME/Library/LaunchAgents/org.orrery.muse-server.plist` を削除する。
+     - **自動起動:** `"$PY" -m orrery_chatgpt_mcp.autostart off`。以前の雛形の `orrery-muse.service`／`org.orrery.muse-server` は、サービスを止めてから unit／plist を削除する。
      - **隔離 `tmux` 運用の場合:** ペインを Ctrl+C で止め、`tmux -L muse-bridge kill-server` を実行する（`-L muse-bridge` を省いて `tmux kill-server` を実行しない）。
   4. `serve` プロセスが停止し、binding lock / sink lock が解放されたことを確認してから、`"$PY" -m orrery_chatgpt_mcp.dot_binding retire --profile "$STATE_DIR/dot-binding.json"` で専用 identity を退役させる。
-  5. runtime ディレクトリの `persistent/<MuseName>.json`・`persistent/<MuseName>.sock`・`persistent/.<MuseName>.sink.lock` を手動で削除し、専用 `$STATE_DIR` が不要なら `pairing.json`・`dot-create-journal.json`（生の `registration_token` を含む秘密）・ローカル DB・`serve.env`・`start-muse.sh` を含めて削除する。あわせて Meta Muse 側の Custom Connector も削除する。
+  5. runtime ディレクトリの `persistent/<MuseName>.json`・`persistent/<MuseName>.sock`・`persistent/.<MuseName>.sink.lock` を手動で削除し、専用 `$STATE_DIR` が不要なら `pairing.json`・`dot-create-journal.json`（生の `registration_token` を含む秘密）・ローカル DB を含めて削除する。あわせて Meta Muse 側の Custom Connector も削除する。
 
 ### 既知の制約
 

@@ -36,8 +36,10 @@ Check: run this on both. The first line prints `ORRERY Mail running`, and the us
 A connected computer can do more than send mail. Through the relay (`/v1/relay`) it can do on this computer what [your phone](mobile.en.md) can, within the phone settings.
 
 - Whatever the settings: change the role and task shown for an agent, check this computer's load, and close automated browsers left behind by agents that have ended.
+- With Phone access turned on, even with history off: list and read the Mail of every agent on this computer, message bodies included. Your own phone can read the same Mail.
 - With history turned on: read conversations, previews, documents and the Reader.
 - With input turned on: type into terminals, approve permission prompts, interrupt, and start or exit agents.
+- With no phone settings file (`mobile.json`): start agents, even though input was never turned on. A computer where you turned off Phone access or Send from phone refuses.
 
 So connect only computers you trust as your own. There is no setting yet that narrows this per computer. To disconnect one, see [Remove a computer](#remove).
 
@@ -362,7 +364,7 @@ Mail checks candidates in parallel only for new requests. Macs with locked or in
 
 When asking for a decision or action, also leave the question in Reader even if display fails. From the bound proxy call `send_sticker` with e.g. `{"request_id":"plan-1","question":"Publish the draft?","detail":"Review the diagram first."}`. Use only non-sensitive single lines (120 characters for the question, 240 for optional detail). Use 1–48 ASCII letters, digits, underscores or hyphens for the ID. The Mac allows six new requests per minute across peers. Reusing a registration and ID returns the recorded outcome or `id_conflict` if the content changed.
 
-`shown` confirms display. Neither dismissal nor expiry after ten minutes answers the question. Compatible Mac and Windows apps support direct replies to remote stickers delivered through the signed bridge once the sender is verified. If the reply field is unavailable, use the original Reader. Check the screen on `unconfirmed`. Other failures include `disabled`, `helper_unavailable` and `app_offline`. The sending Mail service verifies the active agent's ownership. The Mac identifies the computer by its pinned mTLS certificate and trusts that service to attest the agent name. Only allow peers whose administrators and private keys you trust. Ordinary messages never trigger a display. No file, input or approval is accepted.
+`shown` confirms display. A sticker does not expire. It stays unanswered until someone replies or closes it, and closing it with × does not answer the question. Compatible Mac and Windows apps support direct replies to remote stickers delivered through the signed bridge once the sender is verified. If the reply field is unavailable, use the original Reader. Check the screen on `unconfirmed`. Other failures include `disabled`, `helper_unavailable` and `app_offline`. The sending Mail service verifies the active agent's ownership. The Mac identifies the computer by its pinned mTLS certificate and trusts that service to attest the agent name. Only allow peers whose administrators and private keys you trust. Ordinary messages never trigger a display. No file, input or approval is accepted.
 
 When the answer arrives elsewhere, the sender can close the sticker with the same `request_id`. For example, send `{"request_id":"plan-1","question":"Close","close":true}`. The schema requires `question`. On close, Mail ignores `question` and any `detail`, `file` or `color` carried over from the display request. Combining `resolution` with `close: true` returns `invalid`.
 

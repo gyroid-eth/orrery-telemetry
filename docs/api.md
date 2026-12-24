@@ -365,6 +365,7 @@ API 41 から利用できます。前後の空白を除いた `q` をフォル�
 | `browser_use` | 真偽値または `null` | 記録されたブラウザー選択や有効な Chrome 用 MCP の設定を確認します。会話だけで再開した Claude は、その起動での指定を使います。 |
 | `parent_state` | `child`、`top` または `null` | tmux の明示的な親名、現在の起動に対応した記録、永続プロファイルを使います。 |
 | `parent_agent` | 親の名前または `null` | 親名を確認できた子にだけ返します。 |
+| `open_stickers` | `{count, since}` または `null` | 本人が出した未回答の付箋の数と、いちばん古い付箋を出した UTC epoch 秒です。無ければ `count: 0`、`since: null`。`null` は 0 ではなく、読めないという意味です。稼働中の行に付き、停止中の行には未回答の付箋がある時だけ付きます。付箋の文は含みません。ペア機の稼働中の行にこの項目が無い時は、相手がまだ対応版ではありません。 |
 
 `orrery-screen` の権限を変更すると、次回の一覧取得時に現在の値を返します。ほかの権限は起動時の設定を示します。サーバーの接続状況や OS の許可は検査しません。
 
@@ -544,9 +545,10 @@ cockpit の会話の履歴の表示が、中身を見せる前に確かめる 1 
 
 ```bash
 curl -s http://127.0.0.1:8770/api/agents/AgentName/history-binding
+curl -s 'http://127.0.0.1:8770/api/agents/AgentName/history-binding?usage=1'
 ```
 
-response:
+response（`?usage=1` なし）:
 
 ```json
 {"ok":true,"agent":{"name":"AgentName","program":"claude-code","category":"agent","running":true,"created":1793775600,
@@ -554,7 +556,12 @@ response:
  "history_session_id":"…","history_receipt_ts":"…","history_workspace":null}}
 ```
 
-- 返す field は上の項目だけです。API 56 から `history_workspace` が加わり、確認済みの Antigravity の作業フォルダがなければ `null` になります。各 field の意味は [会話の記録の binding](#会話の記録の-bindinglegacyapi-35) と同じです
+- `?usage=1` が無い時は従来の項目だけを返し、会話全体は読みません。API 56 から `history_workspace` が加わり、確認済みの Antigravity の作業フォルダがなければ `null` になります。各 field の意味は [会話の記録の binding](#会話の記録の-bindinglegacyapi-35) と同じです
+- `?usage=1` を付けた時だけ、`efficient_file_io` と `usage` を追加します（`/api/agents` には追加しません）。
+  - `efficient_file_io`: 子の起動時の選択（`true` / `false`）。未記録・standalone・読めない時は `null`
+  - `usage`: `{"available":true,"requests":12,"input_tokens":48567,"cache_read_tokens":12000,"cache_creation_tokens":2000,"source":"claude_transcript","reason":null}` の形。対応は Claude（`claude_transcript`）・Codex（`codex_rollout`）・dsh（`dsh_session`）・Hermes（`hermes_state`、圧縮の鎖は最大 64 段まで合算・branch/reset/subagent は除外）。Antigravity は非対応（`unsupported_harness`）
+  - `input_tokens` は全 harness で**キャッシュを含む入力の合計**に統一しています（内訳は `cache_read_tokens`・`cache_creation_tokens`）。Claude の子の会話は別 file のため含みません
+  - 読めない時・未対応・未 bind 時は `available: false`、数値はすべて `null`、`reason` に理由コード（`not_bound`・`unsupported_harness`・`unreadable`・`session_mismatch`・`too_large`・`timeout`）が入ります。`0` は確認済みの 0 件だけです。失敗した結果は控えず、次回の要求で再試行します。会話の本文は返しません
 - live roster の行でない名前（retired・gone・warm-up・未登録）と、形式の不正な名前は 404 `{"ok":false,"error":"agent_unavailable"}` です
 - 読むだけの GET で、Host・Origin の扱いは `/api/agents` と同じです（loopback）。fresh と global では 404 `agent_unavailable` を返し、legacy の判断はしません（global では、それより前の operator admission に失敗すると、どの route も 503 です）。fresh の保護された history 経路は変わりません
 - 利用者は `api` が 36 以上のときだけ使い、`agent_unavailable` 以外の失敗（他の 404・5xx・通信の失敗）や古い dashboard では、従来の `/api/agents?scope=live` で確かめてください
@@ -1252,6 +1259,10 @@ API 31 のセッション（`configurable: true`）では、`GET /view/spawn` �
 `POST /view/spawn` は省略可能な `name` を受け付け、Dashboard の `POST /api/spawn` に渡します。`name` の形は `POST /api/spawn` と同じで、大文字で始まる英字2〜64文字です（`BoldCurie` のように）。同じ形の部分をハイフン1つでつなぐこともできます（`Bold-Curie`）。名前の衝突はその起動で決まります。relay は受付票を作る前に、選択を自分のカタログと照合します。出せない harness・effort・Computer use・Browser の種類、使えない My Browser、profile のない ego lite の sign-in、Temporary も My Browser も出さない harness への古い形の `browser: true`、`configurable: false` での名前・role・道具の指定は、400 の `{"error": "invalid_launch", "reason": "<理由>"}` で断ります。`reason` はその機械のカタログの文で、起動はしません。古いクライアントは `error` だけを読みます。relay 経由の model が Computer use `off` を選んだときは、Dashboard に `tools.screen_off: true` を渡します。
 
 ### 自分を親にして別の機械に子を起こす
+
+接続済みの PC からの New agent と `spawn_peer_child` は、起動先に `mobile.json` がない場合も使えます。相互 TLS で確認した Mail が、起動先のループバックにある Dashboard へ起動候補・フォルダ検索・起動・受付票の照会だけを渡します。Mail と Dashboard は同じ HOME を使います。スマホからのアクセスは有効になりません。
+
+設定済みなら従来の mobile relay を使います。Phone access または Send from phone がオフの場合や設定を読めない場合は起動できません。起動先の Settings → Phone access を確認してください。未設定のまま使うには起動先の Mail と Dashboard を両方更新してください。
 
 親の Dashboard で `GET /api/peer-relay/{machine}/view/spawn` を読み、上記の選択と新しい receipt を組み立てます。束縛済みの Mail で `spawn_peer_child(peer=machine, launch=選択)` を呼びます。`parent` は渡しません。応答は `status`（HTTP 状態）と `result`（受付結果）です。応答が途切れたら同じ receipt で `GET /api/peer-relay/{machine}/view/spawn/status?receipt=...` を確認します。
 

@@ -1565,7 +1565,9 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
  background:color-mix(in srgb,var(--panel) 94%,transparent);backdrop-filter:blur(20px);
  border:1px solid var(--hair);box-shadow:0 8px 36px #0006;box-sizing:border-box
 }
-.mobile .sticker-pill{position:fixed;inset:auto var(--gap) calc(94px + env(safe-area-inset-bottom)) auto;
+.mobile .sticker-pill{position:fixed;inset:auto var(--gap) max(calc(94px + env(safe-area-inset-bottom)),var(--clear,0px)) auto;
+ width:max-content;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;
+ scroll-margin:calc(env(safe-area-inset-top) + 6px) calc(env(safe-area-inset-right) + 6px) calc(env(safe-area-inset-bottom) + 6px) calc(env(safe-area-inset-left) + 6px);
  z-index:72;display:flex;max-width:calc(100% - 2 * var(--gap));border-color:color-mix(in srgb,var(--amber) 52%,transparent);
  border-radius:28px;padding:3px 10px;align-items:center}
 .mobile .sticker-pill[hidden],.mobile .sticker-action[hidden]{display:none}
@@ -1598,6 +1600,7 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 .sticker-face{width:40px;height:40px;object-fit:cover;border-radius:50%;border:1px solid var(--note)}
 .mobile .sticker-card h3{font:500 17px/1.6 var(--sticker-font);margin:12px 0}
 .mobile .sticker-card p{color:var(--ink-dim);font-size:14px;white-space:pre-wrap;margin:0 0 15px}
+.mobile .sticker-card .sticker-unsent{margin:0 0 6px;font:500 13px/1.5 var(--mono);color:var(--amber)}
 .mobile .sticker-file-toggle{display:flex;max-width:100%;height:auto;min-height:44px;justify-content:flex-start;text-align:left;color:var(--note)}
 .sticker-file-toggle .sticker-summary{display:-webkit-box;min-width:0;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere}
 .mobile .sticker-deck:has(.is-reading)[open]{display:flex;flex-direction:column;height:94dvh;max-height:94dvh}
@@ -1611,6 +1614,7 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 .sticker-field{background:var(--bg);padding:4px 5px 4px 12px;border:1px solid var(--hair);border-radius:15px}
 .sticker-field:focus-within{border-color:var(--note)}
 .mobile .sticker-field input{background:transparent;min-width:0;flex:1;font:16px var(--sticker-font);color:var(--ink);border:0;outline:none}
+.mobile .sticker-field output{flex:1;min-width:0;padding:8px 0;font:16px/1.5 var(--sticker-font);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 .mobile .sticker-field button{color:#101216;background:var(--note)}
 @media(prefers-reduced-motion:no-preference){
  .mobile .sticker-deck[open],.mobile .sticker-pill:not([hidden]){animation:sticker-rise 245ms cubic-bezier(.2,.8,.25,1)}

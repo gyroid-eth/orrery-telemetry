@@ -66,10 +66,16 @@ export function providerClass(Local, Service, config, lookup) {
 }
 
 export async function install(ctx, config, lookup = keychainLookup) {
+  if (config.keyless === true) {
+    if (['reader_command', 'service', 'account'].some(k => k in config))
+      throw new Error('DSH_CREDENTIAL_REFERENCE_CONFLICT');
+    // The pinned Messages adapter requires a nonempty x-api-key.
+    lookup = () => 'no-key-required';
+  }
   if (config.reader_command && ('service' in config || 'account' in config))
     throw new Error('DSH_CREDENTIAL_REFERENCE_CONFLICT');
   if (!path.isAbsolute(config.runtime) || !path.isAbsolute(config.dshHome) ||
-      !['ref', ...(config.reader_command ? [] : ['service', 'account'])].every(k => typeof config[k] === 'string' && config[k]))
+      !['ref', ...(config.reader_command || config.keyless === true ? [] : ['service', 'account'])].every(k => typeof config[k] === 'string' && config[k]))
     throw new Error('DSH_KEYCHAIN_CONFIG_INVALID');
   const root = path.join(config.runtime, 'node_modules/@deepseek-ai');
   const [{LocalCredentialProvider}, {Service}] = await Promise.all([

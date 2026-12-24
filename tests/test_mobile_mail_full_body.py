@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import threading
@@ -973,7 +974,8 @@ def test_mobile_relay_answers_only_for_the_notification_mail_id() -> None:
             assert status == 200
             listed = json.loads(raw)
             wrong, intended = [ev["key"] for ev in listed["events"]]
-            assert "41" not in raw.decode() and "message_id" not in raw.decode()
+            # A time or a hash may contain the digits 41, so look for the id on its own.
+            assert not re.search(r"(?<![0-9a-f.])41(?![0-9a-f])", raw.decode()) and "message_id" not in raw.decode()
 
             # Mail #41 asked for at #42's event: no body, and the reader cache stays usable.
             status, raw = _mobile_req(port, f"/view/message?window=day&event={wrong}&message=41")

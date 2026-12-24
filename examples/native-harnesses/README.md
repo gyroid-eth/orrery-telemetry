@@ -168,7 +168,9 @@ model変更時も主/helperは同じbackendの正式IDだけを許可し、effor
 
 `urls` は異なるAPI baseを1本以上設定でき、URL数やGPU数を2に固定しません。末尾が `/v1` ならそのまま、それ以外は `/v1` を追加します。URLへ資格・query・fragmentを入れません。同じ接続の資格を使うURLだけをまとめ、資格が違えば別接続IDにします。HTTP並列数は2、各requestのtimeoutは3秒です。設定URLが増えれば一覧取得時間も増えます。
 
-dsh backend mapとHermes profile mapには同じ接続IDを保持します。動的modeのdshは既存 `keychain` selector、またはmanifestのLinux `credential_ref` を使います。旧 `model` / `model_definition` / `base_url` は正本でなくなり、削除できます。Hermesは組込みと衝突しない `provider` 名と既存資格参照を保持し、profileの旧 `model` / `context_length` / `base_url` / `api_mode` を削除します。manifest URLからHermesの `chat_completions` routeを作るため、別のmodel一覧・URL更新は不要です。runtime証跡・path・鍵の保護は維持します。Macの一覧取得は正規の `/usr/bin/security find-generic-password -s SERVICE -a ACCOUNT -w` 参照に対応し、任意の `key_cmd` helperは実行しません。
+鍵を求めない Local サーバーでは、対象の接続だけに `backends.<接続ID>.credential_ref` として `{"store":"none"}` を書きます。dsh の `keychain` と Hermes の `key_cmd` はその接続から削除してください。ORRERY がモデル一覧を取得する際は認証ヘッダーを付けません。推論時は dsh と Hermes が公開の固定値 `no-key-required` を送ります。鍵の指定漏れや取得失敗でこのモードに切り替わることはありません。
+
+dsh backend mapとHermes profile mapには同じ接続IDを保持します。鍵を使う動的接続のdshは既存 `keychain` selector、またはmanifestのLinux `credential_ref` を使います。旧 `model` / `model_definition` / `base_url` は正本でなくなり、削除できます。Hermesは組込みと衝突しない `provider` 名を保持し、鍵を使う場合は既存資格参照も保持し、profileの旧 `model` / `context_length` / `base_url` / `api_mode` を削除します。manifest URLからHermesの `chat_completions` routeを作るため、別のmodel一覧・URL更新は不要です。runtime証跡・path・鍵の保護は維持します。Macの一覧取得は正規の `/usr/bin/security find-generic-password -s SERVICE -a ACCOUNT -w` 参照に対応し、任意の `key_cmd` helperは実行しません。
 
 任意の `context_override` は、選択した同じmodel行の `meta.n_ctx` が有効でない場合のfallbackです。有効な報告値があればそれを優先し、どちらもなければ共通既定64,000 tokenを使います。画面の `server` / `override` / `default` は由来を示し、後2者は実測値ではありません。dshの動的モデルの生成出力上限は `min(8192, floor(context/4))` token、effort未報告は省略、helperはSame as mainです。有効な `data[].id` はstatus欠損・未知・明示 `status.value: unloaded` でも選択できます。`unloaded` は `Loads on first request` と表示し、推論サーバーが最初のリクエスト時にロードします。推論サーバー側の自動ロードを有効にしてください。nativeへ送るのはlabelでなくIDです。同名IDでも接続・URL番号が違えば区別します。
 
@@ -181,9 +183,9 @@ dsh の選択モデル別 compaction 予算と固定 backend の扱いは [dsh c
 - [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)：`--port 8080` を明示した場合、API baseは `http://localhost:8080/v1`。
 - [LM Studio](https://lmstudio.ai/docs/developer/openai-compat/models)：`http://localhost:1234/v1`。JITではdownload済みmodelも一覧に含み得るため、status欠損をロード済みとしません。
 - [vLLM](https://docs.vllm.ai/en/latest/getting_started/quickstart/)：`http://localhost:8000/v1`。運用に合わせserver側の認証を設定します。
-- [Ollama](https://docs.ollama.com/api/openai-compatibility)：`http://localhost:11434/v1`。local APIはclientのkeyを無視しますが、ORRERYの既存資格参照要件は維持します。
+- [Ollama](https://docs.ollama.com/api/openai-compatibility)：`http://localhost:11434/v1`。ローカル API はクライアントの鍵を無視します。
 
-一覧取得はHTTP/HTTPSに対応します。dshは既存のDeepSeek Messages adapterのままで対応Messages endpointが必要です。一覧取得成功だけではprotocol互換を証明しません。HermesはHTTPS必須のまま、動的modeではOpenAI chat completionsを使います。HTTPのみの例をHermesへ直接は渡せません。新adapter・TLS例外・model操作は追加せず、最後の観測後の変更や指定IDを無視するserverも保証外です。
+一覧取得はHTTP/HTTPSに対応します。dshは既存のDeepSeek Messages adapterのままで対応Messages endpointが必要です。一覧取得成功だけではprotocol互換を証明しません。Hermes の動的接続は OpenAI Chat Completions を使います。HTTP は鍵なしで `127.0.0.1` か `[::1]` を直接指定した場合に限ります。上の例では `localhost` を `127.0.0.1` に置き換えてください。それ以外は HTTPS が必要です。最後の観測後の変更や指定IDを無視するserverも保証外です。
 
 #### 従来の固定model接続（互換）
 
@@ -196,7 +198,7 @@ Bの標準例はDeepSeek用です。Localはbackend IDを `strata` とし、利�
 | --- | --- |
 | manifest | `backends.strata.model` / `models` に利用者が確認した正式model IDを設定 |
 | dsh-backends | `backends.strata` に変更し、`model` と `base_url` を正式ID・対応APIのHTTP/HTTPS URLへ設定 |
-| Hermes config | `profiles.strata` に変更し、`model` / `base_url` / `api_mode` を設定。URLはHTTPS必須。modeは接続先が提供する `chat_completions` または `anthropic_messages`。`provider` は組込み名と衝突しない任意名（例 `orrery-strata-manual`） |
+| Hermes config | `profiles.strata` に変更し、`model` / `base_url` / `api_mode` を設定。鍵なしの `127.0.0.1` と `[::1]` 以外は HTTPS 必須。modeは接続先が提供する `chat_completions` または `anthropic_messages`。`provider` は組込み名と衝突しない任意名（例 `orrery-strata-manual`） |
 | OS資格ref | Macはdshの `backends.strata.keychain` とHermesの `profiles.strata.key_cmd` を本人指定の同じ資格へ。WSLはmanifestの `backends.strata.credential_ref` を1正本とし、対応するkeychain/key_cmdを削除 |
 
 DeepSeekのURL・model・資格selectorを残したままLocalとして使いません。endpointのpathや

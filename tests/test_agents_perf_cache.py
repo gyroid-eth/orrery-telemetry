@@ -30,6 +30,14 @@ from test_codex_transcript_prefers_session_index import _compress
 from test_legacy_default_tmux_compatibility import native_default  # noqa: F401 (fixture)
 
 
+def _clear_roster_caches():
+    server.invalidate_display_reuse()
+    for cache in (server._STOPPED_BINDINGS, server._FINISHED_CARDS, server._FINISHED_HARNESS_METADATA,
+                  server._ROSTER_HISTORY_FILES, server._FINISHED_CLAUDE_CWDS, server._FINISHED_RESUME,
+                  server._FINISHED_PERMISSION_CONTROLS, server._LEGACY_CHILD_DISPLAY):
+        cache.invalidate()
+
+
 @pytest.fixture
 def roster_world(tmp_path, monkeypatch):
     def create(stopped, running=8):
@@ -419,7 +427,7 @@ def test_mixed_http_benchmark(mixed_roster, http, monkeypatch, caplog):
     if not profile:
         counts = dict.fromkeys(counts, 3)
     _, runtime, _, sessions, names = mixed_roster(counts)
-    server.invalidate_display_reuse()
+    _clear_roster_caches()
     negatives = names["claude-code"][1::4][:24] if profile else ()
     if negatives:
         prime_claude_no_history(runtime, negatives, monkeypatch)
@@ -678,7 +686,7 @@ def test_stopped_enrichment_returns_independent_nested_values(mixed_roster, http
     expected = named_rows(original)
     for cold in (True, False):
         if cold:
-            server.invalidate_display_reuse()
+            _clear_roster_caches()
         rows = {row["name"]: row for row in server.build_agents()}
         assert rows == expected
         browser = rows[claude]["permission_controls"]["browser_use"]
@@ -832,7 +840,7 @@ def test_retired_claude_retains_bounded_search_evidence_and_releases_it(mixed_ro
     fresh.touch()
     for i in range(613 - 26):
         (transcripts / f"filler-{i:04d}.jsonl").write_text("{}\n")
-    server.invalidate_display_reuse()
+    _clear_roster_caches()
     inventory_refs = set()
     inventory = server._claude_transcript_file_versions
 
@@ -864,7 +872,7 @@ def test_retired_claude_retains_bounded_search_evidence_and_releases_it(mixed_ro
     assert negatives[1] not in server._TPATH_CACHE
     assert all(len(hit.negative_search.scores) <= 200 for hit in server._TPATH_CACHE.values())
     assert server._claim_transcript(str(fresh), negatives[0], 1, exact=True)
-    server.invalidate_display_reuse()
+    _clear_roster_caches()
     gc.collect()
     assert not server._TPATH_CACHE
     assert server._TPATH_OWNER == {str(fresh): (negatives[0], 1, True)}
@@ -941,6 +949,7 @@ def test_stopped_claude_rechecks_launch_settings_mail_and_permission_catalog(mix
         assert "view" in current["permission_controls"]["computer_use"]["unavailable"]
     catalog["claude-code"] = ["off", "temporary"]
     private_json(actual, {"mcpServers": {"fixture-tool": executable, "cua-driver": executable}})
+    assert http("/api/annotate", body={"name": name, "role": "Reviewer"})["ok"]
     current = row()
     assert current["permission_controls"]["browser_use"]["options"] == ["off", "temporary"]
     assert "unavailable" not in current["permission_controls"]["computer_use"]
@@ -959,6 +968,94 @@ def test_stopped_claude_rechecks_launch_settings_mail_and_permission_catalog(mix
     unbound = row()
     assert unbound["history_binding"] == "unbound"
     assert unbound["resume_capability"] == "verification_required"
+
+
+def _post_and_read(http, name):
+    assert http("/api/annotate", body={"name": name, "role": "Reviewer"})["ok"]
+    return named_rows(http())[name]
+
+
+def test_stopped_codex_hook_grace_expires(mixed_roster, http, monkeypatch):
+    *_, names = mixed_roster({"codex-cli": 1}, running=0)
+    name = names["codex-cli"][0]
+    launch = Path(server.CODEX_LAUNCH_DIR) / "1.json"
+    now = time.time()
+    private_json(launch, dict(json.loads(launch.read_text()), expected_at=now,
+                              claimed_session_id=None, receipt_id=None))
+    assert named_rows(http())[name]["history_binding_reason_code"] == "awaiting_hook"
+    monkeypatch.setattr(server.time, "time", lambda: now + server.CODEX_BINDING_GRACE_SECONDS + 1)
+    assert _post_and_read(http, name)["history_binding_reason_code"] == "hook_not_observed"
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_stopped_codex_finds_relocated_history_after_gap(mixed_roster, http, archive):
+    _, runtime, _, _, names = mixed_roster({"codex-cli": 1}, running=0)
+    name = names["codex-cli"][0]
+    index = runtime / "session_index" / "1.json"
+    receipt = json.loads(index.read_text())
+    original = Path(receipt["transcript_path"])
+    plain = original.read_bytes()
+    original.unlink()
+    if archive:
+        target = original.with_suffix(".jsonl.zst")
+        preferred = original
+    else:
+        preferred = runtime / "child-agents" / f"{name}.codex-home" / "sessions" / original.name
+        private_json(index, dict(receipt, transcript_path=str(preferred)))
+        target = runtime.parent / "codex" / "sessions" / original.name
+        target.parent.mkdir()
+    assert named_rows(http())[name]["resume_capability"] == "no_history"
+    target.write_bytes(_compress(plain) if archive else plain)
+    row = _post_and_read(http, name)
+    assert row["transcript_path"] == str(target)
+    assert row["resume_capability"] == "ready"
+    # The preferred path can come back while the fallback still exists.
+    preferred.parent.mkdir(parents=True, exist_ok=True)
+    preferred.write_bytes(plain)
+    assert _post_and_read(http, name)["transcript_path"] == str(preferred)
+
+
+def test_stopped_codex_checks_configured_cli_once_per_poll(mixed_roster, http, monkeypatch):
+    _, runtime, _, _, names = mixed_roster({"codex-cli": 8}, running=0)
+    root = runtime.parent
+    (root / "bin" / "codex").unlink()
+    monkeypatch.setenv("PATH", os.defpath)
+    monkeypatch.setenv("HOME", str(root))
+    monkeypatch.setenv("AGENTSTACK_HOOKS_DIR", str(Path(__file__).resolve().parents[1] / "hooks"))
+    monkeypatch.setenv("AGENTSTACK_CHILD_SHELL", "/bin/bash")
+    monkeypatch.delenv("AGENTSTACK_CODEX_BIN", raising=False)
+    monkeypatch.setenv("AGENTSTACK_HOME", str(root))
+    name = names["codex-cli"][0]
+    assert named_rows(http())[name]["resume_capability"] == "cli_missing"
+    binary = root / "custom-codex"
+    binary.write_text("#!/bin/sh\necho codex-cli 0.156.0\n")
+    binary.chmod(0o700)
+    (root / "env.sh").write_text(f"export AGENTSTACK_CODEX_BIN={binary}\n")
+    calls, available = [], server._codex_resume_available
+    monkeypatch.setattr(server, "_codex_resume_available", lambda path: calls.append(path) or available(path))
+    assert _post_and_read(http, name)["resume_capability"] == "ready"
+    assert calls == [str(root)]
+    binary.unlink()
+    assert _post_and_read(http, name)["resume_capability"] == "cli_missing"
+    assert len(calls) == 2
+
+
+def test_stopped_claude_rechecks_launch_under_original_id(mixed_roster, http):
+    _, runtime, _, _, names = mixed_roster({"claude-code": 1}, running=0)
+    name = names["claude-code"][0]
+    receipt = json.loads((runtime / "session_index" / "1.json").read_text())
+    path = Path(receipt["transcript_path"])
+    old = "aaaaaaaa-1111-4222-8333-000000000001"
+    source = {"type": "derived-from", "sessionId": receipt["session_id"], "sessions": [{"id": old}]}
+    path.write_text(json.dumps(source) + "\n" + path.read_text())
+    path.with_name(old + ".jsonl").write_text(json.dumps({"type": "user", "sessionId": old}) + "\n")
+    launch = runtime / "child-agents" / f"{name}.claude-launch.{old}.json"
+    before = _post_and_read(http, name)
+    launch.write_text("{")
+    launch.chmod(0o600)
+    assert _post_and_read(http, name) != before
+    launch.unlink()
+    assert _post_and_read(http, name) == before
 
 
 def test_stopped_codex_rechecks_launch_receipt_and_cli(mixed_roster, http, monkeypatch):
@@ -1550,6 +1647,53 @@ NEUTRAL_POSTS = {"/api/wsl-anchor/lease": {"id": "fixturepage1"},
                  "/api/jserr": {"where": "fixture", "msg": "synthetic"}}
 
 
+def test_post_reuses_only_unchanged_stopped_cards(mixed_roster, http, monkeypatch):
+    db, _, _, sessions, names = mixed_roster(
+        dict.fromkeys(("claude-code", "codex-cli", "dsh", "hermes", "antigravity"), 3), running=1)
+    built, card = set(), server._agent_card_fields
+
+    def record(row, *args, **kwargs):
+        built.add(row["name"])
+        return card(row, *args, **kwargs)
+
+    monkeypatch.setattr(server, "_agent_card_fields", record)
+    name = names["claude-code"][0]
+    live = next(iter(sessions))
+    before = named_rows(http())
+
+    def after_post(role):
+        built.clear()
+        assert http("/api/annotate", body={"name": name, "role": role, "group": role})["ok"]
+        rows = named_rows(http())
+        assert rows[name]["annot"]["role"] == rows[name]["annot"]["group"] == role
+        assert live in built
+        assert built <= {live, name}
+        return rows[name]
+
+    def update(statement):
+        with closing(sqlite3.connect(db)) as con, con:
+            # The fixture DB shares the native agents' cwd. A disk journal
+            # would change that directory's version on every write.
+            con.execute("PRAGMA journal_mode=MEMORY")
+            con.execute(statement, (name,))
+
+    assert after_post("Review")["category"] == "retired"
+    update("UPDATE agents SET retired_at=NULL WHERE name=?")
+    sessions[name] = dict(sessions[live], session_id="$9")
+    assert after_post("Resume")["running"]
+    sessions.pop(name)
+    update("UPDATE agents SET retired_at=last_active_ts WHERE name=?")
+    assert after_post("Retire")["category"] == "retired"
+    update("UPDATE agents SET id=99, task_description='New owner' WHERE name=?")
+    current = after_post("Reused")
+    assert current["task"] == "New owner"
+    assert before[name]["transcript_path"] and current["transcript_path"] is None
+    update("UPDATE agents SET name='Renamed' WHERE name=?")
+    assert http("/api/annotate", body={"name": "Renamed", "role": "New"})["ok"]
+    renamed = named_rows(http())
+    assert name not in renamed and renamed["Renamed"]["annot"]["role"] == "New"
+
+
 @pytest.mark.parametrize("path", NEUTRAL_POSTS)
 def test_a_post_that_changes_no_agent_keeps_the_roster_cached(mixed_roster, http, monkeypatch, path):
     db, runtime, _, _, names = mixed_roster(
@@ -1591,14 +1735,14 @@ def test_a_post_that_changes_no_agent_keeps_the_roster_cached(mixed_roster, http
     assert after[name]["annot"]["role"] == "Changed role"
     assert (after[name]["task"], after[name]["category"]) == ("Changed task", "gone")
     assert after[name] != before[name] and name in built
-    server.invalidate_display_reuse()
+    _clear_roster_caches()
     assert roster() == after
 
 
 @pytest.mark.parametrize("path", ["/api/jump", "/api/kill", "/api/exit", "/api/annotate", "/api/agent-role",
                                   "/api/spawn", "/api/reactivate", "/api/connection-efforts",
                                   "/api/browser-prefs", "/api/peer-style", "/api/unknown"])
-def test_every_other_post_still_empties_the_roster_caches(http, monkeypatch, path):
+def test_every_other_post_still_invalidates_the_roster_answer(http, monkeypatch, path):
     calls = []
     monkeypatch.setattr(server, "invalidate_display_reuse", lambda: calls.append(1))
     try:
@@ -1639,7 +1783,7 @@ def test_stopped_rows_stay_cached_when_the_running_codex_catalog_changes(mixed_r
         cached = roster()
         assert set(built) == uncached
         assert cached[pane]["model_id"] == expected
-        server.invalidate_display_reuse()
+        _clear_roster_caches()
         assert roster() == cached
         assert set(sum(names.values(), [])) <= set(built)
         roster()
@@ -1647,7 +1791,7 @@ def test_stopped_rows_stay_cached_when_the_running_codex_catalog_changes(mixed_r
 
 def test_six_hundred_stopped_agents_reuse_cards_and_read_settings_once(roster_world, monkeypatch, caplog):
     _, runtime, _, _ = roster_world(600)
-    server.invalidate_display_reuse()
+    _clear_roster_caches()
     card = server._agent_card_fields
     calls = []
 
@@ -1794,12 +1938,12 @@ def test_stopped_bindings_reuse_and_refresh_when_files_or_wal_change(mixed_roste
 def test_cached_full_and_live_match_uncached_agents(mixed_roster, http):
     """Both full and scope=live payloads match an uncached build exactly."""
     mixed_roster({"claude-code": 2, "codex-cli": 2, "dsh": 2, "hermes": 2, "antigravity": 2}, running=2)
-    server.invalidate_display_reuse()
+    _clear_roster_caches()
     full_cold = http()
     full_warm = http()
     assert full_warm["agents"] == full_cold["agents"]
 
-    server.invalidate_display_reuse()
+    _clear_roster_caches()
     live_cold = http("/api/agents?scope=live")
     live_warm = http("/api/agents?scope=live")
     assert live_warm["agents"] == live_cold["agents"]

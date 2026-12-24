@@ -226,6 +226,9 @@
   }
   function sound(s,voiced){
    if(!voiced){s.quiet++;return}
+   // Words spoken while the photo picker is open never go by themselves.
+   if(!talking(s))s.aside=false;
+   s.aside||=!!reader.choosing?.();
    s.voiced=(s.quiet<50?s.voiced:0)+1;s.quiet=0;
   }
   function position(s){
@@ -237,11 +240,14 @@
    const source=s.source;s.source=null;
    if(source){source.onended=null;source.stop()}
   }
-  function close(reason=''){
+  // An end with a reason also leaves `why`, one fixed word, in the record. `target`:
+  // speech has nowhere to go right now. `recipient`: it is another agent.
+  function close(reason='',why=reason&&'startup'){
    const s=session;
    session=null;notice=reason;details=false;
    if(s){
     if(s.speech)diagnostic(s,reason?'session_error':'session_closed');
+    if(why)diagnostic(s,'closed_'+why);
     if(s.reply&&(!s.reply.heard||s.reply.next<s.reply.known))diagnostic(s,document.hidden?'unread_hidden':'unread_closed');
     reader.playback(null);
     clearTimeout(s.poll);clearTimeout(s.retry);
@@ -256,6 +262,7 @@
    navigator.mediaDevices.removeEventListener?.('devicechange',s.changed);
    stopSource(s);s.node?.disconnect();s.input?.disconnect();
    s.stream?.getTracks().forEach(t=>{t.onended=t.onmute=null;t.stop()});
+   s.ear?.close().catch(()=>{});s.ear=null;
    const {ws,lock}=s;s.lock=null;
    if(ws){ws.onclose=ws.onerror=ws.onmessage=null;ws.close()}
    lock?.release().catch(()=>{});
@@ -265,7 +272,7 @@
   function pause(s,reason,note=''){
    if(session!==s||s.down)return;
    // The cockpit ends a session that nobody uses. Do not reopen the microphone.
-   if(!s.chat||!s.ready||Date.now()-s.used>1500000)return close(note);
+   if(!s.chat||!s.ready||Date.now()-s.used>1500000)return close(note,note&&(s.chat&&s.ready?'idle':'connection'));
    diagnostic(s,reason);
    s.manual=s.manual===s.generation?0:null;
    s.down={at:Date.now(),tries:0,tap:false};
@@ -277,13 +284,13 @@
   async function recover(s,tapped=false){
    clearTimeout(s.retry);
    if(session!==s||!s.down||s.down.busy||document.hidden||s.down.tap&&!tapped)return;
-   if(Date.now()-s.down.at>1800000)return close('Voice paused too long. Start it again.');
+   if(Date.now()-s.down.at>1800000)return close('Voice paused too long. Start it again.','idle');
    const later=()=>{
     if(!document.hidden)s.retry=setTimeout(()=>recover(s),Math.min(10000,500*2**s.down.tries++));
    };
    const target=reader.target();
    if(!target||!reader.ready())return later();
-   if(reader.identity()!==s.identity)return close('Recipient changed');
+   if(reader.identity()!==s.identity)return close('Recipient changed','recipient');
    s.target=target;
    // Each attempt has its own object. A later one ends it.
    const down=s.down={...s.down,busy:true,tap:false};
@@ -319,7 +326,7 @@
    if(session!==s||s.down)return false;
    if(document.hidden){pause(s,'paused_hidden');return false}
    const target=reader.target();
-   if(!target){close('Recipient changed');return false}
+   if(!target){close('Recipient changed','target');return false}
    if(s.target!==target){
     s.target=target;
     if(s.chat)mode(s,false);
@@ -333,7 +340,7 @@
   function check(){if(session&&!session.down)valid(session)}
   function capture(s,mode,generation=s.generation){
    s.node.port.postMessage({mode,generation,clip:s.clip,sensitivity:currentSensitivity(),
-    stoppedAt:mode==='confirm'?s.ctx.currentTime+(s.ctx.outputLatency||0):undefined});
+    stoppedAt:mode==='confirm'?s.node.context.currentTime+(s.ctx.outputLatency||0):undefined});
   }
   function boundary(s,command,mode){
    s.generation++;s.hearing=false;
@@ -390,7 +397,8 @@
    }
    // New words end the reading of earlier replies. While the agent still works,
    // only what it said so far is over.
-   if(s.reply?.heard){
+   const aside=s.aside||!!reader.choosing?.();s.aside=false;
+   if(!aside&&s.reply?.heard){
     const {entries}=s.reply;
     if(reader.working()||entries.some(e=>!e.heard))
      s.reply.next=entries.slice(0,entries.findLastIndex(e=>e.heard)+1).flatMap(e=>e.replies).length;
@@ -399,11 +407,12 @@
    s.used=Date.now();
    if(s.outbox){
     s.outbox.text+=(s.outbox.text?' ':'')+value;
+    s.outbox.aside||=aside;
     return;
    }
    // A playback boundary advances the audio generation. It must not discard
    // held speech. Mode changes explicitly invalidate the outbox instead.
-   const box=s.outbox={text:value};
+   const box=s.outbox={text:value,aside};
    // A paused session keeps the words and sends them when it returns.
    const current=()=>s.outbox===box&&(valid(s)||session===s&&!!s.down)&&s.chat;
    const failed=note=>{
@@ -418,11 +427,11 @@
      const deadline=Date.now()+120000;
      let followUp=!!s.reply||reader.working(),attempted=false,retries=0,draining=null;
      while(current()){
-      if(Date.now()>=deadline)return failed();
+      if(Date.now()>=deadline||box.aside&&!s.down&&reader.ready())return failed(reader.keep?.(box.text,box.aside)?.note);
       const working=reader.working();
       const wire=box.text+voiceTagSuffix(s,marker);
       const steer=working&&!attempted&&reader.canSteer(wire);
-      followUp||=working;
+      followUp||=working||!!s.reply;
       if(working)draining=null;
       else if(s.reply&&s.reply!==draining){
        // The 350 ms reply check reads a local page. Give Reader one real
@@ -498,15 +507,29 @@
   function watchReply(s,pending,followUp){
    read(s,expired=>reader.reply(pending,expired),followUp);
   }
-  function read(s,source,followUp=false){
+  // A message sent by hand. Its replies come after the ones already in line.
+  function follow(pending){
+   const s=session,source=expired=>reader.reply(pending,expired);
+   // Without a time from the terminal, a reply cannot be told from an earlier one.
+   if(!s?.chat||s.reply&&!pending.commitMs)return;
+   s.used=Date.now();
+   if(s.reply)s.reply.add(source);
+   else{if(!s.down)status(s,'Thinking');read(s,source,true,true)}
+  }
+  function read(s,source,followUp=false,typed=false){
    const prev=s.reply;
    const entries=followUp&&prev?.entries?prev.entries.filter(e=>!e.heard):[];
    entries.push({source,replies:[],done:false,prompt:null,heard:false});
    clearTimeout(s.poll);reader.playback(null);
-   const watch=s.reply={next:0,known:0,starts:0,heard:false,entries};
+   const watch=s.reply={next:0,known:0,starts:0,heard:false,typed,entries};
    let started=Date.now(),active=started,held=0;
    // Time that passed while paused says nothing about the agent.
    watch.resume=()=>{started=active=Date.now();held=0;reply()};
+   watch.add=source=>{
+    entries.push({source,replies:[],done:false,prompt:null,heard:false});
+    Object.assign(watch,{typed:true,after:Date.now(),checked:false});
+    followUp=true;watch.resume();
+   };
    function lose(reason){
     diagnostic(s,reason);
     // Discard queued speech on both ends before accepting another turn.
@@ -526,6 +549,7 @@
     // A phone that changes networks can keep a dead connection open.
     if(s.speech&&s.waiting&&now-s.waiting>10000&&historyAt!=null&&now-historyAt>12000)return pause(s,'paused_connection','Reconnecting');
     if(s.speech||reader.working())active=now;
+    if(watch.typed&&reader.working())started=now;   // It can wait in the agent's own queue.
     watch.checked=!watch.after||historyAt==null||historyAt>=watch.after||now-watch.after>=6500;
     // A slow or lost connection shows nothing new. That is not a missing prompt.
     let found=null;
@@ -546,7 +570,7 @@
     const lastHas=lastLen>0||Boolean(last.prompt&&watch.entries.some(e=>e!==last&&e.prompt===last.prompt&&e.replies.length));
     watch.known=replies.length;
     if(found?.gap&&!watch.gap){watch.gap=true;diagnostic(s,'history_gap')}
-    if(s.speech)return;
+    if(s.speech||s.preparing)return;
     if(found?.lost)return lose(found.lost);
     if(watch.next>=watch.known){
      if(found?.ended||lastLen>0&&watch.heard&&now-active>=15000&&(historyAt==null||historyAt>=active)){
@@ -616,7 +640,7 @@
     return;
    }
    const event=JSON.parse(data);
-   if(event.error||event.restart_cpu){close('Voice unavailable. Check cockpit.');return}
+   if(event.error||event.restart_cpu){close('Voice unavailable. Check cockpit.','cockpit');return}
    if(event.install){
     if(event.optional===true&&typeof event.install==='string'){
      s.optionalInstall=event.install;
@@ -641,7 +665,8 @@
     for(const reason of unsent.splice(0))diagnostic(s,reason);
     if(s.chat)prepareSpeech(s);
     else{capture(s,'listen');status(s,'Ready')}
-    s.input=s.ctx.createMediaStreamSource(s.stream);s.input.connect(s.node);s.node.connect(s.ctx.destination);
+    const ear=s.node.context;
+    s.input=ear.createMediaStreamSource(s.stream);s.input.connect(s.node);s.node.connect(ear.destination);
     return;
    }
    if(event.tts){
@@ -653,7 +678,7 @@
      settled(s);
     }
     if(event.tts==='install'||event.tts==='failed'){
-     if(s.down)return close('Voice unavailable. Check cockpit.');
+     if(s.down)return close('Voice unavailable. Check cockpit.','cockpit');
      if(s.speech)diagnostic(s,'tts_failed');
      mode(s,false);status(s,'Ready','Set up playback in cockpit. Dictation only.');
     }
@@ -745,29 +770,37 @@
    const ctx=s.ctx??=new (window.AudioContext||window.webkitAudioContext)();
    if(touched)await ctx.resume();
    if(!current())return;
+   // An output that asks for much sound at once leaves gaps in a microphone read at
+   // its pace. On Android, read the microphone in a context without an output.
+   let ear=ctx;
+   if(second&&'setSinkId' in AudioContext.prototype)try{
+    ear=s.ear=new AudioContext({sinkId:{type:'none'}});ear.resume().catch(()=>{});
+    ear.onstatechange=()=>{if(session===s&&s.ear===ear&&ear.state!=='running'&&!document.hidden)ear.resume().catch(()=>{})};
+   }catch(_){}
    if(!s.worklet){
     s.problem='Voice unavailable. Update cockpit or check access.';
-    await ctx.audioWorklet.addModule('/view/voice/worklet.js');
+    await ear.audioWorklet.addModule('/view/voice/worklet.js');
     if(!current())return;
     s.worklet=true;
    }
    if(!second&&!await microphone())return;
-   if(!touched&&ctx.state!=='running'){
+   // A microphone context that does not run would look ready and hear nothing.
+   if((!touched||ear!==ctx)&&(ctx.state!=='running'||ear.state!=='running')){
     // An open microphone lets Safari play again without a touch.
-    await Promise.race([ctx.resume(),new Promise(resolve=>setTimeout(resolve,4000))]);
+    await Promise.race([Promise.all([ctx.resume(),ear.resume()]),new Promise(resolve=>setTimeout(resolve,4000))]);
     if(!current())return;
-    if(ctx.state!=='running')throw Object.assign(Error('Playback blocked'),{name:'suspended'});
+    if(ctx.state!=='running'||ear.state!=='running')throw Object.assign(Error('Playback blocked'),{name:'suspended'});
    }
    const track=s.stream.getAudioTracks()[0];
    try{s.aec=track.getSettings?.()?.echoCancellation===true}catch(_){s.aec=false}
-   s.changed=()=>{if(session===s)close('Audio device changed. Restart voice.')};
+   s.changed=event=>{if(session===s)close('Audio device changed. Restart voice.',event.type)};
    track.onended=s.changed;track.onmute=s.changed;
    navigator.mediaDevices.addEventListener?.('devicechange',s.changed);
    s.problem='Voice connection failed.';
-   const node=s.node=new AudioWorkletNode(ctx,'voice-capture');
+   const node=s.node=new AudioWorkletNode(ear,'voice-capture');
    node.port.onmessage=({data})=>{
     if(s.node!==node)return;
-    try{audio(s,data)}catch(_){if(session===s){diagnostic(s,'playback_failed');close('Voice interrupted. Check Reader.')}}
+    try{audio(s,data)}catch(_){if(session===s){diagnostic(s,'playback_failed');close('Voice interrupted. Check Reader.','receive')}}
    };
    const lang=currentLanguage();
    const ws=s.ws=new WebSocket('wss://'+location.host+'/view/voice/ws'+(lang?'?language='+lang:''));
@@ -782,7 +815,7 @@
     if(!document.hidden)ctx.resume().catch(()=>{});   // After a call, for example.
    };
    if(!down)s.timeout=setTimeout(()=>{if(session===s)close('Voice startup timed out.')},300000);
-   ws.onmessage=({data})=>receive(s,data).catch(()=>{if(session===s)close('Voice interrupted. Check Reader.')});
+   ws.onmessage=({data})=>receive(s,data).catch(()=>{if(session===s)close('Voice interrupted. Check Reader.','receive')});
    if(!down)ws.onclose=ws.onerror=()=>pause(s,'paused_connection','Reconnecting');
    else await new Promise((resolve,reject)=>{
     // Another attempt follows until the voice is ready.
@@ -807,7 +840,7 @@
   window.addEventListener('online',()=>{if(session?.down)void recover(session)});
   window.addEventListener('offline',()=>{if(session&&!session.down)pause(session,'paused_connection','Reconnecting')});
   window.addEventListener('pagehide',()=>close());
-  return {mount,close,check,active:()=>!!session};
+  return {mount,close,check,follow,active:()=>!!session,conversing:()=>!!session?.chat};
  }
  window.OrreryReaderVoice={create};
 })();

@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from dashboard import server, turn_outcome
+from dashboard import harness_activity, server, turn_outcome, turn_stalls
 
 NOW = int(time.time())
 
@@ -540,6 +540,11 @@ def test_hermes_length_error_and_normal(tmp_path):
         ("s1", "user", NOW - 20, None), ("s1", "assistant", NOW - 10, "length"),
         ("s1", "user", NOW - 5, None)])
     assert turn_outcome.observe("hermes", replied, session_id="s1", now=NOW)["state"] == "unknown"
+    post_tool = _hermes_db(tmp_path / "post-tool.db", [
+        ("s1", "user", NOW - 30, None), ("s1", "assistant", NOW - 20, "tool_calls"),
+        ("s1", "tool", NOW - 10, None)])
+    assert turn_outcome.observe("hermes", post_tool, session_id="s1", now=NOW) == {
+        "state": "stalled", "reason": "unknown", "at": NOW - 10}
 
 
 def test_agy_output_limit_and_api_error(tmp_path):
@@ -705,6 +710,59 @@ def test_normal_waiting_child_is_not_stalled(monkeypatch):
     assert server._stalled_turn_fields(_row(), NOW) == {}
 
 
+_DSH_BOX = ["╭" + "─" * 58 + "╮", "  ⌸ ❯" + " " * 52 + "⛶", "╰" + "─" * 58 + "╯"]
+
+
+def _dsh_first_turn(*tail):
+    """dsh-tui 0.16.1 before any response: the footer has no context usage yet."""
+    return [{"type": "turn/start", "time": (NOW - 60) * 1000, "data": {"turn": 1}},
+            {"type": "llm/retry", "time": (NOW - 30) * 1000, "data": {"turn": 1, "retry": 1}},
+            {"type": "llm/retry-started", "time": (NOW - 29) * 1000, "data": {"turn": 1, "retry": 1}},
+            *tail]
+
+
+_DSH_FAILED = {"type": "turn/end", "time": (NOW - 10) * 1000, "data": {"turn": 1, "reason": {
+    "kind": "error", "error": {"code": "TIMEOUT", "message": "DeepSeek Messages stream idle timeout"}}}}
+
+
+def test_dsh_stopped_before_its_first_response_is_stalled_and_told_once(tmp_path):
+    screen = "\n".join(["  ❯ hello", "  ──── turn error · DeepSeek Messages stream idle timeout ────",
+                        *_DSH_BOX, "   local-model · high · workspace"])
+    activity = harness_activity.parse_activity(screen, "dsh")
+    path = _write(tmp_path / "session.jsonl", _dsh_first_turn(_DSH_FAILED))
+    fields = server._stalled_turn_fields(
+        _row(program="dsh", act_state=activity, transcript_path=path), NOW)
+    assert (fields.get("act_state"), fields.get("stall_reason_code"), fields.get("stall_at")) == (
+        "stalled", "api_error", NOW - 10)
+    sent = []
+    monitor = turn_stalls.Monitor(tmp_path / "turn-stalls.json", lambda row: sent.append(row) or "sent")
+    sample = dict(name="Child", parent="Parent", generation="g", program="dsh", agent_id=1,
+                  project_key="/project", stall_at=fields["stall_at"], reason="", reset="",
+                  reason_code=fields["stall_reason_code"])
+    for tick in range(4):
+        monitor.tick([sample], now=NOW + tick * 30)
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("rows", [
+    [],
+    [{"type": "turn/start", "time": (NOW - 180) * 1000, "data": {"turn": 1}}],
+    _dsh_first_turn(),
+    _dsh_first_turn(_DSH_FAILED, {"type": "turn/start", "time": (NOW - 5) * 1000, "data": {"turn": 2}}),
+], ids=["starting", "loading", "retrying", "new-turn"])
+@pytest.mark.parametrize("activity", [None, "work", "wait"])
+def test_dsh_without_a_finished_first_turn_is_not_stalled(tmp_path, rows, activity):
+    path = _write(tmp_path / "session.jsonl", rows)
+    assert server._stalled_turn_fields(
+        _row(program="dsh", act_state=activity, transcript_path=path), NOW) == {}
+
+
+@pytest.mark.parametrize("program", ["claude", "codex", "agy", "hermes"])
+def test_unread_screen_is_not_a_stop_for_other_harnesses(monkeypatch, program):
+    monkeypatch.setattr(turn_outcome, "observe",
+                        lambda *_a, **_k: {"state": "stalled", "reason": "api_error", "at": NOW - 10})
+    assert server._stalled_turn_fields(_row(program=program, act_state=None), NOW) == {}
+
 def test_usage_limit_stall_reaches_the_notice_fields(monkeypatch):
     monkeypatch.setattr(turn_outcome, "observe",
                         lambda *_a, **_k: {"state": "stalled", "reason": "usage_limit",
@@ -736,3 +794,156 @@ def test_claude_limit_wordings_without_a_quota_record(text):
     row = {"type": "assistant", "error": "rate_limit", "isApiErrorMessage": True,
            "message": {"content": [{"type": "text", "text": text}]}}
     assert turn_outcome._claude_limit(row, row["message"])["reason"] == "usage_limit"
+
+
+def _hermes_meta_db(path, rows):
+    connection = sqlite3.connect(path)
+    connection.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT,"
+                       " role TEXT, content TEXT, timestamp REAL, finish_reason TEXT,"
+                       " display_kind TEXT, display_metadata TEXT)")
+    connection.executemany(
+        "INSERT INTO messages (session_id, role, content, timestamp, finish_reason,"
+        " display_kind, display_metadata) VALUES (?, ?, '', ?, ?, ?, ?)",
+        [(r[0], r[1], r[2], r[3], None, r[4]) if len(r) == 5 else r for r in rows])
+    connection.commit()
+    connection.close()
+    return str(path)
+
+
+@pytest.mark.parametrize(("meta", "expected_state", "expected_reason"), [
+    (json.dumps({
+        "error": "HTTP 402: Insufficient credits",
+        "error_surface": {"layer": "billing", "code": "billing", "retryable": False},
+    }), "stalled", "usage_limit"),
+    (json.dumps({
+        "error": "HTTP 429: Rate limit exceeded, please retry",
+        "error_surface": {"layer": "provider", "code": "rate_limit", "retryable": True},
+    }), "stalled", "api_error"),
+    (json.dumps({
+        "error": "Internal server error",
+        "error_surface": {"layer": "provider", "code": "server_error", "retryable": True},
+    }), "stalled", "api_error"),
+    (json.dumps({
+        "error": "Connection error.",
+        "error_surface": {"layer": "endpoint", "code": "timeout", "retryable": True},
+    }), "stalled", "api_error"),
+    (json.dumps({
+        "error": "Provider reported usage/credit exhaustion (unverified)",
+        "error_surface": {"layer": "billing", "code": "billing_unverified", "retryable": False},
+    }), "stalled", "api_error"),
+    (None, "ok", ""),
+    (json.dumps({"interrupted": True}), "ok", ""),
+])
+def test_hermes_failed_turn_boundary_rows(tmp_path, meta, expected_state, expected_reason):
+    db = _hermes_meta_db(tmp_path / "boundary.db", [
+        ("s1", "user", NOW - 20, None, None, None),
+        ("s1", "assistant", NOW - 10, None, "failed_turn", meta),
+    ])
+    outcome = turn_outcome.observe("hermes", db, session_id="s1", now=NOW)
+    assert outcome == {"state": expected_state, "reason": expected_reason, "at": NOW - 10}
+
+
+def test_hermes_billing_metadata_is_a_usage_limit_without_leaking_text(tmp_path):
+    meta = json.dumps({
+        "error": "Billing or credits exhausted: account sample-acct balance depleted",
+        "error_surface": {"layer": "billing", "code": "billing", "retryable": False},
+    })
+    db = _hermes_meta_db(tmp_path / "billing.db", [
+        ("s1", "user", NOW - 20, None, None),
+        ("s1", "assistant", NOW - 10, "error", meta),
+    ])
+    outcome = turn_outcome.observe("hermes", db, session_id="s1", now=NOW)
+    assert outcome == {"state": "stalled", "reason": "usage_limit", "at": NOW - 10}
+    assert "sample-acct" not in json.dumps(outcome)
+
+    # A matching marker in display_metadata["error"] also classifies as usage_limit.
+    quota_meta = json.dumps({
+        "error": "Exceeded your current quota",
+        "error_surface": {"layer": "provider", "code": "rate_limit", "retryable": True},
+    })
+    db2 = _hermes_meta_db(tmp_path / "quota.db", [
+        ("s1", "user", NOW - 20, None, None),
+        ("s1", "assistant", NOW - 10, "agent_error", quota_meta),
+    ])
+    assert turn_outcome.observe("hermes", db2, session_id="s1", now=NOW) == {
+        "state": "stalled", "reason": "usage_limit", "at": NOW - 10}
+
+
+@pytest.mark.parametrize(("finish", "meta"), [
+    ("error", json.dumps({
+        "error": "Provider reported usage/credit exhaustion (unverified)",
+        "error_surface": {"layer": "billing", "code": "billing_unverified", "retryable": False},
+    })),
+    ("error", json.dumps({
+        "error": "429 Too many requests, please retry",
+        "error_surface": {"layer": "provider", "code": "rate_limit", "retryable": True},
+    })),
+    ("error", json.dumps({
+        "error": "Service overloaded, try again shortly",
+        "error_surface": {"layer": "provider", "code": "overloaded", "retryable": True},
+    })),
+    ("content_filter", json.dumps({
+        "error": "blocked",
+        "error_surface": {"layer": "billing", "code": "billing", "retryable": False},
+    })),
+    ("error", None),
+    ("error", "{not-json"),
+])
+def test_hermes_transient_unverified_or_unknown_errors_stay_api_error(tmp_path, finish, meta):
+    db = _hermes_meta_db(tmp_path / "stay.db", [
+        ("s1", "user", NOW - 20, None, None),
+        ("s1", "assistant", NOW - 10, finish, meta),
+    ])
+    assert turn_outcome.observe("hermes", db, session_id="s1", now=NOW) == {
+        "state": "stalled", "reason": "api_error", "at": NOW - 10}
+
+
+@pytest.mark.parametrize("error_value", [
+    "Quota limit reached (sample plan)",
+    "You have exceeded your current quota, check billing.",
+    {"code": "RESOURCE_EXHAUSTED", "message": "Model quota limit exceeded for sample-acct"},
+])
+def test_agy_quota_error_is_a_usage_limit_without_leaking_text(tmp_path, error_value):
+    path = _write(tmp_path / "agy-quota.jsonl", [
+        {"type": "USER_INPUT", "status": "DONE", "created_at": _iso(NOW - 20)},
+        {"type": "ERROR_MESSAGE", "status": "DONE", "created_at": _iso(NOW - 10),
+         "error": error_value},
+    ])
+    outcome = turn_outcome.observe("agy", path, now=NOW)
+    assert outcome == {"state": "stalled", "reason": "usage_limit", "at": NOW - 10}
+    assert "sample-acct" not in json.dumps(outcome)
+
+
+@pytest.mark.parametrize("error_value", [
+    "API error (attempt 1): 429 Too many requests",
+    "API error (attempt 1): overloaded",
+    "API error (attempt 1): RESOURCE_EXHAUSTED (code 429)",
+    "max output tokens exceeded in checkpoint",
+])
+def test_agy_transient_or_unrelated_errors_stay_api_error(tmp_path, error_value):
+    path = _write(tmp_path / "agy-transient.jsonl", [
+        {"type": "USER_INPUT", "status": "DONE", "created_at": _iso(NOW - 20)},
+        {"type": "ERROR_MESSAGE", "status": "DONE", "created_at": _iso(NOW - 10),
+         "error": error_value},
+    ])
+    assert turn_outcome.observe("agy", path, now=NOW) == {
+        "state": "stalled", "reason": "api_error", "at": NOW - 10}
+
+
+def test_agy_planner_error_quota_after_normal_is_usage_limit_but_tool_error_stays_ok(tmp_path):
+    planner = _write(tmp_path / "planner-quota.jsonl", [
+        {"type": "USER_INPUT", "status": "DONE", "created_at": _iso(NOW - 30)},
+        {"type": "PLANNER_RESPONSE", "status": "DONE", "created_at": _iso(NOW - 20)},
+        {"type": "PLANNER_RESPONSE", "status": "ERROR", "created_at": _iso(NOW - 10),
+         "error": "Quota limit reached"},
+    ])
+    assert turn_outcome.observe("agy", planner, now=NOW) == {
+        "state": "stalled", "reason": "usage_limit", "at": NOW - 10}
+
+    tool = _write(tmp_path / "tool-quota.jsonl", [
+        {"type": "USER_INPUT", "status": "DONE", "created_at": _iso(NOW - 30)},
+        {"type": "PLANNER_RESPONSE", "status": "DONE", "created_at": _iso(NOW - 20)},
+        {"type": "ERROR_MESSAGE", "status": "DONE", "created_at": _iso(NOW - 10),
+         "error": "Tool output mentioned quota exceeded"},
+    ])
+    assert turn_outcome.observe("agy", tool, now=NOW)["state"] == "ok"

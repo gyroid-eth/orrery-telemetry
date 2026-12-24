@@ -98,6 +98,8 @@ tmux -L dot-bridge new-session -d -s dot-bridge \
 
 The `tmux -L dot-bridge` socket is isolated from existing tmux servers. `serve` listens only on `127.0.0.1:<port>`.
 
+   To start it with the computer, first check that it works by hand, stop `serve`, then run `"$PY" -m orrery_chatgpt_mcp.autostart on dot` in a shell with the same environment variables. `off` stops and removes it; `status` shows it. [Details are in the Muse guide](muse-connector.en.md#start-with-the-computer-macos-linux-and-wsl2) and apply to dot as well.
+
 4. **Human step:** Set up an OpenAI Secure MCP Tunnel pointing at `http://127.0.0.1:<port>/mcp/<secret>`. Keep tunnel logs owner-private because they may contain the secret URL. Follow the [Secure MCP Tunnels guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels).
 
 5. **Human step:** Register the ChatGPT Plugin, Rescan, and subscribe to `orrery.mail.received`. Follow [MCP Events](https://developers.openai.com/plugins/build/mcp-events) and optionally filter with `machine`, `sender`, and `min_importance`. Subscriptions expire (at most 24 hours); refresh before expiry, and resubscribe when `check` or `orrery_status` reports `subscription_state` as `expired`.

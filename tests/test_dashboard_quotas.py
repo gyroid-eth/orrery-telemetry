@@ -435,3 +435,136 @@ def test_antigravity_rejects_invalid_fractions_without_guessing_units(fraction):
     )
     assert [bucket.id for bucket in snapshot.buckets] == ["valid"]
     assert snapshot.buckets[0].remaining_percent == 0
+
+
+def _codex_payload(used_percent: int, resets_at: int = 2000) -> dict:
+    return {
+        "rateLimits": {
+            "limitId": "codex",
+            "primary": {
+                "usedPercent": used_percent,
+                "windowDurationMins": 300,
+                "resetsAt": resets_at,
+            },
+            "secondary": None,
+        }
+    }
+
+
+def test_codex_auth_change_discards_cached_and_stale_quota_without_reading_file(tmp_path, monkeypatch):
+    from dashboard.quotas.codex import CodexQuotaProvider
+
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    auth = codex_home / "auth.json"
+    auth.write_bytes(b"\xff-not-read-a")
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    # Ensure auth.json contents are never opened.
+    import builtins
+    real_open = builtins.open
+
+    def _guard_open(file, *args, **kwargs):
+        if str(file) == str(auth):
+            raise AssertionError("auth.json must never be opened or read")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", _guard_open)
+    import time
+    base = time.time()
+    now = [base]
+    resets_at = int(base) + 4000
+    outcomes: list[dict | Exception] = [_codex_payload(77, resets_at=resets_at)]
+
+    def _reader(_command, *, timeout):
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    provider = CodexQuotaProvider(command="codex", reader=_reader)
+    service = QuotaService([provider], stale_seconds=600, clock=lambda: now[0])
+
+    first = service.read_all()["providers"][0]
+    assert first["status"] == "ok"
+    assert first["buckets"][0]["remaining_percent"] == 23.0
+
+    # Replace auth.json (account switch) within the 120s TTL while read fails.
+    now[0] = base + 30.0
+    auth.unlink()
+    auth.write_bytes(b"\xff-not-read-b-longer")
+    outcomes.append(RuntimeError("account switch failed"))
+    after_switch_fail = service.read_all()["providers"][0]
+    assert after_switch_fail["status"] == "unavailable"
+    assert after_switch_fail["buckets"] == []
+    assert after_switch_fail["last_observed_at"] is None
+
+    # Once the TTL expires and the new account reads successfully, its value appears immediately.
+    now[0] = base + 160.0
+    outcomes.append(_codex_payload(12, resets_at=resets_at))
+    after_switch_ok = service.read_all()["providers"][0]
+    assert after_switch_ok["status"] == "ok"
+    assert after_switch_ok["buckets"][0]["remaining_percent"] == 88.0
+
+    # Deleting auth.json (sign-out) also clears the previous account's value.
+    now[0] = base + 170.0
+    auth.unlink()
+    outcomes.append(RuntimeError("signed out"))
+    after_signout = service.read_all()["providers"][0]
+    assert after_signout["status"] == "unavailable"
+    assert after_signout["buckets"] == []
+
+
+@pytest.mark.parametrize("with_auth_file", [True, False])
+def test_codex_unchanged_or_missing_auth_keeps_stale_fallback(tmp_path, monkeypatch, with_auth_file):
+    from dashboard.quotas.codex import CodexQuotaProvider
+
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    if with_auth_file:
+        (codex_home / "auth.json").write_bytes(b"placeholder")
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    import time
+    base = time.time()
+    now = [base]
+    outcomes: list[dict | Exception] = [_codex_payload(77, resets_at=int(base) + 4000)]
+    provider = CodexQuotaProvider(command="codex", reader=lambda _c, *, timeout: _pop_or_raise(outcomes))
+    service = QuotaService([provider], stale_seconds=600, clock=lambda: now[0])
+
+    assert service.read_all()["providers"][0]["status"] == "ok"
+    now[0] = base + 130.0
+    outcomes.append(RuntimeError("transient failure"))
+    stale = service.read_all()["providers"][0]
+    assert stale["status"] == "stale"
+    assert stale["buckets"][0]["remaining_percent"] == 23.0
+
+
+def test_codex_token_refresh_with_successful_read_updates_without_blanking(tmp_path, monkeypatch):
+    from dashboard.quotas.codex import CodexQuotaProvider
+
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    auth = codex_home / "auth.json"
+    auth.write_bytes(b"a")
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    import time
+    base = time.time()
+    now = [base]
+    resets_at = int(base) + 4000
+    outcomes: list[dict | Exception] = [_codex_payload(77, resets_at=resets_at)]
+    provider = CodexQuotaProvider(command="codex", reader=lambda _c, *, timeout: _pop_or_raise(outcomes))
+    service = QuotaService([provider], stale_seconds=600, clock=lambda: now[0])
+
+    assert service.read_all()["providers"][0]["buckets"][0]["remaining_percent"] == 23.0
+    now[0] = base + 20.0
+    auth.write_bytes(b"a-refreshed")
+    outcomes.append(_codex_payload(25, resets_at=resets_at))
+    refreshed = service.read_all()["providers"][0]
+    assert refreshed["status"] == "ok"
+    assert refreshed["buckets"][0]["remaining_percent"] == 75.0
+
+
+def _pop_or_raise(outcomes: list[dict | Exception]) -> dict:
+    item = outcomes.pop(0)
+    if isinstance(item, Exception):
+        raise item
+    return item

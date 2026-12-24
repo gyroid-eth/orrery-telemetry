@@ -72,6 +72,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import runpy
 import shutil
 import signal
@@ -353,6 +354,21 @@ if sys.platform == "linux":
     mobile_systemd = manifest_path.parent / "dashboard/mobile_systemd.py"
     if mobile_systemd.is_file():
         runpy.run_path(str(mobile_systemd))["uninstall"](manifest_path.parent, dry_run=dry_run)
+
+# Opt-in login services for the MCP adapters (`autostart on`). Each unit names the
+# checkout it runs from, so the installed copy of this script finds it too.
+adapter_scripts = set()
+for folder in (".config/systemd/user", "Library/LaunchAgents"):
+    for unit_file in (pathlib.Path.home() / folder).glob("org.orrery.mcp.*"):
+        if not unit_file.is_file():  # `systemctl --user edit` leaves a .service.d folder
+            continue
+        text = unit_file.read_text(encoding="utf-8", errors="replace")
+        adapter_scripts.update(re.findall(r'[^"<>]+/orrery_chatgpt_mcp/autostart\.py', text))
+for script in sorted(adapter_scripts):
+    if pathlib.Path(script).is_file():
+        runpy.run_path(script)["uninstall"](manifest_path.parent, dry_run=dry_run)
+    else:
+        print(f"warning: {script} is gone; remove its org.orrery.mcp.* service by hand", file=sys.stderr)
 
 remove_claude_mcp()
 settings_result = remove_claude_settings()

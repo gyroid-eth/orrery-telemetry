@@ -99,8 +99,20 @@ def test_real_http_selected_id_one_lookup_redirect_and_response_cap():
         with pytest.raises(ValueError, match='model_discovery_failed'):
             models.fetch_models(base + '/large', 'synthetic-key')
         assert len(calls) == 5
+        with pytest.raises(ValueError, match='credential_unavailable'):
+            models.fetch_models(base, None)
+        key = models.read_key({'keyless': True}, 'dsh')
+        models.require_model(base, 'selected', key)
+        assert len(calls) == 6 and calls[-1] == ('/v1/models', None)
     finally:
         server.shutdown(); server.server_close(); thread.join()
+
+
+def test_keyless_requires_exact_local_reference():
+    from hooks.native_connections import resolve_connection
+    for name, ref in [('deepseek', {'store': 'none'}), ('strata', {'store': 'none', 'account': 'old'})]:
+        with pytest.raises(ValueError, match='invalid_credential_ref'):
+            resolve_connection({'backends': {name: {'credential_ref': ref}}}, name)
 
 
 def test_local_maker_ids_remain_server_ids():

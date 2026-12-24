@@ -5,6 +5,7 @@ validate references and representability before writing the launch plan.
 """
 from __future__ import annotations
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -97,7 +98,19 @@ def mcp_rows(document):
     return rows
 
 
-def validate_input(document):
+def catalog_validator():
+    """Reuse the Node checksum only inside one isolated picker batch."""
+    @functools.lru_cache(maxsize=1)
+    def checksum(node, version):
+        return hashlib.sha256(node.read_bytes()).hexdigest()
+
+    def check(document):
+        return validate_input(document, _checksum=checksum)
+
+    return check
+
+
+def validate_input(document, *, _checksum=None):
     """Read-only admission; callable with the shared selection subset."""
     try:
         approval_mode = None
@@ -137,7 +150,12 @@ def validate_input(document):
         if str(node) != details['node'] or str(runtime) != details['runtime'] or not os.access(node, os.X_OK):
             raise ValueError('invalid_runtime')
         proof = read(runtime.parent / 'evidence/node-runtime.json')
-        if hashlib.sha256(node.read_bytes()).hexdigest() != proof['sha256']:
+        if _checksum is None:
+            digest = hashlib.sha256(node.read_bytes()).hexdigest()
+        else:
+            info = node.stat()
+            digest = _checksum(node, (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+        if digest != proof['sha256']:
             raise ValueError('invalid_runtime')
         version = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)', proof.get('version', ''))
         if not version or tuple(map(int, version.groups())) < (24, 2, 0) or Path(proof['execPath']).resolve() != node.resolve():
@@ -204,7 +222,12 @@ def validate_input(document):
         credential_ref = metadata.get('credential_ref')
         reader_command = None
         credential_context = {}
-        if 'credential_ref' in metadata:
+        keyless = CONNECTIONS['keyless'](metadata)
+        if keyless:
+            if {'keychain', 'key_cmd', 'api_key', 'apiKeyEnv', 'credential_ref'} & backend.keys():
+                raise ValueError('credential_reference_conflict')
+            SERVER_MODELS['configured_url'](backend['base_url'])
+        elif 'credential_ref' in metadata:
             if backend.get('keychain') is not None:
                 raise ValueError('credential_reference_conflict')
             reader_file = root / 'hooks/llm_secret_reader.py'
@@ -223,7 +246,7 @@ def validate_input(document):
         return dict(root=root, template=template, backend=backend, backend_file=backend_file,
                     node=node, runtime=runtime, entry=entry, plugin=plugin,
                     credential_plugin=credential_plugin, helper=helper, mcp_rows=rows,
-                    credential_ref=credential_ref, reader_command=reader_command, opencode_go=go,
+                    credential_ref=credential_ref, keyless=keyless, reader_command=reader_command, opencode_go=go,
                     credential_context=credential_context, approval_mode=approval_mode)
     except (KeyError, TypeError, OSError, json.JSONDecodeError):
         raise ValueError('invalid_configuration') from None
@@ -482,7 +505,8 @@ def generate(document):
         {'insert': [
             {'id': 'orrery-keychain-credentials', 'name': str(facts['credential_plugin']),
              'config': {'ref': ref, 'runtime': str(facts['runtime']), 'dshHome': str(home),
-                        **({'reader_command': facts['reader_command']} if facts['reader_command']
+                        **({'keyless': True} if facts['keyless']
+                           else {'reader_command': facts['reader_command']} if facts['reader_command']
                            else backend['keychain'])}},
             {'id': 'orrery-tools', 'name': str(facts['plugin']), 'config': guard_config}, *facts['mcp_rows']]},
     ]

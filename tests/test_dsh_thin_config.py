@@ -80,6 +80,18 @@ class ThinTests(unittest.TestCase):
             mcp_config=str(mcp), prompt_file=str(prompt), instructions_file=str(instructions), env={'AGENT_NAME': 'ChildA'},
             mcp_selection={'servers': {}, 'inherit': False, 'approved': {}, 'enabled_tools': {}})
 
+    def test_catalog_rechecks_replaced_node_with_same_size_and_mtime(self):
+        check = thin.catalog_validator()
+        check(self.doc)
+        info = self.node.stat()
+        replacement = self.root / 'replacement'
+        replacement.write_bytes(b'x' * info.st_size)
+        replacement.chmod(0o700)
+        os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
+        replacement.replace(self.node)
+        with self.assertRaisesRegex(ValueError, 'invalid_runtime'):
+            check(self.doc)
+
     def rows(self, plan):
         return thin.read(Path(plan['config_dir']) / 'native.patch.json')
 
@@ -113,6 +125,26 @@ class ThinTests(unittest.TestCase):
             adapter = next(item for row in self.rows(thin.generate(document)) for item in row.get('insert', [])
                            if item['id'] == 'orrery-tools')
             self.assertEqual(adapter['config'].get('model_switch'), expected)
+
+    def test_keyless_local_requires_explicit_ref_and_no_keychain(self):
+        manifest = thin.read(self.manifest)
+        manifest['backends']['strata']['credential_ref'] = {'store': 'none'}
+        thin.save(self.manifest, manifest)
+        with self.assertRaisesRegex(ValueError, 'credential_reference_conflict'):
+            thin.validate_input(self.doc)
+        path = self.root / 'backends.json'
+        backend = thin.read(path)
+        del backend['backends']['strata']['keychain']
+        thin.save(path, backend)
+        plan = thin.generate(self.doc)
+        selector = self.rows(plan)[5]['insert'][0]['config']
+        self.assertIs(selector['keyless'], True)
+        self.assertFalse({'reader_command', 'service', 'account'} & selector.keys())
+        for ref in ({'store': 'non'}, None):
+            manifest['backends']['strata']['credential_ref'] = ref
+            thin.save(self.manifest, manifest)
+            with self.assertRaises(ValueError):
+                thin.validate_input(self.doc)
 
     def test_go_child_uses_keyless_search_only_without_a_search_selection(self):
         doc = self.go_document()

@@ -194,7 +194,9 @@ def thin_launcher():
 
 
 def _thin_selection(manifest, harness, backend, model):
-    return thin_launcher().selection(manifest, harness, backend, model)
+    launcher = thin_launcher()
+    # A dashboard-only update may still have the previous launcher.
+    return getattr(launcher, 'catalog_selection', launcher.selection)(manifest, harness, backend, model)
 
 
 def load_standard_inputs(config_file, *, mode):

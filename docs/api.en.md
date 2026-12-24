@@ -353,6 +353,7 @@ For running Claude Code and Codex CLI, the roster and graph prefer an observatio
 | `browser_use` | Boolean or `null` | Recorded browser selection or an enabled Chrome MCP configuration. Conversation-only Claude sessions use the choice for that launch. |
 | `parent_state` | `child`, `top`, or `null` | Explicit tmux parent metadata, records tied to the launch, or a verified persistent profile. |
 | `parent_agent` | Parent name or `null` | Populated for a child with a verified parent name. |
+| `open_stickers` | `{count, since}` or `null` | Unanswered stickers this agent sent, and the UTC epoch second of the oldest one. None waiting is `count: 0`, `since: null`. `null` means unreadable, not zero. Running rows carry it; a stopped row carries it only while a sticker is waiting. The sticker text is not included. If a running row from a paired computer lacks this field, that computer runs an earlier version. |
 
 The next roster refresh reports permission changes for `orrery-screen`. Other permissions describe launch configuration. Connection status and OS grants are outside this check.
 
@@ -531,9 +532,10 @@ The binding of one agent, which the cockpit's conversation-history reader confir
 
 ```bash
 curl -s http://127.0.0.1:8770/api/agents/AgentName/history-binding
+curl -s 'http://127.0.0.1:8770/api/agents/AgentName/history-binding?usage=1'
 ```
 
-Response:
+Response (without `?usage=1`):
 
 ```json
 {"ok":true,"agent":{"name":"AgentName","program":"claude-code","category":"agent","running":true,"created":1793775600,
@@ -541,7 +543,12 @@ Response:
  "history_session_id":"…","history_receipt_ts":"…","history_workspace":null}}
 ```
 
-- The response contains the fields shown above. API 56 adds `history_workspace`, which is `null` when no verified Antigravity workspace is available. See [conversation history binding](#conversation-history-binding-legacy-api-35) for field definitions
+- Without `?usage=1`, the response contains the existing fields only and does not scan the conversation. API 56 adds `history_workspace`, which is `null` when no verified Antigravity workspace is available. See [conversation history binding](#conversation-history-binding-legacy-api-35) for field definitions
+- Only when `?usage=1` is passed, `efficient_file_io` and `usage` are added (not added to `/api/agents`):
+  - `efficient_file_io`: the child launch selection (`true` / `false`), or `null` when absent, standalone, or unreadable
+  - `usage`: `{"available":true,"requests":12,"input_tokens":48567,"cache_read_tokens":12000,"cache_creation_tokens":2000,"source":"claude_transcript","reason":null}`. Supported: Claude (`claude_transcript`), Codex (`codex_rollout`), dsh (`dsh_session`), and Hermes (`hermes_state`; sums compression ancestors up to 64 links while excluding branches, resets, and subagents). Antigravity returns `unsupported_harness`
+  - `input_tokens` always **includes cache tokens** across all supported harnesses (`cache_read_tokens` and `cache_creation_tokens` give the breakdown). Claude subagent conversations live in separate files and are excluded
+  - When unbound, unsupported, unreadable, mismatched, oversized, or timed out, `available` is `false`, numeric fields are `null`, and `reason` holds a short code (`not_bound`, `unsupported_harness`, `unreadable`, `session_mismatch`, `too_large`, `timeout`). `0` only means confirmed zero, never unknown. Failed reads are not cached. Conversation text is never returned
 - A name that is not a live-roster row (retired, gone, warm-up, unregistered) or is malformed returns 404 `{"ok":false,"error":"agent_unavailable"}`
 - A read-only GET with the same Host/Origin handling as `/api/agents` (loopback). Fresh and global answer 404 `agent_unavailable` without a legacy judgement (in global, a failed operator admission before any route answers 503). The protected fresh history path is unchanged
 - Use it only when `api` is 36 or later; on any other failure (another 404, a 5xx, a transport failure) or with an older dashboard, confirm with `/api/agents?scope=live` as before
@@ -1219,6 +1226,10 @@ In an API 31 session (`configurable: true`), `GET /view/spawn` returns `launch_c
 `POST /view/spawn` accepts an optional `name` and passes it to the Dashboard's `POST /api/spawn`. The `name` takes the same form as in `POST /api/spawn`: 2–64 letters starting with a capital (such as `BoldCurie`). One hyphen may join a second part of the same form (`Bold-Curie`). That launch settles a name collision. Before it creates a receipt, the relay checks the choices against its own catalog. A harness, effort, Computer use mode, or Browser mode it does not offer, an unavailable My Browser, an ego lite sign-in without a profile, the older `browser: true` for a harness that offers neither Temporary nor My Browser, and a name, role, or tools with `configurable: false` are refused with 400 `{"error": "invalid_launch", "reason": "<reason>"}`. The `reason` is that machine's catalog sentence, and nothing is launched. Older clients read only `error`. When a relayed model chooses Computer use `off`, the relay passes `tools.screen_off: true` to the Dashboard.
 
 ### Launching a child on another machine as its parent
+
+New agent and `spawn_peer_child` work between paired PCs even when the destination has no `mobile.json`. After mutual TLS authentication, Mail forwards the launch catalog, folder queries, launch and receipt lookup to the destination's loopback Dashboard. Mail and Dashboard must share a HOME. Phone access stays off.
+
+Configured machines keep using the mobile relay. If Phone access or Send from phone is off, or the settings cannot be read, check Settings → Phone access on the destination. To launch without phone setup, update both Mail and Dashboard on the destination.
 
 Read `GET /api/peer-relay/{machine}/view/spawn` on the parent dashboard. Build the selection above with a new receipt, omit `parent`, and call the bound Mail tool `spawn_peer_child(peer=machine, launch=selection)`. It returns `status` (HTTP status) and `result` (launch receipt). If the response is lost, check `GET /api/peer-relay/{machine}/view/spawn/status?receipt=...` with the same receipt.
 

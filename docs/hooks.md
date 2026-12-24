@@ -320,6 +320,20 @@ Codex の子で「Hooks need review」を一度承認すれば、以後の子で
 - [設定](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-configuration.md)
 - [トラブルシューティング](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-troubleshooting.md)
 
+## 過去の会話を探す `orrery-find`
+
+```bash
+~/.agentstack/bin/orrery-find 付箋                 # 直近 30 日・新しい順に 20 件
+~/.agentstack/bin/orrery-find 付箋 色 --since all  # 全部の日から、両方の語を含む発言
+~/.agentstack/bin/orrery-find --open ID            # 見つけた発言の前後
+```
+
+Claude Code・Codex・Antigravity・dsh・Hermes が残した、この機械の自分の記録を読むだけです。索引・写し・検索した語の記録は作りません。45 秒で止まり、その時は `NOT FINISHED` の行に、残りの記録の数と続きの打ち方を出します。続きは残りの記録だけを探し、`--limit` で切った当たりは出ません（`--seconds` で変えられます。読み始めた 1 記録は最後まで読みます）。同時に打つと 1 つずつ動き、順番が来なければ `NOT SEARCHED` と出ます。
+探すのは人とエージェントの発言で、ツールの出力は含みません。`--agent`・`--harness`・`--from user|agent|mail|auto`・`--limit` で絞れます。
+鍵らしい部分は `[hidden]` にしますが、形から見分けるので、すべては防げません。Demo は端末の会話文を隠しません。画面を見せている間は使わないでください。
+終了コードは、0 が見つかった、1 が無い、2 が使い方の誤り、3 が「見つからないが、まだ読み終えていない、または読めない記録や、名前の分からない記録に当たりがある」か、命令の失敗です。読めなかった記録の件数と理由は `NOT READ` の行に、`--agent` で名前が分からず出さなかった件数は `NOT SHOWN` の行に出ます。
+全角と半角、大文字と小文字、改行と空白は同じに扱います。ただし、日本語の語の途中に改行がある所は見つかりません。
+
 ## 決定的daemonのlocal entry
 
 [daemon-agents.md](daemon-agents.md) の新しいoperator専用CLIは、既存bound proxyとagentstack-await-replyの共通wait primitiveを使います。通常のlifecycle hookやchild registrationは変更しません。live配備は別承認です。

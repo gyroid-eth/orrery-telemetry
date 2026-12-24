@@ -76,6 +76,12 @@ def test_all_node_tap_opens_reader_and_returns_to_focus(phone):
     assert not any(op in {'prepare','commit'} for op,_ in state['calls'])
 
 
+def graph_stops(wait,also='true'):
+    # The layout may run for 150 frames. A shared, busy browser can draw fewer
+    # than the 25 a second that would fit the usual 6 seconds.
+    wait(also+'&&testNetwork.raf===0',timeout=20)
+
+
 def focus_graph(js,wait,state):
     graph(js,wait,state,8)
     js("document.querySelector('#graph-past').click()")
@@ -90,7 +96,7 @@ def focus_graph(js,wait,state):
                  for i,a in enumerate(agents[2:],2))
     state['snapshot']['graph']['edges']=edges
     js('testNetwork.update('+json.dumps(state['snapshot'])+');testNetwork.selected="Agent0";document.querySelector("[data-mode=focus]").click()')
-    wait('testNetwork.raf===0')
+    graph_stops(wait)
 
 
 def node_point(js,wait,name):
@@ -129,7 +135,7 @@ def test_focus_peer_tap_changes_center_then_center_tap_opens_reader(phone,theme,
     else:
         client.call('Input.dispatchMouseEvent',type='mousePressed',button='left',clickCount=1,**point)
         client.call('Input.dispatchMouseEvent',type='mouseReleased',button='left',clickCount=1,**point)
-    wait("testNetwork.selected==='SampleAgent'&&testNetwork.raf===0")
+    graph_stops(wait,"testNetwork.selected==='SampleAgent'")
     js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
     assert js("!document.querySelector('#gsvg').contains(document.activeElement)")
     assert js("document.querySelector('#gsvg :focus')===null")

@@ -270,7 +270,7 @@ def test_gemini_spawn_script_emits_quota_limit_launch_failure(ready_text: str, e
     assert spawn_failure.from_log(done.stderr) == expected
 
 
-def test_human_wait_reports_quota_limit_once_with_reset_time(tmp_path) -> None:
+def test_human_wait_reports_quota_limit_once_with_reset_time(monkeypatch, tmp_path) -> None:
     evidence = human_wait.observe(QUOTA_SCREEN, "agy", "wait")
     evidence_no_reset = human_wait.observe(QUOTA_SCREEN_NO_RESET, "agy", "wait")
     assert isinstance(evidence, human_wait.Screen)
@@ -278,6 +278,15 @@ def test_human_wait_reports_quota_limit_once_with_reset_time(tmp_path) -> None:
     assert evidence.kind == "quota_limit"
     assert evidence_no_reset.kind == "quota_limit"
     assert human_wait.choice_wait(evidence) is True
+
+    monkeypatch.setattr(server, "_agent_runtime", lambda *args, **kw: {"act_state": "wait"})
+    monkeypatch.setattr(server, "_rt_cache", {})
+    monkeypatch.setattr(server, "_human_wait_captures", {})
+    monkeypatch.setattr(server, "_agy_confirmation_pending", lambda *args: False)
+    gen = server._runtime_generation(101, "$1")
+    server._human_wait_captures["FixtureHelium"] = (gen, 0.0, {"agy": evidence})
+    assert server._roster_runtime("FixtureHelium", {"created": 101, "session_id": "$1"},
+                                  "antigravity", {})["act_state"] == "ask"
 
     sent = []
     monitor = human_wait.Monitor(

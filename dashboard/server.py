@@ -92,7 +92,7 @@ _read_instance_scope = _SCOPE_API["read_scope"]
 try:
     from dashboard import decode_rate
     from dashboard.network_similarity import similarity
-    from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, terminal_state, turn_outcome, turn_stalls
+    from dashboard import chrome_readiness, codex_models, conversation_usage, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, mobile_stickers, spawn_failure, terminal_state, turn_outcome, turn_stalls
     from dashboard.display_cache import (
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
@@ -115,9 +115,11 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import harness_activity
     import dsh_history
     import hermes_history
+    import mobile_stickers
     import spawn_failure
     import terminal_state
     import turn_outcome
+    import conversation_usage
     from display_cache import (
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
@@ -1869,7 +1871,7 @@ _DISPLAY_NEUTRAL_POSTS = frozenset({"/api/wsl-anchor/lease", "/api/jserr"})
 
 
 def invalidate_display_reuse() -> None:
-    """Forget every reused display answer; call after any state change."""
+    """Drop whole answers and time-based reuse, including in-flight polls."""
     global _GRAPH_CACHE
     _DISPLAY_SESSION_OBSERVATION.invalidate()
     _AGENTS_REUSE.invalidate()
@@ -1884,17 +1886,11 @@ def invalidate_display_reuse() -> None:
     _GRAPH_CACHE = {}
     _GRAPH_REUSE.invalidate()
     _STOPPED_BINDING_REUSE.invalidate()
-    _STOPPED_BINDINGS.invalidate()
-    _FINISHED_CARDS.invalidate()
-    _FINISHED_HARNESS_METADATA.invalidate()
-    _ROSTER_HISTORY_FILES.invalidate()
-    _FINISHED_CLAUDE_CWDS.invalidate()
-    _FINISHED_RESUME.invalidate()
-    _FINISHED_PERMISSION_CONTROLS.invalidate()
-    _LEGACY_CHILD_DISPLAY.invalidate()
     _CLAUDE_SETTINGS_CACHE.invalidate()
     _clear_claude_transcript_reuse()
     claude_history.invalidate_roster_cache()
+    # A POST still requires fresh registrations, annotations and live panes.
+    # Stopped rows recheck ownership, file versions and deadlines on each poll.
 
 
 def _with_registration_batch(function):
@@ -2798,12 +2794,13 @@ def _stopped_binding_version(program: str, name: str, reg: dict, *, claude_index
         launch_path = os.path.join(CODEX_LAUNCH_DIR, f"{aid}.json")
         index_path = os.path.join(SESSION_INDEX_DIR, f"{aid}.json")
         index_ver = fv(index_path)
-        tpath = transcript_path
-        if tpath is None and index_ver is not None:
+        # The recorded path can reappear while a fallback is still readable.
+        tpath = None
+        if index_ver is not None:
             rec = _cached_binding_json(index_path, fs=fs)
             if isinstance(rec.get("transcript_path"), str):
-                tpath = rec["transcript_path"]
-        return (fv(launch_path), index_ver, fv(tpath) if tpath else None)
+                tpath = _resolve_codex_rollout(name, rec["transcript_path"])
+        return (fv(launch_path), index_ver, tpath, fv(tpath) if tpath else None)
     install = os.environ.get("AGENTSTACK_HOME") or os.path.expanduser("~/.agentstack")
     local_conn = fv(os.path.join(install, "connections", "local.json"))
     if program == "dsh":
@@ -2885,7 +2882,7 @@ def _history_binding_fields(row: dict, *, now: float, claude_index=None, session
                row.get("created"), row.get("retired"), row.get("surface"),
                RUNTIME_DIR, SESSION_INDEX_DIR, CODEX_LAUNCH_DIR, CLAUDE_PROJECTS)
         cacheable = (None if program not in {"codex", "codex-cli"} else
-                     lambda res: res.get("history_binding_reason_code") != "rollout_pending")
+                     lambda res: res.get("history_binding_reason_code") not in {"rollout_pending", "awaiting_hook"})
         return _STOPPED_BINDINGS.get(
             key,
             lambda tpath, cur_fs: _stopped_binding_version(
@@ -2990,6 +2987,21 @@ def history_binding_row(name: str) -> dict | None:
         binding = _history_binding_fields(found, now=now, session_state=session)
     found.update(binding)
     return {key: found.get(key) for key in HISTORY_BINDING_FIELDS}
+
+
+def _efficient_file_io_flag(name: str) -> bool | None:
+    """Return the child launch efficient_file_io selection, or None when absent."""
+    if not _valid(name):
+        return None
+    state = _read_card_mapping(Path(RUNTIME_DIR) / "child-agents" / f"{name}.json")
+    if not state or state.get("agent_name") != name:
+        return None
+    project = _project_key()
+    if project and state.get("project_key") not in (None, project):
+        return None
+    tools = state.get("spawn_tools")
+    value = tools.get("efficient_file_io") if isinstance(tools, dict) else None
+    return value if type(value) is bool else None
 
 
 def _card_private_mapping(path: Path, *, limit: int = 65536) -> dict:
@@ -4043,7 +4055,8 @@ class _FinishedRosterRow:
         if kind == "antigravity":
             return (*common, fv(self.tools), self._gemini_version(self._retained_state(state, fs=fs), fs=fs))
         if kind == "claude":
-            files = (self._claude_launch(self.sid), os.path.join(self.children, f"{self.name}.mcp.json"))
+            launch_sid = _claude_launch_sid(self.name, self.sid, self.transcript)
+            files = (self._claude_launch(launch_sid), os.path.join(self.children, f"{self.name}.mcp.json"))
             versions = (ftv(self.index), *map(fv, files))
         elif kind == "codex":
             versions = (fv(self.index), di(self.home),
@@ -4084,7 +4097,7 @@ class _FinishedRosterRow:
         if path and path.endswith(".jsonl"):
             sid = os.path.basename(path)[:-6]
             if re.fullmatch(r"[0-9A-Fa-f-]{8,}", sid):
-                return self._claude_launch(sid)
+                return self._claude_launch(_claude_launch_sid(self.name, sid, path))
         return None
 
     def forecast_is_dynamic(self, launch_path):
@@ -4125,9 +4138,14 @@ def _stalled_turn_fields(row: dict, now: float) -> dict:
     the only "restarted afterwards" evidence.  A send is deliberately not used:
     the dashboard sends this notice as the child, so a send cannot prove that
     the child moved.  Missing evidence stays unknown.
+
+    Before its first response dsh shows no context usage, so its idle screen
+    reads as None.  Its record is enough there: dsh writes turn/end only after
+    the last retry, never while it is starting, loading or retrying.
     """
     activity = row.get("act_state")
-    if activity != "wait" or row.get("running") is not True:
+    unread_dsh = activity is None and row.get("program") == "dsh"
+    if (activity != "wait" and not unread_dsh) or row.get("running") is not True:
         return {}
     if row.get("history_binding") != "bound":
         return {}
@@ -4156,6 +4174,22 @@ def _stalled_turn_fields(row: dict, now: float) -> dict:
     if isinstance(reset, str) and reset:
         fields["stall_reset"] = reset
     return fields
+
+
+def _add_open_stickers(rows: list[dict]) -> None:
+    """Put each agent's unanswered stickers on its row. None is unreadable, never zero."""
+    key, column = (("name", "sender_name") if _INSTANCE_SCOPE is None else ("mail_agent_id", "sender_id"))
+    try:
+        with _db() as con:
+            found = mobile_stickers.waiting(con, column)
+    except sqlite3.Error:
+        found = None
+    for row in rows:
+        owner = row.get(key)
+        if found and owner in found:
+            row["open_stickers"] = found[owner]
+        elif row["running"]:
+            row["open_stickers"] = None if found is None or owner is None else {"count": 0, "since": None}
 
 
 @_with_registration_batch
@@ -4411,6 +4445,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             if _INSTANCE_SCOPE is not None:
                 _add_mail_observation(row, None, observed=False)
             rows.append(row)
+    _add_open_stickers(rows)
     record_timing("mail_history")
 
     action_launches = {
@@ -4538,6 +4573,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     def register_parameters():
         return _mcp_tool_parameters("register_agent", refresh=True)
 
+    codex_available = functools.cache(_codex_resume_available)
+
     @functools.cache
     def resume_config(kind):
         opens = _resume_opens_terminal()
@@ -4558,11 +4595,10 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             runner = os.path.expanduser(os.environ.get("AGENTSTACK_MCP_PROXY", "").strip() or os.path.join(
                 install, "integrations", "codex_app", "plugin", "scripts", "run-mcp.sh"))
             overlay = os.environ.get("AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY", "").strip()
-            bootstrap = os.path.join(install, "bin", "agentstack-codex-bootstrap")
             return (*common, source, os.path.realpath(source), os.path.isdir(source), runner,
                     _file_target_version(runner), os.access(runner, os.X_OK),
                     _file_target_version(os.path.join(source, "config.toml")), overlay,
-                    _file_target_version(overlay), bootstrap, os.path.isfile(bootstrap), shutil.which("codex"))
+                    _file_target_version(overlay), codex_available(install))
         if kind == "antigravity":
             return (*common, _is_wsl(),
                     _file_target_version(os.path.expanduser("~/.gemini/config/mcp_config.json")))
@@ -4718,6 +4754,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 resume_inputs += (poll_fs.realpath(cwd),)
         elif stopped is not None and kind == "codex":
             forecast["codex_history"] = binding
+            forecast["read_codex_available"] = codex_available
             if bound:
                 forecast["codex_meta"] = codex_meta
                 resume_inputs += (codex_meta,)
@@ -8973,6 +9010,7 @@ def _resume_capability(
     read_transcript_cwd=None,
     codex_history=None,
     codex_meta=None,
+    read_codex_available=None,
     read_antigravity_sid=None,
 ) -> str:
     """Return the fixed reason code shared by every dashboard resume surface.
@@ -9116,7 +9154,7 @@ def _resume_capability(
     else:
         return "provenance_missing"
     install_home = os.environ.get("AGENTSTACK_HOME") or os.path.dirname(HERE)
-    if not _codex_resume_available(install_home):
+    if not (read_codex_available or _codex_resume_available)(install_home):
         return "cli_missing"
     return "ready"
 
@@ -19367,6 +19405,78 @@ def _update_peer_machine_style(payload: dict) -> tuple[int, dict]:
         return 200, {"ok": True, "style": resolved, "auto_style": auto}
 
 
+def _peer_spawn_catalog():
+    # The dashboard's compact picker also permits bare model and folder names.
+    source = spawn_names_payload()
+    for provider in source.get("providers", []):
+        provider["models"] = [
+            {"id": m, "default": m == provider.get("default_model")} if isinstance(m, str) else m
+            for m in provider.get("models", [])]
+    source["dirs"] = [{"path": d} if isinstance(d, str) else d for d in source.get("dirs", [])]
+    return source
+
+
+_peer_spawns = {}
+_peer_spawn_lock = threading.Lock()
+
+
+def _peer_spawn(raw, body):
+    # Only Peer Mail can issue this one-use ticket after mutual TLS. The
+    # authenticated machine scopes catalog IDs, receipts and remembered folders.
+    try:
+        (Path.home() / (".orrery-peer-spawn-" + hashlib.sha256(raw).hexdigest())).unlink()
+    except OSError:
+        return 403, {"error": "request_denied"}
+    try:
+        from dashboard import mobile_relay as relay
+    except ModuleNotFoundError:
+        import mobile_relay as relay
+    peer, method = body["peer"], body["method"]
+    parts = urlparse(body["target"])
+    with _peer_spawn_lock:
+        if peer not in _peer_spawns:
+            _peer_spawns[peer] = relay.mobile_spawn.MobileSpawn(
+                _peer_spawn_catalog, lambda opts: do_spawn_held(dict(opts, require_spawn_root=True)),
+                spawn_launch_status, directories=lambda path, mode: spawn_directory_suggestions(path or "", mode=mode),
+                search=spawn_directory_search)
+        spawn = _peer_spawns[peer]
+    try:
+        if method == "POST":
+            payload = relay.mobile_input.decode_json(body["payload"].encode(), max_bytes=(
+                relay.MAX_CHILD_HANDOFF_BYTES if body["child"] else relay.mobile_input.MAX_JSON_BYTES))
+            parent = parent_id = None
+            if body["child"]:
+                sender = payload.get("sender")
+                if (not isinstance(sender, dict) or not isinstance(sender.get("name"), str)
+                        or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,127}", sender["name"])
+                        or not isinstance(payload.get("launch"), dict)):
+                    return 400, {"error": "invalid_launch"}
+                parent, parent_id = f"{sender['name']}@{peer}", sender.get("id")
+                payload = payload["launch"]
+            return 200, spawn.launch(peer, payload, parent=parent, parent_id=parent_id)
+        if parts.path in relay.SPAWN_FOLDER_ROUTES:
+            token, index, query = relay.Handler._spawn_folder_query(parts)
+            return 200, spawn.folders(peer, token, index, query=query, validate_only=method == "HEAD")
+        if parts.path == "/view/spawn/status":
+            query = parse_qs(parts.query, keep_blank_values=True)
+            if set(query) == {"receipt"} and len(query["receipt"]) == 1:
+                return 200, spawn.status(peer, query["receipt"][0])
+        if parts.path == "/view/spawn" and not parts.query:
+            return 200, {} if method == "HEAD" else spawn.catalog(peer, configurable=True)
+        return 400, {"error": "invalid_launch"}
+    except relay.mobile_spawn.SpawnError as exc:
+        reason = exc.reason or {
+            "folder_unavailable": "Choose a folder under the destination's allowed launch roots.",
+            "catalog_expired": "Refresh launch options on the destination.",
+            "invalid_launch": "Choose a model, harness and folder from the destination's current catalog.",
+        }.get(str(exc))
+        return exc.status, {"error": str(exc), **({"reason": reason} if reason else {})}
+    except relay.mobile_input.InputUnavailable:
+        return 400, {"error": "invalid_launch"}
+    except (OSError, ValueError):
+        return 503, {"error": "launch_unavailable"}
+
+
 class Handler(BaseHTTPRequestHandler):
     def _handle_peer_style(self, method: str):
         if not _is_loopback_client(self.client_address[0]):
@@ -19576,8 +19686,22 @@ class Handler(BaseHTTPRequestHandler):
                 response = relay()
             status, ctype, raw_resp, extra_headers, head_len = response
         except (OSError, ssl.SSLError, http.client.HTTPException, TimeoutError, _PeerSnapshotError):
+            if method == "POST" and relay_path == "/view/spawn":
+                self._send(504, b'{"state":"unknown","reason":"Launch unconfirmed. Check the destination before retrying."}',
+                           "application/json")
+                return
             self._send(503, b'{"ok":false,"error":"peer_relay_unavailable"}', "application/json; charset=utf-8")
             return
+
+        if method == "GET" and relay_path == "/view/spawn" and status in (404, 503):
+            try:
+                failure = json.loads(raw_resp)
+            except ValueError:
+                failure = {}
+            if status == 404 or isinstance(failure, dict) and failure.get("error") == "mobile_relay_unavailable":
+                self._send(status, b'{"error":"launch_disabled","reason":"Check the destination Telemetry version and Settings > Phone access."}',
+                           "application/json")
+                return
 
         if machine_request and status == 404:
             try:
@@ -19975,6 +20099,9 @@ class Handler(BaseHTTPRequestHandler):
             if row is None:
                 self._send(404, b'{"ok":false,"error":"agent_unavailable"}', "application/json; charset=utf-8")
             else:
+                if parse_qs(urlparse(self.path).query).get("usage") == ["1"]:
+                    row = {**row, "efficient_file_io": _efficient_file_io_flag(name),
+                           "usage": conversation_usage.read(row)}
                 self._send(200, json.dumps({"ok": True, "agent": row}, ensure_ascii=False).encode(),
                            "application/json; charset=utf-8")
         elif path == "/api/spawn-status":
@@ -20255,7 +20382,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not close_browser and path != "/api/browser-prefs" and path not in (
                         "/api/jump", "/api/kill", "/api/exit",
-                        "/api/annotate", "/api/agent-role", "/api/spawn", "/api/reactivate",
+                        "/api/annotate", "/api/agent-role", "/api/spawn", "/api/peer-spawn", "/api/reactivate",
                         "/api/jserr", "/api/wsl-anchor/lease", "/api/connection-efforts"):
             self._send(404, b"not found", "text/plain")
             return
@@ -20286,10 +20413,11 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
         try:
-            if close_browser or path == "/api/agent-role":
+            if close_browser or path in {"/api/agent-role", "/api/peer-spawn"}:
+                limit = 1024 * 1024 if path == "/api/peer-spawn" else 131072
                 lengths=self.headers.get_all('Content-Length',[])
                 if (len(lengths)!=1 or not lengths[0].isascii() or not lengths[0].isdigit()
-                        or not 0<int(lengths[0])<=(512 if close_browser else 131072)
+                        or not 0<int(lengths[0])<=(512 if close_browser else limit)
                         or self.headers.get('Transfer-Encoding')):
                     self.close_connection=True
                     self._send(400,b'{"ok":false,"error":"invalid_body_length"}','application/json; charset=utf-8')
@@ -20320,6 +20448,13 @@ class Handler(BaseHTTPRequestHandler):
                             "error": "JSON body must be an object"}).encode(),
                 "application/json; charset=utf-8",
             )
+            return
+        if path == "/api/peer-spawn":
+            if not _is_loopback_client(self.client_address[0]) or origin or fetch_site:
+                self._send(403, b'{"error":"request_denied"}', "application/json")
+                return
+            status, result = _peer_spawn(raw, body)
+            self._send(status, json.dumps(result, ensure_ascii=False).encode(), "application/json")
             return
         if close_browser:
             browser_id = body.get("id")
@@ -20995,6 +21130,18 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         # The dashboard only needs its bound address to serve requests.
         TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
+
+    def handle_error(self, request, client_address):
+        # Log client-side write disconnects in one line; keep full tracebacks elsewhere.
+        _, exc, tb = sys.exc_info()
+        if tb is not None and isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            while tb.tb_next is not None:
+                tb = tb.tb_next
+            code = tb.tb_frame.f_code
+            if code.co_name == "write" and os.path.basename(code.co_filename) == "socketserver.py":
+                print(f"[{type(self).__name__}] client disconnected: {type(exc).__name__}", file=sys.stderr, flush=True)
+                return
+        super().handle_error(request, client_address)
 
 
 def main():

@@ -1586,6 +1586,7 @@ def _user_instruction_alternatives():
         if item.get("provider") == "codex" and isinstance(item.get("template"), str):
             sources.add(item["template"].encode())
     blocks = set()
+    sources |= {renderer["before_find_guidance"](source) for source in sources}
     for template in sources:
         for instance in (False, True):
             for project in projects:
