@@ -92,7 +92,7 @@ _read_instance_scope = _SCOPE_API["read_scope"]
 try:
     from dashboard import decode_rate
     from dashboard.network_similarity import similarity
-    from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, terminal_state, turn_outcome, turn_stalls
+    from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, mobile_stickers, spawn_failure, terminal_state, turn_outcome, turn_stalls
     from dashboard.display_cache import (
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
@@ -115,6 +115,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import harness_activity
     import dsh_history
     import hermes_history
+    import mobile_stickers
     import spawn_failure
     import terminal_state
     import turn_outcome
@@ -4158,6 +4159,22 @@ def _stalled_turn_fields(row: dict, now: float) -> dict:
     return fields
 
 
+def _add_open_stickers(rows: list[dict]) -> None:
+    """Put each agent's unanswered stickers on its row. None is unreadable, never zero."""
+    key, column = (("name", "sender_name") if _INSTANCE_SCOPE is None else ("mail_agent_id", "sender_id"))
+    try:
+        with _db() as con:
+            found = mobile_stickers.waiting(con, column)
+    except sqlite3.Error:
+        found = None
+    for row in rows:
+        owner = row.get(key)
+        if found and owner in found:
+            row["open_stickers"] = found[owner]
+        elif row["running"]:
+            row["open_stickers"] = None if found is None or owner is None else {"count": 0, "since": None}
+
+
 @_with_registration_batch
 def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_history: bool = False,
                  rotation_evidence=None) -> list[dict]:
@@ -4411,6 +4428,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             if _INSTANCE_SCOPE is not None:
                 _add_mail_observation(row, None, observed=False)
             rows.append(row)
+    _add_open_stickers(rows)
     record_timing("mail_history")
 
     action_launches = {

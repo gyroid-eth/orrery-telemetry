@@ -91,6 +91,14 @@ def page(db, *, summary=False, before=0):
                 before=items[-1]['revision'] if len(rows)>limit else None)
 
 
+def waiting(db, column):
+    """{sender: {count, since}} of unanswered stickers, by 'sender_id' or 'sender_name'."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sticker_requests'").fetchone():
+        return {}
+    return {sender: {'count': count, 'since': since} for sender, count, since in db.execute(
+        f'SELECT s.{column},count(*),min(s.created)' + _CURRENT + f" AND s.state='pending' GROUP BY s.{column}")}
+
+
 def resolve(read_db, action, value, deliver):
     validate(action, value)
     op = uuid.UUID(value['operation_id']).hex
