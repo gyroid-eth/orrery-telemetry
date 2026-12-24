@@ -50,11 +50,12 @@ def closed(request, monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_resume_registration", lambda *_a: {"agent_name": NAME, "agent_id": 73, "program": program, "project_key": "/p"})
     monkeypatch.setattr(server, "_permission_resume_material", lambda *_a, **_k: (
         None, None, world.state, None, {"base": "default", "tools": {"mcp": ["fixture"]}}, "/work/folder"))
-    monkeypatch.setattr(server, "_native_resume_material", lambda *_a, **_k: (None, None, {}))
+    monkeypatch.setattr(server, "_native_resume_material", lambda *_a, **_k: (None, None, {"backend_id": "local"}))
     monkeypatch.setattr(child_resume, "native_approval", lambda _document: "workspace-write")
     monkeypatch.setattr(server, "_codex_child_launch_flags", lambda *, standalone: "" if standalone else "--ask-for-approval never")
     monkeypatch.setattr(server, "_spawn_catalog_providers", lambda: [{"id": "local", "models": [
-        {"id": "next", "url_key": "a" * 64, "context": 64_000}]}])
+        {"id": "next", "url_index": 1, "url_key": "b" * 64, "context": 32_000},
+        {"id": "next", "url_index": 0, "url_key": "a" * 64, "context": 64_000}]}])
     monkeypatch.setattr(server, "_set_claude_mail_retired", lambda _name, _row, *, retired: world.mail.append(retired))
     monkeypatch.setattr(server, "_register_claude_resume", lambda _name, row, token: world.mail.append((row["program"], row["model"], token)))
     monkeypatch.setattr(server, "do_resume", lambda name, **_k: world.resumed.append(name) or {"ok": True})
@@ -89,7 +90,7 @@ def test_every_harness_continues_on_every_other_with_its_own_identity(closed, ta
     result = closed.switch(target)
     assert result["ok"], result
     launch, = closed.spawned
-    assert launch["switch"] == server._Switch(TOKEN) and launch["name"] == NAME and launch["parent"] == "ParentAgent"
+    assert launch["switch"] == server._Switch(TOKEN, "old task") and launch["name"] == NAME and launch["parent"] == "ParentAgent"
     assert launch["dir"] == "/work/folder" and launch["tools"] == {"mcp": ["fixture"]} and launch["worktree"] is False
     assert closed.mail == [False] and closed.resumed == []
     kept, = server.past_conversations(NAME)
@@ -111,11 +112,112 @@ def test_a_failed_start_puts_everything_back(closed):
 def test_looking_first_names_what_changes_and_starts_nothing(closed):
     looser = closed.program != "codex-cli"  # A child of Codex never asks; the others do.
     result = closed.switch(check_only=True)
-    assert result == {"ok": True, "past": [], "window": 200_000, "changes": [
-        {"code": "reservations", "count": 1}, *([{"code": "no_approval"}] if looser else [])]}
+    assert result == {"ok": True, "past": [], "window": 200_000, "held": None, "same": closed.program == "codex-cli", "changes": [
+        {"code": "reservations", "count": 1}, *([{"code": "no_approval"}] if looser else []),
+        *([{"code": "no_sandbox"}] if closed.program == "dsh" else [])]}
     assert closed.switch("dsh", check_only=True)["changes"] == [{"code": "reservations", "count": 1}]
     assert closed.switch("dsh", check_only=True)["window"] == 64_000
     assert closed.spawned == closed.mail == [] and {path: path.read_bytes() for path in closed.runtime.rglob("*.json")} == closed.records
+
+
+@pytest.mark.parametrize("sandbox", ["on", "off"])
+def test_every_guard_that_would_be_lost_is_named(closed, monkeypatch, sandbox):
+    """A child of Codex never asks. With the sandbox for children on, that sandbox is its only guard."""
+    monkeypatch.setenv("AGENTSTACK_CHILD_SANDBOX", sandbox)
+    boxed = sandbox == "on" and closed.program != "hermes" or closed.program == "dsh"
+    asks = closed.program != "codex-cli"
+    loose = [item["code"] for item in closed.switch("dsh", check_only=True, dsh_approval_mode="danger-full-access")["changes"][1:]]
+    assert loose == ["no_approval"] * asks + ["no_sandbox"] * boxed
+    assert closed.switch("dsh", check_only=True)["changes"][1:] == []
+    closed.switch("dsh")
+    assert closed.spawned[0].get("dsh_approval_mode") == ("workspace-write" if asks or boxed else None)
+    to_codex = [item["code"] for item in closed.switch("codex", check_only=True)["changes"][1:]]
+    assert to_codex == ["no_approval"] * asks + ["no_sandbox"] * (boxed and sandbox == "off")
+
+
+def test_the_mail_list_keeps_what_the_agent_was_asked_to_do(closed):
+    closed.switch("codex")
+    assert closed.spawned[0]["switch"].about == "old task"
+
+
+def test_a_phone_names_a_local_server_by_its_place_only(closed, monkeypatch):
+    monkeypatch.delitem(TARGETS["dsh"], "url_key")
+    assert closed.switch("dsh", check_only=True)["window"] == 64_000
+    closed.switch("dsh")
+    assert (closed.spawned[0]["url_index"], closed.spawned[0]["url_key"]) == (0, "a" * 64)
+
+
+HOME = {"claude-code": "claude", "codex-cli": "codex"}
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_only_the_same_cli_and_provider_can_reopen_the_conversation(closed, target):
+    assert closed.switch(target, check_only=True)["same"] is (HOME.get(closed.program, closed.program) == target)
+    assert closed.switch(target, check_only=True, provider="another-provider").get("same") is not True
+
+
+def test_dsh_with_another_approval_setting_starts_anew(closed):
+    look = closed.switch("dsh", check_only=True, dsh_approval_mode="danger-full-access")
+    assert look["same"] is False
+
+
+@pytest.mark.parametrize("arrived", [True, False])
+def test_the_whole_conversation_is_reopened_and_then_the_message_is_sent(closed, monkeypatch, arrived):
+    opened, said = [], []
+    monkeypatch.setattr(server, "_jump_with_model", lambda name, _module, model, *, say, **choice: (
+        opened.append((name, model, choice)), said.append((name, say))) and {"ok": True, "arrived": arrived})
+    result = closed.switch("dsh", whole=True, effort="high")
+    assert result == {"ok": True, "arrived": arrived} and said == [(NAME, "go on")]
+    assert opened == [(NAME, "next", {"open_terminal": False, "effort": "high", "url_key": "a" * 64})]
+    assert closed.spawned == closed.mail == [] and server.past_conversations(NAME) == []
+    assert {path: path.read_bytes() for path in closed.runtime.rglob("*.json")} == closed.records
+
+
+def test_a_reopening_that_fails_goes_back_to_the_model_it_had(closed, monkeypatch):
+    answers = [{"ok": False, "error": "fixture failure"}, RuntimeError("closed again"),
+               {"ok": False, "error": "unknown", "resume_confirmation_pending": True}]
+
+    def jump(*_a, **_k):
+        if isinstance(answer := answers.pop(0), Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(server, "_jump_with_model", jump)
+    for reason in ("fixture failure", "closed again"):
+        assert closed.switch(whole=True)["error"] == f"{reason}. {NAME} is back on its earlier conversation"
+        assert closed.resumed == [NAME]
+        closed.resumed.clear()
+    assert closed.switch(whole=True)["error"] == "unknown" and closed.resumed == []  # It may be open already.
+
+
+@pytest.mark.parametrize("answers, arrived, typed", [
+    ([None], True, 1), (["The agent is busy.", None], True, 2),
+    (["The effort command was sent, but the agent did not confirm it."], False, 1)])
+def test_a_message_is_typed_until_it_is_accepted_and_never_twice(monkeypatch, answers, arrived, typed):
+    calls = []
+    monkeypatch.setattr(server, "_agent_program", lambda _name: "codex-cli")
+    monkeypatch.setattr(server, "_tmux", lambda _args: "%7\n")
+    monkeypatch.setattr(server, "_tmux_run", lambda *_a, **_k: None)
+    monkeypatch.setattr(server, "_has_session", lambda _name: True)
+    monkeypatch.setattr(server.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(server, "_runtime_tmux_api", lambda: {
+        "submit_terminal_text": lambda _run, admit, pane, text, **_k: calls.append((admit(), pane, text)) or answers.pop(0)})
+    assert server._say(NAME, "go on") is arrived and calls == [(True, "%7", "go on")] * typed
+
+
+def test_a_cli_that_closes_again_is_a_failed_start(monkeypatch):
+    monkeypatch.setattr(server, "_agent_program", lambda _name: "claude-code")
+    monkeypatch.setattr(server, "_tmux", lambda _args: "")
+    monkeypatch.setattr(server, "_tmux_run", lambda *_a, **_k: None)
+    monkeypatch.setattr(server, "_has_session", lambda _name: False)
+    with pytest.raises(RuntimeError, match="closed again"):
+        server._say(NAME, "go on")
+
+
+@pytest.mark.parametrize("model, size", [
+    ("claude-sonnet-5-6", 1_000_000), ("claude-opus-4-8", 1_000_000), ("claude-haiku-4-5", 200_000), ("claude-opus-4-6", 200_000),
+    ("gemini-next", 1_048_576), ("gpt-6.3-astra", 258_400), ("gpt-5.6-luna", 258_400), ("gpt-next", 200_000), ("anything-else", 200_000)])
+def test_an_unknown_model_counts_as_small(model, size):
+    assert server._window(model) == size
 
 
 def test_mail_that_arrived_while_it_was_closed_is_mentioned(closed):
@@ -194,7 +296,26 @@ def test_find_knows_the_name_of_a_conversation_held_before(tmp_path):
     assert "remember the orchid" in result.stdout, result
 
 
+@pytest.mark.parametrize("seen, sent", [("", 1), ("a" * 32, 2)])
+def test_the_command_changes_exactly_what_it_looked_at(seen, sent):
+    calls, result = the_command([{"ok": bool(seen), **({"seen": seen} if seen else {"error": "busy"})}, {"ok": True, "result": "restarted"}][:sent])
+    assert result.returncode == (0 if seen else 1), result
+    assert calls[0][1]["value"]["check_only"] is True and len(calls) == sent
+    if seen:
+        assert calls[1][1]["value"] == {"provider": "local", "harness": "dsh", "model": "next", "url_index": 0, "seen": seen}
+        assert json.loads(result.stdout)["result"] == "restarted"
+    else:
+        assert json.loads(result.stdout)["error"] == "busy"
+
+
 def test_the_command_asks_the_cockpit():
+    seen, result = the_command([{"ok": True}], "--check-only")
+    assert result.returncode == 0, result
+    assert seen == [("/telemetry/session-action", {"session": NAME, "action": "switch", "api": 60, "expected": {}, "value": {
+        "provider": "local", "harness": "dsh", "model": "next", "url_index": 0, "check_only": True}})]
+
+
+def the_command(answers, *options):
     from http.server import BaseHTTPRequestHandler, HTTPServer
     import threading
     seen = []
@@ -204,16 +325,15 @@ def test_the_command_asks_the_cockpit():
             seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(b'{"ok": true}')
+            self.wfile.write(json.dumps(answers[len(seen) - 1]).encode())
 
         def log_message(self, *_a):
             pass
     with HTTPServer(("127.0.0.1", 0), Cockpit) as cockpit:
-        threading.Thread(target=cockpit.handle_request).start()
+        cockpit.timeout = 10
+        threading.Thread(target=lambda: [cockpit.handle_request() for _ in answers]).start()
         result = subprocess.run([sys.executable, str(Path(server.__file__).resolve().parents[1] / "bin/agentstack-resume"), NAME,
-                                 "--provider", "local", "--harness", "dsh", "--model", "next", "--url-index", "0", "--check-only"],
+                                 "--provider", "local", "--harness", "dsh", "--model", "next", "--url-index", "0", *options],
                                 text=True, capture_output=True, timeout=30,
                                 env={**os.environ, "AGENTSTACK_COCKPIT_PORT": str(cockpit.server_port)})
-    assert result.returncode == 0, result
-    assert seen == [("/telemetry/session-action", {"session": NAME, "action": "switch", "api": 60, "expected": {}, "value": {
-        "provider": "local", "harness": "dsh", "model": "next", "url_index": 0, "check_only": True}})]
+    return seen, result

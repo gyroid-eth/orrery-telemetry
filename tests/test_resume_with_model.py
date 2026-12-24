@@ -55,7 +55,7 @@ def stopped(request, monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_register_claude_resume", lambda _name, row, _token: world.mail.append(row["model"]))
     monkeypatch.setattr(server, "_claude_asks_first", lambda _name: False)
     monkeypatch.setattr(server, "_do_jump", lambda _name, **options: world.resumed.append(
-        (options.get("launch_model"), world.saved().get("model"))) or dict(world.resume))
+        (" ".join(options.get("launch_model", ())) or None, world.saved().get("model"))) or dict(world.resume))
     monkeypatch.setattr(server, "do_spawn", lambda payload, *, model_only: world.spawned.append(payload) or {
         "ok": True, "model": payload["model"], "effort": payload.get("effort", "")})
     catalog = server._standard_catalog_module()
@@ -71,13 +71,38 @@ def test_each_harness_resumes_on_the_chosen_model(stopped):
     assert result["ok"] and result["model"] == "next-model" and "warning" not in result
     assert result["effort"] == "default"
     flagged = stopped.program in FLAGGED  # The others read their saved launch.
-    assert stopped.resumed == [("next-model", None) if flagged else (None, "next-model")]
+    flag = "--model" if stopped.program == "claude-code" else "-m"
+    assert stopped.resumed == [(f"{flag} next-model", None) if flagged else (None, "next-model")]
     assert stopped.spawned[0]["dry_run"] is True and stopped.spawned[0]["standalone"] is True
+
     assert stopped.mail == (["next-model"] if stopped.program == "antigravity" else [])
     if stopped.program in ("dsh", "hermes"):
         saved = stopped.saved()
         assert saved["url_key"] == "old-server" and "effort" not in saved
         assert ("model_switch" in saved) is (stopped.program == "dsh")
+
+
+def test_a_cli_that_closes_before_the_message_leaves_the_launch_as_it_was(stopped, monkeypatch):
+    before = {key: stopped.saved().get(key) for key in ("model", "effort", "url_key")}
+
+    def closed(*_a):
+        raise RuntimeError("closed again")
+    monkeypatch.setattr(server, "_say", closed)
+    with pytest.raises(RuntimeError):
+        server._jump_with_model(stopped.name, child_resume, "next-model", open_terminal=False, say="go on")
+    assert {key: stopped.saved().get(key) for key in before} == before
+
+
+def test_each_harness_takes_the_chosen_effort_and_server(stopped):
+    result = server._jump_with_model(stopped.name, child_resume, "next-model", open_terminal=False, effort="high", url_key="other")
+    assert result["ok"] and result["effort"] == "high"
+    if stopped.program in FLAGGED:
+        assert stopped.resumed[0][0] == {"claude-code": "--model next-model --effort high",
+                                         "codex-cli": "-m next-model -c model_reasoning_effort=high"}[stopped.program]
+    else:
+        assert stopped.saved()["effort"] == "high"
+    if stopped.program in ("dsh", "hermes"):
+        assert stopped.saved()["url_key"] == "other"
 
 
 def test_the_answer_names_an_effort_only_when_the_start_gets_it(stopped, monkeypatch):
@@ -134,6 +159,8 @@ def test_claude_starts_with_the_model(resume, monkeypatch, mail):  # noqa: F811
     assert result["ok"] and result["model"] == "next-model", result
     assert (result.get("resume_mode") == "conversation_only") is not mail
     assert "--model next-model" in launches[0][-1]
+    # Claude may otherwise ask whether to continue from a summary, and wait for an answer.
+    assert "export CLAUDE_CODE_RESUME_TOKEN_THRESHOLD=999999999; " in launches[0][-1]
     assert [args["model"] for method, args in calls if method == "register_agent"] == (["next-model"] if mail else [])
 
 

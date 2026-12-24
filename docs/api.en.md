@@ -64,7 +64,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/portrait` | `name`, `hi` | PNG or fallback SVG |
 | GET | `/assets/<file>` | `.svg` / `.png` basename | static asset |
 | POST | `/api/jump` | `{session, open?, model?, base?, tools?, resume_expected?}` | open / focus / resume action |
-| POST | `/api/exit` | `{session}` | graceful exit action |
+| POST | `/api/exit` | `{session}` | graceful exit action. With `interrupt:false`, a working dsh or Hermes agent is refused instead of interrupted |
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | save or clear a peer agent's role (API 73) |
@@ -805,14 +805,16 @@ With `model`, a stopped child resumes the same conversation under the same name 
 
 `agentstack-resume <name> --provider <provider> --model <model>` continues the conversation on another provider, with the same name, parent, Mail and folder. dsh and Hermes also need `--harness`. `--message` is what to say next. `--check-only` only shows how much would be sent and what would change. An open agent is closed first. The cockpit receives the command (port 8791, or `AGENTSTACK_COCKPIT_PORT`).
 
-- The next model gets the first message and then the newest ones, up to 20% of its window and at most 90 KB. Text that looks like a key becomes `[hidden]`. The rest can be read with `orrery-find --agent <name>`.
-- `changes` lists what changes: `reservations` (file reservations end), `tools` (the chosen tools are not carried over) and `no_approval` (it acts without asking first).
-- An agent that asks before acting starts with the Workspace setting on dsh.
+- When only the model changes, on the same harness and provider, and the conversation fits in 80% of the new model's window, the same conversation is reopened. Nothing is left out (`whole` in the response is `true`). If the length of the conversation or the window is not known, the excerpt below is used.
+- Otherwise the next model gets the first message and then the newest ones, up to 20% of its window and at most 90 KB. Text that looks like a key becomes `[hidden]`. The rest can be read with `orrery-find --agent <name>`.
+- `changes` lists what changes: `reservations` (file reservations end), `tools` (the chosen tools are not carried over), `no_approval` (it acts without asking first), `no_sandbox` (the present sandbox ends, or may end) and `message_unconfirmed` (it changed, but the message may not have arrived; only when the whole conversation is kept).
+- An agent that asks before acting, or has a sandbox, starts with the Workspace setting on dsh.
+- The screens and the command look first with `check_only`, and send the `seen` of that answer with the real request. Without `seen`, or when the conversation, the launch, the target, `changes` or `whole` differ from what was looked at, the request is refused and nothing is closed. When only the number of messages differs, the refusal has `count_only:true` and a new `seen` to send instead.
 - After a failed start the agent is opened again on its earlier conversation. The earlier record is never written to.
-- A working agent is given up to 60 seconds to finish. An agent with a half-written message is not closed.
+- A working agent, or one with a half-written message, is refused and not closed. Its work is not interrupted.
 - Resident agents, and agents whose conversation record cannot be verified, cannot be switched.
 
-`POST /api/switch` is only the start step. It takes `session`, `history_session_id`, the target (`provider`, `harness`, `model`, `effort`, `url_index`, `url_key` and `dsh_approval_mode`, as in `/api/spawn`), `task` and `past` (the messages to carry, as an array). `check_only:true` starts nothing and returns `{ok, changes, past, window}`. An agent that is still open is refused.
+`POST /api/switch` is only the start step. It takes `session`, `history_session_id`, the target (`provider`, `harness`, `model`, `effort`, `url_index`, `url_key` and `dsh_approval_mode`, as in `/api/spawn`), `task` and `past` (the messages to carry, as an array). With `url_index` alone, the matching `url_key` is filled in. `whole:true` reopens the same conversation, sends `task` as a message and returns `arrived`. `check_only:true` starts nothing and returns `{ok, changes, past, window, same, held}`: `same` says that the conversation itself can be reopened, and `held` is the window of the model passed as `held`. An agent that is still open is refused.
 
 ### Approval settings in API 83
 

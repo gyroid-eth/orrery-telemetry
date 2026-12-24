@@ -337,9 +337,17 @@ def test_phone_can_ask_for_another_provider(value, valid):
 
 
 def test_phone_gets_what_would_be_carried_before_and_after_the_change():
-    answer = {'contract': 1, 'epoch': 'a' * 32, 'ok': True, 'kept': 3, 'total': None, 'changes': [{'code': 'tools'}]}
+    answer = {'contract': 1, 'epoch': 'a' * 32, 'ok': True, 'kept': 3, 'total': None, 'changes': [{'code': 'tools'}], 'whole': False, 'seen': 'a' * 16}
     for result in ('checked', 'restarted'):
         assert _session_response({**answer, 'result': result}, 'switch')['kept'] == 3
-    for wrong in ({'result': 'exited'}, {'result': 'checked', 'kept': '3'}, {'result': 'checked', 'path': '/x'}):
+    for wrong in ({'result': 'exited'}, {'result': 'checked', 'kept': '3'}, {'result': 'checked', 'whole': 1}, {'result': 'checked', 'seen': 1}, {'result': 'checked', 'path': '/x'}):
         with pytest.raises(InputUnavailable):
             _session_response({**answer, **wrong}, 'switch')
+
+
+def test_phone_learns_that_only_the_count_changed():
+    refusal = {'contract': 1, 'epoch': 'a' * 32, 'ok': False, 'error': 'Check again', 'count_only': True, 'seen': 'a' * 32}
+    assert _session_response(refusal, 'switch') == refusal
+    for wrong in ({'count_only': False}, {'seen': 1}, {'path': '/x'}):
+        with pytest.raises(InputUnavailable):
+            _session_response({**refusal, **wrong}, 'switch')

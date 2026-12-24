@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Resume a stopped child through the dashboard API; never preregister it.
-
-With --provider, continue an agent, stopped or not, under the same name on another provider."""
+"""Resume a stopped child through the dashboard API; never preregister it. With --provider, continue any agent on another one."""
 import argparse
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -47,6 +46,12 @@ def main():
             port, path = int(os.environ.get("AGENTSTACK_COCKPIT_PORT", "8791")), "/telemetry/session-action"
         if not 1 <= port <= 65535:
             raise ValueError("AGENTSTACK_PORT must be a valid port")
+        if args.provider and not args.check_only:  # Change exactly what a look finds, or nothing.
+            look = subprocess.run([sys.executable, *sys.argv, "--check-only"], stdout=subprocess.PIPE, text=True).stdout
+            value["seen"] = json.loads(look or "{}").get("seen")
+            if not value["seen"]:
+                print(look, end="")
+                return 1
         req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
             data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
         try:

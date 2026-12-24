@@ -3347,6 +3347,7 @@ def _codex_saved_permission_tools(directory, name, state):
     return {"base": base, "tools": {}} if base else None
 
 
+_CLAUDE_KEEP_ALL = "export CLAUDE_CODE_RESUME_TOKEN_THRESHOLD=999999999; "  # Else it may ask to continue from a summary.
 _CLAUDE_DEFAULT_LAUNCH = "permission-default-"
 
 
@@ -7218,7 +7219,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
             allowed = _child_tools_module().claude_chrome_allowed_tools()
             inner += ' --allowed-tools ' + shlex.quote(','.join(allowed))
     if launch_model:
-        inner += f" --model {shlex.quote(launch_model)}"
+        inner = _CLAUDE_KEEP_ALL + inner + " " + shlex.join(launch_model)
 
     mail_was_retired = False
     mail_restore_attempted = False
@@ -7229,7 +7230,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
     try:
         registration, token, child_state = _claude_resume_material(session)
         if launch_model:
-            registration = {**registration, "model": launch_model}
+            registration = {**registration, "model": launch_model[1]}
         legacy = child_state is not None and "_legacy_sha256" in child_state
         if child_state is not None:
             module = _child_resume_module()
@@ -8169,12 +8170,12 @@ def _launch_claude_conversation(session: str, sid: str, path: str, cwd: str, rea
                 index = flags.index("--settings")
                 settings.update(json.loads(flags[index + 1]))
                 flags = flags[:index] + flags[index + 2:]
-            command = [ABS_CLAUDE, "--resume", sid, "-n", session, *(["--model", launch_model] if launch_model else []),
+            command = [ABS_CLAUDE, "--resume", sid, "-n", session, *(launch_model or ()),
                        "--strict-mcp-config", "--mcp-config", config,
                        "--settings", json.dumps(settings, separators=(",", ":")), *flags,
                        *(["--chrome"] if chrome else []), "--append-system-prompt", prompt]
             _resume_windows_interop(environment, spec)
-            inner = ('unset CHILD_REGISTRATION_TOKEN PARENT_AGENT CLAUDE_CHILD_MCP_CONFIG '
+            inner = ((_CLAUDE_KEEP_ALL if launch_model else '') + 'unset CHILD_REGISTRATION_TOKEN PARENT_AGENT CLAUDE_CHILD_MCP_CONFIG '
                      'AGENTSTACK_CLAUDE_LAUNCH_ID MCP_AGENT_MAIL_TOKEN; '
                      'export PATH="$HOME/.local/bin:$PATH"; ' +
                      ''.join(f"export {key}={shlex.quote(value)}; " for key, value in environment.items()) +
@@ -9533,8 +9534,8 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
         f'export AGENTSTACK_CODEX_LAUNCH_ORIGIN={shlex.quote(launch_origin)}; '
     )
     if launch_model:
-        launch_prefix += f'export AGENTSTACK_CODEX_MODEL={shlex.quote(launch_model)}; '
-        launch_flags += f' -m {shlex.quote(launch_model)}'
+        launch_prefix += f'export AGENTSTACK_CODEX_MODEL={shlex.quote(launch_model[1])}; '
+        launch_flags += ' ' + shlex.join(launch_model)
     if launch_origin == "child":
         generation = _child_resume_module().tools_change_generation()
         if generation:
@@ -13330,11 +13331,11 @@ def _apply_native_effort(session, kind, value, expected):
             "revision": written["revision"]}
 
 
-def _launch_model_choice(session, state, document, model):
+def _launch_model_choice(session, state, document, model, effort=None, url_key=None):
     """Check a stopped agent's next model exactly as New agent does, without launching."""
     program = state["program"]
     fields = {"model": model, "provider": "gemini" if program == "antigravity" else
-              "codex" if program in _CODEX_PROGRAMS else "claude"}
+              "codex" if program in _CODEX_PROGRAMS else "claude", **({"effort": effort} if effort else {})}
     native = program in harness_runtime.HARNESSES
     if native:
         fields.update(provider=document["backend_id"], harness=program, dir=document["cwd"])
@@ -13344,7 +13345,7 @@ def _launch_model_choice(session, state, document, model):
         rows = [row for provider in catalog if provider.get("id") == fields["provider"]
                 for row in provider.get("models") or [] if row.get("id") == model and row.get("url_key")]
         if rows:
-            row = next((row for row in rows if row["url_key"] == document.get("url_key")), rows[0])
+            row = next((row for row in rows if row["url_key"] == (url_key or document.get("url_key"))), rows[0])
             fields.update(url_index=row["url_index"], url_key=row["url_key"])
     checked = do_spawn({**fields, "standalone": True, "task": "model check", "dry_run": True}, model_only=True)
     if not checked.get("ok"):
@@ -13374,7 +13375,7 @@ def _claude_asks_first(session):
     return False
 
 
-def _jump_with_model(session, module, model, *, open_terminal):
+def _jump_with_model(session, module, model, *, open_terminal, say=None, **choice):
     """Resume a stopped agent's conversation, under the same name, on another model of its harness."""
     runtime, found = Path(RUNTIME_DIR), lookup_agent(session)
     state = _card_private_mapping(runtime / "child-agents" / f"{session}.json")
@@ -13386,22 +13387,26 @@ def _jump_with_model(session, module, model, *, open_terminal):
     if capability != "ready":
         return _resume_unavailable(capability)
     document = module.native_resume_input(runtime, state) if program in harness_runtime.HARNESSES else {}
-    chosen = _launch_model_choice(session, state, document, model)
+    chosen = _launch_model_choice(session, state, document, model, **choice)
     if program == "antigravity":  # Its resume only authenticates the Mail row, and keeps the old model name.
         row = _resume_registration(session, {program})
         _register_claude_resume(session, {**row, "model": chosen["model"]}, state["registration_token"])
     previous = module.set_launch_model(runtime, session, chosen["model"], effort=chosen["effort"],
                                        connection=chosen.get("connection"))
-    flag = {} if document or program == "antigravity" else {"launch_model": chosen["model"]}
+    effort = choice.get("effort")
+    flag = {} if document or program == "antigravity" else {"launch_model": (
+        ["-m", chosen["model"], *(["-c", f"model_reasoning_effort={effort}"] if effort else [])] if program in _CODEX_PROGRAMS
+        else ["--model", chosen["model"], *(["--effort", effort] if effort else [])])}
     result = {}
     try:
-        result = _do_jump(session, open_terminal=open_terminal, **flag)
+        opened = _do_jump(session, open_terminal=open_terminal, **flag)
+        result = {**opened, **({"arrived": _say(session, say)} if say and opened.get("ok") else {})}
     finally:  # An unconfirmed start may be open on the new model.
         if previous and not (result.get("ok") or result.get("resume_confirmation_pending")):
             module.set_launch_model(runtime, session, **previous)
     if result.get("ok"):
         # Claude and Codex get only the model as a flag, so their CLI picks the effort.
-        result.update(model=chosen["model"], effort="default" if flag else chosen["effort"] or "default")
+        result.update(model=chosen["model"], effort=(effort if flag else chosen["effort"]) or "default")
         if program in {"claude", "claude-code"} and _claude_asks_first(session):
             result["warning"] = "; ".join(filter(None, (
                 result.get("warning"), "Permissions are now in manual mode: the agent stops and asks before edits and commands")))
@@ -15814,6 +15819,7 @@ _CLAUDE_CHROME_DEVICE_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 class _Switch:
     """The owner credential of the stopped agent whose name and Mail row the next launch keeps."""
     token: str
+    about: str = ""
 
 
 def past_conversations(name):
@@ -15832,11 +15838,18 @@ def _launch_records(name, agent_id):
             "codex-launch.json": Path(CODEX_LAUNCH_DIR) / f"{agent_id}.json"}
 
 
-def _asks_first(program, parent, approval):
-    """Whether a launch with these settings asks the person before it acts."""
-    if program in _CODEX_PROGRAMS:
-        return "--ask-for-approval never" not in _codex_child_launch_flags(standalone=not parent)
-    return program != "dsh" or approval != "danger-full-access"
+def _guards(program, parent, approval):
+    """What holds a launch with these settings back before it acts: a question to the person, a sandbox."""
+    codex = program in _CODEX_PROGRAMS
+    box = _ego_launch_sandboxes(standalone=not parent, dsh_approval_mode=approval)["codex" if codex else program]
+    asks = "--ask-for-approval never" not in _codex_child_launch_flags(standalone=not parent) if codex else box != "danger-full-access"
+    return asks, box not in ("off", "local", "inherit", "danger-full-access")
+
+
+def _window(model):
+    """The window its CLI reports for a cloud model. One that is not known here counts as small."""
+    known = ((r"claude-(fable|sonnet|haiku|opus)-5|claude-opus-4-[78]", 1_000_000), (r"gemini-", 1_048_576), (r"gpt-(5\.6|6)", 258_400))
+    return next((size for name, size in known if re.match(name, model)), 200_000)
 
 
 def _switch_plan(body, row, registration, live):
@@ -15851,10 +15864,18 @@ def _switch_plan(body, row, registration, live):
         spec = state["spawn_tools"]
         cwd = _codex_meta(row["transcript_path"])[1] if program in _CODEX_PROGRAMS else _transcript_cwd(row["transcript_path"])
     parent = state.get("parent_agent")  # An agent that a person started has none.
-    approval = (_child_resume_module().native_approval(_native_resume_material(name, program, allow_active=bool(live))[2])
-                if program == "dsh" else None)
-    launch = {**{key: body[key] for key in ("provider", "harness", "model", "effort", "url_index", "url_key",
-                                           "dsh_approval_mode") if key in body},
+    document = _native_resume_material(name, program, allow_active=bool(live))[2] if program in harness_runtime.HARNESSES else {}
+    approval = _child_resume_module().native_approval(document) if program == "dsh" else None
+    # The same CLI and provider can reopen the conversation itself, so nothing of it has to be left out.
+    home = document.get("backend_id") or ("gemini" if program == "antigravity" else "codex" if program in _CODEX_PROGRAMS else "claude")
+    same = home == body["provider"] and (not document or body.get("harness") == program) and body.get("dsh_approval_mode", approval) == approval
+    models = [] if body["provider"] in ("claude", "codex", "gemini") else [
+        model for row in _spawn_catalog_providers() if row["id"] == body["provider"] for model in row.get("models", ())]
+    # A phone is told only which server it is (url_index), not that server's key.
+    known = "url_key" if "url_key" in body else "url_index"
+    chosen = next((model for model in models if model["id"] == body["model"] and model.get(known) == body.get(known)), {})
+    launch = {**{key: item for key in ("provider", "harness", "model", "effort", "url_index", "url_key", "dsh_approval_mode")
+                 if (item := body.get(key, chosen.get(key) if key == "url_key" else None)) is not None},
               **({"parent": parent} if parent else {"standalone": True}), "task": body.get("task") or "-",
               "name": name, "dir": cwd, "worktree": False, "headless": True,
               "switch": _Switch(state["registration_token"]), "tools": spec["tools"],
@@ -15862,8 +15883,8 @@ def _switch_plan(body, row, registration, live):
     # Every earlier message loses what looks like a key before another provider sees it.
     hide = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/orrery-find"))["clean"]
     launch["task"] += "\n\n".join(map(hide, body.get("past") or ()))
-    asked = _asks_first(program, parent, approval)
-    if asked and body.get("harness") == "dsh":
+    guards = _guards(program, parent, approval)
+    if any(guards) and body.get("harness") == "dsh":
         launch.setdefault("dsh_approval_mode", "workspace-write")
     planned = do_spawn({**launch, "dry_run": True})
     lost = spec.get("claude_chrome") is True
@@ -15877,13 +15898,27 @@ def _switch_plan(body, row, registration, live):
         held = con.execute("SELECT count(*) FROM file_reservations WHERE agent_id=? AND released_ts IS NULL AND expires_ts>?",
                            (registration["agent_id"], datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))).fetchone()[0]
     changes = [*([{"code": "reservations", "count": held}] if held else []), *([{"code": "tools"}] if lost else []),
-               *([{"code": "no_approval"}] if asked and not _asks_first(target, parent, launch.get("dsh_approval_mode", "danger-full-access"))
-                 else [])]
-    models = [] if body["provider"] in ("claude", "codex", "gemini") else [
-        model for row in _spawn_catalog_providers() if row["id"] == body["provider"] for model in row.get("models", ())]
-    window = 200_000 if not models else next((model.get("context") for model in models if model["id"] == body["model"]
-                                              and model.get("url_key") == body.get("url_key")), None)
-    return launch, changes, window
+               *({"code": code} for code, had, has in zip(("no_approval", "no_sandbox"), guards,
+                                                          _guards(target, parent, launch.get("dsh_approval_mode"))) if had and not has)]
+    return launch, {"changes": changes, "window": chosen.get("context") if models else _window(body["model"]), "same": same}
+
+
+def _say(name, text):
+    """Type the person's message into the agent that was just opened. False when it may not have arrived."""
+    program, where, deadline = _agent_program(name), ["display-message", "-t", f"={name}:", "-p", "#{pane_id}"], time.monotonic() + 30
+    _tmux_run(["set-option", "-t", f"={name}:", "@orrery-resumed", "1"], capture_output=True)
+    pane = _tmux(where).strip()
+    while time.monotonic() < deadline and _has_session(name):
+        error = _runtime_tmux_api()["submit_terminal_text"](
+            lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
+            lambda: _tmux(where).strip() == pane, pane, text,
+            activity=lambda screen: harness_activity.parse_activity(screen, program))
+        if not error or "was sent" in error:  # Never type it twice.
+            return not error
+        time.sleep(1)
+    if not _has_session(name):
+        raise RuntimeError("The agent closed again as soon as it opened on this model")
+    return False
 
 
 def _settle_switch(past, *, started):
@@ -15920,7 +15955,7 @@ def do_switch(body: dict) -> dict:
         return {"ok": False, "error": "This agent is not registered"}
     module = _child_resume_module()
     with contextlib.nullcontext() if check else module.tools_change_lock(Path(RUNTIME_DIR), name):
-        deadline = time.monotonic() + 10  # An exit is confirmed a moment before its terminal is gone.
+        deadline = time.monotonic() + 60  # An exit is confirmed before its terminal is gone, well before on a busy PC.
         while not check and _child_session_live(name, module.boot_time()) is not False:
             if time.monotonic() > deadline:
                 return {"ok": False, "error": f"{name} is still open. Exit it first"}
@@ -15931,33 +15966,41 @@ def do_switch(body: dict) -> dict:
         if body.get("history_session_id") != row.get("history_session_id"):
             return {"ok": False, "error": "The conversation changed. Refresh to continue"}
         try:
-            launch, changes, window = _switch_plan(body, row, registration, live)
+            launch, look = _switch_plan(body, row, registration, live)
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
             return {"ok": False, "error": str(error) if isinstance(error, ValueError) else "The saved launch settings are unavailable"}
         if check:
-            return {"ok": True, "changes": changes, "past": past_conversations(name), "window": window}
-        with _db() as con:
-            registration["model"], registration["task_description"], closed = con.execute(
-                "SELECT model, task_description, retired_at FROM agents WHERE id=?", (registration["agent_id"],)).fetchone()
-            missed = con.execute("SELECT count(*) FROM message_recipients r JOIN messages m ON m.id=r.message_id WHERE r.agent_id=? "
-                                 "AND r.read_ts IS NULL AND m.created_ts>=?", (registration["agent_id"], closed)).fetchone()[0]
-        if missed:  # Nobody was there to be told.
-            launch["task"] += f"\n\n{missed} Mail message(s) arrived while you were closed. Read them with the ORRERY Mail fetch_inbox tool."
-        past = Path(RUNTIME_DIR) / "child-agents" / f"{name}.past" / f"{time.time_ns():020d}"
-        past.parent.mkdir(mode=0o700, exist_ok=True)
-        past.mkdir(mode=0o700)
-        for label, path in _launch_records(name, registration["agent_id"]).items():
-            if path.is_file():
-                module._atomic_bytes(past / label, path.read_bytes())
-        module._atomic_json(past / "conversation.json", {
-            **{key: row.get(key) for key in ("history_binding", "history_session_id", "transcript_path", "history_workspace")},
-            "program": registration["program"], "model": registration["model"]})
-        module._atomic_json(past / "registration.json", registration)
-        _set_claude_mail_retired(name, registration, retired=False)  # The Antigravity launcher does not do this itself.
-        result = do_spawn(launch)
-        _settle_switch(past, started=result.get("ok") is True)
-        if result.get("ok"):
-            return {**result, "changes": changes}
+            return {"ok": True, **look, "past": past_conversations(name), "held": _window(body["held"]) if body.get("held") else None}
+        if body.get("whole") is True:
+            try:
+                result = _jump_with_model(name, module, body["model"], open_terminal=False, say=body["task"],
+                                          effort=body.get("effort"), url_key=launch.get("url_key"))
+            except (OSError, RuntimeError, ValueError) as error:
+                result = {"ok": False, "error": str(error)}
+        else:
+            with _db() as con:
+                registration["model"], registration["task_description"], closed = con.execute(
+                    "SELECT model, task_description, retired_at FROM agents WHERE id=?", (registration["agent_id"],)).fetchone()
+                missed = con.execute("SELECT count(*) FROM message_recipients r JOIN messages m ON m.id=r.message_id WHERE r.agent_id=? "
+                                     "AND r.read_ts IS NULL AND m.created_ts>=?", (registration["agent_id"], closed)).fetchone()[0]
+            launch["switch"] = _Switch(launch["switch"].token, registration["task_description"])
+            if missed:  # Nobody was there to be told.
+                launch["task"] += f"\n\n{missed} Mail message(s) arrived while you were closed. Read them with the ORRERY Mail fetch_inbox tool."
+            past = Path(RUNTIME_DIR) / "child-agents" / f"{name}.past" / f"{time.time_ns():020d}"
+            past.parent.mkdir(mode=0o700, exist_ok=True)
+            past.mkdir(mode=0o700)
+            for label, path in _launch_records(name, registration["agent_id"]).items():
+                if path.is_file():
+                    module._atomic_bytes(past / label, path.read_bytes())
+            module._atomic_json(past / "conversation.json", {
+                **{key: row.get(key) for key in ("history_binding", "history_session_id", "transcript_path", "history_workspace")},
+                "program": registration["program"], "model": registration["model"]})
+            module._atomic_json(past / "registration.json", registration)
+            _set_claude_mail_retired(name, registration, retired=False)  # The Antigravity launcher does not do this itself.
+            result = do_spawn(launch)
+            _settle_switch(past, started=result.get("ok") is True)
+        if result.get("ok") or result.get("resume_confirmation_pending"):
+            return result
         back = do_resume(name, open_terminal=False).get("ok") is True
         after = f"{name} is back on its earlier conversation" if back else f"Resume {name} to return to its earlier conversation"
         return {**result, "error": f"{str(result.get('error')).partition('; child registration')[0]}. {after}"}
@@ -16585,7 +16628,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             return {"ok": False,
                     "error": "no available agent name could be verified"}
 
-    task_short = task[:80]
+    task_short = switch.about if switch else task[:80]
 
     # 1) Always send an explicit hyphenated request name.  The response name
     # is authoritative and may be separator-less on a local patched server.
@@ -17281,7 +17324,7 @@ def _pane_agent_process(session: str, ps_output: str | None = None) -> str:
     return ""
 
 
-def do_exit(session: str, *, history_session_id=_TOOLS_UNSET, expected_start=_TOOLS_UNSET) -> dict:
+def do_exit(session: str, *, history_session_id=_TOOLS_UNSET, expected_start=_TOOLS_UNSET, interrupt=True) -> dict:
     if history_session_id is _TOOLS_UNSET:
         try:
             return _do_exit(session, **({"expected_start": expected_start} if expected_start is not _TOOLS_UNSET else {}))
@@ -17300,7 +17343,7 @@ def do_exit(session: str, *, history_session_id=_TOOLS_UNSET, expected_start=_TO
                 return {"ok": False, "error": _PERMISSION_HISTORY_UNVERIFIED}
             program, provider, _state, record, saved, _cwd = _permission_resume_material(
                 session, history_session_id, live=live)
-            result = _do_exit(session, sessions=sessions, verified_program=program,
+            result = _do_exit(session, sessions=sessions, verified_program=program, interrupt=interrupt,
                               **({"expected_start": expected_start} if expected_start is not _TOOLS_UNSET else {}))
             if (result.get("ok") and provider == "claude" and saved.get("launch_id") == _CLAUDE_DEFAULT_LAUNCH
                     and not os.path.lexists(record)):
@@ -17360,7 +17403,7 @@ def _write_exit_refusal_frame(session, reason, frame, *, harness=None):
                                      log_label="Exit refused")
 
 
-def _do_exit(session: str, *, sessions=None, verified_program=None, expected_start=_TOOLS_UNSET) -> dict:
+def _do_exit(session: str, *, sessions=None, verified_program=None, expected_start=_TOOLS_UNSET, interrupt=True, menu=True) -> dict:
     """running/finished エージェントに `/exit` を送り、Claude を graceful exit させる。
 
     安全弁:
@@ -17473,25 +17516,23 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
     if pane_cmd in _SHELL_PROCS and target["category"] == "finished" and not agent_proc:
         return {"ok": False, "error": "The agent has already exited. Close the remaining shell from its terminal."}
     interrupt_key = None
-    if verified_program in harness_runtime.HARNESSES:
+    if interrupt and verified_program in harness_runtime.HARNESSES:
         interrupt_key = "C-c" if program == "hermes" else "Escape"
     tmux_api = _runtime_tmux_api()
-    def submit_exit():
-        return tmux_api['submit_terminal_exit'](
-            lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
-            lambda: observed_target() == observed and same_launch(), pane, interrupt_key=interrupt_key,
-            activity=lambda screen: harness_activity.parse_activity(screen, program),
-            on_refusal=lambda reason, frame: _write_exit_refusal_frame(
-                session, reason, frame, harness=program))
-
-    error, interrupted = submit_exit()
-    if program in {"claude", "claude-code"} and error and error == tmux_api.get('EXIT_INPUT_UNCONFIRMED'):
+    error, interrupted = tmux_api['submit_terminal_exit'](
+        lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
+        lambda: observed_target() == observed and same_launch(), pane, interrupt_key=interrupt_key,
+        activity=lambda screen: harness_activity.parse_activity(screen, program),
+        on_refusal=lambda reason, frame: _write_exit_refusal_frame(
+            session, reason, frame, harness=program))
+    if menu and program in {"claude", "claude-code"} and error and error == tmux_api.get('EXIT_INPUT_UNCONFIRMED'):
         # Claude opens this menu by itself when a limit is reached. Escape only closes it and keeps a draft.
-        menu = _tmux_run(['capture-pane', '-p', '-t', pane], timeout=3, capture_output=True, text=True)
-        if (terminal_state.claude_limit_menu(menu.stdout or "") and observed_target() == observed and same_launch()
+        screen = _tmux_run(['capture-pane', '-p', '-t', pane], timeout=3, capture_output=True, text=True)
+        if (terminal_state.claude_limit_menu(screen.stdout or "") and observed_target() == observed and same_launch()
                 and not _tmux_run(['send-keys', '-t', pane, 'Escape'], timeout=3).returncode):
             time.sleep(1)
-            error, interrupted = submit_exit()
+            return _do_exit(session, sessions=sessions, verified_program=verified_program, expected_start=expected_start,
+                            interrupt=interrupt, menu=False)
     if error:
         if (program.startswith("antigravity")
                 and error == tmux_api['EXIT_INPUT_UNCONFIRMED']):
@@ -20747,7 +20788,7 @@ class Handler(BaseHTTPRequestHandler):
             if "history_session_id" in body and body.get("runtime_mode") not in (None, "legacy"):
                 result = {"ok": False, "error": "Permission changes require a standard CLI agent"}
             else:
-                result = do_exit(session, **{key: body[key] for key in ("history_session_id", "expected_start") if key in body})
+                result = do_exit(session, **{key: body[key] for key in ("history_session_id", "expected_start", "interrupt") if key in body})
         elif path == "/api/annotate":
             # 役割ラベルの upsert/削除。name は session でも name でも受ける。
             nm = body.get("name") or body.get("session") or ""
