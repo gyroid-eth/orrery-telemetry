@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
+import sys
 
 import pytest
 
 from dashboard import server
 from claude_resume_harness import StandInMail, mail, run_resumed
-from test_claude_resume_mail import NAME, ROOT, child, resume
+from test_claude_resume_mail import NAME, ROOT, SID, child, resume
 
 
 def session_start_models(launches, tmp_path, mail):
@@ -54,6 +56,59 @@ def test_resumed_session_does_not_hand_its_model_to_later_launchers(resume):
     runtime, registration, launches, calls = resume
     assert server.do_resume(NAME, open_terminal=False)["ok"]
     assert "AGENTSTACK_CLAUDE_MODEL" not in launches[-1][-1]
+
+
+# --- the effort the agent was stopped with ---------------------------------
+# A bare `claude --resume` starts at Claude Code's default effort.
+def last_turn(tmp_path, model, effort):
+    turn = {"type": "assistant", "sessionId": SID, "cwd": str(tmp_path),
+            "message": {"model": model}, "effort": effort}
+    (tmp_path / f"{SID}.jsonl").write_text(json.dumps(turn) + "\n", encoding="utf-8")
+
+
+def resumed_choice(launches, tmp_path):
+    """The model and effort flags that reach the resumed CLI."""
+    received = tmp_path / "received-arguments"
+    process = run_resumed(launches, tmp_path, f"printf '%s\\0' \"$@\" > {shlex.quote(str(received))}\n")
+    assert process.returncode == 0, process.stderr
+    arguments = received.read_text(encoding="utf-8").split("\0")
+    return {flag: arguments[arguments.index(flag) + 1] for flag in ("--model", "--effort") if flag in arguments}
+
+
+@pytest.mark.parametrize("start", ["top_level", "child", "chrome", "conversation_only"])
+def test_resume_keeps_the_effort_of_the_last_turn(resume, mail, tmp_path, start):
+    runtime, registration, launches, _ = resume
+    if start != "top_level":
+        child(runtime, registration)
+    if start == "chrome":  # Its command is rebuilt from the launch record.
+        launch = "33333333-3333-3333-3333-333333333333"
+        for arguments in (["prepare", NAME, launch, "fixture-device", "0"], ["session", NAME, SID, launch]):
+            subprocess.run([sys.executable, str(ROOT / "hooks/claude_chrome_policy.py"), arguments[0],
+                            str(runtime / "child-agents"), *arguments[1:]], check=True, capture_output=True)
+    elif start == "conversation_only":
+        (runtime / f"agent_token_{NAME}").unlink()
+    last_turn(tmp_path, "claude-opus-5-5", "max")
+    result = server.do_resume(NAME, open_terminal=False)
+    assert result["ok"], result
+    assert (result.get("resume_mode") == "conversation_only") is (start == "conversation_only")
+    assert ("--chrome" in launches[-1][-1]) is (start == "chrome")
+    assert resumed_choice(launches, tmp_path) == {"--effort": "max"}
+
+
+@pytest.mark.parametrize("model,effort", [("claude-opus-4-6", "xhigh"), ("claude-haiku-4-5-20251001", "high"),
+                                          ("unknown-model", "high"), ("claude-opus-5-5", None)])
+def test_resume_leaves_an_effort_the_model_does_not_take_to_claude_code(resume, tmp_path, model, effort):
+    _, _, launches, _ = resume
+    last_turn(tmp_path, model, effort)
+    assert server.do_resume(NAME, open_terminal=False)["ok"]
+    assert resumed_choice(launches, tmp_path) == {}
+
+
+def test_resume_on_another_model_starts_at_that_models_default_effort(resume, tmp_path):
+    _, _, launches, _ = resume
+    last_turn(tmp_path, "claude-opus-5-5", "max")
+    assert server.do_resume(NAME, open_terminal=False, launch_model=["--model", "claude-sonnet-5-5"])["ok"]
+    assert resumed_choice(launches, tmp_path) == {"--model": "claude-sonnet-5-5"}
 
 
 # --- a session reopened from a terminal (`claude --resume`) ----------------
