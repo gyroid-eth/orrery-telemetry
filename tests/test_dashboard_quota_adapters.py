@@ -539,6 +539,21 @@ def test_antigravity_usage_isolates_gemini_from_third_party_windows(gemini_fract
     ]
 
 
+@pytest.mark.parametrize("name, kept", [
+    ("Gemini Models", True), ("Gemini-4 Models", True), ("Google Gemini Models", True), ("GEMINI", True),
+    ("Claude and GPT models", False), ("Claude Models", False), ("GPT-6 models", False), (None, False),
+])
+def test_antigravity_usage_finds_gemini_anywhere_in_the_group_name(name, kept):
+    group = {'buckets': [{'id': '5h', 'window': '5h', 'remaining_fraction': 0.8}], **({'name': name} if name else {})}
+
+    def runner(argv, **_):
+        stdout = '1.5.20\n' if argv[-1] == '--version' else json.dumps({'groups': [group]})
+        return subprocess.CompletedProcess(argv, 0, stdout, '')
+
+    snapshot = AntigravityQuotaProvider(command='/fixture/agy', runner=runner).read()
+    assert [bucket.id for bucket in snapshot.buckets] == (['5h'] if kept else [])
+
+
 def test_antigravity_usage_does_not_substitute_third_party_for_missing_gemini():
     groups = [{'name': 'Claude and GPT models', 'buckets': [
         {'id': '3p-5h', 'window': '5h', 'remaining_fraction': 0.8},

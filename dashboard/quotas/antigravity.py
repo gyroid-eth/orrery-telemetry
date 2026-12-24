@@ -70,7 +70,7 @@ def _is_gemini_quota(label: str) -> bool:
     # Use the CLI's reported group identity, not the window duration or the
     # lowest remaining value. Keep native model-specific groups (e.g. Argon).
     group, separator, _ = label.partition(" · ")
-    return bool(separator and re.match(r"^gemini(?:\s|$)", group.strip(), re.IGNORECASE))
+    return bool(separator and re.search(r"\bgemini", group, re.IGNORECASE))
 
 
 def parse_antigravity_usage(payload: Mapping[str, Any], *, observed_at: int) -> QuotaSnapshot:
