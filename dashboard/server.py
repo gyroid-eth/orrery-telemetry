@@ -19159,7 +19159,11 @@ def _recent_peer_roster(cached, now, *, timeout=False):
 def _build_busy_roster(peer: dict, cached: dict, now: float) -> dict:
     """The last roster of a peer that is connected but slow. Once old it may no longer choose a recipient."""
     result = _build_positive_cached_roster(peer, cached)
-    if now - float(cached["fetched_at"]) >= _PEER_TIMEOUT_GRACE:
+    age = now - float(cached["fetched_at"])
+    if age >= _PEER_TIMEOUT_GRACE:
+        # Keep only display totals from a previously fresh roster, never its routing identity.
+        if age < _PEER_BUSY_LIMIT and not result["directory_stale"]:
+            result["show_last_counts"] = True
         result.update(directory_stale=True, stale=True, mail_instance_id=None)
     return result
 
@@ -19659,12 +19663,19 @@ def _peer_snapshot_payload() -> dict:
         if res.get("stickers"):
             peer_machine["stickers"] = res["stickers"]
         machines.append(peer_machine)
+        counts = {"working": 0, "waiting": 0, "need": 0} if res.get("show_last_counts") else None
+        if counts is not None:
+            peer_machine["connection"]["last_counts"] = counts
         seen_remote: set[str] = set()
         for row in raw_remote:
             formatted = _format_peer_snapshot_agent(row, peer_machine, is_local=False, directory_stale=stale)
             if formatted is not None and formatted["name"].lower() not in seen_remote:
                 seen_remote.add(formatted["name"].lower())
                 agents.append(formatted)
+                if counts is not None and row.get("running"):
+                    counts["working" if row.get("act_state") == "work" else "waiting"] += 1
+                    if row.get("act_state") in ("ask", "question"):
+                        counts["need"] += 1
         for edge in remote_edges:
             raw_edges_by_target.append((lbl, edge))
         for edge in remote_local_edges:

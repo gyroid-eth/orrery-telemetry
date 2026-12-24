@@ -868,6 +868,30 @@ def test_a_busy_peer_stays_connected_and_current(slow_peer, delay):
     assert min(b - a for a, b in zip(slow_peer.asked, slow_peer.asked[1:])) >= delay + server._PEER_SNAPSHOT_TTL
 
 
+@pytest.mark.parametrize("age, stale_source", [(10, False), (44, False), (45, False), (12, True)])
+def test_busy_counts_do_not_restore_recipient_identity(slow_peer, monkeypatch, age, stale_source):
+    peer = slow_peer.peer
+    cached = next(iter(server._PEER_SNAPSHOT_CACHE.values()))
+    cached.update(directory_stale=stale_source, agents=[
+        dict(name="Worker", running=True, act_state="work"), dict(name="Idle", running=True, act_state="wait"),
+        dict(name="Review", running=True, act_state="question"), dict(name="Worker", running=True, act_state="work")])
+    result = server._build_busy_roster(peer, cached, slow_peer.now + age)
+    assert result["mail_instance_id"] is None
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: dict(
+        self_label="local", peers={"fixture": peer}, config_path="fixture"))
+    monkeypatch.setattr(server, "_fetch_peer_roster", lambda *_: result)
+    monkeypatch.setattr(server, "_roster_scope", lambda: {})
+    monkeypatch.setattr(server, "_roster_response_body", lambda *_: b'{}')
+    monkeypatch.setattr(server, "DB_PATH", None)
+    monkeypatch.setattr(server, "_resolve_mail_db", lambda: None)
+    snap = server._peer_snapshot_payload()
+    conn = snap["machines"][1]["connection"]
+    assert conn["directory_stale"] and all(not a["running"] and not a["presence_observed"] for a in snap["agents"])
+    assert len(snap["agents"]) == 3 and all(a["act_state"] == "unknown" for a in snap["agents"])
+    totals = {"working": 1, "waiting": 2, "need": 1}
+    assert conn.get("last_counts") == (totals if age < 45 and not stale_source else None)
+
+
 def test_a_peer_without_replies_is_asked_rarely_and_not_connected_for_ever(slow_peer):
     start = slow_peer.now
     slow_peer.delay = 10

@@ -167,6 +167,20 @@ console.log(JSON.stringify({singleUnconf, singleOneMachine, multi}));
     assert [a["displayName"] for a in m["groups"][1]["agents"]] == ["RemoteOne", "RemoteTwo"]
 
 
+def test_busy_counts_keep_phone_totals_without_selectable_agents():
+    got, expired = _node("""
+const core = require('./dashboard/network_core.js');
+const snap = {configured:true, machines:[{isLocal:true}, {id:'peer', isLocal:false,
+  connection:{state:'connected', directory_stale:true, last_counts:{working:1, waiting:2, need:1}}}]};
+const busy = core.summarizeAgentCounts([],snap);
+delete snap.machines[1].connection.last_counts;
+console.log(JSON.stringify([busy, core.summarizeAgentCounts([],snap)]));
+""")
+    assert (got["totalWorking"], got["totalWaiting"]) == (1, 2)
+    assert (expired["totalWorking"], expired["totalWaiting"]) == (0, 0)
+    assert got["groups"][1]["agents"] == []
+
+
 def test_summarize_agent_counts_dedup_prefers_live_entry() -> None:
     got = _node(
         """
