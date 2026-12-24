@@ -4771,7 +4771,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             row.update(_FINISHED_CARDS.get(stopped.key, stopped.version_reader(stopped.card_version), read_card))
         else:
             row.update(read_card())
-        row.update(_stalled_turn_fields(row, observed_now))
+        # A usage-limit menu waits for a choice, but a turn that the limit ended is still a stop.
+        at_limit = runtime_by_name.get(name, {}).get("at_usage_limit")
+        row.update(_stalled_turn_fields({**row, "act_state": "wait"} if at_limit else row, observed_now))
         row.setdefault("permission_resume_supported", False)
         row.setdefault("permission_resume_reason", _PERMISSION_UNSUPPORTED)
         # A deferred answer may overlap a state change. Do not publish its
@@ -12684,7 +12686,8 @@ def _roster_runtime(name, session, program, screens):
     if native == "agy" and isinstance(evidence, human_wait.Screen):
         # The status file of an interactive child does not report every menu on its pane.
         state = "question" if evidence.kind == "question" else "ask"
-        return {**runtime, "act_state": state, "waits_on_pane": True}
+        return {**runtime, "act_state": state, "waits_on_pane": True,
+                "at_usage_limit": evidence.kind == "quota_limit"}
     if human_wait.choice_wait(evidence):
         return {**runtime, "act_state": "ask"}
     idle_composer = runtime.get("act_state") == "wait" and evidence == "clear"
