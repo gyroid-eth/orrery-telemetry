@@ -962,6 +962,14 @@ def test_stopped_claude_rechecks_launch_settings_mail_and_permission_catalog(mix
     current = row()
     assert (current["resume_capability"], current["resume_mode"], current["browser_use"]) == ("ready", "mail", False)
     assert reads.count(str(settings)) == 1
+
+    def graph_capability():
+        server._RESUME_CAPABILITY_CACHE.clear()
+        return original(name, "claude-code", category="retired")
+
+    # NETWORK shares the roster's parsed settings instead of reading them per row.
+    reads.clear()
+    assert graph_capability() == "ready" and not reads
     calls.clear()
     private_json(actual, {"mcpServers": {"fixture-tool": executable}, "numStartups": 17})
     assert row()["resume_capability"] == "ready"
@@ -971,9 +979,9 @@ def test_stopped_claude_rechecks_launch_settings_mail_and_permission_catalog(mix
     private_json(actual, {"projects": {current["cwd"]: {"mcpServers": {}}}})
     assert row()["resume_capability"] == "config_unrestorable"
     actual.write_text("{")
-    assert row()["resume_capability"] == "config_unrestorable"
+    assert row()["resume_capability"] == graph_capability() == "config_unrestorable"
     private_json(actual, {"mcpServers": {"fixture-tool": executable}})
-    assert row()["resume_capability"] == "ready"
+    assert row()["resume_capability"] == graph_capability() == "ready"
     assert current["permission_controls"]["browser_use"]["options"] == ["off", "personal"]
     if sys.platform != "darwin":
         assert "view" in current["permission_controls"]["computer_use"]["unavailable"]

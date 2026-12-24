@@ -353,7 +353,7 @@ def test_row_capability_cache_deduplicates_independent_view_polls(monkeypatch):
     now = [100.0]
     monkeypatch.setattr(server.time, "monotonic", lambda: now[0])
 
-    def capability(name, program, *, category, verify_transcript=True):
+    def capability(name, program, *, category, verify_transcript=True, read_claude_settings=None):
         calls.append((name, program, category, verify_transcript))
         return "ready"
 
@@ -430,7 +430,7 @@ def test_deck_and_network_rows_use_the_backend_capability(monkeypatch):
     server._RESUME_CAPABILITY_CACHE.clear()
     calls = []
 
-    def capability(name, program, *, category, verify_transcript=True):
+    def capability(name, program, *, category, verify_transcript=True, read_claude_settings=None):
         calls.append((name, program, category, verify_transcript))
         return "provenance_missing"
 
@@ -624,7 +624,7 @@ def test_jump_ignores_deferred_display_cache_and_resumes_in_one_call(monkeypatch
         ("RetiredClaude", "claude-code", "gone", ("catalog",))
     ] = (time.monotonic(), "verification_required")
 
-    def capability(name, program, *, category, verify_transcript=True):
+    def capability(name, program, *, category, verify_transcript=True, read_claude_settings=None):
         calls.append((name, program, category, verify_transcript))
         return "ready"
 

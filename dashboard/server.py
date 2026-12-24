@@ -3768,6 +3768,14 @@ def _claude_settings(path=None):
         return None  # An unreadable file is different from a missing file ({}).
 
 
+def _read_claude_settings(path):
+    """_claude_settings() for the tools module, which reports a read failure."""
+    settings = _claude_settings(path)
+    if settings is None:
+        raise _child_tools_module().ToolsError("Cannot read Claude settings")
+    return settings
+
+
 def _claude_mcp_version(settings):
     """Only MCP definitions feed claude_plan. Empty project entries also
     matter because they shadow a realpath alias in _project_entry."""
@@ -9231,6 +9239,7 @@ def _resume_capability_for_row(
         program,
         category=category,
         verify_transcript=False,
+        read_claude_settings=_read_claude_settings,
     )
     with _RESUME_CAPABILITY_CACHE_LOCK:
         if len(_RESUME_CAPABILITY_CACHE) >= _RESUME_CAPABILITY_CACHE_MAX:
