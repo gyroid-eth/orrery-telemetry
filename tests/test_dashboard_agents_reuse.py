@@ -254,34 +254,48 @@ def test_mail_database_signature_is_withheld_while_the_database_is_fresh(monkeyp
     assert server._mail_db_signature()[2] is not None  # the WAL is part of it
 
 
-def test_last_instructions_are_reused_only_for_an_unchanged_quiet_database(monkeypatch, tmp_path):
-    import os
+def test_last_instructions_are_read_again_only_when_mail_changes(monkeypatch, tmp_path):
+    import contextlib
     import sqlite3
     database = tmp_path / "mail.sqlite3"
     con = sqlite3.connect(database)
     con.executescript("""
-        CREATE TABLE agents(id INTEGER PRIMARY KEY, name TEXT);
+        CREATE TABLE agents(id INTEGER PRIMARY KEY, name TEXT, seen INT);
         CREATE TABLE messages(id INTEGER PRIMARY KEY, sender_id INT, subject TEXT, created_ts TEXT, importance TEXT);
         CREATE TABLE message_recipients(message_id INT, agent_id INT);
-        INSERT INTO agents VALUES (1, 'Boss'), (2, 'Worker');
+        INSERT INTO agents VALUES (1, 'Boss', 0), (2, 'Worker', 0);
         INSERT INTO messages VALUES (1, 1, 'first', '2026-01-01 00:00:00', 'normal');
         INSERT INTO message_recipients VALUES (1, 2);
     """)
     con.commit()
     con.close()
-    os.utime(database, (1, 1))
+    statements = []
+
+    def connect():
+        con = sqlite3.connect(database)
+        con.set_trace_callback(statements.append)
+        return con
+
     monkeypatch.setattr(server, "DB_PATH", str(database))
-    monkeypatch.setattr(server, "_db", lambda: sqlite3.connect(database))
+    monkeypatch.setattr(server, "_db", connect)
     monkeypatch.setattr(server, "_mail_registrations", lambda con: {})
     server._INSTRUCTION_MEMO.clear()
-    assert server.agentmail_state()[1]["Worker"]["subject"] == "first"
-    assert server._INSTRUCTION_MEMO  # quiet and unchanged: kept
-    other = sqlite3.connect(database)
-    other.execute("UPDATE messages SET subject='second'")
-    other.commit()
-    other.close()
-    # The database was just written, so its signature is withheld and it recomputes.
-    assert server.agentmail_state()[1]["Worker"]["subject"] == "second"
+    def latest_after(change):
+        """The newest subject, and whether the heavy query ran."""
+        with contextlib.closing(sqlite3.connect(database)) as other, other:
+            other.execute(change)
+        statements.clear()
+        subject = server.agentmail_state()[1].get("Worker", {}).get("subject")
+        return subject, any("MAX(m2.created_ts)" in sql for sql in statements)
+
+    assert latest_after("UPDATE agents SET seen=1") == ("first", True)
+    # Every agent's activity writes to the database without changing any Mail.
+    assert latest_after("UPDATE agents SET seen=2") == ("first", False)
+    # A new Mail shows at once, also when its recipient row lands a moment later.
+    assert latest_after("INSERT INTO messages VALUES (2, 1, 'second', '2026-01-02 00:00:00', 'normal')") == ("first", True)
+    assert latest_after("INSERT INTO message_recipients VALUES (2, 2)") == ("second", True)
+    assert latest_after("INSERT INTO message_recipients VALUES (2, 1)") == ("second", True)
+    assert latest_after("DELETE FROM message_recipients WHERE message_id=2") == ("first", True)
 
 
 def test_the_answer_is_dropped_before_a_post_reply_is_written(roster, clock, http, monkeypatch):
@@ -342,7 +356,8 @@ def test_last_instruction_query_only_aggregates_requested_names(monkeypatch, tmp
     assert any("WHERE a2.name IN ('Worker')" in sql for sql in statements)
     statements.clear()
     assert server.agentmail_state(instruction_names=["Worker"])[1] == scoped
-    assert not statements
+    assert not any("MAX(m2.created_ts)" in sql for sql in statements)
+    statements.clear()
     assert server.agentmail_state(instruction_names=[])[1] == {}
     assert not statements
     all_instructions = server.agentmail_state()[1]

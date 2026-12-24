@@ -1987,10 +1987,9 @@ _INSTRUCTION_MEMO: dict[tuple, dict] = {}
 def _mail_db_signature(path: str | None = None) -> tuple | None:
     """Identity of the Mail database's committed content, or None to not reuse.
 
-    The last-instruction query is the heaviest read of a roster build and is a
-    pure function of that content. Reuse only when the database and its WAL are
-    unchanged and have been quiet for two seconds, so a fresh write (whose
-    mtime may not have moved enough to tell) always recomputes.
+    Reuse only when the database and its WAL are unchanged and have been quiet
+    for two seconds, so a fresh write (whose mtime may not have moved enough to
+    tell) always recomputes.
     """
     source = DB_PATH if path is None else path
     if not source:
@@ -2047,9 +2046,15 @@ def agentmail_state(*, instruction_names=None) -> tuple[dict, dict]:
         names = None if instruction_names is None else tuple(sorted(set(instruction_names)))
         if names == ():
             return agents, instr
-        signature = _mail_db_signature()
-        cache_key = (signature, names) if signature else None
-        reused = _INSTRUCTION_MEMO.get(cache_key) if cache_key else None
+        # The heaviest read of a live roster. Mail is never edited, so only new
+        # or removed rows change the answer. Every agent's activity also writes
+        # to this file, so a file version would almost never match.
+        info = os.stat(DB_PATH)
+        cache_key = (DB_PATH, info.st_dev, info.st_ino, names, *cur.execute(
+            "SELECT (SELECT MAX(id) FROM messages), (SELECT COUNT(*) FROM messages),"
+            " (SELECT MAX(message_id) FROM message_recipients),"
+            " (SELECT COUNT(*) FROM message_recipients)").fetchone())
+        reused = _INSTRUCTION_MEMO.get(cache_key)
         if reused is not None:
             return agents, {name: dict(value) for name, value in reused.items()}
 
@@ -2098,9 +2103,8 @@ def agentmail_state(*, instruction_names=None) -> tuple[dict, dict]:
                     "importance": r["importance"],
                     "ts": _iso_to_epoch(r["created_ts"]),
                 }
-        if cache_key and _mail_db_signature() == signature:
-            _INSTRUCTION_MEMO.clear()
-            _INSTRUCTION_MEMO[cache_key] = {name: dict(value) for name, value in instr.items()}
+        _INSTRUCTION_MEMO.clear()
+        _INSTRUCTION_MEMO[cache_key] = {name: dict(value) for name, value in instr.items()}
     except Exception:
         pass
     finally:

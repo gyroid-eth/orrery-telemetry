@@ -558,7 +558,7 @@ Response (without `?usage=1`):
 
 ## GET `/api/graph`
 
-`reader=1` is for the phone relay. It leaves `edges` empty and skips checking whether each stopped row can be resumed, because the phone uses neither. Everything else is the same.
+`reader=1` is for the phone relay. It skips work the phone does not use, so `edges` can be empty, each row's `act` can be 0, and `resume_capability` is absent. Everything else is the same.
 
 `similarity=1` adds `similarity` to the response. `similarity=only` returns that field alone. Both leave out the test agent `agentstack-selftest`. `eligible` lists the running names that can be compared, `pairs` holds `[name, name, cosine similarity]` for each pair with a positive value, and `version` identifies a result so clients can reuse it. When two `eligible` names have no entry in `pairs`, their value is 0. A name that cannot be compared, such as one with an empty description, has no value. Ordinary requests and `spawn_only=1` skip the calculation.
 
