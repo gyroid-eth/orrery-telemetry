@@ -12344,18 +12344,24 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             # the looser context-only and control-only display rules below.
             if any(_CODEX_MODEL_FOOTER_RE.match(row) for row in suffix):
                 continue
-        if len(lines) - index > 16:
+        after = index + 1
+        boxed = not is_codex and index > 0 and index - 1 not in fenced_rows and rule(lines[index - 1])
+        if boxed:
+            # The other rows of a Claude draft are indented, up to the lower rule.
+            end = next((i for i in range(after, len(lines)) if lines[i].strip() and not lines[i].startswith("  ")), after)
+            if end < len(lines) and rule(lines[end]):
+                after, suffix = end, lines[end:]
+        if len(lines) - after > 15:
             continue
         if not any(_STATUSLINE_HINT_RE.search(row) or clipped_status(row)
                    or usage_footer(row) or mode_footer(row)
                    or row.strip().startswith("? for shortcuts") for row in suffix):
             continue
         warning = set()
-        if (not is_codex and index > 0 and index - 1 not in fenced_rows
-                and rule(lines[index - 1]) and suffix and rule(suffix[0])):
-            warning = claude_warnings(index + 2)
+        if boxed and suffix and rule(suffix[0]):
+            warning = claude_warnings(after + 1)
             suffix = without_claude_task_list(suffix)
-        if all(i in warning or chrome(row) for i, row in enumerate(suffix, index + 1)):
+        if all(i in warning or chrome(row) for i, row in enumerate(suffix, after)):
             composer = index
             claude_warning_suffix = bool(warning)
             if not is_codex:
