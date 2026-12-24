@@ -593,6 +593,49 @@ def test_selection_checks_alternate_model_and_fixed_integration_reason(tmp_path,
         child.selection(str(manifest),'hermes','strata','main','bad')
 
 
+def test_picker_validates_all_fixed_models_in_one_process(tmp_path, monkeypatch):
+    from dashboard import managed_catalog
+    manifest, generator = selection_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(managed_catalog, 'thin_launcher', lambda: child)
+    generator.write_text("THIN_CONFIG_CONTRACT = 1\ndef validate_input(doc):\n"
+                         " if doc['model'] == 'alternate': raise ValueError('invalid_route')\n")
+    run, calls = subprocess.run, []
+
+    def count(*args, **kwargs):
+        calls.append(1)
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'run', count)
+
+    def choose(model):
+        return managed_catalog._thin_selection(manifest, 'hermes', 'strata', model)
+
+    assert choose('main')['python'] == sys.executable
+    with pytest.raises(ValueError, match='invalid_route'):
+        choose('alternate')
+    assert len(calls) == 1
+    generator.write_text(generator.read_text().replace('alternate', 'main'))
+    assert choose('alternate')['python'] == sys.executable
+    with pytest.raises(ValueError, match='invalid_route'):
+        choose('main')
+    assert len(calls) == 2
+    # A partial reply cannot establish availability for either model.
+    child._VALIDATION_CACHE.clear()
+    def partial(*args, **kwargs):
+        if 'input' in kwargs:
+            return subprocess.CompletedProcess(args[0], 0, '[null]')
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'run', partial)
+    with pytest.raises(ValueError, match='invalid_route'):
+        choose('main')
+    spec = child.read(manifest)
+    spec['backends']['strata']['models'] = ['main']
+    private(manifest, spec)
+    with pytest.raises(ValueError, match='model_mismatch'):
+        choose('alternate')
+
+
 def test_static_validation_cache_covers_models_failure_and_file_changes(tmp_path,monkeypatch):
     manifest,generator=selection_fixture(tmp_path,monkeypatch)
     clock=[100.0]; calls=[]

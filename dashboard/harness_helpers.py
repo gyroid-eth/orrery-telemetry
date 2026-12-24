@@ -4,6 +4,7 @@ No runtime import, process, credential lookup or model discovery. The catalog
 and POST validator use the same choices; generator support is declared locally.
 """
 import ast
+import functools
 from pathlib import Path
 
 SAME = {'id': 'same', 'label': 'Same as main'}
@@ -27,16 +28,21 @@ def configured_models(manifest, backend_id):
     return model_ids(models)
 
 
+@functools.lru_cache(maxsize=2)
+def _declares_helpers(source):
+    return any(isinstance(node, ast.Assign) and any(
+        isinstance(target, ast.Name) and target.id == 'HELPER_MODEL_CONTRACT'
+        for target in node.targets) and isinstance(node.value, ast.Constant)
+        and type(node.value.value) is int and node.value.value == 1
+        for node in ast.parse(source).body)
+
+
 def generator_supports_helpers(product_root, harness):
     if harness not in ('dsh', 'hermes'):
         return False
     source = Path(product_root) / 'integrations' / harness / 'thin_config.py'
     try:
-        return any(isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == 'HELPER_MODEL_CONTRACT'
-            for target in node.targets) and isinstance(node.value, ast.Constant)
-            and type(node.value.value) is int and node.value.value == 1
-            for node in ast.parse(source.read_text()).body)
+        return _declares_helpers(source.read_text())
     except (OSError, SyntaxError, UnicodeError):
         return False
 

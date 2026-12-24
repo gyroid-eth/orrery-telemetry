@@ -80,6 +80,18 @@ class ThinTests(unittest.TestCase):
             mcp_config=str(mcp), prompt_file=str(prompt), instructions_file=str(instructions), env={'AGENT_NAME': 'ChildA'},
             mcp_selection={'servers': {}, 'inherit': False, 'approved': {}, 'enabled_tools': {}})
 
+    def test_catalog_rechecks_replaced_node_with_same_size_and_mtime(self):
+        check = thin.catalog_validator()
+        check(self.doc)
+        info = self.node.stat()
+        replacement = self.root / 'replacement'
+        replacement.write_bytes(b'x' * info.st_size)
+        replacement.chmod(0o700)
+        os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
+        replacement.replace(self.node)
+        with self.assertRaisesRegex(ValueError, 'invalid_runtime'):
+            check(self.doc)
+
     def rows(self, plan):
         return thin.read(Path(plan['config_dir']) / 'native.patch.json')
 

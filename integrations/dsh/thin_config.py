@@ -5,6 +5,7 @@ validate references and representability before writing the launch plan.
 """
 from __future__ import annotations
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -97,7 +98,19 @@ def mcp_rows(document):
     return rows
 
 
-def validate_input(document):
+def catalog_validator():
+    """Reuse the Node checksum only inside one isolated picker batch."""
+    @functools.lru_cache(maxsize=1)
+    def checksum(node, version):
+        return hashlib.sha256(node.read_bytes()).hexdigest()
+
+    def check(document):
+        return validate_input(document, _checksum=checksum)
+
+    return check
+
+
+def validate_input(document, *, _checksum=None):
     """Read-only admission; callable with the shared selection subset."""
     try:
         approval_mode = None
@@ -137,7 +150,12 @@ def validate_input(document):
         if str(node) != details['node'] or str(runtime) != details['runtime'] or not os.access(node, os.X_OK):
             raise ValueError('invalid_runtime')
         proof = read(runtime.parent / 'evidence/node-runtime.json')
-        if hashlib.sha256(node.read_bytes()).hexdigest() != proof['sha256']:
+        if _checksum is None:
+            digest = hashlib.sha256(node.read_bytes()).hexdigest()
+        else:
+            info = node.stat()
+            digest = _checksum(node, (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+        if digest != proof['sha256']:
             raise ValueError('invalid_runtime')
         version = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)', proof.get('version', ''))
         if not version or tuple(map(int, version.groups())) < (24, 2, 0) or Path(proof['execPath']).resolve() != node.resolve():
