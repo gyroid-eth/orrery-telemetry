@@ -14028,11 +14028,29 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
 _TERMINAL_CLOSE_SECONDS = 10
 
 
-def _agent_left_terminal(session: str, program: str) -> bool:
-    """Whether a new measurement finds the terminal, but no agent in it. An unknown answer is False."""
+def _agent_in_terminal(session: str, program: str) -> bool | None:
+    """Measure now whether the agent runs in its terminal. None means it cannot be measured."""
     live = tmux_state().get(session)
-    return bool(live) and _agent_process_alive(
-        live.get("pane_pid"), _process_tree_snapshot(fresh=True), program) is False
+    if live is None:
+        return False
+    tree = _process_tree_snapshot(fresh=True)
+    if tree is not None and live.get("pane_pid") and live["pane_pid"] not in tree[0]:
+        return False  # The terminal closed between the two reads.
+    return _agent_process_alive(live.get("pane_pid"), tree, program)
+
+
+def _retired_just_now(session: str) -> bool:
+    if not _has_retired_at():
+        return False
+    try:
+        with contextlib.closing(_db()) as con:
+            row = con.execute(
+                "SELECT a.retired_at FROM agents a JOIN projects p ON a.project_id = p.id "
+                "WHERE a.name = ? AND p.human_key = ? ORDER BY a.last_active_ts DESC LIMIT 1",
+                (session, _project_key())).fetchone()
+    except sqlite3.Error:
+        return False
+    return bool(row and row[0]) and abs(time.time() - _iso_to_epoch(row[0])) < 60
 
 
 def _terminal_closed(session: str) -> bool:
@@ -14128,10 +14146,10 @@ def _do_jump(session: str, *, open_terminal: bool | None = None,
         return {"ok": False, "error": "Exit the agent and confirm it has stopped before selecting tools"}
     # After an exit the clean-up retires the agent first and closes its terminal
     # last. In between the roster already says stopped, so a resume can come now.
-    if cat != "finished" and _agent_left_terminal(session, program):
+    if cat != "finished" and (_agent_in_terminal(session, program) is False or _retired_just_now(session)):
         if _terminal_closed(session):
             return _do_jump(session, open_terminal=open_terminal, launch_model=launch_model)
-        if open_terminal is False:
+        if open_terminal is False and _agent_in_terminal(session, program) is False:
             return {"ok": False, "error": f"{session} has stopped, but its terminal is still open. "
                                           "Close the terminal, then resume it"}
     if open_terminal is False:
