@@ -135,7 +135,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
      start(_,offset){
       if(now-output.at>35000)openOutput();output.at=now;volumes.push(output.volume);
       source=this;const seconds=Math.max(1,this.buffer.data.sentence.length/10);
-      done=setTimeout(()=>{source=null;this.onended?.()},(seconds-offset)*1000);
+      done=setTimeout(()=>{if(blocked)return;source=null;this.onended?.()},(seconds-offset)*1000);
      }};
    }
   },
@@ -225,6 +225,9 @@ const cases={
  },
  // The Reader cannot tell for a moment who the call is with: it waits with a closed microphone.
  async lost_recipient(){
+  // Off the screen meanwhile: the ten seconds count from the next look.
+  const q=phone();await q.open();q.recipient='';await q.pass(1000);q.hide();await q.pass(60000);q.show();await q.pass(2000);
+  q.recipient='here';await q.pass(8000);assert.deepEqual([q.active,q.microphones],[true,1]);
   for(const [away,back] of [[300,'here'],[7000,'here'],[3000,'other'],[60000,'here']]){
    const p=phone();await p.open();p.agent.plan([[2400,'say','One. Two. A last long sentence.']]);
    await p.talk('How is it?');await p.until(()=>p.speaking);await p.pass(500);
@@ -263,8 +266,16 @@ const cases={
    assert.deepEqual(p.heard,all);assert.deepEqual([p.opened,p.microphones],[2,1]);assert.ok(listens(p));assert.deepEqual(words(p),['paused_microphone','resumed','reply_resumed']);
    p.mic('ended');await p.pass(1000);assert.ok(listens(p));                 // Much later: once more.
   }
+  // A silent microphone does not cut a long line of replies off between two of them.
+  const lines=Array.from({length:12},(_,i)=>'Reply number '+i+' has some words in it.');
+  let p=phone({agent:iphone});await p.open();p.agent.plan(lines.map(x=>[1500,'say',x]));await p.talk('How is it?');await p.until(()=>p.speaking);
+  p.mic('mute');await p.pass(120000);assert.deepEqual(p.heard,lines);
+  // Safari can stop the output too. Nothing may stay open behind a reply that never ends.
+  p=await talk({agent:iphone});p.blocked=true;p.mic('mute');await p.pass(60000);
+  assert.deepEqual([p.microphones,p.speaking],[0,false]);assert.ok(p.screen.includes('Tap to continue'));
+  p.blocked=false;p.click('Continue call');await p.pass(30000);assert.deepEqual(p.heard,all);
   // It ends again and again: no loop.
-  let p=await talk();p.mic('ended');await p.pass(3000);p.mic('ended');await p.pass(600000);
+  p=await talk();p.mic('ended');await p.pass(3000);p.mic('ended');await p.pass(600000);
   assert.deepEqual([p.opened,p.microphones],[2,0]);assert.ok(p.active&&p.screen.includes('Tap to continue'));
   // No microphone, or one that another app holds: one attempt, then a touch, and the reply is still there.
   for(const denied of ['NotFoundError','NotReadableError']){

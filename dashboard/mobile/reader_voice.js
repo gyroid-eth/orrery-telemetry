@@ -314,7 +314,9 @@
    if(!on&&!s.muted)return;
    s.muted=on;diagnostic(s,on?'mic_muted':'mic_back');
    if(!s.down)status(s,s.status==='Paused'?'Ready':s.status,on?notice:'');
-   const wait=ms=>{s.mute=setTimeout(()=>s.speech||s.down?wait(1000):lost(s,'mute'),ms)};
+   // Not in the middle of the replies, unless the output has stopped as well.
+   const reading=()=>(s.speech||s.reply?.next<s.reply?.known)&&s.ctx.state==='running';
+   const wait=ms=>{s.mute=setTimeout(()=>s.down||reading()?wait(1000):lost(s,'mute'),ms)};
    if(on)wait(30000);
   }
   // The microphone is gone. Open it again once; if that does not last, wait for a touch.
@@ -892,6 +894,7 @@
    }else if(s.down){
     // After a longer time the phone can be anywhere. Its owner decides when it
     // listens and speaks again.
+    if(s.down.lost)s.down.at=Date.now();
     if(Date.now()-s.hiddenAt>120000)askTap(s);
     void recover(s);
    }
