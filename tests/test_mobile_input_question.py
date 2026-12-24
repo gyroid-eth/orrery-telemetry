@@ -162,9 +162,14 @@ def test_a_claude_answer_with_line_breaks_can_be_written_and_sent(phone, multipl
 def test_only_a_claude_question_accepts_line_breaks_and_voice_stays_off(preview, one_line, answering):
     source = (Path(__file__).parents[1] / 'dashboard/mobile/mobile.js').read_text(encoding='utf-8')
     rules = source[source.index('const lineEndings='):source.index('function clearAttachments()')]
+    def cut(start, end):
+        return source[source.index(start):source.index(end, source.index(start)) + len(end)]
+    # Everything else is ready for speech, so only the question can stop it.
     script = f"const preview={json.dumps(preview)};{rules}" + """
-      console.log(JSON.stringify([!validText('one\\ntwo'),answeringInTerminal(),validText('one')]))"""
+      const previewOK=true,failures=0,target={choice:'a'},choice=target,conversation=()=>({voiceRecord:()=>['record']});
+      const field={value:'',oninput(){}},q=()=>field,voiceTarget=()=>'recipient';
+      """ + cut('const voiceReady=', ';\n') + cut('function dictate(', '\n}') + """
+      const ready=voiceReady(),written=dictate('Yes');
+      console.log(JSON.stringify([!validText('one\\ntwo'),answeringInTerminal(),validText('one'),ready,written,field.value]))"""
     result = subprocess.run(['node', '-e', script], capture_output=True, text=True, check=True)
-    assert json.loads(result.stdout) == [one_line, answering, True]
-    voice = source[source.index('function voiceTarget(){'):]
-    assert 'answeringInTerminal()||' in voice[:voice.index('\n}')]
+    assert json.loads(result.stdout) == [one_line, answering, True, not answering, not answering, '' if answering else 'Yes']
