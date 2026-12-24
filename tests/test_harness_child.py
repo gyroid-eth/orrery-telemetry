@@ -499,6 +499,66 @@ def test_real_dynamic_prepare_and_command_selected_endpoint_once(tmp_path, monke
         http.shutdown(); http.server_close(); worker.join(); fixture.doCleanups()
 
 
+def test_launch_checks_the_cli_and_writes_its_config_once(tmp_path, monkeypatch, capsys):
+    """The two steps of a new child in one process: the same command, without repeating the slow checks."""
+    from test_dsh_thin_config import ThinTests
+    fixture = ThinTests(); fixture.setUp()
+    try:
+        manifest = child.read(fixture.manifest)
+        url = 'https://selected.invalid/v1'
+        manifest['backends']['strata'] = {'model_source': 'server', 'urls': [url]}
+        manifest['harnesses']['dsh']['python'] = sys.executable
+        private(fixture.manifest, manifest)
+        monkeypatch.setattr(child.native_server_models, 'read_key', lambda *a: 'synthetic-key')
+        asked, runs, real = [], [], subprocess.run
+        served = [{'id': 'fixture-model', 'meta': {'n_ctx': 32768}}]
+
+        def require_model(server, model, key):
+            asked.append(server)
+            if not served:
+                raise ValueError('model_not_served')
+            return served[0]
+
+        def run(argv, *args, **kwargs):
+            runs.append('check' if '-I' in argv else 'config')
+            return real(argv, *args, **kwargs)
+        monkeypatch.setattr(child.native_server_models, 'require_model', require_model)
+        monkeypatch.setattr(child.subprocess, 'run', run)
+
+        def launch(folder, *actions):
+            folder.mkdir()
+            child._VALIDATION_CACHE.clear(); asked.clear(); runs.clear()
+            args = staged(folder)
+            mcp = child.read(args.mcp_config)
+            mcp['mcpServers']['orrery-mail']['command'] = '/synthetic/mail-proxy'
+            private(Path(args.mcp_config), mcp)
+            state, code = None, 0
+            for action in actions:
+                given = {'runtime-dir': args.runtime_dir, 'agent-name': args.agent_name, 'project-key': args.project_key,
+                         'harness': 'dsh', 'backend': 'strata', 'model': 'fixture-model', 'generation': args.generation,
+                         'cwd': args.cwd, 'mcp-config': args.mcp_config, 'manifest': str(fixture.manifest),
+                         'prompt-file': args.prompt_file, 'url-index': '0', 'url-key': child.native_server_models.url_key(url)}
+                if action == 'command':
+                    given = {'state': state, 'agent-name': args.agent_name, 'runtime-dir': args.runtime_dir}
+                monkeypatch.setattr(sys, 'argv', ['harness_child.py', action, *[x for k, v in given.items() for x in ('--' + k, str(v))]])
+                code = child.main()
+                out = capsys.readouterr()
+                state, _, invocation = out.out.rstrip('\n').partition('\n') if action != 'command' else (state, '', out.out.rstrip('\n'))
+            document = child.read(Path(state) / 'input.json') if state else {}
+            return code, invocation.replace(str(folder), ''), document.get('server_context'), list(asked), list(runs), out.err
+
+        apart = launch(tmp_path / 'apart', 'prepare', 'command')
+        joined = launch(tmp_path / 'joined', 'launch')
+        assert apart[:4] == joined[:4] and joined[0] == 0 and joined[1] and len(joined[3]) == 1
+        assert sorted(apart[4]) == ['check', 'check', 'config', 'config'] and sorted(joined[4]) == ['check', 'config']
+        # The model that left the server is still refused before a terminal starts.
+        served.clear()
+        code, invocation, _, _, _, said = launch(tmp_path / 'gone', 'launch')
+        assert code == 1 and not invocation and 'Harness prepare failed: model_not_served' in said
+    finally:
+        fixture.doCleanups()
+
+
 def test_hermes_ca_evidence_is_required_without_running_native_code(tmp_path, monkeypatch):
     monkeypatch.setattr(child, 'config_generator', lambda *args: tmp_path / 'generator.py')
     executable = tmp_path / 'hermes'
@@ -519,8 +579,8 @@ def test_real_shell_passes_dynamic_url_selection_to_real_prepare(tmp_path):
     from test_spawn_child_harness import fixture, SPAWN
     env, work, token = fixture(tmp_path)
     helper = tmp_path / 'harness-fixture.py'
-    code = helper.read_text().replace('if sys.argv[1]=="validate":',
-        'if sys.argv[1]=="command":print("/usr/bin/true");raise SystemExit(0)\nif sys.argv[1]=="validate":')
+    code = helper.read_text().replace('raise SystemExit(m["main"]())',
+        'g["dynamic_prelaunch"]=lambda *a:None\nraise SystemExit(m["main"]())')
     code = code.replace('{"python":sys.executable}',
         '{"python":sys.executable,"connection_kind":"strata","url_index":a[5],"url_key":a[7],"server_url":"https://selected.invalid/v1"}')
     helper.write_text(code)
