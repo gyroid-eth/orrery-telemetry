@@ -36,6 +36,7 @@ Check: run this on both. The first line prints `ORRERY Mail running`, and the us
 A connected computer can do more than send mail. Through the relay (`/v1/relay`) it can do on this computer what [your phone](mobile.en.md) can, within the phone settings.
 
 - Whatever the settings: change the role and task shown for an agent, check this computer's load, and close automated browsers left behind by agents that have ended.
+- With Phone access turned on, even with history off: list and read the Mail of every agent on this computer, message bodies included. Your own phone can read the same Mail.
 - With history turned on: read conversations, previews, documents and the Reader.
 - With input turned on: type into terminals, approve permission prompts, interrupt, and start or exit agents.
 
