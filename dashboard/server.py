@@ -15925,6 +15925,7 @@ def _launch_records(name, agent_id):
     """Every file that says which conversation this name is on. The conversation itself is never touched."""
     runtime = Path(RUNTIME_DIR)
     return {"state.json": runtime / "child-agents" / f"{name}.json",
+            "pending.json": runtime / "child-agents" / f".{name}.registration-pending.json",  # Left by a refused dsh or Hermes; no resume passes it.
             "tools.json": _child_resume_module().tools_record_path(runtime, name),
             "agy-status.json": runtime / "child-agents" / f"{name}.agy-status.json",
             "session.json": Path(SESSION_INDEX_DIR) / f"{agent_id}.json",
@@ -16031,11 +16032,17 @@ def _settle_switch(past, *, started):
             if path.name != "conversation.json":
                 path.unlink()
         return
+    module = _child_resume_module()
     for label, path in _launch_records(name, registration["agent_id"]).items():
         path.unlink(missing_ok=True)
         if (past / label).is_file():
-            _child_resume_module()._atomic_bytes(path, (past / label).read_bytes())
-    _register_claude_resume(name, registration, json.loads((past / "state.json").read_text())["registration_token"])
+            module._atomic_bytes(path, (past / label).read_bytes())
+    token = json.loads((past / "state.json").read_text())["registration_token"]
+    # A launcher that fails may delete this, as Antigravity's does, and nothing resumes without it.
+    module._atomic_bytes(module._paths(Path(RUNTIME_DIR), name)[1], token.encode())
+    for path in (Path(RUNTIME_DIR) / "spawn-tokens").glob(f"{name}.{'[0-9a-f]' * 16}.token*"):
+        path.unlink()
+    _register_claude_resume(name, registration, token)
     _set_claude_mail_retired(name, registration, retired=True)
     shutil.rmtree(past)
 
@@ -16110,9 +16117,18 @@ def do_switch(body: dict) -> dict:
             _settle_switch(past, started=result.get("ok") is True)
         if result.get("ok") or result.get("resume_confirmation_pending"):
             return result
-        back = do_resume(name, open_terminal=False).get("ok") is True
-        after = f"{name} is back on its earlier conversation" if back else f"Resume {name} to return to its earlier conversation"
-        return {**result, "stopped": not back, "error": f"{str(result.get('error')).partition('; child registration')[0]}. {after}"}
+        deadline = time.monotonic() + 10
+        while (live := _child_session_live(name, module.boot_time())) is not False and time.monotonic() < deadline:
+            time.sleep(0.2)
+        back = {"error": "its terminal is not confirmed closed"} if live is not False else do_resume(name, open_terminal=False)
+        logging.warning("switch of %s failed: %s; back: %s", name, result.get("error"), back.get("error") or "ok")
+        after = ("is back on its earlier conversation" if back.get("ok") is True else
+                 "is closed. Resume it to return to its earlier conversation" if live is False else
+                 "may still be closing. Resume it once its terminal is gone")
+        # The launcher's own words are for the log.
+        why = (spawn_failure.describe(result)["text"].partition(" Details are in")[0].removesuffix(".")
+               if result.get("registration_retained") else result.get("error"))
+        return {**result, "stopped": back.get("ok") is not True, "error": f"{why}. {name} {after}"}
 
 
 def _child_tools_module():

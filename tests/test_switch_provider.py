@@ -105,12 +105,64 @@ def test_every_harness_continues_on_every_other_with_its_own_identity(closed, ta
 
 
 def test_a_failed_start_puts_everything_back(closed):
-    closed.answer = {"ok": False, "error": "fixture failure; child registration 'x' remains because of a fixture"}
+    closed.answer = {"ok": False, "error": "fixture failure"}
     result = closed.switch()
     assert not result["ok"] and result["error"] == f"fixture failure. {NAME} is back on its earlier conversation"
     assert {path: path.read_bytes() for path in closed.runtime.rglob("*.json")} == closed.records
     assert closed.mail == [False, (closed.program, "old-model", TOKEN), True] and closed.resumed == [NAME]
     assert server.past_conversations(NAME) == [] and closed.transcript.read_text() == "the earlier conversation\n"
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("started", [True, False])
+def test_what_a_failed_launcher_removes_or_leaves_does_not_stop_the_return(closed, monkeypatch, target, started):
+    """Antigravity's launcher deletes the credential. dsh and Hermes can leave a pending registration. Either one stops a resume."""
+    credential, start = closed.runtime / f"agent_token_{NAME}", server.do_spawn
+    pending = closed.runtime / "child-agents" / f".{NAME}.registration-pending.json"
+    handoff, other = (closed.runtime / "spawn-tokens" / f"{name}.0123456789abcdef.token" for name in (NAME, f"{NAME}.b"))
+    child_resume._atomic_bytes(credential, TOKEN.encode())
+
+    def spawn(payload):
+        if not payload.get("dry_run"):
+            credential.unlink()
+            if not started:
+                for path in (pending, handoff, handoff.with_name(f"{handoff.name}.binding.json"), other):
+                    child_resume._atomic_bytes(path, TOKEN.encode())
+        return start(payload)
+    monkeypatch.setattr(server, "do_spawn", spawn)
+    monkeypatch.setattr(server, "do_resume", lambda _name, **_k: {"ok": credential.is_file() and not pending.exists()})
+    closed.answer = {"ok": started, "error": "fixture failure"}
+    result = closed.switch(target)
+    assert result["ok"] or result["error"] == f"fixture failure. {NAME} is back on its earlier conversation"
+    if not started:
+        assert credential.read_bytes() == TOKEN.encode() and credential.stat().st_mode & 0o777 == 0o600
+        assert [*other.parent.iterdir()] == [other]  # Another agent's launch is left alone.
+    folder = closed.runtime / "child-agents" / f"{NAME}.past"  # No copy of it stays, however the change ended.
+    assert not [path for path in folder.rglob("*") if path.is_file() and TOKEN.encode() in path.read_bytes()]
+
+
+@pytest.mark.parametrize("closed", ["codex-cli"], indirect=True)
+@pytest.mark.parametrize("live, why", [
+    (True, "may still be closing. Resume it once its terminal is gone"), (None, "may still be closing. Resume it once its terminal is gone"),
+    (False, "is closed. Resume it to return to its earlier conversation")])
+def test_a_person_reads_what_failed_and_what_to_do_next(closed, monkeypatch, caplog, live, why):
+    """What only the program needs goes to the log. An agent that may still be open is never opened a second time."""
+    def spawn(_payload):
+        closed.live = live
+        return {"ok": False, "registration_retained": True, "launch_failure": {"code": "mcp_not_ready", "cli": "Antigravity"},
+                "error": "spawn launcher exited with status 1; cleanup is unconfirmed; owner state and credential handoff were retained"
+                         f"; child registration '{NAME}' remains because of a fixture"}
+    start = server.do_spawn
+    monkeypatch.setattr(server, "do_spawn", lambda payload: start(payload) if payload.get("dry_run") else spawn(payload))
+    monkeypatch.setattr(server, "do_resume", lambda name, **_k: closed.resumed.append(name) or {"ok": False, "error": "fixture refusal"})
+    clock = iter(range(1000))
+    monkeypatch.setattr(server.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(server.time, "sleep", lambda _seconds: None)
+    result = closed.switch("antigravity")
+    assert result["error"] == f"Antigravity could not confirm required tools in /mcp before the first task. {NAME} {why}"
+    assert result["stopped"] and closed.resumed == ([NAME] if live is False else [])
+    assert "owner state and credential handoff" in caplog.text
+    assert ("fixture refusal" in caplog.text) is (live is False)
 
 
 @pytest.mark.parametrize("back", [True, False])
@@ -138,7 +190,7 @@ def test_what_goes_wrong_after_closing_opens_the_agent_again(closed, monkeypatch
                 raise server._ResumeCapabilityError("config_unrestorable", error)
             real(name, row, retired=retired)
         monkeypatch.setattr(server, "_set_claude_mail_retired", busy)
-    place = f"{NAME} is back on its earlier conversation" if back else f"Resume {NAME} to return to its earlier conversation"
+    place = f"{NAME} is back on its earlier conversation" if back else f"{NAME} is closed. Resume it to return to its earlier conversation"
     assert closed.switch("dsh", **body) == {"ok": False, "stopped": not back, "error": f"{error}. {place}"}
     assert closed.resumed == [NAME] and closed.spawned == [] and server.past_conversations(NAME) == []
     assert {path: path.read_bytes() for path in closed.runtime.rglob("*.json")} == closed.records
@@ -395,6 +447,7 @@ def test_a_change_that_a_restart_cut_off_is_finished_or_undone(closed, monkeypat
     elif live:
         assert len(server.past_conversations(NAME)) == 1 and [path.name for path in after if ".past/" in str(path)] == ["conversation.json"]
     else:
+        assert (closed.runtime / f"agent_token_{NAME}").read_bytes() == TOKEN.encode() and not [*(closed.runtime / "child-agents" / f"{NAME}.past").iterdir()]
         assert after == closed.records and closed.mail[-2:] == [(closed.program, "old-model", TOKEN), True]
 
 
