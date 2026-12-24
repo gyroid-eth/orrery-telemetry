@@ -15869,7 +15869,8 @@ def _switch_plan(body, row, registration, live):
     # The same CLI and provider can reopen the conversation itself, so nothing of it has to be left out.
     home = document.get("backend_id") or ("gemini" if program == "antigravity" else "codex" if program in _CODEX_PROGRAMS else "claude")
     same = home == body["provider"] and (not document or body.get("harness") == program) and body.get("dsh_approval_mode", approval) == approval
-    models = [] if body["provider"] in ("claude", "codex", "gemini") else [  # A Local server has to be asked what it has.
+    # A Local server has to be asked what it has, but not again once the agent is closed: the check has chosen the server.
+    models = [] if body["provider"] in ("claude", "codex", "gemini") or "url_key" in body and body.get("check_only") is not True else [
         model for row in _standard_catalog_module().discover_catalog(
             [row for row in _spawn_catalog_providers() if row["id"] == body["provider"]],
             os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), mode="legacy") for model in row.get("models", ())]
@@ -15907,7 +15908,7 @@ def _switch_plan(body, row, registration, live):
                            (registration["agent_id"], datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))).fetchone()[0]
     changes = [*([{"code": "reservations", "count": held}] if held else []), *([{"code": "tools"}] if lost else []),
                *({"code": code} for code, had, has in zip(("no_approval", "no_sandbox"), guards, (asks, boxed)) if had and not has)]
-    return launch, {"changes": changes, "window": chosen.get("context") if models else _window(body["model"]), "same": same}
+    return launch, {"changes": changes, "server": {key: launch[key] for key in ("url_index", "url_key") if key in launch}, "window": chosen.get("context") if models else _window(body["model"]), "same": same}
 
 
 def _say(name, text):
@@ -15970,15 +15971,18 @@ def do_switch(body: dict) -> dict:
         live = tmux_state().get(name) if check else None
         row = lookup_agent(name) or {}
         row.update(_history_binding_fields(row, now=time.time()) if row else {})
-        if body.get("history_session_id") != row.get("history_session_id"):
-            return {"ok": False, "error": "The conversation changed. Refresh to continue"}
+        result = None  # The agent is closed by now, so every refusal below has to open it again.
         try:
+            if body.get("history_session_id") != row.get("history_session_id"):
+                raise ValueError("The conversation changed. Refresh to continue")
             launch, look = _switch_plan(body, row, registration, live)
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
-            return {"ok": False, "error": str(error) if isinstance(error, ValueError) else "The saved launch settings are unavailable"}
+            result = {"ok": False, "error": str(error) if isinstance(error, ValueError) else "The saved launch settings are unavailable"}
         if check:
-            return {"ok": True, **look, "past": past_conversations(name), "held": _window(body["held"]) if body.get("held") else None}
-        if body.get("whole") is True:
+            return result or {"ok": True, **look, "past": past_conversations(name), "held": _window(body["held"]) if body.get("held") else None}
+        if result:
+            pass
+        elif body.get("whole") is True:
             try:
                 result = _jump_with_model(name, module, body["model"], open_terminal=False, say=body["task"],
                                           effort=body.get("effort"), url_key=launch.get("url_key"))
@@ -16005,14 +16009,17 @@ def do_switch(body: dict) -> dict:
             module._atomic_json(past / "registration.json", registration)
             module.tools_record_path(Path(RUNTIME_DIR), name).unlink(missing_ok=True)  # Another CLI cannot read it.
             shutil.rmtree(past.parent.with_name(f"{name}.agy-config"), ignore_errors=True)  # A PC that went down leaves it, and Antigravity then refuses to start.
-            _set_claude_mail_retired(name, registration, retired=False)  # The Antigravity launcher does not do this itself.
-            result = do_spawn(launch)
+            try:
+                _set_claude_mail_retired(name, registration, retired=False)  # The Antigravity launcher does not do this itself.
+                result = do_spawn(launch)
+            except (OSError, RuntimeError, ValueError) as error:
+                result = {"ok": False, "error": str(error)}
             _settle_switch(past, started=result.get("ok") is True)
         if result.get("ok") or result.get("resume_confirmation_pending"):
             return result
         back = do_resume(name, open_terminal=False).get("ok") is True
         after = f"{name} is back on its earlier conversation" if back else f"Resume {name} to return to its earlier conversation"
-        return {**result, "error": f"{str(result.get('error')).partition('; child registration')[0]}. {after}"}
+        return {**result, "stopped": not back, "error": f"{str(result.get('error')).partition('; child registration')[0]}. {after}"}
 
 
 def _child_tools_module():

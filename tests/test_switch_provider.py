@@ -113,6 +113,37 @@ def test_a_failed_start_puts_everything_back(closed):
     assert server.past_conversations(NAME) == [] and closed.transcript.read_text() == "the earlier conversation\n"
 
 
+@pytest.mark.parametrize("back", [True, False])
+@pytest.mark.parametrize("why", ["list", "conversation", "Mail"])
+def test_what_goes_wrong_after_closing_opens_the_agent_again(closed, monkeypatch, why, back):
+    monkeypatch.setattr(server, "do_resume", lambda name, **_k: closed.resumed.append(name) or {"ok": back})
+    pair = "configured URL/model selection is unavailable"
+    start = server.do_spawn
+
+    def spawn(payload):  # Without the key of a server the real one refuses, as when nobody could tell which server it is.
+        return start(payload) if payload.get("url_key") else {"ok": False, "error": pair}
+    monkeypatch.setattr(server, "do_spawn", spawn)
+    monkeypatch.delitem(TARGETS["dsh"], "url_key")
+    assert closed.switch("dsh", check_only=True)["ok"]
+    body, error = {}, pair
+    if why == "list":  # It answered the check, and does not answer now.
+        closed.servers.clear()
+    elif why == "conversation":
+        body, error = {"history_session_id": "another"}, "The conversation changed. Refresh to continue"
+    else:
+        real, error = server._set_claude_mail_retired, "Mail is busy"
+
+        def busy(name, row, *, retired):
+            if not retired:
+                raise server._ResumeCapabilityError("config_unrestorable", error)
+            real(name, row, retired=retired)
+        monkeypatch.setattr(server, "_set_claude_mail_retired", busy)
+    place = f"{NAME} is back on its earlier conversation" if back else f"Resume {NAME} to return to its earlier conversation"
+    assert closed.switch("dsh", **body) == {"ok": False, "stopped": not back, "error": f"{error}. {place}"}
+    assert closed.resumed == [NAME] and closed.spawned == [] and server.past_conversations(NAME) == []
+    assert {path: path.read_bytes() for path in closed.runtime.rglob("*.json")} == closed.records
+
+
 @pytest.fixture
 def travelling(closed, monkeypatch):
     """One agent whose tools record is written as each real launcher writes it, and read by the real reader."""
@@ -181,7 +212,7 @@ def test_one_agent_goes_through_every_pair_in_a_row(travelling, tools_changed):
 def test_looking_first_names_what_changes_and_starts_nothing(closed):
     looser = closed.program != "codex-cli"  # A child of Codex never asks; the others do.
     result = closed.switch(check_only=True)
-    assert result == {"ok": True, "past": [], "window": 200_000, "held": None, "same": closed.program == "codex-cli", "changes": [
+    assert result == {"ok": True, "past": [], "window": 200_000, "held": None, "same": closed.program == "codex-cli", "server": {}, "changes": [
         {"code": "reservations", "count": 1}, *([{"code": "no_approval"}] if looser else []),
         *([{"code": "no_sandbox"}] if closed.program == "dsh" else [])]}
     assert closed.switch("dsh", check_only=True)["changes"] == [{"code": "reservations", "count": 1}]
@@ -225,12 +256,22 @@ def test_a_phone_names_a_local_server_by_its_place_only(closed, monkeypatch):
 def test_a_local_model_needs_its_server_named_only_when_several_have_it(closed, monkeypatch):
     for key in ("url_index", "url_key"):
         monkeypatch.delitem(TARGETS["dsh"], key)
-    refused = closed.switch("dsh")
+    refused = closed.switch("dsh", check_only=True)
     assert refused["error"] == "More than one server has this model. Add --url-index 0 or 1" and closed.spawned == []
     closed.servers = [closed.servers[0], {"id": "other", "url_index": 0, "url_key": "a" * 64, "context": 64_000}]
     assert closed.switch("dsh", check_only=True)["window"] == 32_000
     assert closed.switch("dsh")["ok"]
     assert (closed.spawned[0]["url_index"], closed.spawned[0]["url_key"]) == (1, "b" * 64)
+
+
+def test_the_server_is_not_asked_again_once_the_agent_is_closed(closed, monkeypatch):
+    for key in ("url_index", "url_key"):
+        monkeypatch.delitem(TARGETS["dsh"], key)
+    del closed.servers[0]
+    chosen = closed.switch("dsh", check_only=True)["server"]
+    assert chosen == {"url_index": 0, "url_key": "a" * 64}
+    monkeypatch.setattr(server._standard_catalog_module(), "discover_catalog", lambda *_a, **_k: pytest.fail("asked again"))
+    assert closed.switch("dsh", **chosen)["ok"] and {key: closed.spawned[0][key] for key in chosen} == chosen
 
 
 @pytest.mark.parametrize("switch", [None, server._Switch("fixture-token")])
