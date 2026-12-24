@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import unicodedata
 
 import pytest
 
@@ -148,7 +149,7 @@ def test_nothing_found_and_not_readable_are_different(home):
     assert find(home, "無い語").returncode == 1
     path.write_bytes(path.read_bytes() + b"\n")
     damaged = find(home, "無い語")
-    assert damaged.returncode == 3 and "NOT READ: 1 damaged lines" in damaged.stdout
+    assert damaged.returncode == 3 and "NOT READ: 1 record: damaged lines" in damaged.stdout
     archive = home / ".codex/sessions/2026/12/01/rollout-b.jsonl.zst"
     archive.write_bytes(archive.read_bytes()[:-6])
     assert "codex: cut short" in find(home, "無い語").stdout
@@ -195,6 +196,96 @@ def test_records_stay_untouched_even_while_hermes_is_writing(home):
     live.execute("INSERT INTO messages(session_id, role, content, timestamp) VALUES('s1','user','次',2)")
     live.commit()
     live.close()
+
+
+def test_an_id_opens_through_a_link_and_after_compression(home):
+    path = write(home / ".codex/sessions/a.jsonl", [codex("付箋の話")])
+    child = home / "child.codex-home"
+    child.mkdir()
+    (child / "sessions").symlink_to(home / ".codex/sessions")
+    seen = {hits(find(home, "付箋", CODEX_HOME=str(root), PYTHONHASHSEED=str(seed)))[0].split()[5]
+            for root in (child, home / ".codex") for seed in range(4)}
+    assert len(seen) == 1
+    identity = seen.pop()
+    assert all(find(home, "--open", identity, CODEX_HOME=str(child), PYTHONHASHSEED=str(seed)).returncode == 0 for seed in range(4))
+    write(path.with_name("a.jsonl.zst"), [path.read_bytes()])
+    path.unlink()
+    assert find(home, "--open", identity).returncode == 0
+
+
+def test_a_failure_is_not_the_same_as_nothing_found(home):
+    path = home / ".codex/sessions/a.jsonl"
+    row = json.dumps(codex("付箋 \ud83d 片割れ"), separators=(",", ":")).encode()
+    write(path, [row + b"\n", re.sub(rb'"timestamp":"[^"]*"', b'"timestamp":99999999999999999999', row) + b"\n"])
+    for encoding in ("utf-8", "ascii"):
+        result = find(home, "付箋", PYTHONIOENCODING=encoding)
+        assert result.returncode == 0 and len(hits(result)) == 1, result.stderr
+    (home / ".agentstack/dashboard/codex_rollout.py").write_text("raise RuntimeError('付箋')")
+    write(home / ".codex/sessions/b.jsonl.zst", [codex("x")])
+    failed = find(home, "付箋")
+    assert failed.returncode == 3 and "RuntimeError" in failed.stderr and "付箋" not in failed.stderr
+    (home / ".agentstack/dashboard/codex_rollout.py").unlink()
+    assert "codex_rollout.py is missing" in find(home, "無い語").stdout
+
+
+@pytest.mark.parametrize("ascii_only", [True, False])
+@pytest.mark.parametrize("said, word", [
+    (unicodedata.normalize("NFD", "データベース"), "データベース"), ("データベース", unicodedata.normalize("NFD", "データベース")),
+    ("ＯＲＲＥＲＹ", "orrery"), ("ﾃﾞｰﾀ", "データ"), ("2026", "２０２６"), ("sticker\n  count", "sticker count"), ("がぎぐ", "がぎぐ")])
+def test_other_spellings_and_line_breaks_are_found(home, said, word, ascii_only):
+    write(home / ".codex/sessions/a.jsonl", [json.dumps(codex(said), ensure_ascii=ascii_only, separators=(",", ":")).encode() + b"\n"])
+    assert find(home, word).returncode == 0
+
+
+def test_records_that_were_not_searched_are_reported(home):
+    write(home / ".codex/sessions/sub/a.jsonl", [codex("付箋")])
+    named = find(home, "付箋", "--agent", "SomeName")
+    assert named.returncode == 3 and "NOT SHOWN: 1 more in records without an agent name" in named.stdout
+    assert find(home, "無い語", "--agent", "SomeName").returncode == 1
+    write(home / ".codex/sessions/cut.jsonl", [], days=5, tail='{"type":"response_item","payload":{"type":"message","x":"切れた語'.encode())
+    assert find(home, "切れた語").returncode == 3
+    if os.getuid():
+        (home / ".codex/sessions/sub").chmod(0)
+        blocked = find(home, "無い語")
+        (home / ".codex/sessions/sub").chmod(0o700)
+        assert blocked.returncode == 3 and "1 codex: not readable" in blocked.stdout
+
+
+KEY = "Zq8Xw3Lm9Tr5Vb2Nc7Kd"
+
+
+@pytest.mark.parametrize("text", [
+    f"SECRET_KEY={KEY}", f"PRIVATE_KEY={KEY}", f"--token {KEY}", f"--password {KEY}", f"パスワードは {KEY}", f"パスワードは{KEY}です",
+    f"the password is {KEY}", f'{{\\"token\\": \\"{KEY}\\"}}', f'password: "two words {KEY}"', f"curl -u me:{KEY} x",
+    f"Authorization: Basic {KEY}==", f"tskey-auth-{KEY}", f"npm_{KEY}{KEY}", f"https://hooks.slack.com/services/T0/B0/{KEY}",
+    f"xapp-1-{KEY}", f"123456789:AA{KEY}", f"ya29.{KEY}", f"AGE-SECRET-KEY-1{KEY}", f"鍵はsk-{KEY}です",
+    f"sk-Zq8Xw3\x00{KEY}", f"sk-\x1b[1m{KEY}", f"{KEY}\n-----END RSA PRIVATE KEY-----", f"ｓｋ－{KEY}{KEY}"])
+def test_common_key_shapes_are_hidden(home, text):
+    write(home / ".codex/sessions/a.jsonl", [codex(f"目印。 {text} 終わり")])
+    result = find(home, "目印")
+    opened = find(home, "--open", hits(result)[0].split()[5])
+    assert KEY not in result.stdout and "[hidden]" in result.stdout
+    assert KEY not in opened.stdout or "ｓｋ" in text
+
+
+def test_ordinary_text_is_not_hidden(home):
+    text = ("目印。 token を 3 回読む commit 0fa2434c6f22015bf12382420436c8c8f558505b token usage was large"
+            " 2f1c9a52-90a1-4c55-8c1e-1234567890ab トークンの話 password の欄 basic authentication")
+    write(home / ".codex/sessions/a.jsonl", [codex(text)])
+    opened = find(home, "--open", hits(find(home, "目印"))[0].split()[5])
+    assert text in opened.stdout
+
+
+def test_newer_repeat_is_kept_and_open_stays_in_the_hermes_session(home):
+    write(home / ".codex/sessions/a.jsonl", [codex("はい 了解", when=at(seconds=9)), codex("はい 了解", when=at(seconds=1))])
+    assert not hits(find(home, "了解"))[0].split()[5].endswith(":0")
+    path, db = hermes(home)
+    db.executemany("INSERT INTO messages(session_id, role, content, timestamp) VALUES(?,'user',?,?)", [
+        ("A", "手前の発言", NOW.timestamp()), *[("B", f"別{n}", NOW.timestamp()) for n in range(5)], ("A", "探す発言", NOW.timestamp())])
+    db.commit()
+    db.close()
+    opened = find(home, "--open", hits(find(home, "探す発言"))[0].split()[5]).stdout
+    assert "手前の発言" in opened and "別4" not in opened
 
 
 def test_a_word_or_an_id_is_required():

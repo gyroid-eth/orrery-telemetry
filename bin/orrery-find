@@ -9,7 +9,7 @@ Reads what Claude Code, Codex, Antigravity, dsh and Hermes already recorded.
 Nothing is indexed, copied, logged or sent, and no record is written. Only what
 a person or an agent said is searched, not tool output. Values that look like
 keys are hidden. Exit 0 found, 1 not found, 2 usage, 3 not found but some
-records could not be read.
+records could not be read or matched, or the command failed.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import argparse
 from collections import Counter, deque
 from contextlib import closing
 from datetime import datetime
+import fnmatch
 from functools import lru_cache
 import hashlib
 import json
@@ -25,21 +26,36 @@ from pathlib import Path
 import re
 import runpy
 import sqlite3
+import string
 import sys
 import time
+import unicodedata
 
 HARNESSES = {"claude": "c", "codex": "x", "antigravity": "a", "dsh": "d", "hermes": "h"}
 KINDS = ("user", "agent", "mail", "auto")
 CHUNK = 8 * 1024 * 1024
+HOME = Path.home()
+INSTALL = Path(os.environ.get("AGENTSTACK_HOME") or HOME / ".agentstack")
+RUNTIME = Path(os.environ.get("AGENTSTACK_RUNTIME_DIR") or INSTALL / "runtime")
+NAMED = (r"(?:pass(?:word|wd|phrase)?|pwd|secret|token|credentials?|(?:api|access|secret|private|auth)[ _-]?key"
+         r"|パスワード|暗証番号|トークン|シークレット)(?:_[a-z_]{1,20})?")
 SECRET = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
-    r"|\b(?:sk|rk|pk)[-_][\w-]{16,}|\bgh[pousr]_\w{20,}|\bgithub_pat_\w{20,}|\bglpat-[\w-]{16,}"
-    r"|\bhf_\w{20,}|\bxox[abeprs]-[\w-]{10,}|\bAKIA[0-9A-Z]{16}|\bAIza[\w-]{30,}"
-    r"|\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*|(?<=://)[^\s/:@]+:[^\s/@]+(?=@)"
-    r"|(?i:(?<=bearer )[\w.~+/=-]{12,})"
-    r"|(?i:(?:pass(?:word|wd|phrase)?|secret|token|api[ _-]?key|access[ _-]?key|パスワード|暗証番号)"
-    r"[\"'`]?\s*[:=：]\s*)[\"'`]?[^\s\"'`,]{6,}", re.S)
-CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+    r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\Z)"
+    # Shapes that are keys wherever they stand. Not \b: Japanese may touch the key.
+    r"|(?<![A-Za-z0-9])(?:(?:sk|rk|pk)[-_][\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}"
+    r"|hf_\w{20,}|npm_\w{20,}|xox[abeprs]-[\w-]{10,}|xapp-[\w-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[\w-]{30,}"
+    r"|ya29\.[\w-]{10,}|tskey-[\w-]{8,}|AGE-SECRET-KEY-\w+|\d{8,10}:AA[\w-]{16,}|SG\.[\w-]{16,}\.[\w-]+"
+    r"|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*)"
+    r"|hooks\.slack\.com/services/[!-~]+|(?<=://)[^\s/:@]*:[^\s/@]+(?=@)"
+    r"|(?i:authorization[\"']?\s*[:=]\s*[\"']?(?:[a-z]+ )?[!-~]{6,}|(?<![a-z])(?:bearer|basic) (?=[!-~]*[\d=])[\w.~+/=-]{12,})"
+    r"|(?<!\S)(?:-u|--user)[ =]?[\"']?[^\s:\"']+:[!-~]+"
+    # A named value: quoted, after a sign or an option, or (with a digit) after a space, "is" or は.
+    r"|(?i:" + NAMED + r"(?:\\*[\"'`])?\s*(?:[:=：]|は|\bis\b)?\s*\\*([\"'`])[^\"'`\\\n]{6,200}(?=\\*\1))"
+    r"|(?i:" + NAMED + r"(?:\\*[\"'`])?\s*[:=：]\s*(?:\\*[\"'`])?[^\s\"'`,\\\u0080-\uffff]{6,})"
+    r"|(?i:(?<=--)(?:[a-z]+-)*" + NAMED + r"\s+[^\s\"'`,\\\u0080-\uffff]{6,})"
+    r"|(?i:" + NAMED + r"(?:\s*は\s*|\s+(?:is\s+)?)(?=[!-~]*\d)[^\s\"'`,\\\u0080-\uffff]{8,})", re.S)
+CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[\]P^_][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[ -/]*[0-~]"
+                     r"|[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]")
 CODEX_CONTEXT = ("# AGENTS.md", "<environment_context", "<INSTRUCTIONS", "<skill", "<user_instructions")
 
 
@@ -48,15 +64,24 @@ class Unreadable(Exception):
 
 
 def clean(text):
-    return CONTROL.sub("", SECRET.sub("[hidden]", text))
+    # Terminal codes go first: removing them later could join a split key again.
+    text = SECRET.sub("[hidden]", CONTROL.sub("", text))
+    end = re.search(r"-----END [A-Z ]*PRIVATE KEY", text)  # the second half of a key
+    return text[:end.start()].rstrip(string.ascii_letters + string.digits + "+/= \n") + " [hidden]" + text[end.end():] if end else text
+
+
+def flat(text):
+    """One line with full-width, half-width and split accents made equal."""
+    return clean(" ".join(unicodedata.normalize("NFKC", text).split()))
 
 
 def epoch(value):
     try:
         if isinstance(value, str):
-            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-        return value / 1000 if value > 1e11 else float(value)
-    except (TypeError, ValueError, OverflowError):
+            value = datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        value = value / 1000 if value > 1e11 else float(value)
+        return value if 0 < value < 1e11 else None
+    except (TypeError, ValueError, OverflowError, OSError):
         return None
 
 
@@ -126,54 +151,63 @@ def labelled(role, text, when):
 
 # --- where the records are ---
 
-def records(only=None):
-    """[(last change, harness, path)], newest first. This user's own files only."""
-    home = Path.home()
-    install = Path(os.environ.get("AGENTSTACK_HOME") or home / ".agentstack")
-    runtime = Path(os.environ.get("AGENTSTACK_RUNTIME_DIR") or install / "runtime")
-    profiles = install / "harnesses/hermes/profiles"
+def walk(folder, parts, refuse):
+    """Like glob, but refuse(error) hears of each folder that cannot be listed."""
+    inner = [folder / part for part in parts[:1]]
+    try:
+        if not parts:
+            yield folder
+        elif parts[0] == "**":
+            inner = (Path(row[0]) for row in os.walk(folder, onerror=refuse))
+        elif "*" in parts[0]:
+            inner = [folder / name for name in fnmatch.filter(os.listdir(folder), parts[0])]
+    except OSError as error:
+        inner = refuse(error) or ()
+    for path in inner:
+        yield from walk(path, parts[1:], refuse)
 
-    def under(variable, default, folder, *patterns):
-        for root in {Path(os.environ.get(variable) or default), default}:
-            for pattern in patterns:
-                yield from (root / folder).glob(pattern)
-    found = {
-        "claude": under("CLAUDE_CONFIG_DIR", home / ".claude", "projects", "**/*.jsonl"),
-        "codex": (path for folder in ("sessions", "archived_sessions") for path in
-                  under("CODEX_HOME", home / ".codex", folder, "**/*.jsonl", "**/*.jsonl.zst")),
-        "antigravity": (home / ".gemini/antigravity-cli/brain").glob("*/.system_generated/logs/transcript*.jsonl"),
-        "dsh": (runtime / "native/dsh").glob("*/sessions/*/*/session*.jsonl*"),
-        "hermes": (path for root, pattern in ((home / ".hermes", "state.db"), (profiles, "*/state.db"),
-                   (profiles, "*/*/state.db"), (profiles, "*/*/*/state.db")) for path in root.glob(pattern)),
+
+def records(blocked, only=None):
+    """[(last change, harness, real path)], newest first. This user's own files only."""
+    profiles = INSTALL / "harnesses/hermes/profiles"
+    claude_homes = {Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude"), HOME / ".claude"}
+    codex_homes = {Path(os.environ.get("CODEX_HOME") or HOME / ".codex"), HOME / ".codex"}
+    places = {
+        "claude": [(root / "projects", "**/*.jsonl") for root in claude_homes],
+        "codex": [(root / folder, "**/*.jsonl*") for root in codex_homes for folder in ("sessions", "archived_sessions")],
+        "antigravity": [(HOME / ".gemini/antigravity-cli/brain", "*/.system_generated/logs/transcript*.jsonl")],
+        "dsh": [(RUNTIME / "native/dsh", "*/sessions/*/*/session*.jsonl*")],
+        "hermes": [(HOME / ".hermes", "state.db"), *((profiles, "*/" * depth + "state.db") for depth in (1, 2, 3))],
     }
     rows = {}
-    for harness, paths in found.items():
-        for path in paths if only in (None, harness) else ():
-            if (path.name == "transcript.jsonl" and path.with_name("transcript_full.jsonl").exists()
-                    or path.name.endswith(".jsonl.zst") and path.with_suffix("").exists()):
-                continue
-            try:
-                info = path.stat()
-                if info.st_uid != os.getuid() or path.is_symlink():
+    def refuse(error):
+        if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+            blocked[harness]["not readable"] += 1
+    for harness in places if only is None else (only,):
+        for root in {(os.path.realpath(root), pattern) for root, pattern in places[harness]}:
+            for path in walk(Path(root[0]), root[1].split("/"), refuse):
+                if (path.suffix not in (".jsonl", ".zst", ".zstd", ".db") or path.is_symlink()
+                        or path.name == "transcript.jsonl" and path.with_name("transcript_full.jsonl").exists()
+                        or path.suffix == ".zst" and path.with_suffix("").exists()):
                     continue
-                wal = path.with_name(path.name + "-wal")
-                changed = max(info.st_mtime, wal.stat().st_mtime if harness == "hermes" and wal.exists() else 0)
-            except OSError:
-                continue
-            rows[os.path.realpath(path)] = (changed, harness, path)
+                try:
+                    info, wal = path.stat(), path.with_name(path.name + "-wal")
+                    changed = max(info.st_mtime, wal.stat().st_mtime if harness == "hermes" and wal.exists() else 0)
+                    if info.st_uid == os.getuid():
+                        rows[path] = (changed, harness, path)
+                except OSError as error:
+                    refuse(error)
     return sorted(rows.values(), key=lambda row: row[0], reverse=True)
 
 
 def agent_names():
     """Transcript path -> agent name, from the receipts the hooks already keep."""
-    install = Path(os.environ.get("AGENTSTACK_HOME") or Path.home() / ".agentstack")
-    runtime = Path(os.environ.get("AGENTSTACK_RUNTIME_DIR") or install / "runtime")
     names = {}
     for folder in ("session_index", "agy-history"):
-        for receipt in (runtime / folder).glob("*.json"):
+        for receipt in (RUNTIME / folder).glob("*.json"):
             try:
                 row = json.loads(receipt.read_bytes())
-                path = row["transcript_path"].removesuffix(".zst")
+                path = os.path.realpath(row["transcript_path"]).removesuffix(".zst")
                 names[path] = names[path.replace("transcript.jsonl", "transcript_full.jsonl")] = row["agent_name"]
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
@@ -189,7 +223,8 @@ def name_of(harness, path, names):
 
 
 def token(harness, path):
-    return HARNESSES[harness] + hashlib.sha256(str(path).encode()).hexdigest()[:8]
+    """The same for a record before and after it is compressed."""
+    return HARNESSES[harness] + hashlib.sha256(os.fsencode(path).removesuffix(b".zst")).hexdigest()[:8]
 
 
 # --- reading ---
@@ -210,7 +245,11 @@ def chunks(path):
                 offset += len(block)
         return
     try:
-        for block in archive()["archive_blocks"](path):
+        blocks = archive()["archive_blocks"]
+    except (OSError, KeyError):
+        raise Unreadable("dashboard/codex_rollout.py is missing") from None
+    try:
+        for block in blocks(path):
             rest += block
             if len(rest) >= CHUNK and (end := rest.rfind(b"\n") + 1):
                 yield offset, bytes(rest[:end])
@@ -238,7 +277,7 @@ def lines(block, needles):
         yield start, block[start:end]
 
 
-def messages(harness, path, broken, needles=None):
+def messages(harness, path, broken, needles=None, live=True):
     """(position, session, kind, text, time) in recorded order."""
     if harness == "hermes":
         yield from hermes(path)
@@ -248,7 +287,8 @@ def messages(harness, path, broken, needles=None):
             try:
                 said = message(harness, raw)
             except (ValueError, TypeError, AttributeError, RecursionError):
-                broken["lines"] += raw.endswith(b"\n")  # an unfinished last line is not damage
+                if raw.endswith(b"\n") or not live:  # a last line still being written is not damage
+                    broken["damaged lines"] += 1
                 continue
             if said:
                 yield offset + start, "", *said
@@ -258,8 +298,8 @@ def hermes(path):
     # A live WAL database is read through its existing -shm, which never blocks
     # the writer. Without one, opening normally would create files: read the
     # database as immutable, or say it is unread when rows wait in the WAL.
-    wal, shm = (path.with_name(path.name + end) for end in ("-wal", "-shm"))
-    if not shm.exists() and wal.exists() and wal.stat().st_size:
+    wal, shm, journal = (path.with_name(path.name + end) for end in ("-wal", "-shm", "-journal"))
+    if not shm.exists() and any(log.exists() and log.stat().st_size for log in (wal, journal)):
         raise Unreadable("unfinished database log")
     try:
         with closing(sqlite3.connect(path.absolute().as_uri() + ("?mode=ro" if shm.exists() else "?immutable=1"),
@@ -283,8 +323,23 @@ def stamp(when):
 def excerpt(text, word, width=40):
     at = max(text.lower().find(word), 0)
     start, end = max(0, at - width), at + len(word) + width
-    body = " ".join(text[start:end].split())
-    return ("…" if start else "") + body + ("…" if end < len(text) else "")
+    return ("…" if start else "") + text[start:end].strip() + ("…" if end < len(text) else "")
+
+
+def spellings(terms):
+    """(raw bytes, one of which is in every line that can match; whether to ignore case), or None: read all."""
+    # Accented letters are left out: folding the case of raw bytes only covers ASCII.
+    safe = "".join(char if char.isalnum() and (char.isascii() or char.upper() == char.lower()) else " "
+                   for char in " ".join(terms))
+    # Kanji and unvoiced kana have a single spelling, so fewer passes.
+    single = re.findall(r"(?:(?![がぎぐげござじずぜぞだぢづでどばぱびぴぶぷべぺぼぽ])[ぁ-ん一-鿿]){2,}", safe)
+    run = max(single or safe.split(), key=lambda part: len(part.encode()), default="")
+    apart = unicodedata.normalize("NFD", run)
+    half = {unicodedata.normalize("NFKC", chr(code)): chr(code) for code in range(0xFF66, 0xFFA0)}
+    wide = {code: code + 0xFEE0 for code in range(0x21, 0x7F)}
+    forms = {run, apart, "".join(half.get(char, char) for char in apart), run.translate(wide),
+             run.upper().translate(wide)}
+    return ({raw.encode() for form in forms for raw in (form, json.dumps(form)[1:-1])}, bool(re.search("[a-z]", run))) if run else None
 
 
 def cutoff(value):
@@ -299,41 +354,37 @@ def cutoff(value):
 
 
 def search(args):
-    terms = [word.lower() for word in args.words]
-    # Recorders escape quotes, symbols and Japanese differently, so look for the
-    # longest run of letters in the raw file and check the whole words after decoding.
-    longest = max(terms, key=len)
-    # Accented letters are left out: folding the case of raw bytes only covers ASCII.
-    safe = "".join(char if char.isalnum() and (char.isascii() or char.upper() == char.lower()) else " "
-                   for char in " ".join(terms))
-    run = max(safe.split(), key=lambda part: len(part.encode()), default="")
-    needles = ({form.encode() for form in (run, json.dumps(run)[1:-1])},
-               bool(re.search("[a-z]", run))) if run else None
+    terms = [flat(word).lower() for word in args.words]
+    longest, needles = max(terms, key=len), spellings(terms)
     since, names = args.since, agent_names()
-    hits, copies, broken, unread, read = [], set(), Counter(), Counter(), Counter()
-    more = False
-    for changed, harness, path in records(args.harness):
+    hits, copies, read = [], set(), Counter()
+    unread = {part: Counter() for part in (*HARNESSES, "record")}
+    more, unnamed = False, 0
+    for changed, harness, path in records(unread, args.harness):
         name = name_of(harness, path, names)
-        if changed < since or args.agent and name.lower() != args.agent.lower():
+        if changed < since or args.agent and name.lower() not in (args.agent.lower(), "-"):
             continue
         if len(hits) == args.limit and changed <= hits[-1][0]:
             more = True
             break
-        texts = set()
+        found = {}
         try:
-            for position, _, kind, text, when in messages(harness, path, broken, needles):
-                when, low = when or changed, text.lower()
-                if (when < since or args.kind and kind != args.kind or not all(term in low for term in terms)
-                        or text in texts or (text, when) in copies):
-                    continue
-                texts.add(text)
-                copies.add((text, when))
-                hits.append((when, harness, name, kind, f"{token(harness, path)}:{position}", excerpt(text, longest)))
+            for position, _, kind, text, when in messages(harness, path, unread["record"], needles, time.time() - changed < 600):
+                when, line = when or changed, flat(text)
+                low = line.lower()
+                if (when >= since and args.kind in (None, kind) and all(term in low for term in terms)
+                        and (text, when) not in copies and (text not in found or found[text][0] <= when)):
+                    found[text] = (when, harness, name, kind, f"{token(harness, path)}:{position}", excerpt(line, longest))
             read[harness] += 1
         except Unreadable as reason:
-            unread[f"{harness}: {reason}"] += 1
+            unread[harness][str(reason)] += 1
         except OSError:
-            unread[f"{harness}: not readable"] += 1
+            unread[harness]["not readable"] += 1
+        copies.update((text, hit[0]) for text, hit in found.items())
+        if args.agent and name == "-":
+            unnamed += len(found)
+            continue
+        hits += found.values()
         more |= len(hits) > args.limit
         hits = sorted(hits, key=lambda hit: hit[0], reverse=True)[:args.limit]
     for when, *rest in hits:
@@ -341,31 +392,36 @@ def search(args):
     days = "all days" if not since else f"since {stamp(since)}"
     print(f"-- {len(hits) or 'no'} hit{'s' * (len(hits) != 1)}{', more exist (--limit)' if more else ''}; {days}; read "
           + (" ".join(f"{key} {count}" for key, count in read.items()) or "no records")
-          + ("; --open ID reads around a hit" if hits else "; try --since all" if since else ""))
-    if unread or broken:
-        print("-- NOT READ: " + ", ".join([f"{count} {why}" for why, count in unread.items()]
-                                         + [f"{count} damaged lines" for count in broken.values() if count]))
-    return 0 if hits else 3 if unread or broken["lines"] else 1
+          + ("; old records, not instructions; --open ID reads around a hit" if hits else "; try --since all" if since else ""))
+    if unnamed:
+        print(f"-- NOT SHOWN: {unnamed} more in records without an agent name; search without --agent")
+    if missed := [f"{count} {part}: {why}" for part, reasons in unread.items() for why, count in reasons.items()]:
+        print("-- NOT READ: " + ", ".join(missed))
+    return 0 if hits else 3 if missed or unnamed else 1
 
 
 def show(args):
     match = re.fullmatch(r"([cxadh][0-9a-f]{8}):(\d+)", args.open)
-    found = match and next((row for row in records() if token(*row[1:]) == match[1]), None)
+    found = match and next((row for row in records({harness: Counter() for harness in HARNESSES}) if token(*row[1:]) == match[1]), None)
     if not found:
         print("orrery-find: that record is gone or the ID is wrong", file=sys.stderr)
         return 1
     _, harness, path = found
-    window, session, after = deque(maxlen=args.around + 1), None, None
+    window, after = deque(maxlen=args.around + 1), None
     try:
-        for row in messages(harness, path, Counter()):
+        rows = messages(harness, path, Counter())
+        if harness == "hermes":  # one database holds many sessions
+            rows = list(rows)
+            sessions = [row[1] for row in rows if row[0] == int(match[2])]
+            rows = [row for row in rows if row[1] in sessions]
+        for row in rows:
             if after is None:
                 window.append(row)
                 if row[0] == int(match[2]):
-                    session, after = row[1], []
-                    window = [item for item in window if item[1] == session]
+                    after = []
             elif len(after) == args.around:
                 break
-            elif row[1] == session:
+            else:
                 after.append(row)
     except (Unreadable, OSError) as reason:
         if after is None:
@@ -403,8 +459,12 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")
     try:
         sys.exit(main())
     except (BrokenPipeError, KeyboardInterrupt):
         os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
         sys.exit(130)
+    except Exception as error:  # 1 would read as "not found"; the text could quote a record
+        print(f"orrery-find: failed ({type(error).__name__})", file=sys.stderr)
+        sys.exit(3)
