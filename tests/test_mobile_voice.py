@@ -492,6 +492,10 @@ def tunnel(allowed=lambda: True):
     def run():
         with suppress(OSError):
             mobile_voice.tunnel(handler, cockpit_side, cockpit_side.makefile('rb'))
+        # The server closes the connection when its handler returns. A shutdown alone
+        # does not always free a phone that waits in a send.
+        for end in (handler.rfile, handler.wfile, phone_side):
+            end.close()
 
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
