@@ -233,6 +233,7 @@ Once Steps 1–3 work by hand, run this **in a shell with the same environment v
 - The service waits until the Dashboard answers, and starts again after a crash. If it keeps failing, systemd stops after 5 starts in 10 minutes and launchd slows to one start every 5 minutes. Run `on` again after fixing the cause.
 - If a `serve` you started by hand holds the port, the service exits and leaves it alone.
 - It does not start the public tunnel or change who may receive messages. Run `on` again after changing a setting, moving the checkout or `.venv`, or updating telemetry; `status` shows `"stale": true` while the older code is still running.
+- `status` asks the running adapter itself. It exits 0 only when every service has `"ok": true` (running and answering), otherwise 1; an open port alone is not enough. `"waiting": true` means it is still waiting for the Dashboard, which is not a fault (the exit code is 1). A paused adapter shows `"paused": true` and still exits 0. `"read_only": false` means sending is enabled.
 - WSL2 needs `systemd=true` in `/etc/wsl.conf`. To run before login on Linux or WSL2, run `loginctl enable-linger "$USER"`. Starting WSL itself when Windows starts is not included.
 - If you made `orrery-muse.service` or `org.orrery.muse-server` from the earlier template, stop and delete it first.
 

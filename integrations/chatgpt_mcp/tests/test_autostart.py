@@ -9,11 +9,12 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from orrery_chatgpt_mcp import autostart
+from orrery_chatgpt_mcp import autostart, dot_events, dot_server, server
 from test_readonly import AGENTS_INSTANCE, LEGACY_INSTANCE, fake_http_server
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -91,6 +92,66 @@ def test_on_refuses_a_failed_check_and_a_server_started_by_hand(world, monkeypat
     (world["state"] / "pairing.json").unlink()
     assert autostart.main(["on", "dot"]) == 2
     assert autostart.installed() == {} and world["calls"] == []
+
+
+@contextlib.contextmanager
+def served(handler, port=0):
+    with ThreadingHTTPServer(("127.0.0.1", port), handler) as service:
+        threading.Thread(target=service.serve_forever, daemon=True).start()
+        try:
+            yield service.server_address[1]
+        finally:
+            service.shutdown()
+
+
+@pytest.fixture
+def status(world, monkeypatch, capsys):
+    autostart.main(["on", "dot"])
+    capsys.readouterr()
+    word = "running" if autostart.MAC else "active"
+
+    def ask(port, state=word):
+        saved = world["state"] / "autostart.json"
+        conf = json.loads(saved.read_text())
+        conf["env"]["ORRERY_MCP_PORT"] = str(port)
+        saved.write_text(json.dumps(conf))
+        monkeypatch.setattr(autostart, "_state", lambda unit: state)
+        code = autostart.main(["status"])
+        row = json.loads(capsys.readouterr().out)
+        assert code == (0 if row["ok"] else 1)
+        return row
+
+    return ask
+
+
+def test_status_reports_what_the_running_adapter_says(world, status):
+    for read_only in (True, False):
+        gateway = dot_server.DotGateway(dot_server.Config.from_env(), events_enabled=False,
+                                        tool_provider=SimpleNamespace(read_only=read_only))
+        with served(dot_server.handler(gateway), world["port"]) as port:
+            for paused in (False, True):  # A pause is the user's choice, not a fault.
+                dot_events.set_pause(world["state"], paused)
+                row = status(port)
+                assert (row["ok"], row["read_only"], row["paused"]) == (True, read_only, paused)
+            assert status(port, "inactive")["ok"] is False  # Someone else's server.
+        dot_events.set_pause(world["state"], False)
+    with served(server.handler(server.Gateway(server.Config.from_env())), world["port"]) as port:
+        row = status(port)
+    assert (row["ok"], row["read_only"], row["paused"], row["waiting"]) == (True, True, None, False)
+
+
+def test_status_does_not_call_a_hung_or_foreign_server_healthy(status):
+    with listener() as port:  # Accepts, never answers.
+        row = status(port)
+    assert row["listening"] and not row["ok"] and row["read_only"] is None
+    with dashboard(lambda path: (200, {"ok": True, "read_only": True})) as port:
+        assert status(port)["ok"] is False
+
+
+def test_status_tells_waiting_for_the_dashboard_from_a_stopped_service(world, status):
+    row = status(world["port"])
+    assert row["waiting"] and not row["ok"] and not row["listening"]
+    assert status(world["port"], "failed")["waiting"] is False
 
 
 def test_two_state_directories_get_two_services_and_never_share_a_unit(world, monkeypatch, tmp_path):

@@ -233,6 +233,7 @@ Step 1〜3 で手で動かせた後、**同じ環境変数を設定した端末�
 - Dashboard が起動して応答するまで待ってから始める。異常終了すると起き直す。失敗が続くと、systemd は 10 分に 5 回で止まり、launchd は 5 分おきになる。直した後は `on` をもう一度実行する。
 - 手で起動した `serve` が port を使っていれば、何もせずに終わる。
 - 公開トンネルは起動しない。送信の許可も変えない。設定を変えた時と、checkout の場所や `.venv` を変えた時は、`on` をもう一度実行する。telemetry を更新した時も同じで、古いまま動いている間は `status` に `"stale": true` と出る。
+- `status` は動いている入口に状態を聞く。全部が `"ok": true`（サービスが動き、入口が答えた）なら終了コードは 0、それ以外は 1。port が開いているだけでは 0 にならない。`"waiting": true` は Dashboard を待っている間で、故障ではない（終了コードは 1）。`pause` 中は `"paused": true` と出て、終了コードは 0 のまま。`"read_only": false` は送信を許可している。
 - WSL2 は `/etc/wsl.conf` の `systemd=true` が要る。Linux と WSL2 でログイン前から動かすには `loginctl enable-linger "$USER"` を実行する。Windows の起動時に WSL を起こす設定は含まない。
 - 以前の雛形で作った `orrery-muse.service`／`org.orrery.muse-server` がある場合は、先に止めて削除する。
 

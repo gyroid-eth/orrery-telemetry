@@ -122,6 +122,20 @@ def _listening(port: int) -> bool:
         return probe.connect_ex(("127.0.0.1", port)) == 0
 
 
+def _health(port: int) -> dict:
+    """What the running adapter says about itself; {} when it hangs or is another program."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        connection.request("GET", "/healthz")
+        reply = connection.getresponse()
+        ours = reply.status == 200 and reply.getheader("Server", "").startswith("orrery-")
+        return json.loads(reply.read()) if ours else {}
+    except (OSError, ValueError, http.client.HTTPException):
+        return {}
+    finally:
+        connection.close()
+
+
 def _answers(port: int) -> bool:
     """The Dashboard serves what the adapter reads first. Other replies are the adapter's to judge."""
     for path in ("/api/version", "/api/agents?days=30"):
@@ -201,7 +215,7 @@ def on(state: Path, entry: str) -> int:
 
 
 def status() -> int:
-    """One JSON object per service; non-zero when one is not answering."""
+    """One JSON object per service; non-zero when one is not running and answering."""
     healthy = True
     for state, unit in installed().items():
         try:
@@ -211,9 +225,15 @@ def status() -> int:
         except (OSError, ValueError, KeyError):
             port, stale = 0, None
         listening = bool(port) and _listening(port)
-        healthy &= listening
-        print(json.dumps({"service": unit.stem, "state": _state(unit), "port": port, "listening": listening,
-                          "stale": stale, "state_dir": str(state)}, ensure_ascii=False))
+        health, state_word = _health(port) if listening else {}, _state(unit)
+        running = state_word in ("active", "running")
+        ok = running and health.get("ok") is True
+        healthy &= ok
+        # Alive without its port open: `run` has not started the adapter yet.
+        waiting = running and port > 0 and not listening
+        print(json.dumps({"service": unit.stem, "state": state_word, "ok": ok, "waiting": waiting, "port": port,
+                          "listening": listening, "read_only": health.get("read_only"),
+                          "paused": health.get("paused"), "stale": stale, "state_dir": str(state)}, ensure_ascii=False))
     return 0 if healthy else 1
 
 
