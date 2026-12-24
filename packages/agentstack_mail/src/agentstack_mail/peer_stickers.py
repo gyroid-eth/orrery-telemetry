@@ -400,6 +400,11 @@ def _send_bridge(runtime, data, database_url, *, peer, deadline=None):
     return {"status": status}
 
 
+def _in_words_of(data, japanese, english):
+    """A notice becomes card text, so write it in the question's language."""
+    return japanese if re.search("[\u3040-\u30ff\u4e00-\u9fff]", data["question"] + (data["detail"] or "")) else english
+
+
 def _with_notice(detail, *messages):
     notice = " ".join(filter(None, messages))
     if not notice or not detail:
@@ -584,7 +589,8 @@ def _remote(runtime, peer, data, deadline):
         if not remote["sync"]:
             return {"status": "id_conflict"}
     if remote.pop("file", None) is not None:
-        remote["detail"] = _with_notice(data["detail"], "Remote stickers cannot open sender files.")
+        remote["detail"] = _with_notice(data["detail"], _in_words_of(
+            data, "［添付はスマホの付箋で開けます］", "[Open the attachment in phone stickers]"))
     try:
         status = runtime.client.deliver(peer, remote, deadline=deadline).get("status")
         # Legacy receivers reject extra fields before claiming a receipt.
@@ -860,6 +866,9 @@ def _present(store, peer, data, deadline=None, *, runtime=None):
             item["color"] = data["color"]
         if peer:
             item["forwardedFrom"] = f"{data['sender']}@{peer}"
+            # Without the cockpit bridge the helper cannot offer a reply field.
+            item["detail"] = _with_notice(item["detail"], _in_words_of(
+                data, "［返事は Reader かスマホの付箋で］", "[Answer in Reader or phone stickers]"))
             status = _display(item)
         else:
             if "file" in data:
