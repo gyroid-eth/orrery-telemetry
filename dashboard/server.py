@@ -16040,8 +16040,6 @@ def _settle_switch(past, *, started):
     token = json.loads((past / "state.json").read_text())["registration_token"]
     # A launcher that fails may delete this, as Antigravity's does, and nothing resumes without it.
     module._atomic_bytes(module._paths(Path(RUNTIME_DIR), name)[1], token.encode())
-    for path in (Path(RUNTIME_DIR) / "spawn-tokens").glob(f"{name}.{'[0-9a-f]' * 16}.token*"):
-        path.unlink()
     _register_claude_resume(name, registration, token)
     _set_claude_mail_retired(name, registration, retired=True)
     shutil.rmtree(past)
@@ -16052,7 +16050,8 @@ def _settle_interrupted_switches(launch_seconds=120):
     for copy in sorted((Path(RUNTIME_DIR) / "child-agents").glob("*.past/*/registration.json")):
         time.sleep(max(0, int(copy.parent.name) / 1e9 + launch_seconds - time.time()))
         name = copy.parents[1].name.removesuffix(".past")
-        if (live := _child_session_live(name, _child_resume_module().boot_time())) is not None:
+        live = _child_session_live(name, _child_resume_module().boot_time())
+        if live is not None and not (copy.parent / "failed").exists():
             _settle_switch(copy.parent, started=live)
 
 
@@ -16064,14 +16063,15 @@ def do_switch(body: dict) -> dict:
     module = _child_resume_module()
     with contextlib.nullcontext() if check else module.tools_change_lock(Path(RUNTIME_DIR), name):
         deadline = time.monotonic() + 60  # An exit is confirmed before its terminal is gone, well before on a busy PC.
-        while not check and _child_session_live(name, module.boot_time()) is not False:
+        kept = Path(RUNTIME_DIR) / "child-agents" / f"{name}.past"
+        while not check and (_child_session_live(name, module.boot_time()) is not False or any(kept.glob("*/failed"))):
             if time.monotonic() > deadline:
                 return {"ok": False, "error": f"{name} is still open. Exit it first"}
             time.sleep(0.2)
         live = tmux_state().get(name) if check else None
         row = lookup_agent(name) or {}
         row.update(_history_binding_fields(row, now=time.time()) if row else {})
-        result = None  # The agent is closed by now, so every refusal below has to open it again.
+        result = past = None  # The agent is closed by now, so every refusal below has to open it again.
         try:
             if body.get("history_session_id") != row.get("history_session_id"):
                 raise ValueError("The conversation changed. Refresh to continue")
@@ -16097,7 +16097,7 @@ def do_switch(body: dict) -> dict:
             launch["switch"] = _Switch(launch["switch"].token, registration["task_description"])
             if missed:  # Nobody was there to be told.
                 launch["task"] += f"\n\n{missed} Mail message(s) arrived while you were closed. Read them with the ORRERY Mail fetch_inbox tool."
-            past = Path(RUNTIME_DIR) / "child-agents" / f"{name}.past" / f"{time.time_ns():020d}"
+            past = kept / f"{time.time_ns():020d}"
             past.parent.mkdir(mode=0o700, exist_ok=True)
             past.mkdir(mode=0o700)
             for label, path in _launch_records(name, registration["agent_id"]).items():
@@ -16114,21 +16114,28 @@ def do_switch(body: dict) -> dict:
                 result = do_spawn(launch)
             except (OSError, RuntimeError, ValueError) as error:
                 result = {"ok": False, "error": str(error)}
-            _settle_switch(past, started=result.get("ok") is True)
         if result.get("ok") or result.get("resume_confirmation_pending"):
+            if past:
+                _settle_switch(past, started=True)
             return result
         deadline = time.monotonic() + 10
         while (live := _child_session_live(name, module.boot_time())) is not False and time.monotonic() < deadline:
             time.sleep(0.2)
+        if past and live is False:
+            _settle_switch(past, started=False)
+        elif past:  # Codex keeps its terminal while it updates itself. _recover_stopped_children goes on once it is closed.
+            (past / "failed").touch(mode=0o600)
         back = {"error": "its terminal is not confirmed closed"} if live is not False else do_resume(name, open_terminal=False)
         logging.warning("switch of %s failed: %s; back: %s", name, result.get("error"), back.get("error") or "ok")
+        opened = back.get("ok") is True or back.get("resume_confirmation_pending") is True
         after = ("is back on its earlier conversation" if back.get("ok") is True else
+                 "is open again, but its conversation is not confirmed. Check its terminal" if opened else
                  "is closed. Resume it to return to its earlier conversation" if live is False else
                  "may still be closing. Resume it once its terminal is gone")
         # The launcher's own words are for the log.
         why = (spawn_failure.describe(result)["text"].partition(" Details are in")[0].removesuffix(".")
                if result.get("registration_retained") else result.get("error"))
-        return {**result, "stopped": back.get("ok") is not True, "error": f"{why}. {name} {after}"}
+        return {**result, "stopped": not opened, "error": f"{why}. {name} {after}"}
 
 
 def _child_tools_module():
@@ -21125,6 +21132,11 @@ def _recover_stopped_children() -> None:
     for name, outcome in recovered:
         logging.info("recovered local resume state for stopped child %s (%s)", name, outcome)
         _invalidate_resume_capability_cache(name)
+    for mark in (Path(RUNTIME_DIR) / "child-agents").glob("*.past/*/failed"):
+        name = mark.parents[1].name.removesuffix(".past")
+        if _child_session_live(name, boot) is False:
+            _settle_switch(mark.parent, started=False)
+            _invalidate_resume_capability_cache(name)
 
 
 def _start_child_resume_maintenance() -> None:

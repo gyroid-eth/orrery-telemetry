@@ -136,16 +136,18 @@ def test_what_a_failed_launcher_removes_or_leaves_does_not_stop_the_return(close
     assert result["ok"] or result["error"] == f"fixture failure. {NAME} is back on its earlier conversation"
     if not started:
         assert credential.read_bytes() == TOKEN.encode() and credential.stat().st_mode & 0o777 == 0o600
-        assert [*other.parent.iterdir()] == [other]  # Another agent's launch is left alone.
+        assert all(path.exists() for path in (handoff, other))  # Another launch of the same name can own it.
     folder = closed.runtime / "child-agents" / f"{NAME}.past"  # No copy of it stays, however the change ended.
     assert not [path for path in folder.rglob("*") if path.is_file() and TOKEN.encode() in path.read_bytes()]
 
 
 @pytest.mark.parametrize("closed", ["codex-cli"], indirect=True)
-@pytest.mark.parametrize("live, why", [
-    (True, "may still be closing. Resume it once its terminal is gone"), (None, "may still be closing. Resume it once its terminal is gone"),
-    (False, "is closed. Resume it to return to its earlier conversation")])
-def test_a_person_reads_what_failed_and_what_to_do_next(closed, monkeypatch, caplog, live, why):
+@pytest.mark.parametrize("live, pending, why", [
+    (True, False, "may still be closing. Resume it once its terminal is gone"),
+    (None, False, "may still be closing. Resume it once its terminal is gone"),
+    (False, False, "is closed. Resume it to return to its earlier conversation"),
+    (False, True, "is open again, but its conversation is not confirmed. Check its terminal")])
+def test_a_person_reads_what_failed_and_what_to_do_next(closed, monkeypatch, caplog, live, pending, why):
     """What only the program needs goes to the log. An agent that may still be open is never opened a second time."""
     def spawn(_payload):
         closed.live = live
@@ -154,15 +156,43 @@ def test_a_person_reads_what_failed_and_what_to_do_next(closed, monkeypatch, cap
                          f"; child registration '{NAME}' remains because of a fixture"}
     start = server.do_spawn
     monkeypatch.setattr(server, "do_spawn", lambda payload: start(payload) if payload.get("dry_run") else spawn(payload))
-    monkeypatch.setattr(server, "do_resume", lambda name, **_k: closed.resumed.append(name) or {"ok": False, "error": "fixture refusal"})
+    answer = {"ok": False, "error": "fixture refusal", **({"resume_confirmation_pending": True} if pending else {})}
+    monkeypatch.setattr(server, "do_resume", lambda name, **_k: closed.resumed.append(name) or answer)
     clock = iter(range(1000))
     monkeypatch.setattr(server.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(server.time, "sleep", lambda _seconds: None)
     result = closed.switch("antigravity")
     assert result["error"] == f"Antigravity could not confirm required tools in /mcp before the first task. {NAME} {why}"
-    assert result["stopped"] and closed.resumed == ([NAME] if live is False else [])
+    assert result["stopped"] is not pending and closed.resumed == ([NAME] if live is False else [])
     assert "owner state and credential handoff" in caplog.text
     assert ("fixture refusal" in caplog.text) is (live is False)
+
+
+@pytest.mark.parametrize("live", [True, None])
+def test_a_terminal_that_stays_open_keeps_its_records_until_it_closes(closed, monkeypatch, live):
+    """Codex keeps its terminal while it updates itself. Its records stay its own, and the earlier ones return after it."""
+    start = server.do_spawn
+    monkeypatch.setattr(server, "do_spawn", lambda payload: start(payload) if payload.get("dry_run") else (setattr(closed, "live", live), start(payload))[1])
+    monkeypatch.setattr(child_resume, "recover_stopped_children", lambda *_a, **_k: [])
+    monkeypatch.setattr(child_resume, "tmux_session_names", lambda **_k: None)
+    clock = iter(range(10_000))
+    monkeypatch.setattr(server.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(server.time, "sleep", lambda _seconds: None)
+    closed.answer = {"ok": False, "error": "fixture failure"}
+    assert not closed.switch()["ok"] and closed.resumed == [] and closed.mail == [False]
+    during = {path: path.read_bytes() for path in closed.runtime.rglob("*") if path.is_file()}
+    assert all(during[path] == b"{}" for path in closed.records)
+    server._recover_stopped_children()
+    server._settle_interrupted_switches(0)  # The dashboard started again.
+    assert {path: path.read_bytes() for path in closed.runtime.rglob("*") if path.is_file()} == during
+    closed.live = False
+    assert "is still open" in closed.switch()["error"]  # Never starts from the records of the launch that failed.
+    server._settle_interrupted_switches(0)
+    server._recover_stopped_children()
+    assert {path: path.read_bytes() for path in closed.runtime.rglob("*.json")} == closed.records
+    assert closed.mail[-2:] == [(closed.program, "old-model", TOKEN), True] and server.past_conversations(NAME) == []
+    closed.answer = {"ok": True}
+    assert closed.switch()["ok"]
 
 
 @pytest.mark.parametrize("back", [True, False])
