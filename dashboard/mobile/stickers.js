@@ -23,7 +23,8 @@ const FEEL={
  under:.94,tilt:.012,       // Size of the sticker beneath; degrees turned per px.
  stretch:48,                // The most the first or last sticker gives.
  settle:240,out:[130,260],  // Coming to rest; the leaving sticker's shortest and longest time.
- press:450};                // OK ignores a finger put down sooner after its sticker appears.
+ press:450,                 // OK ignores a finger put down sooner after its sticker appears.
+ click:1000};               // A click this long after the last finger left is not that finger's.
 const SETTLE='cubic-bezier(.2,.9,.3,1)';
 let face=null,under=null,swipe=null,swiped=false,press=null,edge=null,shown={uid:null,at:0};
 let fresh=null,selected=null,listing=false,busy=false,previous='',loading=false,notice='';
@@ -354,7 +355,7 @@ function card(r,compact){
  const ok=make('button','sticker-action sticker-ok','OK');ok.type='button';ok.title='Reply OK';ok.setAttribute('aria-label','Reply OK');
  // A finger must go down on this very button while it can be pressed, and stay there. A key must not act in mid-swipe.
  ok.onclick=e=>{
-  const at=e.detail?press?.on===ok?press.at:0:swipe?.on?0:performance.now();
+  const at=e.detail&&press?press.on===ok?press.at:0:swipe?.on?0:performance.now();
   press=null;if(at-shown.at>=FEEL.press)act(r,'reply','OK');
  };
  if(input.value==='OK'&&operations.has(r.uid+'reply'))ok.classList.add('is-chosen');
@@ -451,9 +452,11 @@ function drawSwipe(){
  s.at=x;face.style.translate=x+'px';face.style.rotate=x*FEEL.tilt+'deg';
  if(under)under.style.scale=FEEL.under+(1-FEEL.under)*Math.min(1,Math.abs(x)/s.width);
 }
-deck.addEventListener('pointerdown',event=>{
+window.addEventListener('pointerdown',event=>{
  const button=event.target.closest('button');
  press={on:button?.disabled?null:button,id:event.pointerId,x:event.clientX,y:event.clientY,at:event.timeStamp};
+},true);
+deck.addEventListener('pointerdown',event=>{
  if(swipe)return letGo(true);  // A second finger.
  swiped=false;
  if(!face||event.pointerType==='mouse'||!event.isPrimary||event.clientY<deck.getBoundingClientRect().top||event.target.closest('input,output,.sticker-file')
@@ -461,8 +464,12 @@ deck.addEventListener('pointerdown',event=>{
  swipe={id:event.pointerId,x:event.clientX,y:event.clientY,uid:selected,trail:[[event.timeStamp,0]]};
 },true);
 // Chrome holds back the first moves of a touch, so the place it lifts from counts too.
-const strayed=event=>{if(event.pointerId===press?.id&&Math.hypot(event.clientX-press.x,event.clientY-press.y)>=FEEL.start)press.on=null;};
-for(const type of ['pointermove','pointerup'])window.addEventListener(type,strayed,true);
+const strayed=event=>{
+ if(event.pointerId!==press?.id)return;
+ if(Math.hypot(event.clientX-press.x,event.clientY-press.y)>=FEEL.start)press.on=null;
+ if(event.type!=='pointermove')press.up=event.timeStamp;
+};
+for(const type of ['pointermove','pointerup','pointercancel'])window.addEventListener(type,strayed,true);
 window.addEventListener('pointermove',event=>{
  const s=swipe;if(event.pointerId!==s?.id)return;
  const dx=event.clientX-s.x,dy=event.clientY-s.y;
@@ -495,7 +502,11 @@ function letGo(cancelled,now=0){
 }
 window.addEventListener('pointerup',event=>{if(event.pointerId===swipe?.id)letGo(false,event.timeStamp);});
 window.addEventListener('pointercancel',event=>{if(event.pointerId===swipe?.id)letGo(true);});
-deck.addEventListener('click',event=>{if(swiped&&event.detail){event.preventDefault();event.stopPropagation();}},true);
+deck.addEventListener('click',event=>{
+ // A screen reader clicks without a finger. An earlier swipe or slip must not hold that back.
+ if(event.timeStamp-press?.up>FEEL.click){press=null;swiped=false;}
+ if(swiped&&event.detail){event.preventDefault();event.stopPropagation();}
+},true);
 /* A keyboard covers the fixed deck without resizing it. While reading, stay in what is left. */
 function fit(){
  const v=window.visualViewport;

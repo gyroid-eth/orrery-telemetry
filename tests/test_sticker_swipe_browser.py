@@ -357,3 +357,36 @@ def test_a_flick_counts_when_the_page_is_busy(phone):  # noqa: F811
     deck.rest()
     deck.swipe(-70, steps=1, every=.09)  # All that was reported of it.
     assert deck.question() == 'Question 2?'
+
+
+def test_a_screen_reader_can_press_ok(phone):  # noqa: F811
+    deck = Deck(phone)
+    click = CARD + ".querySelector('.sticker-ok').dispatchEvent(new MouseEvent('click',{detail:1,bubbles:true,cancelable:true}))"
+    sent = 'window.sent.map(s=>s.key[0]).join()'
+    deck.rest()
+    x, y = deck.at('.sticker-ok')
+    deck.swipe(0, 12, start=(x, y - 6), steps=4)  # A slip leaves nothing behind.
+    time.sleep(1.1)
+    deck.js(click)
+    deck.wait('window.sent.length===1')
+    deck.wait(CARD + ".querySelector('h3').textContent==='Question 2?'")
+    deck.js(click)  # The next sticker has only just come.
+    time.sleep(.2)
+    assert deck.js(sent) == '1'
+    deck.rest()
+    deck.swipe(-150)  # Neither does a swipe.
+    time.sleep(1.2)
+    deck.js(click)
+    deck.wait('window.sent.length===2')
+    assert deck.js(sent) == '1,3'
+
+
+def test_a_slip_whose_click_comes_late_sends_nothing(phone):  # noqa: F811
+    deck = Deck(phone)
+    deck.rest()
+    deck.js("window.clicks=0;addEventListener('click',()=>window.clicks++,true);addEventListener('pointerup',()=>{const end=performance.now()+1300;while(performance.now()<end);},true)")
+    x, y = deck.at('.sticker-ok')
+    deck.swipe(0, 12, start=(x, y - 6), steps=4)
+    deck.wait('window.clicks===1')
+    time.sleep(.2)
+    assert deck.js('window.sent.length') == 0
