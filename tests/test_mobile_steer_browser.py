@@ -422,6 +422,30 @@ def test_reader_voice_composer(working):
                 call = row.locator('.voice-mic [title=Call]')
                 assert call.is_visible() and call.is_disabled()
                 playwright.expect(call).to_be_enabled()
+                # Send to a resting agent. Its work shows up later and Stop takes the
+                # phone's place: a finger on its way to the phone must not stop that work.
+                field.fill('Check audio')
+                row.locator('#terminal-review').click()
+                page.locator('.terminal-confirm').click()
+                playwright.expect(call).to_be_enabled()
+                box, stop = call.bounding_box(), row.locator('#terminal-stop')
+                stops = lambda: sum(op == 'interrupt' for op, _ in state['calls'])  # noqa: E731
+                press = lambda: page.touchscreen.tap(box['x'] + 22, box['y'] + 22)  # noqa: E731
+                state['snapshot']['agents'][0]['act_state'] = 'work'
+                page.evaluate('OrreryMobileAgents.refresh()')
+                stop.wait_for()
+                assert stop.bounding_box() == box
+                press()
+                press()
+                page.wait_for_timeout(100)
+                assert not stops() and stop.is_disabled()
+                playwright.expect(stop).to_be_enabled()
+                press()
+                page.wait_for_timeout(300)
+                assert stops() == 1
+                state['snapshot']['agents'][0]['act_state'] = 'idle'
+                page.evaluate('OrreryMobileAgents.refresh()')
+                stop.wait_for(state='hidden')
                 field.fill('Check audio')
             if working:
                 options.click()

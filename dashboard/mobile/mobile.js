@@ -1399,7 +1399,7 @@ const voiceReady=()=>previewOK&&!failures&&!!target&&target.choice===choice?.cho
 // Speech waits while a message sent by hand is on its way, or a photo is still being saved.
 const voiceIdle=()=>voiceReady()&&!attachmentController&&!pendingAttachmentSelection&&
  (['editing','accepted','refused'].includes(phase)||phase==='unknown'&&!!(receipt?.voiceSend||receipt?.converse));
-let voiceProvider,callAt=1;
+let voiceProvider,sendPlace='',heldUntil=0;
 function voiceTarget(){
  if(!identityVerified()||document.documentElement?.dataset?.workspaceComposer==='collapsed'||
     window.OrreryMobileComposer?.voiceVisible?.()===false)return '';
@@ -3203,16 +3203,18 @@ function readerInputBar(){
     !preview?.question&&!preview?.approval&&!inputText().trim()&&!attachments.length&&agentWorking();
   panel.refreshPrimary=()=>{
    const value=stopping(),call=panel.querySelector('.voice-call');
-   // An empty message leaves its place to the phone. Just after sending, a second
-   // press there must not start a call.
-   const empty=!value&&!!call&&review.disabled&&!busy()&&!inputText().trim()&&!attachments.length;
-   if(call){
-    if(!empty)callAt=0;
-    else if(!callAt){callAt=Date.now()+700;setTimeout(()=>q('.reader-input-bar')?.refreshPrimary?.(),700);}
-    call.hidden=!empty&&!call.closest('.reader-attachment-sources');call.disabled=empty&&Date.now()<callAt;
+   // An empty message leaves its place to the phone. A finger on its way there must not
+   // call after a send, nor stop the work that has just begun: what comes waits a moment.
+   const empty=!value&&!!call&&previewOK&&review.disabled&&!busy()&&!inputText().trim()&&!attachments.length;
+   const next=value?'stop':empty?'call':previewOK||busy()?'send':sendPlace;  // Unverified: nothing to aim at.
+   if(next!==sendPlace){
+    heldUntil=sendPlace&&empty||value&&sendPlace==='call'?Date.now()+700:0;sendPlace=next;
+    if(heldUntil)setTimeout(()=>q('.reader-input-bar')?.refreshPrimary?.(),720);
    }
+   const held=Date.now()<heldUntil;
+   if(call){call.hidden=!empty&&!call.closest('.reader-attachment-sources');call.disabled=empty&&held;}
    review.hidden=value||empty;stop.hidden=!value;
-   stop.disabled=!value||stopBusy;
+   stop.disabled=!value||stopBusy||held;
   };
   const count=make('span','reader-input-count',new TextEncoder().encode(inputText()).length+' / 4096 bytes');count.hidden=!inputText();
   const error=inputErrorNote();field.setAttribute('aria-describedby','terminal-input-error');
