@@ -18,20 +18,30 @@ def test_optional_dry_run_has_no_side_effects(tmp_path):
     assert not target.exists()
 
 
-def test_prepares_checks_and_selects_one_immutable_environment(tmp_path,monkeypatch):
-    monkeypatch.setattr(installer.shutil,'which',lambda _: '/fake/uv')
-    calls=[]
+def builder(calls,fail=lambda argv:False):
+    """Stands in for uv and the environment's own check."""
     def run(argv,**kwargs):
         calls.append(argv)
         if argv[1]=='venv':
             candidate=Path(argv[-1]);(candidate/'bin').mkdir(parents=True)
             python=candidate/'bin/python';python.write_text('# fixture');python.chmod(0o755)
+        elif argv[1]=='pip':
+            if fail(argv):raise installer.subprocess.CalledProcessError(1,argv)
+            (Path(argv[4]).parent/'ready').touch()
+        elif not (Path(argv[0]).parent/'ready').exists():raise FileNotFoundError(argv[0])
+    return run
+
+
+def test_prepares_checks_and_selects_one_immutable_environment(tmp_path,monkeypatch):
+    monkeypatch.setattr(installer,'find_uv',lambda: '/fake/uv')
+    calls=[]
+    run=builder(calls)
     installer.install(tmp_path,'/python',ROOT/'scripts/mobile-push-requirements.txt',run=run)
     python=push.runtime_python(tmp_path)
-    assert python and 'deps/mobile-push' in python and len(calls)==3
+    assert python and 'deps/mobile-push' in python and len(calls)==4
     assert (tmp_path/'mobile-push-runtime.json').stat().st_mode&0o777==0o600
     installer.install(tmp_path,'/python',ROOT/'scripts/mobile-push-requirements.txt',run=run)
-    assert len(calls)==4 and calls[-1][0]==python
+    assert len(calls)==5 and calls[-1][0]==python
     monkeypatch.setenv('AGENTSTACK_HOME',str(tmp_path))
     assert settings.push_python()==python
     assert settings.relay_config(dict(settings.DEFAULTS,owner_login='o@example.test',public_origin='https://a.example.ts.net',policy_reviewed_at='2026-11-13T00:00:00Z')).push_enabled
@@ -47,10 +57,20 @@ def test_runtime_pointer_cannot_select_arbitrary_python(tmp_path,damage):
 
 
 def test_partial_dependency_setup_does_not_select_runtime(tmp_path,monkeypatch):
-    monkeypatch.setattr(installer.shutil,'which',lambda _: '/fake/uv')
-    def failed(*a,**k):raise RuntimeError('dependency failure')
-    with pytest.raises(RuntimeError):installer.install(tmp_path,'/python',ROOT/'scripts/mobile-push-requirements.txt',run=failed)
+    monkeypatch.setattr(installer,'find_uv',lambda: '/fake/uv')
+    requirements=ROOT/'scripts/mobile-push-requirements.txt'
+    with pytest.raises(installer.subprocess.CalledProcessError):
+        installer.install(tmp_path,'/python',requirements,run=builder([],fail=lambda argv:True))
     assert push.runtime_python(tmp_path) is None
+    # The half-built environment does not stand in the way once the network is back.
+    installer.install(tmp_path,'/python',requirements,run=builder([]))
+    assert push.runtime_python(tmp_path)
+
+
+def test_uv_is_found_outside_the_service_path(tmp_path,monkeypatch):
+    uv=tmp_path/'.local/bin/uv';uv.parent.mkdir(parents=True);uv.write_text('');uv.chmod(0o755)
+    monkeypatch.setenv('HOME',str(tmp_path));monkeypatch.setenv('PATH','/nonexistent')
+    assert installer.find_uv()==str(uv)
 
 
 def test_core_install_keeps_push_optional():
