@@ -232,6 +232,7 @@
   }
   function status(s,value,note=''){
    if(session!==s)return;
+   if(s.muted&&(value==='Ready'||value==='Listening')){value='Paused';note='Microphone in use elsewhere'}
    if(s.status===value&&notice===note)return;
    s.status=value;notice=note;paint();
   }
@@ -282,10 +283,10 @@
   }
   // Give back the microphone and the connection.
   function release(s){
-   clearTimeout(s.timeout);
+   clearTimeout(s.timeout);clearTimeout(s.mute);s.muted=false;
    navigator.mediaDevices.removeEventListener?.('devicechange',s.changed);
    stopSource(s);s.node?.disconnect();s.input?.disconnect();
-   s.stream?.getTracks().forEach(t=>{t.onended=t.onmute=null;t.stop()});
+   s.stream?.getTracks().forEach(t=>{t.onended=t.onmute=t.onunmute=null;t.stop()});
    s.ear?.close().catch(()=>{});s.ear=null;
    const {ws,lock}=s;s.lock=null;
    if(ws){ws.onclose=ws.onerror=ws.onmessage=null;ws.close()}
@@ -296,7 +297,7 @@
   function pause(s,reason,note=''){
    if(session!==s||s.down)return;
    // The cockpit ends a session that nobody uses. Do not reopen the microphone.
-   if(!s.chat||!s.ready||Date.now()-s.used>1500000)return close(note,note&&(s.chat&&s.ready?'idle':'connection'));
+   if(!s.chat||!s.ready||Date.now()-s.used>1500000)return close(note,!note?'hidden':s.chat&&s.ready?'idle':'connection');
    diagnostic(s,reason);
    s.manual=s.manual===s.generation?0:null;
    s.down={at:Date.now(),tries:0,tap:false};
@@ -306,14 +307,35 @@
    status(s,'Paused',note);paint();
    if(!document.hidden)s.retry=setTimeout(()=>recover(s),500);
   }
+  // A call, another app or Safari can silence the microphone for a while. Playback goes
+  // on and the same microphone comes back. After half a minute its owner decides.
+  function mute(s,on){
+   clearTimeout(s.mute);
+   if(!on&&!s.muted)return;
+   s.muted=on;diagnostic(s,on?'mic_muted':'mic_back');
+   if(!s.down)status(s,s.status==='Paused'?'Ready':s.status,on?notice:'');
+   const wait=ms=>{s.mute=setTimeout(()=>s.speech||s.down?wait(1000):lost(s,'mute'),ms)};
+   if(on)wait(30000);
+  }
+  // The microphone is gone. Open it again once; if that does not last, wait for a touch.
+  function lost(s,why){
+   if(session!==s||s.down)return;
+   if(!s.chat||!s.ready)return close('Microphone stopped. Start again.',why);
+   const once=why==='ended'&&!(Date.now()-s.lost<60000);s.lost=Date.now();
+   pause(s,'paused_microphone','Microphone stopped');
+   if(!s.down)return;
+   s.down.mic=true;
+   if(!once){clearTimeout(s.retry);askTap(s)}
+  }
   async function recover(s,tapped=false){
    clearTimeout(s.retry);
    if(session!==s||!s.down||s.down.busy||document.hidden||s.down.tap&&!tapped)return;
    if(Date.now()-s.down.at>1800000)return close('Voice paused too long. Start it again.','idle');
    const later=()=>{
-    if(!document.hidden)s.retry=setTimeout(()=>recover(s),Math.min(10000,500*2**s.down.tries++));
+    if(!document.hidden)s.retry=setTimeout(()=>recover(s),Math.min(s.down.lost?1000:10000,500*2**s.down.tries++));
    };
    const target=reader.target();
+   if(!target&&s.down.lost&&Date.now()-s.down.at>10000)return close('Recipient changed','target');
    if(!target||!reader.ready())return later();
    if(reader.identity()!==s.identity)return close('Recipient changed','recipient');
    s.target=target;
@@ -324,7 +346,8 @@
     new Promise(resolve=>setTimeout(()=>resolve('timeout'),15000))]);
    if(session!==s||s.down!==down||!failed)return;   // settled() goes on.
    s.down={...down,busy:false};release(s);
-   if(failed==='NotAllowedError'||failed==='suspended'){
+   if(down.mic&&tapped&&failed==='NotAllowedError')return close('Allow microphone access in browser settings.','ended');
+   if(failed==='NotAllowedError'||failed==='suspended'||down.mic&&!['Error','timeout'].includes(failed)){
     diagnostic(s,'resume_blocked');askTap(s);
    }else later();
   }
@@ -337,6 +360,7 @@
    s.since||=Date.now();showTime(s);
    if(!s.lock)void awake(s);
    if(!down)return;
+   if(s.stream.getAudioTracks()[0].readyState==='ended')return lost(s,'ended');
    s.settled?.();diagnostic(s,'resumed');paint();
    s.reply?.resume();
   }
@@ -352,7 +376,12 @@
    if(session!==s||s.down)return false;
    if(document.hidden){pause(s,'paused_hidden');return false}
    const target=reader.target();
-   if(!target){close('Recipient changed','target');return false}
+   if(!target){
+    // Out of sight for a moment, or for good? The microphone is closed until that is known.
+    if(!s.chat||!s.ready)close('Recipient changed','target');
+    else{pause(s,'paused_target','Checking recipient');if(s.down)s.down.lost=true}
+    return false;
+   }
    if(s.target!==target){
     s.target=target;
     if(s.chat)mode(s,false);
@@ -820,8 +849,9 @@
    }
    const track=s.stream.getAudioTracks()[0];
    try{s.aec=track.getSettings?.()?.echoCancellation===true}catch(_){s.aec=false}
-   s.changed=event=>{if(session===s)close('Audio device changed. Restart voice.',event.type)};
-   track.onended=s.changed;track.onmute=s.changed;
+   s.changed=()=>{if(session===s)diagnostic(s,'device_changed')};
+   track.onended=()=>lost(s,'ended');track.onmute=track.onunmute=()=>mute(s,track.muted);
+   if(track.muted)mute(s,true);
    navigator.mediaDevices.addEventListener?.('devicechange',s.changed);
    s.problem='Voice connection failed.';
    const node=s.node=new AudioWorkletNode(ear,'voice-capture');
@@ -866,7 +896,7 @@
   });
   window.addEventListener('online',()=>{if(session?.down)void recover(session)});
   window.addEventListener('offline',()=>{if(session&&!session.down)pause(session,'paused_connection','Reconnecting')});
-  window.addEventListener('pagehide',()=>close());
+  window.addEventListener('pagehide',()=>close('','page'),true);  // Before the Reader closes.
   function closeDetails(){if(!details)return false;details=false;paint();return true}
   return {mount,close,closeDetails,check,follow,active:()=>!!session,conversing:()=>!!session?.chat};
  }

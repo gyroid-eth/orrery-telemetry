@@ -215,13 +215,71 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
 const cases={
  // An end that nobody asked for leaves its cause in the record.
  async closed_why(){
-  const ends={target:p=>{p.recipient='';},cockpit:p=>p.tell({error:'x'}),ended:p=>p.mic('ended'),mute:p=>p.mic('mute'),devicechange:p=>p.mic('devicechange')};
+  const ends={cockpit:p=>p.tell({error:'x'})};
   for(const [why,end] of Object.entries(ends)){
    const p=phone();await p.open();p.agent.plan([[2400,'say','One. Two. A last long sentence.']]);
    await p.talk('How is it?');await p.until(()=>p.speaking);await p.pass(500);p.log.length=0;
    end(p);await p.pass(1000);assert.ok(!p.active,why);
    assert.deepEqual(p.log.map(x=>x[1]),['session_error','closed_'+why,'unread_closed'],why);
   }
+ },
+ // The Reader cannot tell for a moment who the call is with: it waits with a closed microphone.
+ async lost_recipient(){
+  for(const [away,back] of [[300,'here'],[7000,'here'],[3000,'other'],[60000,'here']]){
+   const p=phone();await p.open();p.agent.plan([[2400,'say','One. Two. A last long sentence.']]);
+   await p.talk('How is it?');await p.until(()=>p.speaking);await p.pass(500);
+   p.recipient='';await p.pass(400);assert.deepEqual([p.microphones,p.speaking],[0,false]);await p.pass(away-400>0?away-400:0);
+   p.recipient=back;await p.pass(30000);
+   const stays=back==='here'&&away<10000;
+   assert.deepEqual([p.active,p.heard,p.microphones],[stays,stays?['One. Two. A last long sentence.']:[],stays?1:0],away+back);
+   if(!stays)assert.ok(p.screen.includes('Recipient changed'));
+  }
+ },
+ // Whatever happens to the microphone, the call stays, the whole reply is read, and
+ // the row never says that it listens while it cannot.
+ async microphone(){
+  const android='Mozilla/5.0 (Linux; Android 15) Chrome/140',iphone='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)';
+  const listens=p=>p.screen.some(x=>x==='Ready'||x==='Listening');
+  const talk=async(options={})=>{
+   const p=phone({agent:android,sinks:'work',...options});await p.open();p.agent.plan([[2400,'say','One. Two. A last long sentence.'],[3000,'say','More.']]);
+   await p.talk('How is it?');await p.until(()=>p.speaking);await p.pass(500);p.log.length=0;return p;
+  };
+  const words=p=>p.log.map(x=>x[1]),all=['One. Two. A last long sentence.','More.'];
+  for(const agent of [android,iphone]){
+   // Another device appears: nothing stops.
+   let p=await talk({agent});p.mic('devicechange');await p.pass(20000);
+   assert.deepEqual([p.heard,p.started,words(p),p.opened],[all,all,['device_changed'],1]);assert.ok(listens(p));
+   // A short silence: the reply goes on, and the same microphone listens again.
+   p=await talk({agent});p.mic('mute');assert.ok(p.speaking);await p.pass(20000);
+   assert.deepEqual([p.heard,p.opened],[all,1]);assert.ok(p.active&&!listens(p)&&p.screen.includes('Paused'));
+   p.mic('unmute');assert.ok(listens(p));assert.deepEqual(words(p),['mic_muted','mic_back']);
+   await p.pass(120000);assert.ok(p.active&&listens(p));assert.equal(p.opened,1);
+   p.agent.plan([[2400,'say','Still here.']]);await p.talk('And now?');await p.pass(20000);assert.equal(p.heard.at(-1),'Still here.');
+   // A long one: a touch brings it back. Nothing opens by itself, and no microphone stays open.
+   p.mic('mute');await p.pass(600000);assert.deepEqual([p.opened,p.microphones,p.connections],[1,0,1]);assert.ok(p.active&&p.screen.includes('Tap to continue'));
+   p.click('Continue call');await p.pass(5000);assert.deepEqual([p.opened,p.microphones],[2,1]);assert.ok(listens(p));
+   // The microphone ends: a new one opens once, and the reply is read.
+   p=await talk({agent});p.mic('ended');await p.pass(70000);
+   assert.deepEqual(p.heard,all);assert.deepEqual([p.opened,p.microphones],[2,1]);assert.ok(listens(p));assert.deepEqual(words(p),['paused_microphone','resumed','reply_resumed']);
+   p.mic('ended');await p.pass(1000);assert.ok(listens(p));                 // Much later: once more.
+  }
+  // It ends again and again: no loop.
+  let p=await talk();p.mic('ended');await p.pass(3000);p.mic('ended');await p.pass(600000);
+  assert.deepEqual([p.opened,p.microphones],[2,0]);assert.ok(p.active&&p.screen.includes('Tap to continue'));
+  // No microphone, or one that another app holds: one attempt, then a touch, and the reply is still there.
+  for(const denied of ['NotFoundError','NotReadableError']){
+   p=await talk();p.denied=denied;p.mic('ended');await p.pass(600000);
+   assert.equal(p.opened,2);assert.ok(p.active&&!listens(p)&&p.screen.includes('Tap to continue'));
+   p.click('Continue call');await p.pass(20000);assert.equal(p.opened,3);
+   p.denied='';p.click('Continue call');await p.pass(30000);assert.deepEqual(p.heard,all);assert.ok(listens(p));
+  }
+  // The permission is gone: a touch says so.
+  p=await talk();p.denied='NotAllowedError';p.mic('ended');await p.pass(5000);assert.ok(!listens(p));
+  p.click('Continue call');await p.pass(1000);assert.ok(!p.active&&p.screen.includes('Allow microphone access in browser settings.'));
+  // A microphone that is already silent when it opens.
+  p=phone({agent:iphone});p.muted=true;await p.open();assert.ok(p.active&&!listens(p));p.mic('unmute');assert.ok(listens(p));
+  // Dictation has nothing to go on with.
+  p=phone();p.click('Dictation');await p.pass(1000);p.mic('ended');assert.ok(!p.active&&p.screen.includes('Microphone stopped. Start again.'));
  },
  // One press starts a call. Its row shows the connected time, and the face and End call do one thing each.
  async call_row(){

@@ -305,7 +305,8 @@ async function run(harness,peer,lang){
     if(body.image&&state.uploadFailed)throw Error('image_pixels_too_large');
     Object.assign(value,{enabled:true,...body.image&&{path:'/work/photo-'+(++state.photos)+'.png'}});
    }
-   if(hand&&op==='preview'&&state.question)value.question=state.question;
+   if(op==='preview'&&state.question)value.question=state.question;
+   if(op==='preview'&&state.approval)value.approval=state.approval;
    if(op==='prepare')Object.assign(value,{intent:'i',confirmation:'x',text:body.text,state:'prepared',expires_in:30});
    if(op==='commit')Object.assign(value,{intent:'i',state:'accepted',commit_received_ms:scenario==='no-clock'?undefined:commitTime});
    if(scenario==='first-unknown'&&['commit','status'].includes(op)&&calls.filter(c=>c.op==='commit').length===1){
@@ -580,10 +581,25 @@ async function run(harness,peer,lang){
  if(scenario==='recipient'){
   context.frameElement={closest:()=>true};
   await context.testPoll();
-  assert.ok(sheet.find(e=>e.textContent==='Recipient changed'));
   assert.ok(track.stopped);
+  state.elapsed=(state.elapsed||0)+11000;
+  await wait(()=>sheet.find(e=>e.textContent==='Recipient changed'));
   assert.ok(!calls.some(c=>c.op==='commit'));
   return;
+ }
+ if(scenario==='turn-end'){
+  const calling=()=>{assert.ok(!track.stopped,'The microphone stays open');assert.ok(find('End call'))};
+  const readOn=async()=>{for(let i=state.plays;i<=3;i++){state.source.onended();await wait(()=>i===3?state.mode.mode==='listen':state.plays===i+1)}};
+  state.working=true;pcm();await delay(50);state.working=false;
+  await wait(()=>state.plays===1);
+  {
+   // The reply is still read when the agent stops working and everything is read again.
+   for(const change of [()=>{state.working=true},()=>{state.working=false;state.activity='wait'},()=>{r.recordConfirmed=false;r.recordVersion++;r.provider=''},
+     ()=>{state.previewFailed=true},()=>{},()=>{state.previewFailed=false;r.recordVersion++;r.provider=harness;r.recordConfirmed=true},()=>{target.revision='e'.repeat(64)}]){
+    change();await context.testPoll();calling();
+   }
+   await context.testPoll(true);calling();await readOn();calling();end();return;
+  }
  }
  if(scenario==='provider'){
   r.provider='Claude';r.recordVersion++;
