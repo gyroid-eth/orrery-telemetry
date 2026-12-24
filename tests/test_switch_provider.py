@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import time
@@ -298,7 +299,7 @@ def test_one_agent_goes_through_every_pair_in_a_row(travelling, tools_changed):
 def test_looking_first_names_what_changes_and_starts_nothing(closed):
     looser = closed.program != "codex-cli"  # A child of Codex never asks; the others do.
     result = closed.switch(check_only=True)
-    assert result == {"ok": True, "past": [], "window": 200_000, "held": None, "same": closed.program == "codex-cli", "server": {}, "changes": [
+    assert result == {"ok": True, "past": [], "window": 200_000, "held": None, "request": None, "same": closed.program == "codex-cli", "server": {}, "changes": [
         {"code": "reservations", "count": 1}, *([{"code": "no_approval"}] if looser else []),
         *([{"code": "no_sandbox"}] if closed.program == "dsh" else [])]}
     assert closed.switch("dsh", check_only=True)["changes"] == [{"code": "reservations", "count": 1}]
@@ -466,6 +467,30 @@ def test_mail_that_arrived_while_it_was_closed_is_mentioned(closed):
         db.executemany("INSERT INTO message_recipients VALUES(?, 73, NULL)", [(1,), (2,)])
     closed.switch()
     assert "1 Mail message(s) arrived while you were closed" in closed.spawned[0]["task"]
+
+
+def test_the_look_returns_the_first_mail_the_parent_sent_to_this_agent(closed, monkeypatch, tmp_path):
+    assert closed.switch(check_only=True)["request"] is None  # No Mail can be read here.
+    db = sqlite3.connect(tmp_path / "full.sqlite3", check_same_thread=False)
+    db.executescript("""CREATE TABLE projects(id, human_key); CREATE TABLE agents(id, name);
+        CREATE TABLE messages(id, project_id, sender_id, created_ts, subject, body_md, importance, thread_id, topic, ack_required);
+        CREATE TABLE message_recipients(message_id, agent_id, kind, read_ts, ack_ts);
+        INSERT INTO projects VALUES(1, '/p'); INSERT INTO agents VALUES(73, 'FirstAgent'), (80, 'ParentAgent'), (81, 'OtherAgent');""")
+    mails = [(81, 73, "to", "from another"), (80, 81, "to", "to another"), (80, 73, "cc", "a copy"), (73, 80, "to", "my question"),
+             (80, 73, "to", "Count the files"), *[(80, 73, "to", "later")] * 250]
+    for number, (sender, to, kind, body) in enumerate(mails):
+        db.execute("INSERT INTO messages VALUES(?, 1, ?, ?, 'The task', ?, 'normal', NULL, NULL, 0)",
+                   (number, sender, f"2026-12-24 00:{number // 60:02}:{number % 60:02}", body))
+        db.execute("INSERT INTO message_recipients VALUES(?, ?, ?, NULL, NULL)", (number, to, kind))
+    monkeypatch.setattr(server, "_project_key", lambda: "/p")
+    monkeypatch.setattr(server, "_db", lambda: db)
+    assert server._first_request(NAME, "ParentAgent") == {"sender": "ParentAgent", "subject": "The task", "body": "Count the files"}
+    assert server._first_request(NAME, None) is None  # An agent that a person started.
+    assert server.edge_messages_payload("ParentAgent", NAME, 1)["messages"][0]["body"] == "later"  # Other readers still get the newest.
+
+
+def test_an_unreadable_first_mail_does_not_stop_the_switch(closed):
+    assert closed.switch(check_only=True)["request"] is None and closed.switch()["ok"]
 
 
 @pytest.mark.parametrize("live", [True, False, None])

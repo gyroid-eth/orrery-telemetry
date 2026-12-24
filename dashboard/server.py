@@ -10267,7 +10267,7 @@ def _edge_agent_name_valid(name: str) -> bool:
     return _valid(name) or (len(name) <= 128 and _EDGE_QUALIFIED_NAME_RE.fullmatch(name) is not None)
 
 
-def edge_messages_payload(a: str, b: str, limit: int = 60) -> dict:
+def edge_messages_payload(a: str, b: str, limit: int = 60, *, oldest: bool = False) -> dict:
     if not a or not b:
         return {"ok": False, "error": "a and b required"}
     if not (_edge_agent_name_valid(a) and _edge_agent_name_valid(b)):
@@ -10280,7 +10280,7 @@ def edge_messages_payload(a: str, b: str, limit: int = 60) -> dict:
             con.row_factory = sqlite3.Row
             cur = con.cursor()
             cur.execute(
-                """
+                f"""
                 SELECT m.id, m.created_ts, m.subject, m.body_md, m.importance,
                        m.thread_id, m.topic, m.ack_required,
                        sa.name AS sender, ra.name AS recipient,
@@ -10295,7 +10295,7 @@ def edge_messages_payload(a: str, b: str, limit: int = 60) -> dict:
                         (sa.name = ? AND ra.name = ?)
                      OR (sa.name = ? AND ra.name = ?)
                   )
-                ORDER BY m.created_ts DESC
+                ORDER BY m.created_ts {"ASC" if oldest else "DESC"}
                 LIMIT ?
                 """,
                 (project_key, a, b, b, a, max(1, min(200, limit))),
@@ -16005,6 +16005,13 @@ def _switch_plan(body, row, registration, live):
     return launch, {"changes": changes, "server": {key: launch[key] for key in ("url_index", "url_key") if key in launch}, "window": chosen.get("context") if models else _window(body["model"]), "same": same}
 
 
+def _first_request(name, parent):
+    """The first Mail from the parent. An agent often gets its task there, and reads it with a tool, so its conversation lacks it."""
+    mails = edge_messages_payload(parent, name, 200, oldest=True).get("messages") or ()
+    return next(({key: mail[key] for key in ("sender", "subject", "body")} for mail in mails
+                 if mail["recipient"] == name and mail["kind"] == "to"), None)
+
+
 def _say(name, text):
     """Type the person's message into the agent that was just opened. False when it may not have arrived."""
     program, where, deadline = _agent_program(name), ["display-message", "-t", f"={name}:", "-p", "#{pane_id}"], time.monotonic() + 30
@@ -16091,7 +16098,8 @@ def do_switch(body: dict) -> dict:
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
             result = {"ok": False, "error": str(error) if isinstance(error, ValueError) else "The saved launch settings are unavailable"}
         if check:
-            return result or {"ok": True, **look, "past": past_conversations(name), "held": _window(body["held"]) if body.get("held") else None}
+            return result or {"ok": True, **look, "past": past_conversations(name),
+                              "request": _first_request(name, launch.get("parent")), "held": _window(body["held"]) if body.get("held") else None}
         if result:
             pass
         elif body.get("whole") is True:

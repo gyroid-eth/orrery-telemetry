@@ -822,7 +822,7 @@ overlay、高解像度 bundle、64px bundle の順で PNG を探します。安�
 `agentstack-resume <名前> --provider <プロバイダー> --model <モデル>` で、同じ名前・親・Mail・作業フォルダのまま、別のプロバイダーで会話を続けます。dsh と Hermes は `--harness` も付けます。`--message` は次に伝える文、`--check-only` は渡す量と変わる物を見るだけです。開いている agent は自動で閉じます。命令は cockpit（既定 8791、`AGENTSTACK_COCKPIT_PORT` で変更）が受けます。
 
 - 同じハーネスの同じプロバイダーでモデルだけを替え、会話が新しいモデルの窓の 80% までに収まるときは、同じ会話をそのまま開き直します。会話は全部残ります（応答の `whole` が `true`）。会話の長さか窓の大きさが分からないときは、次の抜粋を使います
-- それ以外では、次のモデルに、最初のメッセージと新しいメッセージから順に、窓の 20%（上限 90 KB）まで渡します。鍵らしい文字は `[hidden]` に替えます。残りは `orrery-find --agent <名前>` で読めます
+- それ以外では、次のモデルに、最初のメッセージ、親から届いた最初の Mail、新しいメッセージの順に、窓の 20%（上限 90 KB）まで渡します。鍵らしい文字は `[hidden]` に替えます。残りは `orrery-find --agent <名前>` で読めます
 - `changes` に変わる物が出ます。`reservations` はファイルの予約が外れる、`tools` は選んだ道具が付かない、`no_approval` は操作の前に確認しない（Claude Code に替えるときは、その PC の設定によっては確認しない）、`no_sandbox` は今ある sandbox が外れるか、外れるかもしれない、`message_unconfirmed` は替わった後に文が届いたか確かめられない（全部残すときだけ）。命令は、確認や sandbox が外れるとき、画面と同じ `No approval prompts`・`No sandbox` を別の 1 行に出します
 - 確認する agent か sandbox のある agent を dsh に替えるときは、Workspace の設定で起動します
 - 画面と命令は、先に `check_only` で確かめ、その答えの `seen` を本要求に付けます。`seen` が無いか、会話・起動・替える先・`changes`・`whole` が確かめた時と違えば、何も閉じずに断ります。件数だけが違うときは、断る答えに `count_only:true` と新しい `seen` が付き、それで送り直せます
@@ -830,7 +830,7 @@ overlay、高解像度 bundle、64px bundle の順で PNG を探します。安�
 - 作業中の agent と、書きかけの文がある agent は、閉じずに断ります。作業は中断しません
 - 常駐の agent と、会話の記録を確かめられない agent は替えられません
 
-`POST /api/switch` はこの処理の中の「起動」だけを受け持ちます。`session`、`history_session_id`、起動先（`/api/spawn` と同じ `provider`・`harness`・`model`・`effort`・`url_index`・`url_key`・`dsh_approval_mode`）、`task`、`past`（渡す会話の配列）を受け取ります。`url_index` だけを渡すと、対応する `url_key` を補います。`whole:true` は同じ会話を開き直し、`task` を文として送って `arrived` を返します。`check_only:true` は起動せず、`{ok, changes, past, window, same, held}` を返します。`same` は同じ会話を開き直せること、`held` は `held` で渡したモデルの窓です。閉じていない agent は断ります。
+`POST /api/switch` はこの処理の中の「起動」だけを受け持ちます。`session`、`history_session_id`、起動先（`/api/spawn` と同じ `provider`・`harness`・`model`・`effort`・`url_index`・`url_key`・`dsh_approval_mode`）、`task`、`past`（渡す会話の配列）を受け取ります。`url_index` だけを渡すと、対応する `url_key` を補います。`whole:true` は同じ会話を開き直し、`task` を文として送って `arrived` を返します。`check_only:true` は起動せず、`{ok, changes, past, request, window, same, held}` を返します。`request` は親から本人に宛てた最初の Mail（`sender`・`subject`・`body`）で、無ければ `null` です。`same` は同じ会話を開き直せること、`held` は `held` で渡したモデルの窓です。閉じていない agent は断ります。
 
 ### API 83 の承認設定
 
