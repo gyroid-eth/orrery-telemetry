@@ -1,5 +1,6 @@
 """Reader voice across a real loopback relay. No device, models or live peers."""
 import base64
+from contextlib import contextmanager, suppress
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,7 +9,11 @@ import json
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
+import threading
+import time
+from types import SimpleNamespace
 import wave
 
 import pytest
@@ -472,6 +477,69 @@ def test_playback_log_is_local_and_bounded(event, expected, capsys):
     stamp = r' at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00'
     assert re.fullmatch(re.escape('[reader voice] ' + expected) + stamp, lines[0])
     assert all(re.fullmatch(r'\[reader voice\] (' + expected + '|disconnected)' + stamp, line) for line in lines)
+
+
+@contextmanager
+def tunnel(allowed=lambda: True):
+    """The relay's two connections. Yields the phone's end and the cockpit's end."""
+    from dashboard import mobile_voice
+    phone, phone_side = socket.socketpair()
+    cockpit, cockpit_side = socket.socketpair()
+    handler = SimpleNamespace(connection=phone_side, rfile=phone_side.makefile('rb'),
+                              wfile=phone_side.makefile('wb', buffering=0),
+                              server=SimpleNamespace(mobile_can_send=allowed))
+
+    def run():
+        with suppress(OSError):
+            mobile_voice.tunnel(handler, cockpit_side, cockpit_side.makefile('rb'))
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        yield phone, cockpit, thread
+    finally:
+        for end in (phone, cockpit):
+            end.close()
+        thread.join(5)
+        assert not thread.is_alive()
+
+
+def closed_by(capsys):
+    lines = [line for line in capsys.readouterr().err.splitlines() if 'closed_by' in line]
+    assert len(lines) == 1
+    return re.fullmatch(r'\[reader voice\] closed_by=([a-z_]+) at=\S+', lines[0])[1]
+
+
+@pytest.mark.parametrize('who', ['phone', 'phone_gone', 'cockpit', 'cockpit_gone', 'settings', 'phone_silent'])
+def test_log_says_who_closed_first(who, capsys, monkeypatch):
+    from dashboard import mobile_voice
+    monkeypatch.setattr(mobile_voice, 'SILENT_SECONDS', .6 if who == 'phone_silent' else 5)
+    goodbye = bytes([136, 130]) + bytes(4) + b'\x03\xe8'
+    with tunnel(lambda: who != 'settings') as (phone, cockpit, thread):
+        if who == 'phone':
+            phone.sendall(goodbye)
+        elif who == 'phone_gone':
+            phone.close()
+        elif who == 'cockpit':
+            # Its last words and the close can arrive together, and the phone answers.
+            cockpit.sendall(bytes([129, 2]) + b'{}' + bytes([136, 2]) + b'\x03\xe8')
+            assert len(phone.recv(100)) == 8
+            phone.sendall(goodbye)
+        elif who == 'cockpit_gone':
+            sound = bytes([130, 254]) + (641).to_bytes(2, 'big') + bytes(645)
+            cockpit.close()
+            with suppress(OSError):
+                while thread.is_alive():
+                    phone.sendall(sound)
+        elif who == 'phone_silent':
+            deadline = time.monotonic() + 3
+            while thread.is_alive() and time.monotonic() < deadline:
+                with suppress(OSError):
+                    cockpit.sendall(bytes([129, 2]) + b'{}')
+                time.sleep(.05)
+        thread.join(4)
+        assert not thread.is_alive()
+    assert closed_by(capsys) == who.removesuffix('_gone')
 
 
 def test_unread_replies_are_logged_outside_playback(capsys):

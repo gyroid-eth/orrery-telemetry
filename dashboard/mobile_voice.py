@@ -57,6 +57,7 @@ def unmask(data, mask):
 
 # The English voice, and maybe a scientist's for Japanese.
 SAY = re.compile(rb'tts:say:Preston(?:\+[A-Za-z]{2,32})?:')
+SILENT_SECONDS = 320
 # Only fixed categories and a bounded, rounded worklet level may be logged.
 PLAYBACK_EVENTS = {b'playback_failed', b'tts_failed', b'session_closed', b'session_error',
                    b'mode_change', b'confirmation_timeout', b'clip_timeout', b'context_interrupted', b'generation_mismatch'}
@@ -90,6 +91,7 @@ class _OptionalInstallGate:
         self._allowed = False
         self._buf = bytearray()
         self._skip = 0
+        self.closing = False  # The cockpit said goodbye.
 
     def consume(self):
         with self._lock:
@@ -142,6 +144,7 @@ class _OptionalInstallGate:
                 del self._buf[:head + length]
                 if fin and opcode == 1:
                     self._handle_text(payload)
+                self.closing |= opcode == 8
 
     def _handle_text(self, payload):
         try:
@@ -158,6 +161,11 @@ class _OptionalInstallGate:
                 self._allowed = False
 
 
+def log(words):
+    at = datetime.now(timezone.utc).isoformat(timespec='milliseconds')
+    print('[reader voice] ' + words + ' at=' + at, file=sys.stderr, flush=True)
+
+
 def upload(reader, upstream, gate=None):
     active = False
     reported = set()
@@ -172,8 +180,7 @@ def upload(reader, upstream, gate=None):
             if event not in reported:
                 reported.add(event)
                 suffix = ' peak_rms=' + peak.decode('ascii') if peak else ''
-                at = datetime.now(timezone.utc).isoformat(timespec='milliseconds')
-                print('[reader voice] ' + event.decode('ascii') + suffix + ' at=' + at, file=sys.stderr, flush=True)
+                log(event.decode('ascii') + suffix)
             if event not in REPLY_EVENTS and event not in {b'echo_resume', b'generation_mismatch', b'context_interrupted',
                              b'confirmation_timeout', b'clip_timeout'}:
                 active = False
@@ -229,8 +236,10 @@ def _upload(reader, upstream, report, gate=None):
 def tunnel(handler, upstream, stream):
     done = threading.Event()
     gate = _OptionalInstallGate()
+    closed_by = []  # Whoever ends it first. Only these fixed words are logged.
 
-    def shutdown():
+    def shutdown(who):
+        closed_by.append(who)
         done.set()
         for sock in (handler.connection, upstream):
             with suppress(OSError):
@@ -245,30 +254,43 @@ def tunnel(handler, upstream, stream):
                     break
         finally:
             if not done.is_set():
-                shutdown()
+                shutdown('settings')
 
     def pump():
+        who = 'phone'
         try:
             upload(handler.rfile, upstream, gate)
+        except TimeoutError:
+            who = 'phone_silent'
+        except BrokenPipeError:
+            who = 'cockpit'  # Only a write finds a broken pipe.
         except OSError:
             pass
         finally:
-            shutdown()
+            # The phone also answers a close from the cockpit.
+            shutdown('cockpit' if gate.closing else who)
 
-    handler.connection.settimeout(320)
-    upstream.settimeout(320)
+    handler.connection.settimeout(SILENT_SECONDS)
+    upstream.settimeout(SILENT_SECONDS)
     sender = threading.Thread(target=pump, daemon=True)
     monitor_thread = threading.Thread(target=monitor, daemon=True)
     monitor_thread.start()
     sender.start()
+    who = 'cockpit'
     try:
         while data := stream.read1(65536):
             gate.observe(data)
+            who = 'phone'
             handler.wfile.write(data)
+            who = 'cockpit'
+    except TimeoutError:
+        who += '_silent'
+        raise
     finally:
-        shutdown()
+        shutdown(who)
         sender.join(1)
         monitor_thread.join(1)
+        log('closed_by=' + closed_by[0])
 
 
 def connect(handler):
