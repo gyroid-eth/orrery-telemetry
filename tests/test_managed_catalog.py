@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -180,3 +181,52 @@ def test_dynamic_picker_three_real_endpoints_optional_status_and_no_stale(tmp_pa
         assert not failed['models'] and failed['model_error']
     finally:
         http.shutdown(); http.server_close(); worker.join()
+
+
+def test_connections_are_asked_at_once_and_share_one_runtime_check_per_request(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from dashboard import managed_catalog as catalog
+    from hooks import native_server_models as models
+    names = ('local-one', 'local-two', 'local-three')
+    manifest = tmp_path / 'manifest.json'
+    manifest.write_text(json.dumps({'enabled': True, 'backends': {
+        name: {'kind': 'strata', 'model_source': 'server', 'urls': [f'https://{name}.invalid/v1']}
+        for name in names}}))
+    runtime, checks = tmp_path / 'node', tmp_path / 'checks'
+    runtime.write_text('good')
+    generator = tmp_path / 'generator.py'
+    generator.write_text(f"""import functools
+def catalog_validator():
+    @functools.cache
+    def runtime():
+        open({str(checks)!r}, 'a').write('x')
+        return open({str(runtime)!r}).read()
+    def check(document):
+        if runtime() != 'good':
+            raise ValueError('invalid_runtime')
+        return {{}}
+    return check
+""")
+    together = threading.Barrier(len(names), timeout=5)
+
+    def inventories(config, key):
+        together.wait()  # A connection asked only after another answered breaks this.
+        return [{'url_index': 0, 'reason': None, 'models': [
+            {'id': config['urls'][0].split('/')[2], 'display_name': 'M', 'available': True, 'model_state': 'loaded'}]}]
+
+    monkeypatch.setattr(catalog, 'dynamic_selection', lambda *a, **kw: {'python': sys.executable})
+    monkeypatch.setattr(catalog, 'thin_launcher', lambda: SimpleNamespace(native_server_models=models,
+        ROOT=tmp_path, config_generator=lambda *args: generator))
+    monkeypatch.setattr(models, 'read_key', lambda *args: 'synthetic-key')
+    monkeypatch.setattr(models, 'inventories', inventories)
+    monkeypatch.setattr(models, 'context', lambda *args: (1000, 'server'))
+    static = catalog.standard_catalog(manifest, mode='legacy')
+    rows = catalog.discover_catalog(static, manifest, mode='legacy')
+    assert [(row['id'], [m['id'] for m in row['models']]) for row in rows] == [
+        (name, [f'{name}.invalid']) for name in sorted(names)]
+    assert checks.read_text() == 'x'
+    # Nothing is remembered: the next request checks the changed file again.
+    runtime.write_text('evil')
+    rows = catalog.discover_catalog(static, manifest, mode='legacy')
+    assert [row['model_error'] for row in rows] == ['invalid_runtime'] * 3
+    assert not any(row['models'] for row in rows) and len(checks.read_text()) > 1

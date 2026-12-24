@@ -4,6 +4,8 @@ Ordinary missing runtimes or a wrong connection mode must not advertise a
 working launch. standard_catalog is static. discover_catalog explicitly reads
 configured model endpoints for the picker; it never controls a server.
 """
+from concurrent.futures import ThreadPoolExecutor
+import functools
 import hashlib
 import importlib.util
 import json
@@ -12,6 +14,7 @@ import re
 import runpy
 import subprocess
 import sys
+import threading
 import types
 
 CONNECTIONS = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'hooks/native_connections.py'))
@@ -355,18 +358,25 @@ def discover_catalog(providers, config_file, *, mode):
     """
     if not any(provider.get('dynamic_models') for provider in providers):
         return providers
-    result = []
-    for provider in providers:
+    # Connections share one check of each runtime file, inside this request only.
+    checking = threading.Lock()
+
+    @functools.cache
+    def validator(harness):
+        launcher = thin_launcher()
+        generator = runpy.run_path(str(launcher.config_generator(launcher.ROOT, harness)))
+        shared = generator.get('catalog_validator')
+        return shared() if shared else generator['validate_input']
+
+    def discover(provider):
         if not provider.get('dynamic_models'):
-            result.append(provider)
-            continue
+            return provider
         public = {**provider, 'models': []}
         try:
             manifest = CONNECTIONS['read_manifest'](config_file)
             _, config = CONNECTIONS['resolve_connection'](manifest, provider['id'])
             if config.get('model_source') == GO_MODEL_SOURCE:
-                result.append(_go_catalog(provider, config, config_file, mode=mode))
-                continue
+                return _go_catalog(provider, config, config_file, mode=mode)
             public['endpoints'] = []
             launcher = thin_launcher()
             server_models = launcher.native_server_models
@@ -380,10 +390,10 @@ def discover_catalog(providers, config_file, *, mode):
                         dynamic_selection(config_file, mode=mode, backend=provider['id'],
                             harness=harness, model='server-model', url_index=index)
                         if facts is None:
-                            generator = runpy.run_path(str(launcher.config_generator(launcher.ROOT, harness)))
-                            facts = (generator['validate_input'](dict(manifest_file=str(config_file),
-                                product_root=str(launcher.ROOT), backend_id=provider['id'],
-                                model='server-model', url_index=index)), harness)
+                            with checking:
+                                facts = (validator(harness)(dict(manifest_file=str(config_file),
+                                    product_root=str(launcher.ROOT), backend_id=provider['id'],
+                                    model='server-model', url_index=index)), harness)
                     except (ValueError, OSError, ImportError, KeyError, TypeError, subprocess.SubprocessError) as error:
                         reason = str(error) if re.fullmatch(r'[a-z_]+', str(error)) else 'runtime_not_prepared'
                     statuses[index].append({'id': harness, 'available': reason is None,
@@ -424,5 +434,8 @@ def discover_catalog(providers, config_file, *, mode):
             public['model_error'] = None if public['models'] else 'model_discovery_failed'
         except (ValueError, OSError, ImportError, KeyError, TypeError, subprocess.SubprocessError) as error:
             public['model_error'] = str(error) if re.fullmatch(r'[a-z_]+', str(error)) else 'runtime_not_prepared'
-        result.append(public)
-    return result
+        return public
+
+    # Ask every server at once: the slowest one sets the wait, not their sum.
+    with ThreadPoolExecutor(max_workers=len(providers)) as pool:
+        return list(pool.map(discover, providers))
