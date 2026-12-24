@@ -4263,13 +4263,14 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         phase_start = part_start = now
 
     # Parts of transcripts_ms and cards_ms by harness, for the slow record below.
-    parts, part_start = defaultdict(lambda: [0.0, 0]), started
+    parts, part_start = defaultdict(lambda: [0.0, 0, 0.0]), started
 
     def record_part(label, program):
         nonlocal part_start
         now = time.perf_counter()
         part = parts[f"{label}.{agent_card.HARNESS_KIND.get(program, 'other')}"]
-        part[0], part[1], part_start = part[0] + now - part_start, part[1] + 1, now
+        part[:] = part[0] + now - part_start, part[1] + 1, max(part[2], now - part_start)
+        part_start = now
 
     _ROSTER_EFFORT.seconds = 0.0
     sessions = _display_tmux_state()
@@ -4963,7 +4964,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         log(("Slow " if elapsed > 2 else "") + "/api/agents refresh total_ms=%.0f %s", elapsed * 1000,
             " ".join(f"{name}_ms={duration * 1000:.0f}" for name, duration in top)
             + f" scope={'live' if defer_history else 'all'} rows={len(rows)} read={len(rows) - len(deferred_ids)}"
-            + "".join(f" {name}_ms={duration * 1000:.0f}({count})" for name, (duration, count) in
+            + "".join(f" {name}_ms={duration * 1000:.0f}({count},max={longest * 1000:.0f})"
+                      for name, (duration, count, longest) in
                       sorted(parts.items(), key=lambda item: item[1], reverse=True)[:10])
             + f" effort_ms={_ROSTER_EFFORT.seconds * 1000:.0f}")
     # Deferred enrichment starts with its own current inventory and scores.

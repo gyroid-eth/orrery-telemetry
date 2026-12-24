@@ -510,10 +510,10 @@ def test_slow_record_says_which_roster_and_where_the_time_went(mixed_roster, mon
         server.build_agents(30)
         server.build_agents(30, defer_history=True)
     full, live = [line for line in caplog.messages if "/api/agents refresh" in line]
-    fields = dict(part.split("=") for part in full.split() if "=" in part)
+    fields = dict(part.split("=", 1) for part in full.split() if "=" in part)
     assert (fields["scope"], fields["rows"], fields["read"]) == ("all", "8", "8")
-    assert fields["history.codex_ms"] == "8000(2)" and fields["transcripts_ms"] == "8000"
-    assert fields["card.hermes_ms"] == "9000(3)" and fields["card.dsh_ms"] == "6000(2)" and fields["effort_ms"] == "10000"
+    assert fields["history.codex_ms"] == "8000(2,max=4000)" and fields["transcripts_ms"] == "8000"
+    assert fields["card.hermes_ms"] == "9000(3,max=3000)" and fields["card.dsh_ms"] == "6000(2,max=3000)" and fields["effort_ms"] == "10000"
     assert fields["cards_ms"] == "18000" and fields["total_ms"] == "26000"
     assert not any(name in full for rows in names.values() for name in rows)
     assert full.startswith("Slow ") and " scope=live rows=8 read=1 " in live
