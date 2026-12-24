@@ -2,17 +2,14 @@
 from __future__ import annotations
 
 import importlib.util
-import json
-import logging
 import os
 import subprocess
 import threading
-from pathlib import Path
 
 import pytest
 from dashboard import server
-from hooks import child_resume, claude_chrome_policy
-from test_claude_resume_mail import NAME, SID, TOKEN, child, resume
+from hooks import child_resume
+from test_claude_resume_mail import NAME
 
 
 @pytest.fixture
@@ -60,3 +57,25 @@ def test_another_refusal_is_not_read_as_closed(closing_tmux, refusal, after):
     closing_tmux(refusal, after)
     with pytest.raises(RuntimeError, match=str(refusal)):
         server._has_session(NAME)
+
+
+def test_requests_at_startup_share_one_resume_helper(monkeypatch):
+    """The helper holds which request owns a change. A second copy refuses the first one's change."""
+    monkeypatch.setattr(server, "_CHILD_RESUME_MODULES", {})
+    real, both = importlib.util.module_from_spec, threading.Barrier(2, timeout=0.5)
+
+    def slow(spec):
+        try:
+            both.wait()
+        except threading.BrokenBarrierError:
+            pass
+        return real(spec)
+
+    monkeypatch.setattr(importlib.util, "module_from_spec", slow)
+    loaded = []
+    threads = [threading.Thread(target=lambda: loaded.append(server._child_resume_module())) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert loaded[0] is loaded[1] is server._child_resume_module()

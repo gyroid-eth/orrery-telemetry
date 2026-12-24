@@ -7772,6 +7772,8 @@ class _ResumeCapabilityError(ValueError):
 
 
 _CHILD_RESUME_MODULES: dict[str, object] = {}
+# The helper holds which request owns a tools change, so there must be only one copy.
+_CHILD_RESUME_MODULES_LOCK = threading.RLock()
 
 
 def global_child_resume(body: dict) -> dict:
@@ -7809,6 +7811,11 @@ def _child_resume_helper_path() -> str:
 
 
 def _child_resume_module():
+    with _CHILD_RESUME_MODULES_LOCK:
+        return _load_child_resume_module()
+
+
+def _load_child_resume_module():
     path = _child_resume_helper_path()
     if not path:
         raise _ResumeCapabilityError(
