@@ -1177,6 +1177,36 @@ function stripVoiceTag(raw,hasReference){
  if(!clean.trim()||clean.startsWith('[Sticker]')||markdown()?.commandRecord(clean))return {body:raw,voice:false};
  return {body:clean,voice:true};
 }
+// The answer to a sticker is recorded as "[Sticker] question", an empty line and the answer.
+// The same reading as the cockpit's parseSticker: anything else stays as it was written.
+function stickerReply(shown,wire,withFiles){
+ const read=text=>{
+  if(typeof text!=='string'||!text.startsWith('[Sticker] '))return null;
+  const value=text.replace(/\r\n?/g,'\n'),end=value.indexOf('\n\n'),question=value.slice(10,end);
+  return end<0||!question.trim()||question.includes('\n')?null:{question,answer:value.slice(end+2)};
+ };
+ const reply=read(shown);
+ if(reply&&(reply.answer.trim()||withFiles))return reply;
+ // Only files were sent: their paths are in the sent text, not in the shown one.
+ const sent=shown===wire?null:read(wire);
+ return sent&&(sent.answer.trim()||withFiles)?{question:sent.question,answer:''}:null;
+}
+function paintSticker(row,{question,answer}){
+ row.classList.add('conversation-sticker-reply');
+ const ask=make('button','conversation-sticker-question'),ns='http://www.w3.org/2000/svg';
+ const svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+ svg.setAttribute('viewBox','0 0 16 16');svg.setAttribute('aria-hidden','true');
+ path.setAttribute('d','M2.5 2.5h11v7.5L10 13.5H2.5zM9.5 13.5V9.5h4');
+ svg.append(path);ask.append(svg,make('span','',question));
+ ask.type='button';ask.title='Sticker question';ask.setAttribute('aria-label','Sticker question: '+question);
+ ask.setAttribute('aria-expanded','false');
+ ask.onclick=()=>ask.setAttribute('aria-expanded',String(ask.getAttribute('aria-expanded')!=='true'));
+ row.append(ask);
+ if(!answer.trim())return;
+ const text=body(answer);
+ if(answer.length>40||answer.includes('\n'))text.classList.add('conversation-sticker-long');
+ row.append(text);
+}
 function markVoice(row,content,at){
  row.dataset.demoCopyMasked='';
  content.classList.add('conversation-voice');
@@ -1225,13 +1255,15 @@ function row(e){
  if(command){if(command.shell)r.append(make('small','conversation-speaker','SHELL'));markdown().renderCommand(record.output,r);}
  else{
   const reference=human&&!e.truncated&&replyReference(visibleText,e.input_display_text!==undefined&&Boolean(e.files?.length));
+  const sticker=human&&!e.truncated&&!reference&&stickerReply(visibleText,e.text,Boolean(e.files?.length));
   const presentation=human&&!e.truncated
    ?stripVoiceTag(reference?reference.reply:visibleText,Boolean(reference))
    :{body:reference?reference.reply:visibleText,voice:false};
   if(e.role==='assistant')r.append(speaker(e));
-  const text=body(presentation.body,e.role==='assistant',e.markdown_images);
+  const text=sticker?null:body(presentation.body,e.role==='assistant',e.markdown_images);
   let wash=r;
-  if(reference){
+  if(sticker)paintSticker(r,sticker);
+  else if(reference){
    r.classList.add('conversation-has-reference');
    wash=make('div','conversation-reference-body');wash.append(text);
    r.append(referenceCard(reference),wash);
@@ -1786,7 +1818,9 @@ function renderPending(){
    label.setAttribute('role','status');dismiss.type='button';
    dismiss.onclick=()=>{list.focus({preventScroll:true});keepPending(x=>x!==p);renderPending();activity();};
    const {body:visibleText,voice}=stripVoiceTag(reference?.reply??p.displayText,Boolean(reference));
-   if(visibleText)wash.append(body(visibleText));
+   const sticker=!reference&&stickerReply(p.displayText,p.text,p.attachments.length>0);
+   if(sticker)paintSticker(row,sticker);
+   else if(visibleText)wash.append(body(visibleText));
    if(voice)markVoice(row,wash,p.at);
    const images=make('div','conversation-shown-files'),files=make('div','conversation-files'),urls=[];
    images.dataset.role='user';

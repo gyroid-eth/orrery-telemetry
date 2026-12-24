@@ -960,6 +960,19 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .conversation-bubble>.conversation-text,.conversation-reference-body>.conversation-text{font:var(--reader-text-size)/1.7 var(--reader-sans)}
 .conversation-bubble.assistant{align-self:flex-start;background:var(--bg);border:1px solid var(--hair);border-bottom-left-radius:3px}
 .conversation-pending{opacity:.65;border-style:dashed}
+/* The answer to a sticker: its question on one line, and all of the answer below. */
+.conversation-list .conversation-bubble.conversation-sticker-reply{align-self:stretch;width:auto;max-width:100%;margin:0;padding:3px 0 10px;border-block:1px solid var(--hair);background:none;text-align:left}
+.mobile .conversation-sticker-question{position:relative;display:flex;align-items:flex-start;gap:8px;width:100%;min-height:30px;padding:6px 0 2px;border:0;background:none;color:var(--ink-dim);font:12px/1.5 var(--reader-sans);text-align:left}
+.mobile .conversation-sticker-question::before{content:'';position:absolute;inset:-4px 0 -10px}
+.conversation-sticker-question svg{flex:none;width:14px;height:14px;margin-top:2px;fill:none;stroke:var(--amber);stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.conversation-sticker-question span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conversation-sticker-question[aria-expanded=true] span{white-space:normal;overflow-wrap:anywhere}
+.conversation-sticker-reply>:not(.conversation-sticker-question){margin-left:22px}
+.conversation-sticker-reply>.conversation-text{color:var(--amber);font-weight:600;white-space:pre-wrap}
+.conversation-sticker-reply>.conversation-sticker-long{color:var(--ink);font-weight:400}
+.conversation-list .conversation-bubble.conversation-sticker-reply:has(+.conversation-shown-files){border-bottom:0;padding-bottom:0}
+.conversation-list .conversation-sticker-reply+.conversation-shown-files{align-self:stretch;justify-content:flex-start;padding-left:22px;border-bottom:1px solid var(--hair)}
+.conversation-list .conversation-bubble.conversation-sticker-reply:has(+.conversation-sticker-reply),.conversation-list .conversation-sticker-reply+.conversation-shown-files:has(+.conversation-sticker-reply){margin-bottom:-10px;border-bottom:0}
 .mobile .conversation-queue-promote{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;width:44px;height:44px;padding:0;border:0;border-radius:8px;background:none;color:var(--amber)}
 .mobile .conversation-queue-promote[hidden]{display:none}
 .mobile .conversation-queue-promote .mobile-icon{width:17px;height:17px}
