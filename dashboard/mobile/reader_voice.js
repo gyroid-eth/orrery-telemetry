@@ -6,7 +6,8 @@
   play:'M7 4v16l13-8Z',
   mic:'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 10v2a7 7 0 0 0 14 0v-2M12 19v3',
   draft:'M4 16 16 4l4 4L8 20H4ZM13 7l4 4M12 20h8',
-  chat:'M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4',
+  call:'M7 3 4 5c-.6 8 7 15.6 15 15l2-3-5-4-3 2.2A13 13 0 0 1 8.8 11L11 8Z',
+  end:'M3 14.6C3 9.7 7 7.2 12 7.2s9 2.5 9 7.4v1A1.4 1.4 0 0 1 19.6 17h-2.7a1.4 1.4 0 0 1-1.4-1.1L15 13.6a9.5 9.5 0 0 0-6 0l-.5 2.3A1.4 1.4 0 0 1 7.1 17H4.4A1.4 1.4 0 0 1 3 15.6Z',
   settings:'M3 7h5m4 0h9M3 17h10m4 0h4M8 5h4v4H8zM13 15h4v4h-4z',
   stop:'M6 6h12v12H6Z',close:'M5 5l14 14M19 5 5 19',check:'M4 12l5 5L20 6',
   minus:'M5 12h14',plus:'M5 12h14M12 5v14'
@@ -94,20 +95,45 @@
    b.onclick=()=>chooseLanguage(s,code);
    return b;
   }
+  // The face interrupts a spoken reply, or goes on after a long pause.
+  function faceButton(s){
+   const tap=s.down?.tap,b=tap||s.speech?button(tap?'play':'stop',tap?'Continue call':'Interrupt playback',
+    ()=>{if(s.down?.tap)void recover(s,true);else interrupt(s,false)}):element('span','');
+   b.className='voice-face';
+   s.face??=reader.face?.();
+   if(s.face)b.append(s.face);
+   return b;
+  }
+  // Only the time that the call was connected.
+  function showTime(s){
+   if(!s.chat||!s.time)return;
+   const seconds=Math.floor((s.talked+(s.since?Date.now()-s.since:0))/1000),two=n=>String(n).padStart(2,'0');
+   const hours=Math.floor(seconds/3600),minutes=Math.floor(seconds/60)%60;
+   s.time.textContent=s.down?s.down.tap?'Tap to continue':'Reconnecting':
+    s.since?(hours?hours+':'+two(minutes):minutes)+':'+two(seconds%60):'';
+  }
+  function tick(s){showTime(s);s.clock=setTimeout(()=>tick(s),1000)}
   function paint(){
    if(!dock)return;
    const s=session;
    dock.replaceChildren();mic.replaceChildren();
    dock.hidden=!s&&!notice;
-   const action=s?.speech?'Interrupt playback':s?.down?.tap?'Continue voice':s?'End voice':'Start voice';
-   mic.append(button(s&&!s.speech&&!s.down?.tap?'stop':'mic',action,()=>{
-    if(!session)void start();
-    else if(session.down?.tap)void recover(session,true);
-    else if(session.speech)interrupt(session,false);
-    else close();
-   }));
+   // A call ends in its own row. Beside the text box stay the two ways to start, or the end of a dictation.
+   if(!s){
+    const call=button('call','Call',()=>void start(true));
+    call.className+=' voice-call';mic.append(button('mic','Dictation',()=>void start(false)),call);
+   }
+   if(s&&!s.chat)mic.append(button('stop','End dictation',()=>close()));
+   if(s?.chat){
+    // The Android app reads these names here to keep a call on while the screen is off.
+    const modes=element('span','voice-modes'),mark=element('i','');
+    mark.title='Converse';mark.setAttribute('aria-pressed','true');modes.append(mark);
+    mic.append(button('mic',s.down?.tap?'Continue voice':'End voice',null),modes);
+   }
+   mic.hidden=!!s?.chat;
    placeMic?.(mic,!!s);
    dock.dataset.state=mic.dataset.state=s?.status||'Ready';
+   dock.toggleAttribute?.('data-open',details);
    if(!s){
     if(notice)dock.append(element('span','voice-note',notice),button('close','Dismiss',()=>close()));
     return;
@@ -115,30 +141,27 @@
    const line=element('div','voice-row'),summary=element('div','voice-summary');
    const stateLabel=element('strong','voice-status',s.status);
    stateLabel.setAttribute('role','status');
-   const noted=s.sounds&&!details,under=element('span',noted?'voice-mode voice-sounds':'voice-mode',noted?undefined:s.chat?'Converse':'Dictation');
-   if(noted){
-    const mark=element('span',''),words=element('span','',SOUNDS[s.sounds]);
-    mark.innerHTML=MARK;words.lang=s.sounds;
-    under.setAttribute('role','status');under.append(mark,words);
-   }
-   summary.append(stateLabel,under);
+   s.time=element('span','voice-mode',s.chat?'':'Dictation');showTime(s);
+   summary.append(stateLabel,s.time);
    const meter=element('div','voice-meter');
    s.bars=[5,11,18,10,24,16,8,14,5].map(height=>{
     const bar=element('i','');bar.style.height=(s.speech?height:3)+'px';meter.append(bar);return bar;
    });
-   const modes=element('div','voice-modes');
-   const pencil=button('draft','Dictation',()=>mode(s,false));
-   const chat=button('chat','Converse',()=>{
-    if(!valid(s)||s.chat)return;
-    mode(s,true);
-   });
-   pencil.setAttribute('aria-pressed',String(!s.chat));
-   chat.setAttribute('aria-pressed',String(s.chat));
-   modes.append(pencil,chat);
    const settingsButton=button('settings','Voice details',()=>{details=!details;paint()});
    settingsButton.setAttribute('aria-expanded',String(details));
-   line.append(summary,noted?languageButton(s,s.sounds):meter,modes,settingsButton);
+   if(s.chat){
+    // The second press of a double press on Call lands here.
+    const end=button('end','End call',()=>{if(Date.now()-s.called>500)close()});
+    end.className+=' voice-end';
+    line.append(faceButton(s),summary,...s.down?[]:[meter],
+     button('draft','Dictation',()=>mode(s,false)),settingsButton,end);
+   }else line.append(summary,meter,settingsButton,button('call','Call',()=>mode(s,true)));
    dock.append(line);
+   if(s.sounds&&!details){
+    const row=element('div','voice-row'),note=element('div','voice-note voice-sounds'),words=element('span','',SOUNDS[s.sounds]);
+    note.innerHTML=MARK;words.lang=s.sounds;note.setAttribute('role','status');note.append(words);
+    row.append(note,languageButton(s,s.sounds));dock.append(row);
+   }
    if(s.optionalInstall){
     const prompt=element('div','voice-install');
     prompt.append(element('div','voice-note','Install Kanaria (JA) · ~'+s.optionalInstall));
@@ -182,7 +205,7 @@
      langGroup.append(b);
     }
     langRow.append(element('span','voice-note','Language'),langGroup);
-    const rows=[langRow,element('div','voice-note',s.aec?'Echo cancellation on':'Tap the mic to interrupt playback.'),options];
+    const rows=[langRow,element('div','voice-note',s.aec?'Echo cancellation on':'Tap the face to interrupt playback.'),options];
     if(s.aec){
      const sensRow=element('div','voice-row'),sensGroup=element('div','voice-languages');
      sensGroup.setAttribute('role','group');
@@ -199,7 +222,7 @@
      rows.push(sensRow);
     }
     dock.append(...rows);
-   }else if(notice)dock.append(element('div','voice-note',notice));
+   }else if(notice&&!s.down)dock.append(element('div','voice-note',notice));
    else if(s.caption)dock.append(element('div','voice-caption',s.caption));
   }
   function mount(panel,row){
@@ -246,6 +269,7 @@
    const s=session;
    session=null;notice=reason;details=false;
    if(s){
+    clearTimeout(s.clock);
     if(s.speech)diagnostic(s,reason?'session_error':'session_closed');
     if(why)diagnostic(s,'closed_'+why);
     if(s.reply&&(!s.reply.heard||s.reply.next<s.reply.known))diagnostic(s,document.hidden?'unread_hidden':'unread_closed');
@@ -276,6 +300,7 @@
    diagnostic(s,reason);
    s.manual=s.manual===s.generation?0:null;
    s.down={at:Date.now(),tries:0,tap:false};
+   if(s.since)s.talked+=Date.now()-s.since;s.since=0;
    s.speech=false;s.caption='';s.pendingClip=null;s.voiced=0;
    release(s);
    status(s,'Paused',note);paint();
@@ -304,11 +329,12 @@
    }else later();
   }
   function askTap(s){
-   s.down.tap=true;status(s,'Paused','Tap the mic to continue.');paint();
+   s.down.tap=true;status(s,'Paused');paint();
   }
   function settled(s){
    s.preparing=false;capture(s,'listen');status(s,'Ready');
    const down=s.down;s.down=null;
+   s.since||=Date.now();showTime(s);
    if(!s.lock)void awake(s);
    if(!down)return;
    s.settled?.();diagnostic(s,'resumed');paint();
@@ -374,7 +400,7 @@
    details=false;
    if(s.chat===chat){paint();return}
    if(s.speech)diagnostic(s,'mode_change');
-   s.chat=chat;s.caption='';s.reply=null;s.outbox=null;s.guided=false;s.interrupted=false;
+   s.chat=chat;s.called=Date.now();s.since=s.talked=0;s.caption='';s.reply=null;s.outbox=null;s.guided=false;s.interrupted=false;
    reader.playback(null);clearTimeout(s.poll);
    stopSource(s);s.speech=false;
    if(s.ready){
@@ -736,13 +762,14 @@
     s.bars.forEach((bar,i)=>bar.style.height=s.levels[i]+'px');
    }
   }
-  async function start(){
+  async function start(chat){
    if(!window.isSecureContext||location.protocol!=='https:')return close('Microphone requires HTTPS.');
    if(!navigator.mediaDevices?.getUserMedia)return close('Microphone access unavailable.');
    const target=reader.target();
    if(!target||!reader.ready())return close('Wait for a verified conversation.');
-   const s=session={target,identity:reader.identity(),generation:0,clip:0,chat:false,guided:false,interrupted:false,
+   const s=session={target,identity:reader.identity(),generation:0,clip:0,chat,called:Date.now(),since:0,talked:0,guided:false,interrupted:false,
     lastVoice:0,voiced:0,quiet:0,used:Date.now(),levels:Array(9).fill(3)};
+   tick(s);
    status(s,'Starting');
    try{await connect(s,true)}
    catch(error){
@@ -840,7 +867,8 @@
   window.addEventListener('online',()=>{if(session?.down)void recover(session)});
   window.addEventListener('offline',()=>{if(session&&!session.down)pause(session,'paused_connection','Reconnecting')});
   window.addEventListener('pagehide',()=>close());
-  return {mount,close,check,follow,active:()=>!!session,conversing:()=>!!session?.chat};
+  function closeDetails(){if(!details)return false;details=false;paint();return true}
+  return {mount,close,closeDetails,check,follow,active:()=>!!session,conversing:()=>!!session?.chat};
  }
  window.OrreryReaderVoice={create};
 })();

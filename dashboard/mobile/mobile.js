@@ -1399,7 +1399,7 @@ const voiceReady=()=>previewOK&&!failures&&!!target&&target.choice===choice?.cho
 // Speech waits while a message sent by hand is on its way, or a photo is still being saved.
 const voiceIdle=()=>voiceReady()&&!attachmentController&&!pendingAttachmentSelection&&
  (['editing','accepted','refused'].includes(phase)||phase==='unknown'&&!!(receipt?.voiceSend||receipt?.converse));
-let voiceProvider;
+let voiceProvider,callAt=1;
 function voiceTarget(){
  if(!identityVerified()||document.documentElement?.dataset?.workspaceComposer==='collapsed'||
     window.OrreryMobileComposer?.voiceVisible?.()===false)return '';
@@ -1467,7 +1467,7 @@ const voice=window.OrreryReaderVoice?.create({target:voiceTarget,
  speaker:()=>({name:baseName||name,remote:!!relayPrefix||!!remoteMachine}),ready:voiceIdle,
  // The same agent after the page was hidden, which starts a new generation.
  identity:()=>JSON.stringify([relayPrefix,name,target?.mail_instance_id,target?.mail_agent_id]),
- recipient:()=>name,
+ recipient:()=>name,face:()=>window.OrreryMobileProfile?.face(name),
  draft:dictate,send:sendVoice,choosing:()=>choosing,keep:(value,always)=>always||attachments.length||inputHeld()?keepSpeech(value):null,working:agentWorking,canSteer:canSteerVoice,
  historyAt:()=>conversation()?.voiceHistoryAt?.(),reply:(item,expired)=>conversation()?.voiceRecord()?conversation().voiceReply(item,expired):null,
  playback:factory=>conversation()?.setVoicePlayback(factory)});
@@ -2603,6 +2603,7 @@ function dismissLayer(){
  if(sendOptions?.close(true))return true;
  if(closeDetailAtRest?.())return true;
  if(sessionControls?.close())return true;
+ if(voice?.closeDetails?.())return true;
  if(q('.reader-attachment-sources:not([hidden])')){q('#terminal-image-add').click();return true;}
  if(conversation()?.dismissPreview?.())return true;
  if(composer){composer=false;sheet.focus({preventScroll:true});return true;}
@@ -2615,7 +2616,7 @@ function changePane(){if(busy()||phase==='unknown')return;tab='terminal';return 
 function paneButton(label,cls='',press=changePane){const b=action(label,'terminal-pane-button '+cls,press);b.disabled=busy()||phase==='unknown';return b;}
 let closeDetailAtRest=null;
 // What dismissLayer() can close, so Back has one entry for each.
-function layers(){return sheet.querySelectorAll('.reader-attachment-sources:not([hidden]),.terminal-send-menu:not([hidden]),.reader-detail[data-open],.conversation-preview').length;}
+function layers(){return sheet.querySelectorAll('.reader-attachment-sources:not([hidden]),.terminal-send-menu:not([hidden]),.reader-detail[data-open],.voice-dock[data-open],.conversation-preview').length;}
 /* A scrubber the reader can drag or step with the keyboard. The value is sent
    once, on release (pointerup/Enter), never on every intermediate stop. */
 function scrubberInput(track, {levels, index, onChange, onCommit}) {
@@ -3053,7 +3054,7 @@ function attachmentPicker(panel,row,available){
  };
  panel.voiceControl=(node,active)=>{
   mic=node;voiceActive=active;
-  panel.placeMic();
+  panel.placeMic();panel.refreshPrimary?.();
  };
  panel.refreshAttachmentPicker=()=>{
   const {image,file}=attachmentAccess;
@@ -3201,7 +3202,16 @@ function readerInputBar(){
   const stopping=()=>phase!=='review'&&previewOK&&available&&!busy()&&!stopBusy&&!attachmentController&&
     !preview?.question&&!preview?.approval&&!inputText().trim()&&!attachments.length&&agentWorking();
   panel.refreshPrimary=()=>{
-   const value=stopping();review.hidden=value;stop.hidden=!value;
+   const value=stopping(),call=panel.querySelector('.voice-call');
+   // An empty message leaves its place to the phone. Just after sending, a second
+   // press there must not start a call.
+   const empty=!value&&!!call&&review.disabled&&!busy()&&!inputText().trim()&&!attachments.length;
+   if(call){
+    if(!empty)callAt=0;
+    else if(!callAt){callAt=Date.now()+700;setTimeout(()=>q('.reader-input-bar')?.refreshPrimary?.(),700);}
+    call.hidden=!empty&&!call.closest('.reader-attachment-sources');call.disabled=empty&&Date.now()<callAt;
+   }
+   review.hidden=value||empty;stop.hidden=!value;
    stop.disabled=!value||stopBusy;
   };
   const count=make('span','reader-input-count',new TextEncoder().encode(inputText()).length+' / 4096 bytes');count.hidden=!inputText();

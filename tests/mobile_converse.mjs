@@ -182,6 +182,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   mic,set denied(v){denied=v},set muted(v){muted=v},get opened(){return opened},
   pass,agent,log,order,volumes,heard,started,spoke,sent,record,sound,write,commands,
   get screen(){return texts(dock)},
+  has:title=>!!(find(dock,title)||find(row,title)),
   tell:value=>listen(JSON.stringify({generation:capture.generation,...value})),
   get play(){return play},get now(){return now-START},get speaking(){return !!source},get active(){return ui.active()},
   get heardBy(){return heardBy},get silent(){return silent},stops,
@@ -192,7 +193,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   drop(){socket.drop()},
   hide(){page_.document.hidden=true;historyAt=null;fire('visibilitychange')},
   show(){page_.document.hidden=false;visits++;fire('visibilitychange')},set steer(v){steer=v},set page(v){page=v},set older(v){older=v},
-  async open(){click('Start voice');await pass(100);click('Converse');await pass(100)},
+  async open(){click('Call');await pass(1000)},
   // Talk for a moment. The gateway answers with the words, or with nothing for noise.
   async talk(words,ms=1000,recognition=500,note={}){
    await sound(ms);await sound(1000+recognition,0);
@@ -212,15 +213,23 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
 }
 
 const cases={
- // An end that nobody asked for leaves its cause in the record.
- async closed_why(){
-  const ends={target:p=>{p.recipient='';},cockpit:p=>p.tell({error:'x'}),ended:p=>p.mic('ended'),mute:p=>p.mic('mute'),devicechange:p=>p.mic('devicechange')};
-  for(const [why,end] of Object.entries(ends)){
-   const p=phone();await p.open();p.agent.plan([[2400,'say','One. Two. A last long sentence.']]);
-   await p.talk('How is it?');await p.until(()=>p.speaking);await p.pass(500);p.log.length=0;
-   end(p);await p.pass(1000);assert.ok(!p.active,why);
-   assert.deepEqual(p.log.map(x=>x[1]),['session_error','closed_'+why,'unread_closed'],why);
-  }
+ // One press starts a call. Its row shows the connected time, and the face and End call do one thing each.
+ async call_row(){
+  const p=phone(),shows=text=>assert.ok(p.screen.includes(text),text+' '+JSON.stringify(p.screen));
+  p.click('Call');p.click('End call');assert.ok(p.active);          // A double press.
+  await p.pass(66100);shows('1:05');
+  p.drop();await p.pass(100);shows('Paused');shows('Reconnecting');await p.pass(5000);
+  const time=()=>{const [,m,s]=p.screen.map(x=>/^(\d+):(\d\d)$/.exec(x)).find(Boolean);return m*60+ +s};
+  assert.ok(time()>=66&&time()<71,'without the pause: '+time());
+  p.agent.plan([[2400,'say','A long answer that goes on.']]);await p.talk('How is it?');await p.until(()=>p.speaking);
+  p.click('Interrupt playback');await p.pass(100);assert.ok(!p.speaking&&p.active);
+  assert.equal(p.has('Interrupt playback'),false);
+  p.hide();await p.pass(130000);p.blocked=true;p.show();await p.pass(8000);shows('Tap to continue');
+  assert.ok(p.has('Continue voice'));                                // For the Android app.
+  p.blocked=false;p.click('Continue call');await p.pass(8000);assert.equal(p.microphones,1);
+  p.click('Dictation');await p.pass(100);assert.ok(p.active&&p.has('End dictation'));shows('Dictation');
+  p.click('Call');await p.pass(2500);shows('0:02');                  // A new call, a new time.
+  p.click('End call');await p.pass(100);assert.ok(!p.active&&p.has('Call')&&p.has('Dictation'));
  },
  // One conversation keeps one kind of volume: after a silence, and after a new connection.
  async volume(){
@@ -253,14 +262,14 @@ const cases={
    p.drop();assert.equal(p.silent,0);await p.pass(8000);assert.deepEqual([p.silent,p.microphones],[open,1]);
    await p.talk('two');await p.until(()=>p.heard.includes('Second.'));
    p.hide();await p.pass(500);assert.deepEqual([p.silent,p.microphones],[0,0]);p.show();await p.pass(8000);assert.equal(p.silent,open);
-   p.click('End voice');await p.pass(100);assert.deepEqual([p.silent,p.microphones],[0,0]);
+   p.click('End call');await p.pass(100);assert.deepEqual([p.silent,p.microphones],[0,0]);
   }
   // A microphone context that never runs is not shown as ready.
-  const stuck=phone({agent:android,sinks:'stuck'});stuck.click('Start voice');await stuck.pass(3000);assert.ok(stuck.active);await stuck.pass(2000);
+  const stuck=phone({agent:android,sinks:'stuck'});stuck.click('Dictation');await stuck.pass(3000);assert.ok(stuck.active);await stuck.pass(2000);
   assert.deepEqual([stuck.active,stuck.silent,stuck.microphones],[false,0,0]);
   // A phone that wants a touch first gets no half-open conversation.
   const p=phone({agent:android,sinks:'work'});await p.open();p.hide();p.blocked=true;await p.pass(1000);p.show();await p.pass(8000);
-  assert.deepEqual([p.silent,p.microphones],[0,0]);p.blocked=false;p.click('Continue voice');await p.pass(8000);assert.deepEqual([p.silent,p.microphones],[1,1]);
+  assert.deepEqual([p.silent,p.microphones],[0,0]);p.blocked=false;p.click('Continue call');await p.pass(8000);assert.deepEqual([p.silent,p.microphones],[1,1]);
  },
  // Speech in another language than the chosen one: shown once until the next
  // words, never spoken, never switched by itself.
@@ -531,7 +540,7 @@ const cases={
     const connections=p.connections;
     await p.pass(30000);p.hide();await p.pass(3000);p.show();await p.pass(30000);
     assert.equal(p.connections,connections);assert.equal(p.microphones,0);assert.equal(p.started.length,2);
-    p.click('Continue voice');
+    p.click('Continue call');
    }
    await p.pass(60000);
    assert.deepEqual(p.heard,['Checking now.','The second of the replies.','It is done.'],away+JSON.stringify(p.log));
@@ -585,7 +594,7 @@ const cases={
   p.agent.plan([[2400,'say','Checking now.'],[3000,'say','It is done.']]);
   await p.talk('How is it?');await p.until(()=>p.speaking);p.hide();p.blocked=true;await p.pass(20000);
   p.show();await p.pass(30000);assert.deepEqual(p.heard,[]);assert.equal(p.microphones,0);
-  p.blocked=false;p.click('Continue voice');await p.pass(40000);
+  p.blocked=false;p.click('Continue call');await p.pass(40000);
   assert.deepEqual(p.heard,['Checking now.','It is done.'],JSON.stringify(p.log));
  },
  // The voice that the cockpit would use for the same agent.
@@ -618,9 +627,9 @@ const cases={
   p=phone();await p.open();await p.pass(1700000);p.drop();await p.pass(20000);assert.ok(!p.active);assert.equal(p.connections,1);
   p=phone();await p.open();p.click('Dictation');p.hide();await p.pass(5000);p.show();await p.pass(20000);
   assert.ok(!p.active);assert.equal(p.microphones,0);assert.equal(p.locks,0);
-  p=phone();await p.open();p.hide();await p.pass(1000);p.show();await p.pass(5000);p.click('End voice');await p.pass(20000);
+  p=phone();await p.open();p.hide();await p.pass(1000);p.show();await p.pass(5000);p.click('End call');await p.pass(20000);
   assert.ok(!p.active);assert.equal(p.microphones,0);assert.equal(p.locks,0);
-  p=phone();await p.open();p.online=false;p.drop();await p.pass(3000);p.click('End voice');p.online=true;await p.pass(60000);
+  p=phone();await p.open();p.online=false;p.drop();await p.pass(3000);p.click('End call');p.online=true;await p.pass(60000);
   assert.ok(!p.active);assert.equal(p.microphones,0);
  },
  // Thirty-six exchanges without a touch: tools, long answers, notices, noise and interruptions.

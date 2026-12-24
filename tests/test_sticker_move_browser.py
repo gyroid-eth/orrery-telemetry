@@ -50,7 +50,7 @@ class Page:
         return self.js("document.querySelector('.sticker-deck').open")
 
     def start_voice(self):
-        self.page.get_by_role('button', name='Start voice').click()
+        self.page.get_by_role('button', name='Dictation').click()
         self.page.locator('.voice-status', has_text='Ready').wait_for()
         self.settle()
 
@@ -272,7 +272,7 @@ def test_untouched_pill_stays_clear_of_the_voice_controls(size, demo):
         view.drag(-round(size[0] * .5), -round(size[1] * .22))
         shoot(view, '4-voice-moved')
         moved = view.box()
-        view.page.get_by_title('End voice').click()
+        view.page.get_by_title('End dictation').click()
         view.settle()
         assert view.box() == moved
         assert json.loads(view.js("localStorage.getItem('orrery.mobile.sticker-spot')"))

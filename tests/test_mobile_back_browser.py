@@ -134,6 +134,34 @@ def test_back_closes_the_sticker_then_the_conversation():
         back.view.page.wait_for_url('about:blank')
 
 
+def test_back_closes_the_voice_settings_and_the_call_goes_on():
+    with page(alone=True) as back:
+        title = back.view.page.get_by_title
+        # The agent works, so Stop has the phone's place. Go there from Dictation.
+        back.view.start_voice()
+        title('Call', exact=True).click()
+        back.view.page.wait_for_timeout(600)
+        opened = "!!document.querySelector('.voice-dock .voice-languages')"
+        for close in (back.press, title('Voice details').click):
+            title('Voice details').click()
+            back.until(opened)
+            back.enters(2)
+            close()
+            back.until('!' + opened)
+            back.enters(1)
+            back.shows('terminal-sheet')
+            assert title('End call').is_visible()
+        # The settings close with the call, and leave no entry behind.
+        title('Voice details').click()
+        back.enters(2)
+        title('End call').click()
+        back.until("!document.querySelector('.voice-row')")
+        back.enters(1)
+        back.press()
+        back.shows()
+        back.left()
+
+
 def test_back_closes_an_enlarged_image_before_its_sticker():
     with page() as back:
         back.deck()

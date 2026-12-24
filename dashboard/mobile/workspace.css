@@ -64,14 +64,15 @@ html[data-workspace-compose-overlay] .mobile .reader-fullscreen>.reader-input-ba
 }
 html[data-workspace-compose-overlay] .mobile .reader-input-target{max-width:100%;margin-bottom:8px}
 html[data-workspace-compose-overlay] .mobile .reader-input-row{
-  display:grid;grid-template-columns:44px minmax(0,1fr) 44px;gap:4px
+  display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:4px
 }
 html[data-workspace-compose-overlay] .reader-input-row>.terminal-text{
   grid-area:1/1/2/-1;min-height:116px;padding:12px;background:var(--bg);
   border:1px solid var(--hair);border-radius:10px;line-height:1.55
 }
 html[data-workspace-compose-overlay] .reader-input-row>.reader-image-add{grid-area:2/1}
-html[data-workspace-compose-overlay] .reader-input-row>.reader-input-send{grid-area:2/3}
+html[data-workspace-compose-overlay] .reader-input-row>:is(.reader-input-send,.terminal-send-options){grid-area:2/3}
+html[data-workspace-compose-overlay] .reader-input-row>.voice-mic{grid-area:2/2;justify-self:end}
 body:has(.workspace-active[data-terminal-layout=full]) #mobile-new-agent{display:none}
 .workspace-unavailable{margin:auto;padding:12px;color:var(--ink-dim);font:14px system-ui,sans-serif}
 .workspace-divider{

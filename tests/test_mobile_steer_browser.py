@@ -368,20 +368,29 @@ def test_reader_voice_composer(working):
             sources = page.locator('#reader-attachment-sources')
             page.wait_for_function("document.querySelector('#terminal-image-add:enabled')")
 
-            def check(draft, active):
+            # The Android app asks this to keep a call on while the screen is off.
+            in_call = """(()=>{const m=document.querySelector('.voice-mic button'),
+              c=document.querySelector('.voice-modes [title=Converse]');
+              return !m||m.title==='Start voice'||c?.getAttribute('aria-pressed')!=='true'?0:
+                m.title==='Continue voice'?2:1})()"""
+
+            def check(draft, active=''):
+                assert page.evaluate(in_call) == (active == 'Call')
                 field.fill('Check audio' if draft else '')
+                call = row.locator('.voice-mic [title=Call]')
+                phone = not (draft or working or active)
                 assert options.is_visible() == (working and draft)
                 assert row.locator('#terminal-stop').is_visible() == (working and not draft)
-                assert row.locator('#terminal-review').is_visible() == (draft or not working)
-                mic = row.locator('.voice-mic button')
-                assert mic.is_visible() == (active or not draft)
-                if mic.is_visible():
-                    name = 'End voice' if active else 'Start voice'
-                    assert mic.get_attribute('title') == mic.get_attribute('aria-label') == name
+                assert row.locator('#terminal-review').is_visible() == (draft or not working and bool(active))
+                assert call.is_visible() == phone
+                mic = row.locator('.voice-mic').get_by_title('End dictation' if active else 'Dictation', exact=True)
+                mics = active == 'Dictation' or not active and not draft
+                assert mic.is_visible() == mics
                 bounds = field.bounding_box()
                 assert bounds['height'] == 44
-                expected = 157 if working and active and draft else 254 if not working and draft and not active else 205
-                assert abs(bounds['width'] - expected) <= 1
+                # The box, then 49 for each more button beside Attach and Send.
+                expected = 254 - 49 * (mics + (working and draft))
+                assert abs(bounds['width'] - expected) <= 1, (bounds['width'], expected, draft, active)
                 if working and draft:
                     options.click()
                     assert menu.is_visible()
@@ -389,20 +398,31 @@ def test_reader_voice_composer(working):
                     assert menu.get_by_text('Current turn', exact=True).is_enabled()
                     options.click()
 
-            check(False, False)
-            check(True, False)
+            check(False)
+            check(True)
             assert attach.get_attribute('title') == attach.get_attribute('aria-label') == 'Attach or start voice'
             attach.click()
-            sources.get_by_role('button', name='Start voice').click()
+            assert sources.get_by_title('Dictation', exact=True).is_visible()
+            sources.get_by_title('Call', exact=True).click()
             page.locator('.voice-status', has_text='Ready').wait_for()
             assert not sources.is_visible()
-            for mode in ('Dictation', 'Converse'):
-                page.get_by_title(mode, exact=True).click()
-                page.locator('.voice-mode', has_text=mode).wait_for()
-                check(False, True)
-                check(True, True)
-            page.get_by_title('End voice').click()
-            check(True, False)
+            check(False, 'Call')
+            check(True, 'Call')
+            page.locator('.voice-dock').get_by_title('Dictation', exact=True).click()
+            page.locator('.voice-mode', has_text='Dictation').wait_for()
+            check(False, 'Dictation')
+            check(True, 'Dictation')
+            page.locator('.voice-dock').get_by_title('Call', exact=True).click()
+            page.wait_for_timeout(600)
+            page.get_by_title('End call').click()
+            check(True)
+            if not working:
+                # The phone takes the place of Send. A second press there does not call.
+                field.fill('')
+                call = row.locator('.voice-mic [title=Call]')
+                assert call.is_visible() and call.is_disabled()
+                playwright.expect(call).to_be_enabled()
+                field.fill('Check audio')
             if working:
                 options.click()
                 field.fill('   ')
