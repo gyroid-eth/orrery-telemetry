@@ -178,6 +178,22 @@ def test_a_reader_redraw_does_not_drop_it():
         assert abs(view.box()['left'] - before['left'] + 100) <= 1 and abs(view.box()['top'] - before['top'] + 150) <= 1
 
 
+def test_a_second_finger_does_not_end_the_drag():
+    with open_page() as view:
+        before = view.box()
+        x, y = before['left'] + 20, before['top'] + 20
+        first, second = dict(x=x - 60, y=y - 90, id=1), dict(x=x - 40, y=y - 85, id=2)
+        send = lambda kind, *points: view.client.send('Input.dispatchTouchEvent', dict(type=kind, touchPoints=list(points)))
+        send('touchStart', dict(x=x, y=y, id=1))
+        send('touchMove', first)
+        send('touchStart', first, second)
+        send('touchMove', dict(first, x=x - 100, y=y - 150), second)
+        send('touchEnd')
+        view.settle()
+        assert abs(view.box()['left'] - before['left'] + 100) <= 1 and abs(view.box()['top'] - before['top'] + 150) <= 1
+        assert view.js("localStorage.getItem('orrery.mobile.sticker-spot')") and not view.opened()
+
+
 def test_off_screen_and_rotation_come_back_in_view():
     with open_page() as view:
         view.drag(-900, -2000)

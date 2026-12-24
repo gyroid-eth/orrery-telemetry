@@ -63,8 +63,8 @@ function watch(){
  if(next){resized.observe(next);resized.observe(reader);}else place();
 }
 pill.addEventListener('pointerdown',event=>{
+ if(!event.isPrimary||event.button)return;  // A second finger does not end the drag.
  dragged=false;drag=null;
- if(!event.isPrimary||event.button)return;
  const box=pill.getBoundingClientRect();
  drag={id:event.pointerId,x:event.clientX-box.left,y:event.clientY-box.top,fromX:event.clientX,fromY:event.clientY,before:spot};
 });
