@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import contextvars
 import functools
 import hashlib
 import hmac
@@ -7215,10 +7216,12 @@ def _claude_resume_tools_capability(session: str, sid: str, transcript: str, *, 
         return None
     chrome, _launch_id, chrome_error = _claude_child_chrome(session, sid)
     if chrome_error:
+        _note_resume_refusal(chrome_error)
         return "config_unrestorable"
     spec, _plan, error = _claude_resume_tools(session, sid, _transcript_cwd(transcript) or "", chrome,
                                              read_settings=read_settings)
     if error:
+        _note_resume_refusal(error)
         return "config_unrestorable"
     if spec is not None:
         try:
@@ -7763,12 +7766,39 @@ class _PrivateFileError(ValueError):
         self.reason = reason
 
 
+# Why the current action was refused. The answer carries only the public code.
+_RESUME_REFUSALS = contextvars.ContextVar("resume_refusals", default=None)
+
+
+def _note_resume_refusal(message: str) -> None:
+    if (notes := _RESUME_REFUSALS.get()) is not None:
+        notes.append(message)
+
+
 class _ResumeCapabilityError(ValueError):
     """A resume prerequisite failure with a public capability code."""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+        _note_resume_refusal(message)
+
+
+def _log_resume_refusal(jump):
+    """Log the reason behind the code of a refused resume. Forecasts are not logged."""
+    @functools.wraps(jump)
+    def logged(session, **options):
+        notes = []
+        token = _RESUME_REFUSALS.set(notes)
+        try:
+            result = jump(session, **options)
+        finally:
+            _RESUME_REFUSALS.reset(token)
+        if result.get("ok") is False and result.get("resume_capability") and options.get("check_only") is not True:
+            reason = " ".join(str(notes[-1] if notes else result.get("error") or "").split())[:300]
+            logging.warning("Resume refused agent=%s capability=%s reason=%s", session, result["resume_capability"], reason)
+        return result
+    return logged
 
 
 _CHILD_RESUME_MODULES: dict[str, object] = {}
@@ -13660,6 +13690,7 @@ def _jump_with_model(session, module, model, *, open_terminal, say=None, **choic
     return result
 
 
+@_log_resume_refusal
 def do_jump(session: str, *, open_terminal: bool | None = None, model=_TOOLS_UNSET,
             base=_TOOLS_UNSET, tools=_TOOLS_UNSET, permission=_TOOLS_UNSET, check_only=_TOOLS_UNSET,
             expected_start=_TOOLS_UNSET, resume_expected=_TOOLS_UNSET) -> dict:

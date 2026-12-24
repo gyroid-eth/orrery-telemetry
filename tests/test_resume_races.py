@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import importlib.util
+import logging
 import os
 import subprocess
 import threading
 
 import pytest
 from dashboard import server
-from hooks import child_resume
-from test_claude_resume_mail import NAME
+from hooks import child_resume, claude_chrome_policy
+from test_claude_resume_mail import NAME, SID, TOKEN, child, resume
 
 
 @pytest.fixture
@@ -59,6 +60,28 @@ def test_another_refusal_is_not_read_as_closed(closing_tmux, refusal, after):
         server._has_session(NAME)
 
 
+@pytest.fixture
+def stopped(resume, monkeypatch):
+    """A stopped Claude child whose permissions can be changed."""
+    runtime, registration, _launches, _calls = resume
+    child(runtime, registration)
+    directory = runtime / "child-agents"
+    monkeypatch.setattr(server, "_child_session_live", lambda *_a: False)
+    monkeypatch.setattr(server, "_has_session", lambda *_a: False)
+    monkeypatch.setattr(server, "_persistent_profiles", lambda: {})
+    monkeypatch.setattr(server, "_claude_history_binding", lambda *_a, **_k: {
+        "history_binding": "bound", "history_session_id": SID, "transcript_path": server._transcript_path(NAME),
+        "history_receipt_ts": "2026-10-01T10:00:00"})
+    claude_chrome_policy._write(claude_chrome_policy.session_path(str(directory), NAME, SID), {
+        "version": 4, "agent_name": NAME, "session_id": SID, "launch_id": "prior-launch-id", "standalone": False,
+        "claude_chrome": False, "chrome_device": "", "base": "default", "tools": {}})
+
+    def change(**extra):
+        return server.do_jump(NAME, open_terminal=False, **extra,
+                              permission={"history_session_id": SID, "browser_mode": "off"})
+    return change
+
+
 def test_requests_at_startup_share_one_resume_helper(monkeypatch):
     """The helper holds which request owns a change. A second copy refuses the first one's change."""
     monkeypatch.setattr(server, "_CHILD_RESUME_MODULES", {})
@@ -79,3 +102,42 @@ def test_requests_at_startup_share_one_resume_helper(monkeypatch):
     for thread in threads:
         thread.join()
     assert loaded[0] is loaded[1] is server._child_resume_module()
+
+
+def test_a_refused_resume_logs_why_without_the_token(stopped, monkeypatch, caplog):
+    def refuse(_session):
+        raise server._ResumeCapabilityError("config_unrestorable", "the fixture reason")
+
+    monkeypatch.setattr(server, "_claude_conversation_reason", refuse)
+    with caplog.at_level(logging.WARNING):
+        result = stopped()
+    assert result["error"] == server.RESUME_CAPABILITY_MESSAGES["config_unrestorable"]
+    [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Resume refused")]
+    assert NAME in line and "config_unrestorable" in line and "the fixture reason" in line
+    assert TOKEN not in caplog.text
+
+
+def test_unreadable_claude_settings_are_named_in_the_log(stopped, monkeypatch, tmp_path, caplog):
+    """The file is whole for the first checks and half written for the last one."""
+    path = tmp_path / "claude.json"
+    path.write_text('{"mcpServers": {}}')
+    monkeypatch.setenv("AGENTSTACK_CLAUDE_JSON", str(path))
+    real = server._claude_resume_tools_capability
+
+    def torn(*args, **kwargs):
+        path.write_text('{"secret-in-settings": ')
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(server, "_claude_resume_tools_capability", torn)
+    with caplog.at_level(logging.WARNING):
+        assert stopped()["ok"] is False
+    assert "Resume refused" in caplog.text and "cannot read" in caplog.text
+    assert "secret-in-settings" not in caplog.text and TOKEN not in caplog.text
+
+
+def test_a_forecast_does_not_log(monkeypatch, caplog):
+    monkeypatch.setattr(server, "_jump_with_tools", lambda *_a, **_k: server._resume_unavailable("no_history"))
+    with caplog.at_level(logging.WARNING):
+        assert server.do_jump(NAME, open_terminal=False, check_only=True, permission={
+            "history_session_id": SID, "browser_mode": "off"})["ok"] is False
+    assert "Resume refused" not in caplog.text
