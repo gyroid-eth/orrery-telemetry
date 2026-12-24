@@ -516,6 +516,35 @@ def test_dsh_metrics_footer_requires_positive_current_activity():
     assert parse_activity(_dsh_metrics_footer(busy).replace('❯', ''), 'dsh') is None
 
 
+def _dsh_wrapped_footer(*trailer, draft=()):
+    # A long model name wraps the status row and leaves its separators below it.
+    return '\n'.join(['  • Searching… (9s)', '  ╭' + '─' * 40 + '╮', '  ⌸ ❯ first row                       ⛶', *draft,
+        '  ╰' + '─' * 40 + '╯', '                    16k/246k 6.7%',
+        '   long-mode…   h…  cache …  ctx 6.7% (16k/246k)', '            ·    ·        ·', *trailer])
+
+
+@pytest.mark.parametrize('draft', [(), ('      second row', '      third row')], ids=['one-row', 'three-rows'])
+def test_dsh_wrapped_status_row_tells_work_from_wait(draft):
+    # dsh ends with the hint for as long as a turn runs, unless a field is
+    # hovered or text is selected. Those rows still prove neither state.
+    assert parse_activity(_dsh_wrapped_footer(draft=draft), 'dsh') == 'wait'
+    assert parse_activity(_dsh_wrapped_footer('   esc to interrupt', draft=draft), 'dsh') == 'work'
+    for other in ('sys 981  pr 478  ast 6.7k  th 25k  tl 124k  free 842k', 'drag to select', 'ordinary output'):
+        assert parse_activity(_dsh_wrapped_footer(other, draft=draft), 'dsh') != 'wait'
+
+
+@pytest.mark.parametrize('prompt,state', [('❯ Ask anything…', 'wait'), ('☤ msg=interrupt · /queue · Ctr', 'work')])
+def test_narrow_hermes_has_no_lower_rule(prompt, state):
+    status, rule = ' ☤ model-one · 1m     ─ stored ok', '─' * 45
+    assert parse_activity('\n'.join([status, rule, prompt]), 'hermes') == state
+    assert parse_activity('\n'.join([rule, prompt]), 'hermes') is None
+    assert parse_activity('\n'.join([status, rule, prompt, 'later output']), 'hermes') is None
+    assert parse_activity('\n'.join([status, '─' * 80, prompt]), 'hermes') is None
+    # A wide pane keeps both rules around a draft of several rows.
+    wide = '─' * 80
+    assert parse_activity('\n'.join([status, wide, prompt, 'second row', wide]), 'hermes') == state
+
+
 def test_dsh_current_shortcut_supersedes_old_busy_and_modal_text():
     old = '● Searching… (5m 20s)\nAwaiting approval · bash\n'
     assert parse_activity(_dsh_metrics_footer(old, '? for shortcuts'), 'dsh') == 'wait'

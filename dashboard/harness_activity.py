@@ -217,10 +217,15 @@ def _hermes_ink_activity(lines):
 
 def _hermes_classic_prompt(lines):
     rows = [line.strip() for line in lines if line.strip()]
-    if len(rows) >= 3:
-        top, prompt, bottom = rows[-3:]
-        if top == bottom and re.fullmatch(r'─{8,}', top):
-            return prompt
+    rule = re.compile(r'─{8,}')
+    if len(rows) >= 3 and rule.fullmatch(rows[-1]):
+        # A draft of several rows keeps the state icon on its first row.
+        top = next((i for i in range(len(rows) - 3, -1, -1) if rows[i] == rows[-1]), None)
+        return None if top is None else rows[top + 1]
+    # Below 64 columns Hermes draws no lower rule (_use_minimal_tui_chrome).
+    if (len(rows) >= 3 and rows[-3].startswith('☤ ') and rule.fullmatch(rows[-2])
+            and len(rows[-2]) < 64):
+        return rows[-1]
     return None
 
 
@@ -247,14 +252,21 @@ def _input_activity(lines, program):
     interrupt = program == 'dsh' and rows and rows[-1] in ('esc to interrupt', 'esc 中断')
     if interrupt:
         rows = rows[:-1]
+    if program == 'dsh':
+        # A wrapped status row leaves only its separators on the next row. While
+        # it works, dsh always ends with the interrupt hint, a hovered field or
+        # the selection hint (StatusLine trailer), so separators mean neither.
+        while rows and re.fullmatch(r'·(?:\s+·)*', rows[-1]):
+            rows.pop()
     if program == 'dsh' and rows and parse_context(rows[-1], 'dsh')['ctx_used'] is not None:
         # Footer has a context status and optionally the compact occupancy bar.
-        for index in range(max(0, len(rows) - 5), len(rows) - 2):
-            top, prompt, bottom = rows[index:index + 3]
-            if (re.fullmatch(r'╭─{8,}╮', top)
-                    and bottom == '╰' + top[1:-1] + '╯'
-                    and re.fullmatch(r'⌸\s+❯.*\s+⛶', prompt)
-                    and 1 <= len(rows) - index - 3 <= 2):
+        for bottom in range(len(rows) - 2, max(1, len(rows) - 4), -1):
+            if not re.fullmatch(r'╰─{8,}╯', rows[bottom]):
+                continue
+            # A draft of several rows keeps the prompt on its first row.
+            border = '╭' + rows[bottom][1:-1] + '╮'
+            top = next((i for i in range(bottom - 2, -1, -1) if rows[i] == border), None)
+            if top is not None and re.fullmatch(r'⌸\s+❯.*\s+⛶', rows[top + 1]):
                 return 'work' if interrupt else 'wait'
     return None
 
