@@ -196,16 +196,57 @@ def test_dsh_diff_wins_when_call_and_result_arrive_on_separate_pages(phone):
                                                output=None, truncated=False)})
     js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
     wait("!!document.querySelector('.conversation-older:not([hidden])')")
-    js("document.querySelector('.conversation-older').click()")
-    wait("!!document.querySelector('.conversation-steps-toggle')")
-    js("document.querySelector('.conversation-steps-toggle').click()")
-    assert js("!!document.querySelector('.conversation-step-diff-toggle:not([hidden])')")
+    # Open the steps while the page that holds the call is still on its way.
+    gate = state['older_gate'] = Event()
+    try:
+        js("document.querySelector('.conversation-older').click()")
+        wait("!!document.querySelector('.conversation-steps-toggle')")
+        js("document.querySelector('.conversation-steps-toggle').click()")
+        assert not js("!!document.querySelector('.conversation-step-diff-toggle:not([hidden])')")
+    finally:
+        gate.set()
+    wait("!!document.querySelector('.conversation-step-diff-toggle:not([hidden])')")
     js("document.querySelector('.conversation-step-diff-toggle:not([hidden])').click()")
     wait("document.querySelector('.conversation-step-diff-line[data-op=\"+\"] .conversation-step-diff-text')"
          "?.textContent==='Load the Reader profile.'")
     detail_requests = [path for path in state['get_calls']
                        if urlsplit(path).path in ('/view/conversation/diff', '/view/conversation/detail')]
     assert detail_requests == ['/view/conversation/diff?name=SampleAgent&ref='+PHONE_REF]
+
+
+@pytest.mark.parametrize('provider', ['claude', 'codex', 'dsh', 'hermes', 'antigravity'])
+def test_opened_steps_stay_open_when_an_earlier_page_starts_their_run(phone, provider):
+    _, js, wait, state = phone
+    # Hermes and Antigravity record no diff; what opens there is the tool's own input.
+    diff = provider not in ('hermes', 'antigravity')
+    shown = recorded_steps(provider if diff else 'codex' if provider == 'antigravity' else 'dsh')
+    if not diff:
+        for key in ('diff_stat', 'diff_ref'):
+            del shown[-1]['step'][key]
+        shown[-1]['step'].update(detail_kind='tool', detail_ref=COCKPIT_REF)
+    first = json.loads(json.dumps(shown).replace('b' * 32, 'a' * 32).replace('"id": "edit"', '"id": "first"')
+                       .replace('"id": "result"', '"id": "first-result"'))
+    asked = dict(id='asked', kind='text', role='user', text='Please edit the report.', ts='')
+    page = lambda rows: history.project_page(dict(ok=True, provider=provider, events=rows),
+                                             issue_diff=lambda _: PHONE_REF, issue_detail=lambda _: PHONE_REF)[0]
+    older = 'e' * 32
+    state.update(provider=provider, events=page(shown), older=older, step_diffs={PHONE_REF: PAYLOAD},
+                 step_details={PHONE_REF: dict(ok=True, kind='tool', input='report.txt', output='saved', truncated=False)},
+                 conversation_pages={older: dict(events=page([asked, *first]), older=None)})
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait("!!document.querySelector('.conversation-older:not([hidden])')&&!!document.querySelector('.conversation-steps-toggle')")
+    toggle, content = (('.conversation-step-diff-toggle', '.conversation-step-diff-line') if diff
+                       else ('.conversation-step-command-toggle', '.conversation-step-command-output'))
+    js("document.querySelector('.conversation-steps-toggle').click()")
+    js(f"document.querySelector('{toggle}').click()")
+    wait(f"!!document.querySelector('{content}')")
+    js("window.openedCard=document.querySelector('.conversation-steps');document.querySelector('.conversation-older').click()")
+    wait("!!document.querySelector('[data-id=asked]')&&document.querySelectorAll('.conversation-step').length===2")
+    assert js("document.querySelectorAll('.conversation-steps').length") == 1
+    assert js("document.querySelector('.conversation-steps')===openedCard&&openedCard.classList.contains('is-open')")
+    assert js("document.querySelector('.conversation-steps-toggle').getAttribute('aria-expanded')") == 'true'
+    assert js(f"!!openedCard.querySelector('{content}')")
+    assert js("!!(document.querySelector('[data-id=asked]').compareDocumentPosition(openedCard)&Node.DOCUMENT_POSITION_FOLLOWING)")
 
 
 def test_truncated_diff_can_close_and_invalid_history_discards_it(phone):

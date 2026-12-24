@@ -188,6 +188,7 @@ def serve_reader(session=None, root=None):
                 if state['error']:
                     return self.send(dict(ok=False, error=state['error']))
                 token=query.get('page',[None])[0]
+                if token and state.get('older_gate'):state['older_gate'].wait(20)
                 page=(state.get('conversation_pages',{}).get(token) if token else
                       dict(events=state['events'], older=state.get('older')))
                 if page is None:

@@ -69,7 +69,7 @@ SOFTWARE.
     function active(){
       if(!current){
         current={id:segment,steps:new Map(),started:NaN,ended:NaN,duration:null,
-          closed:false,anchor:null,orphans:0};
+          closed:false,anchor:null,orphans:0,eventIds:new Set()};
         groups.push(current);turn?.groups.push(current);
       }
       return current;
@@ -155,7 +155,7 @@ SOFTWARE.
       }
     }
     for(const [id,result] of results)if(!calls.has(id)){
-      result.owner.orphans++;result.owner.anchor??=result.event.id;
+      result.owner.orphans++;result.owner.anchor??=result.event.id;result.owner.eventIds.add(result.event.id);
     }
     if(working){
       for(const event of tail){
@@ -168,6 +168,7 @@ SOFTWARE.
     if(enabled&&!current&&(provider==='Claude'||turn))active();
     for(const g of groups){
       g.steps=[...g.steps.values()].sort((a,b)=>recordOrder.get(a.eventId)-recordOrder.get(b.eventId));
+      for(const step of g.steps){g.eventIds.add(step.eventId);if(step.resultId)g.eventIds.add(step.resultId);}
       const starts=g.steps.map(s=>time(s.started)).filter(Number.isFinite);
       const ends=g.steps.map(s=>time(s.ended)).filter(Number.isFinite);
       if(!Number.isFinite(g.started)&&starts.length)g.started=Math.min(...starts);
@@ -438,13 +439,19 @@ SOFTWARE.
       workingModel=doingWork(current);
       model=collect(events,provider,{working:workingModel,native:mode!=='fresh_tail'&&(mode!=='snapshot'||provider==='Hermes'),activeCalls:model.pending});
       const wanted=new Set(model.groups.map(g=>g.id)),byId=new Map(rows.map(r=>[r.dataset.id,r]));
+      // An earlier page can show where a run really began, which renames its
+      // group. Keep the card, and what the person opened in it.
+      for(const g of model.groups)if(!cards.has(g.id)){
+        const kept=[...cards].find(([id,card])=>!wanted.has(id)&&[...g.eventIds].some(id=>card.eventIds.has(id)));
+        if(kept){cards.delete(kept[0]);cards.set(g.id,kept[1]);kept[1].node.dataset.stepsGroup=g.id;}
+      }
       for(const [id,card] of cards)if(!wanted.has(id)){
         if(card.node.contains(root.document.activeElement))onFocusLost();
         for(const record of card.rows.values())closeDetail(record);
         card.node.remove();cards.delete(id);
       }
       for(const g of model.groups){
-        const existed=cards.has(g.id),card=cards.get(g.id)||create(g.id);cards.set(g.id,card);
+        const existed=cards.has(g.id),card=cards.get(g.id)||create(g.id);cards.set(g.id,card);card.eventIds=g.eventIds;
         const ids=new Set(g.steps.map(s=>s.id));
         for(const [id,record] of card.rows)if(!ids.has(id)){
           if(record.node.contains(root.document.activeElement))card.button.focus({preventScroll:true});
