@@ -347,7 +347,7 @@ def test_reader_voice_composer(working):
                 audioWorklet={addModule:async()=>{}};
                 resume(){} async close(){} createMediaStreamSource(){return {connect(){},disconnect(){}}}
               };
-              window.AudioWorkletNode=class{port={postMessage(){}};connect(){} disconnect(){}};
+              window.AudioWorkletNode=class{constructor(context){this.context=context} port={postMessage(){}};connect(){} disconnect(){}};
               window.WebSocket=class{
                 constructor(){setTimeout(()=>this.emit({ready:true}),0)}
                 emit(data){this.onmessage({data:JSON.stringify(data)})}

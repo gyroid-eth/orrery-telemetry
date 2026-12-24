@@ -14,7 +14,7 @@ VOICE = """
   navigator.mediaDevices.getUserMedia=async()=>({getTracks:()=>[],getAudioTracks:()=>[{getSettings:()=>({})}]});
   window.AudioContext=class{audioWorklet={addModule:async()=>{}};resume(){} async close(){}
     createMediaStreamSource(){return {connect(){},disconnect(){}}}};
-  window.AudioWorkletNode=class{port={postMessage(){}};connect(){} disconnect(){}};
+  window.AudioWorkletNode=class{constructor(context){this.context=context} port={postMessage(){}};connect(){} disconnect(){}};
   window.WebSocket=class{constructor(){setTimeout(()=>this.emit({ready:true}),0)}
     emit(data){this.onmessage({data:JSON.stringify(data)})}
     send(value){if(value==='tts:on')setTimeout(()=>this.emit({tts:'ready'}),0)} close(){}};
