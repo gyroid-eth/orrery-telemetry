@@ -46,12 +46,12 @@ def test_the_parent_survives_exit_and_reaches_the_resumed_proxy(resume, parent):
     assert config["mcpServers"]
     for proxy in config["mcpServers"].values():
         assert proxy["env"]["AGENTSTACK_PROXY_PARENT_AGENT"] == parent
-    if "@" in parent:
-        assert f"PARENT_AGENT={parent}" in launches[0]
+    assert f"PARENT_AGENT={parent}" in launches[0]
+    assert f"export PARENT_AGENT={parent};" in launches[0][-1]
 
 
 def test_a_child_with_no_recorded_parent_is_resumed_without_one(resume):  # noqa: F811
-    runtime, registration, _launches, _calls = resume
+    runtime, registration, launches, _calls = resume
     _child(runtime, registration, parent=None)
 
     result = server.do_resume(NAME)
@@ -59,6 +59,7 @@ def test_a_child_with_no_recorded_parent_is_resumed_without_one(resume):  # noqa
     assert result["ok"], result
     config = json.loads((runtime / "child-agents" / f"{NAME}.mcp.json").read_text())
     assert all("AGENTSTACK_PROXY_PARENT_AGENT" not in proxy["env"] for proxy in config["mcpServers"].values())
+    assert not any(arg.startswith("PARENT_AGENT=") for arg in launches[0])
 
 
 def test_a_parent_the_proxy_would_refuse_stops_the_resume(resume):  # noqa: F811

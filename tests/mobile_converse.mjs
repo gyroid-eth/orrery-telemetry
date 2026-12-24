@@ -8,7 +8,7 @@ const source=name=>readFileSync(new URL('../dashboard/mobile/'+name,import.meta.
 const voice=source('reader_voice.js'),conversation=source('conversation.js');
 const START=Date.parse('2030-01-01T10:00:00Z');
 
-export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atlas',remote=false,demo=false,marks=false,language,provider=''}={}){
+export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atlas',remote=false,demo=false,marks=false,language,provider='',agent:userAgent=''}={}){
  let now=START,serial=0;
  const timers=new Map(),log=[],heard=[],started=[],spoke=[],sent=[],record=[],commands=[];
  const setTimeout=(f,ms=0)=>{timers.set(++serial,{at:now+Math.max(0,ms),f});return serial};
@@ -104,8 +104,12 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   }
  }
  let microphones=0,locks=0,blocked=false;
+ // The output takes the volume for calls only if a microphone is open when it opens.
+ // It closes after 35 s without sound, and opens again for the next one.
+ const order=[],volumes=[];let output=null;
+ const openOutput=()=>{output={volume:microphones?'call':'media',at:now}};
  const open=()=>{
-  microphones++;let live=true;
+  microphones++;order.push('microphone');let live=true;
   const track={getSettings:()=>({echoCancellation:true}),stop(){if(live)microphones--;live=false}};
   return {getTracks:()=>[track],getAudioTracks:()=>[track]};
  };
@@ -113,13 +117,13 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
  const saved=new Map(language?[['orrery.mobile.voice-language',language]]:[]);
  const page_={localStorage:{getItem:key=>saved.get(key)??null,setItem:(key,value)=>saved.set(key,value)},
   document:{hidden:false,createElement:()=>new Element(),addEventListener:on},
-  navigator:{mediaDevices:{getUserMedia:async()=>open()},
+  navigator:{userAgent,mediaDevices:{getUserMedia:async()=>open()},
    wakeLock:{request:async()=>{locks++;return {release:async()=>{locks--}}}},languages:['ja']},location:{host:'reader',protocol:'https:'},
   isSecureContext:true,addEventListener:on,crypto:globalThis.crypto,setTimeout,clearTimeout,Date:Clock,WebSocket,
   ArrayBuffer,DataView,Uint8Array,console,OrreryDemo:{on:!!demo,mask:text=>demo&&text===demo?'hidden':text},
   fetch:async path=>{assert.equal(path,'/view/voice/voices');if(!voices)throw Error('offline');return {ok:true,json:async()=>voices}},
   AudioContext:class{
-   get state(){return blocked?'suspended':'running'}audioWorklet={addModule:async()=>{}};constructor(){context=this}
+   get state(){return blocked?'suspended':'running'}audioWorklet={addModule:async()=>{}};constructor(){context=this;order.push('output');openOutput()}
    get currentTime(){return (now-START)/1000}
    resume(){return blocked?new Promise(()=>{}):Promise.resolve()}async close(){}createMediaStreamSource(){return {connect(){},disconnect(){}}}
    async decodeAudioData(data){return {data}}
@@ -127,6 +131,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
     let done;
     return {connect(){},stop(){clearTimeout(done);source=null},playbackRate:{value:1},
      start(_,offset){
+      if(now-output.at>35000)openOutput();output.at=now;volumes.push(output.volume);
       source=this;const seconds=Math.max(1,this.buffer.data.sentence.length/10);
       done=setTimeout(()=>{source=null;this.onended?.()},(seconds-offset)*1000);
      }};
@@ -164,7 +169,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
  })();
  const sound=async(ms,on=1)=>{voiced=on;await pass(ms);voiced=0};
  return {
-  pass,agent,log,heard,started,spoke,sent,record,sound,write,commands,
+  pass,agent,log,order,volumes,heard,started,spoke,sent,record,sound,write,commands,
   get screen(){return texts(dock)},
   tell:value=>listen(JSON.stringify({generation:capture.generation,...value})),
   get play(){return play},get now(){return now-START},get speaking(){return !!source},get active(){return ui.active()},
@@ -193,6 +198,24 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
 }
 
 const cases={
+ // One conversation keeps one kind of volume: after a silence, and after a new connection.
+ async volume(){
+  const run=async agent=>{
+   const p=phone({agent});await p.open();
+   for(const text of ['One.','Two.','Three.']){
+    p.agent.plan([[2400,'say',text]]);await p.talk('next');await p.until(()=>p.heard.includes(text));
+    if(text==='One.')await p.pass(60000);
+    else if(text==='Two.'){p.drop();await p.pass(8000);assert.equal(p.microphones,1);assert.ok(p.active)}
+   }
+   return p;
+  };
+  const android=await run('Mozilla/5.0 (Linux; Android 15) Chrome/140');
+  assert.deepEqual([...new Set(android.volumes)],['call']);
+  assert.deepEqual(android.order,['microphone','output','microphone','output']);
+  // Safari must open the output under the touch, before it asks for the microphone.
+  for(const agent of ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)','Mozilla/5.0 (Macintosh)'])
+   assert.deepEqual((await run(agent)).order,['output','microphone','microphone']);
+ },
  // Speech in another language than the chosen one: shown once until the next
  // words, never spoken, never switched by itself.
  async language(){

@@ -288,6 +288,25 @@ def context_used(text):
 
 def claude_question_footer(rows):
     """Return the fixed native footer of a Claude question modal, allowing a 2-row wrap."""
+    # Claude 2.1.35x can end in a named rule. Only return fixed controls,
+    # never the title, write-in text, editor name or agent name.
+    end = len(rows)
+    if end and re.fullmatch(r"─{8,}(?: .+ ─+)?", rows[-1]):
+        end -= 1
+    if end and rows[end - 1].endswith("esc to cancel"):
+        footer = rows[end - 1]
+        start = next((i for i in range(end - 2, 0, -1)
+                      if rows[i].startswith("Ask ") and re.fullmatch(r"─{8,}", rows[i - 1])), end)
+        menu = rows[start:end - 1]
+        focus = [r for r in menu if r.startswith("❯ ")]
+        if (len(focus) == 1 and re.fullmatch(r"❯ +(?:[1-9]\. .+|Next|Submit)", focus[0])
+                and any(re.fullmatch(r"(?:❯ )?2\. .+", r) for r in menu)
+                and end - 1 not in pane_fenced_rows(rows)):
+            if re.fullmatch(r"(?:↑/↓ to navigate · )?(?:←/→ to switch · )?"
+                            r"(?:enter to select|space to toggle|enter to confirm) · esc to cancel", footer):
+                return footer
+            if footer.startswith("enter to confirm · ctrl+g to edit in "):
+                return "enter to confirm · esc to cancel"
     for start in range(len(rows) - 1, -1, -1):
         for end in range(start + 1, min(len(rows), start + 2) + 1):
             footer = " ".join(rows[start:end])
@@ -485,6 +504,8 @@ def current_modal_activity(current):
         return "ask"
     if approval_menu(current):
         return "ask"
+    # A long Ask panel may have its title above the usual 16-row footer.
+    question_rows = rows
     rows = [row.strip() for row in current[-16:] if row.strip()]
     if not rows:
         return None
@@ -501,9 +522,7 @@ def current_modal_activity(current):
             and any(re.match(r"[›❯>]\s*[123]\.", row) for row in hook[3:6])
             and hook[6] == "enter confirm · esc skip"):
         return "ask"
-    # The existing question literal may put its footer before numbered choices.
-    # Only those choices may follow it; arbitrary later output is not current UI.
-    if claude_question_footer(rows):
+    if claude_question_footer(question_rows if any(r.startswith("Ask ") for r in question_rows) else rows):
         return "question"
     # A bare footer keeps its old meaning for the display, unless it closes a
     # command approval whose menu is incomplete (approval_menu said no above).
@@ -545,6 +564,13 @@ def approval_menu(current):
     """Return the harness and any fixed lines safe to quote in a notification."""
     tail = (row.rstrip() for row in reversed(current) if row.strip())
     footer = next(tail, "").strip()
+    if footer.endswith("esc to cancel") and any("ctrl+g to edit in " in row for row in current[-32:]):
+        panel = " ".join(" ".join(current[-32:]).split()).rpartition("Would you like to proceed? ")[2]
+        if (panel.count("❯ ") == 1 and len(current) - 1 not in pane_fenced_rows(current)
+                and re.fullmatch(r"(?:❯ )?[1-9]\. Yes, .+? (?:❯ )?[1-9]\. Yes, manually approve edits "
+                                 r"(?:❯ )?[1-9]\. Tell Claude what to change shift\+tab to approve with this feedback "
+                                 r"ctrl\+g to edit in .+ · esc to cancel", panel)):
+            return "claude", ("Would you like to proceed?",)
     if _CODEX_APPROVAL_FOOTER.endswith(" " + footer):
         footer = f"{next(tail, '').strip()} {footer}"
     hints = [part.casefold() for part in footer.split(" · ")] if "esc to cancel" in footer.casefold() else []

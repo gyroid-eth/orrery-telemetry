@@ -131,6 +131,11 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     from display_observation import SessionObservation
 
 try:
+    from dashboard.transcript_events import _claude_line_events, _codex_line_events, _tail_events
+except ModuleNotFoundError:  # direct `python dashboard/server.py`
+    from transcript_events import _claude_line_events, _codex_line_events, _tail_events
+
+try:
     from dashboard.quotas import build_default_service as _build_quota_service
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     from quotas import build_default_service as _build_quota_service
@@ -7258,7 +7263,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
     # (#144). Only this session-scoped name is set: AGENTSTACK_CLAUDE_MODEL is
     # the default for agents this session later launches.
     resume_environment["CLAUDE_CHILD_MODEL"] = registration.get("model") or "claude-code"
-    if child_state is not None and agent_card.peer_parent_address(child_state.get("parent_agent")):
+    if child_state is not None and agent_card.parent_name(child_state.get("parent_agent"), session):
         resume_environment["PARENT_AGENT"] = child_state["parent_agent"]
     if child_state is not None and chrome_launch_id:
         resume_environment["AGENTSTACK_CLAUDE_LAUNCH_ID"] = chrome_launch_id
@@ -8690,7 +8695,7 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
             'AGENT_NAME': session, 'AGENTSTACK_RESERVED_IDENTITY': '1',
             'AGENTSTACK_CHILD_SANDBOX': child_sandbox,
         }
-        if agent_card.peer_parent_address(state.get('parent_agent')):
+        if agent_card.parent_name(state.get('parent_agent'), session):
             environment['PARENT_AGENT'] = state['parent_agent']
         _resume_windows_interop(environment, tools)
         for key in ('AGENTSTACK_PYTHON', 'AGENTSTACK_SCREEN_PYTHON'):
@@ -9111,10 +9116,17 @@ def _resume_capability(
     else:
         return "provenance_missing"
     install_home = os.environ.get("AGENTSTACK_HOME") or os.path.dirname(HERE)
-    bootstrap = os.path.join(install_home, "bin", "agentstack-codex-bootstrap")
-    if not os.path.isfile(bootstrap) or not shutil.which("codex"):
+    if not _codex_resume_available(install_home):
         return "cli_missing"
     return "ready"
+
+
+def _codex_resume_available(install_home: str) -> bool:
+    return os.path.isfile(os.path.join(install_home, "bin", "agentstack-codex-bootstrap")) and bool(
+        shutil.which("codex")
+        or (codex_models.read_launcher_setting("AGENTSTACK_CODEX_BIN", install_home=install_home)
+            and codex_models.resolve_launcher().binary)
+    )
 
 
 def _resume_capability_for_row(
@@ -9181,7 +9193,7 @@ def _resume_unavailable(capability: str) -> dict:
 
 def _rebuild_codex_child_home(
     session: str, registration: dict, child_home: str, mcp_profile: str,
-    work_dir: str = "",
+    work_dir: str = "", *, codex_bin: str = "",
 ) -> None:
     """Recreate the isolated home from current user config, never a snapshot."""
 
@@ -9242,7 +9254,8 @@ def _rebuild_codex_child_home(
     try:
         result = subprocess.run(
             command, capture_output=True, text=True, timeout=30, check=False,
-            env={**os.environ, "AGENTSTACK_TOOLS_CHANGE_GENERATION": _child_resume_module().tools_change_generation()},
+            env={**os.environ, "AGENTSTACK_TOOLS_CHANGE_GENERATION": _child_resume_module().tools_change_generation(),
+                 **({"AGENTSTACK_CODEX_BIN": codex_bin} if codex_bin else {})},
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise _ResumeCapabilityError(
@@ -9389,6 +9402,13 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
     child_parent = ""
     ego_prefix = ""
     launch_tools = None
+    install_home = os.environ.get("AGENTSTACK_HOME") or os.path.dirname(HERE)
+    codex_bin = (
+        codex_models.resolve_launcher().binary
+        if codex_models.read_launcher_setting("AGENTSTACK_CODEX_BIN", install_home=install_home)
+        else ""
+    )
+    codex_cmd = shlex.quote(codex_bin) if codex_bin else "codex"
     try:
         if launch_origin == "child":
             child_home, child_profile, codex_standalone, child_state = _codex_resume_child_home(
@@ -9411,7 +9431,8 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
                         launch_tools, RUNTIME_DIR, provider="codex", sandbox=shlex.split(launch_flags)[1],
                         standalone=codex_standalone, managed_resume=True)
             _rebuild_codex_child_home(
-                session, registration, child_home, child_profile, cwd or ""
+                session, registration, child_home, child_profile, cwd or "",
+                **({"codex_bin": codex_bin} if codex_bin else {}),
             )
         elif launch_origin == "standalone":
             _validate_codex_standalone_credential(session)
@@ -9421,7 +9442,6 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
         return _resume_unavailable(exc.code)
     except ValueError as exc:
         return {"ok": False, "error": f"Codex child 設定を確認できません: {exc}"}
-    install_home = os.environ.get("AGENTSTACK_HOME") or os.path.dirname(HERE)
     bootstrap = os.path.join(install_home, "bin", "agentstack-codex-bootstrap")
     if not os.path.isfile(bootstrap):
         return {
@@ -9432,8 +9452,17 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
     # reserved identity and persists a fresh launch generation.  `&&` is the
     # safety boundary: a bootstrap/prepare failure must not reach Codex exec.
     src = f'source {shlex.quote(bootstrap)} {shlex.quote(cwd)}'
+    codex_path_setup = ""
+    if codex_bin:
+        helper = os.path.join(os.environ.get("AGENTSTACK_HOOKS_DIR", "") or HOOKS_DIR, "codex-bin.sh")
+        codex_path_setup = (
+            f'export AGENTSTACK_CODEX_BIN={codex_cmd}; '
+            f'_ags_path="$(/bin/bash -c \'. "$1" && codex_launch_path "$2"\' _ {shlex.quote(helper)} {codex_cmd})" '
+            '&& [ -n "$_ags_path" ] && export PATH="$_ags_path"; '
+        )
     launch_prefix = (
         'export PATH="$HOME/.local/bin:$PATH"; '
+        + codex_path_setup
         + _resume_ego_shell_environment(launch_tools)
         + f'export AGENT_NAME={shlex.quote(session)}; '
         'export AGENTSTACK_RESERVED_IDENTITY=1; '
@@ -9467,7 +9496,7 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
             )
         )
         resume_command = (
-            f'env -u OPENAI_API_KEY codex resume {sid} '
+            f'env -u OPENAI_API_KEY {codex_cmd} resume {sid} '
             f'-C {shlex.quote(cwd)} {launch_flags}'
         )
         if ego_prefix:
@@ -9487,7 +9516,7 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
     else:
         inner = (
             f'{launch_prefix}{src} && '
-            f'exec env -u OPENAI_API_KEY codex resume {sid} '
+            f'exec env -u OPENAI_API_KEY {codex_cmd} resume {sid} '
             f'-C {shlex.quote(cwd)} {_codex_child_launch_flags(child=False, cwd=cwd)}'
         )
     resume_environment = {
@@ -9515,6 +9544,8 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
     configured_python = os.environ.get("AGENTSTACK_PYTHON", "").strip()
     if configured_python:
         resume_environment["AGENTSTACK_PYTHON"] = configured_python
+    if codex_bin:
+        resume_environment["AGENTSTACK_CODEX_BIN"] = codex_bin
     _resume_windows_interop(resume_environment, launch_tools)
     if launch_origin == "child":
         # Apply the verified child settings after the login profile runs, as
@@ -9571,39 +9602,6 @@ def _safe_mtime(p: str) -> float:
         return os.path.getmtime(p)
     except OSError:
         return 0.0
-
-
-def _block_text(content) -> list[tuple[str, str]]:
-    """message.content (str or block list) → [(kind, text)] に正規化。"""
-    if isinstance(content, str):
-        return [("text", content)] if content.strip() else []
-    rows: list[tuple[str, str]] = []
-    for b in content or []:
-        if not isinstance(b, dict):
-            continue
-        t = b.get("type")
-        if t == "text" and b.get("text", "").strip():
-            rows.append(("text", b["text"]))
-        elif t == "thinking" and b.get("thinking", "").strip():
-            rows.append(("thinking", b["thinking"]))
-        elif t == "tool_use":
-            inp = b.get("input", {})
-            s = json.dumps(inp, ensure_ascii=False)
-            if len(s) > 240:
-                s = s[:240] + "…"
-            rows.append(("tool_use", f"{b.get('name', '?')}  {s}"))
-        elif t == "tool_result":
-            c = b.get("content", "")
-            if isinstance(c, list):
-                c = " ".join(
-                    x.get("text", "") for x in c if isinstance(x, dict)
-                )
-            c = str(c).strip()
-            if len(c) > 400:
-                c = c[:400] + "…"
-            if c:
-                rows.append(("tool_result", c))
-    return rows
 
 
 def _resume_registration(session: str, programs: set[str] | None) -> dict | None:
@@ -10054,122 +10052,6 @@ def _events_from_codex_jsonl(path: str) -> list[dict]:
     except OSError:
         pass
     return events
-
-
-def _codex_line_events(line: str) -> list[dict]:
-    """The history events of one Codex rollout line (see _events_from_codex_jsonl)."""
-    line = line.strip()
-    if not line:
-        return []
-    try:
-        o = json.loads(line)
-    except (ValueError, RecursionError):
-        return []
-    if not isinstance(o, dict) or o.get("type") != "response_item":
-        return []
-    payload = o.get("payload")
-    if not isinstance(payload, dict) or payload.get("type") != "message":
-        return []
-    role = payload.get("role")
-    if role not in ("user", "assistant"):
-        return []
-    ts = o.get("timestamp", "")
-    content = payload.get("content")
-    if isinstance(content, str):
-        return [{"role": role, "kind": "text", "text": content, "ts": ts}] if content.strip() else []
-    if not isinstance(content, list):
-        return []
-    events = []
-    for blk in content:
-        if not isinstance(blk, dict):
-            continue
-        btype = blk.get("type", "text")
-        txt = blk.get("text", "") or ""
-        # Codex は input_text / output_text を使う (Claude の text と等価)
-        if btype in ("text", "input_text", "output_text") and isinstance(txt, str) and txt.strip():
-            events.append({"role": role, "kind": "text", "text": txt, "ts": ts})
-        elif btype in ("image", "image_url", "input_image"):
-            events.append({"role": role, "kind": "image", "text": "", "ts": ts})
-    return events
-
-
-def _claude_line_events(line: str) -> list[dict]:
-    """The history events of one Claude Code transcript line."""
-    line = line.strip()
-    if not line:
-        return []
-    try:
-        o = json.loads(line)
-    except ValueError:
-        return []
-    if not isinstance(o, dict):
-        return []
-    typ = o.get("type")
-    if typ not in ("user", "assistant"):
-        return []
-    msg = o.get("message") or {}
-    role = msg.get("role", typ)
-    ts = o.get("timestamp", "")
-    return [{"role": role, "kind": kind, "text": txt, "ts": ts}
-            for kind, txt in _block_text(msg.get("content"))]
-
-
-_HISTORY_TAIL_BLOCK = 1 << 20
-
-
-def _tail_events(path: str, line_events, limit: int) -> tuple[list[dict], bool]:
-    """The last `limit` events of a JSONL transcript, read from the end.
-
-    A transcript can be hundreds of megabytes; reading it whole on every
-    HISTORY open took seconds. This reads backwards a block at a time and
-    stops once more than `limit` events are known (or the file starts), so
-    `has_more` is exact: True only when an older event exists. Events keep
-    their order within a line; a line is decoded only when it is complete.
-    """
-    collected: list[list[dict]] = []  # per line, newest first
-    count = 0
-
-    def take(raw: bytes) -> bool:
-        """Add one complete line; True once more than `limit` events are known."""
-        nonlocal count
-        try:
-            events = line_events(raw.decode("utf-8"))
-        except UnicodeDecodeError:
-            return False
-        if events:
-            collected.append(events)
-            count += len(events)
-        return count > limit
-
-    with open(path, "rb") as f:
-        f.seek(0, os.SEEK_END)
-        position = f.tell()
-        # The line that starts before the block just read and continues into
-        # newer bytes, kept as pieces (oldest first): a line of many blocks is
-        # joined once, when its start is found, never re-copied per block.
-        partial: list[bytes] = []
-        done = False
-        while position > 0 and not done:
-            start = max(0, position - _HISTORY_TAIL_BLOCK)
-            f.seek(start)
-            block = f.read(position - start)
-            position = start
-            pieces = block.split(b"\n")
-            if len(pieces) == 1:  # no line starts inside this block
-                partial.insert(0, block)
-                continue
-            # pieces[-1] begins after the last newline: it completes the line
-            # held in `partial`. pieces[0] may continue in an older block.
-            complete = [pieces[-1] + b"".join(partial), *reversed(pieces[1:-1])]
-            partial = [pieces[0]]
-            for raw in complete:
-                if take(raw):
-                    done = True
-                    break
-        if not done and position == 0 and partial:
-            take(b"".join(partial))  # the file's first line
-    ordered = [event for events in reversed(collected) for event in events]
-    return ordered[-limit:], count > limit
 
 
 def history_payload(session: str, limit: int) -> dict:
@@ -13774,7 +13656,7 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
             selection.check_screen_relay(spec, allow_cached=True)
         if provider == "codex":
             install_home = os.environ.get("AGENTSTACK_HOME") or os.path.dirname(HERE)
-            if not shutil.which("codex") or not os.path.isfile(os.path.join(install_home, "bin", "agentstack-codex-bootstrap")):
+            if not _codex_resume_available(install_home):
                 return _resume_unavailable("cli_missing")
             if not adopt:
                 _codex_resume_child_home(session, state, allow_active=bool(current))

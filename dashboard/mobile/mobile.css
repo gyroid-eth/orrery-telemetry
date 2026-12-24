@@ -1549,6 +1549,7 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 .reader-question-approval .reader-approval-command{max-height:min(18dvh,180px)}
 .reader-question-approval .reader-question-choices{position:sticky;bottom:0;background:var(--panel);padding-top:.4rem}
 .reader-question p{margin:.35rem 0 .6rem;overflow-wrap:anywhere}
+.reader-question .reader-question-prompt{white-space:pre-line}
 .reader-question-choices{display:grid;gap:.35rem}
 .reader-question-choice{text-align:start;white-space:normal}
 .mobile .reader-question-input:disabled{opacity:1;background:var(--panel-2)}
@@ -1597,6 +1598,15 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 .sticker-face{width:40px;height:40px;object-fit:cover;border-radius:50%;border:1px solid var(--note)}
 .mobile .sticker-card h3{font:500 17px/1.6 var(--sticker-font);margin:12px 0}
 .mobile .sticker-card p{color:var(--ink-dim);font-size:14px;white-space:pre-wrap;margin:0 0 15px}
+.mobile .sticker-file-toggle{display:flex;max-width:100%;height:auto;min-height:44px;justify-content:flex-start;text-align:left;color:var(--note)}
+.sticker-file-toggle .sticker-summary{display:-webkit-box;min-width:0;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere}
+.mobile .sticker-deck:has(.is-reading)[open]{display:flex;flex-direction:column;height:94dvh;max-height:94dvh}
+.sticker-deck:has(.is-reading)>:not(.is-reading,.sticker-notice){display:none}
+.mobile .sticker-card.is-reading{display:flex;flex:1;min-height:0;flex-direction:column}
+.sticker-card.is-reading>*{flex:none}
+.sticker-card.is-reading>h3{flex:0 1 auto;min-height:1.6em;overflow:auto;margin:8px 0}
+.sticker-card.is-reading>p{display:none}
+.sticker-card.is-reading>.sticker-file{flex:1 1 0;min-height:64px;overflow:auto;overscroll-behavior:contain;margin:4px 0 12px}
 .sticker-rail{justify-content:space-between;margin-top:10px}
 .sticker-field{background:var(--bg);padding:4px 5px 4px 12px;border:1px solid var(--hair);border-radius:15px}
 .sticker-field:focus-within{border-color:var(--note)}

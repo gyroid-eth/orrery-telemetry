@@ -516,7 +516,9 @@ def test_restart_escalates_only_after_grace_for_a_child_ignoring_term(tmp_path):
 
 def test_real_mail_serves_liveness_from_the_managed_child(tmp_path):
     executable = Path(sys.executable).with_name("agentstack-mail")
-    settings = {f"{PREFIX}_START_GRACE": "7"}
+    # A busy runner can spend many seconds importing the real Mail. Keep the
+    # watchdog out of this test: its restarts are covered with stub servers.
+    settings = {f"{PREFIX}_START_GRACE": "300"}
     with _mail(tmp_path, "unused", settings=settings, executable=executable) as (mail, port):
         def probe():
             children = _descendants(mail.process.pid)
@@ -538,7 +540,7 @@ def test_real_mail_serves_liveness_from_the_managed_child(tmp_path):
             finally:
                 local.close()
 
-        pid = mail.wait_for(probe)
+        pid = mail.wait_for(probe, timeout=90)
         assert LIVENESS not in mail.log.read_text()
     assert not _running(pid)
 

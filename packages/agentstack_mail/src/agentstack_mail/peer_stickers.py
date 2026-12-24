@@ -464,7 +464,22 @@ def send(runtime: PeerMailRuntime | None, sender, request_id, question, detail, 
 LEDGER_COLUMNS = {
     "operation_revision": "INTEGER", "operation_digest": "TEXT",
     "display_status": "TEXT NOT NULL DEFAULT 'unconfirmed'",
+    "file": "TEXT",
 }
+
+
+# The path stays only while its sticker can be answered. The database clears it,
+# so no caller and no earlier version of Mail can leave one behind.
+_GONE = "BEGIN UPDATE sticker_requests SET file=NULL WHERE file IS NOT NULL AND "
+LEDGER_TRIGGERS = (
+    "CREATE TRIGGER IF NOT EXISTS sticker_file_resolved AFTER UPDATE OF state ON sticker_requests "
+    f"WHEN NEW.state!='pending' {_GONE} handle=NEW.handle; END",
+    "CREATE TRIGGER IF NOT EXISTS sticker_file_sender "
+    "AFTER UPDATE OF retired_at,registration_token,credential_generation ON agents "
+    "WHEN NEW.retired_at IS NOT NULL OR NEW.registration_token IS NULL "
+    f"OR NEW.credential_generation IS NOT OLD.credential_generation {_GONE} sender_id=NEW.id; END",
+    f"CREATE TRIGGER IF NOT EXISTS sticker_file_deleted AFTER DELETE ON agents {_GONE} sender_id=OLD.id; END",
+)
 
 
 def ledger_migrations(columns):
@@ -496,6 +511,8 @@ def _record_request(path, sender, data) -> int | str:
         columns = {r[1] for r in db.execute("PRAGMA table_info(sticker_requests)")}
         for statement in ledger_migrations(columns):
             db.execute(statement)
+        for statement in LEDGER_TRIGGERS:
+            db.execute(statement)
         db.execute("CREATE INDEX IF NOT EXISTS sticker_time ON sticker_requests(created)")
         db.execute("CREATE INDEX IF NOT EXISTS sticker_pending ON sticker_requests(state,revision)")
         key = (identity[0], sender.id, data["request"])
@@ -514,11 +531,11 @@ def _record_request(path, sender, data) -> int | str:
             return "rate_limited"
         row = db.execute("""INSERT INTO sticker_requests
             (origin_instance,sender_id,request_id,generation,sender_name,digest,handle,revision,
-             created,question,detail,color)
+             created,question,detail,color,file)
             VALUES (?,?,?,?,?,?,?,(SELECT coalesce(max(revision),0)+1 FROM sticker_requests),
-                    unixepoch(),?,?,?) RETURNING created""",
+                    unixepoch(),?,?,?,?) RETURNING created""",
             (*key, sender.credential_generation, sender.name, digest, secrets.token_hex(16),
-             data["question"], data["detail"], data.get("color", "gold"))).fetchone()
+             data["question"], data["detail"], data.get("color", "gold"), data.get("file"))).fetchone()
         return row[0]
 
 

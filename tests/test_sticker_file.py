@@ -1,0 +1,218 @@
+"""A sticker's file: its path lives in the ledger only while the sticker is open."""
+import http.client
+import json
+import sqlite3
+import uuid
+from types import SimpleNamespace as NS
+
+import pytest
+
+from agentstack_mail import peer_stickers, sticker_sync
+from dashboard import mobile_history, mobile_relay as relay, mobile_stickers as notes, server
+from test_mobile_relay import Store, serving
+from test_mobile_stickers import authenticated, operation
+
+BODY = 'Body marker that must never be stored'
+
+
+def make_ledger(path):
+    actor = NS(id=1, name='Example', project_id=1, credential_generation=1,
+               registration_token=uuid.uuid4().hex)
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE mail_instances(id,instance_id);
+            INSERT INTO mail_instances VALUES(1,'fixture');
+            CREATE TABLE projects(id,human_key);
+            INSERT INTO projects VALUES(1,'test');
+            CREATE TABLE agents(id,name,project_id,credential_generation,registration_token,retired_at,program);
+        """)
+        db.execute("INSERT INTO agents VALUES(1,'Example',1,1,?,NULL,'codex')", (actor.registration_token,))
+    return actor
+
+
+def add(path, actor, file, request='one'):
+    data = dict(sender=actor.name, id=actor.id, request=request, question='Question', detail='Details')
+    if file:
+        data['file'] = str(file)
+    assert peer_stickers._record_request(path, actor, data) > 0
+
+
+def rows(path):
+    with sqlite3.connect(path) as db:
+        db.row_factory = sqlite3.Row
+        return [dict(r) for r in db.execute('SELECT * FROM sticker_requests ORDER BY revision')]
+
+
+def by_desktop(action):
+    def finish(path):
+        row = rows(path)[0]
+        assert sticker_sync.bind(path, '', dict(id=1, request='one', sender='Example'), None)
+        message = dict(action=action, revision=row['revision'], operation_id=str(uuid.uuid4()),
+                       key={k: row[k] for k in ('origin_instance', 'sender_id', 'request_id')})
+        assert sticker_sync.dispatch(None, path, message)['code'] == 200
+    return finish
+
+
+def by_sql(statement):
+    def finish(path):
+        with sqlite3.connect(path) as db:
+            db.execute(statement)
+    return finish
+
+
+@pytest.mark.parametrize('finish', [
+    pytest.param(by_desktop('reply'), id='answered-on-another-computer'),
+    pytest.param(by_desktop('dismiss'), id='closed-on-another-computer'),
+    # What the release before this column runs after a rollback.
+    pytest.param(by_sql("UPDATE sticker_requests SET state='replied',question=NULL,detail=NULL,"
+                        "resolved=unixepoch(),revision=revision+1"), id='earlier-release'),
+    pytest.param(by_sql("UPDATE agents SET retired_at='2026-01-01'"), id='sender-retired'),
+    pytest.param(by_sql('UPDATE agents SET credential_generation=2'), id='sender-reissued'),
+    pytest.param(by_sql('UPDATE agents SET registration_token=NULL'), id='sender-unregistered'),
+    pytest.param(by_sql('DELETE FROM agents'), id='sender-deleted'),
+])
+def test_path_leaves_with_the_sticker(tmp_path, finish):
+    path, note = tmp_path/'fixture.db', tmp_path/'plan.md'
+    note.write_text(BODY)
+    add(path, make_ledger(path), note)
+    assert rows(path)[0]['file'] == str(note)
+    assert BODY.encode() not in path.read_bytes()
+    finish(path)
+    assert 'plan.md' not in str(rows(path))
+
+
+def test_other_stickers_and_live_senders_keep_their_files(tmp_path):
+    path = tmp_path/'fixture.db'
+    actor = make_ledger(path)
+    add(path, actor, '/example/one.md')
+    add(path, actor, '/example/two.md', 'two')
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO agents VALUES(2,'Other',1,1,'x',NULL,'codex')")
+        db.execute("UPDATE agents SET retired_at='2026-01-01' WHERE id=2")
+        db.execute("UPDATE agents SET registration_token='renewed' WHERE id=1")
+        changed = db.execute("UPDATE sticker_requests SET state='dismissed' WHERE request_id='one'")
+        assert changed.rowcount == 1
+    assert [r['file'] for r in rows(path)] == [None, '/example/two.md']
+
+
+def test_ledger_without_the_column_upgrades_and_rolls_back(tmp_path):
+    path = tmp_path/'fixture.db'
+    actor = make_ledger(path)
+    add(path, actor, None)
+    with sqlite3.connect(path) as db:
+        for name in ('sticker_file_resolved', 'sticker_file_sender', 'sticker_file_deleted'):
+            db.execute('DROP TRIGGER ' + name)
+        db.execute('ALTER TABLE sticker_requests DROP COLUMN file')
+        db.row_factory = sqlite3.Row
+        [item] = notes.page(db)['items']
+        assert item['question'] == 'Question' and 'file' not in item
+    add(path, actor, '/example/plan.md', 'two')
+    with sqlite3.connect(path) as db:
+        db.row_factory = sqlite3.Row
+        assert [i.get('file') for i in notes.page(db)['items']] == ['plan.md', None]
+        db.commit()
+        # An earlier release inserts without the column, and its reads ignore it.
+        db.execute("""INSERT INTO sticker_requests (origin_instance,sender_id,request_id,generation,
+            sender_name,digest,handle,revision,created,question,detail,color)
+            VALUES('fixture',1,'three',1,'Example','d',?,3,unixepoch(),'Question',NULL,'gold')""", ('c'*32,))
+        assert notes.page(db)['count'] == 3
+
+
+class Cockpit(mobile_history.HistoryClient):
+    """The existing clicked-path route, with its real answer shape."""
+    ended = False
+
+    def __init__(self):
+        super().__init__(1)
+        self.asked = []
+
+    def _get(self, path, *, body=None, **_):
+        self.asked.append((path, body))
+        if self.ended and 'mobile=1' in path:
+            return 400, dict(ok=False, error='reference_expired')
+        if body['path'].endswith('.zip'):
+            return 400, dict(ok=False, error='preview_not_text')
+        if body['path'].endswith('big.md'):
+            return 400, dict(ok=False, error='preview_text_too_large')
+        return 200, dict(ok=True, kind='text', mime='text/plain', text=BODY, label='plan.md',
+                         document='d'*32, document_path=body['path'])
+
+
+@pytest.fixture
+def phone(tmp_path, monkeypatch):
+    from _dashboard_http_fixture import dashboard_http_fixture
+    path = tmp_path/'fixture.db'
+    monkeypatch.setenv('AGENTSTACK_HOME', str(tmp_path/'stack'))
+    monkeypatch.setattr(server, 'DB_PATH', str(path))
+    actor, cockpit, demo = make_ledger(path), Cockpit(), {'on': False}
+    config = relay.Config('owner@example.test', 'https://phone.example.ts.net', input_enabled=True,
+                          phone_policy_reviewed=True, history_enabled=True)
+    phone_server = relay.make_server(config, store=Store(), test_port=0, history_client=cockpit,
+                                     demo_client=NS(status=lambda: demo))
+    monkeypatch.setattr(phone_server, 'ensure_known_name', lambda name: name in ('Example', 'Other'))
+    with serving(dashboard_http_fixture(server)) as dashboard:
+        # The signed loopback bridge between the relay and the dashboard is real.
+        phone_server.mobile_stickers = authenticated(dashboard).stickers
+        cockpit.sticker_file = lambda key: phone_server.mobile_stickers('file', key=key).get('file')
+        with serving(phone_server) as port:
+            def get(url, **headers):
+                client = http.client.HTTPConnection('localhost', port)
+                client.request('GET', url, headers={'Host': 'phone.example.ts.net',
+                                                    'Tailscale-User-Login': config.owner_login, **headers})
+                response = client.getresponse()
+                raw = response.read().decode()
+                client.close()
+                assert str(tmp_path) not in raw
+                return response.status, json.loads(raw)
+
+            def item(**headers):
+                return get('/view/stickers', **headers)[1]['items'][0]
+
+            def preview(row, name='Example'):
+                return get(f"/view/conversation/preview?name={name}&ref={row['file']['ref']}")
+            yield NS(path=path, actor=actor, cockpit=cockpit, demo=demo, item=item, preview=preview, root=tmp_path)
+
+
+def test_phone_reads_only_an_open_stickers_file(phone):
+    note = phone.root/'plan.md'
+    note.write_text(BODY)
+    add(phone.path, phone.actor, note)
+    row = phone.item()
+    assert set(row['file']) == {'label', 'ref'} and row['file']['label'] == 'plan.md'
+    status, value = phone.preview(row)
+    assert (status, value['text']) == (200, BODY)
+    assert not {'document', 'document_path'} & set(value)
+    assert phone.cockpit.asked[-1][1] == dict(name='Example', path=str(note))
+    assert phone.preview(row, 'Other')[0] == 410
+    phone.cockpit.ended = True
+    assert phone.preview(row)[1]['text'] == BODY
+    asked = len(phone.cockpit.asked)
+    by_desktop('reply')(phone.path)
+    assert phone.preview(row) == (410, dict(ok=False, error='preview_expired'))
+    assert len(phone.cockpit.asked) == asked
+
+
+@pytest.mark.parametrize('name,exists,error', [
+    ('gone.md', False, 'preview_not_found'), ('big.md', True, 'preview_text_too_large'),
+    ('sample.zip', True, 'preview_not_text')])
+def test_unreadable_file_has_a_reason_and_can_still_be_answered(phone, name, exists, error):
+    if exists:
+        (phone.root/name).write_text('x')
+    add(phone.path, phone.actor, phone.root/name)
+    row = phone.item()
+    assert phone.preview(row) == (200, dict(ok=False, error=error))
+    with server._db() as db:
+        assert notes._file(db) == 's.file'
+    sent = []
+    notes.resolve(server._db, 'reply', dict(operation(row), text='Yes'), lambda *a: sent.append(a))
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize('demo', [{'on': True}, {}], ids=['on', 'unreadable'])
+def test_demo_keeps_the_file_readable(phone, demo):
+    note = phone.root/'plan.md'
+    note.write_text(BODY)
+    add(phone.path, phone.actor, note)
+    phone.demo.clear()
+    phone.demo.update(demo)
+    assert phone.preview(phone.item())[1]['text'] == BODY

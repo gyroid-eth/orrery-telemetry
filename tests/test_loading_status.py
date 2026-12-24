@@ -18,7 +18,7 @@ import time
 import pytest
 
 from dashboard import mobile_relay as relay, server as dashboard
-from _chromium_startup import launch_chromium, wait_for_tabs
+from _chromium_startup import chromium_tabs
 from test_dashboard_help_map import _WebSocket
 from test_multimachine_physics_controls import _find_chrome, _free_port
 
@@ -371,38 +371,36 @@ def _chromium_page(url: str, *, mobile: bool = False, init_script: str = ""):
     chrome = os.environ.get("ORRERY_TEST_BROWSER_BIN") or _find_chrome()
     if not chrome:
         pytest.skip("Chromium is unavailable")
-    cdp_port = _free_port()
-    profile = tempfile.mkdtemp(prefix="orrery-loading-status-")
-    proc = launch_chromium(
-        [
-            chrome,
-            "--headless=new",
-            "--no-sandbox",
-            "--disable-gpu",
-            "--use-mock-keychain",
-            "--password-store=basic",
-            f"--remote-debugging-port={cdp_port}",
-            f"--user-data-dir={profile}",
-            "about:blank",
-        ],
-        profile,
-    )
     client = None
     old_timeout = socket.getdefaulttimeout()
     socket.setdefaulttimeout(20)
     try:
-        tabs = wait_for_tabs(proc, cdp_port, profile)
-        page = next(t for t in tabs if t["type"] == "page")
-        client = _WebSocket(page["webSocketDebuggerUrl"])
-        client.call("Page.enable")
-        client.call("Runtime.enable")
-        client.call("Network.enable")
-        client.call("Network.setCacheDisabled", cacheDisabled=True)
-        if mobile:
-            client.call("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=2, mobile=True)
-        else:
-            client.call("Emulation.setDeviceMetricsOverride", width=1280, height=800, deviceScaleFactor=1, mobile=False)
-        interval_tracker = """
+        with chromium_tabs(
+            lambda cdp_port, profile: [
+                chrome,
+                "--headless=new",
+                "--no-sandbox",
+                "--disable-gpu",
+                "--use-mock-keychain",
+                "--password-store=basic",
+                f"--remote-debugging-port={cdp_port}",
+                f"--user-data-dir={profile}",
+                "about:blank",
+            ],
+            _free_port,
+            prefix="orrery-loading-status-",
+        ) as tabs:
+            page = next(t for t in tabs if t["type"] == "page")
+            client = _WebSocket(page["webSocketDebuggerUrl"])
+            client.call("Page.enable")
+            client.call("Runtime.enable")
+            client.call("Network.enable")
+            client.call("Network.setCacheDisabled", cacheDisabled=True)
+            if mobile:
+                client.call("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=2, mobile=True)
+            else:
+                client.call("Emulation.setDeviceMetricsOverride", width=1280, height=800, deviceScaleFactor=1, mobile=False)
+            interval_tracker = """
         (() => {
           const active = new Map();
           const origSet = window.setInterval.bind(window);
@@ -419,33 +417,27 @@ def _chromium_page(url: str, *, mobile: bool = False, init_script: str = ""):
           };
         })();
         """
-        client.call("Page.addScriptToEvaluateOnNewDocument", source=interval_tracker + "\n" + init_script)
-        client.call("Page.navigate", url=url)
+            client.call("Page.addScriptToEvaluateOnNewDocument", source=interval_tracker + "\n" + init_script)
+            client.call("Page.navigate", url=url)
 
-        def js(expr: str):
-            res = client.call("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True)
-            assert not res.get("exceptionDetails"), res
-            return res.get("result", {}).get("value")
+            def js(expr: str):
+                res = client.call("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True)
+                assert not res.get("exceptionDetails"), res
+                return res.get("result", {}).get("value")
 
-        def wait(expr: str, timeout: float = 12.0):
-            deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline:
-                if js(expr):
-                    return
-                time.sleep(0.05)
-            raise AssertionError(f"Timed out waiting for: {expr}")
+            def wait(expr: str, timeout: float = 12.0):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    if js(expr):
+                        return
+                    time.sleep(0.05)
+                raise AssertionError(f"Timed out waiting for: {expr}")
 
-        yield js, wait
+            yield js, wait
     finally:
         if client is not None:
             client.close()
-        proc.terminate()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(timeout=3)
-        if proc.poll() is None:
-            proc.kill()
         socket.setdefaulttimeout(old_timeout)
-        shutil.rmtree(profile, ignore_errors=True)
 
 
 def _extract_seconds(text: str) -> int:

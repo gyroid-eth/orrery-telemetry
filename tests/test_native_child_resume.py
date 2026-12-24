@@ -116,9 +116,12 @@ def test_expired_native_identity_cannot_be_reactivated(tmp_path):
 
 
 @pytest.mark.parametrize('harness', ['dsh', 'hermes'])
-@pytest.mark.parametrize('launch_ok', [True, False])
-def test_native_dashboard_dispatch_and_failed_startup_rollback(tmp_path, monkeypatch, harness, launch_ok):
+@pytest.mark.parametrize('launch_ok,parent', [(True, None), (True, 'FixtureParent'),
+                                              (True, 'FixtureParent@peer-b'), (False, None)])
+def test_native_dashboard_dispatch_and_failed_startup_rollback(tmp_path, monkeypatch, harness, launch_ok, parent):
     runtime, state, _, _ = child(tmp_path, 'FirstAgent', harness, 'owned-session')
+    if parent:
+        resume._atomic_json(runtime / 'child-agents/FirstAgent.json', dict(state, parent_agent=parent))
     registration = {key: state[key] for key in ('agent_name', 'agent_id', 'project_key', 'program')}
     monkeypatch.setattr(server, 'RUNTIME_DIR', str(runtime))
     monkeypatch.setattr(server, '_child_resume_module', lambda: resume)
@@ -141,6 +144,7 @@ def test_native_dashboard_dispatch_and_failed_startup_rollback(tmp_path, monkeyp
     assert answer['ok'] is launch_ok
     argv, options = launches[0]
     assert argv[-1].endswith('--resume-native FirstAgent')
+    assert [s for s in argv if s.startswith('PARENT_AGENT=')] == ([f'PARENT_AGENT={parent}'] if parent else [])
     assert options['replace_husk'] is True and options['open_terminal'] is False
     assert mail == ([False] if launch_ok else [False, True])
     current = resume._load_state(runtime / 'child-agents/FirstAgent.json')

@@ -2044,3 +2044,162 @@ def test_reserved_resume_stops_before_exec_when_binding_preconditions_fail(
     assert not (runtime / "codex_launches").exists()
     if failure_mode == "session_missing":
         assert "no valid target session id" in result.stderr
+
+
+@pytest.mark.parametrize("origin", ["child", "standalone"])
+@pytest.mark.parametrize("scenario", ["custom_over_path", "stale_fallback_to_path", "nvm_adjacent_node", "unset_uses_path"])
+def test_codex_resume_selects_the_same_binary_and_node_path_as_launch(
+    policy_env, monkeypatch, origin, scenario
+):
+    tmp_path, project = policy_env
+    install_home = tmp_path / "install"
+    bootstrap = install_home / "bin" / "agentstack-codex-bootstrap"
+    bootstrap.parent.mkdir(parents=True)
+    bootstrap.write_text("# stub bootstrap\nreturn 0\n", encoding="utf-8")
+    cleanup = install_home / "hooks" / "cleanup-child-agent.sh"
+    cleanup.parent.mkdir(parents=True)
+    cleanup.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    cleanup.chmod(0o755)
+    runtime = tmp_path / "runtime"
+    child_home = runtime / "child-home"
+    child_home.mkdir(parents=True)
+    rollout = tmp_path / "rollout.jsonl"
+    _seed_bound_receipt(runtime, project, rollout, launch_origin=origin)
+
+    path_bin = tmp_path / "path-bin"
+    path_bin.mkdir()
+    path_codex = path_bin / "codex"
+    path_codex.write_text("#!/bin/sh\necho PATH_CODEX\n", encoding="utf-8")
+    path_codex.chmod(0o755)
+
+    custom_dir = tmp_path / "custom dir"
+    custom_dir.mkdir()
+    custom_codex = custom_dir / "codex"
+    custom_codex.write_text("#!/bin/sh\necho CUSTOM_CODEX\n", encoding="utf-8")
+    custom_codex.chmod(0o755)
+
+    nvm_dir = tmp_path / ".nvm" / "versions" / "node" / "v24.0.0" / "bin"
+    nvm_dir.mkdir(parents=True)
+    nvm_node = nvm_dir / "node"
+    nvm_node.write_text("#!/bin/sh\necho NVM_CODEX\n", encoding="utf-8")
+    nvm_node.chmod(0o755)
+    nvm_codex = nvm_dir / "codex"
+    nvm_codex.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+    nvm_codex.chmod(0o755)
+
+    minimal_path = f"{path_bin}:/usr/bin:/bin"
+    if scenario == "custom_over_path":
+        monkeypatch.setenv("AGENTSTACK_CODEX_BIN", str(custom_codex))
+        monkeypatch.setenv("PATH", minimal_path)
+        expected_out = "CUSTOM_CODEX"
+        expected_bin = str(custom_codex)
+    elif scenario == "stale_fallback_to_path":
+        monkeypatch.setenv("AGENTSTACK_CODEX_BIN", str(tmp_path / "missing" / "codex"))
+        monkeypatch.setenv("PATH", minimal_path)
+        expected_out = "PATH_CODEX"
+        expected_bin = str(path_codex)
+    elif scenario == "unset_uses_path":
+        monkeypatch.delenv("AGENTSTACK_CODEX_BIN", raising=False)
+        monkeypatch.setenv("PATH", minimal_path)
+        expected_out = "PATH_CODEX"
+        expected_bin = ""
+    else:
+        monkeypatch.setenv("AGENTSTACK_CODEX_BIN", str(nvm_codex))
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
+        expected_out = "NVM_CODEX"
+        expected_bin = str(nvm_codex)
+
+    monkeypatch.setenv("AGENTSTACK_HOME", str(install_home))
+    monkeypatch.setenv("AGENTSTACK_HOOKS_DIR", str(ROOT / "hooks"))
+    monkeypatch.setenv("AGENTSTACK_CHILD_SHELL", "/bin/bash")
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(runtime))
+    monkeypatch.setattr(server, "SESSION_INDEX_DIR", str(runtime / "session_index"))
+    monkeypatch.setattr(server, "_codex_transcript_path", lambda _name: str(rollout))
+    monkeypatch.setattr(
+        server,
+        "_codex_registration",
+        lambda _name: {
+            "agent_id": AGENT_ID,
+            "agent_name": AGENT,
+            "project_key": str(project),
+            "program": "codex",
+        },
+    )
+    monkeypatch.setattr(
+        server,
+        "_codex_resume_provenance",
+        lambda *_a, **_kw: ({"launch_origin": origin}, None),
+    )
+    monkeypatch.setattr(
+        server,
+        "_codex_child_launch_flags",
+        lambda *_a, **_kw: "--sandbox workspace-write",
+    )
+    monkeypatch.setattr(server, "_resume_child_tools", lambda: SimpleNamespace())
+    monkeypatch.setattr(
+        server,
+        "_child_resume_module",
+        lambda: SimpleNamespace(tools_change_generation=lambda: ""),
+    )
+    monkeypatch.setattr(
+        server,
+        "_codex_resume_child_home",
+        lambda *_a, **_kw: (str(child_home), "orrery-only", False, {"parent_agent": "Parent"}),
+    )
+    seen_rebuild_env: list[str | None] = []
+
+    def _fake_rebuild(*args, **kwargs):
+        seen_rebuild_env.append(kwargs.get("codex_bin", ""))
+
+    monkeypatch.setattr(server, "_rebuild_codex_child_home", _fake_rebuild)
+    monkeypatch.setattr(server, "_validate_codex_standalone_credential", lambda _s: None)
+    launched: list[list[str]] = []
+    monkeypatch.setattr(
+        server,
+        "_open_terminal_tmux",
+        lambda args, **kwargs: launched.append(args) or {"ok": True, "adapter": "fixture"},
+    )
+
+    result = server._do_resume_codex(AGENT)
+    assert result["ok"] is True, result
+    if origin == "child":
+        assert seen_rebuild_env == [expected_bin]
+    inner = launched[0][-1]
+    run_env = {
+        "HOME": str(tmp_path),
+        "PATH": minimal_path if scenario != "nvm_adjacent_node" else "/usr/bin:/bin",
+        "AGENTSTACK_CODEX_BIN": str(tmp_path / "wrong-profile-override"),
+    }
+    exec_result = subprocess.run(
+        ["/bin/bash", "-c", inner],
+        env=run_env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert exec_result.returncode == 0, exec_result.stdout + exec_result.stderr
+    assert exec_result.stdout.strip() == expected_out
+
+
+def test_codex_resume_available_accepts_configured_binary_without_path(tmp_path, monkeypatch):
+    install_home = tmp_path / "install"
+    bootstrap = install_home / "bin" / "agentstack-codex-bootstrap"
+    bootstrap.parent.mkdir(parents=True)
+    bootstrap.write_text("#!/bin/sh\n", encoding="utf-8")
+    custom_codex = tmp_path / "custom" / "codex"
+    custom_codex.parent.mkdir()
+    custom_codex.write_text("#!/bin/sh\necho codex-cli 0.159.0\n", encoding="utf-8")
+    custom_codex.chmod(0o755)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("AGENTSTACK_HOOKS_DIR", str(ROOT / "hooks"))
+    monkeypatch.setenv("AGENTSTACK_CHILD_SHELL", "/bin/bash")
+    monkeypatch.delenv("AGENTSTACK_CODEX_BIN", raising=False)
+
+    assert server._codex_resume_available(str(install_home)) is False
+    monkeypatch.setenv("AGENTSTACK_CODEX_BIN", str(custom_codex))
+    assert server._codex_resume_available(str(install_home)) is True
+    monkeypatch.setenv("AGENTSTACK_CODEX_BIN", str(tmp_path / "missing" / "codex"))
+    assert server._codex_resume_available(str(install_home)) is False
+    bootstrap.unlink()
+    monkeypatch.setenv("AGENTSTACK_CODEX_BIN", str(custom_codex))
+    assert server._codex_resume_available(str(install_home)) is False

@@ -2009,3 +2009,48 @@ def test_delegate_example_omits_effort_and_launcher_resolves_configured_default(
                            extra_env={'AGENTSTACK_HOME': str(stack), 'AGENTSTACK_LABEL_PREFIX': 'org.agentstack.test.codex-default-effort'})
     assert explicit.returncode == 0, explicit.stderr
     assert explicit.stdout.strip() == 'medium'
+
+
+@pytest.mark.parametrize("profile_override", ["", "empty", "stale"])
+@pytest.mark.parametrize("subdir", ["good", "my dir", "it's \"codex\" dir"])
+def test_codex_child_environment_restores_codex_bin_after_login_profile(
+    tmp_path, profile_override, subdir
+):
+    target_dir = tmp_path / subdir
+    target_dir.mkdir()
+    codex = target_dir / "codex"
+    codex.write_text('#!/bin/sh\nprintf "CODEX_OK:%s\\n" "$1"\n', encoding="utf-8")
+    codex.chmod(0o755)
+    override_line = {
+        "": "",
+        "empty": 'export AGENTSTACK_CODEX_BIN=""',
+        "stale": 'export AGENTSTACK_CODEX_BIN="/nonexistent/stale-codex"',
+    }[profile_override]
+    login = tmp_path / "login-shell"
+    login.write_text(
+        "#!/bin/bash\n"
+        f"{override_line}\n"
+        "shift\n"
+        'exec /bin/bash -c "$@"\n',
+        encoding="utf-8",
+    )
+    login.chmod(0o755)
+    fn = _extract("codex_child_environment_exports_quoted")
+    # Run through an outer /bin/sh to mirror tmux's single-quoted command parsing.
+    script = (
+        f"{fn}\n"
+        f"TMUX_ENV_ARGS=(-e {shlex.quote(f'AGENTSTACK_CODEX_BIN={codex}')})\n"
+        'EXPORTS_Q="$(codex_child_environment_exports_quoted)"\n'
+        f"LOGIN={shlex.quote(str(login))}\n"
+        'COMMAND="$LOGIN -lc \'$EXPORTS_Q env -u OPENAI_API_KEY \\"\\$AGENTSTACK_CODEX_BIN\\" --probe\'"\n'
+        '/bin/sh -c "$COMMAND"\n'
+    )
+    result = subprocess.run(
+        ["/bin/bash", "-euo", "pipefail", "-c", script],
+        env={"PATH": os.environ["PATH"], "AGENTSTACK_CODEX_BIN": str(codex)},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == "CODEX_OK:--probe"

@@ -30,7 +30,7 @@ def validate(action, value):
         if set(value) - {'before'} or type(value.get('before', 0)) is not int or not 0 <= value.get('before', 0) < 2**63:
             raise ValueError
         return
-    if action == 'pending' and set(value) == {'key'} and isinstance(value['key'], str) and _KEY.fullmatch(value['key']):
+    if action in ('pending', 'file') and set(value) == {'key'} and isinstance(value['key'], str) and _KEY.fullmatch(value['key']):
         return
     fields = {'key', 'revision', 'operation_id', 'origin_instance'}
     if action == 'reply':
@@ -54,6 +54,11 @@ def origin(identity):
     return hashlib.sha256(identity.encode()).hexdigest()[:32]
 
 
+def _file(db):
+    # A ledger written before this column has no files to offer.
+    return 's.file' if any(r[1] == 'file' for r in db.execute('PRAGMA table_info(sticker_requests)')) else 'NULL AS file'
+
+
 def page(db, *, summary=False, before=0):
     if not db.in_transaction:
         db.execute('BEGIN')
@@ -69,7 +74,7 @@ def page(db, *, summary=False, before=0):
     count = db.execute('SELECT count(*)' + pending).fetchone()[0]
     limit = 1 if summary else 50
     rows = db.execute("""SELECT s.handle AS key,s.revision,s.created,s.sender_name AS name,
-        s.question,s.detail,s.color""" + pending +
+        s.question,s.detail,s.color,""" + _file(db) + pending +
         ' AND s.revision<? ORDER BY s.revision DESC LIMIT ?', (before or 2**63-1, limit+1)).fetchall()
     items = [dict(r) for r in rows[:limit]]
     if summary and items:
@@ -78,6 +83,10 @@ def page(db, *, summary=False, before=0):
     identity = origin(db.execute('SELECT instance_id FROM mail_instances WHERE id=1').fetchone()[0])
     for item in items:
         item['origin_instance'] = identity
+        # Only the name leaves here. The relay asks again with the key to open it.
+        path = item.pop('file')
+        if path and not summary:
+            item['file'] = Path(path).name[:160]
     return dict(origin_instance=identity, revision=revision, count=count, items=items,
                 before=items[-1]['revision'] if len(rows)>limit else None)
 
@@ -240,10 +249,12 @@ def internal(handler, path, read_db, deliver):
         return reply(400)
     try:
         with read_db() as db:
-            if action == 'pending':
-                exists = db.execute('SELECT 1' + _CURRENT + " AND s.state='pending' AND s.handle=?",
-                                    (body['key'],)).fetchone()
-                return reply(200, pending=bool(exists))
+            if action in ('pending', 'file'):
+                row = db.execute('SELECT ' + _file(db) + _CURRENT + " AND s.state='pending' AND s.handle=?",
+                                 (body['key'],)).fetchone()
+                if action == 'file':
+                    return reply(200, file=row[0] if row else None)
+                return reply(200, pending=bool(row))
             if action in ('list', 'summary'):
                 db.row_factory = sqlite3.Row
                 return reply(200, **page(db, summary=action == 'summary', **body))

@@ -12,7 +12,7 @@ Use the question after the skill name. Resolve “this” from the referenced me
 3. Before finishing the turn, call the bound ORRERY Mail `send_sticker` once. Use a fresh opaque `request_id` for each new request (1–48 ASCII letters, digits, hyphens or underscores). Keep it stable for the same request. Use only the fields below. The proxy supplies the sender and the configured display route.
 4. Always leave the answer and any supporting evidence in chat. Only `shown` confirms display. If the tool is missing or fails, briefly report the reason in chat. Do not retry an uncertain delivery or wait for dismissal.
 
-Optional fields include `color` (coral, blue, gold or mint) and `file` (one absolute path up to 1024 characters). Only name a readable regular file safe to show the user. A local Mac can reveal it in Finder. Remote and Windows stickers explain why the file cannot open. Never put a sensitive path in the text.
+Optional fields include `color` (coral, blue, gold or mint) and `file` (one absolute path up to 1024 characters). Only name a readable regular file safe to show the user. A local Mac can reveal it in Finder. The phone page can read text and images. Remote and Windows stickers explain why the file cannot open. Never put a sensitive path in the text.
 
 For `/sticker 付箋を閉じると承認になる？` use this format with a new ID each time.
 

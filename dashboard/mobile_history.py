@@ -23,6 +23,7 @@ import io
 import json
 import math
 from datetime import datetime
+import os
 import re
 import secrets
 import socket
@@ -97,7 +98,7 @@ ERRORS = frozenset({
     'history_changed', 'history_unavailable', 'dashboard_unavailable', 'claude_next_phase',
     'record_too_large', 'invalid_cursor', 'invalid_agent', 'history_slow',
     'preview_unavailable', 'preview_too_large', 'preview_type_denied', 'preview_path_denied',
-    'preview_changed', 'preview_permission_denied', 'preview_not_found',
+    'preview_changed', 'preview_permission_denied', 'preview_not_found', 'preview_text_too_large', 'preview_not_text',
 }) | DIFF_ERRORS | DETAIL_ERRORS
 
 
@@ -720,6 +721,8 @@ class HistoryClient:
     def preview(self, name, ref, *, thumbnail=False, html=False):
         """One previewable file named by an ID this reader issued for ``name``."""
         cockpit_ref = self._resolve_ref(name, ref, 'preview')
+        if isinstance(cockpit_ref, tuple):
+            return self._sticker_file(name, cockpit_ref[1])
         route = '/telemetry/conversation/preview?'
         query = {'ref': cockpit_ref, 'mobile': '1'}
         if thumbnail:
@@ -744,6 +747,30 @@ class HistoryClient:
             return body
         preview = self._project_file(name, raw, documents=not thumbnail and not legacy)
         return thumbnail_preview(preview, resize=legacy) if thumbnail else preview
+
+    def sticker_ref(self, name, key):
+        """Name one pending sticker's file. The path never leaves this computer."""
+        return self._issue_ref(name, ('sticker', key))
+
+    def _sticker_file(self, name, key):
+        """Ask the ledger on every read: an answered or closed sticker opens nothing."""
+        value = self.sticker_file(key)
+        if not value:
+            raise LookupError('preview_expired')
+        if not os.path.isfile(value):
+            raise HistoryUnavailable('preview_not_found')
+        try:
+            preview = self.path(name, value)
+            # Note links and quotes need the path, which this view never sends.
+            preview.pop('document', None)
+            preview.pop('document_path', None)
+            return preview
+        except LookupError:
+            # The sender's session ended. Read the file without its folder links.
+            status, raw = self._get('/telemetry/conversation/path-image', body={'path': value},
+                                    limit=MAX_PREVIEW_UPSTREAM, too_large='preview_too_large')
+            self._require_preview(status, raw)
+            return self._project_file(name, raw, documents=False)
 
     @staticmethod
     def _require_preview(status, raw):

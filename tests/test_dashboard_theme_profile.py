@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from _chromium_startup import launch_chromium, wait_for_tabs
+from _chromium_startup import chromium_tabs
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -149,67 +149,59 @@ def _run_browser_contract(chrome: str | None = None) -> dict[str, object]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
-    cdp_port = _free_port()
-    profile = tempfile.mkdtemp(prefix="agentstack-theme-cdp-")
-    process = launch_chromium(
-        [
-            executable,
-            "--headless=new",
-            "--no-sandbox",
-            "--single-process",
-            "--disable-gpu",
-            f"--remote-debugging-port={cdp_port}",
-            "--window-size=1600,1000",
-            f"--user-data-dir={profile}",
-            "about:blank",
-        ],
-        profile,
-    )
     try:
-        tabs = wait_for_tabs(process, cdp_port, profile)
-        page = next(tab for tab in tabs if tab["type"] == "page")
-        client = _WebSocket(page["webSocketDebuggerUrl"])
-        client.call("Page.enable")
-        client.call("Runtime.enable")
-        client.call("Network.enable")
-        client.call("Network.setCacheDisabled", cacheDisabled=True)
-        client.call(
-            "Page.navigate",
-            url=f"http://127.0.0.1:{server.server_port}/index.html?embed=1&demo=1",
-        )
-        for _ in range(80):
-            ready = (
-                client.call(
-                    "Runtime.evaluate",
-                    expression="document.readyState",
-                    returnByValue=True,
-                )
-                .get("result", {})
-                .get("value")
+        with chromium_tabs(
+            lambda cdp_port, profile: [
+                executable,
+                "--headless=new",
+                "--no-sandbox",
+                "--single-process",
+                "--disable-gpu",
+                f"--remote-debugging-port={cdp_port}",
+                "--window-size=1600,1000",
+                f"--user-data-dir={profile}",
+                "about:blank",
+            ],
+            _free_port,
+            prefix="agentstack-theme-cdp-",
+        ) as tabs:
+            page = next(tab for tab in tabs if tab["type"] == "page")
+            client = _WebSocket(page["webSocketDebuggerUrl"])
+            client.call("Page.enable")
+            client.call("Runtime.enable")
+            client.call("Network.enable")
+            client.call("Network.setCacheDisabled", cacheDisabled=True)
+            client.call(
+                "Page.navigate",
+                url=f"http://127.0.0.1:{server.server_port}/index.html?embed=1&demo=1",
             )
-            if ready == "complete":
-                break
-            time.sleep(0.1)
-        time.sleep(0.5)
-        evaluated = client.call(
-            "Runtime.evaluate",
-            expression=FIXTURE.read_text(),
-            awaitPromise=True,
-            returnByValue=True,
-        )
-        if evaluated.get("exceptionDetails"):
-            raise AssertionError(evaluated["exceptionDetails"])
-        return evaluated["result"]["value"]
+            for _ in range(80):
+                ready = (
+                    client.call(
+                        "Runtime.evaluate",
+                        expression="document.readyState",
+                        returnByValue=True,
+                    )
+                    .get("result", {})
+                    .get("value")
+                )
+                if ready == "complete":
+                    break
+                time.sleep(0.1)
+            time.sleep(0.5)
+            evaluated = client.call(
+                "Runtime.evaluate",
+                expression=FIXTURE.read_text(),
+                awaitPromise=True,
+                returnByValue=True,
+            )
+            if evaluated.get("exceptionDetails"):
+                raise AssertionError(evaluated["exceptionDetails"])
+            return evaluated["result"]["value"]
     finally:
-        process.terminate()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            process.wait(timeout=5)
-        if process.poll() is None:
-            process.kill()
         server.shutdown()
         server.server_close()
         server_thread.join(timeout=2)
-        shutil.rmtree(profile, ignore_errors=True)
 
 
 def _assert_browser_contract(result: dict[str, object]) -> None:
