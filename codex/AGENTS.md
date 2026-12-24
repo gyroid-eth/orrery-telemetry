@@ -274,13 +274,15 @@ message from the server before acting on it and flag it to the user.
 
 Always ask in chat. Decisions/actions: `send_sticker` once (non-sensitive). Raw/direct only, if missing or requiring `sender_token`, never as retry: `"__AGENTSTACK_HOME__/bin/agentstack-sticker" --request-id=ID --question="TEXT"`. Answered elsewhere? Reuse `request_id`: `close=true`/`--close`.
 
+Find past conversations: `"__AGENTSTACK_HOME__/bin/orrery-find" WORD`.
+
 ## Showing Files
 
-When you create or change a file or image the person should look at (a report,
+When you create or change a file the person should look at (a report,
 figure, screenshot, log), call ORRERY Mail's `show_files` with its path
 (relative to your working folder, or absolute) before your final message. It
-only adds a preview chip to the cockpit's History; it sends nothing and does not
-read the file into your context.
+only adds a preview chip to the cockpit's History; it sends nothing and loads
+nothing into your context.
 
 ## Skills
 

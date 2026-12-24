@@ -156,6 +156,13 @@ def render(provider, template, install, project, renderer=CURRENT_RENDERER, *, i
     return BEGIN[provider] + b'\n' + body + (b'' if body.endswith(b'\n') else b'\n') + END + b'\n'
 
 
+def before_find_guidance(template):
+    """The managed layout before the `orrery-find` line, with the longer file guidance."""
+    return (template.replace(b'Find past conversations: `"__AGENTSTACK_HOME__/bin/orrery-find" WORD`.\n\n', b'', 1)
+            .replace(b'change a file the person should', b'change a file or image the person should', 1)
+            .replace(b'sends nothing and loads\nnothing into your context.', b'sends nothing and does not\nread the file into your context.', 1))
+
+
 def previous_sticker_templates(template):
     """Reconstruct only the earlier managed layouts of the sticker guidance.
 
@@ -682,10 +689,11 @@ class Engine:
         live_and_prior = (*bases, *map(_with_global_context, bases))
         templates = ([{'template_id': sha(template), 'template': template.decode(),
                        'renderer_id': CURRENT_RENDERER}
-                      for template in dict.fromkeys((*live_and_prior,
-                                                     *self.previous_instance_templates,
-                                                     *(old for base in live_and_prior
-                                                       for old in previous_sticker_templates(base))))]
+                      for known in dict.fromkeys((*live_and_prior,
+                                                  *self.previous_instance_templates,
+                                                  *(old for base in live_and_prior
+                                                    for old in previous_sticker_templates(base))))
+                      for template in dict.fromkeys((known, before_find_guidance(known)))]
                      if provider == self.provider else [])
         for item in self.catalog:
             if item['provider'] != provider:

@@ -56,6 +56,10 @@ def test_instance_selects_project_free_instruction_and_retains_legacy_provenance
         assert b'call `send_sticker` once if available' in released and current.known(released, current.target)
         assert b'send_sticker' not in old and current.known(old, current.target)
         assert not current.known(old.replace(b'## Showing Files', b'## Edited'), current.target)
+        assert current.block.count(b'/bin/orrery-find') == 1
+        assert b'orrery-find' not in m.before_find_guidance(current.template)
+        for template in (current.template, *m.previous_sticker_templates(current.template)):
+            assert current.known(render(m.before_find_guidance(template)), current.target)
     assert b'# Applicability' in after.block and b'agentstack-protected-roots' in after.block
     assert b'project_key' not in after.block
     assert env['AGENTSTACK_PROJECT_KEY'].encode() not in after.block

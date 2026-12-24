@@ -315,6 +315,18 @@ Once you approve a hook in a Codex child's "Hooks need review" screen, later chi
 - [Configuration](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-configuration.md)
 - [Troubleshooting](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-troubleshooting.md)
 
+## Find past conversations with `orrery-find`
+
+```bash
+~/.agentstack/bin/orrery-find sticker                     # last 30 days, newest 20
+~/.agentstack/bin/orrery-find sticker color --since all   # every day, messages with both words
+~/.agentstack/bin/orrery-find --open ID                   # the messages around a hit
+```
+
+It only reads your own records on this machine from Claude Code, Codex, Antigravity, dsh and Hermes. It keeps no index, copy or search history. It searches what people and agents said, not tool output. Narrow it with `--agent`, `--harness`, `--from user|agent|mail|auto` and `--limit`.
+Values that look like keys become `[hidden]`; this goes by their shape, so it cannot catch all of them. Demo does not hide conversation text in a terminal, so avoid the command while sharing your screen.
+Exit codes: 0 found, 1 not found, 2 usage error, 3 not found but some records could not be read. The `NOT READ` line gives their number and the reason.
+
 ## Local entry for deterministic daemons
 
 The operator-only CLI in [daemon-agents.en.md](daemon-agents.en.md) reuses the bound proxy and canonical await-reply primitive. Ordinary lifecycle hooks and child registration are unchanged; live deployment requires separate approval.

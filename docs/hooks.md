@@ -320,6 +320,18 @@ Codex の子で「Hooks need review」を一度承認すれば、以後の子で
 - [設定](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-configuration.md)
 - [トラブルシューティング](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-troubleshooting.md)
 
+## 過去の会話を探す `orrery-find`
+
+```bash
+~/.agentstack/bin/orrery-find 付箋                 # 直近 30 日・新しい順に 20 件
+~/.agentstack/bin/orrery-find 付箋 色 --since all  # 全部の日から、両方の語を含む発言
+~/.agentstack/bin/orrery-find --open ID            # 見つけた発言の前後
+```
+
+Claude Code・Codex・Antigravity・dsh・Hermes が残した、この機械の自分の記録を読むだけです。索引・写し・検索した語の記録は作りません。探すのは人とエージェントの発言で、ツールの出力は含みません。`--agent`・`--harness`・`--from user|agent|mail|auto`・`--limit` で絞れます。
+鍵らしい部分は `[hidden]` にしますが、形から見分けるので、すべては防げません。Demo は端末の会話文を隠しません。画面を見せている間は使わないでください。
+終了コードは、0 が見つかった、1 が無い、2 が使い方の誤り、3 が「見つからないが、読めない記録がある」です。読めなかった記録の件数と理由は `NOT READ` の行に出ます。
+
 ## 決定的daemonのlocal entry
 
 [daemon-agents.md](daemon-agents.md) の新しいoperator専用CLIは、既存bound proxyとagentstack-await-replyの共通wait primitiveを使います。通常のlifecycle hookやchild registrationは変更しません。live配備は別承認です。
