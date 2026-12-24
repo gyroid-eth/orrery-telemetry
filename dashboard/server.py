@@ -14025,6 +14025,25 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
     return result
 
 
+_TERMINAL_CLOSE_SECONDS = 10
+
+
+def _agent_left_terminal(session: str, program: str) -> bool:
+    """Whether a new measurement finds the terminal, but no agent in it. An unknown answer is False."""
+    live = tmux_state().get(session)
+    return bool(live) and _agent_process_alive(
+        live.get("pane_pid"), _process_tree_snapshot(fresh=True), program) is False
+
+
+def _terminal_closed(session: str) -> bool:
+    deadline = time.monotonic() + _TERMINAL_CLOSE_SECONDS
+    while _has_session(session):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
 def _do_jump(session: str, *, open_terminal: bool | None = None,
              conversation_tools: dict | None = None, resume_expected: dict | None = None,
              launch_model: str | None = None) -> dict:
@@ -14107,6 +14126,14 @@ def _do_jump(session: str, *, open_terminal: bool | None = None,
         return _resume_target_changed()
     if conversation_tools is not None:
         return {"ok": False, "error": "Exit the agent and confirm it has stopped before selecting tools"}
+    # After an exit the clean-up retires the agent first and closes its terminal
+    # last. In between the roster already says stopped, so a resume can come now.
+    if cat != "finished" and _agent_left_terminal(session, program):
+        if _terminal_closed(session):
+            return _do_jump(session, open_terminal=open_terminal, launch_model=launch_model)
+        if open_terminal is False:
+            return {"ok": False, "error": f"{session} has stopped, but its terminal is still open. "
+                                          "Close the terminal, then resume it"}
     if open_terminal is False:
         return {"ok": True, "action": "already_running", "terminal": "detached"}
     if _terminal_adapter() == "none":
