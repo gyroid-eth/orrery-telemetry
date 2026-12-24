@@ -230,7 +230,7 @@ Once Steps 1–3 work by hand, run this **in a shell with the same environment v
 
 - `on` first runs `check`, then saves the `ORRERY_MCP_*` and `ORRERY_DOT_*` settings in `$ORRERY_MCP_STATE_DIR/autostart.json` (0600). The unit or plist holds only the paths of Python, the script and the state directory. Neither file receives the pairing secret or the contents of a token file. `ORRERY_MCP_NOTIFY_WEBHOOK_URL` is saved in `autostart.json` as is, so keep any key in the token file, not in the URL.
 - It uses launchd on macOS and a systemd user service on Linux and WSL2, named `org.orrery.mcp.<state directory name>`. Dot and Muse can both run when each has its own state directory and port.
-- The service waits for the Dashboard, and starts again after a crash. If it keeps failing, systemd stops after 5 starts in 10 minutes and launchd slows to one start every 5 minutes. Run `on` again after fixing the cause.
+- The service waits until the Dashboard answers, and starts again after a crash. If it keeps failing, systemd stops after 5 starts in 10 minutes and launchd slows to one start every 5 minutes. Run `on` again after fixing the cause.
 - If a `serve` you started by hand holds the port, the service exits and leaves it alone.
 - It does not start the public tunnel or change who may receive messages. Run `on` again after changing a setting, moving the checkout or `.venv`, or updating telemetry; `status` shows `"stale": true` while the older code is still running.
 - WSL2 needs `systemd=true` in `/etc/wsl.conf`. To run before login on Linux or WSL2, run `loginctl enable-linger "$USER"`. Starting WSL itself when Windows starts is not included.

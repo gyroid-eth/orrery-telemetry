@@ -7,6 +7,9 @@ import plistlib
 import socket
 import subprocess
 import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -181,3 +184,78 @@ def test_uninstall_finishes_when_the_service_cannot_be_removed(tmp_path):
     assert done.returncode == 0, done.stderr
     assert not owned.exists() and unit.exists()
     assert f"could not remove {unit}" in done.stderr
+
+
+@contextlib.contextmanager
+def dashboard(reply):
+    """`reply(path)` -> (status, payload); it may sleep first."""
+    class Api(BaseHTTPRequestHandler):
+        def do_GET(self):
+            status, payload = reply(self.path)
+            body = json.dumps(payload).encode()
+            with contextlib.suppress(OSError):
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Api) as service:
+        threading.Thread(target=service.serve_forever, daemon=True).start()
+        try:
+            yield service.server_address[1]
+        finally:
+            service.shutdown()
+
+
+def test_a_dashboard_slower_than_the_usual_limit_does_not_fail_the_start(tmp_path):
+    def slow(path):
+        if path == "/api/version":
+            return 200, LEGACY_INSTANCE
+        time.sleep(6)  # The adapter gives up after 5 s when started by hand.
+        return 200, AGENTS_INSTANCE
+
+    running = {}
+    with dashboard(slow) as upstream:
+        try:
+            for entry in autostart.ENTRIES:
+                state = tmp_path / entry
+                state.mkdir(mode=0o700)
+                (state / "pairing.json").write_text(json.dumps({"secret": SECRET}))
+                (state / "pairing.json").chmod(0o600)
+                with listener() as port:
+                    pass
+                (state / "autostart.json").write_text(json.dumps({"entry": entry, "env": {
+                    "ORRERY_MCP_MODE": "legacy", "ORRERY_MCP_STATE_DIR": str(state), "ORRERY_MCP_PORT": str(port),
+                    "ORRERY_MCP_DASHBOARD_URL": f"http://127.0.0.1:{upstream}",
+                    "PYTHONPATH": str(ROOT / "integrations/chatgpt_mcp/src")}}))
+                running[port] = subprocess.Popen(
+                    [sys.executable, autostart.__file__, "run", str(state)], stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, text=True, env={"HOME": str(tmp_path), "PATH": os.environ["PATH"]})
+            deadline = time.monotonic() + 40
+            waiting = set(running)
+            while waiting and time.monotonic() < deadline and all(p.poll() is None for p in running.values()):
+                waiting -= {port for port in waiting if autostart._listening(port)}
+                time.sleep(0.1)
+        finally:
+            for process in running.values():
+                process.terminate()
+            output = [process.communicate(timeout=20)[0] for process in running.values()]
+    assert not waiting, output
+
+
+def test_an_unready_dashboard_is_waited_for_without_a_failed_start(world, monkeypatch):
+    autostart.main(["on", "chatgpt"])
+    slept, ran = [], []
+    monkeypatch.setattr(autostart.time, "sleep", slept.append)
+    monkeypatch.setattr(autostart.os, "execve", lambda *args: ran.append(args))
+    saved = world["state"] / "autostart.json"
+    conf = json.loads(saved.read_text())
+    with dashboard(lambda path: (503 if len(slept) < 2 else 404, {})) as port:
+        conf["env"]["ORRERY_MCP_DASHBOARD_URL"] = f"http://127.0.0.1:{port}"
+        saved.write_text(json.dumps(conf))
+        autostart.main(["run", str(world["state"])])
+    # A reply that waiting cannot fix goes to the adapter, which refuses it at once.
+    assert slept == [30, 30] and len(ran) == 1

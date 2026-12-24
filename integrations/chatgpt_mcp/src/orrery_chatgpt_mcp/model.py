@@ -3,6 +3,7 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import os
 import re
 import socket
 import time
@@ -22,6 +23,12 @@ LEGACY_CATEGORIES = ("agent", "finished", "gone", "retired")
 LEGACY_ROSTER_PATH = "/api/agents?days=30"
 LEGACY_MAIL_INSTANCE = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 MAIL_INSTANCE = re.compile(r"(?:[a-f0-9]{32}|" + LEGACY_MAIL_INSTANCE.pattern + ")")
+
+
+# Set by autostart. Right after login the roster can take far longer than the
+# usual limit, and giving up would leave the service down for minutes.
+STARTUP_TIMEOUT = 30.0
+_STARTUP_UNTIL = time.monotonic() + 60 if os.environ.get("ORRERY_MCP_AUTOSTART") == "1" else 0.0
 
 
 class DashboardError(ValueError):
@@ -147,7 +154,11 @@ class Dashboard:
             raise DashboardError("dashboard URL must not have credentials or a path")
         self.host = parts.hostname
         self.port = parts.port or 80
-        self.timeout = timeout
+        self._timeout = timeout
+
+    @property
+    def timeout(self) -> float:
+        return max(self._timeout, STARTUP_TIMEOUT) if time.monotonic() < _STARTUP_UNTIL else self._timeout
 
     def read(self, path: str) -> dict:
         if path not in ("/api/version", "/api/agents", LEGACY_ROSTER_PATH):

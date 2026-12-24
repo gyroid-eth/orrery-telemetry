@@ -6,6 +6,7 @@ adapter (execve), so no supervisor process stays behind. Standard library only.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 from pathlib import Path
@@ -121,6 +122,25 @@ def _listening(port: int) -> bool:
         return probe.connect_ex(("127.0.0.1", port)) == 0
 
 
+def _answers(port: int) -> bool:
+    """The Dashboard serves what the adapter reads first. Other replies are the adapter's to judge."""
+    for path in ("/api/version", "/api/agents?days=30"):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        try:
+            connection.request("GET", path)
+            response = connection.getresponse()
+            response.read()
+            if response.status >= 500:
+                return False
+        except OSError:
+            return False
+        except http.client.HTTPException:
+            return True
+        finally:
+            connection.close()
+    return True
+
+
 def _port(conf: dict) -> int:
     return int(conf["env"].get("ORRERY_MCP_PORT", "8792"))
 
@@ -133,15 +153,17 @@ def _stale(conf: dict, started: float) -> bool:
 
 def _env(conf: dict) -> dict[str, str]:
     kept = {k: v for k, v in os.environ.items() if not k.startswith(("ORRERY_", "AGENTSTACK_", "PYTHON"))}
-    return {**kept, **conf["env"]}
+    return {**kept, **conf["env"], "ORRERY_MCP_AUTOSTART": "1"}
 
 
 def run(state: Path) -> int:
     """Service entry. Exit 0 means: do not start again until the next login."""
     conf = json.loads((state / "autostart.json").read_text())
     dashboard = urlsplit(conf["env"].get("ORRERY_MCP_DASHBOARD_URL", "http://127.0.0.1:8770")).port or 80
-    while not _listening(dashboard):  # At login the Dashboard may come later.
-        time.sleep(5)
+    # At login the Dashboard may come later, or be too busy to answer. Waiting
+    # here is cheap; a failed start costs one of systemd's 5, or 5 minutes on macOS.
+    while not (up := _listening(dashboard)) or not _answers(dashboard):
+        time.sleep(30 if up else 5)
     if _listening(_port(conf)):
         print(f"port {_port(conf)} is already in use; leaving the running server alone", flush=True)
         return 0
@@ -158,7 +180,7 @@ def on(state: Path, entry: str) -> int:
         "integrations/chatgpt_mcp/src", "integrations/codex_app/src", "packages/agentstack_mail/src")))
     conf = {"entry": entry, "env": env, "home": os.environ.get("AGENTSTACK_HOME") or str(Path.home() / ".agentstack")}
     if subprocess.run([sys.executable, "-m", ENTRIES[entry], "check"], env=_env(conf), cwd=state,
-                      stdout=subprocess.DEVNULL, timeout=60).returncode:
+                      stdout=subprocess.DEVNULL, timeout=90).returncode:
         raise ValueError("check failed; fix the setup above first")
     unit = _unit(state)
     if unit.exists():
@@ -171,7 +193,7 @@ def on(state: Path, entry: str) -> int:
     unit.parent.mkdir(parents=True, exist_ok=True)
     _write(unit, _render(state))
     _start(unit)
-    for _ in range(75):
+    for _ in range(300):
         if _listening(_port(conf)):
             break
         time.sleep(0.2)
