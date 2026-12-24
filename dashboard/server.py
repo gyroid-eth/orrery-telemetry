@@ -16009,14 +16009,25 @@ def _say(name, text):
     """Type the person's message into the agent that was just opened. False when it may not have arrived."""
     program, where, deadline = _agent_program(name), ["display-message", "-t", f"={name}:", "-p", "#{pane_id}"], time.monotonic() + 30
     _tmux_run(["set-option", "-t", f"={name}:", "@orrery-resumed", "1"], capture_output=True)
-    pane = _tmux(where).strip()
+    pane, typed = _tmux(where).strip(), False
+
+    def command(*args, **kwargs):
+        nonlocal typed
+        typed = typed or args[0] == "paste-buffer"
+        try:
+            return _tmux_run(list(args), timeout=10, capture_output=True, text=True, **kwargs)
+        except subprocess.TimeoutExpired:  # It may still have been done, so keep looking.
+            return subprocess.CompletedProcess(args, 1, "", "")
+
     while time.monotonic() < deadline and _has_session(name):
         error = _runtime_tmux_api()["submit_terminal_text"](
-            lambda *args, **kwargs: _tmux_run(list(args), timeout=10, capture_output=True, text=True, **kwargs),
+            command,
             lambda: _tmux(where).strip() == pane, pane, text, deadline=time.monotonic() + 30,  # A busy PC draws late.
             activity=lambda screen: harness_activity.parse_activity(screen, program))
-        if not error or "was sent" in error:  # Never type it twice.
-            return not error
+        if not error:
+            return True
+        if typed or "was sent" in error:  # Never type it twice.
+            break
         time.sleep(1)
     if not _has_session(name):
         raise RuntimeError("The agent closed again as soon as it opened on this model")
