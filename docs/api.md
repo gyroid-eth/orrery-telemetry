@@ -559,7 +559,7 @@ response（`?usage=1` なし）:
 - `?usage=1` が無い時は従来の項目だけを返し、会話全体は読みません。API 56 から `history_workspace` が加わり、確認済みの Antigravity の作業フォルダがなければ `null` になります。各 field の意味は [会話の記録の binding](#会話の記録の-bindinglegacyapi-35) と同じです
 - `?usage=1` を付けた時だけ、`efficient_file_io` と `usage` を追加します（`/api/agents` には追加しません）。
   - `efficient_file_io`: 子の起動時の選択（`true` / `false`）。未記録・standalone・読めない時は `null`
-  - `usage`: `{"available":true,"requests":12,"input_tokens":48567,"cache_read_tokens":12000,"cache_creation_tokens":2000,"source":"claude_transcript","reason":null}` の形。対応は Claude（`claude_transcript`）・Codex（`codex_rollout`）・dsh（`dsh_session`）・Hermes（`hermes_state`、圧縮の鎖は合算・branch/reset/subagent は除外）。Antigravity は非対応（`unsupported_harness`）
+  - `usage`: `{"available":true,"requests":12,"input_tokens":48567,"cache_read_tokens":12000,"cache_creation_tokens":2000,"source":"claude_transcript","reason":null}` の形。対応は Claude（`claude_transcript`）・Codex（`codex_rollout`）・dsh（`dsh_session`）・Hermes（`hermes_state`、圧縮の鎖は最大 64 段まで合算・branch/reset/subagent は除外）。Antigravity は非対応（`unsupported_harness`）
   - `input_tokens` は全 harness で**キャッシュを含む入力の合計**に統一しています（内訳は `cache_read_tokens`・`cache_creation_tokens`）。Claude の子の会話は別 file のため含みません
   - 読めない時・未対応・未 bind 時は `available: false`、数値はすべて `null`、`reason` に理由コード（`not_bound`・`unsupported_harness`・`unreadable`・`session_mismatch`・`too_large`・`timeout`）が入ります。`0` は確認済みの 0 件だけです。失敗した結果は控えず、次回の要求で再試行します。会話の本文は返しません
 - live roster の行でない名前（retired・gone・warm-up・未登録）と、形式の不正な名前は 404 `{"ok":false,"error":"agent_unavailable"}` です

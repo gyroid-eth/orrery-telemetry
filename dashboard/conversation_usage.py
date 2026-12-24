@@ -340,8 +340,9 @@ def _clear_cache() -> None:
 def read(binding: dict) -> dict:
     """Return usage totals for one verified history-binding record.
 
-    Only successful (``available=True``) results are cached so a transient
-    timeout or unreadable file is retried on the next request.
+    Only successful (``available=True``) non-Hermes results are cached so a
+    transient timeout or unreadable file is retried, and live Hermes WAL
+    updates are never masked by an unchanged ``state.db`` stat signature.
     """
     if not isinstance(binding, dict):
         return _unavailable("not_bound")
@@ -370,7 +371,8 @@ def read(binding: dict) -> dict:
             _CACHE.move_to_end(key)
             return dict(cached)
     result = _compute(program, path, session_id)
-    if result.get("available") is True:
+    # Hermes writes live updates to state.db-wal without changing state.db stat.
+    if result.get("available") is True and program != "hermes":
         with _CACHE_LOCK:
             _CACHE[key] = result
             _CACHE.move_to_end(key)

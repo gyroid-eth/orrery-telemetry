@@ -231,6 +231,36 @@ def test_hermes_sums_compression_chain_and_excludes_branch_reset_subagent(tmp_pa
     assert old["available"] is False and old["reason"] == "unreadable"
 
 
+def test_hermes_wal_updates_are_not_cached(tmp_path):
+    conversation_usage._clear_cache()
+    db_path = tmp_path / "wal-state.db"
+    db = _hermes_sessions_db(db_path, [
+        ("s-wal", "cli", None, None, None, 6, 100, 20, 5),
+    ])
+    writer = sqlite3.connect(db)
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.commit()
+        before = db_path.stat()
+        first = conversation_usage.read(_binding("hermes", db, "s-wal"))
+        assert first["available"] is True and first["requests"] == 6
+
+        writer.execute(
+            "UPDATE sessions SET api_call_count = 7, input_tokens = 140 WHERE id = 's-wal'"
+        )
+        writer.commit()
+        after = db_path.stat()
+        assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+
+        second = conversation_usage.read(_binding("hermes", db, "s-wal"))
+        assert second["available"] is True
+        assert second["requests"] == 7
+        assert second["input_tokens"] == 165
+    finally:
+        writer.close()
+
+
 @pytest.mark.parametrize("program", ["agy", "antigravity", "antigravity-cli"])
 def test_unsupported_harnesses_return_unavailable_with_reason(tmp_path, program):
     path = _write_jsonl(tmp_path / "x.jsonl", [{"type": "assistant"}])
