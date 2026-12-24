@@ -223,6 +223,7 @@ def publish(sub, payload, key_file, contact):
         response = webpush(subscription(sub), json.dumps(payload, ensure_ascii=False),
                            vapid_private_key=str(key_file), vapid_claims={'sub': contact},
                            content_encoding='aes128gcm', ttl=MAX_AGE, timeout=5,
+                           headers={'Urgency': 'high'},  # A phone at rest gets others only after they expire.
                            requests_session=SafeTransport())
         return response.status_code
     except WebPushException as exc:

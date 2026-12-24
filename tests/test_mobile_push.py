@@ -237,6 +237,7 @@ def test_real_encryption_and_vapid_with_no_network(env,monkeypatch):
     decrypted=http_ece.decrypt(captured['data'],private_key=receiver,auth_secret=b'a'*16,version='aes128gcm')
     assert json.loads(decrypted)==payload
     assert any(k.lower()=='authorization' and v.startswith('vapid ') for k,v in captured['headers'].items())
+    assert {k.lower():v for k,v in captured['headers'].items()}['urgency']=='high'
 
 
 @pytest.mark.parametrize('case',['ok','wrong_owner','wrong_origin','no_origin','oversize','duplicate'])
