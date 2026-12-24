@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -68,6 +69,28 @@ def test_three_urls_and_original_route_pin():
     config['urls'][0], config['urls'][1] = config['urls'][1], config['urls'][0]
     with pytest.raises(ValueError, match='server_url_changed'):
         models.selection(config, {'model': 'same', 'url_index': 0, 'url_key': picked['url_key']})
+
+
+def test_a_chosen_server_outlasts_a_stall_that_the_picker_skips(monkeypatch):
+    class Slow(BaseHTTPRequestHandler):
+        def do_GET(self):
+            time.sleep(0.6)
+            self.send_response(200); self.end_headers()
+            self.wfile.write(b'{"data": [{"id": "selected"}]}')
+        def log_message(self, *args):
+            pass
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Slow)
+    thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+    base = 'http://127.0.0.1:' + str(server.server_port)
+    monkeypatch.setattr(models, 'CHOSEN_HTTP_TIMEOUT', 10)
+    try:
+        assert models.inventories({'urls': [base]}, 'synthetic-key', 0.2)[0]['reason'] == 'model_discovery_failed'
+        assert models.require_model(base, 'selected', 'synthetic-key')['id'] == 'selected'
+        monkeypatch.setattr(models, 'CHOSEN_HTTP_TIMEOUT', 0.2)
+        with pytest.raises(ValueError, match='model_discovery_failed'):
+            models.require_model(base, 'selected', 'synthetic-key')
+    finally:
+        server.shutdown(); server.server_close(); thread.join()
 
 
 def test_real_http_selected_id_one_lookup_redirect_and_response_cap():

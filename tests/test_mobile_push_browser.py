@@ -273,3 +273,22 @@ def test_demo_notification_name_matches_phone_mask_and_keeps_raw_route(phone_pus
         assert shown==expected==demo_name(name,dict(on=True,**settings))
     capture(client,'demo-name-masked')
     assert not env.state['calls']
+
+
+def test_bell_waits_while_this_computer_gets_the_parts(phone_push):
+    client,js,wait,click,env,calls=phone_push
+    ready,env.service.ready=env.service.ready,lambda:False
+    env.service.preparing=lambda:True
+    click('.reader-push-bell')
+    wait("document.querySelector('.push-message')?.textContent.startsWith('Getting notifications ready')")
+    assert js("document.querySelector('.push-enable').disabled")
+    capture(client,'preparing')
+    env.service.ready=ready
+    wait("!document.querySelector('.push-enable').disabled")
+    assert js("document.querySelector('.push-message').textContent")=='' and js('pushPermissionCalls')==0
+    js("document.querySelector('.push-head button').click()")
+    env.service.ready,env.service.preparing=lambda:False,lambda:False
+    click('.reader-push-bell')
+    wait("document.querySelector('.push-message')?.textContent.startsWith('Notifications are not ready on this computer.')")
+    capture(client,'not-ready')
+    env.service.ready=ready

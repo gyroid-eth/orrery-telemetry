@@ -148,7 +148,7 @@ def test_public_catalog_still_falls_back_when_the_key_is_missing(monkeypatch, re
                         {'data': [{'id': 'fixture-chat', 'type': 'chat'}]})
     rows = opencode_go_models.read_models({'credential_ref': REF}, public_if_key_missing=True)
     assert rows['fixture-chat']['id'] == 'fixture-chat'
-    assert calls == [{'user_agent': opencode_go_models.native_connections.GO_HTTP_USER_AGENT}]
+    assert calls == [{'user_agent': opencode_go_models.native_connections.GO_HTTP_USER_AGENT, 'timeout': 3}]
 
 
 def test_public_catalog_does_not_hide_other_credential_failures(monkeypatch):

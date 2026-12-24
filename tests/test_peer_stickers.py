@@ -370,21 +370,57 @@ def test_path_rejections_and_peer_fallback_never_echo_or_probe(tmp_path, monkeyp
     item = display.call_args.args[0]
     assert "file" not in item and item["color"] == "coral"
     assert len(item["detail"]) == 240 and item["detail"].startswith(
-        "[Answer in Reader or phone stickers] [Open the attachment in phone stickers] d")
+        "[Answer in Reader or phone stickers] [Open the attachment in phone stickers too] d")
     assert stickers.send(runtime, owner, "ja", "確認しますか？", None, file="/work/private.png") == {"status": "shown"}
-    assert display.call_args.args[0]["detail"] == "［返事は Reader かスマホの付箋で］ ［添付はスマホの付箋で開けます］"
+    assert display.call_args.args[0]["detail"] == "［返事は Reader かスマホの付箋で］ ［添付はスマホの付箋でも開けます］"
     for extra in (dict(file="/work/file"), dict(color="amber"), dict(reply="Other")):
         assert stickers.receive(remote, "linux", dict(data, **extra))[1] == {"status": "invalid"}
 
 
-def test_windows_file_notice_and_color_stay_in_signed_detail(tmp_path, monkeypatch):
+def test_a_notice_shortens_the_words_before_the_choices_never_the_choices():
+    notice = "[Answer in Reader or phone stickers]"
+    pick = "Pick one: Merge it now | Wait until Friday"
+    kept = stickers._with_notice("why " * 45 + pick, notice)
+    assert len(kept) <= 240 and kept.startswith(notice + " why ") and kept.endswith("… " + pick)
+    japanese = "Pick one：今すぐ入れる｜金曜まで待つ"
+    kept = stickers._with_notice("大丈夫です。" * 38 + japanese, notice)
+    assert len(kept) <= 240 and kept.startswith(notice + " 大丈夫です。") and kept.endswith("… " + japanese)
+    # Choices that leave no room for the notice arrive whole, without it.
+    full = "Pick any: " + " | ".join(c * 43 for c in "abcde")
+    assert len(full) <= 240 and stickers._with_notice(full, notice) == full
+    # Anything else is cut at the end, as before.
+    for text in ("d" * 240, "Pick one: " + "d" * 230, "a | b " * 40):
+        cut = stickers._with_notice(text, notice)
+        assert len(cut) == 240 and cut.endswith("…")
+
+
+def test_unusable_words_come_back_with_a_reason():
+    owner = NS(id=1, name="Alpha")
+    for question, detail in (("Which?", "Pick one:\nA | B"), ("Which?", "d" * 241), ("q" * 121, None)):
+        result = stickers.send(None, owner, "r", question, detail)
+        assert result["status"] == "invalid" and "one plain line" in result["reason"]
+
+
+def test_windows_bridge_gets_the_file(tmp_path, monkeypatch):
     monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
     _, url = mail_db(tmp_path)
     with FakeBridge([{"status": "shown"}]) as bridge:
         install_bridge(tmp_path, monkeypatch, bridge.url)
         assert stickers.send(None, NS(id=1, name="Alpha"), "a", "Review?", "Draft",
+                             file="/work/plan.md", color="mint", database_url=url) == {"status": "shown"}
+        [request] = bridge.requests
+        assert request["body"]["file"] == "/work/plan.md" and request["body"]["detail"] == "Color: mint. Draft"
+
+
+def test_an_older_windows_bridge_gets_the_notice_instead_of_the_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    _, url = mail_db(tmp_path)
+    with FakeBridge([{"status": "invalid"}, {"status": "shown"}]) as bridge:
+        install_bridge(tmp_path, monkeypatch, bridge.url)
+        assert stickers.send(None, NS(id=1, name="Alpha"), "a", "Review?", "Draft",
                              file="/work/private.png", color="mint", database_url=url) == {"status": "shown"}
-        body = bridge.requests[0]["body"]
+        assert len(bridge.requests) == 2
+        body = bridge.requests[1]["body"]
         assert "file" not in body and "color" not in body and "private" not in json.dumps(body)
         assert body["detail"] == "Windows stickers cannot open files. Color: mint. Draft"
         mac = body.pop("mac")

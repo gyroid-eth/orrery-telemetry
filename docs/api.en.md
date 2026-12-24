@@ -39,6 +39,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/` | optional `?embed=1` | dashboard HTML |
 | GET | `/api/version` | none | `{name, version, api, session_action_revision, resume_target_proof, effort_change, connection_efforts, machine_resources, scope_mode, mail_instance_id?}` |
 | GET | `/api/spawn-names` | none | name / dir / provider catalog |
+| GET | `/api/model-load` | optional `name` | with `name`: the load that agent waits for, `{supported, load}`; without: models being loaded, `{loads}`. Keyless Local connections only |
 | GET | `/api/name-status` | `name` | exact identity status |
 | GET | `/api/suggest-name` | `scientist` | verified `Adjective-Scientist` (requested form; read-back from the registration response is authoritative for the actual registered name) |
 | GET | `/api/fs/dirs` | optional `path` | root-scoped child directories |
@@ -49,7 +50,8 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/peer-snapshot` | none | Peer machines, agents, messages, and `parent_party` (API 73) |
 | GET / POST | `/api/computer-use` | Operator capability | [Launch permission](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | none | `{ok, agent}` (one agent's conversation-record binding, API 36) |
-| GET | `/api/graph` | `days`, `all`, `similarity`, `similar_to` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
+| POST | `/api/switch` | JSON | continues an agent under the same name on another provider |
+| GET | `/api/graph` | `days`, `all`, `reader`, `similarity`, `similar_to` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
 | GET | `/api/history` | `session`, `limit` | transcript events |
 | GET | `/api/agent-history` | `name` or `names`, `hours`, `include_pane_states` | agent event timeline |
 | GET | `/api/edge-messages` | `a`, `b`, `limit` | messages between two agents |
@@ -63,7 +65,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/portrait` | `name`, `hi` | PNG or fallback SVG |
 | GET | `/assets/<file>` | `.svg` / `.png` basename | static asset |
 | POST | `/api/jump` | `{session, open?, model?, base?, tools?, resume_expected?}` | open / focus / resume action |
-| POST | `/api/exit` | `{session}` | graceful exit action |
+| POST | `/api/exit` | `{session}` | graceful exit action. With `interrupt:false`, a working dsh or Hermes agent is refused instead of interrupted |
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | save or clear a peer agent's role (API 73) |
@@ -543,6 +545,7 @@ Response (without `?usage=1`):
  "history_session_id":"…","history_receipt_ts":"…","history_workspace":null}}
 ```
 
+- An agent that was switched from another provider also has `past_conversations`, its earlier conversations, oldest first. Each has an `id` and the binding fields above.
 - Without `?usage=1`, the response contains the existing fields only and does not scan the conversation. API 56 adds `history_workspace`, which is `null` when no verified Antigravity workspace is available. See [conversation history binding](#conversation-history-binding-legacy-api-35) for field definitions
 - Only when `?usage=1` is passed, `efficient_file_io` and `usage` are added (not added to `/api/agents`):
   - `efficient_file_io`: the child launch selection (`true` / `false`), or `null` when absent, standalone, or unreadable
@@ -554,6 +557,8 @@ Response (without `?usage=1`):
 - Use it only when `api` is 36 or later; on any other failure (another 404, a 5xx, a transport failure) or with an older dashboard, confirm with `/api/agents?scope=live` as before
 
 ## GET `/api/graph`
+
+`reader=1` is for the phone relay. It skips work the phone does not use, so `edges` can be empty, each row's `act` can be 0, and `resume_capability` is absent. Everything else is the same.
 
 `similarity=1` adds `similarity` to the response. `similarity=only` returns that field alone. Both leave out the test agent `agentstack-selftest`. `eligible` lists the running names that can be compared, `pairs` holds `[name, name, cosine similarity]` for each pair with a positive value, and `version` identifies a result so clients can reuse it. When two `eligible` names have no entry in `pairs`, their value is 0. A name that cannot be compared, such as one with an empty description, has no value. Ordinary requests and `spawn_only=1` skip the calculation.
 
@@ -799,6 +804,21 @@ With `model`, a stopped child resumes the same conversation under the same name 
 - For an older model, Codex can offer a newer one and wait for a choice.
 - The status line in dsh's own terminal keeps the previous model name until the next resume.
 
+### Continue on another provider
+
+`agentstack-resume <name> --provider <provider> --model <model>` continues the conversation on another provider, with the same name, parent, Mail and folder. dsh and Hermes also need `--harness`. `--message` is what to say next. `--check-only` only shows how much would be sent and what would change. An open agent is closed first. The cockpit receives the command (port 8791, or `AGENTSTACK_COCKPIT_PORT`).
+
+- When only the model changes, on the same harness and provider, and the conversation fits in 80% of the new model's window, the same conversation is reopened. Nothing is left out (`whole` in the response is `true`). If the length of the conversation or the window is not known, the excerpt below is used.
+- Otherwise the next model gets the first message, the first Mail from the parent and then the newest messages, up to 20% of its window and at most 90 KB. Text that looks like a key becomes `[hidden]`. The rest can be read with `orrery-find --agent <name>`.
+- `changes` lists what changes: `reservations` (file reservations end), `tools` (the chosen tools are not carried over), `no_approval` (it acts without asking first; on Claude Code, that depends on the settings of that PC), `no_sandbox` (the present sandbox ends, or may end) and `message_unconfirmed` (it changed, but the message may not have arrived; only when the whole conversation is kept). When approval or a sandbox is lost, the command adds one line in the words of the screens: `No approval prompts` or `No sandbox`.
+- An agent that asks before acting, or has a sandbox, starts with the Workspace setting on dsh.
+- The screens and the command look first with `check_only`, and send the `seen` of that answer with the real request. Without `seen`, or when the conversation, the launch, the target, `changes` or `whole` differ from what was looked at, the request is refused and nothing is closed. When only the number of messages differs, the refusal has `count_only:true` and a new `seen` to send instead.
+- After a failed start the agent is opened again on its earlier conversation. The earlier record is never written to.
+- A working agent, or one with a half-written message, is refused and not closed. Its work is not interrupted.
+- Resident agents, and agents whose conversation record cannot be verified, cannot be switched.
+
+`POST /api/switch` is only the start step. It takes `session`, `history_session_id`, the target (`provider`, `harness`, `model`, `effort`, `url_index`, `url_key` and `dsh_approval_mode`, as in `/api/spawn`), `task` and `past` (the messages to carry, as an array). With `url_index` alone, the matching `url_key` is filled in. `whole:true` reopens the same conversation, sends `task` as a message and returns `arrived`. `check_only:true` starts nothing and returns `{ok, changes, past, request, window, same, held}`: `request` is the first Mail that the parent addressed to the agent (`sender`, `subject`, `body`) or `null`, `same` says that the conversation itself can be reopened, and `held` is the window of the model passed as `held`. An agent that is still open is refused.
+
 ### Approval settings in API 83
 
 **New dsh agents default to Full access when no mode is configured.** Tools can write outside the workspace with your operating system permissions. Choose Workspace in New Agent or set `AGENTSTACK_DSH_APPROVAL_MODE=workspace-write` in env.sh to restrict writes. Existing conversations keep their saved mode. Older records without a mode resume in Workspace. Hermes defaults are unchanged.
@@ -923,7 +943,7 @@ The parent's machine requires a version of ORRERY Mail that supports `GET /v1/re
 
 Peer Mail `GET /v1/agents` and dashboard `GET /api/peer-snapshot` expose `parent_party` on child rows when a parent reference is available. For `{"name":"ParentAgent","machine_id":"peer-node-b"}`, `name` and `machine_id` match those fields on the parent's row in the snapshot. The same shape applies to parents on the child's machine.
 
-When fetching a peer's roster times out, `GET /api/peer-snapshot` keeps returning the previous roster as connected for up to 10 seconds after the last successful fetch, and tries again after three seconds. Authentication errors and refused connections show at once.
+When fetching a peer's roster times out, `GET /api/peer-snapshot` keeps returning the previous roster as connected for up to 10 seconds after the last successful fetch, and tries again after three seconds. When the peer accepts the connection and only its reply is slow, the reply gets up to eight seconds and the peer stays `state: connected` meanwhile. Without a reply in that time, the next request waits 15 seconds. A request that ends unanswered more than 45 seconds after the last reply makes the peer `degraded`. Once the roster is more than 10 seconds old it has `directory_stale: true` and cannot confirm a recipient. Authentication errors and refused connections show at once.
 
 For `POST /api/peer-relay/<machine>/api/agent-role`, use the target row's `peer_id` as `<machine>`. Send JSON such as `{"name":"WorkerAgent","role":"reviewer"}` to the local dashboard over loopback. It forwards the write over Peer Mail mTLS so the target dashboard saves the role. An empty string clears the role. The saved group and task are preserved. A successful request returns HTTP 200 and the same `annot` or `removed` response as `/api/annotate`. A missing agent returns HTTP 404, and requests from outside loopback return HTTP 403.
 

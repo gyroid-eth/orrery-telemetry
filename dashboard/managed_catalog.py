@@ -4,6 +4,8 @@ Ordinary missing runtimes or a wrong connection mode must not advertise a
 working launch. standard_catalog is static. discover_catalog explicitly reads
 configured model endpoints for the picker; it never controls a server.
 """
+from concurrent.futures import ThreadPoolExecutor
+import functools
 import hashlib
 import importlib.util
 import json
@@ -12,6 +14,7 @@ import re
 import runpy
 import subprocess
 import sys
+import threading
 import types
 
 CONNECTIONS = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'hooks/native_connections.py'))
@@ -312,7 +315,7 @@ def dynamic_selection(config_file, *, mode, backend, harness, model, url_index=N
                                      dsh_approval_mode=dsh_approval_mode)
 
 
-def _go_catalog(provider, config, config_file, *, mode):
+def _go_catalog(provider, config, config_file, *, mode, **limit):
     models_api = thin_launcher().opencode_go_models
     statuses = {}
     for harness in ('dsh', 'hermes'):
@@ -323,7 +326,7 @@ def _go_catalog(provider, config, config_file, *, mode):
         except (ValueError, OSError, ImportError, KeyError, TypeError, subprocess.SubprocessError) as error:
             statuses[harness] = str(error) if re.fullmatch(r'[a-z_]+', str(error)) else 'runtime_not_prepared'
     models = []
-    for model in models_api.read_models(config, public_if_key_missing=True).values():
+    for model in models_api.read_models(config, public_if_key_missing=True, **limit).values():
         harnesses = []
         for harness, status in statuses.items():
             reason = models_api.harness_reason(model, harness) or status
@@ -347,26 +350,36 @@ def _go_catalog(provider, config, config_file, *, mode):
     return {**provider, 'models': models, 'model_error': None}
 
 
-def discover_catalog(providers, config_file, *, mode):
+def discover_catalog(providers, config_file, *, mode, chosen=False):
     """Explicit picker acquisition, separate from static admission and POST.
 
     Public rows retain connection, URL index and raw model ID. Configured URLs
     and credential selectors stay private. A failed refresh has no stale rows.
+    chosen=True waits longer: a switch needs these servers, a picker does not.
     """
     if not any(provider.get('dynamic_models') for provider in providers):
         return providers
-    result = []
-    for provider in providers:
+    # Connections share one check of each runtime file, inside this request only.
+    checking = threading.Lock()
+
+    @functools.cache
+    def validator(harness):
+        launcher = thin_launcher()
+        generator = runpy.run_path(str(launcher.config_generator(launcher.ROOT, harness)))
+        shared = generator.get('catalog_validator')
+        return shared() if shared else generator['validate_input']
+
+    limit = {'timeout': thin_launcher().native_server_models.CHOSEN_HTTP_TIMEOUT} if chosen else {}
+
+    def discover(provider):
         if not provider.get('dynamic_models'):
-            result.append(provider)
-            continue
+            return provider
         public = {**provider, 'models': []}
         try:
             manifest = CONNECTIONS['read_manifest'](config_file)
             _, config = CONNECTIONS['resolve_connection'](manifest, provider['id'])
             if config.get('model_source') == GO_MODEL_SOURCE:
-                result.append(_go_catalog(provider, config, config_file, mode=mode))
-                continue
+                return _go_catalog(provider, config, config_file, mode=mode, **limit)
             public['endpoints'] = []
             launcher = thin_launcher()
             server_models = launcher.native_server_models
@@ -380,10 +393,10 @@ def discover_catalog(providers, config_file, *, mode):
                         dynamic_selection(config_file, mode=mode, backend=provider['id'],
                             harness=harness, model='server-model', url_index=index)
                         if facts is None:
-                            generator = runpy.run_path(str(launcher.config_generator(launcher.ROOT, harness)))
-                            facts = (generator['validate_input'](dict(manifest_file=str(config_file),
-                                product_root=str(launcher.ROOT), backend_id=provider['id'],
-                                model='server-model', url_index=index)), harness)
+                            with checking:
+                                facts = (validator(harness)(dict(manifest_file=str(config_file),
+                                    product_root=str(launcher.ROOT), backend_id=provider['id'],
+                                    model='server-model', url_index=index)), harness)
                     except (ValueError, OSError, ImportError, KeyError, TypeError, subprocess.SubprocessError) as error:
                         reason = str(error) if re.fullmatch(r'[a-z_]+', str(error)) else 'runtime_not_prepared'
                     statuses[index].append({'id': harness, 'available': reason is None,
@@ -391,7 +404,7 @@ def discover_catalog(providers, config_file, *, mode):
             if facts is None:
                 raise ValueError(next((h['reason'] for hs in statuses.values() for h in hs if h['reason']), 'runtime_not_prepared'))
             key = server_models.read_key(*facts)
-            inventories = server_models.inventories(config, key)
+            inventories = server_models.inventories(config, key, **limit)
             for inventory in inventories:
                 index = inventory['url_index']
                 url_key = server_models.url_key(values[index])
@@ -424,5 +437,8 @@ def discover_catalog(providers, config_file, *, mode):
             public['model_error'] = None if public['models'] else 'model_discovery_failed'
         except (ValueError, OSError, ImportError, KeyError, TypeError, subprocess.SubprocessError) as error:
             public['model_error'] = str(error) if re.fullmatch(r'[a-z_]+', str(error)) else 'runtime_not_prepared'
-        result.append(public)
-    return result
+        return public
+
+    # Ask every server at once: the slowest one sets the wait, not their sum.
+    with ThreadPoolExecutor(max_workers=len(providers)) as pool:
+        return list(pool.map(discover, providers))

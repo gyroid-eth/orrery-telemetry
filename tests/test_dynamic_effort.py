@@ -389,7 +389,7 @@ def test_local_discovered_effort_admission(dynamic_spawn_http, monkeypatch, sett
     if reasoning is not None:
         raw['capabilities'] = {'reasoning': reasoning}
     monkeypatch.setattr(api, 'read_key', lambda *_: 'fixture')
-    monkeypatch.setattr(api, 'model_payload', lambda *_: {'data': [raw]})
+    monkeypatch.setattr(api, 'model_payload', lambda *_, **_k: {'data': [raw]})
     providers = managed_catalog.discover_catalog(server._spawn_catalog_providers(), str(path), mode='legacy')
     model = providers[0]['models'][0]
     assert [h['efforts'] for h in model['harnesses']] == [expected, expected]

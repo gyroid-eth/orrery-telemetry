@@ -32,7 +32,7 @@ ORRERY spans two repositories. [`gyroid-eth/orrery`](https://github.com/gyroid-e
 | --- | --- | --- |
 | **Dashboard & API** | Observes live agent state, history, lineage graphs, usage windows, and context bars, serving the local HTTP API consumed by Cockpit and CLI tools | `127.0.0.1:8770` |
 | **ORRERY Mail** | Local MCP server for direct agent-to-agent requests, reports, wake notifications, and file reservations to prevent edit collisions | loopback (default `127.0.0.1:18765`, `/mcp`) |
-| **Multi-harness Launcher & Hooks** | Unified launch, restart, permission switching, and session resume across Claude Code, Codex, Gemini (Antigravity), dsh, and Hermes | Local `tmux` |
+| **Multi-harness Launcher & Hooks** | Unified launch, restart, permission switching, session resume, and mid-conversation model switching across Claude Code, Codex, Gemini (Antigravity), dsh, and Hermes | Local `tmux` |
 | **Mobile Relay** | Serves the phone/tablet web view and relays live snapshots and mid-turn Steer instructions privately over Tailscale | `127.0.0.1:8781` (optional Tailscale Serve) |
 | **Installer & Diagnostics** | Cross-platform setup (`scripts/install.sh`), health diagnostics (`agentstack-doctor`), and self-checks (`agentstack-selftest`) for macOS, Ubuntu, and WSL2 | Local CLI |
 
@@ -46,7 +46,7 @@ ORRERY spans two repositories. [`gyroid-eth/orrery`](https://github.com/gyroid-e
 | `packages/agentstack_mail/` | Bundled ORRERY Mail server and CLI (default `18765`) |
 | `hooks/` | Launchers and event hooks for Claude Code, Codex, Gemini (Antigravity), dsh, and Hermes |
 | `scripts/` | `install.sh`, update, preflight, and diagnostic scripts (`doctor.sh`, `selftest.py`, etc.) |
-| `bin/` | User CLIs including `agentstack-mailctl`, `agentstack-mobile`, and `agent-start` |
+| `bin/` | User CLIs including `agentstack-mailctl`, `agentstack-mobile`, `agentstack-peer-mail`, `agentstack-resume`, `orrery-find`, and `agent-start` |
 | `tests/` | Isolated pytest regression suites (see [CONTRIBUTING.md](CONTRIBUTING.md) for how to run them) |
 
 ---
@@ -57,7 +57,7 @@ ORRERY spans two repositories. [`gyroid-eth/orrery`](https://github.com/gyroid-e
 | --- | --- |
 | **Start using ORRERY end to end** (recommended) | [Quick start and guides (ORRERY README)](https://github.com/gyroid-eth/orrery/blob/master/README.en.md#get-started) |
 | **Install and use Telemetry standalone** | [Install and use Telemetry on its own](https://github.com/gyroid-eth/orrery/blob/master/docs/en/getting-started.md) |
-| **Explore the HTTP API, hooks, and contracts** | [Developer documentation](docs/README.en.md) · [Dashboard API reference](docs/api.en.md) · [Hooks & helpers](docs/hooks.en.md) |
+| **Explore the HTTP API, hooks, Peer Mail, and log search** | [Developer documentation](docs/README.en.md) · [Dashboard API reference](docs/api.en.md) · [Hooks & helpers (including `orrery-find`)](docs/hooks.en.md) · [Peer Mail (including mail-only mode)](docs/peer-mail.en.md) |
 | **Connect an external AI commander** (opt-in) | [OpenAI dot integration (dot commander)](docs/dot-commander.en.md) · [Meta Muse integration (Custom Connector)](docs/muse-connector.en.md) |
 | **Build, run tests, and contribute** | [Build, test, and contribute (CONTRIBUTING)](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) |
 | **Check licensing and bundled Mail provenance** | [License](LICENSE) · [Third-party components and bundled Mail provenance](docs/third-party.md) |

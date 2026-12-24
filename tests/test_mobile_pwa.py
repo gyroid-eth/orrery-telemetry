@@ -145,7 +145,13 @@ def test_background_keeps_view_draft_and_position_then_rechecks_pane(phone,tab):
     assert abs(js("document.querySelector("+json.dumps(surface)+").scrollTop")-before)<=1
     state['targets']=[dict(choice='fixture-choice',name='SampleAgent',pane_label='Window 0 · pane 0',revision='changed-revision')]
     js("pwaHidden=true;document.dispatchEvent(new Event('visibilitychange'));pwaHidden=false;document.dispatchEvent(new Event('visibilitychange'))")
-    wait("document.querySelector('#terminal-sheet').innerText.includes('Pane changed')",8)
+    state['calls'].clear()
+    deadline=time.monotonic()+15
+    while sum(op=='preview' for op,_ in state['calls'])<2:
+        assert time.monotonic()<deadline,'the resized pane is no longer read'
+        time.sleep(.05)
+    wait("document.querySelector('#terminal-review')?.disabled===false")
+    assert js("document.querySelector('#terminal-text').value")=='Memory-only draft'
 
 
 def test_reload_restores_only_agent_and_tab(phone):

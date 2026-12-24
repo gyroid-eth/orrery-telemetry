@@ -167,6 +167,8 @@ ORRERY Mail behaves exactly as before at this point (Peer Mail stays off until t
 
 On the Mac, use the code WSL2 printed; on WSL2, the code the Mac printed. Either computer can go first. Run this, paste the code when it asks, and press Enter.
 
+If you do not want the other computer to operate this one, add `--access mail` after `join` ([Connect as Mail only](#mail-only)). Without it, a computer you join for the first time gets Full access.
+
 ```bash
 ~/.agentstack/bin/agentstack-peer-mail join
 ```
@@ -229,7 +231,7 @@ Delete its entry from `peers` in `peer-mail.json` (in the same folder as the ORR
 | `… does not accept this computer yet` | Give this computer's code to `join` on the other computer |
 | `… certificate has changed …` | The other computer made a new certificate with `pair`. Give its new code to `join` here |
 | `… certificate has expired` | Run `pair` on the computer whose certificate expired, and give its new code to `join` on the other |
-| `… cannot be reached` | The path: Tailscale, the LAN and its firewall, or the SSH tunnel |
+| `… cannot be reached` | The path: Tailscale, the LAN and its firewall, or the SSH tunnel. If the other computer is a Mac, also look at its screen for a window that asks whether to allow incoming connections |
 | `PEER_UNREACHABLE` from `send_message` | Use `status` above to see the reason |
 | `RECIPIENT_NOT_FOUND` from `send_message` | An active agent with that name exists on the other computer |
 
@@ -374,7 +376,7 @@ Update the Mac app and Mail, apply the managed instruction update, then start a 
 
 Disabling Peer Mail (`enabled: false`) selects local display on Mac. Mail still supports viewing questions and opening Reader. Replies and attachments on local stickers require the [Mail cutover](instance-scope-cutover.en.md).
 
-All five harnesses accept optional `file` and `color` on `send_sticker`. Use one absolute path (up to 1024 characters) per sticker and a separate `request_id` for each file. Choose only readable regular files safe to show the user. On the local Mac, the user can reveal the file in Finder. Unavailable files, remote displays and Windows get an explanation in the detail. Delivering a sticker sends neither the path nor the contents to another machine. While the sticker is open, the owner can read the file from [Stickers on your phone](mobile.en.md#stickers-on-your-phone). Choose `coral`, `blue`, `gold` or `mint`. Stickers delivered through the signed bridge show the color name in the detail. Notices take priority within the 240-character limit and may shorten the end of the detail. Replies follow the verified sender.
+All five harnesses accept optional `file` and `color` on `send_sticker`. Use one absolute path (up to 1024 characters) per sticker and a separate `request_id` for each file. Choose only readable regular files safe to show the user. On the local Mac, the user can reveal the file in Finder. Unavailable files, remote displays and Windows get an explanation in the detail. Delivering a sticker sends neither the path nor the contents to another machine. While the sticker is open, the owner can read the file from [Stickers on your phone](mobile.en.md#stickers-on-your-phone) and from the sticker on a Mac or Windows computer joined with Full access. Both need phone access to be on at the computer that sent the sticker. Choose `coral`, `blue`, `gold` or `mint`. Stickers delivered through the signed bridge show the color name in the detail. Notices take priority within the 240-character limit and may shorten the end of the detail. Replies follow the verified sender. End `detail` with `Pick one: Publish | Wait` (one answer) or `Pick any: Tests | Docs` (several) to show 2 to 6 choices as buttons. The explanation and choices share the 240 characters. Older versions show the same words as text, and the reply field still works.
 
 ### Show a sticker on the last active screen
 

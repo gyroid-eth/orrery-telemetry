@@ -1357,6 +1357,12 @@ function summarizeAgentCounts(localAgents,peerSnapshot){
     const remoteById=new Map(),remoteBySlug=new Map(),remoteSeenByMachine=new Map();
     for(const m of remoteMachines){
       const grp=makeGroup(m,false);
+      // Count the last observation without putting stale agents in the target menus.
+      const last=m.connection?.last_counts;
+      if(last&&m.connection.state==='connected'&&m.connection.directory_stale){
+        grp.working=last.working;
+        grp.waiting=last.waiting;
+      }
       groups.push(grp);
       if(m.id)remoteById.set(m.id,grp);
       if(grp.slug)remoteBySlug.set(grp.slug,grp);

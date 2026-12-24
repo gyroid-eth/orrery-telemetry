@@ -85,7 +85,7 @@ if [[ "$STANDALONE" == true ]]; then
   USE_WORKTREE="${USE_WORKTREE:-false}"
 else
   [[ -n "${PARENT_AGENT:-}" ]] || { echo "$PROG: PARENT_AGENT is required" >&2; exit 2; }
-  [[ -n "$RESOURCES" ]] || { echo "$PROG: Gemini dashboard launch requires declared resources" >&2; exit 2; }
+  [[ -n "$RESOURCES" || -n "${AGENTSTACK_GEMINI_SWITCH:-}" ]] || { echo "$PROG: Gemini dashboard launch requires declared resources" >&2; exit 2; }
   USE_WORKTREE="${USE_WORKTREE:-true}"
   if [[ "$USE_WORKTREE" == false && "$INTERACTIVE" != 1 ]]; then
     echo "$PROG: Antigravity without a worktree requires macOS or Linux" >&2
@@ -350,7 +350,7 @@ if root:
 print(",".join(canonical))
 PY
 }
-if [[ "$STANDALONE" != true ]]; then
+if [[ -n "$RESOURCES" ]]; then
   RESOURCES="$(validate_resources)" || exit 2
 fi
 
@@ -505,14 +505,16 @@ if [[ "$USE_WORKTREE" == true ]]; then
   fi
 fi
 
-if [[ "$STANDALONE" != true ]]; then
+if [[ -n "$RESOURCES" ]]; then
 # Check the physical workspace that the child will use.
 RESOURCES="$(validate_resources "$WORKSPACE_DIR")" || exit 2
 
 mail_helper reserve --project-key "$PROJECT_KEY" --agent-name "$CHILD_NAME" \
   --token-file "$RESERVATION_TOKEN" --paths "$RESOURCES" --ttl "$RESOURCE_TTL" ${RESERVATION_SCOPE[@]+"${RESERVATION_SCOPE[@]}"}
 RESERVED=true
+fi
 
+if [[ "$STANDALONE" != true ]]; then
 if [[ "$USE_WORKTREE" == true ]]; then
   if git -C "$WORKTREE_DIR" ls-files --error-unmatch .agents/mcp_config.json >/dev/null 2>&1; then
     echo "$PROG: tracked .agents/mcp_config.json exists; refusing to overwrite it" >&2
@@ -738,7 +740,8 @@ if [[ "$INTERACTIVE" == 1 ]]; then
   }
   deadline=$((SECONDS + 25))
   first_task_pending=false
-  until startup_status=$(AGENTSTACK_RUNTIME_DIR="$RUNTIME_DIR" "$PYTHON_BIN" "$INTERACTIVE_HELPER" ready "$CHILD_NAME" "$identity"); do
+  # The helper looks again by itself for a second: starting Python for every look takes longer than the look.
+  until startup_status=$(AGENTSTACK_RUNTIME_DIR="$RUNTIME_DIR" "$PYTHON_BIN" "$INTERACTIVE_HELPER" ready "$CHILD_NAME" "$identity" --wait 1); do
     ready_status=$?
     # The bound helper reports when its first-task attempt starts. Give
     # it its 45-second window and time to report a specific failure.
@@ -770,7 +773,7 @@ if [[ "$INTERACTIVE" == 1 ]]; then
       report_start_failure early_exit
       exit 1
     fi
-    sleep 0.25
+    sleep 0.1
   done
 fi
 

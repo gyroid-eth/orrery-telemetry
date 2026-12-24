@@ -66,7 +66,7 @@ KEY_ERRORS=frozenset({'input_key_invalid','input_key_rate_limited','input_busy',
 RECEIPT_ERROR=re.compile(r'[a-z][a-z0-9_-]{0,63}\Z')
 SESSION_ACTIONS={'view':{'name'},'exit':{'ticket'},'resume':{'ticket'},
                  'computer_use':{'ticket','value'},'browser_mode':{'ticket','value'},
-                 'permissions':{'ticket','value'},'effort':{'ticket','value'}}
+                 'permissions':{'ticket','value'},'effort':{'ticket','value'},'switch':{'ticket','value'}}
 
 def valid_key(value):
     return isinstance(value,str) and (value in KEYS or
@@ -124,6 +124,7 @@ def request_fields(operation,payload,*,steer=False,instance_identity=False):
                 if (not _matches(MAIL_INSTANCE_ID,payload.get('mail_instance_id')) or type(payload.get('mail_agent_id')) is not int
                         or payload['mail_agent_id']<=0):return False
         elif not _matches(EPOCH,payload.get('ticket')):return False
+        if action=='switch' and not isinstance(payload.get('value'),dict):return False  # The Cockpit checks what is in it.
         if action=='computer_use' and payload.get('value') not in ('off','view','control'):return False
         if action=='browser_mode':
             if not _valid_browser_choice(payload.get('value'), payload):return False
@@ -271,8 +272,8 @@ def _public_target(value,*,proof=True,instance_identity=False):
 def _session_response(value, action):
     base = {'contract', 'epoch', 'ok'}
     if value.get('ok') is False:
-        if (base | {'error'} <= set(value) <= base | {'error', 'stopped'}
-                and isinstance(value['error'], str) and type(value.get('stopped', False)) is bool):
+        if (base | {'error'} <= set(value) <= base | {'error', 'stopped', 'count_only', 'seen'} and value.get('count_only', True) is True
+                and all(isinstance(value.get(key, ''), str) for key in ('error', 'seen')) and type(value.get('stopped', False)) is bool):
             return value
     elif value.get('ok') is True:
         view_fields = base | {'ticket', 'controls', 'can_exit', 'managed_launch'}
@@ -307,6 +308,10 @@ def _session_response(value, action):
         if (action == 'effort' and set(value) == base | {'result', 'value', 'pending'}
                 and value['result'] == 'effort' and type(value.get('pending')) is bool
                 and (value.get('value') is None or _matches(EFFORT, value.get('value')))):
+            return value
+        if (action == 'switch' and set(value) == base | {'result', 'kept', 'total', 'changes', 'whole', 'seen'}
+                and value['result'] in ('checked', 'restarted') and type(value['kept']) is int and isinstance(value['seen'], str)
+                and (value['total'] is None or type(value['total']) is int) and isinstance(value['changes'], list) and type(value['whole']) is bool):
             return value
         if (action in {'computer_use', 'browser_mode', 'permissions', 'resume'} and set(value) == base | {'result', 'warning'}
                 and value['result'] in (('resumed',) if action == 'resume' else ('restarted', 'resumed'))

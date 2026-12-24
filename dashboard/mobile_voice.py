@@ -69,9 +69,10 @@ REPLY_EVENTS = {b'reader_changed', b'reply_unverified', b'reply_boundary', b'rep
                 b'prompt_ambiguous', b'reply_timeout', b'reply_skipped', b'reply_resumed', b'talk_limit',
                 b'unread_hidden', b'unread_closed', b'history_gap',
                 b'paused_hidden', b'paused_connection', b'resumed', b'resume_blocked', b'send_unconfirmed',
-                b'language_noted', b'speech_unclear',
+                b'language_noted', b'speech_unclear', b'mic_muted', b'mic_back', b'device_changed',
+                b'paused_microphone', b'paused_target', b'paused_unplugged',
                 # Why the phone ended a session that nobody ended.
-                b'closed_mute', b'closed_ended', b'closed_devicechange', b'closed_target', b'closed_recipient', b'closed_pane', b'closed_reader',
+                b'closed_mute', b'closed_ended', b'closed_hidden', b'closed_page', b'closed_target', b'closed_recipient', b'closed_pane', b'closed_reader',
                 b'closed_cockpit', b'closed_connection', b'closed_receive', b'closed_startup', b'closed_idle'}
 
 

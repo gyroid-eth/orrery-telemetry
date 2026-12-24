@@ -8,22 +8,37 @@
 .reader-input-bar [data-state="Speaking"] { --voice-accent: color-mix(in srgb,#a289f6 72%,var(--ink)); }
 .voice-dock {padding:0 0 6px; font:14px/1.45 var(--reader-sans);color:var(--ink)}
 .voice-dock[hidden] {display:none}
-.voice-dock:not(:has(.voice-row)),.voice-row,.voice-modes,.voice-meter {display:flex;align-items:center}
+.voice-dock:not(:has(.voice-row)),.voice-row,.voice-meter,.voice-mic {display:flex;align-items:center}
 .voice-row {gap:5px}
 .voice-row+.voice-row {margin-top:4px}
 .voice-summary,.voice-note {flex:1;min-width:0;padding-inline:var(--voice-inset);overflow-wrap:anywhere}
 .voice-status,.voice-mode {display:block}
 .voice-status {font-size:16px;color:var(--voice-accent)}
 .voice-note,.voice-mode {font-size:12px;color:var(--ink-dim)}
-.voice-sounds {display:flex;align-items:center;gap:5px;color:var(--amber);white-space:nowrap}
+.voice-dock .voice-answer {font-size:14px;font-weight:600;color:var(--voice-accent)}
+.voice-mode {font-variant-numeric:tabular-nums;white-space:nowrap}
+.voice-sounds {display:flex;align-items:center;gap:5px;color:var(--amber)}
+.mobile .voice-sounds+.voice-lang,.mobile .voice-dock [title="Call"] {color:var(--amber);background:color-mix(in srgb,var(--amber) 16%,transparent)}
+.voice-dock:is([data-state="Paused"],[data-state="Ended"]) {--voice-accent:var(--ink-dim)}
+.voice-dock[data-state="Ended"] .voice-status {color:var(--ink)}
+.voice-dock[data-state="Ended"] .voice-summary {flex:1 1 0}
+.voice-dock[data-state="Ended"] .voice-mode {white-space:normal}
+.voice-face {position:relative;flex:none;display:grid;place-items:center;width:var(--voice-hit);height:var(--voice-hit);padding:0;border:0;background:none;touch-action:manipulation}
+.voice-face .face {width:34px;height:34px;border-radius:50%;box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--voice-accent)}
+.voice-face .badge {display:none}
+.voice-dock:is([data-state="Paused"],[data-state="Ended"]) .voice-face .face {opacity:.55}
+.voice-face>svg {position:absolute;z-index:1;right:-1px;bottom:-1px;width:18px;height:18px;padding:4px;box-sizing:border-box;border-radius:50%;fill:var(--bg);background:var(--voice-accent);box-shadow:0 0 0 2px var(--bg)}
+.voice-face+.voice-summary {flex:1 0 auto;padding-inline-end:0}
+.voice-face~.voice-meter {flex:0 1 auto;margin-inline-start:4px;min-width:0;overflow:hidden}
+.voice-mic {gap:5px}
+.voice-mic[hidden] {display:none}
+.mobile .voice-button.voice-end {color:var(--alert);background:color-mix(in srgb,var(--alert) 16%,transparent)}
+
 .voice-sounds svg {display:block;width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
-/* A narrow phone has no room for the line, its button and the settings. */
-@media (max-width:369px) {.voice-summary+.voice-lang~.voice-button {display:none}}
-.mobile .voice-summary+.voice-lang {color:var(--amber);background:color-mix(in srgb,var(--amber) 16%,transparent)}
 .voice-caption {padding:5px var(--voice-inset);overflow-wrap:anywhere;max-height:4.35em;overflow:auto}
 .voice-meter {gap:3px;color:var(--voice-accent);margin-inline-end:var(--voice-inset)}
 .voice-meter i {width:3px;border-radius:3px;background:currentColor}
-.voice-modes,.voice-languages {background:var(--bg);border-radius:24px}
+.voice-languages {background:var(--bg);border-radius:24px}
 .voice-languages {display:flex;align-items:center;flex:none}
 .mobile .voice-button {
  display:grid;place-items:center;flex:none;
@@ -39,7 +54,8 @@
 .voice-button svg {width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
 .mobile .voice-button[aria-pressed="true"],.mobile .voice-lang[aria-pressed="true"] {color:var(--amber);background:color-mix(in srgb,var(--amber) 16%,transparent)}
 .mobile .voice-mic .voice-button {color:var(--ink)}
-.mobile .voice-mic[data-state] .voice-button {color:var(--bg);background:var(--voice-accent)}
+.mobile .voice-button.voice-call {color:var(--amber);background:color-mix(in srgb,var(--amber) 18%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--amber) 50%,transparent)}
+.mobile .voice-mic [title="End dictation"] {color:var(--bg);background:var(--voice-accent)}
 .mobile .voice-button:active,.mobile .voice-lang:active {transform:scale(.94)}
 .mobile .voice-lang:focus-visible {outline:2px solid var(--amber);outline-offset:-2px}
 @media(max-width:350px){.voice-meter{display:none}}

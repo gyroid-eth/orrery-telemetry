@@ -238,7 +238,7 @@ def test_native_early_exit_is_not_ready_while_cleanup_is_still_running(tmp_path,
         'touch ' + str(cleanup_done) + '\nexit 1\n')
     helper = tmp_path / 'harness-fixture.py'
     helper.write_text(helper.read_text().replace('raise SystemExit(m["main"]())',
-        'if sys.argv[1]=="command":g["ROOT"]=Path(' + repr(str(product)) + ')\nraise SystemExit(m["main"]())'))
+        'c=g["command"];g["command"]=lambda *a,**k:(g.update(ROOT=Path(' + repr(str(product)) + ')),c(*a,**k))[1]\nraise SystemExit(m["main"]())'))
     tmux = tmp_path / 'bin/tmux'; text = tmux.read_text()
     # Execute the real generated pane command, including its early-exit marker
     # and deliberately slow cleanup; this remains a fake tmux, not a server.
@@ -285,7 +285,7 @@ def test_missing_workspace_fails_start_even_when_tmux_keeps_dead_pane(tmp_path):
                 f'#!/bin/bash\nprintf "%s\\n" "$1" > {shlex.quote(str(cleanup))}\n')
     helper = tmp_path / "harness-fixture.py"
     helper.write_text(helper.read_text().replace('raise SystemExit(m["main"]())',
-        f'if sys.argv[1]=="command":g["ROOT"]=Path({str(product)!r})\nraise SystemExit(m["main"]())'))
+        f'c=g["command"];g["command"]=lambda *a,**k:(g.update(ROOT=Path({str(product)!r})),c(*a,**k))[1]\nraise SystemExit(m["main"]())'))
     pane_status = tmp_path / "pane-status"
     with tempfile.TemporaryDirectory(prefix="ags-cwd-fail-", dir="/tmp") as directory:
         env.update(TMUX_TMPDIR=str(Path(directory).resolve()), SHELL="/bin/bash")

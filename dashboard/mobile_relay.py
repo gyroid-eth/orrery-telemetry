@@ -271,7 +271,7 @@ class Upstream:
                 self.sticker_summary = data.pop('stickers', None)
             return data
         if key == 'graph':
-            path = '/api/graph?all=1'
+            path = '/api/graph?all=1&reader=1'
         elif key.startswith('mail:') and key[5:] in WINDOWS:
             path = '/api/mobile-mail?window=' + key[5:]
         else:
@@ -427,6 +427,10 @@ class Upstream:
         return self._read('/telemetry/spawn-catalog','application/json',MAX_UPSTREAM_BYTES,timeout=23,
                           decode=lambda data: mobile_input.decode_json(data,max_bytes=MAX_UPSTREAM_BYTES))
 
+    def model_load(self,name=None):
+        query='?'+urlencode({'name':name}) if name else ''
+        return mobile_input.decode_json(self._read('/api/model-load'+query,'application/json',65536),max_bytes=65536)
+
     def spawn_agent(self,payload):
         data=self._read('/api/spawn','application/json',65536,timeout=90,
                         payload={**payload, 'require_spawn_root': True},statuses=(200,202,400,403,409,422))
@@ -577,9 +581,11 @@ def static_assets(root=HERE):
         '/reader_voice.css': (root/'mobile/reader_voice.css', 'text/css; charset=utf-8'),
         '/mobile-session-controls.js': (root/'mobile/session_controls.js', 'text/javascript; charset=utf-8'),
         '/mobile-session-controls.css': (root/'mobile/session_controls.css', 'text/css; charset=utf-8'),
+        '/mobile-model-switch.js': (root/'mobile/model_switch.js', 'text/javascript; charset=utf-8'),
         '/mobile-usage.js': (root/'mobile/usage.js', 'text/javascript; charset=utf-8'),
         '/mobile-workspace.js': (root/'mobile/workspace.js', 'text/javascript; charset=utf-8'),
         '/mobile-workspace.css': (root/'mobile/workspace.css', 'text/css; charset=utf-8'),
+        '/model-load.js': (root/'mobile/model_load.js', 'text/javascript; charset=utf-8'),
         '/mobile-spawn.js': (root/'mobile/spawn.js', 'text/javascript; charset=utf-8'),
         '/mobile-spawn-controls.js': (root/'mobile/spawn_controls.js', 'text/javascript; charset=utf-8'),
         '/mobile-spawn-controls.css': (root/'mobile/spawn_controls.css', 'text/css; charset=utf-8'),
@@ -942,6 +948,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, self.server.mobile_upstream.usage())
             except (OSError, ValueError):
                 self._send(503, {'error': 'usage_unavailable'})
+            return
+        if parts.path=='/view/model-load':
+            query=parse_qs(parts.query,keep_blank_values=True);name=query.get('name',[None])
+            if set(query)-{'name'} or len(name)!=1 or name[0] is not None and not NAME.fullmatch(name[0]):
+                self._send(400,{'error':'invalid_model_load_query'});return
+            if self.command=='HEAD':self._send(200,b'');return
+            try:self._send(200,self.server.mobile_upstream.model_load(name[0]))
+            except (OSError,ValueError):self._send(503,{'error':'model_load_unavailable'})
             return
         if parts.path == PEER_SNAPSHOT_ROUTE:
             if '?' in self.path:
@@ -1534,7 +1548,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             status, ctype, raw_resp, extra_headers, head_len = self.server.mobile_upstream.peer_relay(
                 method, machine, target, req_headers=req_headers, body=body_bytes,
-                timeout=PEER_RELAY_SPAWN_TIMEOUT if relay_path in SPAWN_ROUTES else None,
+                timeout=PEER_RELAY_SPAWN_TIMEOUT if relay_path in SPAWN_ROUTES|{'/view/terminal/session'} else None,
             )
         except (OSError, ValueError, TypeError, TimeoutError):
             self._send(503, {'ok': False, 'error': 'peer_relay_unavailable'})
@@ -1859,6 +1873,8 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
         lambda:mobile_push.project_roster(upstream('agents',timeout=PUSH_AGENTS_TIMEOUT)),
         lambda name:server.mobile_history.page(name),server.mobile_demo.status,enabled=config.push_enabled,
         live_roster=lambda:mobile_push.project_roster(upstream('agents:live',timeout=PUSH_AGENTS_TIMEOUT)))
+    if push_service is None:
+        server.mobile_push.preparing=lambda:mobile_push.preparing(push_root.parents[1])
     if push_service is None and server.mobile_stickers:
         server.mobile_push.stickers=lambda:upstream.stickers('list')
         server.mobile_push.sticker_pending=lambda key:upstream.stickers('pending', key=key)

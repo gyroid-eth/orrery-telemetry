@@ -756,7 +756,8 @@ def test_real_hermes_generator_round_trip_preserves_owned_native_session(tmp_pat
         args.model, args.helper_model, args.url_index = 'new-wire-id', 'same', 2
         args.url_key = native.native_server_models.url_key(manifest['backends'][backend]['urls'][2])
         monkeypatch.setattr(native.native_server_models, 'read_key', lambda *a: 'synthetic-key')
-        def models(base, key):
+        def models(base, key, timeout):
+            assert timeout == native.native_server_models.CHOSEN_HTTP_TIMEOUT
             model_checks.append(base)
             return [{'id': 'new-wire-id', 'available': True, 'meta': {'n_ctx': 131072}}]
         monkeypatch.setattr(native.native_server_models, 'fetch_models', models)

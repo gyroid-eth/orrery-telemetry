@@ -215,7 +215,7 @@ def test_an_unclear_setting_is_mail_only(tmp_path, text):
 
 
 @pytest.mark.parametrize("snippet,truncated,marker", [
-    ("text", False, f". Body (complete; no inbox fetch needed): {MAIL_ONLY_NOTE} text"),
+    ("text", False, f". Body (complete; no inbox fetch needed): {MAIL_ONLY_NOTE} text "),
     ("text", True, f". Body preview: {MAIL_ONLY_NOTE} text ... Call the ORRERY Mail fetch_inbox tool to read the rest."),
     ("", False, ". Please call the ORRERY Mail fetch_inbox tool to read it."),
 ])

@@ -20,7 +20,7 @@ async function request(operation,value){
 }
 async function localSubscription(){const registration=await navigator.serviceWorker.getRegistration('/');return registration?registration.pushManager.getSubscription():null;}
 async function state(name){
- const cap=await request('');if(!cap.available||!supported())return {available:false,state:defaults(),sub:null};
+ const cap=await request('');if(!cap.available||!supported())return {available:false,reason:cap.reason,state:defaults(),sub:null};
  const subscription=await localSubscription();const value=subscription?await request('status',{subscription:subscription.toJSON(),agent:name}):defaults();
  return {available:true,state:value,sub:subscription};
 }
@@ -53,8 +53,14 @@ async function open(name){
  panel=make('dialog','push-sheet');panel.setAttribute('aria-label','Agent notifications');document.body.append(panel);panel.addEventListener('cancel',e=>{e.preventDefault();close();});draw();panel.showModal();const own=panel;
  try{
   if(!supported()){message='Use Android Chrome over HTTPS to enable notifications.';return;}
-  const v=await state(name);if(panel!==own)return;available=v.available;current=v.state;sub=v.sub;updateBells(name,current);
-  message=!available?'Phone notifications have not been set up on this computer.':Notification.permission==='denied'?'Notifications are blocked. Allow ORRERY in Chrome’s site settings.':'';
+  let v=await state(name);
+  // The computer is still fetching its notification parts, and then its reader restarts once.
+  for(let n=0;n<90&&v.reason==='push_preparing'&&panel===own;n++){
+   message='Getting notifications ready on this computer. This takes a moment…';draw();
+   await new Promise(done=>setTimeout(done,2000));if(panel===own)v=await state(name).catch(()=>v);
+  }
+  if(panel!==own)return;available=v.available;current=v.state;sub=v.sub;updateBells(name,current);
+  message=!available?'Notifications are not ready on this computer. Check its internet connection, then turn Phone access off and on in its Settings.':Notification.permission==='denied'?'Notifications are blocked. Allow ORRERY in Chrome’s site settings.':'';
  }catch(e){message=e&&{roster_timeout:BUSY_MSG,roster_unavailable:BUSY_MSG,request_timeout:TIMEOUT_MSG}[e.message]||'Could not check notifications. Check the connection and try again.';}
  finally{if(panel===own){busy=false;draw();}}
 }

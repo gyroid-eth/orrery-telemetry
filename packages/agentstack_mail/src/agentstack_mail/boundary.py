@@ -9,6 +9,7 @@ resource from becoming reachable by accident.
 from __future__ import annotations
 
 import logging
+import re
 import signal
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -124,11 +125,17 @@ def validation_error_summary(
         ]
     types = sorted({str(e.get("type", "")) for e in errors if e.get("type")})
     paths: set[str] = set()
+    limits: set[str] = set()
     if known_fields:
         for e in errors:
             loc = tuple(e.get("loc", ()))
             if loc and str(loc[0]) in known_fields:
                 paths.add(str(loc[0]) + (".<...>" if len(loc) > 1 else ""))
+                if e.get("type") == "string_too_long" and len(loc) == 1:
+                    # Pydantic's fixed sentence. Its only number comes from our schema.
+                    limit = re.search(r"at most (\d+) character", str(e.get("msg", "")))
+                    if limit:
+                        limits.add(f"{loc[0]} takes up to {limit[1]} characters")
             else:
                 paths.add("<argument>")
     label = repr(tool_name) if tool_name is not None else "<tool>"
@@ -137,6 +144,8 @@ def validation_error_summary(
         text += f" at {', '.join(sorted(paths))}"
     if types:
         text += f" ({', '.join(types)})"
+    if limits:
+        text += f". {'; '.join(sorted(limits))}. Shorten and send again."
     return text
 
 

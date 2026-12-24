@@ -42,6 +42,35 @@ def _archive_with_dirty_files(tmp_path: Path) -> tuple[Repo, Path]:
     return repo, root
 
 
+def test_heal_visits_each_directory_once_and_preserves_live_owners(tmp_path, monkeypatch):
+    root = tmp_path / "archive"
+    nested = root / ".hidden" / "messages"
+    nested.mkdir(parents=True)
+    stale = nested / "stale.lock"
+    stale.touch()
+    owner = nested / "orphan.lock.owner.json"
+    owner.touch()
+    live = root / ".archive.lock"
+    live.touch()
+    metadata = root / ".archive.lock.owner.json"
+    metadata.write_text(f'{{"pid": {os.getpid()}}}')
+    scanned = []
+    scandir = os.scandir
+
+    def record(path):
+        scanned.append(Path(path))
+        return scandir(path)
+
+    summary = {"locks_scanned": 0, "locks_removed": [], "metadata_removed": []}
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", record)
+        storage._heal_archive_lock_files(root, summary, include_git=True)
+    assert summary == {"locks_scanned": 2, "locks_removed": [str(stale)], "metadata_removed": [str(owner)]}
+    assert live.exists() and metadata.exists()
+    assert not stale.exists() and not owner.exists()
+    assert scanned == [root, nested.parent, nested]
+
+
 def test_startup_heal_commits_untracked_and_modified_files(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

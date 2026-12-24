@@ -960,6 +960,19 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .conversation-bubble>.conversation-text,.conversation-reference-body>.conversation-text{font:var(--reader-text-size)/1.7 var(--reader-sans)}
 .conversation-bubble.assistant{align-self:flex-start;background:var(--bg);border:1px solid var(--hair);border-bottom-left-radius:3px}
 .conversation-pending{opacity:.65;border-style:dashed}
+/* The answer to a sticker: its question on one line, and all of the answer below. */
+.conversation-list .conversation-bubble.conversation-sticker-reply{align-self:stretch;width:auto;max-width:100%;margin:0;padding:3px 0 10px;border-block:1px solid var(--hair);background:none;text-align:left}
+.mobile .conversation-sticker-question{position:relative;display:flex;align-items:flex-start;gap:8px;width:100%;min-height:30px;padding:6px 0 2px;border:0;background:none;color:var(--ink-dim);font:12px/1.5 var(--reader-sans);text-align:left}
+.mobile .conversation-sticker-question::before{content:'';position:absolute;inset:-14px 0 0}  /* 44px, over the empty space above only */
+.conversation-sticker-question svg{flex:none;width:14px;height:14px;margin-top:2px;fill:none;stroke:var(--amber);stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.conversation-sticker-question span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conversation-sticker-question[aria-expanded=true] span{white-space:normal;overflow-wrap:anywhere}
+.conversation-sticker-reply>:not(.conversation-sticker-question){margin-left:22px}
+.conversation-sticker-reply>.conversation-text{color:var(--amber);font-weight:600;white-space:pre-wrap}
+.conversation-sticker-reply>.conversation-sticker-long{color:var(--ink);font-weight:400}
+.conversation-list .conversation-bubble.conversation-sticker-reply:has(+.conversation-shown-files){border-bottom:0;padding-bottom:0}
+.conversation-list .conversation-sticker-reply+.conversation-shown-files{align-self:stretch;justify-content:flex-start;padding-left:22px;border-bottom:1px solid var(--hair)}
+.conversation-list .conversation-bubble.conversation-sticker-reply:has(+.conversation-sticker-reply),.conversation-list .conversation-sticker-reply+.conversation-shown-files:has(+.conversation-sticker-reply){margin-bottom:-10px;border-bottom:0}
 .mobile .conversation-queue-promote{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;width:44px;height:44px;padding:0;border:0;border-radius:8px;background:none;color:var(--amber)}
 .mobile .conversation-queue-promote[hidden]{display:none}
 .mobile .conversation-queue-promote .mobile-icon{width:17px;height:17px}
@@ -1272,7 +1285,7 @@ html[data-demo="on"] .reader-bar::after{
 .mobile .reader-fullscreen .conversation>.conversation-status:not([hidden]){position:static;flex:none;padding:var(--reader-conversation-top) 10px 7px;border:0;border-bottom:1px solid var(--hair);background:var(--panel);font:11px/1.7 var(--mono);color:var(--ink)}
 .reader-fullscreen .conversation-retry{position:absolute;z-index:3;top:100px;right:8px;background:var(--panel)}
 .reader-fullscreen .conversation-preview{position:absolute;inset:var(--reader-content-top) -8px 0;z-index:8;border-radius:0;padding-bottom:env(safe-area-inset-bottom)}
-.conversation-activity{font:10px/1.7 var(--mono);color:var(--ink-dim);padding:3px 0}.conversation-activity:before{content:'● ';color:var(--amber)}.conversation-activity.reply-needed{color:var(--alert)}.conversation-activity.reply-needed:before{color:var(--alert)}
+.conversation-activity{font:10px/1.7 var(--mono);color:var(--ink-dim);padding:3px 0}.conversation-activity:before{content:'● ';color:var(--amber)}.conversation-activity.loading-model{display:flex;align-items:center;gap:9px}.conversation-activity.loading-model:before{content:none}.conversation-activity.reply-needed{color:var(--alert)}.conversation-activity.reply-needed:before{color:var(--alert)}
 .conversation-shell{width:100%;min-width:0}.conversation-speaker{display:block;font:9px var(--mono);color:var(--ink-dim);letter-spacing:.08em}.reader-fullscreen>.terminal-actions{padding-bottom:env(safe-area-inset-bottom)}
 
 /* Speaker identity shares the roster portrait and provider marks. */
@@ -1572,7 +1585,7 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
  border-radius:28px;padding:3px 10px;align-items:center}
 .mobile .sticker-pill[hidden],.mobile .sticker-action[hidden]{display:none}
 .mobile .sticker-deck{position:fixed;inset:auto 0 0;margin:auto;width:min(100%,520px);max-width:none;
- max-height:85dvh;overflow:auto;overscroll-behavior:contain;border-radius:24px 24px 0 0;
+ max-height:85dvh;overflow:hidden auto;overscroll-behavior:contain;border-radius:24px 24px 0 0;
  padding:8px var(--gap) max(16px,env(safe-area-inset-bottom))}
 .mobile .sticker-deck::backdrop{background:#04060940}
 .mobile .sticker-action{flex:none;display:inline-flex;min-width:44px;height:44px;padding:0;gap:9px;align-items:center;
@@ -1603,20 +1616,73 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 .mobile .sticker-card .sticker-unsent{margin:0 0 6px;font:500 13px/1.5 var(--mono);color:var(--amber)}
 .mobile .sticker-file-toggle{display:flex;max-width:100%;height:auto;min-height:44px;justify-content:flex-start;text-align:left;color:var(--note)}
 .sticker-file-toggle .sticker-summary{display:-webkit-box;min-width:0;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere}
-.mobile .sticker-deck:has(.is-reading)[open]{display:flex;flex-direction:column;height:94dvh;max-height:94dvh}
-.sticker-deck:has(.is-reading)>:not(.is-reading,.sticker-notice){display:none}
+.mobile .sticker-deck:has(>.is-reading:not(.sticker-loose))[open]{display:flex;flex-direction:column;height:94dvh;max-height:94dvh}
+.sticker-deck:has(>.is-reading:not(.sticker-loose))>:not(.is-reading,.sticker-notice,.sticker-loose){display:none}
 .mobile .sticker-card.is-reading{display:flex;flex:1;min-height:0;flex-direction:column}
 .sticker-card.is-reading>*{flex:none}
 .sticker-card.is-reading>h3{flex:0 1 auto;min-height:1.6em;overflow:auto;margin:8px 0}
 .sticker-card.is-reading>p{display:none}
 .sticker-card.is-reading>.sticker-file{flex:1 1 0;min-height:64px;overflow:auto;overscroll-behavior:contain;margin:4px 0 12px}
 .sticker-rail{justify-content:space-between;margin-top:10px}
+/* A swipe is ours sideways; up and down still scrolls, and a file inside scrolls both ways. */
+.mobile .sticker-deck,.mobile section.sticker-card,.sticker-card.is-reading>h3{touch-action:pan-y pinch-zoom}
+.mobile section.sticker-card{transform-origin:50% 100%}
+.sticker-file{touch-action:auto}
+.mobile .sticker-card.sticker-loose{position:absolute;z-index:-1;margin:0;overflow:hidden;pointer-events:none}
+.mobile .sticker-card.is-leaving{z-index:1}
+.sticker-parcel:not(:empty){margin-bottom:8px}
+.sticker-parcel .reader-image{padding-inline:0}
+.mobile .sticker-field:has(>:nth-child(3)){padding-left:0}
+.mobile .sticker-field [title=Attach]{background:none;color:var(--ink-dim)}
+.sticker-answer{display:flex;align-items:stretch;gap:8px}
+.sticker-answer .sticker-field{flex:1;min-width:0}
+.mobile .sticker-ok{width:56px;height:auto;border:1px solid var(--note);border-radius:15px;background:color-mix(in srgb,var(--note) 16%,var(--bg));font:600 16px var(--sticker-font)}
+.mobile .sticker-ok.is-chosen{opacity:1;color:var(--bg);background:var(--note)}
 .sticker-field{background:var(--bg);padding:4px 5px 4px 12px;border:1px solid var(--hair);border-radius:15px}
 .sticker-field:focus-within{border-color:var(--note)}
+/* The choices and the field are one sheet, divided only by lines. */
+.sticker-answer.is-sheet{flex-direction:column;gap:0;overflow:hidden;border:1px solid color-mix(in srgb,var(--note) 60%,transparent);border-radius:15px;background:color-mix(in srgb,var(--note) 7%,var(--bg))}
+.is-sheet .sticker-field{padding-left:14px;border-width:0;border-radius:0}
+.mobile .sticker-choice{appearance:none;display:flex;width:100%;min-height:48px;padding:10px 14px;align-items:center;justify-content:space-between;gap:11px;text-align:left;
+ border:0;border-bottom:1px solid var(--hair);background:none;color:var(--ink);font:500 16px/1.4 var(--sticker-font);overflow-wrap:anywhere;cursor:pointer;touch-action:manipulation}
+.sticker-choice span{min-width:0}
+.sticker-choice i{flex:none;display:grid;place-items:center;width:20px;height:20px;color:var(--note)}
+.sticker-choice svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.mobile .sticker-choice:active:not(:disabled){background:color-mix(in srgb,var(--note) 22%,var(--bg))}
+.mobile .sticker-choice:focus-visible{outline:2px solid var(--note);outline-offset:-3px}
+.is-many .sticker-choice i{box-sizing:border-box;border:1.5px solid var(--note);border-radius:6px;transition:background-color .12s}
+.is-many .sticker-choice svg{stroke-dasharray:22;stroke-dashoffset:22;transition:stroke-dashoffset .16s}
+.is-many .is-chosen i{background:var(--note);color:var(--bg)}
+.is-many .is-chosen svg{stroke-dashoffset:0}
+.sticker-choice.is-chosen span{font-weight:600}
+.is-sent .sticker-choice:not(.is-chosen){opacity:.4}
+.mobile .is-sent .sticker-choice.is-chosen{opacity:1;color:var(--bg);background:var(--note)}
+.is-sent .is-chosen i{color:var(--bg);border-color:transparent}
+.mobile .sticker-card .sticker-also{margin:8px 14px;font:500 13px/1.5 var(--sticker-font);color:var(--ink)}
+.sticker-also[hidden],.sticker-picks[hidden]{display:none}
+.mobile .sticker-field button:has(.sticker-picks:not([hidden])){padding:0 12px 0 14px;gap:4px}
+.mobile .sticker-field .sticker-picks{font:600 16px var(--sticker-font);color:inherit}
+.is-reading .sticker-choices{max-height:30dvh;overflow:auto}
+@media(prefers-reduced-motion:reduce){.is-many .sticker-choice i,.is-many .sticker-choice svg{transition:none}}
 .mobile .sticker-field input{background:transparent;min-width:0;flex:1;font:16px var(--sticker-font);color:var(--ink);border:0;outline:none}
 .mobile .sticker-field output{flex:1;min-width:0;padding:8px 0;font:16px/1.5 var(--sticker-font);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
-.mobile .sticker-field button{color:#101216;background:var(--note)}
+.mobile .sticker-field button{color:var(--bg);background:var(--note)}
 @media(prefers-reduced-motion:no-preference){
  .mobile .sticker-deck[open],.mobile .sticker-pill:not([hidden]){animation:sticker-rise 245ms cubic-bezier(.2,.8,.25,1)}
  @keyframes sticker-rise{from{transform:translateY(38px);opacity:.45}to{transform:none;opacity:1}}
 }
+
+.switch-line{display:flex;align-items:flex-start;gap:8px;padding:6px 4px 8px 10px;color:var(--ink-dim);font:13px/1.45 'IBM Plex Sans',system-ui,sans-serif}
+.switch-line[hidden]{display:none}
+.switch-say{flex:1;min-width:0;overflow-wrap:anywhere}.switch-say b{color:var(--ink);font:13px var(--mono)}
+.switch-warning{color:var(--amber)}
+.switch-kept{max-height:6.5em;margin-top:4px;overflow:auto;color:var(--ink);white-space:pre-wrap;user-select:text;-webkit-user-select:text}
+.mobile .switch-action{flex:none;min-width:44px;min-height:44px;margin:-12px 0;padding:0 10px;border:0;background:none;color:var(--ink-dim);font:inherit}
+.mobile .switch-choose{margin:0;border:1px solid var(--hair);border-radius:10px;color:var(--amber)}
+.switch-line:has(.switch-choose){align-items:center;padding-bottom:12px}
+.switch-spin{flex:none;width:12px;height:12px;margin-top:3px;border:1.5px solid var(--hair);border-top-color:var(--amber);border-radius:50%;animation:switch-spin 1s linear infinite}
+@keyframes switch-spin{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.switch-spin{animation:none}}
+.spawn-switch{display:flex;align-items:center;justify-content:space-between;color:var(--ink-dim);font-size:14px}
+.spawn-switch[hidden],.spawn-model-sheet.is-switching #spawn-role-field{display:none}
+.conversation-switched{margin:14px 0 12px;padding-top:10px;border-top:1px solid var(--hair);color:var(--ink-dim);font:12px var(--mono);text-align:center}

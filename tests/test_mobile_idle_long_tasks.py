@@ -1,10 +1,11 @@
-"""An idle phone page must not build long tasks or redraw unchanged Mail rows."""
+"""An idle phone page must not rebuild or measure what has not changed."""
 import time
 from pathlib import Path
 
 from mobile_reader_browser import phone
 
 PORTRAIT = (Path(__file__).resolve().parents[1] / 'dashboard/portraits_64/Curie.png').read_bytes()
+SMALL = 20  # elements: a peer reading redraws two small menu buttons
 FLUSH = "new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))"
 
 
@@ -67,30 +68,42 @@ def load(js, state, *, mail=48, states=12, peer_count=0, machines=False, count=2
     js("OrreryMobileAgents.refresh()")
 
 
-def long_tasks(client, js, action, settle=0.7):
-    js("longTasks.length=0")
+def install(js):
+    """Count what the page builds. Unlike time, that is the same on a busy machine."""
+    js("""window.work={};
+      for(const name of ['createElement','createElementNS']){
+        const make=Document.prototype[name];
+        Document.prototype[name]=function(...args){work.made++;return make.apply(this,args);};}
+      for(const [owner,name] of [[SVGGraphicsElement,'getBBox'],[Element,'getBoundingClientRect']]){
+        const read=owner.prototype[name];
+        owner.prototype[name]=function(){work.measured++;return read.call(this);};}
+      new MutationObserver(list=>{for(const change of list)
+        work.rows+=change.addedNodes.length+change.removedNodes.length;})
+        .observe(document.querySelector('#events'),{childList:true});
+      const update=OrreryMobileNetwork.prototype.update;
+      OrreryMobileNetwork.prototype.update=function(...args){
+        const result=update.apply(this,args);work.updates++;return result;};""")
+
+
+def work(js, wait, action, done='work.updates>0'):
+    js("Object.assign(work,{made:0,measured:0,rows:0,updates:0})")
     js(action)
-    js(f"new Promise(r=>setTimeout(r,{int(settle * 1000)}))")
-    return js("longTasks.slice()")
+    wait(done, 20)
+    js(FLUSH)
+    return js("work")
 
 
-def install(js, client):
-    js("""window.longTasks=[];
-      new PerformanceObserver(list=>{for(const e of list.getEntries())longTasks.push(Math.round(e.duration));})
-        .observe({type:'longtask'});""")
-    client.call('Emulation.setCPUThrottlingRate', rate=4)
-
-
-def test_repeated_snapshot_and_one_new_mail_do_not_long_task(phone):
+def test_repeated_snapshot_and_one_new_mail_build_only_what_changed(phone):
     client, js, wait, state = phone
     js("OrreryMobileTerminal.close()")
     load(js, state)
     wait("testNetwork?.agents.length===20&&document.querySelectorAll('#events article').length===60", 12)
     js("testNetwork.pause();new Promise(r=>setTimeout(r,1200))")
-    install(js, client)
+    install(js)
     js("window.savedRow=document.querySelector('#events article')")
     for _ in range(3):
-        assert long_tasks(client, js, "OrreryMobileAgents.refresh()") == []
+        same = work(js, wait, "OrreryMobileAgents.refresh()")
+        assert same['rows'] == same['measured'] == 0 and same['made'] <= SMALL, same
     assert js("document.querySelector('#events article')===savedRow")
     assert js("document.querySelectorAll('#events article').length") == 60
 
@@ -99,7 +112,8 @@ def test_repeated_snapshot_and_one_new_mail_do_not_long_task(phone):
     state['snapshot']['timeline']['mail'].insert(0, dict(
         key='f' * 32, source='Agent01', target='Agent04', kind='to', count=1,
         event_at=state['snapshot']['timeline']['mail'][0]['event_at'] + 120))
-    assert long_tasks(client, js, "OrreryMobileAgents.refresh()") == []
+    one = work(js, wait, "OrreryMobileAgents.refresh()", "work.rows>0")
+    assert one['rows'] == 1 and one['measured'] == 0 and one['made'] <= SMALL + 30, one
     assert js("document.querySelectorAll('#events article').length") == 61
     assert js("document.querySelectorAll('#events article')[1]===savedRows[0]")
     assert js("savedRows.filter(row=>row.isConnected).length") == 60
@@ -108,7 +122,8 @@ def test_repeated_snapshot_and_one_new_mail_do_not_long_task(phone):
     # Context readings move every poll; they must repaint rings, not rows.
     for agent in state['snapshot']['agents']:
         agent['ctx_used'] = (agent['ctx_used'] + 5) % 100
-    assert long_tasks(client, js, "OrreryMobileAgents.refresh()") == []
+    moved = work(js, wait, "OrreryMobileAgents.refresh()")
+    assert moved['rows'] == moved['measured'] == 0 and moved['made'] <= SMALL, moved
     assert js("document.querySelectorAll('#events article').length") == 61
 
 
@@ -120,13 +135,14 @@ def test_peer_refresh_updates_meters_without_rebuilding_the_menu(phone):
     js("testNetwork.pollPeerSnapshot(true)")
     wait("testNetwork?.agents.length===28&&document.querySelectorAll('.graph-status-agents .graph-status-agent').length>0", 12)
     js("testNetwork.pause();new Promise(r=>setTimeout(r,1200))")
-    install(js, client)
+    install(js)
     js("window.metersBefore=[...document.querySelectorAll('.graph-status-agents .agent-context-meter')]"
        ".map(m=>m.getAttribute('aria-valuenow')).join(',')")
     js("window.savedButton=document.querySelector('.graph-status-agents .graph-status-agent')")
     for agent in state['peer_snapshot']['agents']:
         agent['ctx_used'] = (agent['ctx_used'] + 9) % 100
-    assert long_tasks(client, js, "testNetwork.pollPeerSnapshot(true)", 1.0) == []
+    moved = work(js, wait, "testNetwork.pollPeerSnapshot(true)")
+    assert moved['measured'] == 0 and moved['made'] <= SMALL, moved
     wait("[...document.querySelectorAll('.graph-status-agents .agent-context-meter')]"
          ".map(m=>m.getAttribute('aria-valuenow')).join(',')!==metersBefore", 5)
     assert js("document.querySelector('.graph-status-agents .graph-status-agent')===savedButton")
@@ -136,26 +152,32 @@ def test_animated_graph_does_not_measure_layout_on_every_frame(phone):
     client, js, wait, state = phone
     js("OrreryMobileTerminal.close()")
     state['portrait'] = PORTRAIT
-    load(js, state, mail=0, states=0, count=28)
-    wait("testNetwork?.agents.length===28", 12)
-    js("testNetwork.mode='all';testNetwork.layoutKey='';testNetwork.renderKey='';"
-       "testNetwork.update(testNetwork.snapshot);testNetwork.fit();")
-    wait("testNetwork.elements.node.size===28", 10)
-    js("new Promise(r=>setTimeout(r,2000))")
-    install(js, client)
-    js("""window.bboxCalls=0;window.rectCalls=0;
+    load(js, state, mail=0, states=0, count=8)  # few enough that the role labels stay shown
+    wait("testNetwork?.agents.length===8", 12)
+    js("""window.bboxCalls=0;window.rectCalls=0;window.views=0;
       const bbox=SVGGraphicsElement.prototype.getBBox;
       SVGGraphicsElement.prototype.getBBox=function(){bboxCalls++;return bbox.call(this);};
       const rect=Element.prototype.getBoundingClientRect;
       Element.prototype.getBoundingClientRect=function(){
-        if(this.id==='gsvg')rectCalls++;return rect.call(this);};""")
-    tasks = long_tasks(client, js, "testNetwork.hot=180;testNetwork.run()", 1.5)
-    # The direct cause is measurable: a frame must not re-measure the cloud
-    # text or the SVG box. Long tasks below are a sanity bound; the acceptance
-    # window is measured separately over 30 settled seconds.
-    assert js("bboxCalls") <= 3
+        if(this.id==='gsvg')rectCalls++;return rect.call(this);};
+      const apply=OrreryMobileNetwork.prototype.applyView;
+      OrreryMobileNetwork.prototype.applyView=function(){views++;return apply.call(this);};""")
+    # Count work, not time: a shared machine changes how long a frame takes,
+    # but not how often the opening animation may measure.
+    js("testNetwork.pause();testNetwork.mode='all';testNetwork.userView=false;testNetwork.map.clear();"
+       "testNetwork.layoutKey='';testNetwork.renderKey='';bboxCalls=rectCalls=views=0;"
+       "testNetwork.update(testNetwork.snapshot)")
+    wait("testNetwork.raf===0", 20)  # at most 150 frames
+    js(FLUSH)
+    assert js("!testNetwork.net.classList.contains('overview')&&document.querySelectorAll('.annot-lab').length===8")
+    assert js("views") > 10
+    assert js("bboxCalls") <= 2 * 8 + 3, js("bboxCalls")  # each label when drawn and when shown, and the clouds
     assert js("rectCalls") <= 4
-    assert all(duration <= 100 for duration in tasks), tasks
+
+    js("bboxCalls=0;testNetwork.userView=true;new Promise(done=>{let i=0;(function pinch(){"
+       "testNetwork.view.k=1+i*.02;testNetwork.applyView();"
+       "requestAnimationFrame(++i<60?pinch:()=>requestAnimationFrame(done));})()})")
+    assert js("bboxCalls") <= 8, js("bboxCalls")
 
 
 def test_resize_drops_the_cached_box_before_reflow(phone):
@@ -191,7 +213,7 @@ def test_graph_shown_after_hidden_measures_the_real_box(phone):
     assert abs(dims[0] - measured[0]) <= 1 and abs(dims[1] - measured[1]) <= 1
 
 
-def test_mail_page_response_reuses_rows_without_long_tasks(phone):
+def test_mail_page_response_reuses_rows(phone):
     client, js, wait, state = phone
     js("OrreryMobileTerminal.close()")
     load(js, state, mail=0, states=0, peer_count=1, machines=True)
@@ -202,12 +224,15 @@ def test_mail_page_response_reuses_rows_without_long_tasks(phone):
     js("testNetwork.pause();document.querySelector('[data-view=activity]').click()")
     wait("document.querySelector('#activity').hidden===false&&document.querySelectorAll('#events article').length===40", 12)
     js("new Promise(r=>setTimeout(r,1200))")
-    install(js, client)
-    js("window.savedMailRow=document.querySelector('#events article')")
-    # A second /view/mail response carries the same events; the re-opened view
-    # bypasses the page's 9s refresh guard so the fetch really runs again.
+    install(js)
+    js("window.savedMailRows=[...document.querySelectorAll('#events article')]")
+    # A second /view/mail response carries the same events and a new one; the
+    # re-opened view bypasses the page's 9s refresh guard so the fetch really runs again.
+    state['mail_page'] = [dict(state['mail_page'][0], key='f' * 32,
+                               event_at=state['mail_page'][0]['event_at'] + 120), *state['mail_page']]
     action = ("(()=>{const now=Date.now;Date.now=()=>now()+10000;"
               "document.querySelector('[data-view=activity]').click();Date.now=now;})()")
-    assert long_tasks(client, js, action, 1.0) == []
-    assert js("document.querySelectorAll('#events article').length") == 40
-    assert js("document.querySelector('#events article')===savedMailRow")
+    one = work(js, wait, action, "work.rows>0")
+    assert one['rows'] == 1 and one['measured'] == 0 and one['made'] <= SMALL + 30, one
+    assert js("[...document.querySelectorAll('#events article')].slice(1).every((row,i)=>row===savedMailRows[i])")
+    assert js("document.querySelectorAll('#events article').length") == 41

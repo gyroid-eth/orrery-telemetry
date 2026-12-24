@@ -40,6 +40,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/` | optional `?embed=1` | dashboard HTML |
 | GET | `/api/version` | なし | `{name, version, api, session_action_revision, resume_target_proof, effort_change, connection_efforts, machine_resources, scope_mode, mail_instance_id?}` |
 | GET | `/api/spawn-names` | なし | name / dir / provider catalog |
+| GET | `/api/model-load` | `name`（任意） | `name` あり: その子が待つモデル `{supported, load}`。なし: 読み込み中のモデル `{loads}`。鍵の要らない Local の接続だけ |
 | GET | `/api/name-status` | `name` | exact identity status |
 | GET | `/api/suggest-name` | `scientist` | verified `Adjective-Scientist`（要求形。実登録名は register 応答の read-back が正） |
 | GET | `/api/fs/dirs` | optional `path` | root-scoped child directories |
@@ -50,7 +51,8 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/peer-snapshot` | なし | 接続コンピューター・エージェント・メッセージと `parent_party`（API 73） |
 | GET / POST | `/api/computer-use` | operator capability | [起動世代の権限](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | なし | `{ok, agent}`（1人分の会話の記録の binding、API 36） |
-| GET | `/api/graph` | `days`, `all`, `similarity`, `similar_to` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
+| POST | `/api/switch` | JSON | 同じ名前のまま別のプロバイダーで続ける |
+| GET | `/api/graph` | `days`, `all`, `reader`, `similarity`, `similar_to` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
 | GET | `/api/history` | `session`, `limit` | transcript events |
 | GET | `/api/agent-history` | `name` または `names`, `hours`, `include_pane_states` | agent event timeline |
 | GET | `/api/edge-messages` | `a`, `b`, `limit` | 二者間 messages |
@@ -64,7 +66,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/portrait` | `name`, `hi` | PNG または fallback SVG |
 | GET | `/assets/<file>` | `.svg` / `.png` の basename | static asset |
 | POST | `/api/jump` | `{session, open?, model?, base?, tools?, resume_expected?}` | open / focus / resume action |
-| POST | `/api/exit` | `{session}` | graceful exit action |
+| POST | `/api/exit` | `{session}` | graceful exit action。`interrupt:false` は dsh・Hermes の作業を中断せず、作業中なら断ります |
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | 接続先の role を保存または解除（API 73） |
@@ -556,6 +558,7 @@ response（`?usage=1` なし）:
  "history_session_id":"…","history_receipt_ts":"…","history_workspace":null}}
 ```
 
+- 別のプロバイダーから替わった agent には、前の会話の一覧 `past_conversations` が付きます（古い順。`id` と、上と同じ binding の項目）
 - `?usage=1` が無い時は従来の項目だけを返し、会話全体は読みません。API 56 から `history_workspace` が加わり、確認済みの Antigravity の作業フォルダがなければ `null` になります。各 field の意味は [会話の記録の binding](#会話の記録の-bindinglegacyapi-35) と同じです
 - `?usage=1` を付けた時だけ、`efficient_file_io` と `usage` を追加します（`/api/agents` には追加しません）。
   - `efficient_file_io`: 子の起動時の選択（`true` / `false`）。未記録・standalone・読めない時は `null`
@@ -567,6 +570,8 @@ response（`?usage=1` なし）:
 - 利用者は `api` が 36 以上のときだけ使い、`agent_unavailable` 以外の失敗（他の 404・5xx・通信の失敗）や古い dashboard では、従来の `/api/agents?scope=live` で確かめてください
 
 ## GET `/api/graph`
+
+`reader=1` はスマホの中継用です。スマホが使わない `edges`、行ごとの `act`、停止中の行の再開の可否を調べないので、これらは空・0・無しの事があります。ほかの項目は同じです。
 
 `similarity=1` は応答に `similarity` を追加します。`similarity=only` は同じ `similarity` 項目だけを返します。どちらも試験用の `agentstack-selftest` を比較対象から除きます。`eligible` は比較できる稼働中の名前、`pairs` は正の値がある組の `[名前, 名前, コサイン類似度]`、`version` は同じ結果を再利用するための文字列です。`eligible` にある 2 体の組が `pairs` に無ければ、値は 0 です。空の説明など比較できない相手には値がありません。通常の取得と `spawn_only=1` では計算しません。
 
@@ -812,6 +817,21 @@ overlay、高解像度 bundle、64px bundle の順で PNG を探します。安�
 - Codex は、古いモデルを指定すると新しいモデルを勧める画面を出し、選ぶまで待つことがあります
 - dsh の端末の下の行は、次に再開するまで前のモデル名のままです
 
+### 別のプロバイダーで続ける
+
+`agentstack-resume <名前> --provider <プロバイダー> --model <モデル>` で、同じ名前・親・Mail・作業フォルダのまま、別のプロバイダーで会話を続けます。dsh と Hermes は `--harness` も付けます。`--message` は次に伝える文、`--check-only` は渡す量と変わる物を見るだけです。開いている agent は自動で閉じます。命令は cockpit（既定 8791、`AGENTSTACK_COCKPIT_PORT` で変更）が受けます。
+
+- 同じハーネスの同じプロバイダーでモデルだけを替え、会話が新しいモデルの窓の 80% までに収まるときは、同じ会話をそのまま開き直します。会話は全部残ります（応答の `whole` が `true`）。会話の長さか窓の大きさが分からないときは、次の抜粋を使います
+- それ以外では、次のモデルに、最初のメッセージ、親から届いた最初の Mail、新しいメッセージの順に、窓の 20%（上限 90 KB）まで渡します。鍵らしい文字は `[hidden]` に替えます。残りは `orrery-find --agent <名前>` で読めます
+- `changes` に変わる物が出ます。`reservations` はファイルの予約が外れる、`tools` は選んだ道具が付かない、`no_approval` は操作の前に確認しない（Claude Code に替えるときは、その PC の設定によっては確認しない）、`no_sandbox` は今ある sandbox が外れるか、外れるかもしれない、`message_unconfirmed` は替わった後に文が届いたか確かめられない（全部残すときだけ）。命令は、確認や sandbox が外れるとき、画面と同じ `No approval prompts`・`No sandbox` を別の 1 行に出します
+- 確認する agent か sandbox のある agent を dsh に替えるときは、Workspace の設定で起動します
+- 画面と命令は、先に `check_only` で確かめ、その答えの `seen` を本要求に付けます。`seen` が無いか、会話・起動・替える先・`changes`・`whole` が確かめた時と違えば、何も閉じずに断ります。件数だけが違うときは、断る答えに `count_only:true` と新しい `seen` が付き、それで送り直せます
+- 起動に失敗したときは、元の会話で開き直します。元の会話の記録は書き換えません
+- 作業中の agent と、書きかけの文がある agent は、閉じずに断ります。作業は中断しません
+- 常駐の agent と、会話の記録を確かめられない agent は替えられません
+
+`POST /api/switch` はこの処理の中の「起動」だけを受け持ちます。`session`、`history_session_id`、起動先（`/api/spawn` と同じ `provider`・`harness`・`model`・`effort`・`url_index`・`url_key`・`dsh_approval_mode`）、`task`、`past`（渡す会話の配列）を受け取ります。`url_index` だけを渡すと、対応する `url_key` を補います。`whole:true` は同じ会話を開き直し、`task` を文として送って `arrived` を返します。`check_only:true` は起動せず、`{ok, changes, past, request, window, same, held}` を返します。`request` は親から本人に宛てた最初の Mail（`sender`・`subject`・`body`）で、無ければ `null` です。`same` は同じ会話を開き直せること、`held` は `held` で渡したモデルの窓です。閉じていない agent は断ります。
+
 ### API 83 の承認設定
 
 **新しい dsh は設定がなければ Full access で起動します。** OS ユーザーの権限で作業フォルダ外にも書き込めます。制限するには New Agent で Workspace を選ぶか、env.sh に `AGENTSTACK_DSH_APPROVAL_MODE=workspace-write` を設定します。既存の会話は保存値を維持し、古い記録に値がなければ Workspace を使います。Hermes の既定は変わりません。
@@ -936,7 +956,7 @@ request:
 
 Peer Mail の `GET /v1/agents` とダッシュボードの `GET /api/peer-snapshot` は、親の参照がある子の行に `parent_party` を返します。`{"name":"ParentAgent","machine_id":"peer-node-b"}` の `name` と `machine_id` は、snapshot 内の親の行の同名フィールドに対応します。同じコンピューターの親にもこの形を使います。
 
-`GET /api/peer-snapshot` は、接続先の名簿の取得が時間切れになっても、最後に取得してから 10 秒までは前の名簿を接続中として返し、3 秒後から取り直します。認証エラーや接続拒否はすぐに反映します。
+`GET /api/peer-snapshot` は、接続先の名簿の取得が時間切れになっても、最後に取得してから 10 秒までは前の名簿を接続中として返し、3 秒後から取り直します。接続はできて返事だけが遅い時は、返事を 8 秒まで待ち、その間も接続中（`state: connected`）のままです。8 秒でも返事がなければ、15 秒空けて聞き直し、最後の返事から 45 秒を過ぎた後の頼みにも返事がなければ `degraded` にします。名簿が 10 秒より古くなると `directory_stale: true` が付き、宛先の確認には使えません。認証エラーや接続拒否はすぐに反映します。
 
 `POST /api/peer-relay/<machine>/api/agent-role` の `<machine>` は対象行の `peer_id` です。手元のダッシュボードの loopback から `{"name":"WorkerAgent","role":"reviewer"}` を JSON で送ると、Peer Mail の mTLS 経由で相手のダッシュボードが role を保存します。空文字で role を解除でき、group と task は保持されます。成功時は HTTP 200 と `/api/annotate` と同じ `annot` または `removed` を返します。対象が見つからない場合は HTTP 404、loopback 外の要求は HTTP 403 です。
 

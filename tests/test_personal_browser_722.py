@@ -493,7 +493,7 @@ def test_wsl_picker_and_mcp_share_socket_probe_and_invalidation(monkeypatch):
     from dashboard import wsl_anchor
 
     monkeypatch.setattr(server, "_is_wsl", lambda: True)
-    monkeypatch.setattr(wsl_anchor, "_interop_selection", None)
+    monkeypatch.setattr(wsl_anchor, "_interop_selections", {})
     probes = []
 
     def probe(run_dir, inherited, env, *, interactive):

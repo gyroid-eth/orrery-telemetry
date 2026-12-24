@@ -128,8 +128,8 @@ def test_dsh_exit_picker_ignores_stale_text_outside_the_box():
 
 
 @pytest.mark.parametrize('race, attempts, accepted', [
-    ('none', 1, True), ('unchanged', 1, False), ('resize', 2, True),
-    ('changed-choice', 1, False), ('twice', 2, False), ('unknown', 1, False),
+    ('none', 1, True), ('repaint', 2, True), ('resize', 2, True),
+    ('changed-choice', 1, False), ('always', None, False), ('unknown', 1, False),
 ])
 def test_dsh_exit_enter_is_sent_only_with_current_picker_generation(tmp_path, monkeypatch, race, attempts, accepted):
     """The first attempt pastes /exit, confirms the boxed picker, and sends Enter."""
@@ -156,7 +156,7 @@ def test_dsh_exit_enter_is_sent_only_with_current_picker_generation(tmp_path, mo
                 metadata, screen = picker_metadata, with_picker
             else:
                 metadata, screen = empty_metadata, empty
-            resized = keys and race in ('resize', 'twice', 'changed-choice')
+            resized = keys and race in ('resize', 'always', 'changed-choice')
             if resized and race == 'changed-choice':
                 screen = [line.replace('❯ exit', '❯ exi') for line in screen]
             reply = capture_reply(args, metadata, screen, width=121 if resized else 120)
@@ -168,7 +168,7 @@ def test_dsh_exit_enter_is_sent_only_with_current_picker_generation(tmp_path, mo
             keys.append(args[4])
             if race == 'unknown':
                 return subprocess.CompletedProcess(args, 1, '', '')
-            if race != 'none' and (len(keys) == 1 or race == 'twice'):
+            if race != 'none' and (len(keys) == 1 or race == 'always'):
                 return subprocess.CompletedProcess(args, 0, submission['KEY_REFUSED'] + '\n', '')
             state['entered'] = True
         return subprocess.CompletedProcess(args, 0, '', '')
@@ -180,15 +180,15 @@ def test_dsh_exit_enter_is_sent_only_with_current_picker_generation(tmp_path, mo
     error, interrupted = runtime['submit_terminal_exit'](
         command, lambda: True, pane, on_refusal=lambda reason, frame: reasons.append((reason, frame)))
     assert not interrupted and state['pasted']
-    assert len(keys) == attempts
-    if attempts == 2:
+    assert len(keys) == attempts if attempts else len(keys) > 2
+    if race == 'resize':
         assert keys[0] != keys[1]
     assert state['entered'] is accepted
     if not accepted:
         assert error == runtime['EXIT_COMMAND_UNCONFIRMED']
         (reason, captured), = reasons
         assert reason == ('enter_failed' if race == 'unknown' else 'screen_changed_before_key')
-        if race in ('changed-choice', 'twice'):
+        if race in ('changed-choice', 'always'):
             assert captured['width'] == 121
             return
         assert captured['ansi'].splitlines() == with_picker

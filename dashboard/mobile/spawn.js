@@ -14,6 +14,7 @@
   const folderStatus = $('spawn-folder-status'), folderUse = $('spawn-folder-use'), folderRetry = $('spawn-folder-retry');
   const folderLocations = $('spawn-folder-locations'), folderTrail = $('spawn-folder-trail');
   const folderSearchField = $('spawn-folder-search-field');
+  const switchFoot = $('spawn-switch'), switchUse = $('spawn-switch-use');
   const settings = $('spawn-settings'), modelChip = $('spawn-model-chip');
   const modelName = $('spawn-model-name'), effortMark = $('spawn-model-effort');
   const computer = $('spawn-computer'), browser = $('spawn-browser');
@@ -171,6 +172,8 @@
   let catalog, route, selection, receipt = '', submitting = false, timer = 0, catalogRequest;
   let folderBrowse, folderMatches, folderRequest, folderTimer, folderRetryAction;
   let folderRootsOpen = false;
+  let picking = null;
+  let pickerProvider = '';
   let machines = [], machineSlug = '', launchMachine = '', lastResult = null;
 
   try {
@@ -294,7 +297,7 @@
       closeFolderPicker();
       if (computerMenu.matches(':popover-open')) computerMenu.hidePopover();
       if (browserMenu.matches(':popover-open')) browserMenu.hidePopover();
-      if (settings.open) settings.close();
+      if (settings.open && !picking) settings.close();
       for (const control of selects.values()) control?.close();
       dismissToolHelp();
     }
@@ -382,14 +385,43 @@
     return replacement?.index ?? choices[0];
   }
 
+  function matchCurrentModel(group) {
+    const raw = typeof picking?.model === 'string' ? picking.model.trim() : '';
+    const wanted = raw.toLowerCase();
+    if (!wanted || !modelGroups.has(picking?.family)) return undefined;
+    const indices = [...group.current, ...group.older];
+    const exact = indices.find(index => catalog.models[index].model === raw)
+      ?? indices.find(index => {
+        const item = catalog.models[index];
+        return item.model.toLowerCase() === wanted || item.label?.toLowerCase() === wanted;
+      });
+    if (exact !== undefined) return exact;
+    return indices.find(index => {
+      const item = catalog.models[index];
+      const base = item.label?.replace(/ \(per-effort\)$/, '').toLowerCase();
+      const prefix = base + '-';
+      return base && wanted.startsWith(prefix)
+        && item.harnesses.some(route => route.efforts?.some(level => level.toLowerCase() === wanted.slice(prefix.length)));
+    });
+  }
+
+  const modelLoads = window.OrreryModelLoad?.list(modelList, () => request('/view/model-load'));
   function renderModels() {
-    const group = modelGroups.get(providerFor(selectedModel()));
+    const selected = selectedModel();
+    const group = modelGroups.get(selected ? providerFor(selected) : pickerProvider);
+    if (!group) {
+      modelList.replaceChildren();
+      modelList.setAttribute('aria-label', 'Models');
+      modelEmpty.hidden = false;
+      return;
+    }
     const query = modelSearch.value.trim().toLowerCase();
     const list = document.createDocumentFragment();
     const overflow = !query && group.older.length ? document.createElement('details') : null;
     if (overflow) {
       overflow.className = 'spawn-model-overflow';
       overflow.open = group.older.includes(modelIndex);
+      if (picking) overflow.addEventListener('toggle', () => paintSwitchChoice(chosenRoute(), selectedModel()));
       const summary = document.createElement('summary');
       summary.textContent = `More models (${group.older.length})`;
       overflow.append(summary);
@@ -419,6 +451,10 @@
         detail.textContent = source;
         row.append(detail);
       }
+      if (item.locality === 'local' && !catalog.machine && Number.isInteger(item.url_index)) {
+        row.dataset.load = JSON.stringify([item.provider, item.url_index, item.model]);
+        row.dataset.unloaded = item.unloaded ? '1' : '';
+      }
       const target = overflow && position >= group.current.length ? overflow : list;
       target.append(row);
     }
@@ -427,13 +463,14 @@
     modelEmpty.hidden = list.childElementCount !== 0;
     modelList.replaceChildren(list);
     modelList.scrollTop = 0;
+    modelLoads?.paint();
   }
 
   function renderProviders() {
     const order = [...providerOrder.filter(key => modelGroups.has(key)),
       ...[...modelGroups.keys()].filter(key => key !== 'local' && !providerOrder.includes(key))];
     if (modelGroups.has('local')) order.push('local');
-    const current = providerFor(selectedModel());
+    const current = selectedModel() ? providerFor(selectedModel()) : pickerProvider;
     const fragment = document.createDocumentFragment();
     for (const key of order) {
       const group = modelGroups.get(key);
@@ -456,7 +493,8 @@
         tab.textContent = group.label;
       }
       tab.onclick = () => {
-        if (key === providerFor(selectedModel())) return;
+        if (key === (selectedModel() ? providerFor(selectedModel()) : pickerProvider)) return;
+        pickerProvider = key;
         providerTabs.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false');
         tab.setAttribute('aria-pressed', 'true');
         modelIndex = defaultModelFor(group);
@@ -643,6 +681,7 @@
         destination.hidden = !message;
       }
     }
+    if (picking) paintSwitchChoice(next, item);
     reviewButton.disabled = !task.value.trim() || !next || next.launch_blocked || !chosenFolder()
       || (next.effort_required && !effort.value)
       || (browserMode === 'personal' && personalBrowserStatus(next)?.unavailable === true)
@@ -661,7 +700,12 @@
     syncComputer(next, changed);
     syncBrowser(next, changed);
     route = key;
-    const previous = effort.value;
+    let previous = effort.value;
+    if (picking && picking.effortIndex !== modelIndex) {
+      // The agent's own model starts on the effort it has now, any other model on that model's default.
+      previous = modelIndex === picking.currentIndex ? picking.effort : '';
+      picking.effortIndex = modelIndex;
+    }
     const entries = next.efforts.map(value => [value, effortLabel(value)]);
     const first = next.effort_required ? 'Choose effort' : 'Default';
     fill(effort, [['', first], ...entries]);
@@ -674,8 +718,17 @@
   }
 
   function updateModel() {
-    const choices = selectedModel().harnesses;
-    const previous = harness.value;
+    const item = selectedModel();
+    if (!item) {
+      harness.replaceChildren();
+      $('spawn-harness-field').hidden = true;
+      $('spawn-effort-field').hidden = true;
+      canReview();
+      if (settings.open) positionModelSheet();
+      return;
+    }
+    const choices = item.harnesses;
+    const previous = picking?.harness || harness.value;
     fill(harness, choices.map(item => [item.id, item.label]));
     const selected = choices.find(item => item.id === previous) || choices.find(item => item.default) || choices[0];
     harness.value = selected.id;
@@ -999,15 +1052,16 @@
     const targetMachine = machineSlug;
     try {
       const next = await request(machinePrefix(targetMachine), {signal:controller.signal});
-      if (catalogRequest !== controller || !sheet.open || targetMachine !== machineSlug) return;
+      if (catalogRequest !== controller || !(sheet.open || picking) || targetMachine !== machineSlug) return;
       if (!next.models?.length || !next.directories?.length) {
         show('result', 'No available models or launch directories.');
         resultButton('Retry', loadCatalog);
         return;
       }
-      const previousModel = catalog ? selectedModel() : undefined;
+      const previousModel = catalog && !picking ? selectedModel() : undefined;
       const previousDir = catalog ? chosenFolder()?.path : undefined;
       catalog = {...next, machine:targetMachine};
+      modelLoads?.forget();
       paintEgoReason();
       folderChoices.clear();
       for (const [index, item] of catalog.directories.entries()) folderChoices.set(index, {...item, index});
@@ -1017,8 +1071,15 @@
         && item.model === previousModel.model && item.url_index === previousModel.url_index);
       const restoreDir = previousDir && [...folderChoices.values()].find(item => item.path === previousDir);
       buildModelGroups();
-      const defaultProvider = providerFor(catalog.models.find(item => item.default) ?? catalog.models[0]);
-      modelIndex = restoreModel >= 0 ? restoreModel : defaultModelFor(modelGroups.get(defaultProvider));
+      const currentProvider = modelGroups.has(picking?.family) ? picking.family : '';
+      pickerProvider = currentProvider;
+      if (picking) {
+        modelIndex = currentProvider ? matchCurrentModel(modelGroups.get(currentProvider)) ?? -1 : -1;
+        picking.currentIndex = modelIndex;
+      } else {
+        const defaultProvider = providerFor(catalog.models.find(item => item.default) ?? catalog.models[0]);
+        modelIndex = restoreModel >= 0 ? restoreModel : defaultModelFor(modelGroups.get(defaultProvider));
+      }
       if (restoreDir) directory.value = String(restoreDir.index);
       renderProviders();
       paintFolderSelection();
@@ -1027,6 +1088,10 @@
       updateModel();
       show('editor');
     } catch (error) {
+      if (picking && catalogRequest === controller) {
+        modelNotice.textContent = 'Models are unavailable right now.';
+        modelNotice.hidden = false;
+      }
       if (catalogRequest !== controller || !sheet.open) return;
       const disabled = error.message === 'launch_disabled';
       if (disabled) entry.hidden = true;
@@ -1191,7 +1256,7 @@
   });
   function positionModelSheet() {
     if (!settings.open) return;
-    const anchor = modelChip.getBoundingClientRect();
+    const anchor = (picking?.anchor || modelChip).getBoundingClientRect();
     const {width, height} = settings.getBoundingClientRect();
     const viewport = window.visualViewport;
     const visibleLeft = viewport?.offsetLeft ?? 0;
@@ -1211,6 +1276,7 @@
     modelSearch.value = '';
     renderModels();
     settings.showModal();
+    modelLoads?.open();
     modelChip.setAttribute('aria-expanded', 'true');
     const anchor = positionModelSheet();
     if (matchMedia('(max-width: 720px), (prefers-reduced-motion: reduce)').matches || !settings.animate) return;
@@ -1234,13 +1300,58 @@
     const {left, right, top, bottom} = settings.getBoundingClientRect();
     if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) settings.close();
   });
+  /* The same model sheet, opened for an agent that is already running. Only Use keeps the choice. */
+  function switchChoiceShown() {
+    const checked = modelList.querySelector('input[name="spawn-model-choice"]:checked');
+    return Boolean(checked && checked.value === String(modelIndex) && !checked.closest('details:not([open])'));
+  }
+  function paintSwitchChoice(next, item) {
+    const key = item && providerFor(item);
+    const left = machineSlug ? null : window.OrreryMobileUsage?.remaining({gemini:'antigravity', deepseek:'dsh'}[key] || key);
+    switchFoot.firstElementChild.textContent = Number.isFinite(left) ? Math.round(left) + '% left' : '';
+    switchUse.disabled = !next || !switchChoiceShown() || next.launch_blocked || next.effort_required && !effort.value;
+  }
+  function pickModel(options) {
+    if (sheet.open || settings.open) return;
+    picking = {...options, saved:[catalog, modelIndex, machineSlug], savedEffort:effort.value, savedHarness:harness.value};
+    machineSlug = options.machine || '';
+    catalog = undefined;
+    providerTabs.replaceChildren();
+    modelList.replaceChildren();
+    modelNotice.hidden = true;
+    switchUse.disabled = true;
+    switchFoot.hidden = false;
+    settings.classList.add('is-switching');
+    settings.showModal();
+    resizeLaunch();
+    positionModelSheet();
+    loadCatalog();
+  }
+  switchUse.onclick = () => {
+    const item = selectedModel(), next = chosenRoute(), {choose} = picking;
+    if (!item || !next || !switchChoiceShown()) return;
+    settings.close();
+    choose({label:modelLabel(item), family:providerFor(item), value:{provider:item.provider, model:item.model, harness:next.id,
+      ...(effort.value ? {effort:effort.value} : {}), ...(Number.isInteger(item.url_index) ? {url_index:item.url_index} : {})}});
+  };
+  window.OrreryMobileModelPicker = Object.freeze({open:pickModel});
   settings.addEventListener('close', () => {
+    if (picking) {
+      catalogRequest?.abort();
+      [catalog, modelIndex, machineSlug] = picking.saved;
+      fill(effort, [[picking.savedEffort, '']]);
+      fill(harness, [[picking.savedHarness, '']]);
+      picking = null;
+      pickerProvider = '';
+      switchFoot.hidden = true;
+      settings.classList.remove('is-switching');
+    }
     selects.get(harness)?.close();
     modelChip.setAttribute('aria-expanded', 'false');
     if (sheet.open && !editor.hidden) modelChip.focus({preventScroll:true});
   });
   function resizeLaunch() {
-    if (!sheet.open) return;
+    if (!sheet.open && !settings.open) return;
     const viewport = window.visualViewport;
     const height = viewport?.height ?? innerHeight;
     const bottom = Math.max(0, innerHeight - height - (viewport?.offsetTop ?? 0));
@@ -1281,8 +1392,14 @@
       if (available()) control.setAttribute('aria-expanded', String(menu.matches(':popover-open')));
     });
   }
-  modelSearch.oninput = renderModels;
-  harness.onchange = updateRoute;
+  modelSearch.oninput = () => {
+    renderModels();
+    if (picking) paintSwitchChoice(chosenRoute(), selectedModel());
+  };
+  harness.onchange = () => {
+    if (picking) picking.harness = harness.value;
+    updateRoute();
+  };
   directory.onchange = () => {
     paintFolderSelection();
     syncBrowser(chosenRoute());

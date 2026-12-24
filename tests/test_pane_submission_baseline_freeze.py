@@ -325,14 +325,14 @@ def submit(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("update,again,attempts,result,waits", [
-    ({"width": 60}, False, 1, "unknown", ["screen_changed_before_key"]),
+    ({"width": 60}, False, 2, "sent", []),
     ({}, False, 2, "sent", []),
-    ({}, True, 2, "unknown", ["screen_changed_before_key"]),
+    ({}, True, 3, "sent", []),
     ({"generation": ""}, False, 1, "unknown", ["completion_generation_unavailable"]),
     ({"generation": None}, False, 1, "unknown", ["completion_generation_unavailable"]),
     ({"changed": True}, False, 1, "unknown", ["pane_changed"]),
 ])
-def test_refused_exit_retries_once_only_on_proven_resize(submit, update, again, attempts, result, waits):
+def test_refused_exit_verifies_the_same_draft_and_retries(submit, update, again, attempts, result, waits):
     picker = agy_single_slash("/exit")
     resized = dict(picker, generation="11", width=61)
     resized.update(update)
@@ -344,6 +344,19 @@ def test_refused_exit_retries_once_only_on_proven_resize(submit, update, again, 
     assert (outcome, reasons) == (result, waits)
     assert effects == ["load-buffer", "paste-buffer", *(["if-shell C-m"] * attempts), "delete-buffer"]
     assert trace.count(("submit", "C-m:failed")) == attempts - (result == "sent")
+
+
+@pytest.mark.parametrize("rows", [
+    ["────────────────────", "> /exit when you are done", "────────────────────", "? for shortcuts    auto"],
+    ["Do you want to run this command?", "> 1. Yes", "  2. No", "↑/↓ Navigate · enter Select"],
+], ids=["person-typed", "approval"])
+def test_a_refused_key_is_never_tried_on_another_draft_or_question(submit, rows):
+    picker = agy_single_slash("/exit")
+    changed = {"meta": ["1", "0", str(len(rows[1])), "1", "agy"], "lines": rows, "generation": "11"}
+    outcome, reasons, effects, _ = submit(
+        "/exit", picker, [("orrery-pane-key-state-changed\n", changed)], discard_unsubmitted=True)
+    assert (outcome, reasons) == ("unknown", ["screen_changed_before_key"])
+    assert effects == ["load-buffer", "paste-buffer", "if-shell C-m", "delete-buffer"]
 
 
 def test_empty_pane_after_prior_enter_remains_unconfirmed(submit):

@@ -270,9 +270,12 @@ def project_agent(row, *, retain_decode_at=False, codex_catalog=None):
     result = {'name': name(row.get('name')), 'provider': provider, 'model': model,
             'locality': locality, 'running': running, 'retired': retired,
             'state': state, 'act_state': act,
+            **({'usage_limit': True} if act == 'stalled' and row.get('stall_reason_code') == 'usage_limit' else {}),
             'ctx_used': number(row.get('ctx_used'), maximum=100) if running is True else None,
             # HTTP observation time does not prove a context sampling time.
             'context_sampled_at': None, 'last_active': number(row.get('last_active'))}
+    if row.get('terminal') is False and row.get('lifecycle') == 'persistent':
+        result['terminal'] = False
     # Harness and effort are the model facts the desktop card already shows.
     # A harness outside the known kinds, or an effort the card would reject,
     # is dropped rather than replaced: a harness without effort shows none.

@@ -1,0 +1,7 @@
+# Optional phone relay environment. mobile-push-requirements.txt pins it whole, with hashes.
+pywebpush==2.5.0
+# Preserve existing image previews when the phone job selects this Python.
+pillow==13.0.0
+# The last release with a wheel for Intel Macs. Nothing is built during installation.
+cryptography==48.0.1 ; sys_platform == 'darwin' and platform_machine == 'x86_64'
+cryptography==51.0.1 ; sys_platform != 'darwin' or platform_machine != 'x86_64'

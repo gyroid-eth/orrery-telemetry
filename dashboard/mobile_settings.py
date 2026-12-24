@@ -33,8 +33,9 @@ import tempfile
 import time
 
 try:
-    from dashboard import mobile_relay, mobile_systemd, wsl_anchor
+    from dashboard import mobile_push_install, mobile_relay, mobile_systemd, wsl_anchor
 except ModuleNotFoundError:
+    import mobile_push_install
     import mobile_relay
     import mobile_systemd
     import wsl_anchor
@@ -57,6 +58,7 @@ TAILSCALE_APP = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
 WINDOWS_TAILSCALE = '/mnt/c/Program Files/Tailscale/tailscale.exe'
 COMMAND_TIMEOUT = 5
 START_WAIT = 5.0
+BUSY_WAIT = 12.0
 MIN_PYTHON = (3, 11)
 
 
@@ -210,7 +212,8 @@ def tailscale_bin() -> str | None:
 
 def tailscale_run(argv, *, timeout=COMMAND_TIMEOUT):
     if not mobile_systemd.is_wsl() or not argv[0].lower().endswith('.exe'):
-        return _run(argv, timeout=timeout)
+        env = {**os.environ, 'TAILSCALE_BE_CLI': '1'} if sys.platform == 'darwin' else None
+        return _run(argv, timeout=timeout, env=env)
     try:
         env = wsl_anchor.interop_env()
     except OSError:
@@ -277,20 +280,23 @@ def serve_state(serve: dict, dns_name: str, listen_port: int):
 
 # --- commands -----------------------------------------------------------------
 
-def job_python_missing() -> bool:
-    """True when the installed job's interpreter has been removed."""
+def job_python():
+    """The installed job's interpreter as written there; None without a readable job."""
     if mobile_systemd.uses_systemd():
         try:
-            python = relay_unit().interpreter()
+            return relay_unit().interpreter()
         except (OSError, mobile_systemd.UnitError):
-            return False
-        return python is not None and not os.access(python, os.X_OK)
+            return None
     try:
-        job = plistlib.loads(plist_path().read_bytes())
-        python = job['ProgramArguments'][0]
+        return plistlib.loads(plist_path().read_bytes())['ProgramArguments'][0]
     except (OSError, ValueError, KeyError, IndexError, TypeError, plistlib.InvalidFileException):
-        return False
-    return not (isinstance(python, str) and os.access(python, os.X_OK))
+        return None
+
+
+def job_python_missing() -> bool:
+    """True when the installed job's interpreter has been removed."""
+    python = job_python()
+    return python is not None and not (isinstance(python, str) and os.access(python, os.X_OK))
 
 
 def status() -> dict:
@@ -418,6 +424,11 @@ def apply(change: dict, *, now=None) -> dict:
             return _apply_wsl(change, now)
         except OSError:
             raise SettingsError('systemd_failed') from None
+    with mobile_systemd.locked(home()):
+        return _apply_launchd(change, now)
+
+
+def _apply_launchd(change: dict, now):
     settings = _updated_settings(change, now)
     loaded = job_loaded()
     if 'access' in change and loaded is False and listening(settings['listen_port']):
@@ -469,18 +480,90 @@ def _remove_job():
         pass
 
 
+# --- phone notifications --------------------------------------------------------
+
+def _patiently(change: dict) -> dict:
+    """The person and the notification step may both restart the reader. Take turns."""
+    deadline = time.monotonic() + BUSY_WAIT
+    while True:
+        try:
+            return apply(change)
+        except mobile_systemd.UnitError as exc:
+            if str(exc) != 'mobile_settings_busy' or time.monotonic() >= deadline:
+                raise
+        time.sleep(0.2)
+
+
+def push_pointer() -> Path:
+    return home() / 'mobile-push-runtime.json'
+
+
+def select_push(before: bytes | None = None) -> None:
+    """Let the running reader use the notification parts: one restart, or none if it does already."""
+    python = push_python()
+    if python is None or not load()['access'] or job_loaded() is not True or job_python() == python:
+        return
+    try:
+        now = _patiently({})
+        if not now['settings']['access']:
+            return  # The person turned it off meanwhile. Leave it off.
+        if now['relay']['listening']:
+            print('Restarted the mobile relay with phone notifications')
+            return
+    except (SettingsError, mobile_systemd.UnitError):
+        pass
+    # Phone access matters more than notifications: go back to what worked.
+    if before is None:
+        push_pointer().unlink(missing_ok=True)
+    else:
+        push_pointer().write_bytes(before)
+    _patiently({'access': True})
+
+
+def notifications() -> None:
+    with mobile_push_install.preparing(home()):
+        before = push_pointer().read_bytes() if push_pointer().is_file() else None
+        mobile_push_install.build(home(), sys.executable)
+        select_push(before)
+
+
+def prepare_push() -> None:
+    """Phone access is on: get the notification parts (about 11 MB) without keeping the person waiting."""
+    try:
+        python = push_python()
+        if python and Path(python).parts[-3] == mobile_push_install.current():
+            return
+        logs = home() / 'logs'
+        logs.mkdir(parents=True, exist_ok=True)
+        with open(logs / 'mobile-push.log', 'wb') as log:
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'notifications'],
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                             env={**os.environ, 'AGENTSTACK_HOME': str(home())}, start_new_session=True)
+    except (OSError, SettingsError):
+        pass  # Phone access itself is on. The phone says that notifications are not ready.
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog='agentstack-mobile', description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('status', help='print the settings, the job and the read-only Tailscale state as JSON')
     sub.add_parser('apply', help='read a JSON change on stdin, save it and (re)start or stop the reader')
     sub.add_parser('off', help='stop the reader and turn phone access off')
+    sub.add_parser('notifications', help='get the phone notification parts and let the running reader use them')
+    sub.add_parser('select-notifications', help='let the running reader use parts that are already here')
     args = parser.parse_args(argv)
+    if args.command in {'notifications', 'select-notifications'}:
+        try:
+            notifications() if args.command == 'notifications' else select_push()
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f'phone notifications are not ready: {exc if isinstance(exc, ValueError) else type(exc).__name__}')
+            return 2
+        return 0
     try:
         if args.command == 'status':
             result = status()
         elif args.command == 'off':
-            result = apply({'access': False})
+            result = _patiently({'access': False})
         else:
             raw = sys.stdin.buffer.read(MAX_SETTINGS_BYTES + 1)
             if len(raw) > MAX_SETTINGS_BYTES:
@@ -489,7 +572,9 @@ def main(argv=None) -> int:
                 change = json.loads(raw)
             except ValueError:
                 raise SettingsError('change_invalid') from None
-            result = apply(change)
+            result = _patiently(change)
+            if result['settings']['access']:
+                prepare_push()
     except (SettingsError, mobile_systemd.UnitError) as exc:
         print(json.dumps({'ok': False, 'error': str(exc)}))
         return 2

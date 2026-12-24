@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from mobile_reader_browser import phone, serve_reader  # noqa: F401
+from mobile_reader_browser import phone, serve_reader, wait_until  # noqa: F401
 from test_mobile_ios_reader import webkit  # noqa: F401
 from test_mobile_multiple_images import select as select_images
 from test_mobile_reference_reply import draft as fill, setup, stage
@@ -27,7 +27,7 @@ def test_mobile_promotes_only_the_verified_native_queue_tail(webkit, support, ha
         try:
             page = context.new_page()
             page.goto(url)
-            page.wait_for_function('OrreryMobileTerminal?.inputAvailable()')
+            wait_until(page, 'OrreryMobileTerminal?.inputAvailable()')
             page.evaluate("OrreryMobileTerminal.open('SampleAgent')")
             promote = page.get_by_role('button', name='Send queued message to the current turn')
             active = support and harness == 'codex'
@@ -107,6 +107,68 @@ def assert_steer_disabled(js, reason, *, queue_enabled):
     }})()""") == reason
     js(f"{CURRENT}.click()")
     assert js(f"!{MENU}.hidden")
+
+
+@pytest.mark.parametrize('phone', [dict(steer=True, native_queue=True, commit_state='refused',
+                                      commit_error='steer-unavailable')], indirect=True)
+def test_mobile_steer_queues_once_and_promotes(phone):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0]['harness'] = 'codex'
+    js('OrreryMobileAgents.refresh()')
+    fill(js, 'Check the second example too.')
+    wait(READY)
+    js(f"{TOGGLE}.click(); {CURRENT}.click()")
+    wait("document.querySelector('.terminal-confirm') !== null")
+    js("document.querySelector('.terminal-confirm').click()")
+    wait("document.querySelector('.conversation-queue-promote:not([hidden])') !== null")
+    assert js("document.querySelector('.reader-receipt').textContent.includes('Queued for after this turn')")
+    js("document.querySelector('.conversation-queue-promote').click()")
+    wait("document.querySelector('.conversation-pending').textContent.includes('Sent to the current turn')")
+    assert [body['action'] for op, body in state['calls'] if op == 'queue' and
+            body['action'] in ('queue','promote')] == ['queue','promote']
+
+
+@pytest.mark.parametrize('phone', [
+    dict(steer=True, native_queue=True, commit_state='refused', commit_error='steer-unavailable', harness='claude'),
+    dict(steer=True, native_queue=True, commit_state='refused', commit_error='steer-turn-ended', harness='hermes'),
+], indirect=True)
+def test_mobile_claude_queue_and_finished_hermes_turn(phone):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0]['harness'] = state['harness']
+    js('OrreryMobileAgents.refresh()')
+    fill(js, 'Send once.')
+    wait(READY)
+    js(f"{TOGGLE}.click(); {CURRENT}.click()")
+    wait("!!document.querySelector('.terminal-confirm')")
+    js("document.querySelector('.terminal-confirm').click()")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
+    notice = js("document.querySelector('.reader-receipt').textContent")
+    assert ("Couldn't interrupt · Queued" in notice) == (state['harness'] == 'claude')
+    assert 'after this turn' not in notice
+    assert [body['text'] for op, body in state['calls'] if op == 'queue' and body['action'] == 'queue'] == ['Send once.']
+
+
+@pytest.mark.parametrize('phone', [
+    dict(steer=True, native_queue=True, commit_state='refused', commit_error='steer-unavailable', harness='hermes'),
+    dict(steer=True, native_queue=True, commit_state='refused', commit_error='steer-state-changed'),
+    dict(steer=True, native_queue=True, commit_state='unknown', commit_error='steer-unavailable'),
+    dict(steer=True, native_queue=True, commit_state='refused', commit_error='steer-unavailable',
+         native_queue_outcome='unknown'),
+], indirect=True)
+def test_mobile_no_second_attempt_after_uncertain_input(phone):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0]['harness'] = state.get('harness', 'codex')
+    js('OrreryMobileAgents.refresh()')
+    fill(js, 'Do not repeat.')
+    wait(READY)
+    js(f"{TOGGLE}.click(); {CURRENT}.click()")
+    wait("!!document.querySelector('.terminal-confirm')")
+    js("document.querySelector('.terminal-confirm').click()")
+    wait("!!document.querySelector('.reader-receipt.refused,.reader-receipt.unknown')")
+    attempts = [body for op, body in state['calls'] if op == 'queue' and body['action'] == 'queue']
+    assert len(attempts) == int(state.get('native_queue_outcome') == 'unknown')
+    if attempts:
+        assert not js("!!document.querySelector('.reader-receipt button')")
 
 
 @pytest.mark.parametrize('phone', [dict(steer=True, commit_state='refused')], indirect=True)
@@ -237,7 +299,7 @@ def test_mobile_steer_reviews_once_and_keeps_a_refused_draft(webkit, theme):
                 page.add_init_script("localStorage.setItem('orrery.mobile.theme.v1','light')")
             page.goto(origin)
             assert page.locator('html').get_attribute('data-color-theme') == theme
-            page.wait_for_function("OrreryMobileTerminal?.inputAvailable()")
+            wait_until(page, "OrreryMobileTerminal?.inputAvailable()")
             page.evaluate("OrreryMobileTerminal.open('SampleAgent')")
             field = page.locator('#terminal-text')
             toggle = page.get_by_role('button', name='Send options')
@@ -356,7 +418,7 @@ def test_reader_voice_composer(working):
               };
             """)
             page.goto('https://reader.test/')
-            page.wait_for_function('window.OrreryMobileTerminal?.inputAvailable()')
+            wait_until(page, 'window.OrreryMobileTerminal?.inputAvailable()')
             page.evaluate("OrreryMobileTerminal.open('SampleAgent')")
             field = page.locator('#terminal-text')
             attach = page.locator('#terminal-image-add')
@@ -366,22 +428,31 @@ def test_reader_voice_composer(working):
             options = row.locator('.terminal-options-toggle')
             menu = page.locator('#terminal-send-menu')
             sources = page.locator('#reader-attachment-sources')
-            page.wait_for_function("document.querySelector('#terminal-image-add:enabled')")
+            wait_until(page, "document.querySelector('#terminal-image-add:enabled')")
 
-            def check(draft, active):
+            # The Android app asks this to keep a call on while the screen is off.
+            in_call = """(()=>{const m=document.querySelector('.voice-mic button'),
+              c=document.querySelector('.voice-modes [title=Converse]');
+              return !m||m.title==='Start voice'||c?.getAttribute('aria-pressed')!=='true'?0:
+                m.title==='Continue voice'?2:1})()"""
+
+            def check(draft, active=''):
+                assert page.evaluate(in_call) == (active == 'Call')
                 field.fill('Check audio' if draft else '')
+                call = row.locator('.voice-mic [title=Call]')
+                phone = not (draft or working or active)
                 assert options.is_visible() == (working and draft)
                 assert row.locator('#terminal-stop').is_visible() == (working and not draft)
-                assert row.locator('#terminal-review').is_visible() == (draft or not working)
-                mic = row.locator('.voice-mic button')
-                assert mic.is_visible() == (active or not draft)
-                if mic.is_visible():
-                    name = 'End voice' if active else 'Start voice'
-                    assert mic.get_attribute('title') == mic.get_attribute('aria-label') == name
+                assert row.locator('#terminal-review').is_visible() == (draft or not working and bool(active))
+                assert call.is_visible() == phone
+                mic = row.locator('.voice-mic').get_by_title('End dictation' if active else 'Dictation', exact=True)
+                mics = active == 'Dictation' or not active and not draft
+                assert mic.is_visible() == mics
                 bounds = field.bounding_box()
                 assert bounds['height'] == 44
-                expected = 157 if working and active and draft else 254 if not working and draft and not active else 205
-                assert abs(bounds['width'] - expected) <= 1
+                # The box, then 49 for each more button beside Attach and Send.
+                expected = 254 - 49 * (mics + (working and draft))
+                assert abs(bounds['width'] - expected) <= 1, (bounds['width'], expected, draft, active)
                 if working and draft:
                     options.click()
                     assert menu.is_visible()
@@ -389,20 +460,72 @@ def test_reader_voice_composer(working):
                     assert menu.get_by_text('Current turn', exact=True).is_enabled()
                     options.click()
 
-            check(False, False)
-            check(True, False)
+            check(False)
+            check(True)
             assert attach.get_attribute('title') == attach.get_attribute('aria-label') == 'Attach or start voice'
             attach.click()
-            sources.get_by_role('button', name='Start voice').click()
+            assert sources.get_by_title('Dictation', exact=True).is_visible()
+            sources.get_by_title('Call', exact=True).click()
             page.locator('.voice-status', has_text='Ready').wait_for()
             assert not sources.is_visible()
-            for mode in ('Dictation', 'Converse'):
-                page.get_by_title(mode, exact=True).click()
-                page.locator('.voice-mode', has_text=mode).wait_for()
-                check(False, True)
-                check(True, True)
-            page.get_by_title('End voice').click()
-            check(True, False)
+            check(False, 'Call')
+            check(True, 'Call')
+            page.locator('.voice-dock').get_by_title('Dictation', exact=True).click()
+            page.locator('.voice-mode', has_text='Dictation').wait_for()
+            check(False, 'Dictation')
+            check(True, 'Dictation')
+            page.locator('.voice-dock').get_by_title('Call', exact=True).click()
+            page.wait_for_timeout(600)
+            page.get_by_title('End call').click()
+            check(True)
+            if not working:
+                # The phone takes the place of Send. A second press there does not call.
+                field.fill('')
+                call = row.locator('.voice-mic [title=Call]')
+                assert call.is_visible() and call.is_disabled()
+                playwright.expect(call).to_be_enabled()
+                # After a call the phone is back in its place at once, not at the next poll.
+                place = call.bounding_box()['x']
+                call.click()
+                page.locator('.voice-status', has_text='Ready').wait_for()
+                page.wait_for_timeout(600)
+                assert page.evaluate('''()=>{document.querySelector('.voice-dock [title="End call"]').click();
+                  return document.querySelector('.reader-input-row .voice-call').getBoundingClientRect().x}''') == place
+                playwright.expect(call).to_be_enabled()
+                # Send to a resting agent. Its work shows up later and Stop takes the
+                # phone's place: a finger on its way to the phone must not stop that work.
+                field.fill('Check audio')
+                row.locator('#terminal-review').click()
+                page.locator('.terminal-confirm').click()
+                call.wait_for()  # Hidden, but not disabled, while the message is on its way.
+                playwright.expect(call).to_be_enabled()
+                # The receipt leaves after a while and the row is built again: same phone, no new wait.
+                page.evaluate('''()=>{window.dimmed=0;const look=()=>{
+                  const phone=document.querySelector('.reader-input-row .voice-call');
+                  if(!phone||phone.disabled)window.dimmed++;window.looking=requestAnimationFrame(look)};look();
+                  window.oldRow=document.querySelector('.reader-input-row')}''')
+                wait_until(page, '!window.oldRow.isConnected')
+                page.wait_for_timeout(200)
+                assert page.evaluate('cancelAnimationFrame(window.looking),window.dimmed') == 0
+                box, stop = call.bounding_box(), row.locator('#terminal-stop')
+                stops = lambda: sum(op == 'interrupt' for op, _ in state['calls'])  # noqa: E731
+                press = lambda: page.touchscreen.tap(box['x'] + 22, box['y'] + 22)  # noqa: E731
+                state['snapshot']['agents'][0]['act_state'] = 'work'
+                page.evaluate('OrreryMobileAgents.refresh()')
+                stop.wait_for()
+                assert stop.bounding_box() == box
+                press()
+                press()
+                page.wait_for_timeout(100)
+                assert not stops() and stop.is_disabled()
+                playwright.expect(stop).to_be_enabled()
+                press()
+                page.wait_for_timeout(300)
+                assert stops() == 1
+                state['snapshot']['agents'][0]['act_state'] = 'idle'
+                page.evaluate('OrreryMobileAgents.refresh()')
+                stop.wait_for(state='hidden')
+                field.fill('Check audio')
             if working:
                 options.click()
                 field.fill('   ')

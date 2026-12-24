@@ -402,7 +402,7 @@ def test_similarity_is_opt_in_and_shares_graph_cache(http, monkeypatch):
     nodes = [dict(name=name, task="図の作成", running=True) for name in ("One", "Two")]
     nodes.append(dict(name="Internal", task="図の作成", running=True, program="agentstack-selftest"))
 
-    def graph(days, show_all, spawn_only):
+    def graph(days, show_all, spawn_only, reader):
         calls.append(spawn_only)
         return {"nodes": [] if spawn_only else nodes, "edges": [], "spawn": []}
 

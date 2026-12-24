@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -457,6 +458,62 @@ def test_spawn_requires_live_profile_and_explains_probe_failure(wsl_ego, monkeyp
     assert server._spawn_tools_args(_ego_spec(), "claude", False, "")[1].startswith("ego_timeout:")
 
 
+def test_roster_does_not_wait_for_windows(wsl_ego, monkeypatch):
+    _, anchor, socket, _ = wsl_ego
+    now, answer, desktop, looks = [1000.0], threading.Event(), [], []
+
+    def interop_env(*, interactive=False):
+        looks.append(1)
+        assert answer.wait(10)
+        if not desktop:
+            raise OSError("no desktop")
+        return {**os.environ, "WSL_INTEROP": str(socket)}
+
+    anchor["interop_env"] = interop_env
+    monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
+    monkeypatch.setattr(server, "_child_sandbox_mode", lambda: "off")
+    monkeypatch.setattr(server.codex_models, "read_launcher_setting", lambda key, **_: None)
+    monkeypatch.setattr(child_tools, "native_codex_config", lambda **_: {})
+    monkeypatch.setattr(child_tools, "_windows_browser_npx", lambda: {"command": "/fixture/node.exe", "args": []})
+    monkeypatch.setattr(child_tools.subprocess, "run",
+                        lambda argv, **_: subprocess.CompletedProcess(argv, 0, "ego-browser 1.2.3\r\n", ""))
+    monkeypatch.setattr(server, "_managed_personal_catalog", lambda *args, **kwargs: {"status_by_harness": {}})
+    monkeypatch.setattr(server, "_WSL_BROWSER_MODES_CACHE", {}, raising=False)
+    monkeypatch.setattr(server, "time", SimpleNamespace(**{**vars(time), "monotonic": lambda: now[0]}))
+
+    def roster():
+        """The dsh browser modes in the roster, or None if it had to wait."""
+        said = []
+        reader = threading.Thread(target=lambda: said.append(server._permission_browser_catalog()[0].get("dsh")), daemon=True)
+        reader.start()
+        reader.join(3)
+        return said[0] if said else "waited"
+
+    def settles(check):
+        end = time.time() + 5
+        while not check(roster() or []) and time.time() < end:
+            time.sleep(.01)
+        return check(roster() or [])
+
+    try:
+        assert [roster() for _ in range(3)] == [None] * 3
+        end = time.time() + 5
+        while not looks and time.time() < end:
+            time.sleep(.01)
+        assert len(looks) == 1  # One look at a time.
+        answer.set()
+        assert settles(lambda modes: "off" in modes and not {"personal", "ego"} & set(modes))
+        answer.clear()
+        desktop.append(True)  # A WSL terminal was opened from the Windows desktop.
+        child_tools._EGO_CACHE.clear()
+        now[0] += 16
+        assert "ego" not in roster()  # The last answer, at once.
+        answer.set()
+        assert settles(lambda modes: {"personal", "ego"} <= set(modes))
+    finally:
+        answer.set()
+
+
 @pytest.mark.parametrize("child_sandbox", ["off", "on"])
 def test_wsl_catalog_distinguishes_standalone_and_parented_policies(wsl_ego, monkeypatch, child_sandbox):
     monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
@@ -467,6 +524,7 @@ def test_wsl_catalog_distinguishes_standalone_and_parented_policies(wsl_ego, mon
     monkeypatch.setattr(server, "_browser_prefs", lambda: {"personal_browser": "chrome",
                                                           "public_profile": None, "login_profiles": []})
     monkeypatch.setattr(server, "_personal_browser_status", lambda *args, **kwargs: {})
+    monkeypatch.setattr(server, "_browser_probe", lambda cache, key, probe, allow_cached, unknown: probe())
 
     modes, unavailable, _ = server._permission_browser_catalog()
     assert "ego" in modes["dsh"] and "ego" in modes["codex"]
@@ -1202,6 +1260,7 @@ def test_wsl_hermes_cards_cache_options_by_saved_permission(wsl_ego, tmp_path, m
     monkeypatch.setattr(server, "_browser_prefs", lambda: {"personal_browser": "chrome"})
     monkeypatch.setattr(server, "_managed_personal_catalog", lambda *_: None)
     monkeypatch.setattr(server, "_personal_browser_status", lambda *a, **kw: {})
+    monkeypatch.setattr(server, "_browser_probe", lambda cache, key, probe, allow_cached, unknown: probe())
     permissions = {"FirstAgent": "workspace-write", "SecondAgent": "danger-full-access"}
     cards = {}
     for name, permission in permissions.items():

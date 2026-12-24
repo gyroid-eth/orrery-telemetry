@@ -225,7 +225,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
         description="Sends as AGENT_NAME to the ORRERY Mail on this computer only.")
     parser.add_argument("--request-id", required=True)
     parser.add_argument("--question")
-    parser.add_argument("--detail")
+    parser.add_argument("--detail", help='up to 240 characters; end with "Pick one: A | B" or "Pick any: A | B" for 2-6 choices')
     parser.add_argument("--color", choices=COLORS)
     parser.add_argument("--file", help="file on this computer to show; the phone can read it, a sticker on another computer cannot")
     parser.add_argument("--close", action="store_true",
@@ -239,7 +239,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     elif args.question is None or not _plain(args.question, 120):
         parser.error("--question is required: one line, up to 120 characters")
     if args.detail is not None and not _plain(args.detail, 240):
-        parser.error("--detail must be one line, up to 240 characters")
+        parser.error(f"--detail must be one line, up to 240 characters (got {len(args.detail)}); shorten it and send again")
     if args.file is not None and not _local_path(args.file):
         parser.error("--file must be a plain absolute path on a local volume")
     return args

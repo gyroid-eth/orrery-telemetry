@@ -37,7 +37,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, AsyncIterator, Iterable, Sequence, TypeVar, cast
+from typing import Any, AsyncIterator, Iterable, Sequence, TypeVar
 
 import anyio
 from filelock import FileLock, SoftFileLock, Timeout
@@ -2535,11 +2535,22 @@ def _check_archive_gc(root: Path) -> dict[str, Any]:
 
 
 def _heal_archive_lock_files(root: Path, summary: dict[str, Any], *, include_git: bool) -> None:
-    for lock_path_item in sorted(root.rglob("*.lock"), key=str):
-        # rglob returns Path objects at runtime; cast for type checker
-        lock_path = cast(Path, lock_path_item)
-        if not include_git and lock_path.is_relative_to(root / ".git"):
+    # Scan the archive once. Repair locks first, then recheck each owner
+    # against the current filesystem before treating it as orphaned.
+    locks: list[Path] = []
+    owners: list[Path] = []
+    for directory, dirs, files in os.walk(root):
+        if not include_git and Path(directory) == root / ".git":
+            dirs.clear()
             continue
+        for name in files + dirs:
+            normalized = os.path.normcase(name)
+            if normalized.endswith(".lock"):
+                locks.append(Path(directory, name))
+            elif normalized.endswith(".lock.owner.json"):
+                owners.append(Path(directory, name))
+
+    for lock_path in sorted(locks, key=str):
         summary["locks_scanned"] += 1
         try:
             lock = AsyncFileLock(lock_path, timeout_seconds=0.0, stale_timeout_seconds=0.0)
@@ -2549,11 +2560,7 @@ def _heal_archive_lock_files(root: Path, summary: dict[str, Any], *, include_git
         except FileNotFoundError:
             continue
 
-    for metadata_path_item in sorted(root.rglob("*.lock.owner.json"), key=str):
-        # rglob returns Path objects at runtime; cast for type checker
-        metadata_path = cast(Path, metadata_path_item)
-        if not include_git and metadata_path.is_relative_to(root / ".git"):
-            continue
+    for metadata_path in sorted(owners, key=str):
         name = metadata_path.name
         if not name.endswith(".owner.json"):
             continue

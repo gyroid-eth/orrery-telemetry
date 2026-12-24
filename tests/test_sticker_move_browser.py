@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from mobile_reader_browser import serve_reader
+from mobile_reader_browser import serve_reader, wait_until
 
 PHONE = (390, 844)
 VOICE = """
@@ -50,13 +50,13 @@ class Page:
         return self.js("document.querySelector('.sticker-deck').open")
 
     def start_voice(self):
-        self.page.get_by_role('button', name='Start voice').click()
+        self.page.get_by_role('button', name='Dictation').click()
         self.page.locator('.voice-status', has_text='Ready').wait_for()
         self.settle()
 
     def load(self):
         self.page.goto('https://reader.test/')
-        self.page.wait_for_function('window.OrreryMobileTerminal?.inputAvailable()')
+        wait_until(self.page, 'window.OrreryMobileTerminal?.inputAvailable()')
         self.js("""()=>{const real=window.fetch.bind(window),
           answer=v=>new Response(JSON.stringify(v),{headers:{'Content-Type':'application/json'}});
           window.fetch=async(url,...rest)=>String(url).startsWith('/view/stickers')?answer({origin_instance:'f'.repeat(32),
@@ -69,7 +69,7 @@ class Page:
 
     def observe(self, revision):
         self.js("r=>OrreryStickers.observe({revision:r,count:1,origin_instance:'f'.repeat(32)})", revision)
-        self.page.wait_for_function("!!document.querySelector('.sticker-pill').offsetWidth")
+        wait_until(self.page, "!!document.querySelector('.sticker-pill').offsetWidth")
         self.settle()
 
 
@@ -141,6 +141,15 @@ def test_tap_opens_and_a_small_slip_is_still_a_tap():
         view.drag(-20, -30)
         view.js("document.querySelector('[title=\"Open stickers\"]').focus()")
         view.page.keyboard.press('Enter')
+        assert view.opened()
+
+
+def test_a_screen_reader_opens_it_after_a_drag():
+    with open_page() as view:
+        view.drag(-120, -200)
+        assert not view.opened()
+        view.page.wait_for_timeout(1100)
+        view.js('''()=>document.querySelector('.sticker-pill [title="Open stickers"]').dispatchEvent(new MouseEvent('click',{detail:1,bubbles:true,cancelable:true}))''')
         assert view.opened()
 
 
@@ -255,7 +264,7 @@ def test_untouched_pill_stays_clear_of_the_voice_controls(size, demo):
                            identity=dict(users=['fixture'], hosts=['fixture-host']))) if demo else {}
     with open_page(size, **words) as view:
         if demo:
-            view.page.wait_for_function('Boolean(window.OrreryDemo?.on)')
+            wait_until(view.page, 'Boolean(window.OrreryDemo?.on)')
         rest = view.box()
         assert inside(rest, size)
         shoot(view, '1-rest')
@@ -272,7 +281,7 @@ def test_untouched_pill_stays_clear_of_the_voice_controls(size, demo):
         view.drag(-round(size[0] * .5), -round(size[1] * .22))
         shoot(view, '4-voice-moved')
         moved = view.box()
-        view.page.get_by_title('End voice').click()
+        view.page.get_by_title('End dictation').click()
         view.settle()
         assert view.box() == moved
         assert json.loads(view.js("localStorage.getItem('orrery.mobile.sticker-spot')"))

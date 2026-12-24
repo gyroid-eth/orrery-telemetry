@@ -402,7 +402,7 @@ def test_converse_voice_tag_turns():
         assert 'voice-turns ok' in result.stdout
 
 
-@pytest.mark.parametrize('case', ['first-unknown', 'preview', 'history', 'revision', 'provider', 'recipient'])
+@pytest.mark.parametrize('case', ['first-unknown', 'preview', 'history', 'revision', 'provider', 'recipient', 'turn-end', 'question', 'approval'])
 def test_converse_recovery(case):
     if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
         pytest.skip('Node with WebSocket required')
@@ -413,7 +413,7 @@ def test_converse_recovery(case):
                            timeout=10, check=True)
 
 
-@pytest.mark.parametrize('case', ['accepted', 'refused', 'unknown', 'unsupported', 'expired', 'draft', 'null'])
+@pytest.mark.parametrize('case', ['accepted', 'refused', 'queued', 'unknown', 'unsupported', 'expired', 'draft', 'null'])
 def test_converse_while_working(case):
     if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
         pytest.skip('Node with WebSocket required')
@@ -441,14 +441,28 @@ def test_converse_goes_on_after_a_message_sent_by_hand(case, harness):
 
 
 def test_converse_mode_starts_without_confirmation():
+    _run_converse('converse', 'codex')
+
+
+@pytest.mark.parametrize('harness', ['claude', 'codex', 'dsh', 'hermes', 'antigravity'])
+def test_notification_keeps_converse_and_draft_only_for_current_recipient(harness):
+    _run_converse('notify', harness)
+
+
+def test_local_notification_does_not_keep_remote_call_with_same_name():
+    _run_converse('notify-peer', 'codex')
+
+
+def _run_converse(scenario, harness):
     if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
         pytest.skip('Node with WebSocket required')
     with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as gateway, serving(gateway) as upstream:
         gateway.frames = []
         with serving(reader(upstream)) as port:
             result = subprocess.run(
-                ['node', str(Path(__file__).with_name('mobile_voice.mjs')), str(port), 'converse'],
-                capture_output=True, text=True, timeout=15, check=True)
+                ['node', str(Path(__file__).with_name('mobile_voice.mjs')), str(port), scenario, harness],
+                capture_output=True, text=True, timeout=15)
+        assert result.returncode == 0, result.stdout + result.stderr
         assert 'converse ok' in result.stdout
         assert 'tts:on' in gateway.frames
 
@@ -492,6 +506,10 @@ def tunnel(allowed=lambda: True):
     def run():
         with suppress(OSError):
             mobile_voice.tunnel(handler, cockpit_side, cockpit_side.makefile('rb'))
+        # The server closes the connection when its handler returns. A shutdown alone
+        # does not always free a phone that waits in a send.
+        for end in (handler.rfile, handler.wfile, phone_side):
+            end.close()
 
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
@@ -603,7 +621,7 @@ def test_unread_replies_are_logged_outside_playback(capsys):
     calls = re.findall(r"\b(?:diagnostic|pause)\(s,([^;\n]*)|\blose\(([^;\n]*)", voice)
     names = {name for call in calls for name in re.findall(r"'([a-z]+(?:_[a-z]+)+)'", ''.join(call))}
     names |= set(re.findall(r"\blost:'([a-z_]+)'", (mobile / 'conversation.js').read_text()))
-    ends = set(re.findall(r"\bclose\('[^']+','([a-z]+)'\)", voice)) | {'startup', 'idle', 'connection', 'mute', 'ended', 'devicechange'}
+    ends = set(re.findall(r"\bclose\('[^']+','([a-z]+)'\)", voice)) | {'startup', 'idle', 'connection', 'mute', 'ended', 'hidden', 'page'}
     ends |= set(re.findall(r"\bstop\((?:why=)?'([a-z]+)'\)", (mobile / 'mobile.js').read_text()))
     assert {'target', 'recipient', 'cockpit', 'receive', 'reader', 'pane'} <= ends
     names |= {'closed_' + why for why in ends}
@@ -619,7 +637,7 @@ def test_unread_replies_are_logged_outside_playback(capsys):
                                   'steer_before_reply', 'steer_two_waiting', 'steer_three_in_a_row',
                                   'steer_merged_prompt', 'steer_merged_then_third', 'steer_cut_first_no_repeat',
                                   'steer_second_missing_times_out', 'steer_heard_first_keeps_second',
-                                  'normal_before_reply', 'steer_guards', 'volume', 'own_clock', 'closed_why'])
+                                  'normal_before_reply', 'steer_guards', 'volume', 'call_row', 'own_clock', 'closed_why', 'microphone', 'lost_recipient', 'unplugged', 'notices'])
 def test_converse_reads_every_reply(case):
     if not shutil.which('node'):
         pytest.skip('Node required')

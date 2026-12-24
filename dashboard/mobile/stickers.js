@@ -6,16 +6,40 @@ if(location.pathname!=='/')return;
 const make=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls;if(text!=null)e.textContent=text;return e;};
 const icons={note:'M4 4h16v11l-5 5H4zM15 20v-5h5M8 9h8M8 13h3',down:'M5 9l7 7 7-7',
  close:'M6 6l12 12M6 18L18 6',send:'M12 20V4M5 11l7-7 7 7',back:'M15 5l-7 7 7 7',
- next:'M9 5l7 7-7 7',file:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',copy:'M9 9h11v11H9zM5 15H4V4h11v1',reader:'M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3zM12 7v14',list:'M4 6h16M4 12h16M4 18h16'};
-function button(icon,label,fn){
- const el=make('button','sticker-action');el.type='button';el.title=label;el.setAttribute('aria-label',label);
+ check:'M5 12.5l4.5 4.5L19 7.5',next:'M9 5l7 7-7 7',file:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',copy:'M9 9h11v11H9zM5 15H4V4h11v1',reader:'M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3zM12 7v14',list:'M4 6h16M4 12h16M4 18h16',clip:'M9 13.8l6.3-6.3a2.1 2.1 0 0 1 3 3l-8 8a4 4 0 1 1-5.7-5.7l8.2-8.2a2.8 2.8 0 0 1 4 0'};
+function drawn(icon){
  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');path.setAttribute('d',icons[icon]);
- svg.append(path);el.append(svg);el.onclick=fn;return el;
+ svg.append(path);return svg;
+}
+function button(icon,label,fn){
+ const el=make('button','sticker-action');el.type='button';el.title=label;el.setAttribute('aria-label',label);
+ el.append(drawn(icon));el.onclick=fn;return el;
+}
+/* A detail that ends with "Pick one: A | B" or "Pick any: A | B" offers 2 to 6 answers. Anything else stays text.
+   No space is needed after a sentence, but "Toothpick one:" and a quoted form stay text.
+   The cockpit's Windows and Mac stickers read it the same way: tests/fixtures/sticker_choices.json. */
+function choices(detail){
+ const m=/^(.*[^A-Za-z0-9_*\/`"'“‘「『（(\[\-])?Pick (one|any)[:：]\s*(\S.*)$/i.exec(detail||''),list=m?m[3].split(/[|｜]/).map(x=>x.trim()):[];
+ if(list.length<2||list.length>6||/…$/.test(detail)||list.includes('')||new Set(list).size<list.length)return null;
+ return {many:m[2].toLowerCase()==='any',list,before:(m[1]||'').trim()};
 }
 const pill=make('div','sticker-pill'),deck=make('dialog','sticker-deck'),reader=document.getElementById('terminal-sheet');
 deck.setAttribute('aria-label','Stickers');pill.hidden=true;document.body.append(pill,deck);
-const sources=new Map(),drafts=new Map(),operations=new Map(),files=new Map();
+const sources=new Map(),drafts=new Map(),picked=new Map(),operations=new Map(),files=new Map(),results=new Map();
+/* How a swipe feels, all in one place. Distances in px, speeds in px/ms, times in ms. */
+const FEEL={
+ start:10,edge:24,          // Movement before a finger swipes; screen edge left to the system's Back.
+ far:.3,least:20,fling:.35, // Let go past this share of the width, or flick at least this far this fast.
+ under:.94,tilt:.012,       // Size of the sticker beneath; degrees turned per px.
+ stretch:48,                // The most the first or last sticker gives.
+ settle:240,out:[130,260],  // Coming to rest; the leaving sticker's shortest and longest time.
+ press:450,                 // OK and choices ignore a finger put down sooner after their sticker appears.
+ tap:[500,60],              // Longest tap, and how long its click may take, just after a swipe.
+ click:1000,                // A click this long after the last finger left is not that finger's.
+ lip:10};                   // The bottom of the last choice belongs to the field below it.
+const SETTLE='cubic-bezier(.2,.9,.3,1)';
+let face=null,under=null,swipe=null,swiped=false,press=null,swept=-1e4,edge=null,shown={uid:null,at:0};
 let fresh=null,selected=null,listing=false,busy=false,previous='',loading=false,notice='';
 const total=()=>Array.from(sources.values()).reduce((n,s)=>n+s.count+s.rows.filter(r=>r.closed).length,0);
 const stale=()=>Array.from(sources.values()).some(s=>s.stale&&s.count);
@@ -89,8 +113,13 @@ window.addEventListener('pointerup',event=>{if(event.pointerId===drag?.id)drop(f
 window.addEventListener('pointercancel',event=>{if(event.pointerId===drag?.id)drop(true);});
 // Otherwise Chrome takes the drag for a scroll and swallows a tap made just after it.
 pill.addEventListener('touchmove',event=>{if(dragged&&event.cancelable)event.preventDefault();},{passive:false});
-// A mouse clicks after a drag. Keyboards and screen readers click without a pointer (detail 0).
-pill.addEventListener('click',event=>{if(dragged&&event.detail){event.preventDefault();event.stopPropagation();}},true);
+// A screen reader clicks without a finger. An earlier drag, swipe or slip must not hold that back.
+const fingerless=event=>event.timeStamp-press?.up>FEEL.click;
+// A mouse clicks after a drag. A keyboard clicks without a pointer (detail 0).
+pill.addEventListener('click',event=>{
+ if(fingerless(event))dragged=false;
+ if(dragged&&event.detail){event.preventDefault();event.stopPropagation();}
+},true);
 function source(name){
  if(!sources.has(name))sources.set(name,{name,count:0,rev:-1,rows:[],prefix:name?'/view/peer-relay/'+encodeURIComponent(name):''});
  return sources.get(name);
@@ -99,8 +128,9 @@ function forget(s){
  s.offline=true;sources.delete(s.name);
  if(fresh?.source===s)fresh=null;
  const prefix=JSON.stringify([s.name,s.origin_instance])+':';
- for(const map of [drafts,operations])for(const id of map.keys())if(id.startsWith(prefix))map.delete(id);
+ for(const map of [drafts,picked,operations,results])for(const id of map.keys())if(id.startsWith(prefix))map.delete(id);
  for(const [id,file] of files)if(file.source===s)closeFile(id);
+ for(const id of parcels.keys())if(id.startsWith(prefix))unpack(id);
  if(selected?.startsWith(prefix))selected=null;
 }
 /* A relay from another release may send another shape. Drop the file, never the sticker. */
@@ -137,7 +167,7 @@ function valid(row){return row&&/^[a-f0-9]{32}$/.test(row.key)&&Number.isSafeInt
  &&typeof row.question==='string'&&row.question.length<=240&&(!row.detail||typeof row.detail==='string'&&row.detail.length<=480);}
 /* A written reply outlives its sticker, which its sender may close first. A row past the page read is only unlisted. */
 function keep(s,listed,before){
- return listed.concat(s.rows.filter(old=>drafts.get(old.uid)?.trim()&&!listed.some(r=>r.uid===old.uid))
+ return listed.concat(s.rows.filter(old=>written(old.uid)&&!listed.some(r=>r.uid===old.uid))
   .map(r=>({...r,closed:r.closed||before==null||r.revision>=before})));
 }
 async function read(s,more=false){
@@ -214,7 +244,9 @@ async function open(){
  loading=false;render();badge();
 }
 function remove(r){
- drafts.delete(r.uid);operations.delete(r.uid+'reply');closeFile(r.uid);selected=null;
+ const all=rows(),at=all.findIndex(x=>x.uid===r.uid);
+ drafts.delete(r.uid);picked.delete(r.uid);results.delete(r.uid);unpack(r.uid);operations.delete(r.uid+'reply');closeFile(r.uid);
+ if(!selected||selected===r.uid)selected=(all[at+1]||all[at-1])?.uid;
  r.source.rows=r.source.rows.filter(x=>x.uid!==r.uid);
 }
 function discard(r){
@@ -222,15 +254,77 @@ function discard(r){
  remove(r);notice='';badge();render();
  if(!total()&&deck.open)deck.close();
 }
-async function act(r,action){
+/* Files chosen for a reply. They are stored beside the sender first, and the reply then names them,
+   so words and files travel as one message and a retry never stores them twice. */
+const parcels=new Map();
+const wire=(uid,words=drafts.get(uid))=>{  // Chosen words keep their own lines.
+ const marks=(parcels.get(uid)?.items||[]).map(item=>item.marker).join(' ');
+ return [words,marks].filter(Boolean).join(picked.get(uid)?.size?'\n\n':' ');
+};
+const written=uid=>Boolean(drafts.get(uid)?.trim()||parcels.get(uid)?.items.length||parcels.get(uid)?.busy);
+function unpack(uid,only){
+ const p=parcels.get(uid);if(!p)return;
+ for(const item of p.items)if(item.url&&(!only||only===item))URL.revokeObjectURL(item.url);
+ if(only){p.items=p.items.filter(item=>item!==only);return;}
+ p.turn?.abort();parcels.delete(uid);
+}
+/* Without files this only asks whether the sender can take any. A choice made meanwhile goes ahead. */
+async function pack(r,chosen,source){
+ const p=parcels.get(r.uid),turn=new AbortController();if(!p||p.busy)return;
+ p.turn?.abort();p.turn=turn;p.busy=chosen?turn:null;p.open=!chosen;p.note=chosen?'Uploading…':'';p.paint();
+ let note='';
+ try{await window.OrreryMobileTerminal.store(r.name,r.source.prefix,turn,chosen||[],source,p.items.length,item=>{p.items.push(item);p.paint();});}
+ catch(error){note=error.message;}
+ if(p.turn!==turn)return;
+ if(note)p.open=false;
+ p.note=note;p.busy=null;p.paint();
+}
+function parcel(r,frozen,changed){
+ if(!parcels.has(r.uid))parcels.set(r.uid,{items:[],open:false,busy:null,note:''});
+ const p=parcels.get(r.uid),box=make('div','sticker-parcel');
+ const add=button('clip','Attach',()=>{if(p.open){p.open=false;p.paint();}else pack(r);});
+ p.paint=()=>{
+  add.disabled=frozen||Boolean(p.busy)||p.items.length>=8;add.setAttribute('aria-expanded',String(p.open));
+  box.replaceChildren();
+  if(p.items.length){
+   const list=make('div','reader-images');list.setAttribute('aria-label','Attachments');box.append(list);
+   for(const item of p.items){
+    const line=make('div','reader-image'),mark=make(item.url?'img':'span',item.url?'reader-image-thumb':'reader-file-mark');
+    if(item.url){mark.src=item.url;mark.alt='';}else mark.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-file"/></svg>';
+    const label=make('span','reader-attachment-label',item.label),drop=button('close','Remove '+item.label,()=>{unpack(r.uid,item);p.paint();});
+    label.title=item.label;drop.classList.add('reader-image-remove');drop.disabled=frozen||Boolean(p.busy);
+    line.append(mark,label,drop);list.append(line);
+   }
+  }
+  if(p.open&&!frozen){
+   const from=make('div','reader-attachment-sources');from.setAttribute('role','group');from.setAttribute('aria-label','Choose an attachment source');
+   for(const [kind,title] of [['photo','Choose a photo'],['file','Choose a file']]){
+    const label=make('label','icon-button'),input=make('input','');label.title=title;
+    label.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-'+kind+'"/></svg>';
+    input.type='file';input.multiple=true;input.setAttribute('aria-label',title);if(kind==='photo')input.accept='image/jpeg,image/png,image/webp';
+    input.onchange=()=>{if(input.files.length)pack(r,Array.from(input.files),kind);};
+    label.append(input);from.append(label);
+   }
+   box.append(from);
+  }
+  if(p.note)box.append(make('p','sticker-notice',p.note));
+  changed();
+ };
+ return {p,add,box};
+}
+async function act(r,action,words){
  if(busy||r.source.stale||r.source.offline||!r.source.writable||sources.get(r.source.name)!==r.source)return;
- const text=drafts.get(r.uid)||'';
+ const text=wire(r.uid,words||undefined);
+ if(parcels.get(r.uid)?.busy)return;
+ if(text.length>2000){results.set(r.uid,'Too long · Shorten the text');render();return;}
  if(action==='reply'&&!text.trim())return;
+ if(words)drafts.set(r.uid,words);  // From here on it is a written reply like any other.
  const id=r.uid+action;
  if(!operations.has(id))operations.set(id,crypto.randomUUID());
  const payload={key:r.key,origin_instance:r.source.origin_instance,revision:r.revision,operation_id:operations.get(id)};
  if(action==='reply')payload.text=text;
- busy=true;notice='';render();
+ let answered=false;
+ busy=true;notice='';results.delete(r.uid);render();  // A failure is told on its own sticker, wherever the person is by then.
  try{
   const result=await fetch(r.source.prefix+'/view/stickers/'+action,{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify(payload),signal:AbortSignal.timeout(18000)});
@@ -238,17 +332,19 @@ async function act(r,action){
   if(sources.get(r.source.name)!==r.source)throw Error();
   if(result.status!==receipt.status||![200,409].includes(result.status))throw Error();
   const s=r.source,unsent=!result.ok&&action==='reply';
-  notice=result.ok?(action==='reply'?'Reply sent':'Dismissed'):'Updated elsewhere';
-  operations.delete(id);
+  notice=result.ok?(action==='reply'?'Reply sent':'Dismissed'):unsent?'':'Updated elsewhere';
+  operations.delete(id);answered=result.ok&&action==='reply'&&shown.uid===r.uid;
   if(unsent){r.closed=true;selected=r.uid;}
   else{
    remove(r);
    if(result.ok&&!r.closed)s.count=Math.max(0,s.count-1);
   }
   await read(s);
-  if(unsent)notice=rows().some(x=>x.uid===r.uid&&x.closed)?'':'Not sent';  // A closed card says it itself.
- }catch{notice='Unconfirmed · Retry';}
- busy=false;badge();render();
+  if(unsent)results.set(r.uid,'Not sent');
+ }catch{results.set(r.uid,'Unconfirmed · Retry');}
+ busy=false;badge();
+ if(answered&&total())swap(0);
+ else{if(answered)await leave(face,0);render();}
  if(!total()&&deck.open)deck.close();
 }
 function stickerCreatedLabel(seconds) {
@@ -281,6 +377,7 @@ async function load(r,view,signal){
   if(value.truncated)view.prepend(make('p','sticker-notice','Showing the start of the file.'));
  }else view.replaceChildren(make('p','sticker-notice',value.error==='preview_expired'?'No longer available. Reopen the stickers.':tools.previewError(value.error)));
 }
+const resume=uid=>{const view=files.get(uid)?.view;if(view?.isConnected)view.scrollTop=view.readTo||0;};
 function closeFile(uid){files.get(uid)?.reading.abort();files.delete(uid);}
 function attachment(r,box){
  let view=files.get(r.uid)?.view;
@@ -314,6 +411,7 @@ function card(r,compact){
  if(stamp)label.append(make('time','sticker-created',stamp));
  line.append(label);box.append(line);
  if(compact){
+  if(!r.closed&&results.has(r.uid))label.append(make('small','',' · '+results.get(r.uid).split(' · ')[0]));
   if(r.closed)label.append(make('small','',operations.has(r.uid+'reply')?' · Unconfirmed':' · Not sent'));
   label.append(make('span','sticker-summary',r.question));
   box.onclick=()=>{listing=false;selected=r.uid;render();};return box;
@@ -325,36 +423,87 @@ function card(r,compact){
  const dismiss=closed?button('close','Discard reply',()=>discard(r)):button('close','Dismiss without replying',()=>act(r,'dismiss'));
  dismiss.disabled=closed?busy:locked;line.append(dismiss);
  box.append(make('h3','',r.question));
- if(r.detail)box.append(make('p','',r.detail));
+ const pick=closed?null:choices(r.detail),said=pick?pick.before:r.detail;
+ if(said)box.append(make('p','',said));
  if(r.file)attachment(r,box);
  const field=make('div','sticker-field'),input=make(unsent?'output':'input','');  // An output shows every word.
  if(!unsent)input.type='text';  // Read only on an output.
  input.placeholder=locked&&!busy?'Read only':'Reply…';input.disabled=locked&&!closed;input.readOnly=closed||operations.has(r.uid+'reply');
- input.setAttribute('aria-label','Reply');input.autocomplete='off';input.maxLength=2000;input.value=drafts.get(r.uid)||'';
+ input.setAttribute('aria-label','Reply');input.autocomplete='off';input.maxLength=2000-(pick?r.detail.length:0);
+ // Chosen words go first, one to a line, then what was written. Once sent they are one reply, repeated as it is.
+ const sent=operations.has(r.uid+'reply'),on=picked.get(r.uid)||new Set(),options=[],draft=drafts.get(r.uid)||'';
+ input.value=unsent?draft:(pick&&sent&&on.size?draft.split('\n\n').slice(1).join('\n\n'):draft).replace(/\n+/g,' · ');
  let composing=false;
  const note=make('p','sticker-unsent',unsent?'Closed · Not sent':'Unconfirmed · Retry');if(closed)box.append(note);
+ const {p,add,box:pocket}=parcel(r,locked||closed||operations.has(r.uid+'reply'),()=>sync());
+ const ok=make('button','sticker-action sticker-ok','OK');ok.type='button';ok.title='Reply OK';ok.setAttribute('aria-label','Reply OK');
+ // A finger must go down on this very button while it can be pressed, and stay there. A key must not act in mid-swipe.
+  const meant=e=>{
+   const at=(e.detail||press?.lent)&&press?press.on===e.currentTarget?press.at:0:swipe?.on?0:performance.now();
+   if(e.detail)press=null;
+   return at-shown.at>=FEEL.press;
+ };
+ ok.onclick=e=>{if(meant(e))act(r,'reply',written(r.uid)?'':'OK');};
+ if(draft==='OK'&&sent)ok.classList.add('is-chosen');
  const send=unsent?button('copy','Copy reply',async()=>{
-  try{await navigator.clipboard.writeText(drafts.get(r.uid));note.textContent='Not sent · Copied';}catch{getSelection().selectAllChildren(input);}
- }):button('send','Send reply',()=>{if(!composing)act(r,'reply');});
- function sync(){send.disabled=!unsent&&locked||composing||!input.value.trim();}
+  try{await navigator.clipboard.writeText(wire(r.uid));note.textContent='Not sent · Copied';}catch{getSelection().selectAllChildren(input);}
+ }):button('send','Send reply',()=>{if(!composing)act(r,'reply',on.size&&answered());});
+ const answered=word=>sent?'':[pick.list.filter(x=>pick.many?on.has(x):x===word).join('\n'),input.value.trim()].filter(Boolean).join('\n\n');
+ const count=make('b','sticker-picks'),also=make('p','sticker-also','Sends with your note');
+ function sync(){
+  send.disabled=!unsent&&locked||composing||Boolean(p.busy)||!input.value.trim()&&!on.size&&!p.items.length;
+  ok.disabled=locked||composing||Boolean(input.value)||written(r.uid);
+  if(!pick)return;
+  for(const [word,el] of options){
+   el.disabled=locked||composing||sent||Boolean(p.busy);el.classList.toggle('is-chosen',on.has(word));
+   if(pick.many)el.setAttribute('aria-checked',String(on.has(word)));
+  }
+  also.hidden=pick.many||sent||!input.value.trim()&&!p.items.length;
+  count.textContent=pick.many&&on.size||'';count.hidden=!count.textContent;
+  send.title=on.size&&pick.many?`Send ${on.size} choice${on.size>1?'s':''}`:'Send reply';send.setAttribute('aria-label',send.title);
+ }
+ function choose(word,e){
+  const y=e.detail?e.clientY:press?.lent?press.y:0;  // A key and a screen reader mean the button itself.
+  if(!meant(e))return;
+  if(word===pick.list.at(-1)&&y>e.currentTarget.getBoundingClientRect().bottom-FEEL.lip)return input.focus();
+  if(pick.many){if(!on.delete(word))on.add(word);picked.set(r.uid,on);return sync();}
+  const words=answered(word);picked.set(r.uid,new Set([word]));act(r,'reply',words);
+  if(!operations.has(r.uid+'reply')){picked.delete(r.uid);render();}  // Nothing was sent.
+ }
  input.oncompositionstart=()=>{composing=true;sync();};input.oncompositionend=()=>{composing=false;sync();};
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)e.preventDefault();};
  input.oninput=()=>{drafts.set(r.uid,input.value);operations.delete(r.uid+'reply');sync();};
- sync();field.append(input,send);box.append(field);return box;
+ p.paint();field.append(...(closed?[]:[add]),input,send);box.append(pocket);
+ const answer=make('div','sticker-answer');
+ if(pick){
+  const list=make('div','sticker-choices');list.setAttribute('role','group');list.setAttribute('aria-label',pick.many?'Pick any':'Pick one');
+  for(const word of pick.list){
+   const el=make('button','sticker-choice'),mark=make('i','');el.type='button';if(pick.many)el.setAttribute('role','checkbox');
+   mark.append(drawn(pick.many||sent&&on.has(word)?'check':'send'));el.append(make('span','',word),mark);
+   el.onclick=e=>choose(word,e);options.push([word,el]);list.append(el);
+  }
+  list.classList.toggle('is-many',pick.many);list.classList.toggle('is-sent',sent);send.prepend(count);
+  answer.classList.add('is-sheet');answer.append(list,also);sync();
+ }else if(!closed)answer.append(ok);
+ answer.append(field);box.append(answer);return box;
 }
 function render(){
  if(!deck.open)return;
  const line=make('div','sticker-line'),next=button('note','New sticker',open);next.classList.add('sticker-new');next.hidden=!fresh;
  line.append(make('strong','','Stickers'),make('b','sticker-count',title()),make('span','sticker-grow'),next,
   button('down','Back to Reader',()=>deck.close()));
- const reading=deck.querySelector('.sticker-file'),top=reading?.scrollTop;
+ const leaving=deck.querySelectorAll('.is-leaving');
+ const held=swipe?.on&&swipe,ready=under;edge?.cancel();edge=face=under=swipe=null;
+ for(const view of deck.querySelectorAll('.sticker-file'))view.readTo=view.scrollTop;
  deck.replaceChildren(line);
  const all=rows(),pos=Math.max(0,all.findIndex(r=>r.uid===selected));
- if(notice||loading||!all.length)deck.append(make('p','sticker-notice',loading?'Loading…':notice||(stale()?'Offline':'No stickers')));
+ const said=notice||!listing&&all[pos]&&!all[pos].closed&&results.get(all[pos].uid);  // A closed card says it itself.
+ if(listing||loading||!all.length)shown={uid:null,at:0};
+ if(said||loading||!all.length)deck.append(make('p','sticker-notice',loading?'Loading…':said||(stale()?'Offline':'No stickers')));
  if(loading||!all.length)return;
  selected=all[pos].uid;
  const rail=make('div','sticker-line sticker-rail');
- const step=delta=>{selected=all[(pos+delta+all.length)%all.length].uid;notice='';render();};
+ const step=delta=>{selected=all[(pos+delta+all.length)%all.length].uid;notice='';swap(-delta);};
  if(listing){
   for(const row of all)deck.append(card(row,true));
   if(Array.from(sources.values()).some(s=>s.before)){
@@ -362,13 +511,131 @@ function render(){
    more.append('More');rail.append(more);
   }
  }else{
-  deck.append(card(all[pos],false));
+  if(ready?.row===all[pos]){  // Already drawn beneath the last one.
+   face=ready;face.classList.remove('sticker-loose');face.removeAttribute('style');face.inert=false;
+  }else face=card(all[pos],false);
+  deck.append(face);
+  if(shown.uid!==selected)shown={uid:selected,at:performance.now()};
   rail.append(button('back','Previous',()=>step(-1)),make('small','',(pos+1)+' / '+all.length),
    button('next','Next',()=>step(1)),button('list','All stickers',()=>{listing=true;notice='';render();}));
  }
- deck.append(rail);fit();
- if(reading?.isConnected)reading.scrollTop=top;
+ deck.append(rail);fit();deck.append(...leaving);
+ resume(selected);
+ if(held&&face&&held.uid===selected){swipe=held;drawSwipe();}  // News must not take the sticker from the finger.
 }
+/* The next sticker is ready the moment the finger lifts. The old one only finishes leaving on top of it:
+   sideways when swiped (way is -1 or 1), upwards when answered (0). Nothing here is laid out again while it moves. */
+const still=()=>!deck.animate||matchMedia('(prefers-reduced-motion:reduce)').matches;
+const spotOf=card=>({left:card.offsetLeft,width:card.offsetWidth,height:card.offsetHeight,
+ bottom:deck.clientHeight-card.offsetTop-card.offsetHeight});
+function pin(card,spot){
+ card.classList.add('sticker-loose');card.inert=true;
+ for(const side in spot)card.style[side]=spot[side]+'px';
+ deck.append(card);return card;
+}
+function swap(way,x=0,speed=0){
+ if(still()||!face){render();face?.animate?.([{opacity:.3},{opacity:1}],120);return;}
+ const old=face,spot=spotOf(old),before=deck.offsetHeight-(parseFloat(deck.firstChild.style.marginTop)||0);
+ spot.bottom+=deck.scrollTop;  // The new sticker starts from its top.
+ const size=under?.style.scale||FEEL.under,timing={duration:FEEL.settle,easing:SETTLE};
+ render();
+ if(face){
+  deck.scrollTop=0;face.animate([{scale:size},{scale:1}],timing);
+  // Its height may differ. The top edge glides there and the buttons below stay put.
+  const by=deck.offsetHeight-before,spare=Math.max(0,-by),head=deck.firstChild,cut=px=>({clipPath:`inset(${px}px 0 0 round 24px 24px 0 0)`});
+  if(by){
+   head.style.marginTop=spare+'px';head.animate([{transform:`translateY(${by}px)`},{transform:'none'}],timing);
+   face.animate([{transform:`translateY(${by}px)`,clipPath:`inset(-30px -30px ${Math.max(-30,by)}px)`},{transform:'none',clipPath:'inset(-30px)'}],timing);
+   edge=deck.animate([cut(Math.max(0,by)),cut(spare)],{...timing,fill:'forwards'});edge.onfinish=rest;
+  }
+ }
+ leave(pin(old,spot),way,x,speed).then(()=>old.remove());
+}
+function rest(){edge?.cancel();edge=null;if(deck.firstChild)deck.firstChild.style.marginTop='';}
+function leave(card,way,x=0,speed=0){
+ if(still()||!card)return Promise.resolve();
+ card.classList.add('is-leaving');card.inert=true;
+ const far=parseFloat(card.style.width)+60,turned=px=>({translate:px+'px',rotate:px*FEEL.tilt+'deg'});
+ // The curve starts 1.5 times as fast as its average, so this duration carries on at the finger's speed.
+ const duration=way?clamp(1.5*(far-Math.abs(x))/Math.abs(speed||.01),...FEEL.out):FEEL.out[1];
+ return card.animate(way?[turned(x),turned(way*far)]:[{translate:'0 0',opacity:1},{translate:'0 -60%',opacity:0}],
+  {duration,easing:'cubic-bezier(.3,.45,.6,1)',fill:'forwards'}).finished.catch(()=>{});
+}
+function drawSwipe(){
+ const s=swipe,all=rows(),next=all[all.findIndex(r=>r.uid===s.uid)+(s.dx<0?1:-1)];
+ if(under?.row!==next){
+  under?.remove();under=null;
+  if(next){under=pin(card(next,false),spotOf(face));under.row=next;resume(next.uid);}
+ }
+ const way=Math.sign(s.dx),x=next?s.dx:way*FEEL.stretch*(1-Math.exp(-Math.abs(s.dx)/120));
+ s.at=x;face.style.translate=x+'px';face.style.rotate=x*FEEL.tilt+'deg';
+ if(under)under.style.scale=FEEL.under+(1-FEEL.under)*Math.min(1,Math.abs(x)/s.width);
+}
+window.addEventListener('pointerdown',event=>{
+ const button=event.target.closest('button');
+ press={on:button?.disabled?null:button,id:event.pointerId,x:event.clientX,y:event.clientY,at:event.timeStamp};
+},true);
+deck.addEventListener('pointerdown',event=>{
+ if(swipe)return letGo(true);  // A second finger.
+ swiped=false;
+ if(!face||event.pointerType==='mouse'||!event.isPrimary||event.clientY<deck.getBoundingClientRect().top||event.target.closest('input,output,.sticker-file')
+  ||event.clientX<FEEL.edge||event.clientX>innerWidth-FEEL.edge||window.visualViewport?.scale>1.01||!getSelection().isCollapsed)return;
+ swipe={id:event.pointerId,x:event.clientX,y:event.clientY,uid:selected,trail:[[event.timeStamp,0]]};
+},true);
+// Chrome holds back the first moves of a touch, so the place it lifts from counts too.
+const strayed=event=>{
+ if(event.pointerId!==press?.id)return;
+ if(Math.hypot(event.clientX-press.x,event.clientY-press.y)>=FEEL.start)press.on=null;
+ if(event.type!=='pointermove')press.up=event.timeStamp;
+};
+for(const type of ['pointermove','pointerup','pointercancel'])window.addEventListener(type,strayed,true);
+/* Chrome drops the click of a tap made within half a second after a swipe, so press the button for it.
+   Keeping the swipe from Chrome (touchmove, preventDefault) would help too, but the sticker then trails the finger. */
+window.addEventListener('pointerup',event=>{
+ const p=press,on=p?.on;
+ if(event.pointerType!=='touch'||!event.isPrimary||p?.id!==event.pointerId||!on||!deck.contains(on)||p.at-swept>FEEL.click||p.up-p.at>FEEL.tap[0])return;
+ setTimeout(()=>{
+  if(press!==p||p.clicked||!on.isConnected||on.disabled)return;
+  p.clicked=p.lent=true;on.click();p.lent=false;
+ },FEEL.tap[1]);
+});
+window.addEventListener('pointermove',event=>{
+ const s=swipe;if(event.pointerId!==s?.id)return;
+ const dx=event.clientX-s.x,dy=event.clientY-s.y;
+ if(!s.on){
+  if(Math.hypot(dx,dy)<FEEL.start)return;
+  if(Math.abs(dx)<Math.abs(dy)*1.2||!getSelection().isCollapsed){swipe=null;return;}
+  // Start from where the sticker is, also when it is caught on its way back.
+  const from=parseFloat(getComputedStyle(face).translate)||0;
+  rest();for(const a of face.getAnimations())a.cancel();
+  s.on=swiped=true;s.x+=Math.sign(dx)*FEEL.start-from;s.trail[0][1]=from;s.width=face.offsetWidth;
+ }
+ s.dx=event.clientX-s.x;s.trail.push([event.timeStamp,s.dx]);
+ while(s.trail.length>2&&event.timeStamp-s.trail[0][0]>80)s.trail.shift();  // A busy phone may report a whole flick as one move.
+ drawSwipe();
+});
+function letGo(cancelled,now=0){
+ const s=swipe;if(s?.on){swept=performance.now();drawSwipe();}  // The next one may have been answered elsewhere.
+ swipe=null;
+ if(!s?.on)return;
+ const [t0,x0]=s.trail[0],[t1,x1]=s.trail.at(-1),way=Math.sign(s.dx),far=Math.abs(s.dx);
+ const speed=t1>t0&&now-t1<60?(x1-x0)/(t1-t0):0,along=speed*way;
+ if(!cancelled&&under&&(far>=FEEL.least&&along>=FEEL.fling||far>=s.width*FEEL.far&&along>-.1)){
+  selected=under.row.uid;notice='';swap(way,s.at,speed);return;
+ }
+ const old=under;under=null;
+ face.style.translate=face.style.rotate='';
+ if(still()){old?.remove();return;}
+ face.animate([{translate:s.at+'px',rotate:s.at*FEEL.tilt+'deg'},{translate:'0px',rotate:'0deg'}],{duration:FEEL.settle,easing:SETTLE})
+  .finished.catch(()=>{}).then(()=>old?.remove());
+}
+window.addEventListener('pointerup',event=>{if(event.pointerId===swipe?.id)letGo(false,event.timeStamp);});
+window.addEventListener('pointercancel',event=>{if(event.pointerId===swipe?.id)letGo(true);});
+deck.addEventListener('click',event=>{
+ if(fingerless(event)){press=null;swiped=false;}
+ if(event.detail&&(swiped||press?.clicked)){event.preventDefault();event.stopPropagation();}
+ else if(event.detail&&press)press.clicked=true;
+},true);
 /* A keyboard covers the fixed deck without resizing it. While reading, stay in what is left. */
 function fit(){
  const v=window.visualViewport;
@@ -378,7 +645,7 @@ function fit(){
  deck.style.height=covered||reading&&v.offsetTop?v.height*.94+'px':'';
 }
 for(const type of ['resize','scroll'])window.visualViewport?.addEventListener(type,()=>{fit();requestAnimationFrame(place);});
-deck.addEventListener('close',()=>{deck.replaceChildren();badge();});
+deck.addEventListener('close',()=>{swipe=face=under=null;shown={uid:null,at:0};rest();deck.replaceChildren();badge();});
 function fromPush(){
  if(location.hash==='#stickers'){history.replaceState(history.state,'',location.pathname);open();}
 }

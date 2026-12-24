@@ -540,7 +540,7 @@ def resume_command(runtime_dir, name, project_key=None):
     return invocation
 
 
-def prepare(args):
+def prepare(args, *, launching=False):
     approval_mode = getattr(args, 'dsh_approval_mode', None)
     if approval_mode is not None and args.harness != 'dsh':
         raise ValueError('invalid_dsh_approval_mode')
@@ -604,6 +604,8 @@ def prepare(args):
     if args.effort is not None:
         document['effort'] = args.effort
     prepare_dsh_history(document, state)
+    if launching:  # The selection above has just checked this CLI and this connection.
+        dynamic_prelaunch(document, runner)
     generate_plan(document, runner)
     state.update(harness=args.harness, harness_backend=args.backend,
                  harness_backend_kind=kind, harness_state_dir=str(state_dir),
@@ -633,14 +635,14 @@ def validate_plan(plan, cwd):
         raise ValueError('credential_value_in_launch_plan')
 
 
-def dynamic_prelaunch(source):
+def dynamic_prelaunch(source, runner=None):
     """Verify a discovered model and record its runtime metadata before launching."""
     if source.get('backend_id') == native_connections.GO_MODEL_SOURCE:
         data = native_connections.read_manifest(source['manifest_file'])
         _, spec = native_connections.resolve_connection(data, source['backend_id'])
         if spec.get('model_source') == native_connections.GO_MODEL_SOURCE:
             native_connections.require_workspace(data, source['backend_id'], source['cwd'])
-            runner = selection(source['manifest_file'], source['program'], source['backend_id'],
+            runner = runner or selection(source['manifest_file'], source['program'], source['backend_id'],
                                source['model'], source.get('effort'), None, None, None,
                                source.get('dsh_approval_mode'))
             model = opencode_go_models.require_model(spec, source['model'], source['program'])
@@ -658,7 +660,7 @@ def dynamic_prelaunch(source):
         if not native_server_models.dynamic(spec):
             raise ValueError('server_url_changed')
         route = native_server_models.selection(spec, source)
-        runner = selection(source['manifest_file'], source['program'], source['backend_id'],
+        runner = runner or selection(source['manifest_file'], source['program'], source['backend_id'],
             source['model'], source.get('effort'), route['url_index'], route['server_url'], route['url_key'],
             source.get('dsh_approval_mode'))
         generator = runpy.run_path(str(config_generator(ROOT, source['program'])))
@@ -669,7 +671,7 @@ def dynamic_prelaunch(source):
             levels, _, _ = native_connections.local_spawn_efforts(spec, source['model'], row.get('efforts'))
             if source['effort'] not in (levels or ()):
                 raise ValueError('effort_not_declared')
-        source['server_context'] = row.get('meta', {})
+        source['server_context'] = native_server_models.launch_context(spec, row, source['program'])
         source['server_input_modalities'] = row.get('architecture', {}).get('input_modalities')
         source.pop('server_efforts', None)
         if 'efforts' in row:
@@ -678,7 +680,7 @@ def dynamic_prelaunch(source):
     return None
 
 
-def command(state_dir, name, *, tools=None, runtime_dir=None):
+def command(state_dir, name, *, tools=None, runtime_dir=None, prepared=False):
     import shlex
     source = read(Path(state_dir) / 'input.json')
     if source['agent_name'] != name:
@@ -692,7 +694,7 @@ def command(state_dir, name, *, tools=None, runtime_dir=None):
         if source.get('workspace_restricted') or (
                 isinstance(entries, dict) and source['backend_id'] in entries):
             native_connections.require_workspace(manifest, source['backend_id'], source['cwd'])
-    runner = dynamic_prelaunch(source)
+    runner = None if prepared else dynamic_prelaunch(source)
     if runner is not None:
         generate_plan(source, runner, tools=tools)
     plan = read(Path(state_dir) / 'launch.json')
@@ -730,7 +732,7 @@ def command(state_dir, name, *, tools=None, runtime_dir=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('validate', 'prepare', 'command', 'resume-prepare', 'resume'))
+    parser.add_argument('action', choices=('validate', 'prepare', 'command', 'launch', 'resume-prepare', 'resume'))
     for key in ('harness', 'backend', 'model', 'effort', 'manifest', 'runtime-dir', 'agent-name',
                 'project-key', 'generation', 'cwd', 'parent-agent', 'standalone', 'mcp-config', 'prompt-file', 'state', 'helper-model', 'url-key'):
         parser.add_argument('--' + key)
@@ -745,6 +747,10 @@ def main():
                       args.url_index, None, args.url_key, args.dsh_approval_mode)
         elif args.action == 'prepare':
             print(prepare(args))
+        elif args.action == 'launch':  # Both steps of a new child in one process: its folder, then its command.
+            state_dir = prepare(args, launching=True)
+            invocation = command(state_dir, args.agent_name, runtime_dir=args.runtime_dir, prepared=True)
+            print(state_dir, invocation, sep='\n')
         elif args.action == 'resume-prepare':
             print(prepare_resume(args.runtime_dir, args.agent_name, args.project_key))
         elif args.action == 'resume':
@@ -765,7 +771,7 @@ def main():
                 # but leave the actual selection error in the launcher log.
                 reason = 'unsupported_mcp_selection'
                 detail = str(error)
-        message = 'Harness ' + args.action + ' failed: ' + reason
+        message = 'Harness ' + ('prepare' if args.action == 'launch' else args.action) + ' failed: ' + reason
         if (args.harness in HARNESSES and reason in {'runtime_not_prepared', 'plain_generation_required',
                 'runtime_version_mismatch', 'thin_config_unavailable', 'harness_not_enabled', 'FileNotFoundError'}):
             message += (f'. Install or repair {args.harness}. '

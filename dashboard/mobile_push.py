@@ -7,6 +7,7 @@ turn completion. Network publication is injectable for offline tests.
 from __future__ import annotations
 
 import base64
+import fcntl
 from collections import OrderedDict
 import hashlib
 import http.client
@@ -114,9 +115,20 @@ def runtime_python(root):
             or not isinstance(value['candidate'],str) or not re.fullmatch(r'[a-f0-9]{20}',value['candidate'])):
         raise PushError('runtime_invalid')
     expected=root/'deps/mobile-push'/value['candidate']/'bin/python'
-    if value['python']!=str(expected) or not os.access(expected,os.X_OK):
+    if value['python']!=str(expected):
         raise PushError('runtime_invalid')
-    return str(expected)
+    # Gone, for example with the Python it was built on. Phone access goes on without notifications.
+    return str(expected) if os.access(expected,os.X_OK) else None
+
+
+def preparing(root):
+    """True while mobile_push_install puts the parts in place."""
+    try:
+        with open(Path(root)/'deps/mobile-push/.lock') as lock:
+            fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
+    except FileNotFoundError:return False
+    except OSError:return True
+    return False
 
 
 def subscription(value):
@@ -223,6 +235,7 @@ def publish(sub, payload, key_file, contact):
         response = webpush(subscription(sub), json.dumps(payload, ensure_ascii=False),
                            vapid_private_key=str(key_file), vapid_claims={'sub': contact},
                            content_encoding='aes128gcm', ttl=MAX_AGE, timeout=5,
+                           headers={'Urgency': 'high'},  # A phone at rest gets others only after they expire.
                            requests_session=SafeTransport())
         return response.status_code
     except WebPushException as exc:
@@ -232,6 +245,7 @@ def publish(sub, payload, key_file, contact):
 class PushService:
     def __init__(self, root, owner, origin, roster, history, demo, *, enabled=False,
                  sender=publish, ready=dependency_ready, clock=time.time, live_roster=None):
+        self.preparing = lambda: False
         self.root, self.owner, self.origin = Path(root), owner, origin
         self.roster, self.history, self.demo = roster, history, demo
         self.stickers = None
@@ -325,7 +339,7 @@ class PushService:
     def capability(self):
         available = (self.enabled and not self.error and self.ready()
                      and bool(re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',self.owner)))
-        return {'available':available, 'reason': '' if available else 'push_unavailable'}
+        return {'available':available, 'reason': '' if available else 'push_preparing' if self.preparing() else 'push_unavailable'}
 
     def public_key(self):
         if not self.capability()['available']:

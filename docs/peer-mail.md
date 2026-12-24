@@ -167,6 +167,8 @@ orrery-peer1:eyJ…
 
 Mac では WSL2 で出たコードを、WSL2 では Mac で出たコードを使います。どちらが先でも構いません。次を実行し、コードを聞かれたら貼り付けて Enter を押します。
 
+操作までは任せない相手なら、`join` の後ろに `--access mail` を付けます（[「メールだけ」でつなぐ](#mail-only)）。初めての相手は、付けなければ「全部」でつながります。
+
 ```bash
 ~/.agentstack/bin/agentstack-peer-mail join
 ```
@@ -229,7 +231,7 @@ WSL2 にいるエージェントの名前を確かめ（例では `Beta`）、Ma
 | `… does not accept this computer yet` | 相手で、このコンピューターのコードを `join` します |
 | `… certificate has changed …` | 相手が `pair` で証明書を作り直しました。相手の新しいコードを、ここで `join` します |
 | `… certificate has expired` | 期限の切れた側で `pair` を実行し、新しいコードを相手で `join` します |
-| `… cannot be reached` | 経路（Tailscale・LAN と firewall・SSH トンネル）を確かめます |
+| `… cannot be reached` | 経路（Tailscale・LAN と firewall・SSH トンネル）を確かめます。相手が Mac なら、その Mac の画面に、着信接続を許可するかを聞く窓が出ていないかも見ます |
 | `send_message` の `PEER_UNREACHABLE` | 上の `status` で理由を確かめます |
 | `send_message` の `RECIPIENT_NOT_FOUND` | 相手にその名前の現役のエージェントがいるか |
 
@@ -374,7 +376,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
 
 Peer Mail が無効（`enabled: false`）のときは手元の Mac に表示します。旧 Mail でも質問の表示と Reader は使えます。手元の付箋からの返信と添付には [Mail の切り替え](instance-scope-cutover.md) が必要です。
 
-5つのハーネスで `send_sticker` に任意の `file` と `color` を指定できます。利用者に見せてよい通常ファイルの絶対パス（1024字以内）を1枚に1個だけ指定します。複数なら別々の `request_id` を使います。手元の Mac では Finder で確認できます。読めない場合や、別の機械や Windows で表示する場合は、詳細に理由が出ます。付箋の配送では、ファイルの中身やパスを別の機械に送りません。未回答の間は、所有者の[スマホの付箋](mobile.md#スマホの付箋)から中身を読めます。色は `coral`、`blue`、`gold`、`mint` の4色です。署名付きブリッジ経由では色名が詳細に出ます。通知を含めて240字を超える場合は詳細の末尾を省略します。返信先は送信者の認証情報で決まります。
+5つのハーネスで `send_sticker` に任意の `file` と `color` を指定できます。利用者に見せてよい通常ファイルの絶対パス（1024字以内）を1枚に1個だけ指定します。複数なら別々の `request_id` を使います。手元の Mac では Finder で確認できます。読めない場合や、別の機械や Windows で表示する場合は、詳細に理由が出ます。付箋の配送では、ファイルの中身やパスを別の機械に送りません。未回答の間は、所有者の[スマホの付箋](mobile.md#スマホの付箋)と、「全部」でつないだ別のコンピューターの Mac・Windows の付箋から中身を読めます。どちらも、付箋を出したコンピューターでスマホの接続が有効な時だけです。色は `coral`、`blue`、`gold`、`mint` の4色です。`detail` の終わりに `Pick one: 公開する | 待つ`（1つ選ぶ）か `Pick any: 試験 | 文書`（複数選ぶ）と書くと、2～6個の選択肢がボタンになります。説明と合わせて240字までです。対応していない版では文のまま出て、入力欄で答えられます。署名付きブリッジ経由では色名が詳細に出ます。通知を含めて240字を超える場合は詳細の末尾を省略します。返信先は送信者の認証情報で決まります。
 
 ### 最後に操作した画面に付箋を出す
 

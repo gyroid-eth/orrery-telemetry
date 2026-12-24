@@ -498,6 +498,28 @@ def test_a_child_that_declines_is_reported_to_its_parent_by_the_launcher(tmp_pat
     assert _wait_for(lambda: "Watched: declined; told ParentAgent by Mail" in _incidents(tmp_path))
 
 
+@pytest.mark.parametrize(("error", "words", "used_a_tool", "says"), [
+    ("server_error", "API Error: 503 Service temporarily unavailable.", False, "少し待ってから"),
+    ("authentication_failed", "Please run /login · API Error: 401 invalid api key", False, "`/login`"),
+    ("rate_limit", "API Error: Request rejected (429)", False, "別のモデル"),
+    ("server_error", "API Error: 503 Service temporarily unavailable.", True, "少し待ってから"),
+    (None, "API Error: 503 Service temporarily unavailable.", False, "見分けられませんでした"),
+])
+def test_an_api_error_is_not_told_as_a_refusal(tmp_path, mail, error, words, used_a_tool, says):
+    """Claude Code 2.1.358 writes its own API failure as an assistant row that ends the turn."""
+    failed = _assistant({"type": "text", "text": words}, stop="stop_sequence")
+    if error:
+        failed.update(isApiErrorMessage=True, error=error)
+    _spawn_watched(tmp_path, mail, transcript_rows=[
+        *([_assistant(TOOL, stop="tool_use"), RESULT] if used_a_tool else []), failed])
+    assert _wait_for(lambda: _Mail.calls), _incidents(tmp_path)
+    arguments = _Mail.calls[0]["params"]["arguments"]
+    assert ("API のエラーで止まりました" in arguments["subject"]) is bool(error)
+    assert says in arguments["body_md"] and "> " + words in arguments["body_md"]
+    assert "タスクを断ったか、" not in arguments["body_md"] and "忘れた" not in arguments["body_md"]
+    assert len(_Mail.calls) == 1
+
+
 def test_a_child_that_works_and_reports_is_left_alone(tmp_path, mail):
     env = _spawn_watched(tmp_path, mail, transcript_rows=[
         _assistant(THINKING, stop="tool_use"), _assistant(TOOL, stop="tool_use"), RESULT])

@@ -132,14 +132,49 @@ def test_failure_recovers_soon_and_keeps_last_success(monkeypatch, tmp_path):
     assert gemini._CLI_CATALOG_CACHE[2] == ()
 
     monkeypatch.setenv("AGY_TEST_FAIL", "0")
-    key, _, last = gemini._CLI_CATALOG_CACHE
-    monkeypatch.setattr(gemini, "_CLI_CATALOG_CACHE", (key, 0, last))
+    monkeypatch.setattr(gemini, "_CLI_CATALOG_CACHE", _expired())
     assert gemini._gemini_models(BASE)[0] == ["gemini-4-argon-high"]
 
     monkeypatch.setenv("AGY_TEST_FAIL", "1")
-    key, _, last = gemini._CLI_CATALOG_CACHE
-    monkeypatch.setattr(gemini, "_CLI_CATALOG_CACHE", (key, 0, last))
+    monkeypatch.setattr(gemini, "_CLI_CATALOG_CACHE", _expired())
     assert gemini._gemini_models(BASE)[0] == ["gemini-4-argon-high"]
+    _wait_for_refresh()
+    assert gemini._gemini_models(BASE)[0] == ["gemini-4-argon-high"]
+    # A list nobody could confirm for a day is no longer shown.
+    monkeypatch.setattr(gemini, "_CLI_CATALOG_CACHE", _expired(gemini._CLI_CATALOG_STALE))
+    assert gemini._gemini_models_with_source(BASE) == (FALLBACK, "", "bundled")
+
+
+def _expired(age=gemini._CLI_CATALOG_TTL):
+    key, _, models, _ = gemini._CLI_CATALOG_CACHE
+    return key, 0, models, time.monotonic() - age
+
+
+def _wait_for_refresh():
+    for thread in threading.enumerate():
+        if thread.name == "agy-models":
+            thread.join(10)
+            assert not thread.is_alive()
+
+
+def test_an_expired_list_is_answered_at_once_while_one_process_reads_the_next(monkeypatch, tmp_path):
+    calls, gate = tmp_path / "calls.txt", tmp_path / "gate"
+    monkeypatch.setenv("AGY_TEST_COUNTER", str(calls))
+    monkeypatch.setenv("AGY_TEST_GATE", str(gate))
+    _fake_cli(monkeypatch, tmp_path, "import os,time\n"
+              "with open(os.environ['AGY_TEST_COUNTER'], 'a') as f: f.write('call\\n')\n"
+              "n = len(open(os.environ['AGY_TEST_COUNTER']).readlines())\n"
+              "while n > 1 and not os.path.exists(os.environ['AGY_TEST_GATE']): time.sleep(0.02)\n"
+              "print(f'gemini-{n}-argon-high\\tArgon')")
+    assert gemini._gemini_models(BASE)[0] == ["gemini-1-argon-high"]
+    monkeypatch.setattr(gemini, "_CLI_CATALOG_CACHE", _expired())
+    # The CLI cannot finish before the gate opens, so none of these waited for it.
+    for _ in range(4):
+        assert gemini._gemini_models(BASE)[0] == ["gemini-1-argon-high"]
+    gate.touch()
+    _wait_for_refresh()
+    assert gemini._gemini_models(BASE)[0] == ["gemini-2-argon-high"]
+    assert calls.read_text().splitlines() == ["call"] * 2
 
 
 @pytest.mark.parametrize("body", [
