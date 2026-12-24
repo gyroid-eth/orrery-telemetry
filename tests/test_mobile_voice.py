@@ -420,6 +420,21 @@ def test_converse_while_working(case):
         assert gateway.frames.count('tts:say:Preston:Offline mode works.') == (2 if case == 'refused' else 1)
 
 
+@pytest.mark.parametrize('case,harness', [
+    *((case, 'codex') for case in ['text', 'image', 'both', 'words', 'removed', 'choosing', 'nearby', 'failed', 'uploading',
+                                   'meanwhile', 'queued', 'refused', 'unknown', 'question']),
+    *((case, harness) for case in ['both', 'words'] for harness in ['claude', 'antigravity', 'dsh', 'hermes'])])
+def test_converse_goes_on_after_a_message_sent_by_hand(case, harness):
+    if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
+        pytest.skip('Node with WebSocket required')
+    with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as gateway, serving(gateway) as upstream:
+        gateway.frames = []
+        with serving(reader(upstream)) as port:
+            result = subprocess.run(['node', str(Path(__file__).with_name('mobile_voice.mjs')), str(port), 'hand-' + case, harness],
+                                    capture_output=True, text=True, timeout=40)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_converse_mode_starts_without_confirmation():
     if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
         pytest.skip('Node with WebSocket required')
@@ -488,7 +503,7 @@ def test_unread_replies_are_logged_outside_playback(capsys):
 @pytest.mark.parametrize('case', ['single', 'together', 'apart', 'scrolled', 'burst', 'notice', 'offline', 'noise', 'echo', 'question',
                                   'talking', 'recognition', 'interrupt', 'reread', 'whole',
                                   'hidden', 'flicking', 'waiting', 'network', 'unsent', 'blocked', 'voices', 'stays_closed', 'long',
-                                  'language', 'hearing', 'joined',
+                                  'language', 'hearing', 'joined', 'by_hand',
                                   'steer_before_reply', 'steer_two_waiting', 'steer_three_in_a_row',
                                   'steer_merged_prompt', 'steer_merged_then_third', 'steer_cut_first_no_repeat',
                                   'steer_second_missing_times_out', 'steer_heard_first_keeps_second',

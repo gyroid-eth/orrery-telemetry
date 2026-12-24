@@ -147,14 +147,15 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   speaker:()=>({name,remote}),target:()=>page_.document.hidden?'':recipient+visits,identity:()=>recipient,ready:()=>true,recipient:()=>'Atlas',draft:()=>true,working:()=>working,canSteer:()=>steer,
   historyAt:()=>historyAt,reply:(item,late)=>reader.voiceReply(item,late),
   playback:factory=>{play=factory},
-  async send(body,current,wire,steered){
-   const item={text:wire,owner:root,before:new Set(reader.latestPage.map(e=>e.id)),tailId:reader.latestPage.at(-1)?.id,
-    commitMs:now};
-   sent.push(body);
-   const wait=()=>working&&!steered?setTimeout(wait,500):take(wire);
-   setTimeout(wait,400);
-   return item;
-  }});
+  send:async(body,current,wire,steered)=>submit(body,wire,steered)});
+ function submit(body,wire,steered){
+  const item={text:wire,owner:root,before:new Set(reader.latestPage.map(e=>e.id)),tailId:reader.latestPage.at(-1)?.id,
+   commitMs:now};
+  sent.push(body);
+  const wait=()=>working&&!steered?setTimeout(wait,500):take(wire);
+  setTimeout(wait,400);
+  return item;
+ }
  let steer=false;
  const dock=new Element(),row=new Element();ui.mount(dock,row);
  const find=(node,title)=>node.title===title?node:node.children?.map(x=>find(x,title)).find(Boolean);
@@ -174,6 +175,8 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   tell:value=>listen(JSON.stringify({generation:capture.generation,...value})),
   get play(){return play},get now(){return now-START},get speaking(){return !!source},get active(){return ui.active()},
   get microphones(){return microphones},get locks(){return locks},get connections(){return connections.length},
+  // A message sent by hand. mobile.js reports it once the terminal has it.
+  hand(text){const item=submit(text,text);reader.voiceTyped(item);ui.follow(item)},
   set online(v){online=v},set history(v){history=v},set blocked(v){blocked=v},set recipient(v){recipient=v},click,
   drop(){socket.drop()},
   hide(){page_.document.hidden=true;historyAt=null;fire('visibilitychange')},
@@ -337,6 +340,41 @@ const cases={
   assert.ok(p.started.every(x=>x.length<=1800));
   assert.equal(p.heard.join(' ').slice(0,text.length),text);
   assert.equal(p.heard.join('').replace(/ /g,''),(text+'日本語の長い返事です。'.repeat(300)+'x'.repeat(4000)+'The end.').replace(/ /g,''));
+ },
+ // A message sent by hand while Converse is on. Its replies are read after
+ // the ones already in line, and every reply once.
+ async by_hand(){
+  for(const provider of ['Claude','Codex','Antigravity','dsh','Hermes'])for(const steps of [false,true]){
+   const note=provider+(steps?' with steps':'');
+   // Nothing else in line, with a pause before the reply.
+   let p=phone({provider,steps,demo:steps&&'Atlas'});await p.open();
+   p.agent.plan([[2400,'say','Looking.'],[40000,'tools',2],[2000,'say','A cat.']]);
+   p.hand("Look [image: '/work/a.png']");assert.ok(p.screen.includes('Thinking'));await p.pass(90000);
+   assert.deepEqual(p.heard,['Looking.','A cat.'],note);assert.ok(p.active);assert.equal(p.microphones,1);
+   // Speech after it still gets its own reply.
+   p.agent.plan([[2400,'say','Black.']]);await p.talk('Which colour?');await p.until(()=>p.heard.length===3);
+   assert.deepEqual(p.sent,["Look [image: '/work/a.png']",'Which colour?']);
+   // Sent while a reply is being read, with another one to come.
+   p=phone({provider,steps});await p.open();
+   p.agent.plan([[2400,'say','This first answer is a long one to read.'],[3000,'say','It is done.']]);
+   p.agent.plan([[2400,'say','A cat.']]);p.agent.plan([[2400,'say','A dog.']]);
+   await p.talk('How is it?');await p.until(()=>p.speaking);
+   p.hand('Look at this');await p.pass(3000);p.hand('And at that');await p.pass(90000);
+   assert.deepEqual(p.heard,['This first answer is a long one to read.','It is done.','A cat.','A dog.'],note);
+   assert.deepEqual(p.started,p.heard,note);assert.ok(p.active);
+  }
+  // The page is hidden, and the connection is lost, before the reply.
+  for(const part of ['hidden','network']){
+   const p=phone();await p.open();
+   p.agent.plan([[6000,'say','A cat.']]);p.hand('Look at this');await p.pass(1000);
+   if(part==='hidden'){p.hide();await p.pass(20000);p.show()}else{p.online=false;p.drop();await p.pass(20000);p.online=true}
+   await p.pass(60000);
+   assert.deepEqual(p.heard,['A cat.'],part+JSON.stringify(p.log));assert.ok(p.active,part);
+  }
+  // The recipient changes: its reply is not read.
+  const p=phone();await p.open();
+  p.agent.plan([[6000,'say','A cat.']]);p.hand('Look at this');await p.pass(1000);p.recipient='other';await p.pass(30000);
+  assert.deepEqual(p.heard,[]);
  },
  // Reading the record again, even a rewritten one, must not repeat a reply.
  async reread(){

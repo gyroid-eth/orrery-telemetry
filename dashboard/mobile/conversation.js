@@ -2098,7 +2098,7 @@ function voiceReply(item,promptExpired=false){
  if(!turn.prompt){
   if(!item.tailId||!Number.isSafeInteger(item.commitMs)||item.commitMs<=0)return {lost:'reply_unverified'};
   const tail=latestPage.findIndex(e=>e.id===item.tailId);
-  if(tail<0&&!marked)return {lost:'reply_boundary'};
+  if(tail<0&&!marked&&!typedAsks.has(asked))return {lost:'reply_boundary'};
   // Pending-row animation matches text alone. Independently verify the turn
   // against the destination clock. The adapter supplies no transcript ID.
   const prompts=[];
@@ -2135,7 +2135,7 @@ function voiceReply(item,promptExpired=false){
    // These three record neither a turn nor a mark on such words. Words right
    // after a tool, before the reply to it, came while the agent worked.
    const during=turn.tools&&['dsh','Hermes','Antigravity'].includes(provider);
-   if(/ \[Voice [a-f0-9]{8} · /.test(e.text)||
+   if(/ \[Voice [a-f0-9]{8} · /.test(e.text)||e.id!==turn.prompt&&typedAsks.has(e.text.trim())||
       !(e.text.startsWith('[Sticker] ')||e.joined===true||turn.id!==null||during))turn.ended=true;
   }
   // A system notice is shown as a tool, but carries a boundary.
@@ -2149,6 +2149,9 @@ function voiceReply(item,promptExpired=false){
  }
  return {replies:turn.replies,ended:turn.ended,prompt:turn.prompt,...item.voiceGap&&{gap:true}};
 }
+// Messages sent by hand in Converse. Their replies are read as well, each one once.
+const typedAsks=new Set();
+function voiceTyped(item){typedAsks.add(item.text.trim());}
 // More events than one page holds can arrive between two refreshes. While
 // replies are read aloud, fetch the pages between the last one and this one.
 async function joinedPage(v){
@@ -2177,6 +2180,7 @@ function addPending(text,origin,display,at,queueAction){
  const item=beginPending(text,origin,display,true,at);if(item)finishPending(item,true,queueAction);
 }
 function unmount(){
+ typedAsks.clear();
  replyMotion()?.finishReplies();matchedSends.clear();
  stepView?.reset();stepView=null;provider='';
  recordVersion++;recordConfirmed=false;lastRecordPoll=null;referenceJump=null;clearReferenceFlash();dismissReferenceSelection();
@@ -2202,5 +2206,5 @@ document.addEventListener('visibilitychange',()=>{
   restore();poll();
  }
 });window.addEventListener('pagehide',unmount);
-window.OrreryMobileConversation={pngSource,zoomImage:enableDocumentZoom,previewError:code=>previewMessages[code]||messages[code]||'Preview unavailable right now.',enabled,mount,element,unmount,addPending,beginPending,finishPending,voiceRecord,voiceReply,voiceHistoryAt:()=>lastRecordPoll,setVoicePlayback,restore,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection};
+window.OrreryMobileConversation={pngSource,zoomImage:enableDocumentZoom,previewError:code=>previewMessages[code]||messages[code]||'Preview unavailable right now.',enabled,mount,element,unmount,addPending,beginPending,finishPending,voiceRecord,voiceReply,voiceTyped,voiceHistoryAt:()=>lastRecordPoll,setVoicePlayback,restore,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection};
 })();

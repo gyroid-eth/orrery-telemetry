@@ -152,7 +152,8 @@ def test_manual_reply_playback(case):
     node_case(case)
 
 
-def test_commit_clock_at_destination():
+@pytest.mark.parametrize('sent', ['commit', 'queue'])
+def test_commit_clock_at_destination(sent):
     import time
 
     server = reader(1)
@@ -160,7 +161,7 @@ def test_commit_clock_at_destination():
 
     def commit(operation, payload, **kwargs):
         observed.append(time.time_ns() // 1_000_000)
-        assert operation == 'commit'
+        assert operation == sent
         return {'state': 'accepted'}
 
     server.mobile_input.call = commit
@@ -168,8 +169,9 @@ def test_commit_clock_at_destination():
         conn = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
         try:
             start = time.time_ns() // 1_000_000
-            conn.request('POST', '/view/terminal/commit',
-                         json.dumps(dict(epoch='a'*32, intent='b'*64, confirmation='c'*64)),
+            body = (dict(intent='b'*64, confirmation='c'*64) if sent == 'commit' else
+                    dict(action='queue', text='Look at this', choice='b'*64, revision='c'*64))
+            conn.request('POST', '/view/terminal/' + sent, json.dumps(dict(epoch='a'*32, **body)),
                          {'Host': HOST, 'Origin': 'https://' + HOST,
                           'Tailscale-User-Login': OWNER, 'Content-Type': 'application/json'})
             with conn.getresponse() as response:

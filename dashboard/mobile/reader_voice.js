@@ -226,6 +226,9 @@
   }
   function sound(s,voiced){
    if(!voiced){s.quiet++;return}
+   // Words spoken while the photo picker is open never go by themselves.
+   if(!talking(s))s.aside=false;
+   s.aside||=!!reader.choosing?.();
    s.voiced=(s.quiet<50?s.voiced:0)+1;s.quiet=0;
   }
   function position(s){
@@ -390,7 +393,8 @@
    }
    // New words end the reading of earlier replies. While the agent still works,
    // only what it said so far is over.
-   if(s.reply?.heard){
+   const aside=s.aside||!!reader.choosing?.();s.aside=false;
+   if(!aside&&s.reply?.heard){
     const {entries}=s.reply;
     if(reader.working()||entries.some(e=>!e.heard))
      s.reply.next=entries.slice(0,entries.findLastIndex(e=>e.heard)+1).flatMap(e=>e.replies).length;
@@ -399,11 +403,12 @@
    s.used=Date.now();
    if(s.outbox){
     s.outbox.text+=(s.outbox.text?' ':'')+value;
+    s.outbox.aside||=aside;
     return;
    }
    // A playback boundary advances the audio generation. It must not discard
    // held speech. Mode changes explicitly invalidate the outbox instead.
-   const box=s.outbox={text:value};
+   const box=s.outbox={text:value,aside};
    // A paused session keeps the words and sends them when it returns.
    const current=()=>s.outbox===box&&(valid(s)||session===s&&!!s.down)&&s.chat;
    const failed=note=>{
@@ -418,11 +423,11 @@
      const deadline=Date.now()+120000;
      let followUp=!!s.reply||reader.working(),attempted=false,retries=0,draining=null;
      while(current()){
-      if(Date.now()>=deadline)return failed();
+      if(Date.now()>=deadline||box.aside&&!s.down&&reader.ready())return failed(reader.keep?.(box.text,box.aside)?.note);
       const working=reader.working();
       const wire=box.text+voiceTagSuffix(s,marker);
       const steer=working&&!attempted&&reader.canSteer(wire);
-      followUp||=working;
+      followUp||=working||!!s.reply;
       if(working)draining=null;
       else if(s.reply&&s.reply!==draining){
        // The 350 ms reply check reads a local page. Give Reader one real
@@ -498,15 +503,29 @@
   function watchReply(s,pending,followUp){
    read(s,expired=>reader.reply(pending,expired),followUp);
   }
-  function read(s,source,followUp=false){
+  // A message sent by hand. Its replies come after the ones already in line.
+  function follow(pending){
+   const s=session,source=expired=>reader.reply(pending,expired);
+   // Without a time from the terminal, a reply cannot be told from an earlier one.
+   if(!s?.chat||s.reply&&!pending.commitMs)return;
+   s.used=Date.now();
+   if(s.reply)s.reply.add(source);
+   else{if(!s.down)status(s,'Thinking');read(s,source,true,true)}
+  }
+  function read(s,source,followUp=false,typed=false){
    const prev=s.reply;
    const entries=followUp&&prev?.entries?prev.entries.filter(e=>!e.heard):[];
    entries.push({source,replies:[],done:false,prompt:null,heard:false});
    clearTimeout(s.poll);reader.playback(null);
-   const watch=s.reply={next:0,known:0,starts:0,heard:false,entries};
+   const watch=s.reply={next:0,known:0,starts:0,heard:false,typed,entries};
    let started=Date.now(),active=started,held=0;
    // Time that passed while paused says nothing about the agent.
    watch.resume=()=>{started=active=Date.now();held=0;reply()};
+   watch.add=source=>{
+    entries.push({source,replies:[],done:false,prompt:null,heard:false});
+    Object.assign(watch,{typed:true,after:Date.now(),checked:false});
+    followUp=true;watch.resume();
+   };
    function lose(reason){
     diagnostic(s,reason);
     // Discard queued speech on both ends before accepting another turn.
@@ -526,6 +545,7 @@
     // A phone that changes networks can keep a dead connection open.
     if(s.speech&&s.waiting&&now-s.waiting>10000&&historyAt!=null&&now-historyAt>12000)return pause(s,'paused_connection','Reconnecting');
     if(s.speech||reader.working())active=now;
+    if(watch.typed&&reader.working())started=now;   // It can wait in the agent's own queue.
     watch.checked=!watch.after||historyAt==null||historyAt>=watch.after||now-watch.after>=6500;
     // A slow or lost connection shows nothing new. That is not a missing prompt.
     let found=null;
@@ -546,7 +566,7 @@
     const lastHas=lastLen>0||Boolean(last.prompt&&watch.entries.some(e=>e!==last&&e.prompt===last.prompt&&e.replies.length));
     watch.known=replies.length;
     if(found?.gap&&!watch.gap){watch.gap=true;diagnostic(s,'history_gap')}
-    if(s.speech)return;
+    if(s.speech||s.preparing)return;
     if(found?.lost)return lose(found.lost);
     if(watch.next>=watch.known){
      if(found?.ended||lastLen>0&&watch.heard&&now-active>=15000&&(historyAt==null||historyAt>=active)){
@@ -807,7 +827,7 @@
   window.addEventListener('online',()=>{if(session?.down)void recover(session)});
   window.addEventListener('offline',()=>{if(session&&!session.down)pause(session,'paused_connection','Reconnecting')});
   window.addEventListener('pagehide',()=>close());
-  return {mount,close,check,active:()=>!!session};
+  return {mount,close,check,follow,active:()=>!!session,conversing:()=>!!session?.chat};
  }
  window.OrreryReaderVoice={create};
 })();

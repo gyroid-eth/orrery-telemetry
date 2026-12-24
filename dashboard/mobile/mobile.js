@@ -1336,13 +1336,16 @@ let replyReference=null,preparedReference=null;
 const referenceTarget=()=>target?JSON.stringify([name,target.epoch,target.choice,target.revision,selector?.mail_instance_id,selector?.mail_agent_id]):'';
 // Missing history and preview outages block submission, not capture.
 const voiceReady=()=>previewOK&&!failures&&!!target&&target.choice===choice?.choice&&!!conversation()?.voiceRecord();
+// Speech waits while a message sent by hand is on its way, or a photo is still being saved.
+const voiceIdle=()=>voiceReady()&&!attachmentController&&!pendingAttachmentSelection&&
+ (['editing','accepted','refused'].includes(phase)||phase==='unknown'&&!!receipt?.voiceSend);
 let voiceProvider;
 function voiceTarget(){
  if(!identityVerified()||document.documentElement?.dataset?.workspaceComposer==='collapsed'||
     window.OrreryMobileComposer?.voiceVisible?.()===false)return '';
  if(document.hidden||!sheet.open||tab!=='conversation'||!history||!enabled||!target||!choice||
     answeringInTerminal()||
-    (phase==='unknown'&&!receipt?.voiceSend))return '';
+    (phase==='unknown'&&!receipt?.voiceSend&&!receipt?.converse))return '';
  if(window.frameElement?.closest('[hidden]'))return '';
  // Compaction and reconnects can change the history version. Keep the
  // last verified provider in the key until Reader confirms a new one.
@@ -1362,17 +1365,24 @@ function canSteerVoice(value){
  const candidate=currentSteerTarget(value);
  return !!candidate&&!candidate.reason&&candidate.draft===value;
 }
+// Speech that must not go by itself stays in the message field.
+const inputHeld=()=>!!(choosing||attachmentController||pendingAttachmentSelection||text||replyReference);
+const keepSpeech=value=>dictate(value)?{note:'Not sent · Added to your message'}:null;
 async function sendVoice(value,current,wire,steer,followUp,ready){
  // Keep an uncertain receipt available for inspection until the next utterance.
  if(phase==='unknown'&&receipt?.voiceSend&&current()&&!operationController){
   receipt=null;phase='editing';sendFeedback?.reset();render();
  }
- if(!current()||!voiceReady()||text||attachments.length||attachmentController||pendingAttachmentSelection||replyReference||
-    !['editing','accepted','refused'].includes(phase)||!validText(wire)||!dictate(value))return null;
+ if(!current()||!voiceReady()||!['editing','accepted','refused'].includes(phase))return null;
+ // Attached images go with the words. If the last photo was not saved, the words may be about it.
+ const images=attachments;
+ wire=[wire,...images.map(image=>image.marker)].join(' ');
+ if(attachmentLost||inputHeld()||!validText(wire)){attachmentLost=false;return keepSpeech(value);}
+ if(!dictate(value))return null;
  const intent=await reviewInput(null,false,steer?'steer':null,current,wire);
  if(!current())return null;
  if(intent&&prepared===intent&&phase==='review'){
-  if(prepared.question||prepared.text!==wire||text!==value||attachments.length||replyReference){
+  if(prepared.question||prepared.text!==wire||text!==value||attachments!==images||replyReference){
    cancelIntent();phase='editing';render();return null;
   }
   if(!ready()||!voiceReady()||steer!==agentWorking()){
@@ -1394,11 +1404,11 @@ async function sendVoice(value,current,wire,steer,followUp,ready){
  return {retry:true};
 }
 const voice=window.OrreryReaderVoice?.create({target:voiceTarget,
- speaker:()=>({name:baseName||name,remote:!!relayPrefix||!!remoteMachine}),ready:voiceReady,
+ speaker:()=>({name:baseName||name,remote:!!relayPrefix||!!remoteMachine}),ready:voiceIdle,
  // The same agent after the page was hidden, which starts a new generation.
  identity:()=>JSON.stringify([relayPrefix,name,target?.mail_instance_id,target?.mail_agent_id]),
  recipient:()=>name,
- draft:dictate,send:sendVoice,working:agentWorking,canSteer:canSteerVoice,
+ draft:dictate,send:sendVoice,choosing:()=>choosing,keep:(value,always)=>always||attachments.length||inputHeld()?keepSpeech(value):null,working:agentWorking,canSteer:canSteerVoice,
  historyAt:()=>conversation()?.voiceHistoryAt?.(),reply:(item,expired)=>conversation()?.voiceRecord()?conversation().voiceReply(item,expired):null,
  playback:factory=>conversation()?.setVoicePlayback(factory)});
 const referenceCurrent=value=>!value||value.target===referenceTarget()&&value.value.isCurrent();
@@ -1426,6 +1436,8 @@ const MAX_ATTACHMENTS=10;
 const imageTypes=['image/jpeg','image/png','image/webp'], imageExtensions=['jpg','jpeg','png','webp'];
 const fileLimit=50;
 let attachmentAccess={image:false,file:false},attachmentProbe='',attachmentController=null,attachmentProbeController=null,attachments=[],pendingAttachmentSelection=null;
+// The system's picker is open, or the last photo was not saved.
+let choosing=false,attachmentLost=false;
 let paused=false,checkingView=false,reviewUntil=0,startupReady=false,pendingSavedIdentity=null,verifiedByLive=null,fastIdentityAttempted=null,fastIdentityController=null;
 const viewKey='orrery-mobile-view-v1';
 function savedView(){try{const v=JSON.parse(window.sessionStorage.getItem(viewKey));return v&&(Object.keys(v).length===2||Object.keys(v).length===4&&ref(v))&&Object.keys(v).every(k=>['agent','tab','mail_instance_id','mail_agent_id'].includes(k))&&/^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(v.agent)&&['conversation','terminal'].includes(v.tab)?v:null;}catch(_){return null;}}
@@ -2005,7 +2017,7 @@ function inputError(value,allowNewline=!singleLineInput()){
  return '';
 }
 function validText(value,allowNewline=!singleLineInput()){return typeof value==='string'&&value.trim()&&!inputError(value,allowNewline);}
-function clearAttachments(){for(const attachment of attachments)if(attachment.url)URL.revokeObjectURL(attachment.url);attachments=[];}
+function clearAttachments(){for(const attachment of attachments)if(attachment.url)URL.revokeObjectURL(attachment.url);attachments=[];attachmentLost=choosing=false;}
 const draftText=()=>[lineEndings(text).replace(/\n+$/u,''),...attachments.map(attachment=>attachment.marker)].filter(Boolean).join(' ');
 const inputText=(draft=draftText(),room=draft)=>{
  draft=lineEndings(draft);room=lineEndings(room);
@@ -2169,7 +2181,7 @@ function attachmentType(file,source){
  return null;
 }
 function flushAttachmentSelection(){
- if(!pendingAttachmentSelection||!previewOK||document.hidden||attachmentProbeController)return;
+ if(!pendingAttachmentSelection||!previewOK||document.hidden||attachmentProbeController||busy()||phase==='review')return;
  const {files,source,revision,epoch}=pendingAttachmentSelection;
  pendingAttachmentSelection=null;
  if(target?.revision===revision&&capability?.epoch===epoch)uploadAttachments(files,source);
@@ -2185,6 +2197,7 @@ function readAttachment(file,signal){
 }
 async function uploadAttachments(files,source){
  const selected=Array.from(files||[]);
+ attachmentLost=true;
  if(!identityVerified()||!selected.length||!target||!previewOK||attachmentController||!['editing','accepted','refused'].includes(phase))return;
  const typed=selected.map(file=>({file,type:attachmentType(file,source)}));
  const includesFiles=typed.some(({type})=>type?.kind==='file')||attachments.some(item=>item.kind==='file');
@@ -2218,7 +2231,7 @@ async function uploadAttachments(files,source){
    if(!validText(draft)||!validText(inputText(draft)))throw Error(kind+'_text_too_large');
    attachments.push({kind,marker,label:file.name,file,url:kind==='image'?URL.createObjectURL(file):null});
   }
-  message='';
+  message='';attachmentLost=false;
  }catch(error){
   if(g===generation){
    const reasons={
@@ -2319,7 +2332,8 @@ function makeSendOptions(primary){
  };
  sendOptions=state;state.refresh();return host;
 }
-sheet.addEventListener('pointerdown',event=>{if(!sendOptions?.host.contains(event.target))sendOptions?.close();});
+// A touch means the picker has closed. Older browsers do not report that.
+sheet.addEventListener('pointerdown',event=>{choosing=false;if(!sendOptions?.host.contains(event.target))sendOptions?.close();});
 function canQueueNatively(draft){
  const harness=window.OrreryMobileAgent?.forName(name)?.harness;
  return agentWorking()&&nativeQueueHarnesses.has(harness)&&!attachments.length&&!replyReference&&
@@ -2329,6 +2343,7 @@ async function nativeQueueRequest(action,p,choice,controller){
  try{
   const result=await request('queue',{epoch:p.epoch,action,choice,revision:p.target.revision,text:p.text},controller,6000);
   if(action==='queue'&&result.state==='refused')p.error=result.error;
+  if(action==='queue'&&p.converse&&p.pending)p.pending.commitMs=result.commit_received_ms;
   return ['accepted','refused'].includes(result.state)?result.state:'unknown';
  }catch(error){return error.status===403?'refused':'unknown';}
 }
@@ -2343,7 +2358,8 @@ function queuedPromptAction(p){
 }
 async function reviewInput(option,fromApproval=false,mode=null,voiceGuard=null,voiceWire=null){
  if(!identityVerified())return;
- if(!voiceGuard)voice?.close();
+ // Converse goes on after a message sent by hand.
+ if(!voiceGuard&&(preview?.question||preview?.approval||!voice?.conversing()))voice?.close();
  const steer=mode==='steer';
  const steerTarget=steer?currentSteerTarget(voiceWire??text):null;
  if(steer&&(!steerTarget||steerTarget.reason))return;
@@ -2395,10 +2411,10 @@ async function send(voiceSend=false){
  sendFeedback?.begin(q('.reader-send-confirm'));
  const box=q('.terminal-exact')?.getBoundingClientRect();
  const origin=box&&{top:box.top,right:box.right,width:box.width};
- const display={text:steer||voiceSend===true?prepared.text:inputText(lineEndings(text).replace(/\n+$/u,''),draftText()),attachments:attachments.map(({kind,label,file})=>({kind,label,file}))};
+ const display={text:steer||voiceSend===true?attachments.reduceRight((all,{marker})=>all.slice(0,-marker.length-1),prepared.text):inputText(lineEndings(text).replace(/\n+$/u,''),draftText()),attachments:attachments.map(({kind,label,file})=>({kind,label,file}))};
  const draft={text,reference:replyReference,attachments:attachments.map(({url,...attachment})=>attachment)};
  const p={epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
-  text:prepared.text,mode:prepared.mode,voiceSend:voiceSend===true,nativeQueue:prepared.nativeQueue,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
+  text:prepared.text,mode:prepared.mode,voiceSend:voiceSend===true,converse:voiceSend!==true&&!prepared.question&&!!voice?.conversing(),nativeQueue:prepared.nativeQueue,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
   approvalTell:approvalTell&&Boolean(prepared.question)};
  prepared=null;preparedReference=replyReference=null;receipt=p;text='';clearAttachments();clearTimeout(expiryTimer);clearTimeout(pollTimer);previewController?.abort();previewController=null;
  const g=generation,controller=new AbortController();operationController=controller;phase='sending';message='';
@@ -2418,7 +2434,7 @@ async function send(voiceSend=false){
   const result=await request('commit',{epoch:p.epoch,intent:p.intent,confirmation:p.confirmation},controller,7000,p.mode==='steer');
   if(g!==generation||!sheet.open||document.hidden)return;
   if(result.intent!==p.intent||result.mode!==p.mode||result.target?.revision!==p.target.revision)throw Error('unavailable');
-  if(voiceSend===true&&p.pending){
+  if((p.voiceSend||p.converse)&&p.pending){
    p.pending.commitMs=result.commit_received_ms;
   }
   if(p.voiceSend)p.error=result.error;
@@ -2444,6 +2460,7 @@ function showSendReceipt(p){
   // this send while terminal confirmation and the matching record arrive.
   if(p.pending)reader?.finishPending(p.pending,accepted,queueAction);
   else if(accepted&&!p.question)reader?.addPending(p.text,p.origin,p.display,p.at,queueAction);
+  if(accepted&&p.converse&&p.pending){reader.voiceTyped(p.pending);voice.follow(p.pending);}
   if(accepted)window.OrreryReaderReplyMotion?.acknowledge(q('.reader-bar h2'));
  }
  if(phase!=='unknown'){p.display=null;p.draft=null;}
@@ -2940,18 +2957,20 @@ function attachmentPicker(panel,row,available){
   label.htmlFor=id;
   label.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-'+kind+'"/></svg>';
   const input=make('input');input.type='file';input.id=id;input.multiple=true;
+  input.onclick=()=>{choosing=true;};
   input.onchange=()=>{
+   choosing=false;
    const files=Array.from(input.files);
    input.value='';
    if(!input.isConnected)return;
    show(false,true);
    if(!files.length||!target)return;
    // A native picker can deliver its selection while the pane is being reverified.
-   if(document.hidden||checkingView||attachmentProbeController){
+   if(document.hidden||checkingView||attachmentProbeController||busy()){
     pendingAttachmentSelection={files,source:kind,revision:target.revision,epoch:capability.epoch};
    }else uploadAttachments(files,kind);
   };
-  input.oncancel=()=>show(false,true);
+  input.oncancel=()=>{choosing=false;show(false,true);};
   choices[kind]={input,label};label.append(input);sources.append(label);
  }
  let mic=null,voiceActive=false;
@@ -3106,6 +3125,7 @@ function readerInputBar(){
   const actions=make('div','terminal-actions'),confirm=action('Send once','terminal-primary terminal-confirm',send);
   if(sendFeedback)confirm.classList.add('reader-send-confirm');
   actions.append(action('Edit','',()=>{cancelIntent();phase='editing';composer=true;render();queueMicrotask(()=>q('#terminal-text')?.focus({preventScroll:true}));}),confirm);panel.append(actions);
+  if(voice?.active())voice.mount(panel,actions);
  }else{
   if(['sending','accepted','unknown','refused'].includes(phase))receiptBox=readerReceipt(panel);
   const available=!!choice&&['editing','accepted','refused'].includes(phase),label=make('label','reader-input-label','Your input');label.htmlFor='terminal-text';
