@@ -34,6 +34,9 @@ def page(phone):  # noqa: F811
     js(HOOK)
     js("document.querySelector('.reader-summary').click()")
     js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+    wait("!!document.querySelector('.spawn-provider-tab[aria-label=Local]')")
+    assert js("document.querySelector('#spawn-switch-use').disabled") is True
+    js("document.querySelector('.spawn-provider-tab[aria-label=Local]').click()")
     wait("!document.querySelector('#spawn-switch-use').disabled")
     assert js("S.length===0&&document.querySelector('#spawn-settings').open&&!document.querySelector('#spawn-sheet').open")
     js("document.querySelector('#spawn-switch-use').click()")
@@ -109,6 +112,9 @@ def test_lost_answer_never_proves_that_a_message_arrived(page):
     js("roster.model='claude-opus-5-5'")
     js("document.querySelector('.reader-summary').click()")
     js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+    wait("!!document.querySelector('.spawn-provider-tab[aria-label=Local]')")
+    assert js("document.querySelector('#spawn-switch-use').disabled") is True
+    js("document.querySelector('.spawn-provider-tab[aria-label=Local]').click()")
     wait("!document.querySelector('#spawn-switch-use').disabled")
     js("document.querySelector('#spawn-switch-use').click()")
     wait("said().includes('messages')")
@@ -433,3 +439,137 @@ def test_picker_opens_on_current_provider_and_model_across_providers(phone):  # 
         sent = js(f"S[{before}]")
         assert sent['provider'] == want_provider and sent['model'] == want_model, (idx, row, sent)
         js("document.querySelector('.switch-action')?.click()")
+
+
+@session
+def test_missing_provider_leaves_use_disabled_until_person_picks_a_tab(phone):  # noqa: F811
+    _, js, wait, state = phone
+    state['spawn_catalog'] = MobileSpawn(local_catalog, None, None).catalog('fixture', configurable=True)
+    wait("!!document.querySelector('.reader-session-trigger')")
+    js("fetch('/view/terminal').then(r=>r.json()).then(value=>{window.contract=value.contract})")
+    js(HOOK)
+    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+    wait("!!document.querySelector('.spawn-provider-tab')")
+    got = js("""({
+      pressed: document.querySelector('.spawn-provider-tab[aria-pressed="true"]')?.getAttribute('aria-label') ?? null,
+      checked: !!document.querySelector('.spawn-model-choice input:checked'),
+      disabled: document.querySelector('#spawn-switch-use').disabled,
+    })""")
+    assert got == {'pressed': None, 'checked': False, 'disabled': True}
+    js("document.querySelector('#spawn-switch-use').click()")
+    assert js("S.length") == 0
+    js("document.querySelector('.spawn-provider-tab[aria-label=Local]').click()")
+    wait("!document.querySelector('#spawn-switch-use').disabled")
+    assert js("document.querySelector('.spawn-provider-tab[aria-pressed=\"true\"]').getAttribute('aria-label')") == 'Local'
+    js("document.querySelector('#spawn-switch-use').click()")
+    wait("S.length===1")
+    assert js("S[0].provider==='strata-epyc'&&S[0].model==='inkling-2-mini'")
+
+
+@session
+def test_search_hiding_selected_model_disables_use_until_visible_choice(phone):  # noqa: F811
+    _, js, wait, state = phone
+    state['spawn_catalog'] = MobileSpawn(_multi_provider_catalog, None, None).catalog('fixture', configurable=True)
+    wait("!!document.querySelector('.reader-session-trigger')")
+    js("fetch('/view/terminal').then(r=>r.json()).then(value=>{window.contract=value.contract})")
+    js(HOOK)
+    js("window.roster={act_state:'wait',provider:'anthropic',locality:null,harness:'claude',model:'claude-sonnet-4-5'}")
+    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+    wait("!document.querySelector('#spawn-switch-use').disabled")
+    set_search = "q=>{const el=document.querySelector('#spawn-model-search');el.value=q;el.dispatchEvent(new Event('input'))}"
+    js(f"({set_search})('opus')")
+    assert js("!document.querySelector('.spawn-model-choice input:checked')")
+    assert js("document.querySelector('#spawn-switch-use').disabled") is True
+    js("document.querySelector('#spawn-switch-use').click()")
+    assert js("S.length") == 0
+    js("[...document.querySelectorAll('.spawn-model-choice')].find(el=>el.textContent.includes('claude-opus-5-5')).querySelector('input').click()")
+    wait("!document.querySelector('#spawn-switch-use').disabled")
+    js(f"({set_search})('zzzz-no-match')")
+    assert js("document.querySelector('#spawn-switch-use').disabled") is True
+    js("document.querySelector('#spawn-switch-use').click()")
+    assert js("S.length") == 0
+    js(f"({set_search})('')")
+    wait("!document.querySelector('#spawn-switch-use').disabled")
+    js("document.querySelector('#spawn-switch-use').click()")
+    wait("S.length===1")
+    assert js("S[0].provider==='claude'&&S[0].model==='claude-opus-5-5'")
+
+
+@session
+def test_per_effort_label_and_unmatched_model_leave_no_guess(phone):  # noqa: F811
+    _, js, wait, state = phone
+
+    def per_effort_catalog():
+        return {
+            'providers': [
+                {
+                    'id': 'gemini', 'label': 'Gemini', 'efforts': ['low', 'high'], 'effort_default': 'high',
+                    'capabilities': {'effort_required': True, 'standalone': True},
+                    'models': [
+                        {'id': 'gemini-pro'},
+                        {'id': 'gemini-pro-low'},
+                        {'id': 'gemini-pro-high'},
+                        {'id': 'gemini-other', 'default': True},
+                    ],
+                    'harnesses': [{'id': 'antigravity', 'label': 'Antigravity', 'available': True, 'default': True}],
+                },
+                {
+                    'id': 'strata-epyc', 'label': 'Fixture connection', 'locality': 'local',
+                    'models': [
+                        {'id': 'SampleModel', 'url_index': 0, 'url_key': 'c' * 64},
+                        {'id': 'samplemodel', 'url_index': 0, 'url_key': 'd' * 64},
+                    ],
+                    'harnesses': [{'id': 'dsh', 'label': 'dsh', 'available': True, 'default': True}],
+                },
+            ],
+            'dirs': [{'path': '/workspace', 'label': 'Workspace'}],
+        }
+
+    state['spawn_catalog'] = MobileSpawn(per_effort_catalog, None, None).catalog('fixture', configurable=True)
+    wait("!!document.querySelector('.reader-session-trigger')")
+    js("fetch('/view/terminal').then(r=>r.json()).then(value=>{window.contract=value.contract})")
+    js(HOOK)
+
+    # 1. Effort-grouped row labeled "gemini-pro (per-effort)" matches "gemini-pro-high".
+    js("window.roster={act_state:'wait',provider:'google',locality:null,harness:'antigravity',model:'gemini-pro-high'}")
+    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+    wait("!document.querySelector('#spawn-switch-use').disabled")
+    assert js("document.querySelector('.spawn-model-choice input:checked + .spawn-model-label')?.textContent") == 'gemini-pro (per-effort)'
+    js("document.querySelector('#spawn-switch-use').click()")
+    wait("S.length===1")
+    assert js("S[0].provider==='gemini'&&S[0].model==='gemini-pro-low'")
+    js("document.querySelector('.switch-action')?.click()")
+
+    # 2. Exact plain model "gemini-pro" matches the ungrouped row, not "(per-effort)".
+    js("window.roster={act_state:'wait',provider:'google',locality:null,harness:'antigravity',model:'gemini-pro'}")
+    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+    wait("!document.querySelector('#spawn-switch-use').disabled")
+    assert js("document.querySelector('.spawn-model-choice input:checked + .spawn-model-label')?.textContent") == 'gemini-pro'
+    js("document.querySelector('#spawn-settings-close').click()")
+
+    # 3. Case-sensitive exact ID wins when two local models differ only by case.
+    js("window.roster={act_state:'wait',provider:'local',locality:'local',harness:'dsh',model:'samplemodel'}")
+    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+    wait("!document.querySelector('#spawn-switch-use').disabled")
+    assert js("document.querySelector('.spawn-model-choice input:checked + .spawn-model-label')?.textContent") == 'samplemodel (URL 1)'
+    js("document.querySelector('#spawn-settings-close').click()")
+
+    # 4. Unknown model in a known provider keeps the tab visible but leaves Use disabled.
+    js("window.roster={act_state:'wait',provider:'google',locality:null,harness:'antigravity',model:'gemini-unknown-9'}")
+    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+    wait("!!document.querySelector('.spawn-provider-tab')")
+    got = js("""({
+      tab: document.querySelector('.spawn-provider-tab[aria-pressed="true"]')?.getAttribute('aria-label') ?? null,
+      choices: document.querySelectorAll('.spawn-model-choice').length,
+      checked: !!document.querySelector('.spawn-model-choice input:checked'),
+      disabled: document.querySelector('#spawn-switch-use').disabled,
+    })""")
+    assert got == {'tab': 'Gemini', 'choices': 3, 'checked': False, 'disabled': True}
+    js("document.querySelector('#spawn-switch-use').click()")
+    assert js("S.length") == 1

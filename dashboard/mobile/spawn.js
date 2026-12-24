@@ -173,6 +173,7 @@
   let folderBrowse, folderMatches, folderRequest, folderTimer, folderRetryAction;
   let folderRootsOpen = false;
   let picking = null;
+  let pickerProvider = '';
   let machines = [], machineSlug = '', launchMachine = '', lastResult = null;
 
   try {
@@ -385,30 +386,42 @@
   }
 
   function matchCurrentModel(group) {
-    const wanted = typeof picking?.model === 'string' ? picking.model.trim().toLowerCase() : '';
+    const raw = typeof picking?.model === 'string' ? picking.model.trim() : '';
+    const wanted = raw.toLowerCase();
     if (!wanted || !modelGroups.has(picking?.family)) return undefined;
     const indices = [...group.current, ...group.older];
-    const exact = indices.find(index => {
-      const item = catalog.models[index];
-      return item.model.toLowerCase() === wanted || item.label?.toLowerCase() === wanted;
-    });
+    const exact = indices.find(index => catalog.models[index].model === raw)
+      ?? indices.find(index => {
+        const item = catalog.models[index];
+        return item.model.toLowerCase() === wanted || item.label?.toLowerCase() === wanted;
+      });
     if (exact !== undefined) return exact;
     return indices.find(index => {
-      const item = catalog.models[index], prefix = item.label?.toLowerCase() + '-';
-      return item.label && wanted.startsWith(prefix)
+      const item = catalog.models[index];
+      const base = item.label?.replace(/ \(per-effort\)$/, '').toLowerCase();
+      const prefix = base + '-';
+      return base && wanted.startsWith(prefix)
         && item.harnesses.some(route => route.efforts?.some(level => level.toLowerCase() === wanted.slice(prefix.length)));
     });
   }
 
   const modelLoads = window.OrreryModelLoad?.list(modelList, () => request('/view/model-load'));
   function renderModels() {
-    const group = modelGroups.get(providerFor(selectedModel()));
+    const selected = selectedModel();
+    const group = modelGroups.get(selected ? providerFor(selected) : pickerProvider);
+    if (!group) {
+      modelList.replaceChildren();
+      modelList.setAttribute('aria-label', 'Models');
+      modelEmpty.hidden = false;
+      return;
+    }
     const query = modelSearch.value.trim().toLowerCase();
     const list = document.createDocumentFragment();
     const overflow = !query && group.older.length ? document.createElement('details') : null;
     if (overflow) {
       overflow.className = 'spawn-model-overflow';
       overflow.open = group.older.includes(modelIndex);
+      if (picking) overflow.addEventListener('toggle', () => paintSwitchChoice(chosenRoute(), selectedModel()));
       const summary = document.createElement('summary');
       summary.textContent = `More models (${group.older.length})`;
       overflow.append(summary);
@@ -457,7 +470,7 @@
     const order = [...providerOrder.filter(key => modelGroups.has(key)),
       ...[...modelGroups.keys()].filter(key => key !== 'local' && !providerOrder.includes(key))];
     if (modelGroups.has('local')) order.push('local');
-    const current = providerFor(selectedModel());
+    const current = selectedModel() ? providerFor(selectedModel()) : pickerProvider;
     const fragment = document.createDocumentFragment();
     for (const key of order) {
       const group = modelGroups.get(key);
@@ -480,7 +493,8 @@
         tab.textContent = group.label;
       }
       tab.onclick = () => {
-        if (key === providerFor(selectedModel())) return;
+        if (key === (selectedModel() ? providerFor(selectedModel()) : pickerProvider)) return;
+        pickerProvider = key;
         providerTabs.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false');
         tab.setAttribute('aria-pressed', 'true');
         modelIndex = defaultModelFor(group);
@@ -699,7 +713,16 @@
   }
 
   function updateModel() {
-    const choices = selectedModel().harnesses;
+    const item = selectedModel();
+    if (!item) {
+      harness.replaceChildren();
+      $('spawn-harness-field').hidden = true;
+      $('spawn-effort-field').hidden = true;
+      canReview();
+      if (settings.open) positionModelSheet();
+      return;
+    }
+    const choices = item.harnesses;
     const previous = harness.value;
     fill(harness, choices.map(item => [item.id, item.label]));
     const selected = choices.find(item => item.id === previous) || choices.find(item => item.default) || choices[0];
@@ -1043,9 +1066,14 @@
         && item.model === previousModel.model && item.url_index === previousModel.url_index);
       const restoreDir = previousDir && [...folderChoices.values()].find(item => item.path === previousDir);
       buildModelGroups();
-      const defaultProvider = modelGroups.has(picking?.family) ? picking.family : providerFor(catalog.models.find(item => item.default) ?? catalog.models[0]);
-      const defaultGroup = modelGroups.get(defaultProvider);
-      modelIndex = restoreModel >= 0 ? restoreModel : matchCurrentModel(defaultGroup) ?? defaultModelFor(defaultGroup);
+      const currentProvider = modelGroups.has(picking?.family) ? picking.family : '';
+      pickerProvider = currentProvider;
+      if (picking) {
+        modelIndex = currentProvider ? matchCurrentModel(modelGroups.get(currentProvider)) ?? -1 : -1;
+      } else {
+        const defaultProvider = providerFor(catalog.models.find(item => item.default) ?? catalog.models[0]);
+        modelIndex = restoreModel >= 0 ? restoreModel : defaultModelFor(modelGroups.get(defaultProvider));
+      }
       if (restoreDir) directory.value = String(restoreDir.index);
       renderProviders();
       paintFolderSelection();
@@ -1267,11 +1295,15 @@
     if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) settings.close();
   });
   /* The same model sheet, opened for an agent that is already running. Only Use keeps the choice. */
+  function switchChoiceShown() {
+    const checked = modelList.querySelector('input[name="spawn-model-choice"]:checked');
+    return Boolean(checked && checked.value === String(modelIndex) && !checked.closest('details:not([open])'));
+  }
   function paintSwitchChoice(next, item) {
     const key = item && providerFor(item);
     const left = machineSlug ? null : window.OrreryMobileUsage?.remaining({gemini:'antigravity', deepseek:'dsh'}[key] || key);
     switchFoot.firstElementChild.textContent = Number.isFinite(left) ? Math.round(left) + '% left' : '';
-    switchUse.disabled = !next || next.launch_blocked || next.effort_required && !effort.value;
+    switchUse.disabled = !next || !switchChoiceShown() || next.launch_blocked || next.effort_required && !effort.value;
   }
   function pickModel(options) {
     if (sheet.open || settings.open) return;
@@ -1291,6 +1323,7 @@
   }
   switchUse.onclick = () => {
     const item = selectedModel(), next = chosenRoute(), {choose} = picking;
+    if (!item || !next || !switchChoiceShown()) return;
     settings.close();
     choose({label:modelLabel(item), family:providerFor(item), value:{provider:item.provider, model:item.model, harness:next.id,
       ...(effort.value ? {effort:effort.value} : {}), ...(Number.isInteger(item.url_index) ? {url_index:item.url_index} : {})}});
@@ -1301,6 +1334,7 @@
       catalogRequest?.abort();
       [catalog, modelIndex, machineSlug] = picking.saved;
       picking = null;
+      pickerProvider = '';
       switchFoot.hidden = true;
       settings.classList.remove('is-switching');
     }
@@ -1350,7 +1384,10 @@
       if (available()) control.setAttribute('aria-expanded', String(menu.matches(':popover-open')));
     });
   }
-  modelSearch.oninput = renderModels;
+  modelSearch.oninput = () => {
+    renderModels();
+    if (picking) paintSwitchChoice(chosenRoute(), selectedModel());
+  };
   harness.onchange = updateRoute;
   directory.onchange = () => {
     paintFolderSelection();
