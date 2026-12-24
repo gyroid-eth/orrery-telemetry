@@ -167,6 +167,8 @@ orrery-peer1:eyJ…
 
 Mac では WSL2 で出たコードを、WSL2 では Mac で出たコードを使います。どちらが先でも構いません。次を実行し、コードを聞かれたら貼り付けて Enter を押します。
 
+操作までは任せない相手なら、`join` の後ろに `--access mail` を付けます（[「メールだけ」でつなぐ](#mail-only)）。初めての相手は、付けなければ「全部」でつながります。
+
 ```bash
 ~/.agentstack/bin/agentstack-peer-mail join
 ```

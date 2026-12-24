@@ -167,6 +167,8 @@ ORRERY Mail behaves exactly as before at this point (Peer Mail stays off until t
 
 On the Mac, use the code WSL2 printed; on WSL2, the code the Mac printed. Either computer can go first. Run this, paste the code when it asks, and press Enter.
 
+If you do not want the other computer to operate this one, add `--access mail` after `join` ([Connect as Mail only](#mail-only)). Without it, a computer you join for the first time gets Full access.
+
 ```bash
 ~/.agentstack/bin/agentstack-peer-mail join
 ```
