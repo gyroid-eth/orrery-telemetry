@@ -16051,7 +16051,8 @@ def _settle_interrupted_switches(launch_seconds=120):
         time.sleep(max(0, int(copy.parent.name) / 1e9 + launch_seconds - time.time()))
         name = copy.parents[1].name.removesuffix(".past")
         live = _child_session_live(name, _child_resume_module().boot_time())
-        if live is not None and not (copy.parent / "failed").exists():
+        # _recover_stopped_children may have put this copy back during the wait.
+        if live is not None and copy.is_file() and not (copy.parent / "failed").exists():
             _settle_switch(copy.parent, started=live)
 
 

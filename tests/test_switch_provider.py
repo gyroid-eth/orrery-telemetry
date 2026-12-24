@@ -481,6 +481,23 @@ def test_a_change_that_a_restart_cut_off_is_finished_or_undone(closed, monkeypat
         assert after == closed.records and closed.mail[-2:] == [(closed.program, "old-model", TOKEN), True]
 
 
+@pytest.mark.parametrize("closed", ["codex-cli"], indirect=True)
+def test_a_copy_put_back_during_the_wait_does_not_stop_the_others(closed, monkeypatch):
+    """The regular check can restore a failed launch while the start of the dashboard still waits for it."""
+    children, settled, settle = closed.runtime / "child-agents", [], server._settle_switch
+    for name in (NAME, "OtherAgent"):
+        child_resume._atomic_json(children / f"{name}.past" / "1" / "registration.json", {
+            "agent_name": name, "agent_id": 73, "program": closed.program, "model": "old-model"})
+        child_resume._atomic_json(children / f"{name}.past" / "1" / "state.json", closed.state)
+    (children / f"{NAME}.past" / "1" / "failed").touch()
+    monkeypatch.setattr(child_resume, "recover_stopped_children", lambda *_a, **_k: [])
+    monkeypatch.setattr(child_resume, "tmux_session_names", lambda **_k: None)
+    monkeypatch.setattr(server.time, "sleep", lambda _seconds: server._recover_stopped_children())
+    monkeypatch.setattr(server, "_settle_switch", lambda past, **how: (settle(past, **how), settled.append(past.parent.name)))
+    server._settle_interrupted_switches(0)
+    assert settled == [f"{NAME}.past", "OtherAgent.past"]
+
+
 def test_dsh_keeps_asking_when_the_agent_asked_before(closed):
     closed.switch("dsh")
     assert closed.spawned[0].get("dsh_approval_mode") == (None if closed.program == "codex-cli" else "workspace-write")
