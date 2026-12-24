@@ -1286,7 +1286,8 @@ def test_first_task_waits_for_same_panes_mcp_tools(monkeypatch, tmp_path, browse
             assert now == pytest.approx(0.15)
             if acknowledged:
                 receipt.touch()
-            return SimpleNamespace(returncode=4 if startup_screen.startswith(">") else 0)
+            return SimpleNamespace(returncode=4 if startup_screen.startswith(">") else 0,
+                                   stderr="enter_not_confirmed\n")
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(agy.time, "monotonic", lambda: now)
@@ -1372,7 +1373,8 @@ def test_first_task_rechecks_receipt_after_confirming_loop_stops(
     else:
         with pytest.raises(ValueError) as caught:
             agy._deliver_first_task(*args)
-        assert str(caught.value) == "Antigravity did not acknowledge its first task in PreInvocation."
+        assert str(caught.value) == (
+            "Antigravity did not acknowledge its first task in PreInvocation. input=accepted")
     assert confirm_captured
 
 

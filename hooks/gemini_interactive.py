@@ -6,6 +6,7 @@ import argparse
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -47,6 +48,11 @@ AGY_STEER_VERSION = re.compile(r"[0-9]{1,4}(?:\.[0-9]{1,6}){1,3}")
 AGY_SETTINGS_MAX_BYTES = 256 * 1024
 STARTUP_TIMEOUT = 22
 FIRST_TASK_TIMEOUT = 45
+INPUT_RETRY_DELAY = 5
+INPUT_RETRY_MARGIN = 8
+# submit-input reports these only when it never pressed Enter.
+INPUT_NOT_ENTERED = {"screen_changed_before_key", "draft_not_confirmed", "completion_unverified",
+                     "completion_generation_unavailable"}
 GUARD_HOOK_TIMEOUT = 10
 # A write runs up to three checks serially. Leave time for the wrapper too.
 GUARD_PRE_TOOL_TIMEOUT = 35
@@ -956,6 +962,8 @@ def _deliver_first_task(process, pane, identity, task_file, menu_file, receipt, 
     mail_state = "unseen"
     quota_limit = _terminal_state()["agy_quota_limit"]
     next_confirm_capture = 0.0
+    inputs = []
+    retry_at = math.inf
 
     def check_quota(capture):
         if capture.returncode != 0:
@@ -969,8 +977,29 @@ def _deliver_first_task(process, pane, identity, task_file, menu_file, receipt, 
     def tmux(*args):
         command = ([sys.executable, str(_home() / "bin/lib/runtime_tmux_consumer.py")]
                    if args[0] in {"submit-input", "send-keys"} else ["tmux"])
+        limit = 20 if args[0] == "submit-input" else 8
         return subprocess.run([*command, *args], capture_output=True, encoding="utf-8",
-                              timeout=max(0.1, min(8, deadline - time.monotonic())))
+                              timeout=max(0.1, min(limit, deadline - time.monotonic())))
+
+    def submit_input(path, *options):
+        nonlocal retry_at
+        try:
+            result = tmux("submit-input", pane, str(path), *options)
+        except subprocess.TimeoutExpired:
+            # The next look at the pane decides whether our text is still there.
+            result = subprocess.CompletedProcess(path, 4, "", "timed_out")
+        reason = result.stderr.strip().rpartition("\n")[2] if result.returncode else "accepted"
+        if not re.fullmatch(r"[A-Za-z_-]{1,64}", reason):
+            reason = f"exit_{result.returncode}"
+        if inputs[-1:] != [reason]:
+            inputs.append(reason)
+        # An Enter that was sent may still be waiting in a slow CLI.
+        retry_at = time.monotonic() + (0 if reason in INPUT_NOT_ENTERED else INPUT_RETRY_DELAY)
+        return result.returncode
+
+    def may_retry():
+        # Leave time for the helper to finish and for the CLI to answer.
+        return retry_at <= time.monotonic() < deadline - INPUT_RETRY_MARGIN
 
     def same_pane():
         reply = tmux("display-message", "-p", "-t", pane, TMUX_FORMAT)
@@ -984,6 +1013,10 @@ def _deliver_first_task(process, pane, identity, task_file, menu_file, receipt, 
             if now >= next_confirm_capture:
                 check_quota(tmux("capture-pane", "-p", "-t", pane))
                 next_confirm_capture = now + 1.0
+            if may_retry() and same_pane() and not receipt.is_file():
+                # This presses Enter only if our exact text is still in the
+                # editor. It never pastes the task a second time.
+                submit_input(task_file, "--retry-pending")
             time.sleep(0.15)
             continue
         if not same_pane():
@@ -1012,44 +1045,49 @@ def _deliver_first_task(process, pane, identity, task_file, menu_file, receipt, 
                 stage = "submitting"
                 if not resume:
                     continue  # Recheck the pane now; poll normally if the menu is still open.
-        elif stage == "opening":
-            # submit-input already checks the actual editor and refuses while
-            # agy is restoring its UI or while an operator has a draft.
-            result = tmux("submit-input", pane, str(menu_file),
-                          *(("--prepare-agy-mcp",) if resume else ()))
-            if result.returncode not in (0, 3, 4):
+        if stage == "opening" or stage == "waiting" and not menu_visible and may_retry():
+            # A second attempt finds our /mcp still in the editor and only
+            # presses Enter. submit-input checks the actual editor and refuses
+            # while agy is restoring its UI or while an operator has a draft.
+            result = submit_input(menu_file, *(("--prepare-agy-mcp",) if resume else ()))
+            if result not in (0, 3, 4):
                 raise ValueError("Antigravity's MCP manager could not be opened safely")
             # A native menu can be visible even when an older input helper
             # cannot confirm that Enter opened it.
-            if result.returncode in (0, 4):
+            if result in (0, 4):
                 stage = "waiting"
                 if not resume:
                     continue  # The menu may already show all required tools.
         elif stage == "submitting" and not capture.returncode and not menu_visible:
             if resume:
                 return
-            result = tmux("submit-input", pane, str(task_file))
-            if result.returncode in (0, 4):
+            result = submit_input(task_file)
+            if result in (0, 4):
                 if receipt.is_file():
                     return
                 stage = "confirming"
-            elif result.returncode != 3:
+            elif result != 3:
                 raise ValueError("Antigravity did not confirm submission of its first task")
         time.sleep(0.15)
+    tried = ",".join(inputs[-4:]) or "none"
     if stage == "waiting" and waiting_on:
         names = ", ".join(sorted(waiting_on))
         stop = "deadline" if process.poll() is None else "process_exit"
         elapsed = time.monotonic() - started
         raise ValueError(f"Antigravity MCP tools did not become ready ({names}). Check /mcp and try again. "
                          f"stop={stop} elapsed_s={elapsed:.1f} menu_after_s={menu_after} "
-                         f"menu_visible={menu_visible} last_menu_mail={mail_state} capture_errors={capture_errors}")
+                         f"menu_visible={menu_visible} last_menu_mail={mail_state} "
+                         f"capture_errors={capture_errors} input={tried}")
     if stage == "confirming":
         if receipt.is_file():
             return
-        raise ValueError("Antigravity did not acknowledge its first task in PreInvocation.")
+        raise ValueError("Antigravity did not acknowledge its first task in PreInvocation. "
+                         f"input={tried}")
     if resume:
-        raise ValueError("Antigravity did not open its MCP manager after resuming.")
-    raise ValueError("Antigravity did not accept its first task. Check CLI sign-in and workspace trust.")
+        raise ValueError("Antigravity did not open its MCP manager after resuming. "
+                         f"input={tried}")
+    raise ValueError("Antigravity did not accept its first task. Check CLI sign-in and workspace trust. "
+                     f"input={tried}")
 
 
 def _run_first_task(argv, *, env, runtime, name, identity, servers, steer_settings=None):

@@ -659,18 +659,18 @@ def _picker_free_draft(observed, text, *, operator):
     return _core._picker_free_draft(observed, text, operator=operator)
 
 
-def selected_exit_picker(observed, text):
-    """The visible Antigravity picker selects exactly /exit, with nothing else open."""
-    if (text != '/exit' or observed is None or observed.editor != 'agy'
+def selected_own_picker(observed, text):
+    """The visible Antigravity picker selects exactly our /exit or /mcp, with nothing else open."""
+    if (text not in ('/exit', '/mcp') or observed is None or observed.editor != 'agy'
             or observed.waiting or observed.running or observed.scrolled
             or observed.redrawing or observed.draft_continues
-            or observed.mcp_preparing or observed.bottom_clipped):
+            or observed.mcp_preparing and text != '/mcp' or observed.bottom_clipped):
         return False
     menu = observed.command_menu
-    return (observed.selected and observed.draft == '/exit'
-            and observed.selected_command == '/exit'
+    return (observed.selected and observed.draft == text
+            and observed.selected_command == text
             and menu is not None and menu.present and menu.selected_index is not None
-            and menu.candidates.count('/exit') == 1)
+            and menu.candidates.count(text) == 1)
 
 
 class SlashMenuWait(_core.SlashMenuWait):
@@ -721,22 +721,15 @@ def _stable_single_slash(before, view, text):
     return before == view and _single_slash(view, text)
 
 
-def _resized_exit_picker(before, view):
-    # KEY_STATE fields 6 and 7 are the pane width and height.
-    return (view.editor == before.editor and view.selected and not view.mcp_preparing
-            and not view.codex_queue_hint and _single_slash(view, '/exit')
-            and view.key_state.split(':')[6:8] != before.key_state.split(':')[6:8])
-
-
-def _stable_exit_selection(before, view, text):
-    """An unchanged picker selects /exit, but without output generation the
+def _stable_own_selection(before, view, text):
+    """An unchanged picker selects our command, but without output generation the
     legacy key state (cursor, size, mode) cannot prove which row is active.
     Only a single visible candidate makes the selection certain.
     """
     menu = view.command_menu
     return (before == view and view.key_state is not None
-            and selected_exit_picker(view, text)
-            and menu is not None and menu.candidates == ('/exit',)
+            and selected_own_picker(view, text)
+            and menu is not None and menu.candidates == (text,)
             and menu.complete and view.allows_paste(text))
 
 
@@ -751,7 +744,7 @@ def observed_key_command(pane, view, key, *, repeat=1, picker_before=None, picke
         if view.selected and key == 'C-m':
             # Older tmux can confirm one fully visible, stable slash option.
             return repeat == 1 and (_stable_single_slash(picker_before, view, picker_text)
-                                    or _stable_exit_selection(picker_before, view, picker_text))
+                                    or _stable_own_selection(picker_before, view, picker_text))
         return True
 
     return _core.observed_key_command(pane, view, key, key_state=KEY_STATE, repeat=repeat,
@@ -1124,7 +1117,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
         if require_idle and not before.empty:
             return defer('refused', 'editor_not_empty')
         resuming=not before.empty
-        resume_exit = resuming and selected_exit_picker(before, text)
+        resume_picker = resuming and selected_own_picker(before, text)
         if (not resuming and text in {'/mcp', '/exit'} and not before.has_output_generation
                 and (before.key_state is None or before.editor not in {'agy', 'dsh'})):
             # These commands need picker proof. Refuse before pasting when the
@@ -1194,6 +1187,9 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 return False
             if same_notice(view,text):
                 return True
+            if (retry_pending and claim_handoff is None and not view.draft_continues
+                    and ''.join(view.draft.split()) == ''.join(text.split())):
+                return True  # The launcher's own unique first task.
             if receipt := claude_receipt(view):
                 return os.pread(fd, len(receipt)+1, 0) == receipt
             # The capsule exposes only a count. A retry also needs the
@@ -1233,7 +1229,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 return defer('refused', 'notice_will_not_fit')
             digest = _notice_paste_digest(before, text, original=original)
 
-        if resuming and not (same_draft(before) or resume_exit):
+        if resuming and not (same_draft(before) or resume_picker):
             return defer('refused', 'editor_not_empty')
         if not before.allows_paste(text):
             return defer('refused', 'paste_unavailable')
@@ -1325,7 +1321,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             latest=None
             draft_frame=None
             navigated = None
-            refused_exit = None
+            refused = None
             menu_wait = SlashMenuWait(text)
 
             def remember_claude_paste(view):
@@ -1342,14 +1338,14 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                                  and view.foreground_command == before.foreground_command)):
                     return False
                 picker_completed = navigated is not None and _agy_tab_completed(navigated)
-                exit_picker = selected_exit_picker(view, text)
+                own_picker = selected_own_picker(view, text)
                 return (not view.compacting and visible_draft_end(view)
-                        and (not resuming or same_draft(view) or exit_picker)
-                        and (exit_picker or menu_wait.ready(view, picker_completed=picker_completed)))
+                        and (not resuming or same_draft(view) or own_picker)
+                        and (own_picker or menu_wait.ready(view, picker_completed=picker_completed)))
 
             def incomplete(reason, view):
                 owned = view and view.identity == before.identity and (
-                    same_draft(view) or selected_exit_picker(view, text))
+                    same_draft(view) or selected_own_picker(view, text))
                 return defer('unknown', reason, owned=view if owned else None)
 
             while time.monotonic()<end:
@@ -1369,18 +1365,13 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                         return defer('unknown', 'completion_generation_unavailable')
                     if not picker_effect_matches(navigated, view):
                         return defer('unknown', 'completion_mismatch')
-                if refused_exit is not None:
-                    # The first Enter provably did not run. Keep the same lock
-                    # and require a resized, intact single-choice picker on
-                    # every frame. Never navigate or paste again on this path.
-                    if not _resized_exit_picker(refused_exit, view):
-                        return incomplete('screen_changed_before_key', view)
                 problem=completion_problem(view,text)
                 selection_key = picker_key(view, text, navigating=navigated is not None)
-                if refused_exit is not None and (selection_key or problem):
-                    return incomplete('screen_changed_before_key', view)
                 choice = ((view.editor, view.draft, view.selected_command)
                           if confirmed_draft(view) or problem == 'completion-mismatch' or selection_key else None)
+                if refused is not None and choice not in (None, refused):
+                    # Someone else changed the draft or the selection.
+                    return incomplete('screen_changed_before_key', view)
                 if choice is not None and choice==previous:
                     if not admit():
                         return defer('unknown', 'pane_changed')
@@ -1399,8 +1390,6 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                             return defer('unknown', 'completion_generation_unavailable')
                         if not picker_effect_matches(navigated, view):
                             return defer('unknown', 'completion_mismatch')
-                    if refused_exit is not None and prior_view != view:
-                        return incomplete('screen_changed_before_key', view)
                     confirmed = confirmed_draft(view)
                     if (view.editor, view.draft, view.selected_command) == choice:
                         if selection_key or mismatched_command(view, text):
@@ -1417,7 +1406,10 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                             if result.returncode:
                                 return defer('unknown', 'completion_navigation_failed')
                             if (result.stdout or '').strip() == KEY_REFUSED:
-                                return defer('unknown', 'screen_changed_before_key')
+                                refused = previous = choice
+                                time.sleep(POLL)
+                                continue
+                            refused = None
                             time.sleep(POLL)
                             if time.monotonic() >= end:
                                 return defer('unknown', 'submission_deadline')
@@ -1458,12 +1450,13 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                                 return incomplete('enter_failed', check)
                             if (result.stdout or '').strip() == KEY_REFUSED:
                                 trace('submit', f'{key}:failed')
-                                if (discard_unsubmitted and text == '/exit' and not resuming
-                                        and refused_exit is None and key == 'C-m' and navigated is None
-                                        and view.selected and not view.mcp_preparing
-                                        and _stable_single_slash(prior_view, view, text)):
-                                    refused_exit = view
-                                    previous = None
+                                if enter_handoff is None:
+                                    # tmux proved this key never ran. Antigravity
+                                    # repaints the same screen every two seconds, so
+                                    # verify the unchanged draft again. Never paste again.
+                                    if refused is None and deadline is None:
+                                        end = time.monotonic() + TIMEOUT  # A slow PC needs one more full look.
+                                    refused = previous = choice
                                     time.sleep(POLL)
                                     continue
                                 return incomplete('screen_changed_before_key', view)
@@ -1479,7 +1472,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             else:
                 if latest and latest.compacting and same_draft(latest):
                     return incomplete('editor_compacting', latest)
-                reason = 'completion_unverified' if problem=='completion-unverified' else 'draft_not_confirmed'
+                reason = ('screen_changed_before_key' if refused is not None else
+                          'completion_unverified' if problem=='completion-unverified' else 'draft_not_confirmed')
                 if reason == 'draft_not_confirmed' and on_draft_failure is not None and draft_frame is not None:
                     on_draft_failure(*draft_frame)
                 return incomplete(reason, latest)

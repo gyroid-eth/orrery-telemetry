@@ -248,6 +248,8 @@ def main(argv):
             if options[:1] == ['--notice'] and len(options) >= 4 and options[4:] in ([], ['--retry-pending']):
                 notice = _NotificationHandoff(*options[1:4])
                 retry_pending = len(options) == 5
+            elif options == ['--retry-pending'] and mail_target is None and argv[1] == os.environ.get('TMUX_PANE'):
+                retry_pending = True  # Press Enter on our own draft; never paste.
             elif len(argv) < 3 or (options and not prepare_mcp):
                 return 2
             with Path(argv[2]).open(encoding='utf-8') as handle:

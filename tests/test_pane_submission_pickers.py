@@ -113,7 +113,7 @@ def submit_picker(protocol, monkeypatch, before, view, text, *,
                 assert args[6] == f'display-message -p {protocol["KEY_REFUSED"]}'
             key = effect_key(args)
             attempted.append(key)
-            if race == 'dispatch':
+            if race == 'dispatch' or race == 'repaint' and len(attempted) < 3:
                 output = protocol['KEY_REFUSED'] + '\n'
             else:
                 keys.append(key)
@@ -291,7 +291,7 @@ def agy_single_slash(text):
 
 
 @pytest.mark.parametrize('text', ['/mcp', '/exit'])
-@pytest.mark.parametrize('race', [None, 'dispatch'])
+@pytest.mark.parametrize('race', [None, 'repaint', 'dispatch'])
 def test_legacy_tmux_confirms_the_stable_single_slash_picker(protocol, monkeypatch, text, race):
     before = PICKERS['agy']['before']
     after = before if text == '/exit' else {
@@ -302,11 +302,12 @@ def test_legacy_tmux_confirms_the_stable_single_slash_picker(protocol, monkeypat
     result, keys, attempted, reasons = submit_picker(
         protocol, monkeypatch, before, agy_single_slash(text), text, after=after,
         generation='', race=race, prepare_mcp=text == '/mcp')
-    assert attempted == ['C-m']
-    if race:
+    assert set(attempted) == {'C-m'}
+    if race == 'dispatch':
         assert (result, keys, reasons) == ('unknown', [], ['screen_changed_before_key'])
     else:
         assert (result, keys, reasons) == ('accepted', ['C-m'], [])
+        assert len(attempted) == (3 if race else 1)
 
 
 @pytest.mark.parametrize('extra_row,changes_during_verification', [
@@ -399,7 +400,8 @@ def test_picker_refuses_when_the_generation_changes(protocol, monkeypatch, race,
     case = next(item for item in fixture['cases'] if item['case'] == 'log-navigation')
     result, keys, observed, reasons = submit_picker(
         protocol, monkeypatch, fixture['before'], case['view'], case['text'], race=race)
-    assert (result, keys, observed, reasons) == ('unknown', [], attempted, [reason])
+    assert (result, keys, reasons) == ('unknown', [], [reason])
+    assert set(observed) == set(attempted)  # Only the same unsent key was tried again.
 
 
 @pytest.mark.parametrize('last_with_generation', ['initial', 'before-verification'])
