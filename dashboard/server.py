@@ -1571,6 +1571,26 @@ def _is_live_roster_row(row: dict) -> bool:
         and row.get("category") != "warmup"
 
 
+_SWITCHING: dict[str, float] = {}  # Agents that are closed for a moment, to go on with another model, and when that began.
+
+
+@contextlib.contextmanager
+def _kept_in_roster(name):
+    _SWITCHING[name] = time.monotonic()
+    try:
+        yield
+    finally:
+        del _SWITCHING[name]
+
+
+def _switching_row(row: dict) -> dict:
+    """Keep a closed agent in the live list during its switch, as one that this pass could not observe."""
+    since = _SWITCHING.get(row["name"])
+    if since is None or time.monotonic() - since > 300 or _is_live_roster_row(row):
+        return row
+    return {**row, "category": "agent", "running": None, "retired": False, "switching": True}
+
+
 def _roster_reuse_key(reuse, history_days, scope):
     if scope == "live" and isinstance(reuse, _RosterReuse):
         return ("agents", history_days, "live")
@@ -1696,7 +1716,7 @@ class _AgentsAnswer:
     def _view(self, scope: str) -> dict:
         payload = self.payload
         if scope == "live":
-            rows = payload["agents"]
+            rows = [_switching_row(row) for row in payload["agents"]]
             payload = {
                 **payload,
                 "scope": "live",
@@ -16088,7 +16108,8 @@ def do_switch(body: dict) -> dict:
     if not isinstance(name, str) or not _valid(name) or not (registration := _resume_registration(name, None)):
         return {"ok": False, "error": "This agent is not registered"}
     module = _child_resume_module()
-    with contextlib.nullcontext() if check else module.tools_change_lock(Path(RUNTIME_DIR), name):
+    with (contextlib.nullcontext() if check else module.tools_change_lock(Path(RUNTIME_DIR), name),
+          contextlib.nullcontext() if check else _kept_in_roster(name)):
         deadline = time.monotonic() + 60  # An exit is confirmed before its terminal is gone, well before on a busy PC.
         kept = Path(RUNTIME_DIR) / "child-agents" / f"{name}.past"
         while not check and (_child_session_live(name, module.boot_time()) is not False or any(kept.glob("*/failed"))):
