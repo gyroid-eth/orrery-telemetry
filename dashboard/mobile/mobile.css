@@ -1285,7 +1285,7 @@ html[data-demo="on"] .reader-bar::after{
 .mobile .reader-fullscreen .conversation>.conversation-status:not([hidden]){position:static;flex:none;padding:var(--reader-conversation-top) 10px 7px;border:0;border-bottom:1px solid var(--hair);background:var(--panel);font:11px/1.7 var(--mono);color:var(--ink)}
 .reader-fullscreen .conversation-retry{position:absolute;z-index:3;top:100px;right:8px;background:var(--panel)}
 .reader-fullscreen .conversation-preview{position:absolute;inset:var(--reader-content-top) -8px 0;z-index:8;border-radius:0;padding-bottom:env(safe-area-inset-bottom)}
-.conversation-activity{font:10px/1.7 var(--mono);color:var(--ink-dim);padding:3px 0}.conversation-activity:before{content:'● ';color:var(--amber)}.conversation-activity.reply-needed{color:var(--alert)}.conversation-activity.reply-needed:before{color:var(--alert)}
+.conversation-activity{font:10px/1.7 var(--mono);color:var(--ink-dim);padding:3px 0}.conversation-activity:before{content:'● ';color:var(--amber)}.conversation-activity.loading-model{display:flex;align-items:center;gap:9px}.conversation-activity.loading-model:before{content:none}.conversation-activity.reply-needed{color:var(--alert)}.conversation-activity.reply-needed:before{color:var(--alert)}
 .conversation-shell{width:100%;min-width:0}.conversation-speaker{display:block;font:9px var(--mono);color:var(--ink-dim);letter-spacing:.08em}.reader-fullscreen>.terminal-actions{padding-bottom:env(safe-area-inset-bottom)}
 
 /* Speaker identity shares the roster portrait and provider marks. */

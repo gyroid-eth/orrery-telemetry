@@ -427,6 +427,10 @@ class Upstream:
         return self._read('/telemetry/spawn-catalog','application/json',MAX_UPSTREAM_BYTES,timeout=23,
                           decode=lambda data: mobile_input.decode_json(data,max_bytes=MAX_UPSTREAM_BYTES))
 
+    def model_load(self,name=None):
+        query='?'+urlencode({'name':name}) if name else ''
+        return mobile_input.decode_json(self._read('/api/model-load'+query,'application/json',65536),max_bytes=65536)
+
     def spawn_agent(self,payload):
         data=self._read('/api/spawn','application/json',65536,timeout=90,
                         payload={**payload, 'require_spawn_root': True},statuses=(200,202,400,403,409,422))
@@ -581,6 +585,7 @@ def static_assets(root=HERE):
         '/mobile-usage.js': (root/'mobile/usage.js', 'text/javascript; charset=utf-8'),
         '/mobile-workspace.js': (root/'mobile/workspace.js', 'text/javascript; charset=utf-8'),
         '/mobile-workspace.css': (root/'mobile/workspace.css', 'text/css; charset=utf-8'),
+        '/model-load.js': (root/'mobile/model_load.js', 'text/javascript; charset=utf-8'),
         '/mobile-spawn.js': (root/'mobile/spawn.js', 'text/javascript; charset=utf-8'),
         '/mobile-spawn-controls.js': (root/'mobile/spawn_controls.js', 'text/javascript; charset=utf-8'),
         '/mobile-spawn-controls.css': (root/'mobile/spawn_controls.css', 'text/css; charset=utf-8'),
@@ -943,6 +948,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, self.server.mobile_upstream.usage())
             except (OSError, ValueError):
                 self._send(503, {'error': 'usage_unavailable'})
+            return
+        if parts.path=='/view/model-load':
+            query=parse_qs(parts.query,keep_blank_values=True);name=query.get('name',[None])
+            if set(query)-{'name'} or len(name)!=1 or name[0] is not None and not NAME.fullmatch(name[0]):
+                self._send(400,{'error':'invalid_model_load_query'});return
+            if self.command=='HEAD':self._send(200,b'');return
+            try:self._send(200,self.server.mobile_upstream.model_load(name[0]))
+            except (OSError,ValueError):self._send(503,{'error':'model_load_unavailable'})
             return
         if parts.path == PEER_SNAPSHOT_ROUTE:
             if '?' in self.path:

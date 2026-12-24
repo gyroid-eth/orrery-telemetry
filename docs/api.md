@@ -40,6 +40,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/` | optional `?embed=1` | dashboard HTML |
 | GET | `/api/version` | なし | `{name, version, api, session_action_revision, resume_target_proof, effort_change, connection_efforts, machine_resources, scope_mode, mail_instance_id?}` |
 | GET | `/api/spawn-names` | なし | name / dir / provider catalog |
+| GET | `/api/model-load` | `name`（任意） | `name` あり: その子が待つモデル `{supported, load}`。なし: 読み込み中のモデル `{loads}`。鍵の要らない Local の接続だけ |
 | GET | `/api/name-status` | `name` | exact identity status |
 | GET | `/api/suggest-name` | `scientist` | verified `Adjective-Scientist`（要求形。実登録名は register 応答の read-back が正） |
 | GET | `/api/fs/dirs` | optional `path` | root-scoped child directories |

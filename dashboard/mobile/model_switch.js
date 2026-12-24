@@ -165,6 +165,7 @@
         const open = current(), state = switches.get(open?.key);
         return state?.stage === 'switching' || !!state?.queued || kept(state, open);
       },
+      switching: key => switches.get(key)?.stage === 'switching',
       // Without a new message it continues where it stopped.
       empty: () => Boolean(ready(current()?.key)) && !working(current().key),
       unsure: text => { const old = unsure.get(current()?.key); return !!old && text.includes(old.trim()); },

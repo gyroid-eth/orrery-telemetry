@@ -53,6 +53,8 @@ def test_choice_waits_for_the_message_and_a_failure_gives_the_text_back(page):
     js("type('Next step');press()")
     wait("S.length===2")
     assert js("S[1].message==='Next step'&&S[1].seen==='s1'&&!('check_only' in S[1])&&field().value===''&&said().startsWith('Switching to inkling-2-mini (URL 1), 0:0')")
+    # The conversation shows no loading of its own beside this line.
+    assert js("OrreryMobileTerminal.switchingModel(OrreryMobileTerminal.current())")
     js("type('One more thing');press()")
     assert js("S.length===2&&field().value==='One more thing'")
     js("finish({ok:false,error:'It is back on its earlier conversation'})")

@@ -384,6 +384,7 @@
     return replacement?.index ?? choices[0];
   }
 
+  const modelLoads = window.OrreryModelLoad?.list(modelList, () => request('/view/model-load'));
   function renderModels() {
     const group = modelGroups.get(providerFor(selectedModel()));
     const query = modelSearch.value.trim().toLowerCase();
@@ -421,6 +422,10 @@
         detail.textContent = source;
         row.append(detail);
       }
+      if (item.locality === 'local' && !catalog.machine && Number.isInteger(item.url_index)) {
+        row.dataset.load = JSON.stringify([item.provider, item.url_index, item.model]);
+        row.dataset.unloaded = item.unloaded ? '1' : '';
+      }
       const target = overflow && position >= group.current.length ? overflow : list;
       target.append(row);
     }
@@ -429,6 +434,7 @@
     modelEmpty.hidden = list.childElementCount !== 0;
     modelList.replaceChildren(list);
     modelList.scrollTop = 0;
+    modelLoads?.paint();
   }
 
   function renderProviders() {
@@ -1011,6 +1017,7 @@
       const previousModel = catalog && !picking ? selectedModel() : undefined;
       const previousDir = catalog ? chosenFolder()?.path : undefined;
       catalog = {...next, machine:targetMachine};
+      modelLoads?.forget();
       paintEgoReason();
       folderChoices.clear();
       for (const [index, item] of catalog.directories.entries()) folderChoices.set(index, {...item, index});
@@ -1218,6 +1225,7 @@
     modelSearch.value = '';
     renderModels();
     settings.showModal();
+    modelLoads?.open();
     modelChip.setAttribute('aria-expanded', 'true');
     const anchor = positionModelSheet();
     if (matchMedia('(max-width: 720px), (prefers-reduced-motion: reduce)').matches || !settings.animate) return;

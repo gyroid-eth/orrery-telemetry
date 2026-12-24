@@ -1729,14 +1729,30 @@ function setStatus(text){if(!status)return;status.textContent=text;
  // Routine explanations live in Information; failures remain on the surface.
  status.hidden=/^(?:Read-only record · updating|Latest record · updating|New messages below · paused while you read)$/.test(text);
 }
+let waitingForModel=false;
+const loadText=load=>{const time=window.OrreryModelLoad.time(load);return window.OrreryModelLoad.label(load)+(time?' · '+time:'');};
+const loadWatch=window.OrreryModelLoad?.watch({
+ read:async()=>{const r=await fetch('/view/model-load?name='+encodeURIComponent(baseName),{credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer'});return r.ok?r.json():{supported:false};},
+ active:()=>waitingForModel&&stepsVisible()&&!window.OrreryMobileAgent.forName(name)?.stale,
+ paint:()=>{
+  const row=list?.querySelector('.conversation-activity'),load=loadWatch.load;
+  if(load&&row&&load.mark.parentNode===row&&row.lastElementChild)row.lastElementChild.textContent=loadText(load);else activity();
+ },
+})||{load:null,kick(){},stop(){}};
 function activity(){
  if(list&&events.length&&stepView?.needsSync(stepContext()))regroupTools();
  if(!list)return;
  const a=window.OrreryMobileAgent?.forName(name),context=stepContext(a);
  const stepActivity=stepView?.activity(context,stepsVisible()),compacting=context.reader_phase==='compacting';
  list.querySelector('.conversation-activity')?.remove();
- const box=make('div','conversation-activity');
- if(compacting){
+ const load=loadWatch.load,box=make('div','conversation-activity');
+ waitingForModel=context.running&&a.state==='work'&&!stepActivity&&!compacting&&!relayPrefix&&['dsh','hermes'].includes(a.harness)&&
+  window.OrreryMobileProfile?.agent?.(name)?.locality==='local'&&!window.OrreryMobileTerminal?.switchingModel?.(name);
+ loadWatch.kick();
+ if(waitingForModel&&load){
+  box.className+=' loading-model';box.append(load.mark);
+  box.append(make('span','',loadText(load)));
+ }else if(compacting){
   const elapsed=context.reader_phase_elapsed;
   box.textContent='Compacting context…'+(elapsed?' · '+elapsed:'');
  }else if(context.running&&a.state==='work'&&!stepActivity)box.textContent='Working'+(a.workDisplay?' · '+a.workDisplay:'');
@@ -2115,7 +2131,7 @@ function mount(n,options={}){
  unmount();name=n;
  const target=window.OrreryMobileProfile?.target?.(n)||null;
  const useRemote=target?.isRemote===true;
- baseName=(typeof options?.baseName==='string'&&options.baseName)?options.baseName:(useRemote?target.baseName:n);
+ loadWatch.stop();baseName=(typeof options?.baseName==='string'&&options.baseName)?options.baseName:(useRemote?target.baseName:n);
  relayPrefix=(typeof options?.relayPrefix==='string'&&options.relayPrefix)?options.relayPrefix:(useRemote?target.relayPrefix:'');
  machineSlug=(typeof options?.machine?.slug==='string'&&options.machine.slug)?options.machine.slug:(typeof options?.machineSlug==='string'&&options.machineSlug)?options.machineSlug:(useRemote?target.machineSlug:'');
  root=make('div','conversation');root.id='conversation';
@@ -2254,7 +2270,7 @@ function unmount(){
  mailResize?.disconnect();mailResize=null;mailWidth=0;
  clearToolGroups();
  root?.replaceChildren();root?.remove();root=list=status=olderButton=retryButton=null;
- playbackButton=null;latestPage=[];events=[];seen=new Set();older=null;eventRows.clear();shownBoxes.clear();renderedFiles.clear();keepPending(()=>false);failures=0;olderLoad=null;following=true;savedTop=0;name='';baseName='';relayPrefix='';machineSlug='';
+ loadWatch.stop();waitingForModel=false;playbackButton=null;latestPage=[];events=[];seen=new Set();older=null;eventRows.clear();shownBoxes.clear();renderedFiles.clear();keepPending(()=>false);failures=0;olderLoad=null;following=true;savedTop=0;name='';baseName='';relayPrefix='';machineSlug='';
 }
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){

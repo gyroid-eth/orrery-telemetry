@@ -92,7 +92,7 @@ _read_instance_scope = _SCOPE_API["read_scope"]
 try:
     from dashboard import decode_rate
     from dashboard.network_similarity import similarity
-    from dashboard import chrome_readiness, codex_models, conversation_usage, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, mobile_stickers, spawn_failure, terminal_state, turn_outcome, turn_stalls
+    from dashboard import chrome_readiness, codex_models, conversation_usage, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, mobile_stickers, model_loading, spawn_failure, terminal_state, turn_outcome, turn_stalls
     from dashboard.display_cache import (
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
@@ -116,6 +116,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import dsh_history
     import hermes_history
     import mobile_stickers
+    import model_loading
     import spawn_failure
     import terminal_state
     import turn_outcome
@@ -12613,6 +12614,16 @@ def _dsh_superseded_model(session):
     return (launch.get("model_switch") or {}).get("from")
 
 
+def _work_since(cached, generation, now, act_state):
+    """(turn start on the wall clock or 0 if unseen, last sight of work), or None while idle."""
+    known = cached is not None and cached[1] == generation
+    turn = cached[2].get('work_since') if known else None
+    if act_state != 'work':
+        # One unreadable screen is still the same turn. A narrow idle pane stays unreadable.
+        return turn if act_state is None and turn and now - turn[1] <= 8 else None
+    return (turn[0] if turn else time.time() if known and now - cached[0] <= 15 else 0), now
+
+
 def _native_context_runtime(session, created, session_id, program, *, screen=_READ_RUNTIME_PANE):
     """Capture current context and activity, retaining only a verified model within its generation."""
     generation = (program, _runtime_generation(created, session_id))
@@ -12647,6 +12658,9 @@ def _native_context_runtime(session, created, session_id, program, *, screen=_RE
                     result['dsh_card_effort'] = harness_context.dsh_effort(screen)
         except (OSError, subprocess.SubprocessError):
             pass
+    since = _work_since(cached, generation, now, result['act_state'])
+    if since is not None:
+        result['work_since'] = since
     with _rt_lock:
         previous = _NATIVE_CONTEXT_CACHE.get(session)
         if previous and previous[0] > now:
@@ -14478,6 +14492,36 @@ def _standard_catalog_module():
             raise
         import managed_catalog
     return managed_catalog
+
+
+_model_loads = None
+
+
+def model_load_payload(name=None):
+    """Loading state of one Local agent's model, or of every keyless Local server."""
+    global _model_loads
+    native = _standard_catalog_module().thin_launcher().native_server_models
+    path = os.path.join(RUNTIME_DIR, "model-load-seconds.json")
+    with _rt_lock:
+        if _model_loads is None:
+            _model_loads = model_loading.Loads(native, lambda: _card_private_mapping(Path(path)),
+                                               lambda seconds: _write_private_json(path, seconds))
+    manifest = os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG")
+    try:
+        servers = model_loading.keyless_servers(json.loads(Path(manifest).read_text()), native) if manifest else {}
+    except (OSError, ValueError, AttributeError):
+        servers = {}
+    if name is None:
+        return {"loads": _model_loads.listing(servers)}
+    state = _card_private_mapping(Path(RUNTIME_DIR) / "child-agents" / f"{name}.json") if _valid(name) else {}
+    launch = _card_private_mapping(Path(state.get("harness_state_dir") or os.devnull) / "input.json")
+    key, model = launch.get("url_key"), launch.get("model")
+    url = next((url for url in servers.values() if native.url_key(url) == key), None)
+    if url is None or not isinstance(model, str):
+        return {"supported": False, "load": None}
+    with _rt_lock:
+        cached = _NATIVE_CONTEXT_CACHE.get(name)
+    return _model_loads.agent(url, model, ((cached[2].get("work_since") if cached else None) or (None,))[0] or None)
 
 
 def _spawn_catalog_providers():
@@ -20171,6 +20215,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/spawn-names" and not _same_origin_request(self):
             self._send(403, b'{"error":"cross_origin_spawn_names_request"}',
                        "application/json; charset=utf-8")
+            return
+        if path == "/api/model-load":
+            if not _same_origin_request(self):
+                self._send(403, b'{"error":"cross_origin_request"}', "application/json; charset=utf-8")
+                return
+            name = parse_qs(urlparse(self.path).query).get("name", [None])[0]
+            self._send(200, json.dumps(model_load_payload(name)).encode(), "application/json; charset=utf-8")
             return
         if path == "/api/spawn-workspace":
             query = parse_qs(urlparse(self.path).query)

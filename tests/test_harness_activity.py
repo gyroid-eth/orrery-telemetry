@@ -104,7 +104,7 @@ def test_one_capture_cache_generation_and_unknown_transition(monkeypatch, progra
     # dsh also reports the effort from its footer; Hermes does not.
     extra = {'dsh_card_effort': None} if program == 'dsh' else {}
     model = {'pane_model': 'gpt-4o'} if program == 'hermes' else {}
-    assert value == {'ctx_used': 19, 'ctx_window': '128K', 'act_state': 'work', **extra, **model}
+    assert value == {'ctx_used': 19, 'ctx_window': '128K', 'act_state': 'work', 'work_since': (0, clock[0]), **extra, **model}
     assert server._native_context_runtime('ExampleAgent', 1, '$1', program) == value
     assert len(calls) == 1
     text[0] = 'status hidden'
@@ -116,8 +116,9 @@ def test_one_capture_cache_generation_and_unknown_transition(monkeypatch, progra
     assert server._native_context_runtime('ExampleAgent', 2, '$2', program)['act_state'] == 'work'
     clock[0] += server._RT_TTL + 1
     monkeypatch.setattr(server, '_tmux_run', lambda *a, **k: SimpleNamespace(returncode=1))
-    assert server._native_context_runtime('ExampleAgent', 2, '$2', program) == {
-        'ctx_used': None, 'ctx_window': None, 'act_state': None, **model}
+    unread = server._native_context_runtime('ExampleAgent', 2, '$2', program)
+    assert unread.pop('work_since')[0] > 0  # one missed capture does not restart the turn
+    assert unread == {'ctx_used': None, 'ctx_window': None, 'act_state': None, **model}
 
 
 @pytest.mark.parametrize('text,state', [
@@ -415,6 +416,7 @@ def test_hermes_ink_runtime_exposes_elapsed_and_clears_it_on_wait(monkeypatch):
     monkeypatch.setattr(server, '_human_wait_captures', {})
     work = server._native_context_runtime('FixtureAgent', 1, '$1', 'hermes',
                                           screen=f'{_INK_BUSY}\n{_INK_INTERRUPT}')
+    assert work.pop('work_since')[0] == 0
     assert work == {'act_state': 'work', 'work_secs': 131, 'work_disp': '2m11s',
                     'ctx_used': None, 'ctx_window': None}
     wait = server._native_context_runtime('FixtureAgent', 2, '$2', 'hermes',

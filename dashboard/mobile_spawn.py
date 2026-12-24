@@ -294,6 +294,8 @@ def _catalog_choices(value):
                       **({'relayed': True} if provider.get('relayed') is True else {}),
                       'model': model_id, 'default': model.get('default') is True,
                       'harnesses': routes, 'url_index': index, 'url_key': url_key}
+            if model.get('model_state') == 'unloaded':
+                choice['unloaded'] = True
             if model_id in overflow or model.get('overflow') is True:
                 choice['overflow'] = True
             fixed = isinstance(model_efforts, dict) and model_efforts.get(model_id) == []
@@ -632,7 +634,7 @@ class MobileSpawn:
             'configurable':configurable,
             'models':[{key:value for key, value in model.items()
                        if key in {'model','provider','provider_label','locality','default','harnesses',
-                                  'url_index','workspace_restricted','relayed','label','overflow'}} for model in models],
+                                  'url_index','workspace_restricted','relayed','label','overflow','unloaded'}} for model in models],
             'directories':[
                 {**item, 'path': path, **({'label': '~', 'home': True} if path == home else
                  {'label': path if item['label'] == item['path'] else item['label']})}
