@@ -15,14 +15,18 @@
 .voice-status,.voice-mode {display:block}
 .voice-status {font-size:16px;color:var(--voice-accent)}
 .voice-note,.voice-mode {font-size:12px;color:var(--ink-dim)}
+.voice-dock .voice-answer {font-size:14px;font-weight:600;color:var(--voice-accent)}
 .voice-mode {font-variant-numeric:tabular-nums;white-space:nowrap}
 .voice-sounds {display:flex;align-items:center;gap:5px;color:var(--amber)}
 .mobile .voice-sounds+.voice-lang,.mobile .voice-dock [title="Call"] {color:var(--amber);background:color-mix(in srgb,var(--amber) 16%,transparent)}
-.voice-dock[data-state="Paused"] {--voice-accent:var(--ink-dim)}
+.voice-dock:is([data-state="Paused"],[data-state="Ended"]) {--voice-accent:var(--ink-dim)}
+.voice-dock[data-state="Ended"] .voice-status {color:var(--ink)}
+.voice-dock[data-state="Ended"] .voice-summary {flex:1 1 0}
+.voice-dock[data-state="Ended"] .voice-mode {white-space:normal}
 .voice-face {position:relative;flex:none;display:grid;place-items:center;width:var(--voice-hit);height:var(--voice-hit);padding:0;border:0;background:none;touch-action:manipulation}
 .voice-face .face {width:34px;height:34px;border-radius:50%;box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--voice-accent)}
 .voice-face .badge {display:none}
-.voice-dock[data-state="Paused"] .voice-face .face {opacity:.55}
+.voice-dock:is([data-state="Paused"],[data-state="Ended"]) .voice-face .face {opacity:.55}
 .voice-face>svg {position:absolute;z-index:1;right:-1px;bottom:-1px;width:18px;height:18px;padding:4px;box-sizing:border-box;border-radius:50%;fill:var(--bg);background:var(--voice-accent);box-shadow:0 0 0 2px var(--bg)}
 .voice-face+.voice-summary {flex:1 0 auto;padding-inline-end:0}
 .voice-face~.voice-meter {flex:0 1 auto;margin-inline-start:4px;min-width:0;overflow:hidden}

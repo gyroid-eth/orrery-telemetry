@@ -1889,7 +1889,6 @@ function refreshOutput(){
  }
  refreshKeys();
  q('.reader-input-bar')?.refreshPrimary?.();
- sendOptions?.refresh();
 }
 function schedulePoll(reconnect=false){
  clearTimeout(pollTimer);
@@ -3237,13 +3236,14 @@ function readerInputBar(){
    if(call){call.hidden=!empty&&!call.closest('.reader-attachment-sources');call.disabled=empty&&held;}
    review.hidden=value||empty;stop.hidden=!value;
    stop.disabled=!value||stopBusy||held;
+   sendOptions?.refresh();  // Its empty box would keep a gap beside Call.
   };
   const count=make('span','reader-input-count',new TextEncoder().encode(inputText()).length+' / 4096 bytes');count.hidden=!inputText();
   const error=inputErrorNote();field.setAttribute('aria-describedby','terminal-input-error');
   panel.refreshInput=()=>{
    const value=inputText();count.textContent=new TextEncoder().encode(value).length+' / 4096 bytes';count.hidden=!value;
    review.disabled=!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;refreshReference();
-   panel.refreshPrimary();sendOptions?.refresh();panel.placeMic();layoutInputBar(panel);
+   panel.refreshPrimary();panel.placeMic();layoutInputBar(panel);
   };
   field.onfocus=()=>{composer=true;};field.onblur=()=>{composer=false;};
   field.oninput=()=>{

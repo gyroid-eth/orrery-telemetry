@@ -103,7 +103,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
    }else if(data==='tts:next'){if(!clips.length)heard.push(text);clip()}
   }
  }
- let microphones=0,locks=0,blocked=false,silent=0,heardBy=null,track=null,opened=0,denied='',muted=false,devices=['Speakerphone','Headset earpiece'];const stops=[];
+ let microphones=0,locks=0,blocked=false,silent=0,heardBy=null,track=null,opened=0,denied='',muted=false,devices=['Speakerphone','Headset earpiece'],asking=false,buzzes=0;const tones=[];const stops=[];
  // The output takes the volume for calls only if a microphone is open when it opens.
  // It closes after 35 s without sound, and opens again for the next one.
  const order=[],volumes=[];let output=null;
@@ -118,7 +118,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
  const saved=new Map(language?[['orrery.mobile.voice-language',language]]:[]);
  const page_={localStorage:{getItem:key=>saved.get(key)??null,setItem:(key,value)=>saved.set(key,value)},
   document:{hidden:false,createElement:()=>new Element(),addEventListener:on},
-  navigator:{userAgent,mediaDevices:{getUserMedia:async()=>open(),addEventListener:on,
+  navigator:{userAgent,vibrate(){buzzes++},mediaDevices:{getUserMedia:async()=>open(),addEventListener:on,
    enumerateDevices:async()=>devices.map(label=>({kind:'audioinput',label})),
    removeEventListener(name,f){listeners[name]=listeners[name]?.filter(x=>x!==f)}},
    wakeLock:{request:async()=>{locks++;return {release:async()=>{locks--}}}},languages:['ja']},location:{host:'reader',protocol:'https:'},
@@ -130,6 +130,8 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
    get currentTime(){return (now-START)/1000+(this.silent?500:0)}get outputLatency(){return .1}
    resume(){return blocked||this.silent&&sinks==='stuck'?new Promise(()=>{}):Promise.resolve()}async close(){if(this.silent)silent--}createMediaStreamSource(){heardBy=this.silent?'silent':'output';return {connect(){},disconnect(){}}}
    async decodeAudioData(data){return {data}}
+   createOscillator(){const tone={connect(){},frequency:{},start:()=>tones.push(tone.frequency.value),stop(){}};return tone}
+   createGain(){return {connect(){},gain:{setValueAtTime(){},linearRampToValueAtTime(){}}}}
    createBufferSource(){
     let done;
     return {connect(){},stop(){clearTimeout(done);source=null},playbackRate:{value:1},
@@ -148,7 +150,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
  page_.window=page_;vm.createContext(page_);vm.runInContext(voice,page_);
  let play=null,recipient='here',visits=0;
  const ui=page_.OrreryReaderVoice.create({
-  speaker:()=>({name,remote}),target:()=>page_.document.hidden||!recipient?'':recipient+visits,identity:()=>recipient,ready:()=>true,recipient:()=>'Atlas',draft:()=>true,working:()=>working,canSteer:()=>steer,
+  speaker:()=>({name,remote}),target:()=>page_.document.hidden||!recipient?'':recipient+visits,identity:()=>recipient,ready:()=>true,asking:()=>asking,recipient:()=>'Atlas',draft:()=>true,working:()=>working,canSteer:()=>steer,
   historyAt:()=>historyAt,reply:(item,late)=>reader.voiceReply(item,late),
   playback:factory=>{play=factory},
   send:async(body,current,wire,steered)=>submit(body,wire,steered)});
@@ -180,7 +182,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   track['on'+type]?.({type});
  };
  return {
-  mic,set devices(v){devices=v},set denied(v){denied=v},set muted(v){muted=v},get opened(){return opened},
+  mic,tones,look(){ui.check()},leave(){ui.close('Recipient changed','reader')},get buzzes(){return buzzes},set asking(v){asking=v},set devices(v){devices=v},set denied(v){denied=v},set muted(v){muted=v},get opened(){return opened},
   pass,agent,log,order,volumes,heard,started,spoke,sent,record,sound,write,commands,
   get screen(){return texts(dock)},
   has:title=>!!(find(dock,title)||find(row,title)),
@@ -292,6 +294,62 @@ const cases={
   p=phone({agent:iphone});p.muted=true;await p.open();assert.ok(p.active&&!listens(p));p.mic('unmute');assert.ok(listens(p));
   // Dictation has nothing to go on with.
   p=phone();p.click('Dictation');await p.pass(1000);p.mic('ended');assert.ok(!p.active&&p.screen.includes('Microphone stopped. Start again.'));
+ },
+ // A call that stops by itself is heard, felt and read. One that a person ends is not.
+ async notices(){
+  const talk=async(options={})=>{
+   const p=phone(options);await p.open();p.agent.plan([[2400,'say','One. Two. A last long sentence.'],[3000,'say','More.']]);
+   await p.talk('How is it?');await p.until(()=>p.speaking);await p.pass(500);return p;
+  };
+  const shows=(p,...texts)=>{for(const text of texts)assert.ok(p.screen.includes(text),text+' '+JSON.stringify(p.screen))};
+  const ENDED=[660,440],PAUSED=[440,440],QUESTION=[523,784];
+  let p=await talk();p.tell({error:'x'});await p.pass(1000);
+  shows(p,'Call ended','Voice unavailable. Check cockpit.');assert.deepEqual([p.tones,p.buzzes],[ENDED,1]);
+  p.click('Dismiss');assert.deepEqual(p.screen,[]);
+  // Again within ten seconds: the words, no second sound.
+  await p.open();await p.pass(500);p.tell({error:'x'});await p.pass(1000);shows(p,'Call ended');assert.deepEqual([p.tones.length,p.buzzes],[2,1]);
+  await p.open();assert.ok(!p.screen.includes('Call ended'));
+  // Ended by the person, or the Reader went to somebody else.
+  for(const end of [p=>p.click('End call'),p=>p.leave()]){
+   p=await talk();end(p);await p.pass(1000);assert.deepEqual([p.active,p.tones,p.buzzes,p.screen],[false,[],0,[]]);
+  }
+  // It never connected.
+  p=phone();p.denied='NotAllowedError';await p.open();shows(p,"Call didn't start",'Allow microphone access in browser settings.');
+  assert.deepEqual([p.tones,p.buzzes],[[],0]);
+  p=phone();p.recipient='';await p.open();shows(p,"Call didn't start",'Wait for a verified conversation.');
+  p=phone();p.denied='NotAllowedError';p.click('Dictation');await p.pass(100);assert.ok(!p.screen.includes("Call didn't start"));
+  // The microphone does not come back: another sound.
+  p=await talk();p.denied='NotFoundError';p.mic('ended');await p.pass(3000);shows(p,'Tap to continue','Microphone stopped');assert.deepEqual([p.tones,p.buzzes],[PAUSED,1]);
+  // Without the headset nothing may sound: a buzz and the words, also where the call ends.
+  const unplug=async(before=()=>{})=>{
+   const p=phone();p.devices=['Speakerphone','Wired headset'];await p.open();await before(p);p.log.length=0;p.devices=['Speakerphone'];return p;
+  };
+  for(const type of ['devicechange','ended']){
+   p=await unplug();p.mic(type);await p.pass(3000);
+   shows(p,'Paused','Tap to continue','Headset disconnected');assert.deepEqual([p.tones,p.buzzes,p.microphones],[[],1,0],type);
+   p.click('Continue call');await p.pass(3000);assert.ok(!p.screen.includes('Headset disconnected')&&p.microphones===1);
+  }
+  p=await unplug(p=>p.pass(1600000));p.mic('devicechange');await p.pass(1000);
+  shows(p,'Call ended','Headset disconnected');assert.deepEqual([p.active,p.tones,p.buzzes,p.log.at(-1)[1]],[false,[],1,'closed_idle']);
+  // Whatever stops the call next, a headset that is gone keeps it silent.
+  for(const [name,text,stop] of [
+   ['cannot reopen','Tap to continue',async p=>{p.denied='NotFoundError';p.mic('ended')}],
+   ['stops twice','Tap to continue',async p=>{p.devices=['Speakerphone','Wired headset'];p.mic('ended');await p.pass(3000);assert.equal(p.microphones,1);p.devices=['Speakerphone'];p.denied='NotFoundError';p.mic('ended')}],
+   ['recipient','Recipient changed',async p=>{p.mic('ended');await p.pass(100);p.recipient='Boreas';p.look()}],
+   ['cockpit','Voice unavailable. Check cockpit.',async p=>{p.mic('devicechange');p.tell({error:'x'})}]]){
+   p=await unplug();await stop(p);await p.pass(3000);shows(p,text);assert.deepEqual([p.tones,p.buzzes],[[],1],name);
+   if(name==='recipient'){await p.open();assert.ok(p.active&&!p.screen.includes('Call ended'))}  // The new one can be called.
+  }
+  // A question: once, after the reply, and the words stay until it is answered.
+  p=await talk();p.asking=true;p.look();assert.ok(p.speaking);assert.deepEqual(p.tones,[]);
+  await p.until(()=>p.heard.length===2);await p.pass(1000);
+  for(let i=0;i<5;i++){p.look();await p.pass(3000)}
+  assert.deepEqual([p.tones,p.buzzes,p.active],[QUESTION,1,true]);shows(p,'Answer needed on screen');
+  await p.sound(500);shows(p,'Answer needed on screen');
+  p.asking=false;p.look();assert.ok(!p.screen.includes('Answer needed on screen'));
+  p.asking=true;p.look();assert.deepEqual(p.tones,[...QUESTION,...QUESTION]);
+  // No sound possible: the words are there.
+  p=await talk();p.blocked=true;p.tell({error:'x'});await p.pass(100);shows(p,'Call ended');assert.deepEqual(p.tones,[]);
  },
  // Android: a headset that is gone stops the call until a touch, whenever it happens.
  async unplugged(){

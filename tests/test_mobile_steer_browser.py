@@ -484,6 +484,14 @@ def test_reader_voice_composer(working):
                 call = row.locator('.voice-mic [title=Call]')
                 assert call.is_visible() and call.is_disabled()
                 playwright.expect(call).to_be_enabled()
+                # After a call the phone is back in its place at once, not at the next poll.
+                place = call.bounding_box()['x']
+                call.click()
+                page.locator('.voice-status', has_text='Ready').wait_for()
+                page.wait_for_timeout(600)
+                assert page.evaluate('''()=>{document.querySelector('.voice-dock [title="End call"]').click();
+                  return document.querySelector('.reader-input-row .voice-call').getBoundingClientRect().x}''') == place
+                playwright.expect(call).to_be_enabled()
                 # Send to a resting agent. Its work shows up later and Stop takes the
                 # phone's place: a finger on its way to the phone must not stop that work.
                 field.fill('Check audio')

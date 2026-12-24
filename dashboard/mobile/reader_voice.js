@@ -25,6 +25,9 @@
   b.onclick=click;
   return b;
  }
+ const ANSWER='Answer needed on screen',UNSTARTED="Call didn't start";
+ // Falling: the call ended. The same note twice: it waits for a touch. Rising: a question.
+ const UNPLUGGED='Headset disconnected',TONES={ended:[660,440],paused:[440,440],question:[523,784]};
  const LANGUAGE_KEY='orrery.mobile.voice-language';
  const LANGUAGES=[
   ['auto','Auto','Auto language'],
@@ -62,7 +65,7 @@
   return ' '+marker+' · '+parts.join(' ')+']';
  }
  function create(reader){
-  let session=null,dock,mic,placeMic,notice='',details=false,rate=10,memory='',sensMemory='',unsent=[];
+  let session=null,dock,mic,placeMic,notice='',ended='',rang=0,details=false,rate=10,memory='',sensMemory='',unsent=[];
   function currentSensitivity(){
    try{return validSensitivity(localStorage.getItem(SENSITIVITY_KEY))||sensMemory||'standard'}catch(_){return sensMemory||'standard'}
   }
@@ -132,8 +135,15 @@
    }
    mic.hidden=!!s?.chat;
    placeMic?.(mic,!!s);
-   dock.dataset.state=mic.dataset.state=s?.status||'Ready';
+   dock.dataset.state=mic.dataset.state=s?.status||(ended?'Ended':'Ready');
    dock.toggleAttribute?.('data-open',details);
+   if(!s&&ended){
+    const line=element('div','voice-row'),summary=element('div','voice-summary'),title=element('strong','voice-status',ended),face=element('span','');
+    face.className='voice-face';const portrait=reader.face?.();if(portrait)face.append(portrait);
+    title.setAttribute('role','alert');summary.append(title,element('span','voice-mode',notice));
+    line.append(face,summary,button('close','Dismiss',()=>close()));
+    dock.append(line);return;
+   }
    if(!s){
     if(notice)dock.append(element('span','voice-note',notice),button('close','Dismiss',()=>close()));
     return;
@@ -222,7 +232,7 @@
      rows.push(sensRow);
     }
     dock.append(...rows);
-   }else if(notice&&!s.down)dock.append(element('div','voice-note',notice));
+   }else if(s.down?s.down.tap&&notice:notice||s.asked)dock.append(element('div','voice-note'+(s.asked&&!s.down?' voice-answer':''),notice||ANSWER));
    else if(s.caption)dock.append(element('div','voice-caption',s.caption));
   }
   function mount(panel,row){
@@ -268,7 +278,9 @@
   // speech has nowhere to go right now. `recipient`: it is another agent.
   function close(reason='',why=reason&&'startup'){
    const s=session;
-   session=null;notice=reason;details=false;
+   // A call that stops by itself says so, also to someone who does not look.
+   const failed=why!=='reader'&&!!reason&&!!s?.chat,cut=failed&&!!(s.since||s.talked);
+   session=null;notice=why==='reader'?'':reason;details=false;ended=cut?'Call ended':failed?UNSTARTED:'';
    if(s){
     clearTimeout(s.clock);
     if(s.speech)diagnostic(s,reason?'session_error':'session_closed');
@@ -277,9 +289,27 @@
     reader.playback(null);
     clearTimeout(s.poll);clearTimeout(s.retry);
     release(s);
-    s.ctx?.close().catch(()=>{});
+    if(cut)void ring(s,'ended');
+    if(cut)setTimeout(()=>s.ctx?.close().catch(()=>{}),1000);
+    else s.ctx?.close().catch(()=>{});
    }
    paint();
+  }
+  // Two short notes and a buzz, where the phone can do them. Without the headset
+  // only the buzz: a sound would come out of the loudspeaker.
+  async function ring(s,kind){
+   if(kind!=='question'){if(Date.now()-rang<10000)return;rang=Date.now()}
+   try{
+    navigator.vibrate?.([90,70,90]);
+    if(kind!=='question'&&await unplugged(s)||s.ctx?.state!=='running')return;
+    const ctx=s.ctx;
+    for(const [i,hz] of TONES[kind].entries()){
+     const at=ctx.currentTime+.05+i*.2,tone=ctx.createOscillator(),gain=ctx.createGain();
+     tone.frequency.value=hz;gain.gain.setValueAtTime(0,at);
+     gain.gain.linearRampToValueAtTime(.2,at+.02);gain.gain.linearRampToValueAtTime(0,at+.18);
+     tone.connect(gain);gain.connect(ctx.destination);tone.start(at);tone.stop(at+.2);
+    }
+   }catch(_){}
   }
   // Give back the microphone and the connection.
   function release(s){
@@ -324,7 +354,7 @@
   async function unplugged(s){
    try{
     const names=(await navigator.mediaDevices.enumerateDevices()).map(device=>device.label);
-    if(session!==s||!names.some(Boolean))return false;
+    if(!names.some(Boolean))return false;
     const has=names.some(name=>/^(Wired headset|Bluetooth headset|USB audio)$/.test(name));
     if(s.headset&&!has)return true;
     s.headset=has;
@@ -365,8 +395,9 @@
     diagnostic(s,'resume_blocked');askTap(s);
    }else later();
   }
-  function askTap(s){
-   s.down.tap=true;status(s,'Paused');paint();
+  function askTap(s,note=s.down.mic?'Microphone stopped':''){
+   s.down.tap=true;status(s,'Paused',note);paint();
+   if(note)void ring(s,'paused');
   }
   function settled(s){
    s.preparing=false;capture(s,'listen');status(s,'Ready');
@@ -406,7 +437,14 @@
    }
    return true;
   }
-  function check(){if(session&&!session.down)valid(session)}
+  function check(){
+   const s=session;
+   if(!s||s.down||!valid(s))return;
+   if(!reader.asking?.()){if(s.asked){s.asked=false;paint()}return}
+   // Once for each question, after the words that are being read.
+   if(s.asked||!s.chat||!s.ready||s.speech||s.reply?.next<s.reply?.known)return;
+   s.asked=true;void ring(s,'question');paint();
+  }
   function capture(s,mode,generation=s.generation){
    s.node.port.postMessage({mode,generation,clip:s.clip,sensitivity:currentSensitivity(),
     stoppedAt:mode==='confirm'?s.node.context.currentTime+(s.ctx.outputLatency||0):undefined});
@@ -749,7 +787,7 @@
      // It may have been unplugged while the call was paused.
      const {down,ws}=s,gone=await unplugged(s);
      if(session!==s||s.down!==down||s.ws!==ws)return;
-     if(gone&&down){s.down={...down,busy:false};release(s);askTap(s)}
+     if(gone&&down){s.down={...down,busy:false};release(s);askTap(s,UNPLUGGED)}
      else settled(s);
     }
     if(event.tts==='install'||event.tts==='failed'){
@@ -812,13 +850,14 @@
    }
   }
   async function start(chat){
-   if(!window.isSecureContext||location.protocol!=='https:')return close('Microphone requires HTTPS.');
-   if(!navigator.mediaDevices?.getUserMedia)return close('Microphone access unavailable.');
+   const fail=note=>{close(note);if(chat){ended=UNSTARTED;paint()}};
+   if(!window.isSecureContext||location.protocol!=='https:')return fail('Microphone requires HTTPS.');
+   if(!navigator.mediaDevices?.getUserMedia)return fail('Microphone access unavailable.');
    const target=reader.target();
-   if(!target||!reader.ready())return close('Wait for a verified conversation.');
+   if(!target||!reader.ready())return fail('Wait for a verified conversation.');
    const s=session={target,identity:reader.identity(),generation:0,clip:0,chat,called:Date.now(),since:0,talked:0,guided:false,interrupted:false,
     lastVoice:0,voiced:0,quiet:0,used:Date.now(),levels:Array(9).fill(3)};
-   tick(s);
+   ended='';tick(s);
    status(s,'Starting');
    try{await connect(s,true)}
    catch(error){
@@ -873,7 +912,7 @@
     if(session!==s)return;
     diagnostic(s,'device_changed');
     if(!await unplugged(s)||s.down||!s.chat||!s.ready)return;
-    pause(s,'paused_unplugged');if(s.down){clearTimeout(s.retry);askTap(s)}
+    pause(s,'paused_unplugged',UNPLUGGED);if(s.down){clearTimeout(s.retry);askTap(s,UNPLUGGED)}
    };
    track.onended=()=>lost(s,'ended');track.onmute=track.onunmute=()=>mute(s,track.muted);
    if(track.muted)mute(s,true);
