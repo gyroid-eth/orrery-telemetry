@@ -17767,7 +17767,7 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
         activity=lambda screen: harness_activity.parse_activity(screen, program),
         on_refusal=lambda reason, frame: _write_exit_refusal_frame(
             session, reason, frame, harness=program))
-    if menu and program in {"claude", "claude-code"} and error and error == tmux_api.get('EXIT_INPUT_UNCONFIRMED'):
+    if menu and program in {"claude", "claude-code"} and error in tmux_api.get('EXIT_INPUT_REFUSALS', ()):
         # Claude opens this menu by itself when a limit is reached. Escape only closes it and keeps a draft.
         screen = _tmux_run(['capture-pane', '-p', '-t', pane], timeout=3, capture_output=True, text=True)
         if (terminal_state.claude_limit_menu(screen.stdout or "") and observed_target() == observed and same_launch()
@@ -17777,7 +17777,7 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
                             interrupt=interrupt, menu=False)
     if error:
         if (program.startswith("antigravity")
-                and error == tmux_api['EXIT_INPUT_UNCONFIRMED']):
+                and error in tmux_api['EXIT_INPUT_REFUSALS']):
             quota_capture = _tmux_run(
                 ['capture-pane', '-p', '-t', pane],
                 timeout=3, capture_output=True, text=True,
@@ -18672,7 +18672,8 @@ def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[tuple[str, int] |
         return None, f"remote parent Mail upgrade required on machine '{label}'"
     # A project-scope dashboard row has no mail_agent_id at all, so Peer Mail puts
     # the name in ``id``; the recipient lookup alone supplies the number then.
-    # Instance-scope rows always carry the field, null while unbound.
+    # Instance-scope rows carry the field, null while unbound, except in the shorter
+    # roster of a Mail-only peer. The live roster holds no unbound rows.
     if not any(isinstance(row, dict) and row.get("name") == canonical_name
                and ("mail_agent_id" not in row and row.get("id") == canonical_name
                     or str(row.get("mail_agent_id") or row.get("id")) == str(parent_id)) for row in agents):

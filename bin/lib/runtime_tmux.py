@@ -387,6 +387,8 @@ EXIT_DRAFT_PRESENT = (
     "An unsent input is still present. Save or clear it manually, then try Exit again.")
 EXIT_APPROVAL_WAITING = (
     "An approval or question is waiting for your response. Review it in the terminal, then try Exit again.")
+# do_exit() then looks for a limit screen, which it can close itself.
+EXIT_INPUT_REFUSALS = (EXIT_INPUT_UNCONFIRMED, EXIT_VIEW_OPEN, EXIT_DRAFT_PRESENT, EXIT_APPROVAL_WAITING)
 EXIT_COMMAND_UNCONFIRMED = (
     "Cannot confirm /exit in the agent input. Check the terminal before trying Exit again.")
 EXIT_NEEDS_TMUX_38 = (
@@ -533,9 +535,9 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
                                         if view is not None else None)
             last_view_editor = view.editor if view is not None else None
             plain = [submission['SGR'].sub('', line) for line in lines]
-            diagnostic_rows = [submission['OSC8'].sub('', line) for line in plain]
             state = activity('\n'.join(plain)) if activity else None
-            last_diagnostic = exit_input_diagnostic(view, diagnostic_rows, modal_activity, state=state)
+            last_diagnostic = lambda: exit_input_diagnostic(  # Asked only once Exit is refused.
+                view, [submission['OSC8'].sub('', line) for line in plain], modal_activity, state=state)
             running = bool(view and view.running) or state == 'work'
             refused = terminal_exit_guard(
                 view, plain, activity=activity, modal_activity=modal_activity,
@@ -598,8 +600,8 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
     if reason == 'pane_locked':
         return "The agent input is in use. Try Exit again.", interrupted
     if (status == 'refused' and reason in {'input_not_found', 'editor_not_empty', 'editor_waiting'}
-            and refused_diagnostic):
-        return refused_diagnostic, interrupted
+            and refused_diagnostic and (explained := refused_diagnostic())):
+        return explained, interrupted
     if running:
         return "The agent is working. Wait for its input prompt and try Exit again.", interrupted
     if (reason == 'completion_generation_unavailable'

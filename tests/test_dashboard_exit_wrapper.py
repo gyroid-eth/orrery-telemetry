@@ -445,3 +445,40 @@ while True:
                 assert received.read_bytes() == b""
         finally:
             subprocess.run([*tmux, "kill-server"], env=env, capture_output=True, timeout=5)
+
+
+@pytest.mark.parametrize("cursor", ["draft", "menu"])
+@pytest.mark.parametrize("program", ["antigravity", "claude-code"])
+def test_a_draft_beside_a_limit_screen_does_not_stop_exit(monkeypatch, tmp_path, program, cursor):
+    """The limit screen decides what Exit does, whichever refusal the captured input gave."""
+    from types import SimpleNamespace
+    from _exit_terminal import ExitTerminal
+    from test_agy_quota_limit import REAL_QUOTA_PANE
+    from test_switch_provider import MENU
+
+    server, rule, killed = _load_server(), "─" * 60, []
+    agy = program == "antigravity"
+    limit = REAL_QUOTA_PANE[REAL_QUOTA_PANE.index("Antigravity CLI"):] if agy else MENU + "\n"
+    screen = f"{rule}\n{'>' if agy else '❯'} keep this draft\n{rule}\n{limit}"
+    choice = next(row for row, line in enumerate(screen.splitlines())
+                  if row > 2 and line.strip().startswith((">", "❯")))
+    terminal = ExitTerminal(monkeypatch, server, "FixtureHelium", editor="agy" if agy else "claude",
+                            screen=(screen, 1 if cursor == "draft" else choice, 2))
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(server.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(server, "lookup_agent", lambda _: {"category": "agent", "attached": False})
+    monkeypatch.setattr(server, "_agent_program", lambda _: program)
+    monkeypatch.setattr(server, "_tmux_session_env", lambda *_: "1")
+    monkeypatch.setattr(server, "_fresh_agent_process_pid", lambda *_: 73010)
+    monkeypatch.setattr(server, "os", SimpleNamespace(**{
+        **vars(server.os), "kill": lambda pid, number: killed.append((pid, number))}))
+
+    result = server.do_exit("FixtureHelium")
+
+    assert result["ok"], result
+    if agy:
+        assert result["actions"] == ["quota-limit", "terminate-sent"] and [pid for pid, _ in killed] == [73010]
+        assert terminal.mutations == []
+    else:
+        assert terminal.mutations[0] == ("send-keys", "-t", "%41", "Escape")
+        assert terminal.mutations[1] == ("paste", "/exit") and not killed
