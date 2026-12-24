@@ -50,46 +50,42 @@ def test_a_resize_keeps_the_draft_and_images_but_asks_for_a_new_review(phone, re
     assert prepared(state)[-1]['revision'] == 'resized'
 
 
-@pytest.mark.parametrize('owner', ['same', 'another', 'unknown'])
-def test_a_pane_that_cannot_be_matched_keeps_the_draft_unsent(phone, owner):  # noqa: F811
+@pytest.mark.parametrize('owner', ['same', 'another', 'late-roster', 'unknown'])
+def test_a_draft_that_lost_its_pane_can_be_copied_but_not_sent(phone, owner):  # noqa: F811
     client, js, wait, state = phone
     if owner != 'unknown':
         state['snapshot']['agents'][0].update(MAIL)
     client.call('Page.reload', ignoreCache=True)
-    if owner == 'unknown':
-        wait("document.querySelector('body>header>span')?.textContent==='History · Terminal'", 15)
-    else:
-        wait("window.OrreryMobileIdentity?.forName('SampleAgent')!=null&&"
-             "document.querySelector('body>header>span').textContent==='History · Terminal'", 15)
+    wait("window.OrreryMobileTerminal&&document.querySelector('body>header>span')?.textContent==='History · Terminal'"
+         + ("" if owner == 'unknown' else "&&OrreryMobileIdentity.forName('SampleAgent')!==null"), 15)
     js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
     wait(FIELD + '?.disabled===false')
     write(js)
     state['reject_stale_terminal'] = True
     state['targets'] = [dict(SAME, choice='new-choice', revision='new-revision')]
-    wait("document.querySelector('.terminal-message').textContent.includes('Pane changed')", 20)
-    assert js(FIELD + '.value') == 'Keep these words'
-    assert js("document.querySelector('#terminal-review').disabled")
+    wait("document.querySelector('.terminal-message').textContent==='Pane changed. Copy your draft before you discard it.'", 20)
     if owner == 'another':
         state['snapshot']['agents'][0].update(mail_agent_id=8)
         js('OrreryMobileAgents.refresh()')
         wait("OrreryMobileIdentity.forName('SampleAgent')?.mail_agent_id===8")
-    js("document.querySelector('.reader-pane-recovery').click()")
-    if owner != 'same':
-        wait("document.querySelector('.terminal-message').textContent.includes('Could not confirm the same agent')")
-        assert js(FIELD + '.value') == 'Keep these words'
-        assert js("document.querySelector('#terminal-review').disabled")
-        assert prepared(state) == []
-        js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
-        wait(FIELD + '?.disabled===false')
-        assert js(FIELD + '.value') == ''
-        return
-    wait("document.querySelector('#terminal-review')?.disabled===false")
+    # A finger can select the words, but nothing can change or send them.
+    assert js(f"(()=>{{const f={FIELD};f.focus();f.select();return [document.activeElement===f,f.readOnly,"
+              "f.value.slice(f.selectionStart,f.selectionEnd)]})()") == [True, True, 'Keep these words']
+    client.call('Input.insertText', text='x')
     assert js(FIELD + '.value') == 'Keep these words'
-    assert prepared(state) == []
+    assert js("document.querySelector('#terminal-review').disabled")
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-confirm')?.disabled===false")
-    assert prepared(state)[-1]['choice'] == 'new-choice'
-    assert not any(op == 'commit' for op, _ in state['calls'])
+    assert js("document.querySelector('.reader-pane-recovery').textContent") == 'Discard draft and refresh'
+    js("document.querySelector('.reader-pane-recovery').click()")
+    wait(FIELD + '?.disabled===false&&!' + FIELD + '.readOnly')
+    if owner == 'late-roster':
+        # The roster names the new agent only after its pane was selected.
+        state['snapshot']['agents'][0].update(mail_agent_id=8)
+        js('OrreryMobileAgents.refresh()')
+        wait("OrreryMobileIdentity.forName('SampleAgent')?.mail_agent_id===8")
+    assert js(FIELD + '.value') == ''
+    js("document.querySelector('#terminal-review').click()")
+    assert not any(op in {'prepare', 'commit'} for op, _ in state['calls'])
 
 
 def test_an_answer_kept_after_its_question_closed_is_not_sent_as_a_message_without_asking(phone):  # noqa: F811

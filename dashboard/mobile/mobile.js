@@ -1715,7 +1715,7 @@ async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=
 }
 async function list(){
  if(busy()||phase==='unknown'||!identityVerified())return;
- stop('pane');cancelIntent();if(!draftKept)dropDraft();choices=[];choice=null;target=null;output='';preview=null;previewOK=false;phase='loading';message='';render();
+ stop('pane');cancelIntent();dropDraft();if(phase==='changed')replyReference=null;choices=[];choice=null;target=null;output='';preview=null;previewOK=false;phase='loading';message='';render();
  const g=generation,controller=new AbortController();operationController=controller;
  try{
   const next=await readCapability(controller);
@@ -1802,10 +1802,7 @@ function terminalText(pre,value){
 }
 function choose(value){
  if(busy()||phase==='unknown')return;
- // A display name can be reassigned. A kept draft never goes to another agent.
- const agent=JSON.stringify(window.OrreryMobileIdentity?.forName(name)||null);
- if(draftKept&&(draftKept==='null'||draftKept!==agent)){invalidate('Could not confirm the same agent. Close to discard your draft, or refresh again.');return;}
- stop('pane');cancelIntent();if(!draftKept)dropDraft();draftKept='';draftAgent=agent;choice=value;target=null;output='';preview=null;previewOK=false;phase='editing';message='';failures=0;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;render();poll();
+ stop('pane');cancelIntent();dropDraft();choice=value;target=null;output='';preview=null;previewOK=false;phase='editing';message='';failures=0;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;render();poll();
 }
 function terminalFollowing(pre){
  const width=pre.clientWidth,height=pre.clientHeight,old=pre._scrollView;
@@ -2061,8 +2058,8 @@ async function loadEarlier(){
 }
 function invalidate(reason){
  if(receipt&&['sending','unknown'].includes(phase)){previewOK=false;message='Pane could not be verified. Check receipt before writing again.';refreshOutput();return;}
- if(text||attachments.length||replyReference)draftKept=draftKept||draftAgent;
- stop('pane');cancelIntent();output='';preview=null;previewOK=false;target=null;phase='changed';message=reason;render();
+ // A new pane can belong to another agent with the same name, so a draft can only be copied.
+ stop('pane');cancelIntent();output='';preview=null;previewOK=false;target=null;phase='changed';message=hasDraft()?reason.split('.')[0]+'. Copy your draft before you discard it.':reason;render();
 }
 // CRLF, CR, NEL and the Unicode line/paragraph separators are one line break
 // for the agent. The composer keeps the user's Enter keys as LF, while pasted
@@ -2082,8 +2079,8 @@ function inputError(value,allowNewline=!singleLineInput()){
 }
 function validText(value,allowNewline=!singleLineInput()){return typeof value==='string'&&value.trim()&&!inputError(value,allowNewline);}
 function clearAttachments(){for(const attachment of attachments)if(attachment.url)URL.revokeObjectURL(attachment.url);attachments=[];attachmentLost=choosing=false;}
-let draftKept='',draftAgent='';
-function dropDraft(){text=draftKept='';clearAttachments();}
+const hasDraft=()=>!!(text||attachments.length||replyReference);
+function dropDraft(){text='';clearAttachments();}
 const draftText=()=>[lineEndings(text).replace(/\n+$/u,''),...attachments.map(attachment=>attachment.marker)].filter(Boolean).join(' ');
 const inputText=(draft=draftText(),room=draft)=>{
  draft=lineEndings(draft);room=lineEndings(room);
@@ -2619,6 +2616,7 @@ function dismissLayer(){
 // picker moves to the terminal.
 function refreshPanes(){if(busy()||phase==='unknown')return;window.OrreryMobileComposer?.fold();composer=false;return list();}
 function changePane(){if(busy()||phase==='unknown')return;tab='terminal';return refreshPanes();}
+const refreshLabel=()=>phase==='changed'&&hasDraft()?'Discard draft and refresh':'Refresh panes';
 function paneButton(label,cls='',press=changePane){const b=action(label,'terminal-pane-button '+cls,press);b.disabled=busy()||phase==='unknown';return b;}
 let closeDetailAtRest=null;
 // What dismissLayer() can close, so Back has one entry for each.
@@ -2978,7 +2976,7 @@ function readerBar(){
    name, identity:selector, epoch:capability?.epoch,
    resume:capability.session_resume===true,
    inputBusy:busy()||phase==='review'||phase==='unknown',
-   refresh:action=>{void profile.refreshPermissions();conversation()?.refreshActivity?.();if(action==='resume')void list();},
+   refresh:action=>{void profile.refreshPermissions();conversation()?.refreshActivity?.();if(action==='resume'){if(hasDraft())invalidate('Session resumed.');else void list();}},
   });
  }
  const icons={conversation:['Conversation','M3 4h6l3 2 3-2h6v15h-6l-3 2-3-2H3z M12 6v15'],terminal:['Terminal','m5 7 5 5-5 5 M13 17h6'],close:['Close Conversation','m6 6 12 12 M18 6 6 18']};
@@ -3149,7 +3147,7 @@ function readerInputBar(){
   destination.replaceChildren();
   const shown=phase==='review'?prepared.target:choice;
   if(phase==='changed'||!shown&&phase!=='loading'){
-   destination.append(paneButton('Refresh panes','reader-pane-recovery',refreshPanes));
+   destination.append(paneButton(refreshLabel(),'reader-pane-recovery',refreshPanes));
   }else if(shown&&hasPanePicker()){
    const label=shown.pane_label;
    const picker=paneButton(label+' ⌄','reader-input-target');
@@ -3199,7 +3197,7 @@ function readerInputBar(){
  }else{
   if(['sending','accepted','unknown','refused'].includes(phase))receiptBox=readerReceipt(panel);
   const available=!!choice&&['editing','accepted','refused'].includes(phase),label=make('label','reader-input-label','Your input');label.htmlFor='terminal-text';
-  const row=make('div','reader-input-row'),field=make('textarea','terminal-text');field.id='terminal-text';field.rows=1;field.value=text;field.placeholder=choice?(singleLineInput()?'Write one line…':'Write a message…'):'Waiting for a verified pane';field.autocomplete='off';field.spellcheck=false;field.disabled=!available;
+  const row=make('div','reader-input-row'),field=make('textarea','terminal-text');field.id='terminal-text';field.rows=1;field.value=text;field.placeholder=choice?(singleLineInput()?'Write one line…':'Write a message…'):'Waiting for a verified pane';field.autocomplete='off';field.spellcheck=false;field.readOnly=phase==='changed'&&!!text;field.disabled=!available&&!field.readOnly;
   const review=action(phase==='preparing'?'…':'↑','terminal-primary reader-input-send',reviewInput);review.id='terminal-review';review.title='Review input';review.setAttribute('aria-label','Review input');review.disabled=!available||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;
   // The same 44px primary action becomes Stop while a verified turn runs and
   // the input is empty. Icon only; the name lives in title and aria-label.
@@ -3314,7 +3312,9 @@ function render({restoreFocus=true}={}){
  }
  if(['unavailable','changed'].includes(phase)){
   if(!reading)scroll.append(make('p','terminal-result',phase==='changed'?'Pane changed':'Terminal unavailable'),make('p','terminal-help',message));
-  if(history){if(!reading)scroll.append(action('Refresh panes','',list));readerInputBar();}else sheet.append(action('Refresh panes','terminal-button',list));return;
+  if(history){if(!reading)scroll.append(action(refreshLabel(),'',list));readerInputBar();return;}
+  if(text){const kept=make('textarea','terminal-text');kept.value=text;kept.readOnly=true;kept.setAttribute('aria-label','Your draft');scroll.append(kept);}
+  sheet.append(action(refreshLabel(),'terminal-button',list));return;
  }
  let pre=null,actionsHost=sheet;
  if(!reading){
