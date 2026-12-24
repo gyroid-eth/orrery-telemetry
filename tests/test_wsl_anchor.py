@@ -19,6 +19,7 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -538,7 +539,7 @@ def interop_sockets(tmp_path, monkeypatch):
         socket.touch()
         os.utime(socket, (age, age))
     older, newer = map(str, sockets)
-    monkeypatch.setattr(wsl_anchor, "_interop_selection", None)
+    monkeypatch.setattr(wsl_anchor, "_interop_selections", {})
     monkeypatch.delenv("WSL_INTEROP", raising=False)
     monkeypatch.setattr(wsl_anchor, "_windows_system_program", lambda path: "/fixture/cmd.exe")
     monkeypatch.setattr(wsl_anchor, "_powershell", lambda: "/fixture/powershell.exe")
@@ -634,7 +635,7 @@ def test_interactive_interop_prefers_a_non_session_zero_socket(monkeypatch, tmp_
     for age, socket in enumerate((older, newer), start=1):
         socket.touch()
         os.utime(socket, (age, age))
-    monkeypatch.setattr(wsl_anchor, "_interop_selection", None)
+    monkeypatch.setattr(wsl_anchor, "_interop_selections", {})
     monkeypatch.delenv("WSL_INTEROP", raising=False)
     monkeypatch.setattr(wsl_anchor, "_powershell", lambda: "/fixture/powershell.exe")
 
@@ -654,7 +655,7 @@ def test_interactive_interop_reports_when_every_socket_is_session_zero(monkeypat
     for age, socket in enumerate(sockets, start=1):
         socket.touch()
         os.utime(socket, (age, age))
-    monkeypatch.setattr(wsl_anchor, "_interop_selection", None)
+    monkeypatch.setattr(wsl_anchor, "_interop_selections", {})
     monkeypatch.delenv("WSL_INTEROP", raising=False)
     monkeypatch.setattr(wsl_anchor, "_powershell", lambda: "/fixture/powershell.exe")
     calls = []
@@ -668,6 +669,80 @@ def test_interactive_interop_reports_when_every_socket_is_session_zero(monkeypat
         wsl_anchor.interop_env(str(tmp_path), interactive=True)
     assert "desktop" in str(error.value) and "Session 0" in str(error.value)
     assert calls == [str(socket) for socket in reversed(sockets)]
+
+
+@pytest.fixture
+def no_desktop(monkeypatch, tmp_path):
+    """Two service sockets. `hang` holds a probe until it is set; `desktop` names a socket that reaches the screen."""
+    from types import SimpleNamespace
+    state = SimpleNamespace(calls=[], hang=threading.Event(), started=threading.Event(), desktop=None, now=1000.0)
+    state.hang.set()
+    for age, name in enumerate(("1_interop", "2_interop"), start=1):
+        (tmp_path / name).touch()
+        os.utime(tmp_path / name, (age, age))
+    monkeypatch.setattr(wsl_anchor, "_interop_selections", {}, raising=False)
+    monkeypatch.setattr(wsl_anchor, "_interop_selection", None, raising=False)
+    monkeypatch.delenv("WSL_INTEROP", raising=False)
+    monkeypatch.setattr(wsl_anchor, "_powershell", lambda: "/fixture/powershell.exe")
+    monkeypatch.setattr(wsl_anchor, "_windows_system_program", lambda name: "/fixture/" + name)
+    monkeypatch.setattr(wsl_anchor.time, "monotonic", lambda: state.now)
+
+    def run(argv, *, env, **kwargs):
+        if "cmd.exe" in argv[0]:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        state.calls.append(pathlib.Path(env["WSL_INTEROP"]).name)
+        state.started.set()
+        assert state.hang.wait(5)
+        return subprocess.CompletedProcess(argv, 0, "2" if env["WSL_INTEROP"] == state.desktop else "0", "")
+
+    monkeypatch.setattr(wsl_anchor.subprocess, "run", run)
+
+    def look(**options):
+        try:
+            return wsl_anchor.interop_env(str(tmp_path), **options)["WSL_INTEROP"]
+        except wsl_anchor.InteropUnavailable:
+            return None
+
+    state.look = look
+    state.root = tmp_path
+    yield state
+    state.hang.set()
+
+
+def test_no_desktop_is_remembered_until_a_new_terminal_opens(no_desktop):
+    assert no_desktop.look(interactive=True) is None and len(no_desktop.calls) == 2
+    no_desktop.now += 25
+    assert no_desktop.look(interactive=True) is None and len(no_desktop.calls) == 2
+    no_desktop.desktop = str(no_desktop.root / "3_interop")
+    pathlib.Path(no_desktop.desktop).touch()
+    assert no_desktop.look(interactive=True) == no_desktop.desktop  # At once, not after the wait.
+
+
+def test_a_socket_that_recovers_is_found_without_a_new_terminal(no_desktop):
+    assert no_desktop.look(interactive=True) is None
+    no_desktop.desktop = str(no_desktop.root / "2_interop")
+    no_desktop.now += 31
+    assert no_desktop.look(interactive=True) == no_desktop.desktop
+
+
+def test_only_one_caller_waits_for_a_socket_that_does_not_answer(no_desktop):
+    assert no_desktop.look(interactive=True) is None
+    no_desktop.now += 31
+    no_desktop.started.clear()
+    no_desktop.hang.clear()
+    first = threading.Thread(target=no_desktop.look, kwargs={"interactive": True})
+    first.start()
+    assert no_desktop.started.wait(5)
+    answers = []
+    others = threading.Thread(target=lambda: answers.extend((
+        no_desktop.look(interactive=True), no_desktop.look())), daemon=True)
+    others.start()
+    others.join(3)
+    # The desktop is still unknown, and a caller that needs no desktop goes on.
+    assert answers == [None, str(no_desktop.root / "2_interop")]
+    no_desktop.hang.set()
+    first.join(5)
+    assert len(no_desktop.calls) == 4
 
 
 # --- what counts as work, in the dashboard --------------------------------------
@@ -1254,7 +1329,7 @@ def test_doctor_explains_a_global_idle_setting_and_how_to_undo_it(tmp_path):
 def test_interactive_interop_rejects_an_unproven_session(monkeypatch, tmp_path, answer):
     socket = tmp_path / "9_interop"
     socket.touch()
-    monkeypatch.setattr(wsl_anchor, "_interop_selection", None)
+    monkeypatch.setattr(wsl_anchor, "_interop_selections", {})
     monkeypatch.delenv("WSL_INTEROP", raising=False)
     monkeypatch.setattr(wsl_anchor, "_powershell", lambda: "/fixture/powershell.exe")
 

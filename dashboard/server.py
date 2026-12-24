@@ -14736,6 +14736,7 @@ _PERSONAL_BROWSER_HARNESSES = ("codex", "dsh", "hermes", "antigravity")
 _PERSONAL_BROWSER_CACHE_TTL = 15.0
 _PERSONAL_BROWSER_CACHE: dict[tuple[bool, object], tuple[float, tuple[str, bool]]] = {}
 _MANAGED_BROWSER_CACHE = {}
+_WSL_BROWSER_MODES_CACHE = {}
 _PERSONAL_BROWSER_CACHE_LOCK = threading.Lock()
 
 
@@ -14949,12 +14950,19 @@ def _permission_browser_catalog():
     """Browser modes and readiness for new choices on an existing session."""
     tools = _child_tools_module()
     config = tools.native_codex_config(resume=_child_resume_module())
-    unavailable = {}
     resume = tools.ego_on_wsl()
-    modes = tools.launch_browser_modes(
-        config, unavailable=unavailable, legacy_new_spawn=False, managed_resume=resume,
-        # Keep app readiness shared. A saved Hermes policy can override either child default.
-        ego_sandboxes={**_ego_launch_sandboxes(standalone=False), "hermes": "local"} if resume else None)
+
+    def find_modes():
+        unavailable = {}
+        return tools.launch_browser_modes(
+            config, unavailable=unavailable, legacy_new_spawn=False, managed_resume=resume,
+            # Keep app readiness shared. A saved Hermes policy can override either child default.
+            ego_sandboxes={**_ego_launch_sandboxes(standalone=False), "hermes": "local"} if resume else None), unavailable
+
+    # The roster reads this on every poll. On WSL it needs the Windows desktop, and
+    # finding that there is none can take seconds. A launch checks again by itself.
+    modes, unavailable = (_browser_probe(_WSL_BROWSER_MODES_CACHE, tools, find_modes, True, ({}, {}))
+                          if resume else find_modes())
     personal = _managed_personal_catalog(_browser_prefs()["personal_browser"], tools, modes, config)
     if personal:
         return modes, unavailable, personal["status_by_harness"]
