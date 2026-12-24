@@ -8,7 +8,7 @@ const source=name=>readFileSync(new URL('../dashboard/mobile/'+name,import.meta.
 const voice=source('reader_voice.js'),conversation=source('conversation.js');
 const START=Date.parse('2030-01-01T10:00:00Z');
 
-export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atlas',remote=false,demo=false,marks=false,language,provider='',agent:userAgent=''}={}){
+export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atlas',remote=false,demo=false,marks=false,language,provider='',agent:userAgent='',sinks=''}={}){
  let now=START,serial=0;
  const timers=new Map(),log=[],heard=[],started=[],spoke=[],sent=[],record=[],commands=[];
  const setTimeout=(f,ms=0)=>{timers.set(++serial,{at:now+Math.max(0,ms),f});return serial};
@@ -103,7 +103,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
    }else if(data==='tts:next'){if(!clips.length)heard.push(text);clip()}
   }
  }
- let microphones=0,locks=0,blocked=false;
+ let microphones=0,locks=0,blocked=false,silent=0,heardBy=null;const stops=[];
  // The output takes the volume for calls only if a microphone is open when it opens.
  // It closes after 35 s without sound, and opens again for the next one.
  const order=[],volumes=[];let output=null;
@@ -123,9 +123,9 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   ArrayBuffer,DataView,Uint8Array,console,OrreryDemo:{on:!!demo,mask:text=>demo&&text===demo?'hidden':text},
   fetch:async path=>{assert.equal(path,'/view/voice/voices');if(!voices)throw Error('offline');return {ok:true,json:async()=>voices}},
   AudioContext:class{
-   get state(){return blocked?'suspended':'running'}audioWorklet={addModule:async()=>{}};constructor(){context=this;order.push('output');openOutput()}
-   get currentTime(){return (now-START)/1000}
-   resume(){return blocked?new Promise(()=>{}):Promise.resolve()}async close(){}createMediaStreamSource(){return {connect(){},disconnect(){}}}
+   get state(){return blocked?'suspended':'running'}audioWorklet={addModule:async()=>{}};constructor(options){this.silent=options?.sinkId?.type==='none';if(this.silent){if(sinks==='refused')throw Error('refused');silent++;return}context=this;order.push('output');openOutput()}
+   get currentTime(){return (now-START)/1000+(this.silent?500:0)}get outputLatency(){return .1}
+   resume(){return blocked?new Promise(()=>{}):Promise.resolve()}async close(){if(this.silent)silent--}createMediaStreamSource(){heardBy=this.silent?'silent':'output';return {connect(){},disconnect(){}}}
    async decodeAudioData(data){return {data}}
    createBufferSource(){
     let done;
@@ -137,10 +137,11 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
      }};
    }
   },
-  AudioWorkletNode:class{constructor(){port=this.port={postMessage:data=>{capture=data}}}connect(){}disconnect(){}}};
+  AudioWorkletNode:class{constructor(on){this.context=on;port=this.port={postMessage:data=>{capture=data;if(data.stoppedAt!==undefined)stops.push(data.stoppedAt-on.currentTime)}}}connect(){}disconnect(){}}};
  // slice() on the clip must keep its sentence.
  ArrayBuffer.prototype.slice=new Proxy(ArrayBuffer.prototype.slice,{apply(f,self,args){
   const copy=Reflect.apply(f,self,args);copy.sentence=self.sentence;return copy}});
+ if(sinks)page_.AudioContext.prototype.setSinkId=()=>{};
  page_.window=page_;vm.createContext(page_);vm.runInContext(voice,page_);
  let play=null,recipient='here',visits=0;
  const ui=page_.OrreryReaderVoice.create({
@@ -174,6 +175,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   get screen(){return texts(dock)},
   tell:value=>listen(JSON.stringify({generation:capture.generation,...value})),
   get play(){return play},get now(){return now-START},get speaking(){return !!source},get active(){return ui.active()},
+  get heardBy(){return heardBy},get silent(){return silent},stops,
   get microphones(){return microphones},get locks(){return locks},get connections(){return connections.length},
   // A message sent by hand. mobile.js reports it once the terminal has it.
   hand(text,merged){const item=submit(text,text,false,merged);reader.voiceTyped(item);ui.follow(item)},
@@ -218,6 +220,25 @@ const cases={
   // Safari must open the output under the touch, before it asks for the microphone.
   for(const agent of ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)','Mozilla/5.0 (Macintosh)'])
    assert.deepEqual((await run(agent)).order,['output','microphone','microphone']);
+ },
+ // On Android the microphone does not depend on the sound output. Elsewhere nothing changes.
+ async own_clock(){
+  const android='Mozilla/5.0 (Linux; Android 15) Chrome/140';
+  for(const [options,by] of [[{agent:android,sinks:'work'},'silent'],[{agent:android,sinks:'refused'},'output'],[{agent:android},'output'],
+    [{agent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',sinks:'work'},'output'],[{agent:'Mozilla/5.0 (Macintosh)',sinks:'work'},'output']]){
+   const p=phone(options),open=by==='silent'?1:0;await p.open();assert.deepEqual([p.heardBy,p.silent],[by,open]);
+   p.agent.plan([[2400,'say','The first answer is here.']]);p.agent.plan([[2400,'say','Second.']]);
+   await p.talk('one');await p.until(()=>p.speaking);await p.over(false);await p.until(()=>p.heard.length===1);
+   // The stop is given in the clock of the microphone, so its delay stays right.
+   assert.ok(p.stops.length===1&&Math.abs(p.stops[0]-.1)<1e-6,String(p.stops));
+   p.drop();assert.equal(p.silent,0);await p.pass(8000);assert.deepEqual([p.silent,p.microphones],[open,1]);
+   await p.talk('two');await p.until(()=>p.heard.includes('Second.'));
+   p.hide();await p.pass(500);assert.deepEqual([p.silent,p.microphones],[0,0]);p.show();await p.pass(8000);assert.equal(p.silent,open);
+   p.click('End voice');await p.pass(100);assert.deepEqual([p.silent,p.microphones],[0,0]);
+  }
+  // A phone that wants a touch first gets no half-open conversation.
+  const p=phone({agent:android,sinks:'work'});await p.open();p.hide();p.blocked=true;await p.pass(1000);p.show();await p.pass(8000);
+  assert.deepEqual([p.silent,p.microphones],[0,0]);p.blocked=false;p.click('Continue voice');await p.pass(8000);assert.deepEqual([p.silent,p.microphones],[1,1]);
  },
  // Speech in another language than the chosen one: shown once until the next
  // words, never spoken, never switched by itself.

@@ -259,6 +259,7 @@
    navigator.mediaDevices.removeEventListener?.('devicechange',s.changed);
    stopSource(s);s.node?.disconnect();s.input?.disconnect();
    s.stream?.getTracks().forEach(t=>{t.onended=t.onmute=null;t.stop()});
+   s.ear?.close().catch(()=>{});s.ear=null;
    const {ws,lock}=s;s.lock=null;
    if(ws){ws.onclose=ws.onerror=ws.onmessage=null;ws.close()}
    lock?.release().catch(()=>{});
@@ -336,7 +337,7 @@
   function check(){if(session&&!session.down)valid(session)}
   function capture(s,mode,generation=s.generation){
    s.node.port.postMessage({mode,generation,clip:s.clip,sensitivity:currentSensitivity(),
-    stoppedAt:mode==='confirm'?s.ctx.currentTime+(s.ctx.outputLatency||0):undefined});
+    stoppedAt:mode==='confirm'?s.node.context.currentTime+(s.ctx.outputLatency||0):undefined});
   }
   function boundary(s,command,mode){
    s.generation++;s.hearing=false;
@@ -661,7 +662,8 @@
     for(const reason of unsent.splice(0))diagnostic(s,reason);
     if(s.chat)prepareSpeech(s);
     else{capture(s,'listen');status(s,'Ready')}
-    s.input=s.ctx.createMediaStreamSource(s.stream);s.input.connect(s.node);s.node.connect(s.ctx.destination);
+    const ear=s.node.context;
+    s.input=ear.createMediaStreamSource(s.stream);s.input.connect(s.node);s.node.connect(ear.destination);
     return;
    }
    if(event.tts){
@@ -765,18 +767,25 @@
    const ctx=s.ctx??=new (window.AudioContext||window.webkitAudioContext)();
    if(touched)await ctx.resume();
    if(!current())return;
+   // An output that asks for much sound at once leaves gaps in a microphone read at
+   // its pace. On Android, read the microphone in a context without an output.
+   let ear=ctx;
+   if(second&&'setSinkId' in AudioContext.prototype)try{
+    ear=s.ear=new AudioContext({sinkId:{type:'none'}});ear.resume().catch(()=>{});
+    ear.onstatechange=()=>{if(session===s&&s.ear===ear&&ear.state!=='running'&&!document.hidden)ear.resume().catch(()=>{})};
+   }catch(_){}
    if(!s.worklet){
     s.problem='Voice unavailable. Update cockpit or check access.';
-    await ctx.audioWorklet.addModule('/view/voice/worklet.js');
+    await ear.audioWorklet.addModule('/view/voice/worklet.js');
     if(!current())return;
     s.worklet=true;
    }
    if(!second&&!await microphone())return;
-   if(!touched&&ctx.state!=='running'){
+   if(!touched&&(ctx.state!=='running'||ear.state!=='running')){
     // An open microphone lets Safari play again without a touch.
-    await Promise.race([ctx.resume(),new Promise(resolve=>setTimeout(resolve,4000))]);
+    await Promise.race([Promise.all([ctx.resume(),ear.resume()]),new Promise(resolve=>setTimeout(resolve,4000))]);
     if(!current())return;
-    if(ctx.state!=='running')throw Object.assign(Error('Playback blocked'),{name:'suspended'});
+    if(ctx.state!=='running'||ear.state!=='running')throw Object.assign(Error('Playback blocked'),{name:'suspended'});
    }
    const track=s.stream.getAudioTracks()[0];
    try{s.aec=track.getSettings?.()?.echoCancellation===true}catch(_){s.aec=false}
@@ -784,7 +793,7 @@
    track.onended=s.changed;track.onmute=s.changed;
    navigator.mediaDevices.addEventListener?.('devicechange',s.changed);
    s.problem='Voice connection failed.';
-   const node=s.node=new AudioWorkletNode(ctx,'voice-capture');
+   const node=s.node=new AudioWorkletNode(ear,'voice-capture');
    node.port.onmessage=({data})=>{
     if(s.node!==node)return;
     try{audio(s,data)}catch(_){if(session===s){diagnostic(s,'playback_failed');close('Voice interrupted. Check Reader.')}}

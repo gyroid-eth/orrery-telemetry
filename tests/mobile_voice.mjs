@@ -260,7 +260,7 @@ async function run(harness,peer,lang){
    async decodeAudioData(data){assert.equal(Buffer.from(data).toString('ascii',0,4),'RIFF');return {duration:3}}
    createBufferSource(){return state.source={connect(){},start(when,offset){state.offset=offset;state.plays++},stop(){state.stops++}}}
   },
-  AudioWorkletNode:class{constructor(){state.port=this.port={postMessage(data){state.mode=data}}}connect(){}disconnect(){}},
+  AudioWorkletNode:class{constructor(on){this.context=on;state.port=this.port={postMessage(data){state.mode=data}}}connect(){}disconnect(){}},
   WebSocket:class extends WebSocket{
    send(data){
     if(typeof data==='string'){
