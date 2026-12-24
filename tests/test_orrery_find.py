@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -288,8 +289,62 @@ def test_newer_repeat_is_kept_and_open_stays_in_the_hermes_session(home):
     assert "手前の発言" in opened and "別4" not in opened
 
 
+def continued(result):
+    line = next(line for line in result.stdout.splitlines() if "NOT FINISHED" in line)
+    assert "older records left" in line
+    return shlex.split(line.split("Continue: ")[1])[1:]
+
+
+def test_a_stopped_search_says_so_and_continues_to_the_end(home):
+    paths = [write(home / f".codex/sessions/{n}.jsonl", [codex(f"番号{n} 語", when=at(days=n))], days=n) for n in range(4)]
+    result = find(home, "番号", "--seconds", "0")
+    assert result.returncode == 0 and "1 hit so far" in result.stdout and "3 older records left" in result.stdout
+    # An unread record that changes in the meantime is still searched.
+    os.utime(paths[3])
+    seen = [line.split()[-2] for line in hits(result)]
+    for _ in range(9):
+        if "NOT FINISHED" not in result.stdout:
+            break
+        result = find(home, *continued(result))
+        seen += [line.split()[-2] for line in hits(result)]
+    assert "NOT FINISHED" not in result.stdout and set(seen) == {"番号0", "番号1", "番号2", "番号3"}
+
+
+def test_an_unfinished_search_is_not_the_same_as_nothing_found(home):
+    for n in range(3):
+        write(home / f".codex/sessions/{n}.jsonl", [codex("x")], days=n)
+    result, codes = find(home, "無い語", "--seconds", "0"), []
+    while "NOT FINISHED" in result.stdout:
+        codes.append(result.returncode)
+        assert "no hits so far" in result.stdout and "--since all" not in result.stdout.splitlines()[0]
+        assert result.stdout.count("--continue") == 1
+        result = find(home, *continued(result))
+    assert codes == [3, 3] and result.returncode == 1 and "so far" not in result.stdout
+
+
+def test_searches_take_turns_and_a_dead_one_does_not_block(home):
+    write(home / ".codex/sessions/a.jsonl", [codex("付箋")])
+    command = str(home / ".agentstack/bin/orrery-find")
+    holder = subprocess.Popen([sys.executable, "-c", "import fcntl,os,sys,time;f=os.open(sys.argv[1],os.O_RDONLY);"
+                               "fcntl.flock(f,fcntl.LOCK_EX);print(1,flush=True);time.sleep(60)", command], stdout=subprocess.PIPE)
+    try:
+        holder.stdout.readline()
+        busy = find(home, "付箋", "--seconds", "0.3")
+        assert busy.returncode == 3 and "NOT SEARCHED: another search" in busy.stdout
+        waiting = subprocess.Popen([sys.executable, command, "付箋", "--seconds", "20"], stdout=subprocess.PIPE, text=True,
+                                   env={"HOME": str(home), "PATH": os.environ["PATH"], "LANG": "C.UTF-8"})
+        with pytest.raises(subprocess.TimeoutExpired):
+            waiting.wait(1)
+    finally:
+        holder.kill()
+        holder.wait()
+        holder.stdout.close()
+    assert "1 hit;" in waiting.communicate(timeout=10)[0] and waiting.returncode == 0
+
+
 def test_a_word_or_an_id_is_required():
-    for arguments in ((), ("a", "--open", "c00000000:1"), ("a", "--since", "soon"), ("a", "--limit", "0")):
+    for arguments in ((), ("a", "--open", "c00000000:1"), ("a", "--since", "soon"), ("a", "--limit", "0"), ("a", "--seconds", "-1"),
+                      ("a", "--continue", "x")):
         assert subprocess.run([sys.executable, ROOT / "bin/orrery-find", *arguments], capture_output=True).returncode == 2
 
 

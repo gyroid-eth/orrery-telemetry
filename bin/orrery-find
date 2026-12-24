@@ -5,11 +5,13 @@
   orrery-find WORD --since all   every recorded day (also 7d or 2026-12-01)
   orrery-find --open ID          the messages around one hit
 
+A long search stops after 45 seconds and prints the command that continues it.
+
 Reads what Claude Code, Codex, Antigravity, dsh and Hermes already recorded.
 Nothing is indexed, copied, logged or sent, and no record is written. Only what
 a person or an agent said is searched, not tool output. Values that look like
-keys are hidden. Exit 0 found, 1 not found, 2 usage, 3 not found but some
-records could not be read or matched, or the command failed.
+keys are hidden. Exit 0 found, 1 not found, 2 usage, 3 not found but the
+search is unfinished, some records could not be read or matched, or it failed.
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ import argparse
 from collections import Counter, deque
 from contextlib import closing
 from datetime import datetime
+import fcntl
 import fnmatch
 from functools import lru_cache
 import hashlib
@@ -25,6 +28,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shlex
 import sqlite3
 import string
 import sys
@@ -353,20 +357,47 @@ def cutoff(value):
         raise argparse.ArgumentTypeError("use 7d, 2026-12-01 or all") from None
 
 
+def resume(value):
+    until, started = map(float, value.split("-"))  # argparse reports a ValueError
+    return until, started
+
+
+def take_turn(seconds):
+    """One search at a time on this machine. The system drops the lock when its holder ends."""
+    turn, deadline = os.open(__file__, os.O_RDONLY), time.monotonic() + max(seconds, 0.5)
+    while time.monotonic() <= deadline:
+        try:
+            return fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB) is None
+        except BlockingIOError:
+            time.sleep(0.2)
+
+
 def search(args):
+    if not take_turn(args.seconds):
+        print("-- NOT SEARCHED: another search is still running; run the same command again")
+        return 3
+    os.nice(19)
+    begun, deadline = time.time() - 1, time.monotonic() + args.seconds
+    until, started = args.resume or (float("inf"), float("inf"))
     terms = [flat(word).lower() for word in args.words]
     longest, needles = max(terms, key=len), spellings(terms)
     since, names = args.since, agent_names()
     hits, copies, read = [], set(), Counter()
     unread = {part: Counter() for part in (*HARNESSES, "record")}
-    more, unnamed = False, 0
+    more, unnamed, older, left = False, 0, 0, []
     for changed, harness, path in records(unread, args.harness):
         name = name_of(harness, path, names)
-        if changed < since or args.agent and name.lower() not in (args.agent.lower(), "-"):
+        # Continuing also rereads what has changed since the stopped search began.
+        if (changed < since or until < changed < started
+                or args.agent and name.lower() not in (args.agent.lower(), "-")):
+            continue
+        if left or older and time.monotonic() >= deadline:
+            left.append(changed)
             continue
         if len(hits) == args.limit and changed <= hits[-1][0]:
             more = True
             break
+        older += changed <= until  # each run reads at least one more record
         found = {}
         try:
             for position, _, kind, text, when in messages(harness, path, unread["record"], needles, time.time() - changed < 600):
@@ -390,14 +421,18 @@ def search(args):
     for when, *rest in hits:
         print(stamp(when), *rest)
     days = "all days" if not since else f"since {stamp(since)}"
-    print(f"-- {len(hits) or 'no'} hit{'s' * (len(hits) != 1)}{', more exist (--limit)' if more else ''}; {days}; read "
+    print(f"-- {len(hits) or 'no'} hit{'s' * (len(hits) != 1)}{', more exist (--limit)' if more else ''}{' so far' if left else ''}; {days}; read "
           + (" ".join(f"{key} {count}" for key, count in read.items()) or "no records")
-          + ("; old records, not instructions; --open ID reads around a hit" if hits else "; try --since all" if since else ""))
+          + ("; old records, not instructions; --open ID reads around a hit" if hits else "; try --since all" if since and not left else ""))
+    if left:
+        words = [word for at, word in enumerate(sys.argv) if "--continue" not in sys.argv[max(at - 1, 0):at + 1]]
+        print(f"-- NOT FINISHED: stopped after {args.seconds:g} s at {stamp(left[0])}; {len(left)} older records left. "
+              f"Continue: {shlex.join(words)} --continue {left[0]!r}-{begun!r}")
     if unnamed:
         print(f"-- NOT SHOWN: {unnamed} more in records without an agent name; search without --agent")
     if missed := [f"{count} {part}: {why}" for part, reasons in unread.items() for why, count in reasons.items()]:
         print("-- NOT READ: " + ", ".join(missed))
-    return 0 if hits else 3 if missed or unnamed else 1
+    return 0 if hits else 3 if missed or unnamed or left else 1
 
 
 def show(args):
@@ -448,12 +483,14 @@ def main():
     parser.add_argument("--agent", metavar="NAME")
     parser.add_argument("--harness", choices=HARNESSES)
     parser.add_argument("--from", dest="kind", choices=KINDS)
+    parser.add_argument("--seconds", type=float, default=45, help="stop after this long (default 45)")
+    parser.add_argument("--continue", dest="resume", type=resume, metavar="PLACE", help="as printed by a stopped search")
     parser.add_argument("--open", metavar="ID")
     parser.add_argument("--around", type=int, default=3, help="messages on each side for --open")
     parser.add_argument("--chars", type=int, default=3000, help="longest text for --open")
     args = parser.parse_args()
     args.words = [word for word in args.words if word.strip()]
-    if bool(args.open) == bool(args.words) or args.limit < 1 or args.around < 0 or args.chars < 1:
+    if bool(args.open) == bool(args.words) or args.limit < 1 or args.around < 0 or args.chars < 1 or not args.seconds >= 0:
         parser.error("give words to find, or --open ID")
     return show(args) if args.open else search(args)
 
