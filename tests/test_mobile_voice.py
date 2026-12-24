@@ -402,7 +402,7 @@ def test_converse_voice_tag_turns():
         assert 'voice-turns ok' in result.stdout
 
 
-@pytest.mark.parametrize('case', ['first-unknown', 'preview', 'history', 'revision', 'provider', 'recipient', 'turn-end'])
+@pytest.mark.parametrize('case', ['first-unknown', 'preview', 'history', 'revision', 'provider', 'recipient', 'turn-end', 'question', 'approval'])
 def test_converse_recovery(case):
     if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
         pytest.skip('Node with WebSocket required')

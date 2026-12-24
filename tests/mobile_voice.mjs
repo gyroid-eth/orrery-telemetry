@@ -569,7 +569,13 @@ async function run(harness,peer,lang){
    type('Two');
    state.question={token:'q',title:'Which?',draft_empty:true,multiple:false,choices:[{id:1,label:'One'}]};
    await context.testPoll();
-   assert.ok(track.stopped,'A question ends the conversation as before');return;
+   live();assert.equal(field().value,'Two','A question keeps the call and the message');
+   // An answer by touch goes as an answer, and the call goes on.
+   const host=new Element(),before=doc.querySelector;doc.querySelector=s=>s==='.reader-question'?host:before(s);
+   type('');await context.testPoll();host.find(e=>e.dataset?.choice===1).onclick();
+   await wait(()=>sheet.find(e=>e.className?.includes('terminal-confirm')));live();
+   assert.equal(calls.filter(c=>c.op==='prepare').at(-1).body.question.choice,1);
+   state.question=undefined;confirm();await wait(()=>commits()===1);await context.testPoll();live();end();return;
   }else assert.fail(scenario);
   await delay(400);
   const wires=calls.filter(c=>c.op==='prepare').map(c=>c.body.text);
@@ -587,12 +593,12 @@ async function run(harness,peer,lang){
   assert.ok(!calls.some(c=>c.op==='commit'));
   return;
  }
- if(scenario==='turn-end'){
+ if(['turn-end','question','approval'].includes(scenario)){
   const calling=()=>{assert.ok(!track.stopped,'The microphone stays open');assert.ok(find('End call'))};
   const readOn=async()=>{for(let i=state.plays;i<=3;i++){state.source.onended();await wait(()=>i===3?state.mode.mode==='listen':state.plays===i+1)}};
   state.working=true;pcm();await delay(50);state.working=false;
   await wait(()=>state.plays===1);
-  {
+  if(scenario==='turn-end'){
    // The reply is still read when the agent stops working and everything is read again.
    for(const change of [()=>{state.working=true},()=>{state.working=false;state.activity='wait'},()=>{r.recordConfirmed=false;r.recordVersion++;r.provider=''},
      ()=>{state.previewFailed=true},()=>{},()=>{state.previewFailed=false;r.recordVersion++;r.provider=harness;r.recordConfirmed=true},()=>{target.revision='e'.repeat(64)}]){
@@ -600,6 +606,17 @@ async function run(harness,peer,lang){
    }
    await context.testPoll(true);calling();await readOn();calling();end();return;
   }
+  const choices=[{id:1,label:'One'},{id:2,label:'Two'}];
+  if(scenario==='question')state.question={token:'q',title:'Which?',body:'Which?',draft_empty:true,multiple:false,choices};
+  else state.approval={token:'q',state:'ready',kind:'permission',title:'Run?',body:'Run?',choices};
+  await context.testPoll();calling();await readOn();calling();
+  // Spoken words never answer it, and do not wait behind it.
+  const before=calls.filter(c=>['prepare','commit'].includes(c.op)).length;
+  pcm();await wait(()=>sheet.find(e=>e.textContent==='Not sent · Answer on screen'));
+  state.question=state.approval=undefined;await context.testPoll();await delay(1000);calling();
+  assert.equal(calls.filter(c=>['prepare','commit'].includes(c.op)).length,before);
+  assert.equal(doc.querySelector('#terminal-text').value,'');
+  pcm();await wait(()=>calls.filter(c=>c.op==='commit').length===2);end();return;
  }
  if(scenario==='provider'){
   r.provider='Claude';r.recordVersion++;

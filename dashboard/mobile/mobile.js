@@ -1395,7 +1395,7 @@ function agentWorking(){
 let replyReference=null,preparedReference=null;
 const referenceTarget=()=>target?JSON.stringify([name,target.epoch,target.choice,target.revision,selector?.mail_instance_id,selector?.mail_agent_id]):'';
 // Missing history and preview outages block submission, not capture.
-const voiceReady=()=>previewOK&&!failures&&!!target&&target.choice===choice?.choice&&!!conversation()?.voiceRecord();
+const voiceReady=()=>previewOK&&!failures&&!!target&&target.choice===choice?.choice&&!answeringInTerminal()&&!!conversation()?.voiceRecord();
 // Speech waits while a message sent by hand is on its way, or a photo is still being saved.
 const voiceIdle=()=>voiceReady()&&!attachmentController&&!pendingAttachmentSelection&&
  (['editing','accepted','refused'].includes(phase)||phase==='unknown'&&!!(receipt?.voiceSend||receipt?.converse));
@@ -1404,7 +1404,6 @@ function voiceTarget(){
  if(!identityVerified()||document.documentElement?.dataset?.workspaceComposer==='collapsed'||
     window.OrreryMobileComposer?.voiceVisible?.()===false)return '';
  if(document.hidden||!sheet.open||tab!=='conversation'||!history||!enabled||!target||!choice||
-    answeringInTerminal()||
     (phase==='unknown'&&!receipt?.voiceSend&&!receipt?.converse))return '';
  if(window.frameElement?.closest('[hidden]'))return '';
  // Compaction and reconnects can change the history version. Keep the
@@ -1416,7 +1415,7 @@ function voiceTarget(){
 }
 function dictate(value){
  const field=q('#terminal-text');
- if(!field||field.disabled||!voiceTarget()||!validText(value))return false;
+ if(!field||field.disabled||!voiceTarget()||answeringInTerminal()||!validText(value))return false;
  field.value+=(field.value&&!/\s$/.test(field.value)?' ':'')+value;
  field.oninput();
  return true;
@@ -1468,7 +1467,7 @@ const voice=window.OrreryReaderVoice?.create({target:voiceTarget,
  // The same agent after the page was hidden, which starts a new generation.
  identity:()=>JSON.stringify([relayPrefix,name,target?.mail_instance_id,target?.mail_agent_id]),
  recipient:()=>name,face:()=>window.OrreryMobileProfile?.face(name),
- draft:dictate,send:sendVoice,choosing:()=>choosing,keep:(value,always)=>always||attachments.length||inputHeld()?keepSpeech(value):null,working:agentWorking,canSteer:canSteerVoice,
+ asking:()=>answeringInTerminal(),draft:dictate,send:sendVoice,choosing:()=>choosing,keep:(value,always)=>always||attachments.length||inputHeld()?keepSpeech(value):null,working:agentWorking,canSteer:canSteerVoice,
  historyAt:()=>conversation()?.voiceHistoryAt?.(),reply:(item,expired)=>conversation()?.voiceRecord()?conversation().voiceReply(item,expired):null,
  playback:factory=>conversation()?.setVoicePlayback(factory)});
 const referenceCurrent=value=>!value||value.target===referenceTarget()&&value.value.isCurrent();
@@ -2418,8 +2417,8 @@ function queuedPromptAction(p){
 }
 async function reviewInput(option,fromApproval=false,mode=null,voiceGuard=null,voiceWire=null){
  if(!identityVerified())return;
- // Converse goes on after a message sent by hand.
- if(!voiceGuard&&(preview?.question||preview?.approval||!voice?.conversing()))voice?.close();
+ // Converse goes on after a message or an answer sent by hand.
+ if(!voiceGuard&&!voice?.conversing())voice?.close();
  const steer=mode==='steer';
  const steerTarget=steer?currentSteerTarget(voiceWire??text):null;
  if(steer&&(!steerTarget||steerTarget.reason))return;
@@ -2474,7 +2473,7 @@ async function send(voiceSend=false){
  const display={text:steer||voiceSend===true?attachments.reduceRight((all,{marker})=>all.slice(0,-marker.length-1),prepared.text):inputText(lineEndings(text).replace(/\n+$/u,''),draftText()),attachments:attachments.map(({kind,label,file})=>({kind,label,file}))};
  const draft={text,reference:replyReference,attachments:attachments.map(({url,...attachment})=>attachment)};
  const p={epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
-  text:prepared.text,mode:prepared.mode,voiceSend:voiceSend===true,converse:voiceSend!==true&&!prepared.question&&!!voice?.conversing(),nativeQueue:prepared.nativeQueue,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
+  text:prepared.text,mode:prepared.mode,voiceSend:voiceSend===true,converse:voiceSend!==true&&!!voice?.conversing(),nativeQueue:prepared.nativeQueue,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
   approvalTell:approvalTell&&Boolean(prepared.question)};
  prepared=null;preparedReference=replyReference=null;receipt=p;text='';clearAttachments();clearTimeout(expiryTimer);clearTimeout(pollTimer);previewController?.abort();previewController=null;
  const g=generation,controller=new AbortController();operationController=controller;phase='sending';message='';

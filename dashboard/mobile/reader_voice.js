@@ -336,7 +336,7 @@
    };
    const target=reader.target();
    if(!target&&s.down.lost&&Date.now()-s.down.at>10000)return close('Recipient changed','target');
-   if(!target||!reader.ready())return later();
+   if(!target||!reader.ready()&&!reader.asking?.())return later();
    if(reader.identity()!==s.identity)return close('Recipient changed','recipient');
    s.target=target;
    // Each attempt has its own object. A later one ends it.
@@ -445,6 +445,8 @@
    capture(s,'pause');status(s,'Starting');s.ws.send('tts:on');
   }
   async function deliver(s,value){
+   // Never an answer to a question or a permission request.
+   if(reader.asking?.()){status(s,'Ready','Not sent · Answer on screen');return}
    if(!s.chat){
     if(!reader.draft(value))status(s,'Ready','Check the draft and try again.');
     else status(s,'Ready');
@@ -603,7 +605,7 @@
     const now=Date.now(),historyAt=reader.historyAt();
     // A phone that changes networks can keep a dead connection open.
     if(s.speech&&s.waiting&&now-s.waiting>10000&&historyAt!=null&&now-historyAt>12000)return pause(s,'paused_connection','Reconnecting');
-    if(s.speech||reader.working())active=now;
+    if(s.speech||reader.working()||reader.asking?.())active=now;
     if(watch.typed&&reader.working())started=now;   // It can wait in the agent's own queue.
     watch.checked=!watch.after||historyAt==null||historyAt>=watch.after||now-watch.after>=6500;
     // A slow or lost connection shows nothing new. That is not a missing prompt.
