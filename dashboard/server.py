@@ -4257,11 +4257,21 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     timings = defaultdict(float)
 
     def record_timing(label):
-        nonlocal phase_start
+        nonlocal phase_start, part_start
         now = time.perf_counter()
         timings[label] += now - phase_start
-        phase_start = now
+        phase_start = part_start = now
 
+    # Parts of transcripts_ms and cards_ms by harness, for the slow record below.
+    parts, part_start = defaultdict(lambda: [0.0, 0]), started
+
+    def record_part(label, program):
+        nonlocal part_start
+        now = time.perf_counter()
+        part = parts[f"{label}.{agent_card.HARNESS_KIND.get(program, 'other')}"]
+        part[0], part[1], part_start = part[0] + now - part_start, part[1] + 1, now
+
+    _ROSTER_EFFORT.seconds = 0.0
     sessions = _display_tmux_state()
     record_timing("tmux")
     try:
@@ -4707,6 +4717,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         if program in {"claude", "claude-code"} and claude_history_index is None:
             claude_history_index = claude_history.ReceiptIndex(SESSION_INDEX_DIR, roster=True)
         if not deferred:
+            record_part("start", program)
             record_timing("cards")
         live_tmux = row["running"] and row["surface"] == "tmux"
         binding = pane_bindings.get(name)
@@ -4744,6 +4755,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         row.update(binding)
         row.update(_decode_card(sample, running=row["running"]))
         if not deferred:
+            record_part("history", program)
             record_timing("transcripts")
         screen_launch = screen_launches.get(name) if name not in unbound_panes else None
         def read_card(**options):
@@ -4771,6 +4783,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             row.update(_FINISHED_CARDS.get(stopped.key, stopped.version_reader(stopped.card_version), read_card))
         else:
             row.update(read_card())
+        record_part("card", program)
         # A usage-limit menu waits for a choice, but a turn that the limit ended is still a stop.
         at_limit = runtime_by_name.get(name, {}).get("at_usage_limit")
         row.update(_stalled_turn_fields({**row, "act_state": "wait"} if at_limit else row, observed_now))
@@ -4838,6 +4851,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                                             resume_fields))
         else:
             row.update(resume_fields())
+        record_part("resume", program)
         if row.get("mail_status") == "unavailable":
             row.update(permission_resume_supported=False,
                        permission_resume_reason="Conversation-only resume has no saved permissions")
@@ -4911,6 +4925,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 rotation_gone.append(row)
         else:
             enrich(row)
+            record_part("rest", row.get("program"))
         observe(row)
         record_timing("cards")
     _prune_observed({row["name"] for row in rows})
@@ -4946,7 +4961,11 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         top = sorted(timings.items(), key=lambda item: item[1], reverse=True)[:4]
         log = logging.warning if elapsed > 2 else logging.debug
         log(("Slow " if elapsed > 2 else "") + "/api/agents refresh total_ms=%.0f %s", elapsed * 1000,
-            " ".join(f"{name}_ms={duration * 1000:.0f}" for name, duration in top))
+            " ".join(f"{name}_ms={duration * 1000:.0f}" for name, duration in top)
+            + f" scope={'live' if defer_history else 'all'} rows={len(rows)} read={len(rows) - len(deferred_ids)}"
+            + "".join(f" {name}_ms={duration * 1000:.0f}({count})" for name, (duration, count) in
+                      sorted(parts.items(), key=lambda item: item[1], reverse=True)[:10])
+            + f" effort_ms={_ROSTER_EFFORT.seconds * 1000:.0f}")
     # Deferred enrichment starts with its own current inventory and scores.
     clear_claude_poll_caches()
     if deferred_ids:
@@ -13270,9 +13289,14 @@ def _live_effort_command(kind, value):
     return f"/reasoning {value}" if kind == "hermes" else f"/effort {value}"
 
 
+_ROSTER_EFFORT = threading.local()  # Seconds this thread's roster spent on the effort levels of dsh and Hermes.
+
+
 def _native_effort_card(launch, state, effort, running):
     live = running is True
+    asked = time.perf_counter()
     levels, default = _native_effort_levels(launch, live=live)
+    _ROSTER_EFFORT.seconds = getattr(_ROSTER_EFFORT, "seconds", 0.0) + time.perf_counter() - asked
     fields = {}
     if levels is not None:
         fields.update(efforts=levels, effort_default=default)

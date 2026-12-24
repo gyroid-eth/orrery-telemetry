@@ -491,6 +491,34 @@ def test_mixed_http_benchmark(mixed_roster, http, monkeypatch, caplog):
         pstats.Stats(profiler).strip_dirs().sort_stats("cumulative").print_stats(36)
 
 
+def test_slow_record_says_which_roster_and_where_the_time_went(mixed_roster, monkeypatch, caplog):
+    _, _, _, _, names = mixed_roster({"codex-cli": 2, "dsh": 2, "hermes": 3}, running=1)
+    _clear_roster_caches()
+    clock, card, levels = [100.0], server._agent_card_fields, server._native_effort_levels
+
+    def slow(cost, call):
+        def run(*args, **kwargs):
+            clock[0] += cost
+            return call(*args, **kwargs)
+        return run
+
+    monkeypatch.setattr(server.time, "perf_counter", lambda: clock[0])
+    monkeypatch.setattr(server, "_agent_card_fields", slow(1, card))
+    monkeypatch.setattr(server, "_native_effort_levels", slow(2, levels))
+    monkeypatch.setattr(server, "_codex_history_binding", slow(4, server._codex_history_binding))
+    with caplog.at_level(logging.DEBUG):
+        server.build_agents(30)
+        server.build_agents(30, defer_history=True)
+    full, live = [line for line in caplog.messages if "/api/agents refresh" in line]
+    fields = dict(part.split("=") for part in full.split() if "=" in part)
+    assert (fields["scope"], fields["rows"], fields["read"]) == ("all", "8", "8")
+    assert fields["history.codex_ms"] == "8000(2)" and fields["transcripts_ms"] == "8000"
+    assert fields["card.hermes_ms"] == "9000(3)" and fields["card.dsh_ms"] == "6000(2)" and fields["effort_ms"] == "10000"
+    assert fields["cards_ms"] == "18000" and fields["total_ms"] == "26000"
+    assert not any(name in full for rows in names.values() for name in rows)
+    assert full.startswith("Slow ") and " scope=live rows=8 read=1 " in live
+
+
 def test_file_backed_displays_version_a_symlink_and_its_physical_target(tmp_path):
     target = tmp_path / "settings.json"
     link = tmp_path / "settings-link.json"
