@@ -63,7 +63,7 @@ class NetworkView{
   if(typeof ResizeObserver!=='undefined')new ResizeObserver(()=>{this.rect=null;}).observe(this.svg);
   this.nameLayer=core.svgEl('g',{'aria-hidden':'true','pointer-events':'none',class:'focus-name-badges'});
   this.focusNames=new Map();
-  this.rolePillText=new WeakMap();this.rolePillFrame=0;this.rolePillFonts=0;this.rolePillZoom=null;
+  this.rolePillText=new WeakMap();this.rolePillFrame=0;this.rolePillFonts=0;this.rolePillsFitted=false;
   const refitRoles=()=>{this.rolePillFonts++;this.scheduleRolePills();};
   document.fonts?.ready.then(refitRoles);
   document.fonts?.addEventListener('loadingdone',refitRoles);
@@ -349,10 +349,10 @@ class NetworkView{
  }
  fitRolePills(){
   if(document.getElementById('graph-panel').hidden||this.net.classList.contains('overview')||this.net.classList.contains('compact-focus')){
-   this.rolePillZoom=null;
+   this.rolePillsFitted=false;
    return;
   }
-  this.rolePillZoom=this.view.k;
+  this.rolePillsFitted=true;
   for(const {grp} of this.elements.node.values()){
    const label=grp.querySelector('.annot-lab'),pill=grp.querySelector('.annot-pill');
    if(!label||!pill)continue;
@@ -635,8 +635,10 @@ class NetworkView{
   if(label.textContent!==zoom)label.textContent=zoom;
   const overview=v.k<.75;
   this.net.classList.toggle('overview',overview);
-  if(overview)this.rolePillZoom=null;
-  else if(this.rolePillZoom!==v.k&&!this.compactFocus())this.scheduleRolePills();
+  // Labels have a width only while shown. Zoom scales text and pill together,
+  // so measuring again for each zoom would force layout throughout a pinch.
+  if(overview)this.rolePillsFitted=false;
+  else if(!this.rolePillsFitted&&!this.compactFocus())this.scheduleRolePills();
  }
  zoom(factor){
   const d=this.dimensions(),v=this.view,cx=v.vx+d.w/v.k/2,cy=v.vy+d.h/v.k/2;

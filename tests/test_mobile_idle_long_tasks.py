@@ -136,26 +136,32 @@ def test_animated_graph_does_not_measure_layout_on_every_frame(phone):
     client, js, wait, state = phone
     js("OrreryMobileTerminal.close()")
     state['portrait'] = PORTRAIT
-    load(js, state, mail=0, states=0, count=28)
-    wait("testNetwork?.agents.length===28", 12)
-    js("testNetwork.mode='all';testNetwork.layoutKey='';testNetwork.renderKey='';"
-       "testNetwork.update(testNetwork.snapshot);testNetwork.fit();")
-    wait("testNetwork.elements.node.size===28", 10)
-    js("new Promise(r=>setTimeout(r,2000))")
-    install(js, client)
-    js("""window.bboxCalls=0;window.rectCalls=0;
+    load(js, state, mail=0, states=0, count=8)  # few enough that the role labels stay shown
+    wait("testNetwork?.agents.length===8", 12)
+    js("""window.bboxCalls=0;window.rectCalls=0;window.views=0;
       const bbox=SVGGraphicsElement.prototype.getBBox;
       SVGGraphicsElement.prototype.getBBox=function(){bboxCalls++;return bbox.call(this);};
       const rect=Element.prototype.getBoundingClientRect;
       Element.prototype.getBoundingClientRect=function(){
-        if(this.id==='gsvg')rectCalls++;return rect.call(this);};""")
-    tasks = long_tasks(client, js, "testNetwork.hot=180;testNetwork.run()", 1.5)
-    # The direct cause is measurable: a frame must not re-measure the cloud
-    # text or the SVG box. Long tasks below are a sanity bound; the acceptance
-    # window is measured separately over 30 settled seconds.
-    assert js("bboxCalls") <= 3
+        if(this.id==='gsvg')rectCalls++;return rect.call(this);};
+      const apply=OrreryMobileNetwork.prototype.applyView;
+      OrreryMobileNetwork.prototype.applyView=function(){views++;return apply.call(this);};""")
+    # Count work, not time: a shared machine changes how long a frame takes,
+    # but not how often the opening animation may measure.
+    js("testNetwork.pause();testNetwork.mode='all';testNetwork.userView=false;testNetwork.map.clear();"
+       "testNetwork.layoutKey='';testNetwork.renderKey='';bboxCalls=rectCalls=views=0;"
+       "testNetwork.update(testNetwork.snapshot)")
+    wait("testNetwork.raf===0", 20)  # at most 150 frames
+    js(FLUSH)
+    assert js("!testNetwork.net.classList.contains('overview')&&document.querySelectorAll('.annot-lab').length===8")
+    assert js("views") > 10
+    assert js("bboxCalls") <= 2 * 8 + 3, js("bboxCalls")  # each label when drawn and when shown, and the clouds
     assert js("rectCalls") <= 4
-    assert all(duration <= 100 for duration in tasks), tasks
+
+    js("bboxCalls=0;testNetwork.userView=true;new Promise(done=>{let i=0;(function pinch(){"
+       "testNetwork.view.k=1+i*.02;testNetwork.applyView();"
+       "requestAnimationFrame(++i<60?pinch:()=>requestAnimationFrame(done));})()})")
+    assert js("bboxCalls") <= 8, js("bboxCalls")
 
 
 def test_resize_drops_the_cached_box_before_reflow(phone):

@@ -103,10 +103,10 @@ def test_role_pills_fit_after_zoom_and_fonts_load(phone):
     assert pills['Agent2']['aria'].endswith(roles[2])
     assert pills['PeerCurie@remote']['aria'].endswith(peer_role)
 
-    # A zoom that stays out of overview also refits the visible rectangles.
-    js("""testNetwork.elements.node.get('Agent0').grp.querySelector('.annot-pill').setAttribute('width','1');
-      testNetwork.zoom(1.15)""")
-    wait('rolePills().Agent0.fits')
+    # The rectangles are not measured again for a zoom, and still hold their text.
+    for zoom in (.75,.9,1,1.3,2,3,4):
+        js('testNetwork.view.k='+str(zoom)+';testNetwork.applyView();new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+        assert js("Object.values(rolePills()).every(pill=>pill.fits&&pill.width<=110.01)"),(zoom,js('rolePills()'))
 
     # A narrower loaded font can make the original text fit again.
     js("""document.querySelector('#gsvg .node[data-name=Agent2] .annot-lab').style.fontSize='4px';
