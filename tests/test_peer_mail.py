@@ -900,6 +900,10 @@ def test_sticker_requires_active_owner_and_receiver_opt_in(mtls_pair, tmp_path, 
     assert closed == {"status": "closed", "state": "replied", "verified_sender": True}
     rejected = _dispatch(proxy, "send_sticker", dict(args, color="amber"))
     assert rejected == {"status": "invalid", "reason": "Expected color: coral, blue, gold, mint"}
+    # Too long is refused before anything is stored, with the limit and the fix.
+    with pytest.raises(Exception, match=r"detail takes up to 240 characters\. Shorten and send again") as caught:
+        _dispatch(proxy, "send_sticker", dict(args, detail="Pick one: private | " + "d" * 240))
+    assert "private" not in str(caught.value)
     if program == "codex":
         ok, error = source.call_raw("send_sticker", dict(
             args, project_key=source.project_key, sender_name=name,

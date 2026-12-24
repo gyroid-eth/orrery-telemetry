@@ -377,6 +377,27 @@ def test_path_rejections_and_peer_fallback_never_echo_or_probe(tmp_path, monkeyp
         assert stickers.receive(remote, "linux", dict(data, **extra))[1] == {"status": "invalid"}
 
 
+def test_a_notice_shortens_the_words_before_the_choices_never_the_choices():
+    notice = "[Answer in Reader or phone stickers]"
+    pick = "Pick one: Merge it now | Wait until Friday"
+    kept = stickers._with_notice("why " * 45 + pick, notice)
+    assert len(kept) <= 240 and kept.startswith(notice + " why ") and kept.endswith("… " + pick)
+    # Choices that leave no room for the notice arrive whole, without it.
+    full = "Pick any: " + " | ".join(c * 43 for c in "abcde")
+    assert len(full) <= 240 and stickers._with_notice(full, notice) == full
+    # Anything else is cut at the end, as before.
+    for text in ("d" * 240, "Pick one: " + "d" * 230, "a | b " * 40):
+        cut = stickers._with_notice(text, notice)
+        assert len(cut) == 240 and cut.endswith("…")
+
+
+def test_unusable_words_come_back_with_a_reason():
+    owner = NS(id=1, name="Alpha")
+    for question, detail in (("Which?", "Pick one:\nA | B"), ("Which?", "d" * 241), ("q" * 121, None)):
+        result = stickers.send(None, owner, "r", question, detail)
+        assert result["status"] == "invalid" and "one plain line" in result["reason"]
+
+
 def test_windows_file_notice_and_color_stay_in_signed_detail(tmp_path, monkeypatch):
     monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
     _, url = mail_db(tmp_path)

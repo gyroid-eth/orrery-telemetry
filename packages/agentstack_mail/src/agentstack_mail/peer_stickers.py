@@ -405,12 +405,22 @@ def _in_words_of(data, japanese, english):
     return japanese if re.search("[\u3040-\u30ff\u4e00-\u9fff]", data["question"] + (data["detail"] or "")) else english
 
 
+CHOICES = re.compile(r"(?:.*\s)?(Pick (?:one|any):\s*[^\s|][^|]*\|.*[^…])", re.IGNORECASE)
+
+
 def _with_notice(detail, *messages):
     notice = " ".join(filter(None, messages))
     if not notice or not detail:
         return notice or detail
     available = 240 - len(notice) - 1
     if len(detail) > available:
+        # Choices close the detail and become buttons. Shorten only the words before them.
+        choices = CHOICES.fullmatch(detail)
+        if choices:
+            available -= len(choices[1]) + 1
+            if available < 1:
+                return detail
+            return f"{notice} {detail[:available - 1]}… {choices[1]}"
         detail = detail[:available - 1] + "…"
     return notice + " " + detail
 
@@ -428,6 +438,8 @@ def send(runtime: PeerMailRuntime | None, sender, request_id, question, detail, 
          file=None, color=None, database_url=None):
     data = dict(kind=KIND, sender=sender.name, id=sender.id, request=request_id, question=question, detail=detail)
     if not _valid(data) or (file is not None and not _local_path(file)):
+        if not (_plain(question, 120) and (detail is None or _plain(detail, 240))):
+            return {"status": "invalid", "reason": "question (120 characters) and detail (240) take one plain line each"}
         return {"status": "invalid"}
     if color is not None:
         if color not in COLORS:
