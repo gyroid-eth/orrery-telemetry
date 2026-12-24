@@ -414,6 +414,40 @@ def test_peer_parent_survives_reopening_and_cannot_be_replaced(tmp_path):
     assert reopened.parent_for(9) is None
 
 
+@pytest.mark.parametrize("partial", [False, True])
+def test_configured_peer_spawn_lost_response(tmp_path, monkeypatch, partial):
+    from agentstack_mail.peer_mail import PeerMailRuntime
+    from http.server import BaseHTTPRequestHandler
+    from test_mobile_spawn import serving
+
+    received = []
+
+    class Relay(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            if partial:
+                self.send_response(200)
+                self.send_header("Content-Length", "32")
+                self.end_headers()
+                self.wfile.write(b'{"state":')
+            self.close_connection = True
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = tmp_path / "mobile.json"
+    monkeypatch.setenv("AGENTSTACK_MOBILE_CONFIG", str(settings))
+    runtime = object.__new__(PeerMailRuntime)
+    body = json.dumps(dict(sender=dict(name="Parent", id=1), launch={"receipt": "a"*32})).encode()
+    args = ("peer", "POST", "/view/spawn", {"verified-child": "1"}, body)
+    with serving(ThreadingHTTPServer(("127.0.0.1", 0), Relay)) as port:
+        settings.write_text(json.dumps(dict(access=True, send=True, listen_port=port,
+                                            owner_login="user@example.test", public_origin="https://example.test")))
+        status, _, raw, _ = runtime._handle_relay(*args)
+        assert status == 504 and json.loads(raw)["state"] == "unknown"
+        assert "receipt" in json.loads(raw)["reason"]
+    assert runtime._handle_relay(*args)[0] == 503
+    assert len(received) == 1 and not list(tmp_path.glob(".orrery-spawn-*"))
+
+
 def test_peer_spawn_dashboard_versions_and_lost_response(tmp_path, monkeypatch):
     from agentstack_mail.peer_mail import PeerMailRuntime
     from test_mobile_spawn import serving

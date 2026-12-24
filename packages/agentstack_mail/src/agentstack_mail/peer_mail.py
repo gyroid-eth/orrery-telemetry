@@ -1785,10 +1785,14 @@ class PeerMailRuntime:
             timeout=_RELAY_SPAWN_TIMEOUT if relay_path in RELAY_SPAWN_PATHS else _RELAY_UPSTREAM_TIMEOUT,
         )
         created = False
+        launch_started = False
         try:
             if ticket is not None:
                 ticket.touch(mode=0o600, exist_ok=False)
                 created = True
+            if spawn and method == "POST":
+                conn.connect()
+                launch_started = True  # Even a failed write may have reached the relay.
             conn.request(method, target, body=payload, headers=headers)
             resp = conn.getresponse()
             status = int(resp.status)
@@ -1805,6 +1809,9 @@ class PeerMailRuntime:
                 raw_resp = b""
             else:
                 raw_resp = resp.read(MAX_RELAY_RESPONSE_BYTES + 1)
+                # A bounded read can return a short body without raising.
+                if launch_started and (resp.length or len(raw_resp) > MAX_RELAY_RESPONSE_BYTES):
+                    raise http.client.IncompleteRead(raw_resp)
                 if len(raw_resp) > MAX_RELAY_RESPONSE_BYTES:
                     return (
                         503,
@@ -1814,6 +1821,8 @@ class PeerMailRuntime:
                     )
             return status, content_type, raw_resp, extra_headers
         except (OSError, http.client.HTTPException, TimeoutError):
+            if launch_started:
+                return 504, "application/json", b'{"state":"unknown","reason":"Launch unconfirmed. Check the receipt before retrying."}', []
             return (
                 503,
                 "application/json",
