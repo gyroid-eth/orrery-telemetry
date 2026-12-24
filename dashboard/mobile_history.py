@@ -11,7 +11,7 @@ File and image previews follow the same rule. The relay replaces cockpit IDs
 on tool events and Markdown images with its own opaque IDs. The fixed cockpit
 preview route rechecks the bound record and applies the preview policy on every
 read. The relay bounds the answer again: text keeps its start and images pass
-only as a plain PNG (IHDR, IDAT and IEND chunks) within side, pixel and byte limits.
+only as a plain PNG (IHDR, PLTE, IDAT and IEND chunks) within side, pixel and byte limits.
 """
 from __future__ import annotations
 
@@ -524,7 +524,9 @@ def png_size(data):
             width, height = struct.unpack_from('>II', data, at + 8)
             if not width or not height:
                 raise HistoryUnavailable('preview_unavailable')
-        elif kind == b'acTL' and previous == b'IHDR' and size == 8:
+        elif kind == b'PLTE' and previous == b'IHDR' and 0 < size <= 768 and size % 3 == 0:
+            pass  # The bridge sends long animations with one shared palette.
+        elif kind == b'acTL' and previous in (b'IHDR', b'PLTE') and size == 8:
             frames = struct.unpack_from('>I', data, at + 8)[0]
             if not frames:
                 raise HistoryUnavailable('preview_unavailable')
@@ -541,7 +543,7 @@ def png_size(data):
                 raise HistoryUnavailable('preview_unavailable')
             controls += 1
             sequence += 1
-        elif kind == b'IDAT' and (previous in (b'IHDR', b'IDAT') or (previous == b'fcTL' and controls == 1)):
+        elif kind == b'IDAT' and (previous in (b'IHDR', b'PLTE', b'IDAT') or (previous == b'fcTL' and controls == 1)):
             has_data |= size > 0
         elif kind == b'fdAT' and previous in (b'fcTL', b'fdAT') and controls > 1 and size >= 4:
             if struct.unpack_from('>I', data, at + 8)[0] != sequence:
@@ -593,9 +595,12 @@ def thumbnail_preview(preview, *, resize=True):
     """Shrink only an already checked PNG; the upstream reference still grants it."""
     if preview.get('kind') != 'image':
         raise HistoryUnavailable('preview_type_denied')
-    # png_size accepts acTL only immediately after the 33-byte signature + IHDR.
+    # png_size accepts acTL only immediately after the 33-byte signature + IHDR,
+    # or after one palette of up to 780 bytes.
     # Inspect just the prefix, including when Pillow is unavailable.
-    if base64.b64decode(preview['data'][:56])[37:41] == b'acTL':
+    prefix = base64.b64decode(preview['data'][:1096])
+    at = 45 + int.from_bytes(prefix[33:37], 'big') if prefix[37:41] == b'PLTE' else 33
+    if prefix[at + 4:at + 8] == b'acTL':
         raise HistoryUnavailable('preview_type_denied')
     if not resize:
         return preview
