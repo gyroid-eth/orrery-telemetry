@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 import subprocess
 import threading
 import urllib.request
@@ -39,6 +40,22 @@ def _binding(program: str, path: str | None, sid: str | None, state: str = "boun
     }
 
 
+def _hermes_sessions_db(path: Path, rows: list[tuple]) -> str:
+    con = sqlite3.connect(path)
+    con.execute(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, model_config TEXT,"
+        " parent_session_id TEXT, end_reason TEXT, api_call_count INTEGER,"
+        " input_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER)"
+    )
+    con.executemany(
+        "INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    con.commit()
+    con.close()
+    return str(path)
+
+
 def test_claude_dedupes_request_ids_filters_session_and_handles_compaction(tmp_path):
     path = _write_jsonl(tmp_path / "claude.jsonl", [
         {"type": "user", "sessionId": "sid-1", "message": {"content": "private prompt"}},
@@ -63,10 +80,11 @@ def test_claude_dedupes_request_ids_filters_session_and_handles_compaction(tmp_p
                                "cache_creation_input_tokens": 25}}},
     ])
     result = conversation_usage.read(_binding("claude-code", path, "sid-1"))
+    # input_tokens includes cache read + cache creation: (120+300) + (50+0) + (10+25) = 505.
     assert result == {
         "available": True,
         "requests": 2,
-        "input_tokens": 420,
+        "input_tokens": 505,
         "cache_read_tokens": 50,
         "cache_creation_tokens": 35,
         "source": "claude_transcript",
@@ -120,12 +138,10 @@ def test_codex_uses_cumulative_total_and_dedupes_repeats(tmp_path):
     }
     assert conversation_usage.read(_binding("codex-cli", plain, "codex-1")) == expected
 
-    # Wrong session_meta id is refused (never mixes same-name old rollout).
     wrong = conversation_usage.read(_binding("codex", plain, "codex-old"))
     assert wrong["available"] is False and wrong["reason"] == "session_mismatch"
     assert wrong["requests"] is None and wrong["input_tokens"] is None
 
-    # Archived .jsonl.zst gives the same totals.
     archive = tmp_path / "rollout.jsonl.zst"
     archive.write_bytes(_zstd_compress(Path(plain).read_bytes()))
     assert conversation_usage.read(_binding("codex", str(archive), "codex-1")) == expected
@@ -146,7 +162,7 @@ def test_codex_zero_token_counts_is_available_zero(tmp_path):
     }
 
 
-def test_dsh_sums_assistant_usage_and_supports_zstd(tmp_path):
+def test_dsh_sums_assistant_usage_including_cache_and_supports_zstd(tmp_path):
     rows = [
         {"type": "turn/start", "seq": 1, "data": {"turn": 1}},
         {"type": "assistant/message", "seq": 2, "data": {
@@ -161,10 +177,11 @@ def test_dsh_sums_assistant_usage_and_supports_zstd(tmp_path):
             "usage": {"inputTokens": 250, "cacheReadTokens": 0, "cacheWriteTokens": 5}}},
     ]
     plain = _write_jsonl(tmp_path / "dsh.jsonl", rows)
+    # input_tokens includes cache read + cache write: (100+250) + (30+0) + (15+5) = 400.
     expected = {
         "available": True,
         "requests": 2,
-        "input_tokens": 350,
+        "input_tokens": 400,
         "cache_read_tokens": 30,
         "cache_creation_tokens": 20,
         "source": "dsh_session",
@@ -178,13 +195,76 @@ def test_dsh_sums_assistant_usage_and_supports_zstd(tmp_path):
     assert conversation_usage.read(_binding("dsh", str(archive), "dsh-1")) == expected
 
 
-@pytest.mark.parametrize("program", ["hermes", "agy", "antigravity", "antigravity-cli"])
+def test_hermes_sums_compression_chain_and_excludes_branch_reset_subagent(tmp_path):
+    db = _hermes_sessions_db(tmp_path / "state.db", [
+        ("root", "cli", None, None, "compression", 3, 100, 50, 10),
+        ("comp-1", "cli", None, "root", None, 4, 200, 80, 20),
+        ("branch-1", "cli", json.dumps({"_branched_from": "root"}), "root", None, 9, 999, 0, 0),
+        ("reset-1", "cli", json.dumps({"_reset_from": "root"}), "root", None, 8, 888, 0, 0),
+        ("sub-1", "tool", None, "root", None, 7, 777, 0, 0),
+    ])
+    # root + comp-1: requests=7, input=(100+200)+(50+80)+(10+20)=460, read=130, write=30
+    assert conversation_usage.read(_binding("hermes", db, "comp-1")) == {
+        "available": True,
+        "requests": 7,
+        "input_tokens": 460,
+        "cache_read_tokens": 130,
+        "cache_creation_tokens": 30,
+        "source": "hermes_state",
+        "reason": None,
+    }
+    # Branch/reset/subagent do not add their parent's tokens.
+    assert conversation_usage.read(_binding("hermes", db, "branch-1"))["requests"] == 9
+    assert conversation_usage.read(_binding("hermes", db, "reset-1"))["requests"] == 8
+    assert conversation_usage.read(_binding("hermes", db, "sub-1"))["requests"] == 7
+
+    missing = conversation_usage.read(_binding("hermes", db, "nope"))
+    assert missing["available"] is False and missing["reason"] == "session_mismatch"
+
+    legacy = tmp_path / "legacy.db"
+    con = sqlite3.connect(legacy)
+    con.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY)")
+    con.execute("INSERT INTO sessions VALUES ('s1')")
+    con.commit()
+    con.close()
+    old = conversation_usage.read(_binding("hermes", str(legacy), "s1"))
+    assert old["available"] is False and old["reason"] == "unreadable"
+
+
+@pytest.mark.parametrize("program", ["agy", "antigravity", "antigravity-cli"])
 def test_unsupported_harnesses_return_unavailable_with_reason(tmp_path, program):
     path = _write_jsonl(tmp_path / "x.jsonl", [{"type": "assistant"}])
     result = conversation_usage.read(_binding(program, path, "s1"))
     assert result["available"] is False
     assert result["requests"] is None and result["input_tokens"] is None
     assert result["reason"] == "unsupported_harness"
+
+
+def test_failed_reads_are_not_cached(tmp_path, monkeypatch):
+    conversation_usage._clear_cache()
+    path = _write_jsonl(tmp_path / "retry.jsonl", [
+        {"type": "assistant", "sessionId": "sid-1", "requestId": "r1",
+         "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 5,
+                               "cache_creation_input_tokens": 2}}},
+    ])
+    calls = [0]
+    original = conversation_usage._read_claude
+
+    def flaky(p, sid, deadline):
+        calls[0] += 1
+        if calls[0] == 1:
+            return conversation_usage._unavailable("timeout")
+        return original(p, sid, deadline)
+
+    monkeypatch.setattr(conversation_usage, "_read_claude", flaky)
+    first = conversation_usage.read(_binding("claude", path, "sid-1"))
+    assert first["available"] is False and first["reason"] == "timeout"
+    second = conversation_usage.read(_binding("claude", path, "sid-1"))
+    assert second["available"] is True and second["input_tokens"] == 17
+    assert calls[0] == 2
+    # Third call hits the cache for the successful result.
+    third = conversation_usage.read(_binding("claude", path, "sid-1"))
+    assert third == second and calls[0] == 2
 
 
 def test_unbound_missing_and_symlink_return_unavailable_not_zero(tmp_path):
@@ -203,7 +283,7 @@ def test_unbound_missing_and_symlink_return_unavailable_not_zero(tmp_path):
     assert sym["available"] is False and sym["reason"] == "unreadable"
 
 
-def test_http_history_binding_includes_usage_and_efficient_file_io_only_there(world, monkeypatch, tmp_path):  # noqa: F811
+def test_http_history_binding_requires_usage_query_param(world, monkeypatch, tmp_path):  # noqa: F811
     transcript = _write_jsonl(tmp_path / "live.jsonl", [
         {"type": "assistant", "sessionId": "sid-LiveClaude", "requestId": "r1",
          "message": {"usage": {"input_tokens": 77, "cache_read_input_tokens": 11,
@@ -225,10 +305,14 @@ def test_http_history_binding_includes_usage_and_efficient_file_io_only_there(wo
         "history_session_id": f"sid-{name}", "history_receipt_ts": "2026-11-04T00:00:00Z",
     })
 
-    # Roster and history_binding_row stay free of usage and efficient_file_io.
+    # Track calls to prove plain history-binding never scans the transcript.
+    usage_calls = []
+    real_read = server.conversation_usage.read
+    monkeypatch.setattr(server.conversation_usage, "read",
+                        lambda row: usage_calls.append(row) or real_read(row))
+
     base_row = server.history_binding_row("LiveClaude")
     assert set(base_row) == set(server.HISTORY_BINDING_FIELDS)
-    assert "usage" not in base_row and "efficient_file_io" not in base_row
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -236,14 +320,22 @@ def test_http_history_binding_includes_usage_and_efficient_file_io_only_there(wo
         with urllib.request.urlopen(
             f"http://127.0.0.1:{httpd.server_port}/api/agents/LiveClaude/history-binding", timeout=10
         ) as response:
-            payload = json.loads(response.read())
-            assert response.status == 200 and payload["ok"] is True
-        agent = payload["agent"]
-        assert agent["efficient_file_io"] is True
-        assert agent["usage"] == {
+            plain = json.loads(response.read())["agent"]
+            assert response.status == 200
+        assert set(plain) == set(server.HISTORY_BINDING_FIELDS)
+        assert usage_calls == []
+
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{httpd.server_port}/api/agents/LiveClaude/history-binding?usage=1", timeout=10
+        ) as response:
+            with_usage = json.loads(response.read())["agent"]
+            assert response.status == 200
+        assert len(usage_calls) == 1
+        assert with_usage["efficient_file_io"] is True
+        assert with_usage["usage"] == {
             "available": True,
             "requests": 1,
-            "input_tokens": 77,
+            "input_tokens": 91,
             "cache_read_tokens": 11,
             "cache_creation_tokens": 3,
             "source": "claude_transcript",

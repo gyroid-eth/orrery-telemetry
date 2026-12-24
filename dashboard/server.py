@@ -20009,9 +20009,10 @@ class Handler(BaseHTTPRequestHandler):
             if row is None:
                 self._send(404, b'{"ok":false,"error":"agent_unavailable"}', "application/json; charset=utf-8")
             else:
-                agent = {**row, "efficient_file_io": _efficient_file_io_flag(name),
-                         "usage": conversation_usage.read(row)}
-                self._send(200, json.dumps({"ok": True, "agent": agent}, ensure_ascii=False).encode(),
+                if parse_qs(urlparse(self.path).query).get("usage") == ["1"]:
+                    row = {**row, "efficient_file_io": _efficient_file_io_flag(name),
+                           "usage": conversation_usage.read(row)}
+                self._send(200, json.dumps({"ok": True, "agent": row}, ensure_ascii=False).encode(),
                            "application/json; charset=utf-8")
         elif path == "/api/spawn-status":
             q = parse_qs(urlparse(self.path).query, keep_blank_values=True)

@@ -96,10 +96,14 @@ def test_http_shape_and_refusals(world, monkeypatch, http):  # noqa: F811
     status, body = http("/api/agents/LiveClaude/history-binding")
     payload = json.loads(body)
     assert status == 200 and payload["ok"] is True
-    assert set(payload["agent"]) == set(server.HISTORY_BINDING_FIELDS) | {"usage", "efficient_file_io"}
+    assert set(payload["agent"]) == set(server.HISTORY_BINDING_FIELDS)
     assert payload["agent"]["transcript_path"] == "/fixture/claude/LiveClaude.jsonl"
-    assert payload["agent"]["usage"]["available"] is False
-    assert payload["agent"]["efficient_file_io"] is None
+    status_u, body_u = http("/api/agents/LiveClaude/history-binding?usage=1")
+    payload_u = json.loads(body_u)
+    assert status_u == 200 and payload_u["ok"] is True
+    assert set(payload_u["agent"]) == set(server.HISTORY_BINDING_FIELDS) | {"usage", "efficient_file_io"}
+    assert payload_u["agent"]["usage"]["available"] is False
+    assert payload_u["agent"]["efficient_file_io"] is None
     for path in ("/api/agents/GoneClaude/history-binding", "/api/agents/Bad%2Fname/history-binding",
                  "/api/agents/../history-binding", "/api/agents//history-binding"):
         status, body = http(path)
