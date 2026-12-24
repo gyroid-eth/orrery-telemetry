@@ -213,6 +213,16 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
 }
 
 const cases={
+ // An end that nobody asked for leaves its cause in the record.
+ async closed_why(){
+  const ends={target:p=>{p.recipient='';},cockpit:p=>p.tell({error:'x'}),ended:p=>p.mic('ended'),mute:p=>p.mic('mute'),devicechange:p=>p.mic('devicechange')};
+  for(const [why,end] of Object.entries(ends)){
+   const p=phone();await p.open();p.agent.plan([[2400,'say','One. Two. A last long sentence.']]);
+   await p.talk('How is it?');await p.until(()=>p.speaking);await p.pass(500);p.log.length=0;
+   end(p);await p.pass(1000);assert.ok(!p.active,why);
+   assert.deepEqual(p.log.map(x=>x[1]),['session_error','closed_'+why,'unread_closed'],why);
+  }
+ },
  // One press starts a call. Its row shows the connected time, and the face and End call do one thing each.
  async call_row(){
   const p=phone(),shows=text=>assert.ok(p.screen.includes(text),text+' '+JSON.stringify(p.screen));
