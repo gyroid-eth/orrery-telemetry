@@ -745,6 +745,91 @@ def test_only_one_caller_waits_for_a_socket_that_does_not_answer(no_desktop):
     assert len(no_desktop.calls) == 4
 
 
+@pytest.fixture
+def restart(no_desktop, monkeypatch, tmp_path):
+    """Forget everything in memory, as a new process does, and continue from the saved answer."""
+    monkeypatch.setattr(wsl_anchor, "_interop_file", None)
+    saved = tmp_path / "state" / "interop.json"
+
+    def start():
+        wsl_anchor._interop_selections.clear()
+        wsl_anchor.keep_interop_answer(saved)
+
+    start()
+    start.saved = saved
+    return start
+
+
+def test_a_restarted_dashboard_does_not_wait_for_an_answer_it_had(no_desktop, restart):
+    assert no_desktop.look(interactive=True) is None and len(no_desktop.calls) == 2
+    restart()
+    assert no_desktop.look(interactive=True) is None and len(no_desktop.calls) == 2
+    # An older answer is looked up again by one caller, and the others go on with it.
+    no_desktop.now += 31
+    restart()
+    no_desktop.started.clear()
+    no_desktop.hang.clear()
+    first = threading.Thread(target=no_desktop.look, kwargs={"interactive": True})
+    first.start()
+    assert no_desktop.started.wait(5)
+    answers = []
+    other = threading.Thread(target=lambda: answers.append(no_desktop.look(interactive=True)), daemon=True)
+    other.start()
+    other.join(3)
+    assert answers == [None]
+    # A desktop that is reachable by now is found by that look.
+    no_desktop.desktop = str(no_desktop.root / "1_interop")
+    no_desktop.hang.set()
+    first.join(5)
+    assert no_desktop.look(interactive=True) == no_desktop.desktop
+    restart()
+    count = len(no_desktop.calls)
+    assert no_desktop.look(interactive=True) == no_desktop.desktop and len(no_desktop.calls) == count
+
+
+@pytest.mark.parametrize("change", ("boot", "terminal", "damaged", "failed", "replaced"))
+def test_a_saved_desktop_answer_that_no_longer_holds_is_not_used(no_desktop, restart, monkeypatch, change):
+    reachable = str(no_desktop.root / "2_interop")
+    if change in ("failed", "replaced"):
+        no_desktop.desktop = reachable
+    no_desktop.look(interactive=True)
+    count = len(no_desktop.calls)
+    if change == "boot":
+        monkeypatch.setattr(wsl_anchor, "_boot_id", lambda: "another")
+    elif change == "terminal":
+        reachable = str(no_desktop.root / "3_interop")
+        pathlib.Path(reachable).touch()
+    elif change == "damaged":
+        restart.saved.write_text('{"boot": "x", "source": 1}')
+    elif change == "failed":
+        wsl_anchor.invalidate_interop(reachable)
+    else:
+        pathlib.Path(reachable).unlink()
+        pathlib.Path(reachable).touch()
+    no_desktop.desktop = reachable
+    restart()
+    assert no_desktop.look(interactive=True) == reachable and len(no_desktop.calls) > count
+
+
+def test_the_dashboard_looks_again_behind_a_saved_desktop_answer(no_desktop, monkeypatch, tmp_path):
+    anchor = server.chrome_readiness._windows_anchor()
+    looked = threading.Event()
+    monkeypatch.setitem(anchor, "_interop_file", None)
+    monkeypatch.setitem(anchor, "_interop_selections", {})
+    monkeypatch.setitem(anchor, "interop_env", lambda **options: options == {"interactive": True} and looked.set())
+    monkeypatch.setenv("AGENTSTACK_RUNTIME_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(server, "_is_wsl", lambda: False)
+    server._continue_wsl_interop()
+    assert anchor["_interop_file"] is None
+    monkeypatch.setattr(server, "_is_wsl", lambda: True)
+    server._continue_wsl_interop()  # Nothing is saved yet: no Windows program starts for it.
+    assert anchor["_interop_file"] == tmp_path / "runtime" / "wsl-anchor" / "interop.json"
+    assert not looked.wait(.2)
+    anchor["_save_interop_answer"](anchor["_InteropSelection"](("/fixture", "", True), 1.0, error="no desktop"))
+    server._continue_wsl_interop()
+    assert looked.wait(5) and anchor["_interop_selections"][True].error == "no desktop"
+
+
 # --- what counts as work, in the dashboard --------------------------------------
 
 def _fake_tmux_run(outputs):

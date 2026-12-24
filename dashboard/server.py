@@ -21689,6 +21689,24 @@ def wsl_anchor_page_lease(body: dict) -> dict:
     return {"ok": ok, "active": True} if ok else {"ok": False, "error": "bad lease id"}
 
 
+def _continue_wsl_interop() -> None:
+    """Start from the last dashboard's answer about the Windows desktop, and look again behind it.
+
+    Looking takes seconds when a socket does not answer, and the first roster would wait for it.
+    """
+    if not _is_wsl():
+        return
+    anchor = chrome_readiness._windows_anchor()  # The module, and so the answer, that the roster uses.
+    if not anchor["keep_interop_answer"](anchor["state_dir"]() / "interop.json"):
+        return  # Nobody asked before this start, so do not start a Windows program for it.
+
+    def look():
+        with contextlib.suppress(OSError):
+            anchor["interop_env"](interactive=True)
+
+    threading.Thread(target=look, name="wsl-interop", daemon=True).start()
+
+
 def _start_wsl_anchor() -> None:
     """Under WSL, hold the distro while agents work; let it stop afterwards."""
     if not _is_wsl():
@@ -21770,6 +21788,7 @@ def main():
     legacy_http_admission.configured_origins(os.environ.get(legacy_http_admission.SETTING, ""))
     _start_supervisor_watchdog()
     _start_child_resume_maintenance()
+    _continue_wsl_interop()
     _start_wsl_anchor()
     _start_provider_stall_monitor()
 
