@@ -15869,13 +15869,19 @@ def _switch_plan(body, row, registration, live):
     # The same CLI and provider can reopen the conversation itself, so nothing of it has to be left out.
     home = document.get("backend_id") or ("gemini" if program == "antigravity" else "codex" if program in _CODEX_PROGRAMS else "claude")
     same = home == body["provider"] and (not document or body.get("harness") == program) and body.get("dsh_approval_mode", approval) == approval
-    models = [] if body["provider"] in ("claude", "codex", "gemini") else [
-        model for row in _spawn_catalog_providers() if row["id"] == body["provider"] for model in row.get("models", ())]
+    models = [] if body["provider"] in ("claude", "codex", "gemini") else [  # A Local server has to be asked what it has.
+        model for row in _standard_catalog_module().discover_catalog(
+            [row for row in _spawn_catalog_providers() if row["id"] == body["provider"]],
+            os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), mode="legacy") for model in row.get("models", ())]
     # A phone is told only which server it is (url_index), not that server's key.
     known = "url_key" if "url_key" in body else "url_index"
-    chosen = next((model for model in models if model["id"] == body["model"] and model.get(known) == body.get(known)), {})
+    rows = [model for model in models if model["id"] == body["model"]]
+    servers = sorted(row["url_index"] for row in rows if row.get("url_index") is not None)
+    if known not in body and len(servers) > 1:
+        raise ValueError(f"More than one server has this model. Add --url-index {' or '.join(map(str, servers))}")
+    chosen = next((row for row in rows if known not in body or row.get(known) == body[known]), {})
     launch = {**{key: item for key in ("provider", "harness", "model", "effort", "url_index", "url_key", "dsh_approval_mode")
-                 if (item := body.get(key, chosen.get(key) if key == "url_key" else None)) is not None},
+                 if (item := body.get(key, chosen.get(key) if key in ("url_index", "url_key") else None)) is not None},
               **({"parent": parent} if parent else {"standalone": True}), "task": body.get("task") or "-",
               "name": name, "dir": cwd, "worktree": False, "headless": True,
               "switch": _Switch(state["registration_token"]), "tools": spec["tools"],
@@ -16486,6 +16492,8 @@ def _spawn_env_overrides(payload: dict, spec: SpawnLaunchSpec) -> dict[str, str]
         env["AGENTSTACK_PORT"] = str(PORT)
     if "headless" in payload:
         env["AGENTSTACK_AUTO_OPEN_CHILD"] = "0" if payload["headless"] else "1"
+    if payload.get("switch"):  # Its first turn goes on with a conversation, and that is not a new task to report on.
+        env["AGENTSTACK_CHILD_START_CHECK"] = "0"
     return env
 
 

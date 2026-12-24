@@ -53,9 +53,13 @@ def closed(request, monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_native_resume_material", lambda *_a, **_k: (None, None, {"backend_id": "local"}))
     monkeypatch.setattr(child_resume, "native_approval", lambda _document: "workspace-write")
     monkeypatch.setattr(server, "_codex_child_launch_flags", lambda *, standalone: "" if standalone else "--ask-for-approval never")
-    monkeypatch.setattr(server, "_spawn_catalog_providers", lambda: [{"id": "local", "models": [
-        {"id": "next", "url_index": 1, "url_key": "b" * 64, "context": 32_000},
-        {"id": "next", "url_index": 0, "url_key": "a" * 64, "context": 64_000}]}])
+    world.servers = [{"id": "next", "url_index": 1, "url_key": "b" * 64, "context": 32_000},
+                     {"id": "next", "url_index": 0, "url_key": "a" * 64, "context": 64_000}]
+    # The catalogue names no model of a Local server until that server is asked.
+    monkeypatch.setattr(server, "_spawn_catalog_providers", lambda: [
+        {"id": name, "dynamic_models": True, "models": [], "model_error": "discovery_required"} for name in ("local", "elsewhere")])
+    monkeypatch.setattr(server._standard_catalog_module(), "discover_catalog", lambda rows, *_a, **_k: [
+        {**row, "models": {"local": world.servers}[row["id"]]} for row in rows])
     monkeypatch.setattr(server, "_set_claude_mail_retired", lambda _name, _row, *, retired: world.mail.append(retired))
     monkeypatch.setattr(server, "_register_claude_resume", lambda _name, row, token: world.mail.append((row["program"], row["model"], token)))
     monkeypatch.setattr(server, "do_resume", lambda name, **_k: world.resumed.append(name) or {"ok": True})
@@ -227,6 +231,24 @@ def test_a_phone_names_a_local_server_by_its_place_only(closed, monkeypatch):
     assert closed.switch("dsh", check_only=True)["window"] == 64_000
     closed.switch("dsh")
     assert (closed.spawned[0]["url_index"], closed.spawned[0]["url_key"]) == (0, "a" * 64)
+
+
+def test_a_local_model_needs_its_server_named_only_when_several_have_it(closed, monkeypatch):
+    for key in ("url_index", "url_key"):
+        monkeypatch.delitem(TARGETS["dsh"], key)
+    refused = closed.switch("dsh")
+    assert refused["error"] == "More than one server has this model. Add --url-index 0 or 1" and closed.spawned == []
+    closed.servers = [closed.servers[0], {"id": "other", "url_index": 0, "url_key": "a" * 64, "context": 64_000}]
+    assert closed.switch("dsh", check_only=True)["window"] == 32_000
+    assert closed.switch("dsh")["ok"]
+    assert (closed.spawned[0]["url_index"], closed.spawned[0]["url_key"]) == (1, "b" * 64)
+
+
+@pytest.mark.parametrize("switch", [None, server._Switch("fixture-token")])
+def test_only_a_new_agent_is_watched_for_starting_its_task(switch):
+    spec = server.SpawnLaunchSpec(provider="claude", program="claude-code", model="next", script="fixture")
+    env = server._spawn_env_overrides({"switch": switch} if switch else {}, spec)
+    assert env.get("AGENTSTACK_CHILD_START_CHECK") == ("0" if switch else None)
 
 
 HOME = {"claude-code": "claude", "codex-cli": "codex"}
