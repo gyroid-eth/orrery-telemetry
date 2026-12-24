@@ -2359,3 +2359,247 @@ def test_self_label_bcc_reply_and_bad_addresses(mtls_pair):
         ok, error = node.call_raw("send_message", dict(args, to=[remote + "@peer-b"], cc=[invalid]))
         assert not ok and "Machine labels: peer-a, peer-b" in str(error)
     assert len(other.call("fetch_inbox", dict(project_key=other.project_key, agent_name=remote))) == 1
+
+
+def test_cross_machine_send_assigns_unique_thread_id_and_preserves_explicit_and_local(
+    mtls_pair: tuple[_NodeHandle, _NodeHandle],
+) -> None:
+    node_a, node_b = mtls_pair
+    sender_a = node_a.register("ThreadSenderA")["name"]
+    local_a = node_a.register("ThreadLocalA")["name"]
+    pad_a = node_a.register("ThreadPadA")["name"]
+    remote_b = node_b.register("ThreadRemoteB")["name"]
+    pad_b = node_b.register("ThreadPadB")["name"]
+    # Offset message IDs so peer-b's auto-increment IDs collide with unrelated rows on peer-a.
+    for i in range(6):
+        node_a.call("send_message", {
+            "project_key": node_a.project_key, "sender_name": sender_a,
+            "to": [pad_a], "subject": f"pad-a-{i}", "body_md": "pad",
+        })
+    for i in range(2):
+        node_b.call("send_message", {
+            "project_key": node_b.project_key, "sender_name": remote_b,
+            "to": [pad_b], "subject": f"pad-b-{i}", "body_md": "pad",
+        })
+
+    def _msg_by_subject(node: _NodeHandle, agent: str, subject: str) -> dict[str, Any]:
+        inbox = node.call("fetch_inbox", {
+            "project_key": node.project_key, "agent_name": agent, "include_bodies": True,
+        })
+        return next(m for m in inbox if m["subject"] == subject)
+
+    tid_re = re.compile(r"^peer-[0-9a-f]{16}$")
+
+    # 1. Pure-remote send without thread_id generates a peer-<hex> thread_id shared by reply.
+    pure = node_a.call("send_message", {
+        "project_key": node_a.project_key, "sender_name": sender_a,
+        "to": [f"{remote_b}@peer-b"], "subject": "pure-auto", "body_md": "request",
+    })
+    pure_tid = pure["deliveries"][0]["payload"]["thread_id"]
+    assert isinstance(pure_tid, str) and tid_re.fullmatch(pure_tid)
+    recv_pure = _msg_by_subject(node_b, remote_b, "pure-auto")
+    assert recv_pure["thread_id"] == pure_tid
+    assert str(recv_pure["id"]) != pure_tid
+    node_b.call("reply_message", {
+        "project_key": node_b.project_key, "sender_name": remote_b,
+        "message_id": recv_pure["id"], "body_md": "pure-reply",
+    })
+    reply_pure = _msg_by_subject(node_a, sender_a, "Re: pure-auto")
+    assert reply_pure["thread_id"] == pure_tid
+
+    # 2. Mixed local+remote send without thread_id assigns one shared peer-<hex> thread_id.
+    mixed = node_a.call("send_message", {
+        "project_key": node_a.project_key, "sender_name": sender_a,
+        "to": [local_a, f"{remote_b}@peer-b"], "subject": "mixed-auto", "body_md": "request",
+    })
+    assert mixed["count"] == 2
+    local_mixed_tid = mixed["deliveries"][0]["payload"]["thread_id"]
+    remote_mixed_tid = mixed["deliveries"][1]["payload"]["thread_id"]
+    assert isinstance(local_mixed_tid, str) and tid_re.fullmatch(local_mixed_tid)
+    assert local_mixed_tid == remote_mixed_tid
+    assert local_mixed_tid != pure_tid
+    assert _msg_by_subject(node_a, local_a, "mixed-auto")["thread_id"] == local_mixed_tid
+    recv_mixed = _msg_by_subject(node_b, remote_b, "mixed-auto")
+    assert recv_mixed["thread_id"] == local_mixed_tid
+    node_b.call("reply_message", {
+        "project_key": node_b.project_key, "sender_name": remote_b,
+        "message_id": recv_mixed["id"], "body_md": "mixed-reply",
+    })
+    assert _msg_by_subject(node_a, sender_a, "Re: mixed-auto")["thread_id"] == local_mixed_tid
+
+    # 3. Explicit thread_id stays untouched for pure-remote and mixed sends.
+    explicit_pure = node_a.call("send_message", {
+        "project_key": node_a.project_key, "sender_name": sender_a,
+        "to": [f"{remote_b}@peer-b"], "subject": "pure-explicit", "body_md": "req",
+        "thread_id": "req-custom-77",
+    })
+    assert explicit_pure["deliveries"][0]["payload"]["thread_id"] == "req-custom-77"
+    recv_exp_pure = _msg_by_subject(node_b, remote_b, "pure-explicit")
+    assert recv_exp_pure["thread_id"] == "req-custom-77"
+    node_b.call("reply_message", {
+        "project_key": node_b.project_key, "sender_name": remote_b,
+        "message_id": recv_exp_pure["id"], "body_md": "reply",
+    })
+    assert _msg_by_subject(node_a, sender_a, "Re: pure-explicit")["thread_id"] == "req-custom-77"
+
+    explicit_mixed = node_a.call("send_message", {
+        "project_key": node_a.project_key, "sender_name": sender_a,
+        "to": [local_a, f"{remote_b}@peer-b"], "subject": "mixed-explicit", "body_md": "req",
+        "thread_id": "req-mixed-88",
+    })
+    assert [d["payload"]["thread_id"] for d in explicit_mixed["deliveries"]] == [
+        "req-mixed-88", "req-mixed-88",
+    ]
+    assert _msg_by_subject(node_a, local_a, "mixed-explicit")["thread_id"] == "req-mixed-88"
+    assert _msg_by_subject(node_b, remote_b, "mixed-explicit")["thread_id"] == "req-mixed-88"
+
+    # 4. Local-only send without thread_id stays None.
+    local_only = node_a.call("send_message", {
+        "project_key": node_a.project_key, "sender_name": sender_a,
+        "to": [local_a], "subject": "local-only", "body_md": "local",
+    })
+    assert local_only["deliveries"][0]["payload"]["thread_id"] is None
+    assert _msg_by_subject(node_a, local_a, "local-only")["thread_id"] is None
+
+    # 5. Re-delivering the same delivery_id with a generated thread_id deduplicates cleanly.
+    client = PeerMailHttpsClient(
+        cert_path=node_a.cert_path,
+        key_path=node_a.key_path,
+        peers=[PeerEndpoint(
+            label="peer-b",
+            base_url=f"https://127.0.0.1:{node_b.https_port}",
+            ca_cert_path=str(node_b.cert_path),
+            cert_sha256=node_b.cert_sha256,
+        )],
+    )
+    dup_id = str(uuid.uuid4())
+    dup_payload = {
+        "delivery_id": dup_id,
+        "sender_name": sender_a,
+        "recipient_name": remote_b,
+        "subject": "dup-thread",
+        "body_md": "once",
+        "thread_id": pure_tid,
+    }
+    first = client.deliver("peer-b", dup_payload)
+    second = client.deliver("peer-b", dup_payload)
+    assert first["id"] == second["id"]
+    assert second.get("duplicate") is True
+    dup_matches = [
+        m for m in node_b.call("fetch_inbox", {
+            "project_key": node_b.project_key, "agent_name": remote_b,
+        }) if m["subject"] == "dup-thread"
+    ]
+    assert len(dup_matches) == 1 and dup_matches[0]["thread_id"] == pure_tid
+
+
+def test_multi_peer_send_shares_single_thread_id_and_handles_legacy_receiver(tmp_path: Path) -> None:
+    mcp_port, https_port = _free_ports(2)
+    cert_a = generate_self_signed_ip_cert(tmp_path / "a.pem", tmp_path / "a.key", bind_ip="127.0.0.1")
+    cert_1 = generate_self_signed_ip_cert(tmp_path / "p1.pem", tmp_path / "p1.key", bind_ip="127.0.0.1")
+    cert_2 = generate_self_signed_ip_cert(tmp_path / "p2.pem", tmp_path / "p2.key", bind_ip="127.0.0.1")
+    seen: list[tuple[str, dict[str, Any]]] = []
+    lock = threading.Lock()
+    host_ep = [PeerEndpoint("host-a", f"https://127.0.0.1:{https_port}", cert_a["cert_path"], cert_a["cert_sha256"])]
+
+    def _make_handler(label: str, *, echo_thread_id: bool):
+        def on_deliver(_peer_label: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            with lock:
+                seen.append((label, dict(payload)))
+                msg_id = len(seen)
+            # Older receivers omit thread_id from the HTTP 200 delivery receipt.
+            resp: dict[str, Any] = {"status": "Delivered", "id": msg_id}
+            if echo_thread_id and "thread_id" in payload:
+                resp["thread_id"] = payload["thread_id"]
+            return 200, resp
+        return on_deliver
+
+    peer_one = PeerMailHttpsServer(
+        bind_ip="127.0.0.1", port=0, cert_path=cert_1["cert_path"], key_path=cert_1["key_path"],
+        peers=host_ep, on_deliver=_make_handler("peer-one", echo_thread_id=False),
+    )
+    peer_two = PeerMailHttpsServer(
+        bind_ip="127.0.0.1", port=0, cert_path=cert_2["cert_path"], key_path=cert_2["key_path"],
+        peers=host_ep, on_deliver=_make_handler("peer-two", echo_thread_id=True),
+    )
+    with peer_one, peer_two:
+        (tmp_path / "peer-mail.json").write_text(json.dumps({
+            "enabled": True, "self_label": "host-a", "bind_ip": "127.0.0.1", "https_port": https_port,
+            "tls_cert_path": cert_a["cert_path"], "tls_key_path": cert_a["key_path"],
+            "timeout_seconds": 10.0, "retry_delay_seconds": 0.0,
+            "peers": {
+                "peer-one": {"base_url": peer_one.base_url, "ca_cert_path": cert_1["cert_path"], "cert_sha256": cert_1["cert_sha256"]},
+                "peer-two": {"base_url": peer_two.base_url, "ca_cert_path": cert_2["cert_path"], "cert_sha256": cert_2["cert_sha256"]},
+            },
+        }), encoding="utf-8")
+        node = _start_mail_node(
+            tmp_path, label="host-a", mcp_port=mcp_port, https_port=https_port,
+            project_key="/work/multi-peer", cert_path=Path(cert_a["cert_path"]),
+            key_path=Path(cert_a["key_path"]), cert_sha256=cert_a["cert_sha256"],
+            dashboard_url=f"http://127.0.0.1:{mcp_port}", roster=[],
+        )
+        try:
+            _wait_liveness(mcp_port, node.proc, log_path=node.log_path)
+            sender = node.register("MultiSender")["name"]
+            local_rcpt = node.register("MultiLocal")["name"]
+            tid_re = re.compile(r"^peer-[0-9a-f]{16}$")
+
+            pure = node.call("send_message", {
+                "project_key": node.project_key, "sender_name": sender,
+                "to": ["Alpha@peer-one", "Beta@peer-two"], "subject": "multi-pure", "body_md": "hi",
+            })
+            assert pure["count"] == 2
+            pure_tids = {d["payload"]["thread_id"] for d in pure["deliveries"]}
+            assert len(pure_tids) == 1
+            pure_tid = next(iter(pure_tids))
+            assert isinstance(pure_tid, str) and tid_re.fullmatch(pure_tid)
+            pure_seen = {label: p["thread_id"] for label, p in seen if p["subject"] == "multi-pure"}
+            assert pure_seen == {"peer-one": pure_tid, "peer-two": pure_tid}
+
+            mixed = node.call("send_message", {
+                "project_key": node.project_key, "sender_name": sender,
+                "to": [local_rcpt, "Alpha@peer-one", "Beta@peer-two"],
+                "subject": "multi-mixed", "body_md": "hi",
+            })
+            assert mixed["count"] == 3
+            mixed_tids = {d["payload"]["thread_id"] for d in mixed["deliveries"]}
+            assert len(mixed_tids) == 1
+            mixed_tid = next(iter(mixed_tids))
+            assert isinstance(mixed_tid, str) and tid_re.fullmatch(mixed_tid) and mixed_tid != pure_tid
+            mixed_seen = {label: p["thread_id"] for label, p in seen if p["subject"] == "multi-mixed"}
+            assert mixed_seen == {"peer-one": mixed_tid, "peer-two": mixed_tid}
+            local_inbox = node.call("fetch_inbox", {"project_key": node.project_key, "agent_name": local_rcpt})
+            assert local_inbox[0]["thread_id"] == mixed_tid
+
+            # Retry keeps the exact same delivery_id and thread_id across attempts.
+            attempts: list[dict[str, Any]] = []
+            client = PeerMailHttpsClient(
+                cert_path=cert_a["cert_path"], key_path=cert_a["key_path"], retry_delay=0.0,
+                peers=[PeerEndpoint("peer-two", peer_two.base_url, cert_2["cert_path"], cert_2["cert_sha256"])],
+            )
+            orig_request_once = client._request_once
+
+            def flaky_once(endpoint, method, path, *, body_bytes=None, **kwargs):
+                assert body_bytes is not None
+                attempts.append(json.loads(body_bytes.decode("utf-8")))
+                if len(attempts) == 1:
+                    raise TimeoutError("simulated transient drop")
+                return orig_request_once(endpoint, method, path, body_bytes=body_bytes, **kwargs)
+
+            with patch.object(client, "_request_once", side_effect=flaky_once):
+                resp = client.deliver("peer-two", {
+                    "delivery_id": str(uuid.uuid4()), "sender_name": sender, "recipient_name": "Beta",
+                    "subject": "retry-thread", "body_md": "retry", "thread_id": pure_tid,
+                })
+            assert resp["status"] == "Delivered" and resp["thread_id"] == pure_tid
+            assert len(attempts) == 2
+            assert attempts[0]["delivery_id"] == attempts[1]["delivery_id"]
+            assert attempts[0]["thread_id"] == attempts[1]["thread_id"] == pure_tid
+        finally:
+            if node.proc.poll() is None:
+                node.proc.terminate()
+                try:
+                    node.proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    node.proc.kill()
+                    node.proc.wait(timeout=5)

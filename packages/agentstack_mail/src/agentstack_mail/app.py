@@ -6899,6 +6899,8 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                     "Remote peer delivery does not support attachment_paths.",
                     recoverable=True,
                 )
+            if remote_peer_targets and thread_id is None:
+                thread_id = f"peer-{uuid.uuid4().hex[:16]}"
             if remote_peer_targets and not (to or cc or bcc):
                 peer_deliveries, peer_errors, first_peer_exc = await _deliver_peer_targets(
                     peer_mail_runtime,
