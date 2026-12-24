@@ -1594,25 +1594,29 @@ def _switching_row(row: dict) -> dict:
     return {**row, "category": "agent", "running": None, "retired": False, "switching": True}
 
 
-def _roster_reuse_key(reuse, history_days, scope):
+def _roster_reuse_key(reuse, history_days, scope, name=None):
+    if name is not None:
+        return ("agents", history_days, "name", name)
     if scope == "live" and isinstance(reuse, _RosterReuse):
         return ("agents", history_days, "live")
     return ("agents", history_days)
 
 
-def _roster_response_body(reuse, history_days, scope, *, rotation=False, startup=None):
+def _roster_response_body(reuse, history_days, scope, *, rotation=False, startup=None, name=None):
     """Keep deferred enrichment inside the display generation contract.
 
     An answer can be invalidated after capture returns but before its lazy
     history is ready. Never return a projection of that invalidated answer.
     """
-    if scope != "live" or history_days != HISTORY_DAYS_DEFAULT or rotation:
+    if scope != "live" or history_days != HISTORY_DAYS_DEFAULT or rotation or name is not None:
         startup = None
 
     deadline = time.monotonic() + reuse.WAIT_LIMIT
-    key = _roster_reuse_key(reuse, history_days, scope)
+    key = _roster_reuse_key(reuse, history_days, scope, name)
 
     def compute():
+        if name is not None:
+            return _AgentsAnswer(history_days, name=name)
         if rotation:
             return _AgentsAnswer(history_days, live_first=True, rotation=True)
         return _AgentsAnswer(history_days, scope == "live")
@@ -1653,14 +1657,16 @@ class _AgentsAnswer:
     `scope=live` carries the live rows unchanged plus `retired`, the names
     the full answer marks retired (a client unpins those). Any other scope,
     or none, returns the full payload. Both views include `ts`, `history_days`
-    and the Dashboard's `project_key`; each row retains the nullable
+    and the Dashboard's `project_key`. `name` limits the full payload to the row
+    of that one agent and is repeated in the answer; each row retains the nullable
     `project_key` supplied by build_agents(). Scope selection filters live
     rows, not projects.
     """
 
     rotation = None
 
-    def __init__(self, history_days: float | None, live_first: bool = False, *, rotation: bool = False) -> None:
+    def __init__(self, history_days: float | None, live_first: bool = False, *, rotation: bool = False,
+                 name: str | None = None) -> None:
         defer = live_first
         if rotation:
             self.rotation = context_rotation_evidence.Evidence(
@@ -1670,7 +1676,10 @@ class _AgentsAnswer:
             )
         with _display_observation_scope():
             self.payload = {"ts": int(time.time()), "history_days": history_days}
-            if self.rotation is not None:
+            if name is not None:
+                # The echoed name tells a client that the list was limited: no row means no such agent.
+                self.payload.update(name=name, agents=build_agents(history_days, only=name))
+            elif self.rotation is not None:
                 self.payload.update(
                     agents=build_agents(history_days, defer_history=defer, rotation_evidence=self.rotation),
                     context_rotation_evidence_version=context_rotation_evidence.VERSION,
@@ -4250,10 +4259,12 @@ def _add_open_stickers(rows: list[dict]) -> None:
 
 @_with_registration_batch
 def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_history: bool = False,
-                 rotation_evidence=None) -> list[dict]:
+                 rotation_evidence=None, only: str | None = None) -> list[dict]:
     """Roster rows for the DECK. Live tmux sessions always appear; agents known
     only to ORRERY Mail (gone / retired) appear when their last activity falls
-    within `history_days` (None = every agent ever registered)."""
+    within `history_days` (None = every agent ever registered).
+
+    `only` builds the row of that one name, the same as in the whole roster."""
     started = phase_start = time.perf_counter()
     timings = defaultdict(float)
 
@@ -4295,7 +4306,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         _running_persistent_bridges(persistent_profiles), sessions, process_tree,
     )
     classifications = {}
-    for name, session in sessions.items():
+    panes = sessions if only is None else {name: sessions[name] for name in (only,) if name in sessions}
+    for name, session in panes.items():
         state = _tmux_row_state(name, session, mail_agents.get(name), process_tree)
         if name in running_bridges:
             program = state[0]
@@ -4313,7 +4325,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     pane_bindings = {}
     claude_history_index = None
     project_key = _project_key()
-    for name, s in sessions.items():
+    for name, s in panes.items():
         m = mail_agents.get(name)
         program, cat, running, watcher_health = classifications[name]
         title = s["title"].strip()
@@ -4429,6 +4441,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 (project_key, *cutoff_params),
             )
             for r in cur.fetchall():
+                if only is not None and r["name"] != only:
+                    continue
                 pane_row = pane_rows.get(r["name"])
                 notice = failures.get((r["name"], r["id"]))
                 if pane_row is not None:
@@ -4508,6 +4522,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 con.close()
         cutoff = None if history_days is None else now - history_days * 86400
         for name, last_active in _unregistered_legacy_children(project_key, {r["name"] for r in rows}, cutoff=cutoff):
+            if only is not None and name != only:
+                continue
             row = dict(name=name, project_key=project_key, category="gone", running=False,
                        attached=False, mail_linked=False, retired=False, surface="tmux",
                        program="", provider="", model="", model_raw="", task="", cmd="", live="",
@@ -4938,7 +4954,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             record_part("rest", row.get("program"))
         observe(row)
         record_timing("cards")
-    _prune_observed({row["name"] for row in rows})
+    if only is None:
+        _prune_observed({row["name"] for row in rows})
     if rotation_evidence is not None:
         # Only a non-retired child can disqualify a rotation candidate, and
         # its parent may only be known after reading the saved launch.
@@ -4972,7 +4989,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         log = logging.warning if elapsed > 2 else logging.debug
         log(("Slow " if elapsed > 2 else "") + "/api/agents refresh total_ms=%.0f %s", elapsed * 1000,
             " ".join(f"{name}_ms={duration * 1000:.0f}" for name, duration in top)
-            + f" scope={'live' if defer_history else 'all'} rows={len(rows)} read={len(rows) - len(deferred_ids)}"
+            + f" scope={'one' if only is not None else 'live' if defer_history else 'all'} rows={len(rows)} read={len(rows) - len(deferred_ids)}"
             + "".join(f" {name}_ms={duration * 1000:.0f}({count},max={longest * 1000:.0f})"
                       for name, (duration, count, longest) in
                       sorted(parts.items(), key=lambda item: item[1], reverse=True)[:10])
@@ -20666,19 +20683,24 @@ class Handler(BaseHTTPRequestHandler):
             except sqlite3.Error:
                 self._send(503, b'{"error":"mail_instance_scope_unavailable"}', "application/json; charset=utf-8")
                 return
-            q = parse_qs(urlparse(self.path).query)
+            q = parse_qs(urlparse(self.path).query, keep_blank_values=True)
             history_days = _parse_history_days((q.get("days") or [""])[0])
             scope = (q.get("scope") or [""])[0]
-            rotation = (q.get("scope") == ["live"] and os.name != "nt"
+            names = q.get("name")
+            if names is not None and (len(names) != 1 or not names[0]):
+                self._send(400, b'{"error":"QUERY_INVALID"}', "application/json; charset=utf-8")
+                return
+            name = names[0] if names else None
+            rotation = (name is None and q.get("scope") == ["live"] and os.name != "nt"
                         and self.headers.get_all(context_rotation_evidence.HEADER) == ["1"]
                         and _same_origin_request(self))
             # The ordinary scopes share one roster observation for this window.
             # A live-first request can defer historical card details.
             reuse = _AGENTS_ROTATION_REUSE if rotation else _AGENTS_REUSE
             body = self._display_answer(
-                reuse, _roster_reuse_key(reuse, history_days, scope), None,
+                reuse, _roster_reuse_key(reuse, history_days, scope, name), None,
                 project=lambda: _roster_response_body(
-                    reuse, history_days, scope, rotation=rotation, startup=_turn_stall_startup),
+                    reuse, history_days, scope, rotation=rotation, startup=_turn_stall_startup, name=name),
             )
             if body is not None:
                 if DB_PATH and "X-Orrery-Stickers" in self.headers:

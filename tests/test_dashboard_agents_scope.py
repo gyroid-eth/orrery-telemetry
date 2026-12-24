@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 
@@ -100,6 +101,14 @@ def test_retired_follows_the_history_window(roster, http):
     payload = json.loads(http("/api/agents?scope=live&days=7"))
     assert payload["history_days"] == 7.0
     assert roster[1][-1] == 7.0
+
+
+@pytest.mark.parametrize("query", ["name=", "name=LiveWorker&name=Gone"])
+def test_a_name_that_is_empty_or_repeated_is_refused(roster, http, query):
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        http(f"/api/agents?{query}")
+    assert refused.value.code == 400
+    assert not roster[1]
 
 
 @pytest.mark.parametrize("order", [("live", "full", "live"), ("full", "live", "full")])

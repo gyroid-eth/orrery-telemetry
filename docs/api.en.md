@@ -336,6 +336,8 @@ The optional `under` parameter sets the starting directory. It accepts an existi
 
 `last_active` is the time of the last recorded activity. From API 57, running tmux agents use the newest of the tmux session, Mail activity, and verified conversation timestamps. Claude, Codex, dsh and Antigravity use the bound transcript file's modification time. Hermes uses the latest recorded message in the bound SQLite session. Without a verified, readable timestamp, the tmux and Mail timestamps still apply. `last_active_rel` gives the relative age. Use `running` and nullable `act_state` to read the current state. Running rows report `act_state=work` even when elapsed time and context usage are unavailable. The last event can stay old while a long operation writes no record.
 
+`?name=<name>` builds and returns the row of that one agent. The row is the same as that agent's row in the full response with the same `days`. The top level repeats the requested name as `name`. If `name` is present and `agents` is empty, the roster has no agent with that name. Only an exact match is returned, and `scope` is ignored when `name` is given. An empty name, or more than one `name`, returns 400 `QUERY_INVALID`. An older Dashboard ignores `name` and returns everyone, without `name` in the response, so always select the row by its name.
+
 <a id="agent-runtime-details-legacy-api-41"></a>
 ### Agent runtime details (API 41)
 

@@ -2109,6 +2109,68 @@ def test_cached_full_and_live_match_uncached_agents(mixed_roster, http):
     assert [row["name"] for row in live_warm["agents"]] == live_names
 
 
+@pytest.mark.parametrize("warm", [False, True])
+def test_one_named_agent_gets_the_same_row_as_in_the_whole_roster(mixed_roster, http, monkeypatch, warm):
+    programs = ("claude-code", "codex-cli", "antigravity", "dsh", "hermes")
+    db, runtime, _, sessions, names = mixed_roster({**dict.fromkeys(programs, 4), "selftest": 1}, running=10)
+    monkeypatch.setattr(server, "_TPATH_OWNER", {})
+    # Five running agents, then five that only left their terminal behind.
+    left = {}
+    with closing(sqlite3.connect(db)) as con, con:
+        for i, name in enumerate(sorted(sessions)):
+            program = programs[i % 5]
+            con.execute("UPDATE agents SET program=? WHERE name=?", (program, name))
+            sessions[name]["pane_pid"] = 1000 + i
+            if i >= 5:
+                sessions[name].update(cmd="bash")
+                left[1000 + i] = name
+        con.executemany("UPDATE agents SET retired_at=NULL WHERE name=?", [(names[program][2],) for program in programs])
+        con.execute("INSERT INTO projects VALUES (2, '/fixture/other')")
+        con.execute("INSERT INTO agents VALUES (900, 2, 'Elsewhere', 'claude-code', 'sonnet', '', '2026-01-01', "
+                    "(SELECT MAX(last_active_ts) FROM agents), NULL)")
+        con.execute("INSERT INTO agents SELECT 901, 2, name, 'codex-cli', 'other', 'Other project', inception_ts, "
+                    "last_active_ts, retired_at FROM agents WHERE name=?", (names["dsh"][0],))
+    monkeypatch.setattr(server, "_process_tree_snapshot", lambda: ({}, {}))
+    monkeypatch.setattr(server, "_agent_process_alive", lambda pid, *_: pid not in left)
+
+    full = named_rows(http())
+    assert len(full) == 31
+    assert {(row["program"], row["category"]) for row in full.values()} >= {
+        (program, category) for program in programs for category in ("agent", "finished", "gone", "retired")}
+    for name, row in full.items():
+        if not warm:
+            _clear_roster_caches()
+        answer = http(f"/api/agents?name={name}")
+        assert answer["name"] == name
+        assert answer["agents"] == [row]
+    assert named_rows(http()) == full  # Asking about one agent leaves the roster as it was.
+    for missing in ("Elsewhere", "Worker", "worker0000", "Worker00000", "Worker%25"):
+        answer = http(f"/api/agents?name={missing}")
+        assert answer["agents"] == [] and "name" in answer
+
+
+def test_one_named_agent_is_not_kept_waiting_by_the_whole_roster(mixed_roster, http, monkeypatch):
+    names = mixed_roster({"codex-cli": 4}, running=1)[-1]["codex-cli"]
+    entered, release, read = threading.Event(), threading.Event(), server._agent_card_fields
+
+    def card(row, *args, **kwargs):
+        if row["name"] == names[0]:
+            entered.set()
+            assert release.wait(10)
+        return read(row, *args, **kwargs)
+
+    monkeypatch.setattr(server, "_agent_card_fields", card)
+    with ThreadPoolExecutor(1) as pool:
+        whole = pool.submit(http)
+        try:
+            assert entered.wait(5)
+            assert [row["name"] for row in http(f"/api/agents?name={names[2]}")["agents"]] == [names[2]]
+            assert not whole.done()
+        finally:
+            release.set()
+        assert len(whole.result()["agents"]) == 5
+
+
 def test_stalled_turn_samples_skip_empty_tmux_and_match_full_roster(roster_world, monkeypatch):
     """_stalled_turn_samples skips when tmux is empty and matches full roster when live."""
     _, _, _, sessions = roster_world(4, running=2)
