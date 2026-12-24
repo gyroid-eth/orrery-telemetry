@@ -1395,7 +1395,7 @@ function pickModel(){
      google:'gemini',gemini:'gemini',antigravity:'gemini',
      dsh:'deepseek','dsh-tui':'deepseek'})[provider]||provider;
  window.OrreryMobileModelPicker.open({machine:remoteMachine?.slug||'',anchor:q('.reader-summary')||sheet,
-  family,model:agent.model_raw||agent.model||'',effort:agent.effort,choose:value=>modelSwitch.choose(value)});
+  family,model:agent.model_raw||agent.model||'',effort:agent.effort,harness:agent.harness,choose:value=>modelSwitch.choose(value)});
 }
 const identityVerified=()=>!pendingSavedIdentity;
 // A resident agent outside tmux has a conversation at most, never a pane.

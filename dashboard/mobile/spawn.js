@@ -728,7 +728,7 @@
       return;
     }
     const choices = item.harnesses;
-    const previous = harness.value;
+    const previous = picking?.harness || harness.value;
     fill(harness, choices.map(item => [item.id, item.label]));
     const selected = choices.find(item => item.id === previous) || choices.find(item => item.default) || choices[0];
     harness.value = selected.id;
@@ -1313,7 +1313,7 @@
   }
   function pickModel(options) {
     if (sheet.open || settings.open) return;
-    picking = {...options, saved:[catalog, modelIndex, machineSlug], savedEffort:effort.value};
+    picking = {...options, saved:[catalog, modelIndex, machineSlug], savedEffort:effort.value, savedHarness:harness.value};
     machineSlug = options.machine || '';
     catalog = undefined;
     providerTabs.replaceChildren();
@@ -1340,6 +1340,7 @@
       catalogRequest?.abort();
       [catalog, modelIndex, machineSlug] = picking.saved;
       fill(effort, [[picking.savedEffort, '']]);
+      fill(harness, [[picking.savedHarness, '']]);
       picking = null;
       pickerProvider = '';
       switchFoot.hidden = true;
@@ -1395,7 +1396,10 @@
     renderModels();
     if (picking) paintSwitchChoice(chosenRoute(), selectedModel());
   };
-  harness.onchange = updateRoute;
+  harness.onchange = () => {
+    if (picking) picking.harness = harness.value;
+    updateRoute();
+  };
   directory.onchange = () => {
     paintFolderSelection();
     syncBrowser(chosenRoute());

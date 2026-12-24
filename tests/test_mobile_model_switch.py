@@ -469,6 +469,45 @@ def test_picker_starts_on_the_effort_the_agent_has_now(phone):  # noqa: F811
 
 
 @session
+def test_picker_starts_on_the_harness_the_agent_runs_on(phone):  # noqa: F811
+    _, js, wait, state = phone
+    source = _multi_provider_catalog()
+    deepseek = next(row for row in source['providers'] if row['id'] == 'deepseek')
+    deepseek['models'].append({'id': 'deepseek-dsh-only', 'harnesses': deepseek['harnesses'][:1]})
+    state['spawn_catalog'] = MobileSpawn(lambda: source, None, None).catalog('fixture', configurable=True)
+    wait("!!document.querySelector('.reader-session-trigger')")
+    js("fetch('/view/terminal').then(r=>r.json()).then(value=>{window.contract=value.contract})")
+    js(HOOK)
+    harness = "document.querySelector('#spawn-harness').value"
+    choose = "[...document.querySelectorAll('.spawn-model-choice')].find(row=>row.textContent.includes('%s')).querySelector('input').click()"
+
+    def opened(name):
+        js(f"window.roster={{act_state:'wait',provider:'deepseek',harness:'{name}',model:'deepseek-v4.1-flash'}}")
+        js("document.querySelector('.reader-summary').click()")
+        js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+        wait("!document.querySelector('#spawn-switch-use').disabled")
+    before = js(harness)
+    opened('hermes')
+    assert js(harness) == 'hermes'
+    js(choose % 'deepseek-dsh-only')  # Hermes cannot run this one.
+    assert js(harness) == 'dsh'
+    js(choose % 'deepseek-chat')
+    assert js(harness) == 'hermes'
+    js("{const box=document.querySelector('#spawn-harness');box.value='dsh';box.onchange()}")
+    js(choose % 'deepseek-v4.1-flash')
+    assert js(harness) == 'dsh'  # What the person picked stays.
+    js("document.querySelector('#spawn-switch-use').click()")
+    wait("said().includes('messages')")
+    assert js("S.at(-1).harness") == 'dsh'
+    js("document.querySelector('.switch-action').click()")
+    opened('hermes')
+    js("document.querySelector('#spawn-switch-use').click()")
+    wait("said().includes('messages')")
+    assert js("S.at(-1).harness") == 'hermes'
+    assert js(harness) == before  # A new agent still starts where it did.
+
+
+@session
 def test_missing_provider_leaves_use_disabled_until_person_picks_a_tab(phone):  # noqa: F811
     _, js, wait, state = phone
     state['spawn_catalog'] = MobileSpawn(local_catalog, None, None).catalog('fixture', configurable=True)
