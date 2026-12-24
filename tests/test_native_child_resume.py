@@ -271,7 +271,7 @@ def test_permission_exit_leaves_hermes_approval_for_the_operator(monkeypatch):
     sessions = {name: {'session_id': '$41', 'created': 17, 'server_pid': 19}}
     result = server._do_exit(name, sessions=sessions, verified_program='hermes')
     assert not result['ok']
-    assert 'Close any selection or approval' in result['error']
+    assert 'An approval or question is waiting' in result['error']
     assert not terminal.mutations
 
 
