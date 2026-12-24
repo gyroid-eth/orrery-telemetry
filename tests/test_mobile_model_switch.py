@@ -83,6 +83,20 @@ def test_lost_answer_is_settled_by_the_roster(page):
 
 
 @session
+def test_no_call_is_offered_to_an_agent_that_is_being_switched(phone, page):  # noqa: F811
+    js, wait = page
+    phone[3]['snapshot']['agents'][0]['act_state'] = 'wait'  # A working agent has Stop in this place.
+    js("void OrreryMobileAgents.refresh?.()")
+    wait("document.querySelector('#terminal-stop').hidden", timeout=20)
+    js("type('Next step');press()")
+    wait("S.length===2")
+    shown = "[...document.querySelectorAll('.voice-call,#terminal-review,#terminal-stop')].filter(b=>b.getClientRects().length).map(b=>b.id||'call').join()"
+    assert js(f"new Promise(done=>setTimeout(()=>done({shown}),1500))") == 'terminal-review'
+    js("finish({ok:true,changes:[]})")
+    wait(f"said()===''&&{shown}==='call'")
+
+
+@session
 def test_lost_answer_never_proves_that_a_message_arrived(page):
     js, wait = page
     js("type('Next step');press()")

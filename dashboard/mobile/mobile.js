@@ -3284,7 +3284,7 @@ function readerInputBar(){
    const value=stopping(),call=panel.querySelector('.voice-call');
    // An empty message leaves its place to the phone. A finger on its way there must not
    // call after a send, nor stop the work that has just begun: what comes waits a moment.
-   const empty=!value&&!!call&&previewOK&&review.disabled&&!busy()&&!inputText().trim()&&!attachments.length;
+   const empty=!value&&!!call&&previewOK&&review.disabled&&!modelSwitch?.holds()&&!busy()&&!inputText().trim()&&!attachments.length;
    const next=value?'stop':empty?'call':previewOK||busy()?'send':sendPlace;  // Unverified: nothing to aim at.
    if(next!==sendPlace){
     heldUntil=sendPlace&&empty||value&&sendPlace==='call'?Date.now()+700:0;sendPlace=next;
