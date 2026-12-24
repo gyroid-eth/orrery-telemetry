@@ -102,6 +102,8 @@ def roster_world(tmp_path, monkeypatch):
         monkeypatch.setattr(server.time, "time", lambda: now)
         monkeypatch.setattr(server, "_project_key", lambda: project)
         monkeypatch.setattr(server, "_display_tmux_state", lambda: sessions)
+        # Without this, a tmux server on the machine answers in place of a test's tmux_state.
+        monkeypatch.setattr(server, "_display_tmux_identity", lambda: None)
         monkeypatch.setattr(server, "_process_tree_snapshot", lambda: None)
         monkeypatch.setattr(server, "_roster_tmux_observations", lambda *_: ({}, {}))
         monkeypatch.setattr(server, "_roster_runtime", lambda *_: {"act_state": "work"})
