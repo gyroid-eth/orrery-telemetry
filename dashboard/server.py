@@ -11025,7 +11025,7 @@ try:
         _ASK_CODEX_RE, _ASK_Q_RE, _CTX_CODEX_LEFT_RE,
         _CTX_CODEX_USED_RE, _CTX_RE, _QUESTION_RE, _WORK_CLAUDE_TASK_RE, _WORK_CODEX_RE,
         _WORK_RE, _CODEX_WEEKLY_CONTINUATION_RE, CODEX_PROMPT_ROWS, _codex_empty_prompt,
-        CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, codex_composer_footer, codex_composer_frame_width,
+        CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, CodexFooter, codex_composer_footer, codex_composer_frame,
         codex_inline_weekly_valid, codex_model_effort, compact_readiness, compact_refusal,
         current_modal_activity, normalize as normalize_terminal, pane_fenced_rows as _pane_fenced_rows, reader_compaction,
     )
@@ -11034,7 +11034,7 @@ except ModuleNotFoundError:
         _ASK_CODEX_RE, _ASK_Q_RE, _CTX_CODEX_LEFT_RE,
         _CTX_CODEX_USED_RE, _CTX_RE, _QUESTION_RE, _WORK_CLAUDE_TASK_RE, _WORK_CODEX_RE,
         _WORK_RE, _CODEX_WEEKLY_CONTINUATION_RE, CODEX_PROMPT_ROWS, _codex_empty_prompt,
-        CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, codex_composer_footer, codex_composer_frame_width,
+        CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, CodexFooter, codex_composer_footer, codex_composer_frame,
         codex_inline_weekly_valid, codex_model_effort, compact_readiness, compact_refusal,
         current_modal_activity, normalize as normalize_terminal, pane_fenced_rows as _pane_fenced_rows, reader_compaction,
     )
@@ -11239,6 +11239,9 @@ _CODEX_NATIVE_WORK_RE = re.compile(
     rf"[{_CODEX_WORK_GLYPHS}] (?:Working|Thinking|Compacting context|{_CODEX_BACKGROUND_WAIT_LABEL}|"
     r"Starting MCP servers(?: \(\d+/\d+\): .+)?) "
     rf"\({_CODEX_WORK_CLOCK} • " + _CODEX_INTERRUPT_END_RE.pattern)
+_CODEX_STEER_BLOCK_RE = re.compile(
+    r"• Messages to be submitted (?:after next tool call "
+    r"\(press [^()]{1,40} to interrupt and send immediately\)|at end of turn) ↳ .+")
 _CODEX_BARE_WORK_RE = re.compile(rf"[{_CODEX_WORK_GLYPHS}] (?:Working|Thinking) \(\d+ ?s\)")
 _CODEX_BARE_BACKGROUND_WAIT_RE = re.compile(
     rf"[{_CODEX_WORK_GLYPHS}] {_CODEX_BACKGROUND_WAIT_LABEL} \({_CODEX_WORK_CLOCK}\)")
@@ -12284,14 +12287,12 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
 
     # Only a complete composer suffix can supersede old modal text. Numbered
     # choices use the same pointer, but are not an ordinary input prompt.
-    def codex_activity_footer(rows, index, prompt):
+    def codex_activity_footer(index, prompt, warning=()):
         # Keep the paired frame as evidence of a real composer and pass its
         # width to the shared footer parser. Without it, a wrapped task label
         # immediately below the lower rule is rejected as an unseparated draft.
-        start = next((i for i, row in enumerate(rows) if row.strip()), len(rows))
-        frame_width = codex_composer_frame_width(lines, index, fenced_rows)
-        if start < len(rows) and rule(rows[start]):
-            rows = rows[:start] + rows[start + 1:]
+        frame_width, below = codex_composer_frame(lines, index, fenced_rows)
+        rows = [row for i, row in enumerate(lines[below:], below) if i not in warning]
         # In a framed Codex composer the native shortcut footer alternates
         # between "? for shortcuts" and "esc to interrupt" during work.
         # Validate the whole footer using the shared parser, not a substring
@@ -12301,10 +12302,14 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
         if frame_width and end is not None and re.fullmatch(
                 r"  ← for agents · esc to interrupt(?: +⚠ \d+ warnings? · f2 to view)?",
                 rows[end].rstrip()):
-            rows = list(rows)
             rows[end] = rows[end].replace("esc to interrupt", "? for shortcuts", 1)
             interrupted = True
         footer = codex_composer_footer(rows, prompt, frame_width=frame_width)
+        if not footer and frame_width and end is not None and all(
+                not row.strip() or row.startswith("  ") for row in rows):
+            # The box itself is the evidence. The rows below it wrap at any
+            # field and change with a draft, so they need not name a model.
+            footer = CodexFooter(None, None, extended=True)
         return footer, bool(footer and interrupted)
 
     composer = None
@@ -12319,7 +12324,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
         suffix = lines[index + 1:]
         is_codex = lines[index].startswith(("›", "»"))
         if is_codex:
-            verified_codex, codex_interrupt_footer = codex_activity_footer(suffix, index, prompt[1])
+            verified_codex, codex_interrupt_footer = codex_activity_footer(index, prompt[1])
             if verified_codex is None:
                 start = index + 1
                 if not _codex_empty_prompt(prompt[1]):
@@ -12328,8 +12333,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
                     start = next((i + 1 for i in range(start, len(lines)) if not lines[i].strip()), len(lines))
                 warning = _notice_rows(lines, fenced_rows, start, _CODEX_USAGE_WARNING_RE, limit=5)
                 if warning:
-                    footer = [row for i, row in enumerate(suffix, index + 1) if i not in warning]
-                    verified_codex, codex_interrupt_footer = codex_activity_footer(footer, index, prompt[1])
+                    verified_codex, codex_interrupt_footer = codex_activity_footer(index, prompt[1], warning)
                     codex_warning_suffix = verified_codex is not None
             if verified_codex:
                 composer = index
@@ -12409,6 +12413,16 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             while current and not current[-1].strip():
                 current.pop()
             queue_removed = True
+    # Messages for the running turn wait in their own block above the queue.
+    while codex_composer and current:
+        start = next((i for i in range(len(current) - 1, -1, -1) if not current[i].startswith("  ")), -1)
+        if start < 0 or start in fenced_rows or _CODEX_STEER_BLOCK_RE.fullmatch(
+                " ".join(row.strip() for row in current[start:])) is None:
+            break
+        del current[start:]
+        while current and not current[-1].strip():
+            current.pop()
+        queue_removed = True
 
     def timed_codex_work(row):
         # Preserve fixed native labels (including MCP initialization). A
