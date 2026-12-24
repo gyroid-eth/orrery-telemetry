@@ -4,8 +4,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
+from types import SimpleNamespace
 
 import pytest
+
+from _exit_terminal import ExitPane
 
 from dashboard import server, terminal_state
 from hooks import child_resume
@@ -599,3 +603,51 @@ def the_command(answers, *options):
                                 text=True, capture_output=True, timeout=30,
                                 env={**os.environ, "AGENTSTACK_COCKPIT_PORT": str(cockpit.server_port)})
     return seen, result
+
+
+class _BusyPane(ExitPane):
+    """A CLI on a busy PC. It shows the pasted text late, cannot be read for a while, or takes Enter late or never."""
+    def __init__(self, submission, clock, *, shows=0, unreadable=0, takes=0, **options):
+        super().__init__(submission, **options)
+        self.clock, self.shows, self.unreadable, self.takes, self.typed, self.pressed = clock, shows, unreadable, takes, None, None
+
+    def render(self):
+        taken = self.pressed is not None and self.clock.now >= self.pressed + self.takes
+        self.input = self.loaded if self.typed is not None and self.clock.now >= self.typed + self.shows and not taken else ""
+        return super().render()
+
+    def command(self, args, **kwargs):
+        self.clock.now += .02
+        if args[0] not in ("paste-buffer", "send-keys"):
+            blind = self.pressed is not None and self.clock.now < self.pressed + self.unreadable and args[0] == "display-message"
+            return subprocess.CompletedProcess(args, 1, "", "") if blind else super().command(args, **kwargs)
+        self.mutations.append(args[0])
+        self.generation += 1
+        if args[0] == "paste-buffer":
+            self.typed = self.clock.now
+        elif args[-1] in ("C-m", "Tab"):
+            self.pressed = self.clock.now
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+
+@pytest.mark.parametrize("closed, editor", [*zip(PROGRAMS, ("claude", "codex", "agy", "dsh", "hermes"))], indirect=["closed"])
+@pytest.mark.parametrize("busy, arrived", [
+    ({}, True), ({"shows": 6}, True), ({"unreadable": 2}, True), ({"takes": 12}, True), ({"takes": 1e9}, False)])
+def test_a_message_that_a_busy_pc_takes_late_has_arrived(closed, monkeypatch, editor, busy, arrived):
+    """The person is told it may be lost only when it never arrived, and it is typed and sent once either way."""
+    clock = SimpleNamespace(now=1000.0, time=time.time)
+    clock.monotonic, clock.sleep = lambda: clock.now, lambda seconds: setattr(clock, "now", clock.now + seconds)
+    api = server._runtime_tmux_api()
+    submission = api["module_api"]("pane_submission")
+    inner = submission["submit"].__globals__
+    monkeypatch.setitem(inner, "time", clock)
+    monkeypatch.setitem(inner, "try_lock", lambda _path: os.open(os.devnull, os.O_RDONLY))
+    monkeypatch.setattr(server, "time", clock)
+    pane = _BusyPane(submission, clock, editor=editor, pane_command="node" if editor == "dsh" else None, **busy)
+    monkeypatch.setattr(server, "_agent_program", lambda _name: closed.program)
+    monkeypatch.setattr(server, "_has_session", lambda _name: True)
+    monkeypatch.setattr(server, "_tmux", lambda _args: "%41\n")
+    monkeypatch.setattr(server, "_tmux_run", lambda args, **options: args[0] == "set-option" or pane.command(args, **options))
+    assert server._say(NAME, "please go on") is arrived
+    assert pane.mutations == ["paste-buffer", "send-keys"]
+    assert clock.now - 1000 < 35  # A phone's request to another PC ends at 100 seconds.

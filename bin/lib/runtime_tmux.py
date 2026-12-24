@@ -568,7 +568,7 @@ def _text_refusal(reason):
     return 'The effort command could not be sent. Try again.'
 
 
-def submit_terminal_text(command, admit, pane, text, *, activity=None):
+def submit_terminal_text(command, admit, pane, text, *, activity=None, deadline=None):
     """Send one non-Mail line (an effort command) without bypassing the guard.
 
     The pane submission protocol refuses a working agent, an approval or question
@@ -624,7 +624,7 @@ def submit_terminal_text(command, admit, pane, text, *, activity=None):
 
     status = submission['submit'](guarded_command, admit, pane, text,
                                   require_idle=True, discard_unsubmitted=True,
-                                  on_wait=on_wait)
+                                  on_wait=on_wait, deadline=deadline)
     if status == 'accepted':
         return None
     if status == 'unknown' and entered:

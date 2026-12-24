@@ -16012,8 +16012,8 @@ def _say(name, text):
     pane = _tmux(where).strip()
     while time.monotonic() < deadline and _has_session(name):
         error = _runtime_tmux_api()["submit_terminal_text"](
-            lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
-            lambda: _tmux(where).strip() == pane, pane, text,
+            lambda *args, **kwargs: _tmux_run(list(args), timeout=10, capture_output=True, text=True, **kwargs),
+            lambda: _tmux(where).strip() == pane, pane, text, deadline=time.monotonic() + 30,  # A busy PC draws late.
             activity=lambda screen: harness_activity.parse_activity(screen, program))
         if not error or "was sent" in error:  # Never type it twice.
             return not error

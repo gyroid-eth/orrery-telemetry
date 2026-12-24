@@ -1354,6 +1354,9 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
 
             while time.monotonic()<end:
                 view=capture_input()
+                if view is None and deadline is not None:  # A busy PC can miss a frame. The caller chose how long to look.
+                    time.sleep(POLL)
+                    continue
                 if not view or view.identity!=before.identity:return defer('unknown', 'pane_changed')
                 if output_generation_lost(view):
                     return defer('unknown', 'completion_generation_unavailable')
@@ -1495,6 +1498,9 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 view=capture(command,pane)
                 if receipt:
                     receipt.last = view
+                if view is None and deadline is not None:
+                    time.sleep(POLL)
+                    continue
                 if not view or view.identity!=before.identity:
                     trace('confirm', 'unavailable')
                     return defer('unknown', 'pane_changed')
