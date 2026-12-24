@@ -13,6 +13,19 @@ BORDER = "─" * 80
 METADATA = "/unused/tmux.sock\t100\t%1\t200\t1\t0\t2\t1\tpython"
 
 
+def test_updated_claude_still_requires_versions_directory(monkeypatch):
+    monkeypatch.setattr(submission["sys"], "platform", "linux")
+    image = "/opt/claude/versions/2.1.358 (deleted)"
+    monkeypatch.setitem(submission["_editor_process"].__globals__, "os",
+                        SimpleNamespace(readlink=lambda _: image, stat=lambda _: SimpleNamespace(st_nlink=0)))
+    view = SimpleNamespace(process=200, claude_bottom_visible=True, claude_viewport=(80, 24), bracketed=True)
+    assert submission["_editor_process"]("claude", 200, "2.1.358")
+    assert submission["_claude_fold_target"](view) == (200, image, (80, 24))
+    image = "/tmp/2.1.358 (deleted)"
+    assert not submission["_editor_process"]("claude", 200, "2.1.358")
+    assert submission["_claude_fold_target"](view) is None
+
+
 @pytest.mark.parametrize(
     ("lines", "draft"),
     [

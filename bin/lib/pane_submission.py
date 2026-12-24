@@ -270,6 +270,18 @@ def _process_argv(pid):
     return prefix
 
 
+def _image_for_match(pid, path):
+    # Linux appends this marker to /proc/PID/exe. Don't trust a literal
+    # filename ending in it, or change the raw path used for revalidation.
+    if sys.platform == 'linux' and path.endswith(' (deleted)'):
+        try:
+            if os.stat(f'/proc/{pid}/exe').st_nlink == 0:
+                return path.removesuffix(' (deleted)')
+        except OSError:
+            pass
+    return path
+
+
 def _editor_process(editor, pid, executable):
     if executable in EDITOR_EXECUTABLES[editor]:
         return True
@@ -277,7 +289,7 @@ def _editor_process(editor, pid, executable):
         return True
     if editor == 'agy' and sys.platform == 'linux':
         try:
-            if os.readlink(f'/proc/{pid}/exe').endswith('/agy'):
+            if _image_for_match(pid, os.readlink(f'/proc/{pid}/exe')).endswith('/agy'):
                 return True
         except OSError:
             pass
@@ -288,10 +300,7 @@ def _editor_process(editor, pid, executable):
         return False
     if claude_version:
         if sys.platform == 'linux':
-            try:
-                return os.readlink(f'/proc/{pid}/exe').endswith('/claude/versions/' + executable)
-            except OSError:
-                return False
+            return _image_for_match(pid, _claude_image(pid)).endswith('/claude/versions/' + executable)
         argv = _process_argv(pid)
         return bool(argv and argv[0].endswith('/claude/versions/' + executable))
     argv = _process_argv(pid)
@@ -398,7 +407,7 @@ def _claude_fold_target(view):
     if Path(image).name in SHELLS:
         pid = _wrapped_editor_pid(view)
         image = _claude_image(pid) if pid else ''
-    version = re.search(r'/claude/versions/(\d+)\.(\d+)\.(\d+)$', image)
+    version = re.search(r'/claude/versions/(\d+)\.(\d+)\.(\d+)$', _image_for_match(pid, image))
     if version and tuple(map(int, version.groups())) >= (2, 1, 346):
         return pid, image, view.claude_viewport
     return None
