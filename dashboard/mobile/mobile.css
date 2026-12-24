@@ -1585,7 +1585,7 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
  border-radius:28px;padding:3px 10px;align-items:center}
 .mobile .sticker-pill[hidden],.mobile .sticker-action[hidden]{display:none}
 .mobile .sticker-deck{position:fixed;inset:auto 0 0;margin:auto;width:min(100%,520px);max-width:none;
- max-height:85dvh;overflow:auto;overscroll-behavior:contain;border-radius:24px 24px 0 0;
+ max-height:85dvh;overflow:hidden auto;overscroll-behavior:contain;border-radius:24px 24px 0 0;
  padding:8px var(--gap) max(16px,env(safe-area-inset-bottom))}
 .mobile .sticker-deck::backdrop{background:#04060940}
 .mobile .sticker-action{flex:none;display:inline-flex;min-width:44px;height:44px;padding:0;gap:9px;align-items:center;
@@ -1616,14 +1616,24 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 .mobile .sticker-card .sticker-unsent{margin:0 0 6px;font:500 13px/1.5 var(--mono);color:var(--amber)}
 .mobile .sticker-file-toggle{display:flex;max-width:100%;height:auto;min-height:44px;justify-content:flex-start;text-align:left;color:var(--note)}
 .sticker-file-toggle .sticker-summary{display:-webkit-box;min-width:0;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere}
-.mobile .sticker-deck:has(.is-reading)[open]{display:flex;flex-direction:column;height:94dvh;max-height:94dvh}
-.sticker-deck:has(.is-reading)>:not(.is-reading,.sticker-notice){display:none}
+.mobile .sticker-deck:has(>.is-reading:not(.sticker-loose))[open]{display:flex;flex-direction:column;height:94dvh;max-height:94dvh}
+.sticker-deck:has(>.is-reading:not(.sticker-loose))>:not(.is-reading,.sticker-notice,.sticker-loose){display:none}
 .mobile .sticker-card.is-reading{display:flex;flex:1;min-height:0;flex-direction:column}
 .sticker-card.is-reading>*{flex:none}
 .sticker-card.is-reading>h3{flex:0 1 auto;min-height:1.6em;overflow:auto;margin:8px 0}
 .sticker-card.is-reading>p{display:none}
 .sticker-card.is-reading>.sticker-file{flex:1 1 0;min-height:64px;overflow:auto;overscroll-behavior:contain;margin:4px 0 12px}
 .sticker-rail{justify-content:space-between;margin-top:10px}
+/* A swipe is ours sideways; up and down still scrolls, and a file inside scrolls both ways. */
+.mobile .sticker-deck,.mobile section.sticker-card,.sticker-card.is-reading>h3{touch-action:pan-y pinch-zoom}
+.mobile section.sticker-card{transform-origin:50% 100%}
+.sticker-file{touch-action:auto}
+.mobile .sticker-card.sticker-loose{position:absolute;z-index:-1;margin:0;overflow:hidden;pointer-events:none}
+.mobile .sticker-card.is-leaving{z-index:1}
+.sticker-answer{display:flex;align-items:stretch;gap:8px}
+.sticker-answer .sticker-field{flex:1;min-width:0}
+.mobile .sticker-ok{width:56px;height:auto;border:1px solid var(--note);border-radius:15px;background:color-mix(in srgb,var(--note) 16%,var(--bg));font:600 16px var(--sticker-font)}
+.mobile .sticker-ok.is-chosen{opacity:1;color:#101216;background:var(--note)}
 .sticker-field{background:var(--bg);padding:4px 5px 4px 12px;border:1px solid var(--hair);border-radius:15px}
 .sticker-field:focus-within{border-color:var(--note)}
 .mobile .sticker-field input{background:transparent;min-width:0;flex:1;font:16px var(--sticker-font);color:var(--ink);border:0;outline:none}

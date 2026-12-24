@@ -16,6 +16,16 @@ function button(icon,label,fn){
 const pill=make('div','sticker-pill'),deck=make('dialog','sticker-deck'),reader=document.getElementById('terminal-sheet');
 deck.setAttribute('aria-label','Stickers');pill.hidden=true;document.body.append(pill,deck);
 const sources=new Map(),drafts=new Map(),operations=new Map(),files=new Map();
+/* How a swipe feels, all in one place. Distances in px, speeds in px/ms, times in ms. */
+const FEEL={
+ start:10,edge:24,          // Movement before a finger swipes; screen edge left to the system's Back.
+ far:.3,least:20,fling:.35, // Let go past this share of the width, or flick at least this far this fast.
+ under:.94,tilt:.012,       // Size of the sticker beneath; degrees turned per px.
+ stretch:48,                // The most the first or last sticker gives.
+ settle:240,out:[130,260],  // Coming to rest; the leaving sticker's shortest and longest time.
+ press:450};                // OK ignores a finger put down sooner after its sticker appears.
+const SETTLE='cubic-bezier(.2,.9,.3,1)';
+let face=null,under=null,swipe=null,swiped=false,pressed=0,edge=null,shown={uid:null,at:0};
 let fresh=null,selected=null,listing=false,busy=false,previous='',loading=false,notice='';
 const total=()=>Array.from(sources.values()).reduce((n,s)=>n+s.count+s.rows.filter(r=>r.closed).length,0);
 const stale=()=>Array.from(sources.values()).some(s=>s.stale&&s.count);
@@ -214,7 +224,9 @@ async function open(){
  loading=false;render();badge();
 }
 function remove(r){
- drafts.delete(r.uid);operations.delete(r.uid+'reply');closeFile(r.uid);selected=null;
+ const all=rows(),at=all.findIndex(x=>x.uid===r.uid);
+ drafts.delete(r.uid);operations.delete(r.uid+'reply');closeFile(r.uid);
+ if(!selected||selected===r.uid)selected=(all[at+1]||all[at-1])?.uid;
  r.source.rows=r.source.rows.filter(x=>x.uid!==r.uid);
 }
 function discard(r){
@@ -222,14 +234,16 @@ function discard(r){
  remove(r);notice='';badge();render();
  if(!total()&&deck.open)deck.close();
 }
-async function act(r,action){
+async function act(r,action,words){
  if(busy||r.source.stale||r.source.offline||!r.source.writable||sources.get(r.source.name)!==r.source)return;
+ if(words)drafts.set(r.uid,words);  // From here on it is a written reply like any other.
  const text=drafts.get(r.uid)||'';
  if(action==='reply'&&!text.trim())return;
  const id=r.uid+action;
  if(!operations.has(id))operations.set(id,crypto.randomUUID());
  const payload={key:r.key,origin_instance:r.source.origin_instance,revision:r.revision,operation_id:operations.get(id)};
  if(action==='reply')payload.text=text;
+ let answered=false;
  busy=true;notice='';render();
  try{
   const result=await fetch(r.source.prefix+'/view/stickers/'+action,{method:'POST',headers:{'Content-Type':'application/json'},
@@ -239,7 +253,7 @@ async function act(r,action){
   if(result.status!==receipt.status||![200,409].includes(result.status))throw Error();
   const s=r.source,unsent=!result.ok&&action==='reply';
   notice=result.ok?(action==='reply'?'Reply sent':'Dismissed'):'Updated elsewhere';
-  operations.delete(id);
+  operations.delete(id);answered=result.ok&&action==='reply'&&shown.uid===r.uid;
   if(unsent){r.closed=true;selected=r.uid;}
   else{
    remove(r);
@@ -248,7 +262,9 @@ async function act(r,action){
   await read(s);
   if(unsent)notice=rows().some(x=>x.uid===r.uid&&x.closed)?'':'Not sent';  // A closed card says it itself.
  }catch{notice='Unconfirmed · Retry';}
- busy=false;badge();render();
+ busy=false;badge();
+ if(answered&&total())swap(0);
+ else{if(answered)await leave(face,0);render();}
  if(!total()&&deck.open)deck.close();
 }
 function stickerCreatedLabel(seconds) {
@@ -333,28 +349,33 @@ function card(r,compact){
  input.setAttribute('aria-label','Reply');input.autocomplete='off';input.maxLength=2000;input.value=drafts.get(r.uid)||'';
  let composing=false;
  const note=make('p','sticker-unsent',unsent?'Closed · Not sent':'Unconfirmed · Retry');if(closed)box.append(note);
+ const ok=make('button','sticker-action sticker-ok','OK');ok.type='button';ok.title='Reply OK';ok.setAttribute('aria-label','Reply OK');
+ ok.onclick=e=>{if(!e?.detail||pressed-shown.at>=FEEL.press)act(r,'reply','OK');};
+ if(input.value==='OK'&&operations.has(r.uid+'reply'))ok.classList.add('is-chosen');
  const send=unsent?button('copy','Copy reply',async()=>{
   try{await navigator.clipboard.writeText(drafts.get(r.uid));note.textContent='Not sent · Copied';}catch{getSelection().selectAllChildren(input);}
  }):button('send','Send reply',()=>{if(!composing)act(r,'reply');});
- function sync(){send.disabled=!unsent&&locked||composing||!input.value.trim();}
+ function sync(){send.disabled=!unsent&&locked||composing||!input.value.trim();ok.disabled=locked||composing||Boolean(input.value);}
  input.oncompositionstart=()=>{composing=true;sync();};input.oncompositionend=()=>{composing=false;sync();};
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)e.preventDefault();};
  input.oninput=()=>{drafts.set(r.uid,input.value);operations.delete(r.uid+'reply');sync();};
- sync();field.append(input,send);box.append(field);return box;
+ sync();field.append(input,send);
+ const answer=make('div','sticker-answer');if(!closed)answer.append(ok);answer.append(field);box.append(answer);return box;
 }
 function render(){
  if(!deck.open)return;
  const line=make('div','sticker-line'),next=button('note','New sticker',open);next.classList.add('sticker-new');next.hidden=!fresh;
  line.append(make('strong','','Stickers'),make('b','sticker-count',title()),make('span','sticker-grow'),next,
   button('down','Back to Reader',()=>deck.close()));
- const reading=deck.querySelector('.sticker-file'),top=reading?.scrollTop;
+ const reading=deck.querySelector('.sticker-file'),top=reading?.scrollTop,leaving=deck.querySelectorAll('.is-leaving');
+ const held=swipe?.on&&swipe,ready=under;edge?.cancel();edge=face=under=swipe=null;
  deck.replaceChildren(line);
  const all=rows(),pos=Math.max(0,all.findIndex(r=>r.uid===selected));
  if(notice||loading||!all.length)deck.append(make('p','sticker-notice',loading?'Loading…':notice||(stale()?'Offline':'No stickers')));
  if(loading||!all.length)return;
  selected=all[pos].uid;
  const rail=make('div','sticker-line sticker-rail');
- const step=delta=>{selected=all[(pos+delta+all.length)%all.length].uid;notice='';render();};
+ const step=delta=>{selected=all[(pos+delta+all.length)%all.length].uid;notice='';swap(-delta);};
  if(listing){
   for(const row of all)deck.append(card(row,true));
   if(Array.from(sources.values()).some(s=>s.before)){
@@ -362,13 +383,107 @@ function render(){
    more.append('More');rail.append(more);
   }
  }else{
-  deck.append(card(all[pos],false));
+  if(ready?.row===all[pos]){  // Already drawn beneath the last one.
+   face=ready;face.classList.remove('sticker-loose');face.removeAttribute('style');face.inert=false;
+  }else face=card(all[pos],false);
+  deck.append(face);
+  if(shown.uid!==selected)shown={uid:selected,at:performance.now()};
   rail.append(button('back','Previous',()=>step(-1)),make('small','',(pos+1)+' / '+all.length),
    button('next','Next',()=>step(1)),button('list','All stickers',()=>{listing=true;notice='';render();}));
  }
- deck.append(rail);fit();
+ deck.append(rail);fit();deck.append(...leaving);
  if(reading?.isConnected)reading.scrollTop=top;
+ if(held&&face&&held.uid===selected){swipe=held;drawSwipe();}  // News must not take the sticker from the finger.
 }
+/* The next sticker is ready the moment the finger lifts. The old one only finishes leaving on top of it:
+   sideways when swiped (way is -1 or 1), upwards when answered (0). Nothing here is laid out again while it moves. */
+const still=()=>!deck.animate||matchMedia('(prefers-reduced-motion:reduce)').matches;
+const spotOf=card=>({left:card.offsetLeft,width:card.offsetWidth,height:card.offsetHeight,
+ bottom:deck.clientHeight-card.offsetTop-card.offsetHeight});
+function pin(card,spot){
+ card.classList.add('sticker-loose');card.inert=true;
+ for(const side in spot)card.style[side]=spot[side]+'px';
+ deck.append(card);return card;
+}
+function swap(way,x=0,speed=0){
+ if(still()||!face){render();face?.animate?.([{opacity:.3},{opacity:1}],120);return;}
+ const old=face,spot=spotOf(old),before=deck.offsetHeight-(parseFloat(deck.firstChild.style.marginTop)||0);
+ spot.bottom+=deck.scrollTop;  // The new sticker starts from its top.
+ const size=under?.style.scale||FEEL.under,timing={duration:FEEL.settle,easing:SETTLE};
+ render();
+ if(face){
+  deck.scrollTop=0;face.animate([{scale:size},{scale:1}],timing);
+  // Its height may differ. The top edge glides there and the buttons below stay put.
+  const by=deck.offsetHeight-before,spare=Math.max(0,-by),head=deck.firstChild,cut=px=>({clipPath:`inset(${px}px 0 0 round 24px 24px 0 0)`});
+  if(by){
+   head.style.marginTop=spare+'px';head.animate([{transform:`translateY(${by}px)`},{transform:'none'}],timing);
+   face.animate([{transform:`translateY(${by}px)`,clipPath:`inset(-30px -30px ${Math.max(-30,by)}px)`},{transform:'none',clipPath:'inset(-30px)'}],timing);
+   edge=deck.animate([cut(Math.max(0,by)),cut(spare)],{...timing,fill:'forwards'});edge.onfinish=rest;
+  }
+ }
+ leave(pin(old,spot),way,x,speed).then(()=>old.remove());
+}
+function rest(){edge?.cancel();edge=null;if(deck.firstChild)deck.firstChild.style.marginTop='';}
+function leave(card,way,x=0,speed=0){
+ if(still()||!card)return Promise.resolve();
+ card.classList.add('is-leaving');card.inert=true;
+ const far=parseFloat(card.style.width)+60,turned=px=>({translate:px+'px',rotate:px*FEEL.tilt+'deg'});
+ // The curve starts 1.5 times as fast as its average, so this duration carries on at the finger's speed.
+ const duration=way?clamp(1.5*(far-Math.abs(x))/Math.abs(speed||.01),...FEEL.out):FEEL.out[1];
+ return card.animate(way?[turned(x),turned(way*far)]:[{translate:'0 0',opacity:1},{translate:'0 -60%',opacity:0}],
+  {duration,easing:'cubic-bezier(.3,.45,.6,1)',fill:'forwards'}).finished.catch(()=>{});
+}
+function drawSwipe(){
+ const s=swipe,all=rows(),next=all[all.findIndex(r=>r.uid===s.uid)+(s.dx<0?1:-1)];
+ if(under?.row!==next){
+  under?.remove();under=null;
+  if(next){under=pin(card(next,false),spotOf(face));under.row=next;}
+ }
+ const way=Math.sign(s.dx),x=next?s.dx:way*FEEL.stretch*(1-Math.exp(-Math.abs(s.dx)/120));
+ s.at=x;face.style.translate=x+'px';face.style.rotate=x*FEEL.tilt+'deg';
+ if(under)under.style.scale=FEEL.under+(1-FEEL.under)*Math.min(1,Math.abs(x)/s.width);
+}
+deck.addEventListener('pointerdown',event=>{
+ pressed=performance.now();
+ if(swipe)return letGo(true);  // A second finger.
+ swiped=false;
+ if(!face||event.pointerType==='mouse'||!event.isPrimary||event.clientY<deck.getBoundingClientRect().top||event.target.closest('input,output,.sticker-file')
+  ||event.clientX<FEEL.edge||event.clientX>innerWidth-FEEL.edge||window.visualViewport?.scale>1.01||!getSelection().isCollapsed)return;
+ swipe={id:event.pointerId,x:event.clientX,y:event.clientY,uid:selected,trail:[]};
+},true);
+window.addEventListener('pointermove',event=>{
+ const s=swipe;if(event.pointerId!==s?.id)return;
+ const dx=event.clientX-s.x,dy=event.clientY-s.y;
+ if(!s.on){
+  if(Math.hypot(dx,dy)<FEEL.start)return;
+  if(Math.abs(dx)<Math.abs(dy)*1.2||!getSelection().isCollapsed){swipe=null;return;}
+  // Start from where the sticker is, also when it is caught on its way back.
+  const from=parseFloat(getComputedStyle(face).translate)||0;
+  rest();for(const a of face.getAnimations())a.cancel();
+  s.on=swiped=true;s.x+=Math.sign(dx)*FEEL.start-from;s.width=face.offsetWidth;
+ }
+ s.dx=event.clientX-s.x;s.trail.push([event.timeStamp,s.dx]);
+ while(event.timeStamp-s.trail[0][0]>80)s.trail.shift();
+ drawSwipe();
+});
+function letGo(cancelled,now=0){
+ const s=swipe;if(s?.on)drawSwipe();  // The next one may have been answered elsewhere.
+ swipe=null;
+ if(!s?.on)return;
+ const [t0,x0]=s.trail[0],[t1,x1]=s.trail.at(-1),way=Math.sign(s.dx),far=Math.abs(s.dx);
+ const speed=t1>t0&&now-t1<60?(x1-x0)/(t1-t0):0,along=speed*way;
+ if(!cancelled&&under&&(far>=FEEL.least&&along>=FEEL.fling||far>=s.width*FEEL.far&&along>-.1)){
+  selected=under.row.uid;notice='';swap(way,s.at,speed);return;
+ }
+ const old=under;under=null;
+ face.style.translate=face.style.rotate='';
+ if(still()){old?.remove();return;}
+ face.animate([{translate:s.at+'px',rotate:s.at*FEEL.tilt+'deg'},{translate:'0px',rotate:'0deg'}],{duration:FEEL.settle,easing:SETTLE})
+  .finished.catch(()=>{}).then(()=>old?.remove());
+}
+window.addEventListener('pointerup',event=>{if(event.pointerId===swipe?.id)letGo(false,event.timeStamp);});
+window.addEventListener('pointercancel',event=>{if(event.pointerId===swipe?.id)letGo(true);});
+deck.addEventListener('click',event=>{if(swiped&&event.detail){event.preventDefault();event.stopPropagation();}},true);
 /* A keyboard covers the fixed deck without resizing it. While reading, stay in what is left. */
 function fit(){
  const v=window.visualViewport;
@@ -378,7 +493,7 @@ function fit(){
  deck.style.height=covered||reading&&v.offsetTop?v.height*.94+'px':'';
 }
 for(const type of ['resize','scroll'])window.visualViewport?.addEventListener(type,()=>{fit();requestAnimationFrame(place);});
-deck.addEventListener('close',()=>{deck.replaceChildren();badge();});
+deck.addEventListener('close',()=>{swipe=face=under=null;shown={uid:null,at:0};rest();deck.replaceChildren();badge();});
 function fromPush(){
  if(location.hash==='#stickers'){history.replaceState(history.state,'',location.pathname);open();}
 }
