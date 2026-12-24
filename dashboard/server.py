@@ -1870,8 +1870,8 @@ _CLAUDE_CANDIDATE_INVENTORIES = _VersionedDisplayCache(4)
 _DISPLAY_NEUTRAL_POSTS = frozenset({"/api/wsl-anchor/lease", "/api/jserr"})
 
 
-def invalidate_display_reuse() -> None:
-    """Forget every reused display answer; call after any state change."""
+def invalidate_display_reuse(*, keep_versioned=False) -> None:
+    """Drop whole answers and time-based reuse, including in-flight polls."""
     global _GRAPH_CACHE
     _DISPLAY_SESSION_OBSERVATION.invalidate()
     _AGENTS_REUSE.invalidate()
@@ -1886,6 +1886,13 @@ def invalidate_display_reuse() -> None:
     _GRAPH_CACHE = {}
     _GRAPH_REUSE.invalidate()
     _STOPPED_BINDING_REUSE.invalidate()
+    _CLAUDE_SETTINGS_CACHE.invalidate()
+    _clear_claude_transcript_reuse()
+    claude_history.invalidate_roster_cache()
+    # A POST still requires fresh registrations, annotations and live panes.
+    # Stopped rows recheck ownership, file versions and deadlines on each poll.
+    if keep_versioned:
+        return
     _STOPPED_BINDINGS.invalidate()
     _FINISHED_CARDS.invalidate()
     _FINISHED_HARNESS_METADATA.invalidate()
@@ -1894,9 +1901,6 @@ def invalidate_display_reuse() -> None:
     _FINISHED_RESUME.invalidate()
     _FINISHED_PERMISSION_CONTROLS.invalidate()
     _LEGACY_CHILD_DISPLAY.invalidate()
-    _CLAUDE_SETTINGS_CACHE.invalidate()
-    _clear_claude_transcript_reuse()
-    claude_history.invalidate_roster_cache()
 
 
 def _with_registration_batch(function):
@@ -19843,7 +19847,7 @@ class Handler(BaseHTTPRequestHandler):
                 and not self.path.startswith(_PEER_RELAY_PREFIX)):
             # Before the client can see the answer: its next GET must not be
             # served a roster computed before the operation.
-            invalidate_display_reuse()
+            invalidate_display_reuse(keep_versioned=True)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -20345,7 +20349,7 @@ class Handler(BaseHTTPRequestHandler):
                     and self.path.partition("?")[0] not in {
                         "/api/agent-role", "/api/mobile-stickers", *_DISPLAY_NEUTRAL_POSTS}):
                 # Local operations can reply without using _send.
-                invalidate_display_reuse()
+                invalidate_display_reuse(keep_versioned=True)
 
     def _do_post(self):
         path = urlparse(self.path).path

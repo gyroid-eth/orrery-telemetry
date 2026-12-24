@@ -941,6 +941,7 @@ def test_stopped_claude_rechecks_launch_settings_mail_and_permission_catalog(mix
         assert "view" in current["permission_controls"]["computer_use"]["unavailable"]
     catalog["claude-code"] = ["off", "temporary"]
     private_json(actual, {"mcpServers": {"fixture-tool": executable, "cua-driver": executable}})
+    assert http("/api/annotate", body={"name": name, "role": "Reviewer"})["ok"]
     current = row()
     assert current["permission_controls"]["browser_use"]["options"] == ["off", "temporary"]
     assert "unavailable" not in current["permission_controls"]["computer_use"]
@@ -1550,6 +1551,53 @@ NEUTRAL_POSTS = {"/api/wsl-anchor/lease": {"id": "fixturepage1"},
                  "/api/jserr": {"where": "fixture", "msg": "synthetic"}}
 
 
+def test_post_reuses_only_unchanged_stopped_cards(mixed_roster, http, monkeypatch):
+    db, _, _, sessions, names = mixed_roster(
+        dict.fromkeys(("claude-code", "codex-cli", "dsh", "hermes", "antigravity"), 3), running=1)
+    built, card = set(), server._agent_card_fields
+
+    def record(row, *args, **kwargs):
+        built.add(row["name"])
+        return card(row, *args, **kwargs)
+
+    monkeypatch.setattr(server, "_agent_card_fields", record)
+    name = names["claude-code"][0]
+    live = next(iter(sessions))
+    before = named_rows(http())
+
+    def after_post(role):
+        built.clear()
+        assert http("/api/annotate", body={"name": name, "role": role, "group": role})["ok"]
+        rows = named_rows(http())
+        assert rows[name]["annot"]["role"] == rows[name]["annot"]["group"] == role
+        assert live in built
+        assert built <= {live, name}
+        return rows[name]
+
+    def update(statement):
+        with closing(sqlite3.connect(db)) as con, con:
+            # The fixture DB shares the native agents' cwd. A disk journal
+            # would change that directory's version on every write.
+            con.execute("PRAGMA journal_mode=MEMORY")
+            con.execute(statement, (name,))
+
+    assert after_post("Review")["category"] == "retired"
+    update("UPDATE agents SET retired_at=NULL WHERE name=?")
+    sessions[name] = dict(sessions[live], session_id="$9")
+    assert after_post("Resume")["running"]
+    sessions.pop(name)
+    update("UPDATE agents SET retired_at=last_active_ts WHERE name=?")
+    assert after_post("Retire")["category"] == "retired"
+    update("UPDATE agents SET id=99, task_description='New owner' WHERE name=?")
+    current = after_post("Reused")
+    assert current["task"] == "New owner"
+    assert before[name]["transcript_path"] and current["transcript_path"] is None
+    update("UPDATE agents SET name='Renamed' WHERE name=?")
+    assert http("/api/annotate", body={"name": "Renamed", "role": "New"})["ok"]
+    renamed = named_rows(http())
+    assert name not in renamed and renamed["Renamed"]["annot"]["role"] == "New"
+
+
 @pytest.mark.parametrize("path", NEUTRAL_POSTS)
 def test_a_post_that_changes_no_agent_keeps_the_roster_cached(mixed_roster, http, monkeypatch, path):
     db, runtime, _, _, names = mixed_roster(
@@ -1600,13 +1648,13 @@ def test_a_post_that_changes_no_agent_keeps_the_roster_cached(mixed_roster, http
                                   "/api/browser-prefs", "/api/peer-style", "/api/unknown"])
 def test_every_other_post_still_empties_the_roster_caches(http, monkeypatch, path):
     calls = []
-    monkeypatch.setattr(server, "invalidate_display_reuse", lambda: calls.append(1))
+    monkeypatch.setattr(server, "invalidate_display_reuse", lambda **kw: calls.append(kw))
     try:
         # An invalid body is refused before the operation, and still counts.
         http(path, body=[])
     except HTTPError as error:
         assert error.code >= 400
-    assert calls
+    assert calls and all(call["keep_versioned"] for call in calls)
 
 
 def test_stopped_rows_stay_cached_when_the_running_codex_catalog_changes(mixed_roster, monkeypatch):
