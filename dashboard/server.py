@@ -3758,7 +3758,19 @@ def _claude_settings(path=None):
             path, lambda: _file_target_version(path),
             lambda: _child_tools_module()._load_claude_settings(path))
     except Exception:
-        return {}
+        return None  # An unreadable file is different from a missing file ({}).
+
+
+def _claude_mcp_version(settings):
+    """Only MCP definitions feed claude_plan. Empty project entries also
+    matter because they shadow a realpath alias in _project_entry."""
+    if settings is None:
+        return None
+    projects = settings.get("projects")
+    scoped = {k: v.get("mcpServers") for k, v in projects.items()
+              if isinstance(v, dict)} if isinstance(projects, dict) else {}
+    return hashlib.sha256(json.dumps(
+        [settings.get("mcpServers"), scoped], sort_keys=True).encode()).digest()
 
 
 @functools.lru_cache(maxsize=128)
@@ -4521,14 +4533,18 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 # codex_catalog is not an input: it names a running pane's model.
                 manifest, _file_target_version(manifest), sys.platform)
 
-    @functools.cache
-    def cua_settings():
-        return _claude_settings()
+    claude_snapshot = functools.cache(_claude_settings)
+
+    def read_claude_settings(_path):
+        settings = claude_snapshot()
+        if settings is None:
+            raise _child_tools_module().ToolsError("Cannot read Claude settings")
+        return settings
 
     @functools.lru_cache(maxsize=128)
     def cua_reason(cwd):
         try:
-            _child_tools_module()._copyable_definition("cua-driver", cua_settings(), cwd)
+            _child_tools_module()._copyable_definition("cua-driver", read_claude_settings(None), cwd)
         except Exception:
             return _CUA_MISSING_REASON
         return None
@@ -4588,7 +4604,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             return (*common, ABS_CLAUDE, os.path.exists(ABS_CLAUDE), runner,
                     _file_target_version(runner), os.access(runner, os.X_OK),
                     _file_target_version(os.path.join(HOOKS_DIR, "cleanup-child-agent.sh")),
-                    settings, _file_target_version(settings))
+                    settings, _claude_mcp_version(claude_snapshot()))
         if kind == "codex":
             install = os.environ.get("AGENTSTACK_HOME") or os.path.dirname(HERE)
             source = os.path.expanduser(os.environ.get("CODEX_HOME", "").strip() or "~/.codex")
@@ -4746,6 +4762,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             forecast_path = resolution[1]
             launch_path = stopped.forecast_launch(forecast_path)
             forecast["read_claude_path"] = lambda _name: resolution
+            forecast["read_claude_settings"] = read_claude_settings
             # A cwd can disappear without changing its conversation file.
             cwd = _finished_claude_cwd(forecast_path, fs=poll_fs) if forecast_path else None
             forecast["read_transcript_cwd"] = lambda _path: cwd
@@ -7008,7 +7025,7 @@ def _claude_child_tools(session: str, sid: str) -> tuple[dict | None, str]:
 
 
 def _claude_resume_tools(session: str, sid: str, cwd: str,
-                         chrome: bool) -> tuple[dict | None, dict | None, str]:
+                         chrome: bool, *, read_settings=None) -> tuple[dict | None, dict | None, str]:
     """(selection, claude plan, error) for resuming one Claude conversation.
 
     Shared by do_resume and the resume forecast, so a row never says ready
@@ -7019,7 +7036,7 @@ def _claude_resume_tools(session: str, sid: str, cwd: str,
     tools_module = _child_tools_module()
     try:
         plan = tools_module.claude_plan(
-            spec, cwd=cwd, chrome=chrome,
+            spec, cwd=cwd, chrome=chrome, read_settings=read_settings,
             claude_json=_env_path("AGENTSTACK_CLAUDE_JSON", "~/.claude.json"))
         if spec.get("browser_disabled") and "--no-chrome" not in plan["flags"]:
             plan["flags"].append("--no-chrome")
@@ -7028,7 +7045,7 @@ def _claude_resume_tools(session: str, sid: str, cwd: str,
     return spec, plan, ""
 
 
-def _claude_resume_tools_capability(session: str, sid: str, transcript: str) -> str | None:
+def _claude_resume_tools_capability(session: str, sid: str, transcript: str, *, read_settings=None) -> str | None:
     """The forecast's view of _claude_resume_tools: None or a reason code.
 
     Conversations without a launch record (almost every row) cost one lstat."""
@@ -7040,7 +7057,8 @@ def _claude_resume_tools_capability(session: str, sid: str, transcript: str) -> 
     chrome, _launch_id, chrome_error = _claude_child_chrome(session, sid)
     if chrome_error:
         return "config_unrestorable"
-    spec, _plan, error = _claude_resume_tools(session, sid, _transcript_cwd(transcript) or "", chrome)
+    spec, _plan, error = _claude_resume_tools(session, sid, _transcript_cwd(transcript) or "", chrome,
+                                             read_settings=read_settings)
     if error:
         return "config_unrestorable"
     if spec is not None:
@@ -9007,6 +9025,7 @@ def _resume_capability(
     terminal_adapter=None,
     read_conversation_reason=None,
     read_claude_path=None,
+    read_claude_settings=None,
     read_transcript_cwd=None,
     codex_history=None,
     codex_meta=None,
@@ -9095,7 +9114,7 @@ def _resume_capability(
         except _ResumeCapabilityError as exc:
             return exc.code
         if not reason:
-            tools_code = _claude_resume_tools_capability(session, sid, path)
+            tools_code = _claude_resume_tools_capability(session, sid, path, read_settings=read_claude_settings)
             if tools_code:
                 return tools_code
         return "ready"

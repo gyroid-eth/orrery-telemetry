@@ -219,5 +219,5 @@ def test_launch_record_of_an_earlier_id_after_a_restart(binding, tmp_path, monke
     spec, error = server._claude_child_tools(AGENT, record_sid)
     assert not error and spec["base"] == "mail-only"
     monkeypatch.setattr(server, "_claude_resume_tools",
-                        lambda session, step, cwd, chrome: (None, None, f"asked {step}"))
+                        lambda session, step, cwd, chrome, *, read_settings=None: (None, None, f"asked {step}"))
     assert server._claude_resume_tools_capability(AGENT, sid, str(target)) == "config_unrestorable"

@@ -942,8 +942,38 @@ def test_stopped_claude_rechecks_launch_settings_mail_and_permission_catalog(mix
     def row():
         return named_rows(http())[name]
 
+    calls = []
+    original = server._resume_capability_for_row
+
+    def counted(*args, **kwargs):
+        calls.append(args[0])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(server, "_resume_capability_for_row", counted)
+    tools = server._child_tools_module()
+    reads = []
+    load = tools._load_claude_settings
+
+    def read(path):
+        reads.append(path)
+        return load(path)
+
+    monkeypatch.setattr(tools, "_load_claude_settings", read)
     current = row()
     assert (current["resume_capability"], current["resume_mode"], current["browser_use"]) == ("ready", "mail", False)
+    assert reads.count(str(settings)) == 1
+    calls.clear()
+    private_json(actual, {"mcpServers": {"fixture-tool": executable}, "numStartups": 17})
+    assert row()["resume_capability"] == "ready"
+    assert not calls
+    private_json(actual, {"projects": {current["cwd"]: {"mcpServers": {"fixture-tool": executable}}}})
+    assert row()["resume_capability"] == "ready"
+    private_json(actual, {"projects": {current["cwd"]: {"mcpServers": {}}}})
+    assert row()["resume_capability"] == "config_unrestorable"
+    actual.write_text("{")
+    assert row()["resume_capability"] == "config_unrestorable"
+    private_json(actual, {"mcpServers": {"fixture-tool": executable}})
+    assert row()["resume_capability"] == "ready"
     assert current["permission_controls"]["browser_use"]["options"] == ["off", "personal"]
     if sys.platform != "darwin":
         assert "view" in current["permission_controls"]["computer_use"]["unavailable"]

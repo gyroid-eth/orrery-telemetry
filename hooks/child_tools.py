@@ -1469,7 +1469,7 @@ def claude_chrome_allowed_tools() -> list[str]:
 
 def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
                 platform: str | None = None, managed_screen: dict | None = None,
-                legacy_ego_spawn=False) -> dict:
+                legacy_ego_spawn=False, read_settings=None) -> dict:
     """What a Claude child is launched with: extra servers and CLI flags.
 
     Raises ToolsError whenever the selection cannot be honoured."""
@@ -1485,7 +1485,7 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
     else:
         chrome = chrome or "browser" in tools or mode == "personal"
     mail_only = spec["base"] == "mail-only"
-    settings = _load_claude_settings(claude_json)
+    settings = (read_settings or _load_claude_settings)(claude_json)
     servers: dict[str, dict] = {}
     flags: list[str] = []
     allowed: list[str] = claude_chrome_allowed_tools() if chrome else []
