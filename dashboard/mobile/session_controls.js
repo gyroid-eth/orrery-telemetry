@@ -259,7 +259,7 @@
       notice('Session controls', 'Checking current permissions…');
       try {
         const {name, identity} = subject;
-        const reply = await call(subject, {action:'view', name, ...identity, ...(subject.resume && {resume:true})}, 12000);
+        const reply = await call(subject, {action:'view', name, ...identity, ...(subject.resume && {resume:true})}, 15000);
         if (displayed !== revision) return;
         if (!reply.ok) throw Error(reply.error);
         catalog = reply;

@@ -34,7 +34,7 @@
       return result;
     }
     async function ticket(target) {
-      const view = await ask('view', {name:target.name}, target, 8000);
+      const view = await ask('view', {name:target.name}, target, 15000);  // The Cockpit waits up to 12 s for a slow roster.
       if (!view.ticket) throw new Error('This agent cannot switch from here');
       return view.ticket;
     }
