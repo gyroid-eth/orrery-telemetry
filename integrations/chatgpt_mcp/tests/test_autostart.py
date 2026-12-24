@@ -1,0 +1,155 @@
+"""`autostart on/off/status` with a temporary HOME and a fake service manager."""
+import contextlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import socket
+import subprocess
+import sys
+
+import pytest
+
+from orrery_chatgpt_mcp import autostart
+from test_readonly import AGENTS_INSTANCE, LEGACY_INSTANCE, fake_http_server
+
+ROOT = Path(__file__).resolve().parents[3]
+SECRET = "S" * 43
+
+
+@contextlib.contextmanager
+def listener():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        yield sock.getsockname()[1]
+
+
+@pytest.fixture(params=[False, True], ids=["systemd", "launchd"])
+def world(request, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    state = tmp_path / 'my "100%" bridge'
+    state.mkdir(mode=0o700)
+    home.mkdir()
+    for key in list(os.environ):
+        if key.startswith(("ORRERY_", "AGENTSTACK_")):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(autostart, "MAC", request.param)
+    with listener() as port:
+        pass
+    monkeypatch.setenv("ORRERY_MCP_MODE", "legacy")
+    monkeypatch.setenv("ORRERY_MCP_STATE_DIR", str(state))
+    monkeypatch.setenv("ORRERY_MCP_PORT", str(port))
+    (state / "pairing.json").write_text(json.dumps({"secret": SECRET}))
+    (state / "pairing.json").chmod(0o600)
+    calls = []
+
+    def call(*args, check=True):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 113 if "print" in args else 0, "", "")
+
+    monkeypatch.setattr(autostart, "_call", call)
+    monkeypatch.setattr(autostart.time, "sleep", lambda _: None)
+    with fake_http_server({"/api/version": LEGACY_INSTANCE, "/api/agents?days=30": AGENTS_INSTANCE}) as dashboard:
+        monkeypatch.setenv("ORRERY_MCP_DASHBOARD_URL", f"http://127.0.0.1:{dashboard}")
+        yield {"state": state.resolve(), "calls": calls, "port": port, "home": home}
+
+
+def test_on_saves_the_settings_privately_and_off_removes_everything(world, monkeypatch, capsys):
+    monkeypatch.setenv("AGENTSTACK_TEST_TOKEN", SECRET)
+    autostart.main(["on", "chatgpt"])
+    row = json.loads(capsys.readouterr().out)
+    assert row["port"] == world["port"] and row["listening"] is False
+    (state, unit), = autostart.installed().items()
+    assert state == world["state"]
+    conf = state / "autostart.json"
+    assert {path.stat().st_mode & 0o777 for path in (conf, unit)} == {0o600}
+    assert SECRET not in conf.read_text() + unit.read_text()
+    assert "ORRERY_MCP_PORT" not in unit.read_text()
+    if autostart.MAC:
+        job = plistlib.loads(unit.read_bytes())
+        assert job["KeepAlive"] == {"SuccessfulExit": False} and job["ThrottleInterval"] >= 300
+    else:
+        text = unit.read_text()
+        assert "StartLimitBurst=5" in text and "Restart=on-failure" in text
+        assert '100%%' in text and '\\"' in text
+    assert autostart.main(["off"]) == 0
+    assert not unit.exists() and not conf.exists()
+    assert (state / "pairing.json").exists()
+    assert autostart.main(["status"]) == 0
+
+
+def test_on_refuses_a_failed_check_and_a_server_started_by_hand(world, monkeypatch, capsys):
+    with listener() as port:
+        monkeypatch.setenv("ORRERY_MCP_PORT", str(port))
+        assert autostart.main(["on", "chatgpt"]) == 2
+        assert "is in use" in capsys.readouterr().err
+    (world["state"] / "pairing.json").unlink()
+    assert autostart.main(["on", "dot"]) == 2
+    assert autostart.installed() == {} and world["calls"] == []
+
+
+def test_two_state_directories_get_two_services_and_never_share_a_unit(world, monkeypatch, tmp_path):
+    autostart.main(["on", "chatgpt"])
+    for name in ("muse", 'elsewhere/my "100%" bridge'):
+        other = tmp_path / name
+        other.mkdir(mode=0o700, parents=True)
+        (other / "pairing.json").write_bytes((world["state"] / "pairing.json").read_bytes())
+        (other / "pairing.json").chmod(0o600)
+        monkeypatch.setenv("ORRERY_MCP_STATE_DIR", str(other))
+        assert autostart.main(["on", "chatgpt"]) == (1 if name == "muse" else 2)
+    assert set(autostart.installed()) == {world["state"], (tmp_path / "muse").resolve()}
+
+
+def test_the_service_becomes_the_adapter_or_leaves_a_running_one_alone(world, monkeypatch):
+    autostart.main(["on", "dot"])
+    monkeypatch.setenv("AGENTSTACK_LEAK", "1")
+    ran = []
+    monkeypatch.setattr(autostart.os, "execve", lambda *args: ran.append(args))
+    monkeypatch.chdir(world["home"])
+    autostart.main(["run", str(world["state"])])
+    (_, argv, env), = ran
+    assert argv == [sys.executable, "-m", "orrery_chatgpt_mcp.dot_server", "serve"]
+    assert env["ORRERY_MCP_STATE_DIR"] == str(world["state"]) and "AGENTSTACK_LEAK" not in env
+    conf = json.loads((world["state"] / "autostart.json").read_text())
+    with listener() as port:
+        conf["env"]["ORRERY_MCP_PORT"] = str(port)
+        (world["state"] / "autostart.json").write_text(json.dumps(conf))
+        assert autostart.main(["run", str(world["state"])]) == 0
+    assert len(ran) == 1
+
+
+@pytest.mark.parametrize("installed_copy", [False, True])
+@pytest.mark.parametrize("own", [True, False])
+def test_uninstall_removes_only_the_service_of_that_install(tmp_path, own, installed_copy):
+    linux = sys.platform != "darwin"
+    home, state, install = tmp_path / "home", tmp_path / "bridge", tmp_path / "home/.agentstack"
+    units = home / (".config/systemd/user" if linux else "Library/LaunchAgents")
+    for folder in (units, state, install / "bin"):
+        folder.mkdir(parents=True)
+    (install / "install-state.json").write_text(json.dumps(
+        {"install_dir": str(install), "services": [], "owned_files": [], "owned_dirs": [], "purge_paths": []}))
+    (state / "autostart.json").write_text(json.dumps({"home": str(install if own else tmp_path / "other")}))
+    script = str(Path(autostart.__file__))
+    unit = units / ("org.orrery.mcp.bridge" + (".service" if linux else ".plist"))
+    unit.write_bytes(f'{autostart.MARK}{json.dumps(str(state))}\nExecStart=:"python" "{script}"\n'.encode() if linux
+                     else plistlib.dumps({"ProgramArguments": ["python", script, "run", str(state)]}))
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    for name in ("systemctl", "launchctl"):
+        (fake / name).write_text(f'#!/bin/sh\necho "$*" >> {tmp_path}/calls\n[ "$1" != print ]\n')
+        (fake / name).chmod(0o755)
+    uninstall = ROOT / "scripts/uninstall.sh"
+    if installed_copy:  # install.sh keeps this copy, away from the checkout
+        copy = install / "bin/agentstack-uninstall"
+        copy.write_bytes(uninstall.read_bytes())
+        (install / "bin/lib").symlink_to(ROOT / "bin/lib")
+        uninstall = copy
+    env = {"HOME": str(home), "PATH": f"{fake}:{Path(sys.executable).parent}:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
+    done = subprocess.run(["/bin/bash", str(uninstall)], env=env, cwd=home, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=60)
+    assert unit.exists() is not own, done.stdout + done.stderr
+    assert (state / "autostart.json").exists() is not own
+    if own:
+        assert "org.orrery.mcp.bridge" in (tmp_path / "calls").read_text()

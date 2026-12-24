@@ -218,111 +218,23 @@ At startup, `serve` re-execs once via `execve` to set `ORRERY_DOT_RUNTIME_MANIFE
 
 ## Production persistence templates and arrival checks
 
-### Persistent service templates (Windows WSL2 first + macOS)
+### Start with the computer (macOS, Linux, and WSL2)
 
-For persistent operation, run `dot_server serve` under an OS user service instead of isolated `tmux`. **Before switching from `tmux` to a persistent service, stop the old `serve` process first** (to avoid port, binding-lock, and event-sink lock conflicts). Keep secrets out of unit/plist files by storing environment variables in a `0600` file or a `0700` wrapper script.
-
-#### Windows WSL2 (`systemd --user`)
-
-Assuming `systemd=true` is enabled in `/etc/wsl.conf` and `loginctl enable-linger "$USER"` has been run:
-
-1. Create a `0600` environment file at `$HOME/.config/orrery-muse/serve.env` (replace placeholders with confirmed values):
-
-```ini
-ORRERY_MCP_MODE=legacy
-ORRERY_MCP_STATE_DIR=<user-home>/.config/orrery-muse
-ORRERY_MCP_PORT=8793
-ORRERY_MCP_DASHBOARD_URL=http://127.0.0.1:8770
-ORRERY_MCP_AUTH=bearer
-ORRERY_MCP_ALLOWED_HOSTS=<tunnel-host>
-ORRERY_MCP_DISABLE_EVENTS=1
-ORRERY_MCP_ENABLE_SEND=1
-ORRERY_DOT_BINDING_PATH=<user-home>/.config/orrery-muse/dot-binding.json
-ORRERY_DOT_RUNTIME_DIR=<user-home>/.agentstack/runtime
-ORRERY_MCP_PROJECT_KEY=<project-key>
-PYTHONPATH=<checkout-root>/integrations/chatgpt_mcp/src:<checkout-root>/integrations/codex_app/src:<checkout-root>/packages/agentstack_mail/src
-```
-
-Run `chmod 600 "$HOME/.config/orrery-muse/serve.env"` (omit `ORRERY_MCP_PROJECT_KEY` for `instance` scope).
-
-2. Create `~/.config/systemd/user/orrery-muse.service`:
-
-```ini
-[Unit]
-Description=ORRERY Meta Muse MCP Connector
-After=network-online.target
-
-[Service]
-Type=simple
-EnvironmentFile=%h/.config/orrery-muse/serve.env
-ExecStart=<checkout-root>/.venv/bin/python -m orrery_chatgpt_mcp.dot_server serve
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-```
-
-3. Enable and start the unit:
+Once Steps 1–3 work by hand, run this **in a shell with the same environment variables**. Stop the `serve` in the isolated `tmux` first (`on` refuses while the port is in use).
 
 ```sh
-systemctl --user daemon-reload
-systemctl --user enable --now orrery-muse.service
-systemctl --user status orrery-muse.service
+"$PY" -m orrery_chatgpt_mcp.autostart on dot      # start at login from now on
+"$PY" -m orrery_chatgpt_mcp.autostart status      # every adapter set up here
+"$PY" -m orrery_chatgpt_mcp.autostart off         # stop and remove (pairing and Mail registration stay)
 ```
 
-#### macOS (`launchd`)
-
-1. Create a `0700` launcher script `$HOME/.config/orrery-muse/start-muse.sh` that loads your `0600` environment file (`serve.env`) and `exec`s `dot_server serve`. **Never write secrets or tokens directly into the plist.**
-
-```sh
-#!/bin/sh
-set -eu
-set -a
-. "$HOME/.config/orrery-muse/serve.env"
-set +a
-exec "<checkout-root>/.venv/bin/python" -m orrery_chatgpt_mcp.dot_server serve
-```
-
-```sh
-chmod 700 "$HOME/.config/orrery-muse/start-muse.sh"
-mkdir -p "$HOME/.config/orrery-muse/logs"
-chmod 700 "$HOME/.config/orrery-muse/logs"
-```
-
-2. Create `~/Library/LaunchAgents/org.orrery.muse-server.plist` (replace `<user-home>` with your home directory):
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>org.orrery.muse-server</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string><user-home>/.config/orrery-muse/start-muse.sh</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>ThrottleInterval</key>
-  <integer>5</integer>
-  <key>StandardOutPath</key>
-  <string><user-home>/.config/orrery-muse/logs/muse.out.log</string>
-  <key>StandardErrorPath</key>
-  <string><user-home>/.config/orrery-muse/logs/muse.err.log</string>
-</dict>
-</plist>
-```
-
-3. Load and verify the job:
-
-```sh
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.orrery.muse-server.plist"
-launchctl print "gui/$(id -u)/org.orrery.muse-server"
-```
+- `on` first runs `check`, then saves the `ORRERY_MCP_*` and `ORRERY_DOT_*` settings in `$ORRERY_MCP_STATE_DIR/autostart.json` (0600). The unit or plist holds only the paths of Python, the script and the state directory. Neither file receives the pairing secret or the contents of a token file.
+- It uses launchd on macOS and a systemd user service on Linux and WSL2, named `org.orrery.mcp.<state directory name>`. Dot and Muse can both run when each has its own state directory and port.
+- The service waits for the Dashboard, and starts again after a crash. If it keeps failing, systemd stops after 5 starts in 10 minutes and launchd slows to one start every 5 minutes. Run `on` again after fixing the cause.
+- If a `serve` you started by hand holds the port, the service exits and leaves it alone.
+- It does not start the public tunnel or change who may receive messages. Run `on` again after changing a setting, moving the checkout or `.venv`, or updating telemetry.
+- WSL2 needs `systemd=true` in `/etc/wsl.conf`. To run before login on Linux or WSL2, run `loginctl enable-linger "$USER"`. Starting WSL itself when Windows starts is not included.
+- If you made `orrery-muse.service` or `org.orrery.muse-server` from the earlier template, stop and delete it first.
 
 ### Practical arrival checks (coping with no MCP Events webhooks)
 
@@ -402,7 +314,7 @@ chmod 600 "$HOME/.config/orrery-muse/notify-webhook.token"
 
 ##### 4. Add two lines to the Muse server config, run `check`, and restart
 
-1. Add these two lines to your Muse server startup config (for example, `<user-home>/.config/orrery-muse/serve.env`), keeping `ORRERY_MCP_DISABLE_EVENTS=1` and `ORRERY_DOT_RUNTIME_DIR` enabled:
+1. Add these two lines to your Muse server startup settings (environment variables; with autostart, run `autostart on dot` again from that shell), keeping `ORRERY_MCP_DISABLE_EVENTS=1` and `ORRERY_DOT_RUNTIME_DIR` enabled:
 
 ```ini
 ORRERY_MCP_NOTIFY_WEBHOOK_URL=https://<worker>/v1/hooks/custom
@@ -480,11 +392,10 @@ Phase B (Step 2-3 after approval):
      tailscale funnel status
      ```
   3. Stop and unregister the persistent service or isolated `tmux` session:
-     - **WSL2 (`systemd --user`):** `systemctl --user disable --now orrery-muse.service` (remove the unit file and run `systemctl --user daemon-reload` if no longer needed).
-     - **macOS (`launchd`):** `launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.orrery.muse-server.plist"` and delete `~/Library/LaunchAgents/org.orrery.muse-server.plist`.
+     - **Autostart:** `"$PY" -m orrery_chatgpt_mcp.autostart off`. For `orrery-muse.service` or `org.orrery.muse-server` from the earlier template, stop the service and delete its unit or plist.
      - **Isolated `tmux`:** stop `serve` with Ctrl+C and run `tmux -L muse-bridge kill-server` (never omit `-L muse-bridge`).
   4. Verify `serve` has exited and locks are released, then retire the dedicated identity with `"$PY" -m orrery_chatgpt_mcp.dot_binding retire --profile "$STATE_DIR/dot-binding.json"`.
-  5. Manually delete `persistent/<MuseName>.json`, `persistent/<MuseName>.sock`, and `persistent/.<MuseName>.sink.lock` under the runtime directory, and remove `$STATE_DIR` (including `pairing.json`, `dot-create-journal.json` containing raw `registration_token`, local DB, `serve.env`, and `start-muse.sh`) if no longer needed. Also delete the Custom Connector in Meta Muse.
+  5. Manually delete `persistent/<MuseName>.json`, `persistent/<MuseName>.sock`, and `persistent/.<MuseName>.sink.lock` under the runtime directory, and remove `$STATE_DIR` (including `pairing.json`, `dot-create-journal.json` containing raw `registration_token`, and local DB) if no longer needed. Also delete the Custom Connector in Meta Muse.
 
 ### Known limitations
 

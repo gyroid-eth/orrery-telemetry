@@ -14,3 +14,5 @@ To send to bundled Mail in project or instance scope, see [Send MCP instructions
 For manual setup of OpenAI dot integration, see the [dot commander guide](../../docs/dot-commander.en.md).
 
 For manual setup of Meta Muse Custom Connector integration, see the [Meta Muse integration guide](../../docs/muse-connector.en.md).
+
+To start the adapter with the computer, check that it works by hand, stop it, then run `python3 -m orrery_chatgpt_mcp.autostart on chatgpt` in a shell with the same environment variables (`on dot` for dot and Muse). `off` stops and removes it; `status` shows it. [How it behaves](../../docs/muse-connector.en.md#start-with-the-computer-macos-linux-and-wsl2)

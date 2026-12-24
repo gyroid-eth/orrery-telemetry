@@ -14,3 +14,5 @@ Dashboard を更新する前に、同梱 MCP アダプターを先に更新し�
 OpenAI dots を司令塔にした Mail 連携の手動導入は [dot 司令塔ガイド](../../docs/dot-commander.md) を参照してください。
 
 Meta Muse の Custom Connector 連携の手動導入は [Meta Muse 連携ガイド](../../docs/muse-connector.md) を参照してください。
+
+PC と一緒に自動で起動するには、手で起動できるのを確かめて止めた後、同じ環境変数の端末で `python3 -m orrery_chatgpt_mcp.autostart on chatgpt` を実行します（dot と Muse は `on dot`）。止めて外すのは `off`、状態は `status` です。[動作の詳細](../../docs/muse-connector.md#pc-と一緒に自動で起動するmacoslinuxwsl2)
