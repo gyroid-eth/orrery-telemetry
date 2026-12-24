@@ -2788,6 +2788,8 @@ sheet.addEventListener('click',event=>{
  if(line&&line.contains(event.target))return;
  if(!closeDetailAtRest?.())closeAnyOpenDetail();
 });
+// The newest effort choice per agent. The bar is drawn anew while one waits.
+const effortTurns=new Map();
 function wireRuntime(runtime,detail,toast){
  if(runtime.dataset.wired)return;
  runtime.dataset.wired='true';
@@ -2808,24 +2810,24 @@ function wireRuntime(runtime,detail,toast){
   const r=make('div','reader-detail-row');r.setAttribute('role','group');
   r.setAttribute('aria-label',label);r.title=label;r.append(icon(id),body);return r;
  };
- let effortTurn=0;
  const applyEffort=async(value,track)=>{
-  const turn=++effortTurn;
+  const turn=Symbol(),who=name,relay=relayPrefix,epoch=capability?.epoch,newest=()=>effortTurns.get(who)===turn;
+  effortTurns.set(who,turn);
   toast.textContent='Changing effort…';toast.classList.add('on');
   try{
-   if(!capability?.epoch)throw new Error('unavailable');
+   if(!epoch)throw new Error('unavailable');
    // The Cockpit waits up to 12 s for a slow roster, then says so itself.
-   const view=await request('session',{epoch:capability.epoch,action:'view',name},new AbortController(),15000);
-   if(turn!==effortTurn)return;  // A later choice replaced this one before it was sent.
+   const view=await request('session',{epoch,action:'view',name:who},new AbortController(),15000,false,relay);
+   if(!newest())return;  // A later choice replaced this one before it was sent.
    if(!view?.ticket)throw new Error(view?.error||'unavailable');
-   const result=await request('session',{epoch:capability.epoch,action:'effort',
-     ticket:view.ticket,value},new AbortController(),35000);
+   const result=await request('session',{epoch,action:'effort',
+     ticket:view.ticket,value},new AbortController(),35000,false,relay);
    if(result?.ok!==true)throw new Error(result?.error||'unavailable');
-   if(turn===effortTurn)toast.classList.remove('on');
+   if(newest())toast.classList.remove('on');
    // The roster's recorded effort is the only proof the change took effect.
    // Keep the old word until a later poll reads the harness's own footer.
   }catch(error){
-   if(turn!==effortTurn)return;
+   if(!newest())return;
    toast.classList.add('on');toast.textContent=error?.message||'Effort was not changed. Try again.';
    const agentRow=agent()||{};
    const values=Array.isArray(agentRow.efforts)?agentRow.efforts:[];

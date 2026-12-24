@@ -764,7 +764,11 @@ def test_switch_and_effort_wait_for_a_roster_that_takes_12_seconds(page):
     js("effort('ArrowRight');effort('Enter')")
     wait("views.length===1")
     assert js("toast()") == 'Changing effort…'
-    js("effort('ArrowRight');effort('Enter')")  # Chosen again while the first one still waits.
+    # Chosen again while the first one still waits, on a bar that was drawn anew.
+    js("window.old=document.querySelector('.reader-scrubber');document.querySelector('.reader-icon[aria-label=Terminal]').click()")
+    js("document.querySelector('.reader-icon[aria-label=Conversation]').click();document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-scrubber')?.tabIndex===0&&document.querySelector('.reader-scrubber')!==old")
+    js("effort('ArrowRight');effort('ArrowRight');effort('Enter')")
     wait("views.length===2")
     js("answer({ok:true,ticket:'a'.repeat(32)})")
     wait("E.length&&toast()===''")
