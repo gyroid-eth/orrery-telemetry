@@ -8,6 +8,7 @@ import time
 import pytest
 
 from mobile_reader_browser import phone  # noqa: F401
+from test_sticker_attach_browser import IMAGE, attached, choose, uploads
 from test_sticker_swipe_browser import CARD, Deck
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -99,7 +100,7 @@ def test_a_finger_that_moves_or_starts_elsewhere_does_not_answer(phone):  # noqa
 def test_several_answers_wait_for_the_arrow_and_survive_a_swipe(phone):  # noqa: F811
     deck = Deck(phone, detail=ANY)
     deck.rest()
-    assert deck.js(CARD + ".querySelector('.sticker-field button').disabled")
+    assert deck.js(CARD + ".querySelector('.sticker-field [title^=Send]').disabled")
     for n in (3, 2, 1, 2):
         deck.tap(option(n))
     deck.write('docs can wait')
@@ -109,11 +110,10 @@ def test_several_answers_wait_for_the_arrow_and_survive_a_swipe(phone):  # noqa:
     deck.rest()
     checked = f"Array.from({CARD}.querySelectorAll('.sticker-choice'),e=>e.getAttribute('aria-checked'))"
     assert deck.js(checked) == ['true', 'false', 'true', 'false']
-    assert deck.js(CARD + ".querySelector('.sticker-field button').title") == 'Send 2 choices'
+    assert deck.js(CARD + ".querySelector('.sticker-field [title^=Send]').title") == 'Send 2 choices'
     assert deck.js(CARD + ".querySelector('.sticker-picks').textContent") == '2' and deck.js('window.sent.length') == 0
     deck.shot('any')
-    time.sleep(1)  # Chromium drops the click of a tap within about a second of a flick, even on a plain button.
-    deck.tap('.sticker-field button')
+    deck.tap('.sticker-field [title^=Send]')
     deck.wait('window.sent.length===1')
     assert last(deck) == 'Sticker choices\nVoice call fix\n\ndocs can wait'
 
@@ -133,7 +133,7 @@ def test_text_alone_still_answers(phone):  # noqa: F811
     deck = Deck(phone, detail=ONE)
     deck.rest()
     deck.write('neither')
-    deck.tap('.sticker-field button')
+    deck.tap('.sticker-field [title^=Send]')
     deck.wait('window.sent.length===1')
     assert last(deck) == 'neither'
 
@@ -145,8 +145,8 @@ def test_a_choice_that_may_not_have_arrived_is_kept_whole(phone, status):  # noq
     deck.tap(option(1))
     deck.tap(option(4))
     deck.write('soon')
-    deck.tap('.sticker-field button')
-    deck.wait('window.sent.length===1&&!!document.querySelector(".sticker-field button:not(:disabled)")')
+    deck.tap('.sticker-field [title^=Send]')
+    deck.wait('window.sent.length===1&&!!document.querySelector(`.sticker-field [title^=Send]:not(:disabled),[title="Copy reply"]`)')
     if status:
         assert deck.js("document.querySelector('.sticker-field output').textContent") == 'Sticker choices\nNew docs\n\nsoon'
         return
@@ -155,7 +155,7 @@ def test_a_choice_that_may_not_have_arrived_is_kept_whole(phone, status):  # noq
     assert deck.js(CARD + ".querySelector('input').value") == 'soon' and deck.js(CARD + ".querySelector('input').readOnly")
     deck.shot('any-unconfirmed')
     deck.js('window.answer=200')
-    deck.tap('.sticker-field button')
+    deck.tap('.sticker-field [title^=Send]')
     deck.wait("!document.querySelector('.sticker-deck').open")
     assert deck.js('window.sent.length===2&&JSON.stringify(window.sent[0])===JSON.stringify(window.sent[1])')
 
@@ -191,3 +191,76 @@ def test_a_screen_reader_can_press_a_choice(phone):  # noqa: F811
     deck.js(click % (CARD, option(2), y))
     deck.wait('window.sent.length===1')
     assert last(deck) == 'Wait'
+
+
+@pytest.mark.parametrize('detail,words', [(ONE, 'Merge'), (ANY, 'Sticker choices\nVoice call fix')])
+def test_an_image_goes_with_the_chosen_words(phone, detail, words):  # noqa: F811
+    phone[3].update(images=True, files=True)
+    deck = Deck(phone, detail=detail, count=1, answer=0)
+    deck.rest()
+    choose(deck, 'photo', 'layout.png')
+    attached(deck, 1)
+    if detail == ONE:
+        assert not deck.js(CARD + ".querySelector('.sticker-also').hidden")
+        deck.shot('one-image')
+        deck.tap(option(1))
+    else:
+        deck.write('like this')
+        deck.tap(option(1))
+        deck.tap(option(3))
+        deck.shot('any-image')
+        deck.tap('.sticker-field [title^=Send]')
+        words += '\n\nlike this'
+    deck.wait("document.querySelector('.sticker-notice')?.textContent==='Unconfirmed · Retry'")
+    assert deck.js(CARD + ".querySelector('.sticker-choice').disabled")
+    deck.js('window.answer=200')
+    deck.tap('.sticker-field [title^=Send]')
+    deck.wait("!document.querySelector('.sticker-deck').open")
+    assert deck.js('window.sent[0].text') == f'{words}\n\n{IMAGE}'  # The words keep their own lines.
+    assert deck.js('window.sent.length===2&&JSON.stringify(window.sent[0])===JSON.stringify(window.sent[1])')
+    assert uploads(phone) == ['image']
+
+
+def test_a_reply_that_is_too_long_keeps_the_note_and_the_choices(phone):  # noqa: F811
+    phone[3].update(images=True, files=True)
+    deck = Deck(phone, detail=ONE)
+    deck.rest()
+    choose(deck, 'photo', 'layout.png')
+    attached(deck, 1)
+    note = 'x' * deck.js(CARD + ".querySelector('.sticker-field input').maxLength")
+    deck.js("(()=>{const i=%s.querySelector('.sticker-field input');i.value='%s';i.dispatchEvent(new Event('input'))})()" % (CARD, note))
+    for _ in range(2):
+        deck.tap(option(1))
+        deck.wait("document.querySelector('.sticker-notice')?.textContent.startsWith('Too long')")
+        assert deck.js('window.sent.length') == 0
+        assert deck.js(CARD + ".querySelector('.sticker-field input').value") == note
+        assert not deck.js(f"!!{CARD}.querySelector('.is-chosen,.sticker-choice:disabled')")
+
+
+def test_a_tap_soon_after_a_swipe_answers_once(phone):  # noqa: F811
+    deck = Deck(phone, detail=ONE)
+    deck.rest()
+
+    def back(gap):
+        deck.swipe(-150)
+        deck.rest()
+        deck.swipe(150)
+        time.sleep(gap)
+    back(.1)
+    deck.tap(option(1))  # Too soon, with or without Chrome's click.
+    time.sleep(.3)
+    assert deck.js('window.sent.length') == 0
+    back(.5)
+    x, _ = deck.at(option(2))
+    bottom = deck.js(f"{CARD}.querySelector('{option(2)}').getBoundingClientRect().bottom")
+    deck.touch('touchStart', x, bottom - 6)
+    deck.touch('touchEnd')
+    deck.wait("document.activeElement.matches('.sticker-field input')")  # Still the field's.
+    time.sleep(.2)
+    assert deck.js('window.sent.length') == 0
+    deck.js('document.activeElement.blur()')
+    back(.5)
+    deck.tap(option(2))
+    deck.wait('window.sent.length===1')
+    time.sleep(.3)
+    assert deck.js('window.sent.length') == 1 and last(deck) == 'Wait'
