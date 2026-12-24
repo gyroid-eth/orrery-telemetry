@@ -3344,7 +3344,7 @@ claude_prompt_head() {
 # transcript appends, until the first turn ends or the session does.
 claude_watch_initial_task() {
     local child_name="$1" parent_name="$2" token_file="$3" prompt_text="$4"
-    # Off only where nothing real is launched (the test suite sets it).
+    # Off for a model switch, which continues a conversation, and in the test suite.
     [[ "${AGENTSTACK_CHILD_START_CHECK:-1}" == 0 ]] && return 0
     # The watch tells the parent whether the child took up its task. A
     # standalone child has no parent and is not asked to report, so a first

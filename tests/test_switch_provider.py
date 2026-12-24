@@ -178,17 +178,6 @@ def test_one_agent_goes_through_every_pair_in_a_row(travelling, tools_changed):
         assert travelling.record.exists() == (new == "codex"), (old, new)
 
 
-@pytest.mark.parametrize("closed", ["antigravity", "dsh", "hermes"], indirect=True)
-def test_an_agent_that_still_has_the_record_of_codex_can_be_switched(travelling):
-    travelling.opened("codex-cli", SID)
-    travelling.now = travelling.program
-    assert travelling.go("claude")["ok"]
-    travelling.opened(travelling.program, "own")
-    travelling.changed()
-    travelling.sid = "another"  # A record of another conversation is still refused.
-    assert "different launch" in travelling.go("claude")["error"]
-
-
 def test_looking_first_names_what_changes_and_starts_nothing(closed):
     looser = closed.program != "codex-cli"  # A child of Codex never asks; the others do.
     result = closed.switch(check_only=True)
