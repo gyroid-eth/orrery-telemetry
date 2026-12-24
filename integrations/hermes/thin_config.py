@@ -612,6 +612,10 @@ def generate(document):
            'AGENTSTACK_LLM_KEY_FILES': json.dumps([str(state / 'overlay/config.yaml'),
                 str(profile / 'config.yaml'), str(profile / '.env'), str(profile / 'auth.json'),
                 *facts['credential_files'], str(definitions)])}
+    if urlsplit(facts['route']['base_url']).scheme == 'http':
+        # Even literal loopback HTTP can go through an inherited proxy.
+        bypass = (os.getenv('NO_PROXY'), os.getenv('no_proxy'), '127.0.0.1', '::1')
+        env['NO_PROXY'] = env['no_proxy'] = ','.join(dict.fromkeys(filter(None, bypass)))
     if personality:
         # Native personality normally wins over agent.system_prompt. Its
         # official ephemeral override preserves it plus the shared block.

@@ -88,6 +88,7 @@ class ThinConfig(unittest.TestCase):
         self.assertTrue(plan['argv'][3].endswith('-keyless'))
         self.assertNotIn('key_cmd', route)
         self.assertEqual(route['api_key'], 'no-key-required')
+        self.assertFalse({'NO_PROXY', 'no_proxy'} & plan['env'].keys())
         self.assertEqual(config.read(plan['env']['AGENTSTACK_LLM_KEY_DEFINITIONS'])['backends']['hermes'], {})
         self.save(self.profile / 'config.yaml', {'providers': {'other': {
             'api': self.profile_spec['base_url'], 'extra_headers': {'Authorization': 'unrelated'}}}})
@@ -111,6 +112,13 @@ class ThinConfig(unittest.TestCase):
         self.save(self.manifest, self.manifest_data)
         route = config.validate_input(dict(self.document, url_index=0))['route']
         self.assertEqual(route['base_url'], 'http://[::1]:8080/v1')
+        for host in ('127.0.0.1', '[::1]'):
+            with self.subTest(host=host), patch.dict(os.environ, NO_PROXY='internal.example', no_proxy='local.example'):
+                spec['urls'] = [f'http://{host}:8080']
+                self.save(self.manifest, self.manifest_data)
+                env = self.generate(url_index=0)['env']
+                for name in ('NO_PROXY', 'no_proxy'):
+                    self.assertEqual(set(env[name].split(',')), {'internal.example', 'local.example', '127.0.0.1', '::1'})
         for host in ('192.168.1.2', '127.0.0.1.example.org', '127.0.0.1@remote.invalid', 'localhost'):
             spec['urls'] = ['http://' + host]
             self.save(self.manifest, self.manifest_data)
