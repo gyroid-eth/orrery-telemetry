@@ -218,6 +218,8 @@
     return row;
   }
 
+  const left = new Map();
+
   function renderProvider(entry, now, name, asset, mainReading, windows, binding) {
     const section = element('section', 'usage-provider');
     const header = element('div', 'usage-provider-head');
@@ -256,6 +258,7 @@
     const elapsed = Math.max(Date.now() - receivedAt.wall, performance.now() - receivedAt.mono);
     const now = snapshot.server_time + elapsed / 1000;
     const items = [], sections = [], labels = [];
+    left.clear();
     let oldest = Infinity, stale = false;
     for (const entry of snapshot.providers) {
       const [name, asset] = providers[entry.provider];
@@ -265,6 +268,7 @@
         !lowest || window.remaining_percent < lowest.remaining_percent ? window : lowest, null);
       const main = binding || {...entry, state: state(entry, now)};
       const percent = binding?.remaining_percent ?? null;
+      left.set(entry.provider, percent);
       const value = main.state === 'unavailable' ? 'Unavailable'
         : percent !== null ? Math.round(percent) + '%' : usd.format(entry.balance_usd);
       const item = element('span', 'usage-compact');
@@ -367,6 +371,7 @@
     if (performance.now() >= nextRead) refresh();
   }, 15_000);
   window.OrreryMobileUsage = Object.freeze({
+    remaining: provider => left.get(provider) ?? null,
     windowSpanSeconds,
     windowPacePct,
     paceTier,

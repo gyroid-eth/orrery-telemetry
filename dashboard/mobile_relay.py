@@ -577,6 +577,7 @@ def static_assets(root=HERE):
         '/reader_voice.css': (root/'mobile/reader_voice.css', 'text/css; charset=utf-8'),
         '/mobile-session-controls.js': (root/'mobile/session_controls.js', 'text/javascript; charset=utf-8'),
         '/mobile-session-controls.css': (root/'mobile/session_controls.css', 'text/css; charset=utf-8'),
+        '/mobile-model-switch.js': (root/'mobile/model_switch.js', 'text/javascript; charset=utf-8'),
         '/mobile-usage.js': (root/'mobile/usage.js', 'text/javascript; charset=utf-8'),
         '/mobile-workspace.js': (root/'mobile/workspace.js', 'text/javascript; charset=utf-8'),
         '/mobile-workspace.css': (root/'mobile/workspace.css', 'text/css; charset=utf-8'),

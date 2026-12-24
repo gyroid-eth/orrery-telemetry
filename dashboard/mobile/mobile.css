@@ -1643,3 +1643,18 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
  .mobile .sticker-deck[open],.mobile .sticker-pill:not([hidden]){animation:sticker-rise 245ms cubic-bezier(.2,.8,.25,1)}
  @keyframes sticker-rise{from{transform:translateY(38px);opacity:.45}to{transform:none;opacity:1}}
 }
+
+.switch-line{display:flex;align-items:flex-start;gap:8px;padding:6px 4px 8px 10px;color:var(--ink-dim);font:13px/1.45 'IBM Plex Sans',system-ui,sans-serif}
+.switch-line[hidden]{display:none}
+.switch-say{flex:1;min-width:0;overflow-wrap:anywhere}.switch-say b{color:var(--ink);font:13px var(--mono)}
+.switch-warning{color:var(--amber)}
+.switch-kept{max-height:6.5em;margin-top:4px;overflow:auto;color:var(--ink);white-space:pre-wrap;user-select:text;-webkit-user-select:text}
+.mobile .switch-action{flex:none;min-width:44px;min-height:44px;margin:-12px 0;padding:0 10px;border:0;background:none;color:var(--ink-dim);font:inherit}
+.mobile .switch-choose{margin:0;border:1px solid var(--hair);border-radius:10px;color:var(--amber)}
+.switch-line:has(.switch-choose){align-items:center;padding-bottom:12px}
+.switch-spin{flex:none;width:12px;height:12px;margin-top:3px;border:1.5px solid var(--hair);border-top-color:var(--amber);border-radius:50%;animation:switch-spin 1s linear infinite}
+@keyframes switch-spin{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.switch-spin{animation:none}}
+.spawn-switch{display:flex;align-items:center;justify-content:space-between;color:var(--ink-dim);font-size:14px}
+.spawn-switch[hidden],.spawn-model-sheet.is-switching #spawn-role-field{display:none}
+.conversation-switched{margin:14px 0 12px;padding-top:10px;border-top:1px solid var(--hair);color:var(--ink-dim);font:12px var(--mono);text-align:center}

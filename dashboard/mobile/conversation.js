@@ -1993,7 +1993,7 @@ function append(page,replySince){
  if(dropped)syncFileChips();
  groupShellRows();
  regroupTools();
- refreshProfiles();
+ refreshProfiles();markSwitches();
  // An omitted marker belongs to its page's old edge. Only when that edge's
  // messages are dropped at the kept limit does a marker above them go too.
  if(dropped)for(const n of [...list.children]){if(n.dataset?.id!==undefined)break;if(n.className==='conversation-omitted')n.remove();}
@@ -2022,9 +2022,25 @@ function prepend(page,omitted){
  syncFileChips();
  groupShellRows();
  regroupTools();
- refreshProfiles();
+ refreshProfiles();markSwitches();
  list.scrollTop+=list.scrollHeight-before;following=false;savedTop=list.scrollTop;
  loadThumbnails();
+}
+// Where the agent went on with another model: a line above the first message on the new one.
+let carried=false;
+function markSwitches(){
+ list.querySelectorAll(':scope > .conversation-switched').forEach(n=>n.remove());
+ const owner=e=>/^past\.([^.]+)\./.exec(e.id)?.[1]||'';
+ if(!events.some(owner))return;
+ const model=(from,step)=>{
+  for(let at=from,own=owner(events[from]);events[at]&&owner(events[at])===own;at+=step)if(events[at].model)return events[at].model;
+  return '';
+ };
+ events.forEach((e,i)=>{
+  const node=eventRows.get(e.id);if(!node||!i||owner(events[i-1])===owner(e))return;
+  const from=model(i-1,-1),to=model(i,1)||(owner(e)?'':window.OrreryMobileProfile?.forName(name)?.model);
+  if(from&&to)list.insertBefore(make('div','conversation-switched',from+' → '+to),node);
+ });
 }
 function reset(){
  replyMotion()?.finishReplies();matchedSends.clear();
@@ -2053,7 +2069,7 @@ async function poll(){
   if(v.ok!==true){
    // A hidden, stale or changed record also hides any file opened from it;
    // a slow answer is only a delay and leaves it open.
-   if(v.error!=='history_slow'){recordConfirmed=false;lastRecordPoll=null;recordVersion++;dismissReferenceSelection();window.OrreryMobileTerminal?.refreshReference?.();closePreview();stepView?.closeDetails();}showError(v);if(v.error==='history_changed')reset();}
+   if(v.error!=='history_slow'){recordConfirmed=false;lastRecordPoll=null;recordVersion++;dismissReferenceSelection();window.OrreryMobileTerminal?.refreshReference?.();closePreview();stepView?.closeDetails();}showError(v);if(v.error==='history_changed'){carried||=events.length>0;reset();}}
   else{
    recordConfirmed=true;provider=({claude:'Claude',codex:'Codex',dsh:'dsh',hermes:'Hermes',antigravity:'Antigravity'})[v.provider]||'';
    failures=0;slow(false);if(!events.length&&v.omitted===true)list.insertBefore(gap(),list.querySelector(':scope > .conversation-pending'));
@@ -2066,6 +2082,8 @@ async function poll(){
    if(atBottom())setStatus(v.events.length?(v.tail_only?'Latest record · updating':'Read-only record · updating'):'No messages in the record yet.');
    if(v.limited&&!events.length)setStatus('The latest record was shortened.');
    olderButton.hidden=!older||Boolean(olderLoad);
+   // After a model switch the record starts anew. Bring the conversation that was on screen back above it.
+   if(carried&&events.length){carried=false;void loadOlder();}
    selectionReply();window.OrreryMobileTerminal?.refreshReference?.();
   }
   updateReferenceCards();

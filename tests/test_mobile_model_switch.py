@@ -1,0 +1,239 @@
+"""Continuing an agent on another model from the phone, against the private browser fixture."""
+import os
+import time
+
+import pytest
+
+from dashboard.mobile_projection import project_agent
+from dashboard.mobile_spawn import MobileSpawn
+from mobile_reader_browser import phone  # noqa: F401
+from test_mobile_input_question import claude_question
+from test_mobile_spawn import local_catalog
+
+HOOK = """window.S=[];window.roster={act_state:'wait',model:'claude-opus-5-5',provider:'anthropic'};
+  {const real=OrreryMobileProfile.agent;OrreryMobileProfile.agent=name=>{const row=real(name);return row&&{...row,...roster}};
+   const fetched=window.fetch;window.fetch=async(url,options)=>{
+    const body=String(url)==='/view/terminal/session'&&JSON.parse(options.body);
+    if(body?.action!=='switch')return fetched(url,options);
+    S.push(body.value);const reply=value=>new Response(JSON.stringify({contract,epoch:body.epoch,...value}));
+    if(body.value.check_only)return reply({ok:true,seen:'s1',kept:12,total:12,changes:[{code:'no_approval'}]});
+    return new Promise((done,lost)=>{window.finish=value=>done(reply(value));window.lose=()=>lost(new TypeError('gone'))});}}
+  window.said=()=>{const line=document.querySelector('.switch-line');return !line||line.hidden?'':line.innerText.replace(/\\s+/g,' ')};
+  window.kept=()=>document.querySelector('.switch-kept')?.textContent;
+  window.field=()=>document.querySelector('#terminal-text');
+  window.type=text=>{field().value=text;field().dispatchEvent(new Event('input'))};
+  window.press=()=>document.querySelector('#terminal-review').click();0"""
+
+
+@pytest.fixture
+def page(phone):  # noqa: F811
+    _, js, wait, state = phone
+    state['spawn_catalog'] = MobileSpawn(local_catalog, None, None).catalog('fixture', configurable=True)
+    wait("!!document.querySelector('.reader-session-trigger')")
+    js("fetch('/view/terminal').then(r=>r.json()).then(value=>{window.contract=value.contract})")
+    js(HOOK)
+    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+    wait("!document.querySelector('#spawn-switch-use').disabled")
+    assert js("S.length===0&&document.querySelector('#spawn-settings').open&&!document.querySelector('#spawn-sheet').open")
+    js("document.querySelector('#spawn-switch-use').click()")
+    wait("said().includes('messages')")
+    return js, wait
+
+
+session = pytest.mark.parametrize('phone', [{'session': True}], indirect=True)
+
+
+@session
+def test_choice_waits_for_the_message_and_a_failure_gives_the_text_back(page):
+    js, wait = page
+    assert js("said()") == "Next inkling-2-mini (URL 1) All 12 messages go to a local model · No approval prompts ↩"
+    assert js("S[0]") == {'provider': 'strata-epyc', 'model': 'inkling-2-mini', 'harness': 'hermes', 'url_index': 0,
+                          'check_only': True}
+    js("type('Next step');press()")
+    wait("S.length===2")
+    assert js("S[1].message==='Next step'&&S[1].seen==='s1'&&!('check_only' in S[1])&&field().value===''&&said().startsWith('Switching to inkling-2-mini (URL 1), 0:0')")
+    js("type('One more thing');press()")
+    assert js("S.length===2&&field().value==='One more thing'")
+    js("finish({ok:false,error:'It is back on its earlier conversation'})")
+    wait("said().startsWith('It is back on its earlier conversation')")
+    assert js("field().value") == 'Next step\n\nOne more thing'
+
+
+@session
+def test_message_during_a_reply_waits_and_can_be_taken_back(page):
+    js, wait = page
+    js("roster.act_state='work';type('After that');press()")
+    assert js("S.length===1&&said().includes('After this reply, all 12 messages')")
+    js("document.querySelector('.switch-action').click()")
+    assert js("said()===''&&field().value==='After that'&&S.length===1")
+
+
+@session
+def test_lost_answer_is_settled_by_the_roster(page):
+    js, wait = page
+    assert js("field().placeholder==='Continue'&&!document.querySelector('#terminal-review').disabled")
+    js("press()")
+    wait("S.length===2")
+    js("lose()")
+    assert js("new Promise(done=>setTimeout(()=>done(said().startsWith('Switching to')),300))")
+    js("roster.model='inkling-2-mini'")
+    wait("said()===''")
+    assert js("S.length") == 2
+
+
+@session
+def test_lost_answer_never_proves_that_a_message_arrived(page):
+    js, wait = page
+    js("type('Next step');press()")
+    wait("S.length===2")
+    js("lose();roster.model='inkling-2-mini'")
+    wait("said().startsWith('Could not confirm the switch')")
+    assert js("S.length===2&&field().value==='Next step'")
+    js("roster.model='claude-opus-5-5'")
+    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+    wait("!document.querySelector('#spawn-switch-use').disabled")
+    js("document.querySelector('#spawn-switch-use').click()")
+    wait("said().includes('messages')")
+    js("press()")
+    wait("!!document.querySelector('.terminal-confirm')||S.filter(value=>value.message).length>1")
+    assert js("S.filter(value=>value.message).length") == 1
+    js("document.querySelector('.terminal-confirm').click()")
+    wait("S.filter(value=>value.message).length===2")
+
+
+@session
+def test_a_longer_conversation_is_sent_once_more(page):
+    js, wait = page
+    js("type('Next step');press()")
+    wait("S.length===2")
+    js("finish({ok:false,error:'More messages now',count_only:true,seen:'s2'})")
+    wait("S.length===3")
+    assert js("S[2].seen==='s2'&&S[2].message==='Next step'&&said().startsWith('Switching to')")
+    js("finish({ok:false,error:'The session changed'})")
+    wait("said().startsWith('The session changed')")
+    assert js("S.length===3&&field().value==='Next step'")
+
+
+@session
+def test_an_option_answers_the_question_and_does_not_switch(phone, page):  # noqa: F811
+    js, wait = page
+    state = phone[3]
+    state['question'] = claude_question(dict(id=1, label='Option A'), dict(id=2, label='Option B'))
+    wait("document.querySelectorAll('.reader-question-choice').length===2", timeout=10)
+    js("document.querySelector('.reader-question-choice[data-choice=\"1\"]').click()")
+    wait("document.body.textContent.includes('Answer this question?')")
+    assert js("S.length") == 1
+
+
+@session
+def test_a_waiting_message_is_kept_when_choosing_again(page):
+    js, wait = page
+    js("roster.act_state='work';type('After that');press()")
+    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+    assert js("document.querySelector('#spawn-settings').open") is False
+    js("roster.act_state='wait'")
+    wait("S.length===2")
+    assert js("S[1].message") == 'After that'
+
+
+@session
+def test_a_reload_returns_the_waiting_message_without_sending_it(page):
+    js, wait = page
+    js("roster.act_state='work';type('After that');press()")
+    js("window.before=true;setTimeout(()=>location.reload(),0)")
+    wait("!window.before&&document.querySelector('.switch-line')?.textContent.startsWith('The page was reloaded')", timeout=15)
+    js(HOOK)
+    wait("kept()==='After that'")
+    assert js("new Promise(done=>setTimeout(()=>done(S.length+field().value),1500))") == '0'
+
+
+@session
+def test_after_a_failure_another_pane_gets_the_text_only_to_copy(phone, page):  # noqa: F811
+    js, wait = page
+    js("type('Next step');press()")
+    wait("S.length===2")
+    js("finish({ok:false,error:'Codex could not start'})")
+    wait("field().value==='Next step'&&!kept()")
+    phone[3]['targets'] = [dict(choice='another-choice', name='SampleAgent', pane_label='Window 0 · pane 0', revision='another-revision')]
+    js("OrreryMobileTerminal.open('SampleAgent')")
+    wait("kept()==='Next step'&&!field().disabled")
+    assert js("new Promise(done=>setTimeout(()=>done(field().value),1300))") == ''
+    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+    assert js("document.querySelector('#spawn-settings').open") is False and js("kept()") == 'Next step'
+    js("[...document.querySelectorAll('.switch-action')].at(-1).click()")
+    wait("!kept()&&said()===''")
+
+
+@session
+def test_only_dismissing_removes_the_text_kept_to_copy(phone, page):  # noqa: F811
+    js, wait = page
+    js("type('Go on');press()")
+    wait("S.length===2")
+    js("OrreryMobileTerminal.open('SampleAgent')")
+    wait("said().startsWith('Switching to')&&!field().disabled")
+    js("finish({ok:false,error:'Codex could not start'})")
+    wait("kept()==='Go on'&&field().value===''")
+    js("type('Go on is wrong');press()")
+    wait("!!document.querySelector('.terminal-confirm')")
+    js("document.querySelector('.terminal-confirm').click()")
+    wait("document.body.textContent.includes('Sent to terminal')||!!document.querySelector('.reader-receipt.accepted')")
+    assert js("new Promise(done=>setTimeout(()=>done(kept()),1300))") == 'Go on'
+    js("[...document.querySelectorAll('.switch-action')].at(-1).click()")
+    wait("!kept()&&said()===''")
+
+
+@session
+def test_a_reconnect_does_not_add_the_returned_text_again(phone, page):  # noqa: F811
+    js, wait = page
+    js("type('Next step');press()")
+    wait("S.length===2")
+    js("finish({ok:false,error:'Codex could not start'})")
+    wait("field().value==='Next step'")
+    state = phone[3]
+    before = len([1 for operation, _ in state['calls'] if operation == 'targets'])
+    state['preview_error'] = True
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline and len([1 for operation, _ in state['calls'] if operation == 'targets']) == before:
+        time.sleep(.1)
+    assert len([1 for operation, _ in state['calls'] if operation == 'targets']) > before
+    state['preview_error'] = False
+    assert js("new Promise(done=>setTimeout(()=>done(field().value),2500))") == 'Next step'
+
+
+@session
+def test_a_waiting_switch_goes_on_while_another_agent_is_open(page):
+    js, wait = page
+    js("roster.act_state='work';type('After that');press();OrreryMobileTerminal.open('OtherAgent')")
+    wait("OrreryMobileTerminal.current()==='OtherAgent'&&!!field()")
+    js("roster.act_state='wait'")
+    wait("S.length===2")
+    assert js("S[1].message==='After that'&&OrreryMobileTerminal.current()==='OtherAgent'")
+    js("finish({ok:false,error:'Codex could not start'})")
+    assert js("new Promise(done=>setTimeout(()=>done(field().value+said()),300))") == ''
+    js("OrreryMobileTerminal.open('SampleAgent')")
+    wait("said().startsWith('Codex could not start')&&kept()==='After that'&&field().value===''")
+    assert js("S.length") == 2
+
+
+def test_demo_covers_the_line_between_two_models(phone):  # noqa: F811
+    if not os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):
+        pytest.skip('paired desktop scripts required')
+    _, js, wait, state = phone
+    state['events'] = [dict(id='past.1.a', kind='text', role='assistant', model='Orchid-7b', text='Before', ts='2026-01-01T08:45:00Z'),
+                       dict(id='b', kind='text', role='assistant', model='gpt-6.2-sol', text='After', ts='2026-01-01T08:46:00Z')]
+    line = "document.querySelector('.conversation-switched')?.textContent"
+    wait(line + "==='Orchid-7b → gpt-6.2-sol'", timeout=15)
+    state['demo'] = dict(version=1, supported=True, on=True, words=['Orchid'], identity=dict(users=['mira'], hosts=['mira-node']))
+    js('OrreryMobileDemo.refresh()')
+    wait(line + "==='******-7b → gpt-6.2-sol'")
+
+
+def test_only_a_usage_limit_is_marked_for_the_phone():
+    row = dict(name='SampleAgent', running=True, category='agent', act_state='stalled', stall_reason_code='usage_limit')
+    assert project_agent(row)['usage_limit'] is True
+    assert 'usage_limit' not in project_agent({**row, 'stall_reason_code': 'unknown'})
+    assert 'usage_limit' not in project_agent({**row, 'act_state': 'wait'})

@@ -14,6 +14,7 @@
   const folderStatus = $('spawn-folder-status'), folderUse = $('spawn-folder-use'), folderRetry = $('spawn-folder-retry');
   const folderLocations = $('spawn-folder-locations'), folderTrail = $('spawn-folder-trail');
   const folderSearchField = $('spawn-folder-search-field');
+  const switchFoot = $('spawn-switch'), switchUse = $('spawn-switch-use');
   const settings = $('spawn-settings'), modelChip = $('spawn-model-chip');
   const modelName = $('spawn-model-name'), effortMark = $('spawn-model-effort');
   const computer = $('spawn-computer'), browser = $('spawn-browser');
@@ -171,6 +172,7 @@
   let catalog, route, selection, receipt = '', submitting = false, timer = 0, catalogRequest;
   let folderBrowse, folderMatches, folderRequest, folderTimer, folderRetryAction;
   let folderRootsOpen = false;
+  let picking = null;
   let machines = [], machineSlug = '', launchMachine = '', lastResult = null;
 
   try {
@@ -294,7 +296,7 @@
       closeFolderPicker();
       if (computerMenu.matches(':popover-open')) computerMenu.hidePopover();
       if (browserMenu.matches(':popover-open')) browserMenu.hidePopover();
-      if (settings.open) settings.close();
+      if (settings.open && !picking) settings.close();
       for (const control of selects.values()) control?.close();
       dismissToolHelp();
     }
@@ -643,6 +645,7 @@
         destination.hidden = !message;
       }
     }
+    if (picking) paintSwitchChoice(next, item);
     reviewButton.disabled = !task.value.trim() || !next || next.launch_blocked || !chosenFolder()
       || (next.effort_required && !effort.value)
       || (browserMode === 'personal' && personalBrowserStatus(next)?.unavailable === true)
@@ -999,13 +1002,13 @@
     const targetMachine = machineSlug;
     try {
       const next = await request(machinePrefix(targetMachine), {signal:controller.signal});
-      if (catalogRequest !== controller || !sheet.open || targetMachine !== machineSlug) return;
+      if (catalogRequest !== controller || !(sheet.open || picking) || targetMachine !== machineSlug) return;
       if (!next.models?.length || !next.directories?.length) {
         show('result', 'No available models or launch directories.');
         resultButton('Retry', loadCatalog);
         return;
       }
-      const previousModel = catalog ? selectedModel() : undefined;
+      const previousModel = catalog && !picking ? selectedModel() : undefined;
       const previousDir = catalog ? chosenFolder()?.path : undefined;
       catalog = {...next, machine:targetMachine};
       paintEgoReason();
@@ -1017,7 +1020,7 @@
         && item.model === previousModel.model && item.url_index === previousModel.url_index);
       const restoreDir = previousDir && [...folderChoices.values()].find(item => item.path === previousDir);
       buildModelGroups();
-      const defaultProvider = providerFor(catalog.models.find(item => item.default) ?? catalog.models[0]);
+      const defaultProvider = modelGroups.has(picking?.family) ? picking.family : providerFor(catalog.models.find(item => item.default) ?? catalog.models[0]);
       modelIndex = restoreModel >= 0 ? restoreModel : defaultModelFor(modelGroups.get(defaultProvider));
       if (restoreDir) directory.value = String(restoreDir.index);
       renderProviders();
@@ -1027,6 +1030,10 @@
       updateModel();
       show('editor');
     } catch (error) {
+      if (picking && catalogRequest === controller) {
+        modelNotice.textContent = 'Models are unavailable right now.';
+        modelNotice.hidden = false;
+      }
       if (catalogRequest !== controller || !sheet.open) return;
       const disabled = error.message === 'launch_disabled';
       if (disabled) entry.hidden = true;
@@ -1191,7 +1198,7 @@
   });
   function positionModelSheet() {
     if (!settings.open) return;
-    const anchor = modelChip.getBoundingClientRect();
+    const anchor = (picking?.anchor || modelChip).getBoundingClientRect();
     const {width, height} = settings.getBoundingClientRect();
     const viewport = window.visualViewport;
     const visibleLeft = viewport?.offsetLeft ?? 0;
@@ -1234,13 +1241,50 @@
     const {left, right, top, bottom} = settings.getBoundingClientRect();
     if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) settings.close();
   });
+  /* The same model sheet, opened for an agent that is already running. Only Use keeps the choice. */
+  function paintSwitchChoice(next, item) {
+    const key = item && providerFor(item);
+    const left = machineSlug ? null : window.OrreryMobileUsage?.remaining({gemini:'antigravity', deepseek:'dsh'}[key] || key);
+    switchFoot.firstElementChild.textContent = Number.isFinite(left) ? Math.round(left) + '% left' : '';
+    switchUse.disabled = !next || next.launch_blocked || next.effort_required && !effort.value;
+  }
+  function pickModel(options) {
+    if (sheet.open || settings.open) return;
+    picking = {...options, saved:[catalog, modelIndex, machineSlug]};
+    machineSlug = options.machine || '';
+    catalog = undefined;
+    providerTabs.replaceChildren();
+    modelList.replaceChildren();
+    modelNotice.hidden = true;
+    switchUse.disabled = true;
+    switchFoot.hidden = false;
+    settings.classList.add('is-switching');
+    settings.showModal();
+    resizeLaunch();
+    positionModelSheet();
+    loadCatalog();
+  }
+  switchUse.onclick = () => {
+    const item = selectedModel(), next = chosenRoute(), {choose} = picking;
+    settings.close();
+    choose({label:modelLabel(item), family:providerFor(item), value:{provider:item.provider, model:item.model, harness:next.id,
+      ...(effort.value ? {effort:effort.value} : {}), ...(Number.isInteger(item.url_index) ? {url_index:item.url_index} : {})}});
+  };
+  window.OrreryMobileModelPicker = Object.freeze({open:pickModel});
   settings.addEventListener('close', () => {
+    if (picking) {
+      catalogRequest?.abort();
+      [catalog, modelIndex, machineSlug] = picking.saved;
+      picking = null;
+      switchFoot.hidden = true;
+      settings.classList.remove('is-switching');
+    }
     selects.get(harness)?.close();
     modelChip.setAttribute('aria-expanded', 'false');
     if (sheet.open && !editor.hidden) modelChip.focus({preventScroll:true});
   });
   function resizeLaunch() {
-    if (!sheet.open) return;
+    if (!sheet.open && !settings.open) return;
     const viewport = window.visualViewport;
     const height = viewport?.height ?? innerHeight;
     const bottom = Math.max(0, innerHeight - height - (viewport?.offsetTop ?? 0));
