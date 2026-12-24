@@ -6,7 +6,7 @@ if(location.pathname!=='/')return;
 const make=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls;if(text!=null)e.textContent=text;return e;};
 const icons={note:'M4 4h16v11l-5 5H4zM15 20v-5h5M8 9h8M8 13h3',down:'M5 9l7 7 7-7',
  close:'M6 6l12 12M6 18L18 6',send:'M12 20V4M5 11l7-7 7 7',back:'M15 5l-7 7 7 7',
- next:'M9 5l7 7-7 7',file:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',copy:'M9 9h11v11H9zM5 15H4V4h11v1',reader:'M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3zM12 7v14',list:'M4 6h16M4 12h16M4 18h16'};
+ next:'M9 5l7 7-7 7',file:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',copy:'M9 9h11v11H9zM5 15H4V4h11v1',reader:'M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3zM12 7v14',list:'M4 6h16M4 12h16M4 18h16',clip:'M9 13.8l6.3-6.3a2.1 2.1 0 0 1 3 3l-8 8a4 4 0 1 1-5.7-5.7l8.2-8.2a2.8 2.8 0 0 1 4 0'};
 function button(icon,label,fn){
  const el=make('button','sticker-action');el.type='button';el.title=label;el.setAttribute('aria-label',label);
  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
@@ -118,6 +118,7 @@ function forget(s){
  const prefix=JSON.stringify([s.name,s.origin_instance])+':';
  for(const map of [drafts,operations,results])for(const id of map.keys())if(id.startsWith(prefix))map.delete(id);
  for(const [id,file] of files)if(file.source===s)closeFile(id);
+ for(const id of parcels.keys())if(id.startsWith(prefix))unpack(id);
  if(selected?.startsWith(prefix))selected=null;
 }
 /* A relay from another release may send another shape. Drop the file, never the sticker. */
@@ -154,7 +155,7 @@ function valid(row){return row&&/^[a-f0-9]{32}$/.test(row.key)&&Number.isSafeInt
  &&typeof row.question==='string'&&row.question.length<=240&&(!row.detail||typeof row.detail==='string'&&row.detail.length<=480);}
 /* A written reply outlives its sticker, which its sender may close first. A row past the page read is only unlisted. */
 function keep(s,listed,before){
- return listed.concat(s.rows.filter(old=>drafts.get(old.uid)?.trim()&&!listed.some(r=>r.uid===old.uid))
+ return listed.concat(s.rows.filter(old=>written(old.uid)&&!listed.some(r=>r.uid===old.uid))
   .map(r=>({...r,closed:r.closed||before==null||r.revision>=before})));
 }
 async function read(s,more=false){
@@ -232,7 +233,7 @@ async function open(){
 }
 function remove(r){
  const all=rows(),at=all.findIndex(x=>x.uid===r.uid);
- drafts.delete(r.uid);results.delete(r.uid);operations.delete(r.uid+'reply');closeFile(r.uid);
+ drafts.delete(r.uid);results.delete(r.uid);unpack(r.uid);operations.delete(r.uid+'reply');closeFile(r.uid);
  if(!selected||selected===r.uid)selected=(all[at+1]||all[at-1])?.uid;
  r.source.rows=r.source.rows.filter(x=>x.uid!==r.uid);
 }
@@ -241,10 +242,67 @@ function discard(r){
  remove(r);notice='';badge();render();
  if(!total()&&deck.open)deck.close();
 }
+/* Files chosen for a reply. They are stored beside the sender first, and the reply then names them,
+   so words and files travel as one message and a retry never stores them twice. */
+const parcels=new Map();
+const wire=uid=>[drafts.get(uid),...(parcels.get(uid)?.items||[]).map(item=>item.marker)].filter(Boolean).join(' ');
+const written=uid=>Boolean(drafts.get(uid)?.trim()||parcels.get(uid)?.items.length||parcels.get(uid)?.busy);
+function unpack(uid,only){
+ const p=parcels.get(uid);if(!p)return;
+ for(const item of p.items)if(item.url&&(!only||only===item))URL.revokeObjectURL(item.url);
+ if(only){p.items=p.items.filter(item=>item!==only);return;}
+ p.turn?.abort();parcels.delete(uid);
+}
+/* Without files this only asks whether the sender can take any. A choice made meanwhile goes ahead. */
+async function pack(r,chosen,source){
+ const p=parcels.get(r.uid),turn=new AbortController();if(!p||p.busy)return;
+ p.turn?.abort();p.turn=turn;p.busy=chosen?turn:null;p.open=!chosen;p.note=chosen?'Uploading…':'';p.paint();
+ let note='';
+ try{await window.OrreryMobileTerminal.store(r.name,r.source.prefix,turn,chosen||[],source,p.items.length,item=>{p.items.push(item);p.paint();});}
+ catch(error){note=error.message;}
+ if(p.turn!==turn)return;
+ if(note)p.open=false;
+ p.note=note;p.busy=null;p.paint();
+}
+function parcel(r,frozen,changed){
+ if(!parcels.has(r.uid))parcels.set(r.uid,{items:[],open:false,busy:null,note:''});
+ const p=parcels.get(r.uid),box=make('div','sticker-parcel');
+ const add=button('clip','Attach',()=>{if(p.open){p.open=false;p.paint();}else pack(r);});
+ p.paint=()=>{
+  add.disabled=frozen||Boolean(p.busy)||p.items.length>=8;add.setAttribute('aria-expanded',String(p.open));
+  box.replaceChildren();
+  if(p.items.length){
+   const list=make('div','reader-images');list.setAttribute('aria-label','Attachments');box.append(list);
+   for(const item of p.items){
+    const line=make('div','reader-image'),mark=make(item.url?'img':'span',item.url?'reader-image-thumb':'reader-file-mark');
+    if(item.url){mark.src=item.url;mark.alt='';}else mark.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-file"/></svg>';
+    const label=make('span','reader-attachment-label',item.label),drop=button('close','Remove '+item.label,()=>{unpack(r.uid,item);p.paint();});
+    label.title=item.label;drop.classList.add('reader-image-remove');drop.disabled=frozen||Boolean(p.busy);
+    line.append(mark,label,drop);list.append(line);
+   }
+  }
+  if(p.open&&!frozen){
+   const from=make('div','reader-attachment-sources');from.setAttribute('role','group');from.setAttribute('aria-label','Choose an attachment source');
+   for(const [kind,title] of [['photo','Choose a photo'],['file','Choose a file']]){
+    const label=make('label','icon-button'),input=make('input','');label.title=title;
+    label.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-'+kind+'"/></svg>';
+    input.type='file';input.multiple=true;input.setAttribute('aria-label',title);if(kind==='photo')input.accept='image/jpeg,image/png,image/webp';
+    input.onchange=()=>{if(input.files.length)pack(r,Array.from(input.files),kind);};
+    label.append(input);from.append(label);
+   }
+   box.append(from);
+  }
+  if(p.note)box.append(make('p','sticker-notice',p.note));
+  changed();
+ };
+ return {p,add,box};
+}
 async function act(r,action,words){
  if(busy||r.source.stale||r.source.offline||!r.source.writable||sources.get(r.source.name)!==r.source)return;
- if(words)drafts.set(r.uid,words);  // From here on it is a written reply like any other.
- const text=drafts.get(r.uid)||'';
+ if(words&&!written(r.uid))drafts.set(r.uid,words);  // From here on it is a written reply like any other.
+ const text=wire(r.uid);
+ if(parcels.get(r.uid)?.busy)return;
+ if(text.length>2000){results.set(r.uid,'Too long · Shorten the text');render();return;}
  if(action==='reply'&&!text.trim())return;
  const id=r.uid+action;
  if(!operations.has(id))operations.set(id,crypto.randomUUID());
@@ -358,6 +416,7 @@ function card(r,compact){
  input.setAttribute('aria-label','Reply');input.autocomplete='off';input.maxLength=2000;input.value=drafts.get(r.uid)||'';
  let composing=false;
  const note=make('p','sticker-unsent',unsent?'Closed · Not sent':'Unconfirmed · Retry');if(closed)box.append(note);
+ const {p,add,box:pocket}=parcel(r,locked||closed||operations.has(r.uid+'reply'),()=>sync());
  const ok=make('button','sticker-action sticker-ok','OK');ok.type='button';ok.title='Reply OK';ok.setAttribute('aria-label','Reply OK');
  // A finger must go down on this very button while it can be pressed, and stay there. A key must not act in mid-swipe.
  ok.onclick=e=>{
@@ -367,13 +426,13 @@ function card(r,compact){
  };
  if(input.value==='OK'&&operations.has(r.uid+'reply'))ok.classList.add('is-chosen');
  const send=unsent?button('copy','Copy reply',async()=>{
-  try{await navigator.clipboard.writeText(drafts.get(r.uid));note.textContent='Not sent · Copied';}catch{getSelection().selectAllChildren(input);}
+  try{await navigator.clipboard.writeText(wire(r.uid));note.textContent='Not sent · Copied';}catch{getSelection().selectAllChildren(input);}
  }):button('send','Send reply',()=>{if(!composing)act(r,'reply');});
- function sync(){send.disabled=!unsent&&locked||composing||!input.value.trim();ok.disabled=locked||composing||Boolean(input.value);}
+ function sync(){send.disabled=!unsent&&locked||composing||Boolean(p.busy)||!input.value.trim()&&!p.items.length;ok.disabled=locked||composing||Boolean(input.value)||written(r.uid);}
  input.oncompositionstart=()=>{composing=true;sync();};input.oncompositionend=()=>{composing=false;sync();};
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)e.preventDefault();};
  input.oninput=()=>{drafts.set(r.uid,input.value);operations.delete(r.uid+'reply');sync();};
- sync();field.append(input,send);
+ p.paint();field.append(...(closed?[]:[add]),input,send);box.append(pocket);
  const answer=make('div','sticker-answer');if(!closed)answer.append(ok);answer.append(field);box.append(answer);return box;
 }
 function render(){

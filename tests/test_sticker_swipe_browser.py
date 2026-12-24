@@ -133,7 +133,7 @@ def test_a_flick_and_a_swipe_over_ok_never_press_it(phone):  # noqa: F811
     deck.swipe(12, start='.sticker-ok', steps=3)  # Lifted while still over OK.
     deck.swipe(0, -30, start='.sticker-ok')
     deck.rest()
-    deck.swipe(-70, start='.sticker-send,.sticker-field button', steps=4)
+    deck.swipe(-70, start='[title="Send reply"]', steps=4)
     assert deck.question() == 'Question 2?'
     deck.tap('.sticker-ok')  # The next OK came up beneath the finger.
     time.sleep(.2)
@@ -186,7 +186,7 @@ def test_an_ok_that_may_not_have_arrived_stays(phone, status, says):  # noqa: F8
     deck = Deck(phone, count=1, answer=status)
     deck.rest()
     deck.tap('.sticker-ok')
-    deck.wait('window.sent.length===1&&!!document.querySelector(".sticker-field button:not(:disabled)")')
+    deck.wait('window.sent.length===1&&!!document.querySelector(`[title="Send reply"]:not(:disabled),[title="Copy reply"]`)')
     assert deck.js("document.querySelector('.sticker-deck').open")
     if says:
         assert deck.js("document.querySelector('.sticker-unsent').textContent") == says
@@ -195,7 +195,7 @@ def test_an_ok_that_may_not_have_arrived_stays(phone, status, says):  # noqa: F8
         assert deck.js("document.querySelector('.sticker-notice').textContent") == 'Unconfirmed · Retry'
         assert deck.js(CARD + ".querySelector('input').readOnly") and deck.js(CARD + ".querySelector('.sticker-ok').disabled")
         deck.js("window.answer=200")
-        deck.tap('.sticker-field button')
+        deck.tap('[title="Send reply"]')
         deck.wait("!document.querySelector('.sticker-deck').open")
         assert deck.js('window.sent[0].operation_id===window.sent[1].operation_id')
 

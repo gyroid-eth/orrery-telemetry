@@ -613,7 +613,7 @@ eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};',
  assert.equal(card.querySelector('.sticker-grow').textContent,'OrchidAgent · demo-host01/01 09:01');
  assert.equal(card.children[1].textContent,plainRow.question);
  assert.equal(card.children[2].textContent,plainRow.detail);
- const input=card.querySelector('.sticker-field').children[0];
+ const input=card.querySelector('.sticker-field').children[1];
  assert.equal(input.type,'text');
  input.value='Reply with /Users/demo-user';
  input.oninput();
@@ -622,7 +622,7 @@ eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};',
  openReaderBtn.onclick();
  assert.deepStrictEqual(visited,['OrchidAgent@demo-host']);
  await open();
- deck.querySelector('.sticker-field').children[1].onclick();
+ deck.querySelector('.sticker-field').children[2].onclick();
  await new Promise(r=>setTimeout(r,20));
  assert.equal(posted[0][0],'/view/peer-relay/demo-host/view/stickers/reply');
  assert.equal(posted[0][1].text,'Reply with /Users/demo-user');
@@ -641,8 +641,8 @@ eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};',
  await arrive(4);await open();
  const dots=deck.querySelector('.sticker-card');
  assert.equal(dots.querySelector('.sticker-face'),null);
- const reply=dots.querySelector('.sticker-field').children[0];
- reply.value='Yes';reply.oninput();dots.querySelector('.sticker-field').children[1].onclick();
+ const reply=dots.querySelector('.sticker-field').children[1];
+ reply.value='Yes';reply.oninput();dots.querySelector('.sticker-field').children[2].onclick();
  await new Promise(r=>setTimeout(r,20));
  assert.equal(posted[2][1].text,'Yes');
 })().catch(e=>{console.error(e);process.exit(1);});
@@ -670,7 +670,7 @@ global.fetch=async(url,init={})=>{
 eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};','={observe,peers,open,pill,deck,drafts};'));
 (async()=>{
  const {observe,open,pill,deck,drafts}=window.OrreryStickers;
- const wait=()=>new Promise(r=>setTimeout(r,20)),$=c=>deck.querySelector('.'+c),field=()=>$('sticker-field').children;
+ const wait=()=>new Promise(r=>setTimeout(r,20)),$=c=>deck.querySelector('.'+c),field=()=>$('sticker-field').children.filter(e=>e.title!=='Attach');
  const show=async rows=>{open_=rows;observe({origin_instance:origin,revision:++revision,count:rows.length},peer);await wait();};
  const write=text=>{field()[0].value=text;field()[0].oninput();};
  const label=b=>b.attrs['aria-label'];

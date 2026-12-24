@@ -2250,12 +2250,12 @@ function renderAttachments(panel,removable){
  }
  panel.append(list);
 }
-function attachmentType(file,source){
+function attachmentType(file,source,access=attachmentAccess){
  const dot=file.name.lastIndexOf('.');
  const suffix=dot>0?file.name.slice(dot+1).toLowerCase():'';
  const extension=/^[a-z0-9]{1,32}$/.test(suffix)?suffix:'';
- if(attachmentAccess.image&&(imageTypes.includes(file.type)||!file.type&&imageExtensions.includes(extension)))return {kind:'image'};
- if(source==='file'&&attachmentAccess.file)return {kind:'file',format:extension};
+ if(access.image&&(imageTypes.includes(file.type)||!file.type&&imageExtensions.includes(extension)))return {kind:'image'};
+ if(source==='file'&&access.file)return {kind:'file',format:extension};
  return null;
 }
 function flushAttachmentSelection(){
@@ -2272,6 +2272,51 @@ function readAttachment(file,signal){
   reader.onerror=()=>{cleanup();reject(Error('unavailable'));};
   signal.addEventListener('abort',abort,{once:true});reader.readAsDataURL(file);
  });
+}
+const attachmentReasons={
+ image_folder_full:'This workspace already has 50 images. Remove older files before attaching another.',
+ image_too_large:'Choose an image up to 10 MiB.',image_pixels_too_large:'Choose an image up to 24 megapixels.',
+ image_format_unsupported:'Choose a static JPEG, PNG or WebP image.',
+ image_text_too_large:'The image paths and text exceed 4096 bytes. Shorten the text or remove an image.',
+ file_folder_full:'This workspace already has 50 files. Remove older files before attaching another.',
+ file_too_large:'Choose a file up to '+fileLimit+' MiB.',file_empty:'Choose a file that is not empty.',
+ file_format_unsupported:'This Cockpit version cannot save the file. Update Cockpit and try again.',
+ file_text_too_large:'The attachment paths and text exceed 4096 bytes. Shorten the text or remove an attachment.',
+};
+// The Reader and the stickers name a stored file the same way.
+async function storeAttachment(file,type,where,controller,prefix=relayPrefix){
+ const {kind}=type,data=await readAttachment(file,controller.signal);
+ const at=where();  // A resize while reading renews the revision.
+ const result=await request(kind,{...at,...(file.name&&{label:file.name.slice(0,256)}),
+  [kind]:kind==='image'?data:{format:type.format,data}},controller,kind==='image'?30000:90000,false,prefix);
+ if(result.enabled!==true||result.target?.choice!==at.choice||result.target?.revision!==at.revision||
+  typeof result.path!=='string'||!result.path.startsWith('/'))throw Error('unavailable');
+ return '['+kind+": '"+result.path.replaceAll("'","'\\''")+"']";
+}
+// For a reply written outside the Reader. Without files it only tells whether they could be stored.
+async function store(agent,prefix,controller,files,source,held,added){
+ const stop=text=>{throw Object.assign(Error(text),{shown:true});};
+ try{
+  const ask=(operation,body)=>request(operation,body,controller,10000,false,prefix),{epoch}=await ask('',null);
+  const {targets}=await ask('targets',{epoch,name:agent});
+  if(targets.length!==1)throw Error('unavailable');
+  const {target:{choice,revision}}=await ask('preview',{epoch,choice:targets[0].choice}),at={epoch,choice,revision},access={};
+  await Promise.all(['image','file'].map(async k=>{access[k]=(await ask(k,{...at,[k]:null})).enabled===true;}));
+  if(!access.image&&!access.file)throw Error('unavailable');
+  if(held+files.length>8)stop('Attach up to 8 items per reply.');
+  const typed=files.map(file=>({file,type:attachmentType(file,source,access)}));
+  for(const {file,type} of typed){
+   if(!type)stop('Choose a JPEG, PNG or WebP image.');
+   const limit=type.kind==='image'?10:fileLimit;
+   if(!file.size||file.size>limit*1024*1024)stop(file.name+(file.size?' exceeds '+limit+' MiB.':' is empty.'));
+  }
+  for(const {file,type} of typed){
+   const marker=await storeAttachment(file,type,()=>at,controller,prefix);
+   added({marker,label:file.name,url:type.kind==='image'?URL.createObjectURL(file):null});
+  }
+ }catch(error){
+  throw Error(attachmentReasons[error.message]||(error.shown?error.message:'Files cannot be attached to this agent now. Text still works.'));
+ }
 }
 async function uploadAttachments(files,source){
  const selected=Array.from(files||[]);
@@ -2296,15 +2341,8 @@ async function uploadAttachments(files,source){
    if(g!==generation||controller.signal.aborted)return;
    kind=type.kind;
    message='Uploading '+(kind==='image'?'image ':'file ')+(index+1)+' of '+typed.length+'…';render();
-   const data=await readAttachment(file,controller.signal);
-   if(g!==generation||controller.signal.aborted)return;
-   const t=target,result=await request(kind,{epoch:capability.epoch,choice:t.choice,revision:t.revision,
-    ...(file.name&&{label:file.name.slice(0,256)}),
-    [kind]:kind==='image'?data:{format:type.format,data}},controller,kind==='image'?30000:90000);
+   const marker=await storeAttachment(file,type,()=>({epoch:capability.epoch,choice:target.choice,revision:target.revision}),controller);
    if(g!==generation||!sheet.open||document.hidden)return;
-   if(result.enabled!==true||result.target?.choice!==t.choice||result.target?.revision!==t.revision||
-    typeof result.path!=='string'||!result.path.startsWith('/'))throw Error('unavailable');
-   const quoted="'"+result.path.replaceAll("'","'\\''")+"'",marker='['+kind+': '+quoted+']';
    const draft=[draftText(),marker].filter(Boolean).join(' ');
    if(!validText(draft)||!validText(inputText(draft)))throw Error(kind+'_text_too_large');
    attachments.push({kind,marker,label:file.name,file,url:kind==='image'?URL.createObjectURL(file):null});
@@ -2312,19 +2350,9 @@ async function uploadAttachments(files,source){
   message='';attachmentLost=false;
  }catch(error){
   if(g===generation){
-   const reasons={
-    image_folder_full:'This workspace already has 50 images. Remove older files before attaching another.',
-    image_too_large:'Choose an image up to 10 MiB.',image_pixels_too_large:'Choose an image up to 24 megapixels.',
-    image_format_unsupported:'Choose a static JPEG, PNG or WebP image.',
-    image_text_too_large:'The image paths and text exceed 4096 bytes. Shorten the text or remove an image.',
-    file_folder_full:'This workspace already has 50 files. Remove older files before attaching another.',
-    file_too_large:'Choose a file up to '+fileLimit+' MiB.',file_empty:'Choose a file that is not empty.',
-    file_format_unsupported:'This Cockpit version cannot save the file. Update Cockpit and try again.',
-    file_text_too_large:'The attachment paths and text exceed 4096 bytes. Shorten the text or remove an attachment.',
-   };
    const noun=includesFiles?' attachment(s)':' image(s)';
    const failed=kind==='image'?'Image':'File';
-   message=(attachments.length?attachments.length+noun+' attached. ':'')+(reasons[error.message]||failed+' could not be saved. No input was sent. Choose the file again.');
+   message=(attachments.length?attachments.length+noun+' attached. ':'')+(attachmentReasons[error.message]||failed+' could not be saved. No input was sent. Choose the file again.');
   }
  }finally{if(g===generation&&attachmentController===controller){attachmentController=null;render();}}
 }
@@ -3462,7 +3490,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)pauseView()
 // Read the roster now: the Reader opens from a fresh one, never from the last.
 window.addEventListener('hashchange',()=>{if(/^#notify=/.test(window.location.hash))window.OrreryMobileAgents?.refresh();});
 window.addEventListener('pagehide',()=>{rememberView();close(true,true);},true);
-window.OrreryMobileTerminal={open,close,dismissLayer,handlesBack:()=>sheet.open&&backEntry,layers,current:()=>name,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,refreshReference,refreshAgent:()=>{q('.reader-input-bar')?.refreshPrimary?.();sendOptions?.refresh();},canReference:()=>phase==='editing'&&tab==='conversation'&&previewOK&&!!target,
+window.OrreryMobileTerminal={open,close,store,dismissLayer,handlesBack:()=>sheet.open&&backEntry,layers,current:()=>name,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,refreshReference,refreshAgent:()=>{q('.reader-input-bar')?.refreshPrimary?.();sendOptions?.refresh();},canReference:()=>phase==='editing'&&tab==='conversation'&&previewOK&&!!target,
  stopVoice:()=>voice?.close(),canLeave:()=>!busy()&&phase!=='unknown'&&!attachmentController};entries();
 const historyChecked=window.OrreryMobileConversation?window.OrreryMobileConversation.enabled():Promise.resolve(false);
 historyChecked.then(value=>{if(value!==true)return;history=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=enabled?'History · Terminal':'History enabled';entries();});
