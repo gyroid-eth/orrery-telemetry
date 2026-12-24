@@ -209,7 +209,10 @@ def catalog_validator():
 """)
     together = threading.Barrier(len(names), timeout=5)
 
-    def inventories(config, key):
+    waits = []
+
+    def inventories(config, key, **limit):
+        waits.append(limit)
         together.wait()  # A connection asked only after another answered breaks this.
         return [{'url_index': 0, 'reason': None, 'models': [
             {'id': config['urls'][0].split('/')[2], 'display_name': 'M', 'available': True, 'model_state': 'loaded'}]}]
@@ -224,9 +227,14 @@ def catalog_validator():
     rows = catalog.discover_catalog(static, manifest, mode='legacy')
     assert [(row['id'], [m['id'] for m in row['models']]) for row in rows] == [
         (name, [f'{name}.invalid']) for name in sorted(names)]
-    assert checks.read_text() == 'x'
+    assert checks.read_text() == 'x' and waits == [{}] * 3
     # Nothing is remembered: the next request checks the changed file again.
     runtime.write_text('evil')
     rows = catalog.discover_catalog(static, manifest, mode='legacy')
     assert [row['model_error'] for row in rows] == ['invalid_runtime'] * 3
     assert not any(row['models'] for row in rows) and len(checks.read_text()) > 1
+    # A switch asks the same way, but outlasts a short stall.
+    runtime.write_text('good')
+    waits.clear()
+    assert [row['model_error'] for row in catalog.discover_catalog(static, manifest, mode='legacy', chosen=True)] == [None] * 3
+    assert waits == [{'timeout': models.CHOSEN_HTTP_TIMEOUT}] * 3

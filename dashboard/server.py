@@ -13380,6 +13380,20 @@ def _apply_native_effort(session, kind, value, expected):
             "revision": written["revision"]}
 
 
+def _ask_model_servers(provider):
+    """One provider's models for a switch, or which of its servers did not answer."""
+    catalog = _standard_catalog_module().discover_catalog(
+        [row for row in _spawn_catalog_providers() if row["id"] == provider],
+        os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), mode="legacy", chosen=True)
+    models = [model for row in catalog for model in row.get("models") or ()]
+    silent = [f"url_index {end['url_index']}" for row in catalog for end in row.get("endpoints") or ()
+              if end["reason"] == "model_discovery_failed"]
+    if not silent and not any(row.get("model_error") == "model_discovery_failed" for row in catalog):
+        return models, None
+    return models, (f"{catalog[0].get('label') or provider} did not return its model list"
+                    + (f" ({', '.join(silent)})" if silent else "") + ". Try again")
+
+
 def _launch_model_choice(session, state, document, model, effort=None, url_key=None):
     """Check a stopped agent's next model exactly as New agent does, without launching."""
     program = state["program"]
@@ -13389,10 +13403,10 @@ def _launch_model_choice(session, state, document, model, effort=None, url_key=N
     if native:
         fields.update(provider=document["backend_id"], harness=program, dir=document["cwd"])
         # A Local model lives on a server: stay on the current one if it has the model.
-        catalog = _standard_catalog_module().discover_catalog(
-            _spawn_catalog_providers(), os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), mode="legacy")
-        rows = [row for provider in catalog if provider.get("id") == fields["provider"]
-                for row in provider.get("models") or [] if row.get("id") == model and row.get("url_key")]
+        models, silent = _ask_model_servers(fields["provider"])
+        if silent and not any(row["id"] == model for row in models):
+            raise ValueError(silent)
+        rows = [row for row in models if row["id"] == model and row.get("url_key")]
         if rows:
             row = next((row for row in rows if row["url_key"] == (url_key or document.get("url_key"))), rows[0])
             fields.update(url_index=row["url_index"], url_key=row["url_key"])
@@ -15949,10 +15963,8 @@ def _switch_plan(body, row, registration, live):
     home = document.get("backend_id") or ("gemini" if program == "antigravity" else "codex" if program in _CODEX_PROGRAMS else "claude")
     same = home == body["provider"] and (not document or body.get("harness") == program) and body.get("dsh_approval_mode", approval) == approval
     # A Local server has to be asked what it has, but not again once the agent is closed: the check has chosen the server.
-    models = [] if body["provider"] in ("claude", "codex", "gemini") or "url_key" in body and body.get("check_only") is not True else [
-        model for row in _standard_catalog_module().discover_catalog(
-            [row for row in _spawn_catalog_providers() if row["id"] == body["provider"]],
-            os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), mode="legacy") for model in row.get("models", ())]
+    models, silent = ([], None) if body["provider"] in ("claude", "codex", "gemini") or "url_key" in body and body.get(
+        "check_only") is not True else _ask_model_servers(body["provider"])
     # A phone is told only which server it is (url_index), not that server's key.
     known = "url_key" if "url_key" in body else "url_index"
     rows = [model for model in models if model["id"] == body["model"]]
@@ -15960,6 +15972,8 @@ def _switch_plan(body, row, registration, live):
     if known not in body and len(servers) > 1:
         raise ValueError(f"More than one server has this model. Add --url-index {' or '.join(map(str, servers))}")
     chosen = next((row for row in rows if known not in body or row.get(known) == body[known]), {})
+    if silent and not chosen:
+        raise ValueError(silent)
     launch = {**{key: item for key in ("provider", "harness", "model", "effort", "url_index", "url_key", "dsh_approval_mode")
                  if (item := body.get(key, chosen.get(key) if key in ("url_index", "url_key") else None)) is not None},
               **({"parent": parent} if parent else {"standalone": True}), "task": body.get("task") or "-",

@@ -19,7 +19,8 @@ DEFAULT_CONTEXT = 64000
 UNLOADED_CONTEXT = 32768
 DEFAULT_OUTPUT = 65536
 MAX_RESPONSE_BYTES = 1024 * 1024
-HTTP_TIMEOUT = 3
+HTTP_TIMEOUT = 3  # The picker asks every server and shows the rest without a slow one.
+CHOSEN_HTTP_TIMEOUT = 8  # A launch or switch needs this server, so outlast a short stall.
 MAX_PARALLEL = 2
 MAX_INPUT_MODALITIES = 32
 _declared_efforts = runpy.run_path(str(Path(__file__).with_name('native_connections.py')))['declared_efforts']
@@ -166,7 +167,7 @@ class _NoRedirect(HTTPRedirectHandler):
         raise ValueError('model_discovery_failed')
 
 
-def model_payload(endpoint, key=None, *, user_agent=None):
+def model_payload(endpoint, key=None, *, user_agent=None, timeout=HTTP_TIMEOUT):
     """Read a bounded model inventory without redirects or environment proxies."""
     if key is not None and (not isinstance(key, str) or not key or any(ord(c) < 32 or ord(c) == 127 for c in key)):
         raise ValueError('credential_unavailable')
@@ -178,12 +179,12 @@ def model_payload(endpoint, key=None, *, user_agent=None):
     request = Request(endpoint, headers=headers)
     started = time.monotonic()
     try:
-        with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=HTTP_TIMEOUT) as response:
+        with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=timeout) as response:
             chunks, size = [], 0
             while True:
                 chunk = response.read1(min(65536, MAX_RESPONSE_BYTES + 1 - size))
                 size += len(chunk)
-                if size > MAX_RESPONSE_BYTES or time.monotonic() - started > HTTP_TIMEOUT:
+                if size > MAX_RESPONSE_BYTES or time.monotonic() - started > timeout:
                     raise ValueError('model_discovery_failed')
                 if not chunk:
                     break
@@ -199,15 +200,15 @@ def model_payload(endpoint, key=None, *, user_agent=None):
 _KEYLESS = object()
 
 
-def fetch_models(base, key):
+def fetch_models(base, key, timeout=HTTP_TIMEOUT):
     if key is None:
         raise ValueError('credential_unavailable')
-    return parse_models(model_payload(api_base(base) + '/models', None if key is _KEYLESS else key))
+    return parse_models(model_payload(api_base(base) + '/models', None if key is _KEYLESS else key, timeout=timeout))
 
 
 def require_model(base, identity, key):
     identity = model_id(identity)
-    rows = fetch_models(base, key)
+    rows = fetch_models(base, key, CHOSEN_HTTP_TIMEOUT)
     selected = next((row for row in rows if row['id'] == identity), None)
     if selected is None:
         raise ValueError('model_not_served')
@@ -250,13 +251,13 @@ def read_key(facts, harness):
         raise ValueError('credential_unavailable') from None
 
 
-def inventories(spec, key):
+def inventories(spec, key, timeout=HTTP_TIMEOUT):
     """URL count is configurable; only concurrent requests are bounded."""
     values = urls(spec)
     def one(pair):
         index, base = pair
         try:
-            return {'url_index': index, 'models': fetch_models(base, key), 'reason': None}
+            return {'url_index': index, 'models': fetch_models(base, key, timeout), 'reason': None}
         except ValueError as error:
             return {'url_index': index, 'models': [], 'reason': str(error)}
     with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:

@@ -86,9 +86,9 @@ def test_workspace_preview_checks_selected_folder_and_does_not_disclose_roots(tm
 
 def test_go_uses_workspace_inventory_and_blocks_unsupported_launch(monkeypatch, tmp_path):
     config = {'credential_ref': {'fixture': True}, 'model_source': 'opencode-go'}
-    def payload(url, key, *, user_agent):
+    def payload(url, key, *, user_agent, timeout):
         assert url == 'https://opencode.ai/inference/go/v1/models'
-        assert key == 'fixture-token'
+        assert key == 'fixture-token' and timeout == opencode_go_models.native_server_models.CHOSEN_HTTP_TIMEOUT
         assert user_agent == 'orrery-telemetry/1.0'
         return MODEL_LIST
     monkeypatch.setattr(opencode_go_models.llm_secret_reader, 'read_ref', lambda ref: 'fixture-token')

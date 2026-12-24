@@ -8,7 +8,7 @@ ENDPOINT = native_connections.GO_API_ROOT + '/v1/models'
 KEY_MISSING_REASONS = {'credential_unavailable', 'credential_item_missing'}
 
 
-def read_models(config, *, public_if_key_missing=False):
+def read_models(config, *, public_if_key_missing=False, timeout=native_server_models.HTTP_TIMEOUT):
     try:
         key = llm_secret_reader.read_ref(config['credential_ref'])
     except ValueError as error:
@@ -16,7 +16,7 @@ def read_models(config, *, public_if_key_missing=False):
             raise
         key = None
     return parse_models(native_server_models.model_payload(
-        ENDPOINT, key, user_agent=native_connections.GO_HTTP_USER_AGENT))
+        ENDPOINT, key, user_agent=native_connections.GO_HTTP_USER_AGENT, timeout=timeout))
 
 
 def _free_chat(row):
@@ -81,7 +81,7 @@ def harness_reason(model, harness):
 
 
 def require_model(config, identity, harness):
-    model = read_models(config).get(identity)
+    model = read_models(config, timeout=native_server_models.CHOSEN_HTTP_TIMEOUT).get(identity)
     if model is None:
         raise ValueError('model_not_served')
     reason = harness_reason(model, harness)

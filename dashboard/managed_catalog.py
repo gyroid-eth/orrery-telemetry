@@ -315,7 +315,7 @@ def dynamic_selection(config_file, *, mode, backend, harness, model, url_index=N
                                      dsh_approval_mode=dsh_approval_mode)
 
 
-def _go_catalog(provider, config, config_file, *, mode):
+def _go_catalog(provider, config, config_file, *, mode, **limit):
     models_api = thin_launcher().opencode_go_models
     statuses = {}
     for harness in ('dsh', 'hermes'):
@@ -326,7 +326,7 @@ def _go_catalog(provider, config, config_file, *, mode):
         except (ValueError, OSError, ImportError, KeyError, TypeError, subprocess.SubprocessError) as error:
             statuses[harness] = str(error) if re.fullmatch(r'[a-z_]+', str(error)) else 'runtime_not_prepared'
     models = []
-    for model in models_api.read_models(config, public_if_key_missing=True).values():
+    for model in models_api.read_models(config, public_if_key_missing=True, **limit).values():
         harnesses = []
         for harness, status in statuses.items():
             reason = models_api.harness_reason(model, harness) or status
@@ -350,11 +350,12 @@ def _go_catalog(provider, config, config_file, *, mode):
     return {**provider, 'models': models, 'model_error': None}
 
 
-def discover_catalog(providers, config_file, *, mode):
+def discover_catalog(providers, config_file, *, mode, chosen=False):
     """Explicit picker acquisition, separate from static admission and POST.
 
     Public rows retain connection, URL index and raw model ID. Configured URLs
     and credential selectors stay private. A failed refresh has no stale rows.
+    chosen=True waits longer: a switch needs these servers, a picker does not.
     """
     if not any(provider.get('dynamic_models') for provider in providers):
         return providers
@@ -368,6 +369,8 @@ def discover_catalog(providers, config_file, *, mode):
         shared = generator.get('catalog_validator')
         return shared() if shared else generator['validate_input']
 
+    limit = {'timeout': thin_launcher().native_server_models.CHOSEN_HTTP_TIMEOUT} if chosen else {}
+
     def discover(provider):
         if not provider.get('dynamic_models'):
             return provider
@@ -376,7 +379,7 @@ def discover_catalog(providers, config_file, *, mode):
             manifest = CONNECTIONS['read_manifest'](config_file)
             _, config = CONNECTIONS['resolve_connection'](manifest, provider['id'])
             if config.get('model_source') == GO_MODEL_SOURCE:
-                return _go_catalog(provider, config, config_file, mode=mode)
+                return _go_catalog(provider, config, config_file, mode=mode, **limit)
             public['endpoints'] = []
             launcher = thin_launcher()
             server_models = launcher.native_server_models
@@ -401,7 +404,7 @@ def discover_catalog(providers, config_file, *, mode):
             if facts is None:
                 raise ValueError(next((h['reason'] for hs in statuses.values() for h in hs if h['reason']), 'runtime_not_prepared'))
             key = server_models.read_key(*facts)
-            inventories = server_models.inventories(config, key)
+            inventories = server_models.inventories(config, key, **limit)
             for inventory in inventories:
                 index = inventory['url_index']
                 url_key = server_models.url_key(values[index])

@@ -264,6 +264,24 @@ def test_a_local_model_needs_its_server_named_only_when_several_have_it(closed, 
     assert (closed.spawned[0]["url_index"], closed.spawned[0]["url_key"]) == (1, "b" * 64)
 
 
+def test_a_silent_server_is_named_and_the_agent_is_left_alone(closed, monkeypatch):
+    asked = []
+
+    def discover(rows, *_a, **options):
+        asked.append(options["chosen"])
+        return [{**row, "label": "Local", "models": closed.servers, "endpoints": [
+            {"url_index": 0, "reason": None}, {"url_index": 1, "reason": "model_discovery_failed"}]} for row in rows]
+
+    monkeypatch.setattr(server._standard_catalog_module(), "discover_catalog", discover)
+    # The other server's silence does not matter when the chosen one answered.
+    assert closed.switch("dsh", check_only=True)["window"] == 64_000
+    del closed.servers[1]
+    closed.servers[0]["id"] = "other"
+    refused = closed.switch("dsh", check_only=True)
+    assert refused["error"] == "Local did not return its model list (url_index 1). Try again"
+    assert asked == [True, True] and closed.spawned == []
+
+
 def test_the_server_is_not_asked_again_once_the_agent_is_closed(closed, monkeypatch):
     for key in ("url_index", "url_key"):
         monkeypatch.delitem(TARGETS["dsh"], key)
