@@ -123,9 +123,9 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   ArrayBuffer,DataView,Uint8Array,console,OrreryDemo:{on:!!demo,mask:text=>demo&&text===demo?'hidden':text},
   fetch:async path=>{assert.equal(path,'/view/voice/voices');if(!voices)throw Error('offline');return {ok:true,json:async()=>voices}},
   AudioContext:class{
-   get state(){return blocked?'suspended':'running'}audioWorklet={addModule:async()=>{}};constructor(options){this.silent=options?.sinkId?.type==='none';if(this.silent){if(sinks==='refused')throw Error('refused');silent++;return}context=this;order.push('output');openOutput()}
+   get state(){return blocked||this.silent&&sinks==='stuck'?'suspended':'running'}audioWorklet={addModule:async()=>{}};constructor(options){this.silent=options?.sinkId?.type==='none';if(this.silent){if(sinks==='refused')throw Error('refused');silent++;return}context=this;order.push('output');openOutput()}
    get currentTime(){return (now-START)/1000+(this.silent?500:0)}get outputLatency(){return .1}
-   resume(){return blocked?new Promise(()=>{}):Promise.resolve()}async close(){if(this.silent)silent--}createMediaStreamSource(){heardBy=this.silent?'silent':'output';return {connect(){},disconnect(){}}}
+   resume(){return blocked||this.silent&&sinks==='stuck'?new Promise(()=>{}):Promise.resolve()}async close(){if(this.silent)silent--}createMediaStreamSource(){heardBy=this.silent?'silent':'output';return {connect(){},disconnect(){}}}
    async decodeAudioData(data){return {data}}
    createBufferSource(){
     let done;
@@ -236,6 +236,9 @@ const cases={
    p.hide();await p.pass(500);assert.deepEqual([p.silent,p.microphones],[0,0]);p.show();await p.pass(8000);assert.equal(p.silent,open);
    p.click('End voice');await p.pass(100);assert.deepEqual([p.silent,p.microphones],[0,0]);
   }
+  // A microphone context that never runs is not shown as ready.
+  const stuck=phone({agent:android,sinks:'stuck'});stuck.click('Start voice');await stuck.pass(3000);assert.ok(stuck.active);await stuck.pass(2000);
+  assert.deepEqual([stuck.active,stuck.silent,stuck.microphones],[false,0,0]);
   // A phone that wants a touch first gets no half-open conversation.
   const p=phone({agent:android,sinks:'work'});await p.open();p.hide();p.blocked=true;await p.pass(1000);p.show();await p.pass(8000);
   assert.deepEqual([p.silent,p.microphones],[0,0]);p.blocked=false;p.click('Continue voice');await p.pass(8000);assert.deepEqual([p.silent,p.microphones],[1,1]);

@@ -781,7 +781,8 @@
     s.worklet=true;
    }
    if(!second&&!await microphone())return;
-   if(!touched&&(ctx.state!=='running'||ear.state!=='running')){
+   // A microphone context that does not run would look ready and hear nothing.
+   if((!touched||ear!==ctx)&&(ctx.state!=='running'||ear.state!=='running')){
     // An open microphone lets Safari play again without a touch.
     await Promise.race([Promise.all([ctx.resume(),ear.resume()]),new Promise(resolve=>setTimeout(resolve,4000))]);
     if(!current())return;
