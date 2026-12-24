@@ -1802,7 +1802,7 @@ def _browser_mcp_definition(runtime, options):
     return "chrome-devtools", _with_windows_interop({**runtime, "args": args})
 
 
-def _browser_mcp(mode, codex_config=None):
+def _browser_mcp(mode, codex_config=None, *, temporary_browser_probe=None):
     if mode == "personal" and codex_config is not None:
         configured = _native_codex_browser(codex_config, explicit=True)
         if configured:
@@ -1810,7 +1810,17 @@ def _browser_mcp(mode, codex_config=None):
                 raise ToolsError("My Browser requires Chrome DevTools with autoConnect")
             return configured
     if mode == "temporary":
-        runtime, browser_args = _temporary_browser_runtime()
+        # Only the local executable search is common. Rebuild the server
+        # definition and validate the inherited config for each child.
+        probe = temporary_browser_probe if temporary_browser_probe is not None else {}
+        if not probe:
+            try:
+                probe["runtime"] = _temporary_browser_runtime()
+            except ToolsError as exc:
+                probe["error"] = str(exc)
+        if "error" in probe:
+            raise ToolsError(probe["error"])
+        runtime, browser_args = probe["runtime"]
         options = ["--isolated", *browser_args]
     else:
         runtime = (_windows_browser_npx() if sys.platform == "linux" and running_in_wsl() else _browser_npx())
@@ -2244,7 +2254,8 @@ def codex_browser_server(servers: dict) -> str:
         + (": several match" if found else ""))
 
 
-def codex_apply(config: dict, spec: dict, *, managed_screen: dict | None = None) -> None:
+def codex_apply(config: dict, spec: dict, *, managed_screen: dict | None = None,
+                temporary_browser_probe=None) -> None:
     """Apply a selection to a child's parsed config.toml, in place.
 
     The base (mail-only = the orrery-only profile) is applied by the caller
@@ -2312,7 +2323,7 @@ def codex_apply(config: dict, spec: dict, *, managed_screen: dict | None = None)
     personal = tools.get("personal_browser")
     if mode == "temporary" or personal:
         browser_server, definition = (_managed_browser_mcp(personal, config) if personal
-                                      else _browser_mcp(mode))
+                                      else _browser_mcp(mode, temporary_browser_probe=temporary_browser_probe))
         servers[browser_server] = definition
         config["mcp_servers"] = servers
         names.append(browser_server)

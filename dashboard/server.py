@@ -4590,6 +4590,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         return _mcp_tool_parameters("register_agent", refresh=True)
 
     codex_available = functools.cache(_codex_resume_available)
+    codex_child_home = functools.partial(_codex_resume_child_home, temporary_browser_probe={})
 
     @functools.cache
     def resume_config(kind):
@@ -4772,6 +4773,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         elif stopped is not None and kind == "codex":
             forecast["codex_history"] = binding
             forecast["read_codex_available"] = codex_available
+            forecast["read_codex_child_home"] = codex_child_home
             if bound:
                 forecast["codex_meta"] = codex_meta
                 resume_inputs += (codex_meta,)
@@ -7734,7 +7736,8 @@ def _private_file_capability(
 
 
 def _codex_resume_child_home(
-    session: str, registration: dict, *, allow_active: bool = False, with_state: bool = False
+    session: str, registration: dict, *, allow_active: bool = False, with_state: bool = False,
+    temporary_browser_probe=None,
 ) -> tuple:
     """Verify retained state and return the home target, profile and standalone flag."""
 
@@ -7807,7 +7810,7 @@ def _codex_resume_child_home(
                         module._deep_merge(config, extra)
                     except (ValueError, OSError):
                         pass
-                tools_module.codex_apply(config, spec)
+                tools_module.codex_apply(config, spec, temporary_browser_probe=temporary_browser_probe)
         except (OSError, ValueError) as exc:
             raise _ResumeCapabilityError(
                 "config_unrestorable",
@@ -9030,6 +9033,7 @@ def _resume_capability(
     codex_history=None,
     codex_meta=None,
     read_codex_available=None,
+    read_codex_child_home=None,
     read_antigravity_sid=None,
 ) -> str:
     """Return the fixed reason code shared by every dashboard resume surface.
@@ -9154,7 +9158,7 @@ def _resume_capability(
         if _incomplete_legacy_resume_state(session, normalized_program):
             return "legacy_state_incomplete"
         try:
-            child_home, child_profile, _ = _codex_resume_child_home(
+            child_home, child_profile, _ = (read_codex_child_home or _codex_resume_child_home)(
                 session, registration
             )
         except _ResumeCapabilityError as exc:

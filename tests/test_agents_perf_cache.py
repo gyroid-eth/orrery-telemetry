@@ -1118,22 +1118,51 @@ def test_stopped_codex_rechecks_launch_receipt_and_cli(mixed_roster, http, monke
     assert row()["resume_capability"] == "cwd_missing"
 
 
-def test_stopped_codex_child_rechecks_shared_tools_config_and_browser_probe(mixed_roster, http, monkeypatch):
-    _, runtime, _, _, names = mixed_roster({"codex-cli": 1}, running=0)
-    name = names["codex-cli"][0]
+def test_temporary_browser_probe_is_shared_only_within_one_roster(mixed_roster, http, monkeypatch):
+    _, runtime, _, _, names = mixed_roster({"codex-cli": 3}, running=0)
+    pair = names["codex-cli"][::2]
+    for aid, name in zip((1, 3), pair):
+        tools_record = _retained_codex_tools(runtime, name, aid)
+        private_json(tools_record, {
+            "version": 1, "base": "default", "tools": {"browser_mode": "temporary"}})
+    tools = server._child_tools_module()
+    probes = []
+
+    def browser(*args):
+        if not args:  # The separate permission catalog supplies home and browser.
+            probes.append(available)
+        if not available:
+            raise tools.ToolsError("Temporary browser unavailable")
+        return {"command": "npx"}, []
+
+    monkeypatch.setattr(tools, "_temporary_browser_runtime", browser)
+    for available in (True, False, True):
+        probes.clear()
+        rows = named_rows(http())
+        assert [rows[n]["resume_capability"] for n in pair] == ["ready" if available else "config_unrestorable"] * 2
+        assert probes == [available]
+
+
+def _retained_codex_tools(runtime, name, aid):
     children = runtime / "child-agents"
-    receipt = runtime / "session_index" / "1.json"
+    receipt = runtime / "session_index" / f"{aid}.json"
     record = json.loads(receipt.read_text())
     private_json(receipt, dict(record, launch_origin="child", codex_mcp_profile="inherit"))
     now = datetime.fromtimestamp(time.time(), timezone.utc)
     private_json(children / f"{name}.json", {
-        "agent_name": name, "agent_id": 1, "project_key": str(runtime.parent), "program": "codex-cli",
+        "agent_name": name, "agent_id": aid, "project_key": str(runtime.parent), "program": "codex-cli",
         "launch_origin": "child", "provider": "codex", "schema_version": 1, "codex_mcp_profile": "inherit",
         "registration_token": "fixture-token", "parent_agent": "FixtureParent",
         "retired_at": now.isoformat(), "resume_expires_at": (now + timedelta(days=30)).isoformat(),
     })
     (children / f".{name}.resume.lock").touch(mode=0o600)
-    tools_record = children / f"{name}.tools.json"
+    return children / f"{name}.tools.json"
+
+
+def test_stopped_codex_child_rechecks_shared_tools_config_and_browser_probe(mixed_roster, http, monkeypatch):
+    _, runtime, _, _, names = mixed_roster({"codex-cli": 1}, running=0)
+    name = names["codex-cli"][0]
+    tools_record = _retained_codex_tools(runtime, name, 1)
     private_json(tools_record, {"version": 1, "base": "default", "tools": {"mcp": ["fixture-tool"]}})
     config = runtime.parent / "codex" / "config.toml"
 
