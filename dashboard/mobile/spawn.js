@@ -384,6 +384,22 @@
     return replacement?.index ?? choices[0];
   }
 
+  function matchCurrentModel(group) {
+    const wanted = typeof picking?.model === 'string' ? picking.model.trim().toLowerCase() : '';
+    if (!wanted || !modelGroups.has(picking?.family)) return undefined;
+    const indices = [...group.current, ...group.older];
+    const exact = indices.find(index => {
+      const item = catalog.models[index];
+      return item.model.toLowerCase() === wanted || item.label?.toLowerCase() === wanted;
+    });
+    if (exact !== undefined) return exact;
+    return indices.find(index => {
+      const item = catalog.models[index], prefix = item.label?.toLowerCase() + '-';
+      return item.label && wanted.startsWith(prefix)
+        && item.harnesses.some(route => route.efforts?.some(level => level.toLowerCase() === wanted.slice(prefix.length)));
+    });
+  }
+
   const modelLoads = window.OrreryModelLoad?.list(modelList, () => request('/view/model-load'));
   function renderModels() {
     const group = modelGroups.get(providerFor(selectedModel()));
@@ -1028,7 +1044,8 @@
       const restoreDir = previousDir && [...folderChoices.values()].find(item => item.path === previousDir);
       buildModelGroups();
       const defaultProvider = modelGroups.has(picking?.family) ? picking.family : providerFor(catalog.models.find(item => item.default) ?? catalog.models[0]);
-      modelIndex = restoreModel >= 0 ? restoreModel : defaultModelFor(modelGroups.get(defaultProvider));
+      const defaultGroup = modelGroups.get(defaultProvider);
+      modelIndex = restoreModel >= 0 ? restoreModel : matchCurrentModel(defaultGroup) ?? defaultModelFor(defaultGroup);
       if (restoreDir) directory.value = String(restoreDir.index);
       renderProviders();
       paintFolderSelection();

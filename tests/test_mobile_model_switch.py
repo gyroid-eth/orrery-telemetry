@@ -297,3 +297,139 @@ def test_only_a_usage_limit_is_marked_for_the_phone():
     assert project_agent(row)['usage_limit'] is True
     assert 'usage_limit' not in project_agent({**row, 'stall_reason_code': 'unknown'})
     assert 'usage_limit' not in project_agent({**row, 'act_state': 'wait'})
+
+
+def _multi_provider_catalog():
+    return {
+        'providers': [
+            {
+                'id': 'claude', 'label': 'Claude', 'efforts': ['low', 'high'], 'effort_default': 'high',
+                'models': [
+                    {'id': 'claude-opus-4-6', 'overflow': True},
+                    {'id': 'claude-opus-5-5', 'default': True},
+                    {'id': 'claude-sonnet-4-5'},
+                ],
+                'harnesses': [{'id': 'claude-code', 'label': 'Claude Code', 'available': True, 'default': True}],
+            },
+            {
+                'id': 'codex', 'label': 'Codex', 'efforts': ['low', 'high'], 'effort_default': 'high',
+                'models': [
+                    {'id': 'gpt-5-codex', 'default': True},
+                    {'id': 'gpt-5-codex-mini'},
+                ],
+                'harnesses': [{'id': 'codex-cli', 'label': 'Codex CLI', 'available': True, 'default': True}],
+            },
+            {
+                'id': 'gemini', 'label': 'Gemini', 'efforts': ['low', 'high'], 'effort_default': 'high',
+                'capabilities': {'effort_required': True, 'standalone': True},
+                'models': [
+                    {'id': 'gemini-3-pro-low', 'default': True},
+                    {'id': 'gemini-3-pro-high'},
+                    {'id': 'gemini-3-pro-image-low'},
+                ],
+                'harnesses': [{'id': 'antigravity', 'label': 'Antigravity', 'available': True, 'default': True}],
+            },
+            {
+                'id': 'deepseek', 'label': 'DeepSeek',
+                'models': [
+                    {'id': 'deepseek-chat', 'default': True},
+                    {'id': 'deepseek-v4.1-flash'},
+                ],
+                'harnesses': [
+                    {'id': 'dsh', 'label': 'dsh', 'available': True, 'default': True},
+                    {'id': 'hermes', 'label': 'Hermes', 'available': True},
+                ],
+            },
+            {
+                'id': 'opencode-go', 'label': 'OpenCode Go', 'workspace_restricted': True, 'relayed': True,
+                'models': [
+                    {'id': 'opencode-go-default', 'default': True},
+                    {'id': 'deepseek-v4.1-flash'},
+                ],
+                'harnesses': [
+                    {'id': 'dsh', 'label': 'dsh', 'available': True, 'default': True},
+                    {'id': 'hermes', 'label': 'Hermes', 'available': True},
+                ],
+            },
+            {
+                'id': 'strata-epyc', 'label': 'Fixture connection', 'locality': 'local',
+                'models': [
+                    {'id': 'first-local', 'url_index': 0, 'url_key': 'b' * 64},
+                    {'id': 'inkling-2-mini', 'url_index': 0, 'url_key': 'a' * 64},
+                ],
+                'harnesses': [
+                    {'id': 'hermes', 'label': 'Hermes', 'available': True, 'default': True},
+                    {'id': 'dsh', 'label': 'dsh', 'available': True},
+                ],
+            },
+        ],
+        'dirs': [{'path': '/workspace', 'label': 'Workspace'}],
+    }
+
+
+@session
+def test_picker_opens_on_current_provider_and_model_across_providers(phone):  # noqa: F811
+    import base64
+    import json
+    from pathlib import Path
+
+    client, js, wait, state = phone
+    state['spawn_catalog'] = MobileSpawn(_multi_provider_catalog, None, None).catalog('fixture', configurable=True)
+    wait("!!document.querySelector('.reader-session-trigger')")
+    js("fetch('/view/terminal').then(r=>r.json()).then(value=>{window.contract=value.contract})")
+    js(HOOK)
+    # (roster dict, expected tab label, expected checked label, expected submitted provider, expected submitted model)
+    cases = [
+        # Claude non-default & older overflow
+        (dict(provider='anthropic', locality=None, harness='claude', model='claude-sonnet-4-5'),
+         'Claude', 'claude-sonnet-4-5', 'claude', 'claude-sonnet-4-5'),
+        (dict(provider='anthropic', locality=None, harness='claude', model='claude-opus-4-6'),
+         'Claude', 'claude-opus-4-6', 'claude', 'claude-opus-4-6'),
+        # Local (projected local row) for dsh and hermes, switched away from Claude
+        (dict(provider='local', locality='local', harness='dsh', model='inkling-2-mini'),
+         'Local', 'inkling-2-mini (URL 1)', 'strata-epyc', 'inkling-2-mini'),
+        (dict(provider='local', locality='local', harness='hermes', model='inkling-2-mini'),
+         'Local', 'inkling-2-mini (URL 1)', 'strata-epyc', 'inkling-2-mini'),
+        # Remote peer Local row keeps raw backend id in provider with locality='local'
+        (dict(provider='strata-epyc', locality='local', harness='dsh', model='inkling-2-mini'),
+         'Local', 'inkling-2-mini (URL 1)', 'strata-epyc', 'inkling-2-mini'),
+        # Codex non-default
+        (dict(provider='openai', locality=None, harness='codex', model='gpt-5-codex-mini'),
+         'Codex', 'gpt-5-codex-mini', 'codex', 'gpt-5-codex-mini'),
+        # Antigravity effort-grouped model (must not match gemini-3-pro-image)
+        (dict(provider='google', locality=None, harness='antigravity', model='gemini-3-pro-high'),
+         'Gemini', 'gemini-3-pro', 'gemini', 'gemini-3-pro-low'),
+        # Shared model ID must stay inside its own provider tab (opencode-go vs deepseek)
+        (dict(provider='opencode-go', locality=None, harness='dsh', model='deepseek-v4.1-flash'),
+         'OpenCode Go', 'deepseek-v4.1-flash', 'opencode-go', 'deepseek-v4.1-flash'),
+        (dict(provider='deepseek', locality=None, harness='hermes', model='deepseek-v4.1-flash'),
+         'DeepSeek', 'deepseek-v4.1-flash', 'deepseek', 'deepseek-v4.1-flash'),
+        # Switched back to Claude
+        (dict(provider='anthropic', locality=None, harness='claude', model='claude-opus-5-5'),
+         'Claude', 'claude-opus-5-5', 'claude', 'claude-opus-5-5'),
+    ]
+    capture = os.environ.get('ORRERY_MODEL_MENU_CAPTURE')
+    for idx, (row, want_tab, want_label, want_provider, want_model) in enumerate(cases):
+        js(f"window.roster={{act_state:'wait',...{json.dumps(row)}}}")
+        js("document.querySelector('.reader-summary').click()")
+        js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+        wait("!document.querySelector('#spawn-switch-use').disabled")
+        got = js("""({
+          tab: document.querySelector('.spawn-provider-tab[aria-pressed="true"]')?.getAttribute('aria-label'),
+          label: document.querySelector('.spawn-model-choice input:checked + .spawn-model-label')?.textContent,
+          overflowOpen: document.querySelector('.spawn-model-overflow')?.open ?? null,
+        })""")
+        assert got['tab'] == want_tab, (idx, row, got)
+        assert got['label'] == want_label, (idx, row, got)
+        if row['model'] == 'claude-opus-4-6':
+            assert got['overflowOpen'] is True
+        if capture and row.get('provider') == 'local' and row.get('harness') == 'dsh':
+            js("new Promise(done=>setTimeout(done,600))")
+            shot = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+            Path(capture).write_bytes(base64.b64decode(shot['data']))
+        before = js("S.length")
+        js("document.querySelector('#spawn-switch-use').click()")
+        wait(f"S.length==={before + 1}")
+        sent = js(f"S[{before}]")
+        assert sent['provider'] == want_provider and sent['model'] == want_model, (idx, row, sent)
+        js("document.querySelector('.switch-action')?.click()")

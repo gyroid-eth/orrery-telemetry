@@ -1388,8 +1388,14 @@ const modelSwitch=window.OrreryMobileModelSwitch?.create({
 function pickModel(){
  const agent=window.OrreryMobileProfile?.agent?.(name);if(!modelSwitch||!canSwitchModel())return;
  if(modelSwitch.busy()){message='Clear the message above, or let the switch finish, before choosing again.';render();return;}
+ const provider=String(agent.provider||'').trim().toLowerCase();
+ const family=agent.locality==='local'||provider==='strata'?'local'
+  :({anthropic:'claude',claude:'claude','claude-code':'claude',
+     openai:'codex',codex:'codex','codex-cli':'codex',
+     google:'gemini',gemini:'gemini',antigravity:'gemini',
+     dsh:'deepseek','dsh-tui':'deepseek'})[provider]||provider;
  window.OrreryMobileModelPicker.open({machine:remoteMachine?.slug||'',anchor:q('.reader-summary')||sheet,
-  family:{anthropic:'claude',openai:'codex',google:'gemini'}[agent.provider]||agent.provider,choose:value=>modelSwitch.choose(value)});
+  family,model:agent.model_raw||agent.model||'',choose:value=>modelSwitch.choose(value)});
 }
 const identityVerified=()=>!pendingSavedIdentity;
 // A resident agent outside tmux has a conversation at most, never a pane.
