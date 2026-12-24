@@ -18,7 +18,7 @@
   // current() is the open agent: {key, name, relay, pane, epoch, asking}. pick() opens the model sheet for it.
   function create({current, agentOf, request, pick, bubble, restore, refresh}) {
     const switches = new Map(), unsure = new Map();  // unsure: text that may already have arrived.
-    let line = null, watch = 0;
+    let line = null, watch = 0, seconds = 0;
     const redraw = key => { if (current()?.key === key) refresh(); };
     const ready = key => {
       const state = switches.get(key);
@@ -44,6 +44,9 @@
 
     function paint() {
       const open = current(), key = open?.key, state = switches.get(key), parts = [];
+      // Only the shown time of a switch needs a clock. Everything else changes with the roster or the pane.
+      if (!line?.isConnected || state?.stage !== 'switching') seconds = clearInterval(seconds);
+      else seconds ||= setInterval(paint, 1000);
       if (!line?.isConnected) return;
       const button = (label, title, run) => {
         const node = el('button', 'switch-action', label);
@@ -151,13 +154,9 @@
       }
       sessionStorage.removeItem(reloaded);
     } catch { /* storage unavailable */ }
-    setInterval(() => {
-      const target = current(), state = switches.get(target?.key);
-      if (!state && !line?.childElementCount && !agentOf(target?.key)?.usage_limit) return;
-      paint();
-    }, 1000);
     return {
       choose,
+      refresh: () => queueMicrotask(paint),
       line() { line = el('div', 'switch-line'); line.setAttribute('role', 'status'); queueMicrotask(paint); return line; },
       // A message sent during the switch would be lost, so that stays in the draft too.
       holds: () => { const key = current()?.key, stage = switches.get(key)?.stage; return stage === 'switching' || stage === 'next' && !asking(key); },

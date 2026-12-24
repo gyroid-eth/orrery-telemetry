@@ -235,6 +235,50 @@ def test_a_waiting_switch_goes_on_while_another_agent_is_open(page):
     assert js("S.length") == 2
 
 
+CLOCKS = """{const set=window.setInterval,clear=window.clearInterval;window.clocks=new Set();
+  window.setInterval=(run,ms,...rest)=>{const id=set(run,ms,...rest);if(ms===1000)clocks.add(id);return id};
+  window.clearInterval=id=>{clocks.delete(id);clear(id)}}"""
+
+
+@session
+def test_a_usage_limit_shows_with_the_roster_and_needs_no_clock(phone):  # noqa: F811
+    _, js, wait, state = phone
+    js(CLOCKS)
+    js(HOOK)
+    wait("!!document.querySelector('.switch-line')", timeout=15)
+    agent = state['snapshot']['agents'][0]
+    for shown in (True, False):
+        agent['usage_limit'] = shown
+        # Shown as soon as the roster arrives, not at a later tick.
+        assert js("OrreryMobileAgents.refresh().then(()=>new Promise(done=>setTimeout(()=>done(said().startsWith('Usage limit reached')),50)))") is shown
+    assert js("clocks.size") == 0
+
+
+@session
+def test_the_clock_runs_only_while_the_time_of_a_switch_is_shown(page):
+    js, wait = page
+    js(CLOCKS)
+    js("type('Next step');press()")
+    wait("S.length===2&&said().includes('0:02')")
+    assert js("clocks.size") == 1
+    js("OrreryMobileTerminal.close()")
+    wait("clocks.size===0")
+    js("OrreryMobileTerminal.open('SampleAgent')")
+    wait("said().startsWith('Switching to')&&clocks.size===1", timeout=15)
+    js("finish({ok:true,changes:[]})")
+    wait("said()===''&&clocks.size===0")
+
+
+@session
+def test_the_end_of_a_reply_changes_the_line_with_the_roster(phone, page):  # noqa: F811
+    js, wait = page
+    agent = phone[3]['snapshot']['agents'][0]
+    js("delete roster.act_state")
+    for act, after in (('work', True), ('wait', False)):
+        agent['act_state'] = act
+        assert js("OrreryMobileAgents.refresh().then(()=>new Promise(done=>setTimeout(()=>done(said().includes('After this reply')),50)))") is after
+
+
 def test_demo_covers_the_line_between_two_models(phone):  # noqa: F811
     if not os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):
         pytest.skip('paired desktop scripts required')
