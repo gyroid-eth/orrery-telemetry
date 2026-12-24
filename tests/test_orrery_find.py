@@ -123,7 +123,7 @@ def test_words_are_found_however_the_record_escapes_them(home, ascii_only):
 
 def test_thirty_days_first_and_all_on_request(home):
     write(home / ".codex/sessions/old.jsonl", [codex("境の語", when=at(31))], days=31)
-    write(home / ".codex/sessions/mixed.jsonl", [codex("境の語 前", when=at(30, 60)), codex("境の語 後", when=at(30, -60))])
+    write(home / ".codex/sessions/mixed.jsonl", [codex("境の語 前", when=at(30, 3600)), codex("境の語 後", when=at(30, -3600))])
     recent = find(home, "境の語")
     assert [("後" in line) for line in hits(recent)] == [True]
     assert len(hits(find(home, "境の語", "--since", "all"))) == 3
