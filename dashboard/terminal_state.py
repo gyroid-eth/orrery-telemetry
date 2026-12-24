@@ -944,6 +944,13 @@ def _agy_quota_controls_start(indexed):
     return None
 
 
+def claude_limit_menu(text):
+    """Whether Claude Code's own usage-limit menu ends the screen."""
+    rows = [row.strip() for row in text.splitlines() if row.strip()][-10:]
+    return ("What do you want to do?" in rows and rows[-1] == "enter to confirm · esc to cancel"
+            and any(re.fullmatch(r"(?:❯ )?1\. Stop and wait for limit to reset", row) for row in rows))
+
+
 def agy_quota_limit(text):
     """Detect Antigravity CLI's active quota-limit selection screen.
 

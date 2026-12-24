@@ -1534,7 +1534,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             status, ctype, raw_resp, extra_headers, head_len = self.server.mobile_upstream.peer_relay(
                 method, machine, target, req_headers=req_headers, body=body_bytes,
-                timeout=PEER_RELAY_SPAWN_TIMEOUT if relay_path in SPAWN_ROUTES else None,
+                timeout=PEER_RELAY_SPAWN_TIMEOUT if relay_path in SPAWN_ROUTES|{'/view/terminal/session'} else None,
             )
         except (OSError, ValueError, TypeError, TimeoutError):
             self._send(503, {'ok': False, 'error': 'peer_relay_unavailable'})

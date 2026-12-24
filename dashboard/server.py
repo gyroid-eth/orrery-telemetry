@@ -2986,7 +2986,8 @@ def history_binding_row(name: str) -> dict | None:
     else:
         binding = _history_binding_fields(found, now=now, session_state=session)
     found.update(binding)
-    return {key: found.get(key) for key in HISTORY_BINDING_FIELDS}
+    past = past_conversations(name)
+    return {**{key: found.get(key) for key in HISTORY_BINDING_FIELDS}, **({"past_conversations": past} if past else {})}
 
 
 def _efficient_file_io_flag(name: str) -> bool | None:
@@ -15707,6 +15708,8 @@ def _spawn_fields(payload: dict) -> set[str]:
         "base", "tools", "harness", "helper_model", "url_index", "url_key", "web_search",
         "require_spawn_root", "dsh_approval_mode", "hermes_permission",
     }
+    if isinstance(payload.get("switch"), _Switch):  # Only do_switch can make one; a request from outside cannot.
+        allowed.add("switch")
     if str(payload.get("provider") or "").strip().lower() == "gemini":
         allowed.add("resources")
     return allowed
@@ -15805,6 +15808,159 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
 
 
 _CLAUDE_CHROME_DEVICE_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+
+
+@dataclass(frozen=True)
+class _Switch:
+    """The owner credential of the stopped agent whose name and Mail row the next launch keeps."""
+    token: str
+
+
+def past_conversations(name):
+    """The conversations this agent held before each switch, oldest first."""
+    root = Path(RUNTIME_DIR) / "child-agents" / f"{name}.past"
+    return [{"id": path.parent.name, **json.loads(path.read_text())} for path in sorted(root.glob("*/conversation.json"))]
+
+
+def _launch_records(name, agent_id):
+    """Every file that says which conversation this name is on. The conversation itself is never touched."""
+    runtime = Path(RUNTIME_DIR)
+    return {"state.json": runtime / "child-agents" / f"{name}.json",
+            "tools.json": _child_resume_module().tools_record_path(runtime, name),
+            "agy-status.json": runtime / "child-agents" / f"{name}.agy-status.json",
+            "session.json": Path(SESSION_INDEX_DIR) / f"{agent_id}.json",
+            "codex-launch.json": Path(CODEX_LAUNCH_DIR) / f"{agent_id}.json"}
+
+
+def _asks_first(program, parent, approval):
+    """Whether a launch with these settings asks the person before it acts."""
+    if program in _CODEX_PROGRAMS:
+        return "--ask-for-approval never" not in _codex_child_launch_flags(standalone=not parent)
+    return program != "dsh" or approval != "danger-full-access"
+
+
+def _switch_plan(body, row, registration, live):
+    """The launch that continues this agent, and what it cannot keep. Folder, parent and tools come from its own records."""
+    name, program = registration["agent_name"], registration["program"]
+    try:
+        _, _, state, _, spec, cwd = _permission_resume_material(name, row.get("history_session_id"), live=live)
+    except ValueError as error:
+        if str(error) != _PERMISSION_SETTINGS_MISSING:
+            raise
+        state = _card_private_mapping(Path(RUNTIME_DIR) / "child-agents" / f"{name}.json")  # An ordinary launch keeps no tools record.
+        spec = state["spawn_tools"]
+        cwd = _codex_meta(row["transcript_path"])[1] if program in _CODEX_PROGRAMS else _transcript_cwd(row["transcript_path"])
+    parent = state.get("parent_agent")  # An agent that a person started has none.
+    approval = (_child_resume_module().native_approval(_native_resume_material(name, program, allow_active=bool(live))[2])
+                if program == "dsh" else None)
+    launch = {**{key: body[key] for key in ("provider", "harness", "model", "effort", "url_index", "url_key",
+                                           "dsh_approval_mode") if key in body},
+              **({"parent": parent} if parent else {"standalone": True}), "task": body.get("task") or "-",
+              "name": name, "dir": cwd, "worktree": False, "headless": True,
+              "switch": _Switch(state["registration_token"]), "tools": spec["tools"],
+              **({"base": spec["base"]} if spec["base"] != "default" else {})}
+    # Every earlier message loses what looks like a key before another provider sees it.
+    hide = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/orrery-find"))["clean"]
+    launch["task"] += "\n\n".join(map(hide, body.get("past") or ()))
+    asked = _asks_first(program, parent, approval)
+    if asked and body.get("harness") == "dsh":
+        launch.setdefault("dsh_approval_mode", "workspace-write")
+    planned = do_spawn({**launch, "dry_run": True})
+    lost = spec.get("claude_chrome") is True
+    if not planned.get("ok") and launch["tools"]:
+        launch["tools"], lost = {}, True
+        planned = do_spawn({**launch, "dry_run": True})
+    if not planned.get("ok"):
+        raise ValueError(planned.get("error") or "This model is unavailable")
+    target = {"claude": "claude-code", "codex": "codex", "gemini": "antigravity"}.get(planned["provider"], body.get("harness"))
+    with _db() as con:
+        held = con.execute("SELECT count(*) FROM file_reservations WHERE agent_id=? AND released_ts IS NULL AND expires_ts>?",
+                           (registration["agent_id"], datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))).fetchone()[0]
+    changes = [*([{"code": "reservations", "count": held}] if held else []), *([{"code": "tools"}] if lost else []),
+               *([{"code": "no_approval"}] if asked and not _asks_first(target, parent, launch.get("dsh_approval_mode", "danger-full-access"))
+                 else [])]
+    models = [] if body["provider"] in ("claude", "codex", "gemini") else [
+        model for row in _spawn_catalog_providers() if row["id"] == body["provider"] for model in row.get("models", ())]
+    window = 200_000 if not models else next((model.get("context") for model in models if model["id"] == body["model"]
+                                              and model.get("url_key") == body.get("url_key")), None)
+    return launch, changes, window
+
+
+def _settle_switch(past, *, started):
+    """End a change of provider: keep only the pointer to the old conversation, or put every record back."""
+    registration = json.loads((past / "registration.json").read_text())
+    name = registration["agent_name"]
+    if started:  # Never leave a copy of a credential.
+        for path in past.iterdir():
+            if path.name != "conversation.json":
+                path.unlink()
+        return
+    for label, path in _launch_records(name, registration["agent_id"]).items():
+        path.unlink(missing_ok=True)
+        if (past / label).is_file():
+            _child_resume_module()._atomic_bytes(path, (past / label).read_bytes())
+    _register_claude_resume(name, registration, json.loads((past / "state.json").read_text())["registration_token"])
+    _set_claude_mail_retired(name, registration, retired=True)
+    shutil.rmtree(past)
+
+
+def _settle_interrupted_switches(launch_seconds=120):
+    """This dashboard stopped while it changed a provider. Its launcher may still be running, so wait until that is over."""
+    for copy in sorted((Path(RUNTIME_DIR) / "child-agents").glob("*.past/*/registration.json")):
+        time.sleep(max(0, int(copy.parent.name) / 1e9 + launch_seconds - time.time()))
+        name = copy.parents[1].name.removesuffix(".past")
+        if (live := _child_session_live(name, _child_resume_module().boot_time())) is not None:
+            _settle_switch(copy.parent, started=live)
+
+
+def do_switch(body: dict) -> dict:
+    """Continue an agent under the same name on another provider. check_only says what would change and starts nothing."""
+    name, check = body.get("session"), body.get("check_only") is True
+    if not isinstance(name, str) or not _valid(name) or not (registration := _resume_registration(name, None)):
+        return {"ok": False, "error": "This agent is not registered"}
+    module = _child_resume_module()
+    with contextlib.nullcontext() if check else module.tools_change_lock(Path(RUNTIME_DIR), name):
+        deadline = time.monotonic() + 10  # An exit is confirmed a moment before its terminal is gone.
+        while not check and _child_session_live(name, module.boot_time()) is not False:
+            if time.monotonic() > deadline:
+                return {"ok": False, "error": f"{name} is still open. Exit it first"}
+            time.sleep(0.2)
+        live = tmux_state().get(name) if check else None
+        row = lookup_agent(name) or {}
+        row.update(_history_binding_fields(row, now=time.time()) if row else {})
+        if body.get("history_session_id") != row.get("history_session_id"):
+            return {"ok": False, "error": "The conversation changed. Refresh to continue"}
+        try:
+            launch, changes, window = _switch_plan(body, row, registration, live)
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+            return {"ok": False, "error": str(error) if isinstance(error, ValueError) else "The saved launch settings are unavailable"}
+        if check:
+            return {"ok": True, "changes": changes, "past": past_conversations(name), "window": window}
+        with _db() as con:
+            registration["model"], registration["task_description"], closed = con.execute(
+                "SELECT model, task_description, retired_at FROM agents WHERE id=?", (registration["agent_id"],)).fetchone()
+            missed = con.execute("SELECT count(*) FROM message_recipients r JOIN messages m ON m.id=r.message_id WHERE r.agent_id=? "
+                                 "AND r.read_ts IS NULL AND m.created_ts>=?", (registration["agent_id"], closed)).fetchone()[0]
+        if missed:  # Nobody was there to be told.
+            launch["task"] += f"\n\n{missed} Mail message(s) arrived while you were closed. Read them with the ORRERY Mail fetch_inbox tool."
+        past = Path(RUNTIME_DIR) / "child-agents" / f"{name}.past" / f"{time.time_ns():020d}"
+        past.parent.mkdir(mode=0o700, exist_ok=True)
+        past.mkdir(mode=0o700)
+        for label, path in _launch_records(name, registration["agent_id"]).items():
+            if path.is_file():
+                module._atomic_bytes(past / label, path.read_bytes())
+        module._atomic_json(past / "conversation.json", {
+            **{key: row.get(key) for key in ("history_binding", "history_session_id", "transcript_path", "history_workspace")},
+            "program": registration["program"], "model": registration["model"]})
+        module._atomic_json(past / "registration.json", registration)
+        _set_claude_mail_retired(name, registration, retired=False)  # The Antigravity launcher does not do this itself.
+        result = do_spawn(launch)
+        _settle_switch(past, started=result.get("ok") is True)
+        if result.get("ok"):
+            return {**result, "changes": changes}
+        back = do_resume(name, open_terminal=False).get("ok") is True
+        after = f"{name} is back on its earlier conversation" if back else f"Resume {name} to return to its earlier conversation"
+        return {**result, "error": f"{str(result.get('error')).partition('; child registration')[0]}. {after}"}
 
 
 def _child_tools_module():
@@ -16058,7 +16214,7 @@ def do_spawn(payload: dict, *, model_only: bool = False) -> dict:
             return {"ok": False, "error": f"{field} must be a string"}
     # Metadata is resolved here; launcher arguments only come from our spec.
     payload = {k: v for k, v in payload.items() if k not in ("harness", "helper_model")}
-    if ("base" not in payload and "tools" not in payload
+    if ("base" not in payload and ("tools" not in payload or "switch" in payload)
             and connection.get('relayed')):
         payload["base"] = "mail-only"
     unavailable = _spawn_unavailable_error()
@@ -16294,7 +16450,7 @@ def _spawn_argv(request: dict, spec: SpawnLaunchSpec,
     if request["standalone"]:
         args.append("--standalone")
     if task_file is not None:
-        args.extend(["--embed-task", "--task-file", task_file])
+        args.extend(([] if request["standalone"] else ["--embed-task"]) + ["--task-file", task_file])
     args.extend(spec.provider_args)
     args.extend(["--model", spec.model])
     if spec.effort_arg:
@@ -16364,7 +16520,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         return {"ok": False,
                 "error": f"standalone not supported for provider {provider}"}
     wsl = _is_wsl()
-    if _INSTANCE_SCOPE is not None and wsl and not require_spawn_root:
+    if _INSTANCE_SCOPE is not None and wsl and not require_spawn_root and not payload.get("switch"):
         resolved = _resolve_spawn_directory(work_dir)
         if resolved is None:
             return {"ok": False, "error": _spawn_root_error()}
@@ -16376,7 +16532,8 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             return {"ok": False, "error": reason}
     if requested_name and agent_card.SPAWN_NAME.fullmatch(requested_name) is None:
         return {"ok": False, "error": "name invalid"}
-    if requested_name and _spawn_name_status(requested_name) != "available":
+    switch = payload.get("switch")
+    if requested_name and switch is None and _spawn_name_status(requested_name) != "available":
         return {"ok": False, "error": "name is occupied or cannot be verified"}
     if not require_spawn_root and not os.path.isdir(work_dir):
         return {"ok": False, "error": f"dir does not exist: {work_dir}"}
@@ -16401,7 +16558,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         return {"ok": False, "error": "remote parent required"}
     # The peer cannot author Mail on this instance. Use the launcher's private
     # embedded task handoff unless the provider already hands off its own task.
-    embed_task = bool(peer_parent and spec.task_mail)
+    embed_task = bool((peer_parent or switch) and spec.task_mail)
     if request["dry_run"]:
         return {
             "ok": True, "dry_run": True, "provider": provider,
@@ -16432,7 +16589,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
 
     # 1) Always send an explicit hyphenated request name.  The response name
     # is authoritative and may be separator-less on a local patched server.
-    child_token = secrets.token_urlsafe(32)
+    child_token = switch.token if switch else secrets.token_urlsafe(32)
     parent_binding = f"{parent}#{parent_id}" if peer_parent else None
     reg = _mcp_call("register_agent", {
         "project_key": project_key,
@@ -16527,7 +16684,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             f"set_contact_policy failed: {contact.get('error')}")
 
     # 3) Send task Mail for local delegations that use inbox delivery.
-    if not standalone and not peer_parent and spec.task_mail:
+    if not standalone and not peer_parent and not switch and spec.task_mail:
         task_preview = " ".join(task.split())[:50]
         subject = f"タスク依頼: {task_preview}"
         body_lines = [
@@ -17319,12 +17476,22 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
     if verified_program in harness_runtime.HARNESSES:
         interrupt_key = "C-c" if program == "hermes" else "Escape"
     tmux_api = _runtime_tmux_api()
-    error, interrupted = tmux_api['submit_terminal_exit'](
-        lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
-        lambda: observed_target() == observed and same_launch(), pane, interrupt_key=interrupt_key,
-        activity=lambda screen: harness_activity.parse_activity(screen, program),
-        on_refusal=lambda reason, frame: _write_exit_refusal_frame(
-            session, reason, frame, harness=program))
+    def submit_exit():
+        return tmux_api['submit_terminal_exit'](
+            lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
+            lambda: observed_target() == observed and same_launch(), pane, interrupt_key=interrupt_key,
+            activity=lambda screen: harness_activity.parse_activity(screen, program),
+            on_refusal=lambda reason, frame: _write_exit_refusal_frame(
+                session, reason, frame, harness=program))
+
+    error, interrupted = submit_exit()
+    if program in {"claude", "claude-code"} and error and error == tmux_api.get('EXIT_INPUT_UNCONFIRMED'):
+        # Claude opens this menu by itself when a limit is reached. Escape only closes it and keeps a draft.
+        menu = _tmux_run(['capture-pane', '-p', '-t', pane], timeout=3, capture_output=True, text=True)
+        if (terminal_state.claude_limit_menu(menu.stdout or "") and observed_target() == observed and same_launch()
+                and not _tmux_run(['send-keys', '-t', pane, 'Escape'], timeout=3).returncode):
+            time.sleep(1)
+            error, interrupted = submit_exit()
     if error:
         if (program.startswith("antigravity")
                 and error == tmux_api['EXIT_INPUT_UNCONFIRMED']):
@@ -17594,6 +17761,7 @@ _PEER_RELAY_SPAWN_PATHS = frozenset({
     "/view/spawn/dirs",
     "/view/spawn/dir-search",
     "/view/spawn/status",
+    "/view/terminal/session",  # Continuing on another provider closes and starts an agent.
 })
 _PEER_RELAY_PREFIX = "/api/peer-relay/"
 _PEER_RELAY_MAX_POST_BYTES = 12 * 1024 * 1024
@@ -20405,7 +20573,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not close_browser and path != "/api/browser-prefs" and path not in (
                         "/api/jump", "/api/kill", "/api/exit",
-                        "/api/annotate", "/api/agent-role", "/api/spawn", "/api/peer-spawn", "/api/reactivate",
+                        "/api/annotate", "/api/agent-role", "/api/spawn", "/api/switch", "/api/peer-spawn", "/api/reactivate",
                         "/api/jserr", "/api/wsl-anchor/lease", "/api/connection-efforts"):
             self._send(404, b"not found", "text/plain")
             return
@@ -20515,6 +20683,11 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 status, result = 500, {"ok": False, "error": "browser_prefs_write_failed"}
             self._send(status, json.dumps(result).encode(),
+                       "application/json; charset=utf-8")
+            return
+        if path == "/api/switch":
+            result = do_switch(body)
+            self._send(200 if result.get("ok") else 400, json.dumps(result, ensure_ascii=False).encode(),
                        "application/json; charset=utf-8")
             return
         if path == "/api/spawn":
@@ -21177,6 +21350,7 @@ def main():
     # The picker's Claude default checks the claude a child runs; find it once
     # here, where starting a login shell is allowed (requests may not).
     threading.Thread(target=_bind_claude_child_cli_path, args=(HOOKS_DIR,), daemon=True).start()
+    threading.Thread(target=_settle_interrupted_switches, daemon=True).start()
     srv = DashboardHTTPServer((BIND_HOST, PORT), Handler)
     machine_stop = threading.Event()
     if machine_resources.SUPPORTED:

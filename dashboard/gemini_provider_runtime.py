@@ -932,7 +932,9 @@ def _install_spawn(base: Any, integration: _Integration) -> None:
                 model = resolved_model
         if model_only:
             return {"ok": True, "model": model, "effort": effort}
-        if request["standalone"]:
+        if payload.get("switch"):
+            resources = ""  # The agent reserves what it edits, as it did before.
+        elif request["standalone"]:
             if payload.get("resources") not in (None, ""):
                 return {"ok": False, "error": "resources require a parent for provider gemini"}
             resources = ""
@@ -977,6 +979,7 @@ def _install_spawn(base: Any, integration: _Integration) -> None:
                     ("AGENTSTACK_GEMINI_EFFORT", effort),
                     ("AGENTSTACK_GEMINI_RESOURCES", resources),
                     ("AGENTSTACK_GEMINI_TASK_FILE", task_file),
+                    ("AGENTSTACK_GEMINI_SWITCH", "1" if payload.get("switch") else ""),
                 ),
                 handoff_paths=() if request["dry_run"] else (task_file,),
                 signal_process_group=True,

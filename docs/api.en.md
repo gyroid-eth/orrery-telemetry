@@ -49,6 +49,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/peer-snapshot` | none | Peer machines, agents, messages, and `parent_party` (API 73) |
 | GET / POST | `/api/computer-use` | Operator capability | [Launch permission](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | none | `{ok, agent}` (one agent's conversation-record binding, API 36) |
+| POST | `/api/switch` | JSON | continues an agent under the same name on another provider |
 | GET | `/api/graph` | `days`, `all`, `similarity`, `similar_to` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
 | GET | `/api/history` | `session`, `limit` | transcript events |
 | GET | `/api/agent-history` | `name` or `names`, `hours`, `include_pane_states` | agent event timeline |
@@ -543,6 +544,7 @@ Response (without `?usage=1`):
  "history_session_id":"…","history_receipt_ts":"…","history_workspace":null}}
 ```
 
+- An agent that was switched from another provider also has `past_conversations`, its earlier conversations, oldest first. Each has an `id` and the binding fields above.
 - Without `?usage=1`, the response contains the existing fields only and does not scan the conversation. API 56 adds `history_workspace`, which is `null` when no verified Antigravity workspace is available. See [conversation history binding](#conversation-history-binding-legacy-api-35) for field definitions
 - Only when `?usage=1` is passed, `efficient_file_io` and `usage` are added (not added to `/api/agents`):
   - `efficient_file_io`: the child launch selection (`true` / `false`), or `null` when absent, standalone, or unreadable
@@ -798,6 +800,19 @@ With `model`, a stopped child resumes the same conversation under the same name 
 - If Claude Code starts in manual mode, where it asks before acting, the response says so in `warning`. This happens on models without auto mode.
 - For an older model, Codex can offer a newer one and wait for a choice.
 - The status line in dsh's own terminal keeps the previous model name until the next resume.
+
+### Continue on another provider
+
+`agentstack-resume <name> --provider <provider> --model <model>` continues the conversation on another provider, with the same name, parent, Mail and folder. dsh and Hermes also need `--harness`. `--message` is what to say next. `--check-only` only shows how much would be sent and what would change. An open agent is closed first. The cockpit receives the command (port 8791, or `AGENTSTACK_COCKPIT_PORT`).
+
+- The next model gets the first message and then the newest ones, up to 20% of its window and at most 90 KB. Text that looks like a key becomes `[hidden]`. The rest can be read with `orrery-find --agent <name>`.
+- `changes` lists what changes: `reservations` (file reservations end), `tools` (the chosen tools are not carried over) and `no_approval` (it acts without asking first).
+- An agent that asks before acting starts with the Workspace setting on dsh.
+- After a failed start the agent is opened again on its earlier conversation. The earlier record is never written to.
+- A working agent is given up to 60 seconds to finish. An agent with a half-written message is not closed.
+- Resident agents, and agents whose conversation record cannot be verified, cannot be switched.
+
+`POST /api/switch` is only the start step. It takes `session`, `history_session_id`, the target (`provider`, `harness`, `model`, `effort`, `url_index`, `url_key` and `dsh_approval_mode`, as in `/api/spawn`), `task` and `past` (the messages to carry, as an array). `check_only:true` starts nothing and returns `{ok, changes, past, window}`. An agent that is still open is refused.
 
 ### Approval settings in API 83
 

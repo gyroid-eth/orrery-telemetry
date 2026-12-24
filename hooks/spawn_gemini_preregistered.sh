@@ -85,7 +85,7 @@ if [[ "$STANDALONE" == true ]]; then
   USE_WORKTREE="${USE_WORKTREE:-false}"
 else
   [[ -n "${PARENT_AGENT:-}" ]] || { echo "$PROG: PARENT_AGENT is required" >&2; exit 2; }
-  [[ -n "$RESOURCES" ]] || { echo "$PROG: Gemini dashboard launch requires declared resources" >&2; exit 2; }
+  [[ -n "$RESOURCES" || -n "${AGENTSTACK_GEMINI_SWITCH:-}" ]] || { echo "$PROG: Gemini dashboard launch requires declared resources" >&2; exit 2; }
   USE_WORKTREE="${USE_WORKTREE:-true}"
   if [[ "$USE_WORKTREE" == false && "$INTERACTIVE" != 1 ]]; then
     echo "$PROG: Antigravity without a worktree requires macOS or Linux" >&2
@@ -350,7 +350,7 @@ if root:
 print(",".join(canonical))
 PY
 }
-if [[ "$STANDALONE" != true ]]; then
+if [[ -n "$RESOURCES" ]]; then
   RESOURCES="$(validate_resources)" || exit 2
 fi
 
@@ -505,14 +505,16 @@ if [[ "$USE_WORKTREE" == true ]]; then
   fi
 fi
 
-if [[ "$STANDALONE" != true ]]; then
+if [[ -n "$RESOURCES" ]]; then
 # Check the physical workspace that the child will use.
 RESOURCES="$(validate_resources "$WORKSPACE_DIR")" || exit 2
 
 mail_helper reserve --project-key "$PROJECT_KEY" --agent-name "$CHILD_NAME" \
   --token-file "$RESERVATION_TOKEN" --paths "$RESOURCES" --ttl "$RESOURCE_TTL" ${RESERVATION_SCOPE[@]+"${RESERVATION_SCOPE[@]}"}
 RESERVED=true
+fi
 
+if [[ "$STANDALONE" != true ]]; then
 if [[ "$USE_WORKTREE" == true ]]; then
   if git -C "$WORKTREE_DIR" ls-files --error-unmatch .agents/mcp_config.json >/dev/null 2>&1; then
     echo "$PROG: tracked .agents/mcp_config.json exists; refusing to overwrite it" >&2

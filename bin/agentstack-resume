@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Resume a stopped child through the dashboard API; never preregister it."""
+"""Resume a stopped child through the dashboard API; never preregister it.
+
+With --provider, continue an agent, stopped or not, under the same name on another provider."""
 import argparse
 import json
 import os
@@ -20,6 +22,9 @@ def main():
     parser.add_argument("--tools", action="append")
     parser.add_argument("--clear-tools", action="store_true")
     parser.add_argument("--detached", action="store_true")
+    switch = [parser.add_argument(f"--{option}", type=int if option == "url-index" else str).dest for option in (
+        "provider", "harness", "effort", "url-index", "url-key", "dsh-approval-mode", "message")]
+    switch.append(parser.add_argument("--check-only", action="store_true", help="only say what the other provider would get").dest)
     args = parser.parse_args()
     if args.clear_tools and args.tools:
         parser.error("--clear-tools and --tools cannot be combined")
@@ -35,13 +40,17 @@ def main():
             body["tools"] = {}
         if args.detached:
             body["open"] = False
-        port = int(os.environ.get("AGENTSTACK_PORT", "8770"))
+        port, path = int(os.environ.get("AGENTSTACK_PORT", "8770")), "/api/jump"
+        if args.provider:
+            value = {key: item for key, item in vars(args).items() if key in (*switch, "model") and item is not None and item is not False}
+            body = {"session": args.name, "action": "switch", "value": value, "api": 60, "expected": {}}
+            port, path = int(os.environ.get("AGENTSTACK_COCKPIT_PORT", "8791")), "/telemetry/session-action"
         if not 1 <= port <= 65535:
             raise ValueError("AGENTSTACK_PORT must be a valid port")
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/jump",
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
             data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
         try:
-            response = urllib.request.urlopen(req, timeout=60)
+            response = urllib.request.urlopen(req, timeout=320 if args.provider else 60)
         except urllib.error.HTTPError as exc:
             response = exc
         with response:

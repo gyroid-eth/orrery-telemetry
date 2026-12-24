@@ -328,3 +328,18 @@ def test_phone_shows_one_shared_unavailable_reason(phone):
     wait("document.querySelector('.reader-session-reason li') !== null")
     items = js("[...document.querySelectorAll('.reader-session-reason li')].map(li=>li.textContent)")
     assert items.count('View / Control · cua-driver is not defined; add it or choose Off') == 1
+
+
+@pytest.mark.parametrize('value,valid', [({'provider': 'codex', 'model': 'x'}, True), ('codex', False), (None, False)])
+def test_phone_can_ask_for_another_provider(value, valid):
+    payload = {'epoch': 'a' * 32, 'action': 'switch', 'ticket': 'b' * 32, 'value': value}
+    assert bool(request_fields('session', payload)) is valid
+
+
+def test_phone_gets_what_would_be_carried_before_and_after_the_change():
+    answer = {'contract': 1, 'epoch': 'a' * 32, 'ok': True, 'kept': 3, 'total': None, 'changes': [{'code': 'tools'}]}
+    for result in ('checked', 'restarted'):
+        assert _session_response({**answer, 'result': result}, 'switch')['kept'] == 3
+    for wrong in ({'result': 'exited'}, {'result': 'checked', 'kept': '3'}, {'result': 'checked', 'path': '/x'}):
+        with pytest.raises(InputUnavailable):
+            _session_response({**answer, **wrong}, 'switch')

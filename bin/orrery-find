@@ -207,6 +207,12 @@ def records(blocked, only=None):
 def agent_names():
     """Transcript path -> agent name, from the receipts the hooks already keep."""
     names = {}
+    for past in (RUNTIME / "child-agents").glob("*.past/*/conversation.json"):  # Held before a change of provider.
+        try:
+            path = os.path.realpath(json.loads(past.read_bytes())["transcript_path"]).removesuffix(".zst")
+            names[path] = names[path.replace("transcript.jsonl", "transcript_full.jsonl")] = past.parents[1].name.removesuffix(".past")
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
     for folder in ("session_index", "agy-history"):
         for receipt in (RUNTIME / folder).glob("*.json"):
             try:

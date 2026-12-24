@@ -50,6 +50,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/peer-snapshot` | なし | 接続コンピューター・エージェント・メッセージと `parent_party`（API 73） |
 | GET / POST | `/api/computer-use` | operator capability | [起動世代の権限](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | なし | `{ok, agent}`（1人分の会話の記録の binding、API 36） |
+| POST | `/api/switch` | JSON | 同じ名前のまま別のプロバイダーで続ける |
 | GET | `/api/graph` | `days`, `all`, `similarity`, `similar_to` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
 | GET | `/api/history` | `session`, `limit` | transcript events |
 | GET | `/api/agent-history` | `name` または `names`, `hours`, `include_pane_states` | agent event timeline |
@@ -556,6 +557,7 @@ response（`?usage=1` なし）:
  "history_session_id":"…","history_receipt_ts":"…","history_workspace":null}}
 ```
 
+- 別のプロバイダーから替わった agent には、前の会話の一覧 `past_conversations` が付きます（古い順。`id` と、上と同じ binding の項目）
 - `?usage=1` が無い時は従来の項目だけを返し、会話全体は読みません。API 56 から `history_workspace` が加わり、確認済みの Antigravity の作業フォルダがなければ `null` になります。各 field の意味は [会話の記録の binding](#会話の記録の-bindinglegacyapi-35) と同じです
 - `?usage=1` を付けた時だけ、`efficient_file_io` と `usage` を追加します（`/api/agents` には追加しません）。
   - `efficient_file_io`: 子の起動時の選択（`true` / `false`）。未記録・standalone・読めない時は `null`
@@ -811,6 +813,19 @@ overlay、高解像度 bundle、64px bundle の順で PNG を探します。安�
 - Claude Code が確認を求める設定（manual mode）で始まったときは、応答の `warning` に書きます。auto に対応しないモデルで起こります
 - Codex は、古いモデルを指定すると新しいモデルを勧める画面を出し、選ぶまで待つことがあります
 - dsh の端末の下の行は、次に再開するまで前のモデル名のままです
+
+### 別のプロバイダーで続ける
+
+`agentstack-resume <名前> --provider <プロバイダー> --model <モデル>` で、同じ名前・親・Mail・作業フォルダのまま、別のプロバイダーで会話を続けます。dsh と Hermes は `--harness` も付けます。`--message` は次に伝える文、`--check-only` は渡す量と変わる物を見るだけです。開いている agent は自動で閉じます。命令は cockpit（既定 8791、`AGENTSTACK_COCKPIT_PORT` で変更）が受けます。
+
+- 次のモデルには、最初のメッセージと新しいメッセージから順に、窓の 20%（上限 90 KB）まで渡します。鍵らしい文字は `[hidden]` に替えます。残りは `orrery-find --agent <名前>` で読めます
+- `changes` に変わる物が出ます。`reservations` はファイルの予約が外れる、`tools` は選んだ道具が付かない、`no_approval` は操作の前に確認しない
+- 確認する agent を dsh に替えるときは、Workspace の設定で起動します
+- 起動に失敗したときは、元の会話で開き直します。元の会話の記録は書き換えません
+- 作業中の agent は、終わるまで最長 60 秒待ちます。書きかけの文があるときは、閉じずに断ります
+- 常駐の agent と、会話の記録を確かめられない agent は替えられません
+
+`POST /api/switch` はこの処理の中の「起動」だけを受け持ちます。`session`、`history_session_id`、起動先（`/api/spawn` と同じ `provider`・`harness`・`model`・`effort`・`url_index`・`url_key`・`dsh_approval_mode`）、`task`、`past`（渡す会話の配列）を受け取ります。`check_only:true` は起動せず、`{ok, changes, past, window}` を返します。閉じていない agent は断ります。
 
 ### API 83 の承認設定
 
