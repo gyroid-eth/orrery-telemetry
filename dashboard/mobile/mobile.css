@@ -1035,7 +1035,7 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .mobile .conversation-preview-status{flex:none;margin:0;font:10px/1.6 var(--mono);color:var(--ink-dim)}
 .mobile .conversation-preview-status:empty{display:none}
 .conversation-preview-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
-.conversation-preview-body.has-document-quote{padding-inline-end:52px}
+.conversation-preview-body.can-quote{padding-inline-end:52px}
 .mobile .document-quote-button{position:fixed;z-index:9;display:grid;place-items:center;width:40px;height:40px;
   padding:0;border:1px solid var(--amber);border-radius:8px;background:var(--amber);color:#1b1308}
 .mobile .document-quote-button[hidden]{display:none}

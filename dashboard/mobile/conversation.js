@@ -1606,6 +1606,14 @@ function markdownPreview(text,head,close,view,{reference,follow,saved,heading,wi
      onError:reason=>{status.textContent=reason;}},()=>{
      clearSelection();closePreview();
     })});
+   // Room beside the text from the start, so it does not move under a finger that is selecting it.
+   view.classList.add('can-quote');
+   documentQuoting.signal.addEventListener('abort',()=>view.classList.remove('can-quote'),{once:true});
+   const ns='http://www.w3.org/2000/svg',icon=document.createElementNS(ns,'svg'),arrow=document.createElementNS(ns,'path');
+   for(const [key,value] of Object.entries({viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',
+    'stroke-width':'1.5','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))icon.setAttribute(key,value);
+   arrow.setAttribute('d','M6.5 3.5l-4 4 4 4M2.5 7.5h6a5 5 0 0 1 5 5');icon.append(arrow);
+   panel.querySelector('.document-quote-button').replaceChildren(icon);
   }
  }
  let rendered=text,doc=draw(text);
