@@ -58,6 +58,9 @@ def unmask(data, mask):
 # The English voice, and maybe a scientist's for Japanese.
 SAY = re.compile(rb'tts:say:Preston(?:\+[A-Za-z]{2,32})?:')
 SILENT_SECONDS = 320
+# The cockpit sends nothing while nobody speaks, not even a ping while the microphone
+# is heard. It ends an unused session itself after 30 minutes.
+COCKPIT_SILENT_SECONDS = 1860
 # Only fixed categories and a bounded, rounded worklet level may be logged.
 PLAYBACK_EVENTS = {b'playback_failed', b'tts_failed', b'session_closed', b'session_error',
                    b'mode_change', b'confirmation_timeout', b'clip_timeout', b'context_interrupted', b'generation_mismatch'}
@@ -271,7 +274,7 @@ def tunnel(handler, upstream, stream):
             shutdown('cockpit' if gate.closing else who)
 
     handler.connection.settimeout(SILENT_SECONDS)
-    upstream.settimeout(SILENT_SECONDS)
+    upstream.settimeout(COCKPIT_SILENT_SECONDS)
     sender = threading.Thread(target=pump, daemon=True)
     monitor_thread = threading.Thread(target=monitor, daemon=True)
     monitor_thread.start()

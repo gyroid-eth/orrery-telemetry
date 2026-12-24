@@ -542,6 +542,40 @@ def test_log_says_who_closed_first(who, capsys, monkeypatch):
     assert closed_by(capsys) == who.removesuffix('_gone')
 
 
+def test_a_long_quiet_wait_stays_connected(capsys, monkeypatch):
+    from dashboard import mobile_voice
+    assert mobile_voice.SILENT_SECONDS == 320 and mobile_voice.COCKPIT_SILENT_SECONDS > 1800
+    monkeypatch.setattr(mobile_voice, 'SILENT_SECONDS', .5)
+    monkeypatch.setattr(mobile_voice, 'COCKPIT_SILENT_SECONDS', 4)
+    sound = bytes([130, 254]) + (641).to_bytes(2, 'big') + bytes(645)
+    cockpit_got = 0
+    with tunnel() as (phone, cockpit, thread):
+        # Only the microphone is heard, for three times the limit of the phone.
+        cockpit.settimeout(1)
+        for _ in range(75):
+            phone.sendall(sound)
+            cockpit_got += len(cockpit.recv(65536))
+            time.sleep(.02)
+        assert thread.is_alive() and cockpit_got > 70 * len(sound)
+        reply = bytes([129, 2]) + b'{}'
+        cockpit.sendall(reply)
+        phone.settimeout(1)
+        assert phone.recv(100) == reply
+        # A phone that is no longer heard still ends it.
+        thread.join(2)
+        assert not thread.is_alive()
+    assert closed_by(capsys) == 'phone_silent'
+
+
+def test_a_silent_cockpit_does_not_hold_the_phone_forever(capsys, monkeypatch):
+    from dashboard import mobile_voice
+    monkeypatch.setattr(mobile_voice, 'COCKPIT_SILENT_SECONDS', .5)
+    with tunnel() as (_, _, thread):
+        thread.join(3)
+        assert not thread.is_alive()
+    assert closed_by(capsys) == 'cockpit_silent'
+
+
 def test_unread_replies_are_logged_outside_playback(capsys):
     from dashboard.mobile_voice import PLAYBACK_EVENTS, REPLY_EVENTS, upload
 
