@@ -597,6 +597,10 @@ def test_unread_replies_are_logged_outside_playback(capsys):
     calls = re.findall(r"\b(?:diagnostic|pause)\(s,([^;\n]*)|\blose\(([^;\n]*)", voice)
     names = {name for call in calls for name in re.findall(r"'([a-z]+(?:_[a-z]+)+)'", ''.join(call))}
     names |= set(re.findall(r"\blost:'([a-z_]+)'", (mobile / 'conversation.js').read_text()))
+    ends = set(re.findall(r"\bclose\('[^']+','([a-z]+)'\)", voice)) | {'startup', 'idle', 'connection', 'mute', 'ended', 'devicechange'}
+    ends |= set(re.findall(r"\bstop\((?:why=)?'([a-z]+)'\)", (mobile / 'mobile.js').read_text()))
+    assert {'target', 'recipient', 'cockpit', 'receive', 'reader', 'pane'} <= ends
+    names |= {'closed_' + why for why in ends}
     assert len(names) > 20 and 'mode_change' in names
     known = {name.decode() for name in PLAYBACK_EVENTS | REPLY_EVENTS}
     assert names - known - {'barge_in', 'echo_resume'} == set()
@@ -609,7 +613,7 @@ def test_unread_replies_are_logged_outside_playback(capsys):
                                   'steer_before_reply', 'steer_two_waiting', 'steer_three_in_a_row',
                                   'steer_merged_prompt', 'steer_merged_then_third', 'steer_cut_first_no_repeat',
                                   'steer_second_missing_times_out', 'steer_heard_first_keeps_second',
-                                  'normal_before_reply', 'steer_guards', 'volume', 'own_clock'])
+                                  'normal_before_reply', 'steer_guards', 'volume', 'own_clock', 'closed_why'])
 def test_converse_reads_every_reply(case):
     if not shutil.which('node'):
         pytest.skip('Node required')

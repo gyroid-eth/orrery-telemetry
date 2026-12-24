@@ -103,21 +103,23 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
    }else if(data==='tts:next'){if(!clips.length)heard.push(text);clip()}
   }
  }
- let microphones=0,locks=0,blocked=false,silent=0,heardBy=null;const stops=[];
+ let microphones=0,locks=0,blocked=false,silent=0,heardBy=null,track=null,opened=0,denied='',muted=false;const stops=[];
  // The output takes the volume for calls only if a microphone is open when it opens.
  // It closes after 35 s without sound, and opens again for the next one.
  const order=[],volumes=[];let output=null;
  const openOutput=()=>{output={volume:microphones?'call':'media',at:now}};
  const open=()=>{
+  opened++;if(denied)throw Object.assign(Error(),{name:denied});
   microphones++;order.push('microphone');let live=true;
-  const track={getSettings:()=>({echoCancellation:true}),stop(){if(live)microphones--;live=false}};
+  track={muted,getSettings:()=>({echoCancellation:true}),stop(){if(live)microphones--;live=false}};
   return {getTracks:()=>[track],getAudioTracks:()=>[track]};
  };
- const listeners={},on=(name,f)=>(listeners[name]??=[]).push(f),fire=name=>{for(const f of listeners[name]||[])f()};
+ const listeners={},on=(name,f)=>(listeners[name]??=[]).push(f),fire=name=>{for(const f of listeners[name]||[])f({type:name})};
  const saved=new Map(language?[['orrery.mobile.voice-language',language]]:[]);
  const page_={localStorage:{getItem:key=>saved.get(key)??null,setItem:(key,value)=>saved.set(key,value)},
   document:{hidden:false,createElement:()=>new Element(),addEventListener:on},
-  navigator:{userAgent,mediaDevices:{getUserMedia:async()=>open()},
+  navigator:{userAgent,mediaDevices:{getUserMedia:async()=>open(),addEventListener:on,
+   removeEventListener(name,f){listeners[name]=listeners[name]?.filter(x=>x!==f)}},
    wakeLock:{request:async()=>{locks++;return {release:async()=>{locks--}}}},languages:['ja']},location:{host:'reader',protocol:'https:'},
   isSecureContext:true,addEventListener:on,crypto:globalThis.crypto,setTimeout,clearTimeout,Date:Clock,WebSocket,
   ArrayBuffer,DataView,Uint8Array,console,OrreryDemo:{on:!!demo,mask:text=>demo&&text===demo?'hidden':text},
@@ -145,7 +147,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
  page_.window=page_;vm.createContext(page_);vm.runInContext(voice,page_);
  let play=null,recipient='here',visits=0;
  const ui=page_.OrreryReaderVoice.create({
-  speaker:()=>({name,remote}),target:()=>page_.document.hidden?'':recipient+visits,identity:()=>recipient,ready:()=>true,recipient:()=>'Atlas',draft:()=>true,working:()=>working,canSteer:()=>steer,
+  speaker:()=>({name,remote}),target:()=>page_.document.hidden||!recipient?'':recipient+visits,identity:()=>recipient,ready:()=>true,recipient:()=>'Atlas',draft:()=>true,working:()=>working,canSteer:()=>steer,
   historyAt:()=>historyAt,reply:(item,late)=>reader.voiceReply(item,late),
   playback:factory=>{play=factory},
   send:async(body,current,wire,steered)=>submit(body,wire,steered)});
@@ -170,7 +172,14 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   setTimeout(hear,20);
  })();
  const sound=async(ms,on=1)=>{voiced=on;await pass(ms);voiced=0};
+ // What the browser says about the microphone.
+ const mic=type=>{
+  if(type==='devicechange')return fire(type);
+  if(type!=='ended')track.muted=type==='mute';
+  track['on'+type]?.({type});
+ };
  return {
+  mic,set denied(v){denied=v},set muted(v){muted=v},get opened(){return opened},
   pass,agent,log,order,volumes,heard,started,spoke,sent,record,sound,write,commands,
   get screen(){return texts(dock)},
   tell:value=>listen(JSON.stringify({generation:capture.generation,...value})),
@@ -203,6 +212,16 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
 }
 
 const cases={
+ // An end that nobody asked for leaves its cause in the record.
+ async closed_why(){
+  const ends={target:p=>{p.recipient='';},cockpit:p=>p.tell({error:'x'}),ended:p=>p.mic('ended'),mute:p=>p.mic('mute'),devicechange:p=>p.mic('devicechange')};
+  for(const [why,end] of Object.entries(ends)){
+   const p=phone();await p.open();p.agent.plan([[2400,'say','One. Two. A last long sentence.']]);
+   await p.talk('How is it?');await p.until(()=>p.speaking);await p.pass(500);p.log.length=0;
+   end(p);await p.pass(1000);assert.ok(!p.active,why);
+   assert.deepEqual(p.log.map(x=>x[1]),['session_error','closed_'+why,'unread_closed'],why);
+  }
+ },
  // One conversation keeps one kind of volume: after a silence, and after a new connection.
  async volume(){
   const run=async agent=>{
