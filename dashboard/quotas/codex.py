@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from queue import Empty, Queue
 from typing import Any
 
@@ -32,6 +33,14 @@ class CodexQuotaProvider:
         self.command = configured or shutil.which("codex") or "codex"
         self.timeout = timeout
         self._reader = reader or _read_app_server_rate_limits
+
+    def credential_stamp(self) -> tuple[int, int, int] | None:
+        base = Path(os.environ.get("CODEX_HOME", "").strip() or "~/.codex").expanduser()
+        try:
+            st = (base / "auth.json").stat()
+        except OSError:
+            return None
+        return (st.st_ino, st.st_size, st.st_mtime_ns)
 
     def read(self) -> QuotaSnapshot:
         observed_at = int(time.time())
