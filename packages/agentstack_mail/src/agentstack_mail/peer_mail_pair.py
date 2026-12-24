@@ -33,7 +33,14 @@ from typing import Any
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
-from .peer_mail import PeerMailConfig, load_peer_mail_config, validate_peer_label
+from .peer_mail import (
+    ACCESS_FULL,
+    ACCESS_MAIL,
+    PeerMailConfig,
+    load_peer_mail_config,
+    peer_access_level,
+    validate_peer_label,
+)
 from .peer_mail_https import (
     PeerEndpoint,
     PeerMailDeliveryError,
@@ -666,7 +673,9 @@ def join(
     wait_seconds: float = 120.0,
     on_wait: Callable[[ProbeResult], None] | None = None,
     on_restart: Callable[[], None] | None = None,
+    access: str | None = None,
 ) -> dict[str, Any]:
+    """`access=None` keeps the level this computer already gave the other one."""
     cfg_path = resolve_config_path(config)
     existing = _read_config(cfg_path)
     if not existing or not existing.get("self_label"):
@@ -700,6 +709,8 @@ def join(
         same_label = name.lower() == code.label.lower()
         same_cert = str(entry.get("cert_sha256") or "").lower() == code.cert_sha256
         if same_label or same_cert:
+            if access is None and peer_access_level(peers[name]) != ACCESS_FULL:
+                access = ACCESS_MAIL
             if same_label:
                 previous_fp = str(entry.get("cert_sha256") or "") or None
             if name != code.label:
@@ -709,6 +720,7 @@ def join(
         "base_url": code.base_url,
         "ca_cert_path": peer_cert_rel,
         "cert_sha256": code.cert_sha256,
+        **({"access": ACCESS_MAIL} if access == ACCESS_MAIL else {}),
     }
     data["peers"] = peers
     data["enabled"] = True
@@ -745,6 +757,7 @@ def join(
         "config_path": str(cfg_path),
         "self_label": self_label,
         "peer": code.label,
+        "access": access or ACCESS_FULL,
         "url": code.base_url,
         "fingerprint": code.cert_sha256,
         "fingerprint_short": short_fingerprint(code.cert_sha256),
@@ -756,6 +769,24 @@ def join(
         "restart_needed": bool(not unchanged and not restart),
         "reachable": probe.as_dict() if probe is not None else None,
     }
+
+
+def set_access(label: str, level: str, *, config: str | None = None) -> dict[str, Any]:
+    """Save what one joined computer may do here. Mail reads it on the next request."""
+    cfg_path = resolve_config_path(config)
+    data = _read_config(cfg_path) or {}
+    peers = data.get("peers") if isinstance(data.get("peers"), dict) else {}
+    name = next((name for name in peers if name.lower() == label.lower()), None)
+    if name is None or not isinstance(peers[name], dict):
+        raise PairError(f"{label!r} is not joined. Joined computers: {', '.join(sorted(peers)) or 'none'}.")
+    before = dict(peers[name])
+    if level == ACCESS_FULL:
+        peers[name].pop("access", None)
+    else:
+        peers[name]["access"] = ACCESS_MAIL
+    if peers[name] != before:
+        _write_atomic(cfg_path, _config_bytes(data))
+    return {"ok": True, "config_path": str(cfg_path), "peer": name, "access": peer_access_level(peers[name])}
 
 
 def current_pin(label: str, *, config: str | None = None) -> str | None:
@@ -787,11 +818,13 @@ def status(*, config: str | None = None, check: bool = True) -> dict[str, Any]:
     own = _load_cert(cfg.tls_cert_path)
     own_fp = cert_sha256_fingerprint(cfg.tls_cert_path)
     peers_out: list[dict[str, Any]] = []
+    entries = data.get("peers") or {}
     all_ok = cfg.enabled and bool(cfg.peers)
     for label, endpoint in sorted(cfg.peers.items()):
         item: dict[str, Any] = {
             "label": label,
             "url": endpoint.base_url,
+            "access": peer_access_level(entries.get(label)),
             "fingerprint_short": short_fingerprint(endpoint.cert_sha256),
         }
         try:
@@ -834,6 +867,7 @@ __all__ = [
     "pair",
     "probe_peer",
     "resolve_config_path",
+    "set_access",
     "short_fingerprint",
     "status",
     "tailscale_ipv4",

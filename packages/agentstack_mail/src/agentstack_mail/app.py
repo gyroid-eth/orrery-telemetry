@@ -115,7 +115,9 @@ from .storage import (
 )
 from . import peer_stickers, sticker_sync
 from .peer_mail import (
+    ACCESS_FULL as _PEER_ACCESS_FULL,
     AGENT_NAME_PATTERN as _PEER_AGENT_NAME_PATTERN,
+    MAIL_ONLY_NOTE as _PEER_MAIL_ONLY_NOTE,
     VALID_IMPORTANCE as _PEER_VALID_IMPORTANCE,
     PeerMailDeliveryError,
     PeerMailRuntime,
@@ -5616,6 +5618,9 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                     snippet_limit = 2000
                     message_meta["body_snippet"] = (body_md or "")[:snippet_limit]
                     message_meta["body_truncated"] = len(body_md or "") > snippet_limit
+                if (peer_delivery is not None and peer_mail_runtime is not None
+                        and peer_mail_runtime.peer_access(peer_delivery[0]) != _PEER_ACCESS_FULL):
+                    message_meta["peer_note"] = _PEER_MAIL_ONLY_NOTE
                 if wake_mode is None:
                     # Preserve legacy default: signal to/cc recipients (not bcc).
                     signal_agents = to_agents + cc_agents
@@ -5796,13 +5801,16 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             payload: dict[str, Any],
         ) -> tuple[int, dict[str, Any]]:
             if payload.get("kind") == sticker_sync.KIND:
-                if not peer_label or peer_label not in peer_mail_runtime.known_labels:
+                if (not peer_label or peer_label not in peer_mail_runtime.known_labels
+                        or peer_mail_runtime.peer_access(peer_label) != _PEER_ACCESS_FULL):
                     return 200, {"code": 403}
                 message = {k: v for k, v in payload.items() if k != "kind"}
                 result = await asyncio.to_thread(sticker_sync.dispatch, peer_mail_runtime,
                                                  peer_mail_runtime.db_path, message, peer_label)
                 return 200, result
             if payload.get("kind") == peer_stickers.KIND:
+                if peer_mail_runtime.peer_access(peer_label) != _PEER_ACCESS_FULL:
+                    return 200, {"status": "disabled"}
                 if "sync" in payload and peer_label in peer_mail_runtime.config.sticker_sources:
                     from .enrollment import ensure_mail_instance
                     await ensure_mail_instance()
@@ -8265,6 +8273,15 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             items = await _list_inbox(
                 project, agent, limit, urgent_only, include_bodies, since_ts, topic=topic, since_id=since_id,
             )
+            if peer_mail_runtime is not None:
+                limited = {
+                    label for label in {item["from"].partition("@")[2] for item in items}
+                    if label in peer_mail_runtime.known_labels
+                    and peer_mail_runtime.peer_access(label) != _PEER_ACCESS_FULL
+                }
+                for item in items:
+                    if item["from"].partition("@")[2] in limited:
+                        item["peer_note"] = _PEER_MAIL_ONLY_NOTE
             # agentstack-await-reply hands over one message. The rest must still notify.
             keep = "x-orrery-keep-notifications" in get_http_headers()
             if settings.notifications.enabled and not keep:

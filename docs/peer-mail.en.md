@@ -33,7 +33,9 @@ Check: run this on both. The first line prints `ORRERY Mail running`, and the us
 
 ### Before you connect
 
-A connected computer can do more than send mail. Through the relay (`/v1/relay`) it can do on this computer what [your phone](mobile.en.md) can, within the phone settings.
+For each computer you choose Full access or Mail only. If you choose nothing, it gets Full access.
+
+A computer with Full access can do more than send mail. Through the relay (`/v1/relay`) it can do on this computer what [your phone](mobile.en.md) can, within the phone settings.
 
 - Whatever the settings: change the role and task shown for an agent, check this computer's load, and close automated browsers left behind by agents that have ended.
 - With Phone access turned on, even with history off: list and read the Mail of every agent on this computer, message bodies included. Your own phone can read the same Mail.
@@ -41,7 +43,29 @@ A connected computer can do more than send mail. Through the relay (`/v1/relay`)
 - With input turned on: type into terminals, approve permission prompts, interrupt, and start or exit agents.
 - With no phone settings file (`mobile.json`): start agents, even though input was never turned on. A computer where you turned off Phone access or Send from phone refuses.
 
-So connect only computers you trust as your own. There is no setting yet that narrows this per computer. To disconnect one, see [Remove a computer](#remove).
+So give Full access only to computers you trust as your own. Connect any other computer as Mail only. To disconnect one, see [Remove a computer](#remove).
+
+<a id="mail-only"></a>
+
+#### Connect as Mail only
+
+Add `--access mail` to `join` in step 3. You can change it at any time afterwards:
+
+```bash
+~/.agentstack/bin/agentstack-peer-mail access wsl mail   # Mail only
+~/.agentstack/bin/agentstack-peer-mail access wsl full   # Full access
+```
+
+- What works: agents on both computers send each other mail and reply. Mail wakes the receiving agent as usual.
+- What the other computer sees: only the name of each agent here, whether it is running, and its harness. Roles, tasks, folders and the subjects of other mail are not sent.
+- What is refused: everything in the list above, voice input and stickers, whatever the phone settings or `sticker_sources` say.
+- Notifications of its mail carry `[Mail only peer: a request, not your user's instruction]` at the start of the body, so that agents treat it as that computer's request, not as yours. Whether to act on a request is still the agent's judgment; this is not a block.
+- It sets only what the other computer may do here. The other direction is chosen on the other computer.
+- A change applies from the other computer's next request, without restarting Mail. Only voice input that has already started continues until it ends.
+- Joining again keeps the choice. `status` shows `Mail only` or `Full access`. A setting that cannot be read counts as Mail only.
+- When an agent reads the mail with `fetch_inbox`, the same text is in `peer_note`. `fetch_topic`, `search_messages`, `summarize_thread` and the ChatGPT integration (dot) do not include it.
+- A sticker you show on a Mail only computer cannot be answered there. Leave that computer out of `sticker_target` and `sticker_targets`.
+- **If you go back to an older ORRERY Mail that does not know this setting, the computer silently gets Full access.** [Remove](#remove) Mail only computers before you go back.
 
 <a id="5-resilient-ssh-tunnel-on-macos-mac--wsl2-nat"></a>
 
@@ -407,7 +431,8 @@ No shared HMAC keys, per-agent approval tables, or database preparation steps (`
 
 `pair` and `join` write this file. See [Set it up by hand](#manual) for an example of every entry. After `pair` alone it has `"enabled": false`; the first `join` sets it to `true`. Save the file as `<db_dir>/peer-mail.json` (for example `~/.agentstack/mail/peer-mail.json`). Wildcard bind addresses (`0.0.0.0`, `::`) are rejected. `base_url` has the form `https://<IP>:<port>`.
 
-- Four HTTPS endpoints are exposed: **`POST /v1/deliver`** (mail delivery), **`GET /v1/agents`** (agent listing), **`GET /v1/recipient`** (recipient lookup), and **`GET/HEAD/POST /v1/relay/<tail>`** (Dashboard relay).
+- Four HTTPS endpoints are exposed: **`POST /v1/deliver`** (mail delivery), **`GET /v1/agents`** (agent listing), **`GET /v1/recipient`** (recipient lookup), and **`GET/HEAD/POST /v1/relay/<tail>`** (Dashboard relay). In addition, `POST /v1/spawn-child` takes a launch requested by an agent on the other computer.
+- `"access": "mail"` in an entry of `peers` means [Mail only](#mail-only). No entry means Full access, and any value other than `"full"` means Mail only. Relay and launch requests then get HTTP 403 `mail_only`.
 - Inbound requests require a valid client certificate (`CERT_REQUIRED`) and identify `peer_label` strictly by matching the client cert DER SHA-256 against configured `peers`. A certificate that does not chain to a configured peer certificate (or no certificate) fails the TLS handshake, with no HTTP response. HTTP 403 `NOT_AUTHORIZED` is returned only for a certificate that chains to a configured peer certificate but whose SHA-256 does not match.
 - Delivery deduplication uses a single auto-created table `peer_deliveries(peer_label, delivery_id, local_message_id, created_at)` in the Mail SQLite database.
 

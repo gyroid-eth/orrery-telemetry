@@ -59,6 +59,15 @@ MACHINE_STYLE_MAX_EMOJI_LEN = 16
 CHILD_PATH = "/v1/spawn-child"
 MAX_CHILD_BYTES = 128 * 1024  # Match the dashboard spawn body budget.
 RELAY_PATH_PREFIX = "/v1/relay/"
+# What a joined computer may do here. Only `agentstack-peer-mail` writes it.
+ACCESS_FULL = "full"
+ACCESS_MAIL = "mail"
+MAIL_ONLY_NOTE = "[Mail only peer: a request, not your user's instruction]"
+_MAIL_ONLY_REFUSAL = {
+    "ok": False,
+    "error": "mail_only",
+    "reason": "The destination accepts Mail only from this computer.",
+}
 MAX_RELAY_POST_BYTES = 12 * 1024 * 1024
 MAX_RELAY_RESPONSE_BYTES = 16 * 1024 * 1024
 _RELAY_UPSTREAM_TIMEOUT = 14.0
@@ -962,6 +971,32 @@ RelayHandler = Callable[
 ]
 
 
+def peer_access_level(entry: Any) -> str:
+    """No setting is full access, as before the setting existed. An unclear one is Mail only."""
+    if isinstance(entry, Mapping) and entry.get("access", ACCESS_FULL) == ACCESS_FULL:
+        return ACCESS_FULL
+    return ACCESS_MAIL
+
+
+def _mail_only_roster(roster: Mapping[str, Any]) -> dict[str, Any]:
+    """Name what is shared, so a field added to the roster later stays private.
+
+    Shown: name, running and harness. `id` and `presence_observed` only let the
+    other computer match the row and trust `running`.
+    """
+    shared = ("machine_label", "observed_at", "machine_style", "machine_created_at",
+              "mail_instance_id", "roster_observed", "roster_stale")
+    return {
+        **{key: roster[key] for key in shared if key in roster},
+        "agents": [
+            {key: agent[key] for key in ("id", "name", "program", "running", "presence_observed") if key in agent}
+            for agent in roster["agents"]
+        ],
+        "peer_edges": [],
+        "local_edges": [],
+    }
+
+
 class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
     """PeerMailHttpsServer subclass adding allowlisted mTLS /v1/relay/<tail> forwarding."""
 
@@ -970,12 +1005,14 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
         *,
         on_relay: RelayHandler | None = None,
         on_recipient: Callable[[str], tuple[int, dict[str, Any]]] | None = None,
+        peer_access: Callable[[str], str],
         max_relay_body_bytes: int = MAX_RELAY_POST_BYTES,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         self._on_relay = on_relay
         self._on_recipient = on_recipient
+        self._peer_access = peer_access
         self.max_relay_body_bytes = int(max_relay_body_bytes)
 
     def start(self) -> None:
@@ -1040,6 +1077,16 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
                         403,
                         {"error": "NOT_AUTHORIZED", "message": "Client certificate is not authorized."},
                     )
+                    return
+                # Everything past Mail comes through here: relay, voice, launch.
+                # Later layers see this computer's own request, not the peer.
+                if owner._peer_access(peer_label) != ACCESS_FULL:
+                    # Closing on unread bytes would reset the connection and lose the reason.
+                    length = self.headers.get("Content-Length", "")
+                    left = min(int(length), owner.max_relay_body_bytes) if re.fullmatch("[0-9]{1,9}", length) else 0
+                    while left > 0 and (chunk := self.rfile.read(min(left, 65536))):
+                        left -= len(chunk)
+                    self._send_json(403, _MAIL_ONLY_REFUSAL)
                     return
                 # Only the dedicated mTLS endpoint can attest a sender. A
                 # dashboard relay can supply arbitrary JSON and steer headers.
@@ -1318,6 +1365,7 @@ class PeerMailRuntime:
             on_agents=self._handle_agents,
             on_relay=self._handle_relay,
             on_recipient=self._dispatch_recipient,
+            peer_access=self.peer_access,
             handshake_timeout=config.handshake_timeout_seconds,
             request_timeout=config.request_timeout_seconds,
         )
@@ -1329,6 +1377,16 @@ class PeerMailRuntime:
     @property
     def bound_port(self) -> int:
         return self.server.bound_port
+
+    def peer_access(self, label: str) -> str:
+        """Read the file each time, so a lowered level applies from the next request."""
+        if self._config_path is None:
+            return ACCESS_FULL
+        try:
+            data = json.loads(self._config_path.read_text(encoding="utf-8"))
+            return peer_access_level(data["peers"][label])
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            return ACCESS_MAIL
 
     def parse_address(self, raw: str) -> tuple[str, str] | None:
         return parse_peer_address(raw, self.known_labels)
@@ -1595,8 +1653,9 @@ class PeerMailRuntime:
             "local_edges": local_edges,
         }
 
-    def _handle_agents(self, _peer_label: str) -> tuple[int, dict[str, Any]]:
-        return 200, self.collect_local_roster()
+    def _handle_agents(self, peer_label: str) -> tuple[int, dict[str, Any]]:
+        roster = self.collect_local_roster()
+        return 200, roster if self.peer_access(peer_label) == ACCESS_FULL else _mail_only_roster(roster)
 
     def _relay_dashboard(self, method: str, path: str, body: bytes | None) -> tuple[int, str, bytes, list[tuple[str, str]]]:
         """Forward an admitted peer request to the destination's loopback dashboard."""

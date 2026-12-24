@@ -12,6 +12,7 @@ from .peer_mail_https import generate_self_signed_ip_cert
 
 # Exit status for "saved, but the other computer does not answer yet".
 EXIT_NOT_REACHABLE = 3
+_ACCESS_NAMES = {"mail": "Mail only", "full": "Full access"}
 
 
 def _print_json(data: Any) -> None:
@@ -94,8 +95,8 @@ def _read_code(args: argparse.Namespace) -> str:
 def _confirm_trust(args: argparse.Namespace, code: Any) -> None:
     """A person compares the fingerprint before this computer trusts the other one.
 
-    A joined computer can start agents here, type into their terminals and read
-    their conversations, so a swapped code must not slip through unseen.
+    Unless it is Mail only, a joined computer can start agents here, type into their
+    terminals and read their conversations, so a swapped code must not slip through unseen.
     """
     from .peer_mail_pair import PairError, current_pin, fingerprint_matches, short_fingerprint
 
@@ -150,6 +151,7 @@ def _cmd_join(args: argparse.Namespace) -> int:
         wait_seconds=args.wait,
         on_wait=on_wait,
         on_restart=on_restart,
+        access=args.access,
     )
     reachable = result.get("reachable") or {}
     if args.json:
@@ -173,9 +175,26 @@ def _cmd_join(args: argparse.Namespace) -> int:
         else:
             _say(args, f"Saved, but {code.label} does not answer yet: {reachable.get('message', '')}")
             _say(args, "Check again later with: ~/.agentstack/bin/agentstack-peer-mail status")
+        other = "full" if result["access"] == "mail" else "mail"
+        _say(
+            args,
+            f"{code.label} has {_ACCESS_NAMES[result['access']]} to this computer. For {_ACCESS_NAMES[other]}: "
+            f"~/.agentstack/bin/agentstack-peer-mail access {code.label} {other}",
+        )
     if result["restart_needed"]:
         return 0
     return 0 if reachable.get("ok") else EXIT_NOT_REACHABLE
+
+
+def _cmd_access(args: argparse.Namespace) -> int:
+    from .peer_mail_pair import set_access
+
+    result = set_access(args.label, args.level, config=args.config)
+    if args.json:
+        _print_json(result)
+    else:
+        _say(args, f"{result['peer']} now has {_ACCESS_NAMES[result['access']]} to this computer.")
+    return 0
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
@@ -194,6 +213,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
     _say(args, f"Valid until:    {result['expires']} ({result['days_left']} days)")
     for peer in result["peers"]:
         line = f"  {peer['label']}  {peer['url']}  {peer['fingerprint_short']}  until {peer.get('expires') or '?'}"
+        line += f"  {_ACCESS_NAMES[peer['access']]}"
         reach = peer.get("reachable")
         if reach is not None:
             line += "  OK" if reach["ok"] else f"  NOT REACHABLE: {reach['message']}"
@@ -256,9 +276,28 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_join.add_argument("--yes", action="store_true", help="Trust the code without comparing fingerprints (tests and scripts)")
     p_join.add_argument("--wait", type=float, default=120.0, help="Seconds to wait for the other computer to answer (default 120)")
+    p_join.add_argument(
+        "--access",
+        choices=("mail", "full"),
+        default=None,
+        help="What it may do here: mail (Mail only) or full (default for a new computer; joining again keeps the level)",
+    )
     p_join.add_argument("--no-restart", action="store_true", help="Save only; restart ORRERY Mail yourself")
     common(p_join)
     p_join.set_defaults(func=_cmd_join)
+
+    p_access = sub.add_parser(
+        "access",
+        help="Choose what a joined computer may do here: Mail only or Full access",
+        description=(
+            "mail: agents exchange Mail, and it sees only each agent's name, harness and whether it is running. "
+            "full: it can also read, type and start agents here. Applies from its next request; no restart."
+        ),
+    )
+    p_access.add_argument("label", help="The joined computer, as shown by status")
+    p_access.add_argument("level", choices=("mail", "full"))
+    common(p_access)
+    p_access.set_defaults(func=_cmd_access)
 
     p_status = sub.add_parser("status", help="Show this computer's code details and check each joined computer")
     p_status.add_argument("--no-check", action="store_true", help="Do not contact the other computers")
