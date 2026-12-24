@@ -179,22 +179,25 @@ def _remaining(deadline, limit):
 
 
 def _post_bridge(desc, data, sender, request, deadline=None):
+    color = f"Color: {data['color']}." if "color" in data else ""
     fields = {
         "sender": sender,
         "request": request,
         "question": data["question"],
-        "detail": _with_notice(
-            data["detail"],
-            "Windows stickers cannot open files." if "file" in data else "",
-            f"Color: {data['color']}." if "color" in data else "",
-        ),
+        "detail": _with_notice(data["detail"], color),
     }
+    if "file" in data:
+        fields["file"] = data["file"]
     if desc.get("sync") == 1 and "sync" in data:
         fields["sync"] = data["sync"]
     if "created" in data:
         fields["created"] = data["created"]
     result = _bridge_exchange(desc, fields, deadline)
     # Older bridges reject unknown fields before displaying or claiming the card.
+    if result == {"status": "invalid"} and "file" in fields:
+        del fields["file"]
+        fields["detail"] = _with_notice(data["detail"], "Windows stickers cannot open files.", color)
+        result = _bridge_exchange(desc, fields, deadline)
     if result == {"status": "invalid"} and "created" in fields:
         del fields["created"]
         result = _bridge_exchange(desc, fields, deadline)

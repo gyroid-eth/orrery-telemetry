@@ -401,14 +401,26 @@ def test_unusable_words_come_back_with_a_reason():
         assert result["status"] == "invalid" and "one plain line" in result["reason"]
 
 
-def test_windows_file_notice_and_color_stay_in_signed_detail(tmp_path, monkeypatch):
+def test_windows_bridge_gets_the_file(tmp_path, monkeypatch):
     monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
     _, url = mail_db(tmp_path)
     with FakeBridge([{"status": "shown"}]) as bridge:
         install_bridge(tmp_path, monkeypatch, bridge.url)
         assert stickers.send(None, NS(id=1, name="Alpha"), "a", "Review?", "Draft",
+                             file="/work/plan.md", color="mint", database_url=url) == {"status": "shown"}
+        [request] = bridge.requests
+        assert request["body"]["file"] == "/work/plan.md" and request["body"]["detail"] == "Color: mint. Draft"
+
+
+def test_an_older_windows_bridge_gets_the_notice_instead_of_the_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(stickers, "sys", NS(platform="linux"))
+    _, url = mail_db(tmp_path)
+    with FakeBridge([{"status": "invalid"}, {"status": "shown"}]) as bridge:
+        install_bridge(tmp_path, monkeypatch, bridge.url)
+        assert stickers.send(None, NS(id=1, name="Alpha"), "a", "Review?", "Draft",
                              file="/work/private.png", color="mint", database_url=url) == {"status": "shown"}
-        body = bridge.requests[0]["body"]
+        assert len(bridge.requests) == 2
+        body = bridge.requests[1]["body"]
         assert "file" not in body and "color" not in body and "private" not in json.dumps(body)
         assert body["detail"] == "Windows stickers cannot open files. Color: mint. Draft"
         mac = body.pop("mac")
