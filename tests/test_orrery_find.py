@@ -290,8 +290,8 @@ def test_newer_repeat_is_kept_and_open_stays_in_the_hermes_session(home):
 
 
 def continued(result):
-    line = next(line for line in result.stdout.splitlines() if "NOT FINISHED" in line)
-    assert "older records left" in line
+    line = result.stdout.splitlines()[-1]
+    assert "NOT FINISHED" in line and "older records left" in line
     return shlex.split(line.split("Continue: ")[1])[1:]
 
 
@@ -320,6 +320,49 @@ def test_an_unfinished_search_is_not_the_same_as_nothing_found(home):
         assert result.stdout.count("--continue") == 1
         result = find(home, *continued(result))
     assert codes == [3, 3] and result.returncode == 1 and "so far" not in result.stdout
+
+
+def follow(home, *arguments):
+    """Every part of a search that stops after each record."""
+    parts = [find(home, "--seconds", "0", *arguments)]
+    while "NOT FINISHED" in parts[-1].stdout:
+        assert len(parts) < 20, "the search does not get any further"
+        parts.append(find(home, *continued(parts[-1])))
+    return parts
+
+
+def test_records_changed_at_the_same_time_are_each_read_once(home):
+    for n in range(5):
+        path = write(home / f".codex/sessions/{n}.jsonl", [codex(f"番号{n} 語")])
+        os.utime(path, (NOW.timestamp() - 9, NOW.timestamp() - 9))
+    parts = follow(home, "番号")
+    assert len(parts) == 5 and sorted(line.split()[-2] for part in parts for line in hits(part)) == [f"番号{n}" for n in range(5)]
+
+
+def test_the_continuation_keeps_words_that_look_like_options(home):
+    for n in range(3):
+        write(home / f".codex/sessions/{n}.jsonl", [codex(f"番号{n} --limit '$x' 語")], days=n)
+    parts = follow(home, "--", "--limit", "'$x' 語")
+    assert len(parts) == 3 and all(len(hits(part)) == 1 for part in parts)
+
+
+def test_the_last_part_remembers_what_an_earlier_part_could_not_read(home):
+    write(home / ".codex/sessions/a.jsonl", [codex("x"), '{"message" 語}\n'.encode()])
+    for n in (1, 2):
+        write(home / f".codex/sessions/{n}.jsonl", [codex("x")], days=n)
+    last = follow(home, "無い語")[-1]
+    assert last.returncode == 1 and "no hits in the rest" in last.stdout
+    for arguments in (["語"], ["付箋", "--agent", "SomeName"]):
+        if "付箋" in arguments:
+            write(home / ".codex/sessions/a.jsonl", [codex("付箋")])
+        last = follow(home, *arguments)[-1]
+        assert last.returncode == 3 and "in an earlier part of this search" in last.stdout
+
+
+def test_hits_cut_by_the_limit_are_announced_as_lost(home):
+    write(home / ".codex/sessions/a.jsonl", [codex(f"番号{n}", when=at(seconds=n)) for n in range(5)])
+    write(home / ".codex/sessions/b.jsonl", [codex("x")], days=0.001)
+    assert "Hits over --limit will not come back" in find(home, "番号", "--limit", "2", "--seconds", "0").stdout.splitlines()[-1]
 
 
 def test_searches_take_turns_and_a_dead_one_does_not_block(home):

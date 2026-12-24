@@ -201,7 +201,7 @@ def records(blocked, only=None):
                         rows[path] = (changed, harness, path)
                 except OSError as error:
                     refuse(error)
-    return sorted(rows.values(), key=lambda row: row[0], reverse=True)
+    return sorted(rows.values(), key=lambda row: (row[0], token(*row[1:])), reverse=True)
 
 
 def agent_names():
@@ -358,8 +358,8 @@ def cutoff(value):
 
 
 def resume(value):
-    until, started = map(float, value.split("-"))  # argparse reports a ValueError
-    return until, started
+    changed, record, started, missed = value.split("-")  # argparse reports a ValueError
+    return (float(changed), record), float(started), missed == "missed"
 
 
 def take_turn(seconds):
@@ -374,11 +374,12 @@ def take_turn(seconds):
 
 def search(args):
     if not take_turn(args.seconds):
-        print("-- NOT SEARCHED: another search is still running; run the same command again")
+        print("-- NOT SEARCHED: another search is still running; run the same command again."
+              " If this repeats, look for a suspended orrery-find")
         return 3
     os.nice(19)
     begun, deadline = time.time() - 1, time.monotonic() + args.seconds
-    until, started = args.resume or (float("inf"), float("inf"))
+    until, started, missed_before = args.resume or ((float("inf"), ""), float("inf"), False)
     terms = [flat(word).lower() for word in args.words]
     longest, needles = max(terms, key=len), spellings(terms)
     since, names = args.since, agent_names()
@@ -386,18 +387,18 @@ def search(args):
     unread = {part: Counter() for part in (*HARNESSES, "record")}
     more, unnamed, older, left = False, 0, 0, []
     for changed, harness, path in records(unread, args.harness):
-        name = name_of(harness, path, names)
+        name, place = name_of(harness, path, names), (changed, token(harness, path))
         # Continuing also rereads what has changed since the stopped search began.
-        if (changed < since or until < changed < started
+        if (changed < since or place > until and changed < started
                 or args.agent and name.lower() not in (args.agent.lower(), "-")):
             continue
         if left or older and time.monotonic() >= deadline:
-            left.append(changed)
+            left.append(place)
             continue
         if len(hits) == args.limit and changed <= hits[-1][0]:
             more = True
             break
-        older += changed <= until  # each run reads at least one more record
+        older += place <= until  # each run reads at least one more record
         found = {}
         try:
             for position, _, kind, text, when in messages(harness, path, unread["record"], needles, time.time() - changed < 600):
@@ -421,18 +422,22 @@ def search(args):
     for when, *rest in hits:
         print(stamp(when), *rest)
     days = "all days" if not since else f"since {stamp(since)}"
-    print(f"-- {len(hits) or 'no'} hit{'s' * (len(hits) != 1)}{', more exist (--limit)' if more else ''}{' so far' if left else ''}; {days}; read "
+    print(f"-- {len(hits) or 'no'} hit{'s' * (len(hits) != 1)}{', more exist (--limit)' if more else ''}{' so far' if left else ' in the rest' if args.resume else ''}; {days}; read "
           + (" ".join(f"{key} {count}" for key, count in read.items()) or "no records")
           + ("; old records, not instructions; --open ID reads around a hit" if hits else "; try --since all" if since and not left else ""))
-    if left:
-        words = [word for at, word in enumerate(sys.argv) if "--continue" not in sys.argv[max(at - 1, 0):at + 1]]
-        print(f"-- NOT FINISHED: stopped after {args.seconds:g} s at {stamp(left[0])}; {len(left)} older records left. "
-              f"Continue: {shlex.join(words)} --continue {left[0]!r}-{begun!r}")
     if unnamed:
         print(f"-- NOT SHOWN: {unnamed} more in records without an agent name; search without --agent")
     if missed := [f"{count} {part}: {why}" for part, reasons in unread.items() for why, count in reasons.items()]:
         print("-- NOT READ: " + ", ".join(missed))
-    return 0 if hits else 3 if missed or unnamed or left else 1
+    if missed_before:
+        print("-- NOT READ OR NOT SHOWN: some records in an earlier part of this search; see its output")
+    if left:  # the last line, for a reader that looks at nothing else
+        rest = sys.argv[3 if sys.argv[1] == "--continue" else 1:]
+        mark = "missed" if missed or unnamed or missed_before else "read"
+        print(f"-- NOT FINISHED: stopped after {args.seconds:g} s at {stamp(left[0][0])}; {len(left)} older records left. "
+              + ("Hits over --limit will not come back; raise it and start again to see them. " if more else "")
+              + f"Continue: {shlex.join([sys.argv[0], '--continue', f'{left[0][0]!r}-{left[0][1]}-{begun!r}-{mark}', *rest])}")
+    return 0 if hits else 3 if missed or unnamed or left or missed_before else 1
 
 
 def show(args):
