@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -1467,6 +1468,45 @@ def test_ready_reports_first_task_phase_only_for_the_current_spawn(managed, monk
     monkeypatch.setenv("AGENTSTACK_RUNTIME_DIR", str(runtime))
     monkeypatch.setattr(sys, "argv", ["gemini_interactive.py", probe, NAME, identity])
     assert agy.main() == expected
+
+
+@pytest.mark.parametrize(("then", "expected", "looks"), [
+    ({"ready": True, "error": ""}, 0, 3), ({"error": "fixture error"}, 2, 3), ({"first_task": True}, 3, 11)])
+def test_ready_keeps_looking_until_the_answer_changes(managed, monkeypatch, then, expected, looks):
+    runtime, _, _ = managed
+    path, clock, seen = agy._startup_path(runtime, NAME), [0.0], []
+    child_resume._atomic_json(path, {"tmux": IDENTITY})
+    child_resume._atomic_json(agy._status_path(runtime, NAME), {"tmux": IDENTITY, "activity": "wait"})
+    look = agy._ready_status
+    monkeypatch.setattr(agy, "_ready_status", lambda *args: seen.append(1) or look(*args))
+
+    def sleep(seconds):
+        clock[0] += seconds
+        if len(seen) == 2:
+            child_resume._atomic_json(path, {"tmux": IDENTITY, **then})
+    monkeypatch.setattr(agy.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(agy.time, "sleep", sleep)
+    monkeypatch.setenv("AGENTSTACK_RUNTIME_DIR", str(runtime))
+    monkeypatch.setattr(sys, "argv", ["gemini_interactive.py", "ready", NAME, IDENTITY, "--wait", "0.95"])
+    assert agy.main() == expected
+    assert len(seen) == looks
+
+
+def test_the_status_command_ends_the_wait_of_the_ready_command(managed):
+    """Both as the launcher and Antigravity run them: separate processes of the installed script."""
+    runtime, cwd, _ = managed
+    script = [sys.executable, agy.__file__]
+    env = {"PATH": os.environ["PATH"], "HOME": str(cwd.parent), "AGENTSTACK_RUNTIME_DIR": str(runtime), "AGENT_NAME": NAME,
+           "AGENTSTACK_AGY_HISTORY_LAUNCH": "fixture-launch", "AGENTSTACK_GEMINI_TMUX_IDENTITY": IDENTITY}
+    ready = subprocess.Popen([*script, "ready", NAME, IDENTITY, "--wait", "20"], env=env, stdout=subprocess.PIPE, text=True)
+    try:
+        written = subprocess.run([*script, "status"], env=env, input=json.dumps({"agent_state": "idle"}),
+                                 capture_output=True, text=True, timeout=20)
+        assert written.returncode == 0, written.stderr
+        assert ready.communicate(timeout=20)[0] == "" and ready.returncode == 0
+    finally:
+        ready.kill()
+        ready.wait()
 
 
 def test_startup_marker_applies_only_to_current_launch(managed):

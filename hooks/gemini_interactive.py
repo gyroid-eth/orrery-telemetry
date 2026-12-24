@@ -151,6 +151,20 @@ def read_status(runtime, name, identity):
     return record if record.get("tmux") == identity else {}
 
 
+def _ready_status(runtime, args):
+    startup = _startup_state(runtime, args.name, args.identity)
+    if startup:
+        if args.action == "ready" and startup.get("error"):
+            print(startup["error"])
+            return 2
+        if not startup.get("ready"):
+            if args.action == "ready" and startup.get("first_task") is True:
+                return 3
+            return 1
+    activity = read_status(runtime, args.name, args.identity).get("activity")
+    return 0 if activity == "wait" or (args.action == "ready" and activity) else 1
+
+
 def _steer_pane(env):
     pane = env.get("TMUX_PANE", "")
     identity = env.get("AGENTSTACK_GEMINI_TMUX_IDENTITY", "")
@@ -1869,6 +1883,7 @@ def main():
         ready = actions.add_parser(action)
         ready.add_argument("name")
         ready.add_argument("identity")
+        ready.add_argument("--wait", type=float, default=0)
     args = parser.parse_args()
     if args.action in ("configure-user-hooks", "configure-user-instructions",
                        "configure-user-hooks-only"):
@@ -1903,17 +1918,10 @@ def main():
         os.execvpe(args.binary, [args.binary, *terminal_mode(sandbox), "--settings", settings, *args.arguments], env)
     runtime = Path(os.environ.get("AGENTSTACK_RUNTIME_DIR") or _home() / "runtime")
     if args.action in {"ready", "wake-ready"}:
-        startup = _startup_state(runtime, args.name, args.identity)
-        if startup:
-            if args.action == "ready" and startup.get("error"):
-                print(startup["error"])
-                return 2
-            if not startup.get("ready"):
-                if args.action == "ready" and startup.get("first_task") is True:
-                    return 3
-                return 1
-        activity = read_status(runtime, args.name, args.identity).get("activity")
-        return 0 if activity == "wait" or (args.action == "ready" and activity) else 1
+        deadline = time.monotonic() + args.wait
+        while (answer := _ready_status(runtime, args)) in (1, 3) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        return answer
     name = os.environ.get("AGENT_NAME")
     if args.action == "prepare":
         prepare(runtime, name, os.environ["AGENTSTACK_PROJECT_KEY"], os.environ.get("PARENT_AGENT", ""),

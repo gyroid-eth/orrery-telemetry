@@ -740,7 +740,8 @@ if [[ "$INTERACTIVE" == 1 ]]; then
   }
   deadline=$((SECONDS + 25))
   first_task_pending=false
-  until startup_status=$(AGENTSTACK_RUNTIME_DIR="$RUNTIME_DIR" "$PYTHON_BIN" "$INTERACTIVE_HELPER" ready "$CHILD_NAME" "$identity"); do
+  # The helper looks again by itself for a second: starting Python for every look takes longer than the look.
+  until startup_status=$(AGENTSTACK_RUNTIME_DIR="$RUNTIME_DIR" "$PYTHON_BIN" "$INTERACTIVE_HELPER" ready "$CHILD_NAME" "$identity" --wait 1); do
     ready_status=$?
     # The bound helper reports when its first-task attempt starts. Give
     # it its 45-second window and time to report a specific failure.
@@ -772,7 +773,7 @@ if [[ "$INTERACTIVE" == 1 ]]; then
       report_start_failure early_exit
       exit 1
     fi
-    sleep 0.25
+    sleep 0.1
   done
 fi
 
