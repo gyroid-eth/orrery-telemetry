@@ -883,7 +883,7 @@ deliver_worker() {
             --timeout "$HEADLESS_REPLY_TIMEOUT"; then
             state_mark_result "$agent_name" "$msg_key" "success" "persistent-headless-replied"
             release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
-            log "  Headless bridge replied for '$agent_name'"
+            log "  Delivered without a terminal for '$agent_name'"
             if (( per_msg_file == 1 )); then
                 rm -f "$signal_file" 2>/dev/null || true
             fi
