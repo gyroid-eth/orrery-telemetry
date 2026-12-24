@@ -1,4 +1,4 @@
-"""Installer-only optional immutable Python environment for the mobile relay."""
+"""Optional immutable Python environment for the mobile relay, pinned with hashes."""
 import argparse
 import fcntl
 import hashlib
@@ -39,7 +39,7 @@ def install(root, python, requirements, *, dry_run=False, run=subprocess.run):
             if not uv:raise ValueError('mobile_push_uv_missing') from None
             if candidate.exists():shutil.rmtree(candidate)
             run([uv,'venv','--python',str(python),str(candidate)],check=True)
-            run([uv,'pip','install','--python',str(executable),'-r',str(requirements)],check=True)
+            run([uv,'pip','install','--no-build','--require-hashes','--python',str(executable),'-r',str(requirements)],check=True)
             check()
     root.mkdir(parents=True,exist_ok=True)
     target=root/'mobile-push-runtime.json'

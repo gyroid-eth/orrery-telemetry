@@ -6782,9 +6782,9 @@ PY
   prepare_operator_capability
   if [[ "$WITH_MOBILE_PUSH" == true ]]; then
     local mobile_push_args=(--install "$INSTALL_DIR" --python "$PYTHON_BIN"
-      --requirements "$SCRIPT_DIR/mobile-push-requirements.txt")
+      --requirements "$REPO_ROOT/dashboard/mobile-push-requirements.txt")
     [[ "$DRY_RUN" != true ]] || mobile_push_args+=(--dry-run)
-    "$PYTHON_BIN" "$SCRIPT_DIR/lib/mobile_push_install.py" "${mobile_push_args[@]}" || \
+    "$PYTHON_BIN" "$REPO_ROOT/dashboard/mobile_push_install.py" "${mobile_push_args[@]}" || \
       warn "phone notifications could not be prepared; everything else continues. Run this installer again when the network is back"
   fi
   install_dsh_presentation
