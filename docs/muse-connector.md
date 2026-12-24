@@ -228,11 +228,11 @@ Step 1〜3 で手で動かせた後、**同じ環境変数を設定した端末�
 "$PY" -m orrery_chatgpt_mcp.autostart off         # 止めて外す（pairing と Mail の登録は残る）
 ```
 
-- `on` は、先に `check` を通し、`ORRERY_MCP_*`・`ORRERY_DOT_*` の設定を `$ORRERY_MCP_STATE_DIR/autostart.json`（0600）に保存する。unit／plist には、python と script と state dir のパスだけを書く。pairing の secret や token の中身は、どちらにも写さない。
+- `on` は、先に `check` を通し、`ORRERY_MCP_*`・`ORRERY_DOT_*` の設定を `$ORRERY_MCP_STATE_DIR/autostart.json`（0600）に保存する。unit／plist には、python と script と state dir のパスだけを書く。pairing の secret や token の中身は、どちらにも写さない。`ORRERY_MCP_NOTIFY_WEBHOOK_URL` は URL のまま `autostart.json` に入るので、鍵は URL に含めず、token file に置く。
 - macOS は launchd、Linux と WSL2 は systemd のユーザーサービスを使う。名前は `org.orrery.mcp.<state dir の名前>` なので、dot と Muse は別の state dir と port で両方使える。
 - Dashboard が起動するまで待ってから始める。異常終了すると起き直す。失敗が続くと、systemd は 10 分に 5 回で止まり、launchd は 5 分おきになる。直した後は `on` をもう一度実行する。
 - 手で起動した `serve` が port を使っていれば、何もせずに終わる。
-- 公開トンネルは起動しない。送信の許可も変えない。設定を変えた時と、checkout の場所や `.venv` を変えた時は、`on` をもう一度実行する。telemetry を更新した時も同じ。
+- 公開トンネルは起動しない。送信の許可も変えない。設定を変えた時と、checkout の場所や `.venv` を変えた時は、`on` をもう一度実行する。telemetry を更新した時も同じで、古いまま動いている間は `status` に `"stale": true` と出る。
 - WSL2 は `/etc/wsl.conf` の `systemd=true` が要る。Linux と WSL2 でログイン前から動かすには `loginctl enable-linger "$USER"` を実行する。Windows の起動時に WSL を起こす設定は含まない。
 - 以前の雛形で作った `orrery-muse.service`／`org.orrery.muse-server` がある場合は、先に止めて削除する。
 

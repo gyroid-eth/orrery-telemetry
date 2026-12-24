@@ -60,7 +60,7 @@ def test_on_saves_the_settings_privately_and_off_removes_everything(world, monke
     monkeypatch.setenv("AGENTSTACK_TEST_TOKEN", SECRET)
     autostart.main(["on", "chatgpt"])
     row = json.loads(capsys.readouterr().out)
-    assert row["port"] == world["port"] and row["listening"] is False
+    assert row["port"] == world["port"] and row["listening"] is False and row["stale"] is False
     (state, unit), = autostart.installed().items()
     assert state == world["state"]
     conf = state / "autostart.json"
@@ -112,7 +112,10 @@ def test_the_service_becomes_the_adapter_or_leaves_a_running_one_alone(world, mo
     (_, argv, env), = ran
     assert argv == [sys.executable, "-m", "orrery_chatgpt_mcp.dot_server", "serve"]
     assert env["ORRERY_MCP_STATE_DIR"] == str(world["state"]) and "AGENTSTACK_LEAK" not in env
-    conf = json.loads((world["state"] / "autostart.json").read_text())
+    saved = world["state"] / "autostart.json"
+    conf = json.loads(saved.read_text())
+    assert not autostart._stale(conf, saved.stat().st_mtime)
+    assert autostart._stale(conf, 0)  # the checkout is newer than that start
     with listener() as port:
         conf["env"]["ORRERY_MCP_PORT"] = str(port)
         (world["state"] / "autostart.json").write_text(json.dumps(conf))
@@ -153,3 +156,28 @@ def test_uninstall_removes_only_the_service_of_that_install(tmp_path, own, insta
     assert (state / "autostart.json").exists() is not own
     if own:
         assert "org.orrery.mcp.bridge" in (tmp_path / "calls").read_text()
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="systemd")
+def test_uninstall_finishes_when_the_service_cannot_be_removed(tmp_path):
+    home, state = tmp_path / "home", tmp_path / "bridge"
+    install, units = home / ".agentstack", home / ".config/systemd/user"
+    for folder in (install, state, units / "org.orrery.mcp.bridge.service.d"):
+        folder.mkdir(parents=True)
+    owned = install / "owned"
+    owned.write_text("x")
+    (install / "install-state.json").write_text(json.dumps(
+        {"install_dir": str(install), "services": [], "owned_files": [str(owned)], "owned_dirs": [], "purge_paths": []}))
+    (state / "autostart.json").write_text(json.dumps({"home": str(install)}))
+    unit = units / "org.orrery.mcp.bridge.service"
+    unit.write_text(f'{autostart.MARK}{json.dumps(str(state))}\nExecStart=:"python" "{autostart.__file__}"\n')
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "systemctl").write_text("#!/bin/sh\necho no bus >&2\nexit 1\n")
+    (fake / "systemctl").chmod(0o755)
+    env = {"HOME": str(home), "PATH": f"{fake}:{Path(sys.executable).parent}:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
+    done = subprocess.run(["/bin/bash", str(ROOT / "scripts/uninstall.sh")], env=env, cwd=home, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert not owned.exists() and unit.exists()
+    assert f"could not remove {unit}" in done.stderr

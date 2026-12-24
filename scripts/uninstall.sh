@@ -360,6 +360,8 @@ if sys.platform == "linux":
 adapter_scripts = set()
 for folder in (".config/systemd/user", "Library/LaunchAgents"):
     for unit_file in (pathlib.Path.home() / folder).glob("org.orrery.mcp.*"):
+        if not unit_file.is_file():  # `systemctl --user edit` leaves a .service.d folder
+            continue
         text = unit_file.read_text(encoding="utf-8", errors="replace")
         adapter_scripts.update(re.findall(r'[^"<>]+/orrery_chatgpt_mcp/autostart\.py', text))
 for script in sorted(adapter_scripts):

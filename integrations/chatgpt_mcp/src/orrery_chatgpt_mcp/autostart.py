@@ -125,6 +125,12 @@ def _port(conf: dict) -> int:
     return int(conf["env"].get("ORRERY_MCP_PORT", "8792"))
 
 
+def _stale(conf: dict, started: float) -> bool:
+    """The checkout was updated after this service started."""
+    return any(path.stat().st_mtime > started for folder in conf["env"]["PYTHONPATH"].split(os.pathsep)
+               for path in Path(folder).rglob("*.py"))
+
+
 def _env(conf: dict) -> dict[str, str]:
     kept = {k: v for k, v in os.environ.items() if not k.startswith(("ORRERY_", "AGENTSTACK_", "PYTHON"))}
     return {**kept, **conf["env"]}
@@ -139,6 +145,7 @@ def run(state: Path) -> int:
     if _listening(_port(conf)):
         print(f"port {_port(conf)} is already in use; leaving the running server alone", flush=True)
         return 0
+    os.utime(state / "autostart.json")  # `status` compares the code with this start.
     os.chdir(state)
     os.execve(sys.executable, [sys.executable, "-m", ENTRIES[conf["entry"]], "serve"], _env(conf))
 
@@ -176,13 +183,15 @@ def status() -> int:
     healthy = True
     for state, unit in installed().items():
         try:
-            port = _port(json.loads((state / "autostart.json").read_text()))
+            saved = state / "autostart.json"
+            conf = json.loads(saved.read_text())
+            port, stale = _port(conf), _stale(conf, saved.stat().st_mtime)
         except (OSError, ValueError, KeyError):
-            port = 0
+            port, stale = 0, None
         listening = bool(port) and _listening(port)
         healthy &= listening
         print(json.dumps({"service": unit.stem, "state": _state(unit), "port": port, "listening": listening,
-                          "state_dir": str(state)}, ensure_ascii=False))
+                          "stale": stale, "state_dir": str(state)}, ensure_ascii=False))
     return 0 if healthy else 1
 
 
@@ -195,8 +204,11 @@ def uninstall(install_dir: Path, *, dry_run: bool) -> None:
             home = Path.home() / ".agentstack"
         if Path(home).resolve() == install_dir.resolve():
             print(f"{'DRY-RUN would remove' if dry_run else 'removing'}: {unit}")
-            if not dry_run:
-                _remove(state, unit)
+            try:
+                if not dry_run:
+                    _remove(state, unit)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                print(f"warning: could not remove {unit}; remove it by hand ({exc})", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
