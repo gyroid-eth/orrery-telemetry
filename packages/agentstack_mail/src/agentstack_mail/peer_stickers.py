@@ -602,7 +602,7 @@ def _remote(runtime, peer, data, deadline):
             return {"status": "id_conflict"}
     if remote.pop("file", None) is not None:
         remote["detail"] = _with_notice(data["detail"], _in_words_of(
-            data, "［添付はスマホの付箋で開けます］", "[Open the attachment in phone stickers]"))
+            data, "［添付はスマホの付箋でも開けます］", "[Open the attachment in phone stickers too]"))
     try:
         status = runtime.client.deliver(peer, remote, deadline=deadline).get("status")
         # Legacy receivers reject extra fields before claiming a receipt.

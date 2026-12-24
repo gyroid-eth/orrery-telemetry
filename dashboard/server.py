@@ -18106,6 +18106,17 @@ def _validate_peer_relay_target(method: str, raw_target: str) -> tuple[str, str]
     return path, path
 
 
+_ONE_STICKER_RE = re.compile(r"/view/stickers\?before=([1-9][0-9]{0,17})")
+
+
+def _one_sticker_file(raw: bytes, before: int) -> bytes:
+    """Only which sticker it is and its file. The questions stay on the phone's own route."""
+    items = json.loads(raw)["items"]
+    keep = ("origin_instance", "revision", "name", "file")
+    return json.dumps({"items": [{k: row.get(k) for k in keep} for row in items
+                                 if row["revision"] == before - 1]}).encode("utf-8")
+
+
 def _parse_peer_relay_request(method: str, raw_request_target: str) -> tuple[str, str, str] | None:
     if not isinstance(raw_request_target, str) or not raw_request_target.startswith(_PEER_RELAY_PREFIX):
         return None
@@ -19831,12 +19842,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b'{"ok":false,"error":"not_found"}', "application/json; charset=utf-8")
             return
         peer_label, relay_path, target = parsed
+        one_sticker = None
         if relay_path.startswith("/view/stickers"):
             try:
                 from dashboard import mobile_stickers
             except ModuleNotFoundError:
                 import mobile_stickers
-            if not mobile_stickers.trusted(self, write=method == "POST"):
+            allowed = mobile_stickers.trusted(self, write=method == "POST")
+            if not allowed and method == "GET" and _is_loopback_client(self.client_address[0]):
+                # The cockpit asks for the file of a sticker that it already shows.
+                one_sticker = _ONE_STICKER_RE.fullmatch(target)
+            if not allowed and one_sticker is None:
                 self.close_connection = True
                 self._send(403, b'{"error":"request_denied"}', "application/json")
                 return
@@ -19957,6 +19973,12 @@ class Handler(BaseHTTPRequestHandler):
                            "application/json; charset=utf-8")
                 return
 
+        if one_sticker is not None and status == 200:
+            try:
+                raw_resp = _one_sticker_file(raw_resp, int(one_sticker[1]))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                self._send(502, b'{"ok":false,"error":"invalid_peer_stickers"}', "application/json; charset=utf-8")
+                return
         if status == 200 and relay_path == "/api/agent-role":
             key = _peer_cache_key(cfg, peer)
             with _PEER_SNAPSHOT_LOCK:

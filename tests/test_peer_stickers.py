@@ -370,9 +370,9 @@ def test_path_rejections_and_peer_fallback_never_echo_or_probe(tmp_path, monkeyp
     item = display.call_args.args[0]
     assert "file" not in item and item["color"] == "coral"
     assert len(item["detail"]) == 240 and item["detail"].startswith(
-        "[Answer in Reader or phone stickers] [Open the attachment in phone stickers] d")
+        "[Answer in Reader or phone stickers] [Open the attachment in phone stickers too] d")
     assert stickers.send(runtime, owner, "ja", "確認しますか？", None, file="/work/private.png") == {"status": "shown"}
-    assert display.call_args.args[0]["detail"] == "［返事は Reader かスマホの付箋で］ ［添付はスマホの付箋で開けます］"
+    assert display.call_args.args[0]["detail"] == "［返事は Reader かスマホの付箋で］ ［添付はスマホの付箋でも開けます］"
     for extra in (dict(file="/work/file"), dict(color="amber"), dict(reply="Other")):
         assert stickers.receive(remote, "linux", dict(data, **extra))[1] == {"status": "invalid"}
 

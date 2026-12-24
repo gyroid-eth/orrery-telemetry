@@ -289,6 +289,41 @@ def test_pinned_peer_sticker_transport(tmp_path,monkeypatch):
         _teardown_bridge_stack(stack)
 
 
+def test_the_cockpit_reads_one_stickers_file_and_no_question(tmp_path, monkeypatch):
+    from test_peer_relay_bridge import _make_bridge_stack, _teardown_bridge_stack, _http_req
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    row = dict(origin_instance='a'*32, revision=11, name='Example', key='b'*32, question='Private question',
+               detail='Private detail', created=1, color='gold', file=dict(label='plan.md', ref='c'*32))
+    page = json.dumps(dict(status=200, revision=11, count=2, writable=True,
+                           items=[row, dict(row, revision=10, file=None)])).encode()
+    answer, asked = [200, 'application/json', page, {}, None], []
+    monkeypatch.setattr(server, '_mtls_peer_relay', lambda _cfg, _peer, method, target, *_a, **_k:
+                        asked.append((method, target)) or tuple(answer))
+    route = '/api/peer-relay/node-b/view/stickers'
+    try:
+        port = stack['dash_httpd'].server_port
+        status, _, body = _http_req(port, 'GET', route+'?before=12')[:3]
+        assert status == 200 and json.loads(body) == {'items': [
+            {k: row[k] for k in ('origin_instance', 'revision', 'name', 'file')}]}
+        assert json.loads(_http_req(port, 'GET', route+'?before=11')[2])['items'][0]['file'] is None
+        assert json.loads(_http_req(port, 'GET', route+'?before=9')[2]) == {'items': []}
+        assert asked[0] == ('GET', '/view/stickers?before=12')
+        # The list, answering and dismissing stay with the phone.
+        asked.clear()
+        for method, tail in [('GET', ''), ('GET', '?before=0'), ('GET', '?before=12&x=1'),
+                             ('POST', '/reply'), ('POST', '/dismiss')]:
+            assert _http_req(port, method, route+tail)[0] in (400, 403, 404), (method, tail)
+        assert not asked
+        phone = authenticated(port).peer_relay('GET', 'node-b', '/view/stickers?before=12')
+        assert phone[0] == 200 and b'Private question' in phone[2]
+        answer[2] = b'[]'
+        assert _http_req(port, 'GET', route+'?before=12')[0] == 502
+        answer[:3] = 403, 'application/json', b'{"error":"mail_only","reason":"x"}'
+        assert _http_req(port, 'GET', route+'?before=12')[0] == 403
+    finally:
+        _teardown_bridge_stack(stack)
+
+
 def test_summary_hitches_a_ride_on_roster(tmp_path, monkeypatch):
     from _dashboard_http_fixture import dashboard_http_fixture
     path=tmp_path/'fixture.db'
