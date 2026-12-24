@@ -384,7 +384,8 @@ class InputClient:
             current_epoch=self.epoch
             instance_identity_flag=self.instance_identity
             identity_active=instance_identity_flag or self.identity_epoch_active
-            allow_identity=instance_identity_flag
+            # Session controls carry no identity header; the cockpit checks their agent itself.
+            allow_identity=instance_identity_flag and operation in INSTANCE_IDENTITY_OPERATIONS
             if ((steer and operation not in STEER_OPERATIONS)
                     or (instance_identity and operation not in INSTANCE_IDENTITY_OPERATIONS)
                     or not request_fields(operation,payload,steer=steer,instance_identity=allow_identity)):
