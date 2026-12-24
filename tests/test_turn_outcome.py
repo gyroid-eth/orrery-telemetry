@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from dashboard import server, turn_outcome
+from dashboard import harness_activity, server, turn_outcome, turn_stalls
 
 NOW = int(time.time())
 
@@ -709,6 +709,59 @@ def test_normal_waiting_child_is_not_stalled(monkeypatch):
                         lambda *_a, **_k: {"state": "stalled", "reason": "api_error", "at": NOW - 90000})
     assert server._stalled_turn_fields(_row(), NOW) == {}
 
+
+_DSH_BOX = ["╭" + "─" * 58 + "╮", "  ⌸ ❯" + " " * 52 + "⛶", "╰" + "─" * 58 + "╯"]
+
+
+def _dsh_first_turn(*tail):
+    """dsh-tui 0.16.1 before any response: the footer has no context usage yet."""
+    return [{"type": "turn/start", "time": (NOW - 60) * 1000, "data": {"turn": 1}},
+            {"type": "llm/retry", "time": (NOW - 30) * 1000, "data": {"turn": 1, "retry": 1}},
+            {"type": "llm/retry-started", "time": (NOW - 29) * 1000, "data": {"turn": 1, "retry": 1}},
+            *tail]
+
+
+_DSH_FAILED = {"type": "turn/end", "time": (NOW - 10) * 1000, "data": {"turn": 1, "reason": {
+    "kind": "error", "error": {"code": "TIMEOUT", "message": "DeepSeek Messages stream idle timeout"}}}}
+
+
+def test_dsh_stopped_before_its_first_response_is_stalled_and_told_once(tmp_path):
+    screen = "\n".join(["  ❯ hello", "  ──── turn error · DeepSeek Messages stream idle timeout ────",
+                        *_DSH_BOX, "   local-model · high · workspace"])
+    activity = harness_activity.parse_activity(screen, "dsh")
+    path = _write(tmp_path / "session.jsonl", _dsh_first_turn(_DSH_FAILED))
+    fields = server._stalled_turn_fields(
+        _row(program="dsh", act_state=activity, transcript_path=path), NOW)
+    assert (fields.get("act_state"), fields.get("stall_reason_code"), fields.get("stall_at")) == (
+        "stalled", "api_error", NOW - 10)
+    sent = []
+    monitor = turn_stalls.Monitor(tmp_path / "turn-stalls.json", lambda row: sent.append(row) or "sent")
+    sample = dict(name="Child", parent="Parent", generation="g", program="dsh", agent_id=1,
+                  project_key="/project", stall_at=fields["stall_at"], reason="", reset="",
+                  reason_code=fields["stall_reason_code"])
+    for tick in range(4):
+        monitor.tick([sample], now=NOW + tick * 30)
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("rows", [
+    [],
+    [{"type": "turn/start", "time": (NOW - 180) * 1000, "data": {"turn": 1}}],
+    _dsh_first_turn(),
+    _dsh_first_turn(_DSH_FAILED, {"type": "turn/start", "time": (NOW - 5) * 1000, "data": {"turn": 2}}),
+], ids=["starting", "loading", "retrying", "new-turn"])
+@pytest.mark.parametrize("activity", [None, "work", "wait"])
+def test_dsh_without_a_finished_first_turn_is_not_stalled(tmp_path, rows, activity):
+    path = _write(tmp_path / "session.jsonl", rows)
+    assert server._stalled_turn_fields(
+        _row(program="dsh", act_state=activity, transcript_path=path), NOW) == {}
+
+
+@pytest.mark.parametrize("program", ["claude", "codex", "agy", "hermes"])
+def test_unread_screen_is_not_a_stop_for_other_harnesses(monkeypatch, program):
+    monkeypatch.setattr(turn_outcome, "observe",
+                        lambda *_a, **_k: {"state": "stalled", "reason": "api_error", "at": NOW - 10})
+    assert server._stalled_turn_fields(_row(program=program, act_state=None), NOW) == {}
 
 def test_usage_limit_stall_reaches_the_notice_fields(monkeypatch):
     monkeypatch.setattr(turn_outcome, "observe",

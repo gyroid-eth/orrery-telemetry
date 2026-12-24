@@ -4138,9 +4138,14 @@ def _stalled_turn_fields(row: dict, now: float) -> dict:
     the only "restarted afterwards" evidence.  A send is deliberately not used:
     the dashboard sends this notice as the child, so a send cannot prove that
     the child moved.  Missing evidence stays unknown.
+
+    Before its first response dsh shows no context usage, so its idle screen
+    reads as None.  Its record is enough there: dsh writes turn/end only after
+    the last retry, never while it is starting, loading or retrying.
     """
     activity = row.get("act_state")
-    if activity != "wait" or row.get("running") is not True:
+    unread_dsh = activity is None and row.get("program") == "dsh"
+    if (activity != "wait" and not unread_dsh) or row.get("running") is not True:
         return {}
     if row.get("history_binding") != "bound":
         return {}
