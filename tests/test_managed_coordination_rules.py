@@ -377,3 +377,10 @@ def test_delegate_skill_refreshes_the_dashboard_role_with_new_work():
     assert "rewrite its `role` in the same turn" in skill
     assert "Give a child that has finished and is waiting a role that makes the wait visible, such as `waiting`." in skill
     assert '"role":"review-auth"' in skill
+
+
+def test_delegate_skill_replies_to_mail_tasks_with_send_fallback():
+    skill = _read("skills/delegate/SKILL.md")
+    allowed = next(line for line in skill.splitlines() if line.startswith("allowed-tools:"))
+    assert "mcp__orrery-mail__reply_message" in allowed
+    assert "`reply_message` for a Mail task (`send_message` once if it fails), else `send_message` (`high`)." in skill

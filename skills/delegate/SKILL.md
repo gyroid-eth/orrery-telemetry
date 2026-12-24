@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: Start, spawn or delegate to a child Claude, Codex, dsh, Hermes or Antigravity agent and talk to it. Use this whenever the user asks for a child, sub or helper agent, or to have one do something (a task, review, research, or a game), instead of the harness's built-in subagent tool (Claude Code's Agent or Task tool, agent teams, or an equivalent); talk to the child only over ORRERY Mail send_message, not a built-in SendMessage. Prepares risk-aware instructions, spawns the child, annotates it in the dashboard, monitors progress, and verifies completion.
-allowed-tools: Bash, CronCreate, CronDelete, CronList, Read, Grep, Glob, mcp__orrery-mail__send_message, mcp__orrery-mail__fetch_inbox, mcp__orrery-mail__set_contact_policy, mcp__orrery-mail__macro_contact_handshake, mcp__orrery-mail__respond_contact, mcp__orrery-mail__file_reservation_paths, mcp__orrery-mail__release_file_reservations, mcp__orrery-mail__renew_file_reservations
+allowed-tools: Bash, CronCreate, CronDelete, CronList, Read, Grep, Glob, mcp__orrery-mail__send_message, mcp__orrery-mail__reply_message, mcp__orrery-mail__fetch_inbox, mcp__orrery-mail__set_contact_policy, mcp__orrery-mail__macro_contact_handshake, mcp__orrery-mail__respond_contact, mcp__orrery-mail__file_reservation_paths, mcp__orrery-mail__release_file_reservations, mcp__orrery-mail__renew_file_reservations
 user-invocable: true
 ---
 # Delegate a task
@@ -62,8 +62,8 @@ If you disagree or suggest an alternative, give a one-line conclusion, supportin
 ## Coordination
 - Use the assigned registration and follow the startup instructions to read the canonical task.
 - Do not modify files outside the declared scope.
-- Before reporting, call `show_files` with the reports, figures or screenshots the parent or the person should look at.
-- Report completion to <parent-agent-name> with `send_message` at importance `high`, including changed paths, summary, and verification.
+- Before reporting, call `show_files` with reports, figures or screenshots to review.
+- Report to <parent-agent-name> (paths, summary, checks): `reply_message` for a Mail task (`send_message` once if it fails), else `send_message` (`high`).
 - After sending your completion report or a question that blocks your work, end your turn and keep the session open. Replies arrive as ORRERY Mail notifications. Do not wait in a sleep loop.
 
 ## Examples
