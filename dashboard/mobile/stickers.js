@@ -24,8 +24,73 @@ function mount(){
  const host=reader.open?reader:document.body;
  if(pill.parentNode!==host)host.append(pill);
  if(!reader.open&&previous){previous='';badge();}
+ watch();
 }
 new MutationObserver(mount).observe(reader,{attributes:true,attributeFilter:['open'],childList:true});
+/* The folded pill stays wherever it is dropped. Until then it keeps clear of the reply bar and voice controls. */
+const SPOT='orrery.mobile.sticker-spot';
+let spot=null,drag=null,dragged=false,composer=null;
+try{
+ const saved=JSON.parse(localStorage.getItem(SPOT));
+ if(['left','right'].includes(saved?.side)&&Number.isFinite(saved.gap)&&Number.isFinite(saved.top))spot=saved;
+}catch{}
+const clamp=(value,low,high)=>Math.max(low,Math.min(value,high));
+function room(){
+ const v=window.visualViewport,root=document.documentElement,css=getComputedStyle(pill);
+ const inset=side=>parseFloat(css['scrollMargin'+side])||0;  // The safe areas, resolved by CSS.
+ const above=v?.scale===1?v.offsetTop:0,height=v?.scale===1?v.height:root.clientHeight;
+ const left=inset('Left'),top=above+inset('Top');
+ return {left,top,right:Math.max(left,root.clientWidth-inset('Right')-pill.offsetWidth),
+  bottom:Math.max(top,above+height-inset('Bottom')-pill.offsetHeight)};
+}
+function place(){
+ if(!pill.offsetWidth)return;
+ const area=room(),s=pill.style;
+ if(spot){
+  const x=spot.side==='left'?spot.gap:document.documentElement.clientWidth-pill.offsetWidth-spot.gap;
+  s.left=clamp(x,area.left,area.right)+'px';s.top=clamp(spot.top,area.top,area.bottom)+'px';s.right=s.bottom='auto';
+  return;
+ }
+ s.left=s.top=s.right=s.bottom='';
+ const over=composer?.isConnected?innerHeight-composer.getBoundingClientRect().top+12:0;
+ s.setProperty('--clear',Math.min(over,innerHeight-area.top-pill.offsetHeight)+'px');
+}
+const resized=window.ResizeObserver&&new ResizeObserver(place);
+function watch(){
+ const next=reader.open?reader.querySelector('.reader-composer'):null;
+ if(!resized||next===composer)return;
+ resized.disconnect();composer=next;
+ if(next){resized.observe(next);resized.observe(reader);}else place();
+}
+pill.addEventListener('pointerdown',event=>{
+ dragged=false;drag=null;
+ if(!event.isPrimary||event.button)return;
+ const box=pill.getBoundingClientRect();
+ drag={id:event.pointerId,x:event.clientX-box.left,y:event.clientY-box.top,fromX:event.clientX,fromY:event.clientY,before:spot};
+});
+// A Reader redraw may move the pill in the page, so follow the finger from the window.
+function drop(cancelled){
+ if(dragged&&cancelled){spot=drag.before;place();}
+ else if(dragged)try{localStorage.setItem(SPOT,JSON.stringify(spot));}catch{}
+ drag=null;
+}
+window.addEventListener('pointermove',event=>{
+ if(event.pointerId!==drag?.id)return;
+ if(!event.buttons)return drop(false);
+ if(!dragged&&Math.hypot(event.clientX-drag.fromX,event.clientY-drag.fromY)<10)return;
+ dragged=true;
+ const area=room(),left=clamp(event.clientX-drag.x,area.left,area.right),top=clamp(event.clientY-drag.y,area.top,area.bottom);
+ const right=document.documentElement.clientWidth-pill.offsetWidth-left;
+ // Hold the nearer side as the text grows and shrinks. A pill as wide as the screen keeps the right, as at first.
+ spot=left+40<right?{side:'left',gap:left,top}:{side:'right',gap:right,top};
+ place();
+});
+window.addEventListener('pointerup',event=>{if(event.pointerId===drag?.id)drop(false);});
+window.addEventListener('pointercancel',event=>{if(event.pointerId===drag?.id)drop(true);});
+// Otherwise Chrome takes the drag for a scroll and swallows a tap made just after it.
+pill.addEventListener('touchmove',event=>{if(dragged&&event.cancelable)event.preventDefault();},{passive:false});
+// A mouse clicks after a drag. Keyboards and screen readers click without a pointer (detail 0).
+pill.addEventListener('click',event=>{if(dragged&&event.detail){event.preventDefault();event.stopPropagation();}},true);
 function source(name){
  if(!sources.has(name))sources.set(name,{name,count:0,rev:-1,rows:[],prefix:name?'/view/peer-relay/'+encodeURIComponent(name):''});
  return sources.get(name);
@@ -59,6 +124,7 @@ function badge(){
  if(fresh)pill.append(button('down','Collapse',()=>{fresh=null;badge();}));
  const count=deck.querySelector('.sticker-count');if(count)count.textContent=title();
  const more=deck.querySelector('.sticker-new');if(more)more.hidden=!fresh;
+ place();
 }
 function visit(name){
  const terminal=window.OrreryMobileTerminal;
@@ -284,7 +350,7 @@ function fit(){
  deck.style.bottom=covered?covered+'px':'';
  deck.style.height=covered||reading&&v.offsetTop?v.height*.94+'px':'';
 }
-window.visualViewport?.addEventListener('resize',fit);window.visualViewport?.addEventListener('scroll',fit);
+for(const type of ['resize','scroll'])window.visualViewport?.addEventListener(type,()=>{fit();requestAnimationFrame(place);});
 deck.addEventListener('close',()=>{deck.replaceChildren();badge();});
 function fromPush(){
  if(location.hash==='#stickers'){history.replaceState(history.state,'',location.pathname);open();}

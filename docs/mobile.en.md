@@ -13,6 +13,8 @@ This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https:
 
 Tap the count near the bottom of Reader to open the latest sticker. Step through cards with the arrows or open the list and tap a summary. The book opens the sender’s Reader. Use the back arrow to return. Incoming stickers leave the current input focused. The down arrow folds the deck and keeps the question pending.
 
+Drag the folded count anywhere on the screen. It stays where you let go, on this phone, and moves only to stay visible after a rotation or above the keyboard. Until you move it, it sits above the reply field and the voice controls.
+
 Finish composing and tap the up arrow to reply. Enter never sends. The × dismisses a sticker without replying or approving anything. Both actions require phone input access. Stickers, files and replies work as usual in Demo. Only the words chosen for the Demo on the screen you are looking at are hidden. **Replies and dismissals still take effect in Demo.** If the result is uncertain, retry with the same text. The list refreshes if another device acted first.
 
 - Mail verifies the sender and saves the request before attempting desktop display. WSL works without the desktop app. Update Mail, the dashboard and the phone relay together. Desktop synchronization also requires an app that implements the contract below.
