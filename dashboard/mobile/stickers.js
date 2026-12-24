@@ -6,16 +6,26 @@ if(location.pathname!=='/')return;
 const make=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls;if(text!=null)e.textContent=text;return e;};
 const icons={note:'M4 4h16v11l-5 5H4zM15 20v-5h5M8 9h8M8 13h3',down:'M5 9l7 7 7-7',
  close:'M6 6l12 12M6 18L18 6',send:'M12 20V4M5 11l7-7 7 7',back:'M15 5l-7 7 7 7',
- next:'M9 5l7 7-7 7',file:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',copy:'M9 9h11v11H9zM5 15H4V4h11v1',reader:'M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3zM12 7v14',list:'M4 6h16M4 12h16M4 18h16',clip:'M9 13.8l6.3-6.3a2.1 2.1 0 0 1 3 3l-8 8a4 4 0 1 1-5.7-5.7l8.2-8.2a2.8 2.8 0 0 1 4 0'};
-function button(icon,label,fn){
- const el=make('button','sticker-action');el.type='button';el.title=label;el.setAttribute('aria-label',label);
+ check:'M5 12.5l4.5 4.5L19 7.5',next:'M9 5l7 7-7 7',file:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',copy:'M9 9h11v11H9zM5 15H4V4h11v1',reader:'M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3zM12 7v14',list:'M4 6h16M4 12h16M4 18h16',clip:'M9 13.8l6.3-6.3a2.1 2.1 0 0 1 3 3l-8 8a4 4 0 1 1-5.7-5.7l8.2-8.2a2.8 2.8 0 0 1 4 0'};
+function drawn(icon){
  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');path.setAttribute('d',icons[icon]);
- svg.append(path);el.append(svg);el.onclick=fn;return el;
+ svg.append(path);return svg;
+}
+function button(icon,label,fn){
+ const el=make('button','sticker-action');el.type='button';el.title=label;el.setAttribute('aria-label',label);
+ el.append(drawn(icon));el.onclick=fn;return el;
+}
+/* A detail that ends with "Pick one: A | B" or "Pick any: A | B" offers 2 to 6 answers. Anything else stays text.
+   The cockpit's Windows and Mac stickers read it the same way: tests/fixtures/sticker_choices.json. */
+function choices(detail){
+ const m=/^(?:(.*)\s)?Pick (one|any):\s*(\S.*)$/i.exec(detail||''),list=m?m[3].split(/[|｜]/).map(x=>x.trim()):[];
+ if(list.length<2||list.length>6||/…$/.test(detail)||list.includes('')||new Set(list).size<list.length)return null;
+ return {many:m[2].toLowerCase()==='any',list,before:(m[1]||'').trim()};
 }
 const pill=make('div','sticker-pill'),deck=make('dialog','sticker-deck'),reader=document.getElementById('terminal-sheet');
 deck.setAttribute('aria-label','Stickers');pill.hidden=true;document.body.append(pill,deck);
-const sources=new Map(),drafts=new Map(),operations=new Map(),files=new Map(),results=new Map();
+const sources=new Map(),drafts=new Map(),picked=new Map(),operations=new Map(),files=new Map(),results=new Map();
 /* How a swipe feels, all in one place. Distances in px, speeds in px/ms, times in ms. */
 const FEEL={
  start:10,edge:24,          // Movement before a finger swipes; screen edge left to the system's Back.
@@ -23,9 +33,10 @@ const FEEL={
  under:.94,tilt:.012,       // Size of the sticker beneath; degrees turned per px.
  stretch:48,                // The most the first or last sticker gives.
  settle:240,out:[130,260],  // Coming to rest; the leaving sticker's shortest and longest time.
- press:450,                 // OK ignores a finger put down sooner after its sticker appears.
+ press:450,                 // OK and choices ignore a finger put down sooner after their sticker appears.
  tap:[500,60],              // Longest tap, and how long its click may take, just after a swipe.
- click:1000};               // A click this long after the last finger left is not that finger's.
+ click:1000,                // A click this long after the last finger left is not that finger's.
+ lip:10};                   // The bottom of the last choice belongs to the field below it.
 const SETTLE='cubic-bezier(.2,.9,.3,1)';
 let face=null,under=null,swipe=null,swiped=false,press=null,swept=-1e4,edge=null,shown={uid:null,at:0};
 let fresh=null,selected=null,listing=false,busy=false,previous='',loading=false,notice='';
@@ -116,7 +127,7 @@ function forget(s){
  s.offline=true;sources.delete(s.name);
  if(fresh?.source===s)fresh=null;
  const prefix=JSON.stringify([s.name,s.origin_instance])+':';
- for(const map of [drafts,operations,results])for(const id of map.keys())if(id.startsWith(prefix))map.delete(id);
+ for(const map of [drafts,picked,operations,results])for(const id of map.keys())if(id.startsWith(prefix))map.delete(id);
  for(const [id,file] of files)if(file.source===s)closeFile(id);
  for(const id of parcels.keys())if(id.startsWith(prefix))unpack(id);
  if(selected?.startsWith(prefix))selected=null;
@@ -233,7 +244,7 @@ async function open(){
 }
 function remove(r){
  const all=rows(),at=all.findIndex(x=>x.uid===r.uid);
- drafts.delete(r.uid);results.delete(r.uid);unpack(r.uid);operations.delete(r.uid+'reply');closeFile(r.uid);
+ drafts.delete(r.uid);picked.delete(r.uid);results.delete(r.uid);unpack(r.uid);operations.delete(r.uid+'reply');closeFile(r.uid);
  if(!selected||selected===r.uid)selected=(all[at+1]||all[at-1])?.uid;
  r.source.rows=r.source.rows.filter(x=>x.uid!==r.uid);
 }
@@ -245,7 +256,10 @@ function discard(r){
 /* Files chosen for a reply. They are stored beside the sender first, and the reply then names them,
    so words and files travel as one message and a retry never stores them twice. */
 const parcels=new Map();
-const wire=uid=>[drafts.get(uid),...(parcels.get(uid)?.items||[]).map(item=>item.marker)].filter(Boolean).join(' ');
+const wire=(uid,words=drafts.get(uid))=>{  // Chosen words keep their own lines.
+ const marks=(parcels.get(uid)?.items||[]).map(item=>item.marker).join(' ');
+ return [words,marks].filter(Boolean).join(picked.get(uid)?.size?'\n\n':' ');
+};
 const written=uid=>Boolean(drafts.get(uid)?.trim()||parcels.get(uid)?.items.length||parcels.get(uid)?.busy);
 function unpack(uid,only){
  const p=parcels.get(uid);if(!p)return;
@@ -299,11 +313,11 @@ function parcel(r,frozen,changed){
 }
 async function act(r,action,words){
  if(busy||r.source.stale||r.source.offline||!r.source.writable||sources.get(r.source.name)!==r.source)return;
- if(words&&!written(r.uid))drafts.set(r.uid,words);  // From here on it is a written reply like any other.
- const text=wire(r.uid);
+ const text=wire(r.uid,words||undefined);
  if(parcels.get(r.uid)?.busy)return;
  if(text.length>2000){results.set(r.uid,'Too long · Shorten the text');render();return;}
  if(action==='reply'&&!text.trim())return;
+ if(words)drafts.set(r.uid,words);  // From here on it is a written reply like any other.
  const id=r.uid+action;
  if(!operations.has(id))operations.set(id,crypto.randomUUID());
  const payload={key:r.key,origin_instance:r.source.origin_instance,revision:r.revision,operation_id:operations.get(id)};
@@ -408,32 +422,69 @@ function card(r,compact){
  const dismiss=closed?button('close','Discard reply',()=>discard(r)):button('close','Dismiss without replying',()=>act(r,'dismiss'));
  dismiss.disabled=closed?busy:locked;line.append(dismiss);
  box.append(make('h3','',r.question));
- if(r.detail)box.append(make('p','',r.detail));
+ const pick=closed?null:choices(r.detail),said=pick?pick.before:r.detail;
+ if(said)box.append(make('p','',said));
  if(r.file)attachment(r,box);
  const field=make('div','sticker-field'),input=make(unsent?'output':'input','');  // An output shows every word.
  if(!unsent)input.type='text';  // Read only on an output.
  input.placeholder=locked&&!busy?'Read only':'Reply…';input.disabled=locked&&!closed;input.readOnly=closed||operations.has(r.uid+'reply');
- input.setAttribute('aria-label','Reply');input.autocomplete='off';input.maxLength=2000;input.value=drafts.get(r.uid)||'';
+ input.setAttribute('aria-label','Reply');input.autocomplete='off';input.maxLength=2000-(pick?r.detail.length:0);
+ // Chosen words go first, one to a line, then what was written. Once sent they are one reply, repeated as it is.
+ const sent=operations.has(r.uid+'reply'),on=picked.get(r.uid)||new Set(),options=[],draft=drafts.get(r.uid)||'';
+ input.value=unsent?draft:(pick&&sent&&on.size?draft.split('\n\n').slice(1).join('\n\n'):draft).replace(/\n+/g,' · ');
  let composing=false;
  const note=make('p','sticker-unsent',unsent?'Closed · Not sent':'Unconfirmed · Retry');if(closed)box.append(note);
  const {p,add,box:pocket}=parcel(r,locked||closed||operations.has(r.uid+'reply'),()=>sync());
  const ok=make('button','sticker-action sticker-ok','OK');ok.type='button';ok.title='Reply OK';ok.setAttribute('aria-label','Reply OK');
  // A finger must go down on this very button while it can be pressed, and stay there. A key must not act in mid-swipe.
- ok.onclick=e=>{
-  const at=(e.detail||press?.lent)&&press?press.on===ok?press.at:0:swipe?.on?0:performance.now();
-  if(e.detail)press=null;
-  if(at-shown.at>=FEEL.press)act(r,'reply','OK');
+  const meant=e=>{
+   const at=(e.detail||press?.lent)&&press?press.on===e.currentTarget?press.at:0:swipe?.on?0:performance.now();
+   if(e.detail)press=null;
+   return at-shown.at>=FEEL.press;
  };
- if(input.value==='OK'&&operations.has(r.uid+'reply'))ok.classList.add('is-chosen');
+ ok.onclick=e=>{if(meant(e))act(r,'reply',written(r.uid)?'':'OK');};
+ if(draft==='OK'&&sent)ok.classList.add('is-chosen');
  const send=unsent?button('copy','Copy reply',async()=>{
   try{await navigator.clipboard.writeText(wire(r.uid));note.textContent='Not sent · Copied';}catch{getSelection().selectAllChildren(input);}
- }):button('send','Send reply',()=>{if(!composing)act(r,'reply');});
- function sync(){send.disabled=!unsent&&locked||composing||Boolean(p.busy)||!input.value.trim()&&!p.items.length;ok.disabled=locked||composing||Boolean(input.value)||written(r.uid);}
+ }):button('send','Send reply',()=>{if(!composing)act(r,'reply',on.size&&answered());});
+ const answered=word=>sent?'':[pick.list.filter(x=>pick.many?on.has(x):x===word).join('\n'),input.value.trim()].filter(Boolean).join('\n\n');
+ const count=make('b','sticker-picks'),also=make('p','sticker-also','Sends with your note');
+ function sync(){
+  send.disabled=!unsent&&locked||composing||Boolean(p.busy)||!input.value.trim()&&!on.size&&!p.items.length;
+  ok.disabled=locked||composing||Boolean(input.value)||written(r.uid);
+  if(!pick)return;
+  for(const [word,el] of options){
+   el.disabled=locked||composing||sent||Boolean(p.busy);el.classList.toggle('is-chosen',on.has(word));
+   if(pick.many)el.setAttribute('aria-checked',String(on.has(word)));
+  }
+  also.hidden=pick.many||sent||!input.value.trim()&&!p.items.length;
+  count.textContent=pick.many&&on.size||'';count.hidden=!count.textContent;
+  send.title=on.size&&pick.many?`Send ${on.size} choice${on.size>1?'s':''}`:'Send reply';send.setAttribute('aria-label',send.title);
+ }
+ function choose(word,e){
+  const y=e.detail?e.clientY:press?.lent?press.y:0;  // A key and a screen reader mean the button itself.
+  if(!meant(e))return;
+  if(word===pick.list.at(-1)&&y>e.currentTarget.getBoundingClientRect().bottom-FEEL.lip)return input.focus();
+  if(pick.many){if(!on.delete(word))on.add(word);picked.set(r.uid,on);return sync();}
+  const words=answered(word);picked.set(r.uid,new Set([word]));act(r,'reply',words);
+  if(!operations.has(r.uid+'reply')){picked.delete(r.uid);render();}  // Nothing was sent.
+ }
  input.oncompositionstart=()=>{composing=true;sync();};input.oncompositionend=()=>{composing=false;sync();};
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)e.preventDefault();};
  input.oninput=()=>{drafts.set(r.uid,input.value);operations.delete(r.uid+'reply');sync();};
  p.paint();field.append(...(closed?[]:[add]),input,send);box.append(pocket);
- const answer=make('div','sticker-answer');if(!closed)answer.append(ok);answer.append(field);box.append(answer);return box;
+ const answer=make('div','sticker-answer');
+ if(pick){
+  const list=make('div','sticker-choices');list.setAttribute('role','group');list.setAttribute('aria-label',pick.many?'Pick any':'Pick one');
+  for(const word of pick.list){
+   const el=make('button','sticker-choice'),mark=make('i','');el.type='button';if(pick.many)el.setAttribute('role','checkbox');
+   mark.append(drawn(pick.many||sent&&on.has(word)?'check':'send'));el.append(make('span','',word),mark);
+   el.onclick=e=>choose(word,e);options.push([word,el]);list.append(el);
+  }
+  list.classList.toggle('is-many',pick.many);list.classList.toggle('is-sent',sent);send.prepend(count);
+  answer.classList.add('is-sheet');answer.append(list,also);sync();
+ }else if(!closed)answer.append(ok);
+ answer.append(field);box.append(answer);return box;
 }
 function render(){
  if(!deck.open)return;

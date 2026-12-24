@@ -1640,6 +1640,30 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 .mobile .sticker-ok.is-chosen{opacity:1;color:#101216;background:var(--note)}
 .sticker-field{background:var(--bg);padding:4px 5px 4px 12px;border:1px solid var(--hair);border-radius:15px}
 .sticker-field:focus-within{border-color:var(--note)}
+/* The choices and the field are one sheet, divided only by lines. */
+.sticker-answer.is-sheet{flex-direction:column;gap:0;overflow:hidden;border:1px solid color-mix(in srgb,var(--note) 60%,transparent);border-radius:15px;background:color-mix(in srgb,var(--note) 7%,var(--bg))}
+.is-sheet .sticker-field{padding-left:14px;border-width:0;border-radius:0}
+.mobile .sticker-choice{appearance:none;display:flex;width:100%;min-height:48px;padding:10px 14px;align-items:center;justify-content:space-between;gap:11px;text-align:left;
+ border:0;border-bottom:1px solid var(--hair);background:none;color:var(--ink);font:500 16px/1.4 var(--sticker-font);overflow-wrap:anywhere;cursor:pointer;touch-action:manipulation}
+.sticker-choice span{min-width:0}
+.sticker-choice i{flex:none;display:grid;place-items:center;width:20px;height:20px;color:var(--note)}
+.sticker-choice svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.mobile .sticker-choice:active:not(:disabled){background:color-mix(in srgb,var(--note) 22%,var(--bg))}
+.mobile .sticker-choice:focus-visible{outline:2px solid var(--note);outline-offset:-3px}
+.is-many .sticker-choice i{box-sizing:border-box;border:1.5px solid var(--note);border-radius:6px;transition:background-color .12s}
+.is-many .sticker-choice svg{stroke-dasharray:22;stroke-dashoffset:22;transition:stroke-dashoffset .16s}
+.is-many .is-chosen i{background:var(--note);color:var(--bg)}
+.is-many .is-chosen svg{stroke-dashoffset:0}
+.sticker-choice.is-chosen span{font-weight:600}
+.is-sent .sticker-choice:not(.is-chosen){opacity:.4}
+.mobile .is-sent .sticker-choice.is-chosen{opacity:1;color:var(--bg);background:var(--note)}
+.is-sent .is-chosen i{color:var(--bg);border-color:transparent}
+.mobile .sticker-card .sticker-also{margin:8px 14px;font:500 13px/1.5 var(--sticker-font);color:var(--ink)}
+.sticker-also[hidden],.sticker-picks[hidden]{display:none}
+.mobile .sticker-field button:has(.sticker-picks:not([hidden])){padding:0 12px 0 14px;gap:4px}
+.mobile .sticker-field .sticker-picks{font:600 16px var(--sticker-font);color:inherit}
+.is-reading .sticker-choices{max-height:30dvh;overflow:auto}
+@media(prefers-reduced-motion:reduce){.is-many .sticker-choice i,.is-many .sticker-choice svg{transition:none}}
 .mobile .sticker-field input{background:transparent;min-width:0;flex:1;font:16px var(--sticker-font);color:var(--ink);border:0;outline:none}
 .mobile .sticker-field output{flex:1;min-width:0;padding:8px 0;font:16px/1.5 var(--sticker-font);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 .mobile .sticker-field button{color:#101216;background:var(--note)}
