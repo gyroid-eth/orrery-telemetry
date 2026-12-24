@@ -409,6 +409,45 @@ async function run(harness,peer,lang){
  assert.ok(!sheet.find(e=>String(e.textContent).startsWith('Auto-send speech')));
  assert.equal(sheet.find(e=>e.title==='End call')?.title,'End call');
  await wait(()=>state.mode.mode==='listen'&&state.mode.generation>0);
+ if(scenario==='notify'||scenario==='notify-peer'){
+  const row={name,...identity};
+  history.showLatest=()=>{state.latest=true};
+  context.OrreryMobileIdentity={roster:()=>[row]};
+  context.history.replaceState=()=>{context.location.hash=''};
+  const tap=()=>{
+   context.location.hash='#notify='+row.name;
+   context.OrreryMobileTerminal.restore();
+   assert.equal(context.location.hash,'');
+  };
+  const input=doc.querySelector('#terminal-text');
+  input.value='Still writing';input.oninput();
+  const previews=calls.filter(c=>c.op==='preview').length;
+  if(peer){
+   context.OrreryMobileProfile.target=()=>null;
+   tap();
+   assert.ok(!find('End call'));
+   assert.equal(context.OrreryMobileTerminal.current(),name);
+   console.log(harness,'remote notification converse ok');
+   return;
+  }
+  state.question={token:'q',title:'Which?',body:'Which?',draft_empty:true,multiple:false,choices:[{id:1,label:'One'}]};
+  tap();
+  assert.ok(find('End call'),'the same notification must keep Converse open');
+  assert.ok(state.latest);
+  await wait(()=>calls.filter(c=>c.op==='preview').length>previews);
+  await delay(0);
+  assert.ok(find('End call'));
+  assert.equal(calls.filter(c=>c.op==='preview').at(-1).body.choice,target.choice);
+  assert.equal(doc.querySelector('#terminal-text').value,'Still writing');
+  assert.equal(calls.filter(c=>c.op==='targets').length,1);
+  assert.ok(!track.stopped);
+  if(fresh)row.mail_agent_id++;
+  else row.name='Other';
+  tap();
+  assert.ok(!find('End call'),'a different recipient must not inherit the call');
+  console.log(harness,'notification converse ok');
+  return;
+ }
  if(scenario==='converse'){
   end();
   console.log(harness,peer?'peer':'local','converse ok');
@@ -1052,7 +1091,7 @@ try{
  else if(scenario==='sensitivity')await runSensitivity();
  else if(scenario==='voice-tag')voiceTagDisplay();
  else if(scenario?.startsWith('kanaria-'))await runKanaria(scenario);
- else if(scenario)await run(process.argv[4]||'codex',false);
+ else if(scenario)await run(process.argv[4]||'codex',scenario==='notify-peer');
  else for(const harness of ['claude','codex','dsh','hermes','antigravity'])for(const peer of [false,true])await run(harness,peer);
 }finally{server.close()}
 process.exit(0);

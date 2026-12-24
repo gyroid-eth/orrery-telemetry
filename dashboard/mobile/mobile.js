@@ -1598,6 +1598,9 @@ function verifyPendingIdentity(){
  }
  verifyIdentityFast(saved);
 }
+function consumeNotification(){
+ window.history.replaceState(window.history.state,'',window.location.pathname+window.location.search);
+}
 function restoreSavedView(){
  if(pane||document.hidden)return;
  if(pendingSavedIdentity){verifyPendingIdentity();return;}
@@ -1609,6 +1612,15 @@ function restoreSavedView(){
   const found=rows.filter(a=>a.name===notification[1]&&!a.retired);
   if(found.length!==1){const status=q('#graph-reader-status');status.hidden=false;status.textContent='That agent is no longer available.';return;}
   const identity=ref(found[0]);
+  // Recheck the existing pane choice. Reopening would discard the call and draft.
+  const current=ref(target)||selector;
+  if(sheet.open&&voice?.conversing()&&!relayPrefix&&name===notification[1]&&found[0].isRemote!==true&&
+     target&&target.choice===choice?.choice&&identity?.mail_instance_id===current?.mail_instance_id&&
+     identity?.mail_agent_id===current?.mail_agent_id){
+   consumeNotification();
+   conversation()?.showLatest?.();
+   void poll();return;
+  }
   open(found[0].name,identity);return;
  }
  if(!restoreView||sheet.open)return;
@@ -1730,7 +1742,7 @@ async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=
  if(opening){readerViewportFramesLeft=READER_VIEWPORT_MAX_FRAMES;sheet.showModal();}
  // Consume only after the Reader accepts the target, before adding its Back
  // entry so Back cannot resurrect the same notification link.
- if(window.location?.hash==='#notify='+n)window.history.replaceState(window.history.state,'',window.location.pathname+window.location.search);
+ if(window.location?.hash==='#notify='+n)consumeNotification();
  if(opening&&history&&!pane)backEntry=window.OrreryMobileBack?.enter({orreryConversation:true})||{};
  if(history){tab=initialTab==='terminal'&&enabled&&!noTerminal()?'terminal':'conversation';conversation().mount(n,{baseName,relayPrefix,machine:remoteMachine});}
  if(pendingSavedIdentity){phase='loading';message='Verifying agent identity…';render();verifyPendingIdentity();return;}

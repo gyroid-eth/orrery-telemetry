@@ -441,14 +441,28 @@ def test_converse_goes_on_after_a_message_sent_by_hand(case, harness):
 
 
 def test_converse_mode_starts_without_confirmation():
+    _run_converse('converse', 'codex')
+
+
+@pytest.mark.parametrize('harness', ['claude', 'codex', 'dsh', 'hermes', 'antigravity'])
+def test_notification_keeps_converse_and_draft_only_for_current_recipient(harness):
+    _run_converse('notify', harness)
+
+
+def test_local_notification_does_not_keep_remote_call_with_same_name():
+    _run_converse('notify-peer', 'codex')
+
+
+def _run_converse(scenario, harness):
     if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
         pytest.skip('Node with WebSocket required')
     with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as gateway, serving(gateway) as upstream:
         gateway.frames = []
         with serving(reader(upstream)) as port:
             result = subprocess.run(
-                ['node', str(Path(__file__).with_name('mobile_voice.mjs')), str(port), 'converse'],
-                capture_output=True, text=True, timeout=15, check=True)
+                ['node', str(Path(__file__).with_name('mobile_voice.mjs')), str(port), scenario, harness],
+                capture_output=True, text=True, timeout=15)
+        assert result.returncode == 0, result.stdout + result.stderr
         assert 'converse ok' in result.stdout
         assert 'tts:on' in gateway.frames
 
