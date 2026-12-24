@@ -184,9 +184,9 @@ Model-list examples from primary documentation (URLs illustrate server setup, no
 - [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md): with an explicit `--port 8080`, the API base is `http://localhost:8080/v1`.
 - [LM Studio](https://lmstudio.ai/docs/developer/openai-compat/models): `http://localhost:1234/v1`; JIT loading can list downloaded models, so absence of status is not a loaded claim.
 - [vLLM](https://docs.vllm.ai/en/latest/getting_started/quickstart/): `http://localhost:8000/v1`; configure authentication on the server as required by your deployment.
-- [Ollama](https://docs.ollama.com/api/openai-compatibility): `http://localhost:11434/v1`; its local API ignores the client's key, while ORRERY's existing key-reference requirement remains.
+- [Ollama](https://docs.ollama.com/api/openai-compatibility): `http://localhost:11434/v1`; its local API ignores the client's key.
 
-Discovery accepts HTTP/HTTPS. dsh still uses its existing DeepSeek Messages adapter and needs a compatible Messages endpoint; a model-list response alone does not prove that compatibility. Hermes still requires HTTPS and uses OpenAI chat completions in dynamic mode. An HTTP-only example therefore is not directly usable with Hermes. This change adds no transport adapter, TLS exception or model-control operation. The final observation does not prevent a subsequent model change or detect a server that ignores the selected ID.
+Discovery accepts HTTP/HTTPS. dsh still uses its existing DeepSeek Messages adapter and needs a compatible Messages endpoint; a model-list response alone does not prove that compatibility. Hermes uses OpenAI Chat Completions in dynamic mode. For keyless HTTP, use the literal address `127.0.0.1` or `[::1]` in place of `localhost` in the examples above. Every other Hermes connection requires HTTPS. The final observation does not prevent a subsequent model change or detect a server that ignores the selected ID.
 
 #### Existing fixed-model connections (compatibility)
 
@@ -200,7 +200,7 @@ absolute paths consistent.
 | --- | --- |
 | Manifest | Set `backends.strata.model` / `models` to formal model IDs confirmed by the person |
 | dsh backends | Rename the entry to `backends.strata`; set `model` and `base_url` to the formal ID and a compatible HTTP/HTTPS API URL |
-| Hermes config | Rename the entry to `profiles.strata`; set `model`, `base_url` and `api_mode`. HTTPS is required. Use the server's supported `chat_completions` or `anthropic_messages` mode. Choose a `provider` name that does not collide with a builtin, such as `orrery-strata-manual` |
+| Hermes config | Rename the entry to `profiles.strata`; set `model`, `base_url` and `api_mode`. HTTPS is required except for keyless HTTP on `127.0.0.1` or `[::1]`. Use the server's supported `chat_completions` or `anthropic_messages` mode. Choose a `provider` name that does not collide with a builtin, such as `orrery-strata-manual` |
 | OS credential reference | On Mac, point dsh's `backends.strata.keychain` and Hermes's `profiles.strata.key_cmd` to the same person-selected credential. On WSL, use only the manifest's `backends.strata.credential_ref` and remove the corresponding keychain/key_cmd fields |
 
 Do not retain the DeepSeek URL, model or credential selector while treating the copy as Local.

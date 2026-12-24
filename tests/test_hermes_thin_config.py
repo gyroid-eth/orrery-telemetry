@@ -94,6 +94,29 @@ class ThinConfig(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'credential_reference_conflict'):
             self.generate()
 
+    def test_http_requires_keyless_local_and_literal_loopback(self):
+        self.document['backend_id'] = 'strata'
+        spec = self.manifest_data['backends']['strata'] = {'model': 'fixture-main'}
+        self.save(self.manifest, self.manifest_data)
+        self.profile_spec['base_url'] = 'http://127.0.0.1:8080/v1'
+        self.save(self.template, self.template_data)
+        with self.assertRaisesRegex(ValueError, 'invalid_route'):
+            config.validate_input(self.document)
+        del self.profile_spec['key_cmd']
+        self.save(self.template, self.template_data)
+        spec['credential_ref'] = {'store': 'none'}
+        self.save(self.manifest, self.manifest_data)
+        self.assertEqual(config.validate_input(self.document)['route']['base_url'], self.profile_spec['base_url'])
+        spec.update(model_source='server', urls=['http://[::1]:8080'])
+        self.save(self.manifest, self.manifest_data)
+        route = config.validate_input(dict(self.document, url_index=0))['route']
+        self.assertEqual(route['base_url'], 'http://[::1]:8080/v1')
+        for host in ('192.168.1.2', '127.0.0.1.example.org', '127.0.0.1@remote.invalid', 'localhost'):
+            spec['urls'] = ['http://' + host]
+            self.save(self.manifest, self.manifest_data)
+            with self.subTest(host=host), self.assertRaises(ValueError):
+                config.validate_input(dict(self.document, url_index=0))
+
     def test_static_admission_does_not_create_profile_or_state(self):
         subset = {key: self.document[key] for key in ('manifest_file', 'product_root', 'backend_id', 'model')}
         self.assertEqual(config.validate_input(subset)['provider'], 'fixture-api')

@@ -100,7 +100,10 @@ def profile_route(spec, backend, *, server_url=None):
     url = urlsplit(base)
     mode = route.get('api_mode') or route.get('transport')
     command = route.get('key_cmd')
-    if (url.scheme != 'https' or not url.hostname or url.username or url.password or url.query or url.fragment
+    # Project loopback metadata without DNS. Admission below also requires explicit keyless auth.
+    loopback = (backend == 'strata' and url.scheme == 'http'
+                and re.fullmatch(r'(?:127\.0\.0\.1|\[::1\])(?::[0-9]+)?', url.netloc) and url.port != 0)
+    if ((url.scheme != 'https' and not loopback) or not url.hostname or url.username or url.password or url.query or url.fragment
             or mode not in ('chat_completions', 'anthropic_messages')):
         raise ValueError('invalid_route')
     # This pinned Anthropic converter discards DeepSeek's signed thinking.
@@ -135,6 +138,9 @@ def _validate(document):
         raise ValueError('unknown_backend')
     selected = profile_route(spec, kind, server_url=selected_url)
     inherited, provider, route = selected['inherited'], selected['provider'], selected['route']
+    keyless = CONNECTIONS['keyless'](backend_definition)
+    if not keyless and urlsplit(route['base_url']).scheme != 'https':
+        raise ValueError('invalid_route')
     source = Path(config['hermes_source']).resolve()
     if not isinstance(provider, str) or not provider.strip() or provider.strip().lower() in (_provider_ids(source) | {'auto', 'main', 'custom'}):
         raise ValueError('builtin_provider_collision')
@@ -169,7 +175,6 @@ def _validate(document):
     product = Path(document['product_root']).resolve()
     credential_ref = backend_definition.get('credential_ref')
     credential_context = {}
-    keyless = CONNECTIONS['keyless'](backend_definition)
     if keyless:
         if route['key_cmd'] is not None or {'key_cmd', 'api_key', 'key_env', 'api_key_env', 'credential_ref'} & spec.keys():
             raise ValueError('credential_reference_conflict')
