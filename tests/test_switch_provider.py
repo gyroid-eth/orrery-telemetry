@@ -436,6 +436,7 @@ def test_a_message_is_typed_until_it_is_accepted_and_never_twice(monkeypatch, an
     monkeypatch.setattr(server, "_tmux", lambda _args: "%7\n")
     monkeypatch.setattr(server, "_tmux_run", lambda *_a, **_k: None)
     monkeypatch.setattr(server, "_has_session", lambda _name: True)
+    monkeypatch.setattr(server, "_child_session_live", lambda *_a: True)
     monkeypatch.setattr(server.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(server, "_runtime_tmux_api", lambda: {
         "submit_terminal_text": lambda _run, admit, pane, text, **_k: calls.append((admit(), pane, text)) or answers.pop(0)})
@@ -447,6 +448,7 @@ def test_a_cli_that_closes_again_is_a_failed_start(monkeypatch):
     monkeypatch.setattr(server, "_tmux", lambda _args: "")
     monkeypatch.setattr(server, "_tmux_run", lambda *_a, **_k: None)
     monkeypatch.setattr(server, "_has_session", lambda _name: False)
+    monkeypatch.setattr(server, "_child_session_live", lambda *_a: False)
     with pytest.raises(RuntimeError, match="closed again"):
         server._say(NAME, "go on")
 
@@ -608,9 +610,9 @@ def the_command(answers, *options):
 class _BusyPane(ExitPane):
     """A CLI on a busy PC. It shows the pasted text late, cannot be read for a while, or takes Enter late or never.
     One tmux command can also run out of time, although tmux still does it."""
-    def __init__(self, submission, clock, *, shows=0, unreadable=0, takes=0, stuck=None, closes=False, **options):
+    def __init__(self, submission, clock, *, shows=0, unreadable=0, takes=0, stuck=None, asked=None, **options):
         super().__init__(submission, **options)
-        self.stuck = stuck
+        self.stuck, self.asked = stuck, asked
         self.clock, self.shows, self.unreadable, self.takes, self.typed, self.pressed = clock, shows, unreadable, takes, None, None
 
     def render(self):
@@ -619,6 +621,12 @@ class _BusyPane(ExitPane):
         return super().render()
 
     def command(self, args, **kwargs):
+        if args[0] in ("list-sessions", "has-session"):  # Whether the agent is still open, asked again after the message.
+            if self.typed is None or self.asked is None:
+                return subprocess.CompletedProcess(args, 0, f"{NAME}\n", "")
+            if isinstance(self.asked, Exception):
+                raise self.asked
+            return self.asked
         reads = {"look after paste": self.typed, "look after Enter": self.pressed}.get(self.stuck)
         if args[0] == self.stuck or reads is not None and args[0] == "display-message":
             self.stuck = None
@@ -643,10 +651,13 @@ class _BusyPane(ExitPane):
     ({}, True), ({"shows": 6}, True), ({"unreadable": 2}, True), ({"takes": 12}, True), ({"takes": 1e9}, False),
     ({"stuck": "look after paste", "shows": 14}, True), ({"stuck": "look after Enter"}, True),
     ({"stuck": "paste-buffer", "shows": 14}, False), ({"stuck": "send-keys"}, False),
-    ({"closes": True, "shows": 1e9}, None)])
+    ({"takes": 1e9, "asked": subprocess.TimeoutExpired("tmux", 5)}, False),
+    ({"takes": 1e9, "asked": RuntimeError("TMUX_TARGET_UNAVAILABLE")}, False),
+    ({"takes": 1e9, "asked": subprocess.CompletedProcess("tmux", 1, "", "error connecting (try again)")}, False),
+    ({"shows": 1e9, "asked": subprocess.CompletedProcess("tmux", 0, "AnotherAgent\n", "")}, None)])
 def test_a_message_that_a_busy_pc_takes_late_has_arrived(closed, monkeypatch, editor, busy, arrived):
     """The person is told it may be lost only when it never arrived, and it is typed and sent once either way.
-    An agent that closed under the message did not open on this model, which is said instead."""
+    An agent that closed under the message did not open on this model, which is said instead. No answer from tmux is not closed."""
     clock = SimpleNamespace(now=1000.0, time=time.time)
     clock.monotonic, clock.sleep = lambda: clock.now, lambda seconds: setattr(clock, "now", clock.now + seconds)
     api = server._runtime_tmux_api()
@@ -659,8 +670,9 @@ def test_a_message_that_a_busy_pc_takes_late_has_arrived(closed, monkeypatch, ed
     monkeypatch.setattr(server, "_agent_program", lambda _name: closed.program)
     monkeypatch.setattr(server, "_tmux", lambda _args: "%41\n")
     monkeypatch.setattr(server, "_tmux_run", lambda args, **options: args[0] == "set-option" or pane.command(args, **options))
-    monkeypatch.setattr(server, "_has_session", lambda _name: not (busy.get("closes") and pane.typed))
-    if busy.get("closes"):
+    monkeypatch.setattr(server, "_child_session_live", lambda name, boot: child_resume.child_session_live(
+        closed.runtime, name, boot=boot, tmux_run=server._tmux_run))
+    if arrived is None:
         with pytest.raises(RuntimeError, match="closed again"):
             server._say(NAME, "please go on")
         return

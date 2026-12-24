@@ -16029,7 +16029,7 @@ def _say(name, text):
         if typed or "was sent" in error:  # Never type it twice.
             break
         time.sleep(1)
-    if not _has_session(name):
+    if _child_session_live(name, _child_resume_module().boot_time()) is False:  # No answer is not closed.
         raise RuntimeError("The agent closed again as soon as it opened on this model")
     return False
 
