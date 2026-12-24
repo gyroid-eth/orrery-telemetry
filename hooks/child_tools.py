@@ -1802,7 +1802,7 @@ def _browser_mcp_definition(runtime, options):
     return "chrome-devtools", _with_windows_interop({**runtime, "args": args})
 
 
-def _browser_mcp(mode, codex_config=None, *, temporary_browser_probe=None):
+def _browser_mcp(mode, codex_config=None):
     if mode == "personal" and codex_config is not None:
         configured = _native_codex_browser(codex_config, explicit=True)
         if configured:
@@ -1810,17 +1810,7 @@ def _browser_mcp(mode, codex_config=None, *, temporary_browser_probe=None):
                 raise ToolsError("My Browser requires Chrome DevTools with autoConnect")
             return configured
     if mode == "temporary":
-        # Only the local executable search is common. Rebuild the server
-        # definition and validate the inherited config for each child.
-        probe = temporary_browser_probe if temporary_browser_probe is not None else {}
-        if not probe:
-            try:
-                probe["runtime"] = _temporary_browser_runtime()
-            except ToolsError as exc:
-                probe["error"] = str(exc)
-        if "error" in probe:
-            raise ToolsError(probe["error"])
-        runtime, browser_args = probe["runtime"]
+        runtime, browser_args = _temporary_browser_runtime()
         options = ["--isolated", *browser_args]
     else:
         runtime = (_windows_browser_npx() if sys.platform == "linux" and running_in_wsl() else _browser_npx())
@@ -1828,10 +1818,29 @@ def _browser_mcp(mode, codex_config=None, *, temporary_browser_probe=None):
     return _browser_mcp_definition(runtime, options)
 
 
-def browser_mcp_for_tools(tools, codex_config=None):
-    if personal := tools.get("personal_browser"):
-        return _managed_browser_mcp(personal, codex_config)
+def browser_mcp_for_tools(tools, codex_config=None, *, shared=None):
+    """The browser server of a selection.
+
+    One roster passes the same ``shared`` dict for all its rows: finding a browser on
+    Windows starts programs there, and has the same answer for every row. A launch or
+    a resume passes none and looks for itself.
+    """
+    personal = tools.get("personal_browser")
     mode = tools["browser_mode"]
+    if shared is not None:
+        if personal:
+            check_managed_browser_config(codex_config)
+        key = mode, personal
+        if key not in shared:
+            try:
+                shared[key] = browser_mcp_for_tools(tools)
+            except ToolsError as error:
+                shared[key] = str(error)
+        if isinstance(shared[key], str):
+            raise ToolsError(shared[key])
+        return copy.deepcopy(shared[key])
+    if personal:
+        return _managed_browser_mcp(personal, codex_config)
     return _browser_mcp(mode) if codex_config is None else _browser_mcp(mode, codex_config)
 
 
@@ -2255,7 +2264,7 @@ def codex_browser_server(servers: dict) -> str:
 
 
 def codex_apply(config: dict, spec: dict, *, managed_screen: dict | None = None,
-                temporary_browser_probe=None) -> None:
+                shared_browsers=None) -> None:
     """Apply a selection to a child's parsed config.toml, in place.
 
     The base (mail-only = the orrery-only profile) is applied by the caller
@@ -2322,8 +2331,7 @@ def codex_apply(config: dict, spec: dict, *, managed_screen: dict | None = None,
     browser_server = None
     personal = tools.get("personal_browser")
     if mode == "temporary" or personal:
-        browser_server, definition = (_managed_browser_mcp(personal, config) if personal
-                                      else _browser_mcp(mode, temporary_browser_probe=temporary_browser_probe))
+        browser_server, definition = browser_mcp_for_tools(tools, config, shared=shared_browsers)
         servers[browser_server] = definition
         config["mcp_servers"] = servers
         names.append(browser_server)
@@ -2334,7 +2342,7 @@ def codex_apply(config: dict, spec: dict, *, managed_screen: dict | None = None,
             except ToolsError:
                 if any(isinstance(value, dict) and _codex_chrome_server(name, value) for name, value in servers.items()):
                     raise
-                browser_server, definition = _browser_mcp(mode)
+                browser_server, definition = browser_mcp_for_tools(tools, shared=shared_browsers)
                 servers[browser_server] = definition
                 config["mcp_servers"] = servers
             if not _personal_chrome(servers[browser_server]):

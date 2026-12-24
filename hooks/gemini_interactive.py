@@ -633,7 +633,7 @@ def _mail_server():
     return {"command": str(_home() / "bin" / "agentstack-gemini-mcp"), "args": []}
 
 
-def _workspace_mcp_snapshot(runtime, state, cwd):
+def _workspace_mcp_snapshot(runtime, state, cwd, *, shared_browsers=None):
     """Only replace the configuration written by this managed workspace."""
     path = _guard_config(cwd).with_name("mcp_config.json")
     raw = child_resume._read_private(path, "Antigravity workspace MCP", child_resume.MAX_STATE_BYTES)
@@ -652,7 +652,7 @@ def _workspace_mcp_snapshot(runtime, state, cwd):
         expected = {"orrery-mail": _mail_server()}
         tools = _tool_selection(plan)["tools"]
         if tools.get("browser_mode") in ("temporary", "personal"):
-            name, definition = child_tools.browser_mcp_for_tools(tools)
+            name, definition = child_tools.browser_mcp_for_tools(tools, shared=shared_browsers)
             expected[name] = definition
         screen = servers.get(child_tools.SCREEN_SERVER)
         generation = plan.get("screen_generation")

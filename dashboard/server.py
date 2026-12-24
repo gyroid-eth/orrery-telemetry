@@ -3488,7 +3488,7 @@ def _session_context_fields(row, session, registration, provenance, *, include_o
 
 
 def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, screen_launch=None, process_tree=None,
-                       rotation_evidence=None, include_decode=True, include_codex_cwd=True):
+                       rotation_evidence=None, include_decode=True, include_codex_cwd=True, shared_browsers=None):
     native_servers_known = False
     name, program = row["name"], row.get("program")
     channels = (program in {"claude", "claude-code"}
@@ -3512,7 +3512,8 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
                     helper["launch_parent"](state)
                     cwd = helper["validate_plan"](plan)
                     if not helper["uses_launch_config"](plan):
-                        helper["_workspace_mcp_snapshot"](Path(RUNTIME_DIR), state, cwd)
+                        helper["_workspace_mcp_snapshot"](Path(RUNTIME_DIR), state, cwd,
+                                                           shared_browsers=shared_browsers)
                     changed = helper["permission_selection"](Path(RUNTIME_DIR), state, row["history_session_id"])
                     selection = changed["selection"] if changed else None
                     reason = ""
@@ -4546,8 +4547,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
            and (model := runtime_by_name.get(row["name"], {}).get("codex_card_model"))
            and not codex_models.is_model_id(model) for row in rows):
         codex_catalog = (*codex_models.DEFAULT_MODELS, *codex_models.discover_models())
-    card_fields = (_agent_card_fields if rotation_evidence is None
-                   else functools.partial(_agent_card_fields, rotation_evidence=rotation_evidence))
+    shared_browsers = {}  # One search for each browser choice, for all rows of this answer.
+    card_fields = functools.partial(_agent_card_fields, shared_browsers=shared_browsers,
+                                    **({} if rotation_evidence is None else {"rotation_evidence": rotation_evidence}))
     physical_db = os.path.realpath(DB_PATH) if DB_PATH else None
     physical_children = os.path.join(os.path.realpath(RUNTIME_DIR), "child-agents")
     poll_fs = _PollFsCache()
@@ -4649,7 +4651,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         return _mcp_tool_parameters("register_agent", refresh=True)
 
     codex_available = functools.cache(_codex_resume_available)
-    codex_child_home = functools.partial(_codex_resume_child_home, temporary_browser_probe={})
+    codex_child_home = functools.partial(_codex_resume_child_home, shared_browsers=shared_browsers)
 
     @functools.cache
     def resume_config(kind):
@@ -7840,7 +7842,7 @@ def _private_file_capability(
 
 def _codex_resume_child_home(
     session: str, registration: dict, *, allow_active: bool = False, with_state: bool = False,
-    temporary_browser_probe=None,
+    shared_browsers=None,
 ) -> tuple:
     """Verify retained state and return the home target, profile and standalone flag."""
 
@@ -7913,7 +7915,7 @@ def _codex_resume_child_home(
                         module._deep_merge(config, extra)
                     except (ValueError, OSError):
                         pass
-                tools_module.codex_apply(config, spec, temporary_browser_probe=temporary_browser_probe)
+                tools_module.codex_apply(config, spec, shared_browsers=shared_browsers)
         except (OSError, ValueError) as exc:
             raise _ResumeCapabilityError(
                 "config_unrestorable",

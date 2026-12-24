@@ -1179,6 +1179,51 @@ def test_temporary_browser_probe_is_shared_only_within_one_roster(mixed_roster, 
         assert probes == [available]
 
 
+@pytest.mark.parametrize("reachable", (True, False))
+def test_personal_browser_is_looked_up_once_for_all_rows_of_one_roster(mixed_roster, monkeypatch, reachable):
+    _, runtime, _, _, names = mixed_roster({"codex-cli": 5, "antigravity": 5}, running=0)
+    project, tools = runtime.parent, server._child_tools_module()
+    codex = [name for i, name in enumerate(names["codex-cli"]) if i % 4 != 1]
+    agy = [name for i, name in enumerate(names["antigravity"]) if i % 4 != 1]
+    lookups = []
+
+    def windows_browser():
+        lookups.append(reachable)
+        if not reachable:
+            raise tools.ToolsError("Windows interop is unavailable for My Browser.")
+        return {"command": "/fixture/npx"}
+
+    monkeypatch.setattr(tools, "running_in_wsl", lambda *_: True)
+    monkeypatch.setattr(tools, "_windows_browser_npx", windows_browser)
+    for name in codex:
+        private_json(_retained_codex_tools(runtime, name, int(name.removeprefix("Worker")) + 1),
+                     {"version": 1, "base": "default", "tools": {"browser_mode": "personal"}})
+    # Workspaces of earlier launches have no saved hash, so their configuration is built again to compare.
+    helper = server._gemini_interactive_module(str(Path(server.HOOKS_DIR) / "gemini_interactive.py"))
+    agents = project / ".agents"
+    agents.mkdir()
+    private_json(agents / "hooks.json", helper["_configured_hooks"](sys.executable))
+    definition = tools._browser_mcp_definition({"command": "/fixture/npx"}, ["--autoConnect"])[1]
+    private_json(agents / "mcp_config.json", {"mcpServers": {
+        "orrery-mail": helper["_mail_server"](), "chrome-devtools": definition}})
+    for name in agy:
+        path = runtime / "child-agents" / f"{name}.json"
+        state = json.loads(path.read_text())
+        del state["gemini_launch"]["worktree"]
+        state["gemini_launch"]["tools"] = ["browser-mode:personal"]
+        private_json(path, state)
+    for _ in range(2):
+        lookups.clear()
+        rows = {row["name"]: row for row in server.build_agents(30)}
+        assert lookups == [reachable]  # Each answer looks again, once.
+        assert {rows[name]["resume_capability"] for name in codex} == {"ready" if reachable else "config_unrestorable"}
+        assert {rows[name]["permission_resume_supported"] for name in agy} == {reachable}
+    # The resume itself looks for the browser again.
+    lookups.clear()
+    assert server._resume_capability(codex[0], "codex-cli", category="retired") == rows[codex[0]]["resume_capability"]
+    assert lookups == [reachable]
+
+
 def _retained_codex_tools(runtime, name, aid):
     children = runtime / "child-agents"
     receipt = runtime / "session_index" / f"{aid}.json"

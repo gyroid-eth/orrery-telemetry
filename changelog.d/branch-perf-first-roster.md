@@ -5,3 +5,7 @@ agent の一覧を作るのに 2 秒を超えた時、`dashboard.log` に残る 
 ### Hermes の agent がいる時の、一覧の計算を減らした
 
 Hermes の行ごとに、Hermes 本体の program と設定を読み直して、選べる effort を調べていました。読んだ結果を覚え、file が変わった時だけ読み直します。
+
+### 一覧を作る間、Windows の browser を探すのを 1 回にした
+
+「自分の browser」を選んだ Codex と古い Antigravity の行ごとに、Windows の Node.js と browser を探し直していました。1 回の一覧の中では、答えを共有します。実際に再開する時は、今までどおりその場で確かめます。
