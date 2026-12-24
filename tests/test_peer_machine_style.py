@@ -818,7 +818,7 @@ def test_learned_peer_created_at_survives_restart_with_peer_offline(
     learned = {"air": 1_700_000_200, "win": 1_700_000_300}
     state = {"offline": False}
 
-    def fake_peer_agents(_cfg, peer, _timeout):
+    def fake_peer_agents(_cfg, peer, _timeout, _answering):
         if state["offline"]:
             raise ConnectionError("peer unreachable")
         return {"agents": [], "machine_created_at": learned[peer["label"]]}

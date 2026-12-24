@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures, contextlib, http.client, json, socket, sqlite3, ssl, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -815,6 +816,91 @@ def test_only_timeouts_reuse_recent_display_roster(monkeypatch, tmp_path, failur
     assert calls[-1] == 110.
 
 
+@pytest.fixture
+def slow_peer(monkeypatch, tmp_path):
+    """A peer whose answers take `delay` seconds on a false clock; a viewer looks after each second."""
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_CACHE", {})
+    monkeypatch.setattr(server, "_PEER_LAST_LIVE_ROSTER", {})
+    peer = {"label": "fixture", "base_url": "https://fixture.invalid", "cert_sha256": "a" * 64}
+    env = SimpleNamespace(now=100., delay=0, asleep=False, seen=[], asked=[], peer=peer)
+    monkeypatch.setattr(server.time, "monotonic", lambda: env.now)
+
+    def fetch(_cfg, _peer, timeout, answering):
+        env.asked.append(env.now)
+        if env.asleep:
+            env.now += timeout
+            raise TimeoutError
+        answering()
+        for _ in range(min(env.delay, int(server._PEER_OPERATION_TIMEOUT))):
+            env.now += 1
+            env.seen.append(server._deadline_fallback_roster({}, peer))
+        if env.delay > server._PEER_OPERATION_TIMEOUT:
+            raise TimeoutError
+        return dict(machine_label="fixture", agents=[dict(name="Worker", running=True)],
+                    roster_observed=True, roster_stale=False, mail_instance_id="ab" * 16)
+
+    monkeypatch.setattr(server, "_mtls_get_peer_agents", fetch)
+
+    def look(times=1):
+        for _ in range(times):
+            env.now += 3
+            env.seen.append(server._fetch_peer_roster({}, peer))
+        return env.seen[-1]
+
+    env.look = look
+    look()
+    return env
+
+
+@pytest.mark.parametrize("delay", [2, 5, 10])
+def test_a_busy_peer_stays_connected_and_is_back_at_once(slow_peer, delay):
+    slow_peer.delay = delay
+    slow_peer.look(12)
+    assert {(r["state"], r["auth"], r["retry_at"], len(r["agents"])) for r in slow_peer.seen} == {
+        ("connected", "verified", None, 1)}
+    # A roster too old to choose a recipient says so. Slow replies that do arrive keep it new enough.
+    assert any(r["directory_stale"] for r in slow_peer.seen) == (delay == 10)
+    assert all(r["mail_instance_id"] is None for r in slow_peer.seen if r["directory_stale"])
+    # One request at a time, each given its full time.
+    assert min(b - a for a, b in zip(slow_peer.asked[1:], slow_peer.asked[2:])) >= min(delay, 8) + 3
+    slow_peer.delay = 0
+    last = slow_peer.look()
+    assert last["state"] == "connected" and not last["stale"] and last["mail_instance_id"] == "ab" * 16
+
+
+@pytest.mark.parametrize("busy_first", [False, True])
+def test_a_peer_that_is_gone_is_told_as_soon_as_before(slow_peer, busy_first):
+    if busy_first:
+        slow_peer.delay = 5
+        slow_peer.look(3)
+    slow_peer.asleep = True
+    gone = slow_peer.now
+    while slow_peer.look()["state"] == "connected":
+        assert slow_peer.now - gone < server._PEER_TIMEOUT_GRACE + 5
+    assert slow_peer.seen[-1]["retry_at"] and slow_peer.seen[-1]["directory_stale"]
+
+
+def test_only_the_reply_of_a_connected_peer_gets_the_longer_time(tmp_path, monkeypatch):
+    cl, cp = (generate_self_signed_ip_cert(tmp_path / f"{n}.crt", tmp_path / f"{n}.key", bind_ip="127.0.0.1") for n in ("loc", "peer"))
+    late = PeerMailHttpsServer(
+        bind_ip="127.0.0.1", port=0, cert_path=cp["cert_path"], key_path=cp["key_path"],
+        peers=[PeerEndpoint("node-local", "https://127.0.0.1:1", cl["cert_path"], cl["cert_sha256"])],
+        on_deliver=lambda _p, _b: (200, {}), on_agents=lambda _p: (time.sleep(1.3), (200, {"agents": []}))[1])
+    cfg = {"tls_cert_path": cl["cert_path"], "tls_key_path": cl["key_path"]}
+    peer = {"label": "p", "ca_cert_path": cp["cert_path"], "cert_sha256": cp["cert_sha256"]}
+    told = []
+    with late, _blackhole_tcp_server() as (dead_port, _count):
+        peer["base_url"] = f"https://127.0.0.1:{late.bound_port}"
+        with pytest.raises(TimeoutError):
+            server._mtls_get_peer_json(cfg, peer, 1.0, "/v1/agents")
+        assert server._mtls_get_peer_agents(cfg, peer, 1.0, lambda: told.append(1))["agents"] == [] and told == [1]
+        # Something else may accept the connection for a computer that sleeps. That is not an answer.
+        with pytest.raises(TimeoutError):
+            server._mtls_get_peer_agents(cfg, {**peer, "base_url": f"https://127.0.0.1:{dead_port}"}, .3, lambda: told.append(2))
+        assert told == [1]
+
+
 def test_peer_snapshot_stale_retention_backoff_recovery_and_singleflight(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -825,7 +911,7 @@ def test_peer_snapshot_stale_retention_backoff_recovery_and_singleflight(
     peer = {"label": "sleepy", "base_url": "https://sleepy.invalid:8765", "cert_sha256": "b" * 64}
     state: dict[str, Any] = {"down": False, "calls": 0, "delay": 0.0}
 
-    def fake_get(_cfg, _peer, timeout):
+    def fake_get(_cfg, _peer, timeout, _answering):
         assert timeout == server._PEER_SNAPSHOT_TIMEOUT
         state["calls"] += 1
         if state["delay"] > 0:
@@ -920,7 +1006,7 @@ def test_peer_operation_timeout_remains_separate_from_snapshot_timeout(monkeypat
     seen_timeouts: list[float] = []
     monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {"peers": {"node-b": {"label": "node-b"}}})
 
-    def fake_json(_cfg, _peer, timeout, path):
+    def fake_json(_cfg, _peer, timeout, path, _answering=None):
         seen_timeouts.append(timeout)
         if path == "/v1/agents":
             return {"machine_label": "node-b", "roster_observed": True, "roster_stale": False,
@@ -1078,7 +1164,7 @@ def test_peer_snapshot_overall_deadline_caps_many_unresponsive_peers_and_invalid
 
     monkeypatch.setattr(server, "ThreadPoolExecutor", RecordingExecutor)
 
-    def fake_agents(_cfg, peer, timeout):
+    def fake_agents(_cfg, peer, timeout, _answering):
         calls.append(peer["label"])
         if peer["label"] == "zzz-peer-awake":
             return {
@@ -1139,7 +1225,7 @@ def test_peer_snapshot_overall_deadline_caps_many_unresponsive_peers_and_invalid
     probe_state = {"ok": False, "calls": 0}
     single_peer = peers_cfg["zzz-peer-awake"]
 
-    def toggle_agents(cur_cfg, _peer, _timeout):
+    def toggle_agents(cur_cfg, _peer, _timeout, _answering):
         probe_state["calls"] += 1
         if cur_cfg["tls_cert_path"] == cl["cert_path"]:
             raise PermissionError("old client cert rejected")

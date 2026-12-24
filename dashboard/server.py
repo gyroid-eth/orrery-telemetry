@@ -18462,7 +18462,9 @@ class _DeadlineHTTPSConnection(http.client.HTTPSConnection):
             raise
 
 
-def _mtls_get_peer_json(cfg: dict, peer: dict, timeout: float, path: str) -> dict:
+def _mtls_get_peer_json(cfg: dict, peer: dict, timeout: float, path: str, answering=None) -> dict:
+    """With `answering`, `timeout` covers only the connection. A peer that took it is
+    there, if slow: `answering` is called, and its reply gets the longer time."""
     limit = float(timeout)
     if limit <= 0:
         raise TimeoutError("peer request deadline elapsed")
@@ -18481,6 +18483,9 @@ def _mtls_get_peer_json(cfg: dict, peer: dict, timeout: float, path: str) -> dic
             raise _PeerSnapshotError(403, "certificate fingerprint mismatch")
         if conn.sock is None:
             raise OSError("peer connection closed")
+        if answering is not None:
+            conn._deadline = deadline = time.monotonic() + _PEER_OPERATION_TIMEOUT
+            answering()
         conn.sock.settimeout(conn._remaining())
         conn.request("GET", path, headers={"Accept": "application/json", "Connection": "close"})
         reader = _DeadlinePeerSocketReader(
@@ -18512,8 +18517,8 @@ def _mtls_get_peer_json(cfg: dict, peer: dict, timeout: float, path: str) -> dic
     return data
 
 
-def _mtls_get_peer_agents(cfg: dict, peer: dict, timeout: float) -> dict:
-    return _mtls_get_peer_json(cfg, peer, timeout, "/v1/agents")
+def _mtls_get_peer_agents(cfg: dict, peer: dict, timeout: float, answering=None) -> dict:
+    return _mtls_get_peer_json(cfg, peer, timeout, "/v1/agents", answering)
 
 
 def _mtls_get_peer_recipient(cfg: dict, peer: dict, name: str) -> dict:
@@ -19134,6 +19139,14 @@ def _recent_peer_roster(cached, now, *, timeout=False):
         and (timeout or now < cached.get("retry_after_timeout", 0)))
 
 
+def _build_busy_roster(peer: dict, cached: dict, now: float) -> dict:
+    """The last roster of a peer that is connected but slow. Once old it may no longer choose a recipient."""
+    result = _build_positive_cached_roster(peer, cached)
+    if now - float(cached["fetched_at"]) >= _PEER_TIMEOUT_GRACE:
+        result.update(directory_stale=True, stale=True, mail_instance_id=None)
+    return result
+
+
 def _deadline_fallback_roster(cfg: dict, peer: dict, *, timeout=True, epoch_for=None) -> dict:
     cache_key = _peer_cache_key(cfg, peer)
     with _PEER_SNAPSHOT_LOCK:
@@ -19148,6 +19161,8 @@ def _deadline_fallback_roster(cfg: dict, peer: dict, *, timeout=True, epoch_for=
                     return _build_failure_roster_result(peer, cached, last_live, last_meta)
             elif _recent_peer_roster(cached, now_mono, timeout=timeout):
                 return _build_positive_cached_roster(peer, cached)
+            elif timeout and cached.get("answering"):
+                return _build_busy_roster(peer, cached, now_mono)
         ephemeral_entry = _build_failure_entry(
             cached if isinstance(cached, dict) else None,
             last_live,
@@ -19209,6 +19224,16 @@ def _fetch_peer_roster(
         except Exception as exc:
             return _deadline_fallback_roster(cfg, peer, timeout=isinstance(exc, TimeoutError), epoch_for=_epoch_for)
 
+    busy = False
+
+    def answering() -> None:
+        nonlocal busy
+        busy = True
+        with _PEER_SNAPSHOT_LOCK:
+            current = _PEER_SNAPSHOT_CACHE.get(cache_key)
+            if isinstance(current, dict) and not current.get("failed"):
+                current["answering"] = True
+
     result_to_publish: dict | None = None
     try:
         if active_deadline is None:
@@ -19218,7 +19243,7 @@ def _fetch_peer_roster(
             if rem <= 0:
                 raise _PeerDeadlineUnstarted()
             req_timeout = min(_PEER_SNAPSHOT_TIMEOUT, rem)
-        resp = _mtls_get_peer_agents(cfg, peer, req_timeout)
+        resp = _mtls_get_peer_agents(cfg, peer, req_timeout, answering)
         raw_agents = resp.get("agents") if isinstance(resp, dict) else None
         if not isinstance(raw_agents, list):
             raise ValueError("invalid peer roster payload")
@@ -19374,6 +19399,10 @@ def _fetch_peer_roster(
                 # Retry after one poll interval. Never move the last successful observation.
                 current_cached["retry_after_timeout"] = fail_mono + _PEER_SNAPSHOT_TTL
                 result_to_publish = _build_positive_cached_roster(peer, current_cached)
+                return result_to_publish
+            if (busy and isinstance(exc, TimeoutError) and isinstance(current_cached, dict)
+                    and not current_cached.get("failed")):
+                result_to_publish = _build_busy_roster(peer, current_cached, fail_mono)
                 return result_to_publish
             prev = current_cached if isinstance(current_cached, dict) else cached_snapshot
             failure_entry = _build_failure_entry(
