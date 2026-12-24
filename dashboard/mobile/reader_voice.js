@@ -319,6 +319,18 @@
    const wait=ms=>{s.mute=setTimeout(()=>s.down||reading()?wait(1000):lost(s,'mute'),ms)};
    if(on)wait(30000);
   }
+  // Android names what is plugged in. When the last headset is gone, the next words
+  // would come out of the loudspeaker. Without names nothing is known.
+  async function unplugged(s){
+   try{
+    const names=(await navigator.mediaDevices.enumerateDevices()).map(device=>device.label);
+    if(session!==s||!names.some(Boolean))return false;
+    const has=names.some(name=>/^(Wired headset|Bluetooth headset|USB audio)$/.test(name));
+    if(s.headset&&!has)return true;
+    s.headset=has;
+   }catch(_){}
+   return false;
+  }
   // The microphone is gone. Open it again once; if that does not last, wait for a touch.
   function lost(s,why){
    if(session!==s||s.down)return;
@@ -340,7 +352,7 @@
    if(!target&&s.down.lost&&Date.now()-s.down.at>10000)return close('Recipient changed','target');
    if(!target||!reader.ready()&&!reader.asking?.())return later();
    if(reader.identity()!==s.identity)return close('Recipient changed','recipient');
-   s.target=target;
+   s.target=target;if(tapped)s.headset=false;
    // Each attempt has its own object. A later one ends it.
    const down=s.down={...s.down,busy:true,tap:false};
    s.ready=s.preparing=false;s.generation=0;
@@ -431,7 +443,7 @@
    details=false;
    if(s.chat===chat){paint();return}
    if(s.speech)diagnostic(s,'mode_change');
-   s.chat=chat;s.called=Date.now();s.since=s.talked=0;s.caption='';s.reply=null;s.outbox=null;s.guided=false;s.interrupted=false;
+   s.chat=chat;s.called=Date.now();s.since=s.talked=0;s.caption='';s.reply=null;s.outbox=null;s.guided=false;s.interrupted=false;s.headset=false;
    reader.playback(null);clearTimeout(s.poll);
    stopSource(s);s.speech=false;
    if(s.ready){
@@ -734,7 +746,11 @@
      s.scientists=Array.isArray(event.scientists)?event.scientists.filter(x=>/^[A-Za-z]{2,32}$/.test(x)):[];
      s.marks=event.marks===true;s.hearing=false;
      if(s.marks)s.ws.send('mark:1');
-     settled(s);
+     // It may have been unplugged while the call was paused.
+     const {down,ws}=s,gone=await unplugged(s);
+     if(session!==s||s.down!==down||s.ws!==ws)return;
+     if(gone&&down){s.down={...down,busy:false};release(s);askTap(s)}
+     else settled(s);
     }
     if(event.tts==='install'||event.tts==='failed'){
      if(s.down)return close('Voice unavailable. Check cockpit.','cockpit');
@@ -853,7 +869,12 @@
    }
    const track=s.stream.getAudioTracks()[0];
    try{s.aec=track.getSettings?.()?.echoCancellation===true}catch(_){s.aec=false}
-   s.changed=()=>{if(session===s)diagnostic(s,'device_changed')};
+   s.changed=async()=>{
+    if(session!==s)return;
+    diagnostic(s,'device_changed');
+    if(!await unplugged(s)||s.down||!s.chat||!s.ready)return;
+    pause(s,'paused_unplugged');if(s.down){clearTimeout(s.retry);askTap(s)}
+   };
    track.onended=()=>lost(s,'ended');track.onmute=track.onunmute=()=>mute(s,track.muted);
    if(track.muted)mute(s,true);
    navigator.mediaDevices.addEventListener?.('devicechange',s.changed);

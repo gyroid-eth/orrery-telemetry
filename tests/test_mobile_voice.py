@@ -619,7 +619,7 @@ def test_unread_replies_are_logged_outside_playback(capsys):
                                   'steer_before_reply', 'steer_two_waiting', 'steer_three_in_a_row',
                                   'steer_merged_prompt', 'steer_merged_then_third', 'steer_cut_first_no_repeat',
                                   'steer_second_missing_times_out', 'steer_heard_first_keeps_second',
-                                  'normal_before_reply', 'steer_guards', 'volume', 'call_row', 'own_clock', 'closed_why', 'microphone', 'lost_recipient'])
+                                  'normal_before_reply', 'steer_guards', 'volume', 'call_row', 'own_clock', 'closed_why', 'microphone', 'lost_recipient', 'unplugged'])
 def test_converse_reads_every_reply(case):
     if not shutil.which('node'):
         pytest.skip('Node required')

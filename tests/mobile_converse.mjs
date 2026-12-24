@@ -103,7 +103,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
    }else if(data==='tts:next'){if(!clips.length)heard.push(text);clip()}
   }
  }
- let microphones=0,locks=0,blocked=false,silent=0,heardBy=null,track=null,opened=0,denied='',muted=false;const stops=[];
+ let microphones=0,locks=0,blocked=false,silent=0,heardBy=null,track=null,opened=0,denied='',muted=false,devices=['Speakerphone','Headset earpiece'];const stops=[];
  // The output takes the volume for calls only if a microphone is open when it opens.
  // It closes after 35 s without sound, and opens again for the next one.
  const order=[],volumes=[];let output=null;
@@ -119,6 +119,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
  const page_={localStorage:{getItem:key=>saved.get(key)??null,setItem:(key,value)=>saved.set(key,value)},
   document:{hidden:false,createElement:()=>new Element(),addEventListener:on},
   navigator:{userAgent,mediaDevices:{getUserMedia:async()=>open(),addEventListener:on,
+   enumerateDevices:async()=>devices.map(label=>({kind:'audioinput',label})),
    removeEventListener(name,f){listeners[name]=listeners[name]?.filter(x=>x!==f)}},
    wakeLock:{request:async()=>{locks++;return {release:async()=>{locks--}}}},languages:['ja']},location:{host:'reader',protocol:'https:'},
   isSecureContext:true,addEventListener:on,crypto:globalThis.crypto,setTimeout,clearTimeout,Date:Clock,WebSocket,
@@ -179,7 +180,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   track['on'+type]?.({type});
  };
  return {
-  mic,set denied(v){denied=v},set muted(v){muted=v},get opened(){return opened},
+  mic,set devices(v){devices=v},set denied(v){denied=v},set muted(v){muted=v},get opened(){return opened},
   pass,agent,log,order,volumes,heard,started,spoke,sent,record,sound,write,commands,
   get screen(){return texts(dock)},
   has:title=>!!(find(dock,title)||find(row,title)),
@@ -291,6 +292,35 @@ const cases={
   p=phone({agent:iphone});p.muted=true;await p.open();assert.ok(p.active&&!listens(p));p.mic('unmute');assert.ok(listens(p));
   // Dictation has nothing to go on with.
   p=phone();p.click('Dictation');await p.pass(1000);p.mic('ended');assert.ok(!p.active&&p.screen.includes('Microphone stopped. Start again.'));
+ },
+ // Android: a headset that is gone stops the call until a touch, whenever it happens.
+ async unplugged(){
+  const phoneOnly=['Default','Speakerphone','Headset earpiece'],android='Mozilla/5.0 (Linux; Android 15) Chrome/140',all=['One. Two. A last long sentence.','More.'];
+  const call=async(devices)=>{
+   const p=phone({agent:android,sinks:'work'});p.devices=devices;await p.open();p.agent.plan([[2400,'say',all[0]],[9000,'say',all[1]]]);
+   await p.talk('How is it?');await p.until(()=>p.speaking);await p.pass(500);p.log.length=0;return p;
+  };
+  const waits=async(p,why)=>{
+   const {connections,opened}=p,started=p.started.length;await p.pass(60000);
+   assert.deepEqual([p.active,p.speaking,p.microphones,p.connections,p.opened,p.started.length],[true,false,0,connections,opened,started],why);
+   assert.ok(p.screen.includes('Tap to continue'),why);
+   p.click('Continue call');await p.pass(40000);assert.deepEqual([p.heard,p.microphones],[all,1],why);
+   p.mic('devicechange');await p.pass(3000);assert.equal(p.microphones,1,why);       // What is there now is accepted.
+  };
+  for(const headset of ['Wired headset','Bluetooth headset','USB audio']){
+   const plugged=['Default','Speakerphone',headset];
+   let p=await call(plugged);p.devices=phoneOnly;p.mic('devicechange');await p.pass(100);assert.ok(!p.speaking);await waits(p,headset);
+   p=await call(plugged);p.devices=phoneOnly;p.mic('ended');await p.pass(3000);await waits(p,'the microphone first');
+   p=await call(plugged);await p.until(()=>p.heard.length===1);await p.pass(300);assert.ok(!p.speaking);
+   p.devices=phoneOnly;p.mic('devicechange');await p.pass(100);await waits(p,'between two replies');
+   p=await call(plugged);p.hide();await p.pass(500);p.devices=phoneOnly;await p.pass(3000);p.show();await p.pass(3000);await waits(p,'off the screen');
+  }
+  // Plugged in, one of two left, only the earpiece, no names, or no list: the reply goes on.
+  for(const [before,after] of [[phoneOnly,['Speakerphone','Wired headset']],[['Wired headset','Bluetooth headset'],['Bluetooth headset']],
+    [phoneOnly,['Speakerphone']],[['Wired headset'],['','']],[['Wired headset'],[]],[['iPhone Microphone','AirPods'],['iPhone Microphone']]]){
+   const p=await call(before);p.devices=after;p.mic('devicechange');await p.pass(40000);
+   assert.deepEqual([p.heard,p.started,p.opened],[all,all,1],after.join());
+  }
  },
  // One press starts a call. Its row shows the connected time, and the face and End call do one thing each.
  async call_row(){
