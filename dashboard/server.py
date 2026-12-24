@@ -15894,12 +15894,14 @@ def _switch_plan(body, row, registration, live):
     if not planned.get("ok"):
         raise ValueError(planned.get("error") or "This model is unavailable")
     target = {"claude": "claude-code", "codex": "codex", "gemini": "antigravity"}.get(planned["provider"], body.get("harness"))
+    asks, boxed = _guards(target, parent, launch.get("dsh_approval_mode"))
+    if target == "claude-code" and not program.startswith("claude"):  # Whether Claude asks is a setting of that PC, so it is not promised.
+        asks = False
     with _db() as con:
         held = con.execute("SELECT count(*) FROM file_reservations WHERE agent_id=? AND released_ts IS NULL AND expires_ts>?",
                            (registration["agent_id"], datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))).fetchone()[0]
     changes = [*([{"code": "reservations", "count": held}] if held else []), *([{"code": "tools"}] if lost else []),
-               *({"code": code} for code, had, has in zip(("no_approval", "no_sandbox"), guards,
-                                                          _guards(target, parent, launch.get("dsh_approval_mode"))) if had and not has)]
+               *({"code": code} for code, had, has in zip(("no_approval", "no_sandbox"), guards, (asks, boxed)) if had and not has)]
     return launch, {"changes": changes, "window": chosen.get("context") if models else _window(body["model"]), "same": same}
 
 

@@ -135,6 +135,12 @@ def test_every_guard_that_would_be_lost_is_named(closed, monkeypatch, sandbox):
     assert to_codex == ["no_approval"] * asks + ["no_sandbox"] * (boxed and sandbox == "off")
 
 
+def test_claude_is_not_said_to_ask_unless_the_agent_was_already_on_claude(closed):
+    """Whether Claude asks is a setting of that PC. A child of Codex never asked, so nothing is lost."""
+    named = "no_approval" in [item["code"] for item in closed.switch("claude", check_only=True)["changes"]]
+    assert named is (closed.program not in ("claude-code", "codex-cli"))
+
+
 def test_the_mail_list_keeps_what_the_agent_was_asked_to_do(closed):
     closed.switch("codex")
     assert closed.spawned[0]["switch"].about == "old task"
