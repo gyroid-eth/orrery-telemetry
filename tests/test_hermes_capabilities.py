@@ -90,6 +90,42 @@ class CustomProfile:
                 self.assertIsNone(self.load()['default_effort'])
                 self.assertEqual(profile.read_bytes(), original)
 
+    def test_the_sources_are_parsed_once_until_one_of_their_files_changes(self):
+        inherited = self.root / 'inherited.json'
+        def route(mode):
+            inherited.write_text(json.dumps({'model': {'provider': 'fixture-api'}, 'providers': {'fixture-api': {
+                'api': 'https://fixture.invalid/v1', 'transport': mode, 'key_cmd': '/fixture/helper'}}}))
+        route('chat_completions')
+        self.template['profiles']['strata'] = {'template': str(inherited)}
+        parse = capabilities.ast.parse
+        with patch.object(capabilities.ast, 'parse', side_effect=parse) as parsed:
+            first = self.load('strata')
+            self.assertEqual(first['effort_source'], 'harness')
+            count = parsed.call_count
+            first['efforts'].clear()  # A caller's copy is its own.
+            for _ in range(3):
+                self.assertEqual(self.load('strata')['efforts'], ['none', 'low', 'medium', 'high', 'max'])
+            self.assertEqual(parsed.call_count, count)
+            for name in ('hermes_constants.py', 'agent/reasoning_effort.py', 'plugins/model-providers/custom/__init__.py'):
+                with self.subTest(changed=name):
+                    before = (self.source / name).read_text()
+                    self.write(name, 'not valid python!')
+                    for _ in range(2):
+                        self.assertEqual(self.load('strata'), capabilities.UNKNOWN)
+                    count = parsed.call_count
+                    self.assertEqual(self.load('strata'), capabilities.UNKNOWN)
+                    self.assertEqual(parsed.call_count, count)
+                    self.write(name, before)
+                    self.assertEqual(self.load('strata')['effort_source'], 'harness')
+        route('anthropic_messages')  # The settings that the profile leads to are read again too.
+        self.assertEqual(self.load('strata'), capabilities.UNKNOWN)
+
+    def test_a_file_that_could_not_be_read_once_is_read_again(self):
+        self.write('hermes_constants.py', (self.source / 'hermes_constants.py').read_text() + '# another version\n')
+        with patch.object(Path, 'read_text', side_effect=OSError(24, 'Too many open files')):
+            self.assertEqual(self.load(), capabilities.UNKNOWN)
+        self.assertEqual(self.load()['effort_source'], 'harness')
+
     def test_unknown_or_changed_policy_never_reuses_known_values(self):
         self.assertEqual(self.load()['effort_source'], 'harness')
         self.write('plugins/model-providers/custom/__init__.py', '''class CustomProfile:
