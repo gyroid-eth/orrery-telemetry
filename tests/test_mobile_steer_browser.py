@@ -109,6 +109,47 @@ def assert_steer_disabled(js, reason, *, queue_enabled):
     assert js(f"!{MENU}.hidden")
 
 
+@pytest.mark.parametrize('phone', [dict(steer=True, native_queue=True, commit_state='refused',
+                                      commit_error='steer-unavailable')], indirect=True)
+def test_mobile_steer_queues_once_and_promotes(phone):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0]['harness'] = 'codex'
+    js('OrreryMobileAgents.refresh()')
+    fill(js, 'Check the second example too.')
+    wait(READY)
+    js(f"{TOGGLE}.click(); {CURRENT}.click()")
+    wait("document.querySelector('.terminal-confirm') !== null")
+    js("document.querySelector('.terminal-confirm').click()")
+    wait("document.querySelector('.conversation-queue-promote:not([hidden])') !== null")
+    assert js("document.querySelector('.reader-receipt').textContent.includes('Queued for after this turn')")
+    js("document.querySelector('.conversation-queue-promote').click()")
+    wait("document.querySelector('.conversation-pending').textContent.includes('Sent to the current turn')")
+    assert [body['action'] for op, body in state['calls'] if op == 'queue' and
+            body['action'] in ('queue','promote')] == ['queue','promote']
+
+
+@pytest.mark.parametrize('phone', [
+    dict(steer=True, native_queue=True, commit_state='refused', commit_error='steer-state-changed'),
+    dict(steer=True, native_queue=True, commit_state='unknown', commit_error='steer-unavailable'),
+    dict(steer=True, native_queue=True, commit_state='refused', commit_error='steer-unavailable',
+         native_queue_outcome='unknown'),
+], indirect=True)
+def test_mobile_no_second_attempt_after_uncertain_input(phone):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0]['harness'] = 'codex'
+    js('OrreryMobileAgents.refresh()')
+    fill(js, 'Do not repeat.')
+    wait(READY)
+    js(f"{TOGGLE}.click(); {CURRENT}.click()")
+    wait("!!document.querySelector('.terminal-confirm')")
+    js("document.querySelector('.terminal-confirm').click()")
+    wait("!!document.querySelector('.reader-receipt.refused,.reader-receipt.unknown')")
+    attempts = [body for op, body in state['calls'] if op == 'queue' and body['action'] == 'queue']
+    assert len(attempts) == int(state.get('native_queue_outcome') == 'unknown')
+    if attempts:
+        assert not js("!!document.querySelector('.reader-receipt button')")
+
+
 @pytest.mark.parametrize('phone', [dict(steer=True, commit_state='refused')], indirect=True)
 @pytest.mark.parametrize('harness', ['antigravity', 'agy'])
 def test_mobile_antigravity_steer_trims_only_the_submitted_draft(phone, harness):

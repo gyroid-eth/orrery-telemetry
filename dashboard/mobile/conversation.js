@@ -1779,6 +1779,7 @@ function paintQueueAction(p,row,anchor){
   await inspection;
   if(!button.isConnected||p!==pending.at(-1))return;
   const result=await p.queueAction('promote');
+  p.queueHint=false;
   p.queueAction=null;
   p.queueResult=result==='accepted'?'Sent to the current turn':result==='refused'?'Queued message changed':'Could not confirm. Check the terminal.';
   renderPending();
@@ -1792,6 +1793,10 @@ function paintQueueAction(p,row,anchor){
    if(button.isConnected&&!button.disabled){
     p.queueProved=result==='accepted';
     button.hidden=!p.queueProved;
+    p.queueHint=button.hidden;
+    const label=row.querySelector('.conversation-time');
+    const text=p.queueHint?'Queued · check in Terminal':'Queued';
+    if(label&&label.textContent!==text)label.textContent=text;
    }
   }
   if(button.isConnected&&!button.disabled)setTimeout(inspect,2000);
@@ -1838,7 +1843,8 @@ function renderPending(){
   }
   const {row,label,dismiss}=entry;
   kept.add(row);
-  const status=p.queueResult||(p.accepted?'Sent to terminal · not yet in the record':'Sending…');
+  const status=p.queueResult||(p.queueHint?'Queued · check in Terminal':p.queueProved?'Queued':
+    p.accepted?'Sent to terminal · not yet in the record':'Sending…');
   if(label.textContent!==status)label.textContent=status;
   row.dataset.state=p.accepted?'accepted':'sending';dismiss.hidden=!p.accepted;
   if(row.parentElement!==list)list.insertBefore(row,list.querySelector(':scope > .conversation-activity'));

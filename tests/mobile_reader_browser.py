@@ -382,7 +382,8 @@ def serve_reader(session=None, root=None):
                 mode=state.get('prepared_mode',{})
                 if mode:assert self.headers.get('X-ORRERY-Mobile-Steer')=='1'
                 return self.send(dict(contract, state=state.get('commit_state','accepted'), target=state.get('prepared_target',choice), intent='fixture-intent',
-                                      commit_received_ms=int(time.time()*1000), **mode))
+                                      commit_received_ms=int(time.time()*1000), **mode,
+                                      **({'error':state['commit_error']} if 'commit_error' in state else {})))
             if operation == 'status' and state.get('receipt_state'):
                 mode=state.get('prepared_mode',{})
                 if mode:assert self.headers.get('X-ORRERY-Mobile-Steer')=='1'
