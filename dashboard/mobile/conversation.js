@@ -1386,7 +1386,7 @@ function closePreview(restoreFocus=false){
  controllers.preview?.abort();controllers.preview=null;documentReading?.abort();documentReading=null;dropSave();
  documentQuoting?.abort();documentQuoting=null;
  previewRequest=null;previewRetry=false;
- if(panel){stopPreviewMedia(panel);panel.replaceChildren();panel.remove();}
+ if(panel){stopPreviewMedia(panel);panel.replaceChildren();panel.remove();window.OrreryMobileBack?.sync();}
  panel=null;
  if(restoreFocus&&previewFocus?.isConnected)previewFocus.focus?.({preventScroll:true});previewFocus=null;
 }
@@ -1624,7 +1624,7 @@ async function openPreview(x,options={}){
  }
  head.append(title,close);
  const state=make('p','conversation-preview-status','Loading preview…');state.setAttribute('role','status');
- const view=make('div','conversation-preview-body');box.append(head,state,view);root.append(box);
+ const view=make('div','conversation-preview-body');box.append(head,state,view);root.append(box);window.OrreryMobileBack?.sync();
  close.focus?.({preventScroll:true});
  const c=new AbortController();controllers.preview=c;let late=false;const t=setTimeout(()=>{late=true;c.abort();},WAIT);
  let v=null,status=0;

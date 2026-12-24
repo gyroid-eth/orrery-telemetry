@@ -1196,6 +1196,13 @@ setInterval(()=>{
   markStale('Observations are stale. Showing the last snapshot.');
  }
 },5000);
+/* How to close each open roster panel, front first. */
+const openMenus=()=>[
+ !$('#settings').hidden&&(()=>settings(false)),
+ graphMenus.some(details=>details.open)&&(()=>closeGraphMenus()),
+ !$('#graph-search').hidden&&(()=>{setGraphSearch(false);graphToolFocus();}),
+].filter(Boolean);
+window.OrreryMobileMenus=openMenus;
 // Fullscreen the body, not the SVG/panel: modal sheets must remain descendants
 // of the native fullscreen element. Unsupported/rejected API uses CSS only.
 function initGraphFullscreen(){
@@ -1207,7 +1214,7 @@ function initGraphFullscreen(){
   button.title=label;button.setAttribute('aria-label',label);button.setAttribute('aria-expanded',String(expanded));
   buttonIcon.setAttribute('href',expanded?'#icon-collapse':'#icon-expand');
  }
- let active=false,nativeOwned=false,generation=0,sequence=0,entry=0,scroll=null;
+ let active=false,nativeOwned=false,generation=0,sequence=0,entry=0,backEntry=null,scroll=null;
  let oldRestoration=null,size=network.dimensions();
  const ownHistory=()=>entry&&history.state?.orreryGraphFullscreen===entry;
  const closeTop=(peel=false)=>{
@@ -1217,10 +1224,7 @@ function initGraphFullscreen(){
    else top.close();
    return true;
   }
-  if(!$('#settings').hidden){settings(false);return true;}
-  if(graphMenus.some(details=>details.open)){closeGraphMenus();return true;}
-  if(!$('#graph-search').hidden){setGraphSearch(false);graphToolFocus();return true;}
-  return false;
+  const [close]=openMenus();close?.();return Boolean(close);
  };
  const resize=()=>{
   if($('#graph-panel').hidden)return;
@@ -1240,7 +1244,7 @@ function initGraphFullscreen(){
   notice.open=false;setExpanded(false);
   const finished=document.fullscreenElement===document.body?document.exitFullscreen().catch(()=>{}):Promise.resolve();
   if(restoration!==null)history.scrollRestoration=restoration;
-  if(remove)history.back();
+  if(remove)window.OrreryMobileBack.leave(backEntry);
   // Native exit can reset scrolling after the first frame. Restore only once
   // it has settled, and never let an older exit move a newly expanded graph.
   finished.then(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
@@ -1254,7 +1258,7 @@ function initGraphFullscreen(){
   size=network.dimensions();scroll={x:scrollX,y:scrollY};
   oldRestoration=history.scrollRestoration;entry=++sequence;
   // Mode only: no agent, target proof, draft, preview or intent in history/URL.
-  history.pushState({orreryGraphFullscreen:entry},'');
+  backEntry=window.OrreryMobileBack.enter({orreryGraphFullscreen:entry});
   history.scrollRestoration='manual';
   root.classList.add('graph-fullscreen');root.dataset.graphDisplay='css';
   setExpanded(true);
@@ -1272,12 +1276,8 @@ function initGraphFullscreen(){
  }
  button.onclick=()=>active?exit():enter();
  window.addEventListener('popstate',()=>{
-  // popstate listeners on window share AT_TARGET order regardless of capture;
-  // let the Reader handle its own back entry and inner layers first.
-  if(!active||window.OrreryMobileTerminal?.handlesBack?.())return;
-  // Back closes the foreground sheet first, retaining the graph mode entry.
-  if(closeTop()){history.pushState({orreryGraphFullscreen:entry},'');return;}
-  exit(false);
+  // Only when its own entry went; sheets and panels above it have theirs.
+  if(active&&!ownHistory()&&!window.OrreryMobileTerminal?.handlesBack?.())exit(false);
  });
  document.addEventListener('keydown',e=>{
   if(!active||e.key!=='Escape')return;e.preventDefault();e.stopImmediatePropagation();
@@ -1295,6 +1295,66 @@ syncView();
 poll();
 })();
 
+/* Phone Back closes only what is in front. Every sheet, panel and menu takes one
+   history entry when it opens. Back never adds one: Chromium skips entries added
+   without a touch, and the next Back would leave the app. */
+(()=>{'use strict';
+if(location.pathname==='/reader-pane')return;  // A Reader beside others has no entries and no roster.
+const reader=document.querySelector('#terminal-sheet');
+let dialogs=[],leaving=false,last=history.state;  // open dialogs, in the order they opened
+const later=[];
+const terminal=()=>window.OrreryMobileTerminal,depth=()=>history.state?.orreryLayer||0;
+const open=()=>dialogs.filter(d=>d.open&&d.isConnected);
+const count=()=>open().filter(d=>d!==reader).length+window.OrreryMobileMenus().length+(reader.open?terminal().layers():0);
+const graph=()=>document.documentElement.classList.contains('graph-fullscreen');
+const linked=()=>/^#(stickers$|notify=)/.test(location.hash);
+const put=(state,how='pushState')=>{history[how](state,'');last=state;};
+function go(steps){leaving=true;history.go(steps);}
+function sync(){
+ if(leaving)return;
+ const n=count();let at=depth();
+ if(n<at&&history.state?.orreryTop&&!linked())go(-1);
+ while(at<n)put({...(reader.open||graph())&&history.state,orreryLayer:++at,orreryTop:true});
+}
+/* The Reader and the expanded graph keep a marked entry of their own. An entry
+   whose sheet just closed, or one left by a reload, is taken over. */
+function enter(mark,entry={id:Date.now()+Math.random()}){
+ const n=entry.below=count();
+ if(leaving)later.push(()=>enter(mark,entry));
+ else put({...mark,orreryLayer:n,orreryEntry:entry.id},history.state?.orreryTop&&n<depth()||Object.keys(mark).some(key=>history.state?.[key])?'replaceState':'pushState');
+ return entry;
+}
+function leave(entry){if(leaving)later.push(()=>leave(entry));else go(entry.below-depth()-1);}
+function dismiss(){
+ const top=open().at(-1);
+ if(top&&top!==reader){if(top.dispatchEvent(new Event('cancel',{cancelable:true})))top.close();}
+ else if(top)terminal().dismissLayer();
+ else window.OrreryMobileMenus()[0]?.();
+}
+new MutationObserver(changes=>{
+ for(const {target} of changes)if(target.matches('dialog:not(.mobile-demo-status)')){
+  dialogs=dialogs.filter(d=>d!==target);if(target.open)dialogs.push(target);
+ }
+ sync();
+}).observe(document,{subtree:true,attributes:true,attributeFilter:['open','hidden','data-open']});
+window.addEventListener('popstate',event=>{
+ if(leaving){
+  leaving=false;event.stopImmediatePropagation();last=history.state;
+  while(!leaving&&later.length)later.shift()();
+  sync();return;
+ }
+ // A tapped notification adds an entry; it is not Back. What it opens takes it.
+ if(linked()&&!history.state){event.stopImmediatePropagation();put({...last,orreryLayer:(last?.orreryLayer||0)+1,orreryTop:true},'replaceState');return;}
+ last=history.state;setTimeout(sync);
+ const own=reader.open&&terminal().handlesBack();
+ if(reader.open?own&&last?.orreryEntry!==own.id:graph()&&!last?.orreryGraphFullscreen)return;
+ if(count()>depth())event.stopImmediatePropagation();
+ for(let n;(n=count())>depth();){dismiss();if(count()===n)break;}
+},true);
+window.OrreryMobileBack={enter,leave,sync:()=>queueMicrotask(sync)};
+sync();
+})();
+
 /* Common, opt-in pane terminal. No preview/draft/intent enters storage or URLs.
    Only the agent, tab and available Mail identity IDs enter this launch's sessionStorage. */
 (()=>{'use strict';
@@ -1308,7 +1368,7 @@ const MAX_TERMINAL_LINES=200,MAX_TERMINAL_BYTES=16384,TERMINAL_ROW_BUFFER=24,MAX
 const steerHeader='X-ORRERY-Mobile-Steer',steerHarnesses=new Set(['claude','codex','dsh','hermes','antigravity','agy']);
 const nativeQueueHarnesses=new Set(['codex','dsh','antigravity','agy']);
 let capability=null,localCapability=null,enabled=false,phase='loading',name='',baseName='',relayPrefix='',remoteMachine=null,choices=[],choice=null,target=null,text='',output='',preview=null,previewOK=false,message='';
-let selector=null,history=false,tab='terminal',composer=false,backEntry=false,backClosing=false,inputObserver=null;
+let selector=null,history=false,tab='terminal',composer=false,backEntry=null,inputObserver=null;
 let readerWidth=0,readerRestHeight=0;
 let readerViewportFrame=0,readerViewportFramesLeft=0,readerBounds=null;
 const conversation=()=>window.OrreryMobileConversation;
@@ -1594,13 +1654,13 @@ function clear(){if(!voice?.active())voice?.close();keyOperation++;keyBusy='';se
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
  if(!keepView){restoreView=null;forgetView();}
- const remove=backEntry&&window.history.state?.orreryConversation===true,closedName=name,finished=afterClose,restore=previousFocus;
- backEntry=false;previousFocus=afterClose=null;clear();if(sheet.open)sheet.close();
+ const entry=backEntry,remove=entry&&window.history.state?.orreryConversation===true,closedName=name,finished=afterClose,restore=previousFocus;
+ backEntry=null;previousFocus=afterClose=null;clear();if(sheet.open)sheet.close();
  if(!document.hidden&&!keepView&&finished)finished(closedName);
  else if(!document.hidden&&restore?.isConnected)restore.focus({preventScroll:true});
- if(remove&&fromBack!==true){backClosing=true;window.history.back();}
+ if(remove&&fromBack!==true)window.OrreryMobileBack?.leave(entry);
 }
-window.addEventListener('popstate',event=>{if(backClosing){backClosing=false;event.stopImmediatePropagation();return;}if(sheet.open&&backEntry){event.stopImmediatePropagation();if(dismissLayer()){window.history.pushState({orreryConversation:true},'');return;}backEntry=false;close(true);}},true);
+window.addEventListener('popstate',event=>{if(!sheet.open||!backEntry||window.history.state?.orreryEntry===backEntry.id)return;event.stopImmediatePropagation();backEntry=null;close(true);},true);
 function updateEntry(b){
  const label=history?'History':'Terminal';
  b.disabled=!(enabled||history);
@@ -1648,7 +1708,7 @@ async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=
  // Consume only after the Reader accepts the target, before adding its Back
  // entry so Back cannot resurrect the same notification link.
  if(window.location?.hash==='#notify='+n)window.history.replaceState(window.history.state,'',window.location.pathname+window.location.search);
- if(opening&&history&&!pane){window.history.pushState({orreryConversation:true},'');backEntry=true;}
+ if(opening&&history&&!pane)backEntry=window.OrreryMobileBack?.enter({orreryConversation:true})||{};
  if(history){tab=initialTab==='terminal'&&enabled?'terminal':'conversation';conversation().mount(n,{baseName,relayPrefix,machine:remoteMachine});}
  if(pendingSavedIdentity){phase='loading';message='Verifying agent identity…';render();verifyPendingIdentity();return;}
  if(!enabled){phase='history-only';render();return;}
@@ -2543,6 +2603,7 @@ function dismissLayer(){
  if(sendOptions?.close(true))return true;
  if(closeDetailAtRest?.())return true;
  if(sessionControls?.close())return true;
+ if(q('.reader-attachment-sources:not([hidden])')){q('#terminal-image-add').click();return true;}
  if(conversation()?.dismissPreview?.())return true;
  if(composer){composer=false;sheet.focus({preventScroll:true});return true;}
  return false;
@@ -2553,6 +2614,8 @@ function refreshPanes(){if(busy()||phase==='unknown')return;window.OrreryMobileC
 function changePane(){if(busy()||phase==='unknown')return;tab='terminal';return refreshPanes();}
 function paneButton(label,cls='',press=changePane){const b=action(label,'terminal-pane-button '+cls,press);b.disabled=busy()||phase==='unknown';return b;}
 let closeDetailAtRest=null;
+// What dismissLayer() can close, so Back has one entry for each.
+function layers(){return sheet.querySelectorAll('.reader-attachment-sources:not([hidden]),.terminal-send-menu:not([hidden]),.reader-detail[data-open],.conversation-preview').length;}
 /* A scrubber the reader can drag or step with the keyboard. The value is sent
    once, on release (pointerup/Enter), never on every intermediate stop. */
 function scrubberInput(track, {levels, index, onChange, onCommit}) {
@@ -3333,7 +3396,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)pauseView()
 // Read the roster now: the Reader opens from a fresh one, never from the last.
 window.addEventListener('hashchange',()=>{if(/^#notify=/.test(window.location.hash))window.OrreryMobileAgents?.refresh();});
 window.addEventListener('pagehide',()=>{rememberView();close(true,true);},true);
-window.OrreryMobileTerminal={open,close,dismissLayer,handlesBack:()=>backClosing||sheet.open&&backEntry,current:()=>name,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,refreshReference,refreshAgent:()=>{q('.reader-input-bar')?.refreshPrimary?.();sendOptions?.refresh();},canReference:()=>phase==='editing'&&tab==='conversation'&&previewOK&&!!target,
+window.OrreryMobileTerminal={open,close,dismissLayer,handlesBack:()=>sheet.open&&backEntry,layers,current:()=>name,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,refreshReference,refreshAgent:()=>{q('.reader-input-bar')?.refreshPrimary?.();sendOptions?.refresh();},canReference:()=>phase==='editing'&&tab==='conversation'&&previewOK&&!!target,
  stopVoice:()=>voice?.close(),canLeave:()=>!busy()&&phase!=='unknown'&&!attachmentController};entries();
 const historyChecked=window.OrreryMobileConversation?window.OrreryMobileConversation.enabled():Promise.resolve(false);
 historyChecked.then(value=>{if(value!==true)return;history=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=enabled?'History · Terminal':'History enabled';entries();});
