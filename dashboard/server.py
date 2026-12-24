@@ -4594,6 +4594,12 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 # codex_catalog is not an input: it names a running pane's model.
                 manifest, _file_target_version(manifest), sys.platform)
 
+    @functools.cache
+    def agy_models():
+        # A card names the effort levels of its model, and the CLI lists the models some time after a start.
+        known = getattr(_gemini_catalog_module(), "known_models", None)
+        return known() if known else ()
+
     claude_snapshot = functools.cache(_claude_settings)
 
     def read_claude_settings(_path):
@@ -4770,7 +4776,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         stopped = None
         if (owner and registration and owner[0] == registration["agent_id"] and _valid(name)
                 and row["running"] is False and session is None and name not in codex_apps):
-            stopped = _FinishedRosterRow(row, registration, (*cache_scope, owner), saved_card_config(),
+            stopped = _FinishedRosterRow(row, registration, (*cache_scope, owner),
+                                         (saved_card_config(), agy_models() if kind == "antigravity" else ()),
                                          physical_children, fs=poll_fs)
         bound = row.get("history_binding") == "bound" and isinstance(transcript, str)
         if stopped is not None and kind in {"claude", "codex"} and bound:
@@ -13271,6 +13278,19 @@ _LIVE_EFFORT_HARNESSES = {
 }
 
 
+def _gemini_catalog_module():
+    gemini_mod = sys.modules.get("_orrery_provider_dashboard_gemini")
+    if gemini_mod is None:
+        try:
+            if __package__:
+                from . import gemini_provider_runtime as gemini_mod
+            else:
+                import gemini_provider_runtime as gemini_mod
+        except Exception:
+            gemini_mod = None
+    return gemini_mod
+
+
 def _live_effort_levels(kind, model=None):
     """The levels the harness catalog already advertises for this harness."""
     if kind == "claude":
@@ -13288,15 +13308,7 @@ def _live_effort_levels(kind, model=None):
         return tuple(policy.supported if policy else
                      ("low", "medium", "high", "xhigh", "max", "ultra"))
     if kind == "antigravity":
-        gemini_mod = sys.modules.get("_orrery_provider_dashboard_gemini")
-        if gemini_mod is None:
-            try:
-                if __package__:
-                    from . import gemini_provider_runtime as gemini_mod
-                else:
-                    import gemini_provider_runtime as gemini_mod
-            except Exception:
-                gemini_mod = None
+        gemini_mod = _gemini_catalog_module()
         if gemini_mod is not None and hasattr(gemini_mod, "model_efforts_for"):
             try:
                 return tuple(gemini_mod.model_efforts_for(model or None))

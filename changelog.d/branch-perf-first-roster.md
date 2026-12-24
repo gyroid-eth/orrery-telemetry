@@ -9,3 +9,7 @@ Hermes の行ごとに、Hermes 本体の program と設定を読み直して、
 ### 一覧を作る間、Windows の browser を探すのを 1 回にした
 
 「自分の browser」を選んだ Codex と古い Antigravity の行ごとに、Windows の Node.js と browser を探し直していました。1 回の一覧の中では、答えを共有します。実際に再開する時は、今までどおりその場で確かめます。
+
+### 起動の直後の一覧が、Antigravity の確かめを待たないようにした
+
+起動の後、Antigravity の CLI にモデルの一覧を聞く数秒の間、agent の一覧も止まっていました。いまは待たずに出し、一覧が届いたら選べる effort を直します。

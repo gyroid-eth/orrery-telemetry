@@ -1224,6 +1224,20 @@ def test_personal_browser_is_looked_up_once_for_all_rows_of_one_roster(mixed_ros
     assert lookups == [reachable]
 
 
+def test_finished_antigravity_card_follows_the_model_list_that_arrives_later(mixed_roster, monkeypatch):
+    _, _, _, _, names = mixed_roster({"antigravity": 1}, running=0)
+    catalog = server._gemini_catalog_module()
+    monkeypatch.delenv("AGENTSTACK_GEMINI_MODELS", raising=False)
+    monkeypatch.setattr(catalog, "_CLI_CATALOG_CACHE", None)
+
+    def efforts():
+        return next(row for row in server.build_agents(30) if row["name"] == names["antigravity"][0])["efforts"]
+
+    before = efforts()
+    monkeypatch.setattr(catalog, "_CLI_CATALOG_CACHE", (("fixture", 0, 0), 1e12, ("gemini-low",), 0.0))
+    assert efforts() == ("low",) != before
+
+
 def _retained_codex_tools(runtime, name, aid):
     children = runtime / "child-agents"
     receipt = runtime / "session_index" / f"{aid}.json"
