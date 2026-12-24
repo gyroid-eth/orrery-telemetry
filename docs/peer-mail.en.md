@@ -231,7 +231,7 @@ Delete its entry from `peers` in `peer-mail.json` (in the same folder as the ORR
 | `… does not accept this computer yet` | Give this computer's code to `join` on the other computer |
 | `… certificate has changed …` | The other computer made a new certificate with `pair`. Give its new code to `join` here |
 | `… certificate has expired` | Run `pair` on the computer whose certificate expired, and give its new code to `join` on the other |
-| `… cannot be reached` | The path: Tailscale, the LAN and its firewall, or the SSH tunnel |
+| `… cannot be reached` | The path: Tailscale, the LAN and its firewall, or the SSH tunnel. If the other computer is a Mac, also look at its screen for a window that asks whether to allow incoming connections |
 | `PEER_UNREACHABLE` from `send_message` | Use `status` above to see the reason |
 | `RECIPIENT_NOT_FOUND` from `send_message` | An active agent with that name exists on the other computer |
 

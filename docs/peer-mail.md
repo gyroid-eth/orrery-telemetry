@@ -231,7 +231,7 @@ WSL2 にいるエージェントの名前を確かめ（例では `Beta`）、Ma
 | `… does not accept this computer yet` | 相手で、このコンピューターのコードを `join` します |
 | `… certificate has changed …` | 相手が `pair` で証明書を作り直しました。相手の新しいコードを、ここで `join` します |
 | `… certificate has expired` | 期限の切れた側で `pair` を実行し、新しいコードを相手で `join` します |
-| `… cannot be reached` | 経路（Tailscale・LAN と firewall・SSH トンネル）を確かめます |
+| `… cannot be reached` | 経路（Tailscale・LAN と firewall・SSH トンネル）を確かめます。相手が Mac なら、その Mac の画面に、着信接続を許可するかを聞く窓が出ていないかも見ます |
 | `send_message` の `PEER_UNREACHABLE` | 上の `status` で理由を確かめます |
 | `send_message` の `RECIPIENT_NOT_FOUND` | 相手にその名前の現役のエージェントがいるか |
 
