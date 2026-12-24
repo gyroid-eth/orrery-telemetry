@@ -1372,7 +1372,7 @@ TOOL_DEFINITIONS = [
     },
     {
         "name": "send_sticker",
-        "description": "Non-sensitive question/answer sticker; also ask in chat. Stable request_id per file. Safe absolute path only. Replies reach you; closing never answers. Answered elsewhere? Same request_id, close=true. 2-6 choices: end detail with Pick one: A | B or Pick any: A | B.",
+        "description": "Non-sensitive question/answer sticker; also ask in chat. Stable request_id. Optional file: safe absolute path. Replies reach you; closing never answers. Answered elsewhere? Same request_id, close=true. 2-6 choices: end detail with Pick one: A | B or Pick any: A | B.",
         "inputSchema": _schema(
             {"request_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,48}$"},
              "question": {"type": "string", "minLength": 1, "maxLength": 120},

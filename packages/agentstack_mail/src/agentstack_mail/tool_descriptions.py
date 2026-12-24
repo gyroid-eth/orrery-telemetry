@@ -29,7 +29,7 @@ COMPACT_TOOL_DESCRIPTIONS = MappingProxyType(
         "file_reservation_paths": "Reserve project paths or globs before edits (exclusive=true, ttl_seconds >= 600). Check conflicts. Coordinate or wait for others' exclusive leases to expire.",
         "health_check": "Check service and database readiness.",
         "show_files": DIRECT_DESCRIPTION,
-        "send_sticker": "Non-sensitive question/answer sticker; also ask in chat. Stable request_id per file. Safe absolute path only. Replies reach you; closing never answers. Answered elsewhere? Same request_id, close=true. 2-6 choices: end detail with Pick one: A | B or Pick any: A | B.",
+        "send_sticker": "Non-sensitive question/answer sticker; also ask in chat. Stable request_id. Optional file: safe absolute path. Replies reach you; closing never answers. Answered elsewhere? Same request_id, close=true. 2-6 choices: end detail with Pick one: A | B or Pick any: A | B.",
         "spawn_peer_child": (
             "Launch a child on a paired peer. launch = /view/spawn selection + receipt; "
             "omit parent."
