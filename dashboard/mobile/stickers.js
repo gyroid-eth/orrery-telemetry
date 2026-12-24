@@ -20,7 +20,7 @@ function button(icon,label,fn){
    No space is needed after a sentence, but "Toothpick one:" and a quoted form stay text.
    The cockpit's Windows and Mac stickers read it the same way: tests/fixtures/sticker_choices.json. */
 function choices(detail){
- const m=/^(.*[^A-Za-z0-9_\/`"'“‘「『（(\[\-])?Pick (one|any)[:：]\s*(\S.*)$/i.exec(detail||''),list=m?m[3].split(/[|｜]/).map(x=>x.trim()):[];
+ const m=/^(.*[^A-Za-z0-9_*\/`"'“‘「『（(\[\-])?Pick (one|any)[:：]\s*(\S.*)$/i.exec(detail||''),list=m?m[3].split(/[|｜]/).map(x=>x.trim()):[];
  if(list.length<2||list.length>6||/…$/.test(detail)||list.includes('')||new Set(list).size<list.length)return null;
  return {many:m[2].toLowerCase()==='any',list,before:(m[1]||'').trim()};
 }

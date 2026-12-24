@@ -405,7 +405,7 @@ def _in_words_of(data, japanese, english):
     return japanese if re.search("[\u3040-\u30ff\u4e00-\u9fff]", data["question"] + (data["detail"] or "")) else english
 
 
-CHOICES = re.compile(r'''(?:.*[^A-Za-z0-9_/`"'“‘「『（(\[\-])?(Pick (?:one|any)[:：]\s*[^\s|｜][^|｜]*[|｜].*[^…])''', re.IGNORECASE)
+CHOICES = re.compile(r'''(?:.*[^A-Za-z0-9_*/`"'“‘「『（(\[\-])?(Pick (?:one|any)[:：]\s*[^\s|｜][^|｜]*[|｜].*[^…])''', re.IGNORECASE)
 
 
 def _with_notice(detail, *messages):
