@@ -122,6 +122,7 @@ class FirstTurn:
         self.texts: list[str] = []
         self.assistant_rows = 0
         self.end_id: object = None  # the message that ended the turn
+        self.api_error = ""  # Claude Code's own error name when that message is an API error
 
     def _collect(self, message: dict) -> None:
         content = message.get("content")
@@ -226,6 +227,10 @@ class FirstTurn:
         if message.get("stop_reason") in _TURN_ENDS and (not self.background_ids or self.reported):
             self.ended = True
             self.end_id = message.get("id")
+            if row.get("isApiErrorMessage") is True:
+                self.api_error = str(row.get("error") or "unknown")
+            elif re.match(r"(Please run /login · )?API Error\b", _content_text(message.get("content"))):
+                self.api_error = "unmarked"  # the words alone do not prove it
 
     def status(self) -> str:
         if not self.matched:
@@ -363,7 +368,13 @@ def _quote(text: str) -> str:
     return "\n".join("> " + line for line in text.splitlines())
 
 
-def notice(kind: str, child: str, parent: str, wait: int, text: str) -> tuple[str, str]:
+_API_ERROR_NEXT = {
+    "authentication_failed": "tmux session `{0}` で `/login` してから、「続けて」と Mail を送ってください。",
+    "rate_limit": "時間をおいて「続けて」と Mail を送るか、別のモデルの子へタスクを渡してください。",
+}
+
+
+def notice(kind: str, child: str, parent: str, wait: int, text: str, api_error: str = "") -> tuple[str, str]:
     """(subject, body) of a launcher notice. Never presented as the child's words."""
     first = f"この Mail は {child} 本人ではなく、ORRERY の launcher（spawn_child.sh）が自動で送りました。\n\n"
     look = f"tmux session `{child}` を開いて様子を見るか、タスクを渡し直してください。\n"
@@ -398,12 +409,19 @@ def notice(kind: str, child: str, parent: str, wait: int, text: str) -> tuple[st
             f"先に知らせた後で、{child} は tool を呼んでタスクを始めました。\n"),
     }
     subject, body = notices[kind]
+    if api_error == "unmarked" and kind == "declined":
+        body = (f"{child} は最初の turn で tool を呼ばずに止まりました。API のエラーか、タスクを断った・"
+                "確認を求めているのかは、見分けられませんでした。\n\n" + look)
+    elif api_error not in ("", "unmarked") and kind in {"declined", "ended_without_report"}:
+        subject = f"[launcher] {child} が API のエラーで止まりました"
+        body = (f"{child} の最初の turn が API のエラーで終わり、{parent} への報告はまだありません。\n\n"
+                + _API_ERROR_NEXT.get(api_error, "少し待ってから、「続けて」と Mail を送ってください。").format(child) + "\n")
     if text and kind in {"declined", "ended_without_report", "report_failed", "thinking"}:
         body += "\n## 子の最後の発言\n\n" + _quote(text) + "\n"
     return subject, first + body
 
 
-def send_notice(kind: str, child: str, parent: str, wait: int, text: str) -> str:
+def send_notice(kind: str, child: str, parent: str, wait: int, text: str, api_error: str = "") -> str:
     """Send as the child, with its token. Returns "" or why it could not."""
     token_file = os.environ.get("CHILD_START_TOKEN_FILE", "")
     url = os.environ.get("CHILD_START_MCP_URL", "")
@@ -417,7 +435,7 @@ def send_notice(kind: str, child: str, parent: str, wait: int, text: str) -> str
         return f"the child's token is not available ({token_file or 'unset'})"
     if not token:
         return "the child's token is empty"
-    subject, body = notice(kind, child, parent, wait, text)
+    subject, body = notice(kind, child, parent, wait, text, api_error)
     arguments = {"project_key": project_key, "sender_name": child, "to": [parent_mail_recipient(parent)],
                  "subject": subject, "body_md": body, "sender_token": token,
                  "importance": "normal" if kind in {"started", "thinking"} else "high"}
@@ -501,7 +519,7 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
     early = ""  # the early notice already sent: timeout, thinking or unverified
 
     def tell(kind: str) -> None:
-        why = send_notice(kind, child, parent, wait, turn.text())
+        why = send_notice(kind, child, parent, wait, turn.text(), turn.api_error)
         told = f"told {parent} by Mail" if not why else f"could not tell {parent or 'the parent'} by Mail: {why}"
         _note(f"Claude child {child}: {kind}; {told}")
 
