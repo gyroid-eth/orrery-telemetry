@@ -719,9 +719,13 @@ class HistoryClient:
         # Only retry an unsupported query. Desktop grants cannot be used on mobile.
         if status != 400 or not isinstance(raw, dict) or raw.get('error') != 'invalid_query':
             self._require_preview(status, raw)
+            if sticker_key is None and isinstance(raw, dict) and raw.get('kind') in ('pdf', 'video'):
+                raise HistoryUnavailable('preview_type_denied')
             return self._project_file(name, raw, sticker_key=sticker_key)
         status, raw = self._get(route, body={'path': value}, **limits)
         self._require_preview(status, raw)
+        if sticker_key is None and isinstance(raw, dict) and raw.get('kind') in ('pdf', 'video'):
+            raise HistoryUnavailable('preview_type_denied')
         return self._project_file(name, raw, issue_document=False, sticker_key=sticker_key)
 
     def preview(self, name, ref, *, thumbnail=False, html=False):

@@ -844,6 +844,14 @@ def test_sticker_pdf_streams_and_revokes_when_closed(tmp_path):
         with client.document_stream('Vega', media_ref, 'GET', None):
             pass
 
+    # Arbitrary phone-supplied paths cannot open PDFs or videos without a sticker.
+    for kind, mime, path_val in (('pdf', 'application/pdf', str(other_path)), ('video', 'video/mp4', str(tmp_path / 'clip.mp4'))):
+        def fake_arbitrary(path, *, limit=mh.MAX_UPSTREAM_BYTES, too_large='history_unavailable', body=None):
+            return 200, {'ok': True, 'kind': kind, 'mime': mime, 'label': 'x', 'media': 'B' * 32}
+        client._get = fake_arbitrary
+        with pytest.raises(mh.HistoryUnavailable, match='preview_type_denied'):
+            client.path('Vega', path_val)
+
 
 def test_android_pdf_link_uses_source_prefix_and_skips_iframe():
     import shutil, subprocess
