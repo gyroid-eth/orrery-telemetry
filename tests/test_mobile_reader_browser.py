@@ -552,7 +552,9 @@ def test_open_mail_thread_tracks_sender_and_body_end(phone,theme):
     value=geometry()
     assert value['x']<=1 and value['end']<=1 and value['width']==1 and 0<=value['top']<=4,value
     assert value['decorative'] and value['empty'] and value['right'],value
-    assert js("threadCard.querySelector('.conversation-mail-sender .initials')!==null&&threadCard.querySelector('.conversation-mail-recipients').dataset.mode==='wrap'")
+    # The initials take the place of a missing portrait only after its request has failed.
+    wait("threadCard.querySelector('.conversation-mail-sender .initials')!==null")
+    assert js("threadCard.querySelector('.conversation-mail-recipients').dataset.mode==='wrap'")
     client.call('Emulation.setDeviceMetricsOverride',width=280,height=844,deviceScaleFactor=1,mobile=True)
     wait("innerWidth===280")
     js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
