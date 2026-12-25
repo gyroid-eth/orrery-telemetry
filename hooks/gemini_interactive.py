@@ -1795,7 +1795,7 @@ def guard(event, cwd, *, runtime, instance=False, standalone=False, worktree=Tru
         if edit and external:
             folded = Path(str(path).casefold())
             return any(folded.match(pattern) for pattern in (
-                ".agents/hooks.json", ".agents/mcp_config.json", TOOL_REFUSAL_RULE))
+                ".agents/hooks.json", ".agents/mcp_config.json", str(TOOL_REFUSAL_RULE)))
         return False
 
     if post and (name not in WRITE_TOOLS or event.get("error") not in (None, "", False)):
