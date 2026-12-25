@@ -51,7 +51,7 @@ This switch is separate from [sending Mail](BUNDLED_MESSAGES.en.md). Use either 
 
 ## Record a request and read it
 
-1. Call `orrery_spawn_preview` with an idempotency key, a registered name and a task. The adapter checks it with the Dashboard's `dry_run` and records it only if that succeeds. A refusal returns a reason code and records nothing. A task has up to 4,000 characters, the length the Dashboard passes to an agent without a parent. A longer one is refused, not cut.
+1. Call `orrery_spawn_preview` with an idempotency key, a registered name and a task. The adapter checks it with the Dashboard's `dry_run` and records it only if that succeeds. A refusal returns a reason code and records nothing. A task has up to 4,000 characters, the length the Dashboard passes to an agent without a parent. A longer one is refused, not cut. So is one with hidden control characters or controls that change the reading direction.
 2. Call `orrery_spawn_status` with the same key to read whether the request is still valid (`previewed`) or has expired (`expired`). After that, ask again with a new key.
 
 ChatGPT chooses only a registered name and a task. It gets back the name, provider, model, task, status and expiry. The folder, the other settings and the Dashboard's error text are not returned.

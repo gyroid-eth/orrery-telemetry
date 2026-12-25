@@ -51,7 +51,7 @@ project scope では、`ORRERY_MCP_PROJECT_KEY` に Dashboard の project も設
 
 ## 依頼と結果
 
-1. `orrery_spawn_preview` に idempotency key、登録した名前、仕事の文を渡します。Dashboard の `dry_run` で確かめ、通った時だけ残します。断られた時は、理由のコードを返し、何も残しません。仕事の文は4000字までです。Dashboard が親なしのエージェントに渡す長さと同じで、長い文は切らずに断ります。
+1. `orrery_spawn_preview` に idempotency key、登録した名前、仕事の文を渡します。Dashboard の `dry_run` で確かめ、通った時だけ残します。断られた時は、理由のコードを返し、何も残しません。仕事の文は4000字までです。Dashboard が親なしのエージェントに渡す長さと同じで、長い文は切らずに断ります。見えない制御文字や、文字の並ぶ向きを変える制御文字が混ざった文も断ります。
 2. `orrery_spawn_status` に同じ key を渡すと、有効（`previewed`）か期限切れ（`expired`）かを返します。切れた後は、新しい key で頼み直します。
 
 ChatGPT が選べるのは、登録した名前と仕事の文だけです。ChatGPT に返すのは、名前、provider、model、仕事の文、状態、期限です。フォルダーの場所、ほかの設定、Dashboard のエラーの文は返しません。

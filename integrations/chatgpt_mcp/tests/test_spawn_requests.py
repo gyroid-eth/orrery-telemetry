@@ -19,7 +19,7 @@ from test_bundled_messages import mail, private_json  # noqa: F401
 from test_readonly import AGENTS_INSTANCE, LEGACY_INSTANCE
 
 FOLDER = 'registered-folder'
-TASK = '差分を確認する\n2行目'
+TASK = '差分を確認する 👩\u200d💻 ❤️\n\t2行目'
 PREVIEW = {'idempotency_key': 'one', 'launch': 'review', 'task': TASK}
 SHOWN = [{'launch': 'docs', 'provider': 'codex', 'model': 'gpt-5.6-sol'},
          {'launch': 'review', 'provider': 'claude', 'model': 'claude-sonnet-5-5'}]
@@ -131,6 +131,7 @@ def test_no_tool_name_starts_a_recorded_request(adapter, dashboard):
         'parent': 'BlueLake', 'dry_run': False, 'approved': True, 'sender_token': 'x', 'idempotency_key': 'a b',
         'task': 'x' * 4001}.items()),
     ({'task': ' \n'}, 'invalid_arguments'), ({'task': 'a\x1b[2Jb'}, 'invalid_arguments'), ({'task': 'a\rb'}, 'invalid_arguments'),
+    *(({'task': f'a{unseen}b'}, 'invalid_arguments') for unseen in '\x80\x9f\u2028\u202e\u2066\u2069\U000e0000\U000e007f'),
     ({'task': None}, 'invalid_arguments'), ({'launch': 'other'}, 'launch_not_registered'), ({'launch': ['review']}, 'launch_not_registered'),
 ])
 def test_the_app_chooses_only_a_registered_name_and_a_task(adapter, dashboard, change, code):

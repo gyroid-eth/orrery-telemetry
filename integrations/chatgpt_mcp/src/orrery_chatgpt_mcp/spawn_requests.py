@@ -10,6 +10,8 @@ from .model import Dashboard, DashboardError, ToolError, _schema, read_loopback_
 
 LAUNCH = re.compile(r'[a-z0-9][a-z0-9_-]{0,31}')
 MAX_TASK = 4000  # The Dashboard passes a parentless agent no more than this.
+# C1 controls, line and direction controls, and tags: whoever approves the task could not see them.
+UNSEEN = re.compile(r'[\x80-\x9f\u2028-\u202e\u2066-\u2069\U000e0000-\U000e007f]')
 NOTE = 'This only checks and records a request. Nothing has started, and no tool here can start an agent.'
 
 
@@ -87,7 +89,7 @@ class SpawnRequests(MessageRequests):
         launch, task = args['launch'], args['task']
         if not isinstance(launch, str) or launch not in self.launches:
             raise ToolError('launch_not_registered', 'choose one of the registered launches')
-        if not bounded_text(task, 4 * MAX_TASK, multiline=True) or len(task) > MAX_TASK:
+        if not bounded_text(task, 4 * MAX_TASK, multiline=True) or len(task) > MAX_TASK or UNSEEN.search(task):
             raise ToolError('invalid_arguments', 'task is empty, unsafe or too long')
         return {'launch': launch, 'task': task}
 
