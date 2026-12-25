@@ -366,3 +366,107 @@ def test_core_foreground_group_candidates_filters_descendants(monkeypatch):
     monkeypatch.setattr(core, "process_columns", lambda *args: table)
     assert list(core.foreground_group_candidates(200)) == [(201, "pts/3", "node-mainthread")]
     assert list(core.foreground_group_candidates(200, terminal="pts/4")) == []
+
+
+def _hermes_picker_screen(title, hint, choices, *, compact=False, with_status=False, claude_footer=False,
+                          prompt="❯ \x1b[3mTurn these notes into a to-do list\x1b[0m",
+                          clipped_bottom=False, zero_dash_title=False, selected_index=0):
+    width = 68
+    if zero_dash_title:
+        top = f"╭─ {title} ╮"
+    else:
+        top = f"╭─ {title} " + "─" * max(2, width - len(title) - 5) + "╮"
+    bot = "╰" + "─" * (width - 2) + "╯"
+    body = ["│" + " " * (width - 2) + "│", f"│ {hint:<{width - 4}} │", "│" + " " * (width - 2) + "│"]
+    for idx, label in enumerate(choices):
+        prefix = "❯ " if idx == selected_index else "  "
+        body.append(f"│ {prefix}{label:<{width - 6}} │")
+    if not clipped_bottom:
+        body.append("│" + " " * (width - 2) + "│")
+    rule = "─" * (56 if compact else 80)
+    lines = [top, *body] if clipped_bottom else [top, *body, bot]
+    if with_status:
+        lines.append(" ☤ deepseek-flash │ ~16.5K/1M │ [░░░░░░░░░░] ~2%")
+    elif not clipped_bottom:
+        lines.extend(["", ""])
+    lines.extend([rule, prompt])
+    if not compact:
+        lines.append(rule)
+    if claude_footer:
+        lines.append("  ⏵⏵ auto mode on (shift+tab to cycle)")
+    return lines
+
+
+@pytest.mark.parametrize("title,hint,choices,compact,expected", [
+    ("⚙ Model Picker — Select Provider", "Current: deepseek-flash on Custom endpoint",
+     ["custom-provider (2 models)  ← current", "Other provider (4 models)", "Cancel"], False, ("hermes", "/model")),
+    ("⚙ Model Picker — custom-provider", "Select a model (2 models)",
+     ["deepseek-flash", "← Back", "Cancel"], False, ("hermes", "/model")),
+    ("⚙ Model Picker — Reasoning effort for deepseek-flash", "Choose reasoning effort",
+     ["high  ← current", "medium", "← Back", "Cancel"], False, ("hermes", "/model")),
+    ("⚙ モデルピッカー — プロバイダーを選択", "現在: Custom の deepseek-flash",
+     ["custom-provider (2 モデル)  ← 現在", "キャンセル"], False, ("hermes", "/model")),
+    ("⚙ Model Picker — Select Provider", "Current: deepseek-flash on Custom endpoint",
+     ["custom-provider (2 models)  ← current", "Cancel"], True, ("hermes", "/model")),
+    ("⚙ Command Palette", "Type to filter 40 commands — ↑/↓ then Enter inserts, Esc cancels",
+     ["/model  —  Switch model", "/help  —  Show help"], False, ("hermes", "palette")),
+    ("⚙ コマンドパレット", "入力して 40 件のコマンドを絞り込み",
+     ["/model  —  モデル切替"], False, ("hermes", "palette")),
+    ("cli.tui.picker_title_provider", "cli.tui.picker_current_hint",
+     ["cli.tui.picker_provider_row_one", "cli.shared.cancel"], False, ("hermes", "/model")),
+])
+def test_hermes_scroll_list_panels_are_detected_as_slash_views(title, hint, choices, compact, expected):
+    lines = _hermes_picker_screen(title, hint, choices, compact=compact)
+    plain = [core.SGR.sub("", row) for row in lines]
+    assert core._slash_view(plain) == expected
+
+
+@pytest.mark.parametrize("title,choices,kwargs,expected", [
+    # Tall terminal (47+ rows): panel exceeds 40 body rows between borders.
+    ("⚙ Command Palette", [f"/cmd-{i:02d}  —  Description {i}" for i in range(44)], {}, ("hermes", "palette")),
+    ("⚙ Model Picker — OpenRouter", [f"provider/model-{i:02d}" for i in range(44)], {}, ("hermes", "/model")),
+    # Opened while Hermes is working: ☤ ❯ (wide) or ☤ (compact).
+    ("⚙ Command Palette", ["/model  —  Switch model", "/help  —  Show help"],
+     {"prompt": "☤ ❯ \x1b[3mmsg=queue · /queue · /bg · /steer · Ctrl+C cancel\x1b[0m"}, ("hermes", "palette")),
+    ("⚙ Model Picker — Select Provider", ["custom-provider", "Cancel"],
+     {"prompt": "☤ ❯ \x1b[3mmsg=queue · /queue · /bg · /steer · Ctrl+C cancel\x1b[0m"}, ("hermes", "/model")),
+    ("⚙ Command Palette", ["/model  —  Switch model", "/help  —  Show help"],
+     {"compact": True, "prompt": "☤ "}, ("hermes", "palette")),
+    # Non-default profile prepends profile name before ❯.
+    ("⚙ Model Picker — Select Provider", ["custom-provider", "Cancel"],
+     {"prompt": "coder ❯ \x1b[3mTurn these notes into a to-do list\x1b[0m"}, ("hermes", "/model")),
+    ("⚙ Command Palette", ["/model  —  Switch model", "/help  —  Show help"],
+     {"compact": True, "prompt": "work-1.2 ❯ "}, ("hermes", "palette")),
+    # Wrapped descriptions clip the bottom border ╰───╯ off a short terminal.
+    ("⚙ Command Palette", ["/model  —  Switch model", "    wrapped description line"],
+     {"clipped_bottom": True}, ("hermes", "palette")),
+    ("⚙ Command Palette", ["/cmd-01  —  First wrapped line", "    second wrapped line"],
+     {"clipped_bottom": True, "selected_index": -1}, ("hermes", "palette")),
+    # Narrow terminal where box_width - len(title) - 3 == 0 leaves zero dashes before ╮.
+    ("⚙ Model Picker — OpenRouter", ["deepseek-flash", "Cancel"],
+     {"zero_dash_title": True}, ("hermes", "/model")),
+])
+def test_hermes_picker_edge_cases_are_detected_as_slash_views(title, choices, kwargs, expected):
+    lines = _hermes_picker_screen(title, "Hint row", choices, **kwargs)
+    plain = [core.SGR.sub("", row) for row in lines]
+    assert core._slash_view(plain) == expected
+
+
+def test_hermes_picker_box_in_prose_or_claude_is_not_a_slash_view():
+    title = "⚙ Model Picker — Select Provider"
+    hint = "Current: deepseek-flash on Custom endpoint"
+    choices = ["custom-provider (2 models)  ← current", "Cancel"]
+    # Normal Hermes chat has the ☤ status bar between scrollback prose and the composer rule.
+    hermes_prose = [core.SGR.sub("", r) for r in _hermes_picker_screen(title, hint, choices, with_status=True)]
+    assert core._slash_view(hermes_prose) is None
+    # Clipped box in normal Hermes prose still sits above the ☤ status bar.
+    clipped_prose = [core.SGR.sub("", r) for r in _hermes_picker_screen(
+        title, hint, choices, with_status=True, clipped_bottom=True)]
+    assert core._slash_view(clipped_prose) is None
+    # Claude Code chat has its mode/status footer below the lower composer rule.
+    claude_prose = [core.SGR.sub("", r) for r in _hermes_picker_screen(title, hint, choices, claude_footer=True)]
+    assert core._slash_view(claude_prose) is None
+    # Non-Hermes / special-state prompts (dsh │ ❯, Hermes approval ⚠ ❯) do not match.
+    for prompt in ("│ ❯ ", "⌸ ❯ ", "⚠ ❯ ", "? ❯ ", "🔐 ❯ ", "⚙ ❯ "):
+        other = [core.SGR.sub("", r) for r in _hermes_picker_screen(title, hint, choices, prompt=prompt)]
+        assert core._slash_view(other) is None
