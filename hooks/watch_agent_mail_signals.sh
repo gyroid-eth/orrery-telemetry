@@ -233,7 +233,7 @@ PY
 # Return running, stopped or absent for a signal without a tmux session.
 # A Codex App binding owns the signal even while its Bridge is down.
 codex_app_signal_owner() {
-    python3 - "$CODEX_APP_RUNTIME_DIR" "$1" "$2" <<'PY'
+    python3 - "$CODEX_APP_RUNTIME_DIR" "$1" "$2" "${AGENTSTACK_PROJECT_SLUG:-}" <<'PY'
 import json
 import os
 import re
@@ -245,6 +245,7 @@ from pathlib import Path
 runtime = Path(sys.argv[1]).expanduser()
 signal_path = Path(sys.argv[2])
 agent_name = sys.argv[3]
+slug_override = sys.argv[4].strip()
 
 def project_slug(value):
     return re.sub(r"[^a-z0-9]+", "-", str(value).strip().lower()).strip("-") or "project"
@@ -277,7 +278,10 @@ try:
         project_key = record.get("project_key")
         if not isinstance(project_key, str) or not project_key:
             continue
-        if sig_slug and sig_slug != project_slug(project_key):
+        allowed = {project_slug(project_key)}
+        if slug_override:
+            allowed.add(slug_override)
+        if sig_slug and sig_slug not in allowed:
             continue
         matched = True
         break

@@ -72,8 +72,9 @@ os.execv({tmux!r},[{tmux!r},*sys.argv[1:]])
             return path
         def run():
             run_env = {**env}
-            if "AGENTSTACK_CODEX_APP_RUNTIME_DIR" in os.environ:
-                run_env["AGENTSTACK_CODEX_APP_RUNTIME_DIR"] = os.environ["AGENTSTACK_CODEX_APP_RUNTIME_DIR"]
+            for key in ("AGENTSTACK_CODEX_APP_RUNTIME_DIR", "AGENTSTACK_PROJECT_SLUG"):
+                if key in os.environ:
+                    run_env[key] = os.environ[key]
             result=subprocess.run(['/bin/bash',str(runner)],env=run_env,capture_output=True,text=True,timeout=60)
             assert result.returncode==0,result.stdout+result.stderr
             return result
@@ -478,7 +479,26 @@ def test_codex_app_signal_survives_watcher_before_bridge(watcher, bridge_up, mon
             assert not pending.exists()
             state = json.loads((runtime / "notify-state.json").read_text())
             assert state["AppAgent:43"]["last_result"] == "session_not_found"
-            assert state["AppAgent:43"]["terminal"] is True
+
+
+def test_codex_app_signal_honors_project_slug_override(watcher, monkeypatch):
+    signal, run, runtime, _failure, _tmux = watcher
+    with tempfile.TemporaryDirectory(prefix="ocab-", dir="/tmp") as app_dir:
+        app_runtime = Path(app_dir)
+        monkeypatch.setenv("AGENTSTACK_CODEX_APP_RUNTIME_DIR", str(app_runtime))
+        monkeypatch.setenv("AGENTSTACK_PROJECT_SLUG", "fixture")
+        # binding.project_key slugifies to "other-workspace", not "fixture".
+        _write_codex_app_binding(app_runtime, "AppAgent", "/other/workspace")
+        close_sock = _start_fake_bridge_socket(app_runtime)
+        try:
+            pending = signal("AppAgent", 44)
+            output = run().stdout
+            assert pending.exists(), output
+            state = json.loads((runtime / "notify-state.json").read_text())
+            assert state["AppAgent:44"]["last_result"] == "codex_app_bridge"
+            assert state["AppAgent:44"].get("terminal") is True
+        finally:
+            close_sock()
 
 
 def test_codex_app_other_project_binding_does_not_keep_signal(watcher, monkeypatch):
