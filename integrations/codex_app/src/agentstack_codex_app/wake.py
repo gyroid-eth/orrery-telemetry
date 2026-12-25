@@ -522,6 +522,11 @@ class WakeCoordinator:
                     message_ids,
                     lease_owner=attempt.lease_owner,
                 )
+                self._remove_delivered_signals(
+                    project_key,
+                    agent_name,
+                    message_ids,
+                )
             else:
                 _, detail, terminal = failure
                 self.delivery.mark_failed(
@@ -569,6 +574,30 @@ class WakeCoordinator:
                     state=state,
                 )
             del self._inflight[external_id]
+
+    def _remove_delivered_signals(
+        self,
+        project_key: str,
+        agent_name: str,
+        message_ids: Sequence[int],
+    ) -> None:
+        # Per-message signal files belong to the consumer that finishes delivery;
+        # the legacy single-file agents/<name>.signal is cleared by fetch_inbox.
+        per_message = (
+            self.signals_dir
+            / "projects"
+            / self.project_slug(project_key)
+            / "agents"
+            / agent_name
+        )
+        for message_id in message_ids:
+            path = per_message / f"{message_id}.signal"
+            try:
+                info = path.lstat()
+                if stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode):
+                    path.unlink()
+            except OSError:
+                pass
 
     def _recursive_message(
         self,

@@ -448,15 +448,19 @@ def test_codex_app_signal_survives_watcher_before_bridge(watcher, bridge_up, mon
             assert pending.exists(), output
             state = json.loads((runtime / "notify-state.json").read_text())
             entry = state["AppAgent:42"]
-            assert entry.get("terminal") is not True
             if bridge_up:
                 assert entry["last_result"] == "codex_app_bridge"
+                assert entry.get("terminal") is True
+                # Watcher hands off once and does not re-process the kept signal.
+                second_output = run().stdout
+                assert "AppAgent" not in second_output
                 sys.path.insert(0, str(ROOT / "integrations" / "codex_app" / "src"))
                 from agentstack_codex_app.wake import read_signal_messages
                 msgs = read_signal_messages(pending.parents[4], "fixture", "AppAgent")
                 assert [m.message_id for m in msgs] == [42]
             else:
                 assert entry["last_result"] == "codex_app_bridge_stopped"
+                assert entry.get("terminal") is not True
                 assert "Codex App Bridge is not running" in output
         finally:
             close_sock()

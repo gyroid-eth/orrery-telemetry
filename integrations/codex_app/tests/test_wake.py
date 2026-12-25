@@ -459,9 +459,9 @@ def test_waiting_messages_coalesce_once_and_complete_idempotently(tmp_path):
     timing, _, binding, snapshots, delivery, adapter, coordinator = _coordinator(
         tmp_path
     )
-    _signal(tmp_path, 7)
+    sig7 = _signal(tmp_path, 7)
     coordinator.tick([binding])
-    _signal(tmp_path, 8, subject="Second")
+    sig8 = _signal(tmp_path, 8, subject="Second")
     assert adapter.calls == []
     assert snapshots.get(binding["external_id"])["delivery"]["wake_status"] == "pending"
 
@@ -478,6 +478,8 @@ def test_waiting_messages_coalesce_once_and_complete_idempotently(tmp_path):
     rows = delivery.rows()
     assert {row["status"] for row in rows} == {"delivered"}
     assert snapshots.get(binding["external_id"])["delivery"]["wake_status"] == "idle"
+    assert not sig7.exists()
+    assert not sig8.exists()
 
 
 def test_working_turn_only_sets_pending_and_signal_consumption_completes(tmp_path):
