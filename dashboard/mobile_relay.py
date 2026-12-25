@@ -70,6 +70,27 @@ PEER_RELAY_SPAWN_TIMEOUT = 100.0
 PEER_RELAY_MAX_POST_BYTES = 12 * 1024 * 1024
 PEER_RELAY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 PEER_LABEL_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
+DOCUMENT_ERROR_HTML = (
+    '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    '<meta name="viewport" content="width=device-width,initial-scale=1">'
+    '<title>ORRERY</title></head><body><p>{message}</p></body></html>'
+)
+DOCUMENT_DENIED_TEXT = 'This link cannot be opened here. Go back to ORRERY and tap the file again.'
+DOCUMENT_EXPIRED_TEXT = 'This PDF link has expired. Go back to ORRERY and open the PDF again.'
+DOCUMENT_FAILED_TEXT = 'This PDF could not be opened. Go back to ORRERY and open the PDF again.'
+
+
+def _is_valid_document_media_query(query):
+    if not query or '%' in query or '&' not in query:
+        return False
+    try:
+        fields = parse_qs(query, keep_blank_values=True, strict_parsing=True, errors='strict', max_num_fields=2)
+    except ValueError:
+        return False
+    return (set(fields) == {'name', 'ref'}
+            and all(len(values) == 1 for values in fields.values())
+            and NAME.fullmatch(fields['name'][0]) is not None
+            and mobile_history.TOKEN.fullmatch(fields['ref'][0]) is not None)
 PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
     '/api/edge-messages',
     '/view/history',
@@ -792,6 +813,39 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(key,value)
         self.end_headers()
 
+    def _is_document_navigation(self):
+        return (self.command in {'GET', 'HEAD'}
+                and self.headers.get_all('Sec-Fetch-Mode', []) == ['navigate']
+                and self.headers.get_all('Sec-Fetch-Dest', []) == ['document'])
+
+    def _is_cross_site_document_navigation(self):
+        return (self._is_document_navigation()
+                and self.headers.get_all('Sec-Fetch-Site', []) == ['cross-site'])
+
+    def _is_cross_site_pdf_target(self, target):
+        if not self.server.mobile_config.history_enabled:
+            return False
+        if not (target == self.path and target.startswith('/') and not target.startswith('//')
+                and '#' not in target and '\\' not in target):
+            return False
+        path, sep, query = target.partition('?')
+        if not sep or '%' in path or '%' in query:
+            return False
+        if path == '/view/conversation/document-media':
+            return _is_valid_document_media_query(query)
+        if path.startswith(PEER_RELAY_PREFIX):
+            parsed = _parse_peer_relay_request(self.command, target)
+            if parsed is None or parsed[1] != '/view/conversation/document-media':
+                return False
+            inner_path, inner_sep, inner_query = parsed[2].partition('?')
+            return (inner_path == '/view/conversation/document-media'
+                    and inner_sep == '?' and _is_valid_document_media_query(inner_query))
+        return False
+
+    def _send_document_notice(self, status, message):
+        body = DOCUMENT_ERROR_HTML.format(message=message).encode('utf-8')
+        self._send(status, body, 'text/html; charset=utf-8')
+
     def _admitted(self,*,write=False):
         cfg=self.server.mobile_config
         hosts=self.headers.get_all('Host',[])
@@ -815,11 +869,13 @@ class Handler(BaseHTTPRequestHandler):
         dest=self.headers.get_all('Sec-Fetch-Dest',[])
         if any(len(values)>1 for values in (site,mode,dest)):return False
         if (site[0] if site else '').lower() not in {'','none','same-origin'}:
-            # Android home shortcuts can start an authenticated top-level
-            # document navigation cross-site. This admits only the root shell,
-            # never its data/assets, and still passes every other guard below.
-            if not (self.command in {'GET','HEAD'} and target==self.path=='/'
-                    and site==['cross-site'] and mode==['navigate'] and dest==['document']):
+            # Android home shortcuts and links handed from the Android app to the
+            # system browser arrive as cross-site top-level document navigations.
+            # Admit only the root shell or a GET/HEAD document-media navigation
+            # with a strict name + 32-hex ref query (PDF is checked before streaming).
+            if not (self.command in {'GET','HEAD'}
+                    and site==['cross-site'] and mode==['navigate'] and dest==['document']
+                    and (target==self.path=='/' or self._is_cross_site_pdf_target(target))):
                 return False
         if self.headers.get_all('Upgrade') and not (
                 self.command=='GET' and re.fullmatch(r'/view/voice/ws(?:[?]language=(?:auto|ja|en))?', self.path)):return False
@@ -857,7 +913,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if not self._admitted():
-            self._send(403,{'ok':False,'error':'request_denied'});return
+            if self._is_document_navigation():
+                self._send_document_notice(403, DOCUMENT_DENIED_TEXT)
+            else:
+                self._send(403,{'ok':False,'error':'request_denied'})
+            return
         parts=urlsplit(self.path)
         if parts.path in {'/view/voice/ws', '/view/voice/worklet.js', '/view/voice/voices'}:
             config = self.server.mobile_config
@@ -1303,21 +1363,32 @@ class Handler(BaseHTTPRequestHandler):
             self._send(503,{'error':reason,'state':'unknown' if operation in {'commit','queue'} else 'unavailable'})
 
     def _document_media_get(self, parts):
+        doc_nav = self._is_document_navigation()
+        cross_site = self._is_cross_site_document_navigation()
         query = parse_qs(parts.query, keep_blank_values=True)
         ranges = self.headers.get_all('Range', [])
         if (set(query) != {'name', 'ref'} or any(len(values) != 1 for values in query.values())
                 or not NAME.fullmatch(query['name'][0]) or not mobile_history.TOKEN.fullmatch(query['ref'][0])
                 or len(ranges) > 1 or ranges and not mobile_history.DOCUMENT_RANGE.fullmatch(ranges[0])):
-            self._send(400, {'ok': False, 'error': 'invalid_document'})
+            if doc_nav:
+                self._send_document_notice(400, DOCUMENT_FAILED_TEXT)
+            else:
+                self._send(400, {'ok': False, 'error': 'invalid_document'})
             return
         name, reference = query['name'][0], query['ref'][0]
         if not self.server.ensure_known_name(name):
-            self._send(404, {'ok': False, 'error': 'agent_unavailable'})
+            if doc_nav:
+                self._send_document_notice(404, DOCUMENT_FAILED_TEXT)
+            else:
+                self._send(404, {'ok': False, 'error': 'agent_unavailable'})
             return
         started = False
         try:
             with self.server.mobile_history.document_stream(
                     name, reference, self.command, ranges[0] if ranges else None) as (source, mime, length):
+                if cross_site and mime != 'application/pdf':
+                    self._send_document_notice(403, DOCUMENT_DENIED_TEXT)
+                    return
                 headers = [('Accept-Ranges', 'bytes')]
                 if mime == 'application/pdf' and source.status in (200, 206):
                     raw_label = self.server.mobile_history.document_media_label(name, reference)
@@ -1342,10 +1413,15 @@ class Handler(BaseHTTPRequestHandler):
                         self.wfile.write(chunk)
                         length -= len(chunk)
         except LookupError:
-            self._send(410, {'ok': False, 'error': 'preview_expired'})
+            if doc_nav:
+                self._send_document_notice(410, DOCUMENT_EXPIRED_TEXT)
+            else:
+                self._send(410, {'ok': False, 'error': 'preview_expired'})
         except (OSError, mobile_history.HistoryUnavailable) as exc:
             if started:
                 self.close_connection = True
+            elif doc_nav:
+                self._send_document_notice(400, DOCUMENT_FAILED_TEXT)
             else:
                 error = exc.code if isinstance(exc, mobile_history.HistoryUnavailable) else 'preview_unavailable'
                 self._send(400, {'ok': False, 'error': error})
@@ -1579,7 +1655,10 @@ class Handler(BaseHTTPRequestHandler):
                 timeout=timeout,
             )
         except (OSError, ValueError, TypeError, TimeoutError):
-            self._send(503, {'ok': False, 'error': 'peer_relay_unavailable'})
+            if relay_path == '/view/conversation/document-media' and self._is_document_navigation():
+                self._send_document_notice(503, DOCUMENT_FAILED_TEXT)
+            else:
+                self._send(503, {'ok': False, 'error': 'peer_relay_unavailable'})
             return
         if relay_path == '/view/stickers' and status == 200:
             try:
@@ -1588,6 +1667,17 @@ class Handler(BaseHTTPRequestHandler):
                 ctype = 'application/json'
             except (ValueError, TypeError, AttributeError, KeyError):
                 self._send(503, {'error':'invalid_peer_stickers'})
+                return
+        if relay_path == '/view/conversation/document-media':
+            mime = (ctype or '').split(';', 1)[0].strip().lower()
+            if self._is_cross_site_document_navigation() and status in (200, 206) and mime != 'application/pdf':
+                self._send_document_notice(403, DOCUMENT_DENIED_TEXT)
+                return
+            if self._is_document_navigation() and status in (400, 403, 404, 410, 503) and mime != 'text/html':
+                message = (DOCUMENT_EXPIRED_TEXT if status == 410
+                           else DOCUMENT_DENIED_TEXT if status == 403
+                           else DOCUMENT_FAILED_TEXT)
+                self._send_document_notice(status, message)
                 return
         page = 'pane' if relay_path == '/reader-pane' else ('media' if relay_path == '/view/conversation/document-media' else None)
         length = int(head_len) if (method == 'HEAD' and head_len is not None) else len(raw_resp)
