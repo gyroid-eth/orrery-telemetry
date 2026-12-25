@@ -840,7 +840,10 @@ class BridgeDaemon:
         if not fingerprint:
             self._pending_fingerprints.pop(external_id, None)
             return None
-        if self._pending_fingerprints.get(external_id) == fingerprint:
+        if (
+            event["hook_event_name"] == "PostToolUse"
+            and self._pending_fingerprints.get(external_id) == fingerprint
+        ):
             return None
         self._pending_fingerprints[external_id] = fingerprint
         return {

@@ -281,6 +281,7 @@ def test_user_prompt_submit_pending_returns_context_and_stop_is_ignored():
     output = hook_output(ups, pending_response)
     assert output["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
     assert "agentstack.fetch_inbox" in output["hookSpecificOutput"]["additionalContext"]
+    assert "in this reply too" in output["hookSpecificOutput"]["additionalContext"]
     assert output["systemMessage"] == "AgentStack: 1 pending message for Calm-Noether."
 
     stop = normalize_event(dict(_raw_event(), hook_event_name="Stop"))

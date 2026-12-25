@@ -941,14 +941,23 @@ def test_user_prompt_submit_notifies_once_stop_skips_and_legacy_scope_uses_canon
 
     # Stop cannot deliver additionalContext in Codex; it must not consume the fingerprint.
     assert daemon._pending_notice(_event("Stop")) is None
-    # UserPromptSubmit delivers once using canonical project slug even for a legacy binding.
+    # UserPromptSubmit delivers every time unread mail remains.
     notice = daemon._pending_notice(_event("UserPromptSubmit"))
     assert notice == {
         "count": 1,
         "agent_name": "Calm-Noether",
         "project_key": legacy,
     }
-    # Same fingerprint across events notifies only once.
+    # PostToolUse right after UserPromptSubmit does not duplicate the notice.
+    assert daemon._pending_notice(_event("PostToolUse")) is None
+    # A second UserPromptSubmit with the same unread mail notifies again.
+    assert daemon._pending_notice(_event("UserPromptSubmit")) == notice
+    # Subsequent PostToolUse stays quiet for the same unread set.
+    assert daemon._pending_notice(_event("PostToolUse")) is None
+    # Once read (signal removed), neither event notifies.
+    for path in config.signals_dir.rglob("*.signal"):
+        path.unlink()
+    assert daemon._pending_notice(_event("UserPromptSubmit")) is None
     assert daemon._pending_notice(_event("PostToolUse")) is None
 
 
