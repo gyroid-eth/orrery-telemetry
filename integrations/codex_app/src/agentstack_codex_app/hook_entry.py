@@ -343,8 +343,8 @@ def hook_output(
     noun = "message" if count == 1 else "messages"
     context = (
         f"AgentStack has {count} pending {noun} for {agent_name} in "
-        f"{project_key}. Check them with agentstack.fetch_inbox "
-        "(session_id) in this reply too."
+        f"{project_key}. Unless the user says otherwise, also check them "
+        "with agentstack.fetch_inbox."
     )
     return {
         "hookSpecificOutput": {
