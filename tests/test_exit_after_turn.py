@@ -445,6 +445,26 @@ def test_a_roster_that_could_not_be_read_is_not_an_agent_that_ended(monkeypatch,
     assert ask.alive() and status == 400 and reply["interrupted"] == "working"
 
 
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_second_press_while_the_terminal_closes_is_a_finished_exit(monkeypatch, server, tmux, ask, stopped):
+    """The clean-up retires the agent first and closes its terminal a moment later."""
+    retired = [True]
+    monkeypatch.setattr(server, "lookup_agent", lambda *_a, **_k: {
+        "category": "idle" if ask.alive() else "retired", "attached": False, "program": "hermes"})
+    monkeypatch.setattr(server, "_retired_just_now", lambda _: retired[0])
+    monkeypatch.setattr(server, "_pending_exit_state", lambda _: "unknown")
+    monkeypatch.setattr(server, "_stop_present_turn", lambda *_: stopped)
+    closing = threading.Timer(0.7, tmux, ("kill-session", "-t", f"={NAME}"))
+    closing.start()
+    status, reply = ask(after_turn=True, stop_now="working")
+    closing.join()
+    assert (status, reply["ok"], reply.get("actions")) == (200, True, ["exit-sent"])
+    # A terminal without an agent that nobody retired is refused as before.
+    retired[0] = False
+    tmux("new-session", "-d", "-s", NAME, "sleep 60")
+    assert ask(after_turn=True, stop_now="working")[0] == 400 and ask.alive()
+
+
 def test_an_unreadable_process_does_not_end_the_wait(monkeypatch, server, tmux, ask):
     glance = server._PENDING_EXITS.glance
     assert glance(NAME)[0].startswith("$")

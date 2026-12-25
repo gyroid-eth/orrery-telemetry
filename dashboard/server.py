@@ -17882,6 +17882,16 @@ def _pending_exit_gone(name):
         return False
 
 
+def _pending_exit_ended(name, result):
+    """Whether Exit was refused only because the agent has already left."""
+    try:
+        # The clean-up retires the agent first and closes its terminal last, as in _do_jump.
+        return (result.get("category") == "idle" and _retired_just_now(name) and _terminal_closed(name)
+                or _pending_exit_gone(name))
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return False
+
+
 def _mark_pending_exit(session_id, value):
     if value:
         return _pending_exit_tmux("set-option", "-t", session_id, exit_after_turn.MARK, value)
@@ -17920,7 +17930,7 @@ def do_exit_after_turn(session: str, *, expected_start=_TOOLS_UNSET, stop_now=No
     """
     if stop_now and _stop_present_turn(session, stop_now, expected_start):
         result = do_exit_after_turn(session, expected_start=expected_start)
-        if not result.get("ok") and _pending_exit_gone(session):
+        if not result.get("ok") and _pending_exit_ended(session, result):
             result = {"ok": True, "session": session, "actions": ["exit-sent"]}  # The waiting request left first.
         if result.get("error") == _runtime_tmux_api()["EXIT_DRAFT_PRESENT"]:
             # Claude puts the message back when it is stopped before its first word. Never clear it for the person.
@@ -17942,7 +17952,7 @@ def do_exit_after_turn(session: str, *, expected_start=_TOOLS_UNSET, stop_now=No
         result = do_exit(session, expected_start=expected_start)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         result = {"ok": False, "error": str(exc)}  # It ended or changed during the checks.
-    if stop_now and result.get("category") in ("gone", "retired") and _pending_exit_gone(session):
+    if stop_now and result.get("category") in ("gone", "retired", "idle") and _pending_exit_ended(session, result):
         return {"ok": True, "session": session, "actions": ["exit-sent"]}  # It ended before this second press.
     api = _runtime_tmux_api()
     if result.get("error") == api["EXIT_APPROVAL_WAITING"]:
