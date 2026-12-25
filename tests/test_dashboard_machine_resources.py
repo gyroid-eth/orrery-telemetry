@@ -315,7 +315,7 @@ def test_worktree_cwd_keeps_owner_when_roster_is_unavailable(inventory):
 def test_local_agent_mapping_requires_current_tmux_and_project(monkeypatch):
     marker = "$1/%2/40/3"
     table = {
-        "list-sessions": server.SEP.join(("Cobalt", "1", "2", "$1", "", "", "Quartz", "", "3", "", "", marker)),
+        "list-sessions": server.SEP.join(("Cobalt", "1", "2", "$1", "", "", "Quartz", "", "3", "", "", "", marker)),
         "list-panes": server.SEP.join((marker, "Cobalt", "11", "shell", "40", "cwd=/fixture/trees/Cobalt", "")),
     }
     monkeypatch.setattr(server, "_tmux_observed", lambda args: table[args[0]])
