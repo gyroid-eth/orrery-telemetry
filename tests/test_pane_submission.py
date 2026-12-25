@@ -16,8 +16,9 @@ METADATA = "/unused/tmux.sock\t100\t%1\t200\t1\t0\t2\t1\tpython"
 def test_updated_claude_still_requires_versions_directory(monkeypatch):
     monkeypatch.setattr(submission["sys"], "platform", "linux")
     image = "/opt/claude/versions/2.1.358 (deleted)"
-    monkeypatch.setitem(submission["_editor_process"].__globals__, "os",
-                        SimpleNamespace(readlink=lambda _: image, stat=lambda _: SimpleNamespace(st_nlink=0)))
+    fake_os = SimpleNamespace(readlink=lambda _: image, stat=lambda _: SimpleNamespace(st_nlink=0))
+    monkeypatch.setitem(submission["_editor_process"].__globals__, "os", fake_os)
+    monkeypatch.setattr(submission["_core"], "os", fake_os)
     view = SimpleNamespace(process=200, claude_bottom_visible=True, claude_viewport=(80, 24), bracketed=True)
     assert submission["_editor_process"]("claude", 200, "2.1.358")
     assert submission["_claude_fold_target"](view) == (200, image, (80, 24))
@@ -168,9 +169,11 @@ def test_unknown_paste_mode_requires_the_matching_editor_in_the_foreground_group
             f'202 201 {editor_group} 200 pts/3 S+ {command}\n'
         )
 
-    monkeypatch.setitem(processes, '_process_columns', ps)
+    core = submission['_core']
+    monkeypatch.setattr(core, 'process_columns', ps)
+    monkeypatch.setattr(core, 'sys', SimpleNamespace(platform='darwin'))
     monkeypatch.setitem(processes, 'sys', SimpleNamespace(platform='darwin'))
-    monkeypatch.setitem(processes, '_editor_has_terminal_input', lambda pid, tty: True)
+    monkeypatch.setattr(core, 'editor_has_terminal_input', lambda pid, tty: True)
     text = 'First line\nSecond line'
     assert not view.allows_paste(text)
     assert paste(view).allows_paste(text)
@@ -192,11 +195,13 @@ def test_native_agy_under_a_shell_requires_its_executable_or_argv0(
     view = frame(metadata, [BORDER, '> ', BORDER, 'auto'], '%1')
     confirm = submission['confirm_wrapped_editor']
     scope = confirm.__globals__
+    core = submission['_core']
+    monkeypatch.setattr(core, 'sys', SimpleNamespace(platform=platform))
     monkeypatch.setitem(scope, 'sys', SimpleNamespace(platform=platform))
-    monkeypatch.setitem(scope, '_process_columns', lambda *args:
+    monkeypatch.setattr(core, 'process_columns', lambda *args:
                         '200 100 200 200 pts/3 Ss bash\n202 200 200 200 pts/3 S+ launcher\n')
-    monkeypatch.setitem(scope, '_process_argv', lambda pid: [argv0, '--mode', 'auto', '/tmp/agy'])
-    monkeypatch.setitem(scope, '_editor_has_terminal_input', lambda pid, tty: (pid, tty) == (202, 'pts/3'))
+    monkeypatch.setattr(core, 'process_argv', lambda pid: [argv0, '--mode', 'auto', '/tmp/agy'])
+    monkeypatch.setattr(core, 'editor_has_terminal_input', lambda pid, tty: (pid, tty) == (202, 'pts/3'))
 
     def readlink(path):
         assert path == '/proc/202/exe'
@@ -204,7 +209,7 @@ def test_native_agy_under_a_shell_requires_its_executable_or_argv0(
             raise FileNotFoundError(path)
         return exe
 
-    monkeypatch.setitem(scope, 'os', SimpleNamespace(readlink=readlink))
+    monkeypatch.setattr(core, 'os', SimpleNamespace(readlink=readlink))
     assert view.editor == 'agy' and view.empty
     assert confirm(view).allows_paste('First line\nSecond line') is confirmed
 

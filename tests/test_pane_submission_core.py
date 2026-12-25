@@ -320,3 +320,49 @@ def test_hermes_status_excludes_busy_prompt(row, expected):
 ])
 def test_agy_running_matches_spinners_tool_rows_and_footer(above, tail, menu, expected):
     assert core.agy_running(above, tail, menu=menu) is expected
+
+
+@pytest.mark.parametrize("row,line,expected", [
+    ("• Working (3s • esc to interrupt)", "\x1b[2m(3s • esc to interrupt)\x1b[0m", True),
+    ("• Reconnecting... 3/5 (12s • esc to interrupt)", "\x1b[0;2m(12s • esc to interrupt)\x1b[0m", True),
+    ("• Working (3s • esc to interrupt)", "• Working (3s • esc to interrupt)", True),
+    ("• Compacting context (1m 2s • esc to interrupt)", "• Compacting context (1m 2s • esc to interrupt)", True),
+    ("• Reconnecting... 3/5 (12s • esc to interrupt)", "• Reconnecting... 3/5 (12s • esc to interrupt)", False),
+    ("  • Working (3s • esc to interrupt)", "\x1b[2m(3s • esc to interrupt)\x1b[0m", False),
+])
+def test_codex_status_running_preserves_dim_and_colorless_rules(row, line, expected):
+    assert core.codex_status_running([row], [line]) is expected
+
+
+@pytest.mark.parametrize("editor,exe,argv,expected", [
+    ("claude", "claude", [], True),
+    ("codex", "codex-aarch64-unknown-linux-gnu", [], True),
+    ("dsh", "node-mainthread", ["node", "/opt/node_modules/@deepseek-ai/dsh/lib/bin.js"], True),
+    ("dsh", "other-mainthread", ["node", "/opt/node_modules/@deepseek-ai/dsh/lib/bin.js"], False),
+    ("hermes", "python3.12", ["python3", "-m", "hermes_cli.main"], True),
+    ("agy", "node", ["node", "/opt/bin/gemini"], True),
+])
+def test_core_editor_process_identifies_five_harnesses(monkeypatch, editor, exe, argv, expected):
+    monkeypatch.setattr(core, "process_argv", lambda pid: argv)
+    assert core.editor_process(editor, 200, exe, claude_version_match=lambda *_: False) is expected
+
+
+def test_core_editor_process_delegates_claude_version_check(monkeypatch):
+    seen = []
+    monkeypatch.setattr(core, "process_argv", lambda pid: (_ for _ in ()).throw(AssertionError("should not read argv")))
+    assert core.editor_process("claude", 200, "2.1.358", claude_version_match=lambda pid, ver: seen.append((pid, ver)) or True)
+    assert seen == [(200, "2.1.358")]
+    assert not core.editor_process("claude", 200, "2.1.358", claude_version_match=lambda pid, ver: False)
+
+
+def test_core_foreground_group_candidates_filters_descendants(monkeypatch):
+    table = (
+        "200 1 200 200 pts/3 Ss bash\n"
+        "201 200 200 200 pts/3 S+ node-mainthread\n"
+        "202 200 202 200 pts/3 S background\n"
+        "203 200 200 200 pts/3 T stopped\n"
+        "204 999 200 200 pts/3 S+ unrelated\n"
+    )
+    monkeypatch.setattr(core, "process_columns", lambda *args: table)
+    assert list(core.foreground_group_candidates(200)) == [(201, "pts/3", "node-mainthread")]
+    assert list(core.foreground_group_candidates(200, terminal="pts/4")) == []
