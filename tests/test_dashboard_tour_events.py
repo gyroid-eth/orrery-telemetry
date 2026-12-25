@@ -14,10 +14,15 @@ def function(name):
     return re.search(r'(?:async )?function ' + name + r'\(.*?\n}', SOURCE, re.S).group()
 
 
+def constant(name):
+    return re.search(r'^const ' + name + r'=.*;$', SOURCE, re.M).group()
+
+
 def run(js, embedded=True):
     if not shutil.which('node'):
         pytest.skip('node unavailable')
-    helper = function('notifyTourAction') + '\n' + function('notifyExitSent')
+    helper = '\n'.join([constant('exitAgain'), constant('EXIT_AGAIN'), *map(function, (
+        'notifyTourAction', 'notifyExitSent', 'exitRequest', 'offerExitAgain'))]) + '\n'
     prelude = f"const EMBED_MODE={str(embedded).lower()};" + """
       const events=[];const location={origin:'http://localhost:1234'};
       const window={parent:{postMessage:(message,origin)=>events.push({...message,origin})}};
@@ -26,6 +31,8 @@ def run(js, embedded=True):
     result = subprocess.run(['node', '-e', prelude + helper + js],
                             text=True, capture_output=True, timeout=20)
     assert result.returncode == 0, result.stderr
+    # The handlers catch every error, so a function missing here would look like a refusal.
+    assert 'is not defined' not in result.stdout + result.stderr
     return json.loads(result.stdout)
 
 
@@ -105,6 +112,33 @@ def test_detail_panel_exit_completes_on_a_delivered_exit(payload, http_ok, expec
     assert actions(result['events']) == expected
     if payload.get('error') == EXIT_REFUSAL:
         assert result['toasts'][-1] == ['✕ FAIL', '> ' + EXIT_REFUSAL, True]
+
+
+WAITING = 'Waiting for your answer. Exit again to decline it and close'
+
+
+@pytest.mark.parametrize('payload,toast,again', [
+    ({'ok': True, 'booked': True, 'actions': ['exit-booked'], 'stop_now': 'working'},
+     '> Pilot  ::  Closes when the work is done · Exit again to stop now', 'working'),
+    ({'ok': True, 'booked': True, 'actions': ['exit-booked']}, '> Pilot  ::  Closes when the work is done', None),
+    ({'ok': True, 'actions': ['warn-attached', 'exit-sent'], 'interrupted': 'working'},
+     '> Pilot  ::  /exit sent (attached)', None),
+    ({'ok': False, 'error': 'Approval', 'error_code': 'exit_waiting', 'stop_now': 'waiting'}, '> ' + WAITING, 'waiting'),
+    ({'ok': False, 'error': 'Approval', 'error_code': 'exit_waiting'}, '> Approval', None),
+    ({'ok': False, 'category': 'finished', 'error': EXIT_REFUSAL}, '> ' + EXIT_REFUSAL, None),
+])
+def test_every_exit_answer_has_words_and_a_second_press(payload, toast, again):
+    """What POST /api/exit answers to the page itself, which may wait for the end of the turn."""
+    js = """
+      let panelName='Pilot';const button={},bodies=[];const TM=()=>button;
+    """
+    js += f"async function fetch(url,o){{bodies.push(JSON.parse(o.body));return {{ok:{str(payload['ok']).lower()},json:async()=>({json.dumps(payload)})}};}}"
+    js += function('exitPanelAgent') + ("(async()=>{await exitPanelAgent();await exitPanelAgent();"
+                                        "console.log(JSON.stringify({toasts,bodies}));})();")
+    result = run(js, embedded=False)
+    first = {'session': 'Pilot', 'after_turn': True}
+    assert result['bodies'] == [first, {**first, 'stop_now': again} if again else first]
+    assert result['toasts'][0][1] == toast
 
 
 def test_detail_panel_exit_transport_failure_does_not_complete():
