@@ -470,3 +470,28 @@ def test_hermes_picker_box_in_prose_or_claude_is_not_a_slash_view():
     for prompt in ("│ ❯ ", "⌸ ❯ ", "⚠ ❯ ", "? ❯ ", "🔐 ❯ ", "⚙ ❯ "):
         other = [core.SGR.sub("", r) for r in _hermes_picker_screen(title, hint, choices, prompt=prompt)]
         assert core._slash_view(other) is None
+
+
+@pytest.mark.parametrize("status,steer,expected", [
+    # 80-col live Hermes: session title badge clips "│ ⏱ ..." off to ".. ─ ...".
+    (" ☤ deepseek-flash │ 0/1M │ [░░░░░░░░░░] 0% │ 1m │ .. ─ Synthetic task...", True, True),
+    (" ☤ deepseek-flash │ 0/1M │ [░░░░░░░░░░] 0% │ 1m │ .. ─ Synthetic task...", False, False),
+    # Narrow (<76 col) Hermes omits prompt_elapsed altogether.
+    (" ☤ fixture-model · ~26% · 16m", True, True),
+    (" ☤ fixture-model · ~26% · 16m", False, False),
+    # Custom status_bar.fields without prompt_elapsed.
+    (" ☤ deepseek-flash │ 0/1M │ [░░░░░░░░░░] 0%", True, True),
+    # Finished turn marker (✓ idle_since) never authorizes steer.
+    (" ☤ gpt-4o │ ~181/128K │ [░░░░░░░░░░] ~0% │ 4s │ ⏲ 2s │ ✓ 0s", True, False),
+    # Existing ⏱ and ⏲ contracts remain unchanged.
+    (" ☤ fixture │ ⏱ 4s", False, True),
+    (" ☤ fixture │ ⏱ 4s", True, True),
+    (" ☤ gpt-4o-mini │ ctx -- │ [░░░░░░░░░░] -- │ 53s │ ⏲ 0s", False, False),
+    (" ☤ gpt-4o-mini │ ctx -- │ [░░░░░░░░░░] -- │ 53s │ ⏲ 0s", True, True),
+])
+def test_hermes_running_for_steer_when_timer_is_clipped_or_omitted(status, steer, expected):
+    parser = core.ScreenParser(SimpleNamespace, normalize_agy_spinner=False)
+    rule = "─" * 80
+    lines = [status, rule, "☤ ❯ \x1b[3mmsg=interrupt · /queue · /bg · /steer · Ctrl+C cancel\x1b[0m", rule]
+    plain = [core.SGR.sub("", row) for row in lines]
+    assert parser._hermes_running(lines, plain, 2, steer=steer) is expected
