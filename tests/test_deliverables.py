@@ -25,6 +25,11 @@ def _write_log(directory, filename: str, agent: str) -> None:
     )
 
 
+def _date_directory(directory, seconds) -> None:
+    # Without this, a scan and the next change in one clock tick leave the same time.
+    os.utime(directory, (seconds, seconds))
+
+
 def _reset_cache(monkeypatch) -> None:
     monkeypatch.setattr(
         server, "_DELIV_CACHE", {"ts": 0.0, "key": None, "map": None}
@@ -116,6 +121,7 @@ def test_refresh_reuses_unchanged_frontmatter_and_reconciles_changes(monkeypatch
         reads.append(os.fspath(path))
         return builtins.open(path, *args, **kwargs)
     monkeypatch.setattr(server, "open", tracked_open, raising=False)
+    _date_directory(root, 1)
     assert set(server._deliverables_index()) == {"AgentA", "AgentB", "AgentC"}
     assert len(reads) == 3
     reads.clear()
@@ -153,6 +159,7 @@ def test_unchanged_directories_skip_enumeration_but_find_in_place_edits(monkeypa
         return original(path)
 
     monkeypatch.setattr(server.os, "scandir", scan)
+    _date_directory(child, 1)
     assert set(server._deliverables_index()) == {"A", "B"}
     assert set(calls) == {str(root.resolve()), str(child.resolve())}
     calls.clear()
@@ -162,6 +169,7 @@ def test_unchanged_directories_skip_enumeration_but_find_in_place_edits(monkeypa
     assert set(server._deliverables_index()) == {"A", "Changed"}
     assert calls == []
     _write_log(child, "LOG_C.md", "C")
+    _date_directory(child, 2)
     server._DELIV_CACHE["ts"] = 0
     assert set(server._deliverables_index()) == {"A", "Changed", "C"}
     assert calls == [str(child.resolve())]
@@ -190,6 +198,7 @@ def test_removed_or_symlinked_subtrees_do_not_remain_in_index(monkeypatch, tmp_p
     (child / "LOG_A.md").unlink()
     child.rmdir()
     child.symlink_to(outside, target_is_directory=True)
+    _date_directory(root, 1)
     server._DELIV_CACHE["ts"] = 0
     assert server._deliverables_index() == {}
     child.unlink()
