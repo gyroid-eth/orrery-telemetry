@@ -170,7 +170,7 @@ def test_slash_exit_respects_modal_and_the_selected_command(editor, legacy_metad
     poll(lambda: "Press enter to confirm" in terminal.screen(), description="approval modal")
     assert exit_terminal() == (
         "An approval or question is waiting for your response. Review it in the terminal, then try Exit again.",
-        ["input_not_found"])
+        ["modal-open"])
     assert terminal.events() == []
     assert "Press enter to confirm" in terminal.screen()
 

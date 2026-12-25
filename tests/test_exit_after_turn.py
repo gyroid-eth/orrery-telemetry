@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 
@@ -366,6 +367,65 @@ def test_the_mark_is_read_with_the_roster_and_leaves_with_the_session(monkeypatc
     tmux("kill-session", "-t", NAME)
     tmux("new-session", "-d", "-s", NAME, "sleep 60")
     assert state()["exit_mark"] == ""
+
+
+@pytest.fixture
+def ask(monkeypatch, server, tmux, tmp_path):
+    """POST /api/exit through the tmux consumer that an installed dashboard uses."""
+    api = server._runtime_tmux_api()
+    consumer = api["LegacyConsumer"](tmp_path, transport=api["Transport"](pathlib.Path(tmux.directory + "/s")))
+    monkeypatch.setattr(server, "_legacy_tmux_consumer", lambda: consumer)
+    alive = lambda: tmux("has-session", "-t", f"={NAME}").returncode == 0
+    monkeypatch.setattr(server, "lookup_agent", lambda name, **_k: None if name != NAME else
+                        {"category": "agent" if alive() else "retired", "attached": False, "program": "hermes"})
+    monkeypatch.setattr(server, "_agent_program", lambda _: "hermes")
+    monkeypatch.setattr(server, "_pending_exit_launch", lambda name, **_k:
+                        (tmux("display-message", "-p", "-t", f"={NAME}:", "#{session_id}").stdout.strip(), KEY, "")
+                        if name == NAME and alive() else None)
+    http = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+
+    def post(name=NAME, **fields):
+        request = urllib.request.Request(f"http://127.0.0.1:{http.server_port}/api/exit",
+                                         data=json.dumps({"session": name, **fields}).encode(),
+                                         headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read())
+
+    post.alive = alive
+    yield post
+    http.shutdown()
+    http.server_close()
+
+
+@pytest.mark.parametrize("seen", ["working", "waiting"])
+def test_an_agent_that_ended_first_is_answered(tmux, ask, seen):
+    tmux("new-session", "-d", "-s", "Other", "sleep 60")
+    tmux("kill-session", "-t", NAME)
+    plain = ask()
+    assert plain[0] == 400 and "only running/finished" in plain[1]["error"]
+    assert ask(after_turn=True) == plain  # The same words as an Exit that does not wait.
+    # The second press asked for it to close, and it is closed.
+    assert ask(after_turn=True, stop_now=seen) == (200, {"ok": True, "session": NAME, "actions": ["exit-sent"]})
+    for fields in ({}, {"after_turn": True}, {"after_turn": True, "stop_now": seen}):
+        assert ask("NoSuchAgent", **fields) == (400, {"ok": False, "error": "agent 'NoSuchAgent' not found"})
+
+
+def test_a_hermes_that_closes_on_the_key_is_a_finished_exit(tmux, ask, tmp_path):
+    (tmp_path / "screen").write_text(_native("hermes-approval-real-footer.txt")[0])
+    tmux("new-session", "-d", "-s", "Other", "sleep 60")
+    tmux("kill-session", "-t", NAME)
+    tmux("new-session", "-d", "-x", "120", "-y", "40", "-s", NAME, f"cat {tmp_path}/screen; exec sleep 60")
+    deadline = time.monotonic() + 5
+    while (first := ask(after_turn=True))[1].get("error_code") != "exit_waiting" and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert first[0] == 400 and first[1]["stop_now"] == "waiting" and ask.alive()
+    assert ask(after_turn=True, stop_now="waiting") == (
+        200, {"ok": True, "session": NAME, "actions": ["exit-sent"], "interrupted": "waiting"})
+    assert not ask.alive()
 
 
 def test_new_mail_is_held_only_until_the_mark_ends(tmux):

@@ -17821,9 +17821,20 @@ def _pending_exit_launch(name, *, fresh=True):
 def _pending_exit_state(name):
     program = _agent_program(name)
     pane = _tmux(["display-message", "-t", f"={name}:", "-p", "#{pane_id}"]).strip()
-    return _runtime_tmux_api()["terminal_exit_state"](
-        lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
-        pane, _exit_activity(program))
+    try:
+        return _runtime_tmux_api()["terminal_exit_state"](
+            lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
+            pane, _exit_activity(program))
+    except (RuntimeError, subprocess.SubprocessError):
+        return "unknown"  # The agent may have ended: do_exit then says so.
+
+
+def _pending_exit_tmux(*args):
+    """Whether tmux took it. The consumer raises when the agent has ended."""
+    try:
+        return _tmux_run(list(args), timeout=3, capture_output=True, text=True).returncode == 0
+    except (RuntimeError, subprocess.SubprocessError):
+        return False
 
 
 def _pending_exit_leave(name, key):
@@ -17838,7 +17849,7 @@ def _pending_exit_leave(name, key):
 
 def _mark_pending_exit(session_id, value):
     change = ["-t", session_id, exit_after_turn.MARK, value] if value else ["-u", "-t", session_id, exit_after_turn.MARK]
-    return _tmux_run(["set-option", *change], timeout=3, capture_output=True, text=True).returncode == 0
+    return _pending_exit_tmux("set-option", *change)
 
 
 _PENDING_EXITS = exit_after_turn.PendingExits(
@@ -17858,8 +17869,7 @@ def _stop_present_turn(session, seen, expected_start):
     def press():
         current = _pending_exit_launch(session)
         return (current is not None and current[:2] == launch[:2]
-                and not _tmux_run(["send-keys", "-t", f"{launch[0]}:", key], timeout=3,
-                                  capture_output=True, text=True).returncode)
+                and _pending_exit_tmux("send-keys", "-t", f"{launch[0]}:", key))
 
     return exit_after_turn.stop_turn(seen, state=lambda: _pending_exit_state(session), press=press)
 
@@ -17890,6 +17900,8 @@ def do_exit_after_turn(session: str, *, expected_start=_TOOLS_UNSET, stop_now=No
             and _PENDING_EXITS.request(session)):
         return booked
     result = do_exit(session, expected_start=expected_start)
+    if stop_now and result.get("category") in ("gone", "retired"):
+        return {"ok": True, "session": session, "actions": ["exit-sent"]}  # It ended before this second press.
     api = _runtime_tmux_api()
     if result.get("error") == api["EXIT_APPROVAL_WAITING"]:
         return {**result, "error_code": "exit_waiting", **({"stop_now": "waiting"} if offer else {})}
