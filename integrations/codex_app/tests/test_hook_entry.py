@@ -153,6 +153,33 @@ def test_surface_filter_accepts_only_matching_codex_desktop_transcript(tmp_path)
     )
 
 
+def test_compressed_rollout_is_kept_only_when_allowed(tmp_path):
+    sessions_root = tmp_path / ".codex" / "sessions"
+    day = sessions_root / "2026" / "12" / "01"
+    day.mkdir(parents=True)
+    compressed = day / "rollout-2026-session-zst.jsonl.zst"
+    compressed.write_bytes(b"\x28\xb5\x2f\xfd" + b"compressed")
+    outside = tmp_path / "outside.jsonl.zst"
+    outside.write_bytes(b"\x28\xb5\x2f\xfd" + b"outside")
+    escaped = day / "rollout-2026-session-link.jsonl.zst"
+    escaped.symlink_to(outside)
+
+    assert not session_has_codex_desktop_transcript(
+        "session-zst",
+        sessions_root=sessions_root,
+    )
+    assert session_has_codex_desktop_transcript(
+        "session-zst",
+        sessions_root=sessions_root,
+        allow_compressed=True,
+    )
+    assert not session_has_codex_desktop_transcript(
+        "session-link",
+        sessions_root=sessions_root,
+        allow_compressed=True,
+    )
+
+
 @pytest.mark.parametrize(
     ("event_name", "agent_id", "reserved"),
     [

@@ -159,6 +159,7 @@ def session_has_codex_desktop_transcript(
     session_id: str,
     *,
     sessions_root: str | os.PathLike[str],
+    allow_compressed: bool = False,
 ) -> bool:
     """Return whether a durable Codex Desktop rollout exists for a session."""
 
@@ -179,6 +180,23 @@ def session_has_codex_desktop_transcript(
                 sessions_root=root,
             ):
                 return True
+        if allow_compressed:
+            # Codex 0.180 compresses older rollouts to .jsonl.zst. Without an
+            # external zstd dependency, treat a matching regular file inside
+            # sessions_root as retained so existing bindings are not retired.
+            for candidate in root.rglob("rollout-*.jsonl.zst"):
+                if session_id not in candidate.name:
+                    continue
+                try:
+                    metadata = candidate.lstat()
+                    if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(
+                        metadata.st_mode
+                    ):
+                        continue
+                    candidate.resolve(strict=True).relative_to(root)
+                    return True
+                except (FileNotFoundError, OSError, ValueError):
+                    continue
     except OSError:
         return False
     return False

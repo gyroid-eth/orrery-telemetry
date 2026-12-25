@@ -620,6 +620,37 @@ def test_cleanup_orphans_retires_with_owner_token_and_keeps_real_app(tmp_path):
     ]
 
 
+def test_cleanup_orphan_bindings_keeps_compressed_rollout(tmp_path):
+    runtime = tmp_path / "runtime"
+    identities = IdentityStore(runtime)
+    snapshots = SnapshotStore(runtime / "snapshot.json")
+    compressed = build_binding(
+        session_id="session-zst",
+        agent_id=None,
+        agent_name="BrightEuler",
+        project_key="/workspace/example",
+    )
+    identities.save(compressed)
+    identities.store_owner_token(compressed["external_id"], "zst-token")
+    sessions_root = tmp_path / ".codex" / "sessions"
+    rollout = sessions_root / "2026" / "12" / "01" / "rollout-2026-session-zst.jsonl.zst"
+    rollout.parent.mkdir(parents=True)
+    rollout.write_bytes(b"\x28\xb5\x2f\xfd" + b"compressed")
+    mail = FakeAgentMail()
+
+    report = cleanup_orphan_bindings(
+        identities,
+        snapshots,
+        mail,
+        sessions_root=sessions_root,
+    )
+
+    assert report.cleaned == ()
+    assert report.failures == ()
+    assert identities.resolve(compressed["external_id"]) == compressed
+    assert mail.calls == []
+
+
 def test_cleanup_orphans_isolates_failure_and_continues_with_later_binding(
     tmp_path,
 ):

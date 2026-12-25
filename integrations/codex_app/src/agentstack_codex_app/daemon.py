@@ -436,9 +436,16 @@ class BridgeDaemon:
     def _event_is_eligible(self, event: Mapping[str, Any]) -> bool:
         if not self.config.enforce_surface_eligibility:
             return True
+        already_bound = (
+            self.identities.resolve_event(
+                event["session_id"], event["agent_id"]
+            )
+            is not None
+        )
         return session_has_codex_desktop_transcript(
             event["session_id"],
             sessions_root=self.config.codex_sessions_root,
+            allow_compressed=already_bound,
         )
 
     def reconcile_bindings(self) -> int:
@@ -450,6 +457,7 @@ class BridgeDaemon:
                 session_has_codex_desktop_transcript(
                     binding["session_id"],
                     sessions_root=self.config.codex_sessions_root,
+                    allow_compressed=True,
                 )
             ):
                 continue
@@ -1050,6 +1058,7 @@ def cleanup_orphan_bindings(
         if session_has_codex_desktop_transcript(
             binding["session_id"],
             sessions_root=sessions_root,
+            allow_compressed=True,
         ):
             continue
         # Load the owner token before the first whois: a token-strict server
