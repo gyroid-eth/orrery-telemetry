@@ -370,3 +370,170 @@ cleanup_harness_failure
         assert result.returncode != 0
         assert not trace.exists()
         assert 'stop unconfirmed' in result.stderr
+
+
+@pytest.mark.parametrize(('harness', 'cli'), [('dsh', 'dsh'), ('hermes', 'Hermes')])
+def test_harness_blank_screen_fails_as_not_ready_and_cleans_up(tmp_path, harness, cli):
+    env, work, token = fixture(tmp_path, harness=harness)
+    tmux = tmp_path / 'bin/tmux'
+    text = tmux.read_text()
+    text = text.replace("printf '\\n❯ \\n'", "printf '\\n\\n'")
+    tmux.write_text(text)
+    result = subprocess.run([
+        '/bin/bash', str(SPAWN), '--pre-registered', 'HarnessChild',
+        '--child-token-file', str(token), '--harness', harness, '--backend', 'strata',
+        '--model', 'formal-model', '--standalone', '', str(work),
+    ], env=env, cwd=ROOT, capture_output=True, text=True, timeout=45)
+    assert result.returncode != 0
+    assert f'[launch-failure] code=not_ready cli={cli}' in result.stderr
+    assert f'{cli} did not draw its screen within ' in result.stderr
+    log = Path(env['FAKE_TMUX_LOG']).read_text()
+    assert 'kill-session' in log
+    assert not Path(env['FAKE_TMUX_ALIVE']).exists()
+    assert not (Path(env['AGENTSTACK_RUNTIME_DIR']) / 'child-agents/.HarnessChild.registration-pending.json').exists()
+    assert 'cleanup unconfirmed' in result.stderr
+
+
+def test_harness_waits_for_first_drawn_output_before_ready(tmp_path):
+    env, work, token = fixture(tmp_path, harness='dsh')
+    count = tmp_path / 'captures'
+    tmux = tmp_path / 'bin/tmux'
+    text = tmux.read_text()
+    text = text.replace(
+        "printf '\\n❯ \\n'",
+        f"n=$(cat {shlex.quote(str(count))} 2>/dev/null || echo 0); n=$((n+1)); printf '%s' \"$n\" > {shlex.quote(str(count))}; "
+        "if (( n < 3 )); then printf '\\n\\n'; else printf 'loading...\\n'; fi",
+    )
+    tmux.write_text(text)
+    result = subprocess.run([
+        '/bin/bash', str(SPAWN), '--pre-registered', 'HarnessChild',
+        '--child-token-file', str(token), '--harness', 'dsh', '--backend', 'strata',
+        '--model', 'formal-model', '--standalone', '', str(work),
+    ], env=env, cwd=ROOT, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == 'HarnessChild'
+    assert int(count.read_text()) >= 3
+
+
+def test_harness_long_checkout_keeps_full_startup_wait(tmp_path):
+    text = SPAWN.read_text()
+    start = text.index('start_harness_child() {')
+    func = text[start:text.index('\n# A normal close', start)]
+    assert 'SPAWN_STARTUP_SECONDS=$SECONDS' in text
+    counter = tmp_path / 'captures'
+    script = func + f'''
+CHILD_NAME=LongChild
+HARNESS=dsh
+HARNESS_STATE={shlex.quote(str(tmp_path))}
+WORK_DIR={shlex.quote(str(tmp_path))}
+PARENT_NAME=P
+STANDALONE=true
+EMBED_TASK=false
+TASK=""
+CHILD_TOOLS_SPEC=""
+CODEX_EFFORT=""
+HARNESS_HELPER_MODEL=""
+HARNESS_WEB_SEARCH=""
+DSH_APPROVAL_MODE=""
+HARNESS_URL_INDEX=""
+HARNESS_URL_KEY=""
+HARNESS_HELPER=true
+PRE_REGISTERED=""
+CHILD_STATE_DIR={shlex.quote(str(tmp_path))}
+CHILD_REGISTRATION_GENERATION=00000000000000000000000000000000
+TMUX_ENV_ARGS=()
+AGENTSTACK_MANAGED_SPAWN_CONFIG=""
+AGENTSTACK_PYTHON=fake_py
+child_tools_prompt_block() {{ :; }}
+ensure_child_proxy_parent() {{ :; }}
+write_child_mcp_config() {{ echo {shlex.quote(str(tmp_path / "mcp.json"))}; }}
+launch_failure() {{ echo "[launch-failure] $*"; }}
+fake_py() {{ printf "%s\\ntrue\\n" {shlex.quote(str(tmp_path))}; }}
+sleep() {{ :; }}
+tmux() {{
+    case "$1" in
+        new-session|has-session) return 0 ;;
+        capture-pane)
+            n=$(cat {shlex.quote(str(counter))} 2>/dev/null || echo 0)
+            n=$((n + 1))
+            printf "%s" "$n" > {shlex.quote(str(counter))}
+            if (( n >= 2 )); then printf "ready\\n"; else printf "\\n"; fi
+            return 0 ;;
+    esac
+}}
+SECONDS=120
+SPAWN_STARTUP_SECONDS=120
+start_harness_child
+'''
+    result = subprocess.run(['/bin/bash', '-c', script], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert 'code=not_ready' not in result.stderr
+    assert int(counter.read_text()) >= 2
+
+
+def test_harness_not_ready_cleans_registration_reservations_and_worktree_with_mail(tmp_path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    calls = []
+
+    class MailHandler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            name = body['params']['name']
+            args = body['params']['arguments']
+            calls.append(name)
+            if name == 'release_file_reservations':
+                payload = {'released': 1}
+            elif name == 'retire_agent':
+                payload = {'status': 'retired', 'agent_name': args['agent_name'], 'project_key': args.get('project_key')}
+            elif name == 'whois':
+                payload = {'name': args['agent_name'], 'id': 1, 'retired_at': '2026-12-26T00:00:00Z'}
+            else:
+                payload = {}
+            data = json.dumps({'jsonrpc': '2.0', 'id': body.get('id'), 'result': {'structuredContent': payload}}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    httpd = ThreadingHTTPServer(('127.0.0.1', 0), MailHandler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        env, work, token = fixture(tmp_path, harness='dsh')
+        subprocess.run(['git', '-C', str(work), 'init', '-q'], check=True)
+        subprocess.run(['git', '-C', str(work), 'config', 'user.name', 'fixture'], check=True)
+        subprocess.run(['git', '-C', str(work), 'config', 'user.email', 'fixture@example.invalid'], check=True)
+        (work / 'README.md').write_text('fixture\n')
+        subprocess.run(['git', '-C', str(work), 'add', 'README.md'], check=True)
+        subprocess.run(['git', '-C', str(work), 'commit', '-qm', 'init'], check=True)
+        wt_root = tmp_path / 'worktrees'
+        wt_root.mkdir()
+        env['AGENTSTACK_WORKTREE_DIR'] = str(wt_root)
+        env['AGENTSTACK_MCP_URL'] = f'http://127.0.0.1:{httpd.server_port}/mcp'
+        env['AGENTSTACK_MAIL_HTTP_BEARER_MODE'] = 'disabled'
+        env['AGENTSTACK_MAIL_DISABLED'] = '0'
+        tmux = tmp_path / 'bin/tmux'
+        tmux.write_text(tmux.read_text().replace("printf '\\n❯ \\n'", "printf '\\n\\n'"))
+        result = subprocess.run([
+            '/bin/bash', str(SPAWN), '--pre-registered', 'HarnessChild',
+            '--child-token-file', str(token), '--harness', 'dsh', '--backend', 'strata',
+            '--model', 'formal-model', '--worktree', '--standalone', '', str(work),
+        ], env=env, cwd=ROOT, capture_output=True, text=True, timeout=45)
+        assert result.returncode != 0
+        assert '[launch-failure] code=not_ready cli=dsh' in result.stderr
+        assert 'release_file_reservations' in calls
+        assert 'retire_agent' in calls
+        assert 'whois' in calls
+        assert not Path(env['FAKE_TMUX_ALIVE']).exists()
+        assert not (wt_root / 'HarnessChild').exists()
+        assert not (Path(env['AGENTSTACK_RUNTIME_DIR']) / 'child-agents/.HarnessChild.registration-pending.json').exists()
+        branches = subprocess.check_output(['git', '-C', str(work), 'branch', '--list', 'exp/HarnessChild'], text=True)
+        assert not branches.strip()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
