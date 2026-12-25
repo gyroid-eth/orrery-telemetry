@@ -36,6 +36,7 @@ def _run(script_body: str, *, embed: bool, reply: dict, net_rows: list[dict] | N
     parts = [
         _block(html, r"function notifyTourAction\(action\)\{.*?\n\}\n"),
         _block(html, r"async function jump\(name,ev\)\{.*?\n\}\n"),
+        _block(html, r"function exitRequest\(name\)\{.*?\}\n"),
         _block(html, r"async function bulkDispatch\(kind,names,btn\)\{.*?\n\}\n"),
     ]
     if terminal_actions:
@@ -140,6 +141,13 @@ def test_bulk_resume_is_headless_when_embedded(embed, body):
 def test_bulk_exit_body_is_unchanged():
     out = _run("await bulkDispatch('exit',['LiveCurie'],btn);", embed=True, reply={"ok": True})
     assert out["calls"] == [["/api/exit", {"session": "LiveCurie"}]]
+
+
+def test_the_standalone_bulk_exit_may_wait_for_the_turn_and_says_so():
+    out = _run("await bulkDispatch('exit',['LiveCurie'],btn);", embed=False,
+               reply={"ok": True, "booked": True, "actions": ["exit-booked"]}, terminal_actions=True)
+    assert out["calls"] == [["/api/exit", {"session": "LiveCurie", "after_turn": True}]]
+    assert out["toasts"][-1] == ["▸ BULK EXIT", "Sent 1, 1 when the work is done", False]
 
 
 def test_bulk_exit_limits_inflight_requests_and_continues_after_failure():
