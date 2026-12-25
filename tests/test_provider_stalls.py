@@ -360,7 +360,8 @@ def test_capacity_in_real_pane_after_codex_wrap(tmp_path, monkeypatch, width, re
             run(["tmux", "-S", socket, "kill-server"], capture_output=True, timeout=5, env=env)
 
 
-def test_sampler_uses_shared_capture_and_session_parent(monkeypatch):
+@pytest.fixture
+def sampler_session(monkeypatch):
     from dashboard import server
     session = dict(created=101, session_id="$1", pane_pid=17)
     monkeypatch.setattr(server, "_display_tmux_identity", lambda: None)
@@ -370,11 +371,35 @@ def test_sampler_uses_shared_capture_and_session_parent(monkeypatch):
     monkeypatch.setattr(server, "_tmux_row_state", lambda *a: ("codex", "agent", True, None))
     monkeypatch.setattr(server, "_codex_registration", lambda name: dict(agent_id=2, project_key="/project"))
     monkeypatch.setattr(server, "_batched_registrations", lambda: None)
-    monkeypatch.setattr(server, "_agent_runtime", lambda *a: {})
+    monkeypatch.setattr(server, "_parent_env_memo", {})
     monkeypatch.setattr(server, "_tmux_observed", lambda argv: "PARENT_AGENT=ParentNewton\n")
+    return session
+
+
+def test_sampler_uses_shared_capture_and_session_parent(monkeypatch, sampler_session):
+    from dashboard import server
+    monkeypatch.setattr(server, "_agent_runtime", lambda *a: {})
     monkeypatch.setattr(server, "_provider_captures", {"ChildCurie": ("101:$1", 10, stalls.classify(CAPACITY))})
     rows = server._provider_stall_samples()
     assert rows == [sample(10)]
+
+
+@pytest.mark.parametrize("change", [{"server_pid": "24"}, {"pane_pid": 18}])
+def test_sampler_discards_old_capture_after_same_second_replacement(monkeypatch, sampler_session, change):
+    from dashboard import server
+    screens = iter([CAPACITY, WORK])
+    for cache in ("_rt_cache", "_provider_captures", "_human_wait_captures", "_NATIVE_CONTEXT_CACHE"):
+        monkeypatch.setattr(server, cache, {})
+    monkeypatch.setattr(server, "_runtime_screen", lambda *a: next(screens))
+    sampler_session["server_pid"] = "23"
+    [first] = server._provider_stall_samples()
+    assert first["evidence"]["state"] == "capacity"
+    assert server._provider_stall_samples() == [first]
+    sampler_session.update(change)
+    server._prune_runtime_cache({"ChildCurie": sampler_session})
+    [current] = server._provider_stall_samples()
+    assert current["evidence"]["state"] == "work"
+    assert not server._provider_capacity_now("ChildCurie", sampler_session)
 
 
 def test_sampler_uses_only_witnessed_panes_from_an_incomplete_inventory(monkeypatch):
