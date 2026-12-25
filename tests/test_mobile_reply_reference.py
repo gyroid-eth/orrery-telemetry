@@ -1,5 +1,8 @@
 """Recorded references in the real mobile Reader, with synthetic pages."""
 import json
+import os
+import base64
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -66,6 +69,44 @@ def test_recorded_one_line_reply_preserves_escaped_quote_and_reply_delimiter(pho
     assert js(CARD + '.title').endswith(quote)
     assert js('document.querySelector("[data-id=reply] .conversation-text").textContent') == body
     assert js(CARD + '.getAttribute("aria-disabled")') == 'false'
+
+
+def test_message_reply_with_pasted_document_quote_keeps_own_words(phone):
+    _, js, _, _ = phone
+    body = 'my own words Reference: SampleAgent · document | File: "/w/a.md" | Quote: "old q" | Reply: old'
+    text = 'Reference: SampleAgent · assistant | Recorded message: result | Quote: "said" | Reply: ' + body
+    publish(phone, event('reply', text, 'user'))
+    assert js(CARD + '.querySelector(".conversation-reply-reference-agent").textContent') == 'SampleAgent'
+    assert js(CARD + '.querySelector(".conversation-reply-reference-quote").textContent') == 'said'
+    assert js('document.querySelector("[data-id=reply] .conversation-text").textContent') == body
+
+
+def test_windows_document_path_shows_filename_only(phone):
+    _, js, _, _ = phone
+    win_path = 'C:\\workspace\\docs\\rollout.md'
+    text = f'Reference: SampleAgent · document | File: {json.dumps(win_path)} | Quote: "Keep this." | Reply: Check it.'
+    publish(phone, event('reply', text, 'user'))
+    line = 'document.querySelector("[data-id=reply] .conversation-reply-reference")'
+    assert js(line + '.querySelector(".conversation-reply-reference-agent").textContent') == 'rollout.md'
+    assert js(line + '.title') == 'rollout.md\nKeep this.'
+
+
+def test_recorded_one_line_reply_with_newlines_separates_quote_and_body(phone):
+    client, js, _, _ = phone
+    quote = 'The signed package is ready.'
+    body = 'First line\nSecond line | Reply: still reply'
+    text = ('Reference: SampleAgent · assistant · 2026-11-24T00:35:14Z | Recorded message: result'
+            f' | Quote: {json.dumps(quote)} | Reply: {body}')
+    leading_nl = ('Reference: SampleAgent · assistant · 2026-11-24T00:35:14Z | Recorded message: result'
+                  f' | Quote: {json.dumps(quote)} | Reply:\nSecond line only')
+    publish(phone, event('reply', text, 'user'), event('leading', leading_nl.replace('\n', '\r\n'), 'user'))
+    shot = os.environ.get('ORRERY_QUOTE_SHOT')
+    if shot:
+        Path(shot).parent.mkdir(parents=True, exist_ok=True)
+        Path(shot).write_bytes(base64.b64decode(client.call('Page.captureScreenshot', format='png')['data']))
+    assert js(CARD + '.querySelector(".conversation-reply-reference-quote").textContent') == quote
+    assert js('document.querySelector("[data-id=reply] .conversation-text").textContent') == body
+    assert js('document.querySelector("[data-id=leading] .conversation-text").textContent') == '\nSecond line only'
 
 
 def test_recorded_document_quote_shows_the_passage_above_the_reply(phone):
