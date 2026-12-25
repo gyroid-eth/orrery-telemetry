@@ -293,7 +293,7 @@ def test_the_cockpit_reads_one_stickers_file_and_no_question(tmp_path, monkeypat
     from test_peer_relay_bridge import _make_bridge_stack, _teardown_bridge_stack, _http_req
     stack = _make_bridge_stack(tmp_path, monkeypatch)
     row = dict(origin_instance='a'*32, revision=11, name='Example', key='b'*32, question='Private question',
-               detail='Private detail', created=1, color='gold', file=dict(label='plan.md', ref='c'*32))
+               detail='Private detail', created=1, color='gold', file=dict(label='plan.md', ref='c'*32, note='Vault/plan.md'))
     page = json.dumps(dict(status=200, revision=11, count=2, writable=True,
                            items=[row, dict(row, revision=10, file=None)])).encode()
     answer, asked = [200, 'application/json', page, {}, None], []

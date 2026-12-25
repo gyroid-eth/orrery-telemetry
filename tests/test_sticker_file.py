@@ -192,6 +192,29 @@ def test_phone_reads_only_an_open_stickers_file(phone):
     assert len(phone.cockpit.asked) == asked
 
 
+def test_only_a_vault_note_names_its_place(phone):
+    vault = phone.root/'private/研究 Vault'
+    (vault/'.obsidian').mkdir(parents=True)
+    (vault/'日誌').mkdir()
+    def place(file):
+        with sqlite3.connect(phone.path) as db:
+            db.execute('UPDATE sticker_requests SET file=?', (str(file),))
+        row = phone.item()
+        assert 'note' not in row and row['file']['label'] == file.name
+        return row['file'].get('note')
+    add(phone.path, phone.actor, '/example/first.md')
+    assert place(vault/'日誌/plan 1.md') == '研究 Vault/日誌/plan 1.md'
+    assert place(vault/'README.MD') == '研究 Vault/README.MD'
+    # The nearest vault: less of the path leaves.
+    (vault/'日誌/.obsidian').mkdir()
+    assert place(vault/'日誌/plan 1.md') == '日誌/plan 1.md'
+    for file in (vault/'chart.png', phone.root/'private/loose.md', vault/'../loose.md'):
+        assert place(file) is None
+    with server._db() as db:
+        db.row_factory = sqlite3.Row
+        assert not {'file', 'note'} & set(notes.page(db, summary=True)['items'][0])
+
+
 @pytest.mark.parametrize('name,exists,error', [
     ('gone.md', False, 'preview_not_found'), ('big.md', True, 'preview_text_too_large'),
     ('sample.zip', True, 'preview_not_text')])
