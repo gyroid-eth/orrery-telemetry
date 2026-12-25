@@ -409,8 +409,11 @@ def test_cutover_rebinds_consumed_signal_lease(monkeypatch, layout):
                                 mail_instance_id="fixture-instance"),
             mail_instance=lambda: "fixture-instance",
         )
+        # 106 is the fixture's signal-less dead_letter row; reconcile_absent clears
+        # absent dead_letter rows across signal generations, while leased 105
+        # still requires the rebound active_generation.
         assert manager.reconcile_absent(keys[1], "Beta", [], signal_generation=active_generation) == (
-            [105] if rebound else [])
+            [105, 106] if rebound else [106])
         assert query(active.delivery, state)[0][::2] == ("delivered" if rebound else "leased", 3)
 
 
