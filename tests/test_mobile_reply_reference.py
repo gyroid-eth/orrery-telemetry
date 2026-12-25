@@ -245,9 +245,7 @@ def test_jump_remains_highlighted_briefly_with_reduced_motion(phone):
 
 @pytest.mark.parametrize('theme', ['dark', 'light'])
 def test_user_bubble_text_aligns_at_start_while_bubble_stays_right(phone, theme):
-    import base64, os
-    from pathlib import Path
-    client, js, _, _ = phone
+    _, js, _, _ = phone
     if theme == 'light':
         js("document.getElementById('mobile-theme').click()")
     numbered = '1. First check\n2. Second longer check with English and 日本語\n3. Done'
@@ -255,13 +253,6 @@ def test_user_bubble_text_aligns_at_start_while_bubble_stays_right(phone, theme)
             event('short', '了解', 'user'),
             event('list', numbered, 'user'),
             event('reply', reply('result', 'The signed package is ready.', '1. OK\n2. Next step'), 'user'))
-    shot_dir = os.environ.get('ORRERY_BUBBLE_SHOTS')
-    if shot_dir:
-        js("document.fonts.ready.then(()=>true)")
-        Path(shot_dir).mkdir(parents=True, exist_ok=True)
-        tag = os.environ.get('ORRERY_BUBBLE_TAG', 'after')
-        (Path(shot_dir) / f'mobile-{theme}-{tag}.png').write_bytes(
-            base64.b64decode(client.call('Page.captureScreenshot', format='png')['data']))
     assert js("getComputedStyle(document.querySelector('[data-id=short]')).textAlign") == 'start'
     assert js("getComputedStyle(document.querySelector('[data-id=list]')).textAlign") == 'start'
     assert js("getComputedStyle(document.querySelector('[data-id=reply] .conversation-reference-body')).textAlign") == 'start'
