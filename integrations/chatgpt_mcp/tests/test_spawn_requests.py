@@ -1,4 +1,4 @@
-"""Check registered launches against a private Dashboard. Every POST must be a dry run; no reply may name the folder."""
+"""Check registered launches against a private Dashboard. Only an approved launch may start; no reply may name the folder."""
 from contextlib import closing
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,7 +29,8 @@ SHOWN = [{'launch': 'docs', 'provider': 'codex', 'model': 'gpt-5.6-sol'},
 def dashboard(tmp_path):
     """Answer like the real routes, including the folder in every spawn answer, and keep what was posted."""
     folder = f'{tmp_path.resolve()}/{FOLDER}'
-    state = SimpleNamespace(posts=[], version=dict(LEGACY_INSTANCE), folder=folder, status=200, answer={
+    state = SimpleNamespace(posts=[], launched=[], approved=[], launch=(200, {'ok': True, 'pending': True, 'child_name': 'SunnyCurie', 'dir': folder}),
+                            before_answer=lambda: None, version=dict(LEGACY_INSTANCE), folder=folder, status=200, answer={
         'ok': True, 'dry_run': True, 'dir': folder, 'argv': ['/spawn_child.sh', folder], 'launcher_env': {'HOME': folder}})
 
     class Api(BaseHTTPRequestHandler):
@@ -45,9 +46,13 @@ def dashboard(tmp_path):
 
         def do_POST(self):
             assert (self.path, self.headers['Content-Type']) == ('/api/spawn', 'application/json')
-            state.posts.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
-            if state.status:
-                self.reply(state.status, state.answer)
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            checked = body['dry_run'] is True
+            (state.posts if checked else state.launched).append(body)
+            status, answer = (state.status, state.answer) if checked else state.launch
+            state.before_answer()
+            if status:
+                self.reply(status, answer)
 
         def log_message(self, *args):
             pass
@@ -57,7 +62,7 @@ def dashboard(tmp_path):
         state.url = f'http://127.0.0.1:{service.server_address[1]}'
         yield state
         service.shutdown()
-    assert all(body['dry_run'] is True for body in state.posts)
+    assert state.launched == state.approved
 
 
 def register(path, folder, **review):
@@ -88,7 +93,7 @@ def adapter(tmp_path, dashboard):
 
 
 def test_preview_checks_the_registered_launch_and_records_it(adapter, dashboard):
-    assert adapter.call('orrery_status', {})['spawn_authority'] == {'launches': SHOWN, 'approval_mode': 'check_only'}
+    assert adapter.call('orrery_status', {})['spawn_authority'] == {'launches': SHOWN, 'approval_mode': 'terminal_on_this_computer'}
     preview = adapter.call('orrery_spawn_preview', PREVIEW)
     assert preview == {'status': 'previewed', **SHOWN[1], 'expires_at': preview['expires_at'], 'task': TASK, 'note': NOTE}
     assert dashboard.posts == [{'dir': dashboard.folder, 'provider': 'claude', 'model': 'claude-sonnet-5-5',
@@ -122,7 +127,7 @@ def test_no_tool_name_starts_a_recorded_request(adapter, dashboard):
             adapter.gateway.spawn.invoke(name, args)
         assert refused.value.code == 'unknown_tool'
     assert [tool['name'] for tool in adapter.rpc('tools/list')['tools']][3:] == ['orrery_spawn_preview', 'orrery_spawn_status']
-    assert adapter.gateway.spawn._record(digest('one')) == record and len(dashboard.posts) == 1
+    assert adapter.gateway.spawn._record(digest('one')) == record and not hasattr(adapter.gateway.spawn, 'send')
 
 
 @pytest.mark.parametrize('change,code', [
@@ -173,6 +178,65 @@ def test_a_request_expires_after_ten_minutes(adapter, dashboard, monkeypatch):
         assert adapter.call('orrery_spawn_status', {'idempotency_key': 'one'})['status'] == status
         assert adapter.call('orrery_spawn_preview', PREVIEW)['status'] == status
     assert len(dashboard.posts) == 1
+
+
+def test_only_a_request_that_expired_unapproved_is_removed(adapter, monkeypatch):
+    clock = SimpleNamespace(time=lambda: clock.now, now=1000)
+    monkeypatch.setattr(message_requests, 'time', clock)
+
+    def status(key):
+        return adapter.call('orrery_spawn_status', {'idempotency_key': key})
+
+    approved = {'starting': ('sending', None), 'unsure': ('unknown', None),
+                'started': ('accepted', {'agent': 'SunnyCurie'}), 'refused': ('accepted', {'reason': 'agent_name'})}
+    for key in ('ignored', *approved):
+        adapter.call('orrery_spawn_preview', {**PREVIEW, 'idempotency_key': key, 'task': f'task of {key}'})
+    state = adapter.gateway.spawn.state
+    with state.transaction() as db:
+        for key, (value, receipt) in approved.items():
+            state.put(db, digest(key), {**state.get(db, digest(key)), 'state': value, 'receipt': receipt})
+    kept = {key: status(key) for key in approved}
+    assert [row['status'] for row in kept.values()] == ['unknown', 'unknown', 'accepted', 'refused']
+    for clock.now, key, seen in ((1599, 'valid', 'previewed'), (1600, 'new', 'expired')):
+        assert status('ignored')['status'] == seen
+        adapter.call('orrery_spawn_preview', {**PREVIEW, 'idempotency_key': key})
+    assert status('ignored')['error']['code'] == 'not_found' and status('valid')['status'] == 'previewed'
+    assert {key: status(key) for key in approved} == kept
+    saved = state.path.read_bytes()
+    assert b'task of ignored' not in saved and b'task of starting' in saved
+
+
+def test_only_twenty_requests_wait_for_the_person(adapter, dashboard, monkeypatch):
+    def ask(key):
+        return adapter.call('orrery_spawn_preview', {**PREVIEW, 'idempotency_key': key})
+
+    assert [ask(f'key-{number}')['status'] for number in range(20)] == ['previewed'] * 20
+    assert ask('more')['error']['code'] == 'spawn_queue_full' and ask('key-0')['status'] == 'previewed'
+    assert adapter.call('orrery_spawn_status', {'idempotency_key': 'more'})['error']['code'] == 'not_found'
+    # One that was approved no longer waits, and neither do the ones made for an earlier registration.
+    state = adapter.gateway.spawn.state
+    with state.transaction() as db:
+        state.put(db, digest('key-0'), {**state.get(db, digest('key-0')), 'state': 'sending'})
+    assert ask('more')['status'] == 'previewed' and ask('again')['error']['code'] == 'spawn_queue_full'
+    register(adapter.profile, dashboard.folder, model='claude-opus-5-5')
+    adapter.gateway = adapter.start()
+    assert ask('again')['status'] == 'previewed'
+    monkeypatch.setattr(message_requests, 'MAX_INTENTS', 22)
+    assert ask('last')['error']['code'] == 'spawn_ledger_full'
+
+
+def test_a_clock_that_moved_back_removes_nothing_and_does_not_raise_the_limit(adapter, monkeypatch):
+    clock = SimpleNamespace(time=lambda: clock.now, now=1000)
+    monkeypatch.setattr(message_requests, 'time', clock)
+
+    def ask(key):
+        return adapter.call('orrery_spawn_preview', {**PREVIEW, 'idempotency_key': key})
+
+    assert [ask(f'key-{number}')['status'] for number in range(19)] == ['previewed'] * 19
+    clock.now = 999
+    assert ask('back')['status'] == 'previewed' and ask('more')['error']['code'] == 'spawn_queue_full'
+    clock.now = 1000
+    assert adapter.call('orrery_spawn_status', {'idempotency_key': 'key-0'})['status'] == 'previewed'
 
 
 def test_a_changed_registration_needs_a_restart_and_a_new_request(adapter, dashboard):
@@ -258,7 +322,7 @@ def test_launch_checks_leave_the_send_tools_as_they_were(mail, dashboard, tmp_pa
     with closing(BundledGateway(config, sender, reads, launches)) as gateway:
         tools = ask(gateway, 'tools/list')['tools']
         assert tools[:-2] == [*reading, *sending] and [tool['name'] for tool in tools[-2:]] == ['orrery_spawn_preview', 'orrery_spawn_status']
-        assert ask(gateway, 'initialize')['instructions'] == f'{announced} Bundled launch checks are explicitly enabled. {NOTE}'
+        assert ask(gateway, 'initialize')['instructions'] == f'{announced} Bundled launch requests are explicitly enabled. {NOTE}'
         both = ask(gateway, 'tools/call', name='orrery_status', arguments={})['structuredContent']
         assert both.pop('spawn_authority')['launches'] == SHOWN and both == alone
         assert ask(gateway, 'tools/call', name='orrery_spawn_preview', arguments=PREVIEW)['structuredContent']['status'] == 'previewed'

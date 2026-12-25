@@ -1132,6 +1132,68 @@ def test_spawn_directory_search_http_preserves_browsing(monkeypatch, tmp_path):
         httpd.server_close()
 
 
+def test_chatgpt_request_starts_once_after_approval(monkeypatch, tmp_path):
+    """The optional MCP adapter's check and approved launch, sent to the real route; Mail and the launcher are replaced."""
+    monkeypatch.syspath_prepend(pathlib.Path(__file__).resolve().parents[1] / "integrations/chatgpt_mcp/src")
+    from orrery_chatgpt_mcp.spawn_approve import Approval
+    from orrery_chatgpt_mcp.spawn_requests import SpawnDashboard
+    launcher = tmp_path / "spawn_child.sh"
+    launcher.write_text("#!/bin/bash\n")
+    launcher.chmod(0o755)
+    project = tmp_path / "project"
+    project.mkdir()
+    registered, launched = [], []
+
+    def mcp(method, args, timeout=15):
+        registered.extend([args] if method == "register_agent" else [])
+        return {"ok": True, "data": {"id": 73, "name": "QuietCurie", "registration_token": "tok"} if method == "register_agent" else {}}
+
+    def popen(args, **kwargs):
+        launched.append((args, kwargs["env"].get("PARENT_AGENT")))
+        return type("Process", (), {"wait": lambda self, timeout=None: 0})()
+
+    _set_annotation_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "SPAWN_SCRIPT", str(launcher))
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(server, "HERE", str(tmp_path))
+    monkeypatch.setattr(server, "_project_key", lambda: "/project")
+    monkeypatch.setattr(server, "_suggest_any_spawn_name", lambda: "QuietCurie")
+    monkeypatch.setattr(server, "_spawn_name_status", lambda _: "available")
+    monkeypatch.setattr(server, "_mcp_call", mcp)
+    monkeypatch.setattr(server.subprocess, "Popen", popen)
+    monkeypatch.setattr(server.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 0})())
+    monkeypatch.setattr(server, "_tmux_run", lambda *a, **k: subprocess.CompletedProcess([], 0))
+    monkeypatch.setenv("AGENTSTACK_SPAWN_ROOTS", str(tmp_path))
+    monkeypatch.setenv("PARENT_AGENT", "SomeoneElse")
+    registration = tmp_path / "launches.json"
+    registration.write_text(json.dumps({"kind": "orrery-mcp-spawn-v1", "launches": {
+        "docs": {"dir": str(project), "provider": "claude", "model": "claude-opus-5-5"}}}))
+    registration.chmod(0o600)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    thread = threading.Thread(target=httpd.serve_forever, args=(.01,), daemon=True)
+    thread.start()
+    try:
+        approval = Approval(registration, tmp_path / "state", SpawnDashboard(f"http://127.0.0.1:{httpd.server_port}"))
+        request = {"idempotency_key": "one", "launch": "docs", "task": "x" * 4000}
+        assert approval.invoke("orrery_spawn_preview", request)["status"] == "previewed"
+        assert registered == launched == []
+        [(key, record)] = approval.waiting()
+        for _ in range(2):
+            result = approval.commit(key, record["preview_id"], record["content_digest"])
+            assert (result["status"], result["agent"]) == ("accepted", "QuietCurie")
+        assert approval.waiting() == [] and len(registered) == 1
+        [(args, parent)] = launched
+        assert parent is None and "--standalone" in args and args[-2:] == ["x" * 4000, str(project)]
+        deadline = time.monotonic() + 5
+        while server.spawn_launch_status("QuietCurie")["state"] == "launching" and time.monotonic() < deadline:
+            threading.Event().wait(.01)
+        assert server.spawn_launch_status("QuietCurie")["state"] == "ready"
+    finally:
+        httpd.shutdown()
+        thread.join()
+        httpd.server_close()
+
+
 def test_async_spawn_returns_pending_and_settles_in_the_background(monkeypatch, tmp_path):
     """The page closes its modal at once; the verdict arrives via spawn-status."""
     import threading as _threading

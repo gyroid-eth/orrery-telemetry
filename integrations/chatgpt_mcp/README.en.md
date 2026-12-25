@@ -18,7 +18,7 @@ The group and the task description are not returned even with this setting.
 
 To send to bundled Mail in project or instance scope, see [Send MCP instructions to bundled ORRERY Mail](BUNDLED_MESSAGES.en.md).
 
-To let ChatGPT check a registered launch and record it as a request, see [Check a registered launch over MCP](BUNDLED_LAUNCHES.en.md). In this version a recorded request only expires after ten minutes; no agent is started.
+To request a registered launch from ChatGPT and approve it in a local terminal, see [Request a launch and approve it](BUNDLED_LAUNCHES.en.md).
 
 For manual setup of OpenAI dot integration, see the [dot commander guide](../../docs/dot-commander.en.md).
 
