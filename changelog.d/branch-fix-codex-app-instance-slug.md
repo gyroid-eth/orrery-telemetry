@@ -1,1 +1,1 @@
-- instance scope の見張りで、cutover 前の legacy `project_key` を持つ Codex アプリ登録の合図が canonical project slug の folder に届いても、`local.json` の `internal_keys` と照合して保持するように修正
+- Mail の見張りの `codex_app_signal_owner` から project slug の照合（`AGENTSTACK_PROJECT_SLUG`・`local.json`・`project_key` 比較）を外し、Codex アプリの登録名だけを見るシンプルな形に簡略化（Bridge 側が自分の slug の folder のみを読むため、別 project の誤起動は起きない）

@@ -72,9 +72,8 @@ os.execv({tmux!r},[{tmux!r},*sys.argv[1:]])
             return path
         def run():
             run_env = {**env}
-            for key in ("AGENTSTACK_CODEX_APP_RUNTIME_DIR", "AGENTSTACK_PROJECT_SLUG"):
-                if key in os.environ:
-                    run_env[key] = os.environ[key]
+            if "AGENTSTACK_CODEX_APP_RUNTIME_DIR" in os.environ:
+                run_env["AGENTSTACK_CODEX_APP_RUNTIME_DIR"] = os.environ["AGENTSTACK_CODEX_APP_RUNTIME_DIR"]
             result=subprocess.run(['/bin/bash',str(runner)],env=run_env,capture_output=True,text=True,timeout=60)
             assert result.returncode==0,result.stdout+result.stderr
             return result
@@ -475,41 +474,8 @@ def test_codex_app_signal_survives_watcher_before_bridge(watcher, bridge_up, mon
             assert state["AppAgent:43"]["last_result"] == "session_not_found"
 
 
-def test_codex_app_signal_honors_project_slug_override(watcher, monkeypatch):
-    signal, run, runtime, _failure, _tmux = watcher
-    with tempfile.TemporaryDirectory(prefix="ocab-", dir="/tmp") as app_dir:
-        app_runtime = Path(app_dir)
-        monkeypatch.setenv("AGENTSTACK_CODEX_APP_RUNTIME_DIR", str(app_runtime))
-        monkeypatch.setenv("AGENTSTACK_PROJECT_SLUG", "fixture")
-        # binding.project_key slugifies to "other-workspace", not "fixture".
-        _write_codex_app_binding(app_runtime, "AppAgent", "/other/workspace")
-        close_sock = _start_fake_bridge_socket(app_runtime)
-        try:
-            pending = signal("AppAgent", 44)
-            output = run().stdout
-            assert pending.exists(), output
-            state = json.loads((runtime / "notify-state.json").read_text())
-            assert state["AppAgent:44"]["last_result"] == "codex_app_bridge"
-            assert state["AppAgent:44"].get("terminal") is True
-        finally:
-            close_sock()
-
-
-def test_codex_app_other_project_binding_does_not_keep_signal(watcher, monkeypatch):
-    signal, run, runtime, _failure, _tmux = watcher
-    with tempfile.TemporaryDirectory(prefix="ocab-", dir="/tmp") as app_dir:
-        app_runtime = Path(app_dir)
-        monkeypatch.setenv("AGENTSTACK_CODEX_APP_RUNTIME_DIR", str(app_runtime))
-        _write_codex_app_binding(app_runtime, "AppAgent", "/other-project")
-        pending = signal("AppAgent", 50)
-        run()
-        assert not pending.exists()
-        state = json.loads((runtime / "notify-state.json").read_text())
-        assert state["AppAgent:50"]["last_result"] == "session_not_found"
-        assert state["AppAgent:50"]["terminal"] is True
-
-
-def test_codex_app_mail_wake_end_to_end(watcher, monkeypatch):
+@pytest.mark.parametrize("binding_project_key", ["/fixture", "/legacy/workspace"])
+def test_codex_app_mail_wake_end_to_end(watcher, monkeypatch, binding_project_key):
     """Real IdentityStore + emit_notification_signal -> watcher -> WakeCoordinator -> 1 wake & removed."""
     import asyncio
     from datetime import datetime, timezone
@@ -536,7 +502,7 @@ def test_codex_app_mail_wake_end_to_end(watcher, monkeypatch):
                 session_id="session-AppAgent",
                 agent_id=None,
                 agent_name="AppAgent",
-                project_key="/fixture",
+                project_key=binding_project_key,
                 now="2026-12-25T00:00:00Z",
             )
         )
@@ -602,54 +568,23 @@ def test_codex_app_mail_wake_end_to_end(watcher, monkeypatch):
                 app_runtime / "delivery.sqlite3",
                 clock=lambda: datetime(2026, 12, 25, 0, 1, tzinfo=timezone.utc),
             )
+            # Mirror BridgeDaemon._new_wake_coordinator(): in instance scope,
+            # legacy bindings still read signals from the canonical project slug.
+            canonical = "/fixture" if binding_project_key != "/fixture" else None
             coordinator = WakeCoordinator(
                 delivery,
                 identities,
                 snapshots,
                 FakeAdapter(),
                 signals_dir=signals_dir,
-                project_slug=_project_slug,
+                project_slug=lambda pk: _project_slug(canonical or pk),
                 policy=WakePolicy(coalesce_seconds=0),
                 monotonic=lambda: 10.0,
             )
             coordinator.tick(identities.list_bindings())
-            assert wake_calls == [("session-AppAgent", [45], "/fixture")]
+            assert wake_calls == [("session-AppAgent", [45], binding_project_key)]
             coordinator.tick(identities.list_bindings())
             assert not pending.exists()
-            assert wake_calls == [("session-AppAgent", [45], "/fixture")]
+            assert wake_calls == [("session-AppAgent", [45], binding_project_key)]
         finally:
             close_sock()
-
-
-def test_codex_app_instance_scope_matches_canonical_slug_for_legacy_binding(watcher, monkeypatch):
-    """Cutover leaves env.sh AGENTSTACK_PROJECT_KEY on a legacy alias while Mail signals use canonical."""
-    signal, run, runtime, _failure, _tmux = watcher
-    install = runtime.parent
-    conn = install / "connections"
-    conn.mkdir(mode=0o700, exist_ok=True)
-    (conn / "local.json").write_text(json.dumps({
-        "kind": "orrery-mail-connection-v1",
-        "scope_mode": "instance",
-        "canonical_project_key": "/fixture",
-        "legacy_project_keys": ["/legacy/workspace"],
-        "expected_server_instance_id": "inst-1",
-    }), encoding="utf-8")
-    with tempfile.TemporaryDirectory(prefix="ocab-", dir="/tmp") as app_dir:
-        app_runtime = Path(app_dir)
-        monkeypatch.setenv("AGENTSTACK_CODEX_APP_RUNTIME_DIR", str(app_runtime))
-        legacy_binding = _write_codex_app_binding(app_runtime, "LegacyApp", "/legacy/workspace")
-        _write_codex_app_binding(app_runtime, "ForeignApp", "/unrelated/workspace")
-        close_sock = _start_fake_bridge_socket(app_runtime)
-        try:
-            kept = signal("LegacyApp", 46)
-            dropped = signal("ForeignApp", 47)
-            output = run().stdout
-            assert kept.exists(), output
-            assert not dropped.exists(), output
-            state = json.loads((runtime / "notify-state.json").read_text())
-            assert state["LegacyApp:46"]["last_result"] == "codex_app_bridge"
-            assert state["LegacyApp:46"].get("terminal") is True
-            assert state["ForeignApp:47"]["last_result"] == "session_not_found"
-        finally:
-            close_sock()
-            legacy_binding.unlink(missing_ok=True)
