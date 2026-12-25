@@ -102,6 +102,7 @@ fi
 # expire first or the periodic scan can start a duplicate bot delivery.
 LEASE_TTL=$((HEADLESS_REPLY_TIMEOUT + 30))
 PERSISTENT_DELIVER="${AGENTSTACK_PERSISTENT_DELIVER:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/agentstack-persistent-deliver}"
+CODEX_APP_RUNTIME_DIR="${AGENTSTACK_CODEX_APP_RUNTIME_DIR:-$STATE_DIR/codex-app}"
 GEMINI_INTERACTIVE_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gemini_interactive.py"
 # 配送と整理で「同じ通知」の判定を共有する。watcher と同じ hooks に置き、
 # 部分的なコピーで動かす試験では cwd の hooks/ からも探す。
@@ -226,6 +227,83 @@ try:
         path.unlink()
 except FileNotFoundError:
     pass
+PY
+}
+
+# Return running, stopped or absent for a signal without a tmux session.
+# A Codex App binding owns the signal even while its Bridge is down.
+codex_app_signal_owner() {
+    python3 - "$CODEX_APP_RUNTIME_DIR" "$1" "$2" "${AGENTSTACK_PROJECT_SLUG:-}" <<'PY'
+import json
+import os
+import re
+import socket
+import stat
+import sys
+from pathlib import Path
+
+runtime = Path(sys.argv[1]).expanduser()
+signal_path = Path(sys.argv[2])
+agent_name = sys.argv[3]
+slug_override = sys.argv[4].strip()
+
+def project_slug(value):
+    return re.sub(r"[^a-z0-9]+", "-", str(value).strip().lower()).strip("-") or "project"
+
+sig_slug = ""
+if signal_path.parent.name == agent_name and signal_path.parent.parent.name == "agents":
+    if signal_path.parent.parent.parent.parent.name == "projects":
+        sig_slug = signal_path.parent.parent.parent.name
+elif signal_path.parent.name == "agents" and signal_path.name == f"{agent_name}.signal":
+    if signal_path.parent.parent.parent.name == "projects":
+        sig_slug = signal_path.parent.parent.name
+
+bindings = runtime / "bindings"
+matched = False
+try:
+    for path in bindings.glob("*.json"):
+        try:
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+                continue
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        if (not isinstance(record, dict)
+                or record.get("schema_version") != 1
+                or record.get("surface") != "codex-app"
+                or record.get("program") != "codex-app"
+                or record.get("agent_name") != agent_name):
+            continue
+        project_key = record.get("project_key")
+        if not isinstance(project_key, str) or not project_key:
+            continue
+        allowed = {project_slug(project_key)}
+        if slug_override:
+            allowed.add(slug_override)
+        if sig_slug and sig_slug not in allowed:
+            continue
+        matched = True
+        break
+except OSError:
+    matched = False
+
+if not matched:
+    print("absent")
+    raise SystemExit(0)
+
+sock_path = runtime / "bridge.sock"
+try:
+    info = sock_path.lstat()
+    if not stat.S_ISSOCK(info.st_mode):
+        print("stopped")
+        raise SystemExit(0)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.2)
+        sock.connect(os.fspath(sock_path))
+    print("running")
+except OSError:
+    print("stopped")
 PY
 }
 
@@ -940,8 +1018,18 @@ deliver_worker() {
         if ! sessions=$(run_to "$TMUX_TIMEOUT" tmux list-sessions -F '#{session_name}' 2>/dev/null); then
             state_mark_result "$agent_name" "$msg_key" "session_lookup_failed" "watcher" "session_lookup_failed"
         elif ! grep -Fxq -- "$session_name" <<< "$sessions"; then
-            discard_absent_signal "$signal_file" "$signal_identity"
-            state_mark_result "$agent_name" "$msg_key" "session_not_found" "watcher"
+            local codex_app_state="absent"
+            codex_app_state=$(codex_app_signal_owner "$signal_file" "$agent_name") || codex_app_state="absent"
+            if [[ "$codex_app_state" == "running" ]]; then
+                state_mark_result "$agent_name" "$msg_key" "codex_app_bridge" "watcher"
+                log "  Left signal for Codex App Bridge: '$agent_name'"
+            elif [[ "$codex_app_state" == "stopped" ]]; then
+                state_mark_result "$agent_name" "$msg_key" "codex_app_bridge_stopped" "watcher" "codex_app_bridge_stopped"
+                log "  Codex App Bridge is not running for '$agent_name'; keeping signal"
+            else
+                discard_absent_signal "$signal_file" "$signal_identity"
+                state_mark_result "$agent_name" "$msg_key" "session_not_found" "watcher"
+            fi
         else
             state_mark_result "$agent_name" "$msg_key" "inject_failed" "watcher" "pane_not_found"
         fi

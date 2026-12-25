@@ -71,7 +71,10 @@ os.execv({tmux!r},[{tmux!r},*sys.argv[1:]])
             path.write_text(json.dumps({'message':{'id':number,'from':'FixtureSender','subject':'fixture'}}))
             return path
         def run():
-            result=subprocess.run(['/bin/bash',str(runner)],env=env,capture_output=True,text=True,timeout=60)
+            run_env = {**env}
+            if "AGENTSTACK_CODEX_APP_RUNTIME_DIR" in os.environ:
+                run_env["AGENTSTACK_CODEX_APP_RUNTIME_DIR"] = os.environ["AGENTSTACK_CODEX_APP_RUNTIME_DIR"]
+            result=subprocess.run(['/bin/bash',str(runner)],env=run_env,capture_output=True,text=True,timeout=60)
             assert result.returncode==0,result.stdout+result.stderr
             return result
         try:
@@ -369,3 +372,114 @@ def test_a_line_break_in_the_subject_does_not_stop_delivery(watcher, subject):
     assert not pending.exists(), output
     text = json.loads(received.read_text())
     assert 'first' in text and 'second' in text and 'whole body' in text
+
+
+def _write_codex_app_binding(app_runtime, agent_name="AppAgent", project_key="/fixture"):
+    import hashlib
+    bindings = app_runtime / "bindings"
+    bindings.mkdir(parents=True, exist_ok=True)
+    external_id = f"codex:session-{agent_name}"
+    digest = hashlib.sha256(external_id.encode("utf-8")).hexdigest()
+    record = {
+        "schema_version": 1,
+        "external_id": external_id,
+        "surface": "codex-app",
+        "session_id": f"session-{agent_name}",
+        "agent_id": None,
+        "parent_external_id": None,
+        "agent_name": agent_name,
+        "project_key": project_key,
+        "program": "codex-app",
+        "created_at": "2026-12-25T00:00:00Z",
+        "last_seen_at": "2026-12-25T00:00:00Z",
+    }
+    path = bindings / f"{digest}.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    return path
+
+
+def _start_fake_bridge_socket(app_runtime):
+    import socket, threading
+    app_runtime.mkdir(parents=True, exist_ok=True)
+    sock_path = app_runtime / "bridge.sock"
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(os.fspath(sock_path))
+    srv.listen(4)
+    srv.settimeout(0.2)
+    stop = threading.Event()
+
+    def serve():
+        while not stop.is_set():
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            conn.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+
+    def close():
+        stop.set()
+        srv.close()
+        thread.join(timeout=2)
+
+    return close
+
+
+@pytest.mark.parametrize("bridge_up", [True, False])
+def test_codex_app_signal_survives_watcher_before_bridge(watcher, bridge_up, monkeypatch):
+    signal, run, runtime, _failure, _tmux = watcher
+    with tempfile.TemporaryDirectory(prefix="ocab-", dir="/tmp") as app_dir:
+        app_runtime = Path(app_dir)
+        monkeypatch.setenv("AGENTSTACK_CODEX_APP_RUNTIME_DIR", str(app_runtime))
+        binding_path = _write_codex_app_binding(app_runtime, "AppAgent", "/fixture")
+        close_sock = _start_fake_bridge_socket(app_runtime) if bridge_up else (lambda: None)
+        try:
+            pending = signal("AppAgent", 42)
+            pending.write_text(json.dumps({
+                "project": "fixture",
+                "agent": "AppAgent",
+                "message": {"id": 42, "from": "FixtureSender", "subject": "wake"},
+            }))
+            output = run().stdout
+            assert pending.exists(), output
+            state = json.loads((runtime / "notify-state.json").read_text())
+            entry = state["AppAgent:42"]
+            assert entry.get("terminal") is not True
+            if bridge_up:
+                assert entry["last_result"] == "codex_app_bridge"
+                sys.path.insert(0, str(ROOT / "integrations" / "codex_app" / "src"))
+                from agentstack_codex_app.wake import read_signal_messages
+                msgs = read_signal_messages(pending.parents[4], "fixture", "AppAgent")
+                assert [m.message_id for m in msgs] == [42]
+            else:
+                assert entry["last_result"] == "codex_app_bridge_stopped"
+                assert "Codex App Bridge is not running" in output
+        finally:
+            close_sock()
+        # Once the binding is retired/removed, the watcher discards the signal normally.
+        binding_path.unlink()
+        if bridge_up:
+            pending = signal("AppAgent", 43)
+            run()
+            assert not pending.exists()
+            state = json.loads((runtime / "notify-state.json").read_text())
+            assert state["AppAgent:43"]["last_result"] == "session_not_found"
+            assert state["AppAgent:43"]["terminal"] is True
+
+
+def test_codex_app_other_project_binding_does_not_keep_signal(watcher, monkeypatch):
+    signal, run, runtime, _failure, _tmux = watcher
+    with tempfile.TemporaryDirectory(prefix="ocab-", dir="/tmp") as app_dir:
+        app_runtime = Path(app_dir)
+        monkeypatch.setenv("AGENTSTACK_CODEX_APP_RUNTIME_DIR", str(app_runtime))
+        _write_codex_app_binding(app_runtime, "AppAgent", "/other-project")
+        pending = signal("AppAgent", 50)
+        run()
+        assert not pending.exists()
+        state = json.loads((runtime / "notify-state.json").read_text())
+        assert state["AppAgent:50"]["last_result"] == "session_not_found"
+        assert state["AppAgent:50"]["terminal"] is True
