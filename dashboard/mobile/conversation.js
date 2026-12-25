@@ -572,10 +572,10 @@ const messages={
 };
 const previewMessages={
  preview_expired:'This preview link expired. Reopen the conversation and tap the file again.',
- preview_too_large:'Too large to preview on the phone.',
+ preview_too_large:'Too large to preview on the phone. Open it on the computer.',
  preview_type_denied:'This kind of file cannot be previewed.',
  preview_not_text:'This kind of file cannot be previewed.',
- preview_text_too_large:'Too large to preview on the phone.',
+ preview_text_too_large:'Too large to preview on the phone. Open it on the computer.',
  preview_not_found:'This file is no longer there.',
  preview_path_denied:'Not previewable: outside the agent’s folders.',
  preview_permission_denied:'OS permissions do not allow reading this file.',
@@ -1490,9 +1490,9 @@ async function pathRequest(body,signal){
  }finally{signal?.removeEventListener('abort',stop);clearTimeout(timer);}
 }
 
-function nativeDocumentMedia(value,label,page){
+function nativeDocumentMedia(value,label,page,{prefix=relayPrefix,targetName=baseName}={}){
  if(!REF.test(value.media_ref??''))return null;
- const url=relayPrefix+'/view/conversation/document-media?name='+encodeURIComponent(baseName)+'&ref='+value.media_ref;
+ const url=prefix+'/view/conversation/document-media?name='+encodeURIComponent(targetName)+'&ref='+value.media_ref;
  if(value.kind==='video'&&/^video\/(?:mp4|quicktime|webm)$/.test(value.mime)){
   const video=window.OrreryConversationDocument.mediaElement('video',label);video.src=url;
   return video;
@@ -1500,6 +1500,14 @@ function nativeDocumentMedia(value,label,page){
  if(value.kind!=='pdf'||value.mime!=='application/pdf')return null;
  const destination=url+(/^[1-9]\d{0,8}$/.test(page??'')?'#page='+page:'');
  const holder=make('span','conversation-markdown-embed-pdf');
+ // Android Chrome's PDF iframe shows only an empty box with an Open button and
+ // downloads the file before the user taps. Offer the direct link alone there.
+ if(/\bAndroid\b/i.test(navigator.userAgent||'')){
+  const open=make('a','conversation-pdf-link','Open PDF'+(label?' · '+label:''));
+  open.href=destination;open.target='_blank';open.rel='noopener noreferrer';
+  holder.append(open);
+  return holder;
+ }
  const frame=window.OrreryConversationDocument.mediaElement('pdf',label);frame.loading='lazy';
  const expand=make('a','conversation-markdown-expand','Full screen PDF');
  expand.href=destination;expand.target='_blank';expand.rel='noopener noreferrer';
@@ -2339,5 +2347,5 @@ document.addEventListener('visibilitychange',()=>{
   restore();poll();
  }
 });window.addEventListener('pagehide',unmount);
-window.OrreryMobileConversation={pngSource,zoomImage:enableDocumentZoom,previewError:code=>previewMessages[code]||messages[code]||'Preview unavailable right now.',enabled,mount,element,unmount,addPending,beginPending,finishPending,voiceRecord,voiceReply,voiceTyped,voiceHistoryAt:()=>lastRecordPoll,setVoicePlayback,restore,showLatest,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection,refresh:()=>{if(timer)void poll();}};
+window.OrreryMobileConversation={pngSource,nativeDocumentMedia,zoomImage:enableDocumentZoom,previewError:code=>previewMessages[code]||messages[code]||'Preview unavailable right now.',enabled,mount,element,unmount,addPending,beginPending,finishPending,voiceRecord,voiceReply,voiceTyped,voiceHistoryAt:()=>lastRecordPoll,setVoicePlayback,restore,showLatest,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection,refresh:()=>{if(timer)void poll();}};
 })();

@@ -1319,6 +1319,16 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.mobile_history.document_stream(
                     name, reference, self.command, ranges[0] if ranges else None) as (source, mime, length):
                 headers = [('Accept-Ranges', 'bytes')]
+                if mime == 'application/pdf' and source.status in (200, 206):
+                    raw_label = self.server.mobile_history.document_media_label(name, reference)
+                    if raw_label:
+                        leaf = raw_label.replace('\\', '/').rsplit('/', 1)[-1]
+                        clean = re.sub(r'[\x00-\x1f\x7f"\\;]+', '_', leaf).strip()[:120] or 'document.pdf'
+                        if not clean.lower().endswith('.pdf'):
+                            clean += '.pdf'
+                        ascii_name = ''.join(ch if 0x20 <= ord(ch) <= 0x7e else '_' for ch in clean)
+                        from urllib.parse import quote
+                        headers.append(('Content-Disposition', f'inline; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(clean, safe="")}'))
                 if source.status in (206, 416):
                     headers.append(('Content-Range', source.getheader('Content-Range')))
                 self._send_headers(source.status, length, mime, page='media', extra=headers)

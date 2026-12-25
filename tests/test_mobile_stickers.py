@@ -789,3 +789,98 @@ eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};','={obse
  assert.equal($('sticker-unsent'),null);assert.equal([...drafts.values()][0],'Older');
 })().catch(e=>{console.error(e);process.exit(1);});
 """,str(script),peer],check=True)
+
+
+def test_sticker_pdf_streams_and_revokes_when_closed(tmp_path):
+    from dashboard import mobile_history as mh
+    pdf_path = tmp_path / 'report-2p.pdf'
+    other_path = tmp_path / 'secret.pdf'
+    pdf_bytes = b'%PDF-1.4\n%\xe2\xe3\xcf\xd3\n' + b'0' * 1024 + b'\n%%EOF\n'
+    pdf_path.write_bytes(pdf_bytes)
+    other_path.write_bytes(b'%PDF-1.4\nsecret')
+
+    ledger = {'k1': str(pdf_path)}
+    cockpit_token = 'A' * 32
+    client = mh.HistoryClient(1)
+    client.sticker_file = ledger.get
+
+    def fake_get(path, *, limit=mh.MAX_UPSTREAM_BYTES, too_large='history_unavailable', body=None):
+        assert path == '/telemetry/conversation/path-image?mobile=1'
+        assert body == {'name': 'Vega', 'path': str(pdf_path)}
+        return 200, {'ok': True, 'kind': 'pdf', 'mime': 'application/pdf', 'label': 'report-2p.pdf', 'media': cockpit_token}
+
+    client._get = fake_get
+    ref = client.sticker_ref('Vega', 'k1')
+    result = client.preview('Vega', ref)
+    assert result['kind'] == 'pdf' and result['mime'] == 'application/pdf' and result['label'] == 'report-2p.pdf'
+    media_ref = result['media_ref']
+    assert client.document_media_label('Vega', media_ref) == 'report-2p.pdf'
+
+    # Different agent cannot reuse this media ref.
+    with pytest.raises(LookupError):
+        with client.document_stream('Other', media_ref, 'GET', None):
+            pass
+
+    # Unattached sticker key cannot open any file.
+    unattached_ref = client.sticker_ref('Vega', 'k2')
+    with pytest.raises(LookupError, match='preview_expired'):
+        client.preview('Vega', unattached_ref)
+
+    # Active sticker streams cleanly.
+    seen_paths = []
+    from contextlib import contextmanager
+    @contextmanager
+    def fake_binary(path, kind, method, range_header):
+        seen_paths.append((path, kind, method, range_header))
+        yield SimpleNamespace(status=200), 'application/pdf', len(pdf_bytes)
+    client._document_binary = fake_binary
+    with client.document_stream('Vega', media_ref, 'GET', None) as (_, mime, length):
+        assert mime == 'application/pdf' and length == len(pdf_bytes)
+    assert seen_paths == [('/telemetry/conversation/markdown-media?media=' + cockpit_token, 'pdf', 'GET', None)]
+
+    # Answering or dismissing the sticker immediately revokes the already-issued media_ref.
+    ledger.clear()
+    with pytest.raises(LookupError, match='preview_expired'):
+        with client.document_stream('Vega', media_ref, 'GET', None):
+            pass
+
+
+def test_android_pdf_link_uses_source_prefix_and_skips_iframe():
+    import shutil, subprocess
+    from pathlib import Path
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node not installed')
+    conv_js = Path(__file__).resolve().parents[1] / 'dashboard' / 'mobile' / 'conversation.js'
+    script = conv_js.read_text(encoding='utf-8')
+    subprocess.run([node, '-e', """
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const start = src.indexOf('function nativeDocumentMedia(');
+const end = src.indexOf('function enableDocumentZoom(', start);
+assert(start > 0 && end > start);
+const make = (tag, cls, txt) => {
+  const el = {tagName: tag.toUpperCase(), className: cls || '', textContent: txt || '', children: [],
+    append(...xs) { this.children.push(...xs); }};
+  return el;
+};
+const fn = (ua) => new Function('make', 'REF', 'relayPrefix', 'baseName', 'navigator', 'window',
+  src.slice(start, end) + '; return nativeDocumentMedia;'
+)(make, /^[a-f0-9]{32}$/, '/local', 'LocalAgent', {userAgent: ua}, {
+  OrreryConversationDocument: {mediaElement: (k, l) => make(k === 'pdf' ? 'iframe' : 'video', 'el', l)}
+});
+const val = {ok: true, kind: 'pdf', mime: 'application/pdf', media_ref: 'a'.repeat(32)};
+const android = fn('Mozilla/5.0 (Linux; Android 15; Pixel 8) Chrome/124.0')
+  (val, 'report-2p.pdf', undefined, {prefix: '/view/peer-relay/mac', targetName: 'RemoteAgent'});
+assert.equal(android.children.length, 1);
+assert.equal(android.children[0].tagName, 'A');
+assert.equal(android.children[0].href, '/view/peer-relay/mac/view/conversation/document-media?name=RemoteAgent&ref=' + 'a'.repeat(32));
+assert.equal(android.children[0].textContent, 'Open PDF · report-2p.pdf');
+
+const ios = fn('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/605.1')
+  (val, 'report-2p.pdf', undefined, {prefix: '/local', targetName: 'LocalAgent'});
+assert.equal(ios.children.length, 2);
+assert.equal(ios.children[0].tagName, 'A');
+assert.equal(ios.children[1].tagName, 'IFRAME');
+""", str(conv_js)], check=True)

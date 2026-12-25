@@ -382,10 +382,23 @@ async function load(r,view,signal){
   if(markdown)window.OrreryConversationMarkdown.renderDocument(value.text,text,{codeControls:true});else text.textContent=value.text;
   view.replaceChildren(text);
   if(value.truncated)view.prepend(make('p','sticker-notice','Showing the start of the file.'));
+ }else if(value.ok&&['pdf','video'].includes(value.kind)){
+  const native=tools.nativeDocumentMedia?.(value,label,undefined,{prefix:r.source.prefix,targetName:r.name});
+  if(native)view.replaceChildren(native);
+  else view.replaceChildren(make('p','sticker-notice','Preview unavailable right now.'));
  }else view.replaceChildren(make('p','sticker-notice',value.error==='preview_expired'?'No longer available. Reopen the stickers.':tools.previewError(value.error)));
 }
 const resume=uid=>{const view=files.get(uid)?.view;if(view?.isConnected)view.scrollTop=view.readTo||0;};
-function closeFile(uid){files.get(uid)?.reading.abort();files.delete(uid);}
+function closeFile(uid){
+ const entry=files.get(uid);
+ if(entry){
+  entry.reading.abort();
+  for(const media of entry.view.querySelectorAll('iframe,video')){
+   media.removeAttribute('src');if(media.tagName==='VIDEO')media.load();
+  }
+  files.delete(uid);
+ }
+}
 function attachment(r,box){
  let view=files.get(r.uid)?.view;
  const toggle=button(view?'down':'file',(view?'Close ':'Read ')+r.file.label,()=>{
