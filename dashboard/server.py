@@ -5498,6 +5498,9 @@ def _annotations() -> dict:
                 data[name] = {"role": role, "group": group}
                 if task:
                     data[name]['task'] = task
+                stamp = v.get("role_updated_at")
+                if role and type(stamp) is int:
+                    data[name]["role_updated_at"] = stamp
     _ANNOT_CACHE.update(path=path, version=version, data=data)
     return data
 
@@ -5627,6 +5630,12 @@ def _write_annotation(name: str, role=_ANNOT_UNSET, group=_ANNOT_UNSET,
             # Preserve the legacy shape when no task override is present.
             if not annotation['task']:
                 annotation.pop('task')
+            # Only a write that names the role renews its time; older entries
+            # without one stay without one.
+            stamp = (previous.get("role_updated_at") if role is _ANNOT_UNSET
+                     else int(time.time()))
+            if annotation["role"] and type(stamp) is int:
+                annotation["role_updated_at"] = stamp
             store[name] = annotation
         else:
             store.pop(name, None)
