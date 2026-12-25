@@ -346,7 +346,7 @@ def test_a_message_that_comes_back_to_the_input_is_kept_and_explained(monkeypatc
 
 @pytest.fixture
 def tmux():
-    directory = tempfile.mkdtemp(prefix="oet-", dir="/tmp")  # A socket path must stay short.
+    directory = str(pathlib.Path(tempfile.mkdtemp(prefix="oet-", dir="/tmp")).resolve())  # A socket path must stay short and resolved.
     def run(*args):
         return subprocess.run(["tmux", "-S", directory + "/s", "-f", "/dev/null", *args],
                               capture_output=True, text=True, timeout=5)

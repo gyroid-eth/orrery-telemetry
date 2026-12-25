@@ -1195,6 +1195,7 @@ def test_personal_browser_is_looked_up_once_for_all_rows_of_one_roster(mixed_ros
             raise tools.ToolsError("Windows interop is unavailable for My Browser.")
         return {"command": "/fixture/npx"}
 
+    monkeypatch.setattr(tools.sys, "platform", "linux")
     monkeypatch.setattr(tools, "running_in_wsl", lambda *_: True)
     monkeypatch.setattr(tools, "_windows_browser_npx", windows_browser)
     for name in codex:
