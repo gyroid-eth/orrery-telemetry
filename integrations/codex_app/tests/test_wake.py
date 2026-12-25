@@ -906,7 +906,8 @@ def test_active_writer_conflict_waits_with_backoff_instead_of_dead_letter(tmp_pa
     assert not incoming.exists()
 
 
-def test_reconcile_absent_clears_dead_letter_when_signal_is_gone(tmp_path):
+@pytest.mark.parametrize("remove_folder", [False, True])
+def test_reconcile_absent_clears_dead_letter_when_signal_is_gone(tmp_path, remove_folder):
     policy = WakePolicy(coalesce_seconds=0, max_attempts=1)
     timing, _identities, binding, snapshots, delivery, adapter, coordinator = _coordinator(
         tmp_path, policy=policy
@@ -920,8 +921,11 @@ def test_reconcile_absent_clears_dead_letter_when_signal_is_gone(tmp_path):
     assert row["status"] == "dead_letter"
     assert snapshots.get(binding["external_id"])["delivery"]["wake_status"] == "dead_letter"
 
-    # Once the user reads the Mail and the signal disappears, dead_letter clears automatically.
+    # Once the user reads the Mail and the signal disappears (empty folder or
+    # removed recipient folder while agents/ remains), dead_letter clears automatically.
     incoming.unlink()
+    if remove_folder:
+        incoming.parent.rmdir()
     coordinator.tick([binding])
     row, = delivery.rows()
     assert row["status"] == "delivered"
