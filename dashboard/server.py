@@ -93,7 +93,7 @@ _read_instance_scope = _SCOPE_API["read_scope"]
 try:
     from dashboard import decode_rate
     from dashboard.network_similarity import similarity
-    from dashboard import chrome_readiness, codex_models, conversation_usage, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_gateways, hermes_history, mobile_stickers, model_loading, spawn_failure, terminal_state, turn_outcome, turn_stalls
+    from dashboard import chrome_readiness, codex_models, conversation_usage, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, exit_after_turn, dsh_history, hermes_gateways, hermes_history, mobile_stickers, model_loading, spawn_failure, terminal_state, turn_outcome, turn_stalls
     from dashboard.display_cache import (
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
@@ -114,6 +114,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import context_observation
     import context_rotation_evidence
     import harness_activity
+    import exit_after_turn
     import dsh_history
     import hermes_gateways
     import hermes_history
@@ -949,6 +950,7 @@ def _read_tmux_state(
         "#{pid}",
         "#{" + claude_history.CONVERSATION_RESUME_OPTION + "}",
         "#{" + _CLAUDE_CONVERSATION_TOOLS_ENV + "}",
+        "#{" + exit_after_turn.MARK + "}",
     ]
     pane_fields = [
         "#{session_name}",
@@ -992,6 +994,7 @@ def _read_tmux_state(
             "tmux_pid": _to_int(parts[8]) if len(parts) >= 9 else 0,
             "claude_conversation_receipt": parts[9] if len(parts) >= 10 else "",
             "claude_conversation_tools": parts[10] if len(parts) >= 11 else "",
+            "exit_mark": parts[11] if len(parts) >= 12 else "",
             "activity": _to_int(activity),
             "attached": False,
             "client_tty": None,
@@ -4574,6 +4577,10 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             row["session_action_revision"] = revision
             row["session_action_pane"] = hashlib.sha256(
                 json.dumps([fields[:4], births[fields[3]]]).encode()).hexdigest()
+        held = fields and exit_after_turn.pending(sessions[row["name"]].get("exit_mark"))
+        if held and held[0] == exit_after_turn.launch_key(fields):
+            row["exit_after_turn"] = True
+            _PENDING_EXITS.watch(row["name"], *held)  # A dashboard restart ends the thread, not the request.
 
     screen_launches = (_card_screen_launches() if any(
         row["running"] and row.get("program") in ("", "claude", "claude-code", "antigravity", *harness_runtime.HARNESSES)
@@ -17796,6 +17803,55 @@ def do_exit(session: str, *, history_session_id=_TOOLS_UNSET, expected_start=_TO
         return {"ok": False, "error": str(exc)}
 
 
+def _pending_exit_launch(name):
+    """(session id, launch key, mark) of the running agent, measured now."""
+    live = tmux_state().get(name)
+    fields = live and _action_launch_fields(live, _agent_program(name), _process_tree_snapshot(fresh=True))
+    return (live["session_id"], exit_after_turn.launch_key(fields), live.get("exit_mark") or "") if fields else None
+
+
+def _pending_exit_state(name):
+    program = _agent_program(name)
+    pane = _tmux(["display-message", "-t", f"={name}:", "-p", "#{pane_id}"]).strip()
+    return _runtime_tmux_api()["terminal_exit_state"](
+        lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
+        pane, lambda screen: harness_activity.parse_activity(screen, program))
+
+
+def _pending_exit_leave(name, key):
+    """Send /exit only to the launch the request named."""
+    live = tmux_state().get(name)
+    fields = live and _action_launch_fields(live, _agent_program(name), _process_tree_snapshot(fresh=True))
+    if not fields or exit_after_turn.launch_key(fields) != key:
+        return {"ok": False, "error": "The session launch changed. Choose Exit again"}
+    revision = _action_launch_revision(fields, _action_process_births(set(fields[3:5])))
+    return do_exit(name, expected_start=revision)
+
+
+def _mark_pending_exit(session_id, value):
+    change = ["-t", session_id, exit_after_turn.MARK, value] if value else ["-u", "-t", session_id, exit_after_turn.MARK]
+    return _tmux_run(["set-option", *change], timeout=3, capture_output=True, text=True).returncode == 0
+
+
+_PENDING_EXITS = exit_after_turn.PendingExits(
+    launch=_pending_exit_launch, state=_pending_exit_state, leave=_pending_exit_leave, mark=_mark_pending_exit,
+    final=lambda error: error in {_runtime_tmux_api()[name] for name in ("EXIT_NEEDS_TMUX_38", "EXIT_GENERATION_UNREADABLE")})
+
+
+def do_exit_after_turn(session: str, *, expected_start=_TOOLS_UNSET) -> dict:
+    """Exit now when the agent is idle; otherwise once its present turn ends."""
+    result = do_exit(session, expected_start=expected_start)
+    api = _runtime_tmux_api()
+    if result.get("error") == api["EXIT_APPROVAL_WAITING"]:
+        return {**result, "error_code": "exit_waiting"}
+    if result.get("error") not in {api[name] for name in (
+            "EXIT_AGENT_WORKING", "EXIT_INPUT_BUSY", "EXIT_INPUT_UNCONFIRMED", "EXIT_COMMAND_UNCONFIRMED")}:
+        return result
+    if not _PENDING_EXITS.request(session):
+        return result
+    return {"ok": True, "session": session, "booked": True, "actions": ["exit-booked"]}
+
+
 _EXIT_REFUSAL_LOCK = threading.Lock()
 _EXIT_REFUSAL_HISTORY = 3
 _EXIT_REFUSAL_FRAME_BYTES = 512 * 1024
@@ -21307,6 +21363,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/exit":
             if "history_session_id" in body and body.get("runtime_mode") not in (None, "legacy"):
                 result = {"ok": False, "error": "Permission changes require a standard CLI agent"}
+            elif body.get("after_turn") is True and "history_session_id" not in body:
+                result = do_exit_after_turn(session, **{key: body[key] for key in ("expected_start",) if key in body})
             else:
                 result = do_exit(session, **{key: body[key] for key in ("history_session_id", "expected_start", "interrupt") if key in body})
         elif path == "/api/annotate":

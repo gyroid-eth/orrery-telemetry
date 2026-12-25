@@ -921,6 +921,8 @@ Response:
 
 Only a real tmux session in the `running / finished` category is eligible. `warm-*` / `pending-*` are rejected. An attached session is not interrupted and gets `warn-attached` added to `actions`.
 
+With `after_turn:true`, a working agent is not refused. It exits when its present turn ends. The accepted response is `{"ok":true,"booked":true,"actions":["exit-booked"]}`. Until then its roster row has `exit_after_turn:true`, and new Mail stays unread instead of being delivered. The request is dropped if the agent is still working after 30 minutes. An agent waiting for an approval or an answer is refused with `error_code:"exit_waiting"`, and one with an unsent draft is refused too. The field is ignored together with `history_session_id`.
+
 On API 46, optional `history_session_id` requires the current tmux session to agree with the saved conversation, registration, and launch origin before exit.
 
 Sending `/exit` to an active Claude Code, Codex, Hermes, or Antigravity pane requires tmux 3.8 or later, which can report the pane's output generation before submission. When the server version is confirmed below 3.8, it refuses without sending `/exit` and tells the operator in English to update tmux and restart its server, or close the child from its terminal. When the version is unknown, or the pane's output generation cannot be verified on 3.8 or later, it says that Exit could not verify the pane's output generation and asks the operator to try Exit again. dsh uses a different check; Antigravity confirms the selected `/exit` in its candidate list, but falls back to the same tmux 3.8 message when the pane's output generation cannot be verified. This is not the product's overall tmux requirement.

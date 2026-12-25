@@ -197,4 +197,4 @@ Prefer automatic compaction. Only consider manual `/compact` at a saved, idle bo
 6. Release your reservations.
 7. Report the verified outcome to the user. Call `show_files` for reports, figures and screenshots. Preserve uncertainty, partial results and skipped checks.
 
-Reuse the same child for related work via `send_message` while context permits. Send paths and a short summary, keep long instructions in an accessible file. When truly done, POST `/api/exit` with `{"session":"<child_name>"}` only for your explicitly identified child and confirm its state. Leave retirement to cleanup.
+Reuse the same child for related work via `send_message` while context permits. Send paths and a short summary, keep long instructions in an accessible file. When truly done, POST `/api/exit` with `{"session":"<child_name>","after_turn":true}` only for your explicitly identified child and confirm its state. `booked:true` means it closes by itself after its present turn. Leave retirement to cleanup.

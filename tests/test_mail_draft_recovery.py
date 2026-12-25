@@ -70,7 +70,7 @@ def test_read_after_paste(monkeypatch, tmp_path, editor, race):
                     return CompletedProcess(args, 1, "", "")
                 draft = ""
         else:
-            assert args[0] == "delete-buffer"
+            assert args[0] in {"delete-buffer", "show-options"}
         return CompletedProcess(args, 0, out, "")
 
     client = legacy["LegacyConsumer"](tmp_path, transport=SimpleNamespace(command=command),

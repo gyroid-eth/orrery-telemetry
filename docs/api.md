@@ -934,6 +934,8 @@ response:
 
 `running / finished` category かつ実在 tmux session だけが対象です。`warm-*` / `pending-*` は拒否します。attached session は処理を止めず `warn-attached` を actions に加えます。
 
+`after_turn:true` を付けると、作業中の相手を断らず、今の作業が終わった所で終了します。受け付けた時の応答は `{"ok":true,"booked":true,"actions":["exit-booked"]}` です。待っている間、名簿の行に `exit_after_turn:true` が付き、新しい Mail は渡さず未読のまま残します。30 分たっても作業が終わらなければ取り消します。承認や質問を待っている相手は `error_code:"exit_waiting"` で断り、書きかけの文がある相手も断ります。`history_session_id` を付けた時は無視します。
+
 API 46 の旧運用では `history_session_id` を指定できます。指定すると、稼働中の tmux セッションと保存された会話・登録・起動経路の一致を確認してから終了します。
 
 活動中の Claude Code・Codex・Hermes・Antigravity の pane に `/exit` を送る Exit は、送信前に pane の出力世代を確認できる tmux 3.8 以上を必要とします。server の版が 3.8 未満と確かめられた場合は `/exit` を送らずに拒否し、tmux 3.8 以上へ更新して server を再起動するか、その端末から子を閉じるよう英語で案内します。版が分からない場合や、3.8 以上なのに出力世代を検証できない場合は、出力世代を検証できなかったためもう一度 Exit を試すよう案内します。dsh は別の確認を通り、Antigravity は候補一覧で選択中の `/exit` を確認しますが、pane の出力世代を検証できない場合は同じ tmux 3.8 の案内になります。これは製品全体の tmux 要件ではありません。

@@ -211,6 +211,13 @@ print(notification_key(message, st))
 PY
 }
 
+# The dashboard closes this agent after its present turn: leave new Mail unread.
+exit_pending() {
+    local mark
+    mark=$(run_to "$TMUX_TIMEOUT" tmux show-options -qv -t "=$1:" @orrery-exit 2>/dev/null) || return 1
+    [[ "$mark" =~ \|([0-9]+)$ ]] && (( BASH_REMATCH[1] > $(date +%s) ))
+}
+
 discard_absent_signal() {
     python3 - "$1" "$2" <<'PY'
 import os
@@ -1043,7 +1050,7 @@ deliver_worker() {
     # install path, recheck the flag here before invoking the existing helper.
     if [[ "$batched" == false ]]; then
         mail_disabled=$(run_to "$TMUX_TIMEOUT" tmux show-environment -t "=$session_name" AGENTSTACK_MAIL_DISABLED 2>/dev/null) || mail_disabled=""
-        if [[ "$mail_disabled" == "AGENTSTACK_MAIL_DISABLED=1" ]]; then
+        if [[ "$mail_disabled" == "AGENTSTACK_MAIL_DISABLED=1" ]] || exit_pending "$session_name"; then
             release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
             return 0
         fi

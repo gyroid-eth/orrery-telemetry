@@ -6,6 +6,7 @@ import runpy
 import socket
 import subprocess
 import tempfile
+import time
 from types import SimpleNamespace
 import pytest
 ROOT=Path(__file__).resolve().parents[1]
@@ -85,7 +86,8 @@ def test_mail_preflight_pins_reads_to_the_admitted_session_and_pane(consumer, mo
         ]
 
 
-def test_mail_submission_rechecks_a_flag_set_after_preflight(consumer, monkeypatch):
+@pytest.mark.parametrize('pending', [False, True])
+def test_mail_submission_rechecks_a_flag_set_after_preflight(consumer, monkeypatch, pending):
     c, _, _ = consumer
     identity = '123|$1|Alpha|1700000000|%1|100'
     command = c.transport.command
@@ -95,7 +97,10 @@ def test_mail_submission_rechecks_a_flag_set_after_preflight(consumer, monkeypat
         if args[:4] == ('display-message', '-p', '-t', '%1') and args[-1].startswith('#{pid}|'):
             return subprocess.CompletedProcess(args, 0, identity + '\n', '')
         if args == ('show-environment', '-t', '$1', 'AGENTSTACK_MAIL_DISABLED'):
-            return subprocess.CompletedProcess(args, int(not disabled), 'AGENTSTACK_MAIL_DISABLED=1\n' if disabled else '', '')
+            off = disabled and not pending
+            return subprocess.CompletedProcess(args, int(not off), 'AGENTSTACK_MAIL_DISABLED=1\n' if off else '', '')
+        if args == ('show-options', '-qv', '-t', '$1', '@orrery-exit'):  # Exit waits for the turn to end.
+            return subprocess.CompletedProcess(args, 0, f"{'a' * 32}|{int(time.time()) + 60}\n", '')
         assert args[0] in {'list-panes', 'show-environment', 'capture-pane', 'display-message'}
         return command(*args, **kwargs)
 
