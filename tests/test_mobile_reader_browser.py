@@ -689,6 +689,50 @@ def test_turning_the_phone_keeps_the_end_or_the_place_being_read(phone, place):
             assert after['covered'] <= 0, after
         else:
             assert after['reading'] == before['reading'], (before, after)
+    if place == 'end':  # A press on what is shown does not stop the following.
+        js("document.querySelector('[data-id=long19] .conversation-text').click()")
+        state['events'].append(dict(id='next', kind='text', role='assistant', text='The run finished. ' * 40, ts=''))
+        wait("document.querySelector('[data-id=next]')!==null", 8)
+        assert look()['covered'] <= 0
+
+
+@pytest.mark.parametrize('opened', ['mail', 'full mail', 'output'])
+def test_turning_the_phone_stays_in_what_was_opened_at_the_end(phone, opened):
+    client, js, wait, state = phone
+    long = 'A recorded line to read.\n\n' * 80
+    for number in range(8):
+        state['events'].append(dict(id=f'long{number}', kind='text', role='assistant', text='A recorded message that fills the screen. ' * 8, ts=''))
+    if opened == 'output':
+        state['events'].append(dict(id='last', kind='text', role='user', ts='', text=f'<bash-stdout>{long}</bash-stdout><bash-stderr></bash-stderr>'))
+    else:
+        state['events'].append(dict(id='last', kind='mail', role='assistant', text='', ts='2026-01-01T08:45:00Z', mail=[dict(
+            direction='received', sender='OtherAgent', recipients=['SampleAgent'], importance='normal', subject='Generated subject',
+            body=long if opened == 'mail' else 'A short preview', message_id=7, incomplete=opened == 'full mail',
+            coverage='complete' if opened == 'mail' else 'preview', truncated=False)]))
+    wait("document.querySelector('[data-id=last]')!==null", 8)
+
+    def to_the_end():
+        js("(()=>{const l=document.querySelector('.conversation-list');l.scrollTop=l.scrollHeight})()")
+        time.sleep(.3)
+
+    def covered():
+        time.sleep(.5)
+        return js("document.querySelector('[data-id=last]').getBoundingClientRect().bottom-document.querySelector('.reader-input-bar').getBoundingClientRect().top")
+    to_the_end()
+    if opened == 'full mail':  # The rest of the Mail arrives after the press.
+        js("document.querySelector('[data-id=last] .conversation-mail').click()")
+        to_the_end()
+        js("(()=>{const real=fetch,mail={subject:'Generated subject',body:" + json.dumps(long) + "},event={key:'k',event_at:Date.parse('2026-01-01T08:45:00Z')/1000};"
+           "window.fetch=(url,options)=>/^\\/view\\/(mail|message)\\?/.test(url)?new Promise(done=>setTimeout(()=>done(new Response(JSON.stringify("
+           "url.includes('/mail?')?{events:[event]}:mail))),100)):real(url,options)})()")
+    assert covered() <= 0
+    js("document.querySelector('[data-id=last] " + {'mail': '.conversation-mail', 'full mail': '.conversation-mail-full',
+                                                     'output': '.conversation-output-toggle'}[opened] + "').click()")
+    assert covered() > 500
+    for width, height in [(844, 390), (390, 844)]:
+        client.call('Emulation.setDeviceMetricsOverride', width=width, height=height, deviceScaleFactor=2, mobile=True)
+        wait(f"innerWidth==={width}")
+        assert covered() > 500
 
 
 def test_tool_group_keyboard_keeps_position_open_state_and_nodes_on_poll(phone):

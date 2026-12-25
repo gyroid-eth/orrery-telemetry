@@ -1040,7 +1040,7 @@ function mailCard(raw,ts,images){
     closedNote='Tap to show the full Mail';
     if(!detail.hidden)note.textContent=openNote();
     loadThumbnails();
-    layoutMailThread(card);
+    layoutMailThread(card);following=atBottom();
    }catch(err){
     if(g!==gen||!card.isConnected||(controller.signal.aborted&&!late))return;
     fullBtn.disabled=false;fullBtn.removeAttribute('aria-busy');
@@ -2170,6 +2170,8 @@ function mount(n,options={}){
  olderButton=make('button','conversation-older','Show older');olderButton.type='button';olderButton.hidden=true;olderButton.onclick=loadOlder;
  list=make('div','conversation-list');list.tabIndex=-1;list.setAttribute('aria-label','Conversation record for '+baseName);
  list.addEventListener('scroll',()=>{if(!list.isConnected)return;following=atBottom();savedTop=list.scrollTop;if(following&&/paused/.test(status.textContent))setStatus('Read-only record · updating');selectionReply();},{passive:true});
+ // Opening a Mail or a long output grows the list below without a scroll event.
+ list.addEventListener('click',()=>setTimeout(()=>{if(list?.isConnected)following=atBottom();}),true);
  for(const type of ['touchstart','wheel'])list.addEventListener(type,()=>replyMotion()?.stopFollowing(),{passive:true});
  list.addEventListener('keydown',event=>{
   if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(event.key))replyMotion()?.stopFollowing();
