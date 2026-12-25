@@ -860,7 +860,7 @@ function referenceLine(name,text){
  return line;
 }
 function referenceCard(ref){
- if(ref.path)return referenceLine(ref.path.split('/').pop(),ref.quote);
+ if(ref.path)return referenceLine(ref.path.split(/[\\/]/).pop(),ref.quote);
  const card=make('button','conversation-reply-reference');
  card.type='button';
  const at=ref.ts?referenceClock.format(Date.parse(ref.ts)):'';
