@@ -15,6 +15,8 @@ import uuid
 PATH = '/api/mobile-stickers'
 MAX_BYTES = 16384
 _KEY = re.compile('[0-9a-f]{32}')
+# The id human_wait.py gives the sticker it sends while an agent waits at its terminal.
+_HUMAN_WAIT = re.compile('hw-[0-9a-f]{16}')
 _CURRENT = """ FROM sticker_requests s
     JOIN mail_instances m ON m.id=1 AND m.instance_id=s.origin_instance
     JOIN agents a ON a.id=s.sender_id AND a.name=s.sender_name
@@ -85,7 +87,7 @@ def page(db, *, summary=False, before=0):
     count = db.execute('SELECT count(*)' + pending).fetchone()[0]
     limit = 1 if summary else 50
     rows = db.execute("""SELECT s.handle AS key,s.revision,s.created,s.sender_name AS name,
-        s.question,s.detail,s.color,""" + _file(db) + pending +
+        s.question,s.detail,s.color,s.request_id,""" + _file(db) + pending +
         ' AND s.revision<? ORDER BY s.revision DESC LIMIT ?', (before or 2**63-1, limit+1)).fetchall()
     items = [dict(r) for r in rows[:limit]]
     if summary and items:
@@ -94,6 +96,9 @@ def page(db, *, summary=False, before=0):
     identity = origin(db.execute('SELECT instance_id FROM mail_instances WHERE id=1').fetchone()[0])
     for item in items:
         item['origin_instance'] = identity
+        # A reply to that sticker allows nothing, so the phone shows it without OK.
+        if _HUMAN_WAIT.fullmatch(item.pop('request_id')) and not summary:
+            item['human_wait'] = True
         # Only the name leaves here, and a note's place in its vault. The relay asks again with the key to open it.
         path = item.pop('file')
         if path and not summary:
