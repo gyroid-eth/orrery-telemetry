@@ -101,7 +101,8 @@ def _isolated_installer_repo(tmp_path: pathlib.Path) -> pathlib.Path:
     repo.mkdir()
     for directory in ("bin", "dashboard", "scripts", "hooks", "examples", "packages"):
         shutil.copytree(ROOT / directory, repo / directory)
-    shutil.copy2(ROOT / "VERSION", repo / "VERSION")
+    for name in ("VERSION", ".gitignore"):
+        shutil.copy2(ROOT / name, repo / name)
     for name in RUNTIME_CONTRACT_SOURCES:
         destination = repo / name
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -115,15 +116,18 @@ def _write_marker_dashboard(path: pathlib.Path, marker: str) -> None:
 import http.server
 import json
 import os
+import pathlib
 
 MARKER = %r
+REVISION = pathlib.Path(__file__).resolve().parents[1] / "REVISION"
+COMMIT = REVISION.read_text().strip() if REVISION.exists() else None
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
     def do_GET(self):
-        body = json.dumps({"marker": MARKER}).encode()
+        body = json.dumps({"marker": MARKER, "commit": COMMIT}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -138,7 +142,7 @@ http.server.ThreadingHTTPServer(
     )
 
 
-def _wait_for_marker(port: int, marker: str, timeout: float = 15.0) -> None:
+def _wait_for_marker(port: int, marker: str, timeout: float = 15.0) -> dict:
     deadline = time.monotonic() + timeout
     last_error: Exception | None = None
     while time.monotonic() < deadline:
@@ -148,7 +152,7 @@ def _wait_for_marker(port: int, marker: str, timeout: float = 15.0) -> None:
             ) as response:
                 payload = json.loads(response.read())
             if payload.get("marker") == marker:
-                return
+                return payload
         except Exception as exc:  # The process may still be starting or replacing.
             last_error = exc
         time.sleep(0.05)
@@ -1015,6 +1019,10 @@ def test_installer_still_rejects_an_unmanaged_listener(tmp_path):
 def test_supervised_in_place_upgrade_stops_old_pid_and_runs_new_code(tmp_path):
     repo = _isolated_installer_repo(tmp_path)
     _write_marker_dashboard(repo / "dashboard" / "server.py", "supervised-v1")
+    git = ["git", "-C", str(repo), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"]
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "supervised-v1"]):
+        subprocess.run([*git, *args], check=True)
+    commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
     for name, body in {
@@ -1074,7 +1082,8 @@ exit 0
         state = json.loads(
             (install_dir / "runtime" / "dashboard-service.json").read_text(encoding="utf-8"))
         assert state["server_path"] == str(install_dir / "dashboard" / "server.py")
-        _wait_for_marker(port, "supervised-v1")
+        # The dashboard finds the installed commit when it starts.
+        assert _wait_for_marker(port, "supervised-v1")["commit"] == commit
         _write_marker_dashboard(repo / "dashboard" / "server.py", "supervised-v2")
         second = subprocess.run(
             command,
@@ -1088,7 +1097,8 @@ exit 0
         assert new_pid != old_pid
         _wait_for_pid_exit(old_pid)
         assert _pid_is_alive(new_pid)
-        _wait_for_marker(port, "supervised-v2")
+        # An edited checkout is not that commit any more.
+        assert _wait_for_marker(port, "supervised-v2")["commit"] is None
         assert "managed dashboard owns port" in second.stdout
         assert "stopping supervised background dashboard" in second.stdout
     finally:

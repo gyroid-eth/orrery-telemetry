@@ -709,6 +709,8 @@ def test_peer_machine_resources_uses_destination_inventory(tmp_path, monkeypatch
     monkeypatch.setattr(monitor, "_terminate", lambda row, browser_id: signals.append((row.pid, browser_id)))
     monkeypatch.setattr(destination_dashboard, "_MACHINE_RESOURCES", monitor)
     monkeypatch.setattr(server, "_MACHINE_RESOURCES", None)
+    monkeypatch.setattr(destination_dashboard, "INSTALLED_COMMIT", "a" * 40)
+    monkeypatch.setattr(server.running_commits, "cockpit", lambda runtime: "b" * 40)
     monkeypatch.setattr(server.machine_resources, "SUPPORTED", True)
     monkeypatch.setattr(server.machine_resources, "pressure", lambda: dict(metrics(), gpu_utilization_percent=74))
     stack = _make_bridge_stack(tmp_path, monkeypatch)
@@ -729,6 +731,7 @@ def test_peer_machine_resources_uses_destination_inventory(tmp_path, monkeypatch
         status, _, raw = _http_req(source, "GET", read_path)
         assert status == 200
         snapshot = json.loads(raw)
+        assert snapshot.pop("commits") == {"telemetry": "a" * 40, "cockpit": "b" * 40}
         assert snapshot == monitor.snapshot()
         assert snapshot["pressure"]["gpu_utilization_percent"] == 74
         active, unowned = (next(row for row in snapshot["browsers"] if row["pid"] == pid) for pid in (42, 44))
