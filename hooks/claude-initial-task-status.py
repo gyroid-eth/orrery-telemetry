@@ -558,10 +558,12 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
             return 0
         if status in {"declined", "ended_without_report", "report_failed"}:
             # Whoever closed the child needs no notice. If the Exit is given up,
-            # or a stopped child stays open, the parent is told then.
+            # or a stopped child stays open, the parent is told then. A report that
+            # did not arrive is always told: nobody else knows of it.
             if turn.interrupted and interrupted_at is None:
                 interrupted_at = time.time()
-            closing = exiting or interrupted_at is not None and time.time() - interrupted_at < 10
+            closing = status != "report_failed" and (
+                exiting or interrupted_at is not None and time.time() - interrupted_at < 10)
             if closing and alive:
                 time.sleep(min(poll, 2.0))
                 continue

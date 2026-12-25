@@ -856,6 +856,7 @@ def test_the_input_question_helper_reads_the_current_pane(monkeypatch):
 INTERRUPTED = {"type": "user", "message": {"role": "user", "content": [
     {"type": "text", "text": "[Request interrupted by user]"}]}}
 UNREPORTED = _assistant({"type": "text", "text": "Checked."}, stop="end_turn")
+UNDELIVERED = (_assistant(REPORT, stop="tool_use"), _result("report1", error=True), UNREPORTED)
 
 
 @pytest.mark.parametrize(("last", "ends", "mark", "closes", "told"), [
@@ -866,6 +867,7 @@ UNREPORTED = _assistant({"type": "text", "text": "Checked."}, stop="end_turn")
     (INTERRUPTED, 20, None, 100, 30),           # Escape in the terminal, and the child stays.
     (UNREPORTED, 20, (30, 60), 45, 20),         # It had stopped before anyone pressed Exit.
     (UNREPORTED, 20, None, 22, 20),             # It ended by itself.
+    (UNDELIVERED, 20, (10, 40), 26, 20),        # Its report failed: Exit does not hide that.
 ])
 def test_only_an_exit_keeps_the_no_report_notice_back(monkeypatch, tmp_path, last, ends, mark, closes, told):
     watch = runpy.run_path(str(HELPER))["watch"]
@@ -879,7 +881,8 @@ def test_only_an_exit_keeps_the_no_report_notice_back(monkeypatch, tmp_path, las
         clock[0] += seconds
         if before < ends <= clock[0]:
             with path.open("a") as handle:
-                handle.write(json.dumps(last) + "\n")
+                for row in last if isinstance(last, tuple) else (last,):
+                    handle.write(json.dumps(row) + "\n")
 
     def tmux(command, **_kwargs):
         alive = clock[0] < closes
@@ -898,4 +901,5 @@ def test_only_an_exit_keeps_the_no_report_notice_back(monkeypatch, tmp_path, las
         assert notices == []
     else:
         (kind, at), = notices
-        assert kind == "ended_without_report" and told <= at <= told + 8
+        assert kind == ("report_failed" if last is UNDELIVERED else "ended_without_report")
+        assert told <= at <= told + 8
