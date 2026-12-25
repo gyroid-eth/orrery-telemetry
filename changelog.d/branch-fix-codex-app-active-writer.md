@@ -1,1 +1,1 @@
-- Codex アプリが会話を保持中の `already has an active writer` を `dead_letter` にせず待機扱い（既存の指数バックオフで最大 5 分間隔）にし、`mail not delivered` の黄色表示と hover に待機理由・`dead_letter` の理由を出すようにした
+- Codex アプリが会話を保持中の `already has an active writer` を待機扱い（最大 5 分バックオフ、1 時間の上限回数にも数えない）にし、`mail delayed` の黄色表示と hover に次の一手を出す。あわせて合図が消えた `dead_letter` を `reconcile_absent` で解消し、`HISTORY_DAYS_DEFAULT` より古い記録は健康表示の対象外にする

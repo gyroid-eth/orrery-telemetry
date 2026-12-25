@@ -420,7 +420,17 @@ def test_codex_app_active_writer_and_dead_letter_surface_in_mail_health(monkeypa
         'state': 'waiting', 'last_seen_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - 10)),
         'delivery': {'wake_status': 'dead_letter', 'last_error': 'resume_failed', 'dead_letter_count': 1},
     }
-    monkeypatch.setattr(server, '_codex_app_runtimes', lambda: {'OpenApp': waiting_rec, 'DeadApp': dead_rec})
+    old_dead_rec = {
+        'state': 'dormant', 'last_seen_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - 150 * 86400)),
+        'delivery': {'wake_status': 'dead_letter', 'last_error': 'resume_failed', 'dead_letter_count': 1},
+    }
+    cleared_rec = {
+        'state': 'waiting', 'last_seen_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - 10)),
+        'delivery': {'wake_status': 'idle', 'last_error': None, 'dead_letter_count': 1},
+    }
+    monkeypatch.setattr(server, '_codex_app_runtimes', lambda: {
+        'OpenApp': waiting_rec, 'DeadApp': dead_rec, 'OldApp': old_dead_rec, 'ClearedApp': cleared_rec,
+    })
 
     assert server._codex_app_live(waiting_rec)['live'] == 'Codex App · waiting (app open)'
     health = server.mail_watcher_health()
@@ -431,8 +441,9 @@ def test_codex_app_active_writer_and_dead_letter_surface_in_mail_health(monkeypa
     html = (Path(__file__).resolve().parents[1] / 'dashboard/index.html').read_text(encoding='utf-8')
     assert 'codex_app_waiting_recipients' in html
     assert 'codex_app_dead_letter_recipients' in html
-    assert 'Codex app holds conversation (waiting) for ' in html
+    assert 'Open in the Codex app. Mail is shown with the next message there: ' in html
     assert 'Codex app wake stopped (dead letter) for ' in html
+    assert "(blocked.length||codexWaiting.length)?'mail delayed'" in html
 
 
 @pytest.mark.parametrize('failure', ['timeout', 'missing-tool', 'permission'])

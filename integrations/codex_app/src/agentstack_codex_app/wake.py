@@ -530,6 +530,12 @@ class WakeCoordinator:
                 )
             else:
                 _, detail, terminal = failure
+                if failure[0] == "thread_active_writer":
+                    # Do not count lock contention against the hourly wake cap;
+                    # otherwise 5m retries flip the waiting notice to wake_rate_limited.
+                    history = self._wake_history.get(external_id)
+                    if history and attempt.started_at in history:
+                        history.remove(attempt.started_at)
                 # Keep active-writer conflicts in 'failed' so exponential backoff
                 # caps at 5m/check and reconcile_absent stays unchanged without dead-lettering.
                 max_attempts = (

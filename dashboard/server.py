@@ -17937,11 +17937,15 @@ def mail_watcher_health() -> dict:
     result["stuck_recipients"] = sorted({signal.agent for _, signal, _, _
                                          in _live_stuck_mail_drafts(signals, state, now)})
     codex_waiting, codex_dead_letter = [], []
+    codex_cutoff = now - HISTORY_DAYS_DEFAULT * 86400
     for _name, _rec in _codex_app_runtimes().items():
+        _seen = _iso_to_epoch(str(_rec.get("last_seen_at") or "").replace("Z", ""))
+        if _seen and _seen <= codex_cutoff:
+            continue
         _delivery = _rec.get("delivery") or {}
         if _delivery.get("wake_status") == "wake_failed" and _delivery.get("last_error") == "thread_active_writer":
             codex_waiting.append(_name)
-        elif _delivery.get("wake_status") == "dead_letter" or (_delivery.get("dead_letter_count") or 0) > 0:
+        elif _delivery.get("wake_status") == "dead_letter":
             codex_dead_letter.append(_name)
     result["codex_app_waiting_recipients"] = sorted(codex_waiting)
     result["codex_app_dead_letter_recipients"] = sorted(codex_dead_letter)

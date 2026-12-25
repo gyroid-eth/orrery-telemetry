@@ -870,7 +870,9 @@ def test_active_writer_conflict_waits_with_backoff_instead_of_dead_letter(tmp_pa
         base_backoff_seconds=2,
         max_backoff_seconds=300,
         max_attempts=5,
-        wakes_per_hour=20,
+        # Tight hourly cap proves active-writer conflicts never consume wake_history
+        # or flip the waiting notice to wake_rate_limited.
+        wakes_per_hour=2,
     )
     timing, _identities, binding, snapshots, delivery, adapter, coordinator = _coordinator(
         tmp_path, policy=policy
@@ -902,3 +904,27 @@ def test_active_writer_conflict_waits_with_backoff_instead_of_dead_letter(tmp_pa
     row, = delivery.rows()
     assert row["status"] == "delivered"
     assert not incoming.exists()
+
+
+def test_reconcile_absent_clears_dead_letter_when_signal_is_gone(tmp_path):
+    policy = WakePolicy(coalesce_seconds=0, max_attempts=1)
+    timing, _identities, binding, snapshots, delivery, adapter, coordinator = _coordinator(
+        tmp_path, policy=policy
+    )
+    incoming = _signal(tmp_path, 88)
+    coordinator.tick([binding])
+    adapter.processes[-1].return_code = 1
+    adapter.processes[-1].diagnostic = "boom"
+    coordinator.tick([binding])
+    row, = delivery.rows()
+    assert row["status"] == "dead_letter"
+    assert snapshots.get(binding["external_id"])["delivery"]["wake_status"] == "dead_letter"
+
+    # Once the user reads the Mail and the signal disappears, dead_letter clears automatically.
+    incoming.unlink()
+    coordinator.tick([binding])
+    row, = delivery.rows()
+    assert row["status"] == "delivered"
+    runtime = snapshots.get(binding["external_id"])
+    assert runtime["delivery"]["dead_letter_count"] == 0
+    assert runtime["delivery"]["wake_status"] == "idle"
