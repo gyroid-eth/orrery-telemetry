@@ -241,3 +241,31 @@ def test_jump_remains_highlighted_briefly_with_reduced_motion(phone):
     assert js("getComputedStyle(document.querySelector('.conversation-reference-target')).animationName") == 'none'
     assert js("getComputedStyle(document.querySelector('.conversation-reference-target')).backgroundColor") != 'rgba(0, 0, 0, 0)'
     wait("!document.querySelector('.conversation-reference-target')", 4)
+
+
+@pytest.mark.parametrize('theme', ['dark', 'light'])
+def test_user_bubble_text_aligns_at_start_while_bubble_stays_right(phone, theme):
+    import base64, os
+    from pathlib import Path
+    client, js, _, _ = phone
+    if theme == 'light':
+        js("document.getElementById('mobile-theme').click()")
+    numbered = '1. First check\n2. Second longer check with English and 日本語\n3. Done'
+    publish(phone,
+            event('short', '了解', 'user'),
+            event('list', numbered, 'user'),
+            event('reply', reply('result', 'The signed package is ready.', '1. OK\n2. Next step'), 'user'))
+    shot_dir = os.environ.get('ORRERY_BUBBLE_SHOTS')
+    if shot_dir:
+        js("document.fonts.ready.then(()=>true)")
+        Path(shot_dir).mkdir(parents=True, exist_ok=True)
+        tag = os.environ.get('ORRERY_BUBBLE_TAG', 'after')
+        (Path(shot_dir) / f'mobile-{theme}-{tag}.png').write_bytes(
+            base64.b64decode(client.call('Page.captureScreenshot', format='png')['data']))
+    assert js("getComputedStyle(document.querySelector('[data-id=short]')).textAlign") == 'start'
+    assert js("getComputedStyle(document.querySelector('[data-id=list]')).textAlign") == 'start'
+    assert js("getComputedStyle(document.querySelector('[data-id=reply] .conversation-reference-body')).textAlign") == 'start'
+    # The bubbles themselves stay aligned to the right edge together.
+    assert js("""(()=>{const list=document.querySelector('.conversation-list').getBoundingClientRect();
+      const rights=['short','list','reply'].map(id=>document.querySelector('[data-id='+id+']').getBoundingClientRect().right);
+      return rights[0]>list.left+list.width/2 && rights.every(r=>Math.abs(r-rights[0])<=1);})()""")

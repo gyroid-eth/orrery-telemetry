@@ -954,7 +954,7 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .conversation-bubble.user:not(.conversation-has-reference),.conversation-reference-body{
   box-sizing:border-box;width:fit-content;max-width:100%;margin-inline-start:auto;padding:9px 12px 9px 26px;
   background:linear-gradient(270deg,rgb(var(--theme-accent-rgb) / .115),rgb(var(--theme-accent-rgb) / .05) 62%,transparent);
-  overflow-wrap:anywhere;text-align:right;
+  overflow-wrap:anywhere;text-align:start;
 }
 .conversation-bubble.user:not(.conversation-has-reference){max-width:84%}
 .conversation-bubble>.conversation-text,.conversation-reference-body>.conversation-text{font:var(--reader-text-size)/1.7 var(--reader-sans)}
