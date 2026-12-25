@@ -661,7 +661,8 @@ eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};',
  await open();
  let card=deck.querySelector('.sticker-card');
  assert.equal(card.querySelector('.sticker-face').src,'/view/portrait?name=OrchidAgent%40demo-host');
- assert.equal(card.querySelector('.sticker-grow').textContent,'OrchidAgent · demo-host01/01 09:01');
+ const plainStamp=new Intl.DateTimeFormat('ja-JP',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(plainRow.created*1000);
+ assert.equal(card.querySelector('.sticker-grow').textContent,'OrchidAgent · demo-host'+plainStamp);
  assert.equal(card.children[1].textContent,plainRow.question);
  assert.equal(card.children[2].textContent,plainRow.detail);
  const input=card.querySelector('.sticker-field').children[1];
