@@ -155,7 +155,7 @@ class LegacyConsumer:
         target = self.admission(session, 'capture')['panes'][0]
         session_id, pane = target['session_id'], target['pane_id']
 
-        if self._session_flag(session_id, 'AGENTSTACK_MAIL_DISABLED'):
+        if self._session_flag(session_id, 'AGENTSTACK_MAIL_DISABLED') or self._exit_pending(session_id):
             return 'disabled'
         result = self.transport.command('display-message', '-p', '-t', pane, MAIL_TARGET)
         identity = result.stdout.strip()

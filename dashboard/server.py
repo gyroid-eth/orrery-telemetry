@@ -17805,10 +17805,16 @@ def do_exit(session: str, *, history_session_id=_TOOLS_UNSET, expected_start=_TO
         return {"ok": False, "error": str(exc)}
 
 
-def _pending_exit_launch(name):
+def _exit_activity(program):
+    """The input editor alone does not show that Codex is still writing its answer."""
+    return lambda screen: harness_activity.parse_activity(screen, program) or (
+        "work" if program.startswith("codex") and _runtime_activity(screen)[0] == "work" else None)
+
+
+def _pending_exit_launch(name, *, fresh=True):
     """(session id, launch key, mark) of the running agent, measured now."""
     live = tmux_state().get(name)
-    fields = live and _action_launch_fields(live, _agent_program(name), _process_tree_snapshot(fresh=True))
+    fields = live and _action_launch_fields(live, _agent_program(name), _process_tree_snapshot(fresh=fresh))
     return (live["session_id"], exit_after_turn.launch_key(fields), live.get("exit_mark") or "") if fields else None
 
 
@@ -17817,9 +17823,7 @@ def _pending_exit_state(name):
     pane = _tmux(["display-message", "-t", f"={name}:", "-p", "#{pane_id}"]).strip()
     return _runtime_tmux_api()["terminal_exit_state"](
         lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
-        # The input editor alone does not show that Codex is still writing its answer.
-        pane, lambda screen: harness_activity.parse_activity(screen, program) or (
-            "work" if program.startswith("codex") and _runtime_activity(screen)[0] == "work" else None))
+        pane, _exit_activity(program))
 
 
 def _pending_exit_leave(name, key):
@@ -17838,7 +17842,8 @@ def _mark_pending_exit(session_id, value):
 
 
 _PENDING_EXITS = exit_after_turn.PendingExits(
-    launch=_pending_exit_launch, state=_pending_exit_state, leave=_pending_exit_leave, mark=_mark_pending_exit,
+    # The wait may read the shared process list. _pending_exit_leave measures again before /exit.
+    launch=_pending_exit_launch, glance=functools.partial(_pending_exit_launch, fresh=False), state=_pending_exit_state, leave=_pending_exit_leave, mark=_mark_pending_exit,
     final=lambda error: error in {_runtime_tmux_api()[name] for name in ("EXIT_NEEDS_TMUX_38", "EXIT_GENERATION_UNREADABLE")})
 
 
@@ -18062,7 +18067,7 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
     error, interrupted = tmux_api['submit_terminal_exit'](
         lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
         lambda: observed_target() == observed and same_launch(), pane, interrupt_key=interrupt_key,
-        activity=lambda screen: harness_activity.parse_activity(screen, program),
+        activity=_exit_activity(program),
         on_refusal=lambda reason, frame: _write_exit_refusal_frame(
             session, reason, frame, harness=program))
     if menu and program in {"claude", "claude-code"} and error in tmux_api.get('EXIT_INPUT_REFUSALS', ()):

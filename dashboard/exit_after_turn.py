@@ -62,12 +62,14 @@ def stop_turn(seen, *, state, press, clock=time.monotonic, pause=time.sleep):
 
 class PendingExits:
     """``launch(name)`` returns (session id, launch key, mark) of the present
-    session or None; ``state(name)`` one of terminal_exit_state's words;
+    session or None, ``glance(name)`` the same from a recent process list;
+    ``state(name)`` one of terminal_exit_state's words;
     ``leave(name, key)`` sends /exit to that launch and returns its result."""
 
-    def __init__(self, *, launch, state, leave, mark, final=lambda error: False, clock=time.time, pause=time.sleep):
+    def __init__(self, *, launch, state, leave, mark, glance=None, final=lambda error: False, clock=time.time, pause=time.sleep):
         self.launch, self.state, self.leave, self.mark = launch, state, leave, mark
         self.final, self.clock, self.pause = final, clock, pause
+        self.glance = glance or launch
         self._lock = threading.Lock()
         self._watched = {}
 
@@ -98,7 +100,7 @@ class PendingExits:
             while True:
                 self.pause(2 if self.clock() - began < 60 else 5)
                 try:
-                    current = self.launch(name)
+                    current = self.glance(name)
                     held = current and pending(current[2], self.clock())
                     if not held or held[0] != key or current[1] != key:
                         if current and current[2].startswith(key):

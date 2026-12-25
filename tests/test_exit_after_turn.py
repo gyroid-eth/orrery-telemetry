@@ -219,6 +219,8 @@ def test_codex_writing_its_answer_is_still_working(monkeypatch, server):
             "  gpt-5 default · /tmp/work · Remember it.\n"
             "  ← for agents · esc to interrupt      ⚠ 1 warning · f2 to view\n")
     monkeypatch.setattr(server, "_agent_program", lambda _: "codex-cli")
+    ordinary = server.do_exit
+    monkeypatch.setattr(server, "_tmux_session_env", lambda *_: "")
     monkeypatch.setattr(server, "do_exit", lambda *_a, **_k: pytest.fail("/exit during the answer"))
     monkeypatch.setattr(server._PENDING_EXITS, "request", lambda _: True)
     for screen, state in ((text, "working"), (text.replace("esc to interrupt", "? for shortcuts"), "ready")):
@@ -226,6 +228,10 @@ def test_codex_writing_its_answer_is_still_working(monkeypatch, server):
         monkeypatch.setattr(server, "_tmux", lambda args: "%41")
         assert server._pending_exit_state(NAME) == state
         if state == "working":
+            # The guard before /exit reads it the same way: an ordinary Exit is refused too.
+            monkeypatch.setattr(server, "_tmux", lambda args: terminal.command(args).stdout)
+            assert ordinary(NAME) == {"ok": False, "error": server._runtime_tmux_api()["EXIT_AGENT_WORKING"]}
+            monkeypatch.setattr(server, "_tmux", lambda args: "%41")
             assert server.do_exit_after_turn(NAME)["booked"] is True and not terminal.mutations
 
 
