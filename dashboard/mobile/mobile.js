@@ -1394,6 +1394,8 @@ let readerViewportFrame=0,readerViewportFramesLeft=0,readerBounds=null;
 const conversation=()=>window.OrreryMobileConversation;
 const readerMotion=window.OrreryReaderSendMotion;
 const sendFeedback=readerMotion?.createSendFeedback();
+const readerToast=make('div','reader-toast');readerToast.setAttribute('role','status');
+readerToast.addEventListener('click',()=>{clearTimeout(readerToast._hide);readerToast.classList.remove('on');});
 const sessionControls=window.OrreryMobileSessionControls?.create(request);
 const busy=()=>['sending','preparing'].includes(phase);
 const canSwitchModel=()=>identityVerified()&&enabled&&capability?.session_controls===true&&!!window.OrreryMobileModelPicker&&
@@ -1797,7 +1799,7 @@ function cancelIntent(){
  request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000,old.mode==='steer').catch(()=>{});
 }
 function stop(why='reader'){moved=null;clearTimeout(movedTimer);if(voice?.active())voice.close('Recipient changed',why);sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;paused=false;checkingView=false;generation++;}
-function clear(){if(!voice?.active())voice?.close();keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;fastIdentityController?.abort();fastIdentityController=null;fastIdentityAttempted=null;pendingSavedIdentity=null;verifiedByLive=null;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';baseName='';relayPrefix='';remoteMachine=null;capability=localCapability;selector=null;choices=[];choice=null;target=null;dropDraft();output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
+function clear(){if(!voice?.active())voice?.close();keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;fastIdentityController?.abort();fastIdentityController=null;fastIdentityAttempted=null;pendingSavedIdentity=null;verifiedByLive=null;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';baseName='';relayPrefix='';remoteMachine=null;capability=localCapability;selector=null;choices=[];choice=null;target=null;dropDraft();output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();clearTimeout(readerToast._hide);readerToast.classList.remove('on');readerToast.textContent='';sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
  if(!keepView){restoreView=null;forgetView();}
@@ -2929,7 +2931,7 @@ function wireRuntime(runtime,detail,toast){
  const applyEffort=async(value,track)=>{
   const turn=Symbol(),who=name,relay=relayPrefix,epoch=capability?.epoch,newest=()=>effortTurns.get(who)===turn;
   effortTurns.set(who,turn);
-  toast.textContent='Changing effort…';toast.classList.add('on');
+  clearTimeout(toast._hide);toast.textContent='Changing effort…';toast.classList.add('on');
   try{
    if(!epoch)throw new Error('unavailable');
    // The Cockpit waits up to 12 s for a slow roster, then says so itself.
@@ -2939,12 +2941,12 @@ function wireRuntime(runtime,detail,toast){
    const result=await request('session',{epoch,action:'effort',
      ticket:view.ticket,value},new AbortController(),240000,false,relay);
    if(result?.ok!==true)throw new Error(result?.error||'unavailable');
-   if(newest())toast.classList.remove('on');
+   if(newest()&&who===name){clearTimeout(toast._hide);toast.classList.remove('on');}
    // The roster's recorded effort is the only proof the change took effect.
    // Keep the old word until a later poll reads the harness's own footer.
   }catch(error){
-   if(!newest())return;
-   toast.classList.add('on');toast.textContent=error?.message||'Effort was not changed. Try again.';
+   if(!newest()||who!==name)return;
+   clearTimeout(toast._hide);toast.classList.add('on');toast.textContent=error?.message||'Effort was not changed. Try again.';
    const agentRow=agent()||{};
    const values=Array.isArray(agentRow.efforts)?agentRow.efforts:[];
    const at=values.indexOf(typeof agentRow.effort==='string'?agentRow.effort:'');
@@ -3108,7 +3110,7 @@ function wireRuntime(runtime,detail,toast){
  const closeDetail=(focus=false)=>{
   if(!detail.hasAttribute('data-open'))return false;
   detail.removeAttribute('data-open');runtime.setAttribute('aria-expanded','false');
-  toast.classList.remove('on');
+  clearTimeout(toast._hide);toast.classList.remove('on');
   // Let the fade finish before the panel leaves the accessibility tree.
   clearTimeout(detail._hide);detail._hide=setTimeout(()=>{
    if(!detail.hasAttribute('data-open'))detail.hidden=true;},220);
@@ -3169,7 +3171,6 @@ function wireRuntime(runtime,detail,toast){
   if(event.key!=='Escape'||!detail.hasAttribute('data-open'))return;
   event.preventDefault();event.stopPropagation();closeDetail(true);
  });
- toast.addEventListener('click',()=>toast.classList.remove('on'));
 }
 function readerBar(){
  const bar=make('div','reader-bar'),who=make('div','reader-person'),portrait=make('img');portrait.src=window.AGENTSTACK_DEMO.portraitURL(name);portrait.alt='';window.AGENTSTACK_DEMO.attachPortraitFallback?.(portrait,name,()=>{portrait.remove();});
@@ -3201,7 +3202,7 @@ function readerBar(){
  runtime.title='Agent details. Hold to copy the model id.';
  const detail=make('div','reader-detail');detail.id='reader-detail';detail.hidden=true;
  detail.setAttribute('role','dialog');detail.setAttribute('aria-label','Agent details');detail.tabIndex=-1;
- const toast=make('div','reader-toast');toast.setAttribute('role','status');
+ const toast=readerToast;
  const profile=window.OrreryMobileProfile;
  profile?.paintPermissions?.(permissions);
  if(identityVerified()&&!remoteMachine&&enabled&&capability?.session_controls===true&&profile){

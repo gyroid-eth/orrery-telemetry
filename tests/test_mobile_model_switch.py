@@ -843,3 +843,36 @@ def test_switch_and_effort_wait_for_a_roster_that_takes_12_seconds(page):
     js("answer({ok:false,error:'Could not verify the session in Telemetry'})")
     wait("toast()==='Could not verify the session in Telemetry'")
     assert js("E.join()") == 'high'
+
+
+@session
+def test_effort_toast_survives_redraw_and_cancels_copy_timer(page):
+    js, wait = page
+    js(SLOW)
+    js("Object.assign(roster,{efforts:['low','medium','high'],effort:'low',effort_count:3,effort_index:0,effort_live:true})")
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-scrubber')?.tabIndex===0")
+    # Simulate a recent copy toast whose 1.6s hide timer is still pending.
+    js("""window.hideTimers=new Map();{const realSet=window.setTimeout,realClear=window.clearTimeout;
+        window.setTimeout=(fn,ms,...rest)=>{const id=realSet(fn,ms,...rest);if(ms===1600)hideTimers.set(id,fn);return id;};
+        window.clearTimeout=id=>{hideTimers.delete(id);return realClear(id);};}
+        const t=document.querySelector('.reader-toast');
+        t.textContent='Copied';t.classList.add('on');
+        t._hide=window.setTimeout(()=>t.classList.remove('on'),1600);
+        effort('ArrowRight');effort('Enter')""")
+    wait("views.length===1")
+    assert js("toast()") == 'Changing effort…'
+    # A stale copy timer must have been cancelled and must not dismiss the effort toast.
+    js("for(const fn of [...hideTimers.values()])fn()")
+    assert js("toast()") == 'Changing effort…'
+    # A redraw while waiting (e.g. tab switch or follow()) must keep the toast and
+    # still display the failure on the visible element.
+    js("document.querySelector('.reader-icon[aria-label=Terminal]').click()")
+    js("document.querySelector('.reader-icon[aria-label=Conversation]').click();document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-scrubber')?.tabIndex===0")
+    assert js("toast()") == 'Changing effort…'
+    js("answer({ok:false,error:'Could not verify the session in Telemetry'})")
+    wait("toast()==='Could not verify the session in Telemetry'")
+    # Closing and reopening the reader must not carry the previous toast over.
+    js("OrreryMobileTerminal.close()")
+    assert js("document.querySelector('.reader-toast')") is None
