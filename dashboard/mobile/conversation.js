@@ -1240,6 +1240,18 @@ function localCommand(e){
  return {command,output,compact};
 }
 const compactRecord=e=>e?.kind==='tool'&&e.step_boundary===true&&e.text==='Context compacted';
+// The recorded text of one reply, with the code Copy's face and words.
+function replyCopy(text){
+ const holder=make('div','conversation-reply-copy'),button=make('button','conversation-code-copy','Copy');let timer=0;
+ button.type='button';button.setAttribute('aria-label','Copy reply');
+ button.onclick=async()=>{
+  clearTimeout(timer);
+  try{await navigator.clipboard.writeText(text);button.textContent='Copied';}
+  catch(_){button.textContent='Copy unavailable';}
+  timer=setTimeout(()=>{button.textContent='Copy';},1800);
+ };
+ holder.append(button);return holder;
+}
 function row(e){
  if(e.kind==='tool'){const r=make('div','conversation-tool');r.append(make('span','conversation-tool-label',e.text));r.dataset.id=e.id;if(Array.isArray(e.mail))e.mail.forEach(m=>r.append(mailCard(m,e.ts,e.markdown_images)));return r;}
  if(e.kind==='mail'){const r=make('div','conversation-mails');r.dataset.id=e.id;e.mail.forEach(m=>r.append(mailCard(m,e.ts,e.markdown_images)));return r;}
@@ -1270,6 +1282,8 @@ function row(e){
   }else r.append(text);
   if(presentation.voice)markVoice(r,wash,e.ts);
  }
+ // A progress update is no reply, and copying a shortened one would look complete.
+ if(e.role==='assistant'&&e.variant!=='update'&&!e.truncated)r.append(replyCopy(e.text));
  if(command||e.role==='assistant')window.OrreryReaderReplyMotion?.enhanceCopies?.(r);
 
  if(Array.isArray(e.mail))e.mail.forEach(m=>r.append(mailCard(m,e.ts,e.markdown_images)));
