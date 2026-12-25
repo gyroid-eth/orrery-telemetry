@@ -268,6 +268,25 @@ def test_post_tool_use_pending_response_becomes_short_system_message():
     assert "must not be copied" not in json.dumps(output)
 
 
+def test_user_prompt_submit_pending_returns_context_and_stop_is_ignored():
+    pending_response = {
+        "ok": True,
+        "pending": {
+            "count": 1,
+            "agent_name": "Calm-Noether",
+            "project_key": "/workspace/example",
+        },
+    }
+    ups = normalize_event(dict(_raw_event(), hook_event_name="UserPromptSubmit"))
+    output = hook_output(ups, pending_response)
+    assert output["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+    assert "agentstack.fetch_inbox" in output["hookSpecificOutput"]["additionalContext"]
+    assert output["systemMessage"] == "AgentStack: 1 pending message for Calm-Noether."
+
+    stop = normalize_event(dict(_raw_event(), hook_event_name="Stop"))
+    assert hook_output(stop, pending_response) is None
+
+
 def test_session_start_response_supplies_exact_proxy_bootstrap_identity():
     event = normalize_event(dict(_raw_event(), hook_event_name="SessionStart"))
     output = hook_output(event, {"ok": True})

@@ -905,6 +905,53 @@ def test_post_tool_use_coalesces_pending_agent_mail_signals(tmp_path):
     assert daemon._pending_notice(_event("PostToolUse"))["count"] == 2
 
 
+def test_user_prompt_submit_notifies_once_stop_skips_and_legacy_scope_uses_canonical_slug(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from agentstack_codex_app.delivery import DeliveryScope
+    from agentstack_mail.storage import emit_notification_signal
+    from agentstack_mail.utils import slugify
+
+    canonical = "/canonical/workspace"
+    legacy = "/workspace/example"
+    config = replace(
+        _config(tmp_path),
+        signals_dir=tmp_path / "signals",
+        delivery_scope=DeliveryScope(canonical, frozenset({legacy}), "inst-1"),
+    )
+    daemon = BridgeDaemon(config, FakeAgentMail())
+    daemon.process_event(_event())
+    proj_slug = slugify(canonical)
+    mail_settings = SimpleNamespace(
+        notifications=SimpleNamespace(
+            enabled=True,
+            debounce_ms=0,
+            signals_dir=str(config.signals_dir),
+            include_metadata=True,
+        )
+    )
+    assert asyncio.run(
+        emit_notification_signal(
+            mail_settings,
+            proj_slug,
+            "Calm-Noether",
+            {"id": 9, "from": "FixtureSender", "subject": "hi", "importance": "normal"},
+        )
+    ) is True
+
+    # Stop cannot deliver additionalContext in Codex; it must not consume the fingerprint.
+    assert daemon._pending_notice(_event("Stop")) is None
+    # UserPromptSubmit delivers once using canonical project slug even for a legacy binding.
+    notice = daemon._pending_notice(_event("UserPromptSubmit"))
+    assert notice == {
+        "count": 1,
+        "agent_name": "Calm-Noether",
+        "project_key": legacy,
+    }
+    # Same fingerprint across events notifies only once.
+    assert daemon._pending_notice(_event("PostToolUse")) is None
+
+
 def stat_mode(path: Path) -> int:
     return os.stat(path).st_mode & 0o777
 

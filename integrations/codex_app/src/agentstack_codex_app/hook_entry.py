@@ -325,7 +325,7 @@ def hook_output(
                 ),
             }
         }
-    if hook_name != "PostToolUse" or response is None:
+    if hook_name not in {"PostToolUse", "UserPromptSubmit"} or response is None:
         return None
     pending = response.get("pending")
     if not isinstance(pending, dict):
@@ -348,7 +348,7 @@ def hook_output(
     )
     return {
         "hookSpecificOutput": {
-            "hookEventName": "PostToolUse",
+            "hookEventName": hook_name,
             "additionalContext": context,
         },
         "systemMessage": f"AgentStack: {count} pending {noun} for {agent_name}.",

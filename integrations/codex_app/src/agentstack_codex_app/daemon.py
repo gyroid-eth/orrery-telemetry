@@ -319,6 +319,14 @@ class BridgeDaemon:
         self._worker: threading.Thread | None = None
         self._pending_fingerprints: dict[str, tuple[tuple[str, int, int], ...]] = {}
 
+    def _signal_project_slug(self, project_key: str) -> str:
+        config = self.config
+        return config.project_slug or _project_slug(
+            config.delivery_scope.canonical_project_key
+            if config.delivery_scope
+            else project_key
+        )
+
     def _new_wake_coordinator(self) -> WakeCoordinator:
         config = self.config
         delivery_path = config.delivery_db_path or config.runtime_dir / "delivery.sqlite3"
@@ -328,10 +336,7 @@ class BridgeDaemon:
             ExecResumeAdapter(codex_binary=config.codex_binary, plugin_id=config.plugin_id,
                               skip_git_repo_check=config.skip_git_repo_check),
             signals_dir=config.signals_dir,
-            project_slug=lambda project_key: (
-                config.project_slug or _project_slug(config.delivery_scope.canonical_project_key
-                                                     if config.delivery_scope else project_key)
-            ),
+            project_slug=self._signal_project_slug,
             policy=WakePolicy(
                 coalesce_seconds=config.wake_coalesce_seconds,
                 lease_seconds=config.wake_lease_seconds,
@@ -817,9 +822,14 @@ class BridgeDaemon:
     def _pending_notice(
         self, event: Mapping[str, Any]
     ) -> dict[str, Any] | None:
-        """Return one coalesced PostToolUse notice for new signal files."""
+        """Return one coalesced notice for new signal files.
 
-        if event["hook_event_name"] != "PostToolUse":
+        Stop is intentionally excluded: Codex's Stop hook ignores
+        additionalContext, so recording the fingerprint there would suppress
+        the notice on the next UserPromptSubmit / PostToolUse.
+        """
+
+        if event["hook_event_name"] not in {"PostToolUse", "UserPromptSubmit"}:
             return None
         external_id = external_id_for(event["session_id"], event["agent_id"])
         binding = self.identities.resolve(external_id)
@@ -844,9 +854,7 @@ class BridgeDaemon:
         signals_dir = self.config.signals_dir
         if signals_dir is None:
             return ()
-        project_slug = self.config.project_slug or _project_slug(
-            binding["project_key"]
-        )
+        project_slug = self._signal_project_slug(binding["project_key"])
         agents_dir = signals_dir / "projects" / project_slug / "agents"
         legacy = agents_dir / f"{binding['agent_name']}.signal"
         per_message = agents_dir / binding["agent_name"]

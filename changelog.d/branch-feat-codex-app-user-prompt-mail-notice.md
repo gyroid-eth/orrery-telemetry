@@ -1,0 +1,1 @@
+- Codex アプリの未読 Mail 通知を `UserPromptSubmit` にも広げ（`additionalContext` を読まない `Stop` は除外）、instance scope の legacy 登録でも canonical project slug の合図フォルダを見るよう `_signal_project_slug` を共通化
