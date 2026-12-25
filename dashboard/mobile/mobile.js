@@ -1438,7 +1438,7 @@ async function stillAgent(was,controller){
 async function follow(){
  clearTimeout(movedTimer);
  const to=moved,g=generation;if(!to||!sheet.open||document.hidden)return;
- const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+ const controller=new AbortController();let timer=0;
  const current=()=>g===generation&&moved===to&&previewController===controller&&sheet.open&&!document.hidden;
  if(!busy())try{
   clearTimeout(pollTimer);previewController?.abort();previewController=controller;
@@ -1447,11 +1447,13 @@ async function follow(){
   const {targets}=await readTargets(controller);if(!current())return;
   const found=targets.length===1?targets:targets.filter(t=>t.pane_label===choice?.pane_label);
   if(found.length!==1)throw Error('unavailable');
-  const [data,same]=await Promise.all([
-   request('preview',{epoch:capability.epoch,choice:found[0].choice,lines:previewLineCount(),bytes:MAX_TERMINAL_BYTES},controller),
-   to.was?stillAgent(to.was,controller):to.ok]);
+  const data=await request('preview',{epoch:capability.epoch,choice:found[0].choice,lines:previewLineCount(),bytes:MAX_TERMINAL_BYTES},controller);
   if(!current())return;
   if(data.target?.choice!==found[0].choice||data.target.name!==(baseName||name)||typeof data.target.revision!=='string'||typeof data.text!=='string')throw Error('unavailable');
+  // Asked only once there is a pane. A busy PC takes up to 12 s to read its roster.
+  timer=setTimeout(()=>controller.abort(),15000);
+  const same=to.was?await stillAgent(to.was,controller):to.ok;
+  if(!current())return;
   // Without proof that this is the same agent, nothing that was written for it goes along.
   if(!same&&choice?.choice!==data.target.choice){  // The same choice proves the same pane and process.
    if(to.was||hasDraft()||voice?.active()){moved=null;invalidate('Pane changed. Refresh panes and review again.');}

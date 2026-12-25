@@ -183,6 +183,7 @@ def serve_reader(session=None, root=None):
             if path == '/view/snapshot':
                 return self.send(snapshot)
             if path == '/view/agent-identity' and 'live_identity' in state:
+                time.sleep(state.get('identity_delay', 0))
                 return self.send(dict(ok=True, found=True, name='SampleAgent', **state['live_identity']))
             if path == '/view/conversation':
                 query=parse_qs(urlsplit(self.path).query)

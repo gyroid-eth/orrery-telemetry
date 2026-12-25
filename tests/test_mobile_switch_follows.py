@@ -87,6 +87,23 @@ def test_another_agent_with_the_same_name_gets_nothing(phone, page, ok):  # noqa
 
 
 @session
+def test_a_busy_pc_that_needs_12_seconds_to_name_the_agent_is_waited_for(phone, page):  # noqa: F811
+    _, _, _, state = phone
+    js, wait = page
+    known(phone)
+    leave(js, wait, state)
+    js("type('One more thing')")
+    state['identity_delay'] = 12
+    state['targets'] = [NEW]
+    js("finish({ok:true,changes:[]})")
+    time.sleep(10)
+    js("press()")
+    assert not sent(state, 'prepare')  # Nothing goes before the agent is known.
+    wait("!document.querySelector('#terminal-review').disabled", 5)
+    assert js("field().value==='One more thing'&&!asked.size")
+
+
+@session
 def test_an_agent_that_came_back_after_a_failure_gets_its_text_back(phone, page):  # noqa: F811
     _, _, _, state = phone
     js, wait = page
@@ -193,3 +210,19 @@ def test_a_second_switch_keeps_everything_that_was_shown(phone, page):  # noqa: 
     assert js("[...document.querySelectorAll('.conversation-switched')].map(n=>n.textContent)") == [
         'first-model → second-model', 'second-model → third-model']
     assert js("document.querySelector('.conversation-older').hidden")
+
+
+def test_a_switch_made_on_the_pc_still_stops_for_a_press(phone):  # noqa: F811
+    _, js, wait, state = phone
+    known(phone)
+    wait("document.querySelector('#terminal-text')?.disabled===false")
+    js("window.field=()=>document.querySelector('#terminal-text');field().value='Keep these words';field().dispatchEvent(new Event('input',{bubbles:true}))")
+    state['reject_stale_terminal'] = True
+    state['snapshot']['agents'][0].update(model='gpt-6-luna', harness='codex')
+    state['targets'] = [NEW]
+    wait("document.querySelector('.terminal-message').textContent.startsWith('Pane changed')", 25)
+    js("OrreryMobileAgents.refresh()")
+    time.sleep(4)
+    assert js("[field().readOnly,field().value,document.querySelector('.reader-pane-recovery').textContent]") == [
+        True, 'Keep these words', 'Discard draft and refresh']
+    assert not sent(state, 'prepare', 'commit', 'keys')
