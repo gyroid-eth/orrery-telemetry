@@ -1424,9 +1424,8 @@ let moved=null,movedTimer=0;
 const switching=()=>modelSwitch?.switching(name)===true||!!moved;
 const mailIdentity=()=>relayPrefix?null:ref(selector)||window.OrreryMobileIdentity?.forName(name)||null;
 function sessionIdentity(){
- const agent=window.OrreryMobileProfile?.agent?.(name);
- return ref(selector)||ref(target)||mailIdentity()||ref(agent)||
-  (relayPrefix&&/^[1-9]\d*$/.test(agent?.agent_id)?ref({...agent,mail_agent_id:Number(agent.agent_id)}):null);
+ // The peer snapshot's generic agent_id can also come from a legacy row.
+ return ref(selector)||ref(target)||mailIdentity()||ref(window.OrreryMobileProfile?.agent?.(name));
 }
 // Details that are open stay open while the switch redraws the Reader.
 function renderAround(){

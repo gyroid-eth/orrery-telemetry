@@ -53,6 +53,39 @@ def _mock_http(payload: dict[str, Any]) -> ThreadingHTTPServer:
     return httpd
 
 
+def test_remote_session_identity_uses_only_explicit_mail_ids():
+    import shutil
+    import subprocess
+
+    if not shutil.which("node"):
+        pytest.skip("Node required to run the Reader identity selection")
+    instance = "ab" * 16
+    machine = dict(server._default_machine_style("beta"), id="peer-beta", slug="beta",
+                   peer_id="beta", name="beta", mail_instance_id=instance)
+    # /v1/agents also assigns id from legacy rows without a Mail binding.
+    raw = dict(name="LiveWorker", program="codex", running=True, id="55")
+    rows = [server._format_peer_snapshot_agent(dict(raw, **fields), machine, is_local=False,
+                                               directory_stale=False)
+            for fields in (dict(mail_instance_id=instance, mail_agent_id=55), {})]
+    assert all(row["agent_id"] == "55" for row in rows)
+    source = (Path(server.__file__).parent / "mobile/mobile.js").read_text()
+    ref = next(line for line in source.splitlines() if line.startswith("const ref=value=>"))
+    identity = source.split("function sessionIdentity()", 1)[1].split("\n}", 1)[0]
+    script = f"""
+      const selector=null, target=null, mailIdentity=()=>null, relayPrefix='/view/peer-relay/beta';
+      const name='LiveWorker@beta';
+      {ref}
+      function sessionIdentity(){identity}
+      }}
+      console.log(JSON.stringify({json.dumps(rows)}.map(row=>{{
+        globalThis.window={{OrreryMobileProfile:{{agent:()=>row}}}};
+        return sessionIdentity();
+      }})));
+    """
+    assert json.loads(subprocess.check_output(["node", "-e", script])) == [
+        dict(mail_instance_id=instance, mail_agent_id=55), None]
+
+
 @pytest.mark.parametrize("mode", ["dashboard", "cold_miss"])
 @pytest.mark.parametrize("instance_id", ["ab" * 16, "12345678-9abc-4def-8123-456789abcdef"])
 def test_mtls_get_agents_roster_and_authz(instance_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
@@ -102,6 +135,7 @@ def test_mtls_get_agents_roster_and_authz(instance_id: str, tmp_path: Path, monk
                 assert rt_b._roster_instance_id({"mail_instance_id": "cd" * 16}) is None
                 assert set(by_name) == {"LiveWorker", "ResidentBot"} and by_name["ResidentBot"]["category"] == "bot"
                 w = by_name["LiveWorker"]
+                assert w["mail_agent_id"] == 55
                 assert w["id"] == "55" and w["running"] is True and w["act_state"] == "work" and w["presence_observed"] is True
                 assert w["parent_agent"] == "RootLead" and w["ctx_used"] == 42000 and w["ctx_window"] == 200000 and w["work_disp"] == "1m 20s" and w["effort"] == "high"
                 assert w["parent_party"] == {"name": "RootLead", "machine_id": "peer-node-b"}
