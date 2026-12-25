@@ -105,8 +105,9 @@ def read_loopback_json(
     timeout: float,
     user_agent: str,
     max_bytes: int = MAX_JSON,
+    body: dict | None = None,
 ) -> dict:
-    """GET one loopback JSON route with a strict total deadline and EOF/length checks."""
+    """GET one loopback JSON route, or POST ``body`` to it, with a strict total deadline and EOF/length checks."""
     limit = float(timeout)
     if limit <= 0:
         raise DashboardError("dashboard read failed")
@@ -117,15 +118,15 @@ def read_loopback_json(
         if connection.sock is None:
             raise DashboardError("dashboard read failed")
         connection.sock.settimeout(connection._remaining())
-        connection.request(
-            "GET",
-            path,
-            headers={"Accept": "application/json", "User-Agent": user_agent, "Connection": "close"},
-        )
+        headers = {"Accept": "application/json", "User-Agent": user_agent, "Connection": "close"}
+        if body is None:
+            connection.request("GET", path, headers=headers)
+        else:
+            connection.request("POST", path, json.dumps(body).encode(), {**headers, "Content-Type": "application/json"})
         reader = _DeadlineSocketReader(connection.sock, deadline, max_wire_bytes=max_bytes + 65536)
         with http.client.HTTPResponse(reader, method="GET") as response:
             response.begin()
-            if response.status != 200:
+            if response.status != 200 and (body is None or response.status != 400):  # A refused POST gives its reason.
                 raise DashboardError("dashboard returned an unusable response")
             if response.length is not None and response.length > max_bytes:
                 raise DashboardError("dashboard returned an unusable response")

@@ -80,6 +80,8 @@ class MessageRequests:
     """Preview, claim and expose local send evidence for a fixed Mail authority."""
     tool_definitions = _BASE_TOOL_DEFINITIONS
     kind = 'message'
+    announcement = 'sends are explicitly enabled. ' + NOTE
+    authority = 'delegated send authority'
     preview_seconds = PREVIEW_SECONDS
 
     def public_policy(self) -> dict:

@@ -5,20 +5,22 @@ from pathlib import Path
 from . import server
 from .bundled_messages import BundledMessages
 from .message_gateway import MessageGateway, run
-from .message_requests import message_tools
-from .model import LEGACY_MAIL_INSTANCE, ToolError, snapshot
+from .model import ToolError, snapshot
+from .spawn_requests import SpawnDashboard, SpawnRequests
 
 
 class BundledGateway(MessageGateway):
     label = 'Bundled'
-    definitions = message_tools('bundled', LEGACY_MAIL_INSTANCE.pattern)
 
-    def __init__(self, config, profile_path, dashboard=None):
+    def __init__(self, config, profile_path, dashboard=None, launches_path=None):
         if config.mode != 'legacy':
             raise server.ConfigurationError('bundled Mail requires legacy adapter mode')
         super().__init__(config, dashboard)
         try:
-            self.messages = BundledMessages(profile_path, config.state_dir, config.project_key)
+            if launches_path is not None:
+                self.spawn = SpawnRequests(launches_path, config.state_dir, SpawnDashboard(config.dashboard_url))
+            if profile_path is not None:
+                self.messages = BundledMessages(profile_path, config.state_dir, config.project_key)
             try:
                 self._check_dashboard()
             except BaseException:
@@ -28,27 +30,38 @@ class BundledGateway(MessageGateway):
             raise server.ConfigurationError('fixed bundled sender or Dashboard could not be verified') from None
 
     def close(self):
-        self.messages.runtime.close()
+        if self.messages:
+            self.messages.runtime.close()
 
-    def _check_dashboard(self):
+    def _check_dashboard(self, kind='message'):
         try:
             view = snapshot(self.dashboard, 'legacy', project_key=self.config.project_key)
-            if self.config.project_key is None and view.instance != self.messages.instance:
+            if self.messages and self.config.project_key is None and view.instance != self.messages.instance:
                 raise ValueError('Mail instance changed')
         except Exception:
-            raise ToolError('message_dashboard_mismatch', 'Dashboard and fixed sender scope could not be verified') from None
+            raise ToolError(f'{kind}_dashboard_mismatch', 'Dashboard and fixed sender scope could not be verified') from None
 
 
-def enabled_config(env):
-    flag = env.get('ORRERY_MCP_ENABLE_MESSAGE', '0').lower()
+def _private_file(env, switch, name):
+    """The file that one switch needs, or None while the switch is off."""
+    flag = env.get(switch, '0').lower()
     if flag in ('0', 'false'):
         return None
     if flag not in ('1', 'true') or env.get('ORRERY_MCP_MODE') != 'legacy':
-        raise server.ConfigurationError('bundled messages require explicit opt-in and legacy adapter mode')
-    profile = Path(env.get('ORRERY_MCP_DAEMON_PROFILE', ''))
-    if not profile.is_absolute() or profile.resolve() != profile or not env.get('ORRERY_MCP_STATE_DIR'):
-        raise server.ConfigurationError('set a private absolute sender profile and dedicated state directory')
-    return server.Config.from_env({**env, 'ORRERY_MCP_ENABLE_MESSAGE': '0'}), profile
+        raise server.ConfigurationError(f'{switch} requires explicit opt-in and legacy adapter mode')
+    path = Path(env.get(name, ''))
+    if not path.is_absolute() or path.resolve() != path or not env.get('ORRERY_MCP_STATE_DIR'):
+        raise server.ConfigurationError(f'set a private absolute {name} and dedicated state directory')
+    return path
+
+
+def enabled_config(env):
+    sender = _private_file(env, 'ORRERY_MCP_ENABLE_MESSAGE', 'ORRERY_MCP_DAEMON_PROFILE')
+    launches = _private_file(env, 'ORRERY_MCP_ENABLE_SPAWN', 'ORRERY_MCP_SPAWN_PROFILE')
+    if sender is None and launches is None:
+        return None
+    off = {'ORRERY_MCP_ENABLE_MESSAGE': '0', 'ORRERY_MCP_ENABLE_SPAWN': '0'}
+    return server.Config.from_env({**env, **off}), sender, launches
 
 
 def main(argv=None):

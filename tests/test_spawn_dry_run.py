@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -12,6 +14,10 @@ import pytest
 
 import dashboard.server as server
 import dashboard.provider_server as provider_server
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integrations/chatgpt_mcp/src"))
+from orrery_chatgpt_mcp.model import ToolError
+from orrery_chatgpt_mcp.spawn_requests import SpawnDashboard, SpawnRequests
 
 
 def forbidden(*args, **kwargs):
@@ -138,6 +144,7 @@ def spawn_http():
         with response:
             return response.code, json.loads(response.read())
 
+    post.url = f"http://127.0.0.1:{httpd.server_port}"
     try:
         yield post
     finally:
@@ -289,3 +296,24 @@ def test_spawn_typo_hints_skip_permission_and_parentage_fields(preview_env, spaw
                            ("gemini", "Did you mean model, resources?")]:
         status, result = spawn_http({**base, "provider": provider, "modle": "", "resourcs": ""})
         assert status == 400 and result["hint"] == hint
+
+
+def test_chatgpt_adapter_request_is_only_a_preview(monkeypatch, preview_env, spawn_http):
+    """What the optional MCP adapter posts here, with every side effect of a launch forbidden."""
+    directory = preview_env[0].resolve()
+    monkeypatch.setenv("AGENTSTACK_SPAWN_ROOTS", str(directory / "allowed"))
+    folders = {"inside": directory / "allowed/repo", "outside": directory / "elsewhere"}
+    for folder in folders.values():
+        folder.mkdir(parents=True)
+    registration = directory / "launches.json"
+    registration.write_text(json.dumps({"kind": "orrery-mcp-spawn-v1", "launches": {
+        name: {"dir": str(folder), "provider": "claude", "model": "claude-opus-5-5"}
+        for name, folder in folders.items()}}))
+    registration.chmod(0o600)
+    requests = SpawnRequests(registration, directory / "state", SpawnDashboard(spawn_http.url))
+    before = sorted(path for path in directory.rglob("*") if directory / "state" not in path.parents)
+    request = {"idempotency_key": "one", "launch": "inside", "task": "x" * 4000}
+    assert requests.invoke("orrery_spawn_preview", request)["status"] == "previewed"
+    with pytest.raises(ToolError, match="would not start this launch: launch_folder;"):
+        requests.invoke("orrery_spawn_preview", {**request, "idempotency_key": "two", "launch": "outside"})
+    assert sorted(path for path in directory.rglob("*") if directory / "state" not in path.parents) == before
