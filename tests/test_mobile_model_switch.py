@@ -50,6 +50,45 @@ session = pytest.mark.parametrize('phone', [{'session': True}], indirect=True)
 
 
 @session
+@pytest.mark.parametrize("launch", [False, True], ids=["switch", "new-agent"])
+def test_immediate_reopen_keeps_the_new_catalog(phone, launch):
+    _, js, wait, state = phone
+    state['spawn_catalog'] = MobileSpawn(local_catalog, None, None).catalog('fixture', configurable=True)
+    wait("!!document.querySelector('.reader-session-trigger')")
+    if launch:
+        js("OrreryMobileTerminal.close()")
+        open_picker = "document.querySelector('#mobile-new-agent').click()"
+        dialog, close = 'spawn-sheet', 'spawn-close'
+    else:
+        js(HOOK)
+        open_picker = """document.querySelector('.reader-summary').click();
+            document.querySelector('.reader-detail-row[aria-label=Model] button').click()"""
+        dialog, close = 'spawn-settings', 'spawn-settings-close'
+    js(open_picker)
+    wait("!!document.querySelector('.spawn-provider-tab')")
+    # Reopen in the same task, keeping the second fetch pending until close fires.
+    js(f"""(async()=>{{
+        const closed=new Promise(done=>document.getElementById('{dialog}').addEventListener('close',done,{{once:true}}));
+        const real=window.fetch;
+        window.fetch=async(url,options)=>{{
+            if(String(url)==='/view/spawn'){{window.catalogSignal=options.signal;await closed;}}
+            return real(url,options);
+        }};
+        document.getElementById('{close}').click();
+        {open_picker};
+        await closed;
+    }})()""")
+    assert js("window.catalogSignal?.aborted") is False
+    if launch:
+        wait("!document.querySelector('#spawn-editor').hidden")
+        js("document.querySelector('#spawn-model-chip').click()")
+    wait("!!document.querySelector('.spawn-provider-tab[aria-label=Local]')")
+    js("document.querySelector('.spawn-provider-tab[aria-label=Local]').click()")
+    if not launch:
+        wait("!document.querySelector('#spawn-switch-use').disabled")
+
+
+@session
 def test_choice_waits_for_the_message_and_a_failure_gives_the_text_back(page):
     js, wait = page
     assert js("said()") == "Next inkling-2-mini (URL 1) All 12 messages go to a local model · No approval prompts ↩"
