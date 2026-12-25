@@ -52,6 +52,7 @@ from urllib.parse import urlparse
 # A turn ends with any of these; "tool_use" means it continues with a tool.
 _TURN_ENDS = {"end_turn", "stop_sequence", "max_tokens", "refusal"}
 _TEXT_LIMIT = 2000
+_INTERRUPTED = "[Request interrupted by user"
 # Enough of the launch prompt's first line to name the child (it carries the
 # child's name) without depending on the rest of the wording.
 _HEAD_CHARS = 80
@@ -114,6 +115,7 @@ class FirstTurn:
         self.parent_agent_id = None
         self.matched: bool | None = None  # None until the first human row is seen
         self.ended = False
+        self.interrupted = False
         self.tools: list[str] = []
         self.background_ids: set[str] = set()  # tool calls awaiting completion
         self.send_ids: set[str] = set()  # send_message calls with recipients
@@ -196,6 +198,7 @@ class FirstTurn:
             return
         if _is_human_turn(row):
             self.ended = True  # someone answered: the first turn is over
+            self.interrupted = _content_text((row.get("message") or {}).get("content")).startswith(_INTERRUPTED)
             return
         message = row.get("message")
         if row.get("type") == "user" and isinstance(message, dict):
@@ -465,6 +468,17 @@ def _session_alive(child: str) -> bool:
         return True  # cannot tell: keep watching until the time limit
 
 
+def _exit_pending(child: str) -> bool:
+    """Whether someone asked to close the child once its turn ends."""
+    try:
+        mark = subprocess.run(["tmux", "show-options", "-qv", "-t", f"={child}:", "@orrery-exit"],
+                              capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    end = re.search(r"\|(\d+)\s*\Z", mark or "")
+    return bool(end) and int(end[1]) > time.time()
+
+
 @cache
 def _terminal_state():
     root = Path(__file__).resolve().parents[1]
@@ -517,6 +531,8 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
     turn = FirstTurn(prompt_head, parent)
     transcript: Transcript | None = None
     early = ""  # the early notice already sent: timeout, thinking or unverified
+    exiting = False  # the last look at the open session found an Exit waiting
+    interrupted_at = None
 
     def tell(kind: str) -> None:
         why = send_notice(kind, child, parent, wait, turn.text(), turn.api_error)
@@ -531,6 +547,9 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
         if transcript is not None:
             transcript.update()
         status = turn.status()
+        alive = _session_alive(child)
+        if alive:
+            exiting = _exit_pending(child)
         if early and status in {"working", "reported", "ended_without_report", "report_failed"}:
             tell("started")  # correct the early notice, once
             early = ""
@@ -538,6 +557,17 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
             _note(f"Claude child {child} started its task and reported to {parent or 'its parent'}")
             return 0
         if status in {"declined", "ended_without_report", "report_failed"}:
+            # Whoever closed the child needs no notice. If the Exit is given up,
+            # or a stopped child stays open, the parent is told then.
+            if turn.interrupted and interrupted_at is None:
+                interrupted_at = time.time()
+            closing = exiting or interrupted_at is not None and time.time() - interrupted_at < 10
+            if closing and alive:
+                time.sleep(min(poll, 2.0))
+                continue
+            if closing:
+                _note(f"Claude child {child} was closed by Exit before it reported ({status})")
+                return 0
             # The rest of the last message may be a moment behind its first row.
             time.sleep(min(poll, 1.0))
             transcript.update()
@@ -567,7 +597,7 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
         if not waiting_for_chrome and now - wait_since >= wait and not early and status != "working":
             early = "unverified" if transcript is None else ("thinking" if status == "thinking" else "timeout")
             tell(early)
-        if not _session_alive(child):
+        if not alive:
             _note(f"Claude child {child} ended before its first turn finished ({status})")
             return 0
         if now - started_at >= limit:

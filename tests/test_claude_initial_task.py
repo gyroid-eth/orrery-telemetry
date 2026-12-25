@@ -851,3 +851,51 @@ def test_the_input_question_helper_reads_the_current_pane(monkeypatch):
     monkeypatch.setitem(code, "subprocess", SimpleNamespace(
         run=lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout=question)))
     assert helper("Watched") is None
+
+
+INTERRUPTED = {"type": "user", "message": {"role": "user", "content": [
+    {"type": "text", "text": "[Request interrupted by user]"}]}}
+UNREPORTED = _assistant({"type": "text", "text": "Checked."}, stop="end_turn")
+
+
+@pytest.mark.parametrize(("last", "ends", "mark", "closes", "told"), [
+    (UNREPORTED, 20, (10, 40), 26, None),       # Exit waited for the turn, then closed it.
+    (UNREPORTED, 20, (10, 40), 100, 40),        # That Exit was given up: the parent hears it after all.
+    (INTERRUPTED, 20, (10, 50), 24, None),      # Exit pressed again.
+    (INTERRUPTED, 20, None, 26, None),          # Exit declined an approval that nobody had booked.
+    (INTERRUPTED, 20, None, 100, 30),           # Escape in the terminal, and the child stays.
+    (UNREPORTED, 20, (30, 60), 45, 20),         # It had stopped before anyone pressed Exit.
+    (UNREPORTED, 20, None, 22, 20),             # It ended by itself.
+])
+def test_only_an_exit_keeps_the_no_report_notice_back(monkeypatch, tmp_path, last, ends, mark, closes, told):
+    watch = runpy.run_path(str(HELPER))["watch"]
+    code = watch.__globals__
+    clock, notices = [0.0], []
+    path = tmp_path / "p/s.jsonl"
+    _transcript(path, _assistant({"type": "tool_use", "id": "t1", "name": "Read", "input": {}}, stop="tool_use"))
+
+    def sleep(seconds):
+        before = clock[0]
+        clock[0] += seconds
+        if before < ends <= clock[0]:
+            with path.open("a") as handle:
+                handle.write(json.dumps(last) + "\n")
+
+    def tmux(command, **_kwargs):
+        alive = clock[0] < closes
+        held = alive and mark and mark[0] <= clock[0] < mark[1]
+        text = f"{'a' * 32}|{1_800_000_000}\n" if held and "@orrery-exit" in command else ""
+        return subprocess.CompletedProcess(command, 0 if alive else 1, text, "")
+
+    monkeypatch.setitem(code, "time", SimpleNamespace(
+        time=lambda: 1_700_000_000 + clock[0], sleep=sleep, strftime=time.strftime))
+    monkeypatch.setitem(code, "subprocess", SimpleNamespace(run=tmux, SubprocessError=subprocess.SubprocessError))
+    monkeypatch.setitem(code, "find_transcript", lambda *_a: path)
+    monkeypatch.setitem(code, "send_notice", lambda kind, *_a, **_k: notices.append((kind, clock[0])) or "")
+    monkeypatch.setitem(code, "_note", lambda _message: None)
+    watch("Alpha", "ParentAgent", HEAD, 1_700_000_000)
+    if told is None:
+        assert notices == []
+    else:
+        (kind, at), = notices
+        assert kind == "ended_without_report" and told <= at <= told + 8
