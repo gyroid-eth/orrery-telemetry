@@ -1,8 +1,5 @@
 """Recorded references in the real mobile Reader, with synthetic pages."""
 import json
-import os
-import base64
-from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -92,7 +89,7 @@ def test_windows_document_path_shows_filename_only(phone):
 
 
 def test_recorded_one_line_reply_with_newlines_separates_quote_and_body(phone):
-    client, js, _, _ = phone
+    _, js, _, _ = phone
     quote = 'The signed package is ready.'
     body = 'First line\nSecond line | Reply: still reply'
     text = ('Reference: SampleAgent · assistant · 2026-11-24T00:35:14Z | Recorded message: result'
@@ -100,10 +97,6 @@ def test_recorded_one_line_reply_with_newlines_separates_quote_and_body(phone):
     leading_nl = ('Reference: SampleAgent · assistant · 2026-11-24T00:35:14Z | Recorded message: result'
                   f' | Quote: {json.dumps(quote)} | Reply:\nSecond line only')
     publish(phone, event('reply', text, 'user'), event('leading', leading_nl.replace('\n', '\r\n'), 'user'))
-    shot = os.environ.get('ORRERY_QUOTE_SHOT')
-    if shot:
-        Path(shot).parent.mkdir(parents=True, exist_ok=True)
-        Path(shot).write_bytes(base64.b64decode(client.call('Page.captureScreenshot', format='png')['data']))
     assert js(CARD + '.querySelector(".conversation-reply-reference-quote").textContent') == quote
     assert js('document.querySelector("[data-id=reply] .conversation-text").textContent') == body
     assert js('document.querySelector("[data-id=leading] .conversation-text").textContent') == '\nSecond line only'
