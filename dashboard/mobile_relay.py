@@ -1208,9 +1208,10 @@ class Handler(BaseHTTPRequestHandler):
                 page = self.server.mobile_stickers(action, **fields)
                 history = self.server.mobile_history
                 for row in page.get('items', ()):
+                    note = row.pop('note', None)
                     if row.get('file'):
                         row['file'] = dict(label=row['file'], ref=history.sticker_ref(row['name'], row['key'])
-                                           if history else None)
+                                           if history else None, **({'note': note} if note else {}))
                 return self._project_stickers(page)
         except (ValueError, OSError, TypeError, http.client.HTTPException):
             pass

@@ -59,6 +59,17 @@ def _file(db):
     return 's.file' if any(r[1] == 'file' for r in db.execute('PRAGMA table_info(sticker_requests)')) else 'NULL AS file'
 
 
+def _note(path):
+    """A vault note as the vault's folder name and the place inside it, or None.
+    Another computer finds its own copy by this. The rest of the path stays here."""
+    note = Path(path)
+    if note.is_absolute() and note.suffix.lower() == '.md' and '..' not in note.parts:
+        for folder in note.parents:
+            if folder.name and os.path.isdir(folder/'.obsidian'):
+                return str(note.relative_to(folder.parent))
+    return None
+
+
 def page(db, *, summary=False, before=0):
     if not db.in_transaction:
         db.execute('BEGIN')
@@ -83,10 +94,12 @@ def page(db, *, summary=False, before=0):
     identity = origin(db.execute('SELECT instance_id FROM mail_instances WHERE id=1').fetchone()[0])
     for item in items:
         item['origin_instance'] = identity
-        # Only the name leaves here. The relay asks again with the key to open it.
+        # Only the name leaves here, and a note's place in its vault. The relay asks again with the key to open it.
         path = item.pop('file')
         if path and not summary:
             item['file'] = Path(path).name[:160]
+            if note := _note(path):
+                item['note'] = note
     return dict(origin_instance=identity, revision=revision, count=count, items=items,
                 before=items[-1]['revision'] if len(rows)>limit else None)
 
