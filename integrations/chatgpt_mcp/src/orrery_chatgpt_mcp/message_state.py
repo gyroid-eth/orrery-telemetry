@@ -48,12 +48,13 @@ def read_private_json(path: Path) -> dict:
 
 
 class MessageState:
-    def __init__(self, state_dir: Path):
+    def __init__(self, state_dir: Path, kind: str = 'message'):
         if not state_dir.is_absolute() or state_dir.resolve() != state_dir:
             raise ValueError('message state must use an absolute canonical path')
         state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         check_private(state_dir, directory=True)
-        self.root = state_dir / 'fresh-message'
+        self.kind = kind
+        self.root = state_dir / f'fresh-{kind}'
         self.root.mkdir(mode=0o700, exist_ok=True)
         check_private(self.root, directory=True)
         self.path = self.root / 'ledger.sqlite3'
@@ -99,5 +100,5 @@ class MessageState:
         with self.transaction() as db:
             record = self.get(db, key)
         if record is None:
-            raise ToolError('not_found', 'no local message request matches this key')
+            raise ToolError('not_found', f'no local {self.kind} request matches this key')
         return record
