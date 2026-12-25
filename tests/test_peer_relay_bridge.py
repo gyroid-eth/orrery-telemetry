@@ -14,6 +14,7 @@ from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest.mock import ANY
 
 import pytest
 
@@ -685,7 +686,7 @@ def test_peer_role_edit_updates_destination_annotation_and_roster(tmp_path, monk
         monkeypatch.setattr(destination_dashboard, "invalidate_display_reuse", track_invalidation)
         status, result = post({"name": name, "role": " reviewer "})
         assert status == 200 and result["annot"] == {
-            "name": name, "role": "reviewer", "group": "team", "task": "saved task",
+            "name": name, "role": "reviewer", "group": "team", "task": "saved task", "role_updated_at": ANY,
         }
         assert len(invalidations) == 1
         assert snapshot_role() == "reviewer"

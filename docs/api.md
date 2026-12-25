@@ -975,9 +975,11 @@ response:
 ```json
 {
   "ok":true,
-  "annot":{"name":"WindyFermi","role":"docs","group":"release","task":"Review release documentation"}
+  "annot":{"name":"WindyFermi","role":"docs","group":"release","task":"Review release documentation","role_updated_at":1797984000}
 }
 ```
+
+`role` を指定して保存すると、保存した時刻を `annot.role_updated_at`（Unix 秒）に残します。同じ role の保存でも更新し、`group` や `task` だけの保存では変えません。role がない記録と、この時刻を残す前の記録にはこの項目がありません。
 
 API 38から、省略した欄は現在の値を維持します。`role`・`group`・`task`は、明示的な空文字または`null`でその欄だけを外し、3欄がすべて空のときだけannotation全体を削除します。`role`・`group`・`task`は前後の空白を除き、それぞれ40・24・200 Unicode文字まで保存します。空でない`task`は利用者による表示の上書きで、空文字または`null`で保存すると登録時の説明へ戻ります。`/api/agents`の`task`は元の登録値を維持し、上書きは`annot.task`で返します。`/api/annotations`とgraphの`annot`も同じ形式で、上書きがなければ`annot.task`を省略します。表示側は`annot.task`を優先します。Mailの登録値は変えません。`emoji`は旧cockpitとの互換のため受け付けますが、保存も表示もしません。保存済みの記録に残る`emoji`は読み取り時に無視し、移行は行いません。既存のspawn・delegateからrole / groupを送る呼び出しはその値を保存し、省略したtask上書きは維持します。以前のAPI世代では省略した旧欄は空で置き換わり、task上書きは扱えません。
 

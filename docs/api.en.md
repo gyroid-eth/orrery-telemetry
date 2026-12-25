@@ -962,9 +962,11 @@ Response:
 ```json
 {
   "ok":true,
-  "annot":{"name":"WindyFermi","role":"docs","group":"release","task":"Review release documentation"}
+  "annot":{"name":"WindyFermi","role":"docs","group":"release","task":"Review release documentation","role_updated_at":1797984000}
 }
 ```
+
+Saving a `role` also keeps the time of the save as `annot.role_updated_at` (Unix seconds). Saving the same role again renews it; saving only `group` or `task` does not. The field is absent when there is no role, and in entries saved before this field existed.
 
 Since API 38, omitted fields retain their current values. Send an explicit empty string or `null` to clear a field; this applies equally to `role`, `group`, and `task`. All three fields must be empty to delete the entire annotation. `role`, `group`, and `task` are trimmed and limited to 40, 24, and 200 Unicode characters respectively. A nonempty `task` is a user display override; saving an empty string or `null` restores the registered description. `/api/agents` retains the original registered description in `task` and includes the override in `annot.task`. `/api/annotations` and graph-node `annot` use the same shape; `annot.task` is omitted when no override exists. Display clients prefer `annot.task` to `task`. This never changes Mail registration. `emoji` is accepted for compatibility with older cockpit clients but is never stored or displayed. An `emoji` left in a saved record is ignored when read; there is no migration. Existing spawn/delegate callers that send role / group keep their values and preserve any omitted task override. Earlier API generations replace omitted legacy fields with empty strings and do not support task overrides.
 

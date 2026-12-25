@@ -9,6 +9,7 @@ import json
 import threading
 import urllib.request
 from http.server import ThreadingHTTPServer
+from unittest.mock import ANY
 
 import pytest
 
@@ -32,9 +33,9 @@ def test_task_with_role_is_saved_and_returned(role_env):
     assert status == 200 and result["ok"] is True
     assert result["annot"] == {
         "name": "BuilderFixture", "role": "builder", "group": "",
-        "task": "Review fixtures"}
+        "task": "Review fixtures", "role_updated_at": ANY}
     assert server._annotations()["BuilderFixture"] == {
-        "role": "builder", "group": "", "task": "Review fixtures"}
+        "role": "builder", "group": "", "task": "Review fixtures", "role_updated_at": ANY}
 
 
 def test_task_omitted_only_changes_the_role_and_keeps_the_task(role_env):
@@ -61,7 +62,7 @@ def test_empty_task_clears_the_override_without_removing_the_role(role_env):
     status, result = server._update_agent_role(
         {"name": "BuilderFixture", "role": "builder", "task": ""})
     assert status == 200 and result["annot"]["task"] == ""
-    assert server._annotations()["BuilderFixture"] == {"role": "builder", "group": ""}
+    assert server._annotations()["BuilderFixture"] == {"role": "builder", "group": "", "role_updated_at": ANY}
 
 
 def test_unknown_field_is_still_rejected(role_env):
