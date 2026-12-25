@@ -19,6 +19,14 @@ from dashboard import mobile_history as history
 from dashboard import mobile_relay as relay
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def reader_script():
+    """The Reader's two scripts, in the order the page loads them."""
+    return '\n'.join((ROOT / 'dashboard/mobile' / name).read_text()
+                     for name in ('conversation_steps.js', 'conversation.js'))
+
+
 OWNER = {'Host': 'viewer.example.ts.net:9443', 'Tailscale-User-Login': 'owner@example.test'}
 
 
@@ -404,7 +412,7 @@ def run(body):
     node = shutil.which('node')
     if not node:
         pytest.skip('node is unavailable')
-    source = (ROOT / 'dashboard/mobile/conversation.js').read_text()
+    source = reader_script()
     script = HARNESS.replace('MARKDOWN', json.dumps((ROOT / 'dashboard/mobile/conversation_markdown.js').read_text())).replace('SOURCE', json.dumps(source)).replace('BODY', body)
     result = subprocess.run([node, '-'], input=script, text=True, capture_output=True, timeout=20)
     assert result.returncode == 0, result.stderr + result.stdout
@@ -508,7 +516,7 @@ def test_phone_tool_group_range_uses_earliest_and_latest_when_middle_arrives_lat
 
 def test_conversation_source_has_no_html_sinks():
     import re
-    source = re.sub(r'/\*.*?\*/', '', (ROOT / 'dashboard/mobile/conversation.js').read_text(), flags=re.S)
+    source = re.sub(r'/\*.*?\*/', '', reader_script(), flags=re.S)
     # Native document media loads only through the fixed, same-origin route.
     # The relay-issued 32-hex reference and encoded agent name select the
     # already admitted document attachment. PDF adds only a numeric fragment.
@@ -763,7 +771,7 @@ def test_history_without_terminal_opt_in_is_read_only():
 
 def phone_cap():
     import re
-    source = (ROOT / 'dashboard/mobile/conversation.js').read_text()
+    source = reader_script()
     a, b = re.search(r'MAX_BYTES=(\d+)\*(\d+)', source).groups()
     return int(a) * int(b)
 
@@ -1082,7 +1090,7 @@ def test_running_out_of_time_is_its_own_code_on_the_wire(monkeypatch):
 
 def test_the_phone_waits_longer_than_the_relay():
     import re
-    source = (ROOT / 'dashboard/mobile/conversation.js').read_text()
+    source = reader_script()
     # Either a literal per request or one named wait shared by both requests.
     named = re.search(r'\bWAIT=(\d+)', source)
     waits = [int(x) for x in re.findall(r'c\.abort\(\);\},(\d+)\)', source)]

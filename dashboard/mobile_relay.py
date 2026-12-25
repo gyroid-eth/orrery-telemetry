@@ -635,6 +635,7 @@ def static_assets(root=HERE):
         '/conversation_markdown.js': (root/'mobile/conversation_markdown.js', 'text/javascript; charset=utf-8'),
         '/conversation_document_quote.js': (root/'mobile/conversation_document_quote.js', 'text/javascript; charset=utf-8'),
         '/conversation_document.js': (root/'mobile/conversation_document.js', 'text/javascript; charset=utf-8'),
+        '/conversation_steps.js': (root/'mobile/conversation_steps.js', 'text/javascript; charset=utf-8'),
         '/conversation.js': (root/'mobile/conversation.js', 'text/javascript; charset=utf-8'),
         '/pdf_viewer.js': (root/'mobile/pdf_viewer.js', 'text/javascript; charset=utf-8'),
         '/pdf_viewer.css': (root/'mobile/pdf_viewer.css', 'text/css; charset=utf-8'),

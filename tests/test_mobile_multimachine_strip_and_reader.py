@@ -929,6 +929,7 @@ for (const file of [
   'dashboard/local_model_makers.js',
   'dashboard/network_node.js',
   'dashboard/mobile/network_view.js',
+  'dashboard/mobile/conversation_steps.js',
   'dashboard/mobile/conversation.js',
   'dashboard/mobile/mobile.js',
 ]) {

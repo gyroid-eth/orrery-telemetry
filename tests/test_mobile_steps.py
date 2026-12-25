@@ -67,7 +67,7 @@ def collect(events, provider):
     node = shutil.which('node')
     if not node:
         pytest.skip('node is unavailable')
-    code = (ROOT/'dashboard/mobile/conversation.js').read_text().split('/* Opt-in, read-only conversation history.')[0]
+    code = (ROOT/'dashboard/mobile/conversation_steps.js').read_text()
     label = provider if provider == 'dsh' else provider.title()
     script = code + '\nconst m=OrreryMobileSteps.collect(' + json.dumps(events) + ',' + json.dumps(label) + ");console.log(JSON.stringify({groups:m.groups,consumed:[...m.consumed]}));"
     result = subprocess.run([node, '-'], input=script, text=True, capture_output=True, timeout=10)
