@@ -739,6 +739,16 @@ def _is_revalidated_static_path(path):
     return not path.startswith('/portraits/') and path.endswith(STATIC_REVALIDATE_EXTENSIONS)
 
 
+_UI_VERSION_TTL = 5.0
+
+
+def _inject_ui_version(data: bytes, ui_version: str) -> bytes:
+    """Embed the mobile UI bundle digest in the HTML shell."""
+    if not ui_version or not re.fullmatch(r'[0-9a-f]{12}', ui_version):
+        return data
+    return data.replace(b'</head>', f'<meta name="orrery-ui-version" content="{ui_version}">'.encode('ascii') + b'</head>', 1)
+
+
 def _version_html_assets(data: bytes, resolve_hash) -> bytes:
     """Append ?v=<sha256[:12]> to static asset URLs in HTML shells so reloads skip 304s safely."""
     def replace(match):
@@ -1145,6 +1155,10 @@ class Handler(BaseHTTPRequestHandler):
             if stats and payload['sources'].get('agents',{}).get('status') == 'available':
                 payload['stickers']={k:v for k,v in stats.items() if k!='items'}  # Counts only. The deck reads the text.
             unavailable=all(x['status']=='unavailable' for x in payload['sources'].values())
+            if not unavailable and hasattr(self.server, 'mobile_ui_version'):
+                ui_version = self.server.mobile_ui_version()
+                if ui_version:
+                    payload = {**payload, 'ui_version': ui_version}
             self._send(503 if unavailable else 200, payload, allow_gzip=True);return
         if parts.path=='/view/agent-identity':
             query=parse_qs(parts.query,keep_blank_values=True)
@@ -1280,6 +1294,8 @@ class Handler(BaseHTTPRequestHandler):
             page={'/':'shell','/reader-pane':'pane'}.get(parts.path)
             if page in {'shell','pane'}:
                 data=_version_html_assets(data,self.server.static_asset_version)
+                if hasattr(self.server, 'mobile_ui_version'):
+                    data=_inject_ui_version(data,self.server.mobile_ui_version())
             if parts.path.startswith('/portraits/'):
                 self._send(200,data,mime,page=page,cache_control=PORTRAIT_CACHE_CONTROL)
             elif _is_revalidated_static_path(parts.path) and (graph_asset is None or self.command != 'HEAD'):
@@ -1816,6 +1832,7 @@ class ReaderServer(ThreadingHTTPServer):
         self._gzip_cache = {}
         self._static_lock = threading.Lock()
         self._static_cache = {}
+        self._ui_version_cache = None
 
     def handle_error(self, request, client_address):
         # Log client-side write disconnects in one line; keep full tracebacks elsewhere.
@@ -1864,6 +1881,30 @@ class ReaderServer(ThreadingHTTPServer):
             return self.static_asset_entry(path)[2][:12]
         except (OSError, ValueError, KeyError):
             return None
+
+    def mobile_ui_version(self):
+        """Return a 12-hex digest of HTML and code assets, cached for _UI_VERSION_TTL seconds."""
+        now = time.monotonic()
+        with self._static_lock:
+            cached = self._ui_version_cache
+            if cached is not None and now - cached[0] < _UI_VERSION_TTL:
+                return cached[1]
+        if not getattr(self, 'mobile_assets', None) or '/' not in self.mobile_assets:
+            return ''
+        paths = sorted(p for p in self.mobile_assets if p == '/' or (not p.startswith('/portraits/') and p.endswith(('.js', '.mjs', '.css'))))
+        if '/network.css' not in paths:
+            paths.append('/network.css')
+            paths.sort()
+        h = hashlib.sha256()
+        for path in paths:
+            ver = self.static_asset_version(path)
+            if not ver:
+                return ''
+            h.update(f'{path}\0{ver}\n'.encode('utf-8'))
+        result = h.hexdigest()[:12]
+        with self._static_lock:
+            self._ui_version_cache = (now, result)
+        return result
 
     def get_gzip_cached(self, key, etag, data):
         stamp = etag if etag is not None else hashlib.sha256(data).hexdigest()[:32]

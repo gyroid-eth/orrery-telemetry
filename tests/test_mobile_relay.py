@@ -855,9 +855,11 @@ def test_shortcut_root_document_navigation_accepts_only_the_authenticated_shell(
         'name="apple-mobile-web-app-title" content="ORRERY · viewer"').encode('utf-8')
     import re
     stripped = re.sub(rb'\?v=[0-9a-f]{12}(?=["\'])', b'', body) if method=='GET' else b''
+    stripped = re.sub(rb'<meta name="orrery-ui-version" content="[0-9a-f]{12}">', b'', stripped)
     assert headers['Content-Type']=='text/html; charset=utf-8'
     if method=='GET':
         assert re.search(rb'src="/mobile\.js\?v=[0-9a-f]{12}"', body)
+        assert re.search(rb'<meta name="orrery-ui-version" content="[0-9a-f]{12}">', body)
         assert stripped==expected
     else:
         assert body==b''
