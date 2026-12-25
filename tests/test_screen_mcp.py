@@ -458,32 +458,34 @@ async def _argument_errors_explain_limit_and_never_echo_secrets(upstream):
     assert "`keys`" in too_many and "3" in too_many and "4" in too_many
 
 
-@pytest.mark.asyncio
-async def test_move_window(monkeypatch, upstream):
+def test_move_window(monkeypatch, upstream):
     config, log = upstream
     auth = Authority()
     relay = Relay(SCHEMAS["darwin"], auth, lambda: config("normal"))
     displays = [dict(display_id=7, x=-1200, y=-800, width=1200, height=800)]
     monkeypatch.setattr("agentstack_mail.screen_mcp.active_displays", lambda: displays)
     args = dict(pid=2, window_id=3, display_id=7)
-    async with ScreenServer(relay)._lifespan_manager():
-        auth.mode = "view"
-        assert (await relay.call("move_window", args)).isError
-        assert not log.exists()
-        result = await relay.call("list_windows", {})
-        assert result.structuredContent["displays"] == displays
-        assert json.loads(result.content[0].text)["displays"] == displays
-        auth.mode = "control"
-        assert (await relay.call("move_window", dict(args, pid=4))).isError
-        assert not (await relay.call("move_window", args)).isError
-        displays.clear()
-        assert (await relay.call("move_window", args)).isError
-        frames = [json.loads(line)[1] for line in log.read_text().splitlines()
-                  if "set_window_frame" in line]
-        assert frames == [dict(pid=2, window_id=3, x=-900, y=-600, width=600, height=400)]
+
+    async def exercise():
+        async with ScreenServer(relay)._lifespan_manager():
+            auth.mode = "view"
+            assert (await relay.call("move_window", args)).isError
+            assert not log.exists()
+            result = await relay.call("list_windows", {})
+            assert result.structuredContent["displays"] == displays
+            assert json.loads(result.content[0].text)["displays"] == displays
+            auth.mode = "control"
+            assert (await relay.call("move_window", dict(args, pid=4))).isError
+            assert not (await relay.call("move_window", args)).isError
+            displays.clear()
+            assert (await relay.call("move_window", args)).isError
+            frames = [json.loads(line)[1] for line in log.read_text().splitlines()
+                      if "set_window_frame" in line]
+            assert frames == [dict(pid=2, window_id=3, x=-900, y=-600, width=600, height=400)]
+
+    asyncio.run(exercise())
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("on_current_space", "frame_error", "expect_space_hint"),
     [
@@ -493,7 +495,7 @@ async def test_move_window(monkeypatch, upstream):
         (None, True, False),
     ],
 )
-async def test_move_window_reports_other_space_only_after_failure(
+def test_move_window_reports_other_space_only_after_failure(
     monkeypatch, on_current_space, frame_error, expect_space_hint
 ):
     auth = Authority()
@@ -523,8 +525,12 @@ async def test_move_window_reports_other_space_only_after_failure(
         "agentstack_mail.screen_mcp.active_displays",
         lambda: [dict(display_id=7, x=0, y=0, width=1200, height=800)],
     )
-    async with ScreenServer(relay)._lifespan_manager():
-        result = await relay.call("move_window", dict(pid=2, window_id=3, display_id=7))
+
+    async def exercise():
+        async with ScreenServer(relay)._lifespan_manager():
+            return await relay.call("move_window", dict(pid=2, window_id=3, display_id=7))
+
+    result = asyncio.run(exercise())
     # Never refuse before calling set_window_frame.
     assert calls == ["list_windows", "set_window_frame"]
     assert result.isError is frame_error
