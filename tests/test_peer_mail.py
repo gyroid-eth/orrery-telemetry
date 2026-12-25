@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from cryptography import x509
@@ -128,6 +128,16 @@ def _read_log_tail(log_path: Path | None, *, max_chars: int = 2000) -> str:
     return f"\n--- server log tail ({log_path.name}) ---\n{tail}"
 
 
+def _port_in_use_log(log_path: Path | None, port: int) -> bool:
+    if log_path is None:
+        return False
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return f"('127.0.0.1', {port})" in text and "address already in use" in text.lower()
+
+
 def _wait_liveness(
     port: int,
     proc: subprocess.Popen[str],
@@ -216,6 +226,7 @@ def _start_mail_node(
     cert_sha256: str,
     dashboard_url: str,
     roster: list[dict[str, Any]],
+    deadline: float | None = None,
 ) -> _NodeHandle:
     home_dir = node_root / "home"
     signals_dir = node_root / "signals"
@@ -241,38 +252,56 @@ def _start_mail_node(
         "AGENTSTACK_DASHBOARD_URL": dashboard_url,
         "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.peermail",
     }
-    log_f = open(log_path, "w", encoding="utf-8")
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "agentstack_mail.cli",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(mcp_port),
-        ],
-        env=env,
-        stdout=log_f,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    log_f.close()
-    return _NodeHandle(
-        label=label,
-        root=node_root,
-        db_path=db_path,
-        log_path=log_path,
-        signals_dir=signals_dir,
-        cert_path=cert_path,
-        key_path=key_path,
-        cert_sha256=cert_sha256,
-        mcp_port=mcp_port,
-        https_port=https_port,
-        project_key=project_key,
-        proc=proc,
-        roster=roster,
-    )
+    current_port = mcp_port
+    for attempt in range(2):
+        if dashboard_url == f"http://127.0.0.1:{mcp_port}":
+            env["AGENTSTACK_DASHBOARD_URL"] = f"http://127.0.0.1:{current_port}"
+        with open(log_path, "w", encoding="utf-8") as log_f:
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "agentstack_mail.cli",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(current_port),
+                ],
+                env=env,
+                stdout=log_f,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+        try:
+            _wait_liveness(current_port, proc, log_path=log_path, deadline=deadline)
+        except RuntimeError:
+            if proc.poll() is not None and attempt == 0 and _port_in_use_log(log_path, current_port):
+                (current_port,) = _free_ports(1)
+                continue
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            raise
+        return _NodeHandle(
+            label=label,
+            root=node_root,
+            db_path=db_path,
+            log_path=log_path,
+            signals_dir=signals_dir,
+            cert_path=cert_path,
+            key_path=key_path,
+            cert_sha256=cert_sha256,
+            mcp_port=current_port,
+            https_port=https_port,
+            project_key=project_key,
+            proc=proc,
+            roster=roster,
+        )
+    raise AssertionError("unreachable")
 
 
 @pytest.fixture(scope="module")
@@ -357,37 +386,40 @@ def _start_pair(tmp_path_factory, peer_dashboards):
         encoding="utf-8",
     )
 
-    node_a = _start_mail_node(
-        dir_a,
-        label="peer-a",
-        mcp_port=mcp_a,
-        https_port=https_a,
-        project_key="/work/project-a",
-        cert_path=Path(cert_a["cert_path"]),
-        key_path=Path(cert_a["key_path"]),
-        cert_sha256=cert_a["cert_sha256"],
-        dashboard_url=peer_dashboards[0][0],
-        roster=peer_dashboards[0][1],
-    )
-    node_b = _start_mail_node(
-        dir_b,
-        label="peer-b",
-        mcp_port=mcp_b,
-        https_port=https_b,
-        project_key="/work/project-b",
-        cert_path=Path(cert_b["cert_path"]),
-        key_path=Path(cert_b["key_path"]),
-        cert_sha256=cert_b["cert_sha256"],
-        dashboard_url=peer_dashboards[1][0],
-        roster=peer_dashboards[1][1],
-    )
+    deadline = time.monotonic() + 90.0
+    nodes: list[_NodeHandle] = []
     try:
-        deadline = time.monotonic() + 90.0
-        _wait_liveness(mcp_a, node_a.proc, log_path=node_a.log_path, deadline=deadline)
-        _wait_liveness(mcp_b, node_b.proc, log_path=node_b.log_path, deadline=deadline)
+        node_a = _start_mail_node(
+            dir_a,
+            label="peer-a",
+            mcp_port=mcp_a,
+            https_port=https_a,
+            project_key="/work/project-a",
+            cert_path=Path(cert_a["cert_path"]),
+            key_path=Path(cert_a["key_path"]),
+            cert_sha256=cert_a["cert_sha256"],
+            dashboard_url=peer_dashboards[0][0],
+            roster=peer_dashboards[0][1],
+            deadline=deadline,
+        )
+        nodes.append(node_a)
+        node_b = _start_mail_node(
+            dir_b,
+            label="peer-b",
+            mcp_port=mcp_b,
+            https_port=https_b,
+            project_key="/work/project-b",
+            cert_path=Path(cert_b["cert_path"]),
+            key_path=Path(cert_b["key_path"]),
+            cert_sha256=cert_b["cert_sha256"],
+            dashboard_url=peer_dashboards[1][0],
+            roster=peer_dashboards[1][1],
+            deadline=deadline,
+        )
+        nodes.append(node_b)
         yield node_a, node_b
     finally:
-        for node in (node_a, node_b):
+        for node in nodes:
             if node.proc.poll() is None:
                 node.proc.terminate()
                 try:
@@ -1985,7 +2017,6 @@ def partial_peer_network(tmp_path: Path):
             roster=[],
         )
         try:
-            _wait_liveness(mcp_port, node.proc, log_path=node.log_path)
             yield node, sleeping_peer, received
         finally:
             release_receipt.set()
@@ -2699,7 +2730,6 @@ def test_multi_peer_send_shares_single_thread_id_and_handles_legacy_receiver(tmp
             dashboard_url=f"http://127.0.0.1:{mcp_port}", roster=[],
         )
         try:
-            _wait_liveness(mcp_port, node.proc, log_path=node.log_path)
             sender = node.register("MultiSender")["name"]
             local_rcpt = node.register("MultiLocal")["name"]
             tid_re = re.compile(r"^peer-[0-9a-f]{16}$")
@@ -2763,3 +2793,69 @@ def test_multi_peer_send_shares_single_thread_id_and_handles_legacy_receiver(tmp
                 except subprocess.TimeoutExpired:
                     node.proc.kill()
                     node.proc.wait(timeout=5)
+
+
+def test_start_mail_node_retries_once_on_occupied_port_with_real_listener(tmp_path: Path) -> None:
+    node_root = tmp_path / "retry-node"
+    node_root.mkdir(mode=0o700)
+    (https_port,) = _free_ports(1)
+    cert = generate_self_signed_ip_cert(node_root / "a.pem", node_root / "a.key", bind_ip="127.0.0.1")
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as squatter:
+        squatter.bind(("127.0.0.1", 0))
+        squatter.listen(1)
+        occupied_port = int(squatter.getsockname()[1])
+        node = _start_mail_node(
+            node_root,
+            label="retry-node",
+            mcp_port=occupied_port,
+            https_port=https_port,
+            project_key="/work/retry-proj",
+            cert_path=Path(cert["cert_path"]),
+            key_path=Path(cert["key_path"]),
+            cert_sha256=cert["cert_sha256"],
+            dashboard_url=f"http://127.0.0.1:{occupied_port}",
+            roster=[],
+        )
+        try:
+            assert node.mcp_port != occupied_port
+            assert node.proc.poll() is None
+        finally:
+            if node.proc.poll() is None:
+                node.proc.terminate()
+                try:
+                    node.proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    node.proc.kill()
+                    node.proc.wait(timeout=5)
+
+
+def test_start_mail_node_does_not_retry_other_startup_failures(tmp_path: Path, monkeypatch) -> None:
+    node_root = tmp_path / "fail-node"
+    node_root.mkdir(mode=0o700)
+    (mcp_port, https_port) = _free_ports(2)
+    calls: list[list[str]] = []
+
+    def fake_popen(args, **kwargs):
+        calls.append(args)
+        kwargs["stdout"].write("ERROR: fatal config error\n")
+        kwargs["stdout"].flush()
+        proc = MagicMock()
+        proc.poll.return_value = 5
+        proc.returncode = 5
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    with pytest.raises(RuntimeError, match=r"exited early with rc=5[\s\S]*fatal config error"):
+        _start_mail_node(
+            node_root,
+            label="fail-node",
+            mcp_port=mcp_port,
+            https_port=https_port,
+            project_key="/work/fail-proj",
+            cert_path=node_root / "missing.pem",
+            key_path=node_root / "missing.key",
+            cert_sha256="0" * 64,
+            dashboard_url=f"http://127.0.0.1:{mcp_port}",
+            roster=[],
+        )
+    assert len(calls) == 1
