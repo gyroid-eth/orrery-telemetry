@@ -645,10 +645,11 @@ def test_resume_failure_backs_off_then_dead_letters(tmp_path):
     timing, _, binding, snapshots, delivery, adapter, coordinator = _coordinator(
         tmp_path, policy=policy
     )
-    _signal(tmp_path, 10)
+    sig = _signal(tmp_path, 10)
     coordinator.tick([binding])
     adapter.processes[0].return_code = 1
     coordinator.tick([binding])
+    assert sig.exists()
     assert delivery.rows()[0]["status"] == "failed"
     assert snapshots.get(binding["external_id"])["delivery"]["wake_status"] == "wake_failed"
 
@@ -660,6 +661,7 @@ def test_resume_failure_backs_off_then_dead_letters(tmp_path):
     adapter.processes[1].return_code = 1
     coordinator.tick([binding])
 
+    assert sig.exists()
     assert delivery.rows()[0]["status"] == "dead_letter"
     assert snapshots.get(binding["external_id"])["delivery"] == {
         "pending_count": 0,

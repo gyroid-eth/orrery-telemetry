@@ -462,6 +462,12 @@ def test_codex_app_signal_survives_watcher_before_bridge(watcher, bridge_up, mon
                 assert entry["last_result"] == "codex_app_bridge_stopped"
                 assert entry.get("terminal") is not True
                 assert "Codex App Bridge is not running" in output
+                # When the Bridge returns, the retained signal is readable.
+                close_sock = _start_fake_bridge_socket(app_runtime)
+                sys.path.insert(0, str(ROOT / "integrations" / "codex_app" / "src"))
+                from agentstack_codex_app.wake import read_signal_messages
+                msgs = read_signal_messages(pending.parents[4], "fixture", "AppAgent")
+                assert [m.message_id for m in msgs] == [42]
         finally:
             close_sock()
         # Once the binding is retired/removed, the watcher discards the signal normally.
