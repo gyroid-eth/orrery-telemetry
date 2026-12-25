@@ -484,7 +484,7 @@ function card(r,compact){
   }
   list.classList.toggle('is-many',pick.many);list.classList.toggle('is-sent',sent);send.prepend(count);
   answer.classList.add('is-sheet');answer.append(list,also);sync();
- }else if(!closed)answer.append(ok);
+ }else if(!closed&&!r.human_wait)answer.append(ok);  // OK would not allow what the agent waits for.
  answer.append(field);box.append(answer);return box;
 }
 function render(){
