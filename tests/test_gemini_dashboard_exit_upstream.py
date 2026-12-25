@@ -138,9 +138,9 @@ _CLAUDE_APPROVAL = ("Do you want to make this edit to test.txt?\n❯ 1. Yes\n  2
 
 @pytest.mark.parametrize(("screen", "after_paste", "mutates", "error"), [
     (None, None, True, None),
-    (_AGY_MODEL_PICKER, None, False, "Close any selection or approval"),
-    (_CLAUDE_APPROVAL, None, False, "Close any selection or approval"),
-    (("› user draft\n? for shortcuts\n", 0, 12), None, False, "clear the draft"),
+    (_AGY_MODEL_PICKER, None, False, "A status or selection screen is open"),
+    (_CLAUDE_APPROVAL, None, False, "An approval or question is waiting"),
+    (("› user draft\n? for shortcuts\n", 0, 12), None, False, "Save or clear it manually"),
     (None, _CLAUDE_APPROVAL, True, "Cannot confirm /exit"),
 ])
 def test_interactive_exit_requires_an_empty_composer_and_verified_command(
