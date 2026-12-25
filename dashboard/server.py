@@ -2674,13 +2674,18 @@ def _tmux_row_state(name: str, s: dict, m: dict | None, process_tree) -> tuple[s
     return program, cat, running, watcher_health
 
 
-def _apply_codex_app_runtime(row: dict, runtime: dict) -> None:
+def _apply_codex_app_runtime(row: dict, runtime: dict, *, now: int | None = None) -> None:
     """Promote a gone Codex App agent from its provider-validated snapshot."""
     app_live = _codex_app_live(runtime)
     row.update(cmd="codex-app", live=app_live["live"],
                surface="codex-app", model=_display_gpt_model(runtime["model"]) or runtime["model"],
                model_raw=runtime["model"],
                provider=_provider_of(runtime["model"]))
+    seen = _iso_to_epoch(str(runtime.get("last_seen_at") or "").replace("Z", ""))
+    if seen:
+        row["last_active"] = seen
+        if "last_active_rel" in row:
+            row["last_active_rel"] = _rel(seen, int(time.time()) if now is None else now)
     if app_live["running"]:
         row.update(category="agent", running=True,
                    act_state=app_live["act_state"])
@@ -4453,7 +4458,12 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 if _INSTANCE_SCOPE is not None and runtime and not _instance_app_matches(runtime, r["program"], r["name"], project_key):
                     runtime = None
                 if runtime:
-                    _apply_codex_app_runtime(row, runtime)
+                    _apply_codex_app_runtime(row, runtime, now=now)
+                    # Filter dormant Codex App rows by snapshot last_seen_at rather
+                    # than Mail's last_active_ts, which Bridge startup refreshes.
+                    if (history_days is not None and pane_row is None and not row["running"]
+                            and row["last_active"] <= now - history_days * 86400):
+                        continue
                 if _INSTANCE_SCOPE is not None:
                     _add_mail_observation(row, r["id"], observed=runtime is not None)
                 bridge = running_bridges.get(r["name"])

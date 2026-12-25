@@ -580,6 +580,47 @@ def test_codex_app_snapshot_matching_uses_program_name_and_project(bridge_roster
             assert (row["category"], row["running"]) == ("gone", False)
 
 
+def test_codex_app_uses_snapshot_last_seen_for_display_and_history_window(bridge_roster, monkeypatch):
+    monkeypatch.setattr(server, "tmux_state", lambda: {})
+    with sqlite3.connect(server.DB_PATH) as connection:
+        # Simulate reconcile_bindings() bumping Mail's last_active_ts to Bridge startup time.
+        connection.execute(
+            "UPDATE agents SET program='codex-app', last_active_ts=datetime('now') WHERE name='BridgeBot'"
+        )
+    now_dt = datetime.now(timezone.utc)
+    old_epoch = int(now_dt.timestamp()) - 150 * 86400
+    old_iso = datetime.fromtimestamp(old_epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    old_snapshot = {
+        "agent_id": None, "agent_name": "BridgeBot", "program": "codex-app",
+        "surface": "codex-app", "project_key": "/fixture/project", "state": "dormant",
+        "model": "gpt-5.6-sol", "last_seen_at": old_iso,
+    }
+    monkeypatch.setattr(server, "_codex_app_runtimes", lambda: {"BridgeBot": dict(old_snapshot)})
+
+    # ① Full history shows the real old timestamp, not Bridge startup time.
+    all_rows = {row["name"]: row for row in server.build_agents(history_days=None)}
+    old_row = all_rows["BridgeBot"]
+    assert (old_row["category"], old_row["running"]) == ("finished", False)
+    assert old_row["last_active"] == old_epoch
+    assert old_row["last_active_rel"] == "150d 前"
+
+    # ② Outside the 30-day window it is omitted from the roster, yet lookup_agent still finds it.
+    window_rows = {row["name"]: row for row in server.build_agents(history_days=30)}
+    assert "BridgeBot" not in window_rows
+    found = server.lookup_agent("BridgeBot")
+    assert (found["category"], found["running"], found["last_active"]) == ("finished", False, old_epoch)
+
+    # ③ Recently active conversations stay in the roster as live agents.
+    recent_epoch = int(now_dt.timestamp()) - 60
+    recent_iso = datetime.fromtimestamp(recent_epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    monkeypatch.setattr(
+        server, "_codex_app_runtimes",
+        lambda: {"BridgeBot": {**old_snapshot, "state": "working", "last_seen_at": recent_iso}},
+    )
+    live_row = {row["name"]: row for row in server.build_agents(history_days=30)}["BridgeBot"]
+    assert (live_row["category"], live_row["running"], live_row["last_active"]) == ("agent", True, recent_epoch)
+
+
 def test_verified_standalone_bridge_leaves_same_name_interactive_pane_actions_alone(bridge_roster, monkeypatch):
     from _exit_terminal import ExitTerminal
 

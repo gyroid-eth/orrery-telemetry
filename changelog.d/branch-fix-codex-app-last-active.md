@@ -1,0 +1,1 @@
+- Codex アプリの会話の表示時刻と `history_days` の絞り込みに、Bridge 起動時の再登録で新しくなる Mail の `last_active_ts` ではなく snapshot の `last_seen_at` を使うようにした（稼働中の会話と `lookup_agent` は対象外）
