@@ -40,7 +40,7 @@ def test_browser_workflow_runs_and_uploads_the_required_cases():
 
 
 def test_report_accepts_the_exact_required_cases_in_any_order(tmp_path):
-    assert len(CASES) == len(set(CASES)) == 13
+    assert len(CASES) == len(set(CASES)) == 15
     assert {filename for filename, _ in CASES if not filename.startswith("tests.test_mobile_")} == {
         "tests.mobile_reader_browser",
         "tests.test_dashboard_help_map",
