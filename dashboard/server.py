@@ -6141,7 +6141,8 @@ def _has_session(session: str) -> bool:
     try:
         return _tmux_run(['has-session', '-t', f'={session}'], capture_output=True).returncode == 0
     except RuntimeError as exc:
-        if str(exc) == "TMUX_TARGET_UNAVAILABLE" and absent():  # It closed in between.
+        # It closed in between, before or during the checks of the target.
+        if str(exc) in {"TMUX_TARGET_UNAVAILABLE", "TMUX_TARGET_CHANGED"} and absent():
             return False
         raise
 

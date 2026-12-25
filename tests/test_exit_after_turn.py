@@ -485,6 +485,24 @@ def test_a_second_press_before_the_agent_is_retired_waits_a_moment(monkeypatch, 
     assert status == 400 and "Close the remaining shell" in reply["error"] and time.monotonic() - began < 5
 
 
+def test_a_terminal_that_closes_while_it_is_checked_is_closed(monkeypatch, server, tmux, ask):
+    """Its process ends between the consumer's two looks at it: TMUX_TARGET_CHANGED, not a terminal that stays."""
+    tmux("new-session", "-d", "-s", "Other", "sleep 60")
+    consumer = server._legacy_tmux_consumer()
+    births, looks = consumer.api["process_start"], []
+
+    def closes_before_the_second_look(pid, **kwargs):
+        looks.append(pid)
+        if len(looks) == 2:
+            tmux("kill-session", "-t", f"={NAME}")
+            return "absent"
+        return births(pid, **kwargs)
+
+    monkeypatch.setattr(consumer, "api", {"process_start": closes_before_the_second_look})
+    assert server._has_session(NAME) is False
+    assert len(looks) == 2
+
+
 def test_an_unreadable_process_does_not_end_the_wait(monkeypatch, server, tmux, ask):
     glance = server._PENDING_EXITS.glance
     assert glance(NAME)[0].startswith("$")
