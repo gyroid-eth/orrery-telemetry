@@ -17924,9 +17924,11 @@ def do_exit(session: str, *, history_session_id=_TOOLS_UNSET, expected_start=_TO
 
 
 def _exit_activity(program):
-    """The input editor alone does not show that Codex is still writing its answer."""
+    """The input editor alone does not show that Codex or Claude Code is still writing its answer."""
+    # Blank rows below a short conversation hide the status from the roster's reader.
     return lambda screen: harness_activity.parse_activity(screen, program) or (
-        "work" if program.startswith("codex") and _runtime_activity(screen)[0] == "work" else None)
+        "work" if program.startswith(("codex", "claude"))
+        and _runtime_activity(screen.rstrip())[0] == "work" else None)
 
 
 def _pending_exit_launch(name, *, fresh=True):
