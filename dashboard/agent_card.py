@@ -33,7 +33,7 @@ _CLAUDE_TAIL_CHUNK = 16 * 1024
 _CLAUDE_TAIL_LIMIT = 256 * 1024
 _CLAUDE_EFFORT_RECEIPT = re.compile(
     r"<local-command-stdout>Set effort level to ([a-z]+)"
-    r" \(this session only\): [^<>\r\n]+</local-command-stdout>")
+    r" \((?:this session only|saved as your default for new sessions)\): [^<>\r\n]+</local-command-stdout>")
 
 
 def absolute_cwd(value):

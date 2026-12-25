@@ -7107,6 +7107,16 @@ def _claude_resume_tools(session: str, sid: str, cwd: str,
     return spec, plan, ""
 
 
+def _claude_effort_flag(path: str, sid: str) -> list[str]:
+    """The effort of the last turn: a bare --resume starts at Claude Code's default."""
+    model, effort, _cwd = agent_card.claude_turn(path, sid)
+    try:
+        effort = claude_models_mod.resolve_effort(model or "", effort or "")
+    except ValueError:  # Not a level this model takes.
+        effort = ""
+    return ["--effort", effort] if effort else []
+
+
 def _claude_resume_tools_capability(session: str, sid: str, transcript: str, *, read_settings=None) -> str | None:
     """The forecast's view of _claude_resume_tools: None or a reason code.
 
@@ -7277,7 +7287,8 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
             allowed = _child_tools_module().claude_chrome_allowed_tools()
             inner += ' --allowed-tools ' + shlex.quote(','.join(allowed))
     if launch_model:
-        inner = _CLAUDE_KEEP_ALL + inner + " " + shlex.join(launch_model)
+        inner = _CLAUDE_KEEP_ALL + inner
+    inner += "".join(f" {shlex.quote(flag)}" for flag in launch_model or _claude_effort_flag(path, sid))
 
     mail_was_retired = False
     mail_restore_attempted = False
@@ -8228,7 +8239,7 @@ def _launch_claude_conversation(session: str, sid: str, path: str, cwd: str, rea
                 index = flags.index("--settings")
                 settings.update(json.loads(flags[index + 1]))
                 flags = flags[:index] + flags[index + 2:]
-            command = [ABS_CLAUDE, "--resume", sid, "-n", session, *(launch_model or ()),
+            command = [ABS_CLAUDE, "--resume", sid, "-n", session, *(launch_model or _claude_effort_flag(path, sid)),
                        "--strict-mcp-config", "--mcp-config", config,
                        "--settings", json.dumps(settings, separators=(",", ":")), *flags,
                        *(["--chrome"] if chrome else []), "--append-system-prompt", prompt]
