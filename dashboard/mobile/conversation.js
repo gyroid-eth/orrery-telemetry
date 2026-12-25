@@ -1500,8 +1500,8 @@ function nativeDocumentMedia(value,label,page,{prefix=relayPrefix,targetName=bas
  if(value.kind!=='pdf'||value.mime!=='application/pdf')return null;
  const destination=url+(/^[1-9]\d{0,8}$/.test(page??'')?'#page='+page:'');
  const holder=make('span','conversation-markdown-embed-pdf');
- // Android Chrome's PDF iframe shows only an empty box with an Open button and
- // downloads the file before the user taps. Offer the direct link alone there.
+ /* Android Chrome's PDF iframe shows only an empty box with an Open button and
+    downloads the file before the user taps. Offer the direct link alone there. */
  if(/\bAndroid\b/i.test(navigator.userAgent||'')){
   const open=make('a','conversation-pdf-link','Open PDF'+(label?' · '+label:''));
   open.href=destination;open.target='_blank';open.rel='noopener noreferrer';
