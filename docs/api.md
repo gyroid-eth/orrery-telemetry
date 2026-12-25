@@ -1149,7 +1149,7 @@ Codex のモデル省略または `sol` で既定を変更した場合、preview
 
 `standalone: true` では `parent` を空に固定し、`PARENT_AGENT` を subprocess environment から削除します。synthetic self-mail は作らず、task の先頭4000文字を launcher へ直接渡します。通常 child は parent を sender とする inbox message と、parent 自身への BCC の audit trail を作り（BCC には通知が出ないので、parent が自分の依頼で起こされない）、登録 summary / launcher prompt は先頭80文字です。Antigravity の依頼は別に task Mail を作らず、専用 launcher が CLI へ渡します。
 
-macOS と WSL の `gemini` は `/api/spawn-names` に `capabilities.standalone: true` と `capabilities.worktree_required: false` を返します。親付きの起動には `"provider": "gemini"` と `resources` が必要です。リポジトリ内の相対パスを最大 64 件指定し、`.git` を含む範囲は除いてください（例 `"resources": "docs/notes.md,src"`）。カンマ区切りの文字列または文字列の配列を指定します。配列内のカンマも区切りとして扱います。`worktree` を省略すると worktree を作成します。`worktree: false` では `dir` を作業フォルダとし、そのフォルダに対して resources を検証・予約します。管理下の MCP と hooks は子専用の起動用フォルダから読み込みます。`worktree_base` と Git は worktree を作成するときに使います。
+macOS と WSL の `gemini` は `/api/spawn-names` に `capabilities.standalone: true` と `capabilities.worktree_required: false` を返します。親付きの起動には `"provider": "gemini"` と `resources` が必要です。作業フォルダ内の相対パスを最大 64 件指定し、`.git` を含む範囲は除いてください（例 `"resources": "docs/notes.md,src"`）。カンマ区切りの文字列または文字列の配列を指定します。配列内のカンマも区切りとして扱います。`worktree` を省略すると worktree を作成します。`worktree: false` では `dir` を作業フォルダとし、そのフォルダに対して resources を検証・予約します（Git 不要。`AGENTSTACK_CHILD_SANDBOX=off` の場合は宣言した `resources` や `dir` の外も編集できますが、保護対象・`.git`・管理ファイルは引き続き保護されます。詳細は [hooks](hooks.md)）。管理下の MCP と hooks は子専用の起動用フォルダから読み込みます。`worktree_base` と Git は worktree を作成するときに使います。
 
 親なしの `gemini` は起動・再開時に、既定で Antigravity 自身のモードと端末サンドボックス設定を引き継ぎます。上書きする場合は Dashboard 側で設定します。[Dashboard の親なし起動で使う権限](https://github.com/gyroid-eth/orrery/blob/master/docs/antigravity.md#dashboard-new-agent)
 

@@ -616,7 +616,9 @@ def test_external_paths_require_explicit_false(tmp_path, worktree):
     for name, args in [("replace_file_content", {"TargetFile": "../file"}),
                        ("run_command", {"Cwd": "..", "CommandLine": "printf OK"})]:
         event = {"toolCall": {"name": name, "args": args}}
-        assert agy.guard(event, cwd, runtime=tmp_path / "runtime", worktree=worktree)["decision"] == "deny"
+        reply = agy.guard(event, cwd, runtime=tmp_path / "runtime", worktree=worktree)
+        assert reply["decision"] == "deny"
+        assert "worktree: false" in reply["reason"]
 
 
 def test_shared_child_keeps_path_and_hook_denials(tmp_path, monkeypatch):
@@ -634,9 +636,11 @@ def test_shared_child_keeps_path_and_hook_denials(tmp_path, monkeypatch):
 
     monkeypatch.setattr(agy.subprocess, "run", hook)
 
-    def denied(name, **args):
+    def denied(name, *, no_worktree_hint=False, **args):
         event = {"toolCall": {"name": name, "args": args}}
-        assert agy.guard(event, cwd, runtime=runtime, worktree=False)["decision"] == "deny"
+        reply = agy.guard(event, cwd, runtime=runtime, worktree=False)
+        assert reply["decision"] == "deny"
+        assert ("worktree: false" in reply["reason"]) is no_worktree_hint
 
     refused = None
     for path in ("../install", "../runtime", "alias", "../repo/.git"):

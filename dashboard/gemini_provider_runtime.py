@@ -775,7 +775,10 @@ def _preflight(base: Any, request: dict, resources: str) -> tuple[dict, str]:
             return {}, f"worktree base must not start with '-': {base_rev}"
         source_repo = _git(git, "-C", work_dir, "rev-parse", "--show-toplevel")
         if not source_repo:
-            return {}, "provider gemini requires a git repository"
+            return {}, (
+                "provider gemini requires a git repository when worktree is enabled "
+                "(set worktree=false to use a plain directory)"
+            )
         if not _git(git, "-C", source_repo, "rev-parse", "--verify", "--quiet",
                     f"{base_rev}^{{commit}}"):
             return {}, f"could not resolve worktree base for provider gemini: {base_rev}"
