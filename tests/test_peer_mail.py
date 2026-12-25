@@ -884,6 +884,7 @@ def test_sticker_requires_active_owner_and_receiver_opt_in(mtls_pair, tmp_path, 
     assert schema["properties"]["color"]["enum"] == ["coral", "blue", "gold", "mint"]
     assert _dispatch(proxy, "send_sticker", args) == {"status": "disabled", "stored": True}
     from dashboard import mobile_stickers, server
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
     monkeypatch.setattr(server, "DB_PATH", str(source.db_path))
     monkeypatch.setattr(server, "MCP_HTTP_URL", source.mcp_url)
     monkeypatch.setattr(server, "MAIL_HTTP_BEARER_MODE", "disabled")
