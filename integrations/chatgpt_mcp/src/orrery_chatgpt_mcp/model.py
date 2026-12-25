@@ -184,6 +184,19 @@ def _number(value: Any) -> int | float | None:
     return value if type(value) in (int, float) and 0 <= value < 1e15 else None
 
 
+# A slash between two words is only a separator. A local path may contain
+# spaces, so everything after its start is hidden with it.
+_LOCAL_PATH = re.compile(
+    r"(?:(?<!\w)/(?=\S)|(?<=[^\x00-\x7f])/(?=[!-~]+/)|/(?i:Users|home)/|~(?:[^\W\d][\w.-]*)?/|\$\w+/|\\).*", re.S)
+
+
+def _role(annot: Any) -> dict:
+    """The role last written for the agent, and when. Its group and task stay on this computer."""
+    annot = annot if isinstance(annot, dict) else {}
+    role = _LOCAL_PATH.sub("[path]", _text(annot.get("role"), 40) or "")[:40] or None
+    return {"role": role, "role_updated_at": _number(annot.get("role_updated_at")) if role else None}
+
+
 @dataclass(frozen=True)
 class Snapshot:
     mode: str
@@ -205,7 +218,7 @@ def validate_scope(mode: str, project_key: str | None) -> None:
             raise DashboardError("legacy requires one explicit ORRERY_MCP_PROJECT_KEY")
 
 
-def project_agent(row: dict, mode: str, instance: str | None) -> dict:
+def project_agent(row: dict, mode: str, instance: str | None, *, enable_role: bool = False) -> dict:
     obs = row.get("observation")
     if instance is not None:
         if row.get("mail_instance_id") != instance:
@@ -239,10 +252,12 @@ def project_agent(row: dict, mode: str, instance: str | None) -> dict:
         "running": running, "state": state if isinstance(state, str) and state in ALLOWED_STATES else None,
         "retired": _bool(row.get("retired")),
         "observation": observation, "last_active": _number(row.get("last_active")),
+        **(_role(row.get("annot")) if enable_role else {}),
     }
 
 
-def snapshot(dashboard: Dashboard, expected_mode: str, *, project_key: str | None = None) -> Snapshot:
+def snapshot(dashboard: Dashboard, expected_mode: str, *, project_key: str | None = None,
+             enable_role: bool = False) -> Snapshot:
     validate_scope(expected_mode, project_key)
     version = dashboard.read("/api/version")
     if version.get("name") != "orrery-telemetry" or type(version.get("api")) is not int:
@@ -303,7 +318,7 @@ def snapshot(dashboard: Dashboard, expected_mode: str, *, project_key: str | Non
             name = row.get("name")
             if row.get("mail_agent_id") is None and (not isinstance(name, str) or not AGENT_NAME.fullmatch(name)):
                 continue
-        agents.append(project_agent(row, expected_mode, instance))
+        agents.append(project_agent(row, expected_mode, instance, enable_role=enable_role))
     if scope_mode == "instance":
         ids = [agent["mail_agent_id"] for agent in agents if agent["mail_agent_id"] is not None]
         if len(ids) != len(set(ids)):
@@ -345,7 +360,8 @@ for tool in TOOL_DEFINITIONS:
     tool["securitySchemes"] = [{"type": "noauth"}]
 
 
-def invoke(name: str, args: Any, dashboard: Dashboard, mode: str, *, project_key: str | None = None) -> dict:
+def invoke(name: str, args: Any, dashboard: Dashboard, mode: str, *, project_key: str | None = None,
+           enable_role: bool = False) -> dict:
     if name not in {d["name"] for d in TOOL_DEFINITIONS}:
         raise ToolError("unknown_tool", "this adapter does not expose that tool")
     if not isinstance(args, dict):
@@ -369,7 +385,7 @@ def invoke(name: str, args: Any, dashboard: Dashboard, mode: str, *, project_key
         if has_ref and mode == "legacy" and project_key is not None:
             raise ToolError("invalid_arguments", "Mail ID lookup requires instance scope")
     try:
-        data = snapshot(dashboard, mode, project_key=project_key)
+        data = snapshot(dashboard, mode, project_key=project_key, enable_role=enable_role)
     except DashboardError:
         raise ToolError("dashboard_unavailable", "Dashboard API, identity, mode, project or roster could not be verified") from None
     if name == "orrery_get_agent" and "mail_agent_id" in args and data.instance is None:
