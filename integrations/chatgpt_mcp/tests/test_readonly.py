@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 from copy import deepcopy
+from dataclasses import replace
 import http.client
 import json
 import os
@@ -458,6 +459,80 @@ def test_api38_annotations_and_tasks_never_extend_public_projection(scope, tool)
         assert set(agent) == {"name", "mail_instance_id", "mail_agent_id", "provider", "program",
                               "model", "category", "running", "state", "retired", "observation", "last_active"}
         assert set(agent["observation"]) == {"state", "age_ms", "reason"}
+
+
+@pytest.mark.parametrize("scope", ["project", "instance"])
+def test_role_and_its_time_are_added_only_when_the_operator_enables_them(scope, tmp_path):
+    version, roster = deepcopy((LEGACY, AGENTS_LEGACY) if scope == "project" else (LEGACY_INSTANCE, AGENTS_INSTANCE))
+    roster["agents"][0].update(annot={"role": "API docs", "role_updated_at": 1797984000,
+                                      "emoji": "private-marker-emoji", "group": "private-marker-group",
+                                      "task": "private-marker-override"}, task="private-marker-task")
+    config = Config("legacy", "http://127.0.0.1:8770", 8792, tmp_path, PROJECT if scope == "project" else None)
+
+    def agent(config, tool, args):
+        _, reply = Gateway(config, FakeDashboard(version, roster)).rpc({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}})
+        assert "private-marker" not in json.dumps(reply)
+        body = reply["result"]["structuredContent"]
+        return body["agent"] if "agent" in body else body["agents"][0]
+
+    for tool, args in (("orrery_list_agents", {}), ("orrery_get_agent", {"name": "QuietBohr"})):
+        plain = agent(config, tool, args)
+        assert not {"role", "role_updated_at"} & set(plain)
+        assert agent(replace(config, enable_role=True), tool, args) == {
+            **plain, "role": "API docs", "role_updated_at": 1797984000}
+        with pytest.raises(ToolError, match="unexpected argument"):  # Only the operator can turn it on.
+            invoke(tool, {**args, "enable_role": True}, FakeDashboard(version, roster), "legacy", project_key=config.project_key)
+
+
+def shown(annot):
+    row = {**AGENTS_LEGACY["agents"][0], "annot": annot}
+    data = snapshot(FakeDashboard(LEGACY, {**AGENTS_LEGACY, "agents": [row]}), "legacy", project_key=PROJECT, enable_role=True)
+    return data.agents[0]["role"], data.agents[0]["role_updated_at"]
+
+
+@pytest.mark.parametrize("annot,expected", [
+    ({"role": "API docs", "group": "", "role_updated_at": 0}, ("API docs", 0)),
+    ({"role": "API docs", "group": ""}, ("API docs", None)),  # Written before the time was kept.
+    ({"role": "API docs", "role_updated_at": "2026-12-25"}, ("API docs", None)),
+    ({"role": "", "role_updated_at": 1797984000}, (None, None)),
+    ({"task": "only a task"}, (None, None)), ({"role": 1}, (None, None)), (None, (None, None)),
+])
+def test_an_unknown_role_or_time_is_null(annot, expected):
+    assert shown(annot) == expected
+
+
+@pytest.mark.parametrize("path", [
+    "/Users/fixture/secret", "/data/My Folder/secret", "~/secret", "~fixture/secret", "$HOME/secret", "${HOME}/secret",
+    "C:\\Users\\secret", "c:/work/secret", "\\\\fixture\\secret", "file:///Users/secret", "../fixture/secret",
+])
+@pytest.mark.parametrize("before", ["", "Fix ", "場所は", "dir=", "(", "「"])
+def test_a_local_path_in_a_role_is_hidden_with_everything_after_it(before, path):
+    role, _ = shown({"role": f"{before}{path} b"})
+    assert role.startswith(before) and role.endswith("[path]")
+    assert "fixture" not in role and "secret" not in role
+
+
+@pytest.mark.parametrize("home", ["/Users", "/home"])
+def test_a_home_folder_is_hidden_even_right_after_a_word(home):
+    assert shown({"role": f"see{home}/fixture/secret"})[0] == "see[path]"
+
+
+def test_a_role_stays_within_40_characters_after_a_path_is_hidden():
+    assert shown({"role": "x" * 36 + " /tm"})[0] == "x" * 36 + " [pa"
+
+
+@pytest.mark.parametrize("role", ["PDF 担当", "UI/設計/監査", "監査/UI", "work / wait の表示", "docs/api.md", "3/5", "約~5分"])
+def test_a_role_without_a_local_path_is_returned_as_written(role):
+    assert shown({"role": role})[0] == role
+
+
+@pytest.mark.parametrize("value,enabled", [(None, False), ("0", False), ("false", False), ("1", True), ("true", True)])
+def test_the_role_setting_is_off_by_default(value, enabled):
+    env = {"ORRERY_MCP_MODE": "legacy", **({} if value is None else {"ORRERY_MCP_ENABLE_ROLE": value})}
+    assert Config.from_env(env).enable_role is enabled
+    with pytest.raises(ConfigurationError, match="ORRERY_MCP_ENABLE_ROLE"):
+        Config.from_env({**env, "ORRERY_MCP_ENABLE_ROLE": "yes"})
 
 
 @pytest.mark.parametrize("name", ["A" * 65, "A" * 64 + "/escape", "A" * 64 + "\n"])

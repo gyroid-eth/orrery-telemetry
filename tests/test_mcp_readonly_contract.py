@@ -461,6 +461,12 @@ def test_annotations_stay_private_through_real_dashboard(isolated_roster, monkey
             assert "private-marker" not in json.dumps(result)
             assert '"annot"' not in json.dumps(result)
             assert '"task"' not in json.dumps(result)
+        # The operator's opt-in adds the role and the time the Dashboard kept for it, nothing else.
+        opted = invoke("orrery_get_agent", {"name": "ScopedLive"}, dashboard, "legacy",
+                       project_key=PROJECT, enable_role=True)["agent"]
+        assert opted["role"] == "private-marker-role"
+        assert opted["role_updated_at"] == row["annot"]["role_updated_at"] > 0
+        assert "private-marker-task" not in json.dumps(opted)
 
 
 def test_registration_scope_is_not_a_per_agent_query(isolated_roster, monkeypatch):
