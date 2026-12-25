@@ -4114,6 +4114,9 @@ function netPatchNode(name){
   if(!o||!g)return false;
   const grp=o.grp;
   grp.setAttribute('class',netNodeClass(name,g));
+  // The mark is an element of its own: a new class neither draws it nor clears it.
+  const mark=grp.querySelector('.askbub,.qbub')?.getAttribute('class')||'';
+  if(mark!==({ask:'askbub',question:'qbub'}[g.actState]||''))renderLiveStateBubble(grp,g.actState);
   const dot=grp.querySelector('.dot');
   if(dot)dot.setAttribute('r',g.running?8:g.deg>3?7:6);
   const hasCtx=typeof g.ctxUsed==='number';
