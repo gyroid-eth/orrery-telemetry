@@ -617,3 +617,20 @@ def test_codex_app_fetch_inbox_clears_only_returned_signals_within_grace_window(
     direct_proxy.bind_direct(agent_name=AGENT, project_key=PROJECT, owner_token=TOKEN)
     direct_proxy.fetch_inbox(direct_proxy.bound_session_id)
     assert direct_sig.exists()
+
+
+def test_signal_project_slug_uses_canonical_even_for_key_outside_local_scope(tmp_path):
+    import json
+    from agentstack_codex_app.hook_entry import signal_project_slug
+
+    conn = tmp_path / "connections"
+    conn.mkdir(mode=0o700)
+    (conn / "local.json").write_text(
+        json.dumps({
+            "scope_mode": "instance",
+            "canonical_project_key": "/canonical/app",
+            "legacy_project_keys": ["/legacy/app"],
+        }),
+        encoding="utf-8",
+    )
+    assert signal_project_slug("/outside/app", agentstack_home=tmp_path) == "canonical-app"

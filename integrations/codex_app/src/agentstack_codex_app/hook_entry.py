@@ -100,11 +100,8 @@ def signal_project_slug(
                 scope = json.loads(local_json.read_text(encoding="utf-8"))
                 if isinstance(scope, dict) and scope.get("scope_mode") == "instance":
                     canonical = scope.get("canonical_project_key")
-                    legacy = scope.get("legacy_project_keys") or []
-                    if isinstance(canonical, str) and canonical and isinstance(legacy, list):
-                        keys = {canonical, *(k for k in legacy if isinstance(k, str) and k)}
-                        if project_key in keys:
-                            target = canonical
+                    if isinstance(canonical, str) and canonical:
+                        target = canonical
         except (OSError, ValueError, json.JSONDecodeError):
             pass
     return project_slug(target)
