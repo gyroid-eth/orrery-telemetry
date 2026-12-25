@@ -379,6 +379,7 @@
     if(!document.hidden)s.retry=setTimeout(()=>recover(s),Math.min(s.down.lost?1000:10000,500*2**s.down.tries++));
    };
    const target=reader.target();
+   if(!target&&s.down.lost&&reader.moving?.())s.down.at=Date.now();   // A model switch takes longer.
    if(!target&&s.down.lost&&Date.now()-s.down.at>10000)return close('Recipient changed','target');
    if(tapped)s.headset=false;
    if(!target||!reader.ready()&&!reader.asking?.()){

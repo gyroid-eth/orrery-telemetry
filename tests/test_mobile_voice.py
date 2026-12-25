@@ -453,6 +453,11 @@ def test_local_notification_does_not_keep_remote_call_with_same_name():
     _run_converse('notify-peer', 'codex')
 
 
+@pytest.mark.parametrize('scenario', ['moved', 'moved-other'])
+def test_a_call_waits_for_a_model_switch_and_goes_on_only_with_the_same_agent(scenario):
+    _run_converse(scenario, 'codex')
+
+
 def _run_converse(scenario, harness):
     if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
         pytest.skip('Node with WebSocket required')

@@ -2102,9 +2102,17 @@ async function poll(){
    // What was said before a model switch stays until it can be shown above the new record.
    // The switch can also end between two reads, and the new record can use the same ids again.
    if(moving&&!v.events.some(e=>events.some(x=>x.id===e.id&&x.ts===e.ts&&x.text===e.text)))carried=true;
-   const kept=carried&&events.length>0,earlier=kept&&v.older?await request(v.older,'older').catch(()=>null):null;
+   const kept=carried&&events.length>0,top0=events[0];
+   let earlier=kept&&v.older?await request(v.older,'older').catch(()=>null):null;
+   // One page ends at the previous switch. Read on until everything that was shown is back.
+   while(earlier?.ok===true&&earlier.older&&earlier.events.length+v.events.length<MAX_KEPT&&
+     !earlier.events.some(e=>e.ts===top0.ts&&e.role===top0.role&&e.text===top0.text)){
+    const more=await request(earlier.older,'older').catch(()=>null);
+    if(more?.ok!==true||!more.events.length)break;
+    earlier={...more,events:more.events.concat(earlier.events)};
+   }
    const page=await joinedPage(v);if(g!==gen)return;
-   if(kept&&moving&&(v.older?earlier?.ok!==true:!v.events.length)){timer=setTimeout(poll,POLL);return;}
+   if(kept&&moving&&(v.older?earlier?.ok!==true:!v.events.length)){timer=setTimeout(poll,window.OrreryMobileTerminal?.switchingModel?.(name)?POLL:1500);return;}
    const top=kept&&!atBottom()&&list.getBoundingClientRect().top;
    const reading=kept&&top!==false&&events.find(e=>{const node=eventRows.get(e.id);return node.getClientRects().length&&node.getBoundingClientRect().bottom>top;});
    const was=reading&&eventRows.get(reading.id).getBoundingClientRect().top;
@@ -2125,7 +2133,9 @@ async function poll(){
   }
   updateReferenceCards();
  }catch(e){if(g!==gen||e?.superseded)return;failures++;if(e?.slow)slow(true);else setStatus(relayPrefix?'Remote machine unavailable. Retrying.':'History unavailable. Retrying.');}
- if(g===gen&&root&&!document.hidden)timer=setTimeout(poll,failures?Math.min(30000,POLL*2**failures):POLL);
+ // Just after a switch the first words on the new model are worth a closer look.
+ const soon=started-leftAt<30000&&(carried||pending.length)&&!window.OrreryMobileTerminal?.switchingModel?.(name);
+ if(g===gen&&root&&!document.hidden)timer=setTimeout(poll,failures?Math.min(30000,POLL*2**failures):soon?1500:POLL);
 }
 function loadOlder(){
  if(olderLoad||!older)return olderLoad;
@@ -2310,5 +2320,5 @@ document.addEventListener('visibilitychange',()=>{
   restore();poll();
  }
 });window.addEventListener('pagehide',unmount);
-window.OrreryMobileConversation={pngSource,zoomImage:enableDocumentZoom,previewError:code=>previewMessages[code]||messages[code]||'Preview unavailable right now.',enabled,mount,element,unmount,addPending,beginPending,finishPending,voiceRecord,voiceReply,voiceTyped,voiceHistoryAt:()=>lastRecordPoll,setVoicePlayback,restore,showLatest,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection};
+window.OrreryMobileConversation={pngSource,zoomImage:enableDocumentZoom,previewError:code=>previewMessages[code]||messages[code]||'Preview unavailable right now.',enabled,mount,element,unmount,addPending,beginPending,finishPending,voiceRecord,voiceReply,voiceTyped,voiceHistoryAt:()=>lastRecordPoll,setVoicePlayback,restore,showLatest,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection,refresh:()=>{if(timer)void poll();}};
 })();

@@ -200,7 +200,9 @@ def test_only_dismissing_removes_the_text_kept_to_copy(phone, page):  # noqa: F8
     wait("said().startsWith('Switching to')&&!field().disabled")
     js("finish({ok:false,error:'Codex could not start'})")
     wait("kept()==='Go on'&&field().value===''")
-    js("type('Go on is wrong');press()")
+    js("type('Go on is wrong')")
+    wait("!document.querySelector('#terminal-review').disabled", 2)  # The pane is looked at again first.
+    js("press()")
     wait("!!document.querySelector('.terminal-confirm')")
     js("document.querySelector('.terminal-confirm').click()")
     wait("document.body.textContent.includes('Sent to terminal')||!!document.querySelector('.reader-receipt.accepted')")
@@ -727,3 +729,54 @@ def test_another_conversation_is_not_kept_after_a_switch(phone, page):  # noqa: 
     wait(f"{rows}>0", timeout=15)
     state['error'] = 'history_changed'
     wait(f"{rows}===0", timeout=8)
+
+
+# The clock of the long limits is moved by hand, so a 12 s answer costs no 12 s.
+SLOW = """window.limits=[];window.E=[];window.views=[];
+  {const timer=window.setTimeout;window.setTimeout=(run,delay,...rest)=>{
+     if(delay>=8000)limits.push([delay,run]);return timer(run,delay,...rest);};
+   const fetched=window.fetch;window.fetch=(url,options)=>{
+    const body=String(url)==='/view/terminal/session'&&JSON.parse(options.body);
+    const reply=value=>new Response(JSON.stringify({contract,epoch:body.epoch,...value}));
+    if(body?.action==='effort'){E.push(body.value);return Promise.resolve(reply({ok:true,result:'effort',value:body.value,pending:false}));}
+    if(body?.action!=='view')return fetched(url,options);
+    return new Promise((done,lost)=>{views.push(value=>done(reply(value)));
+     options.signal.addEventListener('abort',()=>lost(new DOMException('signal is aborted without reason','AbortError')));});}}
+  window.answer=value=>{for(const [delay,run] of limits.splice(0))if(delay<=12000)run();
+   for(const done of views.splice(0))done(value);};
+  window.toast=()=>{const line=document.querySelector('.reader-toast');return line.classList.contains('on')?line.textContent:''};
+  window.effort=key=>document.querySelector('.reader-scrubber').dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}));0"""
+
+
+@session
+def test_switch_and_effort_wait_for_a_roster_that_takes_12_seconds(page):
+    js, wait = page
+    js(SLOW)
+    js("type('Next step');press()")
+    wait("views.length===1")
+    assert js("S.length===1&&said().startsWith('Switching to')")
+    js("answer({ok:true,ticket:'a'.repeat(32)})")
+    wait("S.length===2")
+    js("finish({ok:false,error:'The session changed'})")
+    wait("said().startsWith('The session changed')")
+
+    js("Object.assign(roster,{efforts:['low','medium','high'],effort:'low',effort_count:3,effort_index:0,effort_live:true})")
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-scrubber')?.tabIndex===0")
+    js("effort('ArrowRight');effort('Enter')")
+    wait("views.length===1")
+    assert js("toast()") == 'Changing effort…'
+    # Chosen again while the first one still waits, on a bar that was drawn anew.
+    js("window.old=document.querySelector('.reader-scrubber');document.querySelector('.reader-icon[aria-label=Terminal]').click()")
+    js("document.querySelector('.reader-icon[aria-label=Conversation]').click();document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-scrubber')?.tabIndex===0&&document.querySelector('.reader-scrubber')!==old")
+    js("effort('ArrowRight');effort('ArrowRight');effort('Enter')")
+    wait("views.length===2")
+    js("answer({ok:true,ticket:'a'.repeat(32)})")
+    wait("E.length&&toast()===''")
+    assert js("E.join()") == 'high'
+    js("effort('ArrowLeft');effort('Enter')")
+    wait("views.length===1")
+    js("answer({ok:false,error:'Could not verify the session in Telemetry'})")
+    wait("toast()==='Could not verify the session in Telemetry'")
+    assert js("E.join()") == 'high'
