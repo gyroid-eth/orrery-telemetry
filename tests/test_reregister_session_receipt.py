@@ -96,7 +96,8 @@ def test_outage_then_reregister_replaces_stale_receipt_with_exact_current_sessio
     assert record["schema_version"] == 2 and record["binding_kind"] == "self"
     assert binding(recovery, created)["history_binding"] == "bound"
     calls = [json.loads(line)["tool"] for line in recovery["log"].read_text().splitlines()]
-    assert calls == ["ensure_project", "register_agent"]  # no receipt recovery RPC
+    # whois keeps the registered task; there is no receipt recovery RPC.
+    assert calls == ["ensure_project", "whois", "register_agent"]
 
 
 @pytest.mark.parametrize("mode", ["transport", "tool", "identity"])
