@@ -17837,6 +17837,14 @@ def _pending_exit_launch(name, *, fresh=True):
     return (live["session_id"], exit_after_turn.launch_key(fields), live.get("exit_mark") or "") if fields else None
 
 
+def _pending_exit_glance(name):
+    """The same from the recent process list. None only when the session is gone."""
+    current = _pending_exit_launch(name, fresh=False)
+    if current is None and not _pending_exit_gone(name):
+        raise RuntimeError("The launch could not be read")  # The waiting thread looks again.
+    return current
+
+
 def _pending_exit_state(name):
     program = _agent_program(name)
     pane = _tmux(["display-message", "-t", f"={name}:", "-p", "#{pane_id}"]).strip()
@@ -17884,7 +17892,7 @@ def _mark_pending_exit(session_id, value):
 
 _PENDING_EXITS = exit_after_turn.PendingExits(
     # The wait may read the shared process list. _pending_exit_leave measures again before /exit.
-    launch=_pending_exit_launch, glance=functools.partial(_pending_exit_launch, fresh=False), state=_pending_exit_state, leave=_pending_exit_leave, mark=_mark_pending_exit,
+    launch=_pending_exit_launch, glance=_pending_exit_glance, state=_pending_exit_state, leave=_pending_exit_leave, mark=_mark_pending_exit,
     final=lambda error: error in {_runtime_tmux_api()[name] for name in ("EXIT_NEEDS_TMUX_38", "EXIT_GENERATION_UNREADABLE")})
 
 

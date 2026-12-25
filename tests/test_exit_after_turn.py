@@ -445,6 +445,28 @@ def test_a_roster_that_could_not_be_read_is_not_an_agent_that_ended(monkeypatch,
     assert ask.alive() and status == 400 and reply["interrupted"] == "working"
 
 
+def test_an_unreadable_process_does_not_end_the_wait(monkeypatch, server, tmux, ask):
+    glance = server._PENDING_EXITS.glance
+    assert glance(NAME)[0].startswith("$")
+    with monkeypatch.context() as unread:  # What a dsh or Hermes process gives while it ends.
+        unread.setattr(server, "_pending_exit_launch", lambda *_a, **_k: None)
+        with pytest.raises(RuntimeError):
+            glance(NAME)
+    tmux("kill-session", "-t", f"={NAME}")
+    assert glance(NAME) is None
+    agent, unread = Agent(["working", "ready"]), [True]
+
+    def sometimes(name):
+        if unread:
+            unread.pop()
+            raise RuntimeError("unread")
+        return agent.launch(name)
+
+    agent.events[4] = lambda: setattr(agent, "session", None)
+    agent.run(agent.exits(glance=sometimes))
+    assert len(agent.left) == 1
+
+
 def test_an_agent_that_changes_during_the_checks_is_answered(monkeypatch, server, ask):
     def changed(*_a, **_k):
         raise RuntimeError("TMUX_TARGET_CHANGED")
