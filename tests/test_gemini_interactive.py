@@ -343,6 +343,8 @@ def test_session_settings_allow_only_the_selected_screen_tools(managed, monkeypa
     from hooks import screen_state
 
     monkeypatch.setattr(agy.child_tools.sys, "platform", "darwin")
+    # The product reads the list once per process. Compare with that same list, whatever ran before.
+    monkeypatch.setattr(agy.child_tools, "_screen_state", lambda: vars(screen_state))
     _, cwd, state = managed
     settings = tmp_path / ".gemini/antigravity-cli/settings.json"
     settings.parent.mkdir(parents=True)
