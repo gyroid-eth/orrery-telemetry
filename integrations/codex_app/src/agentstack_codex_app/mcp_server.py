@@ -28,7 +28,11 @@ if __package__ in {None, ""}:
         INBOX_CURSOR_MAX,
         valid_inbox_cursor,
     )
-    from agentstack_codex_app.hook_entry import runtime_dir_from_env  # type: ignore
+    from agentstack_codex_app.hook_entry import (  # type: ignore
+        read_matching_signal,
+        runtime_dir_from_env,
+        signal_project_slug,
+    )
     from agentstack_codex_app.identity_store import (  # type: ignore
         IdentityStore,
         external_id_for,
@@ -43,7 +47,11 @@ else:
         INBOX_CURSOR_MAX,
         valid_inbox_cursor,
     )
-    from .hook_entry import runtime_dir_from_env
+    from .hook_entry import (
+        read_matching_signal,
+        runtime_dir_from_env,
+        signal_project_slug,
+    )
     from .identity_store import IdentityStore, external_id_for
     from .snapshot import SnapshotStore
 
@@ -273,57 +281,39 @@ class AgentStackProxy:
             self._clear_returned_signals(binding, messages)
         return messages
 
-    def _signal_project_slug(self, project_key: str) -> str:
-        if self.project_slug:
-            return self.project_slug
-        target = project_key
-        home = self.agentstack_home or (Path.home() / ".agentstack")
-        local_json = home / "connections" / "local.json"
-        try:
-            info = local_json.lstat()
-            if stat.S_ISREG(info.st_mode):
-                scope = json.loads(local_json.read_text(encoding="utf-8"))
-                if isinstance(scope, dict) and scope.get("scope_mode") == "instance":
-                    canonical = scope.get("canonical_project_key")
-                    legacy = scope.get("legacy_project_keys") or []
-                    if isinstance(canonical, str) and canonical and isinstance(legacy, list):
-                        keys = {canonical, *(k for k in legacy if isinstance(k, str) and k)}
-                        if project_key in keys:
-                            target = canonical
-        except (OSError, ValueError, json.JSONDecodeError):
-            pass
-        return re.sub(r"[^a-z0-9]+", "-", str(target).strip().lower()).strip("-") or "project"
-
     def _clear_returned_signals(
         self, binding: Mapping[str, Any], messages: Any
     ) -> None:
         if self.signals_dir is None or not isinstance(messages, list):
             return
         agent_name = binding["agent_name"]
-        slug = self._signal_project_slug(binding["project_key"])
+        slug = signal_project_slug(
+            binding["project_key"],
+            slug_override=self.project_slug,
+            agentstack_home=self.agentstack_home or (Path.home() / ".agentstack"),
+        )
         per_message = self.signals_dir / "projects" / slug / "agents" / agent_name
         for item in messages:
             msg_id = item.get("id") if isinstance(item, Mapping) else None
             if type(msg_id) is not int or msg_id <= 0:
                 continue
             path = per_message / f"{msg_id}.signal"
+            matched = read_matching_signal(
+                path,
+                agent_name=agent_name,
+                expected_project_slug=slug,
+            )
+            if matched is None:
+                continue
+            _metadata, payload = matched
+            if (
+                not isinstance(payload.get("message"), dict)
+                or payload["message"].get("id") != msg_id
+            ):
+                continue
             try:
-                info = path.lstat()
-                if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-                    continue
-                if info.st_size > 16 * 1024:
-                    continue
-                payload = json.loads(path.read_text(encoding="utf-8"))
-                if (
-                    not isinstance(payload, dict)
-                    or payload.get("agent") != agent_name
-                    or payload.get("project") != slug
-                    or not isinstance(payload.get("message"), dict)
-                    or payload["message"].get("id") != msg_id
-                ):
-                    continue
                 path.unlink()
-            except (OSError, ValueError, json.JSONDecodeError):
+            except OSError:
                 continue
 
     def send_message(

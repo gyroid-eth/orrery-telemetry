@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import stat
 import sys
@@ -70,6 +71,69 @@ def spool_path_from_env(environ: Mapping[str, str] | None = None) -> Path:
     env = os.environ if environ is None else environ
     explicit = (env.get("AGENTSTACK_CODEX_APP_SPOOL") or "").strip()
     return Path(explicit).expanduser() if explicit else runtime_dir_from_env(env) / "hook-events.jsonl"
+
+
+def project_slug(value: str) -> str:
+    """Normalize a project key into its Mail signal directory slug."""
+    slug = re.sub(r"[^a-z0-9]+", "-", str(value).strip().lower()).strip("-")
+    return slug or "project"
+
+
+def signal_project_slug(
+    project_key: str,
+    *,
+    slug_override: str | None = None,
+    canonical_project_key: str | None = None,
+    agentstack_home: str | os.PathLike[str] | None = None,
+) -> str:
+    """Resolve the signal directory slug shared by daemon, wake, and proxy."""
+    if slug_override:
+        return slug_override
+    target = project_key
+    if canonical_project_key:
+        target = canonical_project_key
+    elif agentstack_home is not None:
+        local_json = Path(agentstack_home).expanduser() / "connections" / "local.json"
+        try:
+            info = local_json.lstat()
+            if stat.S_ISREG(info.st_mode):
+                scope = json.loads(local_json.read_text(encoding="utf-8"))
+                if isinstance(scope, dict) and scope.get("scope_mode") == "instance":
+                    canonical = scope.get("canonical_project_key")
+                    legacy = scope.get("legacy_project_keys") or []
+                    if isinstance(canonical, str) and canonical and isinstance(legacy, list):
+                        keys = {canonical, *(k for k in legacy if isinstance(k, str) and k)}
+                        if project_key in keys:
+                            target = canonical
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
+    return project_slug(target)
+
+
+def read_matching_signal(
+    path: Path,
+    *,
+    agent_name: str,
+    expected_project_slug: str,
+    max_bytes: int = 16 * 1024,
+) -> tuple[os.stat_result, dict[str, Any]] | None:
+    """Return (lstat, payload) for a bounded, non-symlink signal matching owner."""
+    try:
+        metadata = path.lstat()
+        if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
+            return None
+        if metadata.st_size > max_bytes:
+            return None
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError):
+        return None
+    if (
+        not isinstance(payload, dict)
+        or payload.get("agent") != agent_name
+        or payload.get("project") != expected_project_slug
+    ):
+        return None
+    return metadata, payload
 
 
 def normalize_event(payload: Mapping[str, Any]) -> dict[str, Any]:

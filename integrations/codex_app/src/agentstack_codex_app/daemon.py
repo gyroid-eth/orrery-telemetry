@@ -30,8 +30,11 @@ from .agent_mail_client import AgentMailClient, AgentMailError, HttpJsonRpcTrans
 from .delivery import DeliveryManager, DeliveryScope, DeliveryScopeError
 from .hook_entry import (
     MAX_EVENT_BYTES,
+    project_slug as _project_slug,
+    read_matching_signal,
     runtime_dir_from_env,
     session_has_codex_desktop_transcript,
+    signal_project_slug,
     validate_event,
 )
 from .identity_store import (
@@ -322,10 +325,14 @@ class BridgeDaemon:
 
     def _signal_project_slug(self, project_key: str) -> str:
         config = self.config
-        return config.project_slug or _project_slug(
-            config.delivery_scope.canonical_project_key
-            if config.delivery_scope
-            else project_key
+        return signal_project_slug(
+            project_key,
+            slug_override=config.project_slug,
+            canonical_project_key=(
+                config.delivery_scope.canonical_project_key
+                if config.delivery_scope
+                else None
+            ),
         )
 
     def _new_wake_coordinator(self) -> WakeCoordinator:
@@ -867,22 +874,15 @@ class BridgeDaemon:
             candidates.extend(sorted(per_message.glob("*.signal")))
         observed: list[tuple[str, int, int]] = []
         for path in candidates:
-            try:
-                metadata = path.lstat()
-                if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
-                    continue
-                if metadata.st_size > 16 * 1024:
-                    continue
-                payload = json.loads(path.read_text(encoding="utf-8"))
-                if not isinstance(payload, dict):
-                    continue
-                if payload.get("agent") != binding["agent_name"]:
-                    continue
-                if payload.get("project") != project_slug:
-                    continue
-                observed.append((path.name, metadata.st_mtime_ns, metadata.st_size))
-            except (FileNotFoundError, OSError, json.JSONDecodeError):
+            matched = read_matching_signal(
+                path,
+                agent_name=binding["agent_name"],
+                expected_project_slug=project_slug,
+            )
+            if matched is None:
                 continue
+            metadata, _payload = matched
+            observed.append((path.name, metadata.st_mtime_ns, metadata.st_size))
         return tuple(observed)
 
     def _start_worker(self) -> None:
@@ -1147,11 +1147,6 @@ def _provisional_agent_name(external_id: str) -> str:
 
 def _is_provisional_agent_name(agent_name: str) -> bool:
     return re.fullmatch(r"Pending-[0-9a-f]{12}", agent_name) is not None
-
-
-def _project_slug(project_key: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", project_key.strip().lower()).strip("-")
-    return slug or "project"
 
 
 def delivery_scope_from_env(environ: Mapping[str, str] | None = None) -> DeliveryScope | None:
