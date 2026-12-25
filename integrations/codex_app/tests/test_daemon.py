@@ -620,6 +620,37 @@ def test_cleanup_orphans_retires_with_owner_token_and_keeps_real_app(tmp_path):
     ]
 
 
+def test_cleanup_orphan_bindings_keeps_compressed_rollout(tmp_path):
+    runtime = tmp_path / "runtime"
+    identities = IdentityStore(runtime)
+    snapshots = SnapshotStore(runtime / "snapshot.json")
+    compressed = build_binding(
+        session_id="session-zst",
+        agent_id=None,
+        agent_name="BrightEuler",
+        project_key="/workspace/example",
+    )
+    identities.save(compressed)
+    identities.store_owner_token(compressed["external_id"], "zst-token")
+    sessions_root = tmp_path / ".codex" / "sessions"
+    rollout = sessions_root / "2026" / "12" / "01" / "rollout-2026-session-zst.jsonl.zst"
+    rollout.parent.mkdir(parents=True)
+    rollout.write_bytes(b"\x28\xb5\x2f\xfd" + b"compressed")
+    mail = FakeAgentMail()
+
+    report = cleanup_orphan_bindings(
+        identities,
+        snapshots,
+        mail,
+        sessions_root=sessions_root,
+    )
+
+    assert report.cleaned == ()
+    assert report.failures == ()
+    assert identities.resolve(compressed["external_id"]) == compressed
+    assert mail.calls == []
+
+
 def test_cleanup_orphans_isolates_failure_and_continues_with_later_binding(
     tmp_path,
 ):
@@ -872,6 +903,85 @@ def test_post_tool_use_coalesces_pending_agent_mail_signals(tmp_path):
         encoding="utf-8",
     )
     assert daemon._pending_notice(_event("PostToolUse"))["count"] == 2
+
+
+def test_user_prompt_submit_notifies_once_stop_skips_and_legacy_scope_uses_canonical_slug(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from agentstack_codex_app.delivery import DeliveryScope
+    from agentstack_mail.storage import emit_notification_signal
+    from agentstack_mail.utils import slugify
+
+    canonical = "/canonical/workspace"
+    legacy = "/workspace/example"
+    config = replace(
+        _config(tmp_path),
+        signals_dir=tmp_path / "signals",
+        delivery_scope=DeliveryScope(canonical, frozenset({legacy}), "inst-1"),
+    )
+    daemon = BridgeDaemon(config, FakeAgentMail())
+    daemon.process_event(_event())
+    proj_slug = slugify(canonical)
+    mail_settings = SimpleNamespace(
+        notifications=SimpleNamespace(
+            enabled=True,
+            debounce_ms=0,
+            signals_dir=str(config.signals_dir),
+            include_metadata=True,
+        )
+    )
+    assert asyncio.run(
+        emit_notification_signal(
+            mail_settings,
+            proj_slug,
+            "Calm-Noether",
+            {"id": 9, "from": "FixtureSender", "subject": "hi", "importance": "normal"},
+        )
+    ) is True
+
+    # Stop cannot deliver additionalContext in Codex; it must not consume the fingerprint.
+    assert daemon._pending_notice(_event("Stop")) is None
+    # UserPromptSubmit delivers every time unread mail remains.
+    notice = daemon._pending_notice(_event("UserPromptSubmit"))
+    assert notice == {
+        "count": 1,
+        "agent_name": "Calm-Noether",
+        "project_key": legacy,
+    }
+    # PostToolUse right after UserPromptSubmit does not duplicate the notice.
+    assert daemon._pending_notice(_event("PostToolUse")) is None
+    # A second UserPromptSubmit with the same unread mail notifies again.
+    assert daemon._pending_notice(_event("UserPromptSubmit")) == notice
+    # Subsequent PostToolUse stays quiet for the same unread set.
+    assert daemon._pending_notice(_event("PostToolUse")) is None
+    # Once read (signal removed), neither event notifies.
+    for path in config.signals_dir.rglob("*.signal"):
+        path.unlink()
+    assert daemon._pending_notice(_event("UserPromptSubmit")) is None
+    assert daemon._pending_notice(_event("PostToolUse")) is None
+
+
+def test_worker_warns_when_codex_binary_is_missing_for_cold_wake(tmp_path, capsys):
+    config = replace(
+        _config(tmp_path),
+        signals_dir=tmp_path / "signals",
+        cold_wake_enabled=True,
+        codex_binary="no-such-codex-fixture",
+    )
+    daemon = BridgeDaemon(config, FakeAgentMail())
+    daemon._events.put(None)
+    daemon._run_worker()
+    err = capsys.readouterr().err
+    assert "codex_binary_missing" in err
+
+    installer = (
+        Path(__file__).resolve().parents[3] / "scripts/lib/codex-app-integration.sh"
+    ).read_text(encoding="utf-8")
+    assert "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin" in installer
+    doctor = (
+        Path(__file__).resolve().parents[3] / "scripts/doctor-codex-app-integration.sh"
+    ).read_text(encoding="utf-8")
+    assert "codex command missing for cold wake" in doctor
 
 
 def stat_mode(path: Path) -> int:

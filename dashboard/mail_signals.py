@@ -301,6 +301,16 @@ def claim_draft_alert(path, key, signal, episode, now):
         return True
 
 
+def _codex_app_stopped_recipients(signals: list[Signal], state: dict, now: float, *, read_receipt=None) -> list[str]:
+    stopped = {
+        (e.get('agent'), e.get('msg_key')) for e in state.values()
+        if isinstance(e, dict) and not e.get('terminal') and e.get('last_result') == 'codex_app_bridge_stopped'
+        and type(e.get('last_attempt_epoch')) is int and now - STALLED_OBSERVATION_TTL <= e['last_attempt_epoch'] <= now
+    }
+    return sorted({s.agent for s in signals if (s.agent, s.message_key) in stopped
+                   and (read_receipt is None or read_receipt(s) != 'read')})
+
+
 def counts(agent_dirs: list[str], runtime_dir: str, now: float, *,
            notification_state: dict | None = None, signals: list[Signal] | None = None,
            read_receipt=None) -> dict:
@@ -314,6 +324,8 @@ def counts(agent_dirs: list[str], runtime_dir: str, now: float, *,
             'actionable_signal_count': len(signals) - orphans,
             'signal_sessions_known': sessions is not None,
             'blocked_recipients': _blocked_recipients(present, state, now),
+            'codex_app_stopped_recipients': _codex_app_stopped_recipients(
+                signals, state, now, read_receipt=read_receipt),
             'stalled_recipients': sorted({signal.agent for _, signal, _
                                           in stalled_attempts(present, state, now,
                                                               read_receipt=read_receipt)})}

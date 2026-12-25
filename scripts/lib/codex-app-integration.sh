@@ -201,7 +201,7 @@ resolve_codex_bin() {
     fi
     warn "skipping AGENTSTACK_CODEX_BIN from $source ($candidate): $problem"
   done
-  local nvm extra="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.nodebrew/current/bin:/opt/homebrew/bin:/usr/local/bin"
+  local nvm extra="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.nodebrew/current/bin:/opt/homebrew/bin:/usr/local/bin:/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin"
   for nvm in "${NVM_DIR:-$HOME/.nvm}"/versions/node/*/bin; do
     [[ -d "$nvm" ]] && extra="$extra:$nvm"
   done
@@ -261,6 +261,8 @@ validate() {
   if [[ "$NO_PLUGIN" != true ]]; then
     [[ -n "$CODEX_BIN" ]] || die "no usable codex found (reasons above, if any candidate was found); install Codex where this shell can run it (in WSL: npm install -g @openai/codex under your Linux user), or pass --codex-bin"
     [[ -x "$CODEX_BIN" ]] || die "codex executable is not runnable: $CODEX_BIN"
+  elif [[ -z "$CODEX_BIN" || ! -x "$CODEX_BIN" ]]; then
+    warn "codex binary not found; cold wake will fail unless AGENTSTACK_CODEX_BINARY is set in env.sh"
   fi
   if [[ ! -f "$MAIL_ENV" ]]; then
     warn "bearer reference does not exist yet: $MAIL_ENV"

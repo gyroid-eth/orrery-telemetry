@@ -397,6 +397,10 @@ PY
 CODEX_BIN="${AGENTSTACK_CODEX_BINARY:-codex}"
 if [[ "$PLUGIN_ENABLED" != "true" ]]; then
   ok "Codex plugin registration intentionally disabled"
+  if [[ "${AGENTSTACK_CODEX_APP_COLD_WAKE:-1}" != "0" ]] \
+    && ! ([[ -x "$CODEX_BIN" ]] || command -v "$CODEX_BIN" >/dev/null 2>&1); then
+    fail "codex command missing for cold wake"
+  fi
 elif [[ -x "$CODEX_BIN" ]] || command -v "$CODEX_BIN" >/dev/null 2>&1; then
   if python3 -B - "$SCRIPT_DIR" "$CODEX_BIN" "$PLUGIN_ID" <<'PY'
 import os

@@ -2709,13 +2709,18 @@ def _tmux_row_state(name: str, s: dict, m: dict | None, process_tree) -> tuple[s
     return program, cat, running, watcher_health
 
 
-def _apply_codex_app_runtime(row: dict, runtime: dict) -> None:
+def _apply_codex_app_runtime(row: dict, runtime: dict, *, now: int | None = None) -> None:
     """Promote a gone Codex App agent from its provider-validated snapshot."""
     app_live = _codex_app_live(runtime)
     row.update(cmd="codex-app", live=app_live["live"],
                surface="codex-app", model=_display_gpt_model(runtime["model"]) or runtime["model"],
                model_raw=runtime["model"],
                provider=_provider_of(runtime["model"]))
+    seen = _iso_to_epoch(str(runtime.get("last_seen_at") or "").replace("Z", ""))
+    if seen:
+        row["last_active"] = seen
+        if "last_active_rel" in row:
+            row["last_active_rel"] = _rel(seen, int(time.time()) if now is None else now)
     if app_live["running"]:
         row.update(category="agent", running=True,
                    act_state=app_live["act_state"])
@@ -2820,7 +2825,7 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
            "running": False, "attached": False, "program": r["program"] or "",
            "model": r["model"], "mail_agent_id": r["id"]}
     runtime = None if r["retired"] else _codex_app_runtimes().get(name)
-    if _INSTANCE_SCOPE is not None and runtime and not _instance_app_matches(runtime, r["id"], project_key):
+    if _INSTANCE_SCOPE is not None and runtime and not _instance_app_matches(runtime, r["program"], r["name"], project_key):
         runtime = None
     if runtime:
         _apply_codex_app_runtime(row, runtime)
@@ -3379,9 +3384,12 @@ def _codex_pane_launch_matches(name: str, session: dict, registration: dict) -> 
     return bool(_card_session_env(name, session, "AGENTSTACK_CODEX_LAUNCH_ID", marker))
 
 
-def _instance_app_matches(runtime: dict, agent_id: int, project_key: str) -> bool:
-    runtime_id = runtime.get("agent_id")
-    return (type(runtime_id) is int and runtime_id == agent_id
+def _instance_app_matches(runtime: dict, program: str | None, name: str, project_key: str) -> bool:
+    # Codex App snapshots carry Codex's subagent id (None or str) in agent_id,
+    # not Mail's integer agents.id; match program, name, and project scope instead.
+    return (program == "codex-app"
+            and runtime.get("program") == "codex-app"
+            and runtime.get("agent_name") == name
             and _INSTANCE_SCOPE.project_matches(runtime.get("project_key"), project_key))
 
 
@@ -4502,10 +4510,15 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 # live dashboard agent, but only provider-validated snapshots
                 # are allowed to promote it from gone/retired.
                 runtime = None if retired else codex_apps.get(r["name"])
-                if _INSTANCE_SCOPE is not None and runtime and not _instance_app_matches(runtime, r["id"], project_key):
+                if _INSTANCE_SCOPE is not None and runtime and not _instance_app_matches(runtime, r["program"], r["name"], project_key):
                     runtime = None
                 if runtime:
-                    _apply_codex_app_runtime(row, runtime)
+                    _apply_codex_app_runtime(row, runtime, now=now)
+                    # Filter dormant Codex App rows by snapshot last_seen_at rather
+                    # than Mail's last_active_ts, which Bridge startup refreshes.
+                    if (history_days is not None and pane_row is None and not row["running"]
+                            and row["last_active"] <= now - history_days * 86400):
+                        continue
                 if _INSTANCE_SCOPE is not None:
                     _add_mail_observation(row, r["id"], observed=runtime is not None)
                 bridge = running_bridges.get(r["name"])
@@ -5104,7 +5117,13 @@ def _codex_app_live(rec: dict) -> dict:
     running = state in _CAPP_RUN_STATES
     delivery = rec.get("delivery") or {}
     wake = str(delivery.get("wake_status") or "")
-    live = f"Codex App · {state}" if wake in ("", "idle") else f"Codex App · wake:{wake}"
+    last_error = str(delivery.get("last_error") or "")
+    if wake == "wake_failed" and last_error == "thread_active_writer":
+        live = "Codex App · waiting (app open)"
+    elif wake not in ("", "idle"):
+        live = f"Codex App · wake:{wake}"
+    else:
+        live = f"Codex App · {state}"
     return {
         "present": True, "running": running, "attached": False,
         "live": live, "state": "run" if running else "finished",
@@ -18294,6 +18313,19 @@ def mail_watcher_health() -> dict:
                                       signals=signals, read_receipt=_mail_read))
     result["stuck_recipients"] = sorted({signal.agent for _, signal, _, _
                                          in _live_stuck_mail_drafts(signals, state, now)})
+    codex_waiting, codex_dead_letter = [], []
+    codex_cutoff = now - HISTORY_DAYS_DEFAULT * 86400
+    for _name, _rec in _codex_app_runtimes().items():
+        _seen = _iso_to_epoch(str(_rec.get("last_seen_at") or "").replace("Z", ""))
+        if _seen and _seen <= codex_cutoff:
+            continue
+        _delivery = _rec.get("delivery") or {}
+        if _delivery.get("wake_status") == "wake_failed" and _delivery.get("last_error") == "thread_active_writer":
+            codex_waiting.append(_name)
+        elif _delivery.get("wake_status") == "dead_letter":
+            codex_dead_letter.append(_name)
+    result["codex_app_waiting_recipients"] = sorted(codex_waiting)
+    result["codex_app_dead_letter_recipients"] = sorted(codex_dead_letter)
 
     # 配送本体は mail-watcher に統合。GUI launchd domain が使えない環境でも
     # watcher 自身が持つ pidfile と command line を照合して実プロセスを判定する。
@@ -18327,7 +18359,9 @@ def mail_watcher_health() -> dict:
     if not watcher or signals > 50:
         result["status"] = "red"
     elif (result["stuck_recipients"] or result["blocked_recipients"]
-          or result["stalled_recipients"]
+          or result["stalled_recipients"] or result.get("codex_app_stopped_recipients")
+          or result.get("codex_app_waiting_recipients")
+          or result.get("codex_app_dead_letter_recipients")
           or result["notification_state_over_limit"]
           or signals > 0 and (age is None or age > 120)):
         result["status"] = "yellow"

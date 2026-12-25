@@ -123,11 +123,13 @@ class DeliveryManager:
                 connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
                 """
-                SELECT message_id, status
+                SELECT message_id, status, attempt_count, created_at
                 FROM codex_app_delivery_state
-                WHERE project_key = ? AND agent_name = ? AND signal_generation = ?
-                  AND (status IN ('pending', 'failed')
-                       OR (status = 'leased' AND lease_expires_at <= ?))
+                WHERE project_key = ? AND agent_name = ?
+                  AND (status = 'dead_letter'
+                       OR (signal_generation = ?
+                           AND (status IN ('pending', 'failed')
+                                OR (status = 'leased' AND lease_expires_at <= ?))))
                 """,
                 (project_key, agent_name, signal_generation, now),
             ).fetchall()
@@ -147,6 +149,38 @@ class DeliveryManager:
                         (now, now, project_key, agent_name, message_id, now),
                     ).rowcount
                     if changed:
+                        delivered.append(message_id)
+                    continue
+                if row["status"] == "dead_letter":
+                    # dead_letter is terminal for UPDATE; replace the row directly
+                    # (same pattern as requeue()) so existing DBs need no migration.
+                    deleted = connection.execute(
+                        """
+                        DELETE FROM codex_app_delivery_state
+                        WHERE project_key = ? AND agent_name = ? AND message_id = ?
+                          AND status = 'dead_letter'
+                        """,
+                        (project_key, agent_name, message_id),
+                    ).rowcount
+                    if deleted:
+                        connection.execute(
+                            """
+                            INSERT INTO codex_app_delivery_state
+                                (project_key, agent_name, message_id, status, attempt_count,
+                                 last_error, created_at, updated_at, delivered_at, signal_generation)
+                            VALUES (?, ?, ?, 'delivered', ?, NULL, ?, ?, ?, ?)
+                            """,
+                            (
+                                project_key,
+                                agent_name,
+                                message_id,
+                                int(row["attempt_count"]),
+                                row["created_at"],
+                                now,
+                                now,
+                                signal_generation,
+                            ),
+                        )
                         delivered.append(message_id)
                     continue
                 if row["status"] == "failed":

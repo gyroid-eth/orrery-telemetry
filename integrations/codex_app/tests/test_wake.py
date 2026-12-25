@@ -459,9 +459,9 @@ def test_waiting_messages_coalesce_once_and_complete_idempotently(tmp_path):
     timing, _, binding, snapshots, delivery, adapter, coordinator = _coordinator(
         tmp_path
     )
-    _signal(tmp_path, 7)
+    sig7 = _signal(tmp_path, 7)
     coordinator.tick([binding])
-    _signal(tmp_path, 8, subject="Second")
+    sig8 = _signal(tmp_path, 8, subject="Second")
     assert adapter.calls == []
     assert snapshots.get(binding["external_id"])["delivery"]["wake_status"] == "pending"
 
@@ -478,6 +478,8 @@ def test_waiting_messages_coalesce_once_and_complete_idempotently(tmp_path):
     rows = delivery.rows()
     assert {row["status"] for row in rows} == {"delivered"}
     assert snapshots.get(binding["external_id"])["delivery"]["wake_status"] == "idle"
+    assert not sig7.exists()
+    assert not sig8.exists()
 
 
 def test_working_turn_only_sets_pending_and_signal_consumption_completes(tmp_path):
@@ -643,10 +645,11 @@ def test_resume_failure_backs_off_then_dead_letters(tmp_path):
     timing, _, binding, snapshots, delivery, adapter, coordinator = _coordinator(
         tmp_path, policy=policy
     )
-    _signal(tmp_path, 10)
+    sig = _signal(tmp_path, 10)
     coordinator.tick([binding])
     adapter.processes[0].return_code = 1
     coordinator.tick([binding])
+    assert sig.exists()
     assert delivery.rows()[0]["status"] == "failed"
     assert snapshots.get(binding["external_id"])["delivery"]["wake_status"] == "wake_failed"
 
@@ -658,6 +661,7 @@ def test_resume_failure_backs_off_then_dead_letters(tmp_path):
     adapter.processes[1].return_code = 1
     coordinator.tick([binding])
 
+    assert sig.exists()
     assert delivery.rows()[0]["status"] == "dead_letter"
     assert snapshots.get(binding["external_id"])["delivery"] == {
         "pending_count": 0,
@@ -858,3 +862,73 @@ def test_mail_only_note_reaches_the_wake_prompt(tmp_path):
             "message": {"id": number, "from": "Alice@peer-a", "subject": "Task", **extra}}))
     rows = json.loads(build_wake_prompt(read_signal_messages(tmp_path, "p", "Reader")).split("metadata: ")[1])
     assert "note" not in rows[0] and rows[1]["note"] == "[Mail only peer: note]"
+
+
+def test_active_writer_conflict_waits_with_backoff_instead_of_dead_letter(tmp_path):
+    policy = WakePolicy(
+        coalesce_seconds=0,
+        base_backoff_seconds=2,
+        max_backoff_seconds=300,
+        max_attempts=5,
+        # Tight hourly cap proves active-writer conflicts never consume wake_history
+        # or flip the waiting notice to wake_rate_limited.
+        wakes_per_hour=2,
+    )
+    timing, _identities, binding, snapshots, delivery, adapter, coordinator = _coordinator(
+        tmp_path, policy=policy
+    )
+    incoming = _signal(tmp_path, 77)
+    for attempt in range(1, 7):
+        coordinator.tick([binding])
+        adapter.processes[-1].return_code = 1
+        adapter.processes[-1].diagnostic = (
+            "Error: thread thread-secret-id already has an active writer"
+        )
+        coordinator.tick([binding])
+        row, = delivery.rows()
+        assert row["status"] == "failed"
+        assert row["attempt_count"] == attempt
+        assert incoming.exists()
+        runtime = snapshots.get(binding["external_id"])
+        assert runtime["delivery"]["wake_status"] == "wake_failed"
+        assert runtime["delivery"]["dead_letter_count"] == 0
+        assert runtime["delivery"]["last_error"] == "thread_active_writer"
+        assert "thread-secret-id" not in json.dumps(runtime["delivery"])
+        # Exponential backoff keeps growing up to the 300s cap.
+        timing.advance(301)
+
+    # Once the lock is released, the retained signal delivers normally.
+    coordinator.tick([binding])
+    adapter.processes[-1].return_code = 0
+    coordinator.tick([binding])
+    row, = delivery.rows()
+    assert row["status"] == "delivered"
+    assert not incoming.exists()
+
+
+@pytest.mark.parametrize("remove_folder", [False, True])
+def test_reconcile_absent_clears_dead_letter_when_signal_is_gone(tmp_path, remove_folder):
+    policy = WakePolicy(coalesce_seconds=0, max_attempts=1)
+    timing, _identities, binding, snapshots, delivery, adapter, coordinator = _coordinator(
+        tmp_path, policy=policy
+    )
+    incoming = _signal(tmp_path, 88)
+    coordinator.tick([binding])
+    adapter.processes[-1].return_code = 1
+    adapter.processes[-1].diagnostic = "boom"
+    coordinator.tick([binding])
+    row, = delivery.rows()
+    assert row["status"] == "dead_letter"
+    assert snapshots.get(binding["external_id"])["delivery"]["wake_status"] == "dead_letter"
+
+    # Once the user reads the Mail and the signal disappears (empty folder or
+    # removed recipient folder while agents/ remains), dead_letter clears automatically.
+    incoming.unlink()
+    if remove_folder:
+        incoming.parent.rmdir()
+    coordinator.tick([binding])
+    row, = delivery.rows()
+    assert row["status"] == "delivered"
+    runtime = snapshots.get(binding["external_id"])
+    assert runtime["delivery"]["dead_letter_count"] == 0
+    assert runtime["delivery"]["wake_status"] == "idle"

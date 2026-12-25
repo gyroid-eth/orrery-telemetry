@@ -14,6 +14,7 @@ import queue
 import re
 import runpy
 import secrets
+import shutil
 import signal
 import socket
 import stat
@@ -29,8 +30,11 @@ from .agent_mail_client import AgentMailClient, AgentMailError, HttpJsonRpcTrans
 from .delivery import DeliveryManager, DeliveryScope, DeliveryScopeError
 from .hook_entry import (
     MAX_EVENT_BYTES,
+    project_slug as _project_slug,
+    read_matching_signal,
     runtime_dir_from_env,
     session_has_codex_desktop_transcript,
+    signal_project_slug,
     validate_event,
 )
 from .identity_store import (
@@ -319,6 +323,18 @@ class BridgeDaemon:
         self._worker: threading.Thread | None = None
         self._pending_fingerprints: dict[str, tuple[tuple[str, int, int], ...]] = {}
 
+    def _signal_project_slug(self, project_key: str) -> str:
+        config = self.config
+        return signal_project_slug(
+            project_key,
+            slug_override=config.project_slug,
+            canonical_project_key=(
+                config.delivery_scope.canonical_project_key
+                if config.delivery_scope
+                else None
+            ),
+        )
+
     def _new_wake_coordinator(self) -> WakeCoordinator:
         config = self.config
         delivery_path = config.delivery_db_path or config.runtime_dir / "delivery.sqlite3"
@@ -328,10 +344,7 @@ class BridgeDaemon:
             ExecResumeAdapter(codex_binary=config.codex_binary, plugin_id=config.plugin_id,
                               skip_git_repo_check=config.skip_git_repo_check),
             signals_dir=config.signals_dir,
-            project_slug=lambda project_key: (
-                config.project_slug or _project_slug(config.delivery_scope.canonical_project_key
-                                                     if config.delivery_scope else project_key)
-            ),
+            project_slug=self._signal_project_slug,
             policy=WakePolicy(
                 coalesce_seconds=config.wake_coalesce_seconds,
                 lease_seconds=config.wake_lease_seconds,
@@ -436,9 +449,16 @@ class BridgeDaemon:
     def _event_is_eligible(self, event: Mapping[str, Any]) -> bool:
         if not self.config.enforce_surface_eligibility:
             return True
+        already_bound = (
+            self.identities.resolve_event(
+                event["session_id"], event["agent_id"]
+            )
+            is not None
+        )
         return session_has_codex_desktop_transcript(
             event["session_id"],
             sessions_root=self.config.codex_sessions_root,
+            allow_compressed=already_bound,
         )
 
     def reconcile_bindings(self) -> int:
@@ -450,6 +470,7 @@ class BridgeDaemon:
                 session_has_codex_desktop_transcript(
                     binding["session_id"],
                     sessions_root=self.config.codex_sessions_root,
+                    allow_compressed=True,
                 )
             ):
                 continue
@@ -809,9 +830,14 @@ class BridgeDaemon:
     def _pending_notice(
         self, event: Mapping[str, Any]
     ) -> dict[str, Any] | None:
-        """Return one coalesced PostToolUse notice for new signal files."""
+        """Return one coalesced notice for new signal files.
 
-        if event["hook_event_name"] != "PostToolUse":
+        Stop is intentionally excluded: Codex's Stop hook ignores
+        additionalContext, so recording the fingerprint there would suppress
+        the notice on the next UserPromptSubmit / PostToolUse.
+        """
+
+        if event["hook_event_name"] not in {"PostToolUse", "UserPromptSubmit"}:
             return None
         external_id = external_id_for(event["session_id"], event["agent_id"])
         binding = self.identities.resolve(external_id)
@@ -821,7 +847,10 @@ class BridgeDaemon:
         if not fingerprint:
             self._pending_fingerprints.pop(external_id, None)
             return None
-        if self._pending_fingerprints.get(external_id) == fingerprint:
+        if (
+            event["hook_event_name"] == "PostToolUse"
+            and self._pending_fingerprints.get(external_id) == fingerprint
+        ):
             return None
         self._pending_fingerprints[external_id] = fingerprint
         return {
@@ -836,9 +865,7 @@ class BridgeDaemon:
         signals_dir = self.config.signals_dir
         if signals_dir is None:
             return ()
-        project_slug = self.config.project_slug or _project_slug(
-            binding["project_key"]
-        )
+        project_slug = self._signal_project_slug(binding["project_key"])
         agents_dir = signals_dir / "projects" / project_slug / "agents"
         legacy = agents_dir / f"{binding['agent_name']}.signal"
         per_message = agents_dir / binding["agent_name"]
@@ -847,22 +874,15 @@ class BridgeDaemon:
             candidates.extend(sorted(per_message.glob("*.signal")))
         observed: list[tuple[str, int, int]] = []
         for path in candidates:
-            try:
-                metadata = path.lstat()
-                if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
-                    continue
-                if metadata.st_size > 16 * 1024:
-                    continue
-                payload = json.loads(path.read_text(encoding="utf-8"))
-                if not isinstance(payload, dict):
-                    continue
-                if payload.get("agent") != binding["agent_name"]:
-                    continue
-                if payload.get("project") != project_slug:
-                    continue
-                observed.append((path.name, metadata.st_mtime_ns, metadata.st_size))
-            except (FileNotFoundError, OSError, json.JSONDecodeError):
+            matched = read_matching_signal(
+                path,
+                agent_name=binding["agent_name"],
+                expected_project_slug=project_slug,
+            )
+            if matched is None:
                 continue
+            metadata, _payload = matched
+            observed.append((path.name, metadata.st_mtime_ns, metadata.st_size))
         return tuple(observed)
 
     def _start_worker(self) -> None:
@@ -883,6 +903,8 @@ class BridgeDaemon:
                 self.wake_coordinator.close()
 
     def _run_worker(self) -> None:
+        if self._wake_enabled and shutil.which(self.config.codex_binary) is None:
+            _diagnostic("codex_binary_missing", reason="not_found")
         try:
             self.recover_stale_drains()
         except (OSError, ValueError):
@@ -1050,6 +1072,7 @@ def cleanup_orphan_bindings(
         if session_has_codex_desktop_transcript(
             binding["session_id"],
             sessions_root=sessions_root,
+            allow_compressed=True,
         ):
             continue
         # Load the owner token before the first whois: a token-strict server
@@ -1124,11 +1147,6 @@ def _provisional_agent_name(external_id: str) -> str:
 
 def _is_provisional_agent_name(agent_name: str) -> bool:
     return re.fullmatch(r"Pending-[0-9a-f]{12}", agent_name) is not None
-
-
-def _project_slug(project_key: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", project_key.strip().lower()).strip("-")
-    return slug or "project"
 
 
 def delivery_scope_from_env(environ: Mapping[str, str] | None = None) -> DeliveryScope | None:
