@@ -36,7 +36,7 @@ def _run(script_body: str, *, embed: bool, reply: dict, net_rows: list[dict] | N
     parts = [
         _block(html, r"function notifyTourAction\(action\)\{.*?\n\}\n"),
         _block(html, r"async function jump\(name,ev\)\{.*?\n\}\n"),
-        _block(html, r"function exitRequest\(name\)\{.*?\}\n"),
+        _block(html, r"const exitAgain=new Map\(\);.*?function offerExitAgain\(name,j\)\{.*?\n\}\n"),
         _block(html, r"async function bulkDispatch\(kind,names,btn\)\{.*?\n\}\n"),
     ]
     if terminal_actions:
@@ -148,6 +148,22 @@ def test_the_standalone_bulk_exit_may_wait_for_the_turn_and_says_so():
                reply={"ok": True, "booked": True, "actions": ["exit-booked"]}, terminal_actions=True)
     assert out["calls"] == [["/api/exit", {"session": "LiveCurie", "after_turn": True}]]
     assert out["toasts"][-1] == ["▸ BULK EXIT", "Sent 1, 1 when the work is done", False]
+
+
+@pytest.mark.parametrize("press", ["await bulkDispatch('exit',['LiveCurie'],btn);", "await exitPanelAgent();"])
+@pytest.mark.parametrize(("seen", "told"), [("working", "Exit again to stop now"),
+                                              ("waiting", "Waiting for your answer. Exit again to decline it and close")])
+def test_the_standalone_page_stops_now_only_after_saying_so(press, seen, told):
+    out = _run(f"""
+    panelName='LiveCurie';const now=Date.now;
+    {press}{press}{press}
+    Date.now=()=>now()+61000;
+    {press}
+    """, embed=False, reply={"ok": seen == "working", "booked": seen == "working", "stop_now": seen}, terminal_actions=True)
+    first = {"session": "LiveCurie", "after_turn": True}
+    again = {**first, "stop_now": seen}
+    assert [body for _, body in out["calls"]] == [first, again, again, first]
+    assert all(told in text for _, text, _ in out["toasts"] if "agents …" not in text)
 
 
 def test_bulk_exit_limits_inflight_requests_and_continues_after_failure():

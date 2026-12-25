@@ -64,6 +64,7 @@ KEYS={'up','down','left','right','enter','esc','tab','backspace','ctrl-c',
 KEY_ERRORS=frozenset({'input_key_invalid','input_key_rate_limited','input_busy','input_disabled',
     'input_choice_unavailable','input_target_changed','input_epoch_changed'})
 RECEIPT_ERROR=re.compile(r'[a-z][a-z0-9_-]{0,63}\Z')
+STOP_NOW=('working','waiting')  # What the person's screen said when they pressed Exit again.
 SESSION_ACTIONS={'view':{'name'},'exit':{'ticket'},'resume':{'ticket'},
                  'computer_use':{'ticket','value'},'browser_mode':{'ticket','value'},
                  'permissions':{'ticket','value'},'effort':{'ticket','value'},'switch':{'ticket','value'}}
@@ -124,6 +125,9 @@ def request_fields(operation,payload,*,steer=False,instance_identity=False):
                 if (not _matches(MAIL_INSTANCE_ID,payload.get('mail_instance_id')) or type(payload.get('mail_agent_id')) is not int
                         or payload['mail_agent_id']<=0):return False
         elif not _matches(EPOCH,payload.get('ticket')):return False
+        if action=='exit' and 'after_turn' in payload:
+            if payload['after_turn'] is not True or payload.get('stop_now','working') not in STOP_NOW:return False
+            fields|={'after_turn','stop_now'}&set(payload)
         if action=='switch' and not isinstance(payload.get('value'),dict):return False  # The Cockpit checks what is in it.
         if action=='computer_use' and payload.get('value') not in ('off','view','control'):return False
         if action=='browser_mode':
@@ -272,13 +276,15 @@ def _public_target(value,*,proof=True,instance_identity=False):
 def _session_response(value, action):
     base = {'contract', 'epoch', 'ok'}
     if value.get('ok') is False:
-        if (base | {'error'} <= set(value) <= base | {'error', 'stopped', 'count_only', 'seen'} and value.get('count_only', True) is True
+        if (base | {'error'} <= set(value) <= base | {'error', 'stopped', 'count_only', 'seen', 'stop_now', 'interrupted'}
+                and all(value[key] in STOP_NOW for key in ('stop_now', 'interrupted') if key in value) and value.get('count_only', True) is True
                 and all(isinstance(value.get(key, ''), str) for key in ('error', 'seen')) and type(value.get('stopped', False)) is bool):
             return value
     elif value.get('ok') is True:
         view_fields = base | {'ticket', 'controls', 'can_exit', 'managed_launch'}
         resume_fields = {'can_resume', 'resume_reason'}
-        if (action == 'view' and view_fields <= set(value) <= view_fields | resume_fields | {'permission_batch'}
+        if (action == 'view' and view_fields <= set(value) <= view_fields | resume_fields | {'permission_batch', 'exit_after_turn'}
+                and value.get('exit_after_turn', 'booked') in ('available', 'booked', *STOP_NOW)
                 and ('permission_batch' not in value or value['permission_batch'] is True)
                 and (not resume_fields.intersection(value) or resume_fields <= set(value)
                      and type(value['can_resume']) is bool and isinstance(value['resume_reason'], str))):
@@ -303,7 +309,9 @@ def _session_response(value, action):
                         break
                 else:
                     return value
-        if action == 'exit' and set(value) == base | {'result', 'stopped'} and value['result'] == 'exited' and value['stopped'] is True:
+        if (action == 'exit' and base | {'result', 'stopped'} <= set(value) <= base | {'result', 'stopped', 'stop_now', 'interrupted'}
+                and all(value[key] in STOP_NOW for key in ('stop_now', 'interrupted') if key in value)
+                and (value['result'], value['stopped']) in (('exited', True), ('booked', False))):
             return value
         if (action == 'effort' and set(value) == base | {'result', 'value', 'pending'}
                 and value['result'] == 'effort' and type(value.get('pending')) is bool
@@ -673,7 +681,7 @@ class InputClient:
             if operation=='capability':
                 headers.update({'X-ORRERY-Mobile-Session-Controls':'1','X-ORRERY-Mobile-Session-Resume':'1',
                                 'X-ORRERY-Mobile-Viewport':'1',INSTANCE_IDENTITY_HEADER:'1'})
-            if operation=='session':headers['X-ORRERY-Mobile-Permission-Batch']='1'
+            if operation=='session':headers.update({'X-ORRERY-Mobile-Permission-Batch':'1','X-ORRERY-Mobile-Exit-After-Turn':'1'})
             if operation=='session' and self.managed_send:headers['X-ORRERY-Mobile-Managed-Send']='1'
             if attachment_label:headers['X-ORRERY-Attachment-Label']=attachment_label
             connection.request('POST','/_mobile/terminal/'+operation,body=data,headers={

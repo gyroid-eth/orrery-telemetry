@@ -221,6 +221,12 @@ def test_stopped_reader_explains_unavailable_resume(phone):
     ('view', {'name':'FixtureTuring','resume':True}, True),
     ('view', {'name':'FixtureTuring','resume':1}, False),
     ('exit', {'ticket':'b'*32}, True),
+    ('exit', {'ticket':'b'*32,'after_turn':True}, True),
+    ('exit', {'ticket':'b'*32,'after_turn':True,'stop_now':'waiting'}, True),
+    ('exit', {'ticket':'b'*32,'after_turn':1}, False),
+    ('exit', {'ticket':'b'*32,'stop_now':'working'}, False),
+    ('exit', {'ticket':'b'*32,'after_turn':True,'stop_now':'ready'}, False),
+    ('resume', {'ticket':'b'*32,'after_turn':True}, False),
     ('resume', {'ticket':'b'*32}, True),
     ('resume', {'ticket':'b'*32,'name':'FixtureTuring'}, False),
     ('resume', {'ticket':'b'*32,'value':'control'}, False),
@@ -277,6 +283,13 @@ def test_session_response_never_forwards_raw_roster_data():
         _session_response(dict(base, result='exited', history_session_id='private'), 'exit')
     result = dict(base, result='exited', stopped=True)
     assert _session_response(result, 'exit') == result
+    for reply in (dict(result, interrupted='waiting'), dict(base, result='booked', stopped=False),
+                  dict(base, result='booked', stopped=False, stop_now='working'),
+                  dict(base, ok=False, error='It asks', stopped=False, stop_now='waiting')):
+        assert _session_response(reply, 'exit') == reply
+    for reply in (dict(base, result='booked', stopped=True), dict(result, stop_now='all'), dict(result, name='x')):
+        with pytest.raises(InputUnavailable, match='input_response_invalid'):
+            _session_response(reply, 'exit')
     resumed=dict(base,result='resumed',warning='')
     assert _session_response(resumed,'resume')==resumed
     with pytest.raises(InputUnavailable, match='input_response_invalid'):
