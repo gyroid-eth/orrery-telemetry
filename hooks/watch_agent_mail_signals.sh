@@ -532,6 +532,9 @@ try:
         entry["last_success_ts"] = entry["last_attempt_ts"]
     if result in {"session_not_found", "codex_app_bridge"}:
         entry["terminal"] = True
+        # Enter was pressed before the session ended, so the notice may have appeared.
+        if entry.get("editor_submit_attempted"):
+            entry["source"] = "watcher-terminal"
     if result == "success" or entry.get("terminal") or not reason:
         entry.pop("editor_blocked_since_epoch", None)
     elif reason in {"editor_not_empty", "editor_waiting", "input_not_found", "draft_not_confirmed", "enter_not_confirmed", "enter_failed", "prior_delivery_unconfirmed", "notice_will_not_fit"}:
@@ -1226,7 +1229,11 @@ deliver_worker() {
         return 0
     fi
 
-    state_mark_result "$agent_name" "$msg_key" "success" "watcher"
+    # Mail that was already read also ends in success, with nothing typed.
+    # Only a confirmed submission counts as shown in the terminal.
+    local shown_by="watcher"
+    case "$confirm_stage" in empty_stable|accepted) shown_by="watcher-terminal" ;; esac
+    state_mark_result "$agent_name" "$msg_key" "success" "$shown_by"
     release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
     run_to "$TMUX_TIMEOUT" tmux set-option -qu -t "=$session_name:" @orrery-resumed 2>/dev/null || true
     log "  Injected notification into '$agent_name' (session: $session_name)"

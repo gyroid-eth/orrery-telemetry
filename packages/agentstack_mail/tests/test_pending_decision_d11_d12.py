@@ -1232,7 +1232,7 @@ def _instrumented_watcher_functions() -> tuple[str, str]:
         name: _extract_shell_function(source, name) for name in _WATCHER_FUNCTIONS
     }
     delivery = functions["deliver_worker"]
-    success = '    state_mark_result "$agent_name" "$msg_key" "success" "watcher"'
+    success = '    state_mark_result "$agent_name" "$msg_key" "success" "$shown_by"'
     release = (
         '    release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"'
     )
@@ -1576,7 +1576,7 @@ def test_d12_selected_parity_source_order_exposes_external_application_seam() ->
     cleanup = delivery.index('rm -f "$paste_file"', submit)
     failure = delivery.index('if (( submit_rc != 0 )); then', cleanup)
     success = delivery.index(
-        'state_mark_result "$agent_name" "$msg_key" "success" "watcher"', failure
+        'state_mark_result "$agent_name" "$msg_key" "success" "$shown_by"', failure
     )
     assert 'return 0' in delivery[failure:success]
     assert 'rm -f "$signal_file"' not in delivery[failure:success]
