@@ -125,9 +125,11 @@ class DeliveryManager:
                 """
                 SELECT message_id, status, attempt_count, created_at
                 FROM codex_app_delivery_state
-                WHERE project_key = ? AND agent_name = ? AND signal_generation = ?
-                  AND (status IN ('pending', 'failed', 'dead_letter')
-                       OR (status = 'leased' AND lease_expires_at <= ?))
+                WHERE project_key = ? AND agent_name = ?
+                  AND (status = 'dead_letter'
+                       OR (signal_generation = ?
+                           AND (status IN ('pending', 'failed')
+                                OR (status = 'leased' AND lease_expires_at <= ?))))
                 """,
                 (project_key, agent_name, signal_generation, now),
             ).fetchall()
