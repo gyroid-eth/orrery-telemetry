@@ -1,6 +1,10 @@
-/* Lazy-loaded in-app PDF.js viewer for Phone Access (phone, tablet, and PC Reader).
-   Fetches strictly same-origin document-media bytes within 16 MiB, disables scripting,
-   forms, XFA, eval, and WASM, and renders only pages near the viewport. */
+/* Lazy-loaded in-app PDF.js viewer for Android, iPhone, and iPad Reader.
+   Desktop browsers keep their native iframe PDF viewer.
+   Security relies on strict CSP (script-src 'self', worker-src 'self', no
+   unsafe-eval/wasm-unsafe-eval/blob: workers) and excluding pdf.sandbox*,
+   quickjs-eval.*, and *.wasm from the vendored bundle, plus enableXfa: false,
+   useWasm: false, AnnotationMode.DISABLE, and http:/https:-only link overlays.
+   Only pages near the viewport are rendered to bound phone memory. */
 
 const MAX_PDF_BYTES = 16 * 1024 * 1024;
 const MAX_CANVAS_PIXELS = 12_000_000;
@@ -21,17 +25,6 @@ const PDF_MESSAGES = {
   unsupported: 'This device is too old to show PDFs here. Open it on the computer.',
   unavailable: 'PDF unavailable right now.',
 };
-
-function supportsPdfViewer() {
-  return (
-    typeof Worker === 'function'
-    && typeof Promise === 'function'
-    && typeof URL === 'function'
-    && typeof Math.hypot === 'function'
-    && typeof Uint8Array === 'function'
-    && typeof fetch === 'function'
-  );
-}
 
 function formatBytes(bytes) {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -181,7 +174,7 @@ async function fetchPdfBytes(url, signal, onProgress) {
 }
 
 export function mountPdfViewer(container, options = {}) {
-  const { url, page: initialPageRaw, signal: externalSignal, onStatus } = options;
+  const { url, page: initialPageRaw, signal: externalSignal } = options;
   const root = make('div', 'pdf-viewer');
   root.dataset.zoom = '1';
   root.dataset.page = '0';
@@ -235,6 +228,7 @@ export function mountPdfViewer(container, options = {}) {
   let defaultRatio = 1.414;
   let currentPage = 1;
   let initialPage = /^[1-9]\d{0,8}$/.test(String(initialPageRaw ?? '')) ? Number(initialPageRaw) : 1;
+  let passwordBlocked = false;
 
   const entries = [];
   const nearPages = new Set();
@@ -251,7 +245,6 @@ export function mountPdfViewer(container, options = {}) {
     if (destroyed) return;
     status.textContent = msg;
     status.classList.toggle('is-error', isError);
-    if (onStatus) onStatus(msg, isError);
   };
 
   const setError = key => {
@@ -490,10 +483,8 @@ export function mountPdfViewer(container, options = {}) {
       evictDistantPages(entry.num);
       const displayViewport = pageObj.getViewport({ scale: cssScale });
       void renderLinkLayer(entry, pageObj, displayViewport, targetZoom);
-    } catch (err) {
-      if (err?.name !== 'RenderingCancelledException' && !destroyed && root.dataset.state === 'ready') {
-        // Keep the rest of the PDF readable if a single page fails to render.
-      }
+    } catch {
+      // Keep the rest of the PDF readable if a single page fails or is cancelled.
     } finally {
       entry.rendering = false;
       activeRenders--;
@@ -655,15 +646,6 @@ export function mountPdfViewer(container, options = {}) {
     if (scrollFrame) cancelAnimationFrame(scrollFrame);
     intersection?.disconnect();
     resizeObserver?.disconnect();
-    zoomOut.removeEventListener('click', onZoomOut);
-    zoomIn.removeEventListener('click', onZoomIn);
-    zoomFit.removeEventListener('click', onZoomFit);
-    scroller.removeEventListener('scroll', onScroll);
-    scroller.removeEventListener('touchstart', onTouchStart);
-    scroller.removeEventListener('touchmove', onTouchMove);
-    scroller.removeEventListener('touchend', finishPinch);
-    scroller.removeEventListener('touchcancel', finishPinch);
-    scroller.removeEventListener('wheel', onWheel);
     for (const entry of entries) clearEntryCanvas(entry);
     entries.length = 0;
     nearPages.clear();
@@ -678,7 +660,7 @@ export function mountPdfViewer(container, options = {}) {
   if (externalSignal) {
     if (externalSignal.aborted) {
       destroy();
-      return { destroy, getState: () => ({ state: 'closed', zoom, page: currentPage, pages: numPages }) };
+      return { destroy };
     }
     externalSignal.addEventListener('abort', destroy, { once: true });
   }
@@ -686,10 +668,6 @@ export function mountPdfViewer(container, options = {}) {
   (async () => {
     if (!SAFE_MEDIA_URL.test(url || '')) {
       setError('denied');
-      return;
-    }
-    if (!supportsPdfViewer()) {
-      setError('unsupported');
       return;
     }
     try {
@@ -712,14 +690,11 @@ export function mountPdfViewer(container, options = {}) {
         wasmUrl: '/vendor/pdfjs/wasm/',
         useWasm: false,
         useSystemFonts: true,
-        isEvalSupported: false,
-        enableScripting: false,
         enableXfa: false,
         disableWorkerRendering: true,
         stopAtErrors: false,
       });
 
-      let passwordBlocked = false;
       loadingTask.onPassword = () => {
         passwordBlocked = true;
         try { loadingTask.destroy(); } catch { /* ignore */ }
@@ -814,7 +789,7 @@ export function mountPdfViewer(container, options = {}) {
         resizeObserver.observe(scroller);
       }
     } catch (err) {
-      if (destroyed || err?.message === 'aborted') return;
+      if (destroyed || passwordBlocked || err?.message === 'aborted') return;
       if (err?.message && Object.hasOwn(PDF_MESSAGES, err.message)) {
         setError(err.message);
       } else if (err?.name === 'SyntaxError') {
@@ -829,16 +804,5 @@ export function mountPdfViewer(container, options = {}) {
     }
   })();
 
-  return {
-    destroy,
-    setZoom,
-    getState: () => ({
-      state: root.dataset.state,
-      error: root.dataset.error || '',
-      zoom,
-      page: currentPage,
-      pages: numPages,
-      renderedCount: Number(root.dataset.renderedCount || 0),
-    }),
-  };
+  return { destroy };
 }

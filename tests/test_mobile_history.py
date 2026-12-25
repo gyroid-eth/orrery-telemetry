@@ -552,8 +552,6 @@ def test_conversation_source_has_no_html_sinks():
     pdf_viewer = re.sub(r'/\*.*?\*/', '', (ROOT / 'dashboard/mobile/pdf_viewer.js').read_text(), flags=re.S)
     assert "import('/vendor/pdfjs/pdf.min.mjs')" in pdf_viewer
     assert "mod.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';" in pdf_viewer
-    assert "isEvalSupported: false" in pdf_viewer
-    assert "enableScripting: false" in pdf_viewer
     assert "enableXfa: false" in pdf_viewer
     assert "useWasm: false" in pdf_viewer
     assert "disableWorkerRendering: true" in pdf_viewer

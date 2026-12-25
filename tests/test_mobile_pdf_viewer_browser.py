@@ -18,8 +18,6 @@ import io
 from dashboard.mobile_relay import CSP, PANE_CSP, SHELL_CSP, static_assets
 
 ROOT = Path(__file__).resolve().parents[1]
-SAMPLE_PDF = Path('/home/gyroid/OSS/orrery-orchestration/next-ver-20261225/phone-pdf/orrery-3pages.pdf')
-SCREENSHOT_DIR = Path('/home/gyroid/OSS/orrery-orchestration/next-ver-20261225/phone-pdf')
 
 
 def _build_pdf(objects: list[bytes], root_obj: int = 1, encrypt_obj: int | None = None) -> bytes:
@@ -195,6 +193,13 @@ def serve_pdf_reader(state: dict):
             state['requests'].append(path)
             if path == '/view/demo':
                 return self.send(state.get('demo', dict(version=1, supported=True, on=False, words=[], identity=None)))
+            if path == '/demo-mask.js':
+                return self.send(b'window.OrreryDemoMask={};', 'text/javascript; charset=utf-8')
+            if path == '/demo-mode.js':
+                return self.send(
+                    b'window.OrreryDemo={ready:Promise.resolve(),refresh(s){document.documentElement.dataset.demo=s.on?"on":"off";}};',
+                    'text/javascript; charset=utf-8',
+                )
             if path == '/view/history':
                 return self.send(dict(enabled=True, page_events=40))
             if path == '/view/quotas':
@@ -460,15 +465,17 @@ def test_sticker_and_embedded_markdown_pdf_open_in_dialog_and_back_closes(pdf_br
             }}""")
             wait_until(page, "document.querySelector('.conversation-pdf-viewer .pdf-viewer')?.dataset.state==='ready'")
             wait_until(page, "document.querySelector('.conversation-pdf-viewer .pdf-page[data-page=\"1\"] canvas')?.width > 0")
-            page.click('.conversation-pdf-viewer .conversation-preview-close')
+            # Back closes the sticker PDF dialog too.
+            page.go_back()
             wait_until(page, "!document.querySelector('.conversation-pdf-viewer')")
+            assert page.evaluate("!!document.querySelector('#test-sticker-pdf')")
             assert not errors, errors
             assert not csp_errors, csp_errors
         finally:
             ctx.close()
 
 
-def test_japanese_pdf_without_embedded_font_loads_cmap_and_renders(pdf_browser):
+def test_japanese_pdf_without_embedded_font_loads_cmap_and_renders(pdf_browser, tmp_path):
     pdf_bytes = make_japanese_no_embed_pdf('日本語の表示確認 ABC 123')
     state = _make_state(pdf_bytes, label='japanese.pdf')
     with serve_pdf_reader(state) as url:
@@ -490,8 +497,8 @@ def test_japanese_pdf_without_embedded_font_loads_cmap_and_renders(pdf_browser):
               const task = mod.getDocument({
                 data, cMapUrl: '/vendor/pdfjs/cmaps/', cMapPacked: true,
                 standardFontDataUrl: '/vendor/pdfjs/standard_fonts/',
-                disableWorkerRendering: true, useWasm: false, isEvalSupported: false,
-                enableScripting: false, enableXfa: false,
+                disableWorkerRendering: true, useWasm: false,
+                enableXfa: false,
               });
               const doc = await task.promise;
               const pg = await doc.getPage(1);
@@ -503,8 +510,7 @@ def test_japanese_pdf_without_embedded_font_loads_cmap_and_renders(pdf_browser):
             assert '日本語の表示確認' in decoded and '\ufffd' not in decoded, decoded
             png = page.locator('.pdf-page[data-page="1"] canvas').screenshot()
             assert canvas_nonwhite_ratio(png) > 0.005
-            if SCREENSHOT_DIR.is_dir() and os.access(SCREENSHOT_DIR, os.W_OK):
-                page.screenshot(path=str(SCREENSHOT_DIR / 'after-japanese-390x844-light.png'))
+            page.screenshot(path=str(tmp_path / 'after-japanese-390x844-light.png'))
             assert not errors, errors
             assert not csp_errors, csp_errors
         finally:
@@ -568,6 +574,9 @@ def test_pdf_error_messages(pdf_browser, case, expected):
             page.click('.conversation-chip')
             wait_until(page, "document.querySelector('.pdf-viewer')?.dataset.state==='error'")
             assert page.locator('.pdf-viewer-status').text_content() == expected
+            if case == 'password':
+                page.wait_for_timeout(200)
+                assert page.locator('.pdf-viewer-status').text_content() == expected
             assert not csp_errors, csp_errors
         finally:
             ctx.close()
@@ -616,11 +625,9 @@ def test_pdf_security_blocks_scripts_forms_and_unsafe_links(pdf_browser):
             ctx.close()
 
 
-def test_pdf_screenshots_phone_and_ipad_dark_and_light(pdf_browser):
+def test_pdf_screenshots_phone_and_ipad_dark_and_light(pdf_browser, tmp_path):
     pdf_bytes = make_text_pdf(3, title_prefix='Synthetic PDF')
     state = _make_state(pdf_bytes, label='sample-3p.pdf')
-    out_dir = SCREENSHOT_DIR if (SCREENSHOT_DIR.is_dir() and os.access(SCREENSHOT_DIR, os.W_OK)) else (ROOT / 'scratch-pdf-shots')
-    out_dir.mkdir(parents=True, exist_ok=True)
     with serve_pdf_reader(state) as url:
         for width, height, theme in [
             (390, 844, 'dark'),
@@ -637,16 +644,15 @@ def test_pdf_screenshots_phone_and_ipad_dark_and_light(pdf_browser):
                 page.wait_for_timeout(200)
                 png = page.locator('.pdf-page[data-page="1"] canvas').screenshot()
                 assert canvas_nonwhite_ratio(png) > 0.05
-                page.screenshot(path=str(out_dir / f'after-{width}x{height}-{theme}.png'))
+                page.screenshot(path=str(tmp_path / f'after-{width}x{height}-{theme}.png'))
                 assert not errors, errors
                 assert not csp_errors, csp_errors
             finally:
                 ctx.close()
 
 
-@pytest.mark.skipif(not SAMPLE_PDF.is_file(), reason='sample PDF fixture not present')
-def test_sample_3page_pdf_renders_nonblank(pdf_browser):
-    state = _make_state(SAMPLE_PDF.read_bytes(), label='orrery-3pages.pdf')
+def test_synthetic_3page_pdf_renders_nonblank(pdf_browser):
+    state = _make_state(make_text_pdf(3, title_prefix='Fixture 3p'), label='fixture-3p.pdf')
     with serve_pdf_reader(state) as url:
         ctx, page, errors, csp_errors = _new_page(pdf_browser, url, width=390, height=844, theme='dark')
         try:
@@ -687,14 +693,17 @@ def test_desktop_browser_keeps_native_pdf_iframe(pdf_browser):
 def test_pdf_pinch_zoom_and_demo_mode(pdf_browser):
     pdf_bytes = make_text_pdf(2, title_prefix='Pinch Demo')
     state = _make_state(pdf_bytes, label='pinch.pdf')
-    state['demo'] = dict(version=1, supported=True, on=False, words=['SampleAgent'], identity=None)
+    state['demo'] = dict(version=1, supported=True, on=True, words=['SampleAgent'], identity=None)
     with serve_pdf_reader(state) as url:
         ctx, page, errors, csp_errors = _new_page(pdf_browser, url, width=390, height=844, theme='dark')
         try:
+            wait_until(page, "document.documentElement.dataset.demo==='on'")
             page.evaluate('OrreryMobileTerminal.open("SampleAgent")')
             wait_until(page, "!!document.querySelector('.conversation-chip')")
             page.click('.conversation-chip')
             wait_until(page, "document.querySelector('.pdf-page[data-page=\"1\"] canvas')?.width > 0")
+            png = page.locator('.pdf-page[data-page="1"] canvas').screenshot()
+            assert canvas_nonwhite_ratio(png) > 0.05
             w1 = page.evaluate("document.querySelector('.pdf-page[data-page=\"1\"] canvas').width")
             # Simulate a 2-finger pinch gesture expanding from 100px to 200px (~2x zoom).
             page.evaluate("""() => {

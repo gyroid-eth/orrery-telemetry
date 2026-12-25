@@ -1540,13 +1540,13 @@ function loadPdfViewer(){
  }
  return pdfModulePromise;
 }
-function mountPdfInto(container,{url,label,page,signal}){
+function mountPdfInto(container,{url,page,signal}){
  const loading=make('p','conversation-preview-status','Loading PDF…');loading.setAttribute('role','status');
  container.replaceChildren(loading);
  loadPdfViewer().then(mod=>{
   if(signal?.aborted||!container.isConnected)return;
   loading.remove();
-  mod.mountPdfViewer(container,{url,label,page,signal});
+  mod.mountPdfViewer(container,{url,page,signal});
  }).catch(err=>{
   if(signal?.aborted||!container.isConnected)return;
   loading.textContent=err?.name==='SyntaxError'
@@ -1580,7 +1580,7 @@ function openPdfViewer({url,label,page,host,signal}){
  (host||panel||document.body).append(dialog);
  dialog.showModal();
  close.focus?.({preventScroll:true});
- mountPdfInto(bodyHost,{url,label,page,signal:viewerAbort.signal});
+ mountPdfInto(bodyHost,{url,page,signal:viewerAbort.signal});
 }
 function nativeDocumentMedia(value,label,page,{prefix=relayPrefix,targetName=baseName,signal,host}={}){
  if(!REF.test(value.media_ref??''))return null;
@@ -1821,7 +1821,7 @@ async function openPreview(x,options={}){
   const page=heading?.startsWith('page=')&&/^[1-9]\d{0,8}$/.test(heading.slice(5))?heading.slice(5):undefined;
   state.textContent='';view.classList.add('is-pdf-preview');
   previewPdfAbort=new AbortController();
-  mountPdfInto(view,{url,label,page,signal:previewPdfAbort.signal});
+  mountPdfInto(view,{url,page,signal:previewPdfAbort.signal});
  }else if(v?.ok===true&&['pdf','video'].includes(v.kind)){
   const native=nativeDocumentMedia(v,label,heading?.startsWith('page=')?heading.slice(5):undefined);
   if(native){state.textContent='';view.append(native);}
