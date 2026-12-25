@@ -535,7 +535,10 @@ class Relay:
         for axis, size in (("x", "width"), ("y", "height")):
             frame[size] = bounds[size]
             frame[axis] = display[axis] + max(0, (display[size] - bounds[size]) // 2)
-        return await self.session.call_tool("set_window_frame", frame)
+        response = await self.session.call_tool("set_window_frame", frame)
+        if response.isError and window.get("on_current_space") is False:
+            return _error("窓が別の Space にあります。その Space を 1 回表示すれば移せます。")
+        return response
 
     async def _dispatch(self, job, stack):
         name = job.name

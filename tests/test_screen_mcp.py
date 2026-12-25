@@ -481,3 +481,59 @@ async def test_move_window(monkeypatch, upstream):
         frames = [json.loads(line)[1] for line in log.read_text().splitlines()
                   if "set_window_frame" in line]
         assert frames == [dict(pid=2, window_id=3, x=-900, y=-600, width=600, height=400)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("on_current_space", "frame_error", "expect_space_hint"),
+    [
+        (False, True, True),
+        (False, False, False),
+        (True, True, False),
+        (None, True, False),
+    ],
+)
+async def test_move_window_reports_other_space_only_after_failure(
+    monkeypatch, on_current_space, frame_error, expect_space_hint
+):
+    auth = Authority()
+    auth.mode = "control"
+    relay = Relay(SCHEMAS["darwin"], auth, lambda: None)
+    calls = []
+
+    window = {"pid": 2, "window_id": 3, "layer": 0,
+              "bounds": dict(x=0, y=0, width=600, height=400)}
+    if on_current_space is not None:
+        window["on_current_space"] = on_current_space
+
+    class FakeSession:
+        async def call_tool(self, name, arguments):
+            calls.append(name)
+            if name == "list_windows":
+                return types.CallToolResult(
+                    content=[], structuredContent={"windows": [window]}, isError=False
+                )
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text="tool_invocation_failed")],
+                isError=frame_error,
+            )
+
+    relay.session = FakeSession()
+    monkeypatch.setattr(
+        "agentstack_mail.screen_mcp.active_displays",
+        lambda: [dict(display_id=7, x=0, y=0, width=1200, height=800)],
+    )
+    async with ScreenServer(relay)._lifespan_manager():
+        result = await relay.call("move_window", dict(pid=2, window_id=3, display_id=7))
+    # Never refuse before calling set_window_frame.
+    assert calls == ["list_windows", "set_window_frame"]
+    assert result.isError is frame_error
+    if expect_space_hint:
+        assert "別の Space" in result.content[0].text
+        assert "1 回表示" in result.content[0].text
+        assert auth.events[-1][3] == "upstream_error"
+    elif frame_error:
+        assert result.content[0].text == "tool_invocation_failed"
+        assert auth.events[-1][3] == "upstream_error"
+    else:
+        assert auth.events[-1][3] == "ok"
