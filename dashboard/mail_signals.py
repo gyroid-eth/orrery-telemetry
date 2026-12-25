@@ -149,7 +149,13 @@ _TERMINAL_DELIVERY = {
 }
 
 
-def terminal_delivery(state, ids, recipients):
+# A child's first task Mail is sent before tmux creates its session, so the
+# watcher can record session_not_found right after registration. Omit only
+# that state (never mark it shown).
+STARTUP_GRACE_SECONDS = 120
+
+
+def terminal_delivery(state, ids, recipients, *, startup_windows=None):
     """{Mail id: {recipient: {state, ts_unix}}}: whether each notice appeared in a terminal.
 
     This is only what the watcher recorded, never inferred from the read or ACK
@@ -166,9 +172,16 @@ def terminal_delivery(state, ids, recipients):
         if not isinstance(key, str) or key not in found:
             continue
         source = entry.get('source')
+        agent = entry.get('agent')
         shown = _TERMINAL_DELIVERY.get((source, entry.get('last_result')), 'unconfirmed' if source == 'watcher' else None)
-        if shown and entry.get('agent') in recipients.get(key, ()):
-            found[key][entry.get('agent')] = {'state': shown, 'ts_unix': entry.get('last_attempt_epoch')}
+        if not shown or agent not in recipients.get(key, ()):
+            continue
+        attempt = entry.get('last_attempt_epoch')
+        if shown == 'no_session' and startup_windows:
+            limit = startup_windows.get(key, {}).get(agent)
+            if limit is not None and type(attempt) in (int, float) and attempt <= limit:
+                continue
+        found[key][agent] = {'state': shown, 'ts_unix': attempt}
     return found
 
 

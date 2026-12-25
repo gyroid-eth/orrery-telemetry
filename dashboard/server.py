@@ -7160,11 +7160,14 @@ def _agent_program(session: str) -> str:
         return ""
 
 
-def _terminal_recipients(ids: list[str]) -> dict[str, list[str]]:
-    """Mail の番号ごとに、この project の、端末で動く宛先の名前を返す。
+def _terminal_recipients(ids: list[str]) -> tuple[dict[str, list[str]], dict[str, dict[str, int]]]:
+    """Mail の番号ごとに、この project の、端末で動く宛先の名前と起動直後の初回猶予を返す。
 
-    同じ名前のエージェントは別の project にも居るので、名前だけでは決められない。"""
+    同じ名前のエージェントは別の project にも居るので、名前だけでは決められない。
+    子を起こす時の最初の依頼は tmux session より先に送られるため、初回かつ登録直後の
+    `session_not_found` は `startup_windows` の上限まで表示対象から外す。"""
     found: dict[str, list[str]] = {}
+    startup_windows: dict[str, dict[str, int]] = {}
     try:
         with _db() as con:
             # 1 回に渡せる値の数には上限がある（agentmail_state と同じ）。1 つは project に使う。
@@ -7175,17 +7178,27 @@ def _terminal_recipients(ids: list[str]) -> dict[str, list[str]]:
             for start in range(0, len(ids), size):
                 part = ids[start:start + size]
                 # CROSS JOIN: 統計の無い DB でも、番号から先に探させる（graph_data.py と同じ）。
-                for mail, name, program in con.execute(
-                    "SELECT r.message_id, a.name, a.program FROM message_recipients r "
+                for mail, name, program, created_ts, inception_ts, is_first in con.execute(
+                    "SELECT r.message_id, a.name, a.program, m.created_ts, a.inception_ts, "
+                    "NOT EXISTS (SELECT 1 FROM message_recipients prev "
+                    "WHERE prev.agent_id=a.id AND prev.message_id<r.message_id) "
+                    "FROM message_recipients r "
                     "CROSS JOIN agents a ON a.id=r.agent_id JOIN projects p ON a.project_id=p.id "
+                    "LEFT JOIN messages m ON m.id=r.message_id "
                     f"WHERE p.human_key=? AND r.message_id IN ({','.join('?' * len(part))})",
                     (_project_key(), *part),
                 ):
                     if program in _TERMINAL_PROGRAMS:
-                        found.setdefault(str(mail), []).append(name)
+                        mail_key = str(mail)
+                        found.setdefault(mail_key, []).append(name)
+                        if is_first:
+                            inc = _iso_to_epoch(inception_ts)
+                            crt = _iso_to_epoch(created_ts)
+                            if inc > 0 and crt > 0 and crt - inc <= mail_signals.STARTUP_GRACE_SECONDS:
+                                startup_windows.setdefault(mail_key, {})[name] = inc + mail_signals.STARTUP_GRACE_SECONDS
     except sqlite3.Error:
-        return {}
-    return found
+        return {}, {}
+    return found, startup_windows
 
 
 @functools.lru_cache(maxsize=4)
@@ -21294,8 +21307,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/mail/terminal-delivery":
             ids = (parse_qs(urlparse(self.path).query).get("ids") or [""])[0].split(",")
             if all(re.fullmatch(r"[0-9]{1,19}", number) for number in ids):
+                recipients, startup_windows = _terminal_recipients(ids)
                 payload = {"ok": True, "deliveries": mail_signals.terminal_delivery(
-                    mail_signals.read_notification_state(NOTIFY_STATE_FILE), ids, _terminal_recipients(ids))}
+                    mail_signals.read_notification_state(NOTIFY_STATE_FILE), ids, recipients,
+                    startup_windows=startup_windows)}
             else:
                 payload = {"ok": False, "error": "ids must be Mail ids separated by commas"}
             self._send(
