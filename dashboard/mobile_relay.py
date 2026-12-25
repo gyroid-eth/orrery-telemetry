@@ -147,6 +147,19 @@ def _resolve_live_agent_identity(data, name):
     return {'name': name, 'mail_instance_id': top_inst, 'mail_agent_id': aid}
 
 
+def _session_execution(body):
+    # Timeout selection only. The destination still validates the entire request.
+    try:
+        data = mobile_input.decode_json(body)
+    except mobile_input.InputUnavailable:
+        return False
+    action = data.get("action")
+    if action == "switch":
+        value = data.get("value")
+        return isinstance(value, dict) and not value.get("check_only")
+    return isinstance(action, str) and action != "view" and action in mobile_input.SESSION_ACTIONS
+
+
 def _sanitize_peer_relay_header(raw, *, max_len=256):
     if not isinstance(raw, str):
         return None
@@ -1547,10 +1560,13 @@ class Handler(BaseHTTPRequestHandler):
         req_headers = self._peer_relay_headers(method, relay_path)
         if req_headers is None:
             return
+        timeout = PEER_RELAY_SPAWN_TIMEOUT if relay_path in SPAWN_ROUTES else None
+        if relay_path == '/view/terminal/session' and _session_execution(body_bytes):
+            timeout = 239.0
         try:
             status, ctype, raw_resp, extra_headers, head_len = self.server.mobile_upstream.peer_relay(
                 method, machine, target, req_headers=req_headers, body=body_bytes,
-                timeout=PEER_RELAY_SPAWN_TIMEOUT if relay_path in SPAWN_ROUTES|{'/view/terminal/session'} else None,
+                timeout=timeout,
             )
         except (OSError, ValueError, TypeError, TimeoutError):
             self._send(503, {'ok': False, 'error': 'peer_relay_unavailable'})

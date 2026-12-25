@@ -18375,7 +18375,6 @@ _PEER_RELAY_SPAWN_PATHS = frozenset({
     "/view/spawn/dirs",
     "/view/spawn/dir-search",
     "/view/spawn/status",
-    "/view/terminal/session",  # Continuing on another provider closes and starts an agent.
 })
 _PEER_RELAY_PREFIX = "/api/peer-relay/"
 _PEER_RELAY_MAX_POST_BYTES = 12 * 1024 * 1024
@@ -19068,7 +19067,12 @@ def _mtls_peer_relay(
     *,
     connected=None,
 ) -> tuple[int, str, bytes, list[tuple[str, str]], str | None]:
-    conn = _connect_relay(cfg, peer, timeout)
+    try:
+        conn = _connect_relay(cfg, peer, timeout)
+    except (OSError, http.client.HTTPException, _PeerSnapshotError):
+        if relay_path == "/view/terminal/session":
+            return 502, "application/json", b'{"error":"session_not_sent"}', [], None
+        raise
     try:
         if connected is not None:
             connected(conn.sock)
@@ -19091,7 +19095,16 @@ def _mtls_peer_relay(
             rng = _sanitize_peer_relay_header(req_headers.get("Range"))
             if rng is not None:
                 headers["Range"] = rng
+        execution = False
+        if relay_path == "/view/terminal/session":
+            if __package__:
+                from .mobile_relay import _session_execution
+            else:
+                from mobile_relay import _session_execution
+            execution = _session_execution(body_bytes)
         conn.request(method, "/v1/relay" + target, body=payload, headers=headers)
+        if execution:
+            conn.sock.settimeout(238.0)
         resp = conn.getresponse()
         status = int(resp.status)
         content_type = _sanitize_peer_relay_header(resp.getheader("Content-Type")) or "application/octet-stream"

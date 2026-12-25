@@ -1400,7 +1400,7 @@ const canSwitchModel=()=>identityVerified()&&enabled&&capability?.session_contro
  window.OrreryMobileProfile?.agent?.(name)?.running===true;
 const modelSwitch=window.OrreryMobileModelSwitch?.create({
  request,agentOf:key=>window.OrreryMobileProfile?.agent?.(key),
- current:()=>name&&capability?.epoch?{key:name,name:baseName||name,relay:relayPrefix,identity:mailIdentity(),pane:phase==='changed'?null:choice,epoch:capability.epoch,asking:!!(preview?.question||preview?.approval)}:null,
+ current:()=>name&&capability?.epoch?{key:name,name:baseName||name,relay:relayPrefix,identity:mailIdentity(),viewIdentity:sessionIdentity(),pane:phase==='changed'?null:choice,epoch:capability.epoch,asking:!!(preview?.question||preview?.approval)}:null,
  pick:()=>pickModel(),refresh:()=>{if(sheet.open)renderAround();},
  restore:value=>{text=[value,text].filter(Boolean).join('\n\n');render();},
  // The record follows within seconds. Until then an accepted message is still on its way.
@@ -1423,6 +1423,11 @@ const modelSwitch=window.OrreryMobileModelSwitch?.create({
 let moved=null,movedTimer=0;
 const switching=()=>modelSwitch?.switching(name)===true||!!moved;
 const mailIdentity=()=>relayPrefix?null:ref(selector)||window.OrreryMobileIdentity?.forName(name)||null;
+function sessionIdentity(){
+ const agent=window.OrreryMobileProfile?.agent?.(name);
+ return ref(selector)||ref(target)||mailIdentity()||ref(agent)||
+  (relayPrefix&&/^[1-9]\d*$/.test(agent?.agent_id)?ref({...agent,mail_agent_id:Number(agent.agent_id)}):null);
+}
 // Details that are open stay open while the switch redraws the Reader.
 function renderAround(){
  const details=!!q('.reader-detail[data-open]');render();
@@ -1740,12 +1745,21 @@ const action=(label,cls,fn)=>{const b=make('button','terminal-button '+cls,label
 async function request(operation,payload,controller,timeout=8000,steer=false,relay=relayPrefix){
  const timer=setTimeout(()=>controller.abort(),timeout);
  try{
+  const body=operation?JSON.stringify(payload):undefined;
+  if(operation==='session'&&new TextEncoder().encode(body).length>16384)
+   throw Object.assign(Error('Request too large. Nothing was sent.'),{session:true});
   const response=await fetch(relay+'/view/terminal'+(operation?'/'+operation:''),{method:operation?'POST':'GET',
-   headers:{...(operation?{'Content-Type':'application/json'}:{}),...(steer?{[steerHeader]:'1'}:{})},body:operation?JSON.stringify(payload):undefined,
+   headers:{...(operation?{'Content-Type':'application/json'}:{}),...(steer?{[steerHeader]:'1'}:{})},body,
    credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:controller.signal});
   const raw=await response.text();if(new TextEncoder().encode(raw).length>MAX_TERMINAL_RESPONSE)throw Error('unavailable');
   let value=null;
   try{value=JSON.parse(raw);}catch(_){value=null;}
+  if(operation==='session'&&!response.ok){
+   const refused=[400,403,404,405,413,415].includes(response.status);
+   const reason=refused?'Request declined. No changes made.':
+    response.status===502&&value?.error==='session_not_sent'?'Could not reach the session.':null;
+   if(reason)throw Object.assign(Error(reason),{session:true});
+  }
   if((response.status===502||response.status===503)&&relay){
    throw Object.assign(Error(value?.error==='peer_relay_unavailable'?'peer_relay_unavailable':'peer_relay_unavailable'),{status:response.status});
   }
@@ -1754,6 +1768,10 @@ async function request(operation,payload,controller,timeout=8000,steer=false,rel
    throw Object.assign(Error(error),{status:response.status});
   }
   return value;
+ }catch(error){
+  if(operation!=='session'||error.session)throw error;
+  const check=payload.action==='view'||payload.value?.check_only===true;
+  throw Object.assign(Error(check?'Could not check this session.':'Result unknown. Check the session before trying again.'),{session:true,unknown:!check});
  }finally{clearTimeout(timer);}
 }
 async function readCapability(controller){
@@ -2916,11 +2934,11 @@ function wireRuntime(runtime,detail,toast){
   try{
    if(!epoch)throw new Error('unavailable');
    // The Cockpit waits up to 12 s for a slow roster, then says so itself.
-   const view=await request('session',{epoch,action:'view',name:who},new AbortController(),15000,false,relay);
+   const view=await request('session',{epoch,action:'view',name:baseName||who,...sessionIdentity()},new AbortController(),15000,false,relay);
    if(!newest())return;  // A later choice replaced this one before it was sent.
    if(!view?.ticket)throw new Error(view?.error||'unavailable');
    const result=await request('session',{epoch,action:'effort',
-     ticket:view.ticket,value},new AbortController(),35000,false,relay);
+     ticket:view.ticket,value},new AbortController(),240000,false,relay);
    if(result?.ok!==true)throw new Error(result?.error||'unavailable');
    if(newest())toast.classList.remove('on');
    // The roster's recorded effort is the only proof the change took effect.

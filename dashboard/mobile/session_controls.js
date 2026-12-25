@@ -243,8 +243,8 @@
       let reply;
       try {
         reply = await call(target, payload, 240000);
-      } catch (_) {
-        reply = {ok:false, error:'Connection lost before the result arrived. Check the session before trying again.'};
+      } catch (error) {
+        reply = {ok:false, error:error.session ? error.message : 'Connection lost before the result arrived. Check the session before trying again.'};
       }
       if (revision !== displayed) return;
       running = false;

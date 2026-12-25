@@ -204,6 +204,22 @@ def validate_relay_target(method: str, raw_target: str) -> tuple[str, str] | Non
     return path, path
 
 
+def _session_execution(body):
+    # Timeout selection only. The destination still validates the entire request.
+    if not body or len(body) > 16384:
+        return False
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    if data.get("action") == "switch":
+        value = data.get("value")
+        return isinstance(value, dict) and not value.get("check_only")
+    return data.get("action") in ("exit", "resume", "effort", "permissions", "computer_use", "browser_mode")
+
+
 def _with_dashboard_relay_deadline(timeout, request):
     """Bound the whole exchange, even if the dashboard trickles a response."""
     deadline = time.monotonic() + timeout
@@ -1783,6 +1799,8 @@ class PeerMailRuntime:
         if spawn and mobile_cfg is None:
             return 403, "application/json", b'{"error":"launch_disabled","reason":"Repair Settings > Phone access on the destination."}', []
         if mobile_cfg is None:
+            if relay_path == "/view/terminal/session":
+                return 502, "application/json", b'{"error":"session_not_sent"}', []
             return (
                 503,
                 "application/json",
@@ -1849,10 +1867,18 @@ class PeerMailRuntime:
             if ticket is not None:
                 ticket.touch(mode=0o600, exist_ok=False)
                 created = True
+            if relay_path == "/view/terminal/session":
+                try:
+                    conn.connect()
+                except OSError:
+                    return 502, "application/json", b'{"error":"session_not_sent"}', []
             if spawn and method == "POST":
                 conn.connect()
                 launch_started = True  # Even a failed write may have reached the relay.
             conn.request(method, target, body=payload, headers=headers)
+            # Only extend the response wait, beyond mobile_input's 235 s.
+            if relay_path == "/view/terminal/session" and _session_execution(body_bytes):
+                conn.sock.settimeout(237.0)
             resp = conn.getresponse()
             status = int(resp.status)
             content_type = _sanitize_header_value(resp.getheader("Content-Type")) or "application/octet-stream"
