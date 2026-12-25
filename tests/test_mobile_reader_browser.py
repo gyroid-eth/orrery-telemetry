@@ -658,6 +658,39 @@ def test_only_a_reader_at_the_end_follows_a_growing_input_bar(phone, place):
             assert abs(after['top'] - before['top']) <= 1, (before, after)
 
 
+@pytest.mark.parametrize('place', ['end', 'near the end', 'earlier', 'unread below'])
+def test_turning_the_phone_keeps_the_end_or_the_place_being_read(phone, place):
+    client, js, wait, state = phone
+    for number in range(20):
+        state['events'].append(dict(id=f'long{number}', kind='text', role='assistant', text='A recorded message that fills the screen. ' * 8, ts=''))
+    wait("document.querySelector('[data-id=long19]')!==null", 8)
+    js("(()=>{const l=document.querySelector('.conversation-list');l.scrollTop=l.scrollHeight})()")
+    time.sleep(.3)
+    if place == 'unread below':  # A reply that arrives during a text selection is not followed.
+        js("getSelection().selectAllChildren(document.querySelector('[data-id=long19] .conversation-text'))")
+        state['events'].append(dict(id='unread', kind='text', role='assistant', text='The run finished. ' * 40, ts=''))
+        wait("document.querySelector('[data-id=unread]')!==null", 8)
+        js('getSelection().removeAllRanges()')
+    elif place != 'end':
+        js(f"document.querySelector('.conversation-list').scrollTop-={200 if place == 'near the end' else 1500}")
+
+    def look():
+        time.sleep(.5)
+        return js("""(()=>{const rows=[...document.querySelectorAll('.conversation-list>[data-id]')],top=document.querySelector('.reader-bar').getBoundingClientRect().bottom;
+          return {reading:rows.find(r=>r.getBoundingClientRect().bottom>top+1).dataset.id,
+            covered:rows.at(-1).getBoundingClientRect().bottom-document.querySelector('.reader-input-bar').getBoundingClientRect().top};})()""")
+    before = look()
+    assert (before['covered'] <= 0) == (place == 'end'), before
+    for width, height in [(844, 390), (390, 844)]:
+        client.call('Emulation.setDeviceMetricsOverride', width=width, height=height, deviceScaleFactor=2, mobile=True)
+        wait(f"innerWidth==={width}")
+        after = look()
+        if place == 'end':
+            assert after['covered'] <= 0, after
+        else:
+            assert after['reading'] == before['reading'], (before, after)
+
+
 def test_tool_group_keyboard_keeps_position_open_state_and_nodes_on_poll(phone):
     client, js, wait, state = phone
     # A working agent's current tools are rendered as Steps. This fixture

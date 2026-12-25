@@ -2023,7 +2023,7 @@ function append(page,replySince){
   if(event.mail?.length)motion.revealMail(node);
  }
  if(follow){following=true;if(!replyMotion()?.keepReplyInView())list.scrollTop=list.scrollHeight;}
- else if(fresh.length)setStatus('New messages below · paused while you read');
+ else if(fresh.length){following=false;setStatus('New messages below · paused while you read');}
  flyLandings(landings);
  loadThumbnails();
 }
@@ -2182,11 +2182,12 @@ function mount(n,options={}){
   onFocusLost:()=>list.focus?.({preventScroll:true})});
  if(typeof ResizeObserver==='function'){mailResize=new ResizeObserver(([{contentRect:{height}}])=>{
   if(!list)return;
-  if(list.clientWidth!==mailWidth){mailWidth=list.clientWidth;layoutMailRoutes();}
+  const turned=list.clientWidth!==mailWidth;if(turned){mailWidth=list.clientWidth;layoutMailRoutes();}
   // The keyboard makes the list shorter and a taller input bar its bottom padding
   // longer, both without a scroll event. Keep the tail only if it was in view before.
   const lost=recordHeight-height;recordHeight=height;
-  const tail=list.scrollHeight-list.clientHeight-list.scrollTop-lost<=24;
+  // A new width wraps every row again, so only the place from before it counts.
+  const tail=turned?following:list.scrollHeight-list.clientHeight-list.scrollTop-lost<=24;
   if(tail&&!selectionInRecord()&&!replyMotion()?.keepReplyInView())list.scrollTop=list.scrollHeight;
  });mailResize.observe(list);}
  const g=gen;document.fonts?.ready?.then(()=>{if(g===gen)layoutMailRoutes();});poll();return root;
