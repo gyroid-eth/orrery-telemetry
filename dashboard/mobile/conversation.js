@@ -762,6 +762,12 @@ function body(text,assistant=false,images){
 }
 function replyReference(text,withAttachments=false){
  if(typeof text!=='string'||!text.startsWith('Reference: '))return null;
+ // A passage of a document. formatQuote leaves no bar in a field, so the first marker starts the reply.
+ const passage=/^Reference: .+? · document \| File: ("[^|]+")(?: \| Heading: "[^|]+")? \| Quote: ("[^|]+")(?: \(shortened\))? \| Reply:(?: ([^]*))?$/.exec(text);
+ if(passage){
+  const reply=passage[3]??'';
+  try{return reply.trim()||withAttachments?{path:JSON.parse(passage[1]),quote:JSON.parse(passage[2]),reply}:null;}catch(_){return null;}
+ }
  const lines=text.replace(/\r\n?/g,'\n').split('\n');
  // The mobile prepare/confirm contract carries a single line with a JSON string for the quote.
  const oneLine=lines.length===1&&/^Reference: (.+?) \| Recorded message: (\S+) \| Quote: ("(?:[^"\\\x00-\x1f]|\\.)*") \| Reply:(?: (.*))?$/.exec(lines[0]);
@@ -789,6 +795,7 @@ function referenceRow(id){
 function updateReferenceCards(){
  for(const card of list.querySelectorAll('.conversation-reply-reference')){
   const ref=referenceCards.get(card);
+  if(!ref)continue;
   const available=recordConfirmed&&(referenceRow(ref.id)||older&&events.length<MAX_KEPT&&older!==ref.failedCursor);
   card.setAttribute('aria-disabled',String(!available));
   card.title=ref.label+'\n'+ref.quote+(available?'':'\n\n'+missingReference);
@@ -845,7 +852,15 @@ function resolvePeerName(raw){
  }
  return window.OrreryMobileProfile?.forName(value)?value:'';
 }
+// A line like a quoted message, with nothing to jump to.
+function referenceLine(name,text){
+ const line=make('div','conversation-reply-reference');line.setAttribute('aria-disabled','true');line.title=name+'\n'+text;
+ line.append(make('span','conversation-reply-reference-agent',name),
+  make('span','conversation-reply-reference-quote',text.trimStart().split('\n',1)[0].trimEnd()));
+ return line;
+}
 function referenceCard(ref){
+ if(ref.path)return referenceLine(ref.path.split('/').pop(),ref.quote);
  const card=make('button','conversation-reply-reference');
  card.type='button';
  const at=ref.ts?referenceClock.format(Date.parse(ref.ts)):'';

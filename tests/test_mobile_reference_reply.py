@@ -76,6 +76,8 @@ def test_document_selection_fills_the_normal_mobile_input_and_uses_its_transport
     assert [body['text'] for op,body in state['calls'] if op=='prepare']==[edited]
     js("document.querySelector('.terminal-confirm').click()")
     wait("Boolean(document.querySelector('.reader-receipt.accepted'))")
+    assert js("[...document.querySelectorAll('.conversation-pending :is(.conversation-reply-reference>span,.conversation-text)')].map(n=>n.textContent)")==[
+        'rollout.md',PASSAGE.replace('role beneath','role below'),DOCUMENT_REPLY]
     assert sum(op=='commit' for op,_ in state['calls'])==1
 
 
