@@ -533,7 +533,7 @@ try:
     if result in {"session_not_found", "codex_app_bridge"}:
         entry["terminal"] = True
         # Enter was pressed before the session ended, so the notice may have appeared.
-        if entry.get("editor_submit_attempted"):
+        if result == "session_not_found" and entry.get("editor_submit_attempted"):
             entry["source"] = "watcher-terminal"
     if result == "success" or entry.get("terminal") or not reason:
         entry.pop("editor_blocked_since_epoch", None)
