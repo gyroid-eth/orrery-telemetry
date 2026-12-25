@@ -1,1 +1,0 @@
-- Codex アプリの会話が開いているのに、instance scope の dashboard で常に `gone` として表示される不具合を修正（snapshot の `agent_id` は Codex の subagent ID で Mail の整数 ID ではないため、`program`・`agent_name`・`project_key` で照合するよう変更）

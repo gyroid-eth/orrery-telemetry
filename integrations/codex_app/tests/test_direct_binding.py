@@ -535,7 +535,7 @@ def test_codex_app_fetch_inbox_clears_only_returned_signals_within_grace_window(
     other_project = "/workspace/other"
     proj_slug = slugify(project_key)
     other_slug = slugify(other_project)
-    agent_name = "CopperPasteur"
+    agent_name = "Calm-Noether"
 
     # Emit 101, 102, 103 in app project and 101 in another project with the same agent name.
     for slug, mid in (

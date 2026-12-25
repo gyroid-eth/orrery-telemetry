@@ -1,1 +1,0 @@
-- Mail の見張り（`watch_agent_mail_signals.sh`）が Codex アプリの登録を探す場所を、Bridge の `IdentityStore` と同じ `codex-app/identity/bindings` に修正
