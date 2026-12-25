@@ -76,15 +76,22 @@ function place(){
   return;
  }
  s.left=s.top=s.right=s.bottom='';
- const over=composer?.isConnected?innerHeight-composer.getBoundingClientRect().top+12:0;
+ let top=composer?.isConnected?composer.getBoundingClientRect().top:innerHeight;
+ const menu=composer?.isConnected?composer.querySelector('.terminal-send-menu:not([hidden])'):null;
+ if(menu)top=Math.min(top,menu.getBoundingClientRect().top,top-8-menu.offsetHeight);
+ const over=composer?.isConnected?innerHeight-top+12:0;
  s.setProperty('--clear',Math.min(over,innerHeight-area.top-pill.offsetHeight)+'px');
 }
 const resized=window.ResizeObserver&&new ResizeObserver(place);
+const menuObserver=window.MutationObserver&&new MutationObserver(place);
 function watch(){
  const next=reader.open?reader.querySelector('.reader-composer'):null;
  if(!resized||next===composer)return;
- resized.disconnect();composer=next;
- if(next){resized.observe(next);resized.observe(reader);}else place();
+ resized.disconnect();menuObserver?.disconnect();composer=next;
+ if(next){
+  resized.observe(next);resized.observe(reader);
+  menuObserver?.observe(next,{attributes:true,attributeFilter:['class']});
+ }else place();
 }
 pill.addEventListener('pointerdown',event=>{
  if(!event.isPrimary||event.button)return;  // A second finger does not end the drag.
