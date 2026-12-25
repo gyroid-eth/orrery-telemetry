@@ -1,0 +1,1 @@
+- instance scope の見張りで、cutover 前の legacy `project_key` を持つ Codex アプリ登録の合図が canonical project slug の folder に届いても、`local.json` の `internal_keys` と照合して保持するように修正

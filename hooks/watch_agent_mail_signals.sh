@@ -233,7 +233,7 @@ PY
 # Return running, stopped or absent for a signal without a tmux session.
 # A Codex App binding owns the signal even while its Bridge is down.
 codex_app_signal_owner() {
-    python3 - "$CODEX_APP_RUNTIME_DIR" "$1" "$2" "${AGENTSTACK_PROJECT_SLUG:-}" <<'PY'
+    python3 - "$CODEX_APP_RUNTIME_DIR" "$1" "$2" "${AGENTSTACK_PROJECT_SLUG:-}" "${AGENTSTACK_HOME:-$HOME/.agentstack}" <<'PY'
 import json
 import os
 import re
@@ -246,9 +246,26 @@ runtime = Path(sys.argv[1]).expanduser()
 signal_path = Path(sys.argv[2])
 agent_name = sys.argv[3]
 slug_override = sys.argv[4].strip()
+agentstack_home = Path(sys.argv[5]).expanduser()
 
 def project_slug(value):
     return re.sub(r"[^a-z0-9]+", "-", str(value).strip().lower()).strip("-") or "project"
+
+scope_canonical = ""
+scope_keys = set()
+local_json = agentstack_home / "connections" / "local.json"
+try:
+    info = local_json.lstat()
+    if stat.S_ISREG(info.st_mode):
+        scope = json.loads(local_json.read_text(encoding="utf-8"))
+        if isinstance(scope, dict) and scope.get("scope_mode") == "instance":
+            canonical = scope.get("canonical_project_key")
+            legacy = scope.get("legacy_project_keys") or []
+            if isinstance(canonical, str) and canonical and isinstance(legacy, list):
+                scope_canonical = canonical
+                scope_keys = {canonical, *(k for k in legacy if isinstance(k, str) and k)}
+except (OSError, ValueError, json.JSONDecodeError):
+    pass
 
 sig_slug = ""
 if signal_path.parent.name == agent_name and signal_path.parent.parent.name == "agents":
@@ -279,6 +296,8 @@ try:
         if not isinstance(project_key, str) or not project_key:
             continue
         allowed = {project_slug(project_key)}
+        if scope_canonical and project_key in scope_keys:
+            allowed.add(project_slug(scope_canonical))
         if slug_override:
             allowed.add(slug_override)
         if sig_slug and sig_slug not in allowed:

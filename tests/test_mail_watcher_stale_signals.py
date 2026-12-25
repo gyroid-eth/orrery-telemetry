@@ -514,6 +514,7 @@ def test_codex_app_mail_wake_end_to_end(watcher, monkeypatch):
     from datetime import datetime, timezone
 
     sys.path.insert(0, str(ROOT / "integrations" / "codex_app" / "src"))
+    from agentstack_codex_app.daemon import _project_slug
     from agentstack_codex_app.delivery import DeliveryManager
     from agentstack_codex_app.identity_store import IdentityStore, build_binding
     from agentstack_codex_app.snapshot import SnapshotStore, runtime_record
@@ -587,7 +588,7 @@ def test_codex_app_mail_wake_end_to_end(watcher, monkeypatch):
                 snapshots,
                 FakeAdapter(),
                 signals_dir=pending.parents[4],
-                project_slug=lambda _project_key: "fixture",
+                project_slug=_project_slug,
                 policy=WakePolicy(coalesce_seconds=0),
                 monotonic=lambda: 10.0,
             )
@@ -598,3 +599,37 @@ def test_codex_app_mail_wake_end_to_end(watcher, monkeypatch):
             assert wake_calls == [("session-AppAgent", [45], "/fixture")]
         finally:
             close_sock()
+
+
+def test_codex_app_instance_scope_matches_canonical_slug_for_legacy_binding(watcher, monkeypatch):
+    """Cutover leaves env.sh AGENTSTACK_PROJECT_KEY on a legacy alias while Mail signals use canonical."""
+    signal, run, runtime, _failure, _tmux = watcher
+    install = runtime.parent
+    conn = install / "connections"
+    conn.mkdir(mode=0o700, exist_ok=True)
+    (conn / "local.json").write_text(json.dumps({
+        "kind": "orrery-mail-connection-v1",
+        "scope_mode": "instance",
+        "canonical_project_key": "/fixture",
+        "legacy_project_keys": ["/legacy/workspace"],
+        "expected_server_instance_id": "inst-1",
+    }), encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix="ocab-", dir="/tmp") as app_dir:
+        app_runtime = Path(app_dir)
+        monkeypatch.setenv("AGENTSTACK_CODEX_APP_RUNTIME_DIR", str(app_runtime))
+        legacy_binding = _write_codex_app_binding(app_runtime, "LegacyApp", "/legacy/workspace")
+        _write_codex_app_binding(app_runtime, "ForeignApp", "/unrelated/workspace")
+        close_sock = _start_fake_bridge_socket(app_runtime)
+        try:
+            kept = signal("LegacyApp", 46)
+            dropped = signal("ForeignApp", 47)
+            output = run().stdout
+            assert kept.exists(), output
+            assert not dropped.exists(), output
+            state = json.loads((runtime / "notify-state.json").read_text())
+            assert state["LegacyApp:46"]["last_result"] == "codex_app_bridge"
+            assert state["LegacyApp:46"].get("terminal") is True
+            assert state["ForeignApp:47"]["last_result"] == "session_not_found"
+        finally:
+            close_sock()
+            legacy_binding.unlink(missing_ok=True)
