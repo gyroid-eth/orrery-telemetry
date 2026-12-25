@@ -56,6 +56,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/agent-history` | `name` or `names`, `hours`, `include_pane_states` | agent event timeline |
 | GET | `/api/edge-messages` | `a`, `b`, `limit` | messages between two agents |
 | GET | `/api/mail/topic` | `topic`, `limit`, `before_id` or `after_id` | one topic's messages with every recipient (API 80) |
+| GET | `/api/mail/terminal-delivery` | `ids` | whether a Mail's notice appeared in the recipient's terminal |
 | GET | `/api/messages-since` | `since`, `limit` | live mail events |
 | GET | `/api/annotations` | none | role / group / task map |
 | GET | `/api/deliverables` | `agent` | vault deliverables |
@@ -669,6 +670,26 @@ The response is `{ok, topic, order, count, has_more, messages, next_before_id | 
 - Read and ack times change on older messages too, so `after_id` alone does not show them: re-read the page being shown.
 - Mail does not store a reply's direct parent, so `reply_to` is `null`; `thread_id` groups a conversation.
 - It reads this machine's Mail only. Because it lists bcc recipients, it is not available through the peer relay (`/api/peer-relay/`). The fresh and global runtimes do not serve it yet.
+
+## GET `/api/mail/terminal-delivery`
+
+```bash
+curl -s 'http://127.0.0.1:8770/api/mail/terminal-delivery?ids=8452,8453'
+```
+
+Tells whether a Mail's notice appeared in the recipient's terminal, from the watcher's own record. `ids` takes any number of Mail ids separated by `,`; anything else in it is HTTP 400.
+
+The response has the form `{"ok":true,"deliveries":{"8452":{"WindyFermi":{"state":"no_session","ts_unix":1785480000}},"8453":{}}}`: for each Mail id, only the recipients that have a record. `ts_unix` is the time of the last attempt.
+
+| `state` | Meaning |
+| --- | --- |
+| `shown` | The notice was typed into the terminal and its submission was confirmed |
+| `no_session` | No tmux session had the recipient's name. It is not sent again |
+| `unconfirmed` | It was attempted, but nothing has confirmed yet that it appeared |
+
+- A recipient that is not listed means that nothing is known. **It does not mean undelivered.** A record goes about 7 days after the last attempt. Recipients that use no terminal (`orrery-daemon`, `codex-app`, `orrery-dot` and `orrery-muse`), recipients of an unknown kind, recipients in another project or on another computer, a Mail that was read before its notice appeared, a terminal that ended after Enter was pressed but before the notice was confirmed, and a success recorded by a watcher older than this endpoint are not listed either.
+- `shown` does not mean the Mail was read or the work started. Read (`read_ts`) and ACK (`ack_ts`) are separate values; none is inferred from another, and this endpoint changes neither.
+- It reads this computer's record only. It is not available through the peer relay (`/api/peer-relay/`) or to phones.
 
 ## GET `/api/messages-since`
 

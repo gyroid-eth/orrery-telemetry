@@ -140,6 +140,38 @@ def read_notification_state(path):
     return state if isinstance(state, dict) else {}
 
 
+_TERMINAL_DELIVERY = {
+    ('watcher-terminal', 'success'): 'shown',
+    ('watcher', 'session_not_found'): 'no_session',
+    # Already read, a row of an older watcher, or not important enough to type.
+    ('watcher', 'success'): None,
+    ('watcher', 'below_min_importance'): None,
+}
+
+
+def terminal_delivery(state, ids, recipients):
+    """{Mail id: {recipient: {state, ts_unix}}}: whether each notice appeared in a terminal.
+
+    This is only what the watcher recorded, never inferred from the read or ACK
+    times. The watcher keeps one record for all projects, by name, and looks for
+    a tmux session whatever the recipient is, so only `recipients`, {Mail id:
+    names of those that have one here}, are listed. A recipient that is left out
+    has no clear record, which does not mean undelivered: rows go about a week
+    after the last attempt, and headless recipients and other machines are not
+    typed into a terminal at all.
+    """
+    found = {number: {} for number in ids}
+    for entry in state.values():
+        key = entry.get('msg_key') if isinstance(entry, dict) else None
+        if not isinstance(key, str) or key not in found:
+            continue
+        source = entry.get('source')
+        shown = _TERMINAL_DELIVERY.get((source, entry.get('last_result')), 'unconfirmed' if source == 'watcher' else None)
+        if shown and entry.get('agent') in recipients.get(key, ()):
+            found[key][entry.get('agent')] = {'state': shown, 'ts_unix': entry.get('last_attempt_epoch')}
+    return found
+
+
 def notification_state_stats(path, state=None, *, maximum=None):
     """Report the size of the delivery cache without changing it.
 

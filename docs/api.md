@@ -57,6 +57,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/agent-history` | `name` または `names`, `hours`, `include_pane_states` | agent event timeline |
 | GET | `/api/edge-messages` | `a`, `b`, `limit` | 二者間 messages |
 | GET | `/api/mail/topic` | `topic`, `limit`, `before_id` または `after_id` | 1 つの topic の messages と全宛先（API 80） |
+| GET | `/api/mail/terminal-delivery` | `ids` | Mail の知らせが、宛先の端末に出たか |
 | GET | `/api/messages-since` | `since`, `limit` | live mail events |
 | GET | `/api/annotations` | なし | role / group / task map |
 | GET | `/api/deliverables` | `agent` | vault deliverables |
@@ -682,6 +683,26 @@ response は `{ok, topic, order, count, has_more, messages, next_before_id | nex
 - 既読・確認の時刻は古いメッセージでも後から変わるので、`after_id` だけでは分かりません。表示中のページを読み直してください。
 - Mail は返信の直接の親を保存していないため、`reply_to` は `null` です。まとまりは `thread_id` で分かります。
 - このコンピューターの Mail だけを読みます。bcc の宛先も返すので、接続先への中継（`/api/peer-relay/`）からは読めません。休眠中の global mode では使えません。
+
+## GET `/api/mail/terminal-delivery`
+
+```bash
+curl -s 'http://127.0.0.1:8770/api/mail/terminal-delivery?ids=8452,8453'
+```
+
+Mail の知らせが、宛先の端末に出たかを、watcher が残した記録から返します。`ids` は Mail の番号で、`,` で区切っていくつでも渡せます。番号以外が混ざると HTTP 400 です。
+
+response は `{"ok":true,"deliveries":{"8452":{"WindyFermi":{"state":"no_session","ts_unix":1785480000}},"8453":{}}}` の形で、Mail の番号ごとに、記録のある宛先だけを並べます。`ts_unix` は最後に試した時刻です。
+
+| `state` | 意味 |
+| --- | --- |
+| `shown` | 知らせを端末に入れて、送信できた事を確かめた |
+| `no_session` | 宛先の名前の tmux session が無かった。送り直しはしない |
+| `unconfirmed` | 試したが、出た事をまだ確かめられていない |
+
+- 載っていない宛先は、分からないという意味です。**届いていないという意味ではありません。** 記録は、最後に試してから約 7 日で消えます。端末を使わない宛先（`orrery-daemon`、`codex-app`、`orrery-dot`、`orrery-muse`）、種類が分からない宛先、別の project や別のコンピューターの宛先、先に読まれて知らせを出さなかった時、Enter を押してから出た事を確かめるまでに端末が終わった時、この口より前の watcher の成功の記録も、載せません。
+- `shown` は、読んだ事や、仕事を始めた事を表しません。既読（`read_ts`）と ACK（`ack_ts`）は別の値で、互いに推測せず、この口を読んでも変わりません。
+- このコンピューターの記録だけを読みます。接続先への中継（`/api/peer-relay/`）とスマホからは読めません。
 
 ## GET `/api/messages-since`
 
