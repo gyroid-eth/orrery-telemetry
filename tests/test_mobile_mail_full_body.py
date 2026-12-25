@@ -477,6 +477,7 @@ sandbox.window.OrreryMobileSteps = {
 };
 
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync('dashboard/mobile/conversation_steps.js', 'utf8'), sandbox, {filename: 'conversation_steps.js'});
 vm.runInContext(fs.readFileSync('dashboard/mobile/conversation.js', 'utf8'), sandbox, {filename: 'conversation.js'});
 
 const flush = async () => { for (let i = 0; i < 25; i++) await Promise.resolve(); };
@@ -817,6 +818,7 @@ const sandbox = {
 };
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync('dashboard/mobile/conversation_steps.js', 'utf8'), sandbox, {filename: 'conversation_steps.js'});
 let source = fs.readFileSync('dashboard/mobile/conversation.js', 'utf8');
 source = source.replace(
   'window.OrreryMobileConversation={',
