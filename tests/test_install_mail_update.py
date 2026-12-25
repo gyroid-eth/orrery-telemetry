@@ -674,7 +674,10 @@ def test_an_interrupted_verification_leaves_no_snapshot_and_no_server(tmp_path, 
     _candidate(
         stack.service_root,
         "fixture-slow",
-        broken={"agentstack-mail": f"#!/bin/sh\necho $$ > {server_pid_file}\nexec sleep 300\n"},
+        broken={"agentstack-mail": (
+            f'#!/bin/sh\necho $$ > "{server_pid_file}.tmp" && '
+            f'/bin/mv "{server_pid_file}.tmp" "{server_pid_file}"\nexec sleep 300\n'
+        )},
     )
     try:
         _, old_render = _first_install(stack)

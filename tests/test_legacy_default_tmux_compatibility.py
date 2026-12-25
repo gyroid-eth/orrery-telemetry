@@ -88,7 +88,7 @@ def test_actual_legacy_resume_keeps_native_default_replacement(native_default, t
     monkeypatch.setattr(server, '_open_terminal_tmux', lambda *a, **kw: {'ok': True, 'adapter': 'fixture'})
     old = subprocess.run([binary, 'new-session', '-d', '-P', '-F', '#{session_id}', '-s', 'FixtureResume', '/bin/sleep', '90'], capture_output=True, text=True, check=True).stdout.strip()
     marker = tmp_path / 'started'
-    command = 'printf started > ' + str(marker) + '; /bin/sleep 90'
+    command = f'printf started > "{marker}.tmp" && /bin/mv "{marker}.tmp" "{marker}"; /bin/sleep 90'
     reply = server._launch_claude_resume_tmux(['tmux', 'new-session', '-A', '-s', 'FixtureResume', '-c', str(tmp_path), '/bin/bash', '-c', command], title='FixtureResume', open_terminal=False, replace_husk=True)
     assert reply['ok'], reply
     deadline = time.monotonic() + 5
