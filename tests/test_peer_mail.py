@@ -565,8 +565,10 @@ def test_paired_spawn_without_phone(tmp_path_factory, peer_dashboards, monkeypat
                 assert not list(home.glob(".orrery-peer-spawn-*"))
 
 
+@pytest.mark.parametrize("parent_row_has_id", [True, False], ids=["instance-row", "project-row"])
 @pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
-def test_dashboard_spawns_for_remote_parent_and_reports_to_it(spawn_pair, tmp_path, monkeypatch, codex):
+def test_dashboard_spawns_for_remote_parent_and_reports_to_it(spawn_pair, tmp_path, monkeypatch, codex,
+                                                               parent_row_has_id):
     from dashboard import server
     from test_spawn_child_embed_task import _executable, _fake_launch_env
 
@@ -580,8 +582,10 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(spawn_pair, tmp_pa
     remote_parent = node_b.register(parent)
     ambiguous = node_b.register("PeerSpawnAmbiguous", project_key="/work/spawn-a")
     node_b.register("PeerSpawnAmbiguous", project_key="/work/spawn-b")
+    node_b.roster.clear()
     node_b.roster.extend([
-        {"name": parent, "mail_agent_id": remote_parent["id"], "program": "claude-code", "running": True},
+        {"name": parent, "program": "claude-code", "running": True,
+         **({"mail_agent_id": remote_parent["id"]} if parent_row_has_id else {})},
         {"name": "PeerSpawnUnregistered", "program": "claude-code", "running": True},
         {"name": "PeerSpawnAmbiguous", "mail_agent_id": ambiguous["id"], "program": "claude-code", "running": True},
     ])
