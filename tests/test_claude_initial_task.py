@@ -248,6 +248,44 @@ def test_a_report_to_someone_else_is_not_the_report(tmp_path):
     assert _status(tmp_path)["status"] == "ended_without_report"
 
 
+def _reply(**extra) -> dict:
+    """A reply names no recipient unless asked to: Mail answers the original sender."""
+    return {"type": "tool_use", "id": "reply1", "name": "mcp__orrery-mail__reply_message",
+            "input": {"message_id": 7, "body_md": "done", **extra}}
+
+
+def _reply_result(*to: str, error: str = "") -> dict:
+    """What Mail answers: who got it, and in `errors` who did not."""
+    return _result("reply1", content=json.dumps({
+        "reply_to": 7, "count": 1, "deliveries": [{"project": "/fixture", "payload": {"id": 8, "to": list(to)}}],
+        **({"errors": [{"recipient": error, "error": "PEER_UNREACHABLE"}]} if error else {})}))
+
+
+BLOCKED_REPLY = _result("reply1", content=json.dumps({"error": {"type": "CONTACT_BLOCKED", "message": "x"}}))
+
+
+@pytest.mark.parametrize(("parent", "reply", "results", "expected"), [
+    ("ParentAgent", _reply(), [_reply_result("ParentAgent")], "reported"),
+    ("ParentAgent", _reply(to=["ParentAgent"]), [_reply_result("ParentAgent")], "reported"),
+    ("ParentAgent@peer-a", _reply(), [_reply_result("ParentAgent@peer-a")], "reported"),
+    ("ParentAgent", _reply(), [_reply_result("SomeoneElse")], "ended_without_report"),
+    ("ParentAgent@peer-a", _reply(), [_reply_result("ParentAgent@peer-b")], "ended_without_report"),
+    ("ParentAgent", _reply(to=["SomeoneElse"]), [_result("reply1", error=True)], "ended_without_report"),
+    ("ParentAgent", _reply(), [_result("reply1", error=True)], "report_failed"),
+    ("ParentAgent", _reply(to=["ParentAgent"]), [_result("reply1", error=True)], "report_failed"),
+    ("ParentAgent", _reply(), [BLOCKED_REPLY], "report_failed"),
+    ("ParentAgent", _reply(), [], "report_failed"),
+    # Only the cc got it: a delivery without `to` is not the reply arriving.
+    ("ParentAgent@peer-a", _reply(cc=["SomeoneElse"]), [_reply_result(error="ParentAgent@peer-a")], "report_failed"),
+], ids=["parent", "named-parent", "remote-parent", "someone-else", "same-name-elsewhere", "someone-else-failed",
+        "failed", "named-parent-failed", "blocked", "no-result", "only-cc"])
+def test_a_reply_is_the_report_when_the_parent_received_it(tmp_path, parent, reply, results, expected):
+    _transcript(tmp_path / "p" / "a.jsonl", _assistant(TOOL, stop="tool_use"), RESULT,
+                _assistant(reply, stop="tool_use"), *results, _assistant(DONE, stop="end_turn"))
+    module = runpy.run_path(str(HELPER))
+    assert module["check"](tmp_path, 0, HEAD, parent)["status"] == expected
+
+
 @pytest.mark.parametrize(("parent", "recipient"), [
     ("ParentAgent@peer-a", "ParentAgent@peer-a"),
     ("ParentAgent@peer-a", "@ParentAgent@peer-a"),
@@ -858,6 +896,7 @@ INTERRUPTED = {"type": "user", "message": {"role": "user", "content": [
 UNREPORTED = (_assistant({"type": "text", "text": "Checked."}, stop="end_turn"),)
 SENT = _assistant(REPORT, stop="tool_use")
 UNDELIVERED = (SENT, _result("report1", error=True), *UNREPORTED)
+REPLIED = _assistant(_reply(), stop="tool_use")
 
 
 @pytest.mark.parametrize(("rows", "mark", "closes", "kind", "at"), [
@@ -872,6 +911,10 @@ UNDELIVERED = (SENT, _result("report1", error=True), *UNREPORTED)
     (UNDELIVERED, (10, 40), 26, "report_failed", 20),          # Exit does not hide a report that failed.
     ((SENT,), (10, 50), 24, "closed_undelivered", 24),         # Closed while the report was on its way.
     ((SENT, REPORT_OK), (10, 50), 24, None, None),             # Closed after the report arrived.
+    ((REPLIED, _reply_result("ParentAgent")), (10, 50), 24, None, None),         # The same for a reply,
+    ((REPLIED, _reply_result("ParentAgent"), *UNREPORTED), None, 100, None, None),  # also when it stays open.
+    ((REPLIED, _reply_result("SomeoneElse")), (10, 50), 24, "closed", 24),       # A reply to someone else is no report.
+    ((REPLIED,), (10, 50), 24, "closed_undelivered", 24),      # Closed while the reply was on its way.
 ])
 def test_a_child_closed_by_exit_is_told_as_closed(monkeypatch, tmp_path, rows, mark, closes, kind, at):
     watch = runpy.run_path(str(HELPER))["watch"]

@@ -8,13 +8,15 @@ a question to the user instead of the task, and nothing told the parent.
 
 The answer is read from Claude Code's own transcript, never from the screen and
 never from what the model says about itself. A launched child is asked to
-report to its parent with ORRERY Mail's send_message. Its initial work can span
-several turns while background tasks finish. The initial work is classified as:
+report to its parent with ORRERY Mail's send_message or reply_message. Its
+initial work can span several turns while background tasks finish. The initial
+work is classified as:
 
   reported              it ended after ORRERY Mail confirmed delivery to
                         the parent
-  report_failed         it ended after a send_message to the parent that
-                        failed, or whose result never came back
+  report_failed         it ended after a message to the parent, or a reply
+                        that names nobody, that failed or whose result never
+                        came back
   declined              it ended in text alone (refused, or asked to confirm)
   ended_without_report  it called tools but ended without reporting (checked
                         and then declined, or forgot to report)
@@ -56,7 +58,8 @@ _INTERRUPTED = "[Request interrupted by user"
 # Enough of the launch prompt's first line to name the child (it carries the
 # child's name) without depending on the rest of the wording.
 _HEAD_CHARS = 80
-_MAIL_TOOL_SUFFIX = "orrery-mail__send_message"
+_REPLY_TOOL_SUFFIX = "orrery-mail__reply_message"
+_MAIL_TOOL_SUFFIXES = ("orrery-mail__send_message", _REPLY_TOOL_SUFFIX)
 _TASK_TOOL_USE_ID = re.compile(
     r"\A\s*<task-notification>\s*<task-id>[^<]+</task-id>"
     r"\s*<tool-use-id>([^<]+)</tool-use-id>"
@@ -118,8 +121,9 @@ class FirstTurn:
         self.interrupted = False
         self.tools: list[str] = []
         self.background_ids: set[str] = set()  # tool calls awaiting completion
-        self.send_ids: set[str] = set()  # send_message calls with recipients
-        self.report_ids: set[str] = set()  # send_message calls to the parent
+        self.send_ids: set[str] = set()  # messages with recipients
+        self.reply_ids: set[str] = set()  # replies that name nobody: Mail answers the original sender
+        self.report_ids: set[str] = set()  # messages to the parent, and those replies until they reach another
         self.reported = False  # one of them succeeded
         self.texts: list[str] = []
         self.assistant_rows = 0
@@ -137,7 +141,7 @@ class FirstTurn:
                 if (isinstance(data, dict) and data.get("run_in_background") is True
                         and isinstance(tool_use_id, str) and tool_use_id):
                     self.background_ids.add(tool_use_id)
-                if name.endswith(_MAIL_TOOL_SUFFIX):
+                if name.endswith(_MAIL_TOOL_SUFFIXES):
                     # Only a message addressed to the parent is the report.
                     data = data or {}
                     if self.parent_agent_id is not None:
@@ -153,21 +157,26 @@ class FirstTurn:
                             _parent_address_matches(self.parent, recipient)
                             for recipient in recipients
                         )
+                    if name.endswith(_REPLY_TOOL_SUFFIX) and not data.get("to"):
+                        self.reply_ids.add(str(block.get("id", "")))
+                        addressed = True
                     if addressed:self.report_ids.add(str(block.get("id", "")))
         text = _content_text(content)
         if text:
             self.texts.append(text)
 
-    def _report_delivered(self, content: object) -> bool:
+    def _report_delivered(self, content: object) -> bool | None:
+        """True once the parent got it, False when only others did, None when nobody is known to have."""
         try:
             value = json.loads(_content_text(content))
         except ValueError:
-            return False
+            return None
         if not isinstance(value, dict):
-            return False
+            return None
         deliveries = value.get("deliveries")
         if not isinstance(deliveries, list):
-            return False
+            return None
+        reached_another = None
         for delivery in deliveries:
             payload = delivery.get("payload") if isinstance(delivery, dict) else None
             if not isinstance(payload, dict) or payload.get("error"):
@@ -178,7 +187,9 @@ class FirstTurn:
                 for recipient in recipients
             ):
                 return True
-        return False
+            if recipients:
+                reached_another = False
+        return reached_another
 
     def feed(self, row: dict) -> None:
         if self.matched is False:
@@ -218,7 +229,10 @@ class FirstTurn:
                 if block.get("is_error"):
                     self.background_ids.discard(tool_use_id)
                 elif (tool_use_id in self.report_ids or tool_use_id in self.send_ids) and not self.reported:
-                    self.reported = self._report_delivered(block.get("content"))
+                    delivered = self._report_delivered(block.get("content"))
+                    self.reported = delivered is True
+                    if delivered is False and tool_use_id in self.reply_ids:
+                        self.report_ids.discard(tool_use_id)
             return
         if row.get("type") != "assistant" or not isinstance(message, dict):
             return
@@ -389,12 +403,12 @@ def notice(kind: str, child: str, parent: str, wait: int, text: str, api_error: 
             "文章だけで返しました（タスクを断ったか、確認・入力を求めています）。\n\n" + look),
         "ended_without_report": (
             f"[launcher] {child} が報告せずに最初の turn を終えました",
-            f"{child} は tool を使いましたが、{parent} への ORRERY Mail の send_message を送らずに"
+            f"{child} は tool を使いましたが、{parent} へ報告の ORRERY Mail（send_message か reply_message）を送らずに"
             "最初の turn を終え、入力を待っています。確かめた後でタスクを断ったか、報告を忘れた"
             "可能性があります。\n\n" + look),
         "report_failed": (
             f"[launcher] {child} の報告が {parent} に届いていません",
-            f"{child} は {parent} への ORRERY Mail の send_message を試みましたが、成功した記録が無いまま"
+            f"{child} は ORRERY Mail の send_message か reply_message を試みましたが、{parent} に届いた記録が無いまま"
             "最初の turn を終え、入力を待っています（送信が失敗したか、承認されませんでした）。\n\n" + look),
         "closed": (
             f"[launcher] {child} は報告を送らずに閉じました",
@@ -402,7 +416,7 @@ def notice(kind: str, child: str, parent: str, wait: int, text: str, api_error: 
             "途中かもしれません。\n\n" + reopened),
         "closed_undelivered": (
             f"[launcher] {child} の報告が {parent} に届いていません",
-            f"{child} は {parent} への ORRERY Mail の send_message を試みましたが、成功した記録が無いまま"
+            f"{child} は ORRERY Mail の send_message か reply_message を試みましたが、{parent} に届いた記録が無いまま"
             "閉じました（Exit や Reboot など）。\n\n" + reopened),
         "timeout": (
             f"[launcher] {child} がタスクを始めていません",
