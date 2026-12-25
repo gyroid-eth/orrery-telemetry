@@ -1682,6 +1682,12 @@ class _AgentsAnswer:
     """
 
     rotation = None
+    _turn_generations = None
+
+    def _startup_tmux(self):
+        sessions = _cached_display_tmux_state()
+        self._turn_generations = {name: _human_wait_generation(s) for name, s in sessions.items()}
+        return sessions
 
     def __init__(self, history_days: float | None, live_first: bool = False, *, rotation: bool = False,
                  name: str | None = None) -> None:
@@ -1692,7 +1698,8 @@ class _AgentsAnswer:
                 read_claude=context_observation.claude_context, read_launches=_rotation_launch_revisions,
                 read_panes=_rotation_active_panes, clock=time.time,
             )
-        with _display_observation_scope():
+        reader = self._startup_tmux if defer and _turn_stall_startup is not None else None
+        with _display_observation_scope(tmux_reader=reader):
             self.payload = {"ts": int(time.time()), "history_days": history_days}
             if name is not None:
                 # The echoed name tells a client that the list was limited: no row means no such agent.
@@ -1828,7 +1835,12 @@ class _TurnStallStartup:
                 source, generation, answer = result
                 with source._lock:
                     if generation == source._generation:
-                        return answer.payload["agents"], grace
+                        rows = answer.payload["agents"]
+                        if answer._turn_generations is not None:
+                            # Add the witness to private copies, never the shared HTTP rows.
+                            rows = [dict(row, _turn_generation=answer._turn_generations.get(row["name"]))
+                                    for row in rows if row.get("act_state") == "stalled"]
+                        return rows, grace
         return None, grace
 
     def _publish(self, reuse, capture):
@@ -11744,8 +11756,9 @@ def _stalled_turn_samples(rows=None) -> list[dict]:
         return []
     roster_rows = rows
     if roster_rows is None:
-        # Keep the second observation fresh without changing pane capture policy.
-        with _display_observation_scope(tmux_reader=_stalled_turn_tmux_state):
+        # Keep the same two reads, and retain the exact inventory used by the roster.
+        roster_sessions = _stalled_turn_tmux_state()
+        with _display_observation_scope(tmux_reader=lambda: roster_sessions):
             roster_rows = build_agents(defer_history=True)
     samples = []
     for row in roster_rows:
@@ -11754,7 +11767,14 @@ def _stalled_turn_samples(rows=None) -> list[dict]:
         name, session = row.get("name"), sessions.get(row.get("name"))
         if not _valid(name) or not session:
             continue
-        if rows is not None and row.get("created") != session.get("created"):
+        if rows is None:
+            # A name and creation second can survive a tmux server replacement.
+            current = roster_sessions.get(name)
+            if not current or _human_wait_generation(current) != _human_wait_generation(session):
+                continue
+        elif row.get("created") != session.get("created"):
+            continue
+        elif "_turn_generation" in row and row["_turn_generation"] != _human_wait_generation(session):
             continue
         program = row.get("program") or ""
         registration = _resume_registration(name, {program} if program else None)
