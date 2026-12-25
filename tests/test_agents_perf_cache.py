@@ -102,6 +102,8 @@ def roster_world(tmp_path, monkeypatch):
         monkeypatch.setattr(server.time, "time", lambda: now)
         monkeypatch.setattr(server, "_project_key", lambda: project)
         monkeypatch.setattr(server, "_display_tmux_state", lambda: sessions)
+        # Without this, a tmux server on the machine answers in place of a test's tmux_state.
+        monkeypatch.setattr(server, "_display_tmux_identity", lambda: None)
         monkeypatch.setattr(server, "_process_tree_snapshot", lambda: None)
         monkeypatch.setattr(server, "_roster_tmux_observations", lambda *_: ({}, {}))
         monkeypatch.setattr(server, "_roster_runtime", lambda *_: {"act_state": "work"})
@@ -489,6 +491,34 @@ def test_mixed_http_benchmark(mixed_roster, http, monkeypatch, caplog):
         with cProfile.Profile() as profiler:
             server._AgentsAnswer(30).body("")
         pstats.Stats(profiler).strip_dirs().sort_stats("cumulative").print_stats(36)
+
+
+def test_slow_record_says_which_roster_and_where_the_time_went(mixed_roster, monkeypatch, caplog):
+    _, _, _, _, names = mixed_roster({"codex-cli": 2, "dsh": 2, "hermes": 3}, running=1)
+    _clear_roster_caches()
+    clock, card, levels = [100.0], server._agent_card_fields, server._native_effort_levels
+
+    def slow(cost, call):
+        def run(*args, **kwargs):
+            clock[0] += cost
+            return call(*args, **kwargs)
+        return run
+
+    monkeypatch.setattr(server.time, "perf_counter", lambda: clock[0])
+    monkeypatch.setattr(server, "_agent_card_fields", slow(1, card))
+    monkeypatch.setattr(server, "_native_effort_levels", slow(2, levels))
+    monkeypatch.setattr(server, "_codex_history_binding", slow(4, server._codex_history_binding))
+    with caplog.at_level(logging.DEBUG):
+        server.build_agents(30)
+        server.build_agents(30, defer_history=True)
+    full, live = [line for line in caplog.messages if "/api/agents refresh" in line]
+    fields = dict(part.split("=", 1) for part in full.split() if "=" in part)
+    assert (fields["scope"], fields["rows"], fields["read"]) == ("all", "8", "8")
+    assert fields["history.codex_ms"] == "8000(2,max=4000)" and fields["transcripts_ms"] == "8000"
+    assert fields["card.hermes_ms"] == "9000(3,max=3000)" and fields["card.dsh_ms"] == "6000(2,max=3000)" and fields["effort_ms"] == "10000"
+    assert fields["cards_ms"] == "18000" and fields["total_ms"] == "26000"
+    assert not any(name in full for rows in names.values() for name in rows)
+    assert full.startswith("Slow ") and " scope=live rows=8 read=1 " in live
 
 
 def test_file_backed_displays_version_a_symlink_and_its_physical_target(tmp_path):
@@ -1149,6 +1179,65 @@ def test_temporary_browser_probe_is_shared_only_within_one_roster(mixed_roster, 
         rows = named_rows(http())
         assert [rows[n]["resume_capability"] for n in pair] == ["ready" if available else "config_unrestorable"] * 2
         assert probes == [available]
+
+
+@pytest.mark.parametrize("reachable", (True, False))
+def test_personal_browser_is_looked_up_once_for_all_rows_of_one_roster(mixed_roster, monkeypatch, reachable):
+    _, runtime, _, _, names = mixed_roster({"codex-cli": 5, "antigravity": 5}, running=0)
+    project, tools = runtime.parent, server._child_tools_module()
+    codex = [name for i, name in enumerate(names["codex-cli"]) if i % 4 != 1]
+    agy = [name for i, name in enumerate(names["antigravity"]) if i % 4 != 1]
+    lookups = []
+
+    def windows_browser():
+        lookups.append(reachable)
+        if not reachable:
+            raise tools.ToolsError("Windows interop is unavailable for My Browser.")
+        return {"command": "/fixture/npx"}
+
+    monkeypatch.setattr(tools, "running_in_wsl", lambda *_: True)
+    monkeypatch.setattr(tools, "_windows_browser_npx", windows_browser)
+    for name in codex:
+        private_json(_retained_codex_tools(runtime, name, int(name.removeprefix("Worker")) + 1),
+                     {"version": 1, "base": "default", "tools": {"browser_mode": "personal"}})
+    # Workspaces of earlier launches have no saved hash, so their configuration is built again to compare.
+    helper = server._gemini_interactive_module(str(Path(server.HOOKS_DIR) / "gemini_interactive.py"))
+    agents = project / ".agents"
+    agents.mkdir()
+    private_json(agents / "hooks.json", helper["_configured_hooks"](sys.executable))
+    definition = tools._browser_mcp_definition({"command": "/fixture/npx"}, ["--autoConnect"])[1]
+    private_json(agents / "mcp_config.json", {"mcpServers": {
+        "orrery-mail": helper["_mail_server"](), "chrome-devtools": definition}})
+    for name in agy:
+        path = runtime / "child-agents" / f"{name}.json"
+        state = json.loads(path.read_text())
+        del state["gemini_launch"]["worktree"]
+        state["gemini_launch"]["tools"] = ["browser-mode:personal"]
+        private_json(path, state)
+    for _ in range(2):
+        lookups.clear()
+        rows = {row["name"]: row for row in server.build_agents(30)}
+        assert lookups == [reachable]  # Each answer looks again, once.
+        assert {rows[name]["resume_capability"] for name in codex} == {"ready" if reachable else "config_unrestorable"}
+        assert {rows[name]["permission_resume_supported"] for name in agy} == {reachable}
+    # The resume itself looks for the browser again.
+    lookups.clear()
+    assert server._resume_capability(codex[0], "codex-cli", category="retired") == rows[codex[0]]["resume_capability"]
+    assert lookups == [reachable]
+
+
+def test_finished_antigravity_card_follows_the_model_list_that_arrives_later(mixed_roster, monkeypatch):
+    _, _, _, _, names = mixed_roster({"antigravity": 1}, running=0)
+    catalog = server._gemini_catalog_module()
+    monkeypatch.delenv("AGENTSTACK_GEMINI_MODELS", raising=False)
+    monkeypatch.setattr(catalog, "_CLI_CATALOG_CACHE", None)
+
+    def efforts():
+        return next(row for row in server.build_agents(30) if row["name"] == names["antigravity"][0])["efforts"]
+
+    before = efforts()
+    monkeypatch.setattr(catalog, "_CLI_CATALOG_CACHE", (("fixture", 0, 0), 1e12, ("gemini-low",), 0.0))
+    assert efforts() == ("low",) != before
 
 
 def _retained_codex_tools(runtime, name, aid):
@@ -2020,6 +2109,108 @@ def test_cached_full_and_live_match_uncached_agents(mixed_roster, http):
     assert live_warm["agents"] == live_cold["agents"]
     live_names = [row["name"] for row in full_cold["agents"] if server._is_live_roster_row(row)]
     assert [row["name"] for row in live_warm["agents"]] == live_names
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_one_named_agent_gets_the_same_row_as_in_the_whole_roster(mixed_roster, http, monkeypatch, warm):
+    programs = ("claude-code", "codex-cli", "antigravity", "dsh", "hermes")
+    db, runtime, _, sessions, names = mixed_roster({**dict.fromkeys(programs, 4), "selftest": 1}, running=10)
+    monkeypatch.setattr(server, "_TPATH_OWNER", {})
+    # Five running agents, then five that only left their terminal behind.
+    left = {}
+    with closing(sqlite3.connect(db)) as con, con:
+        for i, name in enumerate(sorted(sessions)):
+            program = programs[i % 5]
+            con.execute("UPDATE agents SET program=? WHERE name=?", (program, name))
+            sessions[name]["pane_pid"] = 1000 + i
+            if i >= 5:
+                sessions[name].update(cmd="bash")
+                left[1000 + i] = name
+        con.executemany("UPDATE agents SET retired_at=NULL WHERE name=?", [(names[program][2],) for program in programs])
+        con.execute("INSERT INTO projects VALUES (2, '/fixture/other')")
+        con.execute("INSERT INTO agents VALUES (900, 2, 'Elsewhere', 'claude-code', 'sonnet', '', '2026-01-01', "
+                    "(SELECT MAX(last_active_ts) FROM agents), NULL)")
+        con.execute("INSERT INTO agents SELECT 901, 2, name, 'codex-cli', 'other', 'Other project', inception_ts, "
+                    "last_active_ts, retired_at FROM agents WHERE name=?", (names["dsh"][0],))
+    monkeypatch.setattr(server, "_process_tree_snapshot", lambda: ({}, {}))
+    monkeypatch.setattr(server, "_agent_process_alive", lambda pid, *_: pid not in left)
+
+    full = named_rows(http())
+    assert len(full) == 31
+    assert {(row["program"], row["category"]) for row in full.values()} >= {
+        (program, category) for program in programs for category in ("agent", "finished", "gone", "retired")}
+    for name, row in full.items():
+        if not warm:
+            _clear_roster_caches()
+        answer = http(f"/api/agents?name={name}")
+        assert answer["name"] == name
+        assert answer["agents"] == [row]
+    assert named_rows(http()) == full  # Asking about one agent leaves the roster as it was.
+    for missing in ("Elsewhere", "Worker", "worker0000", "Worker00000", "Worker%25"):
+        answer = http(f"/api/agents?name={missing}")
+        assert answer["agents"] == [] and "name" in answer
+
+
+def test_one_named_agent_is_not_kept_waiting_by_the_whole_roster(mixed_roster, http, monkeypatch):
+    names = mixed_roster({"codex-cli": 4}, running=1)[-1]["codex-cli"]
+    entered, release, read = threading.Event(), threading.Event(), server._agent_card_fields
+
+    def card(row, *args, **kwargs):
+        if row["name"] == names[0]:
+            entered.set()
+            assert release.wait(10)
+        return read(row, *args, **kwargs)
+
+    monkeypatch.setattr(server, "_agent_card_fields", card)
+    with ThreadPoolExecutor(1) as pool:
+        whole = pool.submit(http)
+        try:
+            assert entered.wait(5)
+            assert [row["name"] for row in http(f"/api/agents?name={names[2]}")["agents"]] == [names[2]]
+            assert not whole.done()
+        finally:
+            release.set()
+        assert len(whole.result()["agents"]) == 5
+
+
+def test_one_named_agent_does_not_read_every_registration(mixed_roster, http, monkeypatch):
+    """SQLite lets another thread run at every row, so ten whole reads side by side took seconds."""
+    programs = ("claude-code", "codex-cli", "antigravity", "dsh", "hermes")
+    db, _, _, sessions, names = mixed_roster(dict.fromkeys(programs, 20), running=2)
+    rows = []
+
+    class CountedRows(server._ClosingConnection):
+        @property
+        def row_factory(self):
+            return super().row_factory
+
+        @row_factory.setter
+        def row_factory(self, factory):
+            def counted(cursor, row):
+                rows.append(row)
+                return factory(cursor, row) if factory else row
+            sqlite3.Connection.row_factory.__set__(self, counted)
+
+    def connect():
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, factory=CountedRows)
+        con.row_factory = None
+        return con
+
+    monkeypatch.setattr(server, "_db", connect)
+    assert len(http()["agents"]) == 102 and len(rows) > 300
+    for name in (*(names[program][0] for program in programs), *sessions, "Nobody"):
+        rows.clear()
+        assert len(http(f"/api/agents?name={name}")["agents"]) == (name != "Nobody")
+        assert len(rows) < 15, name
+
+
+def test_a_read_of_one_registration_does_not_answer_for_another(roster_world):
+    roster_world(stopped=3, running=0)
+    with server._registration_batch(snapshot=server._RegistrationIndex("Worker0001")):
+        assert server._batched_registrations().by_name == {"Worker0001": 2}
+        assert server._agent_id_for_name("Worker0002") == 3
+        assert server._resume_registration("Worker0002", None)["agent_id"] == 3
+        assert server._agent_id_for_name("Worker0001") == 2
 
 
 def test_stalled_turn_samples_skip_empty_tmux_and_match_full_roster(roster_world, monkeypatch):

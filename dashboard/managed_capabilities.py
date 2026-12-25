@@ -1,5 +1,6 @@
 """Local, keyless effort metadata. Unknown is never a copied trial default."""
 import ast
+import functools
 import hashlib
 import importlib.util
 import json
@@ -187,26 +188,57 @@ def hermes_manual_effort_capability(template, model):
     return {'efforts': sorted(budgets, key=budgets.get), 'default_effort': None, 'effort_source': 'harness'}
 
 
+def _file_version(path):
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+_HERMES_ROUTE = Path(__file__).resolve().parents[1] / 'integrations/hermes/thin_config.py'
+# Every native file that either Hermes reader below parses.
+_HERMES_SOURCES = ('agent/reasoning_effort.py', 'plugins/model-providers/custom/__init__.py', *_HERMES_MANUAL_POLICY)
+
+
+@functools.lru_cache(maxsize=64)
+def _hermes_effort(source, profile, backend_id, model, backend_kind, versions):
+    """One parse per version of the files. The roster asks for every Hermes row, and a parse takes tens of ms.
+
+    A source that does not fit is remembered as unknown. A file that could not be read is asked for again.
+    """
+    template = {'hermes_source': source, 'profiles': {backend_id: json.loads(profile)}}
+    try:
+        spec = importlib.util.spec_from_file_location('_orrery_hermes_route_projection', _HERMES_ROUTE)
+        projection = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(projection)
+        kind_args = {'kind': backend_kind} if backend_kind is not None else {}
+        kind = CONNECTIONS['connection_kind'](backend_id, **kind_args)
+        mode = projection.profile_route(template['profiles'][backend_id], kind)['route']['api_mode']
+        if mode == 'chat_completions':
+            return hermes_effort_capability(template)
+        if mode == 'anthropic_messages':
+            return hermes_manual_effort_capability(template, model)
+        return dict(UNKNOWN)
+    except (ValueError, KeyError, TypeError, SyntaxError, StopIteration, UnicodeError, ImportError, AttributeError):
+        return dict(UNKNOWN)
+
+
 def load_effort_capability(template, *, harness, backend_id, model, backend_kind=None):
     """Read checked metadata only. No process, provider or credential calls."""
     if harness == 'hermes':
         try:
             if backend_id not in template.get('profiles', {}) or not isinstance(model, str) or not model:
                 return dict(UNKNOWN)
-            path = Path(__file__).resolve().parents[1] / 'integrations/hermes/thin_config.py'
-            spec = importlib.util.spec_from_file_location('_orrery_hermes_route_projection', path)
-            projection = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(projection)
-            kind_args = {'kind': backend_kind} if backend_kind is not None else {}
-            kind = CONNECTIONS['connection_kind'](backend_id, **kind_args)
-            mode = projection.profile_route(template['profiles'][backend_id], kind)['route']['api_mode']
-            if mode == 'chat_completions':
-                return hermes_effort_capability(template)
-            if mode == 'anthropic_messages':
-                return hermes_manual_effort_capability(template, model)
+            profile, source = template['profiles'][backend_id], template['hermes_source']
+            files = [_HERMES_ROUTE, *(Path(source) / name for name in _HERMES_SOURCES)]
+            if profile.get('template'):
+                files.append(profile['template'])
+            found = _hermes_effort(source, json.dumps(profile, sort_keys=True), backend_id, model, backend_kind,
+                                   tuple(map(_file_version, files)))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return dict(UNKNOWN)
-        except (OSError, ValueError, KeyError, TypeError, SyntaxError, StopIteration, UnicodeError, ImportError, AttributeError):
-            return dict(UNKNOWN)
+        return {**found, 'efforts': found['efforts'] and list(found['efforts'])}
     if harness != 'dsh':
         return dict(UNKNOWN)
     try:

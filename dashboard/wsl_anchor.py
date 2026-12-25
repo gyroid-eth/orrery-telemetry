@@ -364,6 +364,55 @@ class _InteropSelection:
 
 
 _interop_selections: dict[bool, _InteropSelection] = {}
+_interop_file: pathlib.Path | None = None
+
+
+def _boot_id() -> str:
+    try:
+        return pathlib.Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def keep_interop_answer(path: pathlib.Path) -> bool:
+    """Save each answer about the desktop in ``path``, and continue from the one that is there.
+
+    A restarted process then follows the same rules as one that kept running: an answer
+    is used until it expires, a new socket is looked at immediately, and nobody waits
+    behind the caller that looks again. Only answers since this start of WSL count,
+    because its sockets and its monotonic clock begin again. Returns whether there was one.
+    """
+    global _interop_file
+    _interop_file = path
+    data = _read_json(path)
+    try:
+        if not data["boot"] or data["boot"] != _boot_id():
+            return False
+        run_dir, inherited = map(str, data["source"])
+        identity = data["identity"] and tuple(map(int, data["identity"]))
+        saved = _InteropSelection((run_dir, inherited, True),
+                                  min(float(data["expires_at"]), time.monotonic() + INTEROP_CACHE_SECONDS),
+                                  str(data["path"]), identity, str(data["error"]),
+                                  frozenset((int(at), str(name), tuple(map(int, found)))
+                                            for at, name, found in data["sockets"]))
+    except (KeyError, TypeError, ValueError):
+        return False
+    if bool(saved.path and saved.identity) == bool(saved.error):
+        return False
+    _interop_selections.setdefault(True, saved)
+    return True
+
+
+def _save_interop_answer(selected: _InteropSelection) -> None:
+    if _interop_file is None:
+        return
+    try:
+        _write_json(_interop_file, {
+            "boot": _boot_id(), "source": selected.source[:2], "expires_at": selected.expires_at,
+            "path": selected.path, "identity": selected.identity, "error": selected.error,
+            "sockets": sorted(selected.sockets)})
+    except OSError:
+        pass  # The next start looks for itself.
 
 
 def _socket_stat(path: str):
@@ -383,6 +432,8 @@ def invalidate_interop(path: str) -> None:
     for interactive, selected in list(_interop_selections.items()):
         if path and selected.path == path:
             _interop_selections.pop(interactive, None)
+            if interactive and _interop_file is not None:
+                _interop_file.unlink(missing_ok=True)
 
 
 def _interop_sockets(run_dir: str, inherited: str) -> list:
@@ -474,6 +525,8 @@ def interop_env(run_dir: str = "/run/WSL", *, interactive: bool = False) -> dict
                 or (selected.error and not sockets <= selected.sockets)):
             selected = _interop_selections[interactive] = _probe_interop(
                 run_dir, inherited, env, interactive=interactive)
+            if interactive:
+                _save_interop_answer(selected)
     finally:
         lock.release()
     if selected.error:

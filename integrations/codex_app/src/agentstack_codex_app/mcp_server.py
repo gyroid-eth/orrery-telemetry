@@ -28,7 +28,11 @@ if __package__ in {None, ""}:
         INBOX_CURSOR_MAX,
         valid_inbox_cursor,
     )
-    from agentstack_codex_app.hook_entry import runtime_dir_from_env  # type: ignore
+    from agentstack_codex_app.hook_entry import (  # type: ignore
+        read_matching_signal,
+        runtime_dir_from_env,
+        signal_project_slug,
+    )
     from agentstack_codex_app.identity_store import (  # type: ignore
         IdentityStore,
         external_id_for,
@@ -43,7 +47,11 @@ else:
         INBOX_CURSOR_MAX,
         valid_inbox_cursor,
     )
-    from .hook_entry import runtime_dir_from_env
+    from .hook_entry import (
+        read_matching_signal,
+        runtime_dir_from_env,
+        signal_project_slug,
+    )
     from .identity_store import IdentityStore, external_id_for
     from .snapshot import SnapshotStore
 
@@ -88,6 +96,9 @@ class ProxyConfig:
     # Absence of a parent variable is never enough: a legacy or misconfigured
     # child would otherwise gain the wider surface.  Undecidable stays narrow.
     standalone: bool = False
+    signals_dir: Path | None = None
+    project_slug: str | None = None
+    agentstack_home: Path | None = None
 
     @property
     def is_direct(self) -> bool:
@@ -145,6 +156,9 @@ class ProxyConfig:
             raise ValueError(
                 "AGENTSTACK_CODEX_APP_BOOTSTRAP_WAIT must be between 0 and 5"
             )
+        signals_value = (env.get("AGENTSTACK_SIGNALS_DIR") or "").strip()
+        slug_value = (env.get("AGENTSTACK_PROJECT_SLUG") or "").strip() or None
+        home_value = (env.get("AGENTSTACK_HOME") or "").strip()
         return cls(
             runtime_dir=runtime_dir_from_env(env),
             endpoint=endpoint,
@@ -156,6 +170,9 @@ class ProxyConfig:
             program=direct_program,
             parent_agent=direct_parent,
             standalone=direct_standalone,
+            signals_dir=Path(signals_value).expanduser() if signals_value else None,
+            project_slug=slug_value,
+            agentstack_home=Path(home_value).expanduser() if home_value else None,
         )
 
 
@@ -171,6 +188,9 @@ class AgentStackProxy:
         bootstrap_wait_seconds: float = 1.0,
         poll_interval: float = 0.05,
         sleeper: Callable[[float], None] = time.sleep,
+        signals_dir: Path | None = None,
+        project_slug: str | None = None,
+        agentstack_home: Path | None = None,
     ) -> None:
         self.identities = identities
         self.snapshots = snapshots
@@ -178,6 +198,9 @@ class AgentStackProxy:
         self.bootstrap_wait_seconds = bootstrap_wait_seconds
         self.poll_interval = poll_interval
         self.sleeper = sleeper
+        self.signals_dir = signals_dir
+        self.project_slug = project_slug
+        self.agentstack_home = agentstack_home
         self._binding: dict[str, Any] | None = None
         self._owner_token: str | None = None
         self._tool_definitions_cache: list[dict[str, Any]] | None = None
@@ -237,7 +260,7 @@ class AgentStackProxy:
         _optional_text(topic, "topic", 64)
         if not valid_inbox_cursor(since_id):
             raise ProxyError(INBOX_CURSOR_ERROR)
-        return self.agent_mail.fetch_inbox(
+        messages = self.agent_mail.fetch_inbox(
             project_key=binding["project_key"],
             agent_name=binding["agent_name"],
             registration_token=owner_token,
@@ -248,6 +271,50 @@ class AgentStackProxy:
             topic=topic,
             since_id=since_id,
         )
+        # Clear only per-message signals for messages actually returned to a
+        # Codex App binding; tmux/direct children keep Mail's 10s grace window.
+        if (
+            self.signals_dir is not None
+            and binding.get("surface") == "codex-app"
+            and binding.get("program") == "codex-app"
+        ):
+            self._clear_returned_signals(binding, messages)
+        return messages
+
+    def _clear_returned_signals(
+        self, binding: Mapping[str, Any], messages: Any
+    ) -> None:
+        if self.signals_dir is None or not isinstance(messages, list):
+            return
+        agent_name = binding["agent_name"]
+        slug = signal_project_slug(
+            binding["project_key"],
+            slug_override=self.project_slug,
+            agentstack_home=self.agentstack_home or (Path.home() / ".agentstack"),
+        )
+        per_message = self.signals_dir / "projects" / slug / "agents" / agent_name
+        for item in messages:
+            msg_id = item.get("id") if isinstance(item, Mapping) else None
+            if type(msg_id) is not int or msg_id <= 0:
+                continue
+            path = per_message / f"{msg_id}.signal"
+            matched = read_matching_signal(
+                path,
+                agent_name=agent_name,
+                expected_project_slug=slug,
+            )
+            if matched is None:
+                continue
+            _metadata, payload = matched
+            if (
+                not isinstance(payload.get("message"), dict)
+                or payload["message"].get("id") != msg_id
+            ):
+                continue
+            try:
+                path.unlink()
+            except OSError:
+                continue
 
     def send_message(
         self,
@@ -1508,6 +1575,9 @@ def serve() -> None:
         snapshots,
         AgentMailClient(transport),
         bootstrap_wait_seconds=config.bootstrap_wait_seconds,
+        signals_dir=getattr(config, "signals_dir", None),
+        project_slug=getattr(config, "project_slug", None),
+        agentstack_home=getattr(config, "agentstack_home", None),
     )
     if config.is_direct:
         proxy.bind_direct(

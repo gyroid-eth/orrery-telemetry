@@ -633,7 +633,7 @@ def _mail_server():
     return {"command": str(_home() / "bin" / "agentstack-gemini-mcp"), "args": []}
 
 
-def _workspace_mcp_snapshot(runtime, state, cwd):
+def _workspace_mcp_snapshot(runtime, state, cwd, *, shared_browsers=None):
     """Only replace the configuration written by this managed workspace."""
     path = _guard_config(cwd).with_name("mcp_config.json")
     raw = child_resume._read_private(path, "Antigravity workspace MCP", child_resume.MAX_STATE_BYTES)
@@ -652,7 +652,7 @@ def _workspace_mcp_snapshot(runtime, state, cwd):
         expected = {"orrery-mail": _mail_server()}
         tools = _tool_selection(plan)["tools"]
         if tools.get("browser_mode") in ("temporary", "personal"):
-            name, definition = child_tools.browser_mcp_for_tools(tools)
+            name, definition = child_tools.browser_mcp_for_tools(tools, shared=shared_browsers)
             expected[name] = definition
         screen = servers.get(child_tools.SCREEN_SERVER)
         generation = plan.get("screen_generation")
@@ -1809,14 +1809,20 @@ def guard(event, cwd, *, runtime, instance=False, standalone=False, worktree=Tru
                 or target == (cwd / TOOL_REFUSAL_RULE).resolve()
                 or target in {(cwd / ".agents" / filename).resolve()
                               for filename in ("hooks.json", "mcp_config.json")}):
-            return {"decision": "deny", "reason": "Edit files only in the child worktree"}
+            reason = "Edit files only in the child worktree"
+            if worktree is not False and not target.is_relative_to(cwd) and not (standalone or shared):
+                reason += ". To edit this folder, ask your parent to relaunch you with worktree: false."
+            return {"decision": "deny", "reason": reason}
         inputs["file_path"] = str(target)
         if instance:
             reservation_target = args[path_key]
     elif name == "run_command":
         workdir = (cwd / Path(args.get("Cwd") or cwd)).resolve()
         if blocked_location(workdir):
-            return {"decision": "deny", "reason": "Run the command inside the child worktree"}
+            reason = "Run the command inside the child worktree"
+            if worktree is not False and not workdir.is_relative_to(cwd) and not (standalone or shared):
+                reason += ". To work in this folder, ask your parent to relaunch you with worktree: false."
+            return {"decision": "deny", "reason": reason}
         if args.get("BypassSandbox") and os.environ.get("AGENTSTACK_CHILD_SANDBOX") == "on":
             return {"decision": "deny", "reason": "Use a sandboxed command inside the child worktree"}
         inputs["command"] = args["CommandLine"]

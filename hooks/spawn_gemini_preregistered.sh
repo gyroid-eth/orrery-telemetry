@@ -358,7 +358,7 @@ agentstack_apply_workspace_context "$WORK_DIR" "$PROJECT_KEY" || exit 1
 WORK_DIR="$AGENTSTACK_PROJECT_WORK_DIR"
 if [[ "$USE_WORKTREE" == true ]]; then
   SOURCE_REPO="$(git -C "$WORK_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
-  [[ -n "$SOURCE_REPO" ]] || { echo "$PROG: Gemini dashboard launch requires a git repository" >&2; exit 1; }
+  [[ -n "$SOURCE_REPO" ]] || { echo "$PROG: Gemini dashboard launch requires a git repository when worktree is enabled (pass --no-worktree to use a plain directory)" >&2; exit 1; }
   BASE_REV="$(git -C "$SOURCE_REPO" rev-parse --verify "${WORKTREE_BASE_REV:-HEAD}^{commit}" 2>/dev/null || true)"
   [[ -n "$BASE_REV" ]] || { echo "$PROG: could not resolve worktree base" >&2; exit 1; }
   mkdir -p "$WORKTREE_ROOT"

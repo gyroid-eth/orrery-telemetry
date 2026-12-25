@@ -10,12 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def bundled():
     header, source = (ROOT / 'dashboard/mobile/conversation_markdown.js').read_bytes().split(b'\n', 1)
-    assert header.startswith(b'// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ fe38205 ')
+    assert header.startswith(b'// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ 136b32d ')
     return source
 
 
 def test_bundled_parser_has_the_reviewed_upstream_digest():
-    assert hashlib.sha256(bundled()).hexdigest() == 'cb159d32ffe02592648d57bc6af140e69aa64f1a82f469964181a03647344f27'
+    assert hashlib.sha256(bundled()).hexdigest() == '0ce78cb9cd50bdee14cbcaf58b5b5f29b59dc75bb537828160adc58deee8643d'
 
 
 def test_bundled_parser_matches_upstream_byte_for_byte():
@@ -25,12 +25,18 @@ def test_bundled_parser_matches_upstream_byte_for_byte():
     assert bundled() == Path(source).read_bytes()
 
 
-def test_bundled_document_helper_matches_the_reviewed_source():
-    header, source = (ROOT / 'dashboard/mobile/conversation_document.js').read_bytes().split(b'\n', 1)
-    assert header.startswith(b'// Source: gyroid-eth/orrery bridge/conversation_document.js @ blob 0c063a2909cac4926d5d6f3cfb0bef92cefa0d6d ')
-    assert hashlib.sha256(source).hexdigest() == '829c7038a811fde8e09267c0f789e9fe3692d1265af47875b9f2e94fe3c16662'
+@pytest.mark.parametrize('name,blob,digest',[
+    ('conversation_document.js','ef45204268b738d38ef30e1fc82ff750927cf0e6',
+     'fb234e1fb5b3ef748301a287cf1bbfd310ce44b441c04e0e6434af01956880d1'),
+    ('conversation_document_quote.js','769e7fe93e3f199f20ff6a56c990e3457f9d8fe7',
+     '0ad090150375cab6f33e1af2395e596ccf0a45e4382e3ca8e2415ee0f0b53e83'),
+])
+def test_bundled_document_helper_matches_the_reviewed_source(name,blob,digest):
+    header, source = (ROOT / 'dashboard/mobile' / name).read_bytes().split(b'\n', 1)
+    assert header.startswith(f'// Source: gyroid-eth/orrery bridge/{name} @ blob {blob} '.encode())
+    assert hashlib.sha256(source).hexdigest() == digest
     upstream = os.environ.get('ORRERY_MARKDOWN_SOURCE')
     if upstream:
-        helper = Path(upstream).with_name('conversation_document.js')
+        helper = Path(upstream).with_name(name)
         if helper.is_file():
             assert source == helper.read_bytes()

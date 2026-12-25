@@ -40,6 +40,8 @@ for platform_definitions in SCHEMAS.values():
     for tool_name, tool_definition in platform_definitions.items():
         if tool_name in _SCHEMA_DATA["outputs"]:
             tool_definition["outputSchema"] = _SCHEMA_DATA["outputs"][tool_name]
+FRAME = {"inputSchema": _SCHEMA_DATA["frameInput"], "outputSchema": _SCHEMA_DATA["outputs"]["click"]}
+SCHEMAS["darwin"]["move_window"]["outputSchema"] = FRAME["outputSchema"]
 HIDDEN_ARGUMENTS = {
     "check_permissions": {"probe_direct_capture"},
     "get_window_state": {"screenshot_out_file", "full_output", "max_dimension"},
@@ -183,6 +185,32 @@ def _text(value):
 
 def _error(message):
     return types.CallToolResult(content=[_text(message)], isError=True)
+
+
+def active_displays():
+    """Read only active display IDs and desktop bounds, never window metadata."""
+    if sys.platform != "darwin":
+        return []
+    import ctypes as c
+
+    class Rect(c.Structure):
+        _fields_ = [(key, c.c_double) for key in ("x", "y", "width", "height")]
+
+    try:
+        cg = c.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cg.CGDisplayBounds.restype = Rect
+        ids, count = (c.c_uint32 * 64)(), c.c_uint32()
+        if cg.CGGetActiveDisplayList(len(ids), ids, c.byref(count)):
+            return []
+        displays = []
+        for display_id in ids[:count.value]:
+            r = cg.CGDisplayBounds(display_id)
+            if r.width > 0 and r.height > 0:
+                displays.append(dict(display_id=display_id, x=r.x, y=r.y,
+                                     width=r.width, height=r.height))
+        return displays
+    except (OSError, AttributeError):
+        return []
 
 
 def driver_platform():
@@ -467,6 +495,8 @@ class Relay:
             else:
                 raise ScreenError("Cua Driver の道具の一覧を確認できません。")
         for name, definition in self.definitions.items():
+            if name == "move_window":
+                name, definition = "set_window_frame", FRAME
             tool = tools.get(name)
             if (tool is None or tool.inputSchema != definition["inputSchema"]
                     or tool.outputSchema != definition.get("outputSchema")):
@@ -488,6 +518,27 @@ class Relay:
             raise ScreenError("この agent の computer use は Off です。")
         if mode == "view" and name in contract.CONTROL_TOOLS:
             raise ScreenError("この agent の computer use は View です。操作には人が Control を選ぶ必要があります。")
+
+    async def _move_window(self, pid, window_id, display_id):
+        result = await self.session.call_tool("list_windows", {"pid": pid})
+        windows = (result.structuredContent or {}).get("windows") or []
+        window = next((w for w in windows if w.get("pid") == pid
+                       and w.get("window_id") == window_id and w.get("layer") == 0), None)
+        if result.isError or not window or not window.get("bounds"):
+            raise ScreenError("対象の窓を確認できません。list_windows で再確認してください。")
+        self._check_mode("move_window", await self.authority.status())
+        display = next((d for d in active_displays() if d["display_id"] == display_id), None)
+        if not display:
+            raise ScreenError("対象の画面がありません。list_windows で再確認してください。")
+        bounds = window["bounds"]
+        frame = dict(pid=pid, window_id=window_id)
+        for axis, size in (("x", "width"), ("y", "height")):
+            frame[size] = bounds[size]
+            frame[axis] = display[axis] + max(0, (display[size] - bounds[size]) // 2)
+        response = await self.session.call_tool("set_window_frame", frame)
+        if response.isError and window.get("on_current_space") is False:
+            return _error("窓が別の Space にあります。その Space を 1 回表示すれば移せます。")
+        return response
 
     async def _dispatch(self, job, stack):
         name = job.name
@@ -533,7 +584,18 @@ class Relay:
             try:
                 outcome = "upstream_error"
                 with anyio.fail_after(self.timeout):
-                    response = await self.session.call_tool(name, args)
+                    if name == "move_window":
+                        response = await self._move_window(**args)
+                    else:
+                        response = await self.session.call_tool(name, args)
+                    if (name == "list_windows" and "move_window" in self.definitions
+                            and not response.isError and "windows" in (response.structuredContent or {})):
+                        displays = active_displays()
+                        response.structuredContent = {"displays": displays, **response.structuredContent}
+                        response.content.insert(0, _text(json.dumps({"displays": displays})))
+            except ScreenError:
+                outcome = "denied"
+                raise
             except Exception as exc:
                 outcome = "upstream_error"
                 await self._stop(stack, self.diagnostics.message("call", exc))
@@ -573,7 +635,9 @@ class ScreenServer(FastMCP):
                         pass
 
         super().__init__(contract.SERVER, lifespan=lifespan, strict_input_validation=False)
-        for name in contract.TOOLS:
+        for name in (*contract.VIEW_TOOLS, *contract.CONTROL_TOOLS):
+            if name not in relay.definitions:
+                continue
             definition = relay.definitions[name]
             self.add_tool(Tool(
                 name=name, description=definition["description"],

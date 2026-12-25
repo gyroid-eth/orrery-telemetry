@@ -71,7 +71,10 @@ os.execv({tmux!r},[{tmux!r},*sys.argv[1:]])
             path.write_text(json.dumps({'message':{'id':number,'from':'FixtureSender','subject':'fixture'}}))
             return path
         def run():
-            result=subprocess.run(['/bin/bash',str(runner)],env=env,capture_output=True,text=True,timeout=60)
+            run_env = {**env}
+            if "AGENTSTACK_CODEX_APP_RUNTIME_DIR" in os.environ:
+                run_env["AGENTSTACK_CODEX_APP_RUNTIME_DIR"] = os.environ["AGENTSTACK_CODEX_APP_RUNTIME_DIR"]
+            result=subprocess.run(['/bin/bash',str(runner)],env=run_env,capture_output=True,text=True,timeout=60)
             assert result.returncode==0,result.stdout+result.stderr
             return result
         try:
@@ -369,3 +372,219 @@ def test_a_line_break_in_the_subject_does_not_stop_delivery(watcher, subject):
     assert not pending.exists(), output
     text = json.loads(received.read_text())
     assert 'first' in text and 'second' in text and 'whole body' in text
+
+
+def _write_codex_app_binding(app_runtime, agent_name="AppAgent", project_key="/fixture"):
+    sys.path.insert(0, str(ROOT / "integrations" / "codex_app" / "src"))
+    from agentstack_codex_app.identity_store import IdentityStore, build_binding
+
+    identities = IdentityStore(app_runtime / "identity")
+    binding = identities.save(
+        build_binding(
+            session_id=f"session-{agent_name}",
+            agent_id=None,
+            agent_name=agent_name,
+            project_key=project_key,
+            now="2026-12-25T00:00:00Z",
+        )
+    )
+    identities.store_owner_token(binding["external_id"], "owner-token")
+    return next(identities.bindings_dir.glob("*.json"))
+
+
+def _start_fake_bridge_socket(app_runtime):
+    import socket, threading
+    app_runtime.mkdir(parents=True, exist_ok=True)
+    sock_path = app_runtime / "bridge.sock"
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(os.fspath(sock_path))
+    srv.listen(4)
+    srv.settimeout(0.2)
+    stop = threading.Event()
+
+    def serve():
+        while not stop.is_set():
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            conn.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+
+    def close():
+        stop.set()
+        srv.close()
+        thread.join(timeout=2)
+
+    return close
+
+
+@pytest.mark.parametrize("bridge_up", [True, False])
+def test_codex_app_signal_survives_watcher_before_bridge(watcher, bridge_up, monkeypatch):
+    signal, run, runtime, _failure, _tmux = watcher
+    with tempfile.TemporaryDirectory(prefix="ocab-", dir="/tmp") as app_dir:
+        app_runtime = Path(app_dir)
+        monkeypatch.setenv("AGENTSTACK_CODEX_APP_RUNTIME_DIR", str(app_runtime))
+        binding_path = _write_codex_app_binding(app_runtime, "AppAgent", "/fixture")
+        close_sock = _start_fake_bridge_socket(app_runtime) if bridge_up else (lambda: None)
+        try:
+            pending = signal("AppAgent", 42)
+            pending.write_text(json.dumps({
+                "project": "fixture",
+                "agent": "AppAgent",
+                "message": {"id": 42, "from": "FixtureSender", "subject": "wake"},
+            }))
+            output = run().stdout
+            assert pending.exists(), output
+            state = json.loads((runtime / "notify-state.json").read_text())
+            entry = state["AppAgent:42"]
+            if bridge_up:
+                assert entry["last_result"] == "codex_app_bridge"
+                assert entry.get("terminal") is True
+                # Watcher hands off once and does not re-process the kept signal.
+                second_output = run().stdout
+                assert "AppAgent" not in second_output
+                sys.path.insert(0, str(ROOT / "integrations" / "codex_app" / "src"))
+                from agentstack_codex_app.wake import read_signal_messages
+                msgs = read_signal_messages(pending.parents[4], "fixture", "AppAgent")
+                assert [m.message_id for m in msgs] == [42]
+            else:
+                assert entry["last_result"] == "codex_app_bridge_stopped"
+                assert entry.get("terminal") is not True
+                assert "Codex App Bridge is not running" in output
+                # When the Bridge returns, the retained signal is readable.
+                close_sock = _start_fake_bridge_socket(app_runtime)
+                sys.path.insert(0, str(ROOT / "integrations" / "codex_app" / "src"))
+                from agentstack_codex_app.wake import read_signal_messages
+                msgs = read_signal_messages(pending.parents[4], "fixture", "AppAgent")
+                assert [m.message_id for m in msgs] == [42]
+        finally:
+            close_sock()
+        # Once the binding is retired/removed, the watcher discards the signal normally.
+        binding_path.unlink()
+        if bridge_up:
+            pending = signal("AppAgent", 43)
+            run()
+            assert not pending.exists()
+            state = json.loads((runtime / "notify-state.json").read_text())
+            assert state["AppAgent:43"]["last_result"] == "session_not_found"
+
+
+@pytest.mark.parametrize("binding_project_key", ["/fixture", "/legacy/workspace"])
+def test_codex_app_mail_wake_end_to_end(watcher, monkeypatch, binding_project_key):
+    """Real IdentityStore + emit_notification_signal -> watcher -> WakeCoordinator -> 1 wake & removed."""
+    import asyncio
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    sys.path.insert(0, str(ROOT / "integrations" / "codex_app" / "src"))
+    sys.path.insert(0, str(ROOT / "packages" / "agentstack_mail" / "src"))
+    from agentstack_codex_app.daemon import _project_slug
+    from agentstack_codex_app.delivery import DeliveryManager
+    from agentstack_codex_app.identity_store import IdentityStore, build_binding
+    from agentstack_codex_app.snapshot import SnapshotStore, runtime_record
+    from agentstack_codex_app.wake import WakeCoordinator, WakePolicy
+    from agentstack_mail.storage import emit_notification_signal
+    from agentstack_mail.utils import slugify
+
+    _signal, run, runtime, _failure, _tmux = watcher
+    signals_dir = runtime.parent / "mail" / "signals"
+    with tempfile.TemporaryDirectory(prefix="ocab-", dir="/tmp") as app_dir:
+        app_runtime = Path(app_dir)
+        monkeypatch.setenv("AGENTSTACK_CODEX_APP_RUNTIME_DIR", str(app_runtime))
+        identities = IdentityStore(app_runtime / "identity")
+        binding = identities.save(
+            build_binding(
+                session_id="session-AppAgent",
+                agent_id=None,
+                agent_name="AppAgent",
+                project_key=binding_project_key,
+                now="2026-12-25T00:00:00Z",
+            )
+        )
+        identities.store_owner_token(binding["external_id"], "owner-token")
+        snapshots = SnapshotStore(app_runtime / "snapshot.json")
+        snapshots.upsert(
+            runtime_record(
+                binding,
+                {"cwd": "/fixture", "model": "gpt-example"},
+                state="waiting",
+                last_seen_at="2026-12-25T00:00:00Z",
+            )
+        )
+        close_sock = _start_fake_bridge_socket(app_runtime)
+        try:
+            proj_slug = slugify("/fixture")
+            mail_settings = SimpleNamespace(
+                notifications=SimpleNamespace(
+                    enabled=True,
+                    debounce_ms=0,
+                    signals_dir=str(signals_dir),
+                    include_metadata=True,
+                )
+            )
+            emitted = asyncio.run(
+                emit_notification_signal(
+                    mail_settings,
+                    proj_slug,
+                    "AppAgent",
+                    {"id": 45, "from": "FixtureSender", "subject": "wake", "importance": "normal"},
+                )
+            )
+            assert emitted is True
+            pending = signals_dir / "projects" / proj_slug / "agents" / "AppAgent" / "45.signal"
+            assert pending.exists()
+            output = run().stdout
+            assert pending.exists(), output
+            state = json.loads((runtime / "notify-state.json").read_text())
+            assert state["AppAgent:45"]["last_result"] == "codex_app_bridge"
+            assert state["AppAgent:45"].get("terminal") is True
+
+            wake_calls = []
+
+            class FakeProcess:
+                def poll(self):
+                    return 0
+
+                def wait(self, timeout=None):
+                    return 0
+
+                def terminate(self):
+                    pass
+
+                def diagnostic_tail(self):
+                    return ""
+
+            class FakeAdapter:
+                def start(self, session_id, messages, *, cwd=None):
+                    wake_calls.append((session_id, [m.message_id for m in messages], cwd))
+                    return FakeProcess()
+
+            delivery = DeliveryManager(
+                app_runtime / "delivery.sqlite3",
+                clock=lambda: datetime(2026, 12, 25, 0, 1, tzinfo=timezone.utc),
+            )
+            # Mirror BridgeDaemon._new_wake_coordinator(): in instance scope,
+            # legacy bindings still read signals from the canonical project slug.
+            canonical = "/fixture" if binding_project_key != "/fixture" else None
+            coordinator = WakeCoordinator(
+                delivery,
+                identities,
+                snapshots,
+                FakeAdapter(),
+                signals_dir=signals_dir,
+                project_slug=lambda pk: _project_slug(canonical or pk),
+                policy=WakePolicy(coalesce_seconds=0),
+                monotonic=lambda: 10.0,
+            )
+            coordinator.tick(identities.list_bindings())
+            assert wake_calls == [("session-AppAgent", [45], binding_project_key)]
+            coordinator.tick(identities.list_bindings())
+            assert not pending.exists()
+            assert wake_calls == [("session-AppAgent", [45], binding_project_key)]
+        finally:
+            close_sock()

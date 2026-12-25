@@ -87,7 +87,7 @@ Use `POST /api/spawn` for every parent and child harness. The API registers the 
 - Select `provider: "claude"` with `harness: "claude-code"` or `provider: "codex"` with `harness: "codex-cli"`. DeepSeek, Local (Strata) and OpenCode Go use the exact connection ID with dsh or Hermes (`hermes`).
 - Reuse the `/api/spawn-names` response from section 2 even if a requested tool is unavailable. Use a formal catalog model ID (string or row ID), and a model or provider harness with `available: true`. Report unavailable reasons. Clarify ambiguous choices. Scope optional exports to one launch and copy `DELEGATE_URL_INDEX` and `DELEGATE_URL_KEY` from that row only for dynamic Local.
 - Set `AGENT_NAME` to your verified Mail identity. If unset, use bound `runtime_status`. Stop if unresolved. Export `AGENT_NAME`, `DELEGATE_PROVIDER`, `DELEGATE_MODEL`, `DELEGATE_HARNESS`, `DELEGATE_TASK_FILE`, `DELEGATE_ROLE`, `DELEGATE_BROWSER`, `DELEGATE_COMPUTER`. Run in the parent directory or set an existing absolute `DELEGATE_DIR`. Set `DELEGATE_GROUP` and `DELEGATE_EFFORT` when applicable. If annotations are disabled, keep the role in the task and remove role/group from JSON.
-- For Antigravity set provider `gemini`, omit harness, supply required effort and `DELEGATE_RESOURCES` as comma-separated repository-relative paths. The launcher creates a worktree and holds reservations. Browser Off omits browser_mode to preserve existing MCP. Keep agy unmodified, never read or reuse OAuth credentials outside its runtime or use it as a model relay. See `docs/antigravity.md#gemini-consumer-terms`.
+- For Antigravity set provider `gemini`, omit harness, supply required effort and `DELEGATE_RESOURCES` as comma-separated paths (`DELEGATE_DIR`-relative). The default `worktree: true` creates a worktree (git repository required) and holds reservations. For a plain non-git folder, set `DELEGATE_WORKTREE=false`: the child runs directly in `DELEGATE_DIR`, and when `AGENTSTACK_CHILD_SANDBOX=off` it can also edit outside declared `DELEGATE_RESOURCES` (protected roots, `.git`, and managed hook/MCP files stay protected). Browser Off omits browser_mode to preserve existing MCP. Keep agy unmodified, never read or reuse OAuth credentials outside its runtime or use it as a model relay. See `docs/antigravity.md#gemini-consumer-terms`.
 - For personal set `DELEGATE_PERSONAL_BROWSER` to `browser.personal.id` when present. Set `DELEGATE_EGO_AUTH` to public/login or use an exact `DELEGATE_EGO_PROFILE`. Multiple login choices require an explicit ID.
 - Add selected `name`, `worktree`, `worktree_base`, `base`, supported `helper_model` or native `web_search` (exa/searxng) to payload before writing. Preserve requested tools. Never send attempt_id or legacy managed task/scope fields. See `docs/api.md`. Use quoted input and 0600 files.
 
@@ -112,12 +112,14 @@ Use `POST /api/spawn` for every parent and child harness. The API registers the 
   python3 - "$request_file" "$DELEGATE_PROVIDER" "${DELEGATE_HARNESS:-}" \
     "$DELEGATE_MODEL" "$DELEGATE_ROLE" "${DELEGATE_GROUP:-}" "$DELEGATE_DIR" "$DELEGATE_TASK_FILE" \
     "${DELEGATE_URL_INDEX:-}" "${DELEGATE_URL_KEY:-}" \
-    "${DELEGATE_EFFORT:-}" "${DELEGATE_RESOURCES:-}" \
+    "${DELEGATE_EFFORT:-}" "${DELEGATE_RESOURCES:-}" "${DELEGATE_WORKTREE:-}" \
     "$DELEGATE_BROWSER" "$DELEGATE_COMPUTER" "${DELEGATE_PERSONAL_BROWSER:-}" \
     "${DELEGATE_EGO_AUTH:-}" "${DELEGATE_EGO_PROFILE:-}" <<'PY'
 import json, os, pathlib, sys
 (output, provider, harness, model, role, group, directory, task_file, url_index, url_key,
- effort, resources, browser, computer, personal_browser, ego_auth, ego_profile) = sys.argv[1:]
+ effort, resources, worktree, browser, computer, personal_browser, ego_auth, ego_profile) = sys.argv[1:]
+if worktree not in ("", "true", "false"):
+    raise SystemExit("DELEGATE_WORKTREE must be true or false")
 if browser not in ("off", "temporary", "personal", "ego") or computer not in ("off", "view", "control"):
     raise SystemExit("Choose a Browser and Computer use mode from the catalog")
 tools = {}
@@ -143,7 +145,7 @@ payload = {"provider": provider, "model": model,
 if group:
     payload["group"] = group
 if provider == "gemini":
-    payload.update(resources=resources, worktree=True)
+    payload.update(resources=resources, worktree=(worktree != "false"))
 else:
     payload["harness"] = harness
 if effort:
@@ -197,4 +199,4 @@ Prefer automatic compaction. Only consider manual `/compact` at a saved, idle bo
 6. Release your reservations.
 7. Report the verified outcome to the user. Call `show_files` for reports, figures and screenshots. Preserve uncertainty, partial results and skipped checks.
 
-Reuse the same child for related work via `send_message` while context permits. Send paths and a short summary, keep long instructions in an accessible file. When truly done, POST `/api/exit` with `{"session":"<child_name>"}` only for your explicitly identified child and confirm its state. Leave retirement to cleanup.
+Reuse the same child for related work via `send_message` while context permits. Send paths and a short summary, keep long instructions in an accessible file. When truly done, POST `/api/exit` with `{"session":"<child_name>","after_turn":true}` only for your explicitly identified child and confirm its state. `booked:true` means it closes by itself after its present turn. Leave retirement to cleanup.

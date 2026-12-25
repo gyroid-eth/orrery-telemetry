@@ -815,13 +815,17 @@ def codex_composer_footer(suffix, prompt, *, frame_width=0):
     return None
 
 
-def codex_composer_frame_width(rows, index, fenced_rows):
-    """Use matching native input borders as evidence and as the footer width."""
+def codex_composer_frame(rows, index, fenced_rows):
+    """Width of the matching native input borders around a prompt, and the row after the box."""
     top = rows[index - 1].rstrip() if index else ""
-    if (index and index - 1 not in fenced_rows and index + 1 < len(rows)
-            and re.fullmatch(r"─{8,}", top) and rows[index + 1].rstrip() == top):
-        return len(top)
-    return 0
+    if index and index - 1 not in fenced_rows and re.fullmatch(r"─{8,}", top):
+        for end in range(index + 1, len(rows)):
+            row = rows[end].rstrip()
+            if row == top:
+                return len(top), end + 1
+            if row and not row.startswith("  "):  # A draft's own rows are indented.
+                break
+    return 0, index + 1
 
 
 def codex_model_effort(text):
@@ -832,11 +836,8 @@ def codex_model_effort(text):
     for index in range(len(rows) - 1, first - 1, -1):
         prompt = re.fullmatch(r"[›»](?:\s+(.*))?", rows[index].rstrip())
         if index not in fenced and prompt and not _NUMBERED_OPTION_RE.match(prompt[1] or ""):
-            suffix = rows[index + 1:]
-            frame_width = codex_composer_frame_width(rows, index, fenced)
-            if frame_width:
-                suffix = suffix[1:]
-            footer = codex_composer_footer(suffix, prompt[1], frame_width=frame_width)
+            frame_width, below = codex_composer_frame(rows, index, fenced)
+            footer = codex_composer_footer(rows[below:], prompt[1], frame_width=frame_width)
             if footer:
                 return footer.model, footer.effort
             break

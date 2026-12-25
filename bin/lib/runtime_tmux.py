@@ -391,6 +391,8 @@ EXIT_APPROVAL_WAITING = (
 EXIT_INPUT_REFUSALS = (EXIT_INPUT_UNCONFIRMED, EXIT_VIEW_OPEN, EXIT_DRAFT_PRESENT, EXIT_APPROVAL_WAITING)
 EXIT_COMMAND_UNCONFIRMED = (
     "Cannot confirm /exit in the agent input. Check the terminal before trying Exit again.")
+EXIT_AGENT_WORKING = "The agent is working. Wait for its input prompt and try Exit again."
+EXIT_INPUT_BUSY = "The agent input is in use. Try Exit again."
 EXIT_NEEDS_TMUX_38 = (
     "Exit needs tmux 3.8 or later for Claude Code, Codex, Hermes, and Antigravity. "
     "Update tmux and restart its server, or close the agent from its terminal.")
@@ -482,6 +484,23 @@ def exit_input_diagnostic(view, plain, modal_activity, *, state=None):
     return None
 
 
+def terminal_exit_state(command, pane, activity):
+    """Read the pane once: ready, working, waiting, draft or unknown. Sends nothing."""
+    submission = module_api('pane_submission')
+    seen = []
+    view = submission['capture'](command, pane, on_frame=lambda _metadata, lines: seen.extend(lines))
+    plain = [submission['SGR'].sub('', line) for line in seen]
+    state = activity('\n'.join(plain))
+    if state in ('ask', 'question') or module_api('terminal_state')['current_modal_activity'](
+            [submission['OSC8'].sub('', line) for line in plain]):
+        return 'waiting'
+    if view is None or not view.editor:
+        return 'unknown'
+    if not view.empty:
+        return 'draft'
+    return 'working' if view.running or state == 'work' else 'ready'
+
+
 def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=None, on_refusal=None,
                          on_submit_key=None):
     """Authorize the submission key before dispatch and report a proven guard refusal."""
@@ -493,9 +512,10 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
     last_view_has_generation = last_view_editor = None
     refused_has_generation = refused_editor = None
     last_diagnostic = refused_diagnostic = None
+    guard = None
 
     def guarded_command(*args, **kwargs):
-        nonlocal entered, running, last_capture
+        nonlocal entered, running, last_capture, guard
         nonlocal last_view_has_generation, last_view_editor, last_diagnostic
         if args[0] == 'display-message':
             last_capture = None
@@ -542,6 +562,7 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
             refused = terminal_exit_guard(
                 view, plain, activity=activity, modal_activity=modal_activity,
                 interrupt_key=interrupt_key, prepared=prepared, running=running, state=state)
+            guard = refused
             if refused:
                 return subprocess.CompletedProcess(args, 1, '', '')
         return result
@@ -594,16 +615,18 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
     if entered:
         return None, interrupted
     if on_refusal:
-        on_refusal(reason, refused_capture)
+        # The submission only sees a failed capture. Record why it was withheld.
+        on_refusal(guard if reason == 'input_not_found' and guard in {'agent-working', 'agent-waiting', 'modal-open'}
+                   else reason, refused_capture)
     if status == 'unknown':
         return EXIT_COMMAND_UNCONFIRMED, interrupted
     if reason == 'pane_locked':
-        return "The agent input is in use. Try Exit again.", interrupted
+        return EXIT_INPUT_BUSY, interrupted
     if (status == 'refused' and reason in {'input_not_found', 'editor_not_empty', 'editor_waiting'}
             and refused_diagnostic and (explained := refused_diagnostic())):
         return explained, interrupted
     if running:
-        return "The agent is working. Wait for its input prompt and try Exit again.", interrupted
+        return EXIT_AGENT_WORKING, interrupted
     if (reason == 'completion_generation_unavailable'
             and refused_has_generation is False
             and refused_editor in {'agy', 'claude', 'codex', 'hermes'}):

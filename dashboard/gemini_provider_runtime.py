@@ -74,7 +74,8 @@ _CLI_CATALOG_RETRY = 5
 _CLI_CATALOG_STALE = 24 * 60 * 60  # Never show a list that was last confirmed longer ago.
 _CLI_CATALOG_MAX_BYTES = 64 * 1024
 _CLI_CATALOG_MAX_MODELS = 128
-_CLI_CATALOG_LOCK = threading.Lock()
+_CLI_CATALOG_LOCK = threading.Lock()  # Never held while the CLI runs: every roster row reads the catalog.
+_CLI_CATALOG_FIRST_READ = threading.Lock()  # One process for all callers that need the first list.
 # Binary identity, next read, models, and when the CLI last confirmed them.
 _CLI_CATALOG_CACHE: tuple[tuple[str, int, int], float, tuple[str, ...], float] | None = None
 
@@ -155,19 +156,22 @@ def _discover_models() -> tuple[str, ...]:
         return ()
     key = (binary, info.st_mtime_ns, info.st_size)
     global _CLI_CATALOG_CACHE
-    with _CLI_CATALOG_LOCK:
-        now = time.monotonic()
-        cached = _CLI_CATALOG_CACHE
-        if cached is not None and cached[0] == key and now < cached[1]:
-            return cached[2]
-        if cached is not None and cached[0] == key and cached[2] and now - cached[3] < _CLI_CATALOG_STALE:
-            # The CLI takes seconds: answer with the last list and read the next one
-            # behind it. The moved time keeps later callers from starting another.
-            _CLI_CATALOG_CACHE = (key, now + _CLI_CATALOG_TIMEOUT + _CLI_CATALOG_RETRY, *cached[2:])
-            threading.Thread(target=_refresh_models, args=(binary, key), name="agy-models", daemon=True).start()
-            return cached[2]
-        _CLI_CATALOG_CACHE = _catalog_entry(key, _cli_models(binary), None)
-        return _CLI_CATALOG_CACHE[2]
+    with _CLI_CATALOG_FIRST_READ:
+        with _CLI_CATALOG_LOCK:
+            now = time.monotonic()
+            cached = _CLI_CATALOG_CACHE
+            if cached is not None and cached[0] == key and now < cached[1]:
+                return cached[2]
+            if cached is not None and cached[0] == key and cached[2] and now - cached[3] < _CLI_CATALOG_STALE:
+                # The CLI takes seconds: answer with the last list and read the next one
+                # behind it. The moved time keeps later callers from starting another.
+                _CLI_CATALOG_CACHE = (key, now + _CLI_CATALOG_TIMEOUT + _CLI_CATALOG_RETRY, *cached[2:])
+                threading.Thread(target=_refresh_models, args=(binary, key), name="agy-models", daemon=True).start()
+                return cached[2]
+        entry = _catalog_entry(key, _cli_models(binary), None)
+        with _CLI_CATALOG_LOCK:
+            _CLI_CATALOG_CACHE = entry
+        return entry[2]
 
 
 def _catalog_entry(key, discovered, last):
@@ -245,6 +249,11 @@ def _cached_models() -> tuple[str, ...]:
     with _CLI_CATALOG_LOCK:
         cached = _CLI_CATALOG_CACHE
         return cached[2] if cached is not None else ()
+
+
+def known_models() -> tuple[str, ...]:
+    """The models that model_efforts_for answers from now. Empty until the CLI has answered once."""
+    return tuple(_override_models()) or _cached_models()
 
 
 def model_efforts_for(model: str | None = None, *, discover: bool = False) -> tuple[str, ...]:
@@ -766,7 +775,10 @@ def _preflight(base: Any, request: dict, resources: str) -> tuple[dict, str]:
             return {}, f"worktree base must not start with '-': {base_rev}"
         source_repo = _git(git, "-C", work_dir, "rev-parse", "--show-toplevel")
         if not source_repo:
-            return {}, "provider gemini requires a git repository"
+            return {}, (
+                "provider gemini requires a git repository when worktree is enabled "
+                "(set worktree=false to use a plain directory)"
+            )
         if not _git(git, "-C", source_repo, "rev-parse", "--verify", "--quiet",
                     f"{base_rev}^{{commit}}"):
             return {}, f"could not resolve worktree base for provider gemini: {base_rev}"

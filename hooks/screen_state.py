@@ -19,10 +19,16 @@ from urllib.parse import urlsplit
 
 SERVER = "orrery-screen"
 VIEW_TOOLS = ("check_permissions", "list_apps", "list_windows", "get_window_state")
-TOOLS = (
-    *VIEW_TOOLS,
-    "launch_app", "click", "type_text", "press_key", "hotkey", "scroll", "set_value", "invoke_menu",
-)
+def tools_for_platform(platform=None):
+    platform = sys.platform if platform is None else platform
+    return (
+        *VIEW_TOOLS,
+        "launch_app", "click", "type_text", "press_key", "hotkey", "scroll", "set_value", "invoke_menu",
+        *(("move_window",) if platform == "darwin" else ()),
+    )
+
+
+TOOLS = tools_for_platform()
 MODES = ("off", "view", "control")
 TARGET = ("project", "runtime", "agent", "generation")
 OPERATIONS = ("ok", "denied", "upstream_error")

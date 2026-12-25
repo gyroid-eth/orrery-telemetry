@@ -320,3 +320,178 @@ def test_hermes_status_excludes_busy_prompt(row, expected):
 ])
 def test_agy_running_matches_spinners_tool_rows_and_footer(above, tail, menu, expected):
     assert core.agy_running(above, tail, menu=menu) is expected
+
+
+@pytest.mark.parametrize("row,line,expected", [
+    ("• Working (3s • esc to interrupt)", "\x1b[2m(3s • esc to interrupt)\x1b[0m", True),
+    ("• Reconnecting... 3/5 (12s • esc to interrupt)", "\x1b[0;2m(12s • esc to interrupt)\x1b[0m", True),
+    ("• Working (3s • esc to interrupt)", "• Working (3s • esc to interrupt)", True),
+    ("• Compacting context (1m 2s • esc to interrupt)", "• Compacting context (1m 2s • esc to interrupt)", True),
+    ("• Reconnecting... 3/5 (12s • esc to interrupt)", "• Reconnecting... 3/5 (12s • esc to interrupt)", False),
+    ("  • Working (3s • esc to interrupt)", "\x1b[2m(3s • esc to interrupt)\x1b[0m", False),
+])
+def test_codex_status_running_preserves_dim_and_colorless_rules(row, line, expected):
+    assert core.codex_status_running([row], [line]) is expected
+
+
+@pytest.mark.parametrize("editor,exe,argv,expected", [
+    ("claude", "claude", [], True),
+    ("codex", "codex-aarch64-unknown-linux-gnu", [], True),
+    ("dsh", "node-mainthread", ["node", "/opt/node_modules/@deepseek-ai/dsh/lib/bin.js"], True),
+    ("dsh", "other-mainthread", ["node", "/opt/node_modules/@deepseek-ai/dsh/lib/bin.js"], False),
+    ("hermes", "python3.12", ["python3", "-m", "hermes_cli.main"], True),
+    ("agy", "node", ["node", "/opt/bin/gemini"], True),
+])
+def test_core_editor_process_identifies_five_harnesses(monkeypatch, editor, exe, argv, expected):
+    monkeypatch.setattr(core, "process_argv", lambda pid: argv)
+    assert core.editor_process(editor, 200, exe, claude_version_match=lambda *_: False) is expected
+
+
+def test_core_editor_process_delegates_claude_version_check(monkeypatch):
+    seen = []
+    monkeypatch.setattr(core, "process_argv", lambda pid: (_ for _ in ()).throw(AssertionError("should not read argv")))
+    assert core.editor_process("claude", 200, "2.1.358", claude_version_match=lambda pid, ver: seen.append((pid, ver)) or True)
+    assert seen == [(200, "2.1.358")]
+    assert not core.editor_process("claude", 200, "2.1.358", claude_version_match=lambda pid, ver: False)
+
+
+def test_core_foreground_group_candidates_filters_descendants(monkeypatch):
+    table = (
+        "200 1 200 200 pts/3 Ss bash\n"
+        "201 200 200 200 pts/3 S+ node-mainthread\n"
+        "202 200 202 200 pts/3 S background\n"
+        "203 200 200 200 pts/3 T stopped\n"
+        "204 999 200 200 pts/3 S+ unrelated\n"
+    )
+    monkeypatch.setattr(core, "process_columns", lambda *args: table)
+    assert list(core.foreground_group_candidates(200)) == [(201, "pts/3", "node-mainthread")]
+    assert list(core.foreground_group_candidates(200, terminal="pts/4")) == []
+
+
+def _hermes_picker_screen(title, hint, choices, *, compact=False, with_status=False, claude_footer=False,
+                          prompt="❯ \x1b[3mTurn these notes into a to-do list\x1b[0m",
+                          clipped_bottom=False, zero_dash_title=False, selected_index=0):
+    width = 68
+    if zero_dash_title:
+        top = f"╭─ {title} ╮"
+    else:
+        top = f"╭─ {title} " + "─" * max(2, width - len(title) - 5) + "╮"
+    bot = "╰" + "─" * (width - 2) + "╯"
+    body = ["│" + " " * (width - 2) + "│", f"│ {hint:<{width - 4}} │", "│" + " " * (width - 2) + "│"]
+    for idx, label in enumerate(choices):
+        prefix = "❯ " if idx == selected_index else "  "
+        body.append(f"│ {prefix}{label:<{width - 6}} │")
+    if not clipped_bottom:
+        body.append("│" + " " * (width - 2) + "│")
+    rule = "─" * (56 if compact else 80)
+    lines = [top, *body] if clipped_bottom else [top, *body, bot]
+    if with_status:
+        lines.append(" ☤ deepseek-flash │ ~16.5K/1M │ [░░░░░░░░░░] ~2%")
+    elif not clipped_bottom:
+        lines.extend(["", ""])
+    lines.extend([rule, prompt])
+    if not compact:
+        lines.append(rule)
+    if claude_footer:
+        lines.append("  ⏵⏵ auto mode on (shift+tab to cycle)")
+    return lines
+
+
+@pytest.mark.parametrize("title,hint,choices,compact,expected", [
+    ("⚙ Model Picker — Select Provider", "Current: deepseek-flash on Custom endpoint",
+     ["custom-provider (2 models)  ← current", "Other provider (4 models)", "Cancel"], False, ("hermes", "/model")),
+    ("⚙ Model Picker — custom-provider", "Select a model (2 models)",
+     ["deepseek-flash", "← Back", "Cancel"], False, ("hermes", "/model")),
+    ("⚙ Model Picker — Reasoning effort for deepseek-flash", "Choose reasoning effort",
+     ["high  ← current", "medium", "← Back", "Cancel"], False, ("hermes", "/model")),
+    ("⚙ モデルピッカー — プロバイダーを選択", "現在: Custom の deepseek-flash",
+     ["custom-provider (2 モデル)  ← 現在", "キャンセル"], False, ("hermes", "/model")),
+    ("⚙ Model Picker — Select Provider", "Current: deepseek-flash on Custom endpoint",
+     ["custom-provider (2 models)  ← current", "Cancel"], True, ("hermes", "/model")),
+    ("⚙ Command Palette", "Type to filter 40 commands — ↑/↓ then Enter inserts, Esc cancels",
+     ["/model  —  Switch model", "/help  —  Show help"], False, ("hermes", "palette")),
+    ("⚙ コマンドパレット", "入力して 40 件のコマンドを絞り込み",
+     ["/model  —  モデル切替"], False, ("hermes", "palette")),
+    ("cli.tui.picker_title_provider", "cli.tui.picker_current_hint",
+     ["cli.tui.picker_provider_row_one", "cli.shared.cancel"], False, ("hermes", "/model")),
+])
+def test_hermes_scroll_list_panels_are_detected_as_slash_views(title, hint, choices, compact, expected):
+    lines = _hermes_picker_screen(title, hint, choices, compact=compact)
+    plain = [core.SGR.sub("", row) for row in lines]
+    assert core._slash_view(plain) == expected
+
+
+@pytest.mark.parametrize("title,choices,kwargs,expected", [
+    # Tall terminal (47+ rows): panel exceeds 40 body rows between borders.
+    ("⚙ Command Palette", [f"/cmd-{i:02d}  —  Description {i}" for i in range(44)], {}, ("hermes", "palette")),
+    ("⚙ Model Picker — OpenRouter", [f"provider/model-{i:02d}" for i in range(44)], {}, ("hermes", "/model")),
+    # Opened while Hermes is working: ☤ ❯ (wide) or ☤ (compact).
+    ("⚙ Command Palette", ["/model  —  Switch model", "/help  —  Show help"],
+     {"prompt": "☤ ❯ \x1b[3mmsg=queue · /queue · /bg · /steer · Ctrl+C cancel\x1b[0m"}, ("hermes", "palette")),
+    ("⚙ Model Picker — Select Provider", ["custom-provider", "Cancel"],
+     {"prompt": "☤ ❯ \x1b[3mmsg=queue · /queue · /bg · /steer · Ctrl+C cancel\x1b[0m"}, ("hermes", "/model")),
+    ("⚙ Command Palette", ["/model  —  Switch model", "/help  —  Show help"],
+     {"compact": True, "prompt": "☤ "}, ("hermes", "palette")),
+    # Non-default profile prepends profile name before ❯.
+    ("⚙ Model Picker — Select Provider", ["custom-provider", "Cancel"],
+     {"prompt": "coder ❯ \x1b[3mTurn these notes into a to-do list\x1b[0m"}, ("hermes", "/model")),
+    ("⚙ Command Palette", ["/model  —  Switch model", "/help  —  Show help"],
+     {"compact": True, "prompt": "work-1.2 ❯ "}, ("hermes", "palette")),
+    # Wrapped descriptions clip the bottom border ╰───╯ off a short terminal.
+    ("⚙ Command Palette", ["/model  —  Switch model", "    wrapped description line"],
+     {"clipped_bottom": True}, ("hermes", "palette")),
+    ("⚙ Command Palette", ["/cmd-01  —  First wrapped line", "    second wrapped line"],
+     {"clipped_bottom": True, "selected_index": -1}, ("hermes", "palette")),
+    # Narrow terminal where box_width - len(title) - 3 == 0 leaves zero dashes before ╮.
+    ("⚙ Model Picker — OpenRouter", ["deepseek-flash", "Cancel"],
+     {"zero_dash_title": True}, ("hermes", "/model")),
+])
+def test_hermes_picker_edge_cases_are_detected_as_slash_views(title, choices, kwargs, expected):
+    lines = _hermes_picker_screen(title, "Hint row", choices, **kwargs)
+    plain = [core.SGR.sub("", row) for row in lines]
+    assert core._slash_view(plain) == expected
+
+
+def test_hermes_picker_box_in_prose_or_claude_is_not_a_slash_view():
+    title = "⚙ Model Picker — Select Provider"
+    hint = "Current: deepseek-flash on Custom endpoint"
+    choices = ["custom-provider (2 models)  ← current", "Cancel"]
+    # Normal Hermes chat has the ☤ status bar between scrollback prose and the composer rule.
+    hermes_prose = [core.SGR.sub("", r) for r in _hermes_picker_screen(title, hint, choices, with_status=True)]
+    assert core._slash_view(hermes_prose) is None
+    # Clipped box in normal Hermes prose still sits above the ☤ status bar.
+    clipped_prose = [core.SGR.sub("", r) for r in _hermes_picker_screen(
+        title, hint, choices, with_status=True, clipped_bottom=True)]
+    assert core._slash_view(clipped_prose) is None
+    # Claude Code chat has its mode/status footer below the lower composer rule.
+    claude_prose = [core.SGR.sub("", r) for r in _hermes_picker_screen(title, hint, choices, claude_footer=True)]
+    assert core._slash_view(claude_prose) is None
+    # Non-Hermes / special-state prompts (dsh │ ❯, Hermes approval ⚠ ❯) do not match.
+    for prompt in ("│ ❯ ", "⌸ ❯ ", "⚠ ❯ ", "? ❯ ", "🔐 ❯ ", "⚙ ❯ "):
+        other = [core.SGR.sub("", r) for r in _hermes_picker_screen(title, hint, choices, prompt=prompt)]
+        assert core._slash_view(other) is None
+
+
+@pytest.mark.parametrize("status,steer,expected", [
+    # 80-col live Hermes: session title badge clips "│ ⏱ ..." off to ".. ─ ...".
+    (" ☤ deepseek-flash │ 0/1M │ [░░░░░░░░░░] 0% │ 1m │ .. ─ Synthetic task...", True, True),
+    (" ☤ deepseek-flash │ 0/1M │ [░░░░░░░░░░] 0% │ 1m │ .. ─ Synthetic task...", False, False),
+    # Narrow (<76 col) Hermes omits prompt_elapsed altogether.
+    (" ☤ fixture-model · ~26% · 16m", True, True),
+    (" ☤ fixture-model · ~26% · 16m", False, False),
+    # Custom status_bar.fields without prompt_elapsed.
+    (" ☤ deepseek-flash │ 0/1M │ [░░░░░░░░░░] 0%", True, True),
+    # Finished turn marker (✓ idle_since) never authorizes steer.
+    (" ☤ gpt-4o │ ~181/128K │ [░░░░░░░░░░] ~0% │ 4s │ ⏲ 2s │ ✓ 0s", True, False),
+    # Existing ⏱ and ⏲ contracts remain unchanged.
+    (" ☤ fixture │ ⏱ 4s", False, True),
+    (" ☤ fixture │ ⏱ 4s", True, True),
+    (" ☤ gpt-4o-mini │ ctx -- │ [░░░░░░░░░░] -- │ 53s │ ⏲ 0s", False, False),
+    (" ☤ gpt-4o-mini │ ctx -- │ [░░░░░░░░░░] -- │ 53s │ ⏲ 0s", True, True),
+])
+def test_hermes_running_for_steer_when_timer_is_clipped_or_omitted(status, steer, expected):
+    parser = core.ScreenParser(SimpleNamespace, normalize_agy_spinner=False)
+    rule = "─" * 80
+    lines = [status, rule, "☤ ❯ \x1b[3mmsg=interrupt · /queue · /bg · /steer · Ctrl+C cancel\x1b[0m", rule]
+    plain = [core.SGR.sub("", row) for row in lines]
+    assert parser._hermes_running(lines, plain, 2, steer=steer) is expected

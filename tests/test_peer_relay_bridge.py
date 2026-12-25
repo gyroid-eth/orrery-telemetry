@@ -327,6 +327,72 @@ VOICE_HEADERS = {
 }
 
 
+def test_session_response_deadlines(tmp_path, monkeypatch):
+    from dashboard import mobile_relay
+    from test_mobile_spawn import OWNER, ORIGIN, Store, request, serving
+
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    dashboard_port = stack["dash_httpd"].server_port
+    config = mobile_relay.Config(OWNER, ORIGIN, upstream_port=dashboard_port,
+                                 input_enabled=True, phone_policy_reviewed=True)
+    waits = {}
+    original = http.client.HTTPConnection.getresponse
+
+    def record(conn):
+        if conn.port in (dashboard_port, stack["mock_relay"].server_port, stack["rt_b"].bound_port):
+            waits[conn.port] = conn.sock.gettimeout()
+        return original(conn)
+
+    monkeypatch.setattr(http.client.HTTPConnection, "getresponse", record)
+
+    def check_actions(port):
+        for action in ("view", "check", "exit", "resume", "permissions", "computer_use",
+                       "browser_mode", "effort", "switch"):
+            payload = {"action": action} if action != "check" else {"action": "switch", "value": {"check_only": True}}
+            if action == "switch":
+                payload["value"] = {"model": "fixture"}
+            waits.clear()
+            status, response = request(port, "POST", "/view/peer-relay/node-b/view/terminal/session", payload)
+            assert status == 200 and response["echo"] == payload, response
+            sender = waits[stack["rt_b"].bound_port]
+            receiver = waits[stack["mock_relay"].server_port]
+            if action in ("view", "check"):
+                assert receiver == 14 and sender <= waits[dashboard_port] <= 20
+            else:
+                assert 235 < receiver < sender < waits[dashboard_port] < 240, (action, waits)
+
+    try:
+        with serving(mobile_relay.make_server(config, store=Store(), test_port=0)) as port:
+            check_actions(port)
+    finally:
+        _teardown_bridge_stack(stack)
+
+
+def test_session_transport_failure_before_and_after_dispatch(tmp_path, monkeypatch):
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    calls = []
+
+    def lose_reply(request):
+        calls.append(request.rfile.read(int(request.headers["Content-Length"])))
+        request.close_connection = True
+
+    monkeypatch.setattr(stack["mock_relay"].RequestHandlerClass, "do_POST", lose_reply)
+
+    def send():
+        status, _, raw = _http_req(stack["dash_httpd"].server_port, "POST",
+            "/api/peer-relay/node-b/view/terminal/session", body=b'{"action":"exit"}')
+        return status, json.loads(raw)["error"]
+
+    try:
+        assert send() == (503, "mobile_relay_unavailable")
+        config = stack["mobile_cfg_path"]
+        config.write_text(json.dumps(dict(json.loads(config.read_text()), listen_port=_unused_port())))
+        assert send() == (502, "session_not_sent")
+        assert calls == [b'{"action":"exit"}']
+    finally:
+        _teardown_bridge_stack(stack)
+
+
 def test_peer_voice_upgrade(tmp_path, monkeypatch):
     stack = _make_bridge_stack(tmp_path, monkeypatch)
     port = stack["dash_httpd"].server_port
@@ -366,8 +432,30 @@ def test_peer_voice_upgrade(tmp_path, monkeypatch):
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Voice) as voice:
         threading.Thread(target=voice.serve_forever, daemon=True).start()
-        config.write_text(json.dumps({"access": False, "cockpit_port": voice.server_port}))
+        # Hold a session response while other requests use the same pinned peer.
+        entered, release = threading.Event(), threading.Event()
+        handler = stack["mock_relay"].RequestHandlerClass
+        original = handler.do_POST
+
+        def pending(request):
+            entered.set()
+            release.wait(8)
+            original(request)
+
+        monkeypatch.setattr(handler, "do_POST", pending)
+        results = []
+        worker = threading.Thread(target=lambda: results.append(_http_req(port, "POST",
+            "/api/peer-relay/node-b/view/terminal/session", body=b'{"action":"exit"}')))
+        worker.start()
         try:
+            assert entered.wait(3)
+            config.write_text(json.dumps({"access": False, "cockpit_port": voice.server_port}))
+            runtime = stack["rt_b"]
+            monkeypatch.setattr(runtime.server, "_on_deliver", lambda peer, data: (200, data))
+            auth = dict(ca_cert=stack["cb"]["cert_path"], client_cert=stack["ca"]["cert_path"],
+                        client_key=stack["ca"]["key_path"])
+            assert _mtls_req(runtime.bound_port, "GET", "/v1/agents", **auth)[0] == 200
+            assert _mtls_req(runtime.bound_port, "POST", "/v1/deliver", body=b'{}', **auth)[0] == 200
             prefix = "/api/peer-relay/node-b/"
             for tail in ("ws", "voice/ws?machine=next", "voice/session", "voice/ws/extra", "view/history"):
                 assert _http_req(port, "GET", prefix + tail, headers=VOICE_HEADERS)[0] == 404
@@ -387,11 +475,16 @@ def test_peer_voice_upgrade(tmp_path, monkeypatch):
                 assert response.read(len(transcript)) == transcript
                 sock.sendall(say)
                 assert response.read(6) == b"\x82\x04RIFF"
+            assert not results
             config.write_text(json.dumps({"cockpit_port": _unused_port()}))
             assert _http_req(port, "GET", prefix+"voice/ws", headers=VOICE_HEADERS)[0] == 503
         finally:
+            release.set()
+            worker.join(3)
             voice.shutdown()
             _teardown_bridge_stack(stack)
+        assert results[0][0] == 200
+        assert len([r for r in stack["recorded"] if r["method"] == "POST"]) == 1
 
 
 def _teardown_bridge_stack(stack: dict[str, Any]) -> None:

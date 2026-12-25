@@ -62,13 +62,14 @@ def test_documented_request_uses_current_public_api_contract():
     for field in fields:
         assert f'`{field}`' in api
     # Route-specific fields come from the documented inputs.
-    for field in ('url_index', 'url_key', 'harness', 'effort', 'resources', 'group'):
+    for field in ('url_index', 'url_key', 'harness', 'effort', 'resources', 'worktree', 'group'):
         assert f'DELEGATE_{field.upper()}' in body and f'`{field}`' in api
 
 
 @pytest.mark.parametrize('outcome', ['pending', 'role-missing', 'default-directory', 'dynamic', 'personal',
                                      'ego-public', 'ego-login', 'ego-profile', 'ego-missing',
-                                     'antigravity', 'fixed-effort', 'refused', 'transport'])
+                                     'antigravity', 'antigravity-no-worktree', 'antigravity-bad-worktree',
+                                     'fixed-effort', 'refused', 'transport'])
 def test_documented_curl_request_and_cleanup(tmp_path, outcome):
     tools = tmp_path / 'bin'
     tools.mkdir()
@@ -139,10 +140,14 @@ else:
         selection = ego_options[outcome]
         env.update(DELEGATE_BROWSER='ego', DELEGATE_EGO_AUTH=selection.get('browser_auth', ''),
                    DELEGATE_EGO_PROFILE=selection.get('browser_profile', ''))
-    if outcome in ('antigravity', 'fixed-effort'):
+    if outcome in ('antigravity', 'antigravity-no-worktree', 'antigravity-bad-worktree', 'fixed-effort'):
         env.pop('DELEGATE_HARNESS')
         env.update(DELEGATE_PROVIDER='gemini', DELEGATE_RESOURCES='src,tests')
-        route = {'resources': 'src,tests', 'worktree': True}
+        route = {'resources': 'src,tests', 'worktree': outcome != 'antigravity-no-worktree'}
+    if outcome == 'antigravity-no-worktree':
+        env['DELEGATE_WORKTREE'] = 'false'
+    if outcome == 'antigravity-bad-worktree':
+        env['DELEGATE_WORKTREE'] = 'maybe'
     if outcome == 'antigravity':
         env['DELEGATE_EFFORT'] = 'high'
         route['effort'] = 'high'
@@ -150,7 +155,8 @@ else:
     result = subprocess.run(['/bin/bash', '-c', script], env=env, cwd=tmp_path,
                             capture_output=True, text=True, timeout=10)
     missing_errors = {'role-missing': 'initial role required',
-                      'ego-missing': 'Choose an ego lite sign-in mode or profile'}
+                      'ego-missing': 'Choose an ego lite sign-in mode or profile',
+                      'antigravity-bad-worktree': 'DELEGATE_WORKTREE must be true or false'}
     if outcome in missing_errors:
         assert result.returncode != 0
         assert missing_errors[outcome] in result.stderr
@@ -163,7 +169,7 @@ else:
     assert post['mode'] == 0o600
     tools = {'browser_mode': 'temporary', 'screen': {'access': 'read', 'server': 'orrery-screen'}} \
         if outcome == 'dynamic' else {'browser_mode': 'off', 'screen_off': True}
-    if outcome in ('antigravity', 'fixed-effort'):
+    if outcome in ('antigravity', 'antigravity-no-worktree', 'fixed-effort'):
         del tools['browser_mode']
     if outcome == 'personal':
         tools.update(browser_mode='personal', personal_browser='brave')

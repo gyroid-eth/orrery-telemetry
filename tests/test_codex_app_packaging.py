@@ -1432,9 +1432,14 @@ def test_project_doctor_displays_and_requeues_without_codex_binary(doctor_delive
     manager.mark_failed(project, agent, [77], lease_owner="fixture", error_code="fixture", max_attempts=1)
 
     diagnostic = doctor(**settings)
-    assert diagnostic.returncode == 0, diagnostic.stderr
+    assert diagnostic.returncode == 1, diagnostic.stderr
     assert "delivery agent=ExampleAgent message=77 status=dead_letter" in diagnostic.stderr
-    result = doctor("--requeue-message", "77", "--agent-name", agent, **settings)
+    assert "codex command missing for cold wake" in diagnostic.stderr
+    no_cold_wake = {**settings, "AGENTSTACK_CODEX_APP_COLD_WAKE": "0"}
+    diagnostic_no_cold_wake = doctor(**no_cold_wake)
+    assert diagnostic_no_cold_wake.returncode == 0, diagnostic_no_cold_wake.stderr
+    assert "delivery agent=ExampleAgent message=77 status=dead_letter" in diagnostic_no_cold_wake.stderr
+    result = doctor("--requeue-message", "77", "--agent-name", agent, **no_cold_wake)
     assert result.returncode == 0, result.stderr
     assert manager.rows()[0]["status"] == "pending"
     assert snapshots.get(binding["external_id"])["delivery"]["wake_status"] == "pending"

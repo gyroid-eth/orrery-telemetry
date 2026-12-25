@@ -538,7 +538,7 @@ def test_real_isolated_tmux_preserves_husk_until_the_cli_gate_commits(monkeypatc
     monkeypatch.delenv('TMUX_PANE', raising=False)
     marker = tmp_path / 'started'
     cli = tmp_path / 'fixture-cli'
-    cli.write_text('#!/bin/sh\nprintf started > ' + str(marker) + '\nsleep 30\n')
+    cli.write_text(f'#!/bin/sh\nprintf started > "{marker}.tmp" && /bin/mv "{marker}.tmp" "{marker}"\nsleep 30\n')
     cli.chmod(0o700)
     windows = []
     monkeypatch.setattr(server, '_open_terminal_tmux', lambda *a, **k: windows.append(a) or {'ok': succeeds, 'adapter': 'fixture'})

@@ -30,6 +30,7 @@ _UNTRUSTED_WORKSPACE = re.compile(
     r"--skip-git-repo-check was not specified",
     re.IGNORECASE,
 )
+_ACTIVE_WRITER = re.compile(r"already has an active writer", re.IGNORECASE)
 _ENVIRONMENT_FAILURE = re.compile(
     r"\benv:\s*[^:\n]+:\s*no such file or directory|"
     r"\bcommand not found\b",
@@ -522,15 +523,33 @@ class WakeCoordinator:
                     message_ids,
                     lease_owner=attempt.lease_owner,
                 )
+                self._remove_delivered_signals(
+                    project_key,
+                    agent_name,
+                    message_ids,
+                )
             else:
                 _, detail, terminal = failure
+                if failure[0] == "thread_active_writer":
+                    # Do not count lock contention against the hourly wake cap;
+                    # otherwise 5m retries flip the waiting notice to wake_rate_limited.
+                    history = self._wake_history.get(external_id)
+                    if history and attempt.started_at in history:
+                        history.remove(attempt.started_at)
+                # Keep active-writer conflicts in 'failed' so exponential backoff
+                # caps at 5m/check and reconcile_absent stays unchanged without dead-lettering.
+                max_attempts = (
+                    max(self.policy.max_attempts, 1_000_000)
+                    if failure[0] == "thread_active_writer"
+                    else self.policy.max_attempts
+                )
                 self.delivery.mark_failed(
                     project_key,
                     agent_name,
                     message_ids,
                     lease_owner=attempt.lease_owner,
                     error_code=detail,
-                    max_attempts=self.policy.max_attempts,
+                    max_attempts=max_attempts,
                     terminal=terminal,
                 )
             snapshot = self.snapshots.get(external_id)
@@ -560,7 +579,11 @@ class WakeCoordinator:
                         if status.dead_letter_count
                         else "wake_failed"
                     )
-                    error = "resume_failed"
+                    error = (
+                        "thread_active_writer"
+                        if failure[0] == "thread_active_writer"
+                        else "resume_failed"
+                    )
                 self._write_delivery(
                     snapshot,
                     status,
@@ -569,6 +592,30 @@ class WakeCoordinator:
                     state=state,
                 )
             del self._inflight[external_id]
+
+    def _remove_delivered_signals(
+        self,
+        project_key: str,
+        agent_name: str,
+        message_ids: Sequence[int],
+    ) -> None:
+        # Per-message signal files belong to the consumer that finishes delivery;
+        # the legacy single-file agents/<name>.signal is cleared by fetch_inbox.
+        per_message = (
+            self.signals_dir
+            / "projects"
+            / self.project_slug(project_key)
+            / "agents"
+            / agent_name
+        )
+        for message_id in message_ids:
+            path = per_message / f"{message_id}.signal"
+            try:
+                info = path.lstat()
+                if stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode):
+                    path.unlink()
+            except OSError:
+                pass
 
     def _recursive_message(
         self,
@@ -704,6 +751,12 @@ def _resume_failure(
         )
     if return_code == 0:
         return None
+    if _ACTIVE_WRITER.search(diagnostic):
+        return (
+            "thread_active_writer",
+            _failure_detail("thread_active_writer", return_code, diagnostic),
+            False,
+        )
     return (
         "resume_failed",
         _failure_detail("resume_failed", return_code, diagnostic),
@@ -735,6 +788,8 @@ def _snapshot_error(detail: str | None) -> str | None:
         return "resume_start_failed"
     if detail.startswith("resume_blocked"):
         return "resume_blocked"
+    if detail.startswith("thread_active_writer"):
+        return "thread_active_writer"
     return "resume_failed"
 
 

@@ -1394,13 +1394,15 @@ let readerViewportFrame=0,readerViewportFramesLeft=0,readerBounds=null;
 const conversation=()=>window.OrreryMobileConversation;
 const readerMotion=window.OrreryReaderSendMotion;
 const sendFeedback=readerMotion?.createSendFeedback();
+const readerToast=make('div','reader-toast');readerToast.setAttribute('role','status');
+readerToast.addEventListener('click',()=>{clearTimeout(readerToast._hide);readerToast.classList.remove('on');});
 const sessionControls=window.OrreryMobileSessionControls?.create(request);
 const busy=()=>['sending','preparing'].includes(phase);
 const canSwitchModel=()=>identityVerified()&&enabled&&capability?.session_controls===true&&!!window.OrreryMobileModelPicker&&
  window.OrreryMobileProfile?.agent?.(name)?.running===true;
 const modelSwitch=window.OrreryMobileModelSwitch?.create({
  request,agentOf:key=>window.OrreryMobileProfile?.agent?.(key),
- current:()=>name&&capability?.epoch?{key:name,name:baseName||name,relay:relayPrefix,identity:mailIdentity(),pane:phase==='changed'?null:choice,epoch:capability.epoch,asking:!!(preview?.question||preview?.approval)}:null,
+ current:()=>name&&capability?.epoch?{key:name,name:baseName||name,relay:relayPrefix,identity:mailIdentity(),viewIdentity:sessionIdentity(),pane:phase==='changed'?null:choice,epoch:capability.epoch,asking:!!(preview?.question||preview?.approval)}:null,
  pick:()=>pickModel(),refresh:()=>{if(sheet.open)renderAround();},
  restore:value=>{text=[value,text].filter(Boolean).join('\n\n');render();},
  // The record follows within seconds. Until then an accepted message is still on its way.
@@ -1423,6 +1425,10 @@ const modelSwitch=window.OrreryMobileModelSwitch?.create({
 let moved=null,movedTimer=0;
 const switching=()=>modelSwitch?.switching(name)===true||!!moved;
 const mailIdentity=()=>relayPrefix?null:ref(selector)||window.OrreryMobileIdentity?.forName(name)||null;
+function sessionIdentity(){
+ // The peer snapshot's generic agent_id can also come from a legacy row.
+ return ref(selector)||ref(target)||mailIdentity()||ref(window.OrreryMobileProfile?.agent?.(name));
+}
 // Details that are open stay open while the switch redraws the Reader.
 function renderAround(){
  const details=!!q('.reader-detail[data-open]');render();
@@ -1740,12 +1746,21 @@ const action=(label,cls,fn)=>{const b=make('button','terminal-button '+cls,label
 async function request(operation,payload,controller,timeout=8000,steer=false,relay=relayPrefix){
  const timer=setTimeout(()=>controller.abort(),timeout);
  try{
+  const body=operation?JSON.stringify(payload):undefined;
+  if(operation==='session'&&new TextEncoder().encode(body).length>16384)
+   throw Object.assign(Error('Request too large. Nothing was sent.'),{session:true});
   const response=await fetch(relay+'/view/terminal'+(operation?'/'+operation:''),{method:operation?'POST':'GET',
-   headers:{...(operation?{'Content-Type':'application/json'}:{}),...(steer?{[steerHeader]:'1'}:{})},body:operation?JSON.stringify(payload):undefined,
+   headers:{...(operation?{'Content-Type':'application/json'}:{}),...(steer?{[steerHeader]:'1'}:{})},body,
    credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:controller.signal});
   const raw=await response.text();if(new TextEncoder().encode(raw).length>MAX_TERMINAL_RESPONSE)throw Error('unavailable');
   let value=null;
   try{value=JSON.parse(raw);}catch(_){value=null;}
+  if(operation==='session'&&!response.ok){
+   const refused=[400,403,404,405,413,415].includes(response.status);
+   const reason=refused?'Request declined. No changes made.':
+    response.status===502&&value?.error==='session_not_sent'?'Could not reach the session.':null;
+   if(reason)throw Object.assign(Error(reason),{session:true});
+  }
   if((response.status===502||response.status===503)&&relay){
    throw Object.assign(Error(value?.error==='peer_relay_unavailable'?'peer_relay_unavailable':'peer_relay_unavailable'),{status:response.status});
   }
@@ -1754,6 +1769,10 @@ async function request(operation,payload,controller,timeout=8000,steer=false,rel
    throw Object.assign(Error(error),{status:response.status});
   }
   return value;
+ }catch(error){
+  if(operation!=='session'||error.session)throw error;
+  const check=payload.action==='view'||payload.value?.check_only===true;
+  throw Object.assign(Error(check?'Could not check this session.':'Result unknown. Check the session before trying again.'),{session:true,unknown:!check});
  }finally{clearTimeout(timer);}
 }
 async function readCapability(controller){
@@ -1780,7 +1799,7 @@ function cancelIntent(){
  request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000,old.mode==='steer').catch(()=>{});
 }
 function stop(why='reader'){moved=null;clearTimeout(movedTimer);if(voice?.active())voice.close('Recipient changed',why);sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;paused=false;checkingView=false;generation++;}
-function clear(){if(!voice?.active())voice?.close();keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;fastIdentityController?.abort();fastIdentityController=null;fastIdentityAttempted=null;pendingSavedIdentity=null;verifiedByLive=null;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';baseName='';relayPrefix='';remoteMachine=null;capability=localCapability;selector=null;choices=[];choice=null;target=null;dropDraft();output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
+function clear(){if(!voice?.active())voice?.close();keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;fastIdentityController?.abort();fastIdentityController=null;fastIdentityAttempted=null;pendingSavedIdentity=null;verifiedByLive=null;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';baseName='';relayPrefix='';remoteMachine=null;capability=localCapability;selector=null;choices=[];choice=null;target=null;dropDraft();output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();clearTimeout(readerToast._hide);readerToast.classList.remove('on');readerToast.textContent='';sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
  if(!keepView){restoreView=null;forgetView();}
@@ -2912,22 +2931,22 @@ function wireRuntime(runtime,detail,toast){
  const applyEffort=async(value,track)=>{
   const turn=Symbol(),who=name,relay=relayPrefix,epoch=capability?.epoch,newest=()=>effortTurns.get(who)===turn;
   effortTurns.set(who,turn);
-  toast.textContent='Changing effort…';toast.classList.add('on');
+  clearTimeout(toast._hide);toast.textContent='Changing effort…';toast.classList.add('on');
   try{
    if(!epoch)throw new Error('unavailable');
    // The Cockpit waits up to 12 s for a slow roster, then says so itself.
-   const view=await request('session',{epoch,action:'view',name:who},new AbortController(),15000,false,relay);
+   const view=await request('session',{epoch,action:'view',name:baseName||who,...sessionIdentity()},new AbortController(),15000,false,relay);
    if(!newest())return;  // A later choice replaced this one before it was sent.
    if(!view?.ticket)throw new Error(view?.error||'unavailable');
    const result=await request('session',{epoch,action:'effort',
-     ticket:view.ticket,value},new AbortController(),35000,false,relay);
+     ticket:view.ticket,value},new AbortController(),240000,false,relay);
    if(result?.ok!==true)throw new Error(result?.error||'unavailable');
-   if(newest())toast.classList.remove('on');
+   if(newest()&&who===name){clearTimeout(toast._hide);toast.classList.remove('on');}
    // The roster's recorded effort is the only proof the change took effect.
    // Keep the old word until a later poll reads the harness's own footer.
   }catch(error){
-   if(!newest())return;
-   toast.classList.add('on');toast.textContent=error?.message||'Effort was not changed. Try again.';
+   if(!newest()||who!==name)return;
+   clearTimeout(toast._hide);toast.classList.add('on');toast.textContent=error?.message||'Effort was not changed. Try again.';
    const agentRow=agent()||{};
    const values=Array.isArray(agentRow.efforts)?agentRow.efforts:[];
    const at=values.indexOf(typeof agentRow.effort==='string'?agentRow.effort:'');
@@ -3091,7 +3110,7 @@ function wireRuntime(runtime,detail,toast){
  const closeDetail=(focus=false)=>{
   if(!detail.hasAttribute('data-open'))return false;
   detail.removeAttribute('data-open');runtime.setAttribute('aria-expanded','false');
-  toast.classList.remove('on');
+  clearTimeout(toast._hide);toast.classList.remove('on');
   // Let the fade finish before the panel leaves the accessibility tree.
   clearTimeout(detail._hide);detail._hide=setTimeout(()=>{
    if(!detail.hasAttribute('data-open'))detail.hidden=true;},220);
@@ -3152,7 +3171,6 @@ function wireRuntime(runtime,detail,toast){
   if(event.key!=='Escape'||!detail.hasAttribute('data-open'))return;
   event.preventDefault();event.stopPropagation();closeDetail(true);
  });
- toast.addEventListener('click',()=>toast.classList.remove('on'));
 }
 function readerBar(){
  const bar=make('div','reader-bar'),who=make('div','reader-person'),portrait=make('img');portrait.src=window.AGENTSTACK_DEMO.portraitURL(name);portrait.alt='';window.AGENTSTACK_DEMO.attachPortraitFallback?.(portrait,name,()=>{portrait.remove();});
@@ -3184,7 +3202,7 @@ function readerBar(){
  runtime.title='Agent details. Hold to copy the model id.';
  const detail=make('div','reader-detail');detail.id='reader-detail';detail.hidden=true;
  detail.setAttribute('role','dialog');detail.setAttribute('aria-label','Agent details');detail.tabIndex=-1;
- const toast=make('div','reader-toast');toast.setAttribute('role','status');
+ const toast=readerToast;
  const profile=window.OrreryMobileProfile;
  profile?.paintPermissions?.(permissions);
  if(identityVerified()&&!remoteMachine&&enabled&&capability?.session_controls===true&&profile){

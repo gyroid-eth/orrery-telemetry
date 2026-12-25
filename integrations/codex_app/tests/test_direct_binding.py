@@ -505,3 +505,132 @@ def test_whois_never_reads_agent_name_as_the_caller(tmp_path):
     assert result["isError"]
     assert "name and agent_name" in result["content"][0]["text"]
     assert not [tool for tool, _ in transport.calls if tool == "whois"]
+
+
+def test_codex_app_fetch_inbox_clears_only_returned_signals_within_grace_window(tmp_path):
+    import asyncio
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "packages" / "agentstack_mail" / "src"))
+    from agentstack_codex_app.agent_mail_client import AgentMailClient
+    from agentstack_codex_app.identity_store import IdentityStore, build_binding
+    from agentstack_codex_app.mcp_server import AgentStackProxy
+    from agentstack_codex_app.snapshot import SnapshotStore
+    from agentstack_mail.storage import clear_notification_signal, emit_notification_signal
+    from agentstack_mail.utils import slugify
+
+    signals_dir = tmp_path / "signals"
+    mail_settings = SimpleNamespace(
+        notifications=SimpleNamespace(
+            enabled=True,
+            debounce_ms=0,
+            signals_dir=str(signals_dir),
+            include_metadata=True,
+            clear_grace_seconds=10,
+        )
+    )
+    project_key = "/workspace/app"
+    other_project = "/workspace/other"
+    proj_slug = slugify(project_key)
+    other_slug = slugify(other_project)
+    agent_name = "Calm-Noether"
+
+    # Emit 101, 102, 103 in app project and 101 in another project with the same agent name.
+    for slug, mid in (
+        (proj_slug, 101),
+        (proj_slug, 102),
+        (proj_slug, 103),
+        (other_slug, 101),
+    ):
+        assert asyncio.run(
+            emit_notification_signal(
+                mail_settings, slug, agent_name,
+                {"id": mid, "from": "Sender", "subject": "s", "importance": "normal"},
+            )
+        ) is True
+
+    app_dir = signals_dir / "projects" / proj_slug / "agents" / agent_name
+    other_101 = signals_dir / "projects" / other_slug / "agents" / agent_name / "101.signal"
+    # Confirm Mail's own clear_notification_signal leaves a fresh signal during grace window.
+    assert asyncio.run(
+        clear_notification_signal(mail_settings, proj_slug, agent_name, returned_ids=[101])
+    ) is False
+    assert (app_dir / "101.signal").exists()
+
+    # Legacy single-file signal must not be touched by fetch_inbox cleanup.
+    legacy_file = app_dir.parent / f"{agent_name}.signal"
+    legacy_file.write_text("{}", encoding="utf-8")
+
+    # Symlink signal must not be followed/unlinked.
+    symlink_target = tmp_path / "keep-me.signal"
+    symlink_target.write_text("keep", encoding="utf-8")
+    symlink_102 = app_dir / "102.signal"
+    symlink_102.unlink()
+    symlink_102.symlink_to(symlink_target)
+
+    identities = IdentityStore(tmp_path / "identity")
+    binding = identities.save(
+        build_binding(
+            session_id="session-copper",
+            agent_id=None,
+            agent_name=agent_name,
+            project_key=project_key,
+            now="2026-12-25T00:00:00Z",
+        )
+    )
+    identities.store_owner_token(binding["external_id"], TOKEN)
+    snapshots = SnapshotStore(tmp_path / "snapshot.json")
+
+    proxy = AgentStackProxy(
+        identities,
+        snapshots,
+        SimpleNamespace(fetch_inbox=lambda **kw: [{"id": 101}, {"id": 102}]),
+        signals_dir=signals_dir,
+        agentstack_home=tmp_path,
+    )
+    proxy.bootstrap("session-copper")
+    returned = proxy.fetch_inbox("session-copper")
+    assert [row["id"] for row in returned] == [101, 102]
+    assert not (app_dir / "101.signal").exists()
+    assert symlink_102.is_symlink() and symlink_target.exists()
+    assert (app_dir / "103.signal").exists()
+    assert other_101.exists()
+    assert legacy_file.exists()
+
+    # Direct (tmux) binding must keep fresh signals during Mail's 10s grace window.
+    assert asyncio.run(
+        emit_notification_signal(
+            mail_settings, slugify(PROJECT), AGENT,
+            {"id": 104, "from": "Sender", "subject": "s", "importance": "normal"},
+        )
+    ) is True
+    direct_sig = signals_dir / "projects" / slugify(PROJECT) / "agents" / AGENT / "104.signal"
+    direct_proxy = AgentStackProxy(
+        IdentityStore(tmp_path / "direct-identity"),
+        SnapshotStore(tmp_path / "direct-snapshot.json"),
+        SimpleNamespace(fetch_inbox=lambda **kw: [{"id": 104}]),
+        signals_dir=signals_dir,
+        agentstack_home=tmp_path,
+    )
+    direct_proxy.bind_direct(agent_name=AGENT, project_key=PROJECT, owner_token=TOKEN)
+    direct_proxy.fetch_inbox(direct_proxy.bound_session_id)
+    assert direct_sig.exists()
+
+
+def test_signal_project_slug_uses_canonical_even_for_key_outside_local_scope(tmp_path):
+    import json
+    from agentstack_codex_app.hook_entry import signal_project_slug
+
+    conn = tmp_path / "connections"
+    conn.mkdir(mode=0o700)
+    (conn / "local.json").write_text(
+        json.dumps({
+            "scope_mode": "instance",
+            "canonical_project_key": "/canonical/app",
+            "legacy_project_keys": ["/legacy/app"],
+        }),
+        encoding="utf-8",
+    )
+    assert signal_project_slug("/outside/app", agentstack_home=tmp_path) == "canonical-app"

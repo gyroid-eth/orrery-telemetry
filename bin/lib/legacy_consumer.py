@@ -142,6 +142,12 @@ class LegacyConsumer:
         result = self.transport.command('show-environment', '-t', session_id, name)
         return not result.returncode and result.stdout.rstrip('\n') == f'{name}=1'
 
+    def _exit_pending(self, session_id):
+        """The dashboard closes this agent after its turn: leave new Mail unread."""
+        result = self.transport.command('show-options', '-qv', '-t', session_id, '@orrery-exit')
+        end = (result.stdout or '').strip().rpartition('|')[2]
+        return not result.returncode and end.isdigit() and int(end) > time.time()
+
     def mail_preflight(self, session):
         """Inspect the exact legacy target once before the watcher prepares input."""
         if not re.fullmatch(r'[A-Za-z0-9_.-]+', session):
@@ -149,7 +155,7 @@ class LegacyConsumer:
         target = self.admission(session, 'capture')['panes'][0]
         session_id, pane = target['session_id'], target['pane_id']
 
-        if self._session_flag(session_id, 'AGENTSTACK_MAIL_DISABLED'):
+        if self._session_flag(session_id, 'AGENTSTACK_MAIL_DISABLED') or self._exit_pending(session_id):
             return 'disabled'
         result = self.transport.command('display-message', '-p', '-t', pane, MAIL_TARGET)
         identity = result.stdout.strip()
@@ -185,7 +191,8 @@ class LegacyConsumer:
                 report_wait('pane_changed')
                 return 'refused'
             # The watcher may have inspected the editor before Mail was disabled.
-            if self._session_flag(mail_target.split('|')[1], 'AGENTSTACK_MAIL_DISABLED'):
+            target_id = mail_target.split('|')[1]
+            if self._session_flag(target_id, 'AGENTSTACK_MAIL_DISABLED') or self._exit_pending(target_id):
                 report_wait('mail_disabled')
                 return 'refused'
 

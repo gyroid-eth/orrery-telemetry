@@ -3570,6 +3570,19 @@ function _armBulk(kind){
   else rBtn.querySelector('.sb-tx').textContent='Confirm Resume '+resumable.length;
   bulkArmTimer=setTimeout(_clearBulkArm,ARM_MS);
 }
+// A cockpit around this page decides for itself whether an Exit may wait.
+// What the last answer offered to stop, for a minute after this page said so.
+const exitAgain=new Map();
+const EXIT_AGAIN={working:'Exit again to stop now',waiting:'Waiting for your answer. Exit again to decline it and close'};
+function exitRequest(name){
+  const offer=exitAgain.get(name);exitAgain.delete(name);
+  return EMBED_MODE?{session:name}:{session:name,after_turn:true,...(offer&&Date.now()-offer.at<60000?{stop_now:offer.seen}:{})};
+}
+function offerExitAgain(name,j){
+  const text=!EMBED_MODE&&Object.hasOwn(EXIT_AGAIN,j.stop_now||'')?EXIT_AGAIN[j.stop_now]:'';
+  if(text)exitAgain.set(name,{seen:j.stop_now,at:Date.now()});
+  return text;
+}
 async function bulkDispatch(kind,names,btn){
   // /api/exit (kind='exit') または /api/jump (kind='resume', 既存 do_jump が
   // tmux 不在 → do_resume へフォールバックするので resume 経路も /api/jump で OK)。
@@ -3581,17 +3594,18 @@ async function bulkDispatch(kind,names,btn){
   const origTx=btn.querySelector('.sb-tx').textContent;
   btn.querySelector('.sb-tx').textContent='Sending…';
   toast('▸ BULK '+lab,'> '+names.length+' agents …');
-  let ok=0,fail=0;const failNames=[];
+  let ok=0,fail=0,later=0;const failNames=[],again=new Set();
   async function send(nm){
     try{
       // Embedded, a resume stays headless: the cockpit shows the tmux session.
       const r=await fetch(url,{method:'POST',
         headers:{'Content-Type':'application/json'},
-        body:JSON.stringify(EMBED_MODE&&kind==='resume'?{session:nm,open:false}:{session:nm})});
+        body:JSON.stringify(kind==='exit'?exitRequest(nm):EMBED_MODE?{session:nm,open:false}:{session:nm})});
       const j=await r.json();
       if(kind==='resume'&&r.ok&&j.ok&&j.action==='resumed')notifyTourAction('resume');
       if(kind==='exit')notifyExitSent(r,j);
-      if(j.ok)ok++;
+      if(kind==='exit'){const text=offerExitAgain(nm,j);if(text)again.add(text);}
+      if(j.ok){ok++;if(j.booked)later++;}
       else{fail++;failNames.push(nm+':'+(j.error||'?'));console.warn('bulk '+kind+' fail',nm,j);}
     }catch(e){fail++;failNames.push(nm+':'+e);console.warn('bulk '+kind+' err',nm,e);}
   }
@@ -3607,7 +3621,7 @@ async function bulkDispatch(kind,names,btn){
   btn.classList.remove('busy');
   btn.querySelector('.sb-tx').textContent=origTx;
   const verb=kind==='exit'?'Sent':'Resumed';
-  toast('▸ BULK '+lab,verb+' '+ok+(fail?', failed '+fail:''),fail>0);
+  toast('▸ BULK '+lab,verb+' '+ok+(later?', '+later+' when the work is done':'')+(fail?', failed '+fail:'')+[...again].map(text=>' · '+text).join(''),fail>0);
   if(failNames.length)console.warn('bulk '+kind+' failed names:',failNames);
   // 成功したぶんは選択解除 (反復誤爆防止)
   // exit は対象が消える、resume は新セッション開始するので Set からは外す
@@ -7148,20 +7162,20 @@ TM('tm-x').addEventListener('click',closeTerm);
 TM('term').addEventListener('click',e=>{if(e.target.id==='term')closeTerm();});
 async function exitPanelAgent(){
   if(!panelName)return;
-  const btn=TM('tm-exit-btn');
+  const name=panelName,btn=TM('tm-exit-btn');
   btn.textContent='…';btn.disabled=true;
   try{
     const r=await fetch('/api/exit',{method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({session:panelName})});
-    const j=await r.json();
+      body:JSON.stringify(exitRequest(name))});
+    const j=await r.json(),again=offerExitAgain(name,j);
     btn.disabled=false;
     if(j.ok){
       const warn=(j.actions||[]).includes('warn-attached')?' (attached)':'';
-      toast('▸ EXIT','> '+panelName+'  ::  /exit sent'+warn);
+      toast('▸ EXIT','> '+name+(j.booked?'  ::  Closes when the work is done'+(again?' · '+again:''):'  ::  /exit sent')+warn);
       btn.textContent='↩ Exit';
       notifyExitSent(r,j);}
-    else{toast('✕ FAIL','> '+(j.error||'unknown'),true);
+    else{toast('✕ FAIL','> '+(again||j.error||'unknown'),true);
       btn.textContent='↩ Exit';}
   }catch(e){
     btn.disabled=false;
@@ -7199,11 +7213,17 @@ async function mailHealthTick(){
     const blocked=Array.isArray(d.blocked_recipients)?d.blocked_recipients:[];
     const stuck=Array.isArray(d.stuck_recipients)?d.stuck_recipients:[];
     const stalled=Array.isArray(d.stalled_recipients)?d.stalled_recipients:[];
+    const codexStopped=Array.isArray(d.codex_app_stopped_recipients)?d.codex_app_stopped_recipients:[];
+    const codexWaiting=Array.isArray(d.codex_app_waiting_recipients)?d.codex_app_waiting_recipients:[];
+    const codexDeadLetter=Array.isArray(d.codex_app_dead_letter_recipients)?d.codex_app_dead_letter_recipients:[];
     const label=el.querySelector('.mh-label');
-    const nextLabel=stuck.length?'mail stuck':stalled.length?'mail not delivered':blocked.length?'mail delayed':'mail';
+    const nextLabel=stuck.length?'mail stuck':(stalled.length||codexStopped.length||codexDeadLetter.length)?'mail not delivered':(blocked.length||codexWaiting.length)?'mail delayed':'mail';
     if(label&&label.textContent!==nextLabel) label.textContent=nextLabel;
     if(stuck.length) parts.push('Notification still in terminal input for '+stuck.join(', '));
     if(stalled.length) parts.push('Notification not delivered after retries for '+stalled.join(', '));
+    if(codexStopped.length) parts.push('Codex app bridge is not running for '+codexStopped.join(', '));
+    if(codexWaiting.length) parts.push('Open in the Codex app. Mail is shown with the next message there: '+codexWaiting.join(', '));
+    if(codexDeadLetter.length) parts.push('Codex app wake stopped (dead letter) for '+codexDeadLetter.join(', '));
     if(blocked.length) parts.push('Check the terminal input for '+blocked.join(', '));
     const rc=d.recent_results||{};
     if(Object.keys(rc).length) parts.push('10m: '+Object.entries(rc).map(([k,v])=>k+'='+v).join(' '));

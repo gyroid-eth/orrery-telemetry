@@ -50,6 +50,45 @@ session = pytest.mark.parametrize('phone', [{'session': True}], indirect=True)
 
 
 @session
+@pytest.mark.parametrize("launch", [False, True], ids=["switch", "new-agent"])
+def test_immediate_reopen_keeps_the_new_catalog(phone, launch):
+    _, js, wait, state = phone
+    state['spawn_catalog'] = MobileSpawn(local_catalog, None, None).catalog('fixture', configurable=True)
+    wait("!!document.querySelector('.reader-session-trigger')")
+    if launch:
+        js("OrreryMobileTerminal.close()")
+        open_picker = "document.querySelector('#mobile-new-agent').click()"
+        dialog, close = 'spawn-sheet', 'spawn-close'
+    else:
+        js(HOOK)
+        open_picker = """document.querySelector('.reader-summary').click();
+            document.querySelector('.reader-detail-row[aria-label=Model] button').click()"""
+        dialog, close = 'spawn-settings', 'spawn-settings-close'
+    js(open_picker)
+    wait("!!document.querySelector('.spawn-provider-tab')")
+    # Reopen in the same task, keeping the second fetch pending until close fires.
+    js(f"""(async()=>{{
+        const closed=new Promise(done=>document.getElementById('{dialog}').addEventListener('close',done,{{once:true}}));
+        const real=window.fetch;
+        window.fetch=async(url,options)=>{{
+            if(String(url)==='/view/spawn'){{window.catalogSignal=options.signal;await closed;}}
+            return real(url,options);
+        }};
+        document.getElementById('{close}').click();
+        {open_picker};
+        await closed;
+    }})()""")
+    assert js("window.catalogSignal?.aborted") is False
+    if launch:
+        wait("!document.querySelector('#spawn-editor').hidden")
+        js("document.querySelector('#spawn-model-chip').click()")
+    wait("!!document.querySelector('.spawn-provider-tab[aria-label=Local]')")
+    js("document.querySelector('.spawn-provider-tab[aria-label=Local]').click()")
+    if not launch:
+        wait("!document.querySelector('#spawn-switch-use').disabled")
+
+
+@session
 def test_choice_waits_for_the_message_and_a_failure_gives_the_text_back(page):
     js, wait = page
     assert js("said()") == "Next inkling-2-mini (URL 1) All 12 messages go to a local model · No approval prompts ↩"
@@ -804,3 +843,36 @@ def test_switch_and_effort_wait_for_a_roster_that_takes_12_seconds(page):
     js("answer({ok:false,error:'Could not verify the session in Telemetry'})")
     wait("toast()==='Could not verify the session in Telemetry'")
     assert js("E.join()") == 'high'
+
+
+@session
+def test_effort_toast_survives_redraw_and_cancels_copy_timer(page):
+    js, wait = page
+    js(SLOW)
+    js("Object.assign(roster,{efforts:['low','medium','high'],effort:'low',effort_count:3,effort_index:0,effort_live:true})")
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-scrubber')?.tabIndex===0")
+    # Simulate a recent copy toast whose 1.6s hide timer is still pending.
+    js("""window.hideTimers=new Map();{const realSet=window.setTimeout,realClear=window.clearTimeout;
+        window.setTimeout=(fn,ms,...rest)=>{const id=realSet(fn,ms,...rest);if(ms===1600)hideTimers.set(id,fn);return id;};
+        window.clearTimeout=id=>{hideTimers.delete(id);return realClear(id);};}
+        const t=document.querySelector('.reader-toast');
+        t.textContent='Copied';t.classList.add('on');
+        t._hide=window.setTimeout(()=>t.classList.remove('on'),1600);
+        effort('ArrowRight');effort('Enter')""")
+    wait("views.length===1")
+    assert js("toast()") == 'Changing effort…'
+    # A stale copy timer must have been cancelled and must not dismiss the effort toast.
+    js("for(const fn of [...hideTimers.values()])fn()")
+    assert js("toast()") == 'Changing effort…'
+    # A redraw while waiting (e.g. tab switch or follow()) must keep the toast and
+    # still display the failure on the visible element.
+    js("document.querySelector('.reader-icon[aria-label=Terminal]').click()")
+    js("document.querySelector('.reader-icon[aria-label=Conversation]').click();document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-scrubber')?.tabIndex===0")
+    assert js("toast()") == 'Changing effort…'
+    js("answer({ok:false,error:'Could not verify the session in Telemetry'})")
+    wait("toast()==='Could not verify the session in Telemetry'")
+    # Closing and reopening the reader must not carry the previous toast over.
+    js("OrreryMobileTerminal.close()")
+    assert js("document.querySelector('.reader-toast')") is None

@@ -98,6 +98,8 @@ Linux／WSL で `/tmp` が tmpfs としてマウントされている場合、`p
 
 API 42 の computer use は、標準の子が `orrery-screen` を選択したときに利用できます。[準備と確認手順](https://github.com/gyroid-eth/orrery/blob/master/docs/computer-use.md)
 
+macOS では `list_windows` の `displays` に接続中の画面の `display_id` と範囲（左上の `x`、`y` と `width`、`height`、単位はポイント）が入ります。Control では `move_window(pid, window_id, display_id)` で指定した窓を同じ大きさのまま画面中央に移せます。画面を外したら一覧を取り直してください。起動時の位置は変わりません。移動に失敗し `on_current_space` が `false` の場合は、別の Space にあるためその Space を 1 回表示すれば移せる旨を返します。その他の理由やアプリの制約で移せない場合は、一覧で位置を確認してください。Windows と Linux にはこの追加機能はありません。
+
 同じ `computer_use`／`browser_mode` の値を送る permission は、値を変えずに再起動する要求として扱います。
 macOS の `POST /api/spawn` は、生成する Claude Code、Codex CLI、dsh、Hermes、Antigravity CLI で `tools.screen` の `read`／`operate` を既存の `orrery-screen` に割り当てます。サーバー名省略、`orrery-screen`、従来の `cua-driver` 指定で同じ経路を使います。`tools.mcp:["orrery-screen"]` は初期値 Off です。
 
@@ -347,6 +349,8 @@ API 41 から利用できます。前後の空白を除いた `q` をフォル�
 ## GET `/api/agents`
 
 `last_active` は最後に記録された活動の時刻です。API 57 から、稼働中の tmux agent では tmux session、Mail の活動、紐づけを確認済みの会話記録のうち最も新しい時刻を返します。Claude・Codex・dsh・Antigravity は履歴ファイルの更新時刻、Hermes は該当する SQLite session の最後のメッセージ時刻を使います。会話記録の時刻を確認できないときは tmux と Mail の時刻を使います。`last_active_rel` はその相対表示です。現在の作業状態は `running` と nullable な `act_state` で確認できます。稼働中の行は `act_state=work` を所要時間やコンテキスト使用率が無い場合も返します。長い処理の間に記録が書き込まれないと、最終活動時刻は進まない場合があります。
+
+`?name=<名前>` を付けると、その 1 人の行だけを作って返します。行の内容は、同じ `days` の全体の応答にあるその人の行と同じです。応答のトップレベルには、尋ねた名前が `name` として入ります。`name` があって `agents` が空なら、その名前の agent は一覧に居ません。名前は完全に一致した時だけ返し、`name` を付けた時の `scope` は無視します。空の名前と、2 つ以上の `name` は 400 `QUERY_INVALID` です。古い Dashboard は `name` を読み飛ばして全員分を返し、応答に `name` が付きません。利用者は、返った行から必ず名前で選んでください。
 
 <a id="エージェントの実行情報legacyapi-41"></a>
 ### エージェントの実行情報（API 41）
@@ -932,6 +936,10 @@ response:
 
 `running / finished` category かつ実在 tmux session だけが対象です。`warm-*` / `pending-*` は拒否します。attached session は処理を止めず `warn-attached` を actions に加えます。
 
+`after_turn:true` を付けると、作業中の相手を断らず、今の作業が終わった所で終了します。受け付けた時の応答は `{"ok":true,"booked":true,"actions":["exit-booked"]}` です。待っている間、名簿の行に `exit_after_turn:true` が付き、新しい Mail は渡さず未読のまま残します。30 分たっても作業が終わらなければ取り消します。承認や質問を待っている相手は `error_code:"exit_waiting"` で断り、書きかけの文がある相手も断ります。`history_session_id` を付けた時は無視します。
+
+応答に `stop_now`（`"working"` か `"waiting"`）があれば、同じ値を付けてもう一度送ると、今の作業を止めて（`waiting` なら承認や質問を断って）すぐ終了します。人が画面でその説明を見て押した時だけ付けてください。実際の画面がその値と違う時は何も止めず、1 回目と同じ扱いにします。止めた時は応答に `interrupted` が付きます。名簿の行の `exit_stop_now:true` は、待っている相手をこの方法で止められる印です。
+
 API 46 の旧運用では `history_session_id` を指定できます。指定すると、稼働中の tmux セッションと保存された会話・登録・起動経路の一致を確認してから終了します。
 
 活動中の Claude Code・Codex・Hermes・Antigravity の pane に `/exit` を送る Exit は、送信前に pane の出力世代を確認できる tmux 3.8 以上を必要とします。server の版が 3.8 未満と確かめられた場合は `/exit` を送らずに拒否し、tmux 3.8 以上へ更新して server を再起動するか、その端末から子を閉じるよう英語で案内します。版が分からない場合や、3.8 以上なのに出力世代を検証できない場合は、出力世代を検証できなかったためもう一度 Exit を試すよう案内します。dsh は別の確認を通り、Antigravity は候補一覧で選択中の `/exit` を確認しますが、pane の出力世代を検証できない場合は同じ tmux 3.8 の案内になります。これは製品全体の tmux 要件ではありません。
@@ -1143,7 +1151,7 @@ Codex のモデル省略または `sol` で既定を変更した場合、preview
 
 `standalone: true` では `parent` を空に固定し、`PARENT_AGENT` を subprocess environment から削除します。synthetic self-mail は作らず、task の先頭4000文字を launcher へ直接渡します。通常 child は parent を sender とする inbox message と、parent 自身への BCC の audit trail を作り（BCC には通知が出ないので、parent が自分の依頼で起こされない）、登録 summary / launcher prompt は先頭80文字です。Antigravity の依頼は別に task Mail を作らず、専用 launcher が CLI へ渡します。
 
-macOS と WSL の `gemini` は `/api/spawn-names` に `capabilities.standalone: true` と `capabilities.worktree_required: false` を返します。親付きの起動には `"provider": "gemini"` と `resources` が必要です。リポジトリ内の相対パスを最大 64 件指定し、`.git` を含む範囲は除いてください（例 `"resources": "docs/notes.md,src"`）。カンマ区切りの文字列または文字列の配列を指定します。配列内のカンマも区切りとして扱います。`worktree` を省略すると worktree を作成します。`worktree: false` では `dir` を作業フォルダとし、そのフォルダに対して resources を検証・予約します。管理下の MCP と hooks は子専用の起動用フォルダから読み込みます。`worktree_base` と Git は worktree を作成するときに使います。
+macOS と WSL の `gemini` は `/api/spawn-names` に `capabilities.standalone: true` と `capabilities.worktree_required: false` を返します。親付きの起動には `"provider": "gemini"` と `resources` が必要です。作業フォルダ内の相対パスを最大 64 件指定し、`.git` を含む範囲は除いてください（例 `"resources": "docs/notes.md,src"`）。カンマ区切りの文字列または文字列の配列を指定します。配列内のカンマも区切りとして扱います。`worktree` を省略すると worktree を作成します。`worktree: false` では `dir` を作業フォルダとし、そのフォルダに対して resources を検証・予約します（Git 不要。`AGENTSTACK_CHILD_SANDBOX=off` の場合は宣言した `resources` や `dir` の外も編集できますが、保護対象・`.git`・管理ファイルは引き続き保護されます。詳細は [hooks](hooks.md)）。管理下の MCP と hooks は子専用の起動用フォルダから読み込みます。`worktree_base` と Git は worktree を作成するときに使います。
 
 親なしの `gemini` は起動・再開時に、既定で Antigravity 自身のモードと端末サンドボックス設定を引き継ぎます。上書きする場合は Dashboard 側で設定します。[Dashboard の親なし起動で使う権限](https://github.com/gyroid-eth/orrery/blob/master/docs/antigravity.md#dashboard-new-agent)
 

@@ -6,8 +6,6 @@ import importlib.util
 import os
 from pathlib import Path
 import re
-import shlex
-import stat
 import subprocess
 import sys
 import time
@@ -161,11 +159,8 @@ CLAUDE_NOTICE_MIN_ROWS = 6
 CLAUDE_NOTICE_MAX_ROWS = 14
 # A single-line bracketed paste this long renders as [Pasted text #N].
 CLAUDE_FOLDED_PASTE_CHARS = 2001
-# Codex puts free text here: "Working", a reasoning heading, "Reconnecting... 3/5",
-# an MCP server list. Only the elapsed time and the interrupt hint are fixed.
-CODEX_WORKING = re.compile(
-    r'^[•◦] (?P<label>\S.{0,159}?) \((?:\d+h )?(?:\d+m )?\d+s • esc to interrupt(?:\)(?: · .*)?)?…?$')
-CODEX_DIM_CLOCK = re.compile(r'\x1b\[(?:\d+;)*2m\((?:\d+h )?(?:\d+m )?\d+s • ')
+CODEX_WORKING = _core.CODEX_STATUS_ROW
+CODEX_DIM_CLOCK = _core.CODEX_DIM_CLOCK
 NOTICE_HEAD = re.compile(r'^ORRERY Mail notification: message (?:#(?P<id>[1-9][0-9]*) )?from ')
 NOTICE_PREFIX = 'ORRERY Mail notification: message from '  # older captures
 NOTICE_COMPLETE = '. Body (complete; no inbox fetch needed): '
@@ -236,140 +231,24 @@ def needs_wrapped_editor(view, text):
             and CONTROL_BYTES.search(text) is not None and not MULTILINE_CONTROLS.search(text))
 
 
-def _process_columns(*args):
-    try:
-        result = subprocess.run(['ps', *args], capture_output=True, text=True, errors='replace',
-                                timeout=.5, check=True)
-    except (OSError, subprocess.SubprocessError):
-        return ''
-    return result.stdout
-
-
-def _process_argv(pid):
-    try:
-        if sys.platform == 'linux':
-            with open(f'/proc/{pid}/cmdline', 'rb') as source:
-                data = source.read(16384)
-            return [os.fsdecode(part) for part in data[:-1].split(b'\0')] if data.endswith(b'\0') else []
-        lexer = shlex.shlex(_process_columns('-ww', '-p', str(pid), '-o', 'args='), posix=True)
-    except OSError:
-        return []
-    lexer.whitespace_split = True
-    lexer.commenters = ''
-    # Only the launcher and its entry point identify the pane editor. ps
-    # does not quote arbitrary prompt text at the end of the original argv.
-    prefix = []
-    try:
-        for _ in range(3):
-            value = next(lexer, None)
-            if value is None:
-                break
-            prefix.append(value)
-    except ValueError:
-        pass
-    return prefix
-
-
-def _image_for_match(pid, path):
-    # Linux appends this marker to /proc/PID/exe. Don't trust a literal
-    # filename ending in it, or change the raw path used for revalidation.
-    if sys.platform == 'linux' and path.endswith(' (deleted)'):
-        try:
-            if os.stat(f'/proc/{pid}/exe').st_nlink == 0:
-                return path.removesuffix(' (deleted)')
-        except OSError:
-            pass
-    return path
+_process_columns = _core.process_columns
+_process_argv = _core.process_argv
+_image_for_match = _core.image_for_match
+_editor_has_terminal_input = _core.editor_has_terminal_input
 
 
 def _editor_process(editor, pid, executable):
-    if executable in EDITOR_EXECUTABLES[editor]:
-        return True
-    if editor == 'codex' and re.fullmatch(r'codex-(?:aarch64|x86_64)-[\w-]+', executable):
-        return True
-    if editor == 'agy' and sys.platform == 'linux':
-        try:
-            if _image_for_match(pid, os.readlink(f'/proc/{pid}/exe')).endswith('/agy'):
-                return True
-        except OSError:
-            pass
-    node = executable in {'node', 'nodejs', 'mainthread', 'node-mainthread'}
-    python = re.fullmatch(r'python(?:\d+(?:\.\d+)*)?', executable)
-    claude_version = editor == 'claude' and re.fullmatch(r'\d+\.\d+\.\d+', executable)
-    if not (node or claude_version or editor == 'agy' or editor == 'hermes' and python):
-        return False
-    if claude_version:
+    def claude_version_match(target_pid, version):
         if sys.platform == 'linux':
-            return _image_for_match(pid, _claude_image(pid)).endswith('/claude/versions/' + executable)
-        argv = _process_argv(pid)
-        return bool(argv and argv[0].endswith('/claude/versions/' + executable))
-    argv = _process_argv(pid)
-    if editor == 'agy':
-        if argv and argv[0].endswith('/agy'):
-            return True
-        if not node:
-            return False
-    if len(argv) < 2:
-        return False
-    script = argv[1]
-    if python:
-        return (argv[1:3] == ['-m', 'hermes_cli.main']
-                or script.endswith(('/bin/hermes', '/hermes_cli/main.py')))
-    return script.endswith({
-        'agy': ('/node_modules/@google/gemini-cli/dist/index.js', '/bin/gemini'),
-        'claude': ('/node_modules/@anthropic-ai/claude-code/cli.js', '/bin/claude'),
-        'codex': ('/node_modules/@openai/codex/bin/codex.js', '/bin/codex'),
-        'dsh': ('/node_modules/@deepseek-ai/dsh/lib/bin.js', '/bin/dsh'),
-        'hermes': (),
-    }[editor])
-
-
-def _editor_has_terminal_input(pid, terminal):
-    if sys.platform != 'linux':
-        return True
-    # A background child of a noninteractive shell can share its group, but
-    # Bash normally redirects that child's stdin away from the pane.
-    try:
-        stdin = os.stat(f'/proc/{pid}/fd/0')
-        tty = os.stat('/dev/' + terminal)
-    except OSError:
-        return False
-    return stat.S_ISCHR(stdin.st_mode) and stdin.st_rdev == tty.st_rdev
+            return _core.image_for_match(target_pid, _claude_image(target_pid)).endswith('/claude/versions/' + version)
+        argv = _core.process_argv(target_pid)
+        return bool(argv and argv[0].endswith('/claude/versions/' + version))
+    return _core.editor_process(editor, pid, executable, claude_version_match=claude_version_match)
 
 
 def _wrapped_editor_pid(view):
-    # WSL can report the shell as the foreground group leader even while its
-    # agent is reading. Require that editor in this pane's live foreground group.
-    processes = {}
-    children = {}
-    for line in _process_columns('-axo', 'pid=,ppid=,pgid=,tpgid=,tty=,stat=,comm=').splitlines():
-        parts = line.split(None, 6)
-        if len(parts) != 7:
-            continue
-        try:
-            pid, parent, group, foreground = map(int, parts[:4])
-        except ValueError:
-            continue
-        tty, state, command = parts[4:]
-        processes[pid] = (group, foreground, tty, state, Path(command).name.lower())
-        children.setdefault(parent, []).append(pid)
-    if view.process not in processes:
-        return None
-    _, foreground, tty, _, _ = processes[view.process]
-    if foreground <= 0 or tty == '?':
-        return None
-    pending = children.get(view.process, [])[:]
-    seen = {view.process}
-    while pending:
-        pid = pending.pop()
-        if pid in seen:
-            continue
-        seen.add(pid)
-        pending.extend(children.get(pid, ()))
-        group, active, terminal, state, executable = processes[pid]
-        if (group == foreground == active and terminal == tty and state[0] not in 'TtXZ'
-                and _editor_process(view.editor, pid, executable)
-                and _editor_has_terminal_input(pid, tty)):
+    for pid, tty, executable in _core.foreground_group_candidates(view.process):
+        if _editor_process(view.editor, pid, executable) and _core.editor_has_terminal_input(pid, tty):
             return pid
     return None
 
@@ -497,13 +376,7 @@ def frame(metadata, lines, pane):
 
 
 def _codex_running(lines, plain):
-    """Codex draws the elapsed time dim. An answer that quotes such a row does not."""
-    for line, row in zip(lines, plain):
-        match = CODEX_WORKING.match(row.rstrip())
-        if match and (CODEX_DIM_CLOCK.search(line)
-                      or '\x1b' not in line and match['label'] in ('Working', 'Compacting context')):
-            return True
-    return False
+    return _core.codex_status_running(plain, lines)
 
 
 class _TelemetryParser(_core.ScreenParser):

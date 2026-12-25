@@ -499,6 +499,27 @@ def test_invalid_animation_is_refused(bad):
         history.png_size(bad)
 
 
+def with_palette(data, colors=b'\0\0\0\xff\xff\xff', at=33):
+    return data[:at] + chunk(b'PLTE', colors) + data[at:]
+
+
+@pytest.mark.parametrize('data', [png(2, 2), apng(2)])
+def test_one_palette_after_the_header_is_allowed(data):
+    assert history.png_size(with_palette(data)) == (2, 2)
+    for bad in (with_palette(data, b''), with_palette(data, bytes(4)), with_palette(data, bytes(771)),
+                with_palette(with_palette(data)), with_palette(data, at=len(data) - 12)):
+        with pytest.raises(history.HistoryUnavailable):
+            history.png_size(bad)
+
+
+@pytest.mark.parametrize('colors', [bytes(3), bytes(768)])
+def test_thumbnail_rejects_an_animation_with_a_palette(colors):
+    data = with_palette(apng(2), colors)
+    with pytest.raises(history.HistoryUnavailable) as error:
+        history.thumbnail_preview(history.project_preview(image(data, width=2, height=2)), resize=False)
+    assert error.value.code == 'preview_type_denied'
+
+
 def delta_animation(width, height, frames, *, first=True, later=True):
     def control(seq, w, h):
         return chunk(b'fcTL', struct.pack('>IIIIIHHBB', seq, w, h, 0, 0, 1, 10, 0, 0))

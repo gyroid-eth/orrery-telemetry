@@ -166,6 +166,27 @@ def test_signal_disappearance_marks_active_turn_delivery_complete(tmp_path):
     assert rows[10]["status"] == "pending"
 
 
+def test_reconcile_absent_clears_legacy_dead_letter_across_signal_generations(tmp_path):
+    clock = MutableClock()
+    manager = _manager(tmp_path, clock)
+    # One dead_letter from an older directory generation, one still present, one with NULL generation.
+    manager.observe("/workspace/example", "Calm-Noether", [21, 22], signal_generation="old-directory")
+    manager.observe("/workspace/example", "Calm-Noether", [23], signal_generation=None)
+    manager.acquire("/workspace/example", "Calm-Noether", [21, 22, 23], lease_owner="w1", lease_seconds=30)
+    manager.mark_failed(
+        "/workspace/example", "Calm-Noether", [21, 22, 23],
+        lease_owner="w1", error_code="boom", max_attempts=1,
+    )
+    cleared = manager.reconcile_absent(
+        "/workspace/example", "Calm-Noether", [22], signal_generation="replacement-directory",
+    )
+    assert sorted(cleared) == [21, 23]
+    rows = {row["message_id"]: row for row in manager.rows()}
+    assert rows[21]["status"] == "delivered"
+    assert rows[22]["status"] == "dead_letter"
+    assert rows[23]["status"] == "delivered"
+
+
 def test_upgrade_keeps_lease_without_signal_generation_retryable(tmp_path):
     clock = MutableClock()
     migration = Path(__file__).resolve().parents[1] / "schemas" / "migrations" / "001_delivery_state.sql"

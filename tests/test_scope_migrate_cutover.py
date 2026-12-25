@@ -484,7 +484,7 @@ with Path(sys.argv[1]).open('a') as log:
         assert query(active.delivery, "SELECT value FROM codex_app_delivery_metadata "
                      "WHERE key='expected_mail_instance_id'") == [(instance,)]
         assert json.loads(wake_log.read_text()) == [102]
-        assert (active.signals / "projects/one/agents/Gamma/102.signal").exists()
+        assert not (active.signals / "projects/one/agents/Gamma/102.signal").exists()
 
     try:
         for name, writer in originals.items():
@@ -655,7 +655,7 @@ def test_native_cutover_resumes_after_coordinator_sigkill_without_rewake(boundar
                                "replacement Bridge did not complete the first wake")
                 else:
                     assert bridge.pid() == pids[1]
-                assert (files.signals / "projects/one/agents/Gamma/102.signal").exists()
+                assert not (files.signals / "projects/one/agents/Gamma/102.signal").exists()
                 bridge_pid = bridge.pid()
                 bridge.stop()
                 assert successor.resume_cutover(controllers) == files

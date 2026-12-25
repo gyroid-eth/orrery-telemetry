@@ -153,6 +153,33 @@ def test_surface_filter_accepts_only_matching_codex_desktop_transcript(tmp_path)
     )
 
 
+def test_compressed_rollout_is_kept_only_when_allowed(tmp_path):
+    sessions_root = tmp_path / ".codex" / "sessions"
+    day = sessions_root / "2026" / "12" / "01"
+    day.mkdir(parents=True)
+    compressed = day / "rollout-2026-session-zst.jsonl.zst"
+    compressed.write_bytes(b"\x28\xb5\x2f\xfd" + b"compressed")
+    outside = tmp_path / "outside.jsonl.zst"
+    outside.write_bytes(b"\x28\xb5\x2f\xfd" + b"outside")
+    escaped = day / "rollout-2026-session-link.jsonl.zst"
+    escaped.symlink_to(outside)
+
+    assert not session_has_codex_desktop_transcript(
+        "session-zst",
+        sessions_root=sessions_root,
+    )
+    assert session_has_codex_desktop_transcript(
+        "session-zst",
+        sessions_root=sessions_root,
+        allow_compressed=True,
+    )
+    assert not session_has_codex_desktop_transcript(
+        "session-link",
+        sessions_root=sessions_root,
+        allow_compressed=True,
+    )
+
+
 @pytest.mark.parametrize(
     ("event_name", "agent_id", "reserved"),
     [
@@ -239,6 +266,28 @@ def test_post_tool_use_pending_response_becomes_short_system_message():
     assert "agentstack.fetch_inbox" in output["hookSpecificOutput"]["additionalContext"]
     assert output["systemMessage"] == "AgentStack: 2 pending messages for Calm-Noether."
     assert "must not be copied" not in json.dumps(output)
+
+
+def test_user_prompt_submit_pending_returns_context_and_stop_is_ignored():
+    pending_response = {
+        "ok": True,
+        "pending": {
+            "count": 1,
+            "agent_name": "Calm-Noether",
+            "project_key": "/workspace/example",
+        },
+    }
+    ups = normalize_event(dict(_raw_event(), hook_event_name="UserPromptSubmit"))
+    output = hook_output(ups, pending_response)
+    assert output["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert "agentstack.fetch_inbox" in context
+    assert "Unless the user says otherwise" in context
+    assert "session_id" not in context
+    assert output["systemMessage"] == "AgentStack: 1 pending message for Calm-Noether."
+
+    stop = normalize_event(dict(_raw_event(), hook_event_name="Stop"))
+    assert hook_output(stop, pending_response) is None
 
 
 def test_session_start_response_supplies_exact_proxy_bootstrap_identity():

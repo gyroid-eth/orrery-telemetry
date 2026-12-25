@@ -70,6 +70,60 @@ def test_session_controls_restart_and_exit_keep_the_reader_open(phone):
     assert [p['action'] for p in mutations()] == ['computer_use', 'exit']
 
 
+BOOKED = dict(ok=True, result='booked', stopped=False)
+CLOSED = dict(ok=True, result='exited', stopped=True)
+
+
+@pytest.mark.parametrize('phone', [{'session': True}], indirect=True)
+def test_exit_waits_for_the_work_and_stops_it_only_after_saying_so(phone):
+    _, js, wait, state = phone
+    state['gate'] = threading.Event()
+    state['gate'].set()
+    title = "document.querySelector('#reader-session-title')?.textContent"
+    sheet = "document.querySelector('.reader-session-sheet').innerText"
+
+    def press(text):
+        js(f"[...document.querySelectorAll('.reader-session-sheet button')].find(b=>b.textContent==={text!r}).click()")
+
+    def leave(shown, review, reply, outcome):
+        """Read the sheet, confirm Exit, and return what was sent."""
+        wait("document.querySelector('.reader-session-exit') !== null")
+        assert shown in js(sheet)
+        press('Exit agent')
+        assert review in js(sheet)
+        state['exit_reply'] = reply
+        press('Confirm Exit')
+        wait(f"{title}==={outcome!r}")
+        sent = [p for op, p in state['calls'] if op == 'session' and p['action'] == 'exit'][-1]
+        return {key: value for key, value in sent.items() if key in ('after_turn', 'stop_now')}
+
+    def opened(after):
+        state['exit_after_turn'] = after
+        wait("!!document.querySelector('.reader-session-trigger')")
+        js("document.querySelector('.reader-session-trigger').click()")
+
+    opened('available')
+    assert leave('Exit agent', 'closes when its work is done', BOOKED, 'Exit accepted') == {'after_turn': True}
+    assert 'Closes when the work is done.' in js(sheet)
+    press('Done')
+    opened('booked')  # Accepted, and this harness cannot be stopped.
+    assert 'Exit again' not in js(sheet)
+    assert leave('Closes when the work is done', 'closes when its work is done', BOOKED, 'Exit accepted') == {'after_turn': True}
+    press('Done')
+    opened('working')
+    assert leave('Exit again to stop now', 'stops the work now', BOOKED | {'stop_now': 'working'},
+                 'Exit accepted') == {'after_turn': True, 'stop_now': 'working'}
+    press('Done')
+    opened('available')  # An approval the phone did not know about.
+    assert leave('Exit agent', 'closes when its work is done', dict(ok=False, error='It asks', stopped=False, stop_now='waiting'),
+                 'Waiting for your answer') == {'after_turn': True}
+    assert 'Exit again to decline it and close.' in js(sheet)
+    press('Refresh controls')
+    assert leave('Exit again to decline it and close', 'declines the request', CLOSED | {'interrupted': 'waiting'},
+                 'Agent exited') == {'after_turn': True, 'stop_now': 'waiting'}
+    assert 'Declined the request.' in js(sheet)
+
+
 @pytest.mark.parametrize('phone', [{'session': True, 'read_only': True}], indirect=True)
 def test_read_only_retains_unknown_disclosure_and_hides_session_actions(phone):
     _, js, wait, state = phone
@@ -221,6 +275,12 @@ def test_stopped_reader_explains_unavailable_resume(phone):
     ('view', {'name':'FixtureTuring','resume':True}, True),
     ('view', {'name':'FixtureTuring','resume':1}, False),
     ('exit', {'ticket':'b'*32}, True),
+    ('exit', {'ticket':'b'*32,'after_turn':True}, True),
+    ('exit', {'ticket':'b'*32,'after_turn':True,'stop_now':'waiting'}, True),
+    ('exit', {'ticket':'b'*32,'after_turn':1}, False),
+    ('exit', {'ticket':'b'*32,'stop_now':'working'}, False),
+    ('exit', {'ticket':'b'*32,'after_turn':True,'stop_now':'ready'}, False),
+    ('resume', {'ticket':'b'*32,'after_turn':True}, False),
     ('resume', {'ticket':'b'*32}, True),
     ('resume', {'ticket':'b'*32,'name':'FixtureTuring'}, False),
     ('resume', {'ticket':'b'*32,'value':'control'}, False),
@@ -277,6 +337,13 @@ def test_session_response_never_forwards_raw_roster_data():
         _session_response(dict(base, result='exited', history_session_id='private'), 'exit')
     result = dict(base, result='exited', stopped=True)
     assert _session_response(result, 'exit') == result
+    for reply in (dict(result, interrupted='waiting'), dict(base, result='booked', stopped=False),
+                  dict(base, result='booked', stopped=False, stop_now='working'),
+                  dict(base, ok=False, error='It asks', stopped=False, stop_now='waiting')):
+        assert _session_response(reply, 'exit') == reply
+    for reply in (dict(base, result='booked', stopped=True), dict(result, stop_now='all'), dict(result, name='x')):
+        with pytest.raises(InputUnavailable, match='input_response_invalid'):
+            _session_response(reply, 'exit')
     resumed=dict(base,result='resumed',warning='')
     assert _session_response(resumed,'resume')==resumed
     with pytest.raises(InputUnavailable, match='input_response_invalid'):

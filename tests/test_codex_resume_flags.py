@@ -1727,7 +1727,8 @@ def test_resume_bootstrap_writes_the_launch_identity_to_the_tmux_session(policy_
     command = (
         f"source {shlex.quote(str(bootstrap))} {shlex.quote(str(project))} "
         f">/dev/null 2>{shlex.quote(str(errors))}; "
-        f"printf '%s' \"$?\" > {shlex.quote(str(status))}; sleep 30"
+        f"printf '%s' \"$?\" > {shlex.quote(str(status))}.tmp && "
+        f"/bin/mv {shlex.quote(str(status))}.tmp {shlex.quote(str(status))}; sleep 30"
     )
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -1859,7 +1860,8 @@ def test_bootstrap_launch_identity_failure_is_fatal_only_for_resume(
         prelude
         + f"source {shlex.quote(str(bootstrap))} {shlex.quote(str(project))} "
         f">/dev/null 2>{shlex.quote(str(errors))}; "
-        f"printf '%s' \"$?\" > {shlex.quote(str(status))}; sleep 20"
+        f"printf '%s' \"$?\" > {shlex.quote(str(status))}.tmp && "
+        f"/bin/mv {shlex.quote(str(status))}.tmp {shlex.quote(str(status))}; sleep 20"
     )
     env = {
         "PATH": f"{fakebin}:/usr/bin:/bin",

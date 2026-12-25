@@ -308,6 +308,15 @@ def test_antigravity_does_not_read_a_reply_row_as_a_spinner(row):
 
 
 AGY_TIP = "└ Tip: Press ctrl+r to review pending artifacts."
+AGY_WAITING = "▸ half a thoug... (alt+m to send immediately)"
+
+
+@pytest.mark.parametrize("status", [AGY_STATUS, "accept-edits · Gemini Helium (High) · high", "auto · gemini-helium-high"])
+@pytest.mark.parametrize("under", [[], [AGY_WAITING], [AGY_TIP, AGY_WAITING]], ids=["none", "waiting", "tip-and-waiting"])
+def test_antigravity_model_without_a_number_and_a_waiting_message(status, under):
+    box = [RULE, ">", RULE, status]
+    assert server._runtime_activity("\n".join(["⣷ Working...", *under, *box])) == ("work", "⣷ Working...")
+    assert server._runtime_activity("\n".join(["  Interrupted", *under, *box])) == ("wait", "")
 
 
 @pytest.mark.parametrize("above", [["⣻  Managing tasks..."], ["Noted (direct note three)."], []])

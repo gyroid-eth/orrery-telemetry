@@ -35,13 +35,13 @@
       return result;
     }
     async function ticket(target) {
-      const view = await ask('view', {name:target.name}, target, 15000);  // The Cockpit waits up to 12 s for a slow roster.
+      const view = await ask('view', {name:target.name, ...(target.viewIdentity||target.identity)}, target, 15000);  // The Cockpit waits up to 12 s for a slow roster.
       if (!view.ticket) throw new Error('This agent cannot switch from here');
       return view.ticket;
     }
     // Another pane can belong to another agent with the same name, so there the text can only be copied.
     const kept = (state, open) => !!state?.text && !(state.pane && state.pane === open?.pane);
-    const readable = error => /unavailable$/.test(error.message) ? 'Could not reach this agent. Try again.' : error.message;
+    const readable = error => /unavailable$/.test(error.message) ? 'Could not check this session.' : error.message;
 
     function paint() {
       const open = current(), key = open?.key, state = switches.get(key), parts = [];
@@ -120,7 +120,7 @@
         const go = async seen => {
           const pass = await ticket(target);
           return ask('switch', {ticket:pass, value:{...state.value, seen, ...(text ? {message:text} : {})}}, target, 240000).catch(error => {
-            if (error.name !== 'Error' || error.status >= 500) return settled(target, state, text);
+            if (error.unknown || error.name !== 'Error' || error.status >= 500) return settled(target, state, text);
             throw error;
           });
         };

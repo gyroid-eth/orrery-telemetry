@@ -1069,7 +1069,10 @@ def test_preflight_failures_do_not_register_junk_identities(gemini_env, monkeypa
     assert errors["helper"].startswith("Gemini provider helper is not installed")
     assert errors["agy"] == ("Antigravity CLI not found for provider gemini (expected agy). "
                              "See https://github.com/gyroid-eth/orrery/blob/master/docs/antigravity.md")
-    assert errors["git"] == "provider gemini requires a git repository"
+    assert errors["git"] == (
+        "provider gemini requires a git repository when worktree is enabled "
+        "(set worktree=false to use a plain directory)"
+    )
     assert errors["base"] == "could not resolve worktree base for provider gemini: no-such-rev"
     assert errors["base-option"].startswith("worktree base must not start with '-'")
     assert errors["parent"] == (
@@ -1176,7 +1179,10 @@ def test_gemini_standalone_dispatches_without_git_parent_or_reservations(gemini_
     assert kwargs["env"]["AGENTSTACK_GEMINI_STANDALONE_SANDBOX"] == "off"
     assert kwargs["env"]["AGENTSTACK_GEMINI_RESOURCES"] == ""
     assert not list(picked.iterdir())
-    assert server.do_spawn(dict(payload, worktree=True))["error"] == "provider gemini requires a git repository"
+    assert server.do_spawn(dict(payload, worktree=True))["error"] == (
+        "provider gemini requires a git repository when worktree is enabled "
+        "(set worktree=false to use a plain directory)"
+    )
     assert server.do_spawn(dict(payload, resources="notes.md"))["error"] == "resources require a parent for provider gemini"
 
 

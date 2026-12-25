@@ -76,15 +76,22 @@ function place(){
   return;
  }
  s.left=s.top=s.right=s.bottom='';
- const over=composer?.isConnected?innerHeight-composer.getBoundingClientRect().top+12:0;
+ let top=composer?.isConnected?composer.getBoundingClientRect().top:innerHeight;
+ const menu=composer?.isConnected?composer.querySelector('.terminal-send-menu:not([hidden])'):null;
+ if(menu)top=Math.min(top,menu.getBoundingClientRect().top,top-8-menu.offsetHeight);
+ const over=composer?.isConnected?innerHeight-top+12:0;
  s.setProperty('--clear',Math.min(over,innerHeight-area.top-pill.offsetHeight)+'px');
 }
 const resized=window.ResizeObserver&&new ResizeObserver(place);
+const menuObserver=window.MutationObserver&&new MutationObserver(place);
 function watch(){
  const next=reader.open?reader.querySelector('.reader-composer'):null;
  if(!resized||next===composer)return;
- resized.disconnect();composer=next;
- if(next){resized.observe(next);resized.observe(reader);}else place();
+ resized.disconnect();menuObserver?.disconnect();composer=next;
+ if(next){
+  resized.observe(next);resized.observe(reader);
+  menuObserver?.observe(next,{attributes:true,attributeFilter:['class']});
+ }else place();
 }
 pill.addEventListener('pointerdown',event=>{
  if(!event.isPrimary||event.button)return;  // A second finger does not end the drag.
@@ -350,7 +357,7 @@ async function act(r,action,words){
 function stickerCreatedLabel(seconds) {
   if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > 253402300799) return '';
   return new Intl.DateTimeFormat('ja-JP', {
-    timeZone: 'Asia/Tokyo', month: '2-digit', day: '2-digit',
+    month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).format(seconds * 1000);
 }
@@ -375,10 +382,23 @@ async function load(r,view,signal){
   if(markdown)window.OrreryConversationMarkdown.renderDocument(value.text,text,{codeControls:true});else text.textContent=value.text;
   view.replaceChildren(text);
   if(value.truncated)view.prepend(make('p','sticker-notice','Showing the start of the file.'));
+ }else if(value.ok&&['pdf','video'].includes(value.kind)){
+  const native=tools.nativeDocumentMedia?.(value,label,undefined,{prefix:r.source.prefix,targetName:r.name});
+  if(native)view.replaceChildren(native);
+  else view.replaceChildren(make('p','sticker-notice','Preview unavailable right now.'));
  }else view.replaceChildren(make('p','sticker-notice',value.error==='preview_expired'?'No longer available. Reopen the stickers.':tools.previewError(value.error)));
 }
 const resume=uid=>{const view=files.get(uid)?.view;if(view?.isConnected)view.scrollTop=view.readTo||0;};
-function closeFile(uid){files.get(uid)?.reading.abort();files.delete(uid);}
+function closeFile(uid){
+ const entry=files.get(uid);
+ if(entry){
+  entry.reading.abort();
+  for(const media of entry.view.querySelectorAll('iframe,video')){
+   media.removeAttribute('src');if(media.tagName==='VIDEO')media.load();
+  }
+  files.delete(uid);
+ }
+}
 function attachment(r,box){
  let view=files.get(r.uid)?.view;
  const toggle=button(view?'down':'file',(view?'Close ':'Read ')+r.file.label,()=>{

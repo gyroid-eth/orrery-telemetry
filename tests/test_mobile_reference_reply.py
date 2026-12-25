@@ -79,6 +79,22 @@ def test_document_selection_fills_the_normal_mobile_input_and_uses_its_transport
     assert sum(op=='commit' for op,_ in state['calls'])==1
 
 
+def test_a_press_before_the_next_frame_quotes_the_whole_document_selection(phone):
+    _,js,wait,_=phone
+    document_fixture(phone)
+    open_document(js,wait)
+    padding="getComputedStyle(document.querySelector('.conversation-preview-body')).paddingInlineEnd"
+    assert js(padding)=='52px'
+    select_document(js)
+    wait("Boolean(document.querySelector('.document-quote-button:not([hidden]) svg'))")
+    assert js(padding)=='52px'  # Selecting does not move the text.
+    js("window.passage=getSelection().getRangeAt(0).startContainer.firstChild;getSelection().setBaseAndExtent(passage,0,passage,8)")
+    js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
+    # The selection grows and the button is pressed with no frame in between.
+    js("getSelection().extend(passage,passage.length);document.querySelector('.document-quote-button').click()")
+    assert js("document.querySelector('.reader-reference-edit').value")==PASSAGE
+
+
 def test_document_quote_shortens_against_existing_attachment_markers(phone):
     _,js,wait,state=phone
     state['images']=True

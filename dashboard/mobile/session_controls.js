@@ -34,6 +34,8 @@
     sheet.setAttribute('aria-labelledby', 'reader-session-title');
     let trigger, subject, catalog, triggerButton = null;
     let running = false;
+    let offered = '';  // An open approval that the last answer offered to decline.
+    const again = () => ['working', 'waiting'].includes(catalog.exit_after_turn) ? catalog.exit_after_turn : offered;
     let revision = 0;
     const mask = value => window.OrreryDemo?.mask?.(value) ?? value;
     const call = (target, payload, timeout) =>
@@ -43,6 +45,7 @@
       if (!running || force) {
         revision++;
         running = false;
+        offered = '';
         sheet.close();
         sheet.replaceChildren();
         if (trigger?.isConnected && !force) trigger.focus({preventScroll:true});
@@ -187,6 +190,9 @@
         body.append(el('p', 'reader-session-help', 'Permission changes restart this session.'));
       }
       if (catalog.can_exit) {
+        const note = {working:'Closes when the work is done · Exit again to stop now', booked:'Closes when the work is done',
+          waiting:'Waiting for your answer. Exit again to decline it and close'}[again() || catalog.exit_after_turn];
+        if (note) body.append(el('p', 'reader-session-help', note));
         body.append(button('Exit agent', 'reader-session-exit', () => review({action:'exit', effect:'exit'})));
       }
       if (catalog.can_resume && !resumeWithSettings) {
@@ -204,7 +210,8 @@
       const resume = action === 'resume';
       const verb = exit ? 'Exit' : effect === 'restart' ? 'Restart' : 'Resume';
       const body = frame(verb + ' ' + mask(subject.name) + '?');
-      const text = exit ? 'This stops the current session.'
+      const text = exit ? {working:'This stops the work now and closes the agent.', waiting:'This declines the request and closes the agent.'}[again()]
+          || (catalog.exit_after_turn ? 'The agent closes when its work is done.' : 'This stops the current session.')
         : resume ? 'The same conversation will resume with its saved permissions.'
         : change.sameValue ? 'The same conversation will restart with its current permissions.'
         : selected.length ? selected.join('. ') + '. The same conversation will resume.'
@@ -228,6 +235,7 @@
       const target = subject;
       const payload = {action, ticket:catalog.ticket};
       if (value !== undefined) payload.value = value;
+      if (action === 'exit' && catalog.exit_after_turn) Object.assign(payload, {after_turn:true}, again() && {stop_now:again()});
       catalog = null;
       running = true;
       notice({exit:'Exiting…', restart:'Restarting…', resume:'Resuming…'}[effect],
@@ -235,21 +243,23 @@
       let reply;
       try {
         reply = await call(target, payload, 240000);
-      } catch (_) {
-        reply = {ok:false, error:'Connection lost before the result arrived. Check the session before trying again.'};
+      } catch (error) {
+        reply = {ok:false, error:error.session ? error.message : 'Connection lost before the result arrived. Check the session before trying again.'};
       }
       if (revision !== displayed) return;
       running = false;
+      offered = !reply.ok && reply.stop_now || '';
       if (reply.ok) {
-        const title = action === 'resume' ? 'Agent resumed' : {exited:'Agent exited', restarted:'Permissions updated', resumed:'Permissions updated'}[reply.result];
-        const message = action === 'resume' ? 'The same conversation resumed.' : {exited:'The roster confirmed that the session stopped.',
+        const title = action === 'resume' ? 'Agent resumed' : {exited:'Agent exited', booked:'Exit accepted', restarted:'Permissions updated', resumed:'Permissions updated'}[reply.result];
+        const message = action === 'resume' ? 'The same conversation resumed.' : {exited:(reply.interrupted === 'waiting' ? 'Declined the request. ' : '') + 'The roster confirmed that the session stopped.',
+          booked:'Closes when the work is done.',
           restarted:'The conversation resumed with the new permissions.',
           resumed:'The conversation resumed with the new permissions.'}[reply.result];
         notice(title, [message, reply.warning].filter(Boolean).join(' '), {label:'Done', run:() => close()});
-        target.refresh?.(effect);
+        if (reply.result !== 'booked') target.refresh?.(effect);
       } else {
-        notice(reply.stopped ? 'Session stopped' : 'Action could not be confirmed',
-          reply.error, {label:'Refresh controls', run:load});
+        notice(reply.stopped ? 'Session stopped' : offered ? 'Waiting for your answer' : 'Action could not be confirmed',
+          offered ? 'Exit again to decline it and close.' : reply.error, {label:'Refresh controls', run:load});
       }
     }
 

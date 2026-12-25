@@ -926,6 +926,114 @@ def test_existing_root_navigation_without_the_shortcut_exception_stays_available
     assert shortcut_request(shortcut_reader[0],omit=omit,replace=replace)[0]==200
 
 
+@pytest.mark.parametrize('target_prefix', ['', '/view/peer-relay/mac'])
+@pytest.mark.parametrize('method', ['GET', 'HEAD'])
+def test_cross_site_navigation_opens_only_issued_pdf_media(monkeypatch, target_prefix, method):
+    from contextlib import contextmanager
+    import io
+    pdf_bytes = b'%PDF-1.4\n%test\n%%EOF\n'
+    ref_pdf = 'a' * 32
+    ref_video = 'b' * 32
+    ref_expired = 'c' * 32
+    seen = []
+
+    class FakeResp:
+        def __init__(self, status, data):
+            self.status = status
+            self._io = io.BytesIO(data)
+        def read(self, n=-1): return self._io.read(n)
+        def getheader(self, k, d=None): return d
+
+    class FakeHistory:
+        def document_media_label(self, name, ref): return 'report.pdf' if ref == ref_pdf else ''
+        @contextmanager
+        def document_stream(self, name, ref, cmd, range_hdr):
+            seen.append((name, ref, cmd))
+            if ref == ref_pdf:
+                yield FakeResp(200, pdf_bytes), 'application/pdf', len(pdf_bytes)
+            elif ref == ref_video:
+                yield FakeResp(200, b'ftypmp4'), 'video/mp4', 7
+            else:
+                raise LookupError('preview_expired')
+
+    class FakeUpstream:
+        def peer_relay(self, cmd, machine, target, req_headers=None, body=None, timeout=None):
+            seen.append((machine, target, cmd))
+            if f'ref={ref_pdf}' in target:
+                return 200, 'application/pdf', pdf_bytes, [('Accept-Ranges', 'bytes')], len(pdf_bytes)
+            if f'ref={ref_video}' in target:
+                return 200, 'video/mp4', b'ftypmp4', [], 7
+            return 410, 'application/json', b'{"ok":false,"error":"preview_expired"}', [], 38
+
+    cfg = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                       history_enabled=True, phone_policy_reviewed=True)
+    srv = relay.make_server(cfg, store=Store(), test_port=0)
+    srv.mobile_history = FakeHistory()
+    srv.mobile_upstream = FakeUpstream()
+    srv.ensure_known_name = lambda n: n == 'FixtureAgent'
+    with serving(srv) as port:
+        pdf_path = f'{target_prefix}/view/conversation/document-media?name=FixtureAgent&ref={ref_pdf}'
+        status, headers, body = shortcut_request(port, pdf_path, method=method)
+        assert status == 200
+        assert headers['Content-Type'] == 'application/pdf'
+        assert headers['X-Content-Type-Options'] == 'nosniff'
+        assert headers['Referrer-Policy'] == 'no-referrer'
+        assert body == (pdf_bytes if method == 'GET' else b'')
+
+        # Cross-site video on the same route must stay denied with a readable HTML sentence.
+        video_path = f'{target_prefix}/view/conversation/document-media?name=FixtureAgent&ref={ref_video}'
+        status, headers, body = shortcut_request(port, video_path, method=method)
+        assert status == 403
+        assert headers['Content-Type'] == 'text/html; charset=utf-8'
+        assert (b'Go back to ORRERY' in body) if method == 'GET' else body == b''
+
+        # Expired PDF link returns a readable 410 HTML sentence instead of JSON.
+        expired_path = f'{target_prefix}/view/conversation/document-media?name=FixtureAgent&ref={ref_expired}'
+        status, headers, body = shortcut_request(port, expired_path, method=method)
+        assert status == 410
+        assert headers['Content-Type'] == 'text/html; charset=utf-8'
+        assert (b'expired' in body.lower() and b'ORRERY' in body) if method == 'GET' else body == b''
+
+        # Non-navigation fetches, other routes, and malformed queries stay denied.
+        assert shortcut_request(port, pdf_path, replace={'Sec-Fetch-Mode': 'cors'})[0] == 403
+        assert shortcut_request(port, pdf_path, replace={'Sec-Fetch-Dest': 'iframe'})[0] == 403
+        assert shortcut_request(port, pdf_path, replace={'Tailscale-User-Login': 'other@example.test'})[0] == 403
+        assert shortcut_request(port, pdf_path, extra=[('Origin', 'https://evil.example')]) [0] == 403
+        assert shortcut_request(port, pdf_path + '&extra=1')[0] == 403
+        assert shortcut_request(port, f'{target_prefix}/view/conversation/document-media?name=FixtureAgent&ref={"A"*32}')[0] == 403
+        assert shortcut_request(port, f'{target_prefix}/view/conversation/document-media?name=FixtureAgent%20x&ref={ref_pdf}')[0] == 403
+        assert shortcut_request(port, f'{target_prefix}/view/conversation/document-media?name=FixtureAgent&ref={ref_pdf}', method='POST')[0] in (403, 405)
+        for denied in (
+            f'{target_prefix}/view/conversation?name=FixtureAgent',
+            f'{target_prefix}/view/conversation/preview?name=FixtureAgent&ref={ref_pdf}',
+            f'{target_prefix}/view/stickers',
+        ):
+            st, hdr, b = shortcut_request(port, denied)
+            assert st == 403, denied
+            assert hdr['Content-Type'] == 'text/html; charset=utf-8'
+            assert b'Go back to ORRERY' in b
+        # Non-navigation cross-site fetch still receives JSON 403.
+        st, hdr, b = shortcut_request(port, pdf_path, replace={'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty'})
+        assert st == 403 and hdr['Content-Type'] == 'application/json; charset=utf-8' and b'"request_denied"' in b
+        assert seen == [
+            (('FixtureAgent', ref_pdf, method) if not target_prefix else ('mac', f'/view/conversation/document-media?name=FixtureAgent&ref={ref_pdf}', method)),
+            (('FixtureAgent', ref_video, method) if not target_prefix else ('mac', f'/view/conversation/document-media?name=FixtureAgent&ref={ref_video}', method)),
+            (('FixtureAgent', ref_expired, method) if not target_prefix else ('mac', f'/view/conversation/document-media?name=FixtureAgent&ref={ref_expired}', method)),
+        ]
+
+
+def test_cross_site_pdf_denied_when_history_disabled():
+    cfg = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443', history_enabled=False)
+    srv = relay.make_server(cfg, store=Store(), test_port=0)
+    with serving(srv) as port:
+        for prefix in ('', '/view/peer-relay/mac'):
+            path = f'{prefix}/view/conversation/document-media?name=FixtureAgent&ref={"a"*32}'
+            status, headers, body = shortcut_request(port, path)
+            assert status == 403
+            assert headers['Content-Type'] == 'text/html; charset=utf-8'
+            assert b'Go back to ORRERY' in body
+
+
 @pytest.mark.parametrize('case',['valid','old_api','wrong_contract','duplicate_json','redirect',
                                  'wrong_mime','encoded','duplicate_length','oversize','lost_commit'])
 def test_input_client_checks_adapter_contract_and_never_retries_lost_commit(case):

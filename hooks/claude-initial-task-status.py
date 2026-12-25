@@ -8,13 +8,15 @@ a question to the user instead of the task, and nothing told the parent.
 
 The answer is read from Claude Code's own transcript, never from the screen and
 never from what the model says about itself. A launched child is asked to
-report to its parent with ORRERY Mail's send_message. Its initial work can span
-several turns while background tasks finish. The initial work is classified as:
+report to its parent with ORRERY Mail's send_message or reply_message. Its
+initial work can span several turns while background tasks finish. The initial
+work is classified as:
 
   reported              it ended after ORRERY Mail confirmed delivery to
                         the parent
-  report_failed         it ended after a send_message to the parent that
-                        failed, or whose result never came back
+  report_failed         it ended after a message to the parent, or a reply
+                        that names nobody, that failed or whose result never
+                        came back
   declined              it ended in text alone (refused, or asked to confirm)
   ended_without_report  it called tools but ended without reporting (checked
                         and then declined, or forgot to report)
@@ -52,10 +54,12 @@ from urllib.parse import urlparse
 # A turn ends with any of these; "tool_use" means it continues with a tool.
 _TURN_ENDS = {"end_turn", "stop_sequence", "max_tokens", "refusal"}
 _TEXT_LIMIT = 2000
+_INTERRUPTED = "[Request interrupted by user"
 # Enough of the launch prompt's first line to name the child (it carries the
 # child's name) without depending on the rest of the wording.
 _HEAD_CHARS = 80
-_MAIL_TOOL_SUFFIX = "orrery-mail__send_message"
+_REPLY_TOOL_SUFFIX = "orrery-mail__reply_message"
+_MAIL_TOOL_SUFFIXES = ("orrery-mail__send_message", _REPLY_TOOL_SUFFIX)
 _TASK_TOOL_USE_ID = re.compile(
     r"\A\s*<task-notification>\s*<task-id>[^<]+</task-id>"
     r"\s*<tool-use-id>([^<]+)</tool-use-id>"
@@ -114,10 +118,12 @@ class FirstTurn:
         self.parent_agent_id = None
         self.matched: bool | None = None  # None until the first human row is seen
         self.ended = False
+        self.interrupted = False
         self.tools: list[str] = []
         self.background_ids: set[str] = set()  # tool calls awaiting completion
-        self.send_ids: set[str] = set()  # send_message calls with recipients
-        self.report_ids: set[str] = set()  # send_message calls to the parent
+        self.send_ids: set[str] = set()  # messages with recipients
+        self.reply_ids: set[str] = set()  # replies that name nobody: Mail answers the original sender
+        self.report_ids: set[str] = set()  # messages to the parent, and those replies until they reach another
         self.reported = False  # one of them succeeded
         self.texts: list[str] = []
         self.assistant_rows = 0
@@ -135,7 +141,7 @@ class FirstTurn:
                 if (isinstance(data, dict) and data.get("run_in_background") is True
                         and isinstance(tool_use_id, str) and tool_use_id):
                     self.background_ids.add(tool_use_id)
-                if name.endswith(_MAIL_TOOL_SUFFIX):
+                if name.endswith(_MAIL_TOOL_SUFFIXES):
                     # Only a message addressed to the parent is the report.
                     data = data or {}
                     if self.parent_agent_id is not None:
@@ -151,21 +157,26 @@ class FirstTurn:
                             _parent_address_matches(self.parent, recipient)
                             for recipient in recipients
                         )
+                    if name.endswith(_REPLY_TOOL_SUFFIX) and not data.get("to"):
+                        self.reply_ids.add(str(block.get("id", "")))
+                        addressed = True
                     if addressed:self.report_ids.add(str(block.get("id", "")))
         text = _content_text(content)
         if text:
             self.texts.append(text)
 
-    def _report_delivered(self, content: object) -> bool:
+    def _report_delivered(self, content: object) -> bool | None:
+        """True once the parent got it, False when only others did, None when nobody is known to have."""
         try:
             value = json.loads(_content_text(content))
         except ValueError:
-            return False
+            return None
         if not isinstance(value, dict):
-            return False
+            return None
         deliveries = value.get("deliveries")
         if not isinstance(deliveries, list):
-            return False
+            return None
+        reached_another = None
         for delivery in deliveries:
             payload = delivery.get("payload") if isinstance(delivery, dict) else None
             if not isinstance(payload, dict) or payload.get("error"):
@@ -176,7 +187,9 @@ class FirstTurn:
                 for recipient in recipients
             ):
                 return True
-        return False
+            if recipients:
+                reached_another = False
+        return reached_another
 
     def feed(self, row: dict) -> None:
         if self.matched is False:
@@ -196,6 +209,7 @@ class FirstTurn:
             return
         if _is_human_turn(row):
             self.ended = True  # someone answered: the first turn is over
+            self.interrupted = _content_text((row.get("message") or {}).get("content")).startswith(_INTERRUPTED)
             return
         message = row.get("message")
         if row.get("type") == "user" and isinstance(message, dict):
@@ -215,7 +229,10 @@ class FirstTurn:
                 if block.get("is_error"):
                     self.background_ids.discard(tool_use_id)
                 elif (tool_use_id in self.report_ids or tool_use_id in self.send_ids) and not self.reported:
-                    self.reported = self._report_delivered(block.get("content"))
+                    delivered = self._report_delivered(block.get("content"))
+                    self.reported = delivered is True
+                    if delivered is False and tool_use_id in self.reply_ids:
+                        self.report_ids.discard(tool_use_id)
             return
         if row.get("type") != "assistant" or not isinstance(message, dict):
             return
@@ -378,6 +395,7 @@ def notice(kind: str, child: str, parent: str, wait: int, text: str, api_error: 
     """(subject, body) of a launcher notice. Never presented as the child's words."""
     first = f"この Mail は {child} 本人ではなく、ORRERY の launcher（spawn_child.sh）が自動で送りました。\n\n"
     look = f"tmux session `{child}` を開いて様子を見るか、タスクを渡し直してください。\n"
+    reopened = "開き直している事もあります。画面を見てから、要ればタスクを渡し直してください。\n"
     notices = {
         "declined": (
             f"[launcher] {child} がタスクを始めていません",
@@ -385,13 +403,21 @@ def notice(kind: str, child: str, parent: str, wait: int, text: str, api_error: 
             "文章だけで返しました（タスクを断ったか、確認・入力を求めています）。\n\n" + look),
         "ended_without_report": (
             f"[launcher] {child} が報告せずに最初の turn を終えました",
-            f"{child} は tool を使いましたが、{parent} への ORRERY Mail の send_message を送らずに"
+            f"{child} は tool を使いましたが、{parent} へ報告の ORRERY Mail（send_message か reply_message）を送らずに"
             "最初の turn を終え、入力を待っています。確かめた後でタスクを断ったか、報告を忘れた"
             "可能性があります。\n\n" + look),
         "report_failed": (
             f"[launcher] {child} の報告が {parent} に届いていません",
-            f"{child} は {parent} への ORRERY Mail の send_message を試みましたが、成功した記録が無いまま"
+            f"{child} は ORRERY Mail の send_message か reply_message を試みましたが、{parent} に届いた記録が無いまま"
             "最初の turn を終え、入力を待っています（送信が失敗したか、承認されませんでした）。\n\n" + look),
+        "closed": (
+            f"[launcher] {child} は報告を送らずに閉じました",
+            f"{child} は、{parent} へ報告を送らないまま閉じました（Exit や Reboot など）。最初のタスクは、"
+            "途中かもしれません。\n\n" + reopened),
+        "closed_undelivered": (
+            f"[launcher] {child} の報告が {parent} に届いていません",
+            f"{child} は ORRERY Mail の send_message か reply_message を試みましたが、{parent} に届いた記録が無いまま"
+            "閉じました（Exit や Reboot など）。\n\n" + reopened),
         "timeout": (
             f"[launcher] {child} がタスクを始めていません",
             f"起動から {wait} 秒の間に、{child} の最初の応答がありませんでした。始めたら、もう 1 通"
@@ -416,7 +442,7 @@ def notice(kind: str, child: str, parent: str, wait: int, text: str, api_error: 
         subject = f"[launcher] {child} が API のエラーで止まりました"
         body = (f"{child} の最初の turn が API のエラーで終わり、{parent} への報告はまだありません。\n\n"
                 + _API_ERROR_NEXT.get(api_error, "少し待ってから、「続けて」と Mail を送ってください。").format(child) + "\n")
-    if text and kind in {"declined", "ended_without_report", "report_failed", "thinking"}:
+    if text and kind in {"declined", "ended_without_report", "report_failed", "thinking", "closed", "closed_undelivered"}:
         body += "\n## 子の最後の発言\n\n" + _quote(text) + "\n"
     return subject, first + body
 
@@ -438,7 +464,7 @@ def send_notice(kind: str, child: str, parent: str, wait: int, text: str, api_er
     subject, body = notice(kind, child, parent, wait, text, api_error)
     arguments = {"project_key": project_key, "sender_name": child, "to": [parent_mail_recipient(parent)],
                  "subject": subject, "body_md": body, "sender_token": token,
-                 "importance": "normal" if kind in {"started", "thinking"} else "high"}
+                 "importance": "normal" if kind in {"started", "thinking", "closed"} else "high"}
     parsed = urlparse(url)
     request = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                           "params": {"name": "send_message", "arguments": arguments}}).encode()
@@ -457,12 +483,17 @@ def send_notice(kind: str, child: str, parent: str, wait: int, text: str, api_er
     return ""
 
 
-def _session_alive(child: str) -> bool:
+def _exit_mark(child: str) -> str | None:
+    """The child's waiting Exit ("" for none), or None once its session is gone."""
     try:
-        return subprocess.run(["tmux", "has-session", "-t", f"={child}"],
-                              capture_output=True, timeout=10).returncode == 0
+        look = subprocess.run(["tmux", "list-panes", "-t", f"={child}:", "-F", "#{@orrery-exit}"],
+                              capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
-        return True  # cannot tell: keep watching until the time limit
+        return ""  # cannot tell: keep watching until the time limit
+    if look.returncode:
+        return None
+    end = re.search(r"\|(\d+)$", look.stdout.partition("\n")[0])
+    return end[0] if end and int(end[1]) > time.time() else ""
 
 
 @cache
@@ -517,6 +548,8 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
     turn = FirstTurn(prompt_head, parent)
     transcript: Transcript | None = None
     early = ""  # the early notice already sent: timeout, thinking or unverified
+    exiting = False  # the last look at the open session found an Exit waiting
+    interrupted_at = None
 
     def tell(kind: str) -> None:
         why = send_notice(kind, child, parent, wait, turn.text(), turn.api_error)
@@ -524,6 +557,9 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
         _note(f"Claude child {child}: {kind}; {told}")
 
     while True:
+        mark = _exit_mark(child)  # before the transcript, which then holds all a closed child wrote
+        if mark is not None:
+            exiting = bool(mark)
         if transcript is None:
             path = find_transcript(projects, started_at, prompt_head)
             if path is not None:
@@ -531,13 +567,24 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
         if transcript is not None:
             transcript.update()
         status = turn.status()
+        if turn.interrupted and interrupted_at is None:
+            interrupted_at = time.time()
+        closing = exiting or interrupted_at is not None and time.time() - interrupted_at < 10
         if early and status in {"working", "reported", "ended_without_report", "report_failed"}:
             tell("started")  # correct the early notice, once
             early = ""
+        if mark is None and closing and not turn.reported:
+            tell("closed_undelivered" if turn.report_ids else "closed")
+            return 0
         if status == "reported":
             _note(f"Claude child {child} started its task and reported to {parent or 'its parent'}")
             return 0
         if status in {"declined", "ended_without_report", "report_failed"}:
+            # An Exit is about to close the child: tell the parent once it has. If
+            # the child stays open after all, the usual notice goes out then.
+            if closing and status != "report_failed":
+                time.sleep(min(poll, 2.0))
+                continue
             # The rest of the last message may be a moment behind its first row.
             time.sleep(min(poll, 1.0))
             transcript.update()
@@ -567,7 +614,7 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
         if not waiting_for_chrome and now - wait_since >= wait and not early and status != "working":
             early = "unverified" if transcript is None else ("thinking" if status == "thinking" else "timeout")
             tell(early)
-        if not _session_alive(child):
+        if mark is None:
             _note(f"Claude child {child} ended before its first turn finished ({status})")
             return 0
         if now - started_at >= limit:

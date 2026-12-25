@@ -512,16 +512,55 @@ def test_conversation_source_has_no_html_sinks():
     # Native document media loads only through the fixed, same-origin route.
     # The relay-issued 32-hex reference and encoded agent name select the
     # already admitted document attachment. PDF adds only a numeric fragment.
-    media = source.split('function nativeDocumentMedia(value,label,page){', 1)[1].split('\nfunction ', 1)[0]
+    media = source.split('function nativeDocumentMedia(value,label,page,{prefix=relayPrefix,targetName=baseName}={}){', 1)[1].split('\nfunction ', 1)[0]
     assert "REF=/^[a-f0-9]{32}$/" in source
     assert "if(!REF.test(value.media_ref??''))return null;" in media
-    assert "const url=relayPrefix+'/view/conversation/document-media?name='+encodeURIComponent(baseName)+'&ref='+value.media_ref;" in media
+    assert "const url=prefix+'/view/conversation/document-media?name='+encodeURIComponent(targetName)+'&ref='+value.media_ref;" in media
     assert "if(value.kind==='video'&&/^video\\/(?:mp4|quicktime|webm)$/.test(value.mime))" in media
     assert "if(value.kind!=='pdf'||value.mime!=='application/pdf')return null;" in media
     assert "const destination=url+(/^[1-9]\\d{0,8}$/.test(page??'')?'#page='+page:'');" in media
-    for use in ('video.src=url;', 'frame.src=destination;', 'expand.href=destination;'):
+    assert "open.target='_blank';open.rel='noopener noreferrer';" in media
+    assert "expand.target='_blank';expand.rel='noopener noreferrer';" in media
+    for use in ('video.src=url;', 'open.href=destination;', 'frame.src=destination;', 'expand.href=destination;'):
         assert use in media and source.count(use) == 1
         source = source.replace(use, '', 1)
+    # Every caller of nativeDocumentMedia uses only the fixed/encoded prefix
+    # and lets nativeDocumentMedia encode targetName itself.
+    media_files = sorted(
+        path.name for path in (ROOT / 'dashboard/mobile').glob('*.js')
+        if 'nativeDocumentMedia' in path.read_text()
+    )
+    assert media_files == ['conversation.js', 'stickers.js'], media_files
+    assert source.count('nativeDocumentMedia') == 4
+    assert re.findall(r'nativeDocumentMedia\([^\n;]*\)', source) == [
+        'nativeDocumentMedia(value,label,page,{prefix=relayPrefix,targetName=baseName}={})',
+        'nativeDocumentMedia(value,embed.alt,embed.page)',
+        "nativeDocumentMedia(v,label,heading?.startsWith('page=')?heading.slice(5):undefined)",
+    ]
+    stickers = re.sub(r'/\*.*?\*/', '', (ROOT / 'dashboard/mobile/stickers.js').read_text(), flags=re.S)
+    assert stickers.count('nativeDocumentMedia') == 1
+    assert re.findall(r'nativeDocumentMedia\??\.\([^\n;]*\)', stickers) == [
+        'nativeDocumentMedia?.(value,label,undefined,{prefix:r.source.prefix,targetName:r.name})',
+    ]
+    assert re.findall(r'\bprefix:[^,};\n]*', stickers) == [
+        "prefix:name?'/view/peer-relay/'+encodeURIComponent(name):''",
+        'prefix:r.source.prefix',
+    ]
+    assert '.prefix=' not in stickers
+    mobile = (ROOT / 'dashboard/mobile/mobile.js').read_text()
+    assert re.findall(r'\brelayPrefix[:=][^,};\n]*', mobile) == [
+        "relayPrefix:'/view/peer-relay/'+encodeURIComponent(machineSlug)",
+        "relayPrefix:''",
+        "relayPrefix:remote?remote.relayPrefix:''",
+        "relayPrefix=''",
+        "relayPrefix=''",
+        "relayPrefix=resolved?.isRemote?resolved.relayPrefix:''",
+    ]
+    assert re.findall(r'\brelayPrefix=[^,;\n]*', source) == [
+        "relayPrefix=''",
+        "relayPrefix=(typeof options?.relayPrefix==='string'&&options.relayPrefix)?options.relayPrefix:(useRemote?target.relayPrefix:'')",
+        "relayPrefix=''",
+    ]
     # Closing a document clears existing media elements by selecting them.
     source = source.replace("host.querySelectorAll('iframe,video')", '', 1)
     # Preview and thumbnails share the checked PNG source and cleanup. The

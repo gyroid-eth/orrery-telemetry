@@ -11,7 +11,7 @@ File and image previews follow the same rule. The relay replaces cockpit IDs
 on tool events and Markdown images with its own opaque IDs. The fixed cockpit
 preview route rechecks the bound record and applies the preview policy on every
 read. The relay bounds the answer again: text keeps its start and images pass
-only as a plain PNG (IHDR, IDAT and IEND chunks) within side, pixel and byte limits.
+only as a plain PNG (IHDR, PLTE, IDAT and IEND chunks) within side, pixel and byte limits.
 """
 from __future__ import annotations
 
@@ -524,7 +524,9 @@ def png_size(data):
             width, height = struct.unpack_from('>II', data, at + 8)
             if not width or not height:
                 raise HistoryUnavailable('preview_unavailable')
-        elif kind == b'acTL' and previous == b'IHDR' and size == 8:
+        elif kind == b'PLTE' and previous == b'IHDR' and 0 < size <= 768 and size % 3 == 0:
+            pass  # The bridge sends long animations with one shared palette.
+        elif kind == b'acTL' and previous in (b'IHDR', b'PLTE') and size == 8:
             frames = struct.unpack_from('>I', data, at + 8)[0]
             if not frames:
                 raise HistoryUnavailable('preview_unavailable')
@@ -541,7 +543,7 @@ def png_size(data):
                 raise HistoryUnavailable('preview_unavailable')
             controls += 1
             sequence += 1
-        elif kind == b'IDAT' and (previous in (b'IHDR', b'IDAT') or (previous == b'fcTL' and controls == 1)):
+        elif kind == b'IDAT' and (previous in (b'IHDR', b'PLTE', b'IDAT') or (previous == b'fcTL' and controls == 1)):
             has_data |= size > 0
         elif kind == b'fdAT' and previous in (b'fcTL', b'fdAT') and controls > 1 and size >= 4:
             if struct.unpack_from('>I', data, at + 8)[0] != sequence:
@@ -593,9 +595,12 @@ def thumbnail_preview(preview, *, resize=True):
     """Shrink only an already checked PNG; the upstream reference still grants it."""
     if preview.get('kind') != 'image':
         raise HistoryUnavailable('preview_type_denied')
-    # png_size accepts acTL only immediately after the 33-byte signature + IHDR.
+    # png_size accepts acTL only immediately after the 33-byte signature + IHDR,
+    # or after one palette of up to 780 bytes.
     # Inspect just the prefix, including when Pillow is unavailable.
-    if base64.b64decode(preview['data'][:56])[37:41] == b'acTL':
+    prefix = base64.b64decode(preview['data'][:1096])
+    at = 45 + int.from_bytes(prefix[33:37], 'big') if prefix[37:41] == b'PLTE' else 33
+    if prefix[at + 4:at + 8] == b'acTL':
         raise HistoryUnavailable('preview_type_denied')
     if not resize:
         return preview
@@ -637,6 +642,7 @@ class HistoryClient:
         # lifetime. Only cockpit can authorize a new upstream grant.
         self._document_refs = OrderedDict()
         self._document_keys = {}
+        self._document_labels = {}
         self._lock = threading.Lock()
 
     def page(self, name, token=None, *, details=False):
@@ -701,7 +707,7 @@ class HistoryClient:
             result.append({'shown': shown, 'path': path})
         return {'ok': True, 'paths': result}
 
-    def path(self, name, value):
+    def path(self, name, value, *, sticker_key=None):
         """Preview one literal local path through cockpit's clicked-path policy."""
         if (not isinstance(name, str) or not NAME.fullmatch(name)
                 or not isinstance(value, str) or not 0 < len(value) <= 2000
@@ -713,10 +719,14 @@ class HistoryClient:
         # Only retry an unsupported query. Desktop grants cannot be used on mobile.
         if status != 400 or not isinstance(raw, dict) or raw.get('error') != 'invalid_query':
             self._require_preview(status, raw)
-            return self._project_file(name, raw)
+            if sticker_key is None and isinstance(raw, dict) and raw.get('kind') in ('pdf', 'video'):
+                raise HistoryUnavailable('preview_type_denied')
+            return self._project_file(name, raw, sticker_key=sticker_key)
         status, raw = self._get(route, body={'path': value}, **limits)
         self._require_preview(status, raw)
-        return self._project_file(name, raw, issue_document=False)
+        if sticker_key is None and isinstance(raw, dict) and raw.get('kind') in ('pdf', 'video'):
+            raise HistoryUnavailable('preview_type_denied')
+        return self._project_file(name, raw, issue_document=False, sticker_key=sticker_key)
 
     def preview(self, name, ref, *, thumbnail=False, html=False):
         """One previewable file named by an ID this reader issued for ``name``."""
@@ -746,6 +756,8 @@ class HistoryClient:
                 raise HistoryUnavailable('preview_too_large')
             return body
         preview = self._project_file(name, raw, documents=not thumbnail and not legacy)
+        if thumbnail and preview.get('kind') in ('pdf', 'video'):
+            raise HistoryUnavailable('preview_type_denied')
         return thumbnail_preview(preview, resize=legacy) if thumbnail else preview
 
     def sticker_ref(self, name, key):
@@ -760,7 +772,7 @@ class HistoryClient:
         if not os.path.isfile(value):
             raise HistoryUnavailable('preview_not_found')
         try:
-            preview = self.path(name, value)
+            preview = self.path(name, value, sticker_key=key)
             # Note links and quotes need the path, which this view never sends.
             preview.pop('document', None)
             preview.pop('document_path', None)
@@ -784,7 +796,17 @@ class HistoryClient:
         known = isinstance(error, str) and error in ERRORS and error != 'history_unavailable'
         raise HistoryUnavailable(error if known else 'preview_unavailable')
 
-    def _project_file(self, name, raw, *, documents=True, issue_document=True):
+    def _project_file(self, name, raw, *, documents=True, issue_document=True, sticker_key=None):
+        if raw.get('kind') in ('pdf', 'video'):
+            kind, mime, token = raw['kind'], raw.get('mime'), raw.get('media')
+            if mime not in DOCUMENT_FILE_TYPES[kind] or not isinstance(token, str) or not COCKPIT_REF.fullmatch(token):
+                raise HistoryUnavailable('preview_type_denied')
+            label = _label(raw.get('label'))
+            target = (token, kind, sticker_key) if sticker_key is not None else (token, kind)
+            ref = self._issue_ref(name, target, kind='document-media')
+            with self._lock:
+                self._document_labels[ref] = label
+            return {'ok': True, 'kind': kind, 'label': label, 'mime': mime, 'media_ref': ref}
         token = raw.get('document')
         scoped = (documents and raw.get('kind') == 'text' and isinstance(token, str)
                   and COCKPIT_REF.fullmatch(token))
@@ -840,12 +862,26 @@ class HistoryClient:
             kind, mime, token = raw['kind'], raw.get('mime'), raw.get('media')
             if mime not in DOCUMENT_FILE_TYPES[kind] or not isinstance(token, str) or not COCKPIT_REF.fullmatch(token):
                 raise HistoryUnavailable('preview_type_denied')
+            label = _label(raw.get('label'))
             ref = self._issue_ref(name, (token, kind), kind='document-media')
-            return {'ok': True, 'kind': kind, 'label': _label(raw.get('label')), 'mime': mime, 'media_ref': ref}
+            with self._lock:
+                self._document_labels[ref] = label
+            return {'ok': True, 'kind': kind, 'label': label, 'mime': mime, 'media_ref': ref}
         return self._project_file(name, raw)
 
+    def document_media_label(self, name, ref):
+        with self._lock:
+            self._expire()
+            entry = self._document_refs.get(ref) if isinstance(ref, str) and TOKEN.fullmatch(ref) else None
+            if entry is None or entry[0] != name or entry[1][0] != 'document-media':
+                return ''
+            return self._document_labels.get(ref, '')
+
     def document_stream(self, name, ref, method, range_header):
-        token, kind = self._resolve_ref(name, ref, 'document-media')
+        resolved = self._resolve_ref(name, ref, 'document-media')
+        token, kind = resolved[0], resolved[1]
+        if len(resolved) > 2 and not self.sticker_file(resolved[2]):
+            raise LookupError('preview_expired')
         path = '/telemetry/conversation/markdown-media?' + urlencode({'media': token})
         return self._document_binary(path, kind, method, range_header)
 
@@ -957,8 +993,10 @@ class HistoryClient:
             table[issued] = (name, value, expires)
             table.move_to_end(issued)
             while len(table) > limit:
-                _, (owner, kept, _) = table.popitem(last=False)
+                old, (owner, kept, _) = table.popitem(last=False)
                 keys.pop((owner, kept), None)
+                if table is self._document_refs:
+                    self._document_labels.pop(old, None)
             return issued
 
     def _expire(self):
@@ -971,6 +1009,7 @@ class HistoryClient:
                 break
             del table[key]
             self._document_keys.pop((owner, kept), None)
+            self._document_labels.pop(key, None)
 
     def _get(self, path, *, limit=MAX_UPSTREAM_BYTES, too_large='history_unavailable', body=None):
         con = http.client.HTTPConnection('127.0.0.1', self.port, timeout=UPSTREAM_TIMEOUT)

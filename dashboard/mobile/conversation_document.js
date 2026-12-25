@@ -1,4 +1,4 @@
-// Source: gyroid-eth/orrery bridge/conversation_document.js @ blob 0c063a2909cac4926d5d6f3cfb0bef92cefa0d6d (Apache License 2.0 with the Commons Clause License Condition v1.0)
+// Source: gyroid-eth/orrery bridge/conversation_document.js @ blob ef45204268b738d38ef30e1fc82ff750927cf0e6 (Apache License 2.0 with the Commons Clause License Condition v1.0)
 /* Document presentation shared by the cockpit and Phone Reader. */
 (function(root){
   'use strict';
@@ -140,40 +140,17 @@
     });
   }
 
-  const replyMarker=' | Reply: ';
-  const quoteField=text=>JSON.stringify(text).replace(/[|\p{Cc}\p{Cs}\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu,
-    character=>'\\u'+character.charCodeAt(0).toString(16).padStart(4,'0'));
-
-  function formatQuote({agent,path,heading,text,shortened=false},reply){
-    if(!text.trim())return null;
-    const encoder=new TextEncoder(),size=value=>encoder.encode(value).length;
-    const title='Reference: '+agent+' · document | File: '+quoteField(path)+
-      (heading?' | Heading: '+quoteField(heading):'')+' | Quote: ';
-    const limit=4096-size(reply);
-    const complete=title+quoteField(text)+(shortened?' (shortened)':'')+replyMarker;
-    if(size(complete)<=limit)return {prefix:complete,text,shortened};
-    const characters=[...text];
-    let left=1,right=Math.min(characters.length,4096),result=null;
-    while(left<=right){
-      const length=Math.floor((left+right)/2);
-      const clipped=characters.slice(0,length).join('');
-      const candidate=title+quoteField(clipped)+' (shortened)'+replyMarker;
-      if(size(candidate)>limit)right=length-1;
-      else{result={prefix:candidate,text:clipped,shortened:true};left=length+1;}
-    }
-    return result;
+  function formatQuote(quote,reply){
+    return root.OrreryDocumentQuote.formatQuote(quote,reply);
   }
 
   function quoteSelection({doc,view,host,path,canReply,reply,signal}){
-    const button=create('button','document-quote-button');
+    const button=create('button','oc-btn oc-btn--primary oc-btn--s oc-btn--auto oc-btn--text document-quote-button');
     button.type='button';button.title='Reply with quote';button.setAttribute('aria-label',button.title);
-    const ns='http://www.w3.org/2000/svg',icon=root.document.createElementNS(ns,'svg'),arrow=root.document.createElementNS(ns,'path');
-    for(const [key,value] of Object.entries({viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',
-      'stroke-width':'1.5','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))icon.setAttribute(key,value);
-    arrow.setAttribute('d','M6.5 3.5l-4 4 4 4M2.5 7.5h6a5 5 0 0 1 5 5');icon.append(arrow);button.append(icon);
-    host.append(button);button.hidden=true;view.classList.add('has-document-quote');
+    button.innerHTML=(root.OrreryIcons?.markup('reply')||'')+'<span>Quote</span>';
+    host.append(button);button.hidden=true;
     let selected=null,frame=0;
-    function hide(){selected=null;button.hidden=true;}
+    function hide(){selected=null;button.hidden=true;view.classList.remove('has-document-quote');}
     function inspect(){
       frame=0;
       const selection=root.getSelection();
@@ -187,7 +164,7 @@
         if(!item.contains(range.startContainer)&&!(item.compareDocumentPosition(range.startContainer)&Node.DOCUMENT_POSITION_FOLLOWING))break;
         heading=item.textContent.trim();
       }
-      selected={path,heading,text};button.hidden=false;
+      selected={path,heading,text};button.hidden=false;view.classList.add('has-document-quote');
       const line=[...range.getClientRects()].find(rect=>rect.height&&rect.bottom>area.top)||bounds;
       const top=Math.max(area.top,Math.min(line.top-4,area.bottom-button.offsetHeight));
       const gutter=area.right-button.offsetWidth-5;
@@ -212,6 +189,9 @@
     for(const type of ['pointerdown','mousedown'])button.addEventListener(type,event=>event.preventDefault(),{signal});
     button.addEventListener('click',event=>{
       event.stopPropagation();
+      // The press can come before the frame that reads the end of the selection.
+      // A press that cleared the selection still quotes the passage read before it.
+      if(root.getSelection()?.isCollapsed===false){root.cancelAnimationFrame(frame);inspect();}
       if(selected&&canReply())reply(selected,()=>{root.getSelection()?.removeAllRanges();hide();});
     },{signal});
     root.document.addEventListener('selectionchange',plan,{signal});

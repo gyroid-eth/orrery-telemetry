@@ -177,6 +177,34 @@ def test_an_expired_list_is_answered_at_once_while_one_process_reads_the_next(mo
     assert calls.read_text().splitlines() == ["call"] * 2
 
 
+def test_a_roster_card_does_not_wait_for_the_first_list(monkeypatch, tmp_path):
+    gate, calls = tmp_path / "gate", tmp_path / "calls.txt"
+    _fake_cli(monkeypatch, tmp_path, "import os,time\n"
+              f"open({str(calls)!r}, 'a').write('call\\n')\n"
+              f"while not os.path.exists({str(gate)!r}): time.sleep(0.02)\n"
+              "print('gemini-4-argon-low\\tArgon')")
+    before = gemini.model_efforts_for("gemini-4-argon-low")
+    lists, cards = [], []
+    readers = [threading.Thread(target=lambda: lists.append(gemini._gemini_models(BASE)[0])) for _ in range(2)]
+    for reader in readers:
+        reader.start()
+    deadline = time.monotonic() + 10
+    while not calls.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    card = threading.Thread(target=lambda: cards.append(
+        (gemini.model_efforts_for("gemini-4-argon-low"), gemini.known_models())), daemon=True)
+    card.start()
+    card.join(2)
+    answered = list(cards)
+    gate.touch()
+    for reader in readers:
+        reader.join(10)
+    assert answered == [(before, ())]
+    assert lists == [["gemini-4-argon-low"]] * 2 and calls.read_text().splitlines() == ["call"]
+    assert gemini.model_efforts_for("gemini-4-argon-low") == ("low",)
+    assert gemini.known_models() == ("gemini-4-argon-low",)
+
+
 @pytest.mark.parametrize("body", [
     "import sys; sys.exit(1)",
     "print('claude-opus-5-5-high\\tClaude')",
