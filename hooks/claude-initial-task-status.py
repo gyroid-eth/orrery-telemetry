@@ -381,6 +381,7 @@ def notice(kind: str, child: str, parent: str, wait: int, text: str, api_error: 
     """(subject, body) of a launcher notice. Never presented as the child's words."""
     first = f"この Mail は {child} 本人ではなく、ORRERY の launcher（spawn_child.sh）が自動で送りました。\n\n"
     look = f"tmux session `{child}` を開いて様子を見るか、タスクを渡し直してください。\n"
+    reopened = "開き直している事もあります。画面を見てから、要ればタスクを渡し直してください。\n"
     notices = {
         "declined": (
             f"[launcher] {child} がタスクを始めていません",
@@ -396,9 +397,13 @@ def notice(kind: str, child: str, parent: str, wait: int, text: str, api_error: 
             f"{child} は {parent} への ORRERY Mail の send_message を試みましたが、成功した記録が無いまま"
             "最初の turn を終え、入力を待っています（送信が失敗したか、承認されませんでした）。\n\n" + look),
         "closed": (
-            f"[launcher] {child} は Exit で閉じました（報告は送っていません）",
-            f"{child} は、{parent} へ報告を送らないまま、Exit で閉じました。最初のタスクは、途中かもしれません。\n\n"
-            "続きが要る時は、タスクを渡し直してください。\n"),
+            f"[launcher] {child} は報告を送らずに閉じました",
+            f"{child} は、{parent} へ報告を送らないまま閉じました（Exit や Reboot など）。最初のタスクは、"
+            "途中かもしれません。\n\n" + reopened),
+        "closed_undelivered": (
+            f"[launcher] {child} の報告が {parent} に届いていません",
+            f"{child} は {parent} への ORRERY Mail の send_message を試みましたが、成功した記録が無いまま"
+            "閉じました（Exit や Reboot など）。\n\n" + reopened),
         "timeout": (
             f"[launcher] {child} がタスクを始めていません",
             f"起動から {wait} 秒の間に、{child} の最初の応答がありませんでした。始めたら、もう 1 通"
@@ -423,7 +428,7 @@ def notice(kind: str, child: str, parent: str, wait: int, text: str, api_error: 
         subject = f"[launcher] {child} が API のエラーで止まりました"
         body = (f"{child} の最初の turn が API のエラーで終わり、{parent} への報告はまだありません。\n\n"
                 + _API_ERROR_NEXT.get(api_error, "少し待ってから、「続けて」と Mail を送ってください。").format(child) + "\n")
-    if text and kind in {"declined", "ended_without_report", "report_failed", "thinking", "closed"}:
+    if text and kind in {"declined", "ended_without_report", "report_failed", "thinking", "closed", "closed_undelivered"}:
         body += "\n## 子の最後の発言\n\n" + _quote(text) + "\n"
     return subject, first + body
 
@@ -555,7 +560,7 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
             tell("started")  # correct the early notice, once
             early = ""
         if mark is None and closing and not turn.reported:
-            tell("report_failed" if turn.report_ids else "closed")
+            tell("closed_undelivered" if turn.report_ids else "closed")
             return 0
         if status == "reported":
             _note(f"Claude child {child} started its task and reported to {parent or 'its parent'}")

@@ -870,7 +870,7 @@ UNDELIVERED = (SENT, _result("report1", error=True), *UNREPORTED)
     (UNREPORTED, (30, 60), 45, "ended_without_report", 20),    # It had stopped before anyone pressed Exit.
     (UNREPORTED, None, 22, "ended_without_report", 20),        # It ended by itself.
     (UNDELIVERED, (10, 40), 26, "report_failed", 20),          # Exit does not hide a report that failed.
-    ((SENT,), (10, 50), 24, "report_failed", 24),              # Closed while the report was on its way.
+    ((SENT,), (10, 50), 24, "closed_undelivered", 24),         # Closed while the report was on its way.
     ((SENT, REPORT_OK), (10, 50), 24, None, None),             # Closed after the report arrived.
 ])
 def test_a_child_closed_by_exit_is_told_as_closed(monkeypatch, tmp_path, rows, mark, closes, kind, at):
@@ -906,15 +906,20 @@ def test_a_child_closed_by_exit_is_told_as_closed(monkeypatch, tmp_path, rows, m
     assert len(calls) == len(set(calls))  # One tmux call for each look.
 
 
-def test_the_closed_notice_is_ordinary_and_says_no_report_was_seen(tmp_path, mail, monkeypatch):
+@pytest.mark.parametrize(("kind", "importance", "subject"), [
+    ("closed", "normal", "[launcher] Alpha は報告を送らずに閉じました"),
+    ("closed_undelivered", "high", "[launcher] Alpha の報告が ParentAgent に届いていません"),
+])
+def test_a_closed_notice_fits_a_child_that_is_gone_or_reopened(tmp_path, mail, monkeypatch, kind, importance, subject):
     code = runpy.run_path(str(HELPER))
     token = tmp_path / "token"
     token.write_text("child-owner-token")
     monkeypatch.setenv("CHILD_START_TOKEN_FILE", str(token))
     monkeypatch.setenv("CHILD_START_MCP_URL", mail)
     _Mail.calls.clear()
-    assert code["send_notice"]("closed", "Alpha", "ParentAgent", 180, "Half way.") == ""
+    assert code["send_notice"](kind, "Alpha", "ParentAgent", 180, "Half way.") == ""
     arguments = _Mail.calls[0]["params"]["arguments"]
-    assert arguments["importance"] == "normal"
-    assert arguments["subject"] == "[launcher] Alpha は Exit で閉じました（報告は送っていません）"
+    assert (arguments["importance"], arguments["subject"]) == (importance, subject)
+    assert "開き直している事もあります。画面を見てから" in arguments["body_md"]
+    assert "入力を待っています" not in arguments["body_md"] and "tmux session" not in arguments["body_md"]
     assert "> Half way." in arguments["body_md"]
