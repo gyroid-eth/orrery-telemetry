@@ -395,6 +395,10 @@ def notice(kind: str, child: str, parent: str, wait: int, text: str, api_error: 
             f"[launcher] {child} の報告が {parent} に届いていません",
             f"{child} は {parent} への ORRERY Mail の send_message を試みましたが、成功した記録が無いまま"
             "最初の turn を終え、入力を待っています（送信が失敗したか、承認されませんでした）。\n\n" + look),
+        "closed": (
+            f"[launcher] {child} は Exit で閉じました（報告は送っていません）",
+            f"{child} は、{parent} へ報告を送らないまま、Exit で閉じました。最初のタスクは、途中かもしれません。\n\n"
+            "続きが要る時は、タスクを渡し直してください。\n"),
         "timeout": (
             f"[launcher] {child} がタスクを始めていません",
             f"起動から {wait} 秒の間に、{child} の最初の応答がありませんでした。始めたら、もう 1 通"
@@ -419,7 +423,7 @@ def notice(kind: str, child: str, parent: str, wait: int, text: str, api_error: 
         subject = f"[launcher] {child} が API のエラーで止まりました"
         body = (f"{child} の最初の turn が API のエラーで終わり、{parent} への報告はまだありません。\n\n"
                 + _API_ERROR_NEXT.get(api_error, "少し待ってから、「続けて」と Mail を送ってください。").format(child) + "\n")
-    if text and kind in {"declined", "ended_without_report", "report_failed", "thinking"}:
+    if text and kind in {"declined", "ended_without_report", "report_failed", "thinking", "closed"}:
         body += "\n## 子の最後の発言\n\n" + _quote(text) + "\n"
     return subject, first + body
 
@@ -441,7 +445,7 @@ def send_notice(kind: str, child: str, parent: str, wait: int, text: str, api_er
     subject, body = notice(kind, child, parent, wait, text, api_error)
     arguments = {"project_key": project_key, "sender_name": child, "to": [parent_mail_recipient(parent)],
                  "subject": subject, "body_md": body, "sender_token": token,
-                 "importance": "normal" if kind in {"started", "thinking"} else "high"}
+                 "importance": "normal" if kind in {"started", "thinking", "closed"} else "high"}
     parsed = urlparse(url)
     request = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                           "params": {"name": "send_message", "arguments": arguments}}).encode()
@@ -460,23 +464,17 @@ def send_notice(kind: str, child: str, parent: str, wait: int, text: str, api_er
     return ""
 
 
-def _session_alive(child: str) -> bool:
+def _exit_mark(child: str) -> str | None:
+    """The child's waiting Exit ("" for none), or None once its session is gone."""
     try:
-        return subprocess.run(["tmux", "has-session", "-t", f"={child}"],
-                              capture_output=True, timeout=10).returncode == 0
+        look = subprocess.run(["tmux", "list-panes", "-t", f"={child}:", "-F", "#{@orrery-exit}"],
+                              capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
-        return True  # cannot tell: keep watching until the time limit
-
-
-def _exit_pending(child: str) -> bool:
-    """Whether someone asked to close the child once its turn ends."""
-    try:
-        mark = subprocess.run(["tmux", "show-options", "-qv", "-t", f"={child}:", "@orrery-exit"],
-                              capture_output=True, text=True, timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        return False
-    end = re.search(r"\|(\d+)\s*\Z", mark or "")
-    return bool(end) and int(end[1]) > time.time()
+        return ""  # cannot tell: keep watching until the time limit
+    if look.returncode:
+        return None
+    end = re.search(r"\|(\d+)$", look.stdout.partition("\n")[0])
+    return end[0] if end and int(end[1]) > time.time() else ""
 
 
 @cache
@@ -540,6 +538,9 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
         _note(f"Claude child {child}: {kind}; {told}")
 
     while True:
+        mark = _exit_mark(child)  # before the transcript, which then holds all a closed child wrote
+        if mark is not None:
+            exiting = bool(mark)
         if transcript is None:
             path = find_transcript(projects, started_at, prompt_head)
             if path is not None:
@@ -547,29 +548,24 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
         if transcript is not None:
             transcript.update()
         status = turn.status()
-        alive = _session_alive(child)
-        if alive:
-            exiting = _exit_pending(child)
+        if turn.interrupted and interrupted_at is None:
+            interrupted_at = time.time()
+        closing = exiting or interrupted_at is not None and time.time() - interrupted_at < 10
         if early and status in {"working", "reported", "ended_without_report", "report_failed"}:
             tell("started")  # correct the early notice, once
             early = ""
+        if mark is None and closing and not turn.reported:
+            tell("report_failed" if turn.report_ids else "closed")
+            return 0
         if status == "reported":
             _note(f"Claude child {child} started its task and reported to {parent or 'its parent'}")
             return 0
         if status in {"declined", "ended_without_report", "report_failed"}:
-            # Whoever closed the child needs no notice. If the Exit is given up,
-            # or a stopped child stays open, the parent is told then. A report that
-            # did not arrive is always told: nobody else knows of it.
-            if turn.interrupted and interrupted_at is None:
-                interrupted_at = time.time()
-            closing = status != "report_failed" and (
-                exiting or interrupted_at is not None and time.time() - interrupted_at < 10)
-            if closing and alive:
+            # An Exit is about to close the child: tell the parent once it has. If
+            # the child stays open after all, the usual notice goes out then.
+            if closing and status != "report_failed":
                 time.sleep(min(poll, 2.0))
                 continue
-            if closing:
-                _note(f"Claude child {child} was closed by Exit before it reported ({status})")
-                return 0
             # The rest of the last message may be a moment behind its first row.
             time.sleep(min(poll, 1.0))
             transcript.update()
@@ -599,7 +595,7 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
         if not waiting_for_chrome and now - wait_since >= wait and not early and status != "working":
             early = "unverified" if transcript is None else ("thinking" if status == "thinking" else "timeout")
             tell(early)
-        if not alive:
+        if mark is None:
             _note(f"Claude child {child} ended before its first turn finished ({status})")
             return 0
         if now - started_at >= limit:

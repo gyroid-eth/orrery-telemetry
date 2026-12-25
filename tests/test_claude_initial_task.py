@@ -716,7 +716,7 @@ def test_a_chrome_choice_delays_the_first_task_warning_until_after_the_answer(mo
         time=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
     monkeypatch.setitem(code, "find_transcript", lambda *args: None)
     monkeypatch.setitem(code, "_chrome_question_open", lambda child: next(screens))
-    monkeypatch.setitem(code, "_session_alive", lambda child: clock[0] < 130)
+    monkeypatch.setitem(code, "_exit_mark", lambda child: "" if clock[0] < 130 else None)
     monkeypatch.setitem(code, "send_notice", lambda kind, *args: sent.append((clock[0], kind)))
     monkeypatch.setitem(code, "_note", lambda message: None)
 
@@ -747,7 +747,7 @@ def test_an_open_question_defers_the_start_warning_until_it_is_answered(monkeypa
         time=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
     monkeypatch.setitem(code, "find_transcript", lambda *args: path)
     monkeypatch.setitem(code, "_input_question_open", question_open)
-    monkeypatch.setitem(code, "_session_alive", lambda child: clock[0] < 160)
+    monkeypatch.setitem(code, "_exit_mark", lambda child: "" if clock[0] < 160 else None)
     monkeypatch.setitem(code, "send_notice", lambda kind, *args: sent.append((clock[0], kind)))
     monkeypatch.setitem(code, "_note", lambda message: None)
 
@@ -771,7 +771,7 @@ def test_a_silent_child_without_a_question_still_times_out(monkeypatch, tmp_path
         time=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
     monkeypatch.setitem(code, "find_transcript", lambda *args: path)
     monkeypatch.setitem(code, "_input_question_open", lambda child: False)
-    monkeypatch.setitem(code, "_session_alive", lambda child: clock[0] < 200)
+    monkeypatch.setitem(code, "_exit_mark", lambda child: "" if clock[0] < 200 else None)
     monkeypatch.setitem(code, "send_notice", lambda kind, *args: sent.append((clock[0], kind)))
     monkeypatch.setitem(code, "_note", lambda message: None)
 
@@ -802,7 +802,7 @@ def test_an_open_question_also_defers_a_thinking_notice(monkeypatch, tmp_path):
         time=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
     monkeypatch.setitem(code, "find_transcript", lambda *args: path)
     monkeypatch.setitem(code, "_input_question_open", question_open)
-    monkeypatch.setitem(code, "_session_alive", lambda child: clock[0] < 160)
+    monkeypatch.setitem(code, "_exit_mark", lambda child: "" if clock[0] < 160 else None)
     monkeypatch.setitem(code, "send_notice", lambda kind, *args: sent.append((clock[0], kind)))
     monkeypatch.setitem(code, "_note", lambda message: None)
 
@@ -825,7 +825,7 @@ def test_a_thinking_child_without_a_question_still_gets_the_thinking_notice(monk
         time=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
     monkeypatch.setitem(code, "find_transcript", lambda *args: path)
     monkeypatch.setitem(code, "_input_question_open", lambda child: False)
-    monkeypatch.setitem(code, "_session_alive", lambda child: clock[0] < 200)
+    monkeypatch.setitem(code, "_exit_mark", lambda child: "" if clock[0] < 200 else None)
     monkeypatch.setitem(code, "send_notice", lambda kind, *args: sent.append((clock[0], kind)))
     monkeypatch.setitem(code, "_note", lambda message: None)
 
@@ -855,51 +855,66 @@ def test_the_input_question_helper_reads_the_current_pane(monkeypatch):
 
 INTERRUPTED = {"type": "user", "message": {"role": "user", "content": [
     {"type": "text", "text": "[Request interrupted by user]"}]}}
-UNREPORTED = _assistant({"type": "text", "text": "Checked."}, stop="end_turn")
-UNDELIVERED = (_assistant(REPORT, stop="tool_use"), _result("report1", error=True), UNREPORTED)
+UNREPORTED = (_assistant({"type": "text", "text": "Checked."}, stop="end_turn"),)
+SENT = _assistant(REPORT, stop="tool_use")
+UNDELIVERED = (SENT, _result("report1", error=True), *UNREPORTED)
 
 
-@pytest.mark.parametrize(("last", "ends", "mark", "closes", "told"), [
-    (UNREPORTED, 20, (10, 40), 26, None),       # Exit waited for the turn, then closed it.
-    (UNREPORTED, 20, (10, 40), 100, 40),        # That Exit was given up: the parent hears it after all.
-    (INTERRUPTED, 20, (10, 50), 24, None),      # Exit pressed again.
-    (INTERRUPTED, 20, None, 26, None),          # Exit declined an approval that nobody had booked.
-    (INTERRUPTED, 20, None, 100, 30),           # Escape in the terminal, and the child stays.
-    (UNREPORTED, 20, (30, 60), 45, 20),         # It had stopped before anyone pressed Exit.
-    (UNREPORTED, 20, None, 22, 20),             # It ended by itself.
-    (UNDELIVERED, 20, (10, 40), 26, 20),        # Its report failed: Exit does not hide that.
+@pytest.mark.parametrize(("rows", "mark", "closes", "kind", "at"), [
+    (UNREPORTED, (10, 40), 26, "closed", 26),                  # Exit waited for the turn, then closed it.
+    (UNREPORTED, (10, 40), 100, "ended_without_report", 40),   # That Exit was given up.
+    ((INTERRUPTED,), (10, 50), 24, "closed", 24),              # Exit pressed again.
+    ((INTERRUPTED,), None, 26, "closed", 26),                  # Exit declined an approval that nobody had booked.
+    ((INTERRUPTED,), None, 100, "ended_without_report", 30),   # Escape in the terminal, and the child stays.
+    ((), (10, 50), 24, "closed", 24),                          # It closed before the turn's end was written.
+    (UNREPORTED, (30, 60), 45, "ended_without_report", 20),    # It had stopped before anyone pressed Exit.
+    (UNREPORTED, None, 22, "ended_without_report", 20),        # It ended by itself.
+    (UNDELIVERED, (10, 40), 26, "report_failed", 20),          # Exit does not hide a report that failed.
+    ((SENT,), (10, 50), 24, "report_failed", 24),              # Closed while the report was on its way.
+    ((SENT, REPORT_OK), (10, 50), 24, None, None),             # Closed after the report arrived.
 ])
-def test_only_an_exit_keeps_the_no_report_notice_back(monkeypatch, tmp_path, last, ends, mark, closes, told):
+def test_a_child_closed_by_exit_is_told_as_closed(monkeypatch, tmp_path, rows, mark, closes, kind, at):
     watch = runpy.run_path(str(HELPER))["watch"]
     code = watch.__globals__
-    clock, notices = [0.0], []
+    clock, notices, calls = [0.0], [], []
     path = tmp_path / "p/s.jsonl"
     _transcript(path, _assistant({"type": "tool_use", "id": "t1", "name": "Read", "input": {}}, stop="tool_use"))
 
     def sleep(seconds):
         before = clock[0]
         clock[0] += seconds
-        if before < ends <= clock[0]:
+        if before < 20 <= clock[0]:
             with path.open("a") as handle:
-                for row in last if isinstance(last, tuple) else (last,):
-                    handle.write(json.dumps(row) + "\n")
+                handle.writelines(json.dumps(row) + "\n" for row in rows)
 
     def tmux(command, **_kwargs):
-        alive = clock[0] < closes
-        held = alive and mark and mark[0] <= clock[0] < mark[1]
-        text = f"{'a' * 32}|{1_800_000_000}\n" if held and "@orrery-exit" in command else ""
-        return subprocess.CompletedProcess(command, 0 if alive else 1, text, "")
+        calls.append(clock[0])
+        if clock[0] >= closes:
+            return subprocess.CompletedProcess(command, 1, "", "can't find session: Alpha")
+        held = mark and mark[0] <= clock[0] < mark[1]
+        return subprocess.CompletedProcess(command, 0, f"{'a' * 32}|1800000000\n" if held else "\n", "")
 
     monkeypatch.setitem(code, "time", SimpleNamespace(
         time=lambda: 1_700_000_000 + clock[0], sleep=sleep, strftime=time.strftime))
     monkeypatch.setitem(code, "subprocess", SimpleNamespace(run=tmux, SubprocessError=subprocess.SubprocessError))
     monkeypatch.setitem(code, "find_transcript", lambda *_a: path)
-    monkeypatch.setitem(code, "send_notice", lambda kind, *_a, **_k: notices.append((kind, clock[0])) or "")
+    monkeypatch.setitem(code, "send_notice", lambda told, *_a, **_k: notices.append((told, clock[0])) or "")
     monkeypatch.setitem(code, "_note", lambda _message: None)
     watch("Alpha", "ParentAgent", HEAD, 1_700_000_000)
-    if told is None:
-        assert notices == []
-    else:
-        (kind, at), = notices
-        assert kind == ("report_failed" if last is UNDELIVERED else "ended_without_report")
-        assert told <= at <= told + 8
+    assert [told for told, _when in notices] == ([kind] if kind else [])
+    assert not kind or at <= notices[0][1] <= at + 8
+    assert len(calls) == len(set(calls))  # One tmux call for each look.
+
+
+def test_the_closed_notice_is_ordinary_and_says_no_report_was_seen(tmp_path, mail, monkeypatch):
+    code = runpy.run_path(str(HELPER))
+    token = tmp_path / "token"
+    token.write_text("child-owner-token")
+    monkeypatch.setenv("CHILD_START_TOKEN_FILE", str(token))
+    monkeypatch.setenv("CHILD_START_MCP_URL", mail)
+    _Mail.calls.clear()
+    assert code["send_notice"]("closed", "Alpha", "ParentAgent", 180, "Half way.") == ""
+    arguments = _Mail.calls[0]["params"]["arguments"]
+    assert arguments["importance"] == "normal"
+    assert arguments["subject"] == "[launcher] Alpha は Exit で閉じました（報告は送っていません）"
+    assert "> Half way." in arguments["body_md"]
