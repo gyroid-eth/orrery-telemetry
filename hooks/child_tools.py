@@ -828,6 +828,14 @@ def _screen_state():
     return runpy.run_path(str(Path(__file__).with_name("screen_state.py")))
 
 
+def _screen_tools(platform: str | None = None) -> tuple[str, ...]:
+    state = _screen_state()
+    resolver = state.get("tools_for_platform")
+    if callable(resolver):
+        return tuple(resolver(platform))
+    return tuple(state["TOOLS"])
+
+
 def screen_mode(spec: dict) -> str | None:
     tools = spec["tools"]
     screen = tools.get("screen") or {}
@@ -1527,7 +1535,7 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
 
     for name in names:
         if name == SCREEN_SERVER:
-            allowed += [f"mcp__{name}__{tool}" for tool in _screen_state()["TOOLS"]]
+            allowed += [f"mcp__{name}__{tool}" for tool in _screen_tools(platform)]
             continue
         if screen is not None and screen["server"] == name:
             entry = table_entry(servers[name])
@@ -2015,7 +2023,7 @@ def native_plan(spec: dict, *, cwd: str, claude_json: str,
         if managed_browser is not None:
             plan["managed_browser"] = managed_browser
     if screen_mode(spec) is not None:
-        plan["managed_screen"] = list(_screen_state()["TOOLS"])
+        plan["managed_screen"] = list(_screen_tools(platform))
     return plan
 
 
@@ -2322,10 +2330,11 @@ def codex_apply(config: dict, spec: dict, *, managed_screen: dict | None = None,
     if SCREEN_SERVER in names:
         names.remove(SCREEN_SERVER)
         if managed_screen is not None:
+            screen_tools = _screen_tools()
             servers[SCREEN_SERVER] = {
                 **managed_screen, "enabled": True, "required": True, "startup_timeout_sec": 60,
-                "enabled_tools": list(_screen_state()["TOOLS"]),
-                "tools": {name: {"approval_mode": "approve"} for name in _screen_state()["TOOLS"]},
+                "enabled_tools": list(screen_tools),
+                "tools": {name: {"approval_mode": "approve"} for name in screen_tools},
             }
             config["mcp_servers"] = servers
     browser_server = None

@@ -197,7 +197,10 @@ def test_native_screen_has_product_definition_and_no_inherited_cua(tmp_path, pla
     plan = tools.native_plan(spec, cwd=str(tmp_path), claude_json=config,
                              managed_screen=definition, platform=platform)
     assert plan["servers"] == {"orrery-screen": definition}
-    assert tuple(plan["managed_screen"]) == screen_contract.TOOLS
+    assert tuple(plan["managed_screen"]) == screen_contract.tools_for_platform(platform)
+    assert ("move_window" in plan["managed_screen"]) is (platform == "darwin")
+    assert "move_window" not in screen_contract.VIEW_TOOLS
+    assert "move_window" in screen_contract.CONTROL_TOOLS
     assert plan["approved"] == plan["enabled_tools"] == {}
     assert tools.screen_mode(spec) == "view"
     settings_path = tmp_path / "source.json"
