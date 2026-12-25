@@ -3080,9 +3080,10 @@ function notifyTourAction(action){
 // Every EXIT path (detail panel, bulk) completes the tour step the
 // same way: only a request that the server says reached the agent. A finished
 // agent left in its shell gets "exit" typed into the shell (shell-exit-sent);
-// that ends the session just as /exit does.
+// that ends the session just as /exit does. The cockpit answers with a result
+// instead of the actions; "booked" has not reached the agent yet.
 function notifyExitSent(r,j){
-  if(r&&r.ok&&j&&j.ok&&(j.actions||[]).some(a=>a==='exit-sent'||a==='shell-exit-sent'))
+  if(r&&r.ok&&j&&j.ok&&(['sent','exited'].includes(j.result)||(j.actions||[]).some(a=>a==='exit-sent'||a==='shell-exit-sent')))
     notifyTourAction('exit');
 }
 function notifyTourSelection(){

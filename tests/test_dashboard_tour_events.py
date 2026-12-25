@@ -95,6 +95,12 @@ EXIT_OUTCOMES = [
     ({'ok': False, 'actions': ['exit-sent']}, True, []),
     ({'ok': False, 'error': EXIT_REFUSAL}, False, []),
     ({'ok': True, 'actions': ['exit-sent']}, False, []),
+    # The cockpit around this page answers for Telemetry, without the actions.
+    ({'ok': True, 'result': 'sent', 'stopped': False, 'session': 'Pilot'}, True, ['exit']),
+    ({'ok': True, 'result': 'sent', 'stopped': False, 'interrupted': 'working'}, True, ['exit']),
+    ({'ok': True, 'result': 'exited', 'stopped': True, 'session': 'Pilot'}, True, ['exit']),
+    ({'ok': True, 'result': 'booked', 'booked': True, 'stopped': False, 'stop_now': 'working'}, True, []),
+    ({'ok': False, 'result': 'sent', 'error': 'x'}, False, []),
 ]
 
 
