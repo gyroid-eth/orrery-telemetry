@@ -57,7 +57,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/edge-messages` | `a`, `b`, `limit` | messages between two agents |
 | GET | `/api/mail/topic` | `topic`, `limit`, `before_id` or `after_id` | one topic's messages with every recipient (API 80) |
 | GET | `/api/messages-since` | `since`, `limit` | live mail events |
-| GET | `/api/annotations` | none | role / group / task map |
+| GET | `/api/annotations` | none | role / group / task map, plus `waits` while [declared waits](#declared-waits) are on |
 | GET | `/api/deliverables` | `agent` | vault deliverables |
 | GET | `/api/custom-portraits` | none | custom portrait map |
 | GET | `/api/term` | `session`, `lines` | tmux capture |
@@ -67,7 +67,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | POST | `/api/jump` | `{session, open?, model?, base?, tools?, resume_expected?}` | open / focus / resume action |
 | POST | `/api/exit` | `{session}` | graceful exit action. With `interrupt:false`, a working dsh or Hermes agent is refused instead of interrupted |
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
-| POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
+| POST | `/api/annotate` | `{name, role?, group?, task?}` or `{name, wait}` | saved annotation, or a [declared wait](#declared-waits) |
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | save or clear a peer agent's role (API 73) |
 | GET | `/api/peer-relay/<machine>/api/machine-resources` | none | read peer pressure and automation browsers (`machine_resources: true`) |
 | POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | request peer automation browser termination (`machine_resources: true`) |
@@ -973,6 +973,26 @@ Clear only the task override (omitted role and group retain their values):
 ```json
 {"name":"WindyFermi","task":null}
 ```
+
+<a id="declared-waits"></a>
+### Declared waits (off by default)
+
+An agent that waits for CI or a long build declares the reason and a deadline, and closes the wait itself when the work is done. This works only while `$AGENTSTACK_RUNTIME_DIR/declared-waits.json` exists; no restart is needed. Deleting the file turns it off and forgets the declarations.
+
+```bash
+echo '{}' > ~/.agentstack/runtime/declared-waits.json    # turn on
+annotate() { curl -s -H 'Content-Type: application/json' -d "$1" http://127.0.0.1:8770/api/annotate; }
+annotate '{"name":"WindyFermi","wait":{"reason":"Waiting for CI","ttl_seconds":600}}'    # declare
+curl -s http://127.0.0.1:8770/api/annotations    # list (waits)
+annotate '{"name":"WindyFermi","wait":null}'    # close
+```
+
+A declaration returns `{"ok":true,"wait":{"name","reason","until"}}`. The list has `waits` as `{"WindyFermi":{"reason","until","overdue"}}`. `until` is in Unix seconds; once it passes, `overdue` is `true`. The wait stays listed until it is closed.
+
+- `reason` is saved up to 200 characters. Do not put secrets in it. `ttl_seconds` is an integer from 1 to 86400.
+- Each agent has one wait. Declaring again replaces the reason and the deadline. Send it separately from `role`, `group` and `task`.
+- A wait belongs to the session that is running when it is declared. It is not listed after a resume or for another session of the same name. It is not listed while another pane of its tmux session is selected either, but it is kept. An agent without a running terminal session is refused.
+- The dashboard does not check whether the work is done. It does not query GitHub, add a timer, type into the agent or send Mail.
 
 ## POST `/api/spawn`
 

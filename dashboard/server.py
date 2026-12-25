@@ -97,7 +97,7 @@ try:
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
-    from dashboard import context_observation, context_rotation_evidence
+    from dashboard import context_observation, context_rotation_evidence, declared_waits
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import decode_rate
     from network_similarity import similarity
@@ -112,6 +112,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import harness_context
     import context_observation
     import context_rotation_evidence
+    import declared_waits
     import harness_activity
     import dsh_history
     import hermes_gateways
@@ -5638,6 +5639,34 @@ def _write_annotation(name: str, role=_ANNOT_UNSET, group=_ANNOT_UNSET,
     if removed:
         return {"ok": True, "removed": name}
     return {"ok": True, "annot": {"name": name, **annotation}}
+
+
+# Waits that agents declare (#1080). Off until the operator creates this file.
+DECLARED_WAITS_PATH = os.path.join(RUNTIME_DIR, "declared-waits.json")
+
+
+def _running_session_revisions(names, *, fresh: bool = False) -> dict:
+    """{name: generation} of the agents running now. A resumed or reused name gets another one."""
+    sessions = _display_tmux_state()
+    tree = _process_tree_snapshot(fresh=fresh)
+    launches = {}
+    for name in names:
+        agent = lookup_agent(name, sessions=sessions) if name in sessions else None
+        if agent and agent["running"]:
+            launches[name] = _action_launch_fields(sessions[name], agent["program"], tree)
+    births = _action_process_births(
+        {pid for fields in launches.values() if fields for pid in fields[3:5]}, display=not fresh)
+    return {name: _action_launch_revision(fields, births) for name, fields in launches.items()}
+
+
+def _declare_wait(name, body: dict) -> dict:
+    if any(field in body for field in _ANNOT_LIMITS):
+        return {"ok": False, "error": "send wait without role, group or task"}
+    if not isinstance(name, str) or not _valid(name):
+        return {"ok": False, "error": "invalid name"}
+    return declared_waits.update(
+        DECLARED_WAITS_PATH, name, body["wait"],
+        lambda names: _running_session_revisions(names, fresh=True), _write_private_json)
 
 
 def _update_agent_role(payload: dict) -> tuple[int, dict]:
@@ -20761,12 +20790,12 @@ class Handler(BaseHTTPRequestHandler):
                 "application/json; charset=utf-8",
             )
         elif path == "/api/annotations":
-            self._send(
-                200,
-                json.dumps({"ok": True, "annotations": _annotations()},
-                           ensure_ascii=False).encode(),
-                "application/json; charset=utf-8",
-            )
+            payload = {"ok": True, "annotations": _annotations()}
+            with _display_observation_scope():
+                waits = declared_waits.current(DECLARED_WAITS_PATH, _running_session_revisions)
+            if waits is not None:
+                payload["waits"] = waits
+            self._send(200, json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
         elif path == "/api/deliverables":
             q = parse_qs(urlparse(self.path).query)
             ag = (q.get("agent") or [""])[0]
@@ -21057,7 +21086,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/annotate":
             # 役割ラベルの upsert/削除。name は session でも name でも受ける。
             nm = body.get("name") or body.get("session") or ""
-            result = _write_annotation(nm, **{
+            result = _declare_wait(nm, body) if "wait" in body else _write_annotation(nm, **{
                 field: body[field] for field in _ANNOT_LIMITS if field in body
             })
         elif path == "/api/jserr":
