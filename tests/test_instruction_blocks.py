@@ -65,6 +65,27 @@ def test_instance_selects_project_free_instruction_and_retains_legacy_provenance
     assert env['AGENTSTACK_PROJECT_KEY'].encode() not in after.block
 
 
+@pytest.mark.parametrize('provider', ['claude', 'codex'])
+def test_the_block_released_before_the_acknowledge_line_is_still_recognized(env, provider):
+    def released(block):
+        line = b'When starting a task from Mail, call `acknowledge_message` once.\n\n'
+        assert block.count(line) == 1
+        return block.replace(line, b'').replace(
+            ' — act on it directly.'.encode(),
+            ' — the whole message is there.\n  Act on it directly; a fetch is wasted.'.encode())
+    project = engine(env, provider)
+    earlier = released(project.block)
+    assert project.known(earlier, project.target)
+    assert not project.known(earlier.replace(b'a fetch is wasted', b'edited'), project.target)
+    descriptor = project.install / 'connections/local.json'
+    descriptor.parent.mkdir()
+    descriptor.write_text(json.dumps({'scope_mode': 'instance', 'expected_server_instance_id': 'test-scope',
+                                      'canonical_project_key': env['AGENTSTACK_PROJECT_KEY']}))
+    instance = engine(env, provider)
+    assert instance.known(released(instance.block), instance.target)
+    assert instance.known(earlier, instance.target)  # installed before the move to instance scope
+
+
 def legacy(e,path,provider='claude'):
     item=next(x for x in e.catalog if x['provider']==provider)
     body=m.render(provider,item['template'].encode(),str(e.install),str(path.parent),'legacy-sed-v1')
