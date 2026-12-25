@@ -482,7 +482,8 @@ def test_verified_python_bridge_under_pane_is_live_and_protected(bridge_roster, 
         deck = _deck_row("BridgeBot")
         net = next(row for row in server.graph_payload(1, True)["nodes"] if row["name"] == "BridgeBot")
         assert server.do_exit("BridgeBot") == {
-            "ok": False, "error": "The agent has already exited. Close the remaining shell from its terminal.",
+            "ok": False, "category": "finished",
+            "error": "The agent has already exited. Close the remaining shell from its terminal.",
         }
         assert not terminal.mutations
         effects = _record_kill_effects(monkeypatch, has_session=True)

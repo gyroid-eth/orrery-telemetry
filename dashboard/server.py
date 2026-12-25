@@ -14135,8 +14135,8 @@ def _retired_just_now(session: str) -> bool:
     return bool(row and row[0]) and abs(time.time() - _iso_to_epoch(row[0])) < 60
 
 
-def _terminal_closed(session: str) -> bool:
-    deadline = time.monotonic() + _TERMINAL_CLOSE_SECONDS
+def _terminal_closed(session: str, seconds: float = _TERMINAL_CLOSE_SECONDS) -> bool:
+    deadline = time.monotonic() + seconds
     while _has_session(session):
         if time.monotonic() >= deadline:
             return False
@@ -17886,7 +17886,9 @@ def _pending_exit_ended(name, result):
     """Whether Exit was refused only because the agent has already left."""
     try:
         # The clean-up retires the agent first and closes its terminal last, as in _do_jump.
-        return (result.get("category") == "idle" and _retired_just_now(name) and _terminal_closed(name)
+        # Before it has retired the agent, a shell that stays looks the same: wait only a moment.
+        return (result.get("category") == "finished" and _terminal_closed(name, 3)
+                or result.get("category") == "idle" and _retired_just_now(name) and _terminal_closed(name)
                 or _pending_exit_gone(name))
     except (OSError, RuntimeError, subprocess.SubprocessError):
         return False
@@ -17952,7 +17954,7 @@ def do_exit_after_turn(session: str, *, expected_start=_TOOLS_UNSET, stop_now=No
         result = do_exit(session, expected_start=expected_start)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         result = {"ok": False, "error": str(exc)}  # It ended or changed during the checks.
-    if stop_now and result.get("category") in ("gone", "retired", "idle") and _pending_exit_ended(session, result):
+    if stop_now and result.get("category") in ("gone", "retired", "idle", "finished") and _pending_exit_ended(session, result):
         return {"ok": True, "session": session, "actions": ["exit-sent"]}  # It ended before this second press.
     api = _runtime_tmux_api()
     if result.get("error") == api["EXIT_APPROVAL_WAITING"]:
@@ -18123,7 +18125,8 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
             actions.append(f"wrapper-shell:{pane_cmd}>{agent_proc}")
 
     if pane_cmd in _SHELL_PROCS and target["category"] == "finished" and not agent_proc:
-        return {"ok": False, "error": "The agent has already exited. Close the remaining shell from its terminal."}
+        return {"ok": False, "category": "finished",
+                "error": "The agent has already exited. Close the remaining shell from its terminal."}
     interrupt_key = None
     if interrupt and verified_program in harness_runtime.HARNESSES:
         interrupt_key = "C-c" if program == "hermes" else "Escape"

@@ -448,6 +448,7 @@ def test_a_roster_that_could_not_be_read_is_not_an_agent_that_ended(monkeypatch,
 @pytest.mark.parametrize("stopped", [False, True])
 def test_a_second_press_while_the_terminal_closes_is_a_finished_exit(monkeypatch, server, tmux, ask, stopped):
     """The clean-up retires the agent first and closes its terminal a moment later."""
+    tmux("new-session", "-d", "-s", "Other", "sleep 60")  # The server outlives the agent.
     retired = [True]
     monkeypatch.setattr(server, "lookup_agent", lambda *_a, **_k: {
         "category": "idle" if ask.alive() else "retired", "attached": False, "program": "hermes"})
@@ -463,6 +464,25 @@ def test_a_second_press_while_the_terminal_closes_is_a_finished_exit(monkeypatch
     retired[0] = False
     tmux("new-session", "-d", "-s", NAME, "sleep 60")
     assert ask(after_turn=True, stop_now="working")[0] == 400 and ask.alive()
+
+
+def test_a_second_press_before_the_agent_is_retired_waits_a_moment(monkeypatch, server, tmux, ask):
+    """The process has ended, and the clean-up has not reached Mail yet."""
+    tmux("new-session", "-d", "-s", "Other", "sleep 60")  # The server outlives the agent.
+    tmux("respawn-pane", "-k", "-t", f"={NAME}:", "bash --norc --noprofile")
+    monkeypatch.setattr(server, "lookup_agent", lambda *_a, **_k: {
+        "category": "finished" if ask.alive() else "retired", "attached": False, "program": "hermes"})
+    monkeypatch.setattr(server, "_retired_just_now", lambda _: False)
+    monkeypatch.setattr(server, "_pending_exit_state", lambda _: "unknown")
+    closing = threading.Timer(1, tmux, ("kill-session", "-t", f"={NAME}"))
+    closing.start()
+    assert ask(after_turn=True, stop_now="working") == (200, {"ok": True, "session": NAME, "actions": ["exit-sent"]})
+    closing.join()
+    # A shell that really stays gets the same words as before, soon.
+    tmux("new-session", "-d", "-s", NAME, "bash --norc --noprofile")
+    began = time.monotonic()
+    status, reply = ask(after_turn=True, stop_now="working")
+    assert status == 400 and "Close the remaining shell" in reply["error"] and time.monotonic() - began < 5
 
 
 def test_an_unreadable_process_does_not_end_the_wait(monkeypatch, server, tmux, ask):
