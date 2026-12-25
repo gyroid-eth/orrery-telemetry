@@ -30,6 +30,7 @@ _UNTRUSTED_WORKSPACE = re.compile(
     r"--skip-git-repo-check was not specified",
     re.IGNORECASE,
 )
+_ACTIVE_WRITER = re.compile(r"already has an active writer", re.IGNORECASE)
 _ENVIRONMENT_FAILURE = re.compile(
     r"\benv:\s*[^:\n]+:\s*no such file or directory|"
     r"\bcommand not found\b",
@@ -529,13 +530,20 @@ class WakeCoordinator:
                 )
             else:
                 _, detail, terminal = failure
+                # Keep active-writer conflicts in 'failed' so exponential backoff
+                # caps at 5m/check and reconcile_absent stays unchanged without dead-lettering.
+                max_attempts = (
+                    max(self.policy.max_attempts, 1_000_000)
+                    if failure[0] == "thread_active_writer"
+                    else self.policy.max_attempts
+                )
                 self.delivery.mark_failed(
                     project_key,
                     agent_name,
                     message_ids,
                     lease_owner=attempt.lease_owner,
                     error_code=detail,
-                    max_attempts=self.policy.max_attempts,
+                    max_attempts=max_attempts,
                     terminal=terminal,
                 )
             snapshot = self.snapshots.get(external_id)
@@ -565,7 +573,11 @@ class WakeCoordinator:
                         if status.dead_letter_count
                         else "wake_failed"
                     )
-                    error = "resume_failed"
+                    error = (
+                        "thread_active_writer"
+                        if failure[0] == "thread_active_writer"
+                        else "resume_failed"
+                    )
                 self._write_delivery(
                     snapshot,
                     status,
@@ -733,6 +745,12 @@ def _resume_failure(
         )
     if return_code == 0:
         return None
+    if _ACTIVE_WRITER.search(diagnostic):
+        return (
+            "thread_active_writer",
+            _failure_detail("thread_active_writer", return_code, diagnostic),
+            False,
+        )
     return (
         "resume_failed",
         _failure_detail("resume_failed", return_code, diagnostic),
@@ -764,6 +782,8 @@ def _snapshot_error(detail: str | None) -> str | None:
         return "resume_start_failed"
     if detail.startswith("resume_blocked"):
         return "resume_blocked"
+    if detail.startswith("thread_active_writer"):
+        return "thread_active_writer"
     return "resume_failed"
 
 

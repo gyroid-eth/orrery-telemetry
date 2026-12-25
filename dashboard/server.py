@@ -5034,7 +5034,13 @@ def _codex_app_live(rec: dict) -> dict:
     running = state in _CAPP_RUN_STATES
     delivery = rec.get("delivery") or {}
     wake = str(delivery.get("wake_status") or "")
-    live = f"Codex App · {state}" if wake in ("", "idle") else f"Codex App · wake:{wake}"
+    last_error = str(delivery.get("last_error") or "")
+    if wake == "wake_failed" and last_error == "thread_active_writer":
+        live = "Codex App · waiting (app open)"
+    elif wake not in ("", "idle"):
+        live = f"Codex App · wake:{wake}"
+    else:
+        live = f"Codex App · {state}"
     return {
         "present": True, "running": running, "attached": False,
         "live": live, "state": "run" if running else "finished",
@@ -17930,6 +17936,15 @@ def mail_watcher_health() -> dict:
                                       signals=signals, read_receipt=_mail_read))
     result["stuck_recipients"] = sorted({signal.agent for _, signal, _, _
                                          in _live_stuck_mail_drafts(signals, state, now)})
+    codex_waiting, codex_dead_letter = [], []
+    for _name, _rec in _codex_app_runtimes().items():
+        _delivery = _rec.get("delivery") or {}
+        if _delivery.get("wake_status") == "wake_failed" and _delivery.get("last_error") == "thread_active_writer":
+            codex_waiting.append(_name)
+        elif _delivery.get("wake_status") == "dead_letter" or (_delivery.get("dead_letter_count") or 0) > 0:
+            codex_dead_letter.append(_name)
+    result["codex_app_waiting_recipients"] = sorted(codex_waiting)
+    result["codex_app_dead_letter_recipients"] = sorted(codex_dead_letter)
 
     # 配送本体は mail-watcher に統合。GUI launchd domain が使えない環境でも
     # watcher 自身が持つ pidfile と command line を照合して実プロセスを判定する。
@@ -17964,6 +17979,8 @@ def mail_watcher_health() -> dict:
         result["status"] = "red"
     elif (result["stuck_recipients"] or result["blocked_recipients"]
           or result["stalled_recipients"] or result.get("codex_app_stopped_recipients")
+          or result.get("codex_app_waiting_recipients")
+          or result.get("codex_app_dead_letter_recipients")
           or result["notification_state_over_limit"]
           or signals > 0 and (age is None or age > 120)):
         result["status"] = "yellow"

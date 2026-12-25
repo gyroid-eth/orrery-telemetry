@@ -396,6 +396,45 @@ def test_codex_app_bridge_stopped_reports_separately_without_tmux_session(monkey
     assert 'Codex app bridge is not running for ' in html
 
 
+def test_codex_app_active_writer_and_dead_letter_surface_in_mail_health(monkeypatch, tmp_path):
+    now = int(time.time())
+    agents = tmp_path / 'agents'
+    agents.mkdir()
+    state_path = tmp_path / 'state.json'
+    state_path.write_text('{}')
+    monkeypatch.setattr(server.mail_signals, 'session_names', lambda: set())
+    monkeypatch.setattr(server, '_signal_agent_dirs', lambda: [str(agents)])
+    monkeypatch.setattr(server, 'RUNTIME_DIR', str(tmp_path))
+    monkeypatch.setattr(server, 'NOTIFY_STATE_FILE', str(state_path))
+    monkeypatch.setattr(server, '_launchctl_job_running', lambda label: False)
+    monkeypatch.setattr(server, '_systemd_user_unit_running', lambda label: False)
+    monkeypatch.setattr(server, '_pidfile_process_running', lambda *a: (True, 1234))
+    monkeypatch.setattr(server, '_mail_read', lambda _signal: None)
+    monkeypatch.setattr(server, '_MAIL_HEALTH_CACHE', {'ts': 0., 'data': None})
+
+    waiting_rec = {
+        'state': 'waiting', 'last_seen_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - 10)),
+        'delivery': {'wake_status': 'wake_failed', 'last_error': 'thread_active_writer', 'dead_letter_count': 0},
+    }
+    dead_rec = {
+        'state': 'waiting', 'last_seen_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - 10)),
+        'delivery': {'wake_status': 'dead_letter', 'last_error': 'resume_failed', 'dead_letter_count': 1},
+    }
+    monkeypatch.setattr(server, '_codex_app_runtimes', lambda: {'OpenApp': waiting_rec, 'DeadApp': dead_rec})
+
+    assert server._codex_app_live(waiting_rec)['live'] == 'Codex App · waiting (app open)'
+    health = server.mail_watcher_health()
+    assert health['codex_app_waiting_recipients'] == ['OpenApp']
+    assert health['codex_app_dead_letter_recipients'] == ['DeadApp']
+    assert health['status'] == 'yellow'
+
+    html = (Path(__file__).resolve().parents[1] / 'dashboard/index.html').read_text(encoding='utf-8')
+    assert 'codex_app_waiting_recipients' in html
+    assert 'codex_app_dead_letter_recipients' in html
+    assert 'Codex app holds conversation (waiting) for ' in html
+    assert 'Codex app wake stopped (dead letter) for ' in html
+
+
 @pytest.mark.parametrize('failure', ['timeout', 'missing-tool', 'permission'])
 def test_session_measurement_failures_are_not_absence(monkeypatch, failure):
     from dashboard import mail_signals

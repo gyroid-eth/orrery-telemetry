@@ -862,3 +862,43 @@ def test_mail_only_note_reaches_the_wake_prompt(tmp_path):
             "message": {"id": number, "from": "Alice@peer-a", "subject": "Task", **extra}}))
     rows = json.loads(build_wake_prompt(read_signal_messages(tmp_path, "p", "Reader")).split("metadata: ")[1])
     assert "note" not in rows[0] and rows[1]["note"] == "[Mail only peer: note]"
+
+
+def test_active_writer_conflict_waits_with_backoff_instead_of_dead_letter(tmp_path):
+    policy = WakePolicy(
+        coalesce_seconds=0,
+        base_backoff_seconds=2,
+        max_backoff_seconds=300,
+        max_attempts=5,
+        wakes_per_hour=20,
+    )
+    timing, _identities, binding, snapshots, delivery, adapter, coordinator = _coordinator(
+        tmp_path, policy=policy
+    )
+    incoming = _signal(tmp_path, 77)
+    for attempt in range(1, 7):
+        coordinator.tick([binding])
+        adapter.processes[-1].return_code = 1
+        adapter.processes[-1].diagnostic = (
+            "Error: thread thread-secret-id already has an active writer"
+        )
+        coordinator.tick([binding])
+        row, = delivery.rows()
+        assert row["status"] == "failed"
+        assert row["attempt_count"] == attempt
+        assert incoming.exists()
+        runtime = snapshots.get(binding["external_id"])
+        assert runtime["delivery"]["wake_status"] == "wake_failed"
+        assert runtime["delivery"]["dead_letter_count"] == 0
+        assert runtime["delivery"]["last_error"] == "thread_active_writer"
+        assert "thread-secret-id" not in json.dumps(runtime["delivery"])
+        # Exponential backoff keeps growing up to the 300s cap.
+        timing.advance(301)
+
+    # Once the lock is released, the retained signal delivers normally.
+    coordinator.tick([binding])
+    adapter.processes[-1].return_code = 0
+    coordinator.tick([binding])
+    row, = delivery.rows()
+    assert row["status"] == "delivered"
+    assert not incoming.exists()
