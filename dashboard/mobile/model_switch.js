@@ -16,7 +16,8 @@
   }
 
   // current() is the open agent: {key, name, relay, pane, epoch, asking}. pick() opens the model sheet for it.
-  function create({current, agentOf, request, pick, bubble, restore, refresh}) {
+  // leave() and landed() tell the open Reader that the agent's pane goes away and that it can look for the next one.
+  function create({current, agentOf, request, pick, bubble, restore, refresh, leave, landed}) {
     const switches = new Map(), unsure = new Map();  // unsure: text that may already have arrived.
     let line = null, watch = 0, seconds = 0;
     const redraw = key => { if (current()?.key === key) refresh(); };
@@ -108,7 +109,10 @@
       throw Object.assign(new Error('Could not confirm the switch. Check the agent before sending again.'), {unsure:true});
     }
     async function start(target, state, text) {
+      const {model, harness} = agentOf(target.key) || {};
+      let ok = false;
       Object.assign(state, {stage:'switching', since:Date.now(), queued:'', sending:text});
+      leave(target.key);
       const pending = text && current()?.key === target.key ? bubble.begin(text) : null;
       redraw(target.key);
       try {
@@ -121,6 +125,7 @@
           });
         };
         const done = await go(state.seen).catch(error => { if (error.seen) return go(error.seen); throw error; });  // Only the count grew.
+        ok = true;
         if (done?.changes?.some(item => item.code === 'message_unconfirmed')) {
           throw Object.assign(new Error(`Now on ${state.label}, but your message may not have arrived. Check before sending it again.`), {unsure:true});
         }
@@ -131,6 +136,7 @@
         if (error.unsure && text) unsure.set(target.key, text);
         Object.assign(state, {stage:'failed', error:readable(error), text, sending:''});
       }
+      landed(target, ok, {...state, from:{model, harness}});
       redraw(target.key);
     }
     // Runs only while a message waits, also for an agent that is not open.
@@ -165,6 +171,8 @@
         return state?.stage === 'switching' || !!state?.queued || kept(state, open);
       },
       switching: key => switches.get(key)?.stage === 'switching',
+      // The same agent has a new pane, so its text can still go back into the draft.
+      moved(from, to) { for (const state of switches.values()) if (state.pane && state.pane === from) state.pane = to; },
       // Without a new message it continues where it stopped.
       empty: () => Boolean(ready(current()?.key)) && !working(current().key),
       unsure: text => { const old = unsure.get(current()?.key); return !!old && text.includes(old.trim()); },

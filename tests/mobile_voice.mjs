@@ -286,6 +286,7 @@ async function run(harness,peer,lang){
   OrreryMobileAgent:{forName:()=>({harness:['steer-unsupported','steer-expired'].includes(scenario)?'other':harness,
    running:true,state:state.working?'work':state.activity||'wait'})},
   fetch:async(url,options)=>{
+   if(url.startsWith('/view/agent-identity'))return {ok:true,json:async()=>({ok:true,found:true,name,...context.fetchIdentity})};
    const op=url.split('/').pop(),body=options.body?JSON.parse(options.body):null;
    calls.push({op,url,body});
    let value={contract:'orrery-mobile-pane-v1',epoch:'b'.repeat(32),target};
@@ -337,6 +338,8 @@ async function run(harness,peer,lang){
    setItem(k,v){if(lang.throws)throw Error('blocked');store.set(k,String(v))}
   };
  }
+ if(scenario?.startsWith('moved'))context.OrreryMobileModelSwitch={create:host=>(context.modelSwitchHost=host,
+  {switching:()=>state.moving,moved(){},refresh(){},busy:()=>false,holds:()=>false,empty:()=>false,unsure:()=>false,line:()=>new Element()})};
  context.window=context;
  vm.createContext(context);
  vm.runInContext(voice,context);
@@ -622,6 +625,36 @@ async function run(harness,peer,lang){
   assert.equal(new Set(wires).size,wires.length,'No message twice');
   if(state.mode.mode!=='listen')find('Interrupt playback')?.onclick();
   end();
+  return;
+ }
+ if(scenario?.startsWith('moved')){
+  // The agent goes on with another model, in another pane and with another company's record.
+  const last=scenario==='moved'?'same':scenario.slice(6),host=context.modelSwitchHost,streams=state.streams;
+  const conversation=sheet.find(e=>e.title==='End call'),opened=state.ws;assert.ok(conversation);
+  context.fetchIdentity={...identity,mail_agent_id:last==='other'?10:9};
+  state.moving=true;host.leave(name);
+  await wait(()=>track.stopped);
+  r.recordConfirmed=false;r.recordVersion++;
+  pcm();
+  for(let i=0;i<4;i++){state.elapsed=(state.elapsed||0)+9000;await delay(600)}   // The switch takes 36 seconds.
+  assert.ok(find('End call'),'the call waits');assert.ok(!sheet.find(e=>e.textContent==='Recipient changed'));
+  assert.equal(state.streams,streams,'the microphone stays closed');
+  Object.assign(target,{choice:'e'.repeat(64),revision:'f'.repeat(64)});
+  state.moving=false;host.landed({key:name,identity,relay:''},true,{from:{},value:{},label:''});
+  await delay(300);r.provider='Another';r.recordVersion++;r.recordConfirmed=true;
+  if(last==='other'){
+   await wait(()=>sheet.find(e=>e.textContent==='Recipient changed'));
+   assert.ok(!find('End call'));assert.equal(state.streams,streams);
+  }else{
+   await wait(()=>state.ws!==opened&&state.mode.mode==='listen'&&sheet.find(e=>e.textContent==='Ready'));
+   await context.testPoll();
+   assert.ok(find('End call'));assert.ok(!sheet.find(e=>e.textContent==='Recipient changed · Dictation'));
+   pcm();await wait(()=>calls.some(c=>c.op==='commit'));
+   assert.equal(calls.find(c=>c.op==='prepare').body.choice,target.choice);
+   end();
+  }
+  assert.equal(calls.filter(c=>c.op==='prepare'&&c.body.choice!==target.choice).length,0);
+  console.log(harness,'moved converse ok');
   return;
  }
  if(scenario==='recipient'){

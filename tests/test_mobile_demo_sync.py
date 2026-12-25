@@ -154,7 +154,8 @@ def test_demo_sync_failed_does_not_drop_voice_target_across_harnesses(provider):
     fn_code = match.group(0)
     script = f"""
     let generation=1, relayPrefix='', name='SampleAgent', tab='conversation', history=true, enabled=true;
-    let sheet={{open:true}}, phase='editing', receipt=null, voiceProvider=undefined;
+    let sheet={{open:true}}, phase='editing', receipt=null, voiceProvider=undefined, providerNow=undefined, providerMoves=0;
+    const switching=()=>false;
     let target={{epoch:'ep1', pane_label:'Window 0 · pane 0', mail_instance_id:'{'a'*32}', mail_agent_id:7, choice:'c1'}};
     let choice={{choice:'c1'}};
     const identityVerified=()=>true;

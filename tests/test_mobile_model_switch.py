@@ -200,7 +200,9 @@ def test_only_dismissing_removes_the_text_kept_to_copy(phone, page):  # noqa: F8
     wait("said().startsWith('Switching to')&&!field().disabled")
     js("finish({ok:false,error:'Codex could not start'})")
     wait("kept()==='Go on'&&field().value===''")
-    js("type('Go on is wrong');press()")
+    js("type('Go on is wrong')")
+    wait("!document.querySelector('#terminal-review').disabled", 2)  # The pane is looked at again first.
+    js("press()")
     wait("!!document.querySelector('.terminal-confirm')")
     js("document.querySelector('.terminal-confirm').click()")
     wait("document.body.textContent.includes('Sent to terminal')||!!document.querySelector('.reader-receipt.accepted')")
