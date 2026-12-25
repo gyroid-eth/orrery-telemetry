@@ -3024,7 +3024,30 @@ PYNODE
   done
 }
 
+# HEAD of this checkout, or nothing when the files to copy are not exactly that
+# commit. Untracked files count whatever the user's Git settings hide. Git also
+# looks in the folders above, where another project's commit may be.
+checkout_commit() {
+  local top head changes
+  top="$(git -C "$REPO_ROOT" rev-parse --show-toplevel 2>/dev/null)" &&
+    [[ "$top" -ef "$REPO_ROOT" ]] &&
+    head="$(git -C "$REPO_ROOT" rev-parse --verify HEAD 2>/dev/null)" &&
+    changes="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all 2>/dev/null)" &&
+    [[ -z "$changes" ]] && printf '%s' "$head"
+  return 0
+}
+
+# The dashboard reads this once when it starts, and reports it as its version.
+# $1 is the commit before copying: the checkout must not have moved meanwhile.
+record_installed_commit() {
+  [[ -n "$1" && "$(checkout_commit)" == "$1" ]] || return 0
+  plan "record the installed commit -> $INSTALL_DIR/REVISION"
+  [[ "$DRY_RUN" == true ]] || printf '%s\n' "$1" > "$INSTALL_DIR/REVISION"
+}
+
 install_payload() {
+  # A copy that stops halfway leaves files of two versions: name neither.
+  [[ "$DRY_RUN" == true ]] || rm -f "$INSTALL_DIR/REVISION"
   if [[ "$TIER" != "tier0" ]]; then
     copy_core_tree "$REPO_ROOT/hooks" "$HOOKS_DIR" "hooks"
     copy_tree "$REPO_ROOT/skills" "$SKILLS_DIR"
@@ -6285,9 +6308,10 @@ for rel in ("scripts/codex_plugin_trust.py", "scripts/build-codex-app-marketplac
     path = install_dir / rel
     if path.is_file() or path.is_symlink():
         owned_files.append(str(path))
-version_path = install_dir / "VERSION"
-if version_path.is_file() or version_path.is_symlink():
-    owned_files.append(str(version_path))
+for rel in ("VERSION", "REVISION"):
+    path = install_dir / rel
+    if path.is_file() or path.is_symlink():
+        owned_files.append(str(path))
 owned_files.extend([str(pathlib.Path("$ENV_FILE")), str(pathlib.Path("$MANIFEST"))])
 if service_path:
     owned_files.append(service_path)
@@ -6788,6 +6812,8 @@ PY
   create_layout
   migrate_legacy_annotations
   migrate_legacy_dashboard_log
+  local source_commit
+  source_commit="$(checkout_commit)"
   install_payload
   install_codex_plugin
   prepare_operator_capability
@@ -6817,6 +6843,7 @@ PY
   safe_merge_settings
   safe_managed_doc_setups
   install_gemini_provider
+  record_installed_commit "$source_commit"
   start_service "$service_kind"
   write_manifest "${ACTIVE_SERVICE_KIND:-manual}" "${SERVICE_PATH:-}" \
     "${AGENT_MAIL_SERVICE_KIND:-}" "${AGENT_MAIL_SERVICE_PATH:-}"

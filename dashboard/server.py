@@ -168,7 +168,7 @@ except ModuleNotFoundError:  # direct script execution
 
 
 try:
-    from dashboard import agent_card, agent_process, legacy_http_admission, claude_history, agy_history, machine_resources
+    from dashboard import agent_card, agent_process, legacy_http_admission, claude_history, agy_history, machine_resources, running_commits
     from dashboard.graph_data import _listener_mail_db
 except ModuleNotFoundError:  # direct script execution
     import agent_card
@@ -177,6 +177,7 @@ except ModuleNotFoundError:  # direct script execution
     import claude_history
     import agy_history
     import machine_resources
+    import running_commits
     from graph_data import _listener_mail_db
 
 
@@ -327,6 +328,10 @@ def _resolve_version() -> str:
         ).stdout.strip() or "unknown"
     except (OSError, subprocess.SubprocessError):
         return "unknown"
+
+
+# Read once: a later install does not change what this process runs.
+INSTALLED_COMMIT = running_commits.installed(os.path.dirname(HERE))
 
 
 def _project_key() -> str:
@@ -20862,6 +20867,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}', "application/json; charset=utf-8")
             else:
                 payload = _MACHINE_RESOURCES.snapshot()
+                commits = {"telemetry": INSTALLED_COMMIT, "cockpit": running_commits.cockpit(RUNTIME_DIR)}
+                commits = {name: commit for name, commit in commits.items() if commit}
+                if commits:
+                    payload = {**payload, "commits": commits}
                 self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8")
             return
         if path == "/":
@@ -20919,6 +20928,8 @@ class Handler(BaseHTTPRequestHandler):
                            "session_action_revision": True, "resume_target_proof": True,
                            "effort_change": True, "connection_efforts": True,
                            "machine_resources": machine_resources.SUPPORTED, **_roster_scope()}
+                if INSTALLED_COMMIT:
+                    payload["commit"] = INSTALLED_COMMIT
             except sqlite3.Error:
                 self._send(503, b'{"error":"mail_instance_scope_unavailable"}', "application/json; charset=utf-8")
             else:

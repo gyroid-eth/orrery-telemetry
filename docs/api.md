@@ -38,7 +38,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
 | GET | `/` | optional `?embed=1` | dashboard HTML |
-| GET | `/api/version` | なし | `{name, version, api, session_action_revision, resume_target_proof, effort_change, connection_efforts, machine_resources, scope_mode, mail_instance_id?}` |
+| GET | `/api/version` | なし | `{name, version, api, session_action_revision, resume_target_proof, effort_change, connection_efforts, machine_resources, scope_mode, mail_instance_id?, commit?}` |
 | GET | `/api/spawn-names` | なし | name / dir / provider catalog |
 | GET | `/api/model-load` | `name`（任意） | `name` あり: その子が待つモデル `{supported, load}`。なし: 読み込み中のモデル `{loads}`。鍵の要らない Local の接続だけ |
 | GET | `/api/name-status` | `name` | exact identity status |
@@ -83,6 +83,8 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 GPU 使用率を取得できた場合は `pressure.gpu_utilization_percent` を返します。0〜100 の整数で、複数の GPU では取得できた値の最大を返します。macOS は `IOAccelerator`、Linux／WSL は `nvidia-smi` を使います。この値は中継の応答にも含まれ、飽和の判定には使いません。
 
 Linux／WSL で `/tmp` が tmpfs としてマウントされている場合、`pressure.tmp_in_memory` は `true` です。その他の場合は `false` です。
+
+`commits` は、そのマシンで動いている版です。`telemetry` は `GET /api/version` の `commit` と同じ値、`cockpit` は cockpit が起動時に記録した commit です。分からない方は省き、どちらも分からなければ `commits` もありません。この値は中継の応答にも含まれるので、つないだマシンの版を比べられます。
 
 `browsers` の各行は `id`、`pid`、`kind`（`headless`／`automation`）、`agent`、`owner_active`、`age_seconds`、`cpu_percent`、`rss_bytes`、`can_close` を持ちます。対象はヘッドレスの Chromium 系ブラウザーと、`--remote-debugging-port`、`--remote-debugging-pipe`、`--enable-automation` のいずれかが付いたブラウザーです。持ち主は観測したプロセスの親子関係を優先し、そこから判定できない場合はブラウザーの作業ディレクトリが属するエージェントの worktree を使います。稼働時間、CPU、RSS はブラウザー本体の `ps` 値です。持ち主、稼働時間、または所有者の生存状態が不明なら該当する値は `null`、プロセス一覧の取得に失敗すると `browsers` が `null` です。
 
@@ -129,6 +131,7 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 - `version`: いつの配布物か（`YYYY.MM.DD`、同日の追加リリースは `YYYY.MM.DD.N`。[CHANGELOG](../CHANGELOG.md)）。互換性の約束ではありません
 - `api`: この API を使う側（[ORRERY cockpit](https://github.com/gyroid-eth/orrery) など）との**互換の世代**です。今ある endpoint や field の**意味を変える・消す**ときだけ 1 つ上げ、[changelog の断片](../changelog.d/)に書きます（release 時に CHANGELOG へ集約。[貢献・release 手順](../CONTRIBUTING.md#changelog-fragments-and-releases)）。release のたびにも、足すだけのときにも上げません。足すだけの機能を、cockpit などが古い版と見分ける必要があるときは、`effort_change` のような名前の印をこの返事に足します。利用者は、必要な機能があるかを `version` の日付ではなく、名前の印で判定してください。印の無い以前からの機能は `api` で判定します（cockpit は、`api` が必要な世代に足りないと起動時に警告します）。この運用は `api` 2 からで、それより前の版はどれも、中身にかかわらず 1 を返します
+- `commit`: 動いている dashboard を入れた orrery-telemetry の commit（40桁）。手元に変更がある checkout や、それ自体が Git の checkout ではない配布物から入れたときは、この項目がありません。install がファイルを写し始めてから commit を記録するまでの間に止まり、その後に dashboard が起動したときも同じです
 
 - `scope_mode` は API 62 から通常 Dashboard が返す Mail のスコープです。**`instance`（新しい方式・新規 install の既定）** は `mail_instance_id` で識別する単一の Mail 台帳、**`project`（古い方式・既存環境で維持）** は従来の project 単位の台帳です。`scope_mode` が無い旧応答は `project`（古い方式）として扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。`runtime_mode` と `capabilities` は返しません。
 
