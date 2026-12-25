@@ -17925,10 +17925,21 @@ def do_exit(session: str, *, history_session_id=_TOOLS_UNSET, expected_start=_TO
 
 def _exit_activity(program):
     """The input editor alone does not show that Codex or Claude Code is still writing its answer."""
-    # Blank rows below a short conversation hide the status from the roster's reader.
-    return lambda screen: harness_activity.parse_activity(screen, program) or (
-        "work" if program.startswith(("codex", "claude"))
-        and _runtime_activity(screen.rstrip())[0] == "work" else None)
+    def check(screen):
+        if found := harness_activity.parse_activity(screen, program):
+            return found
+        if not program.startswith(("codex", "claude")):
+            return None
+        # Blank rows below a short conversation hide the status from the roster's reader.
+        state, line = _runtime_activity(screen.rstrip())
+        if state != "work":
+            return None
+        # Real Claude work spinners start at column 0; indented copies and bare
+        # interrupt hints inside a reply are prose, not an active turn.
+        if program.startswith("claude") and (line[:1].isspace() or line == "esc to interrupt"):
+            return None
+        return "work"
+    return check
 
 
 def _pending_exit_launch(name, *, fresh=True):

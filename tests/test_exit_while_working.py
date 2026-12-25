@@ -104,3 +104,28 @@ def test_a_turn_that_starts_after_typing_gets_no_more_keys(monkeypatch, generati
         assert result["error"] == UNCONFIRMED and fake.mutations == [("paste", "/exit")]
     else:  # Refused before typing.
         assert fake.mutations == []
+
+
+@pytest.mark.parametrize("reply_line", [
+    "  ✻ Cooking… (12s · ↓ 3k tokens)",
+    "  · Checking the build…",
+    "  esc to interrupt",
+], ids=["indented-spinner", "indented-bullet", "quoted-esc"])
+def test_indented_status_lines_in_a_claude_reply_do_not_block_exit(monkeypatch, reply_line):
+    screen = "\n".join([
+        "⏺ Summary:",
+        reply_line,
+        "",
+        "────────────────────────────────────────",
+        "❯",
+        "────────────────────────────────────────",
+        "  ⏵⏵ auto mode on (shift+tab to cycle)",
+    ])
+    fake = terminal(monkeypatch, "claude", screen)
+    assert server._runtime_activity(screen)[0] == "work"
+    with monkeypatch.context() as m:
+        m.setattr(server, "_tmux", lambda args: fake.pane + "\n")
+        assert server._pending_exit_state(NAME) == "ready"
+    result = server.do_exit(NAME)
+    assert result["ok"] is True, result
+    assert ("send-keys", "-t", "%41", "C-m") in fake.mutations
