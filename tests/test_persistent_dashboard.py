@@ -517,8 +517,9 @@ def test_verified_bridge_leaves_codex_app_dispatch_alone(bridge_roster, monkeypa
     monkeypatch.setattr(server, "_has_session", lambda _name: False)
     with sqlite3.connect(server.DB_PATH) as connection:
         connection.execute("UPDATE agents SET program='codex-app' WHERE name='BridgeBot'")
-    snapshot = {"agent_id": 1, "project_key": "/fixture/project", "state": "working",
-                "model": "gpt-5.6-sol", "last_seen_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")}
+    snapshot = {"agent_id": None, "agent_name": "BridgeBot", "program": "codex-app",
+                "surface": "codex-app", "project_key": "/fixture/project", "state": "working",
+                "model": "gpt-5.6-sol", "last_seen_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
     monkeypatch.setattr(server, "_codex_app_runtimes", lambda: {"BridgeBot": snapshot})
     opened = []
     monkeypatch.setattr(server, "_open_codex_app",
@@ -533,6 +534,50 @@ def test_verified_bridge_leaves_codex_app_dispatch_alone(bridge_roster, monkeypa
         assert server.do_jump("BridgeBot", open_terminal=True) == {"ok": True, "action": "opened"}
         assert opened == ["BridgeBot"]
         assert server.do_exit("BridgeBot") == {"ok": False, "error": "tmux session 'BridgeBot' not found"}
+
+
+@pytest.mark.parametrize("codex_agent_id", [None, "subagent-01"])
+def test_codex_app_snapshot_matching_uses_program_name_and_project(bridge_roster, monkeypatch, codex_agent_id):
+    monkeypatch.setattr(server, "tmux_state", lambda: {})
+    with sqlite3.connect(server.DB_PATH) as connection:
+        connection.execute("UPDATE agents SET program='codex-app' WHERE name='BridgeBot'")
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    base = {"agent_id": codex_agent_id, "agent_name": "BridgeBot", "program": "codex-app",
+            "surface": "codex-app", "project_key": "/fixture/project", "state": "working",
+            "model": "gpt-5.6-sol", "last_seen_at": now_iso}
+
+    # Live root (None) and subagent (str) snapshots promote from gone in both lookup and roster.
+    monkeypatch.setattr(server, "_codex_app_runtimes", lambda: {"BridgeBot": dict(base)})
+    for row in (server.lookup_agent("BridgeBot"), _deck_row("BridgeBot")):
+        assert (row["surface"], row["category"], row["running"]) == ("codex-app", "agent", True)
+
+    # Absent snapshot (closed conversation) stays gone.
+    monkeypatch.setattr(server, "_codex_app_runtimes", lambda: {})
+    for row in (server.lookup_agent("BridgeBot"), _deck_row("BridgeBot")):
+        assert (row["category"], row["running"]) == ("gone", False)
+
+    # Dormant snapshot becomes finished.
+    monkeypatch.setattr(server, "_codex_app_runtimes", lambda: {"BridgeBot": {**base, "state": "dormant"}})
+    for row in (server.lookup_agent("BridgeBot"), _deck_row("BridgeBot")):
+        assert (row["surface"], row["category"], row["running"]) == ("codex-app", "finished", False)
+
+    if server._INSTANCE_SCOPE is not None:
+        # Different project or wrong program/name must not match under instance scope.
+        for bad in (
+            {**base, "project_key": "/fixture/other"},
+            {**base, "program": "claude-code"},
+            {**base, "agent_name": "OtherBot"},
+        ):
+            monkeypatch.setattr(server, "_codex_app_runtimes", lambda b=bad: {"BridgeBot": b})
+            for row in (server.lookup_agent("BridgeBot"), _deck_row("BridgeBot")):
+                assert (row["category"], row["running"]) == ("gone", False)
+
+        # A stopped same-name registration with a non-codex-app program must not match either.
+        with sqlite3.connect(server.DB_PATH) as connection:
+            connection.execute("UPDATE agents SET program='claude-code' WHERE name='BridgeBot'")
+        monkeypatch.setattr(server, "_codex_app_runtimes", lambda: {"BridgeBot": dict(base)})
+        for row in (server.lookup_agent("BridgeBot"), _deck_row("BridgeBot")):
+            assert (row["category"], row["running"]) == ("gone", False)
 
 
 def test_verified_standalone_bridge_leaves_same_name_interactive_pane_actions_alone(bridge_roster, monkeypatch):

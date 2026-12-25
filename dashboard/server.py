@@ -2785,7 +2785,7 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
            "running": False, "attached": False, "program": r["program"] or "",
            "model": r["model"], "mail_agent_id": r["id"]}
     runtime = None if r["retired"] else _codex_app_runtimes().get(name)
-    if _INSTANCE_SCOPE is not None and runtime and not _instance_app_matches(runtime, r["id"], project_key):
+    if _INSTANCE_SCOPE is not None and runtime and not _instance_app_matches(runtime, r["program"], r["name"], project_key):
         runtime = None
     if runtime:
         _apply_codex_app_runtime(row, runtime)
@@ -3343,9 +3343,12 @@ def _codex_pane_launch_matches(name: str, session: dict, registration: dict) -> 
     return bool(_card_session_env(name, session, "AGENTSTACK_CODEX_LAUNCH_ID", marker))
 
 
-def _instance_app_matches(runtime: dict, agent_id: int, project_key: str) -> bool:
-    runtime_id = runtime.get("agent_id")
-    return (type(runtime_id) is int and runtime_id == agent_id
+def _instance_app_matches(runtime: dict, program: str | None, name: str, project_key: str) -> bool:
+    # Codex App snapshots carry Codex's subagent id (None or str) in agent_id,
+    # not Mail's integer agents.id; match program, name, and project scope instead.
+    return (program == "codex-app"
+            and runtime.get("program") == "codex-app"
+            and runtime.get("agent_name") == name
             and _INSTANCE_SCOPE.project_matches(runtime.get("project_key"), project_key))
 
 
@@ -4447,7 +4450,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 # live dashboard agent, but only provider-validated snapshots
                 # are allowed to promote it from gone/retired.
                 runtime = None if retired else codex_apps.get(r["name"])
-                if _INSTANCE_SCOPE is not None and runtime and not _instance_app_matches(runtime, r["id"], project_key):
+                if _INSTANCE_SCOPE is not None and runtime and not _instance_app_matches(runtime, r["program"], r["name"], project_key):
                     runtime = None
                 if runtime:
                     _apply_codex_app_runtime(row, runtime)
