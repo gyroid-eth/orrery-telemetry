@@ -510,17 +510,23 @@ def test_codex_app_other_project_binding_does_not_keep_signal(watcher, monkeypat
 
 
 def test_codex_app_mail_wake_end_to_end(watcher, monkeypatch):
-    """Real IdentityStore -> signal -> watcher -> WakeCoordinator -> 1 wake & signal removed."""
+    """Real IdentityStore + emit_notification_signal -> watcher -> WakeCoordinator -> 1 wake & removed."""
+    import asyncio
     from datetime import datetime, timezone
+    from types import SimpleNamespace
 
     sys.path.insert(0, str(ROOT / "integrations" / "codex_app" / "src"))
+    sys.path.insert(0, str(ROOT / "packages" / "agentstack_mail" / "src"))
     from agentstack_codex_app.daemon import _project_slug
     from agentstack_codex_app.delivery import DeliveryManager
     from agentstack_codex_app.identity_store import IdentityStore, build_binding
     from agentstack_codex_app.snapshot import SnapshotStore, runtime_record
     from agentstack_codex_app.wake import WakeCoordinator, WakePolicy
+    from agentstack_mail.storage import emit_notification_signal
+    from agentstack_mail.utils import slugify
 
-    signal, run, runtime, _failure, _tmux = watcher
+    _signal, run, runtime, _failure, _tmux = watcher
+    signals_dir = runtime.parent / "mail" / "signals"
     with tempfile.TemporaryDirectory(prefix="ocab-", dir="/tmp") as app_dir:
         app_runtime = Path(app_dir)
         monkeypatch.setenv("AGENTSTACK_CODEX_APP_RUNTIME_DIR", str(app_runtime))
@@ -546,12 +552,26 @@ def test_codex_app_mail_wake_end_to_end(watcher, monkeypatch):
         )
         close_sock = _start_fake_bridge_socket(app_runtime)
         try:
-            pending = signal("AppAgent", 45)
-            pending.write_text(json.dumps({
-                "project": "fixture",
-                "agent": "AppAgent",
-                "message": {"id": 45, "from": "FixtureSender", "subject": "wake"},
-            }))
+            proj_slug = slugify("/fixture")
+            mail_settings = SimpleNamespace(
+                notifications=SimpleNamespace(
+                    enabled=True,
+                    debounce_ms=0,
+                    signals_dir=str(signals_dir),
+                    include_metadata=True,
+                )
+            )
+            emitted = asyncio.run(
+                emit_notification_signal(
+                    mail_settings,
+                    proj_slug,
+                    "AppAgent",
+                    {"id": 45, "from": "FixtureSender", "subject": "wake", "importance": "normal"},
+                )
+            )
+            assert emitted is True
+            pending = signals_dir / "projects" / proj_slug / "agents" / "AppAgent" / "45.signal"
+            assert pending.exists()
             output = run().stdout
             assert pending.exists(), output
             state = json.loads((runtime / "notify-state.json").read_text())
@@ -587,7 +607,7 @@ def test_codex_app_mail_wake_end_to_end(watcher, monkeypatch):
                 identities,
                 snapshots,
                 FakeAdapter(),
-                signals_dir=pending.parents[4],
+                signals_dir=signals_dir,
                 project_slug=_project_slug,
                 policy=WakePolicy(coalesce_seconds=0),
                 monotonic=lambda: 10.0,
