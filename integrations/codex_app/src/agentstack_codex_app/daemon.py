@@ -14,6 +14,7 @@ import queue
 import re
 import runpy
 import secrets
+import shutil
 import signal
 import socket
 import stat
@@ -899,6 +900,8 @@ class BridgeDaemon:
                 self.wake_coordinator.close()
 
     def _run_worker(self) -> None:
+        if self._wake_enabled and shutil.which(self.config.codex_binary) is None:
+            _diagnostic("codex_binary_missing", reason="not_found")
         try:
             self.recover_stale_drains()
         except (OSError, ValueError):

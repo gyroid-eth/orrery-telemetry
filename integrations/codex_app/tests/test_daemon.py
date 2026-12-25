@@ -952,6 +952,29 @@ def test_user_prompt_submit_notifies_once_stop_skips_and_legacy_scope_uses_canon
     assert daemon._pending_notice(_event("PostToolUse")) is None
 
 
+def test_worker_warns_when_codex_binary_is_missing_for_cold_wake(tmp_path, capsys):
+    config = replace(
+        _config(tmp_path),
+        signals_dir=tmp_path / "signals",
+        cold_wake_enabled=True,
+        codex_binary="no-such-codex-fixture",
+    )
+    daemon = BridgeDaemon(config, FakeAgentMail())
+    daemon._events.put(None)
+    daemon._run_worker()
+    err = capsys.readouterr().err
+    assert "codex_binary_missing" in err
+
+    installer = (
+        Path(__file__).resolve().parents[3] / "scripts/lib/codex-app-integration.sh"
+    ).read_text(encoding="utf-8")
+    assert "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin" in installer
+    doctor = (
+        Path(__file__).resolve().parents[3] / "scripts/doctor-codex-app-integration.sh"
+    ).read_text(encoding="utf-8")
+    assert "codex command missing for cold wake" in doctor
+
+
 def stat_mode(path: Path) -> int:
     return os.stat(path).st_mode & 0o777
 

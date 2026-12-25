@@ -1,0 +1,1 @@
+- Codex アプリ統合の `resolve_codex_bin` 探索先に `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin` を追加し、`--no-plugin` 時も未検出を warn、`doctor` と Bridge 起動時にも cold wake 用の `codex` 不在を報告するようにした
