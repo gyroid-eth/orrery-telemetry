@@ -6753,7 +6753,7 @@ main() {
   say "spawn dirs: ${SPAWN_DIRS_SETTING:-(default: the project key, then ~)}"
   say "spawn roots: ${SPAWN_ROOTS_SETTING:-(default: \$HOME)}"
   say "worktree root: $WORKTREE_ROOT_SETTING"
-  say "automatically open child terminals: $AUTO_OPEN_CHILD_SETTING (set AGENTSTACK_AUTO_OPEN_CHILD=0 on reinstall to disable auto-open while keeping Deck Open tmux)"
+  say "automatically open child terminals: $AUTO_OPEN_CHILD_SETTING (set AGENTSTACK_AUTO_OPEN_CHILD=0 on reinstall to disable auto-open while keeping OPEN TMUX in the agent details)"
   report_setting_changes
   say "child sandbox: $CHILD_SANDBOX_SETTING"
   say "Gemini standalone sandbox: ${GEMINI_STANDALONE_SANDBOX_SETTING:-inherit}"
