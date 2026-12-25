@@ -1273,6 +1273,14 @@ html[data-demo="on"] .reader-bar::after{
 .mobile .reader-fullscreen .conversation-code,.mobile .conversation-preview-markdown .conversation-code,.mobile #message-body .conversation-code{padding:0;margin:8px 0;background:var(--bg);border:1px solid var(--hair);border-radius:6px;overflow:hidden;white-space:normal}
 .conversation-code-head{display:flex;align-items:center;gap:8px;padding:5px 9px;border-bottom:1px solid var(--hair);color:var(--ink-dim);font:9.5px var(--mono)}
 .conversation-code-language{flex:1}.mobile .conversation-code-copy,.mobile .conversation-table-copy,.mobile .conversation-output-toggle,.mobile .conversation-dismiss{border:0;background:none;color:var(--ink-dim);font:9.5px var(--mono);min-height:28px;padding:3px 5px;text-transform:uppercase}
+/* Copy a whole reply. It takes the space under the last line and the 14px gap, so no row grows; only a file chip there needs room. */
+.conversation-bubble.assistant{position:relative}
+.conversation-reply-copy~.conversation-files{margin-bottom:10px}
+/* Two things begin inside that gap and need room of their own: the touches of a sticker question, from 10px above its row, and the input bar, at the end of the record. Hidden rows can stand between: Codex marks the end of one turn and the start of the next. */
+.conversation-bubble:has(>.conversation-reply-copy):has(+.conversation-sticker-reply,+[hidden]+.conversation-sticker-reply,+[hidden]+[hidden]+.conversation-sticker-reply){margin-bottom:10px}
+.conversation-bubble:has(>.conversation-reply-copy):not(:has(~:not([hidden]))){margin-bottom:14px}
+.conversation-reply-copy{position:absolute;left:0;bottom:-14px;color:var(--ink-dim);user-select:none;-webkit-user-select:none}
+.mobile .conversation-reply-copy .conversation-code-copy{min-height:24px}
 .mobile .conversation-code pre{margin:0;padding:8px 10px;overflow:auto;white-space:pre;font:11px/1.7 var(--mono);color:var(--ink);background:none;border:0;overflow-wrap:normal}.conversation-code code{background:none}
 .mobile .conversation-code pre.conversation-output-collapsed{max-height:168px}
 .reader-fullscreen .conversation-table{display:block;margin:8px 0;font:11px/1.6 var(--mono)}.conversation-table-scroll{overflow:auto}.conversation-table table{width:100%;border-collapse:collapse}.conversation-table th,.conversation-table td{padding:6px 8px}
