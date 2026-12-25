@@ -98,6 +98,8 @@ Linux／WSL で `/tmp` が tmpfs としてマウントされている場合、`p
 
 API 42 の computer use は、標準の子が `orrery-screen` を選択したときに利用できます。[準備と確認手順](https://github.com/gyroid-eth/orrery/blob/master/docs/computer-use.md)
 
+macOS では `list_windows` の `displays` に接続中の画面の `display_id` と範囲（左上の `x`、`y` と `width`、`height`、単位はポイント）が入ります。Control では `move_window(pid, window_id, display_id)` で指定した窓を同じ大きさのまま画面中央に移せます。画面を外したら一覧を取り直してください。起動時の位置は変わりません。別の Space やアプリの制約で移せない場合は、一覧で位置を確認してください。Windows と Linux にはこの追加機能はありません。
+
 同じ `computer_use`／`browser_mode` の値を送る permission は、値を変えずに再起動する要求として扱います。
 macOS の `POST /api/spawn` は、生成する Claude Code、Codex CLI、dsh、Hermes、Antigravity CLI で `tools.screen` の `read`／`operate` を既存の `orrery-screen` に割り当てます。サーバー名省略、`orrery-screen`、従来の `cua-driver` 指定で同じ経路を使います。`tools.mcp:["orrery-screen"]` は初期値 Off です。
 

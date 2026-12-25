@@ -22,6 +22,7 @@ VIEW_TOOLS = ("check_permissions", "list_apps", "list_windows", "get_window_stat
 TOOLS = (
     *VIEW_TOOLS,
     "launch_app", "click", "type_text", "press_key", "hotkey", "scroll", "set_value", "invoke_menu",
+    *(("move_window",) if sys.platform == "darwin" else ()),
 )
 MODES = ("off", "view", "control")
 TARGET = ("project", "runtime", "agent", "generation")

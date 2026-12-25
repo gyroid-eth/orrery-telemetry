@@ -38,7 +38,11 @@ Path(log + ".pid").write_text(str(os.getpid()))
 @server.list_tools()
 async def tools():
     definitions = SCHEMAS["darwin"]
-    result = [types.Tool(name=name, **definition) for name, definition in definitions.items()]
+    from agentstack_mail.screen_mcp import FRAME
+    result = [types.Tool(name=name, **definition) for name, definition in definitions.items()
+              if name != "move_window"]
+    if "move_window" in definitions:
+        result.append(types.Tool(name="set_window_frame", **FRAME))
     if scenario == "schema":
         result[0].inputSchema = {"type": "object"}
     return result
@@ -52,6 +56,10 @@ async def call(name, arguments):
     if scenario == "exit":
         raise SystemExit(5)
     structured = {"status": "ok"}
+    if name == "list_windows":
+        structured = {"windows": [{"pid": 2, "window_id": 3, "layer": 0, "app_name": "Fixture",
+                                   "title": "", "is_on_screen": True, "z_index": 1,
+                                   "bounds": dict(x=0, y=0, width=600, height=400)}]}
     if name == "get_window_state":
         structured = {"pid": 2, "window_id": 3, "window_title": "fixture title",
                       "tree_markdown": "- [27] Button Synthetic", "snapshot_id": "s00000001"}
@@ -210,7 +218,7 @@ async def _fixed_list_and_live_permissions(upstream):
             return [tool.model_dump(exclude_none=True) for tool in result]
 
         fixed = await listing()
-        assert {t["name"] for t in fixed} == set(contract.TOOLS)
+        assert {t["name"] for t in fixed} == set(contract.VIEW_TOOLS + contract.CONTROL_TOOLS)
         assert (await server._call_tool_mcp("typo", {})).isError
         assert (await server._call_tool_mcp("check_permissions", {})).isError
         assert not log.exists()
@@ -328,7 +336,8 @@ def test_pinned_platform_tool_definitions_and_command(monkeypatch, platform, bin
     else:
         assert "WSLENV" not in params.env
     definitions = SCHEMAS[platform]
-    assert set(definitions) == set(contract.TOOLS)
+    expected = set(contract.VIEW_TOOLS + contract.CONTROL_TOOLS)
+    assert set(definitions) == (expected if platform == "darwin" else expected - {"move_window"})
     read = public_schema(definitions["get_window_state"], "get_window_state")
     assert "screenshot_out_file" not in read["properties"]
     assert read["properties"]["max_image_dimension"]["maximum"] == 1280
@@ -447,3 +456,28 @@ async def _argument_errors_explain_limit_and_never_echo_secrets(upstream):
     assert "`keys`" in too_few and "2" in too_few and "1" in too_few
     too_many = _describe_argument_error("t", item_validator, {"keys": ["a", "b", "c", "d"]})
     assert "`keys`" in too_many and "3" in too_many and "4" in too_many
+
+
+@pytest.mark.asyncio
+async def test_move_window(monkeypatch, upstream):
+    config, log = upstream
+    auth = Authority()
+    relay = Relay(SCHEMAS["darwin"], auth, lambda: config("normal"))
+    displays = [dict(display_id=7, x=-1200, y=-800, width=1200, height=800)]
+    monkeypatch.setattr("agentstack_mail.screen_mcp.active_displays", lambda: displays)
+    args = dict(pid=2, window_id=3, display_id=7)
+    async with ScreenServer(relay)._lifespan_manager():
+        auth.mode = "view"
+        assert (await relay.call("move_window", args)).isError
+        assert not log.exists()
+        result = await relay.call("list_windows", {})
+        assert result.structuredContent["displays"] == displays
+        assert json.loads(result.content[0].text)["displays"] == displays
+        auth.mode = "control"
+        assert (await relay.call("move_window", dict(args, pid=4))).isError
+        assert not (await relay.call("move_window", args)).isError
+        displays.clear()
+        assert (await relay.call("move_window", args)).isError
+        frames = [json.loads(line)[1] for line in log.read_text().splitlines()
+                  if "set_window_frame" in line]
+        assert frames == [dict(pid=2, window_id=3, x=-900, y=-600, width=600, height=400)]
