@@ -3526,7 +3526,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
                     "effort": status.get("effort") or plan.get("effort"),
                     "efforts": levels,
                     "effort_live": bool(levels and row.get("running") is True),
-                    "act_state": status.get("activity"),
+                    "act_state": runtime["act_state"] if runtime.get("waits_on_pane") else status.get("activity"),
                     "parent_state": "top" if plan.get("standalone") is True else "child",
                     "parent_agent": state.get("parent_agent"),
                     "permission_resume_supported": not reason, "permission_resume_reason": reason,
@@ -12638,6 +12638,10 @@ def _roster_runtime(name, session, program, screens):
         observed = _human_wait_captures.get(name)
         evidence = (observed[2].get(native)
                     if observed and observed[0] == _runtime_generation(*args[1:]) else None)
+    if native == "agy" and isinstance(evidence, human_wait.Screen):
+        # The status file of an interactive child does not report every menu on its pane.
+        state = "question" if evidence.kind == "question" else "ask"
+        return {**runtime, "act_state": state, "waits_on_pane": True}
     if human_wait.choice_wait(evidence):
         return {**runtime, "act_state": "ask"}
     idle_composer = runtime.get("act_state") == "wait" and evidence == "clear"
