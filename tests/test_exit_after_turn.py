@@ -213,6 +213,22 @@ def test_each_working_screen_is_read_as_work_and_recorded_as_work(monkeypatch, s
     assert read() == "draft"
 
 
+def test_codex_writing_its_answer_is_still_working(monkeypatch, server):
+    # Recorded from codex-cli 0.179: no "Working" row while the answer streams.
+    text = (f"› LONG job please\n\n• step 0 step 1 step 2\n\n{RULE}\n› \n{RULE}\n"
+            "  gpt-5 default · /tmp/work · Remember it.\n"
+            "  ← for agents · esc to interrupt      ⚠ 1 warning · f2 to view\n")
+    monkeypatch.setattr(server, "_agent_program", lambda _: "codex-cli")
+    monkeypatch.setattr(server, "do_exit", lambda *_a, **_k: pytest.fail("/exit during the answer"))
+    monkeypatch.setattr(server._PENDING_EXITS, "request", lambda _: True)
+    for screen, state in ((text, "working"), (text.replace("esc to interrupt", "? for shortcuts"), "ready")):
+        terminal = ExitTerminal(monkeypatch, server, NAME, editor="codex", screen=(screen, 5, 2))
+        monkeypatch.setattr(server, "_tmux", lambda args: "%41")
+        assert server._pending_exit_state(NAME) == state
+        if state == "working":
+            assert server.do_exit_after_turn(NAME)["booked"] is True and not terminal.mutations
+
+
 def test_an_open_approval_is_waiting_and_is_not_deferred(monkeypatch, server):
     terminal = ExitTerminal(monkeypatch, server, NAME, editor="hermes",
                             screen=_native("hermes-approval-real-footer.txt"))
@@ -248,6 +264,72 @@ def test_only_a_plain_exit_that_asks_can_wait(monkeypatch, server, fields, waits
         http.shutdown()
         http.server_close()
     assert calls == [waits]
+
+
+def _turn(states, *, accept=True):
+    """A screen that shows ``states`` in order, one step per key."""
+    keys, clock = [], [0.0]
+
+    def press():
+        keys.append(states[min(len(keys), len(states) - 1)])
+        return accept
+
+    return keys, {"state": lambda: states[min(len(keys), len(states) - 1)], "press": press,
+                  "clock": lambda: clock[0], "pause": lambda seconds: clock.__setitem__(0, clock[0] + seconds)}
+
+
+@pytest.mark.parametrize(("seen", "states", "pressed"), [
+    ("working", ["working", "ready"], ["working"]),
+    ("waiting", ["waiting", "working", "ready"], ["waiting", "working"]),  # Declined, and the turn went on.
+    ("working", ["waiting"], []),                                          # An approval nobody was shown.
+    ("waiting", ["working"], []),
+    ("working", ["ready"], []),                                            # The key would open a menu.
+    ("working", ["draft"], []),
+    ("working", ["working", "draft"], ["working"]),
+    ("working", ["working"], ["working"] * 3),
+])
+def test_a_turn_is_stopped_only_as_the_person_saw_it(seen, states, pressed):
+    keys, screen = _turn(states)
+    assert exit_after_turn.stop_turn(seen, **screen) is bool(pressed)
+    assert keys == pressed
+
+
+def test_a_refused_key_stops_nothing():
+    keys, screen = _turn(["working", "ready"], accept=False)
+    assert exit_after_turn.stop_turn("working", **screen) is False and len(keys) == 1
+
+
+def test_stopping_needs_the_same_launch_and_a_known_harness(monkeypatch, server):
+    keys = []
+    monkeypatch.setattr(server, "_agent_program", lambda _: "codex-cli")
+    monkeypatch.setattr(server, "_pending_exit_launch", lambda _: ("$1", "a" * 32, ""))
+    monkeypatch.setattr(server, "_pending_exit_state", lambda _: "ready" if keys else "working")
+    monkeypatch.setattr(server, "_expected_action_launch", lambda _n, start, _p: start == "a" * 64)
+    monkeypatch.setattr(server, "_tmux_run", lambda args, **_k: keys.extend([args] if args[0] == "send-keys" else []) or subprocess.CompletedProcess(args, 0, "", ""))
+    monkeypatch.setattr(server, "do_exit", lambda *_a, **_k: {"ok": True, "actions": ["exit-sent"]})
+    monkeypatch.setattr(server._PENDING_EXITS, "request", lambda _: True)
+    assert "interrupted" not in server.do_exit_after_turn(NAME, expected_start="b" * 64, stop_now="working")
+    monkeypatch.setattr(server, "_agent_program", lambda _: "another")
+    assert "interrupted" not in server.do_exit_after_turn(NAME, stop_now="working")
+    assert not keys
+    monkeypatch.setattr(server, "_agent_program", lambda _: "codex-cli")
+    result = server.do_exit_after_turn(NAME, expected_start="a" * 64, stop_now="working")
+    assert result["interrupted"] == "working" and keys == [["send-keys", "-t", "$1:", "Escape"]]
+
+
+def test_a_message_that_comes_back_to_the_input_is_kept_and_explained(monkeypatch, server):
+    marks = []
+    monkeypatch.setattr(server, "_stop_present_turn", lambda *_: True)
+    monkeypatch.setattr(server, "_pending_exit_state", lambda _: "draft")
+    monkeypatch.setattr(server, "_pending_exit_launch", lambda _: ("$1", "a" * 32, ""))
+    monkeypatch.setattr(server, "_mark_pending_exit", lambda *args: marks.append(args) or True)
+    draft = server._runtime_tmux_api()["EXIT_DRAFT_PRESENT"]
+    monkeypatch.setattr(server, "do_exit", lambda *_a, **_k: {"ok": False, "error": draft})
+    result = server.do_exit_after_turn(NAME, stop_now="working")
+    assert result == {"ok": False, "interrupted": "working",
+                      "error": "Stopped. Your message is back in the input. Send or clear it, then Exit"}
+    assert marks == [("$1", None)]  # It stays open for the person, and new Mail arrives again.
+    assert server.do_exit_after_turn(NAME)["error"] == draft
 
 
 # ---- real tmux, on this test's own server ----

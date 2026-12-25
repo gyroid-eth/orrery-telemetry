@@ -15,6 +15,9 @@ import time
 MARK = "@orrery-exit"
 LIMIT = 1800
 SETTLE = 30  # After /exit is sent, Mail stays held for this long.
+# How to stop a turn, only for harnesses whose saved conversation was seen to
+# resume after this key and /exit (all five on 2026-12-25). Check a new one first.
+STOP_KEYS = {"claude": "Escape", "codex": "Escape", "antigravity": "Escape", "dsh": "Escape", "hermes": "C-c"}
 _VALUE = re.compile(r"([0-9a-f]{32})\|([1-9]\d{9})\Z")
 
 
@@ -29,6 +32,32 @@ def pending(value, now=None):
     if match and int(match[2]) > (time.time() if now is None else now):
         return match[1], int(match[2])
     return None
+
+
+def stop_key(program):
+    return next((key for name, key in STOP_KEYS.items() if (program or "").startswith(name)), None)
+
+
+def stop_turn(seen, *, state, press, clock=time.monotonic, pause=time.sleep):
+    """Stop the turn the person saw; return whether a key was sent.
+
+    Each key needs a fresh screen that still shows a turn: on an empty prompt
+    the same key opens a menu or closes the program. A stopped approval can
+    leave the turn running, so look again, three times at most.
+    """
+    present, sent = state(), False
+    if present != seen:
+        return False
+    for _ in range(3):
+        if present not in ("working", "waiting") or not press():
+            break
+        sent, before, end = True, present, clock() + 3
+        while clock() < end:
+            pause(0.2)
+            present = state()
+            if present not in (before, "unknown"):
+                break
+    return sent
 
 
 class PendingExits:

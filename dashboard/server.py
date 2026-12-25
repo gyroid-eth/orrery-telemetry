@@ -4580,6 +4580,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         held = fields and exit_after_turn.pending(sessions[row["name"]].get("exit_mark"))
         if held and held[0] == exit_after_turn.launch_key(fields):
             row["exit_after_turn"] = True
+            if exit_after_turn.stop_key(row.get("program")):
+                row["exit_stop_now"] = True
             _PENDING_EXITS.watch(row["name"], *held)  # A dashboard restart ends the thread, not the request.
 
     screen_launches = (_card_screen_launches() if any(
@@ -17815,7 +17817,9 @@ def _pending_exit_state(name):
     pane = _tmux(["display-message", "-t", f"={name}:", "-p", "#{pane_id}"]).strip()
     return _runtime_tmux_api()["terminal_exit_state"](
         lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
-        pane, lambda screen: harness_activity.parse_activity(screen, program))
+        # The input editor alone does not show that Codex is still writing its answer.
+        pane, lambda screen: harness_activity.parse_activity(screen, program) or (
+            "work" if program.startswith("codex") and _runtime_activity(screen)[0] == "work" else None))
 
 
 def _pending_exit_leave(name, key):
@@ -17838,18 +17842,58 @@ _PENDING_EXITS = exit_after_turn.PendingExits(
     final=lambda error: error in {_runtime_tmux_api()[name] for name in ("EXIT_NEEDS_TMUX_38", "EXIT_GENERATION_UNREADABLE")})
 
 
-def do_exit_after_turn(session: str, *, expected_start=_TOOLS_UNSET) -> dict:
-    """Exit now when the agent is idle; otherwise once its present turn ends."""
+def _stop_present_turn(session, seen, expected_start):
+    """Interrupt what the person saw, on the same launch, and tell whether a key was sent."""
+    program = _agent_program(session)
+    key, launch = exit_after_turn.stop_key(program), _pending_exit_launch(session)
+    if (not key or not launch or not launch[1] or expected_start is not _TOOLS_UNSET
+            and not _expected_action_launch(session, expected_start, program)):
+        return False
+
+    def press():
+        current = _pending_exit_launch(session)
+        return (current is not None and current[:2] == launch[:2]
+                and not _tmux_run(["send-keys", "-t", f"{launch[0]}:", key], timeout=3,
+                                  capture_output=True, text=True).returncode)
+
+    return exit_after_turn.stop_turn(seen, state=lambda: _pending_exit_state(session), press=press)
+
+
+def do_exit_after_turn(session: str, *, expected_start=_TOOLS_UNSET, stop_now=None) -> dict:
+    """Exit now when the agent is idle; otherwise once its present turn ends.
+
+    ``stop_now`` is what the person's screen said when they pressed Exit again.
+    Anything else on the real screen is left alone and handled as a first press.
+    """
+    if stop_now and _stop_present_turn(session, stop_now, expected_start):
+        result = do_exit_after_turn(session, expected_start=expected_start)
+        if not result.get("ok") and _pending_exit_launch(session) is None:
+            result = {"ok": True, "session": session, "actions": ["exit-sent"]}  # The waiting request left first.
+        if result.get("error") == _runtime_tmux_api()["EXIT_DRAFT_PRESENT"]:
+            # Claude puts the message back when it is stopped before its first word. Never clear it for the person.
+            launch = _pending_exit_launch(session)
+            if launch:
+                _mark_pending_exit(launch[0], None)
+            result = {**result, "error": "Stopped. Your message is back in the input. Send or clear it, then Exit"}
+        return {**result, "interrupted": stop_now}
+    program = _agent_program(session)
+    offer = exit_after_turn.stop_key(program)
+    booked = {"ok": True, "session": session, "booked": True, "actions": ["exit-booked"],
+              **({"stop_now": "working"} if offer else {})}
+    if (_valid(session) and _pending_exit_state(session) == "working"
+            and (expected_start is _TOOLS_UNSET or _expected_action_launch(session, expected_start, program))
+            and _PENDING_EXITS.request(session)):
+        return booked
     result = do_exit(session, expected_start=expected_start)
     api = _runtime_tmux_api()
     if result.get("error") == api["EXIT_APPROVAL_WAITING"]:
-        return {**result, "error_code": "exit_waiting"}
+        return {**result, "error_code": "exit_waiting", **({"stop_now": "waiting"} if offer else {})}
     if result.get("error") not in {api[name] for name in (
             "EXIT_AGENT_WORKING", "EXIT_INPUT_BUSY", "EXIT_INPUT_UNCONFIRMED", "EXIT_COMMAND_UNCONFIRMED")}:
         return result
     if not _PENDING_EXITS.request(session):
         return result
-    return {"ok": True, "session": session, "booked": True, "actions": ["exit-booked"]}
+    return booked
 
 
 _EXIT_REFUSAL_LOCK = threading.Lock()
@@ -21364,7 +21408,9 @@ class Handler(BaseHTTPRequestHandler):
             if "history_session_id" in body and body.get("runtime_mode") not in (None, "legacy"):
                 result = {"ok": False, "error": "Permission changes require a standard CLI agent"}
             elif body.get("after_turn") is True and "history_session_id" not in body:
-                result = do_exit_after_turn(session, **{key: body[key] for key in ("expected_start",) if key in body})
+                result = do_exit_after_turn(session, **{key: body[key] for key in ("expected_start",) if key in body},
+                                            **({"stop_now": body["stop_now"]}
+                                               if body.get("stop_now") in ("working", "waiting") else {}))
             else:
                 result = do_exit(session, **{key: body[key] for key in ("history_session_id", "expected_start", "interrupt") if key in body})
         elif path == "/api/annotate":
