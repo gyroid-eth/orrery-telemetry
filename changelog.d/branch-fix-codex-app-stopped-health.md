@@ -1,0 +1,1 @@
+- Codex App Bridge が止まって Mail 合図が滞留したとき、dashboard の mail health に端末入力欄とは別の項目 `codex_app_stopped_recipients` として yellow 表示し、`Codex app bridge is not running` の文言で知らせるようにした

@@ -339,6 +339,63 @@ def test_an_open_editor_blocks_mail_health_even_after_other_deliveries(tmp_path,
     assert health['blocked_recipients'] == [] and health['status'] == 'green'
 
 
+def test_codex_app_bridge_stopped_reports_separately_without_tmux_session(monkeypatch, tmp_path):
+    now = int(time.time())
+    agents = tmp_path / 'agents'
+    agent_dir = agents / 'CodexAppAgent'
+    agent_dir.mkdir(parents=True)
+    sig = agent_dir / '42.signal'
+    sig.write_text('{}')
+    os.utime(sig, (now - 10, now - 10))
+    state_path = tmp_path / 'state.json'
+    base_entry = {
+        'agent': 'CodexAppAgent', 'msg_key': '42',
+        'last_result': 'codex_app_bridge_stopped',
+        'last_attempt_epoch': now - 10,
+        'wait_reason': 'codex_app_bridge_stopped',
+    }
+    state_path.write_text(json.dumps({'CodexAppAgent:42': base_entry}))
+
+    # Codex App has no tmux session.
+    monkeypatch.setattr(server.mail_signals, 'session_names', lambda: set())
+    monkeypatch.setattr(server, '_signal_agent_dirs', lambda: [str(agents)])
+    monkeypatch.setattr(server, 'RUNTIME_DIR', str(tmp_path))
+    monkeypatch.setattr(server, 'NOTIFY_STATE_FILE', str(state_path))
+    monkeypatch.setattr(server, '_launchctl_job_running', lambda label: False)
+    monkeypatch.setattr(server, '_systemd_user_unit_running', lambda label: False)
+    monkeypatch.setattr(server, '_pidfile_process_running', lambda *a: (True, 1234))
+    monkeypatch.setattr(server, '_mail_read', lambda _signal: None)
+    monkeypatch.setattr(server, '_MAIL_HEALTH_CACHE', {'ts': 0., 'data': None})
+
+    health = server.mail_watcher_health()
+    assert health['codex_app_stopped_recipients'] == ['CodexAppAgent']
+    assert health['blocked_recipients'] == []
+    assert health['stalled_recipients'] == []
+    assert health['status'] == 'yellow'
+
+    # Already read in Mail clears the warning.
+    monkeypatch.setattr(server, '_mail_read', lambda _signal: 'read')
+    server._MAIL_HEALTH_CACHE.update(ts=0., data=None)
+    assert server.mail_watcher_health()['codex_app_stopped_recipients'] == []
+
+    # Terminal (Bridge restarted) or removed signal (delivered) clears the warning.
+    monkeypatch.setattr(server, '_mail_read', lambda _signal: None)
+    state_path.write_text(json.dumps({'CodexAppAgent:42': {**base_entry, 'last_result': 'codex_app_bridge', 'terminal': True}}))
+    server._MAIL_HEALTH_CACHE.update(ts=0., data=None)
+    assert server.mail_watcher_health()['codex_app_stopped_recipients'] == []
+
+    state_path.write_text(json.dumps({'CodexAppAgent:42': base_entry}))
+    sig.unlink()
+    server._MAIL_HEALTH_CACHE.update(ts=0., data=None)
+    health = server.mail_watcher_health()
+    assert health['codex_app_stopped_recipients'] == [] and health['status'] == 'green'
+
+    # UI wording never mentions terminal input for Codex App bridge stop.
+    html = (Path(__file__).resolve().parents[1] / 'dashboard/index.html').read_text(encoding='utf-8')
+    assert 'codex_app_stopped_recipients' in html
+    assert 'Codex app bridge is not running for ' in html
+
+
 @pytest.mark.parametrize('failure', ['timeout', 'missing-tool', 'permission'])
 def test_session_measurement_failures_are_not_absence(monkeypatch, failure):
     from dashboard import mail_signals

@@ -17953,7 +17953,7 @@ def mail_watcher_health() -> dict:
     if not watcher or signals > 50:
         result["status"] = "red"
     elif (result["stuck_recipients"] or result["blocked_recipients"]
-          or result["stalled_recipients"]
+          or result["stalled_recipients"] or result.get("codex_app_stopped_recipients")
           or result["notification_state_over_limit"]
           or signals > 0 and (age is None or age > 120)):
         result["status"] = "yellow"
