@@ -58,7 +58,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/edge-messages` | `a`, `b`, `limit` | 二者間 messages |
 | GET | `/api/mail/topic` | `topic`, `limit`, `before_id` または `after_id` | 1 つの topic の messages と全宛先（API 80） |
 | GET | `/api/messages-since` | `since`, `limit` | live mail events |
-| GET | `/api/annotations` | なし | role / group / task map |
+| GET | `/api/annotations` | なし | role / group / task map。[待ちの登録](#declared-waits)が有効なら `waits` も |
 | GET | `/api/deliverables` | `agent` | vault deliverables |
 | GET | `/api/custom-portraits` | なし | custom portrait map |
 | GET | `/api/term` | `session`, `lines` | tmux capture |
@@ -68,7 +68,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | POST | `/api/jump` | `{session, open?, model?, base?, tools?, resume_expected?}` | open / focus / resume action |
 | POST | `/api/exit` | `{session}` | graceful exit action。`interrupt:false` は dsh・Hermes の作業を中断せず、作業中なら断ります |
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
-| POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
+| POST | `/api/annotate` | `{name, role?, group?, task?}` または `{name, wait}` | saved annotation、または[待ちの登録](#declared-waits) |
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | 接続先の role を保存または解除（API 73） |
 | GET | `/api/peer-relay/<machine>/api/machine-resources` | なし | 接続先の負荷と自動化ブラウザー（`machine_resources: true`） |
 | POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | 接続先の自動化ブラウザーへの終了要求（`machine_resources: true`） |
@@ -1001,6 +1001,26 @@ taskの上書きだけを外す例（省略したrole・groupは維持）:
 ```json
 {"name":"WindyFermi","task":null}
 ```
+
+<a id="declared-waits"></a>
+### 待ちの登録（既定は OFF）
+
+CI や長いビルドの終わりを待つエージェントが、理由と期限を登録し、終わったら自分で閉じます。`$AGENTSTACK_RUNTIME_DIR/declared-waits.json` を置いた時だけ動き、再起動は要りません。消すと OFF に戻り、登録も消えます。
+
+```bash
+echo '{}' > ~/.agentstack/runtime/declared-waits.json    # 有効にする
+annotate() { curl -s -H 'Content-Type: application/json' -d "$1" http://127.0.0.1:8770/api/annotate; }
+annotate '{"name":"WindyFermi","wait":{"reason":"CI の終了待ち","ttl_seconds":600}}'    # 登録
+curl -s http://127.0.0.1:8770/api/annotations    # 一覧（waits）
+annotate '{"name":"WindyFermi","wait":null}'    # 閉じる
+```
+
+登録の応答は `{"ok":true,"wait":{"name","reason","until"}}`、一覧の `waits` は `{"WindyFermi":{"reason","until","overdue"}}` です。`until` は Unix 秒で、過ぎると `overdue` が `true` になります。閉じるまでは一覧に残ります。
+
+- `reason` は 200 文字まで保存します。秘密を書かないでください。`ttl_seconds` は 1〜86400 の整数です。
+- 1 人に 1 件です。もう一度登録すると、理由と期限が置き換わります。`role`・`group`・`task` とは別に送ります。
+- 登録は、その時に動いているセッションだけの物です。再開した後や、同じ名前の別のセッションでは一覧に出ません。同じ tmux の別のペインを選んでいる間も出ませんが、登録は残ります。動いている端末のセッションが無ければ登録を断ります。
+- dashboard は、終わったかどうかを調べません。GitHub への照会、新しい timer、エージェントへの入力、Mail の送信もしません。
 
 ## POST `/api/spawn`
 

@@ -418,7 +418,7 @@ def test_duplicate_headers_fail_closed(reader,field):
 
 
 @pytest.mark.parametrize('path,status',[
-    ('/api/agents',404),('/api/quotas',404),('/api/ptty?session=Any',404),
+    ('/api/agents',404),('/api/annotations',404),('/api/quotas',404),('/api/ptty?session=Any',404),
     ('/view/snapshot?window=unknown',400),('/view/snapshot?window=all&window=day',400),
     ('/view/snapshot?url=http://elsewhere/',400),('/../index.html',404),
     ('/fonts/../index.html',404),('/%2e%2e/index.html',403),
